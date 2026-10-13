@@ -377,9 +377,6 @@ importers:
       '@kilocode/uts-contracts':
         specifier: workspace:*
         version: link:../../packages/uts-contracts
-      '@playwright/test':
-        specifier: 1.65.0
-        version: 1.65.0
       '@swc/core':
         specifier: 1.15.18
         version: 1.15.18(@swc/helpers@0.5.23)

@@ -481,12 +481,15 @@ notification, so a lost notification never leaves it waiting.
 | Allocation enters `creating`, `starting` or `stopping` | Notify each preparing route of the sandbox step (`sandbox_create`, `sandbox_start`; a create retry or a pending stop adds a detail). `prepare` and `status` return the same step while the allocation is in one of those states (`creating`, `starting`, `stopping`, `stopped`). |
 | Wrapper `session.ready` | `ready`; notify. |
 | Wrapper `session.failed` (while preparing, or later when Kilo is unavailable) | `failed`; notify. |
-| Deadline while `preparing` | `failed` (`preparation_timeout`); notify. |
+| Deadline while `preparing` | `failed` (`preparation_timeout`); send `session.release` to cancel preparation; notify. |
 | Socket lost | Notify `reconnecting`. Route state unchanged. |
 | `hello`, same `wrapperId` | Notify `ready` again for ready routes; send `session.prepare` again for preparing routes. |
 | `hello`, new `wrapperId` | Ready routes → `preparing`; notify `route lost` (`agent_restarted`); send `session.prepare` again. |
 | `release` (session deleted) | Remove the route; send `session.release`. |
 | `cancelWorkspace(sessionId, requestedAt)` | Workspace Stop during preparation. A fresh call retires every route that exists now, persists each retired session's `workspace_stopped` payload before deleting the route, notifies the Session DO, and stops the allocation when no newer route remains. The Sandbox alarm replays unacknowledged payloads. The same `requestedAt` is idempotent and preserves routes that started afterwards. |
+
+On wrapper connection, the Sandbox DO resends `session.release` for routes that failed with
+`preparation_timeout`. This cancels preparation that continued while the wrapper was disconnected.
 
 ### Forwarding
 
@@ -1169,6 +1172,10 @@ command picks it up.
 Environment builds use the same pinned helper and a record in their fixed HOME during clone and
 setup. Pre-capture cleanup verifies removal of that record before the build can report ready;
 caches and toolchains remain available to sessions restored from the environment.
+
+Repeated preparation for the same attempt shares its pending result. A new attempt cancels the old
+preparation and waits for it to finish before starting. Release cancels clone, fetch, setup and start
+commands, and commit reads. Commit reads and Git origin normalization have a 30-second limit per command.
 
 Eligible managed GitHub HTTPS preparation clone and fetch, and only those invocations, pass two
 invocation-scoped options together: `proactiveAuth=basic` so the first request carries the existing

@@ -1586,6 +1586,7 @@ describe('SandboxControlV2 credentials (B3)', () => {
     await waitFor(async () =>
       expect((await stub.status({ sessionId: SESSION })).view.state).toBe('failed')
     );
+    expect(await wrapper.next()).toEqual({ type: 'session.release', sessionId: SESSION });
     await stub.prepare(prepareInput(SESSION));
     const next = await wrapper.next();
     if (next?.type !== 'session.prepare') throw new Error('missing retry prepare');

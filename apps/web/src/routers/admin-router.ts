@@ -128,6 +128,7 @@ import {
   getCrossAccountEmailConflicts,
   inferRowlessAuthProviders,
 } from '@/lib/user';
+import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { blockUser } from '@/lib/user/block';
 import {
   isRetryableRecoveryError,
@@ -1157,6 +1158,10 @@ export const adminRouter = createTRPCRouter({
 
           return current;
         });
+
+        if (didTransition && isBlocking) {
+          await scheduleDeviceSessionRealtimeClose({ kiloUserId: input.userId });
+        }
 
         if (isBlocking) {
           await recordAdminAction(ctx, {

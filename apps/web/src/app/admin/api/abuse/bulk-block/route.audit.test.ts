@@ -1,3 +1,4 @@
+import '@/tests/setup/mock-device-session-realtime';
 import { NextRequest } from 'next/server';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { admin_action_audit_logs, kilocode_users } from '@kilocode/db/schema';
@@ -51,7 +52,10 @@ describe('POST /admin/api/abuse/bulk-block audit rows', () => {
             outcome: 'success',
             target_type: 'user',
             target_id: user.id,
-            metadata: { blockReason: 'fraud ring reported by [redacted-email]', batchSize: 2 },
+            metadata: {
+              blockReason: 'fraud ring reported by [redacted-email]',
+              batchSize: 2,
+            },
           })
         )
       )
@@ -164,7 +168,12 @@ describe('POST /admin/api/abuse/bulk-block audit rows', () => {
       success: false,
       error:
         'Confirmed 1000 blocks. Already blocked: 0. Batch outcome unknown; re-check and resubmit the IDs shown.',
-      batchFailure: { code: 'batch_outcome_unknown', committedCount: 1000, batchSize: 2 },
+      batchFailure: {
+        code: 'batch_outcome_unknown',
+        committedCount: 1000,
+        batchSize: 2,
+        unconfirmedClosures: { 'session-ingest': 0, 'event-service': 0 },
+      },
     });
     const audits = await rowsOf(admin.id);
     const successAudits = audits.filter(row => row.outcome === 'success');
@@ -185,6 +194,7 @@ describe('POST /admin/api/abuse/bulk-block audit rows', () => {
       updatedCount: 1,
       alreadyBlockedCount: 1,
       skippedCount: 0,
+      unconfirmedClosures: { 'session-ingest': 0, 'event-service': 0 },
     });
     const concurrent = rows.find(row => row.reason === 'other admin block');
     if (!concurrent) throw new Error('Expected the concurrent block');
@@ -233,7 +243,12 @@ describe('POST /admin/api/abuse/bulk-block audit rows', () => {
       error:
         'Confirmed 0 blocks. Already blocked: 0. Batch outcome unknown; re-check and resubmit the IDs shown.',
       foundIds: [user.id],
-      batchFailure: { code: 'batch_outcome_unknown', committedCount: 0, batchSize: 1 },
+      batchFailure: {
+        code: 'batch_outcome_unknown',
+        committedCount: 0,
+        batchSize: 1,
+        unconfirmedClosures: { 'session-ingest': 0, 'event-service': 0 },
+      },
     });
     expect(await rowsOf(admin.id)).toMatchObject([
       {
@@ -251,6 +266,7 @@ describe('POST /admin/api/abuse/bulk-block audit rows', () => {
       updatedCount: 0,
       alreadyBlockedCount: 1,
       skippedCount: 0,
+      unconfirmedClosures: { 'session-ingest': 0, 'event-service': 0 },
     });
   });
 });

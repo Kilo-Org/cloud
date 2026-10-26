@@ -3,7 +3,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users } from '@kilocode/db/schema';
 import { sql, eq, inArray } from 'drizzle-orm';
 import { isEmailBlacklistedByDomain } from '@kilocode/worker-utils/account-access';
-import { blockUsers, unblockedUserCondition } from '@/lib/user/block';
+import { blockUsersAndCloseSockets, unblockedUserCondition } from '@/lib/user/block';
 
 type UnblockedUser = {
   id: string;
@@ -75,10 +75,12 @@ async function backfillDomainBlockedUsers() {
     try {
       const updatedIds = isDryRun
         ? userIds
-        : await blockUsers({
-            where: inArray(kilocode_users.id, userIds),
-            reason: 'domainblocked',
-          });
+        : (
+            await blockUsersAndCloseSockets({
+              where: inArray(kilocode_users.id, userIds),
+              reason: 'domainblocked',
+            })
+          ).blockedIds;
       blockedCount += updatedIds.length;
       console.log(`Blocked ${blockedCount}/${usersToBlock.length} users`);
     } catch (error) {

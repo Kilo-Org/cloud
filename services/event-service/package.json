@@ -24,6 +24,7 @@
     "@kilocode/db": "workspace:*",
     "@kilocode/event-service": "workspace:*",
     "@kilocode/secrets-client": "workspace:*",
+    "@kilocode/sts-contracts": "workspace:*",
     "@kilocode/worker-utils": "workspace:*",
     "@kilocode/worker-uts-auth": "workspace:*",
     "drizzle-orm": "catalog:",

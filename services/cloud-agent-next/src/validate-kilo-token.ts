@@ -1,3 +1,4 @@
+import { DeviceSessionLookupError } from '@kilocode/worker-utils/device-session-auth';
 import { extractBearerToken } from '@kilocode/worker-utils';
 import { verifyKiloBearerAgainstCurrentPepper } from '@kilocode/worker-utils/kilo-token-auth';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
@@ -24,7 +25,7 @@ export async function validateKiloToken(
       organizationId?: string;
       cloudAgentAuthority?: CloudAgentAuthority;
     }
-  | { success: false; error: string }
+  | { success: false; error: string; unavailable?: true }
 > {
   const { secret, connectionString, workerEnv } = params;
   if (!secret) {
@@ -36,13 +37,36 @@ export async function validateKiloToken(
     return { success: false, error: 'Missing or malformed Authorization header' };
   }
 
-  const auth = await verifyKiloBearerAgainstCurrentPepper({
-    token,
-    nextAuthSecret: secret,
-    connectionString,
-    resourceAudience: { audience: CLOUD_AGENT_NEXT_AUDIENCE, mode: 'allow-legacy' },
-    ...(workerEnv ? { workerEnv } : {}),
-  });
+  let auth;
+  try {
+    auth = await verifyKiloBearerAgainstCurrentPepper({
+      token,
+      nextAuthSecret: secret,
+      connectionString,
+      resourceAudience: { audience: CLOUD_AGENT_NEXT_AUDIENCE, mode: 'allow-legacy' },
+      ...(workerEnv ? { workerEnv } : {}),
+      onRefusal: reason => {
+        if (reason === 'device_session_revoked')
+          console.warn(
+            JSON.stringify({ event: reason, receiver: 'cloud-agent-next', stage: 'legacy_auth' })
+          );
+      },
+    });
+  } catch (error) {
+    if (!(error instanceof DeviceSessionLookupError)) throw error;
+    console.error(
+      JSON.stringify({
+        event: 'device_session_check_failed',
+        receiver: 'cloud-agent-next',
+        stage: 'legacy_auth',
+      })
+    );
+    return {
+      success: false,
+      unavailable: true,
+      error: 'Authentication is temporarily unavailable',
+    };
+  }
 
   if (!auth) {
     return { success: false, error: 'Invalid or expired token' };

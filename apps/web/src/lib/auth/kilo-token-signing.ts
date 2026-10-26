@@ -72,7 +72,12 @@ export const TOKEN_EXPIRY = {
  */
 export async function generateInternalServiceToken(
   userId: string,
-  options?: { expiresIn?: number; audience?: string; organizationId?: string }
+  options?: {
+    expiresIn?: number;
+    audience?: string;
+    organizationId?: string;
+    deviceSessionId?: string;
+  }
 ): Promise<string> {
   const expiresIn = options?.expiresIn ?? ONE_HOUR_IN_SECONDS;
   assertKiloTokenLifetimeWithinCap(expiresIn);
@@ -84,6 +89,7 @@ export async function generateInternalServiceToken(
       kiloUserId: userId,
       version: KILO_TOKEN_VERSION,
       ...(options?.organizationId ? { organizationId: options.organizationId } : {}),
+      ...(options?.deviceSessionId ? { deviceSessionId: options.deviceSessionId } : {}),
     },
     await readNextAuthSecret(),
     {
@@ -105,6 +111,7 @@ export async function generateBoundedInternalServiceToken(
      * records the grant on the ticket so redemption and the open socket recheck its revocation.
      */
     relayGrant?: { sid: string; issuedAt: number; expiresAt: number };
+    deviceSessionId?: string;
   }
 ): Promise<string> {
   if (!boundedInternalServiceAudienceSet.has(options.audience)) {
@@ -127,6 +134,7 @@ export async function generateBoundedInternalServiceToken(
     extra: {
       ...(options.organizationId ? { organizationId: options.organizationId } : {}),
       ...(options.relayGrant ? { relayGrant: options.relayGrant } : {}),
+      ...(options.deviceSessionId ? { deviceSessionId: options.deviceSessionId } : {}),
     },
   });
 
@@ -146,6 +154,7 @@ export async function generateBoundedInternalServiceToken(
         ? undefined
         : options.audience,
     organizationId: options.organizationId,
+    deviceSessionId: options.deviceSessionId,
   });
 }
 

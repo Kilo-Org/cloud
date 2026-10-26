@@ -12,6 +12,7 @@ import { captureException } from '@sentry/nextjs';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { APPLE_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
 import { AppleJwtClientError, verifyAppleJwtWithJwks } from '@/lib/auth/apple-jwks';
+import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
 import {
   credentialRemovalAuthorityEvent,
@@ -176,6 +177,9 @@ async function handleAppleEvent(event: AppleEvent): Promise<UnlinkedAccount[]> {
             return account ? apply(tx, account.id, true) : [];
           });
     logExceptInTest(`Removed apple auth provider for sub=${sub} (${type})`);
+    for (const kiloUserId of unlinkedUserIds) {
+      await scheduleDeviceSessionRealtimeClose({ kiloUserId });
+    }
     return unlinkedAccountsWithEmail(unlinkedUserIds);
   }
   // email-disabled and email-enabled are informational — no action needed

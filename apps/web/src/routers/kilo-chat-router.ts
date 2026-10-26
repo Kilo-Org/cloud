@@ -6,5 +6,7 @@ export const kiloChatRouter = createTRPCRouter({
   // The installed mobile clients take this procedure for their Event ticket. It stays the legacy
   // mint and admits no UTS bearer: a UTS token carries a Chat scope but the legacy mint issues an
   // audience-less, grant-unbound JWT, so a narrowly scoped UTS credential must not reach it.
-  getToken: baseProcedure.query(({ ctx }) => createKiloChatTokenResponse(ctx.user)),
+  getToken: baseProcedure.query(({ ctx }) =>
+    createKiloChatTokenResponse(ctx.user, ctx.deviceSessionId)
+  ),
 });

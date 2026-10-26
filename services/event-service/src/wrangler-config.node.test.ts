@@ -1,3 +1,4 @@
+import { EVENT_SERVICE_PRODUCTION_ORIGIN } from '@kilocode/sts-contracts';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { unstable_readConfig } from 'wrangler';
@@ -14,6 +15,8 @@ describe('event-service wrangler.jsonc', () => {
     expect(production.definedEnvironments).toEqual([]);
     expect(production.vars).toEqual({
       WORKER_ENV: 'production',
+      STS_ENVIRONMENT: 'production',
+      STS_RESOURCE_ORIGIN: EVENT_SERVICE_PRODUCTION_ORIGIN,
     });
     expect(production.services).toEqual([
       {

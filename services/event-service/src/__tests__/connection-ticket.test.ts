@@ -28,7 +28,7 @@ function ticketNamespace(): DurableObjectNamespace<ConnectionTicketDO> {
     .CONNECTION_TICKET_DO;
 }
 
-type StoredTicket = { userId: string; expiresAt: number };
+type StoredTicket = { userId: string; deviceSessionId?: string; expiresAt: number };
 
 /** Stores a ticket the way `/connect-ticket` does and returns its wire form. */
 async function storeTicket(state: StoredTicket): Promise<{
@@ -78,6 +78,29 @@ async function connect(ticket: string): Promise<Response> {
     },
   });
 }
+
+it.each([false, true])('rechecks a device-bound ticket (lookup failure: %s)', async fails => {
+  const log = vi.spyOn(console, fails ? 'error' : 'warn').mockImplementation(() => {});
+  try {
+    if (fails) selectAccountRows.mockRejectedValueOnce(new Error('local fixture failure'));
+    else selectAccountRows.mockResolvedValueOnce([]);
+    const { ticket } = await storeTicket({
+      userId: 'user-1',
+      deviceSessionId: crypto.randomUUID(),
+      expiresAt: Date.now() + 30_000,
+    });
+    expect((await connect(ticket)).status).toBe(fails ? 503 : 401);
+    expect(log).toHaveBeenCalledWith(
+      JSON.stringify({
+        event: fails ? 'device_session_check_failed' : 'device_session_revoked',
+        receiver: 'event-service',
+        stage: 'ticket_redeem',
+      })
+    );
+  } finally {
+    log.mockRestore();
+  }
+});
 
 const readBundle = vi.fn<BundleBinding['getBundle']>(async () => ({
   status: 'ok',

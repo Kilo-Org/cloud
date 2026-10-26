@@ -1,3 +1,4 @@
+import { findActiveDeviceSession } from '@kilocode/worker-utils/device-session-auth';
 import { createMiddleware } from 'hono/factory';
 import { extractBearerToken } from '@kilocode/worker-utils';
 import { internalCredentialAcceptance } from '@kilocode/worker-utils/internal-service-receiver';
@@ -56,6 +57,7 @@ export type TicketSession = { sub: string; sid: string; issuedAt: number; expire
 
 export type KiloJwtAuthVariables = {
   user_id: string;
+  device_session_id?: string;
   deletionAudience?: boolean;
   utsRoute?: SessionIngestUtsRoute;
   userBearer?: 'uts';
@@ -343,6 +345,36 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
       c.set('ticketSession', { ...consumed.session, confirmedAt: check.feedHeadAt });
     }
 
+    if (consumed.deviceSessionId) {
+      let active: boolean;
+      try {
+        active = await findActiveDeviceSession(
+          c.env.HYPERDRIVE.connectionString,
+          consumed.deviceSessionId,
+          consumed.userId
+        );
+      } catch {
+        console.error(
+          JSON.stringify({
+            event: 'device_session_check_failed',
+            receiver: 'session-ingest',
+            stage: 'ticket_redeem',
+          })
+        );
+        return c.json({ success: false, error: 'Service temporarily unavailable' }, 503);
+      }
+      if (!active) {
+        console.warn(
+          JSON.stringify({
+            event: 'device_session_revoked',
+            receiver: 'session-ingest',
+            stage: 'ticket_redeem',
+          })
+        );
+        return c.json({ success: false, error: 'Invalid or expired ticket' }, 401);
+      }
+      c.set('device_session_id', consumed.deviceSessionId);
+    }
     c.set('user_id', consumed.userId);
     if (resolved.subscriptionOnly) c.set('webSubscriptionOnly', true);
     return next();
@@ -522,11 +554,28 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
         nextAuthSecret,
         connectionString: c.env.HYPERDRIVE.connectionString,
         resourceAudience: { audience: SESSION_INGEST_AUDIENCE, mode: 'allow-legacy' },
-        onRefusal: activeRead
-          ? reason => {
-              activeReadRefusal.reason = reason;
-            }
-          : undefined,
+        getActiveDeviceSession: async (...args) => {
+          try {
+            return await findActiveDeviceSession(...args);
+          } catch {
+            console.error(
+              JSON.stringify({
+                event: 'device_session_check_failed',
+                receiver: 'session-ingest',
+                stage: 'legacy_auth',
+              })
+            );
+            throw new Error('Device session check failed');
+          }
+        },
+        onRefusal: reason => {
+          if (activeRead) activeReadRefusal.reason = reason;
+          if (reason === 'device_session_revoked') {
+            console.warn(
+              JSON.stringify({ event: reason, receiver: 'session-ingest', stage: 'legacy_auth' })
+            );
+          }
+        },
       });
     }
   } catch (error) {
@@ -611,6 +660,9 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
     }
   }
   c.set('user_id', auth.userId);
+  if (auth.deviceSessionId !== undefined) {
+    c.set('device_session_id', auth.deviceSessionId);
+  }
   c.set('deletionAudience', deletionAudience);
   // The token is verified here, so its purpose claim is authentic. Only a server-minted
   // internal assertion may use the grandfathered personal rename path after cutover.

@@ -451,6 +451,19 @@ export const STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ = {
   scope: 'session-ingest:security-analysis.result.read',
 } as const;
 
+/** Web alone can close sockets after it commits a device session revocation. */
+export const STS_SESSION_INGEST_DEVICE_SESSIONS_CLOSE = {
+  audience: 'session-ingest',
+  scope: 'session-ingest:device-sessions.close',
+} as const;
+
+/** Web alone can close sockets after it commits a device session revocation. */
+export const STS_EVENT_SERVICE_DEVICE_SESSIONS_CLOSE = {
+  audience: 'event-service',
+  scope: 'event-service:device-sessions.close',
+} as const;
+
+export const EVENT_SERVICE_PRODUCTION_ORIGIN = 'https://events.kiloapps.io';
 export const SESSION_INGEST_PRODUCTION_ORIGIN = 'https://ingest.kilosessions.ai';
 
 /**
@@ -1059,9 +1072,11 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
   [STS_GIT_TOKEN_SERVICE_AUDIENCE]: {
     scopes: Object.values(STS_GIT_TOKEN_SERVICE_ROUTES).map(route => route.scope),
   },
+  'event-service': { scopes: [STS_EVENT_SERVICE_DEVICE_SESSIONS_CLOSE.scope] },
   'session-ingest': {
     scopes: [
       STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE.scope,
+      STS_SESSION_INGEST_DEVICE_SESSIONS_CLOSE.scope,
       STS_SESSION_INGEST_ACCOUNT_ERASURE.scope,
       STS_SESSION_INGEST_ACTIVE_SESSIONS_READ.scope,
       STS_SESSION_INGEST_SESSION_RENAME_NOTIFY.scope,

@@ -1,3 +1,4 @@
+import '@/tests/setup/mock-device-session-realtime';
 import { eq } from 'drizzle-orm';
 import { blacklisted_domains, kilocode_users } from '@kilocode/db';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
@@ -56,7 +57,13 @@ describe('runScheduledBackfills', () => {
     expect(outcomes).toEqual([
       { name: 'normalized_email', status: 'completed', processed: 3, remaining: false },
       { name: 'email_domain', status: 'completed', processed: 3, remaining: false },
-      { name: 'block_blacklisted_domains', status: 'completed', processed: 1, remaining: false },
+      {
+        name: 'block_blacklisted_domains',
+        status: 'completed',
+        processed: 1,
+        remaining: false,
+        unconfirmedClosures: { 'session-ingest': 0, 'event-service': 0 },
+      },
       { name: 'blocked_at', status: 'completed', processed: 1, remaining: false },
       { name: 'blocked_user_pepper', status: 'completed', processed: 1, remaining: false },
       { name: 'safety_identifiers', status: 'completed', processed: 3, remaining: false },

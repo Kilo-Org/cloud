@@ -127,7 +127,10 @@ const SURFACES = [
   {
     entry: 'services/event-service',
     dir: 'services/event-service',
-    evidence: [['services/event-service/src/auth.ts', 'helper-call']],
+    evidence: [
+      ['services/event-service/src/auth.ts', 'helper-call'],
+      ['services/event-service/src/index.ts', 'primitive'],
+    ],
   },
   {
     entry: 'services/notifications',

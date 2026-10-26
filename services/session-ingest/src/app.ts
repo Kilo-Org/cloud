@@ -1,3 +1,9 @@
+import {
+  closeDeviceSessionsBatch,
+  deviceCloseBatchBody,
+} from '@kilocode/worker-utils/device-session-close';
+import { STS_SESSION_INGEST_DEVICE_SESSIONS_CLOSE } from '@kilocode/sts-contracts';
+import { createInternalServiceReceiver } from '@kilocode/worker-utils/internal-service-receiver';
 import { timingSafeEqual } from '@kilocode/encryption';
 import { Hono } from 'hono';
 import { createMiddleware } from 'hono/factory';
@@ -293,6 +299,76 @@ app.get('/session/:shareToken/metadata', async c => {
     200,
     { 'cache-control': 'no-store' }
   );
+});
+
+const deviceSessionCloseRoute = {
+  label: 'device_session_close',
+  scope: STS_SESSION_INGEST_DEVICE_SESSIONS_CLOSE.scope,
+  workloads: ['web'],
+  legacyHeader: 'X-Internal-Secret',
+};
+const deviceSessionCloseReceiver = createInternalServiceReceiver({
+  receiver: 'session-ingest',
+  audience: STS_SESSION_INGEST_DEVICE_SESSIONS_CLOSE.audience,
+  resourcePath: '/internal',
+  routes: [deviceSessionCloseRoute],
+});
+const deviceSessionCloseSchema = z.union([
+  deviceCloseBatchBody,
+  z.object({
+    kiloUserId: z.string().min(1),
+    deviceSessionId: z.uuid().optional(),
+    userIds: z.never().optional(),
+  }),
+]);
+
+app.get(
+  deviceSessionCloseReceiver.metadataPath,
+  c => deviceSessionCloseReceiver.stsProtectedResourceMetadata(c.env) ?? c.notFound()
+);
+
+app.post('/internal/device-session/revoke', async c => {
+  const ctx = requestContext(c);
+  const refusal = await deviceSessionCloseReceiver.admitSts(
+    c.req.raw,
+    c.env,
+    deviceSessionCloseRoute,
+    { waitUntil: promise => ctx?.waitUntil(promise) }
+  );
+  if (refusal) return refusal;
+
+  const parsed = deviceSessionCloseSchema.safeParse(await c.req.json().catch(() => null));
+  if (!parsed.success) {
+    console.warn(
+      JSON.stringify({ event: 'device_session_close_invalid_request', receiver: 'session-ingest' })
+    );
+    return c.json({ error: 'Invalid request' }, 400);
+  }
+
+  if (parsed.data.userIds) {
+    return c.json(
+      await closeDeviceSessionsBatch('session-ingest', parsed.data.userIds, async kiloUserId =>
+        getUserConnectionDO(c.env, { kiloUserId }).closeAllSockets()
+      )
+    );
+  }
+  const { kiloUserId, deviceSessionId } = parsed.data;
+  try {
+    const stub = getUserConnectionDO(c.env, { kiloUserId });
+    if (deviceSessionId) await stub.closeDeviceSockets(deviceSessionId);
+    else await stub.closeAllSockets();
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        event: 'device_session_close_failed',
+        receiver: 'session-ingest',
+        mode: deviceSessionId ? 'device' : 'all',
+        errorClass: error instanceof Error ? error.name : typeof error,
+      })
+    );
+    return c.json({ error: 'Service temporarily unavailable' }, 503);
+  }
+  return c.body(null, 204);
 });
 
 app.post(

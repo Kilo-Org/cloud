@@ -383,3 +383,55 @@ describe('validateKiloToken', () => {
     expect(getWorkerDb).not.toHaveBeenCalled();
   });
 });
+
+it('returns a retryable result and omits SQL parameters from logs on device lookup failure', async () => {
+  const deviceSessionId = crypto.randomUUID();
+  const userId = 'user-1';
+  const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+  getWorkerDb.mockImplementationOnce(() => ({
+    select: () => ({
+      from: () => ({ where: () => ({ limit: async () => [{ api_token_pepper: 'pepper-1' }] }) }),
+    }),
+  }));
+  getWorkerDb.mockImplementationOnce(() => ({
+    select: () => ({
+      from: () => ({
+        where: () => ({
+          limit: async () => {
+            throw new Error(`Failed query: ${deviceSessionId} ${userId}`);
+          },
+        }),
+      }),
+    }),
+  }));
+  try {
+    const { token } = await signKiloToken({
+      userId,
+      pepper: 'pepper-1',
+      secret: TEST_JWT_SECRET,
+      expiresInSeconds: 600,
+      extra: { deviceSessionId },
+    });
+    await expect(
+      validateKiloToken(`Bearer ${token}`, {
+        secret: TEST_JWT_SECRET,
+        connectionString: 'postgres://local',
+      })
+    ).resolves.toEqual({
+      success: false,
+      unavailable: true,
+      error: 'Authentication is temporarily unavailable',
+    });
+    expect(log.mock.calls).toEqual([
+      [
+        JSON.stringify({
+          event: 'device_session_check_failed',
+          receiver: 'cloud-agent-next',
+          stage: 'legacy_auth',
+        }),
+      ],
+    ]);
+  } finally {
+    log.mockRestore();
+  }
+});

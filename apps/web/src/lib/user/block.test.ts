@@ -1,5 +1,6 @@
-import { describe, test, expect } from '@jest/globals';
-import { eq } from 'drizzle-orm';
+import '@/tests/setup/mock-device-session-realtime';
+import { describe, test, expect, beforeEach, jest } from '@jest/globals';
+import { eq, sql } from 'drizzle-orm';
 import {
   app_shell_handoff_tokens,
   kilocode_users,
@@ -13,8 +14,15 @@ import {
 import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { blockUser } from '@/lib/user/block';
+
+import {
+  closeBlockedAccounts,
+  scheduleDeviceSessionRealtimeClose,
+} from '@/lib/auth/device-session-realtime';
+import { blockUser, blockUsersAndCloseSockets } from '@/lib/user/block';
 import { consumeAppShellHandoff, createAppShellHandoff } from '@/lib/app-shell/handoff-token';
+
+const scheduleClose = jest.mocked(scheduleDeviceSessionRealtimeClose);
 
 async function getUser(id: string) {
   return db.query.kilocode_users.findFirst({
@@ -28,7 +36,20 @@ async function getUser(id: string) {
   });
 }
 
+it('does not dispatch a bulk close when the write rolls back', async () => {
+  const close = jest.mocked(closeBlockedAccounts);
+  close.mockClear();
+  await expect(
+    blockUsersAndCloseSockets({ where: sql`1 / 0 = 0`, reason: 'test-block' })
+  ).rejects.toThrow();
+  expect(close).not.toHaveBeenCalled();
+});
+
 describe('blockUser (integration)', () => {
+  beforeEach(() => {
+    scheduleClose.mockClear();
+  });
+
   test('blocks an unblocked user and rotates the api_token_pepper', async () => {
     const actor = await insertTestUser({ is_admin: true });
     const user = await insertTestUser({ api_token_pepper: 'initial-pepper' });
@@ -40,6 +61,8 @@ describe('blockUser (integration)', () => {
     });
 
     expect(didBlock).toBe(true);
+
+    expect(scheduleClose).toHaveBeenCalledWith({ kiloUserId: user.id });
 
     const after = await getUser(user.id);
     expect(after?.blocked_reason).toBe('manual block');
@@ -112,6 +135,8 @@ describe('blockUser (integration)', () => {
       expect(didBlock).toBe(true);
     });
 
+    expect(scheduleClose).not.toHaveBeenCalled();
+
     const after = await getUser(user.id);
     expect(after?.blocked_reason).toBe('tx block');
     expect(after?.api_token_pepper).not.toBe('initial-pepper');
@@ -126,6 +151,8 @@ describe('blockUser (integration)', () => {
         throw new Error('boom');
       })
     ).rejects.toThrow('boom');
+
+    expect(scheduleClose).not.toHaveBeenCalled();
 
     const after = await getUser(user.id);
     expect(after?.blocked_reason).toBeNull();

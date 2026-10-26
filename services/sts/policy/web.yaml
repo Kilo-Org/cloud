@@ -38,7 +38,8 @@ scopes:
 # events; bouncer:signup.decide for signup). Bouncer verifies STS tokens only: its STS_AUTH
 # selector is gone.
 # The web app's calls to the Code Review Worker (code-review: dispatch, status read, cancel, fresh
-# retry), its session access invalidation at Session Ingest (session-ingest), its manual sync and
+# retry), its session access invalidation at Session Ingest, device session close at Session
+# Ingest and Event Service, its manual sync and
 # finding dismissal enqueues at Security Sync (security-sync), its calls to the web-called
 # /internal/* routes of Security Auto Analysis, Model Eval Ingest, Webhook Agent Ingest, Session
 # Sync and the Notifications Worker (one internal.call scope each), its Auto Routing admin reads
@@ -119,6 +120,7 @@ environmentGrants:
       - code-review
       - user-data-export
       - session-ingest
+      - event-service
       - security-sync
       - security-auto-analysis
       - model-eval-ingest
@@ -146,6 +148,8 @@ environmentGrants:
       - user-data-export:internal.dispatch
       - user-data-export:internal.download
       - session-ingest:session-access.invalidate
+      - session-ingest:device-sessions.close
+      - event-service:device-sessions.close
       - session-ingest:account-erasure.delete-leaf
       - session-ingest:active-sessions.read
       - session-ingest:session-rename.notify

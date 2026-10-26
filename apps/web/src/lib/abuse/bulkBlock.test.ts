@@ -1,3 +1,5 @@
+import '@/tests/setup/mock-device-session-realtime';
+import { closeBlockedAccounts } from '@/lib/auth/device-session-realtime';
 import { describe, test, expect } from '@jest/globals';
 import { bulkBlockUsers, unblockBulkBlockedUsers } from '@/lib/abuse/bulkBlock';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -67,6 +69,10 @@ describe('bulkBlockUsers (integration)', () => {
     const beforeBlock = Date.now();
     const resB = await bulkBlockUsers([...ids, ...emails], reasonB, admin.id);
     expect(resB.success).toBe(true);
+    expect(closeBlockedAccounts).toHaveBeenLastCalledWith(
+      expect.arrayContaining([uById1.id, uById2.id, uByEmail1.id, uByEmail2.id]),
+      undefined
+    );
     if (resB.success) {
       expect(resB.updatedCount).toBe(4);
     }
@@ -128,6 +134,7 @@ describe('bulkBlockUsers (integration)', () => {
       updatedCount: 1,
       alreadyBlockedCount: 2,
       skippedCount: 0,
+      unconfirmedClosures: { 'session-ingest': 0, 'event-service': 0 },
     });
     expect(
       await db.query.kilocode_users.findFirst({ where: eq(kilocode_users.id, alreadyBlocked.id) })
@@ -151,7 +158,7 @@ describe('bulkBlockUsers (integration)', () => {
 
   test('commits and reports batches of up to 1,000 while preserving one unblock group', async () => {
     const admin = await insertTestUser({ is_admin: true });
-    const ids = Array.from({ length: 1001 }, () => crypto.randomUUID());
+    const ids = Array.from({ length: 2000 }, () => crypto.randomUUID());
     await db.insert(kilocode_users).values(
       ids.map(id => ({
         id,
@@ -166,6 +173,10 @@ describe('bulkBlockUsers (integration)', () => {
     const reportedIds: string[] = [];
     const batchSizes: number[] = [];
 
+    jest
+      .mocked(closeBlockedAccounts)
+      .mockResolvedValueOnce({ 'session-ingest': 3, 'event-service': 2 })
+      .mockResolvedValueOnce({ 'session-ingest': 4, 'event-service': 9 });
     const result = await bulkBlockUsers(ids, reason, admin.id, async blockedIds => {
       batchSizes.push(blockedIds.length);
       reportedIds.push(...blockedIds);
@@ -179,13 +190,14 @@ describe('bulkBlockUsers (integration)', () => {
 
     expect(result).toEqual({
       success: true,
-      updatedCount: 1001,
+      updatedCount: 2000,
       alreadyBlockedCount: 0,
       skippedCount: 0,
+      unconfirmedClosures: { 'session-ingest': 7, 'event-service': 11 },
     });
     expect({ batchSizes, committedCounts }).toEqual({
-      batchSizes: [1000, 1],
-      committedCounts: [1000, 1001],
+      batchSizes: [1000, 1000],
+      committedCounts: [1000, 2000],
     });
     expect(reportedIds.sort()).toEqual(ids.sort());
     const timestamps = await db
@@ -196,7 +208,7 @@ describe('bulkBlockUsers (integration)', () => {
     const [{ blockedAt }] = timestamps;
     if (!blockedAt) throw new Error('Expected a shared block timestamp');
     const unblocked = await unblockBulkBlockedUsers(reason, blockedAt.slice(0, 10), admin.id);
-    expect(unblocked.updatedCount).toBe(1001);
+    expect(unblocked.updatedCount).toBe(2000);
   });
 
   test('unblocks a grouped bulk block by reason, date, and admin only', async () => {

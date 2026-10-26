@@ -5,6 +5,7 @@ import type { AuthProviderId } from '@kilocode/db/schema-types';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import { newPepperRotation } from '@kilocode/web-shared/lib/auth/pepper-rotation';
+import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { getPostgresErrorCode } from '@/lib/db-errors';
 import { deleteUserPasskeys, revokeUserSessions } from '@/lib/user/session-revocation';
 import {
@@ -144,6 +145,8 @@ export async function resetAccountToMagicLink(
   for (const sessionId of outcome.revokedSessionIds) {
     invalidateDeviceSession(sessionId);
   }
+
+  await scheduleDeviceSessionRealtimeClose({ kiloUserId });
 
   return {
     removedProviders: outcome.removedProviders,

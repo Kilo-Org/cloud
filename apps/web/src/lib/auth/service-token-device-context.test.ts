@@ -4,6 +4,7 @@ jest.mock('next/headers', () => ({ headers: () => mockHeaders(), cookies: jest.f
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { device_sessions } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
+import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { scopedWebSessionCookie } from '@kilocode/web-shared/tests/helpers/scoped-web-session.helper';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
@@ -58,6 +59,8 @@ describe.each([
       .update(device_sessions)
       .set({ revoked_at: new Date().toISOString() })
       .where(eq(device_sessions.id, session.id));
+    // Revocation from this instance drops its cached answer immediately.
+    invalidateDeviceSession(session.id);
     mockHeaders.mockResolvedValue(new Headers({ Authorization: `Bearer ${body.token}` }));
     const retry = await mintToken();
     expect(retry.status).toBe(401);

@@ -2162,6 +2162,8 @@ api.get('/user/cli', async c => {
   const connectionId = c.req.query('connectionId');
   if (connectionId !== undefined) url.searchParams.set('connectionId', connectionId);
   url.searchParams.set('kiloUserId', kiloUserId);
+  const deviceSessionId = c.get('device_session_id');
+  if (deviceSessionId) url.searchParams.set('deviceSessionId', deviceSessionId);
   const headers = new Headers({ Upgrade: 'websocket' });
   const grant = c.get('cliRelayGrant');
   if (grant) headers.set(CLI_RELAY_GRANT_HEADER, JSON.stringify(grant));
@@ -2182,6 +2184,8 @@ api.get('/user/web', async c => {
   // The DO can't recover the user from its idFromName-derived id; the web
   // attachment needs it for command/subscribe access rechecks.
   wsUrl.searchParams.set('kiloUserId', kiloUserId);
+  const deviceSessionId = c.get('device_session_id');
+  if (deviceSessionId) wsUrl.searchParams.set('deviceSessionId', deviceSessionId);
   // Set only from the consumed ticket; the DO request carries no client query.
   if (c.get('webSubscriptionOnly') === true) wsUrl.searchParams.set('subscriptionOnly', 'true');
   // The grant a UTS-minted ticket names, already re-checked against the live feed at
@@ -2255,6 +2259,9 @@ async function mintWebTicket(c: Context<ApiContext>, subscriptionOnly: boolean) 
             {
               tenant: 'account',
               userId: kiloUserId,
+              ...(c.get('device_session_id')
+                ? { deviceSessionId: c.get('device_session_id') }
+                : {}),
               expiresAt,
               secret,
               ...(utsSession

@@ -1,3 +1,6 @@
+import '@/tests/setup/mock-device-session-realtime';
+import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
+
 import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -155,6 +158,9 @@ describe('device-sessions', () => {
       expect(live).toHaveLength(MAX_LIVE_APP_SESSIONS);
 
       const oldest = rows.find(row => row.id === oldestSessionId);
+      expect(scheduleDeviceSessionRealtimeClose).toHaveBeenLastCalledWith([
+        { kiloUserId: testUserId, deviceSessionId: oldestSessionId },
+      ]);
       expect(oldest?.revoked_reason).toBe('session_limit');
       expect(oldest?.revoked_at).not.toBeNull();
       expect(live.map(row => row.id)).toContain(sessionIds[sessionIds.length - 1]);

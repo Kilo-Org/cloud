@@ -1,3 +1,4 @@
+import { DeviceSessionLookupError } from '@kilocode/worker-utils/device-session-auth';
 import type { Context, Next } from 'hono';
 import { createMiddleware } from 'hono/factory';
 import {
@@ -225,8 +226,27 @@ async function legacyAuth(c: AuthCtx, next: Next, route: GuardRoute, token: stri
       workerEnv: c.env.WORKER_ENV,
       connectionString: c.env.HYPERDRIVE.connectionString,
       resourceAudience: { audience: NOTIFICATIONS_AUDIENCE, mode: 'allow-legacy' },
+      onRefusal: reason => {
+        if (reason === 'device_session_revoked')
+          console.warn(
+            JSON.stringify({ event: reason, receiver: 'notifications', stage: 'legacy_auth' })
+          );
+      },
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof DeviceSessionLookupError) {
+      console.error(
+        JSON.stringify({
+          event: 'device_session_check_failed',
+          receiver: 'notifications',
+          stage: 'legacy_auth',
+        })
+      );
+      return c.json({ error: 'Authentication is temporarily unavailable' }, 503, {
+        'Retry-After': '5',
+        'Cache-Control': 'no-store',
+      });
+    }
     logCredentialRefused({ ...labels, reason: 'verify_failed' });
     return c.json({ error: 'Unauthorized' }, 401);
   }

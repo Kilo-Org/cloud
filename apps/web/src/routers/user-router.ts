@@ -115,6 +115,7 @@ import { eq, and, isNull, inArray, or, sql, gte, gt, desc, isNotNull, ne } from 
 import crypto from 'crypto';
 import { checkDiscordGuildMembership } from '@/lib/integrations/discord-guild-membership';
 import { AuthProviderIdSchema, isAccountLinkingProvider } from '@/lib/auth/provider-metadata';
+import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { classifyDeviceSessionClient } from '@/lib/auth/device-session-client';
 import { AUTOCOMPLETE_MODEL } from '@kilocode/web-shared/lib/constants';
 import {
@@ -245,6 +246,8 @@ async function revokeOwnedDeviceSession(
     )
     .returning({ userAgent: device_sessions.user_agent });
   invalidateDeviceSession(sessionId);
+  if (revoked)
+    await scheduleDeviceSessionRealtimeClose({ kiloUserId: userId, deviceSessionId: sessionId });
   return revoked ?? null;
 }
 
@@ -1463,6 +1466,7 @@ export const userRouter = createTRPCRouter({
       for (const sessionId of revokedSessionIds) {
         invalidateDeviceSession(sessionId);
       }
+      await scheduleDeviceSessionRealtimeClose({ kiloUserId: ctx.user.id });
       attempt.metadata = { revokedDeviceSessionCount: revokedSessionIds.length };
     });
 

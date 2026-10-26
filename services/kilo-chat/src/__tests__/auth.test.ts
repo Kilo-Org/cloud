@@ -34,7 +34,11 @@ type MockEnv = {
 };
 
 const TEST_JWT_SECRET = 'test-secret-that-is-long-enough-for-hs256';
-const dbState = vi.hoisted(() => ({ lookupCount: 0, fails: false }));
+const dbState = vi.hoisted(() => ({
+  lookupCount: 0,
+  fails: false,
+  device: 'active' as 'active' | 'revoked' | 'offline',
+}));
 const userRow = vi.hoisted(() => ({
   pepper: 'pepper-current' as string | null,
   blockedReason: null as string | null,
@@ -43,11 +47,14 @@ const userRow = vi.hoisted(() => ({
 
 vi.mock('@kilocode/db/client', () => ({
   getWorkerDb: vi.fn(() => ({
-    select: () => ({
+    select: (fields: Record<string, unknown> = {}) => ({
       from: () => ({
         where: () => ({
           limit: async () => {
             dbState.lookupCount++;
+            if ('id' in fields && dbState.device === 'offline')
+              throw new Error('Query params: synthetic-private-value');
+            if ('id' in fields && dbState.device === 'revoked') return [];
             if (dbState.fails) throw new Error('connection refused');
             if (!userRow.exists) return [];
             return [{ api_token_pepper: userRow.pepper, blocked_reason: userRow.blockedReason }];
@@ -141,8 +148,29 @@ describe('authMiddleware', () => {
     vi.mocked(getWorkerDb).mockClear();
     dbState.lookupCount = 0;
     dbState.fails = false;
+    dbState.device = 'active';
     userRow.pepper = 'pepper-current';
     userRow.blockedReason = null;
+  });
+
+  it.each([
+    ['offline', 503, 'device_session_check_failed'],
+    ['revoked', 401, 'device_session_revoked'],
+  ] as const)('refuses a device lookup that is %s', async (device, status, event) => {
+    dbState.device = device;
+    const log = vi.spyOn(console, status === 503 ? 'error' : 'warn').mockImplementation(() => {});
+    try {
+      const token = await signToken({ extra: { deviceSessionId: crypto.randomUUID() } });
+      const { response } = await request(token);
+      expect(response.status).toBe(status);
+      if (status === 503) expect(response.headers.get('Retry-After')).toBe('5');
+      expect(log).toHaveBeenCalledWith(
+        JSON.stringify({ event, receiver: 'kilo-chat', stage: 'legacy_auth' })
+      );
+      expect(JSON.stringify(log.mock.calls)).not.toContain('synthetic-private-value');
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it('returns 401 with no authorization header', async () => {
@@ -166,7 +194,7 @@ describe('authMiddleware', () => {
           extra: {
             tokenSource: 'kilo-chat',
             botId: 'bot-123',
-            deviceSessionId: 'device-123',
+            deviceSessionId: '11111111-1111-4111-8111-111111111111',
           },
         }),
     ],

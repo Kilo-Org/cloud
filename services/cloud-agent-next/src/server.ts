@@ -967,7 +967,7 @@ async function routeAuthenticatedKiloFacade(c: Context<HonoContext>): Promise<Re
     connectionString: c.env.HYPERDRIVE.connectionString,
   });
   if (!authResult.success) {
-    return c.text(authResult.error, 401);
+    return c.text(authResult.error, authResult.unavailable ? 503 : 401);
   }
   if (authResult.cloudAgentAuthority)
     return c.text('Cloud Agent authority only permits preparation', 403);

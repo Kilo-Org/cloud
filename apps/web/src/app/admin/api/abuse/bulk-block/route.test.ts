@@ -38,11 +38,12 @@ describe('POST /admin/api/abuse/bulk-block request body', () => {
       updatedCount: 0,
       alreadyBlockedCount: 0,
       skippedCount: 0,
+      unconfirmedClosures: { 'session-ingest': 0, 'event-service': 0 },
     });
     const request = new NextRequest('http://localhost:3000/admin/api/abuse/bulk-block', {
       method: 'POST',
       body: JSON.stringify({
-        kilo_user_emails_or_ids: Array.from({ length: 3000 }, (_, index) => `user-${index}`),
+        kilo_user_emails_or_ids: Array.from({ length: 2001 }, (_, index) => `user-${index}`),
         block_reason: 'test reason',
       }),
       headers: { 'Content-Type': 'application/json' },

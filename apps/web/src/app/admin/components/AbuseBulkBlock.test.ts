@@ -137,6 +137,7 @@ it('resubmits only unconfirmed IDs and shows the already-blocked count', async (
       code: 'batch_outcome_unknown',
       committedCount: 1000,
       batchSize: 1000,
+      unconfirmedClosures: { 'session-ingest': 0, 'event-service': 0 },
     },
   } satisfies BulkBlockResponse;
   mockAdminFetch

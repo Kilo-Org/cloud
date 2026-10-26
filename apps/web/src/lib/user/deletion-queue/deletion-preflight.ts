@@ -1,3 +1,4 @@
+import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { kilocode_users, user_deletion_requests, type User } from '@kilocode/db/schema';
 import { UserDeletionRequestStatus } from '@kilocode/db/schema-types';
@@ -63,6 +64,7 @@ export async function runDeletionPreflight(requestId: string): Promise<Preflight
     resolvedTicketEmail = resolved.email;
   }
 
+  let accessDisabledUserId: string | undefined;
   const result = await withWebAuthorityWriter<PreflightResult | { kind: 'hold'; subject: string }>(
     async tx => {
       const [request] = await tx
@@ -100,10 +102,15 @@ export async function runDeletionPreflight(requestId: string): Promise<Preflight
         return { kind: 'hold', subject: outcome.adoptedUserId } as const;
       }
       const persisted = await persistPreflightOutcomeTx(tx, fresh, outcome);
+      if (persisted.kind === 'applied') accessDisabledUserId = persisted.accessDisabledUserId;
       return toPreflightResult(persisted.kind === 'skipped' ? persisted : outcome);
     }
   );
-  if (result.kind !== 'hold') return result;
+  if (result.kind !== 'hold') {
+    if (accessDisabledUserId)
+      await scheduleDeviceSessionRealtimeClose({ kiloUserId: accessDisabledUserId });
+    return result;
+  }
 
   const { subject } = result;
   const nowIso = new Date().toISOString();
@@ -123,7 +130,7 @@ export async function runDeletionPreflight(requestId: string): Promise<Preflight
     };
   };
   try {
-    return (
+    const heldResult =
       (await runHeldWebAuthorityMutation({
         subject,
         async plan(tx) {
@@ -143,14 +150,17 @@ export async function runDeletionPreflight(requestId: string): Promise<Preflight
         async apply(tx) {
           const current = await load(tx);
           if (!current) throw new WebAuthorityHoldUnavailable();
-          await persistPreflightOutcomeTx(tx, current.request, current.outcome, {
+          const persisted = await persistPreflightOutcomeTx(tx, current.request, current.outcome, {
             subject,
             nowIso,
           });
+          if (persisted.kind === 'applied') accessDisabledUserId = persisted.accessDisabledUserId;
           return { value: toPreflightResult(current.outcome), effects: current.effects };
         },
-      })) ?? { kind: 'skipped', reason: 'retryable' }
-    );
+      })) ?? ({ kind: 'skipped', reason: 'retryable' } as const);
+    if (accessDisabledUserId)
+      await scheduleDeviceSessionRealtimeClose({ kiloUserId: accessDisabledUserId });
+    return heldResult;
   } catch (error) {
     if (!(error instanceof WebAuthorityHoldUnavailable)) throw error;
     return { kind: 'skipped', reason: 'retryable' };

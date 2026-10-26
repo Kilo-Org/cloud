@@ -123,7 +123,11 @@ describe('authMiddleware', () => {
       },
     });
     expect(handler).not.toHaveBeenCalled();
-    expect(logger.withFields).toHaveBeenCalledWith({ error: 'pepper query failed' });
+    expect(logger.withFields).toHaveBeenCalledWith({ errorClass: 'Error' });
+    expect(logger.error).toHaveBeenCalledWith('Authentication check unavailable');
+    expect(JSON.stringify(vi.mocked(logger.withFields).mock.calls)).not.toContain(
+      'pepper query failed'
+    );
     expect(JSON.stringify(vi.mocked(logger.withFields).mock.calls)).not.toContain(
       'secret-token-value'
     );

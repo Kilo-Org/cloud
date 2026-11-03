@@ -1302,9 +1302,6 @@ importers:
       '@trpc/tanstack-react-query':
         specifier: 'catalog:'
         version: 11.19.0(@tanstack/react-query@5.104.3(react@19.2.6))(@trpc/client@11.19.0(@trpc/server@11.19.0(typescript@7.0.2))(typescript@7.0.2))(@trpc/server@11.19.0(typescript@7.0.2))(react@19.2.6)(typescript@7.0.2)
-      '@typesafe-ai/sdk':
-        specifier: 0.6.0
-        version: 0.6.0
       '@upstash/redis':
         specifier: 1.38.0
         version: 1.38.0

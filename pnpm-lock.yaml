@@ -1383,9 +1383,6 @@ importers:
       fflate:
         specifier: 0.8.3
         version: 0.8.3
-      form-data:
-        specifier: 4.0.6
-        version: 4.0.6
       ghostty-web:
         specifier: 0.4.0-next.21.g640db46
         version: 0.4.0-next.21.g640db46

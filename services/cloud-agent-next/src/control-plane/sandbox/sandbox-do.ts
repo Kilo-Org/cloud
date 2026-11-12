@@ -9,6 +9,8 @@ import {
   parseRuntimeHarness,
   REVIEW_PUBLICATION_HEADER,
   REVIEW_PUBLICATION_VERSION,
+  PR_MAINTENANCE_HEADER,
+  PR_MAINTENANCE_VERSION,
   RUNTIME_HARNESS_HEADER,
   RUNTIME_HARNESSES,
   RUNTIME_INSTRUCTIONS_HEADER,
@@ -607,6 +609,7 @@ const wrapperSocketAttachmentSchema = z.object({
   workspaceConfiguration: z.literal(true).optional(),
   runtimeInstructions: z.literal(true).optional(),
   runtimeWebSearch: z.literal(true).optional(),
+  prMaintenance: z.literal(true).optional(),
   runtimeCapability: z.literal('worktree').optional(),
   runtimeHarness: z.enum(RUNTIME_HARNESSES).optional(),
   /** The wrapper advertised review-publication target support on the upgrade. */
@@ -632,6 +635,7 @@ async function readStoredOwner(storage: DurableObjectStorage): Promise<string | 
 type PrepareFrameMaterializationStage =
   | 'wrapper_redaction_unsupported'
   | 'wrapper_skills_sh_unsupported'
+  | 'wrapper_maintenance_unsupported'
   | 'frame_materialization_failed';
 
 class PrepareFrameMaterializationError extends Error {
@@ -3277,6 +3281,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
         ...(request.headers.get(REVIEW_PUBLICATION_HEADER) === REVIEW_PUBLICATION_VERSION
           ? { reviewPublication: true as const }
           : {}),
+        ...(request.headers.get(PR_MAINTENANCE_HEADER) === PR_MAINTENANCE_VERSION
+          ? { prMaintenance: true as const }
+          : {}),
         ...runtimeHarnessField(parseRuntimeHarness(request.headers.get(RUNTIME_HARNESS_HEADER))),
         ...(observedRuntime.kiloCliVersion === null
           ? {}
@@ -4279,6 +4286,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       ...(spec.branchMode === undefined ? {} : { branchMode: spec.branchMode }),
       ...(spec.baseBranch === undefined ? {} : { baseBranch: spec.baseBranch }),
       ...(spec.baseSha === undefined ? {} : { baseSha: spec.baseSha }),
+      ...(spec.maintenance === undefined ? {} : { maintenance: spec.maintenance }),
       ...(spec.worktreeRecovery === undefined ? {} : { worktreeRecovery: spec.worktreeRecovery }),
       ...projectRuntimeProfileFields(spec),
       ...(spec.permission === undefined ? {} : { permission: spec.permission }),
@@ -5329,6 +5337,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
       throw new PrepareFrameMaterializationError('wrapper_skills_sh_unsupported');
     }
     const attachment = this.readAttachment(socket);
+    // Maintenance rules cannot be stripped, so a wrapper that would drop the field fails the attempt.
+    if (route.spec.maintenance !== undefined && attachment?.prMaintenance !== true) {
+      throw new PrepareFrameMaterializationError('wrapper_maintenance_unsupported');
+    }
     const snapshotFrame = workspaceSnapshotFrame(this.db, route, attachment);
     const wireSpec: ControlPlaneRouteSpec = {
       ...runtimeSpecForContract(
@@ -8181,6 +8193,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       ...(attachment?.runtimeInstructions ? { runtimeInstructions: true } : {}),
       ...(attachment?.runtimeWebSearch ? { runtimeWebSearch: true } : {}),
       ...(attachment?.reviewPublication ? { reviewPublication: true } : {}),
+      ...(attachment?.prMaintenance ? { prMaintenance: true } : {}),
       ...runtimeHarnessField(attachment?.runtimeHarness),
     });
     logControlDiagnostic('workspace_snapshot_capability', {

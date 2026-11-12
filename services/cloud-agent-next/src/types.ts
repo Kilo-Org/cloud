@@ -503,6 +503,7 @@ export type GitTokenService = {
 };
 
 export type Env = {
+  PR_MAINTENANCE_QUEUE?: Cloudflare.Env['PR_MAINTENANCE_QUEUE'];
   AI?: Ai;
   /**
    * Deployment environment for runtime-token admission checks; the web app

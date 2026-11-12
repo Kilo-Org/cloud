@@ -1,4 +1,6 @@
 import {
+  PR_MAINTENANCE_HEADER,
+  PR_MAINTENANCE_VERSION,
   RUNTIME_HARNESS_HEADER,
   RUNTIME_INSTRUCTIONS_HEADER,
   RUNTIME_INSTRUCTIONS_VERSION,
@@ -32,6 +34,7 @@ export type FakeWrapperConnectInput = {
   runtimeWebSearch?: boolean;
   /** Advertise review-publication target support on the upgrade. */
   reviewPublication?: boolean;
+  prMaintenance?: boolean;
   /** Raw `x-kilo-runtime-harness` value, so a test can also send an unknown one. */
   runtimeHarness?: string;
   kiloCliVersion?: string;
@@ -121,6 +124,7 @@ export class FakeWrapper {
         ...(input.reviewPublication
           ? { [REVIEW_PUBLICATION_HEADER]: REVIEW_PUBLICATION_VERSION }
           : {}),
+        ...(input.prMaintenance ? { [PR_MAINTENANCE_HEADER]: PR_MAINTENANCE_VERSION } : {}),
         ...(input.runtimeHarness === undefined
           ? {}
           : { [RUNTIME_HARNESS_HEADER]: input.runtimeHarness }),

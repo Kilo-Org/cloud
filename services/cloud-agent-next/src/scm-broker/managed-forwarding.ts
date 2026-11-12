@@ -7,6 +7,7 @@ import {
   consumeBoundedRequestBodyBytes,
   readBoundedRequestBodyBytes,
 } from '../bounded-request-body.js';
+import { logGitHubAgentApiRequest } from './github-agent-api-telemetry.js';
 import {
   GITHUB_RATE_LIMIT_MAX_RETRY_ATTEMPTS,
   GITHUB_RATE_LIMIT_MAX_RETRY_TOTAL_WAIT_MS,
@@ -259,6 +260,7 @@ async function handleManagedGitHubOutbound(
     return new Response('GitHub authorization unavailable', { status: 502 });
   }
 
+  logGitHubAgentApiRequest(request, result, response);
   if (response.status === 403 || response.status === 429) {
     let rateLimitDiagnostic;
     try {

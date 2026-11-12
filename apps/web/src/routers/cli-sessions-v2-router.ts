@@ -31,6 +31,7 @@ import {
   cli_session_retirements,
   cli_sessions_v2,
   cloud_agent_session_runs,
+  cloud_agent_pr_maintenance_attempts,
   cloud_agent_user_settings,
   cloud_agent_workspace_folders,
   cloud_agent_worktrees,
@@ -386,6 +387,14 @@ const commonSessionFields = {
   parent_session_id: cli_sessions_v2.parent_session_id,
   organization_id: cli_sessions_v2.organization_id,
   created_on_platform: cli_sessions_v2.created_on_platform,
+  chat_kind: cli_sessions_v2.chat_kind,
+  maintenance_watch_id: cli_sessions_v2.maintenance_watch_id,
+  maintenance_attempt_id: cli_sessions_v2.maintenance_attempt_id,
+  is_maintenance_pinned: sql<boolean>`${cli_sessions_v2.chat_kind} = 'maintenance' AND EXISTS (
+    SELECT 1 FROM ${cloud_agent_pr_maintenance_attempts}
+    WHERE ${cloud_agent_pr_maintenance_attempts.id} = ${cli_sessions_v2.maintenance_attempt_id}
+      AND ${cloud_agent_pr_maintenance_attempts.status} IN ('creating', 'running', 'needs_input')
+  )`,
   git_url: cli_sessions_v2.git_url,
   git_branch: cli_sessions_v2.git_branch,
   status: cli_sessions_v2.status,
@@ -524,14 +533,22 @@ type WorktreeDetail = {
     sessionStatus: string | null;
     sessionStatusUpdatedAt: string | null;
     updatedAt: string;
+    chat_kind: CliSessionV2['chat_kind'];
+    maintenance_watch_id: string | null;
+    maintenance_attempt_id: string | null;
+    is_maintenance_pinned: boolean;
   })[];
   prSession:
     | (Pick<
         CliSessionV2,
-        | Exclude<keyof typeof commonSessionFields, keyof LatestRunOutcome>
+        | Exclude<
+            keyof typeof commonSessionFields,
+            keyof LatestRunOutcome | 'is_maintenance_pinned'
+          >
         | 'total_cost_microdollars'
       > &
         LatestRunOutcome & {
+          is_maintenance_pinned: boolean;
           associatedPr: z.infer<typeof associatedPrSchema> | null;
         })
     | null;
@@ -1026,6 +1043,10 @@ export const cliSessionsV2Router = createTRPCRouter({
             'sessionId', ${cli_sessions_v2.session_id},
             'sessionStatus', ${cli_sessions_v2.status},
             'sessionStatusUpdatedAt', ${cli_sessions_v2.status_updated_at},
+            'chat_kind', ${cli_sessions_v2.chat_kind},
+            'maintenance_watch_id', ${cli_sessions_v2.maintenance_watch_id},
+            'maintenance_attempt_id', ${cli_sessions_v2.maintenance_attempt_id},
+            'is_maintenance_pinned', ${commonSessionFields.is_maintenance_pinned},
             'latest_run_status', ${latestRunFields.latest_run_status},
             'latest_run_failure_kind', ${latestRunFields.latest_run_failure_kind},
             'latest_run_terminal_at', ${latestRunFields.latest_run_terminal_at},
@@ -2061,7 +2082,11 @@ export const cliSessionsV2Router = createTRPCRouter({
       message: 'Session details took too long to load. Try again.',
       read: () =>
         db
-          .select({ ...getTableColumns(cli_sessions_v2), ...latestRunFields })
+          .select({
+            ...getTableColumns(cli_sessions_v2),
+            ...latestRunFields,
+            is_maintenance_pinned: commonSessionFields.is_maintenance_pinned,
+          })
           .from(cli_sessions_v2)
           .where(eq(cli_sessions_v2.session_id, session_id)),
     });
@@ -2323,6 +2348,10 @@ export const cliSessionsV2Router = createTRPCRouter({
         git_url: z.string().nullable(),
         git_branch: z.string().nullable(),
         created_on_platform: z.string(),
+        chat_kind: z.enum(['user', 'maintenance']),
+        maintenance_watch_id: z.string().nullable(),
+        maintenance_attempt_id: z.string().nullable(),
+        is_maintenance_pinned: z.boolean(),
         created_at: z.coerce.date(),
         updated_at: z.coerce.date(),
         version: z.number(),
@@ -2350,6 +2379,7 @@ export const cliSessionsV2Router = createTRPCRouter({
         .select({
           session: cli_sessions_v2,
           ...latestRunFields,
+          is_maintenance_pinned: commonSessionFields.is_maintenance_pinned,
           pr_url: sessionAssociatedPr.pr_url,
           pr_number: sessionAssociatedPr.pr_number,
           pr_state: sessionAssociatedPr.pr_state,
@@ -2463,6 +2493,10 @@ export const cliSessionsV2Router = createTRPCRouter({
         git_url: session.git_url ?? null,
         git_branch: session.git_branch ?? runtimeState?.branchName ?? null,
         created_on_platform: session.created_on_platform,
+        chat_kind: session.chat_kind,
+        maintenance_watch_id: session.maintenance_watch_id,
+        maintenance_attempt_id: session.maintenance_attempt_id,
+        is_maintenance_pinned: row.is_maintenance_pinned,
         created_at: session.created_at,
         updated_at: session.updated_at,
         version: session.version,

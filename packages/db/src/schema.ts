@@ -41,6 +41,7 @@ import * as z from 'zod';
 import type { SessionLiveSummary } from '@kilocode/session-ingest-contracts';
 import type {
   CloudAgentChatKind,
+  PullRequestAutoFixSettings,
   WatchPrAttemptStatus,
   WatchPrEvidence,
   WatchPrExecutionStatus,
@@ -10303,6 +10304,7 @@ export const cloud_agent_user_settings = pgTable(
     model_context_limits: jsonb().$type<CloudAgentModelContextLimits>().notNull().default({}),
     web_search_enabled: boolean().notNull().default(true),
     web_search_provider: text(),
+    pull_request_auto_fix: jsonb().$type<PullRequestAutoFixSettings>(),
     created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
     updated_at: timestamp({ withTimezone: true, mode: 'string' })
       .defaultNow()

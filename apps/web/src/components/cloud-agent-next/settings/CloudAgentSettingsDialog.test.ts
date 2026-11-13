@@ -111,6 +111,9 @@ jest.mock('./WebSearchSection', () => ({
 jest.mock('./VercelComputeSettings', () => ({
   VercelComputeSettings: () => createElement('div', { 'data-section': 'vercel-compute' }),
 }));
+jest.mock('./PullRequestAutoFixSection', () => ({
+  PullRequestAutoFixSection: () => createElement('div', null, 'Personal auto-fix settings'),
+}));
 
 jest.mock('@/components/ui/dialog', () => {
   const stub =

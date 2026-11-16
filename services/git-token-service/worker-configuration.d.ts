@@ -36,6 +36,7 @@ interface __BaseEnv_GitTokenServiceBindings {
 	STS_RESOURCE_ORIGIN?: "https://git-token-service.kilosessions.ai";
 	STS?: Service /* entrypoint SecretsBroker from sts */;
 	UTS_FEED?: Service /* entrypoint FeedReader from uts-feed */;
+	REPOSITORY_POLICY: Service /* entrypoint RepositoryPolicyReader from cloud-agent-next-dev */ | Service /* entrypoint RepositoryPolicyReader from cloud-agent-next */;
 }
 declare namespace Cloudflare {
 	interface GlobalProps {
@@ -72,6 +73,7 @@ declare namespace Cloudflare {
 		BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID: string;
 		BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY: string;
 		BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: string;
+		REPOSITORY_POLICY: Service /* entrypoint RepositoryPolicyReader from cloud-agent-next-dev */;
 	}
 	interface Env extends __BaseEnv_GitTokenServiceBindings {}
 }

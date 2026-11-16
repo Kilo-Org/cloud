@@ -1,3 +1,4 @@
+import { GITHUB_WORKSPACE_CAPABILITY_PREFIX } from '@kilocode/worker-utils/scm-capability-contract';
 import type { SessionCredentialGrant } from '../sandbox-control/session-credentials.js';
 import { parseControlPlaneCredential } from '../sandbox-control/managed-credential.js';
 import {
@@ -176,8 +177,16 @@ export async function admitScopedScmRequest<
         ok: true,
         authority: {
           type: 'unmanaged',
-          ...(grants.some(grant =>
-            grantScmEntries(grant).some(entry => entry.scm.githubTaskGrant !== undefined)
+          ...(grants.some(
+            grant =>
+              ('githubTaskRef' in grant && grant.githubTaskRef !== undefined) ||
+              grantScmEntries(grant).some(
+                entry =>
+                  entry.scm.githubTaskGrant !== undefined ||
+                  entry.scm.capability?.credential.startsWith(
+                    GITHUB_WORKSPACE_CAPABILITY_PREFIX
+                  ) === true
+              )
           )
             ? { githubAuthorization: 'task' as const }
             : {}),

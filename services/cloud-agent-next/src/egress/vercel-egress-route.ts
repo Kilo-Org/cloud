@@ -116,7 +116,7 @@ async function forwardRestricted(
           admission,
           'Vercel SCM forwarding admission rejected'
         );
-      return forwardAdmittedScm(allowed, env, admission.authority);
+      return forwardAdmittedScm(allowed, env, admission.authority, sandboxId);
     }
   );
 }

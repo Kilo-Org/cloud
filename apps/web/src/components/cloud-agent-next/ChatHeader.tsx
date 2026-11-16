@@ -1,5 +1,7 @@
 'use client';
 
+import { RepositoryAccessDialog } from './RepositoryAccessDialog';
+
 import { useMemo, useRef, useState, type MouseEvent, type RefObject } from 'react';
 import { Button } from '@/components/ui/button';
 import {
@@ -136,6 +138,7 @@ export function ChatHeader({
   onSendStackInstruction,
   onStackOperationCompleted,
 }: ChatHeaderProps) {
+  const [repositoryAccessOpen, setRepositoryAccessOpen] = useState(false);
   const [showActionsDialog, setShowActionsDialog] = useState(false);
   const [showBranchOperations, setShowBranchOperations] = useState(false);
   const [showFeedback, setShowFeedback] = useState(false);
@@ -178,6 +181,13 @@ export function ChatHeader({
 
   return (
     <>
+      <RepositoryAccessDialog
+        key={`${organizationId ?? 'personal'}:${cloudAgentSessionId}`}
+        open={repositoryAccessOpen}
+        onOpenChange={setRepositoryAccessOpen}
+        sessionId={cloudAgentSessionId}
+        organizationId={organizationId}
+      />
       <SessionInfoDialog
         open={sessionInfoOpen}
         onOpenChange={onSessionInfoOpenChange}
@@ -315,6 +325,9 @@ export function ChatHeader({
                 <DropdownMenuSeparator />
               </>
             )}
+            <DropdownMenuItem onSelect={() => setRepositoryAccessOpen(true)}>
+              Repository access
+            </DropdownMenuItem>
             <DropdownMenuItem onSelect={() => setShowActionsDialog(true)}>
               <Share2 aria-hidden="true" />
               Share or Fork

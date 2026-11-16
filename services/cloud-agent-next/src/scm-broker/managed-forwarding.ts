@@ -1,9 +1,11 @@
+import { workflowPermissionDenial } from './github-workflow-denial.js';
 import { getGitHubTaskArchive } from '@kilocode/worker-utils/github-task-archive';
 import { getGitHubTaskLfsRoute } from '@kilocode/worker-utils/github-task-lfs';
 import {
   CURRENT_CAPABILITY_PREFIX,
   GITHUB_TASK_CAPABILITY_PREFIX,
   MAX_GITHUB_LEGACY_GRAPHQL_BYTES,
+  GITHUB_WORKSPACE_CAPABILITY_PREFIX,
 } from '@kilocode/worker-utils/scm-capability-contract';
 import {
   consumeBoundedRequestBodyBytes,
@@ -86,6 +88,7 @@ type RedemptionParams = {
   requestUrl: string;
   requestContentType?: string;
   requestBody?: Uint8Array;
+  workspaceSandboxId?: string;
 };
 type GitHubRedemption = Extract<
   Awaited<ReturnType<GitHubTokenRedemptionBinding['redeemGitHubSessionCapability']>>,
@@ -131,7 +134,8 @@ async function redeemWithDiagnostics(
   target: { method: string; url: string; contentType?: string; body?: Uint8Array },
   tokenService: unknown,
   capability: ResolvedScmCapability,
-  outboundContainerId: string
+  outboundContainerId: string,
+  workspaceSandboxId?: string
 ): Promise<RedeemedScmHeaders | { rejected: string } | undefined> {
   const label = PROVIDER_LABELS[capability.provider];
   const logFields = {
@@ -145,6 +149,7 @@ async function redeemWithDiagnostics(
     result = await redeem(capability.provider, tokenService, {
       capability: capability.capability,
       outboundContainerId,
+      ...(capability.provider === 'github' && workspaceSandboxId ? { workspaceSandboxId } : {}),
       requestMethod: target.method,
       requestUrl: target.url,
       ...(target.contentType === undefined ? {} : { requestContentType: target.contentType }),
@@ -232,7 +237,8 @@ function sleep(ms: number): Promise<void> {
 async function forwardGitHubGitWithRateLimitReset(
   createRequest: () => Request,
   headersToApply: Record<string, string | undefined>,
-  maxRetryAttempts: number
+  maxRetryAttempts: number,
+  reauthorize: () => Promise<Record<string, string | undefined> | null>
 ): Promise<Response> {
   let response = await forwardRedeemedRequest(createRequest(), headersToApply);
   let attemptsUsed = 0;
@@ -259,19 +265,29 @@ async function forwardGitHubGitWithRateLimitReset(
       { retryDelayMs: delayMs, retryAttempt: attemptsUsed },
       'Managed GitHub git request rate limited; retrying after observed reset'
     );
-    response = await forwardRedeemedRequest(createRequest(), headersToApply);
+    const currentHeaders = await reauthorize();
+    if (!currentHeaders)
+      return new Response('authorization_unavailable: Retry the operation in this workspace.', {
+        status: 503,
+      });
+    response = await forwardRedeemedRequest(createRequest(), currentHeaders);
   }
   return response;
 }
 
-async function forwardGitHub(request: Request, headersToApply: RedeemedScmHeaders['headers']) {
+async function forwardGitHub(
+  request: Request,
+  headersToApply: RedeemedScmHeaders['headers'],
+  reauthorize: () => Promise<Record<string, string | undefined> | null>
+) {
   if (!isGitHubGitUploadRetryableRequest(request))
     return forwardRedeemedRequest(request, headersToApply);
   if (request.method !== 'POST')
     return forwardGitHubGitWithRateLimitReset(
       () => request,
       headersToApply,
-      GITHUB_RATE_LIMIT_MAX_RETRY_ATTEMPTS
+      GITHUB_RATE_LIMIT_MAX_RETRY_ATTEMPTS,
+      reauthorize
     );
   const bodyBytes = await readBoundedRequestBodyBytes(request, GITHUB_GIT_RETRY_MAX_BODY_BYTES);
   // Over the replay cap: forward once unchanged and return the real response.
@@ -284,7 +300,8 @@ async function forwardGitHub(request: Request, headersToApply: RedeemedScmHeader
         body: bodyBytes,
       }),
     headersToApply,
-    GITHUB_RATE_LIMIT_MAX_RETRY_ATTEMPTS
+    GITHUB_RATE_LIMIT_MAX_RETRY_ATTEMPTS,
+    reauthorize
   );
 }
 
@@ -375,6 +392,7 @@ function isGitHubGraphqlPost(request: Request): boolean {
  */
 export type ScmForwardingOptions = {
   containerOutboundRequestBodyLimitBytes?: number;
+  workspaceSandboxId?: string;
 };
 
 /**
@@ -416,7 +434,8 @@ export async function forwardResolvedScmCapability(
   };
   const taskAuthorization =
     capability.provider === 'github' &&
-    capability.capability.startsWith(GITHUB_TASK_CAPABILITY_PREFIX);
+    (capability.capability.startsWith(GITHUB_TASK_CAPABILITY_PREFIX) ||
+      capability.capability.startsWith(GITHUB_WORKSPACE_CAPABILITY_PREFIX));
   if (
     capability.provider === 'github' &&
     !taskAuthorization &&
@@ -473,24 +492,47 @@ export async function forwardResolvedScmCapability(
     },
     tokenService,
     capability,
-    outboundContainerId
+    outboundContainerId,
+    options?.workspaceSandboxId
   );
   if (!result || 'rejected' in result) {
     if (capability.provider === 'github') await request.body?.cancel().catch(() => undefined);
     if (!result || capability.provider !== 'github') return unavailable();
-    switch (result.rejected) {
-      case 'source_unavailable':
-      case 'capability_configuration_error':
-      case 'repository_permissions_unavailable':
+    if (taskAuthorization) {
+      if (
+        result.rejected === 'capability_configuration_error' ||
+        result.rejected === 'repository_permissions_unavailable'
+      )
         return unavailable();
-      case 'container_mismatch':
+      if (result.rejected === 'container_mismatch')
         return new Response('GitHub authorization denied', { status: 403 });
-      default:
-        return taskAuthorization
-          ? new Response('GitHub request is outside the task policy', { status: 403 })
-          : unavailable();
+      const retryable = ['authorization_unavailable', 'source_unavailable'].includes(
+        result.rejected
+      );
+      return new Response(
+        `${result.rejected}: Open Repository access, then retry the operation in this workspace.`,
+        { status: retryable ? 503 : 403 }
+      );
     }
+    return result.rejected === 'container_mismatch'
+      ? new Response('GitHub authorization denied', { status: 403 })
+      : unavailable();
   }
+  const reauthorize = async () => {
+    const current = await redeemWithDiagnostics(
+      {
+        method: request.method,
+        url: request.url,
+        contentType: requestContentType,
+        body: prepared.policyBody ?? legacyGraphqlBody,
+      },
+      tokenService,
+      capability,
+      outboundContainerId,
+      options?.workspaceSandboxId
+    );
+    return current && !('rejected' in current) ? current.headers : null;
+  };
   let response: Response;
   try {
     if (taskAuthorization && getGitHubTaskArchive(new URL(request.url))) {
@@ -507,7 +549,7 @@ export async function forwardResolvedScmCapability(
     } else {
       response =
         capability.provider === 'github'
-          ? await forwardGitHub(request, result.headers)
+          ? await forwardGitHub(request, result.headers, reauthorize)
           : await forwardRedeemedRequest(request, result.headers, {
               removeGitLabPrivateToken: result.removePrivateToken,
             });
@@ -524,6 +566,8 @@ export async function forwardResolvedScmCapability(
     );
     return unavailable();
   }
+  const workflowDenied = taskAuthorization ? await workflowPermissionDenial(response) : null;
+  if (workflowDenied) return workflowDenied;
   const bodyLimitCause =
     bodyLimitBytes === undefined
       ? undefined

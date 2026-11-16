@@ -320,50 +320,59 @@ describe('forwardResolvedScmCapability', () => {
       );
 
       expect(response.status).toBe(403);
-      expect(await response.text()).toBe('GitHub request is outside the task policy');
+      expect(await response.text()).toBe(
+        `${reason}: Open Repository access, then retry the operation in this workspace.`
+      );
       expect(redeem).toHaveBeenCalledOnce();
       expect(forward).not.toHaveBeenCalled();
     }
   );
 
   it.each([
-    'source_unavailable',
-    'capability_configuration_error',
-    'repository_permissions_unavailable',
-  ])('returns 502 for %s and forwards once redemption recovers', async reason => {
-    const fixture = providers[0];
-    const redeem = vi
-      .fn()
-      .mockResolvedValueOnce({ success: false, reason })
-      .mockResolvedValueOnce(fixture.result);
-    const tokenService = { [fixture.method]: redeem };
-    const upstream = new Response('forwarded');
-    const forward = vi.fn().mockResolvedValue(upstream);
-    vi.stubGlobal('fetch', forward);
+    [
+      'source_unavailable',
+      503,
+      'source_unavailable: Open Repository access, then retry the operation in this workspace.',
+    ],
+    ['capability_configuration_error', 502, 'GitHub authorization unavailable'],
+    ['repository_permissions_unavailable', 502, 'GitHub authorization unavailable'],
+  ] as const)(
+    'returns %s recovery status and forwards once redemption recovers',
+    async (reason, expectedStatus, expectedBody) => {
+      const fixture = providers[0];
+      const redeem = vi
+        .fn()
+        .mockResolvedValueOnce({ success: false, reason })
+        .mockResolvedValueOnce(fixture.result);
+      const tokenService = { [fixture.method]: redeem };
+      const upstream = new Response('forwarded');
+      const forward = vi.fn().mockResolvedValue(upstream);
+      vi.stubGlobal('fetch', forward);
 
-    const failure = await forwardResolvedScmCapability(
-      new Request(fixture.url),
-      tokenService,
-      fixture,
-      'trusted-container'
-    );
-    expect(failure.status).toBe(502);
-    expect(await failure.text()).toBe('GitHub authorization unavailable');
-    expect(forward).not.toHaveBeenCalled();
-    expect(logging.withFields).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ failureStage: 'redemption-policy', reason })
-    );
+      const failure = await forwardResolvedScmCapability(
+        new Request(fixture.url),
+        tokenService,
+        fixture,
+        'trusted-container'
+      );
+      expect(failure.status).toBe(expectedStatus);
+      expect(await failure.text()).toBe(expectedBody);
+      expect(forward).not.toHaveBeenCalled();
+      expect(logging.withFields).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ failureStage: 'redemption-policy', reason })
+      );
 
-    const recovered = await forwardResolvedScmCapability(
-      new Request(fixture.url),
-      tokenService,
-      fixture,
-      'trusted-container'
-    );
-    expect(recovered).toBe(upstream);
-    expect(redeem).toHaveBeenCalledTimes(2);
-    expect(forward).toHaveBeenCalledOnce();
-  });
+      const recovered = await forwardResolvedScmCapability(
+        new Request(fixture.url),
+        tokenService,
+        fixture,
+        'trusted-container'
+      );
+      expect(recovered).toBe(upstream);
+      expect(redeem).toHaveBeenCalledTimes(2);
+      expect(forward).toHaveBeenCalledOnce();
+    }
+  );
 
   it('forwards kgh2 GraphQL createCommitOnBranch bodies up to 6 MiB and rejects bodies above 6 MiB', async () => {
     const largePayload = JSON.stringify({

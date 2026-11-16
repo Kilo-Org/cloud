@@ -42,6 +42,7 @@ const InstallationRefreshCandidateSchema = InstallationLookupResultSchema.extend
 
 const ManagedInstallationLookupResultSchema = InstallationLookupResultSchema.extend({
   owned_by_organization_id: z.string().nullable(),
+  id: z.string().uuid(),
   repository_access: z.string().nullable(),
   repositories: z
     .array(
@@ -93,6 +94,7 @@ export type InstallationRefreshCandidatesResult =
   | InstallationLookupFailure;
 
 export type ManagedInstallationLookupSuccess = InstallationLookupSuccess & {
+  integrationId: string;
   repoName: string;
   permissions: Record<string, unknown> | null;
   /** The Kilo organization that owns the selected integration; null for a personal one. */
@@ -775,6 +777,7 @@ export class InstallationLookupService {
         repoName,
         permissions: selected.data.permissions,
         ownedByOrganizationId: selected.data.owned_by_organization_id,
+        integrationId: selected.data.id,
       };
     }
 
@@ -813,6 +816,7 @@ export class InstallationLookupService {
       repoName,
       permissions: selected.permissions,
       ownedByOrganizationId: selected.owned_by_organization_id,
+      integrationId: selected.id,
     };
   }
 

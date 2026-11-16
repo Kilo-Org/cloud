@@ -287,6 +287,11 @@ export async function buildSessionMetadataFromRegistration(
     callback: input.callback,
     workspace: {
       ...input.workspace,
+      // Hosted workspaces keep legacy authorization: their additional repositories have no task ref.
+      // AWS keeps it too until its SCM forwarding path enforces the task policy.
+      ...(input.hostedGitHubRepositories || input.workspace?.sandboxProvider === 'aws'
+        ? {}
+        : { githubAuthorization: 'task' as const }),
       ...(input.parentWorktreeId === undefined ? {} : { parentWorktreeId: input.parentWorktreeId }),
       sandboxProvider: input.workspace?.sandboxProvider ?? 'cloudflare',
       branchName,

@@ -1,13 +1,17 @@
-import { GITHUB_LFS_CONTENT_TYPE } from '@kilocode/worker-utils/github-task-lfs';
+import { getGitHubTaskArchive } from '@kilocode/worker-utils/github-task-archive';
+import { getGitHubTaskLfsRoute } from '@kilocode/worker-utils/github-task-lfs';
 import {
+  CURRENT_CAPABILITY_PREFIX,
   GITHUB_TASK_CAPABILITY_PREFIX,
   MAX_GITHUB_LEGACY_GRAPHQL_BYTES,
-  MAX_GITHUB_TASK_JSON_BYTES,
 } from '@kilocode/worker-utils/scm-capability-contract';
 import {
   consumeBoundedRequestBodyBytes,
   readBoundedRequestBodyBytes,
 } from '../bounded-request-body.js';
+import { forwardGitHubTaskArchive } from '../github-task-archive.js';
+import { forwardGitHubTaskLfs } from '../github-task-lfs.js';
+import { prepareGitHubTaskRequest } from '../github-task-outbound.js';
 import {
   GITHUB_RATE_LIMIT_MAX_RETRY_ATTEMPTS,
   GITHUB_RATE_LIMIT_MAX_RETRY_TOTAL_WAIT_MS,
@@ -16,7 +20,7 @@ import {
   type GitHubRateLimitDiagnostic,
 } from '../github-rate-limit-diagnostics.js';
 import type { GitTokenService } from '../types.js';
-import type { ResolvedScmCapability } from './authorization.js';
+import { classifyScmAuthorization, type ResolvedScmCapability } from './authorization.js';
 import {
   containerOutboundBodyLimitCause,
   containerOutboundBodyLimitResponse,
@@ -123,16 +127,12 @@ async function redeem(
   return { headers: result.headers, removePrivateToken: false };
 }
 
-/**
- * Redeems an admitted capability into the credential headers for one request. The caller sends
- * the request; this function only logs the redemption stage that failed, never a credential.
- */
-export async function redeemScmCapabilityHeaders(
+async function redeemWithDiagnostics(
   target: { method: string; url: string; contentType?: string; body?: Uint8Array },
   tokenService: unknown,
   capability: ResolvedScmCapability,
   outboundContainerId: string
-): Promise<RedeemedScmHeaders | undefined> {
+): Promise<RedeemedScmHeaders | { rejected: string } | undefined> {
   const label = PROVIDER_LABELS[capability.provider];
   const logFields = {
     ...getSafeRequestLogFields(new Request(target.url, { method: target.method })),
@@ -172,9 +172,22 @@ export async function redeemScmCapabilityHeaders(
       { ...logFields, failureStage: 'redemption-policy', reason: result.rejected },
       `Managed ${label} outbound redemption rejected`
     );
-    return undefined;
   }
   return result;
+}
+
+/**
+ * Redeems an admitted capability into the credential headers for one request. The caller sends
+ * the request; this function only logs the redemption stage that failed, never a credential.
+ */
+export async function redeemScmCapabilityHeaders(
+  target: { method: string; url: string; contentType?: string; body?: Uint8Array },
+  tokenService: unknown,
+  capability: ResolvedScmCapability,
+  outboundContainerId: string
+): Promise<RedeemedScmHeaders | undefined> {
+  const result = await redeemWithDiagnostics(target, tokenService, capability, outboundContainerId);
+  return result && !('rejected' in result) ? result : undefined;
 }
 
 async function forwardRedeemedRequest(
@@ -251,21 +264,16 @@ async function forwardGitHubGitWithRateLimitReset(
   return response;
 }
 
-async function forwardGitHub(
-  request: Request,
-  headersToApply: RedeemedScmHeaders['headers'],
-  requestBody: Uint8Array | undefined
-) {
+async function forwardGitHub(request: Request, headersToApply: RedeemedScmHeaders['headers']) {
   if (!isGitHubGitUploadRetryableRequest(request))
-    return forwardRedeemedRequest(request, headersToApply, { body: requestBody });
+    return forwardRedeemedRequest(request, headersToApply);
   if (request.method !== 'POST')
     return forwardGitHubGitWithRateLimitReset(
       () => request,
       headersToApply,
       GITHUB_RATE_LIMIT_MAX_RETRY_ATTEMPTS
     );
-  const bodyBytes =
-    requestBody ?? (await readBoundedRequestBodyBytes(request, GITHUB_GIT_RETRY_MAX_BODY_BYTES));
+  const bodyBytes = await readBoundedRequestBodyBytes(request, GITHUB_GIT_RETRY_MAX_BODY_BYTES);
   // Over the replay cap: forward once unchanged and return the real response.
   if (bodyBytes === undefined) return forwardRedeemedRequest(request, headersToApply);
   return forwardGitHubGitWithRateLimitReset(
@@ -406,26 +414,40 @@ export async function forwardResolvedScmCapability(
     capabilityVersion: getCapabilityVersion(capability.capability),
     outboundContainerId,
   };
-  const isTaskCapability =
+  const taskAuthorization =
     capability.provider === 'github' &&
     capability.capability.startsWith(GITHUB_TASK_CAPABILITY_PREFIX);
+  if (
+    capability.provider === 'github' &&
+    !taskAuthorization &&
+    !capability.capability.startsWith(CURRENT_CAPABILITY_PREFIX.github)
+  )
+    return new Response('GitHub authorization unavailable', { status: 403 });
+  // The guest presents its own credential. LFS follow-up requests must present it again.
+  const presented = classifyScmAuthorization({
+    authorization: request.headers.get('Authorization'),
+  });
+  const clientCredential =
+    presented.type === 'managed' ? presented.value.capability : capability.capability;
+  const prepared = taskAuthorization
+    ? await prepareGitHubTaskRequest(request)
+    : { request, policyBody: undefined };
+  if (!prepared) return new Response('GitHub request is outside the task policy', { status: 403 });
+  request = prepared.request;
   const isLegacyGraphql =
-    capability.provider === 'github' && !isTaskCapability && isGitHubGraphqlPost(request);
+    capability.provider === 'github' && !taskAuthorization && isGitHubGraphqlPost(request);
   const requestContentType =
-    isTaskCapability || isLegacyGraphql
+    taskAuthorization || isLegacyGraphql
       ? (request.headers.get('Content-Type') ?? undefined)
       : undefined;
   const mediaType = requestContentType?.split(';', 1)[0].trim().toLowerCase();
-  let requestBody: Uint8Array | undefined;
-  // The policy inspects JSON payloads (and kgh3 LFS JSON); Git packs and uploads stay streaming.
-  if (
-    request.body &&
-    (mediaType === 'application/json' ||
-      (isTaskCapability && mediaType === GITHUB_LFS_CONTENT_TYPE))
-  ) {
-    const limit = isLegacyGraphql ? MAX_GITHUB_LEGACY_GRAPHQL_BYTES : MAX_GITHUB_TASK_JSON_BYTES;
-    requestBody = await consumeBoundedRequestBodyBytes(request, limit);
-    if (requestBody === undefined) {
+  let legacyGraphqlBody: Uint8Array | undefined;
+  if (isLegacyGraphql && request.body && mediaType === 'application/json') {
+    legacyGraphqlBody = await consumeBoundedRequestBodyBytes(
+      request,
+      MAX_GITHUB_LEGACY_GRAPHQL_BYTES
+    );
+    if (legacyGraphqlBody === undefined) {
       logDiagnostic(
         'warn',
         { ...logFields, failureStage: 'redemption-body' },
@@ -434,26 +456,46 @@ export async function forwardResolvedScmCapability(
       return unavailable();
     }
   }
-  const redeemed = await redeemScmCapabilityHeaders(
+
+  const result = await redeemWithDiagnostics(
     {
       method: request.method,
       url: request.url,
       contentType: requestContentType,
-      body: requestBody,
+      body: prepared.policyBody ?? legacyGraphqlBody,
     },
     tokenService,
     capability,
     outboundContainerId
   );
-  if (!redeemed) return unavailable();
+  if (!result || 'rejected' in result) {
+    if (capability.provider === 'github') await request.body?.cancel().catch(() => undefined);
+    if (!result) return unavailable();
+    return taskAuthorization
+      ? new Response('GitHub request is outside the task policy', { status: 403 })
+      : unavailable();
+  }
   let response: Response;
   try {
-    response =
-      capability.provider === 'github'
-        ? await forwardGitHub(request, redeemed.headers, requestBody)
-        : await forwardRedeemedRequest(request, redeemed.headers, {
-            removeGitLabPrivateToken: redeemed.removePrivateToken,
-          });
+    if (taskAuthorization && getGitHubTaskArchive(new URL(request.url))) {
+      response = await forwardGitHubTaskArchive(request, result.github?.authorization ?? null);
+    } else if (taskAuthorization && getGitHubTaskLfsRoute(new URL(request.url))) {
+      response = await forwardGitHubTaskLfs({
+        request,
+        policyBody: prepared.policyBody,
+        authorization: result.github?.authorization ?? null,
+        capability: clientCredential,
+      });
+    } else if (legacyGraphqlBody !== undefined) {
+      response = await forwardRedeemedRequest(request, result.headers, { body: legacyGraphqlBody });
+    } else {
+      response =
+        capability.provider === 'github'
+          ? await forwardGitHub(request, result.headers)
+          : await forwardRedeemedRequest(request, result.headers, {
+              removeGitLabPrivateToken: result.removePrivateToken,
+            });
+    }
   } catch (error) {
     logDiagnostic(
       'warn',
@@ -474,7 +516,7 @@ export async function forwardResolvedScmCapability(
           forwardedBodyBytes: countedBody?.forwardedBodyBytes() ?? null,
         });
   if (capability.provider === 'github' && (response.status === 403 || response.status === 429))
-    await logGitHubUpstreamError(response, logFields, redeemed.github);
+    await logGitHubUpstreamError(response, logFields, result.github);
   else if (bodyLimitCause) {
     logDiagnostic(
       'warn',

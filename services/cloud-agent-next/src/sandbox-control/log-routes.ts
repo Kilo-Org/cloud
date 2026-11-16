@@ -1,4 +1,6 @@
-import type { Hono } from 'hono';
+import { LogUploadReadError, readLogUploadBody } from '../log-upload-policy.js';
+import type { Hono, Context } from 'hono';
+import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import type { HonoContext } from '../hono-context.js';
 import { logger } from '../logger.js';
 import {
@@ -13,13 +15,50 @@ import {
   type ControlLogBatch,
   type ControlLogIdentity,
 } from '../shared/control-diagnostics.js';
-import {
-  authorizeTransfer,
-  declaredLength,
-  mediaType,
-  readBoundedBytes,
-} from './sandbox-transfer-http.js';
 import { CONTROL_LOG_STORE_FAILED, reportStorageFailure } from './storage-failure.js';
+import { authorizeTransfer, declaredLength, mediaType } from './sandbox-transfer-http.js';
+
+async function requireActiveAllocation(
+  c: Context<HonoContext>,
+  identity: ControlLogIdentity
+): Promise<Response | undefined> {
+  try {
+    const deadlineAt = Date.now() + 5_000;
+    const allowed = await withCallScope({ deadlineAt }, () =>
+      c.env.SANDBOX_CONTROL.getByName(identity.sandboxId, {
+        retry: stubRetryForDeadline(deadlineAt),
+      }).isLogUploadAuthorized(identity)
+    );
+    if (!allowed) return c.text('Log allocation inactive', 403);
+  } catch {
+    return c.text('Log authorization unavailable', 503);
+  }
+}
+
+async function reserveUpload(
+  c: Context<HonoContext>,
+  identity: ControlLogIdentity,
+  bytes: number
+): Promise<Response | undefined> {
+  try {
+    const deadlineAt = Date.now() + 5_000;
+    const allowed = await withCallScope({ deadlineAt }, () =>
+      c.env.SANDBOX_CONTROL.getByName(identity.sandboxId, {
+        retry: stubRetryForDeadline(deadlineAt),
+      }).reserveLogUpload(identity, bytes)
+    );
+    if (!allowed) return c.text('Log upload budget exhausted or allocation inactive', 429);
+  } catch {
+    return c.text('Log quota unavailable', 503);
+  }
+}
+
+/** A valid transfer grant uploads logs only while its allocation is active. */
+async function authorizeLogUpload(c: Context<HonoContext>) {
+  const authorized = await authorizeTransfer(c, 'logs', { allowLegacyControlLogGrant: true });
+  if (authorized instanceof Response) return authorized;
+  return (await requireActiveAllocation(c, authorized.identity)) ?? authorized;
+}
 
 function reportUnreapedOwnedProcessCleanup(
   identity: ControlLogIdentity,
@@ -76,7 +115,7 @@ function reportAgentBoardStartup(identity: ControlLogIdentity, batch: ControlLog
 function registerAt(app: Hono<HonoContext>, base: string, identityPath: string): void {
   app.put(`${base}${identityPath}/${CONTROL_LOG_ARCHIVE_NAME}`, async c => {
     const startedAt = Date.now();
-    const authorized = await authorizeTransfer(c, 'logs', { allowLegacyControlLogGrant: true });
+    const authorized = await authorizeLogUpload(c);
     if (authorized instanceof Response) return authorized;
     if (mediaType(c.req.header('Content-Type')) !== 'application/gzip') {
       return c.text('Expected application/gzip', 415);
@@ -88,9 +127,20 @@ function registerAt(app: Hono<HonoContext>, base: string, identityPath: string):
     if (length !== undefined && length > CONTROL_LOG_MAX_ARCHIVE_BYTES) {
       return c.text('Body too large', 413);
     }
-    const body = await readBoundedBytes(c.req.raw, CONTROL_LOG_MAX_ARCHIVE_BYTES);
-    if (body === undefined) return c.text('Body too large', 413);
+    const maxBytes = length ?? CONTROL_LOG_MAX_ARCHIVE_BYTES;
+    const quota = await reserveUpload(c, authorized.identity, Math.max(1, maxBytes));
+    if (quota) return quota;
+    let body: Uint8Array;
+    try {
+      body = await readLogUploadBody(c.req.raw, maxBytes);
+    } catch (error) {
+      return error instanceof LogUploadReadError
+        ? c.text(error.message, error.status)
+        : c.text('Invalid request body', 400);
+    }
     if (body.byteLength === 0) return c.text('Missing request body', 400);
+    const denied = await requireActiveAllocation(c, authorized.identity);
+    if (denied) return denied;
     const putStartedAt = Date.now();
     try {
       await c.env.R2_BUCKET.put(
@@ -112,7 +162,7 @@ function registerAt(app: Hono<HonoContext>, base: string, identityPath: string):
 
   app.put(`${base}${identityPath}/:batchId`, async c => {
     const startedAt = Date.now();
-    const authorized = await authorizeTransfer(c, 'logs', { allowLegacyControlLogGrant: true });
+    const authorized = await authorizeLogUpload(c);
     if (authorized instanceof Response) return authorized;
     const batchId = controlLogWrapperIdSchema.safeParse(c.req.param('batchId'));
     if (!batchId.success) return c.text('Invalid log identity', 400);
@@ -128,20 +178,25 @@ function registerAt(app: Hono<HonoContext>, base: string, identityPath: string):
       return c.text('Body too large', 413);
     }
 
+    const maxBytes = length ?? CONTROL_LOG_MAX_BATCH_BYTES;
+    const quota = await reserveUpload(c, authorized.identity, Math.max(1, maxBytes));
+    if (quota) return quota;
     let parsed: unknown;
     let bodyBytes = 0;
     try {
-      const bytes = await readBoundedBytes(c.req.raw, CONTROL_LOG_MAX_BATCH_BYTES);
-      if (bytes === undefined) return c.text('Body too large', 413);
+      const bytes = await readLogUploadBody(c.req.raw, maxBytes);
       bodyBytes = bytes.byteLength;
       parsed = JSON.parse(
         new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes)
       );
-    } catch {
+    } catch (error) {
+      if (error instanceof LogUploadReadError) return c.text(error.message, error.status);
       return c.text('Invalid log batch', 400);
     }
     const batch = controlLogBatchSchema.safeParse(parsed);
     if (!batch.success) return c.text('Invalid log batch', 400);
+    const denied = await requireActiveAllocation(c, authorized.identity);
+    if (denied) return denied;
     let stored: unknown;
     const putStartedAt = Date.now();
     try {

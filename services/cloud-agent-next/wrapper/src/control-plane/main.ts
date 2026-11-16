@@ -1,6 +1,7 @@
 import { constants } from 'node:fs';
 import fsp from 'node:fs/promises';
 import { createWrapperWakeups } from './cloud-wakeups.js';
+import { rememberLogSecrets } from '../log-redaction.js';
 import {
   CONTROL_PLANE_ALLOCATION_ID_ENV,
   SANDBOX_SNAPSHOT_RESTORE_CONFIRMED_ENV,
@@ -460,6 +461,7 @@ async function main(
   sentry: WrapperSentryReporter,
   sentryContext: ControlPlaneSentryContext
 ): Promise<ControlPlaneLifecycle | undefined> {
+  rememberLogSecrets(env);
   const uploadUrl = env.CONTROL_LOG_UPLOAD_URL;
   const uploadGrant = env.CONTROL_LOG_UPLOAD_GRANT;
   const url = env.SANDBOX_CONTROL_URL;

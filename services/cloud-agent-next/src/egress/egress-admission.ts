@@ -14,6 +14,8 @@ export type SandboxEgressAdmission = z.infer<typeof sandboxEgressAdmissionSchema
 export type SandboxEgressAdmissionPolicy = {
   allowlist: string[];
   audit?: { allocationRef: string };
+  /** A task-policy workspace: unmanaged GitHub requests are limited to anonymous reads. */
+  githubAuthorization?: 'task';
 };
 
 export type SandboxEgressAdmissionResult =

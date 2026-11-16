@@ -230,6 +230,11 @@ import {
 import { sessionDoName } from '../../session-identity.js';
 import { logger } from '../../logger.js';
 import type { PreviewTunnelDemandResult } from '../../preview-tunnel/tunnel-demand.js';
+import { reserveLogUploadBudget } from '../../log-upload-policy.js';
+import {
+  controlLogIdentitySchema,
+  type ControlLogIdentity,
+} from '../../shared/control-diagnostics.js';
 import {
   diagnosticCause,
   logAlarmSchedule,
@@ -632,6 +637,7 @@ export type EnsureAllocationInput = {
   egressMode?: EgressMode;
   egressAllowlist?: string[];
   egressAudit?: boolean;
+  githubAuthorization?: 'task';
 };
 
 const wrapperSocketAttachmentSchema = z.object({
@@ -1442,6 +1448,29 @@ export class SandboxControlV2 extends DurableObject<Env> {
       provider: this.currentProvider(),
       configuration: this.providerPin?.configuration ?? null,
     };
+  }
+
+  /** Passive authorization read: log uploads cannot extend allocation liveness. */
+  async isLogUploadAuthorized(identity: ControlLogIdentity): Promise<boolean> {
+    await this.initialized;
+    const parsed = controlLogIdentitySchema.safeParse(identity);
+    if (!parsed.success || parsed.data.sandboxId !== this.sandboxId) return false;
+    const state = await this.readAllocation();
+    // The signed grant binds the diagnostic wrapper ID, which differs from
+    // the connection's wrapper ID and survives wrapper reconnects.
+    return (
+      state.allocationId === parsed.data.allocationId &&
+      state.kind !== 'stopping' &&
+      state.kind !== 'stopped'
+    );
+  }
+
+  async reserveLogUpload(identity: ControlLogIdentity, bytes: number): Promise<boolean> {
+    await this.initialized;
+    return this.enqueue(async () => {
+      if (!(await this.isLogUploadAuthorized(identity))) return false;
+      return reserveLogUploadBudget(this.ctx.storage, identity.allocationId, bytes);
+    });
   }
 
   /**
@@ -3916,6 +3945,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       billing: input.byoc ? null : (input.billing ?? null),
       containment: getWorktreeCredentialContainment(),
       ...(input.sandboxKind ? { sandboxKind: input.sandboxKind } : {}),
+      ...(input.githubAuthorization ? { githubAuthorization: input.githubAuthorization } : {}),
       ...(policy.data.egressMode !== 'allowlist'
         ? {}
         : {
@@ -6742,6 +6772,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       return null;
     }
     for (const ws of this.ctx.getWebSockets()) {
+      if (ws.readyState !== WebSocket.OPEN) continue;
       const attachment = this.readAttachment(ws);
       if (
         attachment?.allocationId === state.allocationId &&
@@ -8545,6 +8576,17 @@ export class SandboxControlV2 extends DurableObject<Env> {
       return;
     }
     if (
+      admittedAllocation.kind === 'connected' &&
+      this.boundWrapperSocket(admittedAllocation) !== null &&
+      admittedAllocation.lastFrameAt !== null &&
+      Date.now() < admittedAllocation.lastFrameAt + this.sandboxTimers().heartbeatMs
+    ) {
+      // An authenticated reconnect may race the old connection's close event.
+      // A socket close retries; shutdown would terminate the wrapper process.
+      ws.close(1013, 'Wrapper already connected');
+      return;
+    }
+    if (
       disk?.allocationId === frame.allocationId &&
       disk.restore?.confirmation === 'hello' &&
       !disk.restore.confirmed
@@ -9493,7 +9535,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
     } catch {
       return null;
     }
-    if (!z.boolean().optional().safeParse(pin.egressAudit).success) {
+    if (
+      !z.literal('task').optional().safeParse(pin.githubAuthorization).success ||
+      !z.boolean().optional().safeParse(pin.egressAudit).success
+    ) {
       throw new ProviderCreationError('invalid_configuration');
     }
     if (pin.egressAllowlist !== undefined) {

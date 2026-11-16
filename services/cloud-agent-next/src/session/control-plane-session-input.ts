@@ -194,6 +194,9 @@ export function buildControlPlaneSandboxSelection(
     binding && 'source' in binding && binding.source.kind === 'byoc'
       ? { ...byocVercelOwnerFields(binding.source), credentialId: binding.source.credentialId }
       : undefined;
+  const githubPolicy = metadata.workspace?.githubAuthorization
+    ? { githubAuthorization: metadata.workspace.githubAuthorization }
+    : {};
   const egress = {
     ...(metadata.workspace?.egressMode === undefined
       ? {}
@@ -212,6 +215,7 @@ export function buildControlPlaneSandboxSelection(
       provider,
       configuration: resources === undefined ? { provider } : { provider, resources },
       byoc,
+      ...githubPolicy,
       ...(sandboxKind ? { sandboxKind } : {}),
       ...egress,
     };
@@ -228,6 +232,7 @@ export function buildControlPlaneSandboxSelection(
           ? { provider }
           : { provider, instanceType },
       byoc,
+      ...githubPolicy,
       ...(sandboxKind ? { sandboxKind } : {}),
       ...egress,
     };
@@ -235,6 +240,7 @@ export function buildControlPlaneSandboxSelection(
   const billing = buildSandboxBillingInput(metadata, sandboxId);
   const pinned = {
     billing,
+    ...githubPolicy,
     ...(sandboxKind ? { sandboxKind } : {}),
     ...egress,
   };

@@ -1,3 +1,4 @@
+import { githubTaskGrantSchema, isGitHubTaskRef } from '@kilocode/worker-utils/github-task-grant';
 import { ScmCapabilityIssueError } from '../scm-broker/failure.js';
 import { networkSecretProviderError } from '@kilocode/worker-utils/network-secrets';
 import { assertAwsScmRepositories } from '../scm-broker/aws-policy.js';
@@ -86,6 +87,7 @@ import {
 import {
   CAPABILITY_FAMILY_PATTERN_SOURCE,
   CURRENT_CAPABILITY_PREFIX,
+  GITHUB_TASK_CAPABILITY_PREFIX,
   hasCurrentCapabilityPrefix,
   LEGACY_CAPABILITY_PREFIX,
 } from '@kilocode/worker-utils/scm-capability-contract';
@@ -198,6 +200,8 @@ export const scmSchema = z
     author: gitAuthorSchema.optional(),
     githubAppType: z.enum(['standard', 'lite']).optional(),
     hostedRepositoryVerifiedAt: timestampSchema.optional(),
+    githubAuthSource: z.enum(['user', 'installation']).optional(),
+    githubTaskGrant: githubTaskGrantSchema.optional(),
     capability: capabilitySchema.optional(),
     nativeToken: realTokenSchema.optional(),
     gitlab: z
@@ -236,6 +240,7 @@ const sessionCredentialGrantShape = z
     version: z.literal(1),
     containmentEnabled: z.boolean().optional(),
     scopeId: scopeIdSchema,
+    githubTaskRef: z.string().refine(isGitHubTaskRef).optional(),
     sandboxId: z
       .string()
       .refine(isValidSandboxId)
@@ -392,8 +397,15 @@ function refinePersistedSessionCredentialGrant(
     sandboxId: grant.sandboxId,
     outboundContainerId: grant.outboundContainerId,
     orgId: grant.orgId,
+    scopeId: grant.scopeId,
   };
-  assertScmGrantValid(grant.scm, grant.repository, scmContext, reject, options);
+  assertScmGrantValid(
+    grant.scm,
+    grant.repository,
+    { ...scmContext, githubTaskRef: grant.githubTaskRef },
+    reject,
+    options
+  );
   const hostedPrimary =
     grant.repository.type === 'github' && grant.repository.hostedRepositoryId !== undefined
       ? grant.repository
@@ -441,6 +453,9 @@ function assertScmGrantValid(
     sandboxId: string;
     outboundContainerId: string | undefined;
     orgId: string | undefined;
+    scopeId: string;
+    /** The launch repository's task ref. An additional repository carries its own. */
+    githubTaskRef?: string | undefined;
   },
   reject: () => void,
   options?: { allowStaleCapabilityBinding?: boolean }
@@ -462,6 +477,21 @@ function assertScmGrantValid(
       repository.allowUserAuthorization)
   )
     reject();
+  const taskGrant = scm.githubTaskGrant;
+  if (
+    taskGrant &&
+    (scm.purpose !== 'github' ||
+      repository.type !== 'github' ||
+      taskGrant.scopeId !== context.scopeId ||
+      (context.githubTaskRef !== undefined && taskGrant.taskRef !== context.githubTaskRef) ||
+      `${taskGrant.repository.owner}/${taskGrant.repository.name}` !==
+        repository.repo.toLowerCase())
+  ) {
+    reject();
+  }
+  const capabilityPrefix = taskGrant
+    ? GITHUB_TASK_CAPABILITY_PREFIX
+    : CURRENT_CAPABILITY_PREFIX[scm.purpose];
   if (!context.contained) {
     if (
       scm.alias !== undefined ||
@@ -479,7 +509,7 @@ function assertScmGrantValid(
     alias.sandboxId !== context.sandboxId ||
     alias.purpose !== scm.purpose ||
     scm.nativeToken ||
-    !scm.capability?.credential.startsWith(CURRENT_CAPABILITY_PREFIX[scm.purpose]) ||
+    !scm.capability?.credential.startsWith(capabilityPrefix) ||
     !context.outboundContainerId ||
     (!options?.allowStaleCapabilityBinding &&
       scm.capability?.outboundContainerId !== context.outboundContainerId) ||
@@ -903,6 +933,32 @@ function withoutCachedScmCapability(scm: ScmGrant | undefined): ScmGrant | undef
   return scm ? { ...scm, capability: undefined } : undefined;
 }
 
+function allowGitHubUserAuthorization(
+  repository: Extract<CredentialRepository, { type: 'github' }>,
+  existing: ScmGrant | undefined
+): boolean {
+  return repository.allowUserAuthorization && existing?.githubAuthSource !== 'installation';
+}
+
+/** Credential renewal must preserve the actor selected for this worktree. */
+function requireSameGitHubIdentity(
+  existing: ScmGrant | undefined,
+  next: Pick<ScmGrant, 'author' | 'githubAppType' | 'githubAuthSource'>
+): void {
+  if (!existing) return;
+  if (
+    (existing.githubAuthSource !== undefined &&
+      existing.githubAuthSource !== next.githubAuthSource) ||
+    (existing.githubAppType !== undefined && existing.githubAppType !== next.githubAppType) ||
+    (existing.author !== undefined &&
+      (existing.author.name !== next.author?.name || existing.author.email !== next.author?.email))
+  ) {
+    throw new Error(
+      'GitHub identity changed. Reconnect your GitHub account or start a new worktree.'
+    );
+  }
+}
+
 /**
  * Returns `existingScm` unchanged while its cached capability is current for this container
  * (a GitHub grant must also record its app type).
@@ -911,12 +967,14 @@ function withoutCachedScmCapability(scm: ScmGrant | undefined): ScmGrant | undef
  */
 export async function refreshScmCapability(
   env: Partial<Pick<Env, 'GIT_TOKEN_SERVICE'>>,
-  grant: { userId: string; orgId?: string; sandboxId: string },
+  grant: { userId: string; orgId?: string; sandboxId: string; scopeId?: string },
   repository: CredentialRepository,
   outboundContainerId: string,
   now: number,
   existingScm: ScmGrant | undefined = undefined,
-  diagnostic?: GrantDiagnostic
+  diagnostic?: GrantDiagnostic,
+  /** The ref a new GitHub task grant covers. A renewal keeps the ref of its existing grant. */
+  githubTaskRef?: string
 ): Promise<ScmGrant> {
   if (repository.type === 'git') {
     throw new Error('A git repository carries no contained capability');
@@ -956,11 +1014,25 @@ export async function refreshScmCapability(
     existingScm?.alias ?? createControlPlaneCredential(grant.sandboxId, repository.type);
   let scm: ScmGrant;
   if (repository.type === 'github') {
+    const taskRef = existingScm?.githubTaskGrant?.taskRef ?? githubTaskRef;
+    const scopeId = grant.scopeId;
+    if (taskRef && scopeId === undefined) throw new Error('GitHub task policy is unavailable');
     const issued = await issueCloudAgentGitHubSessionCapability(env, {
       ...common,
       githubRepo: repository.repo,
       accessPurpose: repository.accessPurpose ?? 'workflow',
-      allowUserAuthorization: repository.allowUserAuthorization,
+      allowUserAuthorization: allowGitHubUserAuthorization(repository, existingScm),
+      ...(taskRef && scopeId !== undefined
+        ? {
+            taskScope: {
+              scopeId,
+              taskRef,
+              ...(existingScm?.githubTaskGrant
+                ? { repositoryId: existingScm.githubTaskGrant.repository.id }
+                : {}),
+            },
+          }
+        : {}),
       ...(repository.expectedIntegrationId
         ? { expectedIntegrationId: repository.expectedIntegrationId }
         : {}),
@@ -988,20 +1060,31 @@ export async function refreshScmCapability(
       );
       throw new ScmCapabilityIssueError('github', issued.success ? 'unknown' : issued.error.reason);
     }
+    const taskGrant = githubTaskGrantSchema.safeParse(issued.value.taskGrant);
+    if (
+      taskRef &&
+      (!taskGrant.success ||
+        taskGrant.data.scopeId !== grant.scopeId ||
+        taskGrant.data.taskRef !== taskRef)
+    )
+      throw new Error('GitHub task policy is unavailable');
     scm = {
       purpose: 'github',
       alias,
       gitUrl: `https://github.com/${repository.repo}.git`,
       author: issued.value.gitAuthor,
       githubAppType: issued.value.appType,
+      ...(taskRef ? { githubAuthSource: issued.value.source } : {}),
       capability: cachedCapability(
         issued.value.capability,
-        CURRENT_CAPABILITY_PREFIX.github,
+        taskRef ? GITHUB_TASK_CAPABILITY_PREFIX : CURRENT_CAPABILITY_PREFIX.github,
         outboundContainerId,
         now,
         diagnostic
       ),
+      ...(taskRef && taskGrant.success ? { githubTaskGrant: taskGrant.data } : {}),
     };
+    requireSameGitHubIdentity(existingScm, scm);
   } else if (repository.type === 'gitlab') {
     const issued = await issueCloudAgentGitLabSessionCapability(env, {
       ...common,
@@ -1452,19 +1535,31 @@ export async function prepareCredentialGrant(
     if (!manifest.success) invalidCredentials();
     hosted = manifest.data;
   }
+  // Hosted workspaces keep legacy authorization (see registration), so their members carry no branch.
   const additionalMembers =
     hosted === undefined
       ? additionalEnvironmentMembers(input.environment, source.repository).map(member => ({
           repoFullName: member.repoFullName,
           source: memberCredentialRepository(member, source.repository),
+          branch: member.branch,
         }))
       : hosted.additional.map(member => ({
           repoFullName: member.fullName,
           source: hostedCredentialRepository(hosted.integrationId, member),
+          branch: undefined,
         }));
+  // An existing scope keeps its policy when another session joins or its grant renews.
+  const taskAuthorization = existing
+    ? existing.githubTaskRef !== undefined ||
+      existing.scm?.githubTaskGrant !== undefined ||
+      existing.additionalRepositories?.some(entry => entry.scm.githubTaskGrant !== undefined) ===
+        true
+    : source.githubAuthorization === 'task';
   const additionalEntries = additionalMembers.map(member => ({
     repoFullName: member.repoFullName,
     repository: additionalRepositoryOf(member.source, existing, source, diagnostic),
+    // Each member checks out its own branch, so each GitHub member gets its own task ref.
+    ...(taskAuthorization && member.branch ? { githubTaskRef: `refs/heads/${member.branch}` } : {}),
   }));
   const additionalRepositories = additionalEntries.map(entry => entry.repository);
   if (provider === 'aws-ec2') assertAwsScmRepositories([repository, ...additionalRepositories]);
@@ -1492,6 +1587,11 @@ export async function prepareCredentialGrant(
     });
     invalidCredentials();
   }
+  const githubTaskRef =
+    taskAuthorization && repository?.type === 'github'
+      ? `refs/heads/${input.payload.branch ?? `session/${scopeId.data}`}`
+      : undefined;
+  if (existing?.githubTaskRef && existing.githubTaskRef !== githubTaskRef) invalidCredentials();
   const members = existing?.members ?? [];
   if (
     members.some(
@@ -1520,6 +1620,7 @@ export async function prepareCredentialGrant(
   let grant: SessionCredentialGrant = {
     version: 1,
     scopeId: scopeId.data,
+    ...(githubTaskRef ? { githubTaskRef } : {}),
     directory,
     sandboxId,
     userId: source.userId,
@@ -1572,7 +1673,8 @@ export async function prepareCredentialGrant(
       const prepareScm = async (
         member: CredentialRepository,
         existingScm: ScmGrant | undefined,
-        memberDiagnostic: GrantDiagnostic | undefined
+        memberDiagnostic: GrantDiagnostic | undefined,
+        githubTaskRef: string | undefined
       ) => {
         const scm = await refreshScmCapability(
           env,
@@ -1581,11 +1683,17 @@ export async function prepareCredentialGrant(
           outboundContainerId,
           now,
           input.refreshBacking ? withoutCachedScmCapability(existingScm) : existingScm,
-          memberDiagnostic
+          memberDiagnostic,
+          githubTaskRef
         );
         return hosted === undefined ? scm : { ...scm, hostedRepositoryVerifiedAt: now };
       };
-      const launchScm = await prepareScm(repository, existing?.scm, diagnostic);
+      const launchScm = await prepareScm(
+        repository,
+        existing?.scm,
+        diagnostic,
+        grant.githubTaskRef
+      );
       grant = { ...grant, scm: launchScm };
       if (additionalRepositories.length > 0) {
         // Each member records into its own diagnostic. The attempt keeps only the
@@ -1604,8 +1712,8 @@ export async function prepareCredentialGrant(
             members: additionalEntries,
             launchScm,
             existing: existing?.additionalRepositories,
-            refresh: (member, existingScm) =>
-              prepareScm(member, existingScm, memberDiagnostics.get(member)),
+            refresh: (member, existingScm, githubTaskRef) =>
+              prepareScm(member, existingScm, memberDiagnostics.get(member), githubTaskRef),
           });
           grant = { ...grant, additionalRepositories: resolved };
         } catch (error) {
@@ -1733,6 +1841,9 @@ export function credentialSourceFromMetadata(
       : { workspaceId: metadata.workspace.worktreeId }),
     kiloSessionId,
     ...(runtimeCredentialKind === 'uts-inference' ? { runtimeCredentialKind } : { kiloToken }),
+    ...(metadata.workspace?.githubAuthorization
+      ? { githubAuthorization: metadata.workspace.githubAuthorization }
+      : {}),
     ...(metadata.identity.orgId === undefined ? {} : { orgId: metadata.identity.orgId }),
     ...(metadata.identity.createdOnPlatform === undefined
       ? {}
@@ -1982,7 +2093,9 @@ export async function resolveSessionCredential(input: {
       repository,
       input.outboundContainerId,
       now,
-      entry.scm
+      entry.scm,
+      undefined,
+      entry.additionalIndex === undefined ? grant.githubTaskRef : undefined
     );
     grant = withEntryScm(
       grant,

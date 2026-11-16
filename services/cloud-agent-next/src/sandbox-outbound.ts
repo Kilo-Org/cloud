@@ -10,13 +10,17 @@ import {
 } from './scm-broker/authorization.js';
 import { getSafeRequestLogFields, logDiagnostic } from './scm-broker/diagnostics.js';
 import { forwardResolvedScmCapability } from './scm-broker/managed-forwarding.js';
-import { CURRENT_CAPABILITY_PREFIX } from '@kilocode/worker-utils/scm-capability-contract';
+import { forwardUnmanagedScmRequest } from './scm-broker/unmanaged-forwarding.js';
+import {
+  CURRENT_CAPABILITY_PREFIX,
+  hasCurrentProviderCapabilityPrefix,
+} from '@kilocode/worker-utils/scm-capability-contract';
 
 export { MANAGED_SCM_OUTBOUND_HANDLER } from './sandbox-id.js';
 
 const resolvedControlCredentialSchema = z.object({ credential: z.string().min(1) }).strict();
 
-type ManagedScmOutboundContext = { containerId: string };
+type ManagedScmOutboundContext = { containerId: string; githubAuthorization?: 'task' };
 
 async function handleControlPlaneOutbound(
   request: Request,
@@ -43,10 +47,9 @@ async function handleControlPlaneOutbound(
       return new Response('SCM authorization unavailable', { status: 502 });
     }
     const { credential } = resolved.data;
-    const expectedPrefix = CURRENT_CAPABILITY_PREFIX[capability.provider];
     if (
-      !credential.startsWith(expectedPrefix) ||
-      credential.length === expectedPrefix.length ||
+      !hasCurrentProviderCapabilityPrefix(capability.provider, credential) ||
+      credential.length === CURRENT_CAPABILITY_PREFIX[capability.provider].length ||
       /\s/.test(credential)
     ) {
       return new Response('SCM authorization unavailable', { status: 502 });
@@ -87,7 +90,8 @@ export function handleManagedScmOutbound(
   if (authorization.type === 'denied') {
     return Promise.resolve(new Response('SCM authorization unavailable', { status: 502 }));
   }
-  if (authorization.type === 'unmanaged') return fetch(request);
+  if (authorization.type === 'unmanaged')
+    return forwardUnmanagedScmRequest(request, ctx.githubAuthorization);
   const capability = authorization.value;
   if (isControlPlaneCredential(capability.capability)) {
     return handleControlPlaneOutbound(request, env, capability, ctx);

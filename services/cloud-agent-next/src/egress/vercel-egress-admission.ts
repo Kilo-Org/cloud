@@ -44,7 +44,11 @@ export async function admitVercelEgressForward(
     /** The invocation's context, for a secret read's bundle revalidation. */
     ctx?: SecretsExecutionContext;
     contract: VercelSandboxIdentityContract | null;
-    pin: { egressAllowlist?: readonly string[]; egressAudit?: boolean } | null;
+    pin: {
+      egressAllowlist?: readonly string[];
+      egressAudit?: boolean;
+      githubAuthorization?: 'task';
+    } | null;
     identities: EgressIdentityCache;
     readContext: () => Promise<VercelAdmissionContext>;
     fetchCredential?: typeof fetchByocVercelCredential;
@@ -99,6 +103,7 @@ export async function admitVercelEgressForward(
     policy: {
       allowlist: allowlist.filter(host => host !== workerHost),
       ...(deps.pin?.egressAudit === true ? { audit: { allocationRef: allocationId } } : {}),
+      ...(deps.pin?.githubAuthorization === 'task' ? { githubAuthorization: 'task' as const } : {}),
     },
     expiresAt,
   };

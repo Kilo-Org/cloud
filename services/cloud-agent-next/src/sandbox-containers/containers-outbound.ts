@@ -31,6 +31,7 @@ export type ContainersOutboundProps = {
   containerId: string;
   egressAllowlist?: string[];
   egressAudit?: boolean;
+  githubAuthorization?: 'task';
   allocationRef?: string;
 };
 
@@ -39,7 +40,10 @@ export class ContainersOutbound extends WorkerEntrypoint<
   ContainersOutboundProps
 > {
   async fetch(request: Request): Promise<Response> {
-    const { containerId, egressAllowlist, egressAudit, allocationRef } = this.ctx.props;
+    const { containerId, egressAllowlist, egressAudit, allocationRef, githubAuthorization } =
+      this.ctx.props;
+    if (githubAuthorization !== undefined && githubAuthorization !== 'task')
+      return new Response('GitHub authorization unavailable', { status: 502 });
     if (
       (egressAudit !== undefined && typeof egressAudit !== 'boolean') ||
       (egressAudit === true &&
@@ -84,7 +88,11 @@ export class ContainersOutbound extends WorkerEntrypoint<
             }
           : {}),
       },
-      upstream => handleManagedScmOutbound(upstream, this.env, { containerId })
+      upstream =>
+        handleManagedScmOutbound(upstream, this.env, {
+          containerId,
+          ...(githubAuthorization ? { githubAuthorization } : {}),
+        })
     );
   }
 }

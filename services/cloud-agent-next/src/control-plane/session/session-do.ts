@@ -71,6 +71,7 @@ import { z } from 'zod';
 import { type CustomerBillingFailure } from '@kilocode/session-ingest-contracts';
 import { readCloudAgentNextSecret } from '../../secrets.js';
 import { sessionIngestExportCredential } from '../../session-ingest-caller-auth.js';
+import { checkTerminalSessionAccess } from '../../terminal/session-access.js';
 import type { CallbackTarget } from '../../callbacks/index.js';
 import type { DurableAdmissionAck } from '../../execution/types.js';
 import { getSandboxProviderBinding } from '../../persistence/session-metadata.js';
@@ -1053,6 +1054,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       getWrapperId: () => this.currentWrapperId(),
       isRouteReady: () => this.route.state === 'ready',
       getSandboxStatus: () => this.getSandboxStatus(),
+      checkAccess: metadata => this.checkTerminalAccess(metadata),
+      scheduleAuthorization: () => this.armAlarm(),
       request: (sandboxId, input) => this.terminalRequest(sandboxId, input),
     });
     this.preview = createControlPlanePreview({
@@ -1071,6 +1074,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       sessionId,
       sandboxId: this.metadata.workspace?.sandboxId,
     };
+  }
+
+  private async checkTerminalAccess(
+    metadata: SessionMetadata
+  ): Promise<'allowed' | 'denied' | 'unavailable'> {
+    return checkTerminalSessionAccess(this.env, metadata);
   }
 
   private async terminalRequest(
@@ -3813,6 +3822,13 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     await this.initialized;
     if (this.registration === null) return;
     await this.enqueue(async () => {
+      try {
+        await this.terminals.maintainAuthorization();
+      } catch {
+        logger
+          .withFields({ sessionId: this.sessionId })
+          .warn('Terminal authorization maintenance failed');
+      }
       // The alarm can wake an evicted instance; storage is authoritative.
       this.messages = await this.loadMessages();
       // Retry any report/callback obligation a previous attempt could not send.
@@ -3936,6 +3952,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       this.reportOutbox.nextDueAt() ?? null,
       this.messageCallbacks.nextCallbackDueAt() ?? null,
       statusDueAt,
+      await this.terminals.nextAuthorizationCheckAt(),
       harnessDueAt,
       await sandboxGrantRetryAt(this.ctx.storage),
     ].filter((value): value is number => value !== null);
@@ -4478,16 +4495,20 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       closed++;
     }
     closed += this.terminals.closeBrowserSockets(1000, 'session access revoked');
-    const peer = this.sandboxPeer();
-    if (peer !== null) {
-      // No route (an unregistered or already released sandbox) makes this a
-      // no-op. A failed release stays visible to the caller, which reports the
-      // failed revocation close instead of assuming the route is gone.
-      await withDORetry(
-        () => this.sandboxPeer() ?? peer,
-        current => current.release({ sessionId: this.sessionId }),
-        'closeOrgStreams.release'
-      );
+    try {
+      await this.terminals.revoke();
+    } finally {
+      const peer = this.sandboxPeer();
+      if (peer !== null) {
+        // No route (an unregistered or already released sandbox) makes this a
+        // no-op. A failed release stays visible to the caller, which reports the
+        // failed revocation close instead of assuming the route is gone.
+        await withDORetry(
+          () => this.sandboxPeer() ?? peer,
+          current => current.release({ sessionId: this.sessionId }),
+          'closeOrgStreams.release'
+        );
+      }
     }
     return closed;
   }
@@ -5018,7 +5039,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     rows?: number;
   }): Promise<OperationResult<{ pty: WrapperPty }>> {
     await this.initialized;
-    return this.terminals.create(input);
+    try {
+      return await this.terminals.create(input);
+    } finally {
+      await this.armAlarm();
+    }
   }
 
   async terminalResize(input: {
@@ -5032,7 +5057,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
 
   async terminalClose(input: { ptyId: string }): Promise<OperationResult<{ success: boolean }>> {
     await this.initialized;
-    return this.terminals.close(input);
+    try {
+      return await this.terminals.close(input);
+    } finally {
+      await this.armAlarm();
+    }
   }
 
   /**

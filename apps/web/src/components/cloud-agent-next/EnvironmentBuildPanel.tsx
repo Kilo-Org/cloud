@@ -14,7 +14,7 @@ import {
   DialogTrigger,
 } from '@/components/ui/dialog';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import { environmentSnapshotName } from '../../../../../services/cloud-agent-next/src/shared/environment-snapshot-name';
+import { formatSnapshotTime } from './snapshot-display';
 import {
   useEnvironmentBuildLogs,
   useEnvironmentBuildMutations,
@@ -35,13 +35,13 @@ import {
   type EnvironmentBuildStatus,
   type EnvironmentBuildSummary,
 } from './environment-build-display';
-import { EnvironmentSnapshotNotice } from './EnvironmentSnapshotNotice';
 
 type EnvironmentBuildPanelProps = {
   organizationId?: string;
   environmentId: string;
   canManage: boolean;
   hasUnsavedChanges: boolean;
+  active?: boolean;
 };
 
 /**
@@ -53,8 +53,13 @@ export function EnvironmentBuildPanel({
   environmentId,
   canManage,
   hasUnsavedChanges,
+  active = true,
 }: EnvironmentBuildPanelProps) {
-  const statusQuery = useEnvironmentBuildStatus(environmentId, { organizationId, poll: true });
+  const statusQuery = useEnvironmentBuildStatus(environmentId, {
+    organizationId,
+    enabled: active,
+    poll: active,
+  });
   const status = statusQuery.data;
   const action = buildAction(status, { canManage, hasUnsavedChanges });
 
@@ -112,7 +117,6 @@ export function EnvironmentBuildPanel({
           )}
         </div>
       )}
-      {status?.published && <EnvironmentSnapshotNotice />}
     </section>
   );
 }
@@ -248,13 +252,24 @@ function BuildStatusDetail({
           <div className="min-w-0 space-y-1">
             <p className="flex flex-wrap items-center gap-1.5">
               <time dateTime={new Date(published.capturedAt).toISOString()}>
-                {environmentSnapshotName(published.capturedAt)}
+                {formatSnapshotTime(published.capturedAt)}
               </time>
               {published.stale !== null && <Badge variant="secondary">Stale</Badge>}
             </p>
             <p className="text-muted-foreground break-all">
-              <span className="font-mono">{published.sourceBranch}</span> ·{' '}
-              <span className="font-mono">{published.sourceCommit.slice(0, 8)}</span>
+              {published.repositories !== undefined ? (
+                published.repositories.map(repository => (
+                  <span key={repository.repoFullName} className="block">
+                    <span className="font-mono">{repository.repoFullName}</span> ·{' '}
+                    <span className="font-mono">{repository.commit.slice(0, 8)}</span>
+                  </span>
+                ))
+              ) : (
+                <>
+                  <span className="font-mono">{published.sourceBranch}</span> ·{' '}
+                  <span className="font-mono">{published.sourceCommit?.slice(0, 8)}</span>
+                </>
+              )}
             </p>
           </div>
           <Popover>

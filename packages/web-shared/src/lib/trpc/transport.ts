@@ -1,9 +1,26 @@
 import type { TRPCDefaultErrorShape, TRPCErrorFormatter } from '@trpc/server';
-import { parseCustomerBillingFailure } from '@kilocode/cloud-agent-sdk';
+import {
+  customerBillingFailureSchema,
+  parseCustomerBillingFailure,
+} from '@kilocode/cloud-agent-sdk';
+import { StepUpRequiredError } from '@kilocode/web-shared/lib/admin/privileged-access';
 import * as z from 'zod';
 
 type JsonSchema = Record<string, unknown>;
 
+/**
+ * Marker class used to attach an upstream API error code to a TRPCError so the
+ * error-formatter can surface it to the client in `err.data.upstreamCode`.
+ *
+ * Usage:
+ *   throw new TRPCError({
+ *     code: 'CONFLICT',
+ *     message: 'Config was modified',
+ *     cause: new UpstreamApiError('etag_mismatch'),
+ *   });
+ *
+ * The client then sees `err.data.upstreamCode === 'etag_mismatch'`.
+ */
 export class UpstreamApiError extends Error {
   constructor(public readonly upstreamCode: string) {
     super(upstreamCode);
@@ -40,6 +57,16 @@ export const TrpcErrorDataSchema = z
     zodError: TrpcZodFlattenedErrorSchema.nullable(),
     upstreamCode: z.string().optional(),
     authRequired: z.boolean().optional(),
+    stepUp: z
+      .object({
+        code: z.string(),
+        actionClass: z.string(),
+        purpose: z.string(),
+        maxAgeSeconds: z.number(),
+      })
+      .optional(),
+    billingFailure: customerBillingFailureSchema.optional(),
+    supportAccessReason: z.string().optional(),
   })
   .passthrough();
 
@@ -91,6 +118,7 @@ export const trpcErrorFormatter = (({ shape, error }) => {
   // Cloud Agent's worker tRPC error is rethrown with a structured cause. Parse
   // it through the SDK contract before exposing it at the browser boundary.
   const billingFailure = parseCustomerBillingFailure({ data: error.cause });
+  const supportAccessReason = readSupportAccessReason(error.cause);
 
   return {
     ...shape,
@@ -102,7 +130,23 @@ export const trpcErrorFormatter = (({ shape, error }) => {
           : null,
       upstreamCode: error.cause instanceof UpstreamApiError ? error.cause.upstreamCode : undefined,
       authRequired: error.cause instanceof AuthContextError ? true : undefined,
+      stepUp:
+        error.cause instanceof StepUpRequiredError
+          ? {
+              code: error.cause.code,
+              actionClass: error.cause.actionClass,
+              purpose: error.cause.purpose,
+              maxAgeSeconds: error.cause.maxAgeSeconds,
+            }
+          : undefined,
       ...(billingFailure ? { billingFailure } : {}),
+      ...(supportAccessReason ? { supportAccessReason } : {}),
     },
   };
 }) satisfies TRPCErrorFormatter<unknown, KiloTrpcErrorShape>;
+
+function readSupportAccessReason(cause: unknown): string | undefined {
+  if (cause === null || typeof cause !== 'object') return undefined;
+  const value = (cause as { supportAccessReason?: unknown }).supportAccessReason;
+  return typeof value === 'string' ? value : undefined;
+}

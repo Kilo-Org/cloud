@@ -9,15 +9,21 @@ import { EmptyState } from '@/components/empty-state';
 import { QueryError } from '@/components/query-error';
 import { ScreenHeader } from '@/components/screen-header';
 import { PillGroup } from '@/components/security-agent/settings-pill-group';
+import { DismissFindingSkeleton } from '@/components/security-agent/dismiss-finding-skeleton';
 import { SettingsRecoveryStatus } from '@/components/security-agent/settings-recovery-status';
 import { Button } from '@/components/ui/button';
-import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
+import {
+  type DismissFailure,
+  isDismissFailureRetryable,
+  resolveDismissFailure,
+} from '@/components/security-agent/dismiss-finding-failure';
 import { useSecurityAgentCapability } from '@/lib/hooks/use-security-agent';
-import { isSecuritySyncRetryable, securityMutationCopyKey } from '@/lib/security-agent-ledger';
+import { securityMutationCopyKey } from '@/lib/security-agent-ledger';
 import { useSecurityDismissDraft } from '@/lib/hooks/use-security-dismiss-draft';
+import { useFormSheetHeaderTopInset } from '@/lib/navigation/sheet-header-top-inset';
 import { useDismissSecurityFinding, useSecurityFinding } from '@/lib/hooks/use-security-findings';
-import { useThemeColors } from '@/lib/hooks/use-theme-colors';
+import { useMutedDisabledInk, useThemeColors } from '@/lib/hooks/use-theme-colors';
 
 // The five GitHub dismissal reasons the backend's DismissReasonSchema accepts
 // (apps/web/src/lib/security-agent/core/schemas.ts:13-19) — exact value/label
@@ -41,24 +47,14 @@ type DismissFindingScreenProps = {
   findingId: string;
 };
 
-function DismissFindingSkeleton() {
-  const { t } = useTranslation();
-  return (
-    <View className="flex-1 bg-background">
-      <ScreenHeader className="px-6" title={t('securityAgent.dismiss.title')} modal />
-      <View className="gap-6 px-6 pt-4">
-        <Skeleton className="h-[224px] w-full rounded-lg" />
-        <Skeleton className="h-24 w-full rounded-lg" />
-        <Skeleton className="h-11 w-full rounded-md" />
-      </View>
-    </View>
-  );
-}
-
 export function DismissFindingScreen({ scope, findingId }: Readonly<DismissFindingScreenProps>) {
   const router = useRouter();
   const { t } = useTranslation();
   const colors = useThemeColors();
+  const mutedDisabledInk = useMutedDisabledInk();
+  // This header is inside a formSheet route: the sheet edge owns the top
+  // clearance unless the sheet is the stack's first screen.
+  const modalTopInset = useFormSheetHeaderTopInset();
   const capability = useSecurityAgentCapability(scope);
   const findingQuery = useSecurityFinding(scope, findingId);
   const [reason, setReason] = useState<DismissReason | null>(null);
@@ -109,7 +105,7 @@ export function DismissFindingScreen({ scope, findingId }: Readonly<DismissFindi
             comment,
             lastError: error.message,
             lastErrorKey: securityMutationCopyKey(error),
-            retryable: isSecuritySyncRetryable(error),
+            retryable: isDismissFailureRetryable(error),
           });
         },
       }
@@ -141,7 +137,12 @@ export function DismissFindingScreen({ scope, findingId }: Readonly<DismissFindi
   if (notFound) {
     return (
       <View className="flex-1 bg-background">
-        <ScreenHeader className="px-6" title={t('securityAgent.dismiss.title')} modal />
+        <ScreenHeader
+          className="px-6"
+          title={t('securityAgent.dismiss.title')}
+          modal
+          modalTopInset={modalTopInset}
+        />
         <EmptyState
           icon={ShieldOff}
           title={t('securityAgent.dismiss.notFoundTitle')}
@@ -154,7 +155,12 @@ export function DismissFindingScreen({ scope, findingId }: Readonly<DismissFindi
   if (findingQuery.isError && !findingQuery.data) {
     return (
       <View className="flex-1 bg-background">
-        <ScreenHeader className="px-6" title={t('securityAgent.dismiss.title')} modal />
+        <ScreenHeader
+          className="px-6"
+          title={t('securityAgent.dismiss.title')}
+          modal
+          modalTopInset={modalTopInset}
+        />
         <QueryError
           message={t('securityAgent.dismiss.couldNotLoad')}
           onRetry={() => void findingQuery.refetch()}
@@ -166,7 +172,12 @@ export function DismissFindingScreen({ scope, findingId }: Readonly<DismissFindi
   if (capability.status === 'error') {
     return (
       <View className="flex-1 bg-background">
-        <ScreenHeader className="px-6" title={t('securityAgent.dismiss.title')} modal />
+        <ScreenHeader
+          className="px-6"
+          title={t('securityAgent.dismiss.title')}
+          modal
+          modalTopInset={modalTopInset}
+        />
         <QueryError
           message={t('securityAgent.dismiss.couldNotCheckPermissions')}
           onRetry={() => void capability.refetch()}
@@ -189,7 +200,12 @@ export function DismissFindingScreen({ scope, findingId }: Readonly<DismissFindi
   if (!capability.canManage) {
     return (
       <View className="flex-1 bg-background">
-        <ScreenHeader className="px-6" title={t('securityAgent.dismiss.title')} modal />
+        <ScreenHeader
+          className="px-6"
+          title={t('securityAgent.dismiss.title')}
+          modal
+          modalTopInset={modalTopInset}
+        />
         <EmptyState
           icon={ShieldOff}
           title={t('securityAgent.dismiss.cannotDismissTitle')}
@@ -202,7 +218,12 @@ export function DismissFindingScreen({ scope, findingId }: Readonly<DismissFindi
   if (finding.status !== 'open') {
     return (
       <View className="flex-1 bg-background">
-        <ScreenHeader className="px-6" title={t('securityAgent.dismiss.title')} modal />
+        <ScreenHeader
+          className="px-6"
+          title={t('securityAgent.dismiss.title')}
+          modal
+          modalTopInset={modalTopInset}
+        />
         <EmptyState
           icon={ShieldOff}
           title={t('securityAgent.dismiss.cannotDismissTitle')}
@@ -212,19 +233,42 @@ export function DismissFindingScreen({ scope, findingId }: Readonly<DismissFindi
     );
   }
 
+  const dismissFailure: DismissFailure | null = resolveDismissFailure(
+    dismissFinding.isError ? dismissFinding.error : null,
+    dismissDraft.draft
+  );
   // A terminal rejection ended the intent, so disable the CTA and let the
   // inline copy explain the outcome.
-  const dismissBlocked = dismissFinding.isError && !isSecuritySyncRetryable(dismissFinding.error);
+  const dismissBlocked = dismissFailure?.kind === 'terminal';
 
   return (
     <View className="flex-1 bg-background">
-      <ScreenHeader className="px-6" title={t('securityAgent.dismiss.title')} modal />
+      <ScreenHeader
+        className="px-6"
+        title={t('securityAgent.dismiss.title')}
+        modal
+        modalTopInset={modalTopInset}
+      />
       <ScrollView
         className="flex-1"
         contentContainerClassName="px-6 gap-6 pb-8 pt-4"
         automaticallyAdjustKeyboardInsets
         keyboardShouldPersistTaps="handled"
       >
+        {/* The dismissal is irreversible on GitHub, so the form names its
+            target the way finding-details-panel.tsx does: the title, then the
+            repository, then the package. Every line wraps instead of
+            truncating — a long title must stay readable to confirm the
+            finding. */}
+        <View className="gap-1 rounded-lg bg-secondary p-3">
+          <Text className="text-base font-medium">{finding.title}</Text>
+          <Text variant="muted" className="text-xs">
+            {finding.repo_full_name}
+          </Text>
+          <Text variant="muted" className="text-xs">
+            {finding.package_name} ({finding.package_ecosystem})
+          </Text>
+        </View>
         {findingQuery.isError ? (
           <SettingsRecoveryStatus
             message={t('securityAgent.dismiss.couldNotLoad')}
@@ -253,12 +297,12 @@ export function DismissFindingScreen({ scope, findingId }: Readonly<DismissFindi
           }}
         />
 
-        <View className="gap-3">
-          <Text variant="small" className="uppercase tracking-wide text-muted-foreground">
+        <View className="gap-1.5">
+          <Text className="text-sm font-medium text-muted-foreground">
             {t('securityAgent.dismiss.commentLabel')}
           </Text>
           <TextInput
-            accessibilityLabel={t('securityAgent.dismiss.commentAccessibility')}
+            accessibilityLabel={t('securityAgent.dismiss.commentLabel')}
             className="h-24 rounded-lg bg-secondary p-3 text-sm leading-[1.25rem] text-foreground"
             multiline
             textAlignVertical="top"
@@ -272,15 +316,15 @@ export function DismissFindingScreen({ scope, findingId }: Readonly<DismissFindi
           />
         </View>
 
-        {dismissFinding.isError && (
-          <Text className="text-sm text-destructive">{dismissFinding.error.message}</Text>
+        {dismissFailure === null ? null : (
+          <Text className="text-sm text-destructive">{dismissFailure.message}</Text>
         )}
 
         <Button disabled={!reason || dismissFinding.isPending || dismissBlocked} onPress={onSubmit}>
           {dismissFinding.isPending ? (
-            <ActivityIndicator size="small" color={colors.primaryForeground} />
+            <ActivityIndicator size="small" color={mutedDisabledInk} />
           ) : null}
-          <Text className="text-primary-foreground">{t('securityAgent.dismiss.title')}</Text>
+          <Text>{t('securityAgent.dismiss.title')}</Text>
         </Button>
       </ScrollView>
     </View>

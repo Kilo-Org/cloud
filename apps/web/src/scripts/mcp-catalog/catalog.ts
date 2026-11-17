@@ -59,8 +59,28 @@ const NATIVE_ONLY_PATHS: Record<string, true> = {
   'organizations.vercelCompute.remove': true,
   'organizations.vercelCompute.retrySetup': true,
   'organizations.vercelCompute.upgradeRuntime': true,
+  // Org admins set MCP guardrail policy in the app only. Clients read the policy and report
+  // connections through /api/organizations/[id]/guardrails, which is not part of the tRPC catalog.
+  'organizations.mcpGuardrails.add': true,
+  'organizations.mcpGuardrails.update': true,
+  'organizations.mcpGuardrails.setStatus': true,
+  'organizations.mcpGuardrails.setEnforcement': true,
+  'organizations.mcpGuardrails.approveConnection': true,
+  'organizations.mcpGuardrails.delete': true,
+  'organizations.guardrails.update': true,
+  // Disabling a gateway or pinning a data region changes routing for every member, so org admins
+  // set it in the app only.
+  'organizations.settings.updateGatewaySettings': true,
   'activeSessions.widgetCredential': true,
   'agentBriefing.updateContextPreferences': true,
+  // Stores a raw GitHub credential as the user's personal identity.
+  'githubApps.provideUserToken': true,
+  // "Start fresh" irreversibly discards a workspace's changes behind an in-app confirmation.
+  'cloudAgentNext.removeWorkspaceSnapshot': true,
+  'organizations.cloudAgentNext.removeWorkspaceSnapshot': true,
+  // Sharing a Claude payer binds a paid Claude organization to another Kilo scope.
+  'claudeBilling.share': true,
+  'claudeBilling.sharePersonal': true,
 };
 
 /**
@@ -83,7 +103,7 @@ export function isDenylistedPath(path: string): boolean {
 
 /**
  * Procedure builders that reject non-admin users. `packages/web-shared/src/lib/trpc/init.ts`
- * builds every admin-only procedure from `adminProcedure`, and the other three
+ * builds every admin-only procedure from `adminProcedure`, and the other
  * variants in `apps/web/src/lib/trpc/admin-procedures.ts` chain on it, so a
  * chain whose head is any of these is admin-guarded.
  */
@@ -92,6 +112,7 @@ export const ADMIN_GUARD_PROCEDURES = [
   'creditManagerProcedure',
   'superadminProcedure',
   'sessionViewerProcedure',
+  'apiRequestLogExporterProcedure',
 ] as const;
 
 /** Instruction every generated summary must follow. */
@@ -273,10 +294,10 @@ function topSchemaKeys(inputSchema: Record<string, unknown>): string[] {
   if (isRecord(properties)) {
     for (const key of Object.keys(properties)) if (!keys.includes(key)) keys.push(key);
   }
-  // A chain that falls back to a top-level `allOf` keeps its field keys in the
-  // subschemas; surface them so tags and the search blob stay complete.
-  if (Array.isArray(inputSchema.allOf)) {
-    for (const sub of inputSchema.allOf) {
+  for (const keyword of ['allOf', 'anyOf', 'oneOf']) {
+    const alternatives = inputSchema[keyword];
+    if (!Array.isArray(alternatives)) continue;
+    for (const sub of alternatives) {
       if (isRecord(sub)) {
         for (const key of topSchemaKeys(sub)) if (!keys.includes(key)) keys.push(key);
       }

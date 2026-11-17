@@ -9,21 +9,8 @@
       "lowBalance": "Saldoen din krever oppmerksomhet",
       "spendAlert": "Forbruket ditt krever oppmerksomhet",
       "securityFinding": "Et sikkerhetsfunn krever oppmerksomhet",
+      "securityUpdate": "En sikkerhetssjekk har en oppdatering",
       "activeAgentsGlanceable": "Aktive agenter har en oppdatering"
-    }
-  },
-  "cloudAgentSession": {
-    "completed": {
-      "title": "{{sessionTitle}}",
-      "body": "Oppgaven fullført"
-    },
-    "failed": {
-      "title": "{{sessionTitle}}",
-      "body": "Mislyktes: {{detail}}"
-    },
-    "interrupted": {
-      "title": "{{sessionTitle}}",
-      "body": "Avbrutt: {{detail}}"
     }
   },
   "agentSession": {
@@ -47,21 +34,21 @@
       "title": "Forbruksvarsel",
       "body": "Forbruket til {{scopeName}} oversteg ${{amountUsd}}"
     },
-    "securityFindingNew": {
-      "title": "Nytt sikkerhetsfunn ({{severity}})",
+    "securityFinding": {
       "body": "{{findingTitle}} i {{repoFullName}}"
+    },
+    "securityFindingNew": {
+      "title": "Nytt sikkerhetsfunn ({{severity}})"
     },
     "securityFindingSlaWarning": {
-      "title": "SLA-advarsel",
-      "body": "{{findingTitle}} i {{repoFullName}}"
+      "title": "SLA-advarsel"
     },
     "securityFindingSlaBreach": {
-      "title": "SLA-brudd",
-      "body": "{{findingTitle}} i {{repoFullName}}"
+      "title": "SLA-brudd"
     },
     "securityLifecycle": {
       "title": "Kilo",
-      "body": "Et sikkerhetsfunn krever oppmerksomhet"
+      "body": "En sikkerhetssjekk har en oppdatering"
     }
   },
   "instanceLifecycle": {

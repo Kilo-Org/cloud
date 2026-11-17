@@ -9,7 +9,7 @@
 // was a bare `null`, which dropped the dialog and stranded the user with an
 // unanswerable navigation.
 
-import { type ComponentType, createElement, type ReactNode, useState } from 'react';
+import { type ComponentType, createElement, type ReactNode, useEffect, useState } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -86,6 +86,9 @@ vi.mock('react-native', () => ({
 vi.mock('expo-router', () => ({
   useRouter: () => router,
   useNavigation: () => navigation,
+  useFocusEffect: (effect: () => void) => {
+    useEffect(effect, [effect]);
+  },
   usePreventRemove: (
     enabled: boolean,
     handler: (options: { data: { action: unknown }; repeat: () => void }) => void
@@ -110,6 +113,7 @@ vi.mock('@/lib/hooks/use-available-models', () => ({
   }),
 }));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
+  useMutedDisabledInk: () => '#fff',
   useThemeColors: () => ({ mutedForeground: '#000000' }),
 }));
 vi.mock('@rn-primitives/dialog', () => ({
@@ -271,11 +275,11 @@ const CASES: {
     name: 'AutomationSettingsScreen',
     Screen: AutomationSettingsScreen,
     makeDirty: () => {
-      pressToggle(i18n.t('securityAgent.automation.enableAutoAnalysis'));
+      pressToggle(i18n.t('securityAgent.automation.analyzeNewFindings'));
     },
     makeClean: () => {
       const row = toggleRows.rows.find(
-        candidate => candidate.title === i18n.t('securityAgent.automation.enableAutoAnalysis')
+        candidate => candidate.title === i18n.t('securityAgent.automation.analyzeNewFindings')
       );
       if (!row) {
         throw new Error('automation toggle not found');

@@ -1,6 +1,7 @@
 import { type RefObject, useCallback, useRef } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import * as Haptics from 'expo-haptics';
+import { notificationHaptic } from '@/lib/haptics';
 import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
@@ -48,6 +49,10 @@ type UseNewSessionCreatorInput = {
   autoCommit: boolean;
   /** Effective environment profile id; omitted from the create body when unset. */
   profileId?: string | null;
+  /** The cloud environment the picker chose; omitted lets the server resolve it. */
+  requestedEnvironment?: { id: string };
+  /** The form shows an environment picker, so several matches need a choice. */
+  requireEnvironmentChoice?: true;
   /** Manual env vars from Advanced Configuration; omitted from the body when empty. */
   manualEnvVars?: Record<string, string>;
   /** Manual setup commands from Advanced Configuration; omitted from the body when empty. */
@@ -97,6 +102,8 @@ export function useNewSessionCreator({
   variant,
   autoCommit,
   profileId,
+  requestedEnvironment,
+  requireEnvironmentChoice,
   manualEnvVars,
   setupCommands,
   todoId,
@@ -201,6 +208,8 @@ export function useNewSessionCreator({
           model,
           variant,
           profileId,
+          requestedEnvironment,
+          requireEnvironmentChoice,
           envVars: manualEnvVars,
           setupCommands,
           autoCommit,
@@ -279,12 +288,7 @@ export function useNewSessionCreator({
             ...(todoTitle ? { title: todoTitle } : {}),
           });
         }
-        // Contained on its own so a rejected haptics call still navigates.
-        try {
-          await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
-        } catch {
-          // A failed haptics call is cosmetic; stay silent and navigate.
-        }
+        notificationHaptic(Haptics.NotificationFeedbackType.Success);
         // One atomic navigation: `replace` drops the new-session route as it
         // pushes the session route, so back still lands on the session list.
         // The previous form — `push` plus a `RESET` dispatched one frame later —
@@ -306,6 +310,8 @@ export function useNewSessionCreator({
     autoCommit,
     organizationId,
     profileId,
+    requestedEnvironment,
+    requireEnvironmentChoice,
     manualEnvVars,
     setupCommands,
     todoId,

@@ -35,7 +35,7 @@ export const getSandboxSelectionOptions = protectedProcedure
     }
     const owner = { userId: ctx.userId, orgId: input.kilocodeOrganizationId };
     const readiness = await resolveVercelSelectionReadiness(ctx.env, owner);
-    const capabilities = getSandboxSelectionCapabilities(ctx.env, owner, {
+    const capabilities = await getSandboxSelectionCapabilities(ctx.env, owner, {
       ...(input.repositoryType ? { repositoryType: input.repositoryType } : {}),
       ...readiness,
     });
@@ -47,6 +47,8 @@ export const getSandboxSelectionOptions = protectedProcedure
       env: ctx.env,
       owner,
       repositoryType,
+      // The picker does not know the environment yet (chunk 8).
+      environment: null,
       readiness,
       ...(repositoryFullName && (repositoryType === 'github' || repositoryType === 'gitlab')
         ? { target: { platform: repositoryType, fullName: repositoryFullName } }

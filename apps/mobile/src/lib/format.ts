@@ -11,55 +11,70 @@ import {
  * Mobile money/date formatters. Unlike the shared `formatDollars`/`formatCents`
  * helpers (which pin `en-US`), these take an explicit locale so the active
  * app language drives the output. FormatJS fills the constructors Hermes omits.
+ *
+ * Money has one shape in this app, whichever locale writes it: the symbol leads
+ * the number with no gap, and the locale keeps its own digits, group and
+ * decimal separators and minus glyph (`$1,234.50`, `$1.234,50` for pt-BR,
+ * `-$1.70`). `formatPrefixedUsd` is the building block, and callers pin their
+ * own fraction digits through it (`$49` for a tier price); `formatPrefixedMoney`
+ * is the two-decimal shape a balance or a spend uses, so two screens never
+ * disagree about where the symbol sits.
  */
 
-export function formatUsd(
+/**
+ * What an unmeasured count prints. A dash keeps a numeric slot's shape without
+ * claiming a number the screen has not read, which a zero would.
+ */
+export const UNMEASURED_VALUE = '—';
+
+/**
+ * A USD amount with the symbol in front of the number whatever the locale's
+ * money pattern says. A right-to-left language puts the currency behind the
+ * amount behind a no-break space ("0.00 $"), which reads as a different figure
+ * beside the "$0.00" the same screen paints elsewhere; here the digits and
+ * their separators are the locale's, and the sign the locale writes leads the
+ * symbol (`-$5.00`, or the locale's own minus glyph). `options` pins the
+ * fraction digits the surface needs, from none (`$49`) up to four below half a
+ * cent.
+ */
+export function formatPrefixedUsd(
   amount: number,
   locale: string,
   options: Intl.NumberFormatOptions = {}
 ): string {
-  return numberFormat(locale, {
-    ...options,
-    style: 'currency',
-    currency: 'USD',
-  })
-    .formatToParts(amount)
-    .map(part => (part.type === 'currency' ? '$' : part.value))
+  const parts = numberFormat(locale, { ...options, style: 'decimal' }).formatToParts(amount);
+  const sign = parts
+    .filter(candidate => candidate.type === 'minusSign')
+    .map(candidate => candidate.value)
     .join('');
+  const digits = parts
+    .filter(candidate => candidate.type !== 'minusSign')
+    .map(candidate => candidate.value)
+    .join('');
+  return `${sign}$${digits}`;
 }
 
-export function formatMoney(amount: number, locale: string): string {
-  return formatUsd(amount, locale, {
+/**
+ * A balance or a spend in the shape a reader compares between screens: two
+ * fraction digits, the symbol leading the number whatever the locale's money
+ * pattern says. The locale formatter still writes the digits, their separators
+ * and the minus glyph (`formatPrefixedUsd`), so one account never reads `$0,00`
+ * on one screen and `0,00 $` on the next, and a whole amount keeps its cents
+ * (`$7.00`) beside a fraction (`$7.25`).
+ *
+ * A display still pins the run's own direction: the symbol and a leading sign
+ * are neutral characters, which a right-to-left paragraph may move behind the
+ * number.
+ */
+export function formatPrefixedMoney(amount: number, locale: string): string {
+  return formatPrefixedUsd(amount, locale, {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   });
 }
 
-/**
- * Currency with an explicit fraction-digit count. Session cost surfaces need
- * four decimals below half a cent and two above; the shared `formatMoney`
- * always pins two.
- */
-export function formatCurrency(amount: number, locale: string, fractionDigits: number): string {
-  return formatUsd(amount, locale, {
-    minimumFractionDigits: fractionDigits,
-    maximumFractionDigits: fractionDigits,
-  });
-}
-
 /** Amounts below this render as a zero currency value at four fraction digits (50 µ$). */
 export const CURRENCY_ZERO_THRESHOLD = 50 / 1_000_000;
-
-export function formatMoneyFromCents(amount: number, locale: string, currency = 'USD'): string {
-  const normalizedCurrency = currency.toUpperCase();
-  if (normalizedCurrency === 'USD') {
-    return formatUsd(amount / 100, locale);
-  }
-  return numberFormat(locale, {
-    style: 'currency',
-    currency: normalizedCurrency,
-  }).format(amount / 100);
-}
 
 export function formatDate(
   date: Date,
@@ -67,6 +82,33 @@ export function formatDate(
   options: Intl.DateTimeFormatOptions = {}
 ): string {
   return dateTimeFormat(locale, options).format(date);
+}
+
+const CLOCK_TIME: Intl.DateTimeFormatOptions = { hour: 'numeric', minute: '2-digit' };
+
+/**
+ * Time of day in `locale` (`"2:40 AM"`), for a clock beside another.
+ *
+ * Asking for a numeric hour is not enough: a locale whose short time pattern
+ * carries a padded hour pads it to two digits even then, so Gujarati reads
+ * `02:40 AM` beside the `11:40 AM` that English and Arabic print. On a
+ * twelve-hour clock the padded hour loses its leading zero; every other
+ * character keeps the locale's own text, order and digits. A twenty-four-hour
+ * clock keeps the padded hour, which is its uniform-width convention.
+ */
+export function formatClockTime(date: Date, locale: string): string {
+  const formatter = dateTimeFormat(locale, CLOCK_TIME);
+  const formatted = formatter.format(date);
+  const parts = formatter.formatToParts(date);
+  if (!parts.some(part => part.type === 'dayPeriod')) {
+    return formatted;
+  }
+  const hour = parts.find(part => part.type === 'hour')?.value;
+  const zero = numberFormat(locale, { useGrouping: false }).format(0);
+  if (hour === undefined || hour.length !== zero.length + 1 || !hour.startsWith(zero)) {
+    return formatted;
+  }
+  return formatted.replace(hour, hour.slice(zero.length));
 }
 
 export function formatCalendarDate(value: string, locale: string): string {
@@ -90,14 +132,34 @@ export function formatList(values: readonly string[], locale: string): string {
 }
 
 export function formatDuration(seconds: number, locale: string): string {
+  return durationFormat(locale, { style: 'short' }).format(durationFields(seconds));
+}
+
+/**
+ * A duration that always names its value. `Intl.DurationFormat` omits every
+ * zero field, so `formatDuration` writes an empty string for a zero duration and
+ * a line that appends it ends in a bare separator. Asking the same formatter to
+ * keep the seconds field writes the zero one — `0 sec`, `0 Sek.`, `٠ s` — in the
+ * reader's own catalog, so a counter that starts at zero never has an empty slot.
+ */
+export function formatDurationIncludingZero(seconds: number, locale: string): string {
+  const formatted = formatDuration(seconds, locale);
+  if (formatted.length > 0) {
+    return formatted;
+  }
+  return durationFormat(locale, { style: 'short', secondsDisplay: 'always' }).format(
+    durationFields(seconds)
+  );
+}
+
+/** The fields `DurationFormat` reads, split from a whole number of seconds. */
+function durationFields(seconds: number) {
   const wholeSeconds = Math.max(0, Math.floor(seconds));
-  const hours = Math.floor(wholeSeconds / 3600);
-  const minutes = Math.floor((wholeSeconds % 3600) / 60);
-  return durationFormat(locale, { style: 'short' }).format({
-    hours,
-    minutes,
+  return {
+    hours: Math.floor(wholeSeconds / 3600),
+    minutes: Math.floor((wholeSeconds % 3600) / 60),
     seconds: wholeSeconds % 60,
-  });
+  };
 }
 
 export function formatFileSize(bytes: number, locale: string): string {
@@ -111,7 +173,9 @@ export function formatFileSize(bytes: number, locale: string): string {
   return formatNumber(value, locale, {
     style: 'unit',
     unit: units[unit],
-    unitDisplay: 'short',
+    // CLDR has no plural for the abbreviated byte unit ("564 byte"), so a whole
+    // byte count takes the long form: "1 byte", "564 bytes", "564 octets".
+    unitDisplay: unit === 0 ? 'long' : 'short',
     maximumFractionDigits: unit === 0 ? 0 : 2,
   });
 }

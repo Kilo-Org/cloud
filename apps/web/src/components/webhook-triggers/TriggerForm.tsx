@@ -33,9 +33,10 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { ProfileSelector } from '@/components/cloud-agent/ProfileSelector';
+import { environmentMembers, useCloudAgentEnvironments } from '@/hooks/useCloudAgentEnvironments';
 import { RepoProfileBindingsDialog } from '@/components/cloud-agent/RepoProfileBindingsDialog';
 import { RepositoryCombobox, type RepositoryOption } from '@/components/shared/RepositoryCombobox';
-import { ModeCombobox } from '@/components/shared/ModeCombobox';
+import { LEGACY_MODE_OPTIONS, ModeCombobox } from '@/components/shared/ModeCombobox';
 import { ModelCombobox, type ModelOption } from '@/components/shared/ModelCombobox';
 import { VariantCombobox } from '@/components/shared/VariantCombobox';
 import { InlineDeleteConfirmation } from '@/components/ui/inline-delete-confirmation';
@@ -54,13 +55,28 @@ import {
   RESERVED_TRIGGER_IDS,
   MIN_CREATOR_WEBHOOK_SECRET_LENGTH,
   CREATOR_WEBHOOK_SECRET_LENGTH_MESSAGE,
+  webhookTriggerModeSchema,
 } from '@/lib/webhook-trigger-validation';
 import { TimezoneSelector } from './TimezoneSelector';
 import { ScheduleBuilder } from './ScheduleBuilder';
 import { cn } from '@/lib/utils';
 import { Check, Clock, Copy, Loader2, Webhook } from 'lucide-react';
 import { toast } from 'sonner';
-import type { AgentMode } from '@/components/cloud-agent/types';
+
+const CUSTOM_AGENT_OPTION = '__custom_agent__';
+const BUILTIN_TRIGGER_MODE_OPTIONS = [
+  ...LEGACY_MODE_OPTIONS,
+  { value: 'plan', label: 'Plan', description: 'Plan and design solutions' },
+  { value: 'build', label: 'Build', description: 'Write and modify code' },
+];
+const TRIGGER_MODE_OPTIONS = [
+  ...BUILTIN_TRIGGER_MODE_OPTIONS,
+  {
+    value: CUSTOM_AGENT_OPTION,
+    label: 'Custom agent',
+    description: 'Use an agent from the repository or profile',
+  },
+];
 
 export type TriggerFormData = {
   triggerId: string;
@@ -69,12 +85,13 @@ export type TriggerFormData = {
   cronExpression?: string;
   cronTimezone?: string;
   githubRepo: string;
-  mode: AgentMode;
+  mode: string;
   model: string;
   variant?: string | null;
   sandboxAllocation?: SandboxAllocation | null;
   promptTemplate: string;
   profileId?: string | null;
+  environmentId?: string | null;
   bodySchema?: WebhookBodySchema | null;
   autoCommit?: boolean;
   condenseOnComplete?: boolean;
@@ -96,12 +113,13 @@ export type TriggerFormProps = {
     cronExpression?: string | null;
     cronTimezone?: string | null;
     githubRepo: string;
-    mode: AgentMode;
+    mode: string;
     model: string;
     variant?: string;
     sandboxAllocation?: SandboxAllocation | null;
     promptTemplate: string;
     profileId?: string;
+    environmentId?: string | null;
     bodySchema?: WebhookBodySchema | null;
     autoCommit?: boolean;
     condenseOnComplete?: boolean;
@@ -186,7 +204,30 @@ export function TriggerForm({
   const [triggerId, setTriggerId] = useState(initialData?.triggerId ?? '');
   const [triggerIdError, setTriggerIdError] = useState<string | null>(null);
   const [githubRepo, setGithubRepo] = useState(initialData?.githubRepo ?? '');
-  const [agentMode, setAgentMode] = useState<AgentMode>((initialData?.mode as AgentMode) ?? 'ask');
+  const [environmentId, setEnvironmentId] = useState<string | null>(
+    initialData?.environmentId ?? null
+  );
+  const {
+    data: environments,
+    isLoading: isLoadingEnvironments,
+    isError: hasEnvironmentsError,
+    refetch: refetchEnvironments,
+  } = useCloudAgentEnvironments({
+    organizationId,
+    repository: githubRepo ? { platform: 'github', fullName: githubRepo } : undefined,
+  });
+  const selectedEnvironment = environments?.find(environment => environment.id === environmentId);
+  const environmentIsUnchanged =
+    isEditMode && environmentId === (initialData?.environmentId ?? null);
+  const environmentUnavailable =
+    !!environmentId && !isLoadingEnvironments && !hasEnvironmentsError && !selectedEnvironment;
+  const [agentMode, setAgentMode] = useState(initialData?.mode ?? 'ask');
+  const [useCustomAgent, setUseCustomAgent] = useState(
+    !!initialData?.mode &&
+      !BUILTIN_TRIGGER_MODE_OPTIONS.some(option => option.value === initialData.mode)
+  );
+  const agentModeResult = webhookTriggerModeSchema.safeParse(agentMode);
+  const agentModeError = agentModeResult.success ? null : agentModeResult.error.issues[0].message;
   const [model, setModel] = useState(initialData?.model ?? '');
   const [variant, setVariant] = useState(initialData?.variant);
   const initialSandboxAllocation = initialData?.sandboxAllocation ?? 'automatic';
@@ -266,7 +307,12 @@ export function TriggerForm({
       setCronTimezone(initialData.cronTimezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone);
       setTriggerId(initialData.triggerId);
       setGithubRepo(initialData.githubRepo);
+      setEnvironmentId(initialData.environmentId ?? null);
       setAgentMode(initialData.mode ?? 'ask');
+      setUseCustomAgent(
+        !!initialData.mode &&
+          !BUILTIN_TRIGGER_MODE_OPTIONS.some(option => option.value === initialData.mode)
+      );
       setModel(initialData.model);
       setVariant(initialData.variant);
       setSandboxAllocation(initialData.sandboxAllocation ?? 'automatic');
@@ -282,6 +328,7 @@ export function TriggerForm({
     }
     if (!initialData) {
       setRunAsCreator(false);
+      setEnvironmentId(null);
       setWebhookAuthEnabled(false);
       setWebhookAuthHeader('');
       setSandboxAllocation('automatic');
@@ -384,9 +431,16 @@ export function TriggerForm({
     if (!githubRepo) {
       errors.push('Repository is required');
     }
+    if (environmentId && !environmentIsUnchanged && !selectedEnvironment) {
+      errors.push('Select an available environment or Automatic.');
+    }
 
     if (!model) {
       errors.push('Model is required');
+    }
+
+    if (agentModeError) {
+      errors.push(agentModeError);
     }
 
     if (!promptTemplate.trim()) {
@@ -428,7 +482,11 @@ export function TriggerForm({
     isScheduled,
     cronExpression,
     githubRepo,
+    environmentId,
+    environmentIsUnchanged,
+    selectedEnvironment,
     model,
+    agentModeError,
     promptTemplate,
     profileId,
     bodySchema,
@@ -492,6 +550,7 @@ export function TriggerForm({
       promptTemplate: promptTemplate.trim(),
       profileId:
         isEditMode && profileId === (initialData?.profileId ?? null) ? undefined : profileId,
+      environmentId: environmentIsUnchanged ? undefined : environmentId,
       ...(!isScheduled ? { bodySchema } : {}),
       autoCommit,
       condenseOnComplete,
@@ -501,6 +560,8 @@ export function TriggerForm({
   }, [
     isFormValid,
     profileId,
+    environmentId,
+    environmentIsUnchanged,
     bodySchema,
     bodySchemaValid,
     triggerId,
@@ -557,9 +618,10 @@ export function TriggerForm({
   );
 
   const handleSaveAndInvoke = useCallback(() => {
-    if (!isEditMode || !isScheduled || !isActive || !onSaveAndInvoke) return;
+    if (!isEditMode || !isScheduled || !isActive || !onSaveAndInvoke || environmentUnavailable)
+      return;
     void runSubmission(onSaveAndInvoke, true);
-  }, [isActive, isEditMode, isScheduled, onSaveAndInvoke, runSubmission]);
+  }, [environmentUnavailable, isActive, isEditMode, isScheduled, onSaveAndInvoke, runSubmission]);
 
   // Handle delete
   const handleDelete = useCallback(async () => {
@@ -688,6 +750,7 @@ export function TriggerForm({
                   value={githubRepo}
                   onValueChange={repository => {
                     setGithubRepo(repository);
+                    if (repository !== githubRepo) setEnvironmentId(null);
                     onRepositoryChange?.(repository);
                   }}
                   isLoading={isLoadingRepositories}
@@ -700,6 +763,77 @@ export function TriggerForm({
             </div>
 
             <div className="space-y-2">
+              <Label htmlFor="environmentId">Environment</Label>
+              <Select
+                value={environmentId ?? 'automatic'}
+                onValueChange={value => setEnvironmentId(value === 'automatic' ? null : value)}
+                disabled={isLoading || !githubRepo || isLoadingEnvironments}
+              >
+                <SelectTrigger
+                  id="environmentId"
+                  className="w-full min-w-0 pointer-coarse:min-h-11 sm:max-w-lg"
+                  aria-describedby="environmentHelp"
+                  aria-invalid={environmentUnavailable && !environmentIsUnchanged}
+                >
+                  <SelectValue placeholder="Automatic" />
+                </SelectTrigger>
+                <SelectContent className="max-w-[calc(100vw-2rem)]">
+                  <SelectItem value="automatic" className="pointer-coarse:min-h-11">
+                    Automatic
+                  </SelectItem>
+                  {environments?.map(environment => (
+                    <SelectItem
+                      key={environment.id}
+                      value={environment.id}
+                      textValue={environment.name}
+                      className="pointer-coarse:min-h-11"
+                    >
+                      <span className="whitespace-normal break-words">{environment.name}</span>
+                    </SelectItem>
+                  ))}
+                  {environmentId && !selectedEnvironment && (
+                    <SelectItem value={environmentId} disabled>
+                      Saved environment{environmentUnavailable ? ' (unavailable)' : ''}
+                    </SelectItem>
+                  )}
+                </SelectContent>
+              </Select>
+              <p
+                id="environmentHelp"
+                role={hasEnvironmentsError || environmentUnavailable ? 'alert' : undefined}
+                className="text-muted-foreground max-w-prose text-xs"
+              >
+                {!githubRepo
+                  ? 'Select a repository to choose an environment.'
+                  : isLoadingEnvironments
+                    ? 'Loading environments...'
+                    : hasEnvironmentsError
+                      ? 'Environments could not be loaded. Retry, keep the saved selection, or choose Automatic.'
+                      : environmentUnavailable
+                        ? 'The saved environment is no longer available for this repository. Choose another environment or Automatic before running.'
+                        : 'Automatic uses the matching environment when exactly one exists; otherwise runs without an environment. Choose an environment to use it for every run.'}
+              </p>
+              {hasEnvironmentsError && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void refetchEnvironments()}
+                >
+                  Retry environments
+                </Button>
+              )}
+              {selectedEnvironment && (
+                <p className="text-muted-foreground max-w-prose text-xs break-words">
+                  Repositories:{' '}
+                  {environmentMembers(selectedEnvironment)
+                    .map(member => member.repoFullName)
+                    .join(', ')}
+                </p>
+              )}
+            </div>
+
+            <div className="space-y-2">
               <div
                 className={cn(
                   'grid grid-cols-1 gap-4',
@@ -708,12 +842,50 @@ export function TriggerForm({
                     : 'md:grid-cols-2'
                 )}
               >
-                <ModeCombobox
-                  label="Mode"
-                  value={agentMode}
-                  onValueChange={setAgentMode}
-                  disabled={isLoading}
-                />
+                <div className="min-w-0 space-y-2">
+                  <ModeCombobox
+                    label="Mode"
+                    options={TRIGGER_MODE_OPTIONS}
+                    value={useCustomAgent ? CUSTOM_AGENT_OPTION : agentMode}
+                    onValueChange={value => {
+                      if (value === CUSTOM_AGENT_OPTION && useCustomAgent) return;
+                      setUseCustomAgent(value === CUSTOM_AGENT_OPTION);
+                      setAgentMode(value === CUSTOM_AGENT_OPTION ? '' : value);
+                    }}
+                    disabled={isLoading}
+                  />
+                  {useCustomAgent && (
+                    <>
+                      <Label htmlFor="customAgentSlug">Agent slug</Label>
+                      <Input
+                        id="customAgentSlug"
+                        value={agentMode}
+                        onChange={event => setAgentMode(event.target.value)}
+                        placeholder="foreman"
+                        maxLength={50}
+                        autoCapitalize="none"
+                        autoCorrect="off"
+                        spellCheck={false}
+                        disabled={isLoading}
+                        aria-invalid={!!agentModeError}
+                        aria-describedby={
+                          agentModeError ? 'customAgentHelp customAgentError' : 'customAgentHelp'
+                        }
+                      />
+                      <p id="customAgentHelp" className="text-muted-foreground text-xs">
+                        The agent must exist in the repository&apos;s <code>.kilo/agent/</code>{' '}
+                        directory (for example, <code>.kilo/agent/foreman.md</code>) or in the
+                        selected profile. Use 1-50 lowercase letters, numbers, or hyphens, starting
+                        with a letter.
+                      </p>
+                      {agentModeError && (
+                        <p id="customAgentError" role="alert" className="text-destructive text-xs">
+                          {agentModeError}
+                        </p>
+                      )}
+                    </>
+                  )}
+                </div>
                 <ModelCombobox
                   label="Model"
                   models={models}
@@ -1101,7 +1273,12 @@ export function TriggerForm({
                     variant="outline"
                     onClick={handleSaveAndInvoke}
                     disabled={
-                      !isFormValid || isLoading || isDeleting || isSaveAndInvoking || !isActive
+                      !isFormValid ||
+                      environmentUnavailable ||
+                      isLoading ||
+                      isDeleting ||
+                      isSaveAndInvoking ||
+                      !isActive
                     }
                   >
                     {isSaveAndInvoking && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}

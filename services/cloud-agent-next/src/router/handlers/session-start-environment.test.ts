@@ -5,12 +5,30 @@ import { t } from '../auth.js';
 import type { TRPCContext } from '../../types.js';
 import { createSessionStartHandlers } from './session-start.js';
 
-function environmentLoad(layer: Record<string, unknown>, sandboxAllocation: string | null = null) {
-  return { layer, sandboxAllocation };
+function environmentLoad(
+  layer: Record<string, unknown>,
+  sandboxAllocation: string | null = null,
+  egress: {
+    egressMode: 'allowlist' | 'unrestricted' | null;
+    egressAllowlist: string[] | null;
+  } = { egressMode: null, egressAllowlist: null }
+) {
+  return {
+    layer,
+    sandboxAllocation,
+    ...egress,
+    reference: {
+      environmentId: '123e4567-e89b-12d3-a456-426614174099',
+      owner: { type: 'user' as const, id: 'user-123' },
+      configurationRevision: 3,
+      repository: { platform: 'github' as const, repoFullName: 'acme/repo' },
+    },
+  };
 }
 
 const {
   mergeProfileConfigurationMock,
+  getBuiltinAgentSettingsMock,
   loadEnvironmentForSessionMock,
   assertKiloModelAvailableMock,
   assertRepositoryAccessMock,
@@ -18,7 +36,8 @@ const {
   startNewSessionMock,
 } = vi.hoisted(() => ({
   mergeProfileConfigurationMock: vi.fn().mockResolvedValue({}),
-  loadEnvironmentForSessionMock: vi.fn().mockResolvedValue(null),
+  getBuiltinAgentSettingsMock: vi.fn().mockResolvedValue({}),
+  loadEnvironmentForSessionMock: vi.fn().mockResolvedValue({ status: 'none' }),
   assertKiloModelAvailableMock: vi.fn().mockResolvedValue(undefined),
   assertRepositoryAccessMock: vi.fn().mockResolvedValue(undefined),
   assertOrganizationMembershipMock: vi.fn().mockResolvedValue(undefined),
@@ -39,6 +58,7 @@ vi.mock('@kilocode/cloud-agent-profile', async importActual => {
   return {
     ...actual,
     mergeProfileConfiguration: mergeProfileConfigurationMock,
+    getBuiltinAgentSettings: getBuiltinAgentSettingsMock,
     loadEnvironmentForSession: loadEnvironmentForSessionMock,
   };
 });
@@ -53,6 +73,7 @@ vi.mock('../../model-validation.js', () => ({
 
 vi.mock('../../session/validate-repository-access.js', () => ({
   assertRepositoryAccessBeforeSessionCreation: assertRepositoryAccessMock,
+  assertEnvironmentRepositoriesAccess: vi.fn().mockResolvedValue(undefined),
 }));
 
 vi.mock('./organization-membership.js', () => ({
@@ -81,7 +102,8 @@ describe('startSession environment propagation', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mergeProfileConfigurationMock.mockResolvedValue({});
-    loadEnvironmentForSessionMock.mockResolvedValue(null);
+    getBuiltinAgentSettingsMock.mockResolvedValue({});
+    loadEnvironmentForSessionMock.mockResolvedValue({ status: 'none' });
     assertRepositoryAccessMock.mockResolvedValue(undefined);
     assertOrganizationMembershipMock.mockResolvedValue(undefined);
     assertKiloModelAvailableMock.mockResolvedValue(undefined);
@@ -99,9 +121,10 @@ describe('startSession environment propagation', () => {
 
   it('carries the repository environment and its allocation to the grouped create request', async () => {
     const layer = { envVars: { ENV_ONLY: 'from-environment' }, setupCommands: ['env-setup'] };
-    loadEnvironmentForSessionMock.mockResolvedValueOnce(
-      environmentLoad(layer, 'cloudflare-containers-standard-4')
-    );
+    loadEnvironmentForSessionMock.mockResolvedValueOnce({
+      status: 'match',
+      environment: environmentLoad(layer, 'cloudflare-containers-standard-4'),
+    });
     mergeProfileConfigurationMock.mockResolvedValueOnce(layer);
     const caller = router.createCaller(createContext());
 
@@ -132,6 +155,32 @@ describe('startSession environment propagation', () => {
             setupCommands: ['env-setup'],
           }),
         }),
+      }),
+      expect.objectContaining({ userId: 'test-user-123' }),
+      { billingOrigin: 'cloud-agent' }
+    );
+  });
+
+  it('carries a saved allowlist into the grouped create', async () => {
+    loadEnvironmentForSessionMock.mockResolvedValueOnce({
+      status: 'match',
+      environment: environmentLoad({}, null, {
+        egressMode: 'allowlist',
+        egressAllowlist: ['api.example.com'],
+      }),
+    });
+    const caller = router.createCaller(createContext());
+
+    await caller.start({
+      message: { prompt: 'Restricted network' },
+      agent: { mode: 'code', model: 'kilo/test-model' },
+      repository: { type: 'github', repo: 'acme/repo' },
+      options: { createdOnPlatform: 'cloud-agent-web' },
+    });
+
+    expect(startNewSessionMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        runtime: { egressMode: 'allowlist', egressAllowlist: ['api.example.com'] },
       }),
       expect.objectContaining({ userId: 'test-user-123' }),
       { billingOrigin: 'cloud-agent' }

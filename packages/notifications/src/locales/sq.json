@@ -9,21 +9,8 @@
       "lowBalance": "Bilanci juaj ka nevojë për vëmendje",
       "spendAlert": "Shpenzimi juaj ka nevojë për vëmendje",
       "securityFinding": "Një gjetje sigurie ka nevojë për vëmendje",
+      "securityUpdate": "Një kontroll sigurie ka një përditësim",
       "activeAgentsGlanceable": "Agjentët aktivë kanë një përditësim"
-    }
-  },
-  "cloudAgentSession": {
-    "completed": {
-      "title": "{{sessionTitle}}",
-      "body": "Detyra u përfundua"
-    },
-    "failed": {
-      "title": "{{sessionTitle}}",
-      "body": "Dështoi: {{detail}}"
-    },
-    "interrupted": {
-      "title": "{{sessionTitle}}",
-      "body": "U ndërpre: {{detail}}"
     }
   },
   "agentSession": {
@@ -47,21 +34,21 @@
       "title": "Alarmi i shpenzimit",
       "body": "Shpenzimi i {{scopeName}} kaloi ${{amountUsd}}"
     },
-    "securityFindingNew": {
-      "title": "Gjetje e re sigurie ({{severity}})",
+    "securityFinding": {
       "body": "{{findingTitle}} në {{repoFullName}}"
+    },
+    "securityFindingNew": {
+      "title": "Gjetje e re sigurie ({{severity}})"
     },
     "securityFindingSlaWarning": {
-      "title": "Paralajmërim SLA",
-      "body": "{{findingTitle}} në {{repoFullName}}"
+      "title": "Paralajmërim SLA"
     },
     "securityFindingSlaBreach": {
-      "title": "Shkelje SLA",
-      "body": "{{findingTitle}} në {{repoFullName}}"
+      "title": "Shkelje SLA"
     },
     "securityLifecycle": {
       "title": "Kilo",
-      "body": "Një gjetje sigurie ka nevojë për vëmendje"
+      "body": "Një kontroll sigurie ka një përditësim"
     }
   },
   "instanceLifecycle": {

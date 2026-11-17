@@ -1,29 +1,46 @@
-import { describe, it, expect, beforeEach, afterAll } from '@jest/globals';
+import { describe, it, expect, beforeEach, afterEach, afterAll } from '@jest/globals';
+import { captureException, captureMessage } from '@sentry/nextjs';
 import type { User } from '@kilocode/db/schema';
 import type { OrganizationSettings } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { getBYOKforOrganization, getBYOKforUser } from '@kilocode/web-shared/lib/ai-gateway/byok';
+import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import type {
   MicrodollarUsageContext,
   MicrodollarUsageStats,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
-import { resolveOrganizationMemberModelDecision } from '@kilocode/web-shared/lib/organizations/effective-model-access.server';
-import { emitApiMetricsForResponse } from '@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server';
+import { resolveOrganizationMemberModelDecision } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
+import {
+  emitApiMetricsForResponse,
+  emitGatewayApiMetrics,
+} from '@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server';
 import {
   decide,
   releaseDecideLease,
   type DecideResponse,
 } from '@kilocode/web-shared/lib/bouncer/client';
-import { after } from 'next/server';
+import { after, NextResponse } from 'next/server';
+import { INVALID_TOKEN_CODE } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+import {
+  UPSTREAM_DURATION_BUDGET_MS,
+  UpstreamTimeoutError,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
+import { ATTRIBUTION_HEADERS } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/attribution-headers';
 
+jest.mock('@sentry/nextjs', () => ({
+  ...(jest.requireActual('@sentry/nextjs') as Record<string, unknown>),
+  captureException: jest.fn(),
+  captureMessage: jest.fn(),
+}));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   INCEPTION_API_KEY: 'system-inception-key',
   MISTRAL_API_KEY: 'system-mistral-key',
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server', () => ({
   emitApiMetricsForResponse: jest.fn(),
+  emitGatewayApiMetrics: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@kilocode/web-shared/lib/bouncer/client', () => ({
@@ -33,11 +50,21 @@ jest.mock('@kilocode/web-shared/lib/bouncer/client', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-usage');
 jest.mock('@kilocode/web-shared/lib/ai-gateway/byok');
-jest.mock('@kilocode/web-shared/lib/organizations/effective-model-access.server', () => ({
-  resolveOrganizationMemberModelDecision: jest.fn().mockResolvedValue({
-    decision: { allowed: true },
-  }),
+jest.mock('@kilocode/web-shared/lib/ai-gateway/is-free-model', () => ({
+  ...(jest.requireActual('@kilocode/web-shared/lib/ai-gateway/is-free-model') as Record<
+    string,
+    unknown
+  >),
+  isFreeModel: jest.fn(),
 }));
+jest.mock(
+  '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server',
+  () => ({
+    resolveOrganizationMemberModelDecision: jest.fn().mockResolvedValue({
+      decision: { allowed: true },
+    }),
+  })
+);
 jest.mock('@kilocode/web-shared/lib/redis', () => ({
   redisClient: {
     get: jest.fn().mockResolvedValue(null),
@@ -53,9 +80,7 @@ jest.mock('@kilocode/web-shared/lib/debugUtils', () => ({
 
 jest.mock('next/server', () => ({
   ...(jest.requireActual('next/server') as Record<string, unknown>),
-  after: jest.fn((work: Promise<unknown> | (() => Promise<unknown>)) => {
-    void (typeof work === 'function' ? work() : work);
-  }),
+  after: jest.fn(),
 }));
 
 const mockedLogMicrodollarUsage = jest.fn(
@@ -84,12 +109,17 @@ const mockedReleaseDecideLease = jest.mocked(releaseDecideLease);
 const mockedFetch = jest.fn() as jest.MockedFunction<typeof globalThis.fetch>;
 const originalFetch = globalThis.fetch;
 
-function makeRequest(model = 'inception/mercury-edit-2', stream = false) {
+function makeRequest(
+  model = 'inception/mercury-edit-2',
+  stream = false,
+  extraHeaders: Record<string, string> = {}
+) {
   return new Request('http://localhost:3000/api/fim/completions', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       'x-forwarded-for': '127.0.0.1',
+      ...extraHeaders,
     },
     body: JSON.stringify({
       model,
@@ -142,8 +172,15 @@ function makeUpstreamResponse() {
   );
 }
 
+function makeUpstreamErrorResponse(status: number) {
+  return Response.json({ error: { message: 'Upstream request failed' } }, { status });
+}
+
 async function flushAfter() {
   await new Promise(resolve => setImmediate(resolve));
+  const pending = jest.mocked(after).mock.calls.map(([work]) => work);
+  jest.mocked(after).mockClear();
+  await Promise.all(pending.map(work => (typeof work === 'function' ? work() : work)));
 }
 
 describe('POST /api/fim/completions', () => {
@@ -151,6 +188,7 @@ describe('POST /api/fim/completions', () => {
     jest.resetAllMocks();
     globalThis.fetch = mockedFetch;
     mockedLogMicrodollarUsage.mockResolvedValue(null);
+    jest.mocked(isFreeModel).mockReturnValue(false);
     mockedDecide.mockResolvedValue(null);
     mockedReleaseDecideLease.mockResolvedValue(undefined);
     mockedResolveOrganizationMemberModelDecision.mockResolvedValue({
@@ -159,25 +197,38 @@ describe('POST /api/fim/completions', () => {
     });
   });
 
+  afterEach(async () => {
+    await flushAfter();
+    jest.restoreAllMocks();
+  });
+
   afterAll(() => {
     globalThis.fetch = originalFetch;
   });
 
   it('bills the Inception model when using the system key', async () => {
     setOrganizationAuth();
-    mockedFetch.mockResolvedValue(makeUpstreamResponse());
+    const upstreamResponse = makeUpstreamResponse();
+    const cloneSpy = jest.spyOn(upstreamResponse, 'clone');
+    mockedFetch.mockResolvedValue(upstreamResponse);
 
     const { handleFimCompletionsRequest } = await import('./fim-completions');
-    const response = await handleFimCompletionsRequest(makeRequest() as never);
+    const response = await handleFimCompletionsRequest(
+      makeRequest('inception/mercury-edit-2', false, { 'x-kilocode-mode': 'code' }) as never
+    );
 
     expect(response.status).toBe(200);
     expect(mockedFetch).toHaveBeenCalledTimes(1);
     const [url, init] = mockedFetch.mock.calls[0];
     expect(init).toBeDefined();
-    const headers = init?.headers as Record<string, string>;
+    const headers = new Headers(init?.headers);
     expect(url).toBe('https://api.inceptionlabs.ai/v1/fim/completions');
     expect(JSON.parse(init?.body as string).model).toBe('mercury-edit-2');
-    expect(headers.Authorization).toBe('Bearer system-inception-key');
+    expect(headers.get('authorization')).toBe('Bearer system-inception-key');
+    expect(headers.get('content-type')).toBe('application/json');
+    for (const [name, value] of Object.entries(ATTRIBUTION_HEADERS)) {
+      expect(headers.get(name)).toBe(value);
+    }
 
     await flushAfter();
     const [stats] = mockedLogMicrodollarUsage.mock.calls[0];
@@ -198,10 +249,135 @@ describe('POST /api/fim/completions', () => {
         toolsUsed: [],
         ttfbMs: expect.any(Number),
         statusCode: 200,
+        mode: 'code',
       },
-      expect.any(Response),
+      expect.any(Promise),
       expect.any(Number)
     );
+    expect(cloneSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('emits gateway metrics for a bodyless upstream response without cloning it', async () => {
+    setOrganizationAuth();
+    const upstreamResponse = new Response(null, { status: 200 });
+    const cloneSpy = jest.spyOn(upstreamResponse, 'clone');
+    mockedFetch.mockResolvedValue(upstreamResponse);
+
+    const { handleFimCompletionsRequest } = await import('./fim-completions');
+    const response = await handleFimCompletionsRequest(
+      makeRequest('inception/mercury-edit-2', false, { 'x-kilocode-mode': 'code' }) as never
+    );
+
+    expect(response.status).toBe(500);
+    expect(cloneSpy).not.toHaveBeenCalled();
+    expect(emitApiMetricsForResponse).not.toHaveBeenCalled();
+    expect(emitGatewayApiMetrics).toHaveBeenCalledWith(
+      expect.objectContaining({
+        statusCode: 200,
+        mode: 'code',
+        completeRequestMs: expect.any(Number),
+      })
+    );
+  });
+
+  describe('upstream duration and cancellation', () => {
+    let budgetTimer: AbortController;
+
+    beforeEach(() => {
+      setOrganizationAuth();
+      budgetTimer = new AbortController();
+      jest.spyOn(AbortSignal, 'timeout').mockReturnValue(budgetTimer.signal);
+    });
+
+    it.each([
+      ['network', 503, ProxyErrorType.upstream_disconnect],
+      ['budget', 503, ProxyErrorType.upstream_disconnect],
+      ['client', 499, ProxyErrorType.client_disconnect],
+    ])(
+      'classifies a %s failure before headers without accounting',
+      async (failure, status, errorType) => {
+        const client = new AbortController();
+        const started = Promise.withResolvers<void>();
+        mockedFetch.mockImplementation((_input, init) => {
+          const signal = init?.signal;
+          if (!signal) throw new Error('Expected an upstream signal');
+          started.resolve();
+          if (failure === 'network') return Promise.reject(new TypeError('fetch failed'));
+          return new Promise<Response>((_resolve, reject) => {
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+          });
+        });
+
+        const { handleFimCompletionsRequest } = await import('./fim-completions');
+        const pending = handleFimCompletionsRequest(
+          new Request(makeRequest(undefined, false, { 'x-vercel-id': 'sfo1::fim-timeout' }), {
+            signal: client.signal,
+          }) as never
+        );
+        await started.promise;
+        if (failure === 'budget') budgetTimer.abort();
+        if (failure === 'client') {
+          const reason = new Error('The response was aborted');
+          reason.name = 'ResponseAborted';
+          client.abort(reason);
+        }
+        const response = await pending;
+
+        expect(UPSTREAM_DURATION_BUDGET_MS).toBe(600_000);
+        expect(AbortSignal.timeout).toHaveBeenCalledWith(600_000);
+        expect(response.status).toBe(status);
+        await expect(response.json()).resolves.toMatchObject({
+          error_type: errorType,
+          vercel_request_id: 'sfo1::fim-timeout',
+        });
+        expect(mockedLogMicrodollarUsage).not.toHaveBeenCalled();
+        expect(emitApiMetricsForResponse).not.toHaveBeenCalled();
+        expect(emitGatewayApiMetrics).toHaveBeenCalledTimes(1);
+        expect(emitGatewayApiMetrics).toHaveBeenCalledWith(
+          expect.objectContaining({ statusCode: status, completeRequestMs: expect.any(Number) })
+        );
+        expect(captureException).toHaveBeenCalledTimes(failure === 'client' ? 0 : 1);
+      }
+    );
+
+    it('keeps the deadline armed after headers and settles accounting when the body aborts', async () => {
+      mockedFetch.mockImplementation(async (_input, init) => {
+        const signal = init?.signal;
+        if (!signal) throw new Error('Expected an upstream signal');
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              signal.addEventListener('abort', () => controller.error(signal.reason), {
+                once: true,
+              });
+            },
+          }),
+          { headers: { 'content-type': 'application/json' } }
+        );
+      });
+
+      const { handleFimCompletionsRequest } = await import('./fim-completions');
+      const response = await handleFimCompletionsRequest(makeRequest() as never);
+      expect(response.status).toBe(200);
+      expect(mockedLogMicrodollarUsage).not.toHaveBeenCalled();
+      const bodyRead = expect(response.text()).rejects.toBeInstanceOf(UpstreamTimeoutError);
+      budgetTimer.abort();
+      await bodyRead;
+      await flushAfter();
+
+      expect(mockedLogMicrodollarUsage).toHaveBeenCalledTimes(1);
+      expect(mockedLogMicrodollarUsage).toHaveBeenCalledWith(
+        expect.objectContaining({ hasError: true, cost_mUsd: 0, inputTokens: 0, outputTokens: 0 }),
+        expect.objectContaining({ api_kind: 'fim_completions', status_code: 200 })
+      );
+      expect(emitGatewayApiMetrics).not.toHaveBeenCalled();
+      expect(emitApiMetricsForResponse).toHaveBeenCalledTimes(1);
+      await expect(jest.mocked(emitApiMetricsForResponse).mock.calls[0][1]).resolves.toMatchObject({
+        hasError: true,
+        cost_mUsd: 0,
+      });
+      expect(captureException).not.toHaveBeenCalled();
+    });
   });
 
   it('rejects an exhausted balance for the Inception model', async () => {
@@ -215,6 +391,88 @@ describe('POST /api/fim/completions', () => {
       error_type: ProxyErrorType.insufficient_credits,
     });
     expect(mockedFetch).not.toHaveBeenCalled();
+  });
+
+  it.each([400, 401, 403, 404, 422, 429, 500, 502, 503, 504])(
+    'passes upstream %s through without Sentry',
+    async status => {
+      setOrganizationAuth();
+      mockedFetch.mockResolvedValue(makeUpstreamErrorResponse(status));
+
+      const { handleFimCompletionsRequest } = await import('./fim-completions');
+      const response = await handleFimCompletionsRequest(makeRequest() as never);
+
+      expect(response.status).toBe(status);
+      expect(await response.json()).toEqual({ error: { message: 'Upstream request failed' } });
+      await flushAfter();
+      expect(captureMessage).not.toHaveBeenCalled();
+      expect(captureException).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([null, [], [{ providerId: 'mistral', decryptedAPIKey: 'unused-key' }]])(
+    'masks a platform-funded 402 with BYOK entries %j and preserves upstream accounting',
+    async byokEntries => {
+      setOrganizationAuth();
+      mockedGetBYOKforOrganization.mockResolvedValue(byokEntries as never);
+      mockedFetch.mockResolvedValue(makeUpstreamErrorResponse(402));
+
+      const { handleFimCompletionsRequest } = await import('./fim-completions');
+      const response = await handleFimCompletionsRequest(makeRequest() as never);
+
+      expect(response.status).toBe(503);
+      expect(await response.json()).toMatchObject({
+        error_type: ProxyErrorType.temporarily_unavailable,
+      });
+      await flushAfter();
+      expect(captureMessage).toHaveBeenCalledWith(
+        'inception returned 402 Payment Required',
+        expect.objectContaining({ extra: expect.objectContaining({ status: 402 }) })
+      );
+      expect(mockedLogMicrodollarUsage).toHaveBeenCalledWith(
+        expect.objectContaining({ status_code: 402, hasError: true, cost_mUsd: 0 }),
+        expect.objectContaining({ status_code: 402, user_byok: false })
+      );
+      expect(emitApiMetricsForResponse).toHaveBeenCalledWith(
+        expect.objectContaining({ statusCode: 402, userByok: false }),
+        expect.any(Promise),
+        expect.any(Number)
+      );
+    }
+  );
+
+  it.each([
+    ['inception/mercury-edit-2', 'inception'],
+    ['mistralai/codestral-2508', 'codestral'],
+    ['mistralai/codestral-2508', 'mistral'],
+  ])('passes a BYOK 402 through for %s using %s without Sentry', async (model, providerId) => {
+    setOrganizationAuth();
+    mockedGetBYOKforOrganization.mockResolvedValue([
+      { providerId, decryptedAPIKey: 'user-supplied-key' },
+    ] as never);
+    mockedFetch.mockResolvedValue(makeUpstreamErrorResponse(402));
+
+    const { handleFimCompletionsRequest } = await import('./fim-completions');
+    const response = await handleFimCompletionsRequest(makeRequest(model) as never);
+
+    expect(response.status).toBe(402);
+    expect(await response.json()).toEqual({ error: { message: 'Upstream request failed' } });
+    const [url, init] = mockedFetch.mock.calls[0];
+    expect(url).toBe(
+      providerId === 'codestral'
+        ? 'https://codestral.mistral.ai/v1/fim/completions'
+        : providerId === 'mistral'
+          ? 'https://api.mistral.ai/v1/fim/completions'
+          : 'https://api.inceptionlabs.ai/v1/fim/completions'
+    );
+    expect(new Headers(init?.headers).get('authorization')).toBe('Bearer user-supplied-key');
+    await flushAfter();
+    expect(captureMessage).not.toHaveBeenCalled();
+    expect(captureException).not.toHaveBeenCalled();
+    expect(mockedLogMicrodollarUsage).toHaveBeenCalledWith(
+      expect.objectContaining({ status_code: 402, hasError: true, cost_mUsd: 0 }),
+      expect.objectContaining({ status_code: 402, user_byok: true })
+    );
   });
 
   it('rejects an exhausted balance for other FIM models', async () => {
@@ -260,8 +518,8 @@ describe('POST /api/fim/completions', () => {
     expect(response.status).toBe(200);
     const [, init] = mockedFetch.mock.calls[0];
     expect(init).toBeDefined();
-    const headers = init?.headers as Record<string, string>;
-    expect(headers.Authorization).toBe('Bearer user-inception-key');
+    const headers = new Headers(init?.headers);
+    expect(headers.get('authorization')).toBe('Bearer user-inception-key');
     await flushAfter();
     const [stats] = mockedLogMicrodollarUsage.mock.calls[0];
     expect(stats.cost_mUsd).toBe(0);
@@ -280,7 +538,11 @@ describe('POST /api/fim/completions', () => {
       expect(response.status).toBe(200);
       expect(mockedFetch).toHaveBeenCalledTimes(1);
       const [url, init] = mockedFetch.mock.calls[0];
-      expect(url).toContain('/v1/fim/completions');
+      expect(url).toBe(
+        model.startsWith('inception/')
+          ? 'https://api.inceptionlabs.ai/v1/fim/completions'
+          : 'https://api.mistral.ai/v1/fim/completions'
+      );
       const upstreamBody = JSON.parse(init?.body as string);
       expect(upstreamBody.prompt).toBe('const value =');
       expect(upstreamBody.suffix).toBe(';');
@@ -302,8 +564,8 @@ describe('POST /api/fim/completions', () => {
 
     expect(response.status).toBe(200);
     const [, init] = mockedFetch.mock.calls[0];
-    const headers = init?.headers as Record<string, string>;
-    expect(headers.Authorization).toBe('Bearer org-inception-key');
+    const headers = new Headers(init?.headers);
+    expect(headers.get('authorization')).toBe('Bearer org-inception-key');
   });
 
   it('asks Inception to report usage in a stream and bills it', async () => {
@@ -370,16 +632,69 @@ describe('POST /api/fim/completions', () => {
     expect(mockedFetch).toHaveBeenCalledTimes(1);
   });
 
+  it('answers malformed JSON without reporting it to Sentry', async () => {
+    setOrganizationAuth();
+
+    const { handleFimCompletionsRequest } = await import('./fim-completions');
+    const response = await handleFimCompletionsRequest(
+      new Request('http://localhost:3000/api/fim/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-forwarded-for': '127.0.0.1' },
+        body: '{"model": ',
+      }) as never
+    );
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({
+      error: 'Malformed JSON',
+      error_type: ProxyErrorType.invalid_request,
+    });
+    expect(captureException).not.toHaveBeenCalled();
+    expect(mockedFetch).not.toHaveBeenCalled();
+  });
+
+  it('answers a rejected credential with INVALID_TOKEN', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: null,
+      authFailedResponse: NextResponse.json(
+        { success: false as const, error: 'Invalid API token' },
+        { status: 401 }
+      ),
+      credentialsRejected: true,
+    });
+
+    const { handleFimCompletionsRequest } = await import('./fim-completions');
+    const response = await handleFimCompletionsRequest(makeRequest() as never);
+
+    expect(response.status).toBe(401);
+    expect(response.headers.get('WWW-Authenticate')).toBe('Bearer error="invalid_token"');
+    await expect(response.json()).resolves.toMatchObject({ error: { code: INVALID_TOKEN_CODE } });
+    expect(mockedGetBalanceAndOrgSettings).not.toHaveBeenCalled();
+    expect(mockedFetch).not.toHaveBeenCalled();
+  });
+
+  it('passes an authentication failure without a rejected credential through', async () => {
+    const authFailedResponse = NextResponse.json(
+      { success: false as const, error: 'Access denied (not a member of the organization)' },
+      { status: 403 }
+    );
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: null,
+      authFailedResponse,
+      credentialsRejected: false,
+    });
+
+    const { handleFimCompletionsRequest } = await import('./fim-completions');
+    const response = await handleFimCompletionsRequest(makeRequest() as never);
+
+    expect(response).toBe(authFailedResponse);
+    expect(mockedFetch).not.toHaveBeenCalled();
+  });
+
   describe('bouncer wiring', () => {
     function verdict(fields: Partial<DecideResponse>): DecideResponse {
       return { enforced: false, flags: [], spendWatch: false, ...fields } as DecideResponse;
     }
-
-    beforeEach(() => {
-      jest.mocked(after).mockImplementation(work => {
-        void (typeof work === 'function' ? work() : work);
-      });
-    });
 
     it('rejects an enforced verdict before the upstream call', async () => {
       setOrganizationAuth();

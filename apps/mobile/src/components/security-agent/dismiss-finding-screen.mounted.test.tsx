@@ -34,8 +34,16 @@ const CONFIGURATION_ERROR_MESSAGE = vi.hoisted(() => 'Security service is not co
 const CONFIGURATION_COPY = vi.hoisted(
   () => 'Security service is not configured. Resubmitting cannot succeed until this is fixed.'
 );
+const SERVICE_UNAVAILABLE_MESSAGE = vi.hoisted(() => 'Security service is unavailable');
+const SERVICE_UNAVAILABLE_COPY = vi.hoisted(
+  () => 'The security service is unavailable. Try again.'
+);
 
 const routerBack = vi.hoisted(() => vi.fn());
+type MockedFinding = Pick<
+  SecurityFinding,
+  'status' | 'title' | 'repo_full_name' | 'package_name' | 'package_ecosystem'
+>;
 const dismiss = vi.hoisted(() => ({
   mutate: vi.fn(),
   isPending: false,
@@ -55,7 +63,7 @@ const finding = vi.hoisted(() => ({
   isFetching: false,
   isError: false,
   error: null as unknown,
-  data: undefined as Pick<SecurityFinding, 'status'> | undefined,
+  data: undefined as MockedFinding | undefined,
   refetch: vi.fn(),
 }));
 const pillGroup = vi.hoisted(() => ({
@@ -80,6 +88,7 @@ vi.mock('expo-router', () => ({
   useRouter: () => ({ back: routerBack }),
 }));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
+  useMutedDisabledInk: () => '#fff',
   useThemeColors: () => ({ mutedForeground: '#000', primaryForeground: '#fff' }),
 }));
 vi.mock('@/lib/hooks/use-security-agent', () => ({
@@ -111,6 +120,15 @@ vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 
 type R = TestRenderer.ReactTestRenderer;
 type I = TestRenderer.ReactTestInstance;
+
+// The identity the sheet must name: one title, one repository, one package, so
+// a user can tell this dismissal from the next.
+const FINDING_IDENTITY = {
+  title: 'ReDoS in payments SDK',
+  repo_full_name: 'acme/payments-sdk',
+  package_name: 'payments-sdk',
+  package_ecosystem: 'npm',
+} as const;
 
 function renderScreen(): R {
   const ref: { current: R | undefined } = { current: undefined };
@@ -150,13 +168,13 @@ function buttonDisabled(root: I): boolean | undefined {
 
 function renderedTexts(root: I): string[] {
   return root
-    .findAll(
-      n =>
-        typeof n.type === 'string' &&
-        (n.type as string) === 'Text' &&
-        typeof n.props.children === 'string'
-    )
-    .map(n => n.props.children as string);
+    .findAll(n => typeof n.type === 'string' && (n.type as string) === 'Text')
+    .map(n => {
+      const children: unknown = n.props.children;
+      const parts = Array.isArray(children) ? (children as unknown[]) : [children];
+      return parts.every(part => typeof part === 'string') ? (parts as string[]).join('') : null;
+    })
+    .filter((text): text is string => text !== null);
 }
 
 function findCommentInput(root: I): I {
@@ -184,12 +202,22 @@ describe('DismissFindingScreen dismissal CTA states', () => {
     finding.isFetching = false;
     finding.isError = false;
     finding.error = null;
-    finding.data = { status: 'open' };
+    finding.data = { status: 'open', ...FINDING_IDENTITY };
     finding.refetch.mockReset();
     dismissDraft.draft = null;
     dismissDraft.hydrated = true;
     dismissDraft.persist.mockClear();
     dismissDraft.clear.mockClear();
+  });
+
+  it('names the finding it dismisses above the reason group', () => {
+    const tree = renderScreen();
+    const texts = renderedTexts(tree.root);
+    expect(texts).toContain(FINDING_IDENTITY.title);
+    expect(texts).toContain(FINDING_IDENTITY.repo_full_name);
+    expect(texts).toContain(
+      `${FINDING_IDENTITY.package_name} (${FINDING_IDENTITY.package_ecosystem})`
+    );
   });
 
   it.each(['finding', 'permissions'] as const)(
@@ -269,7 +297,7 @@ describe('DismissFindingScreen dismissal CTA states', () => {
       capability.status = status;
       capability.canManage = status === 'allowed';
       capability.isError = true;
-      finding.data = { status: findingStatus };
+      finding.data = { status: findingStatus, ...FINDING_IDENTITY };
       finding.isError = true;
       finding.error = { data: { code: 'INTERNAL_SERVER_ERROR' } };
       const tree = renderScreen();
@@ -307,13 +335,31 @@ describe('DismissFindingScreen dismissal CTA states', () => {
     expect(renderedTexts(root.root)).toContain(IN_PROGRESS_COPY);
   });
 
-  it('disables the dismissal CTA and shows the persistence-failure copy after a non-retryable error', () => {
+  it('keeps the dismissal CTA live for a ledger persistence failure, whose copy invites the retry', () => {
     dismiss.isError = true;
     dismiss.error = mapSecurityDismissOperationError(new Error(PERSISTENCE_FAILED_MESSAGE));
     const root = renderScreen();
     selectReason();
 
-    expect(buttonDisabled(root.root)).toBe(true);
+    // The key was rotated, so a resubmit is a fresh intent; leaving the CTA
+    // down would give the reader "try again later" with no way to try.
+    expect(buttonDisabled(root.root)).toBe(false);
+    expect(renderedTexts(root.root)).toContain(PERSISTENCE_FAILED_MESSAGE);
+  });
+
+  it('keeps the CTA live when a stored draft predates the retry rule', () => {
+    dismissDraft.draft = {
+      reason: 'not_used',
+      comment: '',
+      lastError: PERSISTENCE_FAILED_MESSAGE,
+      lastErrorKey: null,
+      retryable: false,
+    };
+
+    const root = renderScreen();
+    selectReason();
+
+    expect(buttonDisabled(root.root)).toBe(false);
     expect(renderedTexts(root.root)).toContain(PERSISTENCE_FAILED_MESSAGE);
   });
 
@@ -327,6 +373,20 @@ describe('DismissFindingScreen dismissal CTA states', () => {
     expect(renderedTexts(root.root)).toContain(CONFIGURATION_COPY);
     // The raw server message is replaced by the state-specific copy.
     expect(renderedTexts(root.root)).not.toContain(CONFIGURATION_ERROR_MESSAGE);
+  });
+
+  it('keeps the dismissal CTA enabled after an unreachable service and shows retry copy', () => {
+    dismiss.isError = true;
+    dismiss.error = mapSecurityDismissOperationError(new Error(SERVICE_UNAVAILABLE_MESSAGE));
+    const root = renderScreen();
+    selectReason();
+
+    expect(buttonDisabled(root.root)).toBe(false);
+    expect(renderedTexts(root.root)).toContain(SERVICE_UNAVAILABLE_COPY);
+    // The old ambiguous sentence must not be what the reader is told.
+    expect(renderedTexts(root.root)).not.toContain(
+      "Couldn't confirm — check the security review before retrying."
+    );
   });
 
   it('disables the dismissal CTA while the dismissal is pending', () => {
@@ -411,6 +471,30 @@ describe('DismissFindingScreen dismissal CTA states', () => {
     });
   });
 
+  it('persists retry copy and a retryable draft when the Worker was unreachable', () => {
+    const root = renderScreen();
+    selectReason();
+
+    act(() => {
+      (findDismissButton(root.root).props.onPress as () => void)();
+    });
+
+    const options = dismiss.mutate.mock.calls[0]?.[1] as {
+      onError?: (error: Error) => void;
+    };
+    act(() => {
+      options.onError?.(mapSecurityDismissOperationError(new Error(SERVICE_UNAVAILABLE_MESSAGE)));
+    });
+
+    expect(dismissDraft.persist).toHaveBeenLastCalledWith({
+      reason: 'not_used',
+      comment: '',
+      lastError: SERVICE_UNAVAILABLE_COPY,
+      lastErrorKey: 'securityAgent.mutations.serviceUnavailable',
+      retryable: true,
+    });
+  });
+
   it('persists the configuration copy and non-retryable on a missing-configuration failure', () => {
     const root = renderScreen();
     selectReason();
@@ -434,9 +518,37 @@ describe('DismissFindingScreen dismissal CTA states', () => {
       retryable: false,
     });
   });
+
+  it('reopening after a terminal rejection shows the stored copy and keeps the CTA down', () => {
+    // The rejection happened before a command id existed, so only the durable
+    // draft records it; the reopened sheet has no live mutation error.
+    dismissDraft.draft = {
+      reason: 'not_used',
+      comment: '',
+      lastError: CONFIGURATION_COPY,
+      lastErrorKey: null,
+      retryable: false,
+    };
+
+    const root = renderScreen();
+
+    expect(renderedTexts(root.root)).toContain(CONFIGURATION_COPY);
+    expect(buttonDisabled(root.root)).toBe(true);
+
+    // Choosing a reason is a new intent but not a new request: resubmitting the
+    // same unrecoverable dismissal cannot succeed, so the CTA stays down.
+    selectReason();
+    expect(buttonDisabled(root.root)).toBe(true);
+  });
 });
 
 describe('DismissFindingScreen draft persistence on type', () => {
+  beforeEach(() => {
+    dismissDraft.draft = null;
+    dismissDraft.hydrated = true;
+    dismissDraft.persist.mockClear();
+  });
+
   it('persists the reason as a draft on selection', () => {
     renderScreen();
     selectReason();

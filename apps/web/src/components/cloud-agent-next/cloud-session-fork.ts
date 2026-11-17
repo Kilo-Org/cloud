@@ -9,6 +9,10 @@
  * derivation rules can be unit tested in isolation.
  */
 
+import type { SessionConfig } from '@kilocode/cloud-agent-sdk';
+
+import { agentVariantSchema } from '@/routers/cloud-agent-next-schemas';
+
 /** The subset of a cloud session's runtime state this feature reads. */
 export type CloudRuntimeConfig = {
   platform?: 'github' | 'gitlab' | 'bitbucket' | (string & {});
@@ -18,14 +22,20 @@ export type CloudRuntimeConfig = {
   model?: string;
   variant?: string;
   autoCommit?: boolean;
-  runtimeAgents?: Array<{ slug: string; name: string; model?: string; variant?: string }>;
+  runtimeAgents?: SessionConfig['runtimeAgents'];
 };
 
 /** Runtime agent in the shape the `prepareSession` schema expects. */
 export type CloudRuntimeAgentInput = {
   slug: string;
   name: string;
-  config: { model?: string; variant?: string };
+  config: {
+    model?: string;
+    variant?: string;
+    mode?: 'primary' | 'subagent' | 'all' | undefined;
+    hidden?: boolean | undefined;
+    disable?: boolean | undefined;
+  };
 };
 
 export type CloudForkRejectionReason =
@@ -58,7 +68,6 @@ export type DeriveCloudSessionForkResult =
 
 const MODE_SLUG_PATTERN = /^[a-z][a-z0-9-]*$/;
 const MAX_MODE_SLUG_LENGTH = 50;
-const VARIANT_PATTERN = /^[a-zA-Z]+$/;
 const GITHUB_REPO_PATTERN = /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/;
 const GITLAB_PROJECT_PATTERN = /^[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)+$/;
 
@@ -113,13 +122,16 @@ export function deriveCloudSessionForkFields(input: {
 
 /** Map the flat runtime-agent shape into the nested `prepareSession` input shape. */
 function toPrepareRuntimeAgents(
-  agents: Array<{ slug: string; name: string; model?: string; variant?: string }>
+  agents: NonNullable<SessionConfig['runtimeAgents']>
 ): CloudRuntimeAgentInput[] {
   const prepared: CloudRuntimeAgentInput[] = [];
   for (const agent of agents) {
     if (!/^[a-z][a-z0-9-]*$/.test(agent.slug) || agent.slug.length > 50) continue;
     if (!agent.name || agent.name.length > 100) continue;
     const config: CloudRuntimeAgentInput['config'] = {};
+    if (agent.mode !== undefined) config.mode = agent.mode;
+    if (agent.hidden !== undefined) config.hidden = agent.hidden;
+    if (agent.disable !== undefined) config.disable = agent.disable;
     if (agent.model && agent.model.length <= 200) {
       config.model = agent.model;
       // A variant is model-specific; only forward it alongside its model.
@@ -135,8 +147,9 @@ function toPrepareRuntimeAgents(
   return prepared;
 }
 
+/** Variants are model-specific keys, so the shared schema bounds only their length. */
 function isValidVariant(variant: string | undefined): variant is string {
-  return typeof variant === 'string' && variant.length <= 50 && VARIANT_PATTERN.test(variant);
+  return typeof variant === 'string' && agentVariantSchema.safeParse(variant).success;
 }
 
 function deriveRepository(

@@ -20,6 +20,10 @@ import { QueryError } from '@/components/query-error';
 import { i18n } from '@/i18n';
 import { ChildSessionModelLabel } from './child-session-model-label';
 
+vi.mock('@/components/agents/session-detail-skeleton', () => ({
+  SessionSkeletonMessages: 'SessionSkeletonMessages',
+}));
+
 vi.mock('@/components/centered-state', () => ({ CenteredState: 'CenteredState' }));
 vi.mock('@/components/centered-state-surface', () => ({ StateSurface: 'View' }));
 vi.mock('@/components/ui/activity-indicator', () => ({ ActivityIndicator: 'ActivityIndicator' }));
@@ -98,6 +102,25 @@ describe('ChildSessionSheet title layout', () => {
 });
 
 describe('ChildSessionSheet mounted', () => {
+  it.each([true, false])(
+    'passes the child live state %s to its message parts',
+    async isStreaming => {
+      const renderPart = vi.fn(() => null);
+      const renderer = await renderSheet({
+        ...buildProps({
+          getChildMessages: () => [makeAssistantMessage()],
+          hydrationState: readyState,
+        }),
+        isStreaming,
+        renderPart,
+      });
+      expect(renderPart).toHaveBeenCalledWith(expect.objectContaining({ isStreaming }));
+      act(() => {
+        renderer.unmount();
+      });
+    }
+  );
+
   it('keeps the wrapped title, live rows, and Retry through hydration recovery', async () => {
     const messages = [makeAssistantMessage()];
     const props = buildProps({

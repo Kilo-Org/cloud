@@ -1,11 +1,14 @@
+import { TRPCError } from '@trpc/server';
 import type { WorkerDb } from '@kilocode/db/client';
 import { getSandboxAllocationCandidates, type ProfileOwner } from '@kilocode/cloud-agent-profile';
 import { repoFullNameFromGitUrl } from '@kilocode/worker-utils/git-url';
 import {
+  allocationSupportsMultiRepository,
   getSandboxAllocationProvider,
   isSelectableSandboxAllocation,
   type SandboxAllocation,
 } from '@kilocode/worker-utils/sandbox-allocation';
+import { isMultiRepositoryEnvironment } from '../environment-build/reference.js';
 import {
   getSandboxSelectionCapabilities,
   isSandboxAllocationAvailable,
@@ -24,6 +27,7 @@ export type RepositoryAllocationTarget = {
 };
 
 type SelectionOwner = { userId: string; orgId?: string };
+type EnvironmentRequest = Pick<SessionCreateRequest, 'environment'>['environment'];
 
 export function repositoryAllocationTarget(
   repository: SessionRepositoryRequest
@@ -47,8 +51,13 @@ function profileOwner(owner: SelectionOwner): ProfileOwner {
  * eligible repository environment allocation first, then the eligible
  * repository override, then the eligible context default. Stale or
  * incompatible saved keys are skipped; the unavailable saved key is never
- * disabled or deleted. Session start and the new-session picker both read this,
- * so the picker shows what a session would actually use.
+ * disabled or deleted. For a V2 environment, a repository or context allocation
+ * that cannot hold several repositories is skipped the same way, so resolution
+ * falls to the next candidate. The environment's own allocation is an explicit
+ * choice and is never skipped here; `assertEnvironmentSupportsSandbox` rejects
+ * it. Session start passes the session's environment. The new-session picker
+ * passes `null` until it knows the environment, so for a V2 environment it can
+ * show a default that the session itself skips.
  */
 export async function resolveSavedSandboxAllocation(args: {
   db: WorkerDb;
@@ -58,9 +67,11 @@ export async function resolveSavedSandboxAllocation(args: {
   target?: RepositoryAllocationTarget;
   capability?: SandboxAllocationCapability;
   environmentAllocation?: string;
+  environment: EnvironmentRequest | null;
   readiness?: VercelSelectionReadiness;
 }): Promise<SandboxAllocation | undefined> {
   const { db, env, owner, repositoryType, target, capability, environmentAllocation } = args;
+  const needsMultiRepository = isMultiRepositoryEnvironment(args.environment);
   const selectionOptions = {
     repositoryType,
     ...(capability ? { capability } : {}),
@@ -68,22 +79,26 @@ export async function resolveSavedSandboxAllocation(args: {
       ? { vercelUnavailableReason: args.readiness.vercelUnavailableReason }
       : {}),
   };
-  let capabilities = getSandboxSelectionCapabilities(env, owner, selectionOptions);
+  const candidates = await getSandboxAllocationCandidates(db, profileOwner(owner), target);
+  const ownerAllocations = [candidates.repositoryAllocation, candidates.contextAllocation]
+    .filter((candidate): candidate is string => candidate !== undefined)
+    .map(candidate => candidate as SandboxAllocation)
+    .filter(isSelectableSandboxAllocation)
+    .filter(allocation => !needsMultiRepository || allocationSupportsMultiRepository(allocation));
+  const allocations = [environmentAllocation, ...ownerAllocations]
+    .filter((candidate): candidate is string => candidate !== undefined)
+    .map(candidate => candidate as SandboxAllocation)
+    .filter(isSelectableSandboxAllocation);
+  if (allocations.length === 0) return undefined;
+
+  let capabilities = await getSandboxSelectionCapabilities(env, owner, selectionOptions);
   if (!capabilities.enabled) return undefined;
 
-  const candidates = await getSandboxAllocationCandidates(db, profileOwner(owner), target);
   let readiness = args.readiness;
-  for (const candidate of [
-    environmentAllocation,
-    candidates.repositoryAllocation,
-    candidates.contextAllocation,
-  ]) {
-    if (candidate === undefined) continue;
-    const allocation = candidate as SandboxAllocation;
-    if (!isSelectableSandboxAllocation(allocation)) continue;
+  for (const allocation of allocations) {
     if (getSandboxAllocationProvider(allocation) === 'vercel' && readiness === undefined) {
       readiness = await resolveVercelSelectionReadiness(env, owner);
-      capabilities = getSandboxSelectionCapabilities(env, owner, {
+      capabilities = await getSandboxSelectionCapabilities(env, owner, {
         ...selectionOptions,
         ...(readiness.vercelUnavailableReason
           ? { vercelUnavailableReason: readiness.vercelUnavailableReason }
@@ -144,6 +159,32 @@ export async function withSavedSandboxAllocation(
     ...(input.environmentSandboxAllocation
       ? { environmentAllocation: input.environmentSandboxAllocation }
       : {}),
+    environment: input.environment ?? null,
   });
   return { ...input, savedSandboxAllocation: saved ?? null };
+}
+
+/**
+ * A V2 environment keeps every repository in one workspace and gives each
+ * repository its own contained capability, so it needs an isolated Cloudflare
+ * sandbox that can hold several repositories. Every new session already has a
+ * contained credential grant, because containment is mandatory, so this check
+ * covers the sandbox alone. A session whose allocation cannot hold several
+ * repositories fails before it registers, with the reason. `allocation` is the
+ * one the session will use, and `undefined` is the default isolated sandbox.
+ */
+export function assertEnvironmentSupportsSandbox(input: {
+  environment: EnvironmentRequest;
+  allocation: SandboxAllocation | undefined;
+}): void {
+  if (!isMultiRepositoryEnvironment(input.environment)) return;
+  const reject = (message: string) => new TRPCError({ code: 'BAD_REQUEST', message });
+  const { allocation } = input;
+  if (allocation !== undefined && !allocationSupportsMultiRepository(allocation)) {
+    throw reject(
+      getSandboxAllocationProvider(allocation) === 'vercel'
+        ? 'A multi-repository environment cannot run on a Vercel sandbox'
+        : 'A multi-repository environment cannot run on the shared sandbox'
+    );
+  }
 }

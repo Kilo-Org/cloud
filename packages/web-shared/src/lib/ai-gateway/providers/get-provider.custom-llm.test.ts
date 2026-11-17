@@ -3,6 +3,8 @@ import type { User } from '@kilocode/db/schema';
 import type { CustomLlmCredentials, CustomLlmDefinition } from '@kilocode/db/schema-types';
 import { encryptApiKey } from '@kilocode/web-shared/lib/ai-gateway/byok/encryption';
 import { getProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
+import { getProviderInput } from '@kilocode/web-shared/tests/helpers/get-provider-input.helper';
+import { onlyRoute } from '@kilocode/web-shared/tests/helpers/get-provider-result.helper';
 import { BYOK_ENCRYPTION_KEY } from '@kilocode/web-shared/lib/config.server';
 import { cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
 import { insertCustomLlmForTest } from '@kilocode/web-shared/tests/helpers/custom-llm.helper';
@@ -36,15 +38,17 @@ function resolveProvider(
   user: User | AnonymousUserContext = { id: 'user-id' } as User,
   organizationId: string | null = ORG_ID
 ) {
-  return getProvider({
-    requestedModel: PUBLIC_ID,
-    request: {
-      kind: 'chat_completions',
-      body: { model: PUBLIC_ID, messages: [{ role: 'user', content: 'hi' }] },
-    },
-    user,
-    organizationId: organizationId ?? undefined,
-  });
+  return getProvider(
+    getProviderInput({
+      requestedModel: PUBLIC_ID,
+      request: {
+        kind: 'chat_completions',
+        body: { model: PUBLIC_ID, messages: [{ role: 'user', content: 'hi' }] },
+      },
+      user,
+      organizationId: organizationId ?? undefined,
+    })
+  );
 }
 
 describe('getProvider custom LLM credentials', () => {
@@ -62,14 +66,13 @@ describe('getProvider custom LLM credentials', () => {
       },
     });
 
-    const result = await resolveProvider();
+    const result = await onlyRoute(await resolveProvider());
 
     expect(result).toMatchObject({
-      kind: 'provider',
       bypassAccessCheck: true,
-      isFree: true,
+      isFree: false,
       provider: {
-        id: 'custom',
+        type: 'custom',
         apiUrl: 'https://llm.example.com/v1/chat/completions',
         disableUrlSuffix: true,
         apiKey: 'proxy-secret',
@@ -84,18 +87,16 @@ describe('getProvider custom LLM credentials', () => {
   it('sends API key credentials straight to base_url', async () => {
     await insertCustomLlm({ type: 'x-api-key', api_key: 'upstream-key' });
 
-    const result = await resolveProvider();
+    const result = await onlyRoute(await resolveProvider());
 
     expect(result).toMatchObject({
-      kind: 'provider',
-      isFree: true,
+      isFree: false,
       provider: {
         apiUrl: 'https://secure-proxy.example.com/api/proxy',
         apiKey: 'upstream-key',
         apiKeyHeader: 'x-api-key',
       },
     });
-    if (result.kind !== 'provider') throw new Error('expected a provider');
     expect(result.provider.secureProxy).toBeUndefined();
   });
 
@@ -108,10 +109,9 @@ describe('getProvider custom LLM credentials', () => {
     } as const;
     await insertCustomLlm(credentials);
 
-    const result = await resolveProvider();
+    const result = await onlyRoute(await resolveProvider());
 
     expect(result).toMatchObject({
-      kind: 'provider',
       bypassAccessCheck: true,
       provider: {
         apiUrl: 'https://secure-proxy.example.com/api/proxy',
@@ -120,7 +120,6 @@ describe('getProvider custom LLM credentials', () => {
         awsBedrock: credentials,
       },
     });
-    if (result.kind !== 'provider') throw new Error('expected a provider');
     expect(result.provider.secureProxy).toBeUndefined();
   });
 

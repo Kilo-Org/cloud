@@ -1,77 +1,154 @@
 # Runtime rollout and qualification
 
 The catalog at runtime-targets.json owns startup mode and native image selection. Its default is
-preinstalled on all-in-one. Named environments inherit that default unless the catalog names them.
+downloaded on runtime-free, with no named overrides or organization restriction. Named environments
+inherit that default unless the catalog names them.
 Keep startup variables out of checked-in Wrangler vars. Deployment renders the Worker vars and native
 images from the catalog. Manual mode, descriptor, cohort or image drift fails before Wrangler or its custom build.
 
 | Mode | Native image | Deployment reference |
 |---|---|---|
-| preinstalled | all-in-one | Existing Dockerfile and pinned build variables |
-| downloaded | all-in-one | Existing Dockerfile, exact-SHA runtime descriptor |
 | downloaded | runtime-free | Separate `runtime-free` named image with verified immutable base digest, exact-SHA runtime descriptor |
 
-The runtime-free/preinstalled pair is invalid in the shared configuration schema and the Worker.
-Downloaded startup supports native Cloudflare Containers and BYOC Vercel. SDK pins keep preinstalled startup.
+New allocations support only downloaded startup on the runtime-free image, on native Cloudflare
+Containers and BYOC Vercel. Preinstalled and all-in-one deployment selections are rejected. Missing
+runtime descriptors fail configuration preflight instead of falling back to a baked runtime.
+Persisted allocation readers still recognize historical startup modes and image identities; running
+allocations are not rewritten. Retired SDK provider pins cannot create a new allocation. Because
+every target downloads the runtime, one published release serves native and BYOC Vercel startup.
 
 BYOC Vercel uses its customer-owned snapshot as the base. The snapshot setup provides the fixed Node
-path and Bun version required by the bootstrap. Downloaded startup installs the selected immutable CLI
+path and Bun version required by the bootstrap. `src/shared/runtime-toolchain.ts` pins every base tool
+(`bun`, `rg`, `gh`, `glab`, `pnpm`) to a release archive or registry tarball whose SHA-256 sits
+next to `RUNTIME_DISTRIBUTION`. The Durable Object build installs `bun` and the base tools from those pins,
+checks the downloaded bytes before unpacking or installing, and re-checks the tools it installed by exact
+version and digest before the snapshot is created or accepted.
+Downloaded startup installs the selected immutable CLI
 and control release as root. The base digest covers the ABI, Node major, Bun, and base setup commands;
 CLI and wrapper changes do not change that digest or require a new snapshot. Existing allocations keep
 their installed release until a new allocation starts. Base dependency changes still require a snapshot
-upgrade. Upgrade older BYOC snapshots once before enabling downloaded mode, so they have the required
-fixed Node path. Native image selection does not change the Vercel snapshot.
+upgrade. BYOC base snapshots contain no CLI or wrapper. Native image selection does not affect Vercel
+startup.
 
-A downloaded target can scope its startup to an `interactiveOrgIds` list. Production uses it for one test organization.
-Deployment renders this list as `RUNTIME_INTERACTIVE_ORG_IDS`.
-A new allocation selects it only when all its preparing routes belong to one listed organization and have
-`createdOnPlatform: cloud-agent-web`. Native allocations must also be isolated; Vercel allocations use
-the same organization rule. Other organizations, personal sessions, non-web sessions, code reviews and
-shared native sandboxes retain preinstalled startup on the unchanged `app` image. SDK pins always stay
-preinstalled. A missing or mixed route identity stays on the baseline. These identity values are rollout
-metadata, not an authorization boundary.
+### BYOC snapshot upgrade timing
 
-The renderer retains `app` alongside `runtime-free`; the allocation's selected startup mode and image
-are used together, including snapshot fallback. Existing allocations keep their running image and mode.
-An absent `interactiveOrgIds` means deployment-wide startup selection; an empty catalog list is
-rejected. For a complete rollback, remove the production override so it inherits the preinstalled default.
+The pinned-toolchain installation change keeps the tool versions and base ABI unchanged; it has no
+premerge production prerequisite. Deploy the Worker code first; each enrolled BYOC owner can then
+choose **Upgrade runtime** in Vercel Compute settings
+to build the new snapshot in that owner's Vercel team/project. The authenticated procedures are
+`organizations.vercelCompute.upgradeRuntime` (organization admin, with `organizationId`) and
+`vercelCompute.upgradeRuntime` (the signed-in personal owner). They use the owner's existing encrypted
+Vercel credential and invoke the deployed `VercelSnapshotBuild`; no new global token or snapshot
+environment variable is needed.
 
-Environment snapshot builders use only `runtime-free` with downloaded startup. Snapshot enrollment
-remains controlled by `ENVIRONMENT_SNAPSHOT_ORG_IDS`, independently of the interactive runtime cohort.
-Builds require a downloaded runtime-free deployment and a published runtime release. Existing
-all-in-one environment snapshots are incompatible and trigger replacement builds. Sessions on `app`
-start from the image instead of restoring split-image snapshots. Runtime-only updates retain snapshot
-compatibility when the runtime-free base image and ABI stay unchanged.
+A stored runtime digest differing from the deployed identity sets `upgradeAvailable` in the settings
+status. It does not invalidate a ready connection or reject new sessions: provider selection checks
+setup readiness, and the BYOC runtime resolver uses the stored snapshot ID. During an upgrade, the
+old ready snapshot remains selected until the validated replacement is projected as ready. A failed
+upgrade retains the old ready snapshot. New allocations use the replacement after activation;
+already-running allocations are not restarted. This does not waive the fixed-Node-path requirement
+above when deliberately enabling downloaded startup on an older base.
 
-## Approval and rollout order
+The lifecycle is implemented by the
+[settings router](../../../apps/web/src/routers/organizations/organization-vercel-compute-router.ts),
+[runtime resolver](../src/byoc/vercel-credential-resolver.ts) and
+[upgrade status projection](../../../apps/web/src/lib/cloud-agent-next/vercel-compute-status.ts).
+Check these consumers when deciding whether a future base change requires a coordinated cutover.
 
-Production uses downloaded runtime-free for its `interactiveOrgIds` cohort; every other target and session
-uses preinstalled all-in-one. A downloaded catalog entry is the only
-switch: it makes main CI publish a handoff for that SHA, and deployment waits for that handoff.
-Real-provider qualification runs on the production test-organization cohort. Record the Worker name,
-exact source SHA, bucket and instance type for each qualification deployment.
+The old `snapshot:vercel` operator harness and its baked-runtime manifest helpers are retired. Use the
+owner's authenticated in-app upgrade for base snapshot creation and validation. Before any authorized
+live qualification, verify the credential's account, team/project and billing scope. Local unit/provider
+fixtures do not prove acceptance by Vercel or activation for a real owner.
+
+All new native and BYOC Vercel allocations download the runtime, including organization and personal
+accounts and code reviews. The old `interactiveOrgIds` / `RUNTIME_INTERACTIVE_ORG_IDS` rollout gate
+is rejected, not a path back to preinstalled startup. The renderer emits only the `runtime-free` image.
+
+### Kilo v2 harness
+
+A downloaded target can also name `kilo2: { orgIds }`. Without it, new sandboxes select v1.
+The checked-in default uses `kilo2: { orgIds: "*" }` for all organizations and personal accounts.
+A sandbox's first allocation selects v2 only when every preparing route has the
+worker-owned `billingOrigin: cloud-agent-web`. Its downloaded start must also pass the organization
+rule for `kilo2.orgIds`: `"*"` admits every account; a UUID list requires one listed organization
+across all preparing routes. Native allocations must be isolated. Code reviews, desktop,
+Agent Manager and other origins stay on v1, including
+routes with a missing origin and sandboxes with mixed origins. This origin restriction applies only
+to v2 selection; downloaded v1 startup is available to every account. A client-supplied
+`createdOnPlatform` cannot select v2. Existing routes without a stored `billingOrigin` select v1.
+The Sandbox DO stores that harness, and every later allocation of the
+sandbox uses it, because native history does not move between v1 and v2. A sandbox that allocated
+before this record existed stays on v1. The harness is stored after startup preflight and capacity
+checks, before provider creation. A failed preflight does not fix the harness for later attempts.
+Changing the v2 organization list affects only sandboxes without a stored harness.
+
+Existing v2 sandboxes cannot move back to v1. Removing the v2 release prevents their next allocation
+with `invalid_configuration`. To keep existing v2 sessions recoverable, retain the v2 release.
+Changing the organization scope only affects new sandbox harness selection.
+
+Each publication packages the pinned v1 and v2 CLIs (`PINNED_CLIS` in
+`scripts/runtime-cli-artifact.ts`) with the same control payload. It verifies both on the base and
+records the v2 descriptor in the exact-SHA handoff. Deployment renders `RUNTIME_KILO2_ORG_IDS` and
+`RUNTIME_RELEASE_DESCRIPTOR_KILO2` from the catalog and that handoff, and fails when a `kilo2` target
+has no v2 release. The release names its harness through its CLI executable (`package/bin/kilo2`).
+A start whose release harness differs from the sandbox's stored harness fails as
+`invalid_configuration`. Session snapshots are keyed by the selected descriptor, and environment
+snapshots do not depend on the runtime release, so neither needs a harness namespace.
+
+Environment snapshot builders use only `runtime-free` with downloaded startup. Snapshots are
+available to every organization and personal account, independently of startup selection. Repository
+authorization is still required. Personal-owned Bitbucket environments cannot build snapshots because
+managed Bitbucket repository access requires an organization. Personal GitHub and GitLab environments
+are supported.
+Native builds require a downloaded runtime-free deployment and a published runtime release. Vercel
+builds use the saved allocation's customer-owned base snapshot and require a published runtime release,
+not native container enrollment. A Vercel snapshot is restored only in the same credential, team and
+project. After the base snapshot is rebuilt, a snapshot from the earlier base stays usable, is marked
+stale and admits a replacement build, as for native images. Missing or incompatible snapshots
+fail with a rebuild instruction, never a clean-base fallback. Builds always use the environment's
+saved compute. A session pinned to another provider fails at once with a provider-mismatch reason,
+because a rebuild cannot serve it. Existing all-in-one environment snapshots are incompatible and
+trigger replacement builds. Runtime-only updates retain snapshot compatibility when the runtime-free
+base image and ABI stay unchanged.
+
+## Deployment and qualification
+
+The checked-in catalog selects downloaded runtime-free deployment-wide for all targets. A downloaded target makes eligible successful main CI publish a handoff for that
+SHA, and downloaded deployment waits for that handoff. Use a dedicated test organization for
+real-provider qualification; the current catalog does not limit downloaded startup to that
+organization. Record the Worker name, exact source SHA, bucket and instance type for each
+qualification deployment. Broad enrollment does not itself establish that the provider checks below
+passed.
+
+Before deploying a release that removes SDK sandbox bindings, drain every session
+still running on a retired sandbox class. The new Worker cannot stop, inspect or
+reclaim an instance through a binding it no longer has.
 
 1. Provision publication through the process in [runtime-publication.md](runtime-publication.md).
-   Verify that a main CI run with a downloaded catalog entry publishes the exact-SHA handoff, and that
-   a preinstalled-only catalog skips publication. Failed CI, PR, fork and merge-group runs must not
+   Verify that a main CI run publishes the exact-SHA handoff used by native and Vercel startup, and
+   rejects retired catalog selections. Failed CI, PR, fork and merge-group runs must not
    publish. Repeat successful publication and confirm identical retained objects.
 2. Runtime-free relies on B1 ([PR #7914](https://github.com/Kilo-Org/cloud/pull/7914)): a running
    container captures under its start image. B1 is merged into main, and its regression test runs
    in CI.
-3. Enroll one test organization through `interactiveOrgIds` on production runtime-free. Complete the
-   checks below with web sessions in that organization.
-4. Expanding the list or removing the cohort restriction requires that qualification evidence and a
-   separate reviewed catalog change.
+3. Complete the checks below with sessions in the test organization, including at least one web
+   session and one non-web session (for example a webhook trigger). Also verify a personal session
+   uses the deployment-wide downloaded default.
+4. Record qualification evidence separately from catalog configuration. Further mode, image or cohort
+   changes require a reviewed catalog change and the relevant provider evidence.
 
-For a clean checkout, preview deployment preparation without running Wrangler:
+From the service directory in a clean checkout, prepare the generated configuration without running
+Wrangler deployment:
 
     SOURCE_SHA=$(git rev-parse HEAD)
     pnpm exec tsx scripts/prepare-runtime-deploy.ts production "$SOURCE_SHA"
 
-The generated wrangler.runtime-generated.json stays ignored. Preinstalled preparation requires no runtime
-bucket or registry credentials. Downloaded preparation needs the approved read credentials and exact-SHA
+The generated wrangler.runtime-generated.json stays ignored. Preparation needs the approved read credentials and exact-SHA
 handoff. Inspect the generated image reference and vars before an approved deployment. The existing
 Worker workflow consumes that exact generated config.
+
+The package no longer exposes a raw `deploy` script. Use the prepared deployment command from the
+approved workflow; raw `wrangler deploy` does not load the verified generated configuration.
 
 ## Required provider evidence
 
@@ -100,15 +177,28 @@ Provider metadata retention remains unmeasured until the approved real-provider 
 
 ## Rollback
 
-Use the current compatible Worker build with a reviewed catalog change. Image rollback changes
-runtime-free to all-in-one while mode stays downloaded. Mode rollback then selects preinstalled/all-in-one.
-The renderer applies each change to new allocations. It does not rewrite existing allocations or their
-deadlines. Do not deploy an older Worker that cannot read stored startup modes. A mode rollback also
-removes the rendered `RUNTIME_RELEASE_BUCKET` binding. A downloaded allocation that is still
-bootstrapping then gets 503 for artifact reads and restarts on the preinstalled path.
-
+Roll back by selecting a previously verified source SHA and its retained runtime handoff/base digest.
+Do not change the catalog to preinstalled or all-in-one; those selections are no longer accepted.
+BYOC Vercel startup also requires that release and the runtime bucket binding.
 Keep earlier descriptors, payloads, handoffs and image digests. Do not delete snapshots or publication
-objects during rollback. A mode change uses a separate repository snapshot namespace.
+objects during rollback. Existing allocations retain their mode, image and deadlines. Keep the runtime
+bucket binding available for allocations that are still bootstrapping, and do not deploy a Worker that
+cannot read historical allocation state.
+
+## Local development
+
+`pnpm dev` and `pnpm start` publish the freshly built wrapper and pinned CLIs into local Wrangler R2,
+then pass their descriptor hashes to Wrangler. The local Worker uses `.wrangler/state` persistence and
+the same runtime-free image/download bootstrap as production. No remote publication credentials or
+deployment are required. CLI tarballs are cached in that local bucket; wrapper changes publish new
+content-addressed payloads on restart. The first start requires npm registry access, Bun and Docker.
+The pinned runtime is linux/amd64; ARM Docker hosts require amd64 emulation.
+The launcher defaults to `--env dev` and rejects other environments, so execution and publication
+always select the same local bucket configuration.
+
+The local HTTP E2E profile uses the same startup script and R2 persistence. Deployed E2E rendering
+requires `wrangler.runtime-generated.json` from exact-SHA preparation, including its verified image,
+runtime bucket and descriptor. It never falls back to building a baked runtime image.
 
 ## Evidence available before approval
 
@@ -125,6 +215,7 @@ The locally built runtime-free image passed the actual packaged CLI version prob
 hello/shutdown. A real CLI version mismatch failed the compatibility gate. This proves local payload/base
 execution, not provider restore semantics, minimum-instance timing or metadata retention.
 
-Publication is provisioned, and a manual publication created an exact-SHA handoff. Production enrolls
-one test organization for qualification. Real-provider qualification evidence remains pending, and
-no other organization is enrolled.
+Publication is provisioned, and a manual publication created an exact-SHA handoff. The checked-in
+catalog now selects downloaded runtime-free for all targets without an organization restriction.
+Real-provider qualification evidence remains pending; the broader configuration is not evidence that
+those checks passed.

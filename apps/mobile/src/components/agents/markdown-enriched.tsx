@@ -1,10 +1,11 @@
 import { useMemo, useState, useSyncExternalStore } from 'react';
-import { Platform } from 'react-native';
+import { I18nManager, Platform } from 'react-native';
 import { EnrichedMarkdownText, type MarkdownStyle } from 'react-native-enriched-markdown';
 import { useTranslation } from 'react-i18next';
 
 import { ImageViewer } from '@/components/ui/image-viewer';
 import { TOKEN_DARK_LIGHT } from '@/lib/pr-review/diff/syntax-colors';
+import { rtlBlockTextAlign } from '@/lib/rtl-text';
 
 import {
   type MarkdownCopyCodeHandler,
@@ -24,6 +25,7 @@ import {
 import { markdownImageFilename, resolveMarkdownImageSrc } from './markdown-image-src';
 import { confirmAndOpenMarkdownLink } from './markdown-link-confirm';
 import { getMarkdownHeadingStyles, type MarkdownPalette } from './markdown-palette';
+import { rtlListItems } from './markdown-rtl-list-items';
 
 type MarkdownEnrichedProps = {
   value: string;
@@ -36,10 +38,16 @@ type MarkdownEnrichedProps = {
 
 const CODE_FONT = Platform.OS === 'ios' ? 'Menlo' : 'monospace';
 
-function enrichedStyle(palette: MarkdownPalette): MarkdownStyle {
+function enrichedStyle(palette: MarkdownPalette, isRtl: boolean): MarkdownStyle {
   const { textColor, mutedTextColor, codeBackground, borderColor } = palette;
   const half = palette.codeTokenScheme === 'onLight' ? 'light' : 'dark';
   const headings = getMarkdownHeadingStyles(palette);
+  // The native renderer resolves each paragraph's direction from its first
+  // strong character, so an English reply stays at the left edge of a
+  // right-to-left interface while the Thought row and the failure block around
+  // it sit on the start edge. Naming the interface start keeps the assistant
+  // turn in one column; the run inside the line still reads left to right.
+  const blockTextAlign = rtlBlockTextAlign(isRtl);
   const heading = (level: keyof typeof headings) => {
     const style = headings[level];
     return {
@@ -48,6 +56,7 @@ function enrichedStyle(palette: MarkdownPalette): MarkdownStyle {
       fontWeight: style.fontWeight,
       marginTop: style.marginTop,
       marginBottom: style.marginBottom,
+      ...blockTextAlign,
     };
   };
   return {
@@ -55,7 +64,14 @@ function enrichedStyle(palette: MarkdownPalette): MarkdownStyle {
     // spacer line, and its measure reads any second line as wrapped text and
     // takes the full width, so a short user bubble filled its maximum width.
     // The bottom margin alone keeps the gap between paragraphs.
-    paragraph: { color: textColor, fontSize: 16, lineHeight: 24, marginTop: 0, marginBottom: 4 },
+    paragraph: {
+      color: textColor,
+      fontSize: 16,
+      lineHeight: 24,
+      marginTop: 0,
+      marginBottom: 4,
+      ...blockTextAlign,
+    },
     h1: heading('h1'),
     h2: heading('h2'),
     h3: heading('h3'),
@@ -144,7 +160,7 @@ export function MarkdownEnriched({
 }: Readonly<MarkdownEnrichedProps>) {
   const { t } = useTranslation();
   const [viewer, setViewer] = useState<{ uri: string; filename: string } | null>(null);
-  const markdownStyle = useMemo(() => enrichedStyle(palette), [palette]);
+  const markdownStyle = useMemo(() => enrichedStyle(palette, I18nManager.isRTL), [palette]);
   const images = useMemo(() => findMarkdownImages(value), [value]);
   // One flag per image, so trusting a host or confirming a URI re-renders
   // with the real image and a revoke gates it again.
@@ -160,11 +176,20 @@ export function MarkdownEnriched({
       ),
     [value, images, displayable, t]
   );
+  // Android resolves each paragraph from its own first strong character and
+  // gives a list no alignment, so a bullet's marker and text stay on the
+  // physical left while the heading and every other block name the interface
+  // start edge. The iOS renderer indents a list from the paragraph's own
+  // direction, so only Android needs the mark.
+  const renderedMarkdown = useMemo(
+    () => (Platform.OS === 'android' && I18nManager.isRTL ? rtlListItems(markdown) : markdown),
+    [markdown]
+  );
   return (
     <>
       <EnrichedMarkdownText
         flavor="github"
-        markdown={markdown}
+        markdown={renderedMarkdown}
         markdownStyle={markdownStyle}
         selectable={selectable}
         // A long press on a message opens the host's message details; the

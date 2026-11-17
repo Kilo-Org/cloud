@@ -1,8 +1,4 @@
 /* eslint-disable max-lines -- root layout bootstrap: auth/consent/update gating, notification wiring, theme readiness gate, and Sentry error-boundary wrap are kept together */
-// Must run before the first view mounts: allowRTL(true) makes the native
-// direction known before any layout pass (see src/i18n/rtl.ts).
-// eslint-disable-next-line import/no-duplicates -- the side effect must run here, before the named import below
-import '@/i18n/rtl';
 import '../global.css';
 import '@/lib/cloud-agent-runtime';
 // Enter the local Android Live Update module's JS in the main process on both
@@ -53,6 +49,7 @@ import { AnimatedSplashOverlay } from '@/components/animated-splash-overlay';
 import { AppRootProviders } from '@/components/app-root-providers';
 import { BootstrapErrorScreen } from '@/components/bootstrap-error-screen';
 import { BootstrapLoadingSurface } from '@/components/bootstrap-loading-surface';
+import { DesignGateProbe } from '@/components/design-gate-probe';
 import { OfflineBannerSpaceGate } from '@/components/offline-banner';
 import { StateSurface } from '@/components/centered-state-surface';
 import { LanguageReloadErrorScreen } from '@/components/language-reload-error-screen';
@@ -80,13 +77,14 @@ import { useRestoreErrorHold } from '@/lib/hooks/use-restore-error-hold';
 import { useScreenTracking } from '@/lib/hooks/use-screen-tracking';
 import { useSystemSearchOpenListener } from '@/lib/hooks/use-system-search-open-listener';
 import { preloadHideBalancePreference } from '@/lib/hooks/use-hide-balance-preference';
-import { useNavigationTheme } from '@/lib/hooks/use-theme-colors';
+import { useNavigationTheme } from '@/lib/hooks/use-navigation-theme';
 import {
   applyThemePreference,
   preloadThemePreference,
   useThemePreference,
 } from '@/lib/hooks/use-theme-preference';
 import { i18n } from '@/i18n';
+import { activateLanguage } from '@/i18n/activate-language';
 import {
   clearDirectionAttemptAsync,
   readDirectionAttemptAsync,
@@ -95,22 +93,24 @@ import {
 import { isRtlLanguage, syncRtl } from '@/i18n/rtl';
 import {
   retryLanguageStartupDirectionAsync,
-  runLanguageStartupDirectionAsync,
+  runLanguageStartupDirectionGuardedAsync,
 } from '@/i18n/startup-direction-run';
 import { type LanguageReturnTarget, readLanguageReturnTarget } from '@/i18n/return-target';
+import { languageReturnNavigation } from '@/i18n/language-return-navigation';
 import {
   getResolvedLanguage,
   preloadLanguagePreference,
   useLanguagePreference,
 } from '@/lib/hooks/use-language-preference';
 import { useTrackingPermissionPrompt } from '@/lib/hooks/use-tracking-permission-prompt';
-import { prewarmIntl } from '@/lib/intl-cache';
 import {
+  applyConsumedPendingDeepLink,
   captureLaunchDeepLink,
   clearPendingDeepLink,
   consumePendingDeepLink,
   getPendingDeepLinkSnapshot,
   subscribeToPendingDeepLink,
+  wasLaunchAppRouteCaptured,
   wasLaunchLinkHandled,
 } from '@/lib/deep-link-launch';
 import { usePendingDeepLinkRestore } from '@/lib/hooks/use-pending-deep-link-restore';
@@ -127,6 +127,8 @@ import {
 } from '@/lib/notifications';
 import { restorePersistedCacheOnColdStart } from '@/lib/persist/read-cache';
 import { queryClient } from '@/lib/query-client';
+import { useTRPC } from '@/lib/trpc';
+import { readNotificationPreviewsIfLoaded } from '@/lib/hooks/agent-push-preference';
 import { resolvePendingNavigation } from '@/lib/pending-navigation';
 import {
   isShellReadyForShare,
@@ -139,6 +141,7 @@ import {
   consumeLastRouteForRepair,
   getLastRouteHydrationVersion,
   isLastRouteHydrated,
+  noteRestoredRouteOpen,
   prepareLastRouteRepair,
   subscribeLastRoute,
 } from '@/lib/last-route';
@@ -169,6 +172,7 @@ import {
 import { setSentryContext } from '@/lib/sentry-context';
 import { initSentry } from '@/lib/sentry-init';
 import { installErrorReporting } from '@/lib/telemetry/install-error-reporting';
+import { isKeychainInteractionRefused } from '@/lib/telemetry/secure-store-events';
 import { useSentryConsentSync } from '@/lib/hooks/use-sentry-consent-sync';
 import { scheduleCacheMaintenance } from '@/lib/query/schedule-cache-maintenance';
 import { reapTempFiles } from '@/lib/temp-file-registry';
@@ -245,6 +249,25 @@ function RootLayoutNav({
   const globalHref = useUnstableGlobalHref();
   const { mode } = useGlobalSearchParams<{ mode?: string }>();
   const router = useRouter();
+  const trpc = useTRPC();
+  const preferencesQueryKey = useMemo(
+    () => trpc.user.getNotificationPreferences.queryOptions().queryKey,
+    [trpc]
+  );
+  // The warm answer to one of the app's own notification actions. It lives here,
+  // not at the layout root, because the notification it posts in place of the
+  // acted-on one follows the user's message-preview choice, read from the
+  // preferences query this tree holds. A response arriving before this mount is
+  // still covered by the background task and by `checkInitialNotification`.
+  useEffect(() => {
+    const subscription = setupNotificationResponseHandler({
+      readPreviews: () => readNotificationPreviewsIfLoaded(queryClient, preferencesQueryKey),
+    });
+    return () => {
+      subscription.remove();
+    };
+  }, [preferencesQueryKey]);
+
   // The root navigation container's readiness. `store.assertIsReady()` throws
   // when `navigationRef.isReady()` is false — the exact crash
   // "Attempted to navigate before mounting the Root Layout component" — and
@@ -428,16 +451,13 @@ function RootLayoutNav({
       return;
     }
     languageReturnTargetRef.current = null;
-    if (target === 'login') {
-      routerRef.current.replace('/(auth)/login');
-    } else if (target === 'profile') {
-      routerRef.current.replace('/(app)/(tabs)/(3_profile)' as Href);
+    const navigation = languageReturnNavigation(target);
+    // One navigation per target: `withAnchor` rebuilds the navigators between
+    // the shell and the reopened screen from the relaunch's empty state.
+    if (navigation.method === 'navigate') {
+      routerRef.current.navigate(navigation.href, { withAnchor: navigation.withAnchor });
     } else {
-      // Two steps, not one `replace`: the relaunched stack has no entry
-      // below the reopened screen, so a lone `replace` leaves the header's
-      // back control with nothing to pop.
-      routerRef.current.replace('/(app)/(tabs)/(3_profile)' as Href);
-      routerRef.current.push('/(app)/(tabs)/(3_profile)/preferences' as Href);
+      routerRef.current.replace(navigation.href);
     }
   };
   const runLanguageReturnNavigation = () => {
@@ -460,7 +480,12 @@ function RootLayoutNav({
 
     const prepareLanguage = async () => {
       const resolved = getResolvedLanguage();
-      const direction = await runLanguageStartupDirectionAsync(
+      // Guarded: the direction step's effects are native calls, and a thrown
+      // one must not skip the ready gate below, or the app stays behind this
+      // layout's loading surface with nothing to recover from. A rejection is
+      // reported once and then takes the same terminal path as a direction the
+      // platform refused (`retry` -> the Retry/Continue screen).
+      const direction = await runLanguageStartupDirectionGuardedAsync(
         {
           language: resolved,
           isRtl: I18nManager.isRTL,
@@ -472,6 +497,11 @@ function RootLayoutNav({
           writeAttempt: writeDirectionAttemptAsync,
           clearAttempt: clearDirectionAttemptAsync,
           reload: reloadAppAsync,
+        },
+        error => {
+          Sentry.captureException(error, {
+            tags: { 'error.subsystem': 'startup', 'error.operation': 'language_direction' },
+          });
         }
       );
       if (direction === 'reloaded') {
@@ -504,14 +534,19 @@ function RootLayoutNav({
           runLanguageReturnNavigation();
         }
       }
-      try {
-        // The plural-rules polyfill must be in place before the first render in the new language.
-        prewarmIntl(resolved);
-        await i18n.changeLanguage(resolved);
-      } catch {
-        // The plural-rules polyfill must be in place before the first render in the new language.
-        prewarmIntl('en');
-        await i18n.changeLanguage('en');
+      // Applies the language in place: `activateLanguage` warms the
+      // plural-rules polyfill before the change (so the first render in the new
+      // language already has its formatters), and the returned outcome is the
+      // store, not the promise — a catalog the lazy backend failed to read is
+      // recovered once inside it. Only an unrecoverable failure falls back to
+      // English, and it is reported: `changeLanguage` never rejects, so without
+      // this report a failed catalog would mean a silently English process.
+      const activation = await activateLanguage(resolved);
+      if (activation === 'failed') {
+        await activateLanguage('en');
+        Sentry.captureException(new Error(`Language catalog failed: ${resolved}`), {
+          tags: { 'error.subsystem': 'startup', 'error.operation': 'language_catalog' },
+        });
       }
       void renameAndroidNotificationChannels();
       // The module-scope category registration ran under the English default
@@ -662,9 +697,13 @@ function RootLayoutNav({
       }
 
       if (result.status === 'error') {
-        Sentry.captureException(result.error, {
-          tags: { 'error.subsystem': 'consent', 'error.operation': 'read_decision' },
-        });
+        // A locked device refusing the keychain read is that device state, not
+        // a defect; the gate reports its own retry state below either way.
+        if (!isKeychainInteractionRefused(result.error)) {
+          Sentry.captureException(result.error, {
+            tags: { 'error.subsystem': 'consent', 'error.operation': 'read_decision' },
+          });
+        }
         setNeedsConsent(false);
         setOptionalConsentState(false);
         setConsentChecked(false);
@@ -975,6 +1014,9 @@ function RootLayoutNav({
     // cold start's first commit (the base Intent's restored route) cannot
     // overwrite the persisted record before it is read here.
     const recordedHref = consumeLastRouteForRepair(accountUserId ?? null);
+    if (recordedHref === null) {
+      return;
+    }
     if (
       !shouldRepairRestoredRoute({
         recordedHref,
@@ -982,6 +1024,10 @@ function RootLayoutNav({
         // same path once groups are stripped, so the resolved href of the route
         // actually on screen is the comparison, not the bare pathname.
         restoredRoute: lastRouteHrefFrom(globalHref, pathname, segments) ?? pathname,
+        // A launch that named one of the app's own routes is the screen this
+        // process was started for: the pending-deep-link consumer below opens
+        // it (with the layout anchors beneath it) instead of the record.
+        launchOpenedAppRoute: wasLaunchAppRouteCaptured(),
       })
     ) {
       return;
@@ -1002,6 +1048,10 @@ function RootLayoutNav({
     }
     // `navigate` (not `replace`): replacing the stack root leaves the target
     // screen with no back stack, the same reasoning as resolvePendingNavigation.
+    // The mark lets the screen it lands on tell this automatic restore from a
+    // destination the person chose, so a recorded session that no longer
+    // resolves falls back to the start screen instead of a dead end.
+    noteRestoredRouteOpen(recordedHref);
     router.navigate(recordedHref as Href, { withAnchor: true });
   }, [
     decision,
@@ -1020,22 +1070,17 @@ function RootLayoutNav({
     if (pendingDeepLink === null || !isShellReady || !navigationReady) {
       return;
     }
-    const pending = consumePendingDeepLink();
-    if (!pending) {
-      return;
-    }
-    // Switch to the destination's organization before navigating, in the same
-    // effect body with nothing awaited between: the route reads the new
-    // organization on its first render instead of fetching the old scope and
-    // showing an empty list. A destination with no organization (Personal)
-    // leaves the selection unchanged.
-    if (pending.organizationId !== null) {
-      setOrganizationId(pending.organizationId);
-    }
-    const navigation = resolvePendingNavigation(pending.href);
-    if (navigation) {
-      router.navigate(navigation.href as Href, { withAnchor: navigation.withAnchor });
-    }
+    // The shared step switches to the destination's organization before
+    // navigating, in the same effect body with nothing awaited between: the
+    // route reads the new organization on its first render instead of fetching
+    // the old scope and showing an empty list. A destination with no
+    // organization (Personal) leaves the selection unchanged.
+    applyConsumedPendingDeepLink(consumePendingDeepLink(), setOrganizationId, href => {
+      const navigation = resolvePendingNavigation(href);
+      if (navigation) {
+        router.navigate(navigation.href as Href, { withAnchor: navigation.withAnchor });
+      }
+    });
   }, [pendingDeepLink, isShellReady, navigationReady, router, setOrganizationId]);
 
   useEffect(() => {
@@ -1340,13 +1385,6 @@ function RootLayout() {
   // A catalog failure still resolves readiness with the existing English fallback.
   const [languageReady, setLanguageReady] = useState(false);
 
-  useEffect(() => {
-    const subscription = setupNotificationResponseHandler();
-    return () => {
-      subscription.remove();
-    };
-  }, []);
-
   // The warm half of a tap on one of the app's own search results: the native
   // wake-up re-reads the pending slot, so registering it with this tree is
   // enough. Held here rather than at module scope so unmounting releases the
@@ -1386,6 +1424,7 @@ function RootLayout() {
           <OfflineBannerSpaceGate>
             <AppRootProviders languageReady={languageReady}>
               <StatusBar style="auto" />
+              {__DEV__ ? <DesignGateProbe /> : null}
               <AppContentReveal>
                 <StateSurface className="flex-1">
                   <RootLayoutNav

@@ -1,8 +1,14 @@
 import {
+  KILO_CLI_VERSION_HEADER,
+  WRAPPER_VERSION_HEADER,
+  RUNTIME_HARNESS_HEADER,
+  type RuntimeHarness,
   WORKTREE_RUNTIME_HEADER,
   WORKTREE_RUNTIME_VERSION,
   WORKSPACE_CONFIGURATION_HEADER,
   WORKSPACE_CONFIGURATION_VERSION,
+  RUNTIME_INSTRUCTIONS_HEADER,
+  RUNTIME_INSTRUCTIONS_VERSION,
 } from '../../../src/shared/control-plane-runtime-contract.js';
 import {
   CONTROL_PLANE_PROTOCOL_VERSION,
@@ -21,6 +27,22 @@ export const CONTROL_PLANE_OUTBOX_MAX_FRAMES = 1_000;
 export const CONTROL_PLANE_OUTBOX_MAX_BYTES = 8 * 1024 * 1024;
 
 const RECONNECT_JITTER_DIVISOR = 4;
+
+/**
+ * Older Workers reject unknown hello fields with their strict frame schema, so a
+ * capability-bearing hello is retried with the previous capability set first, then
+ * with the original hello that every supported Worker accepts.
+ */
+const FALLBACK_HELLO_CAPABILITIES = [
+  {
+    heartbeatAck: true,
+    workspaceSnapshots: true,
+    redactsNamedSecrets: true,
+    installsSkillsSh: true,
+  },
+  { heartbeatAck: true, redactsNamedSecrets: true, installsSkillsSh: true },
+  {},
+] as const;
 
 /**
  * Spec §7 Connection: events are evicted first, then display-only route progress. Route
@@ -45,7 +67,7 @@ type WebSocketWithHeadersCtor = new (
   options?: { headers?: Record<string, string> }
 ) => WebSocket;
 
-export type ControlPlaneHeartbeat = { active: boolean; degraded: boolean };
+export type ControlPlaneHeartbeat = { active: boolean; degraded: boolean; workspaceBusy?: boolean };
 
 /** The live connection phase, derived from the shared tuple so it cannot drift. */
 export type ControlPlaneConnectionPhase = NativeConnectionPhase;
@@ -62,6 +84,9 @@ export type ControlPlaneConnectionOptions = {
   allocationId: string;
   timers: ControlPlaneTimers;
   wrapperId?: string;
+  /** Sent as an upgrade header so the Worker can attribute runs to Kilo v1 or v2. */
+  runtimeHarness?: RuntimeHarness;
+  runtimeVersions?: { kiloCliVersion: string | null; wrapperVersion: string };
   log?: (message: string) => void;
   getHeartbeat?: () => ControlPlaneHeartbeat;
   onFrame?: (frame: ControlPlaneWrapperFrame) => void;
@@ -243,6 +268,24 @@ export function createControlPlaneConnection(
     }
   }
 
+  function armNegotiationFallback(target: WebSocket, index: number): void {
+    negotiationTimer = setTimeout(() => {
+      if (socket !== target || phase !== 'awaiting_welcome') return;
+      negotiationTimer = undefined;
+      if (
+        !writeRaw(target, {
+          type: 'hello',
+          wrapperId,
+          allocationId: options.allocationId,
+          protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
+          ...(FALLBACK_HELLO_CAPABILITIES[index] ?? {}),
+        })
+      )
+        return;
+      if (index + 1 < FALLBACK_HELLO_CAPABILITIES.length) armNegotiationFallback(target, index + 1);
+    }, options.timers.wrapper.heartbeatNegotiationMs);
+  }
+
   function armAckDeadline(target: WebSocket): void {
     clearTimeout(ackTimer);
     const deadline = setTimeout(() => {
@@ -253,7 +296,11 @@ export function createControlPlaneConnection(
     ackTimer = deadline;
   }
 
-  function startHeartbeat(target: WebSocket, acknowledged: boolean): void {
+  function startHeartbeat(
+    target: WebSocket,
+    acknowledged: boolean,
+    workspaceSnapshots: boolean
+  ): void {
     stopHeartbeat();
     heartbeatAck = acknowledged;
     if (heartbeatAck) armAckDeadline(target);
@@ -263,6 +310,7 @@ export function createControlPlaneConnection(
       writeRaw(target, {
         type: 'heartbeat',
         active: heartbeat.active,
+        ...(workspaceSnapshots ? { workspaceBusy: heartbeat.workspaceBusy ?? false } : {}),
         degraded: heartbeat.degraded,
       });
     }, options.timers.wrapper.heartbeatIntervalMs);
@@ -349,7 +397,7 @@ export function createControlPlaneConnection(
       phase = 'connected';
       disconnectEpisodeReported = false;
       attempt = 0;
-      startHeartbeat(target, frame.heartbeatAck === true);
+      startHeartbeat(target, frame.heartbeatAck === true, frame.workspaceSnapshots === true);
       options.onConnected?.();
       return;
     }
@@ -376,6 +424,14 @@ export function createControlPlaneConnection(
           Authorization: `Bearer ${options.credential}`,
           [WORKTREE_RUNTIME_HEADER]: WORKTREE_RUNTIME_VERSION,
           [WORKSPACE_CONFIGURATION_HEADER]: WORKSPACE_CONFIGURATION_VERSION,
+          [RUNTIME_INSTRUCTIONS_HEADER]: RUNTIME_INSTRUCTIONS_VERSION,
+          ...(options.runtimeHarness ? { [RUNTIME_HARNESS_HEADER]: options.runtimeHarness } : {}),
+          ...(options.runtimeVersions?.kiloCliVersion
+            ? { [KILO_CLI_VERSION_HEADER]: options.runtimeVersions.kiloCliVersion }
+            : {}),
+          ...(options.runtimeVersions
+            ? { [WRAPPER_VERSION_HEADER]: options.runtimeVersions.wrapperVersion }
+            : {}),
         },
       });
     } catch (error) {
@@ -406,21 +462,15 @@ export function createControlPlaneConnection(
           allocationId: options.allocationId,
           protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
           heartbeatAck: true,
+          workspaceSnapshots: true,
           redactsNamedSecrets: true,
           installsSkillsSh: true,
+          startCommands: true,
+          worktreeGit: true,
         })
       )
         return;
-      negotiationTimer = setTimeout(() => {
-        if (socket !== target || phase !== 'awaiting_welcome') return;
-        negotiationTimer = undefined;
-        writeRaw(target, {
-          type: 'hello',
-          wrapperId,
-          allocationId: options.allocationId,
-          protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
-        });
-      }, options.timers.wrapper.heartbeatNegotiationMs);
+      armNegotiationFallback(target, 0);
     };
     target.onmessage = event => onMessage(target, event);
     target.onclose = () => onSocketEnd(target, 'connection closed');

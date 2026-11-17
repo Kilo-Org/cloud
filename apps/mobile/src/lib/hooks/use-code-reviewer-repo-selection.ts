@@ -5,6 +5,7 @@ import { i18n } from '@/i18n';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { type ReviewConfigData, type ReviewerPlatform } from '@/lib/code-reviewer-config';
+import { reviewerSaveFailure } from '@/lib/code-reviewer-save-error';
 import {
   getRepoSelectionSender,
   isRepoSelectionEpochCurrent,
@@ -62,10 +63,13 @@ function useSaveReviewConfigDelta(scope: string, platform: ReviewerPlatform) {
         if (!result.success) {
           throw new Error(i18n.t('codeReviewer.configSaveFailed'));
         }
-        if (platform === 'gitlab') {
+        // Same rule as the full selection save: the flag records a sync
+        // outcome, so a skipped sync (`webhookSync: null`) leaves the stored
+        // warning alone.
+        if (platform === 'gitlab' && result.webhookSync !== null) {
           queryClient.setQueryData<boolean>(
             webhookWarningQueryKey,
-            (result.webhookSync?.errors.length ?? 0) > 0
+            result.webhookSync.errors.length > 0
           );
         }
         return result;
@@ -90,7 +94,11 @@ function useSaveReviewConfigDelta(scope: string, platform: ReviewerPlatform) {
         }
         sender.pendingSelection = null;
       }
-      announcingToast.error(error.message);
+      // Same reason as the full config save: the server's sentence is English
+      // and may name a refusal the app explains itself.
+      announcingToast.error(
+        reviewerSaveFailure(error, i18n.t('codeReviewer.configSaveFailed')).message
+      );
     },
     onSuccess: (_result, vars) => {
       if (!isRepoSelectionEpochCurrent(vars.authEpoch)) {

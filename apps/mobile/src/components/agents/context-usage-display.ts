@@ -1,16 +1,15 @@
 import { i18n } from '@/i18n';
-import { formatCurrency, formatNumber, formatPercent } from '@/lib/format';
+import { isolateLtrBidiText } from '@/lib/bidi';
+import { formatNumber, formatPercent, formatPrefixedUsd } from '@/lib/format';
 import { type SessionContextInfo } from '@/lib/session-context-info';
 
-import { formatSessionTotalCost } from './session-list-helpers';
+import { formatSessionCostBadge, formatSessionTotalCost } from './session-list-helpers';
 import { formatSpokenCost } from './session-row-accessibility-label';
 
 export type ContextTone = 'primary' | 'warning' | 'destructive' | 'neutral';
 
 const WARNING_TONE_THRESHOLD = 75;
 const DESTRUCTIVE_TONE_THRESHOLD = 90;
-
-const INDETERMINATE_ARC_FRACTION = 0.25;
 
 export function formatExactTokens(tokens: number): string {
   if (!Number.isFinite(tokens) || tokens < 0) {
@@ -20,10 +19,13 @@ export function formatExactTokens(tokens: number): string {
 }
 
 export function formatCost(cost: number): string {
-  if (!Number.isFinite(cost) || cost <= 0) {
-    return formatCurrency(0, i18n.language, 4);
-  }
-  return formatCurrency(cost, i18n.language, 4);
+  const amount = Number.isFinite(cost) && cost > 0 ? cost : 0;
+  return isolateLtrBidiText(
+    formatPrefixedUsd(amount, i18n.language, {
+      minimumFractionDigits: 4,
+      maximumFractionDigits: 4,
+    })
+  );
 }
 
 export function getContextTone(percentage: number | undefined): ContextTone {
@@ -52,14 +54,6 @@ export function getArcFraction(percentage: number | undefined): number | undefin
   return percentage / 100;
 }
 
-/**
- * Stable partial neutral arc used by the ring when capacity is unknown. Kept
- * pure and exported so the visual is testable without an RN render harness.
- */
-export function getIndeterminateArcFraction(): number {
-  return INDETERMINATE_ARC_FRACTION;
-}
-
 export function getRemainingTokens(info: SessionContextInfo): number | undefined {
   if (info.contextWindow === undefined) {
     return undefined;
@@ -74,25 +68,29 @@ export function formatRemainingTokens(remaining: number): string {
 export type HeaderPillContent = {
   primary: string | null;
   secondary: string | null;
-  hasCost: boolean;
+  /**
+   * What the cost part of the reading paints:
+   *
+   * - `label`: the session's cost, as text.
+   * - `loading`: the session is still resolving, so the pill paints nothing and
+   *   the accessibility label says a cost is coming.
+   * - `unreported`: the session settled without a cost, so nothing will fill
+   *   it and the pill paints only the values it has.
+   * - `none`: no cost to paint.
+   */
+  costSlot: PillCostSlot;
   tone: ContextTone;
-  /** `undefined` = indeterminate arc; `0` = track only (no usage asserted). */
+  /** `undefined` = unknown capacity (track only); `0` = track only (no usage). */
   arcFraction: number | undefined;
   interactive: boolean;
   /**
-   * Settled without usage: the pill labels the slot with the unknown-usage
-   * mark, and the accessibility label names usage as unavailable. Stays false
-   * while the session is still loading, when the pill is a bare placeholder.
+   * Settled without usage: the accessibility label names usage as unavailable.
+   * Stays false while the session is still loading.
    */
   usageUnavailable: boolean;
 };
 
-/**
- * Label the pill shows for unknown usage once the session stopped loading: the
- * slot keeps a visible value (or this mark) instead of degrading to a bare
- * unlabeled ring that reads as a rendering bug.
- */
-const UNKNOWN_USAGE_LABEL = '—';
+type PillCostSlot = 'label' | 'loading' | 'unreported' | 'none';
 
 /**
  * Single selector for the session-detail header pill. Always returns content
@@ -112,17 +110,17 @@ export function getHeaderPillContent({
   if (info) {
     const tone = getContextTone(info.percentage);
     // The pill reports context usage as a percentage only. While the model's
-    // context window is unresolved there is no honest denominator, so the slot
-    // keeps the dash instead of a token count; the sheet still shows the tokens.
+    // context window is unresolved there is no honest denominator, so the pill
+    // paints nothing for it: the ring's bare track carries the unknown,
+    // the sheet still shows the tokens, and a marker here would sit right
+    // before the cost and read as a negative amount.
     const primary =
-      info.percentage === undefined
-        ? UNKNOWN_USAGE_LABEL
-        : formatPercent(info.percentage, i18n.language);
-    const secondary = formatSessionTotalCost(totalCostMicrodollars);
+      info.percentage === undefined ? null : formatPercent(info.percentage, i18n.language);
+    const secondary = formatSessionCostBadge(totalCostMicrodollars);
     return {
       primary,
       secondary,
-      hasCost: secondary !== null,
+      costSlot: secondary !== null ? 'label' : 'none',
       tone,
       arcFraction: getArcFraction(info.percentage),
       interactive: true,
@@ -130,15 +128,28 @@ export function getHeaderPillContent({
     };
   }
 
-  const costText = hasMessages ? formatSessionTotalCost(totalCostMicrodollars) : null;
-  // Usage unknown. While the session is unresolved the pill keeps its loading
-  // placeholder (no label). Once loading has stopped, the pill shows the value
-  // this screen already had — the cost — or the dash that marks the slot as
-  // intentionally without usage, in both themes.
+  const costText = hasMessages ? formatSessionCostBadge(totalCostMicrodollars) : null;
+  // Nothing has reported usage yet, so the pill paints nothing beside its ring:
+  // a value that has not arrived is not a value, and painting a dash for it
+  // would read as a reading that is still pending.
+  if (!hasMessages) {
+    return {
+      primary: null,
+      secondary: null,
+      costSlot: loading ? 'loading' : 'unreported',
+      tone: 'neutral',
+      arcFraction: 0,
+      interactive: false,
+      usageUnavailable: !loading,
+    };
+  }
+  // A transcript without usage. The pill keeps the track-only ring and, when
+  // this screen already knows it, the session's cost; no branch of this selector
+  // paints a dash standing in for a value.
   return {
-    primary: costText ?? (loading ? null : UNKNOWN_USAGE_LABEL),
-    secondary: null,
-    hasCost: costText !== null,
+    primary: null,
+    secondary: costText,
+    costSlot: costText === null ? 'none' : 'label',
     tone: 'neutral',
     arcFraction: 0,
     interactive: false,
@@ -147,7 +158,10 @@ export function getHeaderPillContent({
 }
 
 type ContextSheetContent = {
-  usedTokens: string;
+  /** `null` until a usage report arrives, so the sheet paints no unit beside it. */
+  usedTokens: string | null;
+  /** Raw token count for the unit label's plural category; `null` alongside `usedTokens`. */
+  usedTokensCount: number | null;
   windowTokens: string | null;
   windowUnavailable: boolean;
   windowUnavailableLabel: string;
@@ -164,11 +178,12 @@ export function getContextSheetContent(
   totalCostMicrodollars: number | null
 ): ContextSheetContent {
   const tone = getContextTone(info?.percentage);
-  const usedTokens = info ? formatExactTokens(info.contextTokens) : '-';
+  const usedTokens = info ? formatExactTokens(info.contextTokens) : null;
   const cost = formatSessionTotalCost(totalCostMicrodollars);
   if (info?.contextWindow === undefined) {
     return {
       usedTokens,
+      usedTokensCount: info ? info.contextTokens : null,
       windowTokens: null,
       windowUnavailable: true,
       windowUnavailableLabel: i18n.t('agentChat.contextUsage.windowUnavailable'),
@@ -188,6 +203,7 @@ export function getContextSheetContent(
   const remainingPercentage = realPercentage >= 100 ? 0 : Math.max(0, 100 - realPercentage);
   return {
     usedTokens,
+    usedTokensCount: info.contextTokens,
     windowTokens: formatExactTokens(info.contextWindow),
     windowUnavailable: false,
     windowUnavailableLabel: i18n.t('agentChat.contextUsage.windowUnavailable'),
@@ -208,11 +224,24 @@ export function getContextSheetContent(
  */
 function getUnknownUsageBody(spoken: string | null, usageUnavailable: boolean): string {
   if (!usageUnavailable) {
-    return spoken ? i18n.t('agents.sessionRow.costSpoken', { cost: spoken }) : '';
+    // The loading placeholder speaks only the cost. Its sentence ends the way
+    // the catalog closes one, so the tap hint after it stays a separate
+    // sentence in a locale that writes no space there.
+    return spoken ? i18n.t('agentChat.contextUsage.loadingCostSpoken', { cost: spoken }) : '';
   }
-  const unavailable = i18n.t('agentChat.contextUsage.usageUnavailable');
-  const costPart = spoken ? i18n.t('agentChat.contextUsage.costSuffix', { cost: spoken }) : '';
-  return `${unavailable}${costPart}.`;
+  return i18n.t('agentChat.contextUsage.usageUnavailable', {
+    costClause: spokenCostClause(spoken),
+  });
+}
+
+/**
+ * The spoken cost as a connecting clause for the context pill's sentences.
+ * Interpolated as `{{costClause}}`, so the catalog places it — and the
+ * sentence terminator — where its grammar puts them; the code adds no
+ * punctuation of its own. An absent cost contributes nothing.
+ */
+function spokenCostClause(spoken: string | null): string {
+  return spoken === null ? '' : i18n.t('agentChat.contextUsage.costClause', { cost: spoken });
 }
 
 export function getMetricsAccessibilityLabel({
@@ -227,23 +256,25 @@ export function getMetricsAccessibilityLabel({
   usageUnavailable?: boolean;
 }): string {
   const spoken = formatSpokenCost(totalCostMicrodollars);
-  const tapPart = interactive ? ` ${i18n.t('agentChat.contextUsage.tapToViewDetails')}` : '';
+  const tapPart = interactive ? i18n.t('agentChat.contextUsage.tapToViewDetails') : '';
 
   if (!info) {
     return `${getUnknownUsageBody(spoken, usageUnavailable)}${tapPart}`.trim();
   }
 
-  const costPart = spoken ? i18n.t('agentChat.contextUsage.costSuffix', { cost: spoken }) : '';
+  const costClause = spokenCostClause(spoken);
   const body =
     info.contextWindow === undefined
-      ? `${i18n.t('agentChat.contextUsage.tokensWindowUnavailable', {
+      ? i18n.t('agentChat.contextUsage.tokensWindowUnavailable', {
           used: formatExactTokens(info.contextTokens),
-        })}${costPart}.`
-      : `${i18n.t('agentChat.contextUsage.tokensUsage', {
+          costClause,
+        })
+      : i18n.t('agentChat.contextUsage.tokensUsage', {
           used: formatExactTokens(info.contextTokens),
           window: formatExactTokens(info.contextWindow),
           percentage: formatPercent(info.percentage ?? 0, i18n.language),
-        })}${costPart}.`;
+          costClause,
+        });
   return `${body}${tapPart}`;
 }
 

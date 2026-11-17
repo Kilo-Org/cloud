@@ -2,13 +2,22 @@ import { Stack } from 'expo-router';
 import { appSceneLayout } from '@/components/app-screen-layout';
 
 import { TabStackErrorBoundary } from '@/components/tab-stack-error-boundary';
-import { TabSwitchInputSettle } from '@/components/tab-screen-input-gate';
+import { getProfileRouteNames } from '@/lib/profile-agent-navigation';
+import { profileStackRepairScreenOptions } from '@/lib/profile-route-stack';
 import { settleTabSwitchInput } from '@/lib/tab-switch-input-gate';
 
 import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
 
 export const unstable_settings = {
-  initialRouteName: 'index',
+  // The anchor a `withAnchor` navigation into this stack starts from: the tab
+  // root. Expo Router loads it beneath a target opened from outside the stack,
+  // so Back pops to the Profile tab root instead of leaving the tab.
+  anchor: 'index',
+  // This stack carries `TabStackErrorBoundary`, whose fallback keeps the tab's
+  // own header and refetches this tab's reads. Opt out of the authenticated
+  // stack's screen boundary, which would otherwise catch a tab screen's throw
+  // first and take that recovery over.
+  screenErrorBoundary: null,
 };
 
 /**
@@ -43,26 +52,36 @@ export default function ProfileLayout() {
     [['kiloPass']],
     [['agentProfiles']],
   ]);
+  // A render throw anywhere in the stack degrades to the tab's own retryable
+  // error state: the tabs layout above owns the bar, so it and every other tab
+  // survive instead of the root error screen replacing the app and resetting
+  // navigation to Home.
   return (
-    <TabSwitchInputSettle>
-      {/* A render throw anywhere in the stack degrades to the tab's own
-          retryable error state: the tabs layout above owns the bar, so it and
-          every other tab survive instead of the root error screen replacing
-          the app and resetting navigation to Home. */}
-      <TabStackErrorBoundary
-        titleKey="common.profile"
-        subsystem="profile"
-        queryPrefixes={PROFILE_STACK_QUERY_PREFIXES}
+    <TabStackErrorBoundary
+      titleKey="common.profile"
+      subsystem="profile"
+      queryPrefixes={PROFILE_STACK_QUERY_PREFIXES}
+    >
+      <Stack
+        // A blurred tab keeps its state but stops its effects, timers and
+        // queries. The tabs navigator cannot: its screens are groups, and the
+        // router wraps only route nodes.
+        activityEnabled={1}
+        screenLayout={appSceneLayout}
+        screenOptions={{ headerShown: false }}
+        // A push or a pop moves a screen that is still the touch target until
+        // the transition ends, so that is where the input window can close for
+        // a same-tab press.
+        screenListeners={{ transitionEnd: settleTabSwitchInput }}
       >
-        <Stack
-          screenLayout={appSceneLayout}
-          screenOptions={{ headerShown: false }}
-          // A push or a pop moves a screen that is still the touch target until
-          // the transition ends, so that is where the input window can close for
-          // a same-tab press.
-          screenListeners={{ transitionEnd: settleTabSwitchInput }}
-        />
-      </TabStackErrorBoundary>
-    </TabSwitchInputSettle>
+        {/* The profile tree's screens land without a transition when the stack
+            repair pushes them (`profile-route-stack.ts`), so a profile link
+            opened without its parents does not slide the rebuilt screens past
+            the reader. */}
+        {getProfileRouteNames('profileTab').map(name => (
+          <Stack.Screen key={name} name={name} options={profileStackRepairScreenOptions} />
+        ))}
+      </Stack>
+    </TabStackErrorBoundary>
   );
 }

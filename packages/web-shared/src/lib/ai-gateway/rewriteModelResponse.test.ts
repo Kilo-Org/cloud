@@ -18,11 +18,16 @@ import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { ReasoningDetailsTransform } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { UpstreamTimeoutError } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
-import { api_request_log } from '@kilocode/db/schema';
+import { api_request_log_2 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { FakeR2ClientModule } from '@kilocode/web-shared/tests/helpers/fake-r2.helper';
 import { eq } from 'drizzle-orm';
 import { PutObjectCommand } from '@aws-sdk/client-s3';
+import {
+  apiRequestLogBlobKey,
+  apiRequestLogBlobSchema,
+  type EnkryptRequestLog,
+} from '@kilocode/web-shared/lib/r2/api-request-log';
 import type { RewriteResponseParams } from './rewriteModelResponse.shared';
 import { TEST_CUSTOM_PRICING_CONFIG } from '@kilocode/web-shared/tests/helpers/custom-pricing.helper';
 import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
@@ -60,6 +65,7 @@ const freeUsageContext = {
   requested_model: 'upstream-model',
   provider: 'openrouter',
   is_free: true,
+  custom_llm_pricing: null,
   user_byok: false,
   custom_pricing_config: TEST_CUSTOM_PRICING_CONFIG,
   api_kind: 'chat_completions',
@@ -412,7 +418,9 @@ describe.each(timeoutEffortRequests)('$name timeout effort guidance', ({ request
       kind: request.kind,
       isFree: false,
       userByok: false,
+      customLlmPricing: null,
       logging: {
+        usage_id: crypto.randomUUID(),
         user: null,
         organization_id: null,
         session_id: null,
@@ -2042,6 +2050,187 @@ async function rewriteUsageFixture(
   return { payload: envelope.message ?? envelope.response ?? envelope, objects };
 }
 
+describe('JSON bodies that are not objects', () => {
+  const rewriters = [
+    [
+      'chat completions',
+      'chat_completions',
+      (params: RewriteResponseParams) =>
+        rewriteModelResponse_ChatCompletions({ ...params, responseTransforms: null }),
+    ],
+    ['messages', 'messages', rewriteModelResponse_Messages],
+    ['responses', 'responses', rewriteModelResponse_Responses],
+  ] as const;
+
+  test.each(
+    rewriters.flatMap(([name, kind, rewrite]) =>
+      ['null', '[]', '"text"', '42', 'true'].map(text => [name, text, kind, rewrite] as const)
+    )
+  )('%s passes the JSON body %s through unchanged', async (_name, text, kind, rewrite) => {
+    const setBody = jest.fn();
+    const result = await rewrite({
+      response: new Response(text, {
+        status: 200,
+        statusText: 'Fine',
+        headers: { 'content-type': 'application/json' },
+      }),
+      usageContext: { ...freeUsageContext, api_kind: kind },
+      capture: { setGenerationId: jest.fn(), setBody, setReadError: jest.fn() },
+      vercelRequestId: null,
+      reasoningEffort: null,
+    });
+
+    expect(result.status).toBe(200);
+    expect(result.statusText).toBe('Fine');
+    expect(result.headers.get('content-type')).toBe('application/json');
+    expect(await result.text()).toBe(text);
+    expect(setBody).toHaveBeenCalledWith(text);
+  });
+});
+
+describe('Vercel provider metadata rewriting', () => {
+  const { fakeR2 } = jest.requireMock<FakeR2ClientModule>(
+    '@kilocode/web-shared/lib/r2/create-client'
+  );
+  const metadata = {
+    gateway: {
+      cost: '0.25',
+      routing: {
+        finalProvider: 'amazon-bedrock',
+        modelAttempts: [
+          {
+            success: true,
+            providerAttempts: [
+              { provider: 'openai', success: false, error: { code: 'rate_limit' } },
+              { provider: 'amazon-bedrock', success: true, credentialType: 'byok' },
+            ],
+          },
+        ],
+      },
+    },
+  };
+
+  beforeEach(() => {
+    jest.spyOn(fakeR2, 'send');
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      R2_AI_PROVIDER_METADATA_BUCKET_NAME: 'test-ai-provider-metadata',
+      R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID: 'test-metadata-access-key',
+      R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY: 'test-metadata-secret-key',
+    });
+    fakeR2.objects.clear();
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  function expectNoArchiveIO() {
+    expect(mockedAfter).not.toHaveBeenCalled();
+    expect(fakeR2.send).not.toHaveBeenCalled();
+    expect(fakeR2.objects.size).toBe(0);
+  }
+
+  describe.each(usageShapes)('$kind', shape => {
+    describe.each([false, true])('stream=%s', stream => {
+      test.each(['provider_metadata', 'providerMetadata'])(
+        'strips %s without scheduling archive IO',
+        async metadataKey => {
+          const payload = {
+            id: 'gen_metadata_test',
+            model: 'upstream-model',
+            usage: { ...shape.tokens },
+            [metadataKey]: metadata,
+            ...(shape.kind === 'chat_completions'
+              ? {
+                  choices: [
+                    {
+                      index: 0,
+                      ...(stream
+                        ? { delta: { content: 'answer' } }
+                        : { message: { role: 'assistant', content: 'answer' } }),
+                    },
+                  ],
+                }
+              : {}),
+          };
+          const body =
+            !stream || shape.kind === 'chat_completions'
+              ? payload
+              : shape.kind === 'messages'
+                ? { type: 'message_start', message: payload }
+                : { type: 'response.completed', response: payload };
+          const result = await rewriteModelResponse({
+            response: stream
+              ? sseResponse(`data: ${JSON.stringify(body)}\n\n`)
+              : jsonResponse(body),
+            model: 'requested-model',
+            providerId: 'vercel',
+            kind: shape.kind,
+            isFree: false,
+            userByok: false,
+            customLlmPricing: null,
+            logging: makeLogging(),
+            responseTransforms: null,
+          });
+          const output = stream
+            ? await readOutputStream(result)
+            : JSON.stringify(await result.json());
+
+          expect(output).not.toContain('provider_metadata');
+          expect(output).not.toContain('providerMetadata');
+          expectNoArchiveIO();
+        }
+      );
+    });
+  });
+
+  test.each([false, true])(
+    'strips nested Chat Completions metadata without usage or archive IO, stream=%s',
+    async stream => {
+      const choice = { content: 'answer', provider_metadata: metadata };
+      const body = {
+        id: 'gen_metadata_test',
+        choices: [{ index: 0, ...(stream ? { delta: choice } : { message: choice }) }],
+      };
+      const result = await rewriteModelResponse({
+        response: stream ? sseResponse(`data: ${JSON.stringify(body)}\n\n`) : jsonResponse(body),
+        model: 'requested-model',
+        providerId: 'vercel',
+        kind: 'chat_completions',
+        isFree: false,
+        userByok: false,
+        customLlmPricing: null,
+        logging: makeLogging(),
+        responseTransforms: null,
+      });
+      const output = stream ? await readOutputStream(result) : JSON.stringify(await result.json());
+
+      expect(output).not.toContain('provider_metadata');
+      expectNoArchiveIO();
+    }
+  );
+
+  test('does not perform archive IO for observed metadata before an upstream disconnect', async () => {
+    const result = await rewriteModelResponse({
+      response: failingResponse(
+        'text/event-stream',
+        'ResponseAborted',
+        `data: ${JSON.stringify({ id: 'gen_metadata_test', choices: [], provider_metadata: metadata })}\n\n`
+      ),
+      model: 'requested-model',
+      providerId: 'vercel',
+      kind: 'chat_completions',
+      isFree: false,
+      userByok: false,
+      customLlmPricing: null,
+      logging: makeLogging(),
+      responseTransforms: null,
+    });
+
+    expect(await readOutputStream(result)).toContain('upstream_disconnect');
+    expectNoArchiveIO();
+  });
+});
+
 describe.each(usageShapes)('$kind billed usage normalization', shape => {
   describe.each([false, true])('stream=%s', stream => {
     describe.each(['openrouter', 'vercel'] as const)('%s', provider => {
@@ -2103,6 +2292,7 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
               requested_model: model,
               provider,
               is_free: isFree,
+              custom_llm_pricing: null,
               user_byok: userByok,
               custom_pricing_config: TEST_CUSTOM_PRICING_CONFIG,
               api_kind: shape.kind,
@@ -2161,6 +2351,7 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
             requested_model: 'openai/gpt-5',
             provider,
             is_free: false,
+            custom_llm_pricing: null,
             user_byok: false,
             api_kind: shape.kind,
             custom_pricing_config: TEST_CUSTOM_PRICING_CONFIG,
@@ -2174,33 +2365,40 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
       }
     );
 
-    test('reports ChatGPT subscription usage as BYOK with zero billed cost', async () => {
-      const { payload } = await rewriteUsageFixture(
-        shape,
-        stream,
-        {
-          requested_model: 'openai/gpt-5',
-          provider: 'openai-chatgpt',
-          is_free: false,
-          user_byok: false,
-          custom_pricing_config: TEST_CUSTOM_PRICING_CONFIG,
-          api_kind: shape.kind,
-        },
-        {
-          ...shape.tokens,
-          cost: 1.2,
-          cost_details: { upstream_inference_cost: 1.1 },
-          is_byok: false,
-        }
-      );
+    test.each([
+      { provider: 'openai-chatgpt', model: 'openai/gpt-5' },
+      { provider: 'claude-billing', model: 'anthropic/claude-sonnet-4.5' },
+    ] as const)(
+      'reports $provider connected billing as BYOK with zero billed cost',
+      async ({ provider, model }) => {
+        const { payload } = await rewriteUsageFixture(
+          shape,
+          stream,
+          {
+            requested_model: model,
+            provider,
+            is_free: false,
+            custom_llm_pricing: null,
+            user_byok: false,
+            custom_pricing_config: TEST_CUSTOM_PRICING_CONFIG,
+            api_kind: shape.kind,
+          },
+          {
+            ...shape.tokens,
+            cost: 1.2,
+            cost_details: { upstream_inference_cost: 1.1 },
+            is_byok: false,
+          }
+        );
 
-      expect(payload.usage).toMatchObject({
-        ...shape.tokens,
-        cost: 0,
-        is_byok: true,
-        cost_details: { upstream_inference_cost: 1.1 },
-      });
-    });
+        expect(payload.usage).toMatchObject({
+          ...shape.tokens,
+          cost: 0,
+          is_byok: true,
+          cost_details: { upstream_inference_cost: 1.1 },
+        });
+      }
+    );
 
     test.each(['provider_metadata', 'providerMetadata'])(
       'reads Vercel %s while preserving existing inference cost details',
@@ -2212,6 +2410,7 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
             requested_model: 'openai/gpt-5',
             provider: 'vercel',
             is_free: false,
+            custom_llm_pricing: null,
             user_byok: false,
             custom_pricing_config: TEST_CUSTOM_PRICING_CONFIG,
             api_kind: shape.kind,
@@ -2248,6 +2447,7 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
             requested_model: 'openai/gpt-5',
             provider: 'vercel',
             is_free: false,
+            custom_llm_pricing: null,
             user_byok: userByok,
             custom_pricing_config: TEST_CUSTOM_PRICING_CONFIG,
             api_kind: shape.kind,
@@ -2276,8 +2476,12 @@ describe.each(usageShapes)('$kind billed usage normalization', shape => {
 
     test.each([
       ['requested/alias', 'requested/alias'],
+      ['typesafe/jev-1.13', 'typesafe/jev-1.13'],
+      ['nvidia/nemotron-3-super-120b-a12b', 'nvidia/nemotron-3-super-120b-a12b'],
       ['~auto', 'upstream-model'],
       ['openrouter/auto', 'upstream-model'],
+      ['typesafe/jev-router', 'upstream-model'],
+      ['nvidia/switchyard', 'upstream-model'],
     ])('handles requested model %s', async (requestedModel, expectedModel) => {
       const { payload } = await rewriteUsageFixture(
         shape,
@@ -2318,6 +2522,7 @@ test.each(['openrouter', 'vercel'] as const)(
         requested_model: 'google/gemini-3.8-flash',
         provider,
         is_free: false,
+        custom_llm_pricing: null,
         user_byok: false,
         custom_pricing_config: TEST_CUSTOM_PRICING_CONFIG,
         api_kind: 'messages',
@@ -2358,6 +2563,7 @@ test.each(['provider_metadata', 'providerMetadata'])(
         requested_model: 'requested-model',
         provider: 'vercel',
         is_free: false,
+        custom_llm_pricing: null,
         user_byok: false,
         custom_pricing_config: TEST_CUSTOM_PRICING_CONFIG,
         api_kind: 'messages',
@@ -2433,6 +2639,7 @@ describe.each(usageShapes.filter(shape => shape.kind !== 'chat_completions'))(
             requested_model: 'requested-model',
             provider: 'vercel',
             is_free: false,
+            custom_llm_pricing: null,
             user_byok: false,
             custom_pricing_config: TEST_CUSTOM_PRICING_CONFIG,
             api_kind: shape.kind,
@@ -2526,9 +2733,12 @@ describe.each([
   }
 );
 
+const LOG_USER_ID = 'rewrite-model-response-log-user';
+
 function makeLogging(overrides?: Partial<RequestLoggingParams>): RequestLoggingParams {
   return {
-    user: null,
+    usage_id: crypto.randomUUID(),
+    user: { id: LOG_USER_ID } as RequestLoggingParams['user'],
     organization_id: null,
     session_id: null,
     vercel_request_id: null,
@@ -2609,6 +2819,7 @@ describe('rewriteModelResponse', () => {
         kind: shape.kind,
         isFree,
         userByok,
+        customLlmPricing: null,
         logging: makeLogging({
           request: {
             kind: shape.kind,
@@ -2640,6 +2851,7 @@ describe('rewriteModelResponse', () => {
       kind: 'chat_completions',
       isFree: false,
       userByok: false,
+      customLlmPricing: null,
       logging: makeLogging({ organization_id: KILO_ORGANIZATION_ID }),
       responseTransforms: null,
     });
@@ -2669,6 +2881,7 @@ describe('rewriteModelResponse', () => {
       kind: 'chat_completions',
       isFree: false,
       userByok: false,
+      customLlmPricing: null,
       logging: makeLogging({ organization_id: '00000000-0000-0000-0000-000000000000' }),
       responseTransforms: null,
     });
@@ -2693,6 +2906,7 @@ describe('rewriteModelResponse', () => {
       kind: 'chat_completions',
       isFree: true,
       userByok: false,
+      customLlmPricing: null,
       logging: makeLogging(),
       responseTransforms: null,
     });
@@ -2712,6 +2926,7 @@ describe('rewriteModelResponse', () => {
       kind: 'chat_completions',
       isFree: true,
       userByok: false,
+      customLlmPricing: null,
       logging: makeLogging(),
       responseTransforms: null,
     });
@@ -2734,6 +2949,7 @@ describe('rewriteModelResponse', () => {
       kind: 'chat_completions',
       isFree: false,
       userByok: false,
+      customLlmPricing: null,
       logging: makeLogging(),
       responseTransforms: null,
     });
@@ -2753,6 +2969,7 @@ describe('rewriteModelResponse', () => {
       kind: 'chat_completions',
       isFree: false,
       userByok: false,
+      customLlmPricing: null,
       logging: makeLogging({ organization_id: '00000000-0000-0000-0000-000000000000' }),
       responseTransforms: null,
     });
@@ -2769,6 +2986,7 @@ describe('rewriteModelResponse', () => {
       kind: 'chat_completions',
       isFree: false,
       userByok: false,
+      customLlmPricing: null,
       logging: makeLogging(),
       responseTransforms: null,
     });
@@ -2787,6 +3005,7 @@ describe('rewriteModelResponse', () => {
         kind: 'chat_completions',
         isFree: false,
         userByok: false,
+        customLlmPricing: null,
         logging: makeLogging({
           user: { id: 'test-user', google_user_email: email } as RequestLoggingParams['user'],
         }),
@@ -2806,12 +3025,13 @@ describe('rewriteModelResponse', () => {
       kind: 'chat_completions',
       isFree: true,
       userByok: false,
+      customLlmPricing: null,
       logging: makeLogging(),
       responseTransforms: null,
     });
 
     expect(mockedAfter).not.toHaveBeenCalled();
-    expect(mockedOptIn).toHaveBeenCalledWith({ accountId: null, organizationId: null });
+    expect(mockedOptIn).toHaveBeenCalledWith({ accountId: LOG_USER_ID, organizationId: null });
   });
 
   test('logs custom models with opt-in', async () => {
@@ -2823,6 +3043,7 @@ describe('rewriteModelResponse', () => {
       kind: 'chat_completions',
       isFree: true,
       userByok: false,
+      customLlmPricing: null,
       logging: makeLogging(),
       responseTransforms: null,
     });
@@ -2834,22 +3055,23 @@ describe('rewriteModelResponse', () => {
     await logUnrewrittenResponse({
       response: jsonResponse({ error: 'upstream error' }, 400),
       model: 'kilo-internal/my-model',
-      providerId: 'custom',
       logging: makeLogging(),
       error: null,
     });
 
     expect(mockedAfter).not.toHaveBeenCalled();
-    expect(mockedOptIn).toHaveBeenCalledWith({ accountId: null, organizationId: null });
+    expect(mockedOptIn).toHaveBeenCalledWith({ accountId: LOG_USER_ID, organizationId: null });
   });
 });
 
-describe('api_request_log storage', () => {
+describe('api_request_log_2 storage', () => {
   const { fakeR2 } = jest.requireMock<FakeR2ClientModule>(
     '@kilocode/web-shared/lib/r2/create-client'
   );
-  const vercelRequestId = 'api-request-log-r2-storage-test';
+  const storageUserId = 'api-request-log-r2-storage-test';
+  const organizationId = '5a0e7d36-3c0b-4cf2-9a3e-2c7a1d9b6f41';
   const bucket = 'test-api-request-log';
+  const storageUser = { id: storageUserId } as RequestLoggingParams['user'];
 
   async function runScheduledLogInsert() {
     expect(mockedAfter).toHaveBeenCalledTimes(1);
@@ -2857,50 +3079,55 @@ describe('api_request_log storage', () => {
     await (typeof task === 'function' ? task() : task);
   }
 
-  async function selectLoggedRow() {
-    const rows = await db
+  async function selectLoggedRows() {
+    return db
       .select()
-      .from(api_request_log)
-      .where(eq(api_request_log.vercel_request_id, vercelRequestId));
+      .from(api_request_log_2)
+      .where(eq(api_request_log_2.kilo_user_id, storageUserId));
+  }
+
+  async function selectLoggedRow() {
+    const rows = await selectLoggedRows();
     expect(rows).toHaveLength(1);
     return rows[0];
+  }
+
+  function storedBlob(row: { id: string; created_at: string }) {
+    return apiRequestLogBlobSchema.parse(
+      JSON.parse(fakeR2.objects.get(`${bucket}/${apiRequestLogBlobKey(row)}`) ?? '')
+    );
+  }
+
+  function storageLogging(overrides?: Partial<RequestLoggingParams>) {
+    return makeLogging({ user: storageUser, ...overrides });
   }
 
   async function logUpstreamResponse(
     response: Response,
     mode: RequestLoggingMode,
-    error: Record<string, string> | null
+    error: Record<string, string> | null,
+    logging = storageLogging({
+      organization_id: organizationId,
+      session_id: 'ses_storage',
+      request: {
+        kind: 'chat_completions',
+        body: {
+          model: 'kilo-internal/my-model',
+          messages: [{ role: 'user', content: 'hello' }],
+          providerOptions: { gateway: { byok: { friendli: [{ apiKey: 'secret-key' }] } } },
+        },
+      },
+    })
   ) {
     mockedOptIn.mockResolvedValueOnce(mode);
     await logUnrewrittenResponse({
       response,
       model: 'kilo-internal/my-model',
-      providerId: 'custom',
       error,
-      logging: makeLogging({
-        vercel_request_id: vercelRequestId,
-        request: {
-          kind: 'chat_completions',
-          body: {
-            model: 'kilo-internal/my-model',
-            messages: [{ role: 'user', content: 'hello' }],
-            providerOptions: { gateway: { byok: { friendli: [{ apiKey: 'secret-key' }] } } },
-          },
-        },
-      }),
+      logging,
     });
     await runScheduledLogInsert();
-  }
-
-  async function logUpstreamError() {
-    await logUpstreamResponse(jsonResponse({ error: 'upstream error' }, 400), 'all', null);
-  }
-
-  async function selectLoggedRows() {
-    return db
-      .select()
-      .from(api_request_log)
-      .where(eq(api_request_log.vercel_request_id, vercelRequestId));
+    return logging;
   }
 
   beforeEach(() => {
@@ -2909,79 +3136,295 @@ describe('api_request_log storage', () => {
 
   afterEach(async () => {
     jest.restoreAllMocks();
-    await db.delete(api_request_log).where(eq(api_request_log.vercel_request_id, vercelRequestId));
+    await db.delete(api_request_log_2).where(eq(api_request_log_2.kilo_user_id, storageUserId));
   });
 
-  test('stores the redacted request and raw response in R2', async () => {
-    await logUpstreamError();
+  test('stores the row under the usage ID and the redacted request and raw response at the derived key', async () => {
+    const send = jest.spyOn(fakeR2, 'send');
+    const logging = await logUpstreamResponse(
+      jsonResponse({ error: 'upstream error' }, 400),
+      'all',
+      null
+    );
 
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith(expect.any(PutObjectCommand));
+    expect(fakeR2.objects.size).toBe(1);
     expect(fakeR2.credentials).toEqual({
       accessKeyId: 'mock-test-api-request-log-access-key',
       secretAccessKey: 'mock-test-api-request-log-secret-key',
     });
     const row = await selectLoggedRow();
-    expect(row).toMatchObject({
-      status_code: 400,
-      provider: 'custom',
-      request: null,
-      response: null,
+    expect(row).toEqual({
+      id: logging.usage_id,
+      created_at: expect.any(String),
+      generation_id: null,
+      kilo_user_id: storageUserId,
+      organization_id: organizationId,
+      session_id: 'ses_storage',
+      requested_model: 'kilo-internal/my-model',
+    });
+    const date = new Date(row.created_at).toISOString().slice(0, 10).replaceAll('-', '/');
+    expect([...fakeR2.objects.keys()]).toEqual([`${bucket}/${date}/${logging.usage_id}.json`]);
+    expect(storedBlob(row)).toEqual({
+      version: 2,
+      request: {
+        model: 'kilo-internal/my-model',
+        messages: [{ role: 'user', content: 'hello' }],
+        providerOptions: { gateway: { byok: { friendli: [{ apiKey: '[redacted]' }] } } },
+      },
+      response: JSON.stringify({ error: 'upstream error' }),
       error: null,
     });
-    expect(row.request_r2_key).toMatch(/^\d{4}-\d{2}-\d{2}\/[0-9a-f-]{36}\/request\.json$/);
-    expect(row.response_r2_key).toBe(row.request_r2_key?.replace('request.json', 'response.txt'));
-    expect(JSON.parse(fakeR2.objects.get(`${bucket}/${row.request_r2_key}`) ?? '')).toEqual({
+  });
+
+  test.each([
+    {
+      kind: 'chat_completions',
+      json: { id: 'gen-chat', model: 'upstream-model', choices: [] },
+      sse: 'data: {"id":"gen-chat","model":"upstream-model","choices":[]}\n\ndata: {"id":"gen-chat-2","choices":[]}\n\ndata: [DONE]\n\n',
+      expected: 'gen-chat',
+    },
+    {
+      kind: 'messages',
+      json: { id: 'msg-1', type: 'message', model: 'upstream-model', content: [] },
+      sse: 'data: {"type":"message_start","message":{"id":"msg-1","model":"upstream-model"}}\n\ndata: {"type":"message_stop"}\n\n',
+      expected: 'msg-1',
+    },
+    {
+      kind: 'responses',
+      json: { id: 'resp-1', object: 'response', model: 'upstream-model', output: [] },
+      sse: 'data: {"type":"response.created","response":{"id":"resp-1","model":"upstream-model"}}\n\ndata: {"type":"response.completed","response":{"id":"resp-1","model":"upstream-model"}}\n\n',
+      expected: 'resp-1',
+    },
+  ] as const)('stores the $kind generation ID', async ({ kind, json, sse, expected }) => {
+    for (const response of [jsonResponse(json), sseResponse(sse)]) {
+      mockedAfter.mockClear();
+      mockedOptIn.mockResolvedValueOnce('all');
+      const logging = storageLogging({
+        request: { kind, body: { model: 'kilo-internal/my-model' } } as GatewayRequest,
+      });
+      const result = await rewriteModelResponse({
+        response,
+        model: 'kilo-internal/my-model',
+        providerId: 'custom',
+        kind,
+        isFree: true,
+        userByok: false,
+        customLlmPricing: null,
+        logging,
+        responseTransforms: null,
+      });
+      await readOutputStream(result);
+      await runScheduledLogInsert();
+
+      const [row] = await db
+        .select({ generation_id: api_request_log_2.generation_id })
+        .from(api_request_log_2)
+        .where(eq(api_request_log_2.id, logging.usage_id));
+      expect(row).toEqual({ generation_id: expected });
+    }
+  });
+
+  test('does not log anonymous requests, even when an opt-in matches', async () => {
+    const enkrypt = jest.fn(async (_captureResponse?: boolean): Promise<EnkryptRequestLog[]> => []);
+    mockedOptIn.mockResolvedValueOnce('all');
+
+    await logUnrewrittenResponse({
+      response: jsonResponse({ error: 'upstream error' }, 400),
       model: 'kilo-internal/my-model',
-      messages: [{ role: 'user', content: 'hello' }],
-      providerOptions: { gateway: { byok: { friendli: [{ apiKey: '[redacted]' }] } } },
+      error: null,
+      logging: makeLogging({ user: null, enkrypt }),
     });
-    expect(fakeR2.objects.get(`${bucket}/${row.response_r2_key}`)).toBe(
-      JSON.stringify({ error: 'upstream error' })
+    await runScheduledLogInsert();
+
+    expect(enkrypt).toHaveBeenCalledWith(false);
+    expect(fakeR2.objects.size).toBe(0);
+  });
+
+  test('awaits Enkrypt calls only in after() and stores them with the request and response in one PUT', async () => {
+    const send = jest.spyOn(fakeR2, 'send');
+    const pending = Promise.withResolvers<EnkryptRequestLog[]>();
+    const getterStarted = Promise.withResolvers<void>();
+    const enkrypt = jest.fn(() => {
+      getterStarted.resolve();
+      return pending.promise;
+    });
+    const calls: EnkryptRequestLog[] = [
+      {
+        guardrail: 'input',
+        scan: 'blocking',
+        part: 'conversation',
+        request: {
+          text: 'hello',
+          detectors: { injection_attack: { enabled: true, need_explanation: false } },
+          user_metadata: { organization_id: 'org-1' },
+        },
+        response: '{ "summary": { "injection_attack": 0 }, "vendor_detail": "raw input" }',
+        status_code: 200,
+        error: null,
+      },
+      {
+        guardrail: 'output',
+        scan: 'log_only',
+        part: 'response',
+        request: {
+          text: 'hello back',
+          detectors: { pii: { enabled: true, entities: ['secrets'] } },
+          user_metadata: { organization_id: 'org-1' },
+        },
+        response: '{ "summary": { "pii": 0 }, "vendor_detail": "raw output" }',
+        status_code: 200,
+        error: null,
+      },
+    ];
+    const request = {
+      kind: 'chat_completions',
+      body: {
+        model: 'kilo-internal/my-model',
+        messages: [{ role: 'user', content: 'hello' }],
+      },
+    } satisfies GatewayRequest;
+    const upstream = { model: 'upstream-model', choices: [] };
+    mockedOptIn.mockResolvedValueOnce('all');
+
+    const response = await rewriteModelResponse({
+      response: jsonResponse(upstream),
+      model: request.body.model,
+      providerId: 'custom',
+      kind: request.kind,
+      isFree: true,
+      userByok: false,
+      customLlmPricing: null,
+      logging: storageLogging({ request, enkrypt }),
+      responseTransforms: null,
+    });
+    await response.text();
+
+    expect(enkrypt).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    const persisted = runScheduledLogInsert();
+    await getterStarted.promise;
+    try {
+      expect(send).not.toHaveBeenCalled();
+      expect(await selectLoggedRows()).toEqual([]);
+    } finally {
+      pending.resolve(calls);
+      await persisted;
+    }
+
+    const row = await selectLoggedRow();
+    expect(enkrypt).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith(expect.any(PutObjectCommand));
+    expect(fakeR2.objects.size).toBe(1);
+    expect(storedBlob(row)).toEqual({
+      version: 2,
+      request: request.body,
+      response: JSON.stringify(upstream),
+      error: null,
+      enkrypt: calls,
+    });
+  });
+
+  test.each([null, 'errors_only'] as const)(
+    'disables Enkrypt response capture in after() for a successful response with logging mode %s',
+    async mode => {
+      const send = jest.spyOn(fakeR2, 'send');
+      const enkrypt = jest.fn(
+        async (_captureResponse?: boolean): Promise<EnkryptRequestLog[]> => []
+      );
+      mockedOptIn.mockResolvedValueOnce(mode);
+      const response = await rewriteModelResponse({
+        response: jsonResponse({ model: 'upstream-model', choices: [] }),
+        model: 'kilo-internal/my-model',
+        providerId: 'custom',
+        kind: 'chat_completions',
+        isFree: true,
+        userByok: false,
+        customLlmPricing: null,
+        logging: storageLogging({ enkrypt }),
+        responseTransforms: null,
+      });
+      await response.text();
+
+      expect(enkrypt).not.toHaveBeenCalled();
+      await runScheduledLogInsert();
+
+      expect(enkrypt).toHaveBeenCalledTimes(1);
+      expect(enkrypt).toHaveBeenCalledWith(false);
+      expect(send).not.toHaveBeenCalled();
+      expect(await selectLoggedRows()).toEqual([]);
+      expect(fakeR2.objects.size).toBe(0);
+    }
+  );
+
+  test('strips NUL bytes from the client-supplied session ID and the upstream generation ID', async () => {
+    mockedOptIn.mockResolvedValueOnce('all');
+    const logging = storageLogging({
+      session_id: 'ses\u0000_storage',
+      request: {
+        kind: 'chat_completions',
+        body: { model: 'kilo-internal/my-model' },
+      } as GatewayRequest,
+    });
+    const result = await rewriteModelResponse({
+      response: jsonResponse({ id: 'gen\u0000-1', model: 'upstream-model', choices: [] }),
+      model: 'kilo-internal/my-model',
+      providerId: 'custom',
+      kind: 'chat_completions',
+      isFree: true,
+      userByok: false,
+      customLlmPricing: null,
+      logging,
+      responseTransforms: null,
+    });
+    await result.text();
+    await runScheduledLogInsert();
+
+    expect(await selectLoggedRow()).toMatchObject({
+      id: logging.usage_id,
+      session_id: 'ses_storage',
+      generation_id: 'gen-1',
+    });
+  });
+
+  test('leaves the uploaded blob to R2 lifecycle cleanup when the row insert fails', async () => {
+    const send = jest.spyOn(fakeR2, 'send');
+    jest.spyOn(db, 'insert').mockImplementationOnce(() => {
+      throw new Error('database unavailable');
+    });
+
+    await logUpstreamResponse(jsonResponse({ error: 'upstream error' }, 400), 'all', null);
+
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith(expect.any(PutObjectCommand));
+    expect(fakeR2.objects.size).toBe(1);
+    expect(await selectLoggedRows()).toEqual([]);
+    expect(mockedLog).toHaveBeenCalledWith(
+      expect.stringContaining('failed to insert api_request_log_2')
     );
   });
 
-  test('keeps the log row and records the failure when the R2 upload fails', async () => {
+  test('skips the row when the R2 upload fails', async () => {
     jest.spyOn(fakeR2, 'send').mockRejectedValue(new Error('R2 unavailable'));
 
-    await logUpstreamError();
+    await logUpstreamResponse(jsonResponse({ error: 'upstream error' }, 400), 'all', null);
 
-    const row = await selectLoggedRow();
-    expect(row).toMatchObject({
-      status_code: 400,
-      request_r2_key: null,
-      response_r2_key: null,
-      error: {
-        r2_upload_error: 'request: Error: R2 unavailable; response: Error: R2 unavailable',
-      },
-    });
-  });
-
-  test('records the key of a body that was uploaded when the other upload fails', async () => {
-    const send = fakeR2.send.bind(fakeR2);
-    jest.spyOn(fakeR2, 'send').mockImplementation(async command => {
-      if (command instanceof PutObjectCommand && command.input.Key?.endsWith('/response.txt')) {
-        throw new Error('R2 unavailable');
-      }
-      return send(command);
-    });
-
-    await logUpstreamError();
-
-    const row = await selectLoggedRow();
-    expect(row).toMatchObject({
-      response_r2_key: null,
-      error: { r2_upload_error: 'response: Error: R2 unavailable' },
-    });
-    expect(fakeR2.objects.has(`${bucket}/${row.request_r2_key}`)).toBe(true);
+    expect(await selectLoggedRows()).toEqual([]);
+    expect(mockedLog).toHaveBeenCalledWith(
+      expect.stringContaining('failed to upload api_request_log_2 blob to R2')
+    );
   });
 
   test('logs upstream error statuses for errors-only opt-ins', async () => {
     await logUpstreamResponse(jsonResponse({ error: 'upstream error' }, 400), 'errors_only', null);
 
     const row = await selectLoggedRow();
-    expect(row).toMatchObject({ status_code: 400, error: null });
-    expect(fakeR2.objects.get(`${bucket}/${row.response_r2_key}`)).toBe(
-      JSON.stringify({ error: 'upstream error' })
-    );
+    expect(storedBlob(row)).toMatchObject({
+      response: JSON.stringify({ error: 'upstream error' }),
+      error: null,
+    });
   });
 
   test('skips successful responses for errors-only opt-ins', async () => {
@@ -3003,16 +3446,18 @@ describe('api_request_log storage', () => {
     );
 
     const row = await selectLoggedRow();
-    expect(row).toMatchObject({
-      status_code: 200,
+    expect(storedBlob(row)).toMatchObject({
+      request: expect.any(Object),
+      response: null,
       error: { response_body_read_error: expect.stringContaining('upstream disconnected') },
     });
+    expect(fakeR2.objects.size).toBe(1);
   });
 
   test('logs successful responses for opt-ins that log all requests', async () => {
     await logUpstreamResponse(jsonResponse({ model: 'kilo-internal/my-model' }), 'all', null);
 
-    expect(await selectLoggedRow()).toMatchObject({ status_code: 200, error: null });
+    expect(storedBlob(await selectLoggedRow())).toMatchObject({ error: null });
   });
 
   test.each<RequestLoggingMode>(['all', 'errors_only'])(
@@ -3022,32 +3467,15 @@ describe('api_request_log storage', () => {
         guardrail_rejection: 'block',
       });
 
-      expect(await selectLoggedRow()).toMatchObject({
-        status_code: 400,
+      expect(storedBlob(await selectLoggedRow())).toMatchObject({
         error: { guardrail_rejection: 'block' },
       });
     }
   );
-
-  test('merges the caller error marker with the R2 upload failure', async () => {
-    jest.spyOn(fakeR2, 'send').mockRejectedValue(new Error('R2 unavailable'));
-
-    await logUpstreamResponse(jsonResponse({ error: 'unavailable' }, 503), 'all', {
-      guardrail_rejection: 'unavailable',
-    });
-
-    expect(await selectLoggedRow()).toMatchObject({
-      status_code: 503,
-      error: {
-        guardrail_rejection: 'unavailable',
-        r2_upload_error: 'request: Error: R2 unavailable; response: Error: R2 unavailable',
-      },
-    });
-  });
 });
 
 function makeCapture() {
-  return { setBody: jest.fn(), setReadError: jest.fn() };
+  return { setGenerationId: jest.fn(), setBody: jest.fn(), setReadError: jest.fn() };
 }
 
 describe('request log capture', () => {

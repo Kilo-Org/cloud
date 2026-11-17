@@ -12,6 +12,7 @@ import { getCodeReviewCancellationCopy } from '@/lib/code-reviews/cancellation-c
 import { getCodeReviewTerminalReasonCopy } from '@/lib/code-reviews/terminal-reason-copy';
 import {
   formatSessionCost,
+  formatSessionTotalCost,
   isRenderableSessionCost,
 } from '@/components/cloud-agent-next/session-cost-breakdown';
 import { ExternalLink, GitPullRequest, Loader2, ArrowLeft, RotateCcw, Ban } from 'lucide-react';
@@ -56,10 +57,15 @@ export function CodeReviewDetailClient({ reviewId }: CodeReviewDetailClientProps
 
   const retriggerMutation = useMutation(
     trpc.codeReviews.retrigger.mutationOptions({
-      onSuccess: async () => {
-        toast.success('Code review retriggered', {
-          description: 'The code review has been queued for processing.',
-        });
+      onSuccess: async result => {
+        if (!result.success) {
+          // Dispatch marked the review failed again, so the retry never started.
+          toast.error('Failed to retrigger code review', { description: result.error });
+        } else {
+          toast.success('Code review retriggered', {
+            description: 'The code review has been queued for processing.',
+          });
+        }
         await queryClient.invalidateQueries({
           queryKey: trpc.codeReviews.get.queryKey({ reviewId }),
         });
@@ -282,8 +288,14 @@ export function CodeReviewDetailClient({ reviewId }: CodeReviewDetailClientProps
             )}
             {sessionCostMusd != null && isRenderableSessionCost(sessionCostMusd / 1_000_000) && (
               <div>
-                <dt className="text-muted-foreground">Cost</dt>
+                <dt className="text-muted-foreground">Model cost</dt>
                 <dd>{formatSessionCost(sessionCostMusd / 1_000_000)}</dd>
+              </div>
+            )}
+            {data.containerCostMusd != null && (
+              <div>
+                <dt className="text-muted-foreground">Compute cost</dt>
+                <dd>{formatSessionTotalCost(data.containerCostMusd / 1_000_000)}</dd>
               </div>
             )}
             <div>
@@ -326,7 +338,7 @@ export function CodeReviewDetailClient({ reviewId }: CodeReviewDetailClientProps
                   className="gap-2"
                 >
                   <RotateCcw
-                    className={`h-3 w-3 ${retriggerMutation.isPending ? 'animate-spin' : ''}`}
+                    className={`h-3 w-3 ${retriggerMutation.isPending ? 'animate-spin [animation-direction:reverse]' : ''}`}
                   />
                   {retriggerMutation.isPending ? 'Retrying...' : 'Retry'}
                 </Button>

@@ -56,12 +56,17 @@ vi.mock('@/lib/persist/encrypted-kv', () => ({
   clearScopePrefix: vi.fn(),
 }));
 
+import * as Sentry from '@sentry/react-native';
+import * as SecureStore from 'expo-secure-store';
+
 import {
   type LogoutCleanupRecord,
   readLogoutCleanupRecords,
+  readLogoutCleanupStore,
   runLogoutCleanup,
   unregisterActivityTokensAndTombstone,
 } from '@/lib/auth/logout-cleanup';
+import { forgetUnreadableStoreReports } from '@/lib/auth/unreadable-store-report';
 import {
   attemptLogoutReconciliation,
   hasPendingActivityUnregister,
@@ -122,6 +127,67 @@ function pushOutcome(kind: 'token' | 'none' | 'lookup-failed', token?: string): 
     kind === 'token' ? { kind: 'token', token: token ?? 'push-1' } : { kind }
   );
 }
+
+// The store reports are claimed per process, so every case starts unclaimed.
+beforeEach(() => {
+  forgetUnreadableStoreReports();
+});
+
+describe('readLogoutCleanupStore', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    store.clear();
+    forgetUnreadableStoreReports();
+  });
+
+  it('reads nothing stored as an empty record list', async () => {
+    await expect(readLogoutCleanupStore()).resolves.toEqual({ status: 'records', records: [] });
+  });
+
+  it('reads a failed keychain read as unreadable', async () => {
+    const { getItemAsync } = await import('expo-secure-store');
+    seedRecords([makeRecord({ needsActivityUnregister: true, activityTokens: ['activity-1'] })]);
+    vi.mocked(getItemAsync).mockRejectedValueOnce(new Error('keychain unavailable'));
+
+    // The read failed, so this build knows nothing about what the store holds.
+    await expect(readLogoutCleanupStore()).resolves.toEqual({ status: 'unreadable' });
+  });
+
+  it('files no store-state report for a failed read', async () => {
+    const { captureException } = await import('@sentry/react-native');
+    const { getItemAsync } = await import('expo-secure-store');
+    vi.mocked(getItemAsync).mockRejectedValueOnce(new Error('keychain unavailable'));
+
+    await readLogoutCleanupStore();
+
+    // The secure-store read path reports the failure at warning level, and a
+    // locked device is not filed at all.
+    expect(captureException).not.toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({
+        tags: expect.objectContaining({ 'error.operation': 'read_logout_cleanup_store' }),
+      })
+    );
+  });
+
+  it('reads a payload of an unknown version as unsupported', async () => {
+    store.set(LOGOUT_CLEANUP_TOMBSTONE_KEY, JSON.stringify({ version: 3, records: [] }));
+
+    await expect(readLogoutCleanupStore()).resolves.toEqual({ status: 'unsupported' });
+  });
+
+  it('reads valid JSON of neither known shape as unsupported', async () => {
+    store.set(LOGOUT_CLEANUP_TOMBSTONE_KEY, JSON.stringify({ pending: [] }));
+
+    await expect(readLogoutCleanupStore()).resolves.toEqual({ status: 'unsupported' });
+  });
+
+  it('reads invalid JSON as corrupt', async () => {
+    store.set(LOGOUT_CLEANUP_TOMBSTONE_KEY, 'not-json');
+
+    await expect(readLogoutCleanupStore()).resolves.toEqual({ status: 'corrupt' });
+  });
+});
 
 describe('runLogoutCleanup', () => {
   beforeEach(() => {
@@ -574,6 +640,66 @@ describe('runLogoutCleanup', () => {
 
     await expect(readLogoutCleanupRecords()).resolves.toEqual([]);
   });
+
+  it('reports one unchanged unreadable payload once, however many reads follow', async () => {
+    const { captureException } = await import('@sentry/react-native');
+    store.set(LOGOUT_CLEANUP_TOMBSTONE_KEY, 'not-json');
+
+    await readLogoutCleanupRecords();
+    await readLogoutCleanupRecords();
+    pushOutcome('none');
+    trpcMock.revokeCurrentDeviceSession.mutate.mockResolvedValue({ outcome: 'revoked' });
+    await runLogoutCleanup();
+
+    expect(captureException).toHaveBeenCalledTimes(1);
+    expect(captureException).toHaveBeenCalledWith(expect.any(Error), {
+      tags: {
+        'error.subsystem': 'auth',
+        'error.operation': 'read_logout_cleanup_store',
+        'logout.cleanup.store': 'corrupt',
+      },
+    });
+  });
+
+  it('reports a fresh unreadable payload after a write repaired the store', async () => {
+    const { captureException } = await import('@sentry/react-native');
+    store.set(LOGOUT_CLEANUP_TOMBSTONE_KEY, 'not-json');
+    await readLogoutCleanupRecords();
+
+    // A logout with an outstanding push token repairs the payload.
+    pushOutcome('token', 'push-1');
+    trpcMock.revokeCurrentDeviceSession.mutate.mockResolvedValue({ outcome: 'revoked' });
+    trpcMock.unregisterPushToken.mutate.mockRejectedValue(new Error('server 500'));
+    await runLogoutCleanup();
+    expect(store.has(LOGOUT_CLEANUP_TOMBSTONE_KEY)).toBe(true);
+    await readLogoutCleanupRecords();
+    expect(captureException).toHaveBeenCalledTimes(1);
+
+    // A payload that becomes unreadable again is new information.
+    store.set(LOGOUT_CLEANUP_TOMBSTONE_KEY, 'still-not-json');
+    await readLogoutCleanupRecords();
+
+    expect(captureException).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports an unknown store version once, as its own state', async () => {
+    const { captureException } = await import('@sentry/react-native');
+    store.set(LOGOUT_CLEANUP_TOMBSTONE_KEY, 'not-json');
+    await readLogoutCleanupRecords();
+    store.set(LOGOUT_CLEANUP_TOMBSTONE_KEY, JSON.stringify({ version: 3, records: [] }));
+
+    await readLogoutCleanupRecords();
+    await readLogoutCleanupRecords();
+
+    expect(captureException).toHaveBeenCalledTimes(2);
+    expect(captureException).toHaveBeenLastCalledWith(expect.any(Error), {
+      tags: {
+        'error.subsystem': 'auth',
+        'error.operation': 'read_logout_cleanup_store',
+        'logout.cleanup.store': 'unsupported',
+      },
+    });
+  });
 });
 
 describe('unregisterActivityTokensAndTombstone', () => {
@@ -608,6 +734,19 @@ describe('unregisterActivityTokensAndTombstone', () => {
       needsActivityUnregister: true,
       activityTokens: ['activity-token-1', 'activity-token-2'],
     });
+  });
+
+  it('resolves without an event when a locked device refuses the record write', async () => {
+    deliveryMock.unregisterTokens.mockResolvedValue({ ok: false, tokens: ['ended-token'] });
+    vi.mocked(SecureStore.setItemAsync).mockRejectedValueOnce(
+      new Error('User interaction is not allowed')
+    );
+
+    await expect(unregisterActivityTokensAndTombstone('activity')).resolves.toBeUndefined();
+
+    // iOS refuses every keychain write until unlock: the pending record simply
+    // stays for the next attempt, and the refusal is not an app defect.
+    expect(Sentry.captureException).not.toHaveBeenCalled();
   });
 
   it('retains scope delivery and records only the failed ended activity', async () => {

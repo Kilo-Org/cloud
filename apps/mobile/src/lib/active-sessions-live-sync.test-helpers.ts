@@ -148,7 +148,6 @@ export function makeFakeQueryClient(
     pendingFetch = null;
     await cancel(...args);
   });
-  vi.spyOn(qc, 'setQueryData');
   Object.assign(qc, {
     __setCached(data: CachedActiveSessionsData | undefined) {
       if (data === undefined) {
@@ -267,6 +266,23 @@ export function makeTestQueryClient(): QueryClient {
     mutations: { retry: false, gcTime: Infinity },
   });
   return client;
+}
+
+/**
+ * Seed the cache and settle the scope on that server result. A socket write never establishes one, and
+ * an unaccepted scope schedules its own replacement fetch, so tests about other
+ * follow-up reasons start from an accepted scope.
+ */
+export async function acceptScope(
+  qc: FakeQueryClient,
+  sync: ActiveSessionsLiveSync,
+  payload: CachedActiveSessionsData = emptySessionsData()
+): Promise<void> {
+  qc.__setCached(payload);
+  sync.scheduleRefresh('manual');
+  await sync.getFetchQueue();
+  qc.__triggerFetchResolve(payload);
+  await sync.getFetchCompletion();
 }
 
 export function seedMutationSessions(

@@ -43,6 +43,7 @@ import {
   setCurrentDeepLinkUserId,
   setPendingDeepLink,
   subscribeToPendingDeepLink,
+  wasLaunchAppRouteCaptured,
 } from './deep-link-launch';
 /* eslint-enable import/first */
 
@@ -77,6 +78,18 @@ describe('deep-link-launch', () => {
       setPendingDeepLink('/(app)/(tabs)/(3_profile)', 'universal-link');
       expect(getPendingDeepLink()).toBe('/(app)/(tabs)/(3_profile)');
       expect(getPendingDeepLink()).toBeNull();
+    });
+
+    it.each([
+      '/(app)/(tabs)/(1_kiloclaw)',
+      '/(app)/(tabs)/(1_kiloclaw)/chat/instance-picker',
+      '/(app)/kiloclaw/settings',
+      '/(app)/onboarding',
+      '/chat/sandbox-1/conversation-1',
+    ])('does not queue a removed destination %s', href => {
+      setPendingDeepLink(href, 'notification');
+      expect(getPendingDeepLinkSnapshot()).toBeNull();
+      expect(secureStoreMock.setItemAsync).not.toHaveBeenCalled();
     });
   });
 
@@ -466,6 +479,30 @@ describe('deep-link-launch', () => {
   });
 
   describe('restorePersistedPendingDeepLink', () => {
+    it.each([
+      '/(app)/(tabs)/(1_kiloclaw)',
+      '/(app)/(tabs)/(1_kiloclaw)/chat/sandbox-1/conversation-1',
+      '/(app)/kiloclaw/settings',
+      '/(app)/onboarding',
+    ])('discards a removed destination persisted by an older app: %s', async href => {
+      store.set(
+        PENDING_DEEP_LINK_KEY,
+        JSON.stringify({
+          href,
+          source: 'universal-link',
+          storedAt: Date.now(),
+          userId: null,
+        })
+      );
+
+      await restorePersistedPendingDeepLink();
+
+      expect(getPendingDeepLinkSnapshot()).toBeNull();
+      await vi.waitFor(() => {
+        expect(store.has(PENDING_DEEP_LINK_KEY)).toBe(false);
+      });
+    });
+
     it('restores a destination persisted before process death', async () => {
       store.set(
         PENDING_DEEP_LINK_KEY,
@@ -743,6 +780,19 @@ describe('deep-link-launch', () => {
   });
 
   describe('captureLaunchDeepLink', () => {
+    it.each([
+      'https://app.kilo.ai/claw',
+      'kiloapp://claw',
+      'kiloapp:///claw',
+      'kiloapp:///chat/sandbox-1/conversation-1',
+      'kiloapp:///(app)/(tabs)/(1_kiloclaw)',
+    ])('does not capture a removed launch destination %s', url => {
+      _setGetLinkingURLForTests(() => url);
+      captureLaunchDeepLink();
+      expect(getPendingDeepLinkSnapshot()).toBeNull();
+      expect(secureStoreMock.setItemAsync).not.toHaveBeenCalled();
+    });
+
     it('stashes a mapped launch URL synchronously', () => {
       _setGetLinkingURLForTests(() => 'https://app.kilo.ai/security-agent/findings');
       captureLaunchDeepLink();
@@ -751,16 +801,38 @@ describe('deep-link-launch', () => {
     });
 
     it('carries the resume anchor of a cold launch URL into the stash', () => {
-      _setGetLinkingURLForTests(() => 'https://app.kilo.ai/cloud/sessions/ses_1?at=msg%2042');
+      _setGetLinkingURLForTests(
+        () => 'https://app.kilo.ai/cloud/sessions/ses_0123456789abcdefghijklmnop?at=msg%2042'
+      );
       captureLaunchDeepLink();
       // Assert immediately — no await. The point of the test is synchronicity.
-      expect(getPendingDeepLink()).toBe('/(app)/agent-chat/ses_1?at=msg%2042');
+      expect(getPendingDeepLink()).toBe(
+        '/(app)/agent-chat/ses_0123456789abcdefghijklmnop?at=msg%2042'
+      );
     });
 
     it('keeps an anchor-less session launch href byte-identical', () => {
-      _setGetLinkingURLForTests(() => 'https://app.kilo.ai/cloud/sessions/ses_1');
+      _setGetLinkingURLForTests(
+        () => 'https://app.kilo.ai/cloud/sessions/ses_0123456789abcdefghijklmnop'
+      );
       captureLaunchDeepLink();
-      expect(getPendingDeepLink()).toBe('/(app)/agent-chat/ses_1');
+      expect(getPendingDeepLink()).toBe('/(app)/agent-chat/ses_0123456789abcdefghijklmnop');
+    });
+
+    it("captures a launch that opened one of the app's own routes", () => {
+      _setGetLinkingURLForTests(() => 'kiloapp:///(app)/(tabs)/(3_profile)/organization/invoices');
+      captureLaunchDeepLink();
+      // Assert immediately - no await. The point of the test is synchronicity.
+      expect(getPendingDeepLink()).toBe('/(app)/(tabs)/(3_profile)/organization/invoices');
+      // The relaunch repair must leave this launch to the pending consumer.
+      expect(wasLaunchAppRouteCaptured()).toBe(true);
+    });
+
+    it('does not mark a universal-link launch as an app-route launch', () => {
+      _setGetLinkingURLForTests(() => 'https://app.kilo.ai/profile');
+      captureLaunchDeepLink();
+      expect(getPendingDeepLink()).toBe('/(app)/(tabs)/(3_profile)');
+      expect(wasLaunchAppRouteCaptured()).toBe(false);
     });
 
     it('is a no-op when the latch is already set (slot not overwritten)', () => {
@@ -769,7 +841,7 @@ describe('deep-link-launch', () => {
       expect(getPendingDeepLink()).toBe('/(app)/(tabs)/(3_profile)');
 
       // Second call must not write again even if getLinkingURL returns a new URL.
-      _setGetLinkingURLForTests(() => 'https://app.kilo.ai/claw');
+      _setGetLinkingURLForTests(() => 'https://app.kilo.ai/home');
       setPendingDeepLink('/pre-existing', 'notification');
       captureLaunchDeepLink();
       expect(getPendingDeepLink()).toBe('/pre-existing');
@@ -831,6 +903,20 @@ describe('deep-link-launch', () => {
       _setGetLinkingURLForTests(() => 'not a url');
       captureLaunchDeepLink();
       expect(getPendingDeepLink()).toBeNull();
+    });
+
+    it('does not capture a session link whose capture cannot address a session', () => {
+      // The slot is the layout's only navigation input, so capturing a
+      // destination the session route can never read would replace the
+      // restored screen with it on the next launch.
+      _setGetLinkingURLForTests(() => 'https://app.kilo.ai/cloud/sessions/ses:1');
+      captureLaunchDeepLink();
+      expect(getPendingDeepLink()).toBeNull();
+
+      // The latch stayed unset, so a later mapped launch still captures.
+      _setGetLinkingURLForTests(() => 'https://app.kilo.ai/profile');
+      captureLaunchDeepLink();
+      expect(getPendingDeepLink()).toBe('/(app)/(tabs)/(3_profile)');
     });
   });
 
@@ -950,5 +1036,19 @@ describe('deep-link-launch', () => {
       // The dest is still held (not consumed) while the shell is not ready.
       expect(getPendingDeepLinkSnapshot()).toBe('/dest');
     });
+  });
+});
+
+// Cold-launch half of the same Android limitation: the org-root filter also
+// delivers the web create pages, and both map to the app's own create screen,
+// so capture stashes that route like any other universal link.
+describe('organization create pages from the org-root Android filter', () => {
+  it.each(['new', 'create'])('captures /organizations/%s as the native screen', page => {
+    _resetDeepLinkLaunchForTests();
+    _setGetLinkingURLForTests(() => `https://app.kilo.ai/organizations/${page}`);
+
+    captureLaunchDeepLink();
+
+    expect(getPendingDeepLink()).toBe('/(app)/(tabs)/(3_profile)/organization/create');
   });
 });

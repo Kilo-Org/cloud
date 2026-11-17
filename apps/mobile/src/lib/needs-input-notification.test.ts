@@ -7,15 +7,19 @@ import { setTelemetrySink, type TelemetryEvent } from '@/lib/telemetry/error-sin
 import {
   applyNeedsInputNotifications,
   type NeedsInputNotificationRow,
-  notificationIdentifierForSession,
   planNeedsInputNotifications,
   reconcileNotifiedAfterApply,
   shouldPublishForSession,
 } from './needs-input-notification';
+import {
+  notificationIdentifierForSession,
+  readNeedsInputPresentation,
+} from './needs-input-presentation';
 
 const mocks = vi.hoisted(() => ({
   scheduleNotificationAsync: vi.fn(),
   dismissNotificationAsync: vi.fn(),
+  getPresentedNotificationsAsync: vi.fn(),
   getPermissionsAsync: vi.fn(),
 }));
 
@@ -23,6 +27,7 @@ vi.mock('expo-notifications', () => ({
   PermissionStatus: { GRANTED: 'granted' },
   scheduleNotificationAsync: mocks.scheduleNotificationAsync,
   dismissNotificationAsync: mocks.dismissNotificationAsync,
+  getPresentedNotificationsAsync: mocks.getPresentedNotificationsAsync,
   getPermissionsAsync: mocks.getPermissionsAsync,
 }));
 
@@ -34,8 +39,10 @@ function notifiedRow(over: Partial<NeedsInputNotificationRow> = {}): NeedsInputN
     sessionId: 'ses_1',
     title: 'Fix the bug',
     kind: 'question',
+    raiseId: null,
     prUrl: null,
     organizationId: null,
+    previews: 'generic',
     ...over,
   };
 }
@@ -45,6 +52,7 @@ beforeEach(() => {
   setTelemetrySink(null);
   mocks.scheduleNotificationAsync.mockReset().mockResolvedValue(undefined);
   mocks.dismissNotificationAsync.mockReset().mockResolvedValue(undefined);
+  mocks.getPresentedNotificationsAsync.mockReset().mockResolvedValue([]);
   mocks.getPermissionsAsync.mockReset().mockResolvedValue({ status: 'granted' });
 });
 
@@ -54,6 +62,31 @@ describe('notificationIdentifierForSession', () => {
     expect(notificationIdentifierForSession('ses_1')).not.toBe(
       notificationIdentifierForSession('ses_2')
     );
+  });
+});
+
+describe('readNeedsInputPresentation', () => {
+  it('drops a marker whose notification the OS no longer holds', async () => {
+    await applyNeedsInputNotifications({ publish: [notifiedRow()], dismiss: [], updates: [] });
+
+    await expect(readNeedsInputPresentation('ses_1')).resolves.toBe('absent');
+
+    // The marker is gone, so the next read answers without asking the OS again.
+    mocks.getPresentedNotificationsAsync.mockClear();
+    await expect(readNeedsInputPresentation('ses_1')).resolves.toBe('absent');
+    expect(mocks.getPresentedNotificationsAsync).not.toHaveBeenCalled();
+  });
+
+  it('reports unknown when the OS cannot be asked, keeping the marker', async () => {
+    await applyNeedsInputNotifications({ publish: [notifiedRow()], dismiss: [], updates: [] });
+    mocks.getPresentedNotificationsAsync.mockRejectedValue(new Error('shade unavailable'));
+
+    await expect(readNeedsInputPresentation('ses_1')).resolves.toBe('unknown');
+
+    mocks.getPresentedNotificationsAsync.mockResolvedValue([
+      { request: { identifier: notificationIdentifierForSession('ses_1') } },
+    ]);
+    await expect(readNeedsInputPresentation('ses_1')).resolves.toBe('presented');
   });
 });
 
@@ -79,12 +112,6 @@ describe('shouldPublishForSession', () => {
     }
   });
 
-  it('publishes while a different session chat is open', () => {
-    expect(shouldPublishForSession({ appState: ACTIVE, pathname: AWAY, sessionId: 'ses_1' })).toBe(
-      true
-    );
-  });
-
   it('publishes when the router is not mounted', () => {
     expect(shouldPublishForSession({ appState: ACTIVE, pathname: null, sessionId: 'ses_1' })).toBe(
       true
@@ -107,8 +134,10 @@ describe('planNeedsInputNotifications', () => {
           sessionId: 'ses_1',
           title: 'Fix the bug',
           kind: 'question',
+          raiseId: null,
           prUrl: null,
           organizationId: null,
+          previews: 'generic',
         },
       ],
       dismiss: [],
@@ -135,8 +164,10 @@ describe('planNeedsInputNotifications', () => {
         sessionId: 'ses_1',
         title: 'Untitled session',
         kind: 'question',
+        raiseId: null,
         prUrl: null,
         organizationId: null,
+        previews: 'generic',
       },
     ]);
   });
@@ -158,7 +189,12 @@ describe('planNeedsInputNotifications', () => {
             lastSyncedAt: '2026-01-01T00:00:00.000Z',
             reviewDecision: null,
             reviewDecisionPending: false,
+            baseRef: null,
+            stackNumber: null,
+            stackPosition: null,
+            stackSize: null,
             platform: 'github',
+            observations: null,
           },
         }),
       ],
@@ -171,8 +207,10 @@ describe('planNeedsInputNotifications', () => {
         sessionId: 'ses_2',
         title: 'Deploy',
         kind: 'permission',
+        raiseId: null,
         prUrl: 'https://github.com/org/repo/pull/7',
         organizationId: null,
+        previews: 'generic',
       },
     ]);
     expect(plan.dismiss).toEqual([]);
@@ -210,7 +248,12 @@ describe('planNeedsInputNotifications', () => {
             lastSyncedAt: '2026-01-01T00:00:00.000Z',
             reviewDecision: null,
             reviewDecisionPending: false,
+            baseRef: null,
+            stackNumber: null,
+            stackPosition: null,
+            stackSize: null,
             platform: 'github',
+            observations: null,
           },
         }),
       ],
@@ -232,6 +275,91 @@ describe('planNeedsInputNotifications', () => {
     });
     expect(plan.publish).toEqual([notifiedRow({ kind: 'permission' })]);
     expect(plan.dismiss).toEqual([]);
+  });
+
+  it('remembers the preview choice the notification was posted under', () => {
+    const plan = planNeedsInputNotifications({
+      previous: [],
+      next: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' })],
+      pathname: AWAY,
+      appState: ACTIVE,
+      attentionEnabled: true,
+      previews: 'full',
+    });
+    expect(plan.publish).toEqual([notifiedRow({ previews: 'full' })]);
+  });
+
+  it('re-publishes in place when the user switches to generic previews', () => {
+    // The raise still waits under a notification posted with its title. Turning
+    // previews off must take that title off the shade now, not at the next
+    // status change — the same identifier, quietly, so no second alert fires.
+    const plan = planNeedsInputNotifications({
+      previous: [notifiedRow({ previews: 'full' })],
+      next: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' })],
+      pathname: AWAY,
+      appState: ACTIVE,
+      attentionEnabled: true,
+      previews: 'generic',
+    });
+    expect(plan.publish).toEqual([notifiedRow({ previews: 'generic' })]);
+    expect(plan.dismiss).toEqual([]);
+    expect(plan.updates).toEqual(['ses_1']);
+  });
+
+  it('re-publishes in place when the user switches to full previews', () => {
+    const plan = planNeedsInputNotifications({
+      previous: [notifiedRow({ previews: 'generic' })],
+      next: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' })],
+      pathname: AWAY,
+      appState: ACTIVE,
+      attentionEnabled: true,
+      previews: 'full',
+    });
+    expect(plan.publish).toEqual([notifiedRow({ previews: 'full' })]);
+    expect(plan.updates).toEqual(['ses_1']);
+  });
+
+  it('reads an unloaded preview preference as generic, so a generic post stands', () => {
+    // The server's own default is `generic`; a plan that never saw the row
+    // matches that default and does not re-post the same notification on every
+    // run.
+    const plan = planNeedsInputNotifications({
+      previous: [notifiedRow()],
+      next: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' })],
+      pathname: AWAY,
+      appState: ACTIVE,
+      attentionEnabled: true,
+      previews: undefined,
+    });
+    expect(plan).toEqual({ publish: [], dismiss: [], updates: [] });
+  });
+
+  it('re-publishes in place when the shown title changes under full previews', () => {
+    // The raise first posted while the backend default title stood in; the
+    // notification displays that fallback, so the real title must replace it
+    // under `full` without waiting for a kind or PR change.
+    const plan = planNeedsInputNotifications({
+      previous: [notifiedRow({ title: 'Untitled session', previews: 'full' })],
+      next: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' })],
+      pathname: AWAY,
+      appState: ACTIVE,
+      attentionEnabled: true,
+      previews: 'full',
+    });
+    expect(plan.publish).toEqual([notifiedRow({ title: 'Fix the bug', previews: 'full' })]);
+    expect(plan.updates).toEqual(['ses_1']);
+  });
+
+  it('does not re-post on a title change while the generic copy is shown', () => {
+    const plan = planNeedsInputNotifications({
+      previous: [notifiedRow({ title: 'Untitled session', previews: 'generic' })],
+      next: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' })],
+      pathname: AWAY,
+      appState: ACTIVE,
+      attentionEnabled: true,
+      previews: 'generic',
+    });
+    expect(plan).toEqual({ publish: [], dismiss: [], updates: [] });
   });
 
   it('alerts again when a raise it dismisses is re-posted under a new organization', () => {
@@ -275,7 +403,12 @@ describe('planNeedsInputNotifications', () => {
             lastSyncedAt: '2026-01-01T00:00:00.000Z',
             reviewDecision: null,
             reviewDecisionPending: false,
+            baseRef: null,
+            stackNumber: null,
+            stackPosition: null,
+            stackSize: null,
             platform: 'github',
+            observations: null,
           },
         }),
       ],
@@ -444,7 +577,7 @@ describe('applyNeedsInputNotifications', () => {
 
   it('posts the shared category, channel, payload and time-sensitive level', async () => {
     await applyNeedsInputNotifications({
-      publish: [notifiedRow({ title: 'Fix the bug' })],
+      publish: [notifiedRow({ title: 'Fix the bug', previews: 'full' })],
       dismiss: [],
       updates: [],
     });
@@ -467,6 +600,22 @@ describe('applyNeedsInputNotifications', () => {
     });
   });
 
+  it('posts the shared generic copy unless the user chose full previews', async () => {
+    await applyNeedsInputNotifications({
+      publish: [notifiedRow({ title: 'Fix the bug', previews: 'generic' })],
+      dismiss: [],
+      updates: [],
+    });
+
+    const [request] = mocks.scheduleNotificationAsync.mock.calls[0] as [
+      { content: { title: string; body: string; data: Record<string, unknown> } },
+    ];
+    // The same copy the server push sends in the same mode.
+    expect(request.content.title).toBe('Kilo');
+    expect(request.content.body).toBe('Your agent session has an update');
+    expect(JSON.stringify(request.content)).not.toContain('Fix the bug');
+  });
+
   it('derives the -pr category and payload from the session PR', async () => {
     await applyNeedsInputNotifications({
       publish: [
@@ -487,6 +636,53 @@ describe('applyNeedsInputNotifications', () => {
         }),
       })
     );
+  });
+
+  it('carries the raise the row presents into the posted payload', async () => {
+    const raiseId = '2026-09-18T21:00:00.000Z';
+    const plan = planNeedsInputNotifications({
+      previous: [],
+      next: [
+        makeCached({
+          id: 'ses_1',
+          title: 'Fix the bug',
+          status: 'permission',
+          statusUpdatedAt: raiseId,
+        }),
+      ],
+      pathname: AWAY,
+      appState: ACTIVE,
+      attentionEnabled: true,
+    });
+    expect(plan.publish).toEqual([notifiedRow({ kind: 'permission', raiseId })]);
+
+    await applyNeedsInputNotifications(plan);
+
+    const [request] = mocks.scheduleNotificationAsync.mock.calls[0] as [
+      { content: { data: Record<string, unknown> } },
+    ];
+    // The posted actions answer the raise this notification presents.
+    expect(request.content.data.raiseId).toBe(raiseId);
+  });
+
+  it('re-posts the standing notification when the row presents a new raise', () => {
+    const plan = planNeedsInputNotifications({
+      previous: [notifiedRow({ raiseId: '2026-09-18T21:00:00.000Z' })],
+      next: [
+        makeCached({
+          id: 'ses_1',
+          title: 'Fix the bug',
+          status: 'question',
+          statusUpdatedAt: '2026-09-18T21:05:00.000Z',
+        }),
+      ],
+      pathname: AWAY,
+      appState: ACTIVE,
+      attentionEnabled: true,
+    });
+
+    expect(plan.publish).toEqual([notifiedRow({ raiseId: '2026-09-18T21:05:00.000Z' })]);
+    expect(plan.updates).toEqual(['ses_1']);
   });
 
   it('re-posts an already-posted raise quietly so a status change never alerts again', async () => {
@@ -538,36 +734,6 @@ describe('applyNeedsInputNotifications', () => {
         content: expect.not.objectContaining({ sound: false }),
       })
     );
-  });
-
-  it('keeps a first post of a raise alerting on the shared channel', async () => {
-    const plan = planNeedsInputNotifications({
-      previous: [],
-      next: [makeCached({ id: 'ses_1', title: 'Fix the bug', status: 'question' })],
-      pathname: AWAY,
-      appState: ACTIVE,
-      attentionEnabled: true,
-    });
-    expect(plan.updates).toEqual([]);
-
-    await applyNeedsInputNotifications(plan);
-
-    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledWith({
-      identifier: 'needs-input:ses_1',
-      content: {
-        title: 'Fix the bug',
-        body: 'Agent needs input',
-        data: {
-          type: 'cloud_agent_session',
-          cliSessionId: 'ses_1',
-          category: 'attention',
-          attentionKind: 'question',
-        },
-        categoryIdentifier: 'kilo-needs-input:question',
-        interruptionLevel: 'timeSensitive',
-      },
-      trigger: { channelId: 'needs-input' },
-    });
   });
 
   it('alerts again once the raise was dismissed and comes back', async () => {

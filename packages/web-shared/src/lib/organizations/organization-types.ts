@@ -1,8 +1,12 @@
 import * as z from 'zod';
-import { ORGANIZATION_ROLES } from '@kilocode/app-shared/organizations';
+import {
+  ORGANIZATION_NAME_MAX_LENGTH,
+  ORGANIZATION_ROLES,
+} from '@kilocode/app-shared/organizations';
 import type { Organization, organization_invitations } from '@kilocode/db/schema';
+import { hasVisibleText } from '@kilocode/app-shared/text';
 import type { Result } from '@kilocode/web-shared/lib/maybe-result';
-import { CompanyDomainSchema, isValidDomain } from './company-domain';
+import { CompanyDomainSchema, normalizeSsoDomain } from './company-domain';
 
 // Re-export base types that don't depend on schema.ts
 export type {
@@ -26,7 +30,6 @@ import { EnkryptPublishedBenchmarkSchema, OpenCodeSettingsSchema } from '@kiloco
 
 export const OrganizationRoleSchema = z.enum(ORGANIZATION_ROLES);
 
-// API-facing billing cycle values: 'monthly' | 'annual'
 // The DB stores 'yearly' instead of 'annual'; Stripe uses 'year'/'month'.
 export const BillingCycleSchema = z.enum(['monthly', 'annual']);
 export type BillingCycle = z.infer<typeof BillingCycleSchema>;
@@ -46,11 +49,15 @@ export const billingCycleFromDb: (dbCycle: 'monthly' | 'yearly') => BillingCycle
 export const billingCycleFromStripeInterval: (interval: 'month' | 'year') => BillingCycle =
   toBillingCycle;
 
+// `trim()` keeps zero-width and control characters, which made a blank name pass the length check.
 export const OrganizationNameSchema = z
   .string()
   .trim()
-  .min(1, 'Organization name is required')
-  .max(100, 'Organization name must be 100 characters or fewer');
+  .refine(hasVisibleText, 'Organization name is required')
+  .max(
+    ORGANIZATION_NAME_MAX_LENGTH,
+    `Organization name must be ${ORGANIZATION_NAME_MAX_LENGTH} characters or fewer`
+  );
 
 export const OrganizationCreateRequestSchema = z.object({
   name: OrganizationNameSchema,
@@ -83,6 +90,12 @@ export const OrganizationSchema = z.object({
 export type UserOrganizationWithSeats = {
   organizationName: string;
   organizationId: Organization['id'];
+  /**
+   * The parent organization's id for a child org, `null` for a top-level one.
+   * `organizations.list` carries it so a screen can tell the two apart on its
+   * first frame, before the heavier membership payload arrives.
+   */
+  parentOrganizationId: Organization['parent_organization_id'];
   role: OrganizationRole;
   memberCount: number;
   balance: number;
@@ -90,6 +103,14 @@ export type UserOrganizationWithSeats = {
   plan: OrganizationPlan;
   created_at: Organization['created_at'];
   isSalesDemo?: boolean;
+  /**
+   * The organization subscription gate's own verdict
+   * (`classifyOrganizationEntitlement`): the trial passed its enforcement
+   * window and no seat subscription, sponsorship, or suppression replaced it.
+   * Clients read it instead of re-deriving the plan state from seats and
+   * balance, so the surfaced refusal always matches `requireActiveSubscriptionOrTrial`.
+   */
+  isTrialExpiredForEnforcement: boolean;
   seatCount: {
     used: number;
     total: number;
@@ -211,6 +232,34 @@ export type OrganizationSsoPolicyView = {
   configurationError: boolean;
 };
 
+/** SSO status an organization member may read: the card's states and its domain label. */
+export type OrganizationSsoStatusView = {
+  isDomainVerified: boolean;
+  hasConnection: boolean;
+  /**
+   * Name of the verified WorkOS domain when the organization holds one, otherwise the
+   * name of the first configured domain. `null` when no domain is configured.
+   */
+  domain: string | null;
+};
+
+/**
+ * SSO configuration read by a caller who may manage it: the status above plus the
+ * provider organization and each domain with its verification state. Domain
+ * `state` stays a plain string so a client component can compare it without
+ * pulling the provider SDK into the browser bundle.
+ */
+export type OrganizationSsoConfigView =
+  | ({ kind: 'status' } & OrganizationSsoStatusView)
+  | ({
+      kind: 'configuration';
+      workosOrganization: {
+        id: string;
+        name: string;
+        domains: { domain: string; state: string }[];
+      };
+    } & OrganizationSsoStatusView);
+
 export type OrganizationWithMembers = z.infer<typeof OrganizationSchema> & {
   callerRole: Exclude<OrganizationRole, 'member'>;
   members: OrganizationMember[];
@@ -239,6 +288,8 @@ export type AcceptInviteResult = Result<
     invitation: typeof organization_invitations.$inferSelect;
     organizationId: string;
     role: OrganizationRole;
+    /** True when this call inserted the membership, false when it already existed. */
+    membershipInserted: boolean;
   },
   string
 >;
@@ -377,8 +428,11 @@ export type OpenRouterProvidersResponse = z.infer<typeof OpenRouterProvidersResp
 export type OpenRouterModel = z.infer<typeof OpenRouterModelSchema>;
 export type OpenRouterModelsResponse = z.infer<typeof OpenRouterModelsResponseSchema>;
 
-export const OrganizationSSODomainSchema = z
-  .string()
-  .trim()
-  .toLowerCase()
-  .refine(isValidDomain, { message: 'Please enter a valid domain (e.g. acme.com)' });
+export const OrganizationSSODomainSchema = z.string().transform((input, ctx) => {
+  const normalized = normalizeSsoDomain(input);
+  if (normalized === null) {
+    ctx.addIssue({ code: 'custom', message: 'Please enter a valid domain (e.g. acme.com)' });
+    return z.NEVER;
+  }
+  return normalized;
+});

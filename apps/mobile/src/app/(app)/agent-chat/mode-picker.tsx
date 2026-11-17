@@ -1,5 +1,5 @@
 import { FlashList } from '@shopify/flash-list';
-import * as Haptics from 'expo-haptics';
+import { selectionHaptic } from '@/lib/haptics';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Check } from '@/components/ui/icons';
 import { useState } from 'react';
@@ -24,6 +24,7 @@ import { Text } from '@/components/ui/text';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { parseParam } from '@/lib/route-params';
 import { modePickerSlot, UNFENCED_ROUTE_KEY, useRouteRegistry } from '@/lib/route-registry';
+import { selectionCheckColor } from '@/lib/selection-check-color';
 
 // FlashList takes `style`/`contentContainerStyle` (never `className`), so the
 // list's `flex-1 bg-background` classes become the list style plus the themed
@@ -43,7 +44,7 @@ export default function ModePickerScreen() {
   const [bridge] = useState(() => modePickerSlot.get(routeKey));
 
   function handleSelect(mode: AgentMode) {
-    void Haptics.selectionAsync();
+    selectionHaptic();
     bridge?.onSelect(mode);
     modePickerSlot.clear(routeKey);
     router.back();
@@ -96,7 +97,7 @@ export default function ModePickerScreen() {
           <Text className="text-base font-medium text-foreground">{label}</Text>
           <Text className="text-sm text-muted-foreground">{description}</Text>
         </View>
-        {selected && <Check size={18} color={colors.primary} />}
+        {selected && <Check size={18} color={selectionCheckColor(colors)} />}
       </Pressable>
     );
   }

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { parseTimestamp } from './utils';
+import { epochMsToIso, timestampMs } from './utils';
 
 /**
  * One durable, privacy-minimal, versioned snapshot for every glanceable
@@ -14,8 +14,17 @@ import { parseTimestamp } from './utils';
  */
 
 export const GLANCEABLE_SNAPSHOT_SCHEMA_VERSION = 1;
-/** 8 hours: matches the usual Live Activity lifetime. */
-export const GLANCEABLE_SNAPSHOT_EXPIRY_MS = 28_800_000;
+/**
+ * ActivityKit ends a Live Activity after at most 8 hours, so nothing a card
+ * carries may outlive this window. Every glanceable budget counts from here.
+ */
+export const LIVE_ACTIVITY_MAX_LIFETIME_MS = 8 * 60 * 60_000;
+/**
+ * How long a snapshot may claim the card it feeds. It is the whole Live
+ * Activity lifetime: a snapshot older than the card it describes has nothing
+ * left to say.
+ */
+export const GLANCEABLE_SNAPSHOT_EXPIRY_MS = LIVE_ACTIVITY_MAX_LIFETIME_MS;
 /**
  * Later happy updates are coalesced for at most this long. A tray with many
  * running sessions heartbeats every few seconds, and each emit re-renders the
@@ -56,7 +65,7 @@ export const GLANCEABLE_NEEDS_INPUT_STATUSES = ['question', 'permission', 'retry
 export type GlanceableNeedsInputKind = (typeof GLANCEABLE_NEEDS_INPUT_STATUSES)[number];
 
 export const glanceableAgentsSnapshotSchema = z.object({
-  schemaVersion: z.literal(1),
+  schemaVersion: z.literal(GLANCEABLE_SNAPSHOT_SCHEMA_VERSION),
   revision: z.number().int().min(1),
   /** ISO 8601 timestamp. */
   updatedAt: z.string(),
@@ -210,8 +219,7 @@ export function isTerminalGlanceableStatus(status: GlanceableAgentsSnapshotStatu
  * `idle` → `idle`, the literal `scheduled` → `scheduled`, everything else →
  * `running` (starting, empty, unknown included). A session is idle only when
  * the agent says so, so a working or unrecognized session can never render
- * idle and a row can never disagree with the widget beside it. Callers pass
- * null only when a row has no status at all.
+ * idle and a row can never disagree with the widget beside it.
  */
 export function glanceableStatusKind(status: string): GlanceableStatusKind {
   if (glanceableNeedsInputKind(status) !== null) {
@@ -268,16 +276,39 @@ export function countGlanceableApprovals(sessions: readonly GlanceableSessionRow
 }
 
 /**
- * Epoch milliseconds of one session time, or null when it does not parse.
+ * The row whose chosen timestamp is the earliest or the latest among the rows
+ * that `qualifies` admits, or null when no admitted row carries a parseable
+ * time.
  *
- * A producer hands these rows a JSON timestamp that may arrive in the
- * PostgreSQL form rather than ISO 8601. Hermes cannot parse that form with
- * `Date.parse`, and a silently skipped row drops a real wait, wake, or result
- * fact, so every comparison reads the instant through the shared parser.
+ * A row with a missing or unparseable timestamp is skipped rather than read as
+ * now, which would understate a wait or overstate how new a change is. Only a
+ * strictly earlier or strictly later value replaces the winner, so the first
+ * row of a tie stays the winner.
  */
-function sessionTimeMs(value: string): number | null {
-  const at = parseTimestamp(value).getTime();
-  return Number.isFinite(at) ? at : null;
+function extremeTimestampRow(
+  sessions: readonly GlanceableSessionRow[],
+  qualifies: (session: GlanceableSessionRow) => boolean,
+  readTimestamp: (session: GlanceableSessionRow) => string | undefined,
+  extreme: 'earliest' | 'latest'
+): { at: number; session: GlanceableSessionRow } | null {
+  let winner: { at: number; session: GlanceableSessionRow } | null = null;
+  for (const session of sessions) {
+    if (!qualifies(session)) {
+      continue;
+    }
+    const at = timestampMs(readTimestamp(session));
+    if (at === null) {
+      continue;
+    }
+    if (winner !== null) {
+      const loses = extreme === 'earliest' ? at >= winner.at : at <= winner.at;
+      if (loses) {
+        continue;
+      }
+    }
+    winner = { at, session };
+  }
+  return winner;
 }
 
 /**
@@ -286,49 +317,32 @@ function sessionTimeMs(value: string): number | null {
  *
  * The counts are aggregates, so a single duration can only honestly describe
  * the oldest wait: it is a floor on how long the user has kept an agent
- * blocked. A row with a missing or unparseable timestamp is skipped rather
- * than treated as waiting since now, which would understate the wait.
+ * blocked.
  */
 export function oldestNeedsInputSince(sessions: readonly GlanceableSessionRow[]): string | null {
-  let oldest: number | null = null;
-  for (const session of sessions) {
-    if (
-      glanceableNeedsInputKind(session.status) === null ||
-      session.statusUpdatedAt === undefined
-    ) {
-      continue;
-    }
-    const at = sessionTimeMs(session.statusUpdatedAt);
-    if (at === null || (oldest !== null && at >= oldest)) {
-      continue;
-    }
-    oldest = at;
-  }
-  return oldest === null ? null : new Date(oldest).toISOString();
+  const oldest = extremeTimestampRow(
+    sessions,
+    session => glanceableNeedsInputKind(session.status) !== null,
+    session => session.statusUpdatedAt,
+    'earliest'
+  );
+  return oldest === null ? null : epochMsToIso(oldest.at);
 }
 
 /**
  * The earliest parseable `scheduledAt` among scheduled sessions as an ISO 8601
  * timestamp, or null when none is scheduled or none carried a usable wake time.
- *
- * A row with a missing or unparseable timestamp is skipped rather than treated
- * as waking now, which would understate how soon the soonest wake is. A
- * scheduled row with no wake time still counts as scheduled — only the
+ * A scheduled row with no wake time still counts as scheduled — only the
  * timestamp is absent.
  */
 export function soonestScheduledAt(sessions: readonly GlanceableSessionRow[]): string | null {
-  let soonest: number | null = null;
-  for (const session of sessions) {
-    if (session.status !== 'scheduled' || session.scheduledAt === undefined) {
-      continue;
-    }
-    const at = sessionTimeMs(session.scheduledAt);
-    if (at === null || (soonest !== null && at >= soonest)) {
-      continue;
-    }
-    soonest = at;
-  }
-  return soonest === null ? null : new Date(soonest).toISOString();
+  const soonest = extremeTimestampRow(
+    sessions,
+    session => session.status === 'scheduled',
+    session => session.scheduledAt,
+    'earliest'
+  );
+  return soonest === null ? null : epochMsToIso(soonest.at);
 }
 
 /**
@@ -337,29 +351,20 @@ export function soonestScheduledAt(sessions: readonly GlanceableSessionRow[]): s
  *
  * The counts and the newest-result line must agree, so the kind maps through
  * `glanceableStatusKind`: a completed or unknown status reads as `running`
- * exactly as it counts. A row with a missing or unparseable timestamp is
- * skipped rather than treated as changing now, which would overstate how new
- * the newest change is.
+ * exactly as it counts.
  */
 export function newestGlanceableResult(
   sessions: readonly GlanceableSessionRow[]
 ): { kind: GlanceableStatusKind; at: string } | null {
-  let newest: number | null = null;
-  let newestKind: GlanceableStatusKind | null = null;
-  for (const session of sessions) {
-    if (session.statusUpdatedAt === undefined) {
-      continue;
-    }
-    const at = sessionTimeMs(session.statusUpdatedAt);
-    if (at === null || (newest !== null && at <= newest)) {
-      continue;
-    }
-    newest = at;
-    newestKind = glanceableStatusKind(session.status);
-  }
-  return newest === null || newestKind === null
+  const newest = extremeTimestampRow(
+    sessions,
+    () => true,
+    session => session.statusUpdatedAt,
+    'latest'
+  );
+  return newest === null
     ? null
-    : { kind: newestKind, at: new Date(newest).toISOString() };
+    : { kind: glanceableStatusKind(newest.session.status), at: epochMsToIso(newest.at) };
 }
 
 // FNV-1a 32-bit over UTF-16 code units (two bytes each). Deterministic across
@@ -417,14 +422,14 @@ export function buildGlanceableSnapshot(
   // will wake later, is still something the user wants on the Lock Screen.
   const eligible = isEligibleGlanceableWork(counts);
   const now = input.now;
-  const updatedAt = new Date(now).toISOString();
+  const updatedAt = epochMsToIso(now);
   const newest = newestGlanceableResult(input.sessions);
 
   return {
     schemaVersion: GLANCEABLE_SNAPSHOT_SCHEMA_VERSION,
     revision: (input.previousRevision ?? 0) + 1,
     updatedAt,
-    expiresAt: new Date(now + GLANCEABLE_SNAPSHOT_EXPIRY_MS).toISOString(),
+    expiresAt: epochMsToIso(now + GLANCEABLE_SNAPSHOT_EXPIRY_MS),
     scopeKey: buildOpaqueScopeKey({ userId: input.userId, organizationId: input.organizationId }),
     ...(input.accountEpoch === undefined ? {} : { accountEpoch: input.accountEpoch }),
     organizationBound: typeof input.organizationId === 'string',
@@ -473,8 +478,8 @@ export function isIdleOnlyGlanceableWork(snapshot: GlanceableAgentsSnapshot): bo
 
 /**
  * True when `incoming` must be discarded in favour of `current`: a strictly
- * lower revision, or the same revision with an older `updatedAt`. ISO strings
- * from `toISOString()` compare correctly as strings.
+ * lower revision, or the same revision with an older `updatedAt`. ISO 8601
+ * strings from `epochMsToIso` compare correctly as strings.
  */
 export function shouldDiscardGlanceableRevision(
   incoming: GlanceableAgentsSnapshot,

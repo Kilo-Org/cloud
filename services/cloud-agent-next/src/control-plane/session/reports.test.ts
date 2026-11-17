@@ -22,6 +22,32 @@ function message(
 }
 
 describe('projectSettledMessageFailure', () => {
+  it.each(['completion_unconfirmed', 'no_outcome'])(
+    'keeps %s classified in reports and terminal callbacks',
+    reason => {
+      const settled = message({ state: 'failed', acceptedAt: 1, reason });
+      const report = buildControlPlaneMessageReport({
+        cloudAgentSessionId: 'workspace_11111111-1111-1111-1111-111111111111',
+        message: settled,
+      });
+
+      expect(report?.run).toMatchObject({
+        status: 'failed',
+        failureStage: 'post_dispatch_no_activity',
+        failureCode: 'wrapper_no_output',
+        failureResponsibility: 'platform',
+        failureReason: 'wrapper_liveness',
+        diagnostic: {
+          errorMessageRedacted: 'Wrapper made no execution progress during the watchdog window',
+        },
+      });
+      expect(projectSettledMessageFailure(settled, {})).toMatchObject({
+        stage: 'post_dispatch_no_activity',
+        code: 'wrapper_no_output',
+      });
+    }
+  );
+
   it.each([400, 402, 403])(
     'preserves classified BYOK APIError %s facts in the callback projection',
     statusCode => {
@@ -43,6 +69,35 @@ describe('projectSettledMessageFailure', () => {
       expect(JSON.stringify(failure)).not.toContain('poison');
     }
   );
+
+  it('does not attribute a missing-agent configuration failure to a managed provider', () => {
+    const classified = classifyAssistantFailure({
+      name: 'UnknownError',
+      data: {
+        message: 'Agent not found: "foreman". Available agents: code, plan',
+      },
+    });
+
+    const report = buildControlPlaneMessageReport({
+      cloudAgentSessionId: 'workspace_11111111-1111-1111-1111-111111111111',
+      message: message({
+        state: 'failed',
+        acceptedAt: 1,
+        reason: classified.safeMessage,
+      }),
+      facts: {
+        assistantReason: classified.reason,
+        providerOwnership: classified.providerOwnership,
+      },
+    });
+
+    expect(report?.run).toMatchObject({
+      failureStage: 'agent_activity',
+      failureCode: 'assistant_error',
+      failureResponsibility: 'user',
+      failureReason: 'assistant_invalid_request',
+    });
+  });
 
   it('projects a workspace clone timeout subtype onto the callback failure', () => {
     const failure = projectSettledMessageFailure(

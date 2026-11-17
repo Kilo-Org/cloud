@@ -6,6 +6,7 @@ import { toast } from 'sonner-native';
 
 import { Text } from '@/components/ui/text';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
+import { cn } from '@/lib/utils';
 import {
   getShareRemoteFileReason,
   shareLocalFile,
@@ -13,7 +14,17 @@ import {
 } from '@/lib/share-remote-file';
 
 import { getToolFileAttachments } from './tool-card-attachments';
-import { useToolCardImageUri } from './tool-card-image-cache';
+import { isToolCardImagePending, useToolCardImageUri } from './tool-card-image-cache';
+
+/**
+ * The share control's own box: 28 dp clears the platform minimum target, and
+ * `SHARE_CONTROL_HIT_SLOP` lifts the touch region to the 44 dp minimum without
+ * widening the box, so the filename keeps its width. The hidden pending
+ * placeholder reuses this frame, so the name's truncation point is the same
+ * before and after the cache write lands.
+ */
+const SHARE_CONTROL_FRAME = 'min-h-8 min-w-8 shrink-0 items-center justify-center rounded';
+const SHARE_CONTROL_HIT_SLOP = 8;
 
 function FileChip({
   label,
@@ -27,15 +38,50 @@ function FileChip({
   const colors = useThemeColors();
   const { t } = useTranslation();
   const uri = useToolCardImageUri(partId);
-  const available = uri !== undefined;
+  const pending = uri === undefined && isToolCardImagePending(partId);
 
-  if (!available) {
+  if (uri === undefined && !pending) {
     return (
       <View className="flex-row items-center gap-2 rounded-md bg-neutral-100 px-3 py-2 dark:bg-neutral-900">
         <FileIcon size={14} color={colors.mutedForeground} />
         <Text className="text-xs text-muted-foreground">
           {t('agentChat.filePart.fileUnavailableInSession')}
         </Text>
+      </View>
+    );
+  }
+
+  const body = (
+    <>
+      <FileIcon size={16} color={colors.mutedForeground} />
+      <View className="flex-1">
+        <Text className="text-xs font-medium text-foreground" numberOfLines={1}>
+          {label}
+        </Text>
+        <Text className="text-xs text-muted-foreground">{mime}</Text>
+      </View>
+    </>
+  );
+
+  if (uri === undefined) {
+    // The body is still being written. The share control's box stays in the
+    // row at its real width while it is hidden, so the filename's truncation
+    // point does not move when the write resolves.
+    return (
+      <View
+        className="flex-row items-center gap-2 rounded-md bg-neutral-100 px-3 py-2 dark:bg-neutral-900"
+        accessible
+        accessibilityRole="text"
+        accessibilityState={{ busy: true }}
+      >
+        {body}
+        <View
+          className={cn(SHARE_CONTROL_FRAME, 'opacity-0')}
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+        >
+          <Share2 size={16} color={colors.mutedForeground} />
+        </View>
       </View>
     );
   }
@@ -61,15 +107,10 @@ function FileChip({
 
   return (
     <View className="flex-row items-center gap-2 rounded-md bg-neutral-100 px-3 py-2 dark:bg-neutral-900">
-      <FileIcon size={16} color={colors.mutedForeground} />
-      <View className="flex-1">
-        <Text className="text-xs font-medium text-foreground" numberOfLines={1}>
-          {label}
-        </Text>
-        <Text className="text-xs text-muted-foreground">{mime}</Text>
-      </View>
+      {body}
       <Pressable
-        className="rounded p-1 active:opacity-60"
+        className={cn(SHARE_CONTROL_FRAME, 'active:opacity-60')}
+        hitSlop={SHARE_CONTROL_HIT_SLOP}
         onPress={() => {
           void handleShare();
         }}

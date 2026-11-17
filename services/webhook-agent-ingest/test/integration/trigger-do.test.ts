@@ -1,9 +1,11 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
+import { eq } from 'drizzle-orm';
 import { describe, it, expect, vi } from 'vitest';
 import { requests, triggerConfig } from '../../src/db/sqlite-schema';
 import type { TriggerDO } from '../../src/dos/TriggerDO';
 import type { SandboxAllocation } from '@kilocode/worker-utils/sandbox-allocation';
+import { validateWebhookBody } from '@kilocode/worker-utils/webhook-body-validation';
 
 async function expectSandboxAllocation(
   stub: DurableObjectStub<TriggerDO>,
@@ -19,6 +21,23 @@ async function expectSandboxAllocation(
       .from(triggerConfig)
       .get();
     expect(row?.sandboxAllocation).toBe(sandboxAllocation ?? null);
+  });
+}
+
+async function expectEnvironmentId(
+  stub: DurableObjectStub<TriggerDO>,
+  environmentId: string | null
+): Promise<void> {
+  expect((await stub.getConfig())?.environmentId).toBe(environmentId);
+  expect((await stub.getConfigForResponse())?.environmentId).toBe(environmentId);
+  await runInDurableObject(stub, async (_instance, state) => {
+    const config = await state.storage.get<{ environmentId?: string | null }>('config');
+    expect(config?.environmentId).toBe(environmentId);
+    const row = drizzle(state.storage)
+      .select({ environmentId: triggerConfig.environment_id })
+      .from(triggerConfig)
+      .get();
+    expect(row?.environmentId).toBe(environmentId);
   });
 }
 
@@ -367,6 +386,140 @@ describe('TriggerDO', () => {
         promptTemplate: 'Updated {{body}}',
       });
       await expectSandboxAllocation(normalStub, 'isolated-standard');
+    });
+
+    it.each([
+      ['webhook', undefined],
+      ['scheduled', '* * * * *'],
+    ] as const)(
+      'persists environment selection for %s triggers',
+      async (activationMode, cronExpression) => {
+        const triggerId = `environment-${activationMode}`;
+        const id = env.TRIGGER_DO.idFromName(`${testUserNamespace}/${triggerId}`);
+        const stub = env.TRIGGER_DO.get(id);
+        const environmentId = '11111111-1111-4111-8111-111111111111';
+
+        await stub.configure(testUserNamespace, triggerId, {
+          githubRepo: 'owner/repo',
+          mode: 'code',
+          model: 'openai/gpt-4.1',
+          promptTemplate: 'Process {{body}}',
+          environmentId,
+          activationMode,
+          cronExpression,
+        });
+
+        await expectEnvironmentId(stub, environmentId);
+      }
+    );
+
+    it.each([
+      ['webhook', undefined],
+      ['scheduled', '* * * * *'],
+    ] as const)(
+      'preserves, clears, and ignores undefined environment updates for %s triggers',
+      async (activationMode, cronExpression) => {
+        const triggerId = `environment-update-${activationMode}`;
+        const id = env.TRIGGER_DO.idFromName(`${testUserNamespace}/${triggerId}`);
+        const stub = env.TRIGGER_DO.get(id);
+        const environmentId = '22222222-2222-4222-8222-222222222222';
+
+        await stub.configure(testUserNamespace, triggerId, {
+          githubRepo: 'owner/repo',
+          mode: 'code',
+          model: 'openai/gpt-4.1',
+          promptTemplate: 'Process {{body}}',
+          activationMode,
+          cronExpression,
+        });
+        await expectEnvironmentId(stub, null);
+
+        await stub.updateConfig({ environmentId });
+        await expectEnvironmentId(stub, environmentId);
+
+        await stub.updateConfig({ promptTemplate: 'Updated {{body}}' });
+        await expectEnvironmentId(stub, environmentId);
+
+        await stub.updateConfig({ environmentId: undefined });
+        await expectEnvironmentId(stub, environmentId);
+
+        await stub.updateConfig({ environmentId: null });
+        await expectEnvironmentId(stub, null);
+      }
+    );
+
+    it('hydrates a legacy trigger without an environment selection as null', async () => {
+      const triggerId = 'environment-legacy';
+      const id = env.TRIGGER_DO.idFromName(`${testUserNamespace}/${triggerId}`);
+      const stub = env.TRIGGER_DO.get(id);
+
+      await runInDurableObject(stub, async (_instance, state) => {
+        drizzle(state.storage)
+          .insert(triggerConfig)
+          .values({
+            trigger_id: triggerId,
+            namespace: testUserNamespace,
+            user_id: testUserId,
+            org_id: null,
+            created_at: '2026-01-01T00:00:00.000Z',
+            is_active: 1,
+            target_type: 'cloud_agent',
+            github_repo: 'owner/repo',
+            prompt_template: 'Process {{body}}',
+            activation_mode: 'webhook',
+          })
+          .run();
+      });
+
+      expect((await stub.getConfig())?.environmentId).toBeNull();
+    });
+
+    it('rejects environment selection for KiloClaw without mutating configs', async () => {
+      const kiloclawId = env.TRIGGER_DO.idFromName(`${testUserNamespace}/environment-kiloclaw`);
+      const kiloclawStub = env.TRIGGER_DO.get(kiloclawId);
+      const environmentId = '33333333-3333-4333-8333-333333333333';
+      const baseConfig = {
+        githubRepo: 'owner/repo',
+        mode: 'code',
+        model: 'openai/gpt-4.1',
+        promptTemplate: 'Process {{body}}',
+      };
+
+      await runInDurableObject(kiloclawStub, async (instance, state) => {
+        await expect(
+          instance.configure(testUserNamespace, 'environment-kiloclaw', {
+            ...baseConfig,
+            targetType: 'kiloclaw_chat',
+            environmentId,
+          })
+        ).rejects.toThrow('Environment selection is only supported for Cloud Agent triggers');
+        expect(await instance.getConfig()).toBeNull();
+        expect(await state.storage.get('config')).toBeUndefined();
+      });
+
+      await kiloclawStub.configure(testUserNamespace, 'environment-kiloclaw', {
+        ...baseConfig,
+        targetType: 'kiloclaw_chat',
+        environmentId: null,
+      });
+      const before = await kiloclawStub.getConfig();
+
+      await runInDurableObject(kiloclawStub, async instance => {
+        await expect(instance.updateConfig({ environmentId })).rejects.toThrow(
+          'Environment selection is only supported for Cloud Agent triggers'
+        );
+      });
+      expect(await kiloclawStub.getConfig()).toEqual(before);
+      await expectEnvironmentId(kiloclawStub, null);
+
+      await expect(
+        kiloclawStub.updateConfig({ promptTemplate: 'Updated {{body}}', environmentId: null })
+      ).resolves.toEqual({ success: true });
+      await expectEnvironmentId(kiloclawStub, null);
+      expect(await kiloclawStub.getConfig()).toMatchObject({
+        ...before,
+        promptTemplate: 'Updated {{body}}',
+      });
     });
 
     it('round-trips an omitted variant as undefined', async () => {
@@ -1517,5 +1670,136 @@ describe('standard JSON Schema patterns', () => {
     });
     expect(await stub.getConfig()).toBeNull();
     expect((await stub.listRequests()).requests).toEqual([]);
+  });
+
+  it('refuses patterns outside the accepted subset', async () => {
+    const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName('user/pattern/subset'));
+    const bodySchema = { type: 'string', pattern: '^(a+)+$' };
+    await runInDurableObject(stub, async instance => {
+      await expect(
+        instance.configure('user/pattern', 'subset', {
+          promptTemplate: '{{body}}',
+          bodySchema,
+        })
+      ).rejects.toThrow('Pattern must not combine quantifiers');
+    });
+    expect(await stub.getConfig()).toBeNull();
+    await stub.configure('user/pattern', 'subset', { promptTemplate: '{{body}}' });
+    await runInDurableObject(stub, async instance => {
+      await expect(instance.updateConfig({ bodySchema })).rejects.toThrow(
+        'Pattern must not combine quantifiers'
+      );
+    });
+    expect((await stub.getConfig())?.bodySchema).toBeNull();
+  });
+
+  it('keeps a schema stored under the previous policy loadable and captures without applying it', async () => {
+    const legacySchema = {
+      type: 'object',
+      properties: { event: { type: 'string', pattern: '^(a+)+$' } },
+      required: ['event'],
+      additionalProperties: false,
+    };
+    const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName('user/pattern/legacy'));
+    await stub.configure('user/pattern', 'legacy', {
+      promptTemplate: '{{body}}',
+      bodySchema: { type: 'object', properties: { event: { type: 'string' } } },
+    });
+    await runInDurableObject(stub, async (_instance, state) => {
+      drizzle(state.storage)
+        .update(triggerConfig)
+        .set({ body_schema: legacySchema })
+        .where(eq(triggerConfig.trigger_id, 'legacy'))
+        .run();
+    });
+    expect((await stub.getConfig())?.bodySchema).toEqual(legacySchema);
+    expect((await stub.getConfigForResponse())?.bodySchema).toEqual(legacySchema);
+    const capture = (body: string) =>
+      stub.captureRequest({
+        method: 'POST',
+        path: '/',
+        queryString: null,
+        headers: {},
+        body,
+        contentType: 'application/json',
+        sourceIp: null,
+      });
+    const started = Date.now();
+    expect(await capture(JSON.stringify({ event: `${'a'.repeat(40)}!` }))).toMatchObject({
+      success: true,
+    });
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(await capture('{}')).toMatchObject({ success: true });
+    expect(await capture('not json')).toMatchObject({
+      success: false,
+      error: 'Body validation failed',
+    });
+    await runInDurableObject(stub, async instance => {
+      await expect(instance.updateConfig({ bodySchema: legacySchema })).rejects.toThrow(
+        'Pattern must not combine quantifiers'
+      );
+    });
+  });
+
+  it('rejects an over-budget pattern on create and update', async () => {
+    const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName('user/pattern/over-budget'));
+    const pattern = '^' + 'a+'.repeat(20) + 'b$';
+    const bodySchema = { type: 'object', properties: { event: { type: 'string', pattern } } };
+    await runInDurableObject(stub, async instance => {
+      await expect(
+        instance.configure('user/pattern', 'over-budget', {
+          promptTemplate: '{{body}}',
+          bodySchema,
+        })
+      ).rejects.toThrow('Pattern must not combine quantifiers');
+    });
+    expect(await stub.getConfig()).toBeNull();
+    expect((await stub.listRequests()).requests).toEqual([]);
+    await stub.configure('user/pattern', 'over-budget', { promptTemplate: '{{body}}' });
+    await runInDurableObject(stub, async instance => {
+      await expect(instance.updateConfig({ bodySchema })).rejects.toThrow(
+        'Pattern must not combine quantifiers'
+      );
+    });
+    expect((await stub.getConfig())?.bodySchema).toBeNull();
+  });
+
+  it('keeps a stored over-budget pattern loadable', async () => {
+    const legacySchema = {
+      type: 'object',
+      properties: { event: { type: 'string', pattern: '^' + 'a+'.repeat(20) + 'b$' } },
+      required: ['event'],
+      additionalProperties: false,
+    };
+    const stub = env.TRIGGER_DO.get(env.TRIGGER_DO.idFromName('user/pattern/legacy-over-budget'));
+    await stub.configure('user/pattern', 'legacy-over-budget', {
+      promptTemplate: '{{body}}',
+      bodySchema: { type: 'object', properties: { event: { type: 'string' } } },
+    });
+    await runInDurableObject(stub, async (_instance, state) => {
+      drizzle(state.storage)
+        .update(triggerConfig)
+        .set({ body_schema: legacySchema })
+        .where(eq(triggerConfig.trigger_id, 'legacy-over-budget'))
+        .run();
+    });
+    expect((await stub.getConfig())?.bodySchema).toEqual(legacySchema);
+    expect(validateWebhookBody(legacySchema, JSON.stringify({ event: 'aab' }))).toEqual({
+      valid: true,
+      unsupportedPatterns: ['/properties/event/pattern'],
+    });
+    const started = Date.now();
+    expect(
+      await stub.captureRequest({
+        method: 'POST',
+        path: '/',
+        queryString: null,
+        headers: {},
+        body: JSON.stringify({ event: 'aab' }),
+        contentType: 'application/json',
+        sourceIp: null,
+      })
+    ).toMatchObject({ success: true });
+    expect(Date.now() - started).toBeLessThan(5_000);
   });
 });

@@ -9,21 +9,8 @@
       "lowBalance": "Số dư của bạn cần được chú ý",
       "spendAlert": "Chi tiêu của bạn cần được chú ý",
       "securityFinding": "Một phát hiện bảo mật cần được chú ý",
+      "securityUpdate": "Một bài kiểm tra bảo mật có bản cập nhật",
       "activeAgentsGlanceable": "Các tác nhân đang hoạt động có bản cập nhật"
-    }
-  },
-  "cloudAgentSession": {
-    "completed": {
-      "title": "{{sessionTitle}}",
-      "body": "Tác vụ đã hoàn tất"
-    },
-    "failed": {
-      "title": "{{sessionTitle}}",
-      "body": "Thất bại: {{detail}}"
-    },
-    "interrupted": {
-      "title": "{{sessionTitle}}",
-      "body": "Bị gián đoạn: {{detail}}"
     }
   },
   "agentSession": {
@@ -47,21 +34,21 @@
       "title": "Cảnh báo chi tiêu",
       "body": "Chi tiêu của {{scopeName}} đã vượt ${{amountUsd}}"
     },
-    "securityFindingNew": {
-      "title": "Phát hiện bảo mật mới ({{severity}})",
+    "securityFinding": {
       "body": "{{findingTitle}} trong {{repoFullName}}"
+    },
+    "securityFindingNew": {
+      "title": "Phát hiện bảo mật mới ({{severity}})"
     },
     "securityFindingSlaWarning": {
-      "title": "Cảnh báo SLA",
-      "body": "{{findingTitle}} trong {{repoFullName}}"
+      "title": "Cảnh báo SLA"
     },
     "securityFindingSlaBreach": {
-      "title": "Vi phạm SLA",
-      "body": "{{findingTitle}} trong {{repoFullName}}"
+      "title": "Vi phạm SLA"
     },
     "securityLifecycle": {
       "title": "Kilo",
-      "body": "Một phát hiện bảo mật cần được chú ý"
+      "body": "Một bài kiểm tra bảo mật có bản cập nhật"
     }
   },
   "instanceLifecycle": {

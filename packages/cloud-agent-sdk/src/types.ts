@@ -24,12 +24,22 @@ export type {
 } from '@kilocode/app-shared/opencode';
 
 import type { UserMessage, AssistantMessage, Part } from '@kilocode/app-shared/opencode';
+import type * as z from 'zod';
+import type { cloudSessionMetadataSchema } from './schemas';
 
 export type {
   KiloSdkMessageHistory,
   KiloSdkMessageHistoryPage,
   KiloSdkStoredMessage,
 } from '@kilocode/session-ingest-contracts';
+
+/**
+ * A part as a storage reader sees it. `createReadonlyPartView` re-routes
+ * writes to nowhere at runtime, so the view's top-level fields are declared
+ * `readonly` — writing to a returned part is a compile error, passing one
+ * where `Part` is expected still typechecks.
+ */
+export type ReadonlyPart = Readonly<Part>;
 
 /**
  * Payload sent to a cloud agent session transport — either a chat prompt or a
@@ -47,6 +57,9 @@ export type SendMessagePayload =
       type: 'command';
       command: string;
       arguments: string;
+      mode?: string;
+      model?: string;
+      variant?: string;
     };
 
 // Branded session ID types — prevent accidental mixing of kilo vs cloud agent IDs
@@ -77,6 +90,7 @@ export type SessionGoal = {
 export type SessionInfo = {
   id: string;
   parentID?: string | undefined;
+  title?: string | undefined;
   model?:
     | {
         providerID: string;
@@ -229,6 +243,7 @@ export type MessageDeliveryState =
     };
 
 export type SessionCommit = {
+  repository?: string | undefined;
   commitHash: string;
   commitMessage: string;
   messageId: string;
@@ -255,6 +270,8 @@ export type PreparationStepSnapshot = {
   completedAt?: number | undefined;
   revision: number;
   latestDetail?: string | undefined;
+  /** Capture time of the selected snapshot, in Unix epoch milliseconds. */
+  snapshotCapturedAt?: number | undefined;
   safeError?: string | undefined;
   command?: string | undefined;
   commandIndex?: number | undefined;
@@ -273,6 +290,33 @@ export type PreparationAttempt = {
   safeError?: string | undefined;
   revision: number;
   steps: PreparationStepSnapshot[];
+};
+
+/**
+ * One of the run's queued or failed turns, as the `connected` event replays it.
+ * `terminalFailure` is the settled failure a client shows in place of the
+ * message: the page's copy lets an opened session paint the question row and
+ * its failure without a socket.
+ */
+export type QueuedMessageSnapshot = {
+  messageId: string;
+  content: string;
+  timestamp: number;
+  delivery?: 'queued' | 'sent' | undefined;
+  turnType?: 'command' | undefined;
+  completedAt?: number | undefined;
+  terminalFailure?:
+    | {
+        messageId: string;
+        status?: string | undefined;
+        delivery?: 'queued' | 'sent' | undefined;
+        accepted?: boolean | undefined;
+        error?: string | undefined;
+        reason?: string | undefined;
+        billingFailure?: unknown;
+        timestamp: number;
+      }
+    | undefined;
 };
 
 /** Full service state — all non-chat state in one place. */
@@ -333,19 +377,30 @@ export type SessionSnapshot = {
  * existing `replay=false` behaviour.
  */
 export type SessionSnapshotPage = {
+  sourceVersion?: 'v1' | 'v2';
   info: SessionInfo;
   messages: SessionSnapshot['messages'];
   nextCursor: string | null;
   omittedItemCount: number;
   watermarkEventId?: number | null;
+  updateCursor?: number;
+  totalCostMicrodollars?: number | null | undefined;
   /** The preparation rows the stream replays first, so the first page can show them. */
-  preparationAttempts?: readonly PreparationAttempt[];
+  preparationAttempts?: readonly PreparationAttempt[] | undefined;
+  /**
+   * The run's queued and failed turns the socket replays on connect, so a page
+   * opened without a socket still shows the question row and its failure.
+   */
+  queuedMessages?: readonly QueuedMessageSnapshot[] | undefined;
 };
 
-/**
- * A caller-cached transcript page plus the rows the transcript draws from
- * service state, so a cached repaint matches the live transcript's layout.
- */
+export type CloudSessionMetadata = z.infer<typeof cloudSessionMetadataSchema>;
+
+export type CloudSessionSnapshotPage = SessionSnapshotPage & {
+  kind: 'success';
+  updateCursor: number;
+};
+
 export type SessionConfig = {
   sessionId: CloudAgentSessionId | KiloSessionId;
   repository: string;
@@ -353,17 +408,24 @@ export type SessionConfig = {
   model: string;
   providerID?: string | null | undefined;
   variant?: string | null | undefined;
-  /** Custom modes exposed by this session's profile stack (slug + name, plus optional model and thinking-effort overrides). */
+  /** Installed custom agents, including picker visibility and model overrides. */
   runtimeAgents?:
     | Array<{
         slug: string;
         name: string;
+        mode?: 'primary' | 'subagent' | 'all' | undefined;
+        hidden?: boolean | undefined;
+        disable?: boolean | undefined;
         model?: string | undefined;
         variant?: string | undefined;
       }>
     | undefined;
 };
 
+/**
+ * A caller-cached transcript page plus the rows the transcript draws from
+ * service state, so a cached repaint matches the live transcript's layout.
+ */
 export type CachedSessionSnapshotPage = SessionSnapshotPage & {
   commits?: readonly SessionCommit[];
   /** A Cloud Agent session's last settings, shown on reopen until its metadata loads. */

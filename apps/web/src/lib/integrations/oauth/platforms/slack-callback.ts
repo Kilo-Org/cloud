@@ -4,7 +4,7 @@ import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import { captureException, captureMessage } from '@sentry/nextjs';
-import { getCallbackReportParams } from '@/lib/integrations/oauth/callback-params';
+import { safeCallbackContext } from '@/lib/integrations/oauth/callback-safety';
 import {
   exchangeSlackOAuthCode,
   getConflictingSlackInstallation,
@@ -25,6 +25,7 @@ import {
 } from '@/lib/integrations/oauth/common';
 import { consumeProviderOAuthAttempt } from '@/lib/integrations/provider-oauth-attempts';
 import { withWorkspaceInstallationLock } from '@/lib/integrations/oauth/workspace-installation-lock';
+import { restoreProviderInstallation } from '@/lib/integrations/oauth/provider-installation-restore';
 import { getDefaultAllowedModel } from '@/lib/slack-bot/model-allow-list';
 import { DEFAULT_BOT_MODEL } from '@/lib/bot/constants';
 
@@ -53,7 +54,7 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
       captureMessage('Slack OAuth error', {
         level: 'warning',
         tags: { endpoint: 'slack/callback', source: 'slack_oauth' },
-        extra: { error, state },
+        extra: { error, ...safeCallbackContext(searchParams) },
       });
 
       return NextResponse.redirect(
@@ -74,7 +75,7 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
       captureMessage('Slack callback missing code', {
         level: 'warning',
         tags: { endpoint: 'slack/callback', source: 'slack_oauth' },
-        extra: { state, allParams: getCallbackReportParams(searchParams) },
+        extra: safeCallbackContext(searchParams),
       });
 
       return NextResponse.redirect(
@@ -91,7 +92,7 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
       captureMessage('Slack callback invalid or tampered state signature', {
         level: 'warning',
         tags: { endpoint: 'slack/callback', source: 'slack_oauth' },
-        extra: { code: '***', state, allParams: getCallbackReportParams(searchParams) },
+        extra: safeCallbackContext(searchParams),
       });
       return NextResponse.redirect(new URL('/integrations?error=invalid_state', APP_URL));
     }
@@ -190,12 +191,16 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
           tx
         );
       } catch (error) {
+        // The installation store is not part of the database transaction, so a
+        // rolled-back write must put back what this install replaced.
+        await restoreProviderInstallation({
+          provider: 'slack',
+          previousInstallation,
+          setInstallation: restored => slackAdapter.setInstallation(installationId, restored),
+          deleteInstallation: () => slackAdapter.deleteInstallation(installationId),
+        });
+
         if (error instanceof SlackWorkspaceAlreadyConnectedError) {
-          if (previousInstallation) {
-            await slackAdapter.setInstallation(installationId, previousInstallation);
-          } else {
-            await slackAdapter.deleteInstallation(installationId);
-          }
           return conflictRedirect;
         }
 
@@ -230,10 +235,7 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
         endpoint: 'slack/callback',
         source: 'slack_oauth',
       },
-      extra: {
-        state,
-        hasCode: !!searchParams.get('code'),
-      },
+      extra: safeCallbackContext(searchParams),
     });
 
     return NextResponse.redirect(

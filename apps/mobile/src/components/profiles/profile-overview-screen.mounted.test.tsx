@@ -12,6 +12,7 @@ import {
   pressSave,
   rerenderScreen,
   resetOverviewState,
+  rowSubtitles,
   testProfile,
   type TestProfileDetail,
 } from '@/components/profiles/profile-overview-screen.test-helpers';
@@ -25,6 +26,7 @@ const h = vi.hoisted(() => ({
   success: vi.fn(),
   error: vi.fn(),
   confirm: vi.fn(),
+  permission: 'allowed' as 'resolving' | 'allowed' | 'read-only',
   connectivity: 'online' as string,
   query: {
     data: undefined as TestProfileDetail | undefined,
@@ -42,7 +44,7 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('@/lib/hooks/use-can-manage-profiles', () => ({
-  useCanManageOrganizationProfiles: () => true,
+  useOrganizationProfilePermission: () => h.permission,
 }));
 
 vi.mock('@/lib/hooks/use-agent-profiles', () => ({
@@ -55,9 +57,10 @@ vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
 }));
 vi.mock('sonner-native', () => ({ toast: { success: h.success, error: h.error } }));
 vi.mock('expo-router', () => ({
+  usePreventRemove: () => undefined,
   useRouter: () => ({ back: h.back, push: h.push, replace: h.replace }),
 }));
-vi.mock('@/lib/navigation/pop-when-focused', () => ({ usePopWhenFocused: () => h.back }));
+vi.mock('@/lib/navigation/pop-once', () => ({ usePopOnce: () => h.back }));
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     agentProfiles: {
@@ -75,6 +78,8 @@ vi.mock('@/lib/profile-agent-navigation', () => ({
   getProfileSlashCommandsPath: (id: string, org?: string) =>
     `/profiles/${id}/slash-commands${org ? `?org=${org}` : ''}`,
   getProfileMcpPath: (id: string, org?: string) => `/profiles/${id}/mcp${org ? `?org=${org}` : ''}`,
+  getProfileInstructionsPath: (id: string, org?: string) =>
+    `/profiles/${id}/instructions${org ? `?org=${org}` : ''}`,
   getProfileSkillsPath: (id: string, org?: string) =>
     `/profiles/${id}/skills${org ? `?org=${org}` : ''}`,
   getProfileAgentsPath: (id: string, org?: string) =>
@@ -111,6 +116,8 @@ vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/ui/icons', () => ({
   Bot: 'Bot',
   CornerDownLeft: 'CornerDownLeft',
+  Download: 'Download',
+  FileText: 'FileText',
   KeyRound: 'KeyRound',
   Server: 'Server',
   Sparkles: 'Sparkles',
@@ -123,6 +130,7 @@ describe('ProfileOverviewScreen', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     h.connectivity = 'online';
+    h.permission = 'allowed';
     resetOverviewState(h);
   });
 
@@ -131,6 +139,11 @@ describe('ProfileOverviewScreen', () => {
 
     expect(findAll(renderer.root, 'Skeleton').length).toBeGreaterThan(0);
     expect(findAll(renderer.root, 'ConfigureRow')).toHaveLength(0);
+    // The header holds a title-shaped bar while the read is out, so the heading
+    // does not swap its text when the name arrives.
+    expect(findOne(renderer.root, 'ScreenHeader').props.titleContent).toMatchObject({
+      type: 'Skeleton',
+    });
   });
 
   it('renders the overview in TabScreenScrollView, including the delete action', async () => {
@@ -138,6 +151,10 @@ describe('ProfileOverviewScreen', () => {
     h.query.isPending = false;
 
     const { renderer } = await mountScreen();
+
+    // The name takes the title slot the loading bar held: one heading, no
+    // placeholder left behind it.
+    expect(findOne(renderer.root, 'ScreenHeader').props.titleContent).toBeUndefined();
 
     // The shared scroll view reserves the tab bar (and, while the keyboard is
     // up, the IME) below its viewport, so the destructive action at the end of
@@ -182,14 +199,10 @@ describe('ProfileOverviewScreen', () => {
     expect(findField(renderer.root, 'Profile description').props.defaultValue).toBe(
       'Old description'
     );
-    expect(findAll(renderer.root, 'ConfigureRow').map(row => row.props.subtitle)).toEqual([
-      '1',
-      '2',
-      '0',
-      '0',
-      '1',
-      '0',
-    ]);
+    // The seven sections in the web editor's order, then the Import config row.
+    const subtitles = rowSubtitles(renderer.root);
+    expect(subtitles.slice(0, 7)).toEqual(['1', '2', '0', '0', '1', '0', '0']);
+    expect(subtitles[7]).toBe('Paste a config and review its changes');
 
     act(() => {
       (findRow(renderer.root, 'Skills').props as { onPress: () => void }).onPress();
@@ -209,20 +222,14 @@ describe('ProfileOverviewScreen', () => {
     expect(h.success).toHaveBeenCalledWith('Updated');
   });
 
-  it('empty: an empty profile still renders all six rows with zero counts', async () => {
+  it('empty: an empty profile still renders all seven rows with zero counts', async () => {
     h.query.data = testProfile();
     h.query.isPending = false;
 
     const { renderer } = await mountScreen();
 
-    expect(findAll(renderer.root, 'ConfigureRow').map(row => row.props.subtitle)).toEqual([
-      '0',
-      '0',
-      '0',
-      '0',
-      '0',
-      '0',
-    ]);
+    expect(rowSubtitles(renderer.root).slice(0, 7)).toEqual(Array.from({ length: 7 }, () => '0'));
+    expect(findRow(renderer.root, 'Import config')).toBeDefined();
   });
 
   it('retains edited metadata after a failed save and clears the error after an explicit retry', async () => {

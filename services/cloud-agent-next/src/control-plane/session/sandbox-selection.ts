@@ -32,10 +32,10 @@ export const controlPlaneSandboxSelectionSchema = egressPolicySchema
   .strict()
   .refine(
     selection =>
-      selection.egressMode !== 'allowlist' ||
+      (selection.egressMode !== 'allowlist' && selection.egressAudit !== true) ||
       (selection.provider === 'cloudflare-containers' &&
         (selection.sandboxKind === undefined || selection.sandboxKind === 'isolated')),
-    'allowlist egress requires an isolated Cloudflare containers sandbox'
+    'Egress policy requires an isolated Cloudflare containers sandbox'
   )
   .refine(input => input.byoc === undefined || input.provider === 'vercel', 'BYOC requires Vercel')
   .refine(
@@ -57,6 +57,14 @@ export const controlPlanePrepareInputWithSelectionSchema = z
     sandboxSelection: controlPlaneSandboxSelectionSchema.optional(),
     /** The admitted repository environment; DO-private like `credentials`. */
     environment: environmentReferenceSchema.optional(),
+    /**
+     * The newest workspace stop this session observed. A prepare that names an
+     * older epoch than the Sandbox's current one is stale work and must not
+     * revive the workspace.
+     */
+    stopEpoch: z.number().int().nonnegative().optional(),
+    /** When the oldest queued message was created; new intent after a Stop. */
+    intentAt: z.number().int().nonnegative().optional(),
   })
   .strict();
 

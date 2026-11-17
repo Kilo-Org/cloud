@@ -9,21 +9,8 @@
       "lowBalance": "היתרה שלך דורשת תשומת לב",
       "spendAlert": "ההוצאה שלך דורשת תשומת לב",
       "securityFinding": "ממצא אבטחה דורש תשומת לב",
+      "securityUpdate": "לבדיקת אבטחה יש עדכון",
       "activeAgentsGlanceable": "לסוכנים הפעילים יש עדכון"
-    }
-  },
-  "cloudAgentSession": {
-    "completed": {
-      "title": "{{sessionTitle}}",
-      "body": "המשימה הושלמה"
-    },
-    "failed": {
-      "title": "{{sessionTitle}}",
-      "body": "נכשל: {{detail}}"
-    },
-    "interrupted": {
-      "title": "{{sessionTitle}}",
-      "body": "הופסק: {{detail}}"
     }
   },
   "agentSession": {
@@ -47,21 +34,21 @@
       "title": "התראת הוצאה",
       "body": "ההוצאה של {{scopeName}} חצתה ${{amountUsd}}"
     },
-    "securityFindingNew": {
-      "title": "ממצא אבטחה חדש ({{severity}})",
+    "securityFinding": {
       "body": "{{findingTitle}} ב-{{repoFullName}}"
+    },
+    "securityFindingNew": {
+      "title": "ממצא אבטחה חדש ({{severity}})"
     },
     "securityFindingSlaWarning": {
-      "title": "אזהרת SLA",
-      "body": "{{findingTitle}} ב-{{repoFullName}}"
+      "title": "אזהרת SLA"
     },
     "securityFindingSlaBreach": {
-      "title": "הפרת SLA",
-      "body": "{{findingTitle}} ב-{{repoFullName}}"
+      "title": "הפרת SLA"
     },
     "securityLifecycle": {
       "title": "Kilo",
-      "body": "ממצא אבטחה דורש תשומת לב"
+      "body": "לבדיקת אבטחה יש עדכון"
     }
   },
   "instanceLifecycle": {

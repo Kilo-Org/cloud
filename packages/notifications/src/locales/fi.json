@@ -9,21 +9,8 @@
       "lowBalance": "Saldosi vaatii huomiota",
       "spendAlert": "Kulutuksesi vaatii huomiota",
       "securityFinding": "Tietoturvalöydös vaatii huomiota",
+      "securityUpdate": "Tietoturvatarkistuksella on päivitys",
       "activeAgentsGlanceable": "Aktiivisilla agenteilla on päivitys"
-    }
-  },
-  "cloudAgentSession": {
-    "completed": {
-      "title": "{{sessionTitle}}",
-      "body": "Tehtävä valmis"
-    },
-    "failed": {
-      "title": "{{sessionTitle}}",
-      "body": "Epäonnistui: {{detail}}"
-    },
-    "interrupted": {
-      "title": "{{sessionTitle}}",
-      "body": "Keskeytetty: {{detail}}"
     }
   },
   "agentSession": {
@@ -47,21 +34,21 @@
       "title": "Kulutushälytys",
       "body": "{{scopeName}}n kulutus ylitti ${{amountUsd}}"
     },
-    "securityFindingNew": {
-      "title": "Uusi tietoturvalöydös ({{severity}})",
+    "securityFinding": {
       "body": "{{findingTitle}} kohteessa {{repoFullName}}"
+    },
+    "securityFindingNew": {
+      "title": "Uusi tietoturvalöydös ({{severity}})"
     },
     "securityFindingSlaWarning": {
-      "title": "SLA-varoitus",
-      "body": "{{findingTitle}} kohteessa {{repoFullName}}"
+      "title": "SLA-varoitus"
     },
     "securityFindingSlaBreach": {
-      "title": "SLA-rikkomus",
-      "body": "{{findingTitle}} kohteessa {{repoFullName}}"
+      "title": "SLA-rikkomus"
     },
     "securityLifecycle": {
       "title": "Kilo",
-      "body": "Tietoturvalöydös vaatii huomiota"
+      "body": "Tietoturvatarkistuksella on päivitys"
     }
   },
   "instanceLifecycle": {

@@ -8,8 +8,14 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner-native';
 import { type KiloSessionId, type RemoteModelOverride } from '@kilocode/cloud-agent-sdk';
 
+import { EnvironmentSheet } from '@/components/agents/environment-sheet';
+import { NewSessionCloudEnvironmentRow } from '@/components/agents/new-session-cloud-environment-row';
 import { NewSessionConfigureForm } from '@/components/agents/new-session-configure-form';
-import { resetSelectedBranchOverrides } from '@/components/agents/new-session-repository-state';
+import {
+  isStoredRepoSelectionGone,
+  resetSelectedBranchOverrides,
+} from '@/components/agents/new-session-repository-state';
+import { isRepositoryRegionSettled } from '@/components/agents/new-session-repository-settle';
 import { resolveNewSessionModelView } from '@/components/agents/new-session-model-view';
 import {
   type NewSessionPromptSeed,
@@ -45,9 +51,16 @@ import {
   readForkPrefillText,
   readForkSourceIsCloudAgent,
 } from '@/components/agents/new-session-prefill';
+import { shouldAutoFocusNewSessionPrompt } from '@/components/agents/new-session-prompt-focus';
 import { useNewSessionOrganization } from '@/components/agents/use-new-session-organization';
 import { useContinueCloudCreate } from '@/components/agents/use-continue-cloud-create';
 import { type VariableEdit } from '@/components/profiles/profile-variables-model';
+import {
+  environmentBlocksStart,
+  requestedEnvironmentForSelection,
+  requiresEnvironmentChoice,
+} from '@/lib/cloud-environments/environment-selection';
+import { useSessionEnvironment } from '@/lib/cloud-environments/use-session-environment';
 import { ContextControl } from '@/components/context-control';
 import { ScreenHeader } from '@/components/screen-header';
 import { SaveDraftAsTodoSheet } from '@/components/todos/save-draft-as-todo-sheet';
@@ -61,16 +74,20 @@ import {
   useAgentAttachmentUpload,
 } from '@/lib/agent-attachments/use-agent-attachment-upload';
 import { useAndroidPendingPickerRecovery } from '@/lib/agent-attachments/use-android-pending-picker-recovery';
+import { hasVisibleComposerText } from '@/lib/composer-text';
 import { useAvailableModels } from '@/lib/hooks/use-available-models';
 import { useCliAgents } from '@/lib/hooks/use-cli-agents';
+import { useCollapsedConnectCtas } from '@/lib/hooks/use-collapsed-connect-ctas-preference';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { useInstanceModelCatalog } from '@/lib/hooks/use-instance-model-catalog';
 import { useLaunchFolder } from '@/lib/hooks/use-launch-folder';
 import { useModelPreferences } from '@/lib/hooks/use-model-preferences';
+import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
 import { usePersistedAgentModel } from '@/lib/hooks/use-persisted-agent-model';
 import { usePersistedRunOnDestination } from '@/lib/hooks/use-persisted-run-on-destination';
 import { useThemedActionSheetOptions } from '@/lib/hooks/use-themed-action-sheet';
 import { createRemoteModelOverride } from '@/lib/hooks/use-session-model-options';
+import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
 import {
   FORK_CUT_NOT_SYNCED_KEY,
   resolveCloneCapabilityRefusal,
@@ -87,6 +104,7 @@ import {
   clearDraft,
   flushDraft,
   NEW_SESSION_DRAFT_KEY,
+  newSessionRepositoryDraftKey,
   resolvePrefillOverDraft,
   saveDraft,
 } from '@/lib/persist/drafts';
@@ -94,7 +112,9 @@ import { useDraftFlushOnBackground } from '@/lib/persist/use-draft-flush';
 import { useFencedDraftLoad, useRemoteSpawnDraftCleanup } from '@/lib/persist/use-draft-load';
 import { type InstancePickerInstance, type ModelPickerSelection } from '@/lib/picker-bridge';
 import { profilePickerSlot, UNFENCED_ROUTE_KEY } from '@/lib/route-registry';
+import { startPlanRefusal } from '@/lib/remote-spawn-admission';
 import {
+  followLiveRunOn,
   PRESELECT_CLOUD_RUN_ON,
   PRESELECT_COMPUTER_RUN_ON,
   readPreselectRunOn,
@@ -102,7 +122,7 @@ import {
   shouldRestorePersistedRunOn,
 } from '@/lib/run-on-destination';
 import { shouldShowRunOnSelector } from '@/lib/should-show-run-on-selector';
-import { peekSharePayload } from '@/lib/share-payload';
+import { clearSharePayload, peekSharePayload } from '@/lib/share-payload';
 import { sessionDisplayTitle } from '@/lib/session-display-title';
 import { useNewSessionShareRemote } from '@/lib/use-new-session-share-remote';
 import { useNewSessionRepos } from '@/lib/use-new-session-repos';
@@ -137,6 +157,7 @@ export function NewSessionScreenBody() {
   const { mode, setMode, model, setModel, variant, setVariant } = useNewSessionModelState();
   const { t } = useTranslation();
   const router = useRouter();
+  const pushOnce = useSinglePushRoute();
   const themedSheet = useThemedActionSheetOptions();
   const { showActionSheetWithOptions } = useActionSheet();
   const searchParams = useLocalSearchParams<{
@@ -260,23 +281,28 @@ export function NewSessionScreenBody() {
     },
     [stackSafeRouter, searchParams, userId, isCloneEntry]
   );
-  // One line, label left and control right: the organization is a value the
-  // user changes in place, not a section with a control under its title.
-  const organizationSection = (
-    <View className="mt-5 min-h-11 flex-row items-center justify-between gap-3">
-      <Text className="shrink-0 text-sm font-medium text-muted-foreground">
-        {t('common.organization')}
+  // Stacked like the Run on and Repository sections below it: one label above
+  // one full-width picker, so the form's label-value relation keeps one shape.
+  // The label names the account, not the organization: the picker holds either
+  // the personal account or one of the reader's organizations, and its sheet is
+  // titled "Select account" (`profile.selectAccount`).
+  const accountSection = (
+    <View className="mt-5">
+      <Text className="mb-2 text-sm font-medium text-muted-foreground">
+        {t('preferences.account')}
       </Text>
-      <View className="min-w-0 shrink flex-row items-center justify-end">
-        {isCloneEntry ? (
-          <ContextControl scope={{ organizationId: organizationId ?? null, isResolved: true }} />
-        ) : (
-          <ContextControl
-            value={organizationId ?? null}
-            onSelectionChange={handleOrganizationSwitch}
-          />
-        )}
-      </View>
+      {isCloneEntry ? (
+        <ContextControl
+          scope={{ organizationId: organizationId ?? null, isResolved: true }}
+          variant="field"
+        />
+      ) : (
+        <ContextControl
+          value={organizationId ?? null}
+          onSelectionChange={handleOrganizationSwitch}
+          variant="field"
+        />
+      )}
     </View>
   );
 
@@ -294,7 +320,12 @@ export function NewSessionScreenBody() {
   // prompt's own `useSharePrefill` still delivers the shared files and
   // re-applies the same text idempotently. A to-do's Start carries its prompt
   // the same way, so it also beats a stored draft.
-  const { prompt: routePrefillPrompt, todoId, todoTitle } = useNewSessionPrefill();
+  const {
+    prompt: routePrefillPrompt,
+    todoId,
+    todoTitle,
+    repo: routePrefillRepo,
+  } = useNewSessionPrefill();
   const [sharePrefillText] = useState<string | null>(() =>
     shareId ? (peekSharePayload(shareId)?.text ?? null) : (routePrefillPrompt ?? null)
   );
@@ -429,15 +460,35 @@ export function NewSessionScreenBody() {
     groups,
     isRetrying,
     reposSettled,
+    providerQueriesResolved,
     openIntegration,
+    connectingProvider,
     refreshReposForceFresh,
   } = useNewSessionRepos({ organizationId });
 
-  const { selectedRepo, setSelectedRepo } = useNewSessionPrefillTargets({
+  // The repository the account last chose in this organization, so a form
+  // reopened after a process restart or an Activity recreation shows the same
+  // target the person had, next to the durable prompt. A clone entry keeps the
+  // source session's own repository and never reads or writes this draft,
+  // exactly like the prompt draft.
+  const repositoryDraftKey = newSessionRepositoryDraftKey(organizationId ?? null);
+  const repositoryDraft = useFencedDraftLoad({
+    userId: isCloneEntry ? undefined : userId,
+    isIdentityLoading,
+    entityKey: repositoryDraftKey,
+  });
+
+  // The seed gate reads the region's own bounded signal, so a list that never
+  // answers cannot withhold the form's rows on a prefilled entry either; the
+  // hook gives the request up at the bound so a late answer cannot mount a
+  // repository the region was declared final without.
+  const { selectedRepo, setSelectedRepo, repoSeedPending } = useNewSessionPrefillTargets({
     repositories,
     reposSettled,
+    providerQueriesResolved,
     models,
     modelsSettled: !isLoadingModels && !isModelsError && models.length > 0,
+    storedRepo: repositoryDraft.settled ? repositoryDraft.value : null,
   });
 
   // The branch pick belongs to THIS screen, not to the repository section: the
@@ -465,6 +516,91 @@ export function NewSessionScreenBody() {
     );
   }, [repositories, selectedRepo]);
 
+  // The cloud environment of this repository: the environments that contain
+  // it, the remembered pick among several, and each one's snapshot build. A
+  // clone entry picks none (the web's Continue route picks none either), and a
+  // remote target never creates a cloud session, so neither blocks on one.
+  const sessionEnvironment = useSessionEnvironment({
+    organizationId,
+    repository: isCloneEntry ? null : selectedRepository,
+  });
+  const [environmentSheetOpen, setEnvironmentSheetOpen] = useState(false);
+  const isCloudTarget = runOnInstance === null && !computerTargetSelected;
+  const environmentSelection = sessionEnvironment.selection;
+  const selectedEnvironmentId = sessionEnvironment.environment?.id ?? null;
+  const environmentBlocked =
+    !isCloneEntry && isCloudTarget && environmentBlocksStart(environmentSelection);
+  // `idle` is a form with no repository yet: the row would have nothing to say
+  // and no picker to open, so it appears with the repository it describes.
+  const environmentSection =
+    isCloneEntry || environmentSelection.status === 'idle' ? undefined : (
+      <NewSessionCloudEnvironmentRow
+        selection={environmentSelection}
+        isError={sessionEnvironment.isError}
+        buildStatusFailed={
+          selectedEnvironmentId !== null &&
+          sessionEnvironment.buildStatusFailedFor(selectedEnvironmentId)
+        }
+        buildStatus={
+          selectedEnvironmentId === null
+            ? undefined
+            : sessionEnvironment.buildStatusFor(selectedEnvironmentId)
+        }
+        disabled={isCreating || isSubmitting}
+        onRetry={() => {
+          sessionEnvironment.retryEnvironmentList();
+        }}
+        onOpen={() => {
+          setEnvironmentSheetOpen(true);
+        }}
+      />
+    );
+
+  // A repository is one discrete choice, not a keystroke burst, so it is
+  // written through the debounce immediately: a restart in the next half second
+  // must still reopen the form on the target the person had just picked.
+  const handleRepoChange = useCallback(
+    (next: string) => {
+      setSelectedRepo(next);
+      if (!userId || isCloneEntry) {
+        return;
+      }
+      saveDraft(userId, repositoryDraftKey, next);
+      void flushDraft(userId, repositoryDraftKey);
+    },
+    [isCloneEntry, repositoryDraftKey, setSelectedRepo, userId]
+  );
+
+  // A selection its provider's complete list does not contain belongs to a
+  // repository that is no longer connected (or to another scope's list): the
+  // row would read as chosen while Start refuses it. Drop it and its stored
+  // copy, so the next visit starts from the picker instead of a dead key. A
+  // provider that is loading, failed, answered partially, or cannot be read
+  // leaves the selection alone (see `isStoredRepoSelectionGone`).
+  const dropUnresolvedRepo =
+    !isCloneEntry && isStoredRepoSelectionGone({ groups, repositories, selectedRepo });
+  useEffect(() => {
+    if (!dropUnresolvedRepo) {
+      return;
+    }
+    setSelectedRepo('');
+    if (userId) {
+      void clearDraft(userId, repositoryDraftKey);
+    }
+  }, [dropUnresolvedRepo, repositoryDraftKey, setSelectedRepo, userId]);
+
+  // The repository section's own height is data-dependent (connect cards, the
+  // branch row), so the form paints the cards and the rows below the section on
+  // this one signal instead of letting a late card push those rows down.
+  const { hasLoaded: connectCtasLoaded } = useCollapsedConnectCtas();
+  const repositoryRegionSettled = isRepositoryRegionSettled({
+    providerQueriesResolved,
+    connectCtasLoaded,
+    draftSettled: repositoryDraft.settled,
+    seedPending: repoSeedPending,
+    storedSelectionGone: dropUnresolvedRepo,
+  });
+
   const {
     profile,
     profileId,
@@ -487,13 +623,13 @@ export function NewSessionScreenBody() {
         setOverrideProfileId(id);
       },
     });
-    router.push('/(app)/agent-chat/profile-picker' as Href);
-  }, [organizationId, overrideProfileId, router]);
+    pushOnce('/(app)/agent-chat/profile-picker' as Href);
+  }, [organizationId, overrideProfileId, pushOnce]);
 
   const handleOpenRepoDefaults = useCallback(() => {
     // The composer's own Stack, so Back returns here with the draft instead of
     // landing on the Profile tab root.
-    router.push(getRepoBindingsPath(organizationId, 'app'));
+    router.push(getRepoBindingsPath({ organizationId, stack: 'app', openedFrom: 'composer' }));
   }, [organizationId, router]);
 
   // Keep the inline selector and picker list in sync.
@@ -566,6 +702,22 @@ export function NewSessionScreenBody() {
     preselectRunOn,
   ]);
 
+  // The chosen target is a snapshot of the row, not a durable identity: a host
+  // that reboots reconnects its CLI with the same name and project under a new
+  // connectionId. Follow the live row so the launch folder, the model catalog
+  // and the CLI agents keep reading a connected instance, and so the picker
+  // marks the row the form actually shows. A target the live list no longer
+  // represents keeps its value here; the spawn path reports that case.
+  useEffect(() => {
+    if (instancesData === undefined || runOnInstance === null) {
+      return;
+    }
+    const live = followLiveRunOn(runOnInstance, instanceList);
+    if (live !== null && live.connectionId !== runOnInstance.connectionId) {
+      setRunOnInstance(live);
+    }
+  }, [instanceList, instancesData, runOnInstance]);
+
   // A successful session creation owns clearing the new-session draft; a
   // failure must preserve it for the retry. The success path navigates via
   // `replace`, so arm the discard-confirm bypass here — `onCreated` runs
@@ -574,9 +726,10 @@ export function NewSessionScreenBody() {
   const handleCreated = useCallback(() => {
     if (userId) {
       void clearDraft(userId, NEW_SESSION_DRAFT_KEY);
+      void clearDraft(userId, repositoryDraftKey);
     }
     skipDiscardGuardRef.current = true;
-  }, [userId]);
+  }, [repositoryDraftKey, userId]);
 
   // The form owns the cloud-create failure feedback (a persistent inline
   // error), so the creator hook does not also toast the same rejection.
@@ -593,6 +746,7 @@ export function NewSessionScreenBody() {
   // the unmount flush preserves the draft.
   const { markRemoteSpawnAttempted, markRemoteSpawnFailed } = useRemoteSpawnDraftCleanup({
     userId: isCloneEntry ? undefined : userId,
+    repositoryDraftKey,
   });
 
   // A committed remote spawn arms the discard-confirm bypass alongside the
@@ -673,6 +827,10 @@ export function NewSessionScreenBody() {
     variant: displayVariant,
     autoCommit,
     profileId,
+    requestedEnvironment: requestedEnvironmentForSelection(sessionEnvironment.selection),
+    requireEnvironmentChoice: requiresEnvironmentChoice(sessionEnvironment.selection)
+      ? true
+      : undefined,
     manualEnvVars,
     setupCommands,
     todoId,
@@ -819,7 +977,7 @@ export function NewSessionScreenBody() {
   function handlePromptChange(text: string) {
     promptEditedRef.current = true;
     promptRef.current = text;
-    const nextHasPrompt = text.trim().length > 0;
+    const nextHasPrompt = hasVisibleComposerText(text);
     setHasPrompt(current => (current === nextHasPrompt ? current : nextHasPrompt));
     if (userId && !isCloneEntry) {
       saveDraft(userId, NEW_SESSION_DRAFT_KEY, text);
@@ -850,17 +1008,22 @@ export function NewSessionScreenBody() {
   const handleDiscardDraft = useCallback(async () => {
     if (userId) {
       const cleared = await clearDraft(userId, NEW_SESSION_DRAFT_KEY);
-      if (!cleared) {
+      const clearedRepository = await clearDraft(userId, repositoryDraftKey);
+      if (!cleared || !clearedRepository) {
         // The stored draft could not be removed: stay on the screen so the
         // guard keeps the draft and toasts instead of navigating away.
         throw new Error('Failed to clear the new-session draft');
       }
     }
     promptRef.current = '';
+    // A staged payload a failed delivery put back is abandoned with the draft.
+    if (shareId !== undefined) {
+      clearSharePayload(shareId);
+    }
     // Release only after the discard is committed (clearDraft succeeded): a
     // failed clear keeps the composer mounted, so the uploads stay recoverable.
     attachments.releaseUnclaimedUploads();
-  }, [userId, promptRef, attachments]);
+  }, [attachments, promptRef, repositoryDraftKey, shareId, userId]);
 
   // "Save as to-do" keeps the leave the confirm intercepted until a list is
   // picked; saving then discards the draft and replays that leave.
@@ -942,6 +1105,35 @@ export function NewSessionScreenBody() {
   );
 
   const isRemoteTargetSelected = runOnInstance !== null || computerTargetSelected;
+  // The organization subscription gate's own verdict for a start under the
+  // selected account, whatever the run target. `organizations.list` carries the
+  // predicate the server middleware classifies with, so the form reads the
+  // verdict instead of re-deriving a plan. Read while rendering, before the
+  // press: a lapsed organization never looks startable, its explanation sits
+  // under the composer, and Start keeps the disabled style until the plan (or
+  // the account) changes. The Cloud Agent create is an organization mutation
+  // that the same gate refuses, so the explanation precedes that rejection too;
+  // the footer therefore names no other blocker while it shows. A personal
+  // start, an unsettled list, and a list without the organization stay allowed
+  // — the app never blocks a start on a verdict it does not have.
+  const planRefusal = startPlanRefusal({
+    organizationId,
+    organizations: useOrganizationsList().data,
+  });
+  // The composer only takes focus on arrival when the form already has its
+  // repository. Focusing raises the keyboard, which shrinks the scroll frame past
+  // the repository picker, Changes, Environment and Advanced Configuration while
+  // Start is still waiting on that selection — the form then looks like it lost
+  // its configuration until the keyboard comes down. The rule itself lives in
+  // `shouldAutoFocusNewSessionPrompt`, including the prefill gate the screen
+  // applies a prefill under.
+  const autoFocusPrompt = shouldAutoFocusNewSessionPrompt({
+    sharePrefilled: Boolean(shareId),
+    hasSelectedRepository: selectedRepo !== '',
+    reposSettled,
+    repositories,
+    prefill: { mode, repo: routePrefillRepo },
+  });
   // Clone CLI-capability gate: a full clone is optimistic (only an explicit
   // `sessionClone: false` refuses it); a fork cut needs
   // `sessionCloneAtMessage: true`. A refused CLI shows its inline reason
@@ -1020,16 +1212,17 @@ export function NewSessionScreenBody() {
     });
   }
 
-  const isStartDisabled = resolveStartDisabled();
+  // A lapsed organization plan blocks Start exactly like a missing
+  // precondition does: the explanation is already on screen, so the button
+  // must not keep the primary fill over it.
+  const isStartDisabled = resolveStartDisabled() || planRefusal !== null || environmentBlocked;
 
   // The repository section's own settle state, separated from the repository
   // count exactly as the extension separates provider connect from repo count.
   const hasRepositories = repositories.length > 0;
-  // One source of truth for "a provider can still be connected" and which one
-  // the footer's connect action opens: the first group in the `connect` state,
-  // in the section's fixed github/gitlab/bitbucket order.
-  const connectProviderPlatform = resolveNewSessionConnectProvider(groups);
-  const hasConnectableProvider = connectProviderPlatform !== null;
+  // True while at least one provider can still be connected: the repository
+  // section's connect card carries that step.
+  const hasConnectableProvider = resolveNewSessionConnectProvider(groups) !== null;
   const isLoadingRepositories = groups.some(group => group.status === 'loading');
 
   const startBlockedReasonKey = resolveNewSessionStartBlockedReason(
@@ -1079,23 +1272,18 @@ export function NewSessionScreenBody() {
 
   let startBlockedReason: string | null = null;
   let startBlockedAction: { label: string; onPress: () => void; isBusy?: boolean } | null = null;
-  if (runOnInstance === null && computerTargetSelected) {
+  // `connect-provider` is not mapped here: the repository section's connect card
+  // already names that step and carries its own button, so the footer leaves
+  // the reason empty instead of repeating the prompt.
+  if (environmentBlocked) {
+    // The environment picker is part of the form, so an unchosen repository
+    // environment blocks the start the same way the web's picker does. Its own
+    // row states it too; the footer names the action the person must take.
+    startBlockedReason = t('agentChat.environment.selectEnvironmentToStart');
+  } else if (runOnInstance === null && computerTargetSelected) {
     startBlockedReason = stripInlineCodeMarkers(
       t('agentChat.instancePicker.noCliInstancesDescription')
     );
-  } else if (startBlockedReasonKey === 'connect-provider') {
-    startBlockedReason = t('agentChat.newSession.connectProviderToStart');
-    // `connect-provider` requires at least one connectable group, so a target
-    // exists exactly when this branch runs; fall back to no action if it ever
-    // does not, rather than opening a broken connect flow.
-    if (connectProviderPlatform !== null) {
-      startBlockedAction = {
-        label: t('common.connectProvider'),
-        onPress: () => {
-          openIntegration(connectProviderPlatform);
-        },
-      };
-    }
   } else if (startBlockedReasonKey === 'refresh-repositories') {
     startBlockedReason = t('common.noRepositoriesFound');
     startBlockedAction = {
@@ -1109,7 +1297,32 @@ export function NewSessionScreenBody() {
     startBlockedReason = t('agentChat.newSession.enterPromptToStart');
   } else if (startBlockedReasonKey === 'enter-prompt-or-file') {
     startBlockedReason = t('agentChat.newSession.enterPromptOrFileToStart');
+  } else if (startBlockedReasonKey === 'attachment-failed') {
+    // The composer's own file-fix copy, reused here: the footer names the same
+    // failed chip the composer refuses to send, and offers no second action.
+    startBlockedReason = t('agentChat.composer.removeFailedAttachments');
+  } else if (startBlockedReasonKey === 'attachment-uploading') {
+    // An upload has no timeout and a chip mid-flight offers only Remove, so the
+    // line names that escape instead of asking the person to wait for an end
+    // that may never come.
+    startBlockedReason = t('agentChat.newSession.attachmentUploadingToStart');
+  } else if (startBlockedReasonKey === 'profile-loading') {
+    // The Environment row already shows its busy state; the footer says why
+    // Start waits on it, so a disabled control is never unexplained.
+    startBlockedReason = t('agentChat.newSession.profileLoadingToStart');
+  } else if (startBlockedReasonKey === 'model-missing') {
+    startBlockedReason = t('agentChat.newSession.modelMissingToStart');
+  } else if (startBlockedReasonKey === 'stale-selection') {
+    // The repository section already asked for a new pick; the footer says why
+    // Start stayed disabled after a refresh dropped the selected row.
+    startBlockedReason = t('agentChat.newSession.staleRepositoryToStart');
   }
+
+  // The plan explanation already says why Start cannot run, and nothing the
+  // user types or connects would re-enable it, so the footer names no second
+  // blocker while it is shown.
+  const footerStartBlockedReason = planRefusal === null ? startBlockedReason : null;
+  const footerStartBlockedAction = planRefusal === null ? startBlockedAction : null;
 
   const handleStartSession = useCallback(() => {
     if (isCloneEntry) {
@@ -1249,10 +1462,13 @@ export function NewSessionScreenBody() {
         onChangeFolderPath={setFolderPath}
         runOnInlineNote={runOnInlineNote}
         isCloneEntry={isCloneEntry}
+        autoFocusPrompt={autoFocusPrompt}
         groups={groups}
         isRetrying={isRetrying}
-        onChangeRepo={setSelectedRepo}
+        repositoryRegionSettled={repositoryRegionSettled}
+        onChangeRepo={handleRepoChange}
         onConnectProvider={openIntegration}
+        connectingProvider={connectingProvider}
         onRefreshRepos={() => void refreshReposForceFresh()}
         repositories={repositories}
         recents={recents}
@@ -1271,22 +1487,42 @@ export function NewSessionScreenBody() {
         onManualVarsChange={setManualVars}
         onManualCommandsChange={setManualCommands}
         onOpenRepoDefaults={handleOpenRepoDefaults}
-        organizationSection={organizationSection}
+        accountSection={accountSection}
+        environmentSection={environmentSection}
         autoCommit={autoCommit}
         onAutoCommitChange={setAutoCommit}
         isStartDisabled={isStartDisabled}
         isSpawningRemote={remoteSpawn.isSpawningRemote}
-        startBlockedReason={startBlockedReason}
-        startBlockedAction={startBlockedAction}
+        startBlockedReason={footerStartBlockedReason}
+        startBlockedAction={footerStartBlockedAction}
         onStartSession={handleStartSession}
         cloudCreateError={cloudCreateError}
         onRetryCloudCreate={handleStartSession}
+        planRefusal={planRefusal}
         remoteSpawnFailure={remoteSpawn.remoteSpawnFailure}
         onRetryRemoteSpawn={handleStartSession}
       />
       {/* The discard confirm: a Modal overlay, so the composer behind it keeps
           its layout while the destructive choice keeps its red fill. */}
       {discardConfirm}
+      <EnvironmentSheet
+        visible={environmentSheetOpen}
+        onClose={() => {
+          setEnvironmentSheetOpen(false);
+        }}
+        environments={sessionEnvironment.matches ?? []}
+        selectedEnvironmentId={sessionEnvironment.environment?.id ?? null}
+        repositoryLabel={selectedRepository?.fullName ?? ''}
+        organizationId={organizationId}
+        buildStatusFor={sessionEnvironment.buildStatusFor}
+        buildStatusFailedFor={sessionEnvironment.buildStatusFailedFor}
+        onRetryBuildStatus={() => {
+          sessionEnvironment.retryBuildStatus();
+        }}
+        onChoose={environmentId => {
+          sessionEnvironment.chooseEnvironment(environmentId);
+        }}
+      />
       <SaveDraftAsTodoSheet
         visible={saveAsTodoLeave !== null}
         organizationId={organizationId ?? null}

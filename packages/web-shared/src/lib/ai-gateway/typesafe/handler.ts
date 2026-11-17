@@ -1,29 +1,41 @@
-import { randomUUID } from 'crypto';
 import { after, NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
-import { canSpendPaidUsage } from '@kilocode/worker-utils/account-access';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
-import { resolveOrganizationMemberModelDecision } from '@kilocode/web-shared/lib/organizations/effective-model-access.server';
+import { resolveOrganizationMemberModelDecision } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 import {
-  gatewayRateLimitKey,
-  isGatewayAccountRateLimited,
-} from '@kilocode/web-shared/lib/ai-gateway/gateway-account-rate-limit';
-import {
-  getOrganizationProviderPrivacy,
-  creditsBlockedResponse,
-  extractFraudAndProjectHeaders,
   extractHeaderAndLimitLength,
-  modelNotAllowedResponse,
+  makeErrorReadable,
   wrapInSafeNextResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+import {
+  freeModelRateLimitRejection,
+  gatewayAccountRateLimitRejection,
+  gatewayUsageContextBase,
+  organizationGatewayPolicy,
+  organizationProviderPreferences,
+  paidUsageRejection,
+  resolveGatewayCaller,
+} from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
-import { ATTRIBUTION_HEADERS } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/attribution-headers';
 import { generateProviderSpecificHash } from '@kilocode/web-shared/lib/ai-gateway/providerHash';
-import { logMicrodollarUsageAndReportToBouncer } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
-import { isFreeModelExcludingCustomLlms } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
+import {
+  logMicrodollarUsageAndReportToBouncer,
+  mapToUsageStats,
+} from '@kilocode/web-shared/lib/ai-gateway/processUsage';
+import type {
+  MicrodollarUsageContext,
+  MicrodollarUsageStats,
+} from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
+import { parseUsageWithRecovery } from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
+import {
+  fetchGeneration,
+  fetchUpstream,
+  UPSTREAM_DURATION_BUDGET_MS,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
+import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { emitGatewayApiMetrics } from '@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server';
 import {
@@ -35,7 +47,6 @@ import { toMicrodollars } from '@kilocode/web-shared/lib/microdollars';
 import { errorExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 import { getEffectiveProviderPrivacy } from '../provider-privacy';
-import { withoutVirtualProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/virtual-models';
 import { getProviderSlugsForModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
 import {
   getOpenRouterModelsMetadataFromDatabase,
@@ -43,16 +54,23 @@ import {
   resolveOpenRouterModelAlias,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { systemOneRequestCostBound } from '@kilocode/web-shared/lib/ai-gateway/request-cost-limit';
+import { applyUsagePricing } from '@kilocode/web-shared/lib/ai-gateway/usage-cost';
+import {
+  responseUsageContext,
+  rewriteBilledUsageEndpointBody,
+} from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.usageEndpoints';
 import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
-import { bouncerAccountId, normalizeJa4 } from '@kilocode/web-shared/lib/bouncer/client';
+import { signedInBouncerRequest } from '@kilocode/web-shared/lib/bouncer/request';
 import {
   bareIpLiteral,
   bouncerDecideTier,
-  bouncerRejectionResponse,
-  payerSharingIp,
   rawClientIp,
-  startBouncerDecide,
 } from '@kilocode/web-shared/lib/bouncer/inference';
+
+const generationIdSchema = z.object({ id: z.string().min(1) });
+
+/** A body the gateway could not use may still name the model the provider billed. */
+const providerModelSchema = z.object({ model: z.string().trim().min(1) });
 
 function errorResponse(message: string, error_type: ProxyErrorType, status: number) {
   return NextResponse.json({ message, error_type }, { status });
@@ -72,15 +90,14 @@ export async function handleSystemOneRequest(request: NextRequest) {
   const startedAt = performance.now();
   const startedAtMs = Date.now();
   const ipAddress = rawClientIp(request);
-  if (await isGatewayAccountRateLimited(request, gatewayRateLimitKey(request.headers, ipAddress))) {
-    return errorResponse('Rate limit exceeded', 'rate_limit_exceeded', 429);
-  }
-
-  const { user, authFailedResponse, organizationId, botId, tokenSource } = await getUserFromAuth({
-    adminOnly: false,
-    expectedAudience: KILO_GATEWAY_AUDIENCE,
-  });
-  if (authFailedResponse) return authFailedResponse;
+  const accountRateLimited = await gatewayAccountRateLimitRejection(request, ipAddress);
+  if (accountRateLimited) return accountRateLimited;
+  const caller = resolveGatewayCaller(
+    await getUserFromAuth({ adminOnly: false, expectedAudience: KILO_GATEWAY_AUDIENCE }),
+    { allowAnonymous: false, passThroughAuthFailure: true }
+  );
+  if (caller.kind === 'rejected') return caller.response;
+  const { user, organizationId } = caller;
 
   let body: unknown;
   try {
@@ -93,7 +110,7 @@ export async function handleSystemOneRequest(request: NextRequest) {
     return errorResponse(z.prettifyError(parsed.error), 'invalid_request', 400);
   }
   const { model: requestedModel } = parsed.data;
-  const isFree = isFreeModelExcludingCustomLlms(requestedModel);
+  const isFree = isFreeModel(requestedModel);
   if (!(await isSystemOneModel(requestedModel))) {
     return errorResponse(
       `The requested model '${requestedModel}' is not a System One model`,
@@ -101,13 +118,31 @@ export async function handleSystemOneRequest(request: NextRequest) {
       404
     );
   }
+  const feature = validateFeatureHeader(request.headers.get(FEATURE_HEADER) || '');
+  if (isFree) {
+    const rateLimited = await freeModelRateLimitRejection({
+      request,
+      caller,
+      model: requestedModel,
+      feature,
+    });
+    if (rateLimited) return rateLimited;
+  }
   const resolvedModel = await resolveOpenRouterModelAlias(requestedModel);
 
-  const { balance, settings, plan, balanceLimitedByUserAllowance, payer } =
-    await getBalanceAndOrgSettings(organizationId, user, readDb, 'usage');
-  if (!canSpendPaidUsage(balance)) {
-    return creditsBlockedResponse({ user, balance, organizationId, balanceLimitedByUserAllowance });
-  }
+  // Unlike `readGatewayBalance`, System One funds free models from usage and
+  // blocks them at a zero balance too.
+  const account = await getBalanceAndOrgSettings(organizationId, user, readDb, 'usage');
+  const { balance, settings, plan, payer } = account;
+  // System One is served by OpenRouter only, which no data region pins.
+  const gatewayPolicy = await organizationGatewayPolicy({
+    organizationId,
+    settings,
+    provider: OPENROUTER,
+  });
+  if (gatewayPolicy.kind === 'rejected') return gatewayPolicy.response;
+  const creditsBlocked = paidUsageRejection({ user, organizationId, account, exempt: false });
+  if (creditsBlocked) return await creditsBlocked();
 
   // Admit the request when the balance covers the cost bound: the schema bounds the bytes it can
   // carry, and the bound prices those bytes plus the answer generation at the model's current
@@ -135,55 +170,48 @@ export async function handleSystemOneRequest(request: NextRequest) {
     );
   }
 
-  const providerConfig = getOrganizationProviderPrivacy(settings);
-  const effectivePrivacy = getEffectiveProviderPrivacy(
-    parsed.data.provider,
-    settings?.data_collection
-  );
-  let providerPolicy =
-    Object.keys(effectivePrivacy).length > 0
-      ? { ...providerConfig, ...effectivePrivacy }
-      : providerConfig;
-  if (organizationId) {
-    const { decision } = await resolveOrganizationMemberModelDecision({
-      organizationId,
-      kiloUserId: user.id,
-      modelId: resolvedModel,
-      providerLookup: getProviderSlugsForModel,
-      fromDb: readDb,
-    });
-    if (!decision.allowed) return modelNotAllowedResponse();
-    if (decision.eligibleProviderRoutes) {
-      const only = withoutVirtualProvider([...decision.eligibleProviderRoutes]);
-      if (only.length === 0) return modelNotAllowedResponse();
-      providerPolicy = { ...providerPolicy, only };
-    }
-  }
+  const organizationDecision = organizationId
+    ? (
+        await resolveOrganizationMemberModelDecision({
+          organizationId,
+          kiloUserId: user.id,
+          modelId: resolvedModel,
+          providerLookup: getProviderSlugsForModel,
+          fromDb: readDb,
+        })
+      ).decision
+    : undefined;
+  const preferences = organizationProviderPreferences({
+    decision: organizationDecision,
+    settings,
+    requestProvider: parsed.data.provider,
+  });
+  if (preferences.kind === 'rejected') return preferences.response;
+  const requestPrivacy = getEffectiveProviderPrivacy(parsed.data.provider);
+  const providerPolicy =
+    preferences.provider ?? (Object.keys(requestPrivacy).length > 0 ? requestPrivacy : undefined);
 
-  const feature = validateFeatureHeader(request.headers.get(FEATURE_HEADER) || '');
-  const { fraudHeaders, projectId, xKiloCodeVersion } = extractFraudAndProjectHeaders(request);
+  const usageBase = gatewayUsageContextBase(request, caller, { requestStartedAt: startedAt });
 
   // Resolve bouncer's identity once for this request. System One is always signed
   // in, so its usage row uses a payer-safe IP that drops shared Kilo infrastructure.
-  const bouncerIp = bareIpLiteral(ipAddress);
-  const bouncerRequestId = randomUUID();
+  const bouncer = signedInBouncerRequest({
+    ip: bareIpLiteral(ipAddress),
+    ja4Digest: usageBase.context.fraudHeaders.http_x_vercel_ja4_digest,
+    userId: user.id,
+    organizationId,
+    feature,
+  });
 
   // The one decide for this request, awaited just before the upstream call within its 500 ms
   // budget. Only an enforced verdict rejects; every other outcome sends the request.
-  const bouncerVerdictPromise = startBouncerDecide({
-    requestId: bouncerRequestId,
-    ip: bouncerIp,
-    ja4: normalizeJa4(fraudHeaders.http_x_vercel_ja4_digest),
-    account: {
-      accountId: bouncerAccountId(user.id, organizationId),
-      userId: user.id,
-      tier: bouncerDecideTier(organizationId, plan, balance),
-      payer,
-    },
+  const bouncerVerdictPromise = bouncer.decide({
+    tier: bouncerDecideTier(organizationId, plan, balance),
+    payer,
   });
 
   const kiloUserId = user.id;
-  const mode = extractHeaderAndLimitLength(request, 'x-kilocode-mode');
+  const { mode } = usageBase.context;
   function emitMetrics(statusCode: number, ttfbMs: number, inferenceProvider?: string | null) {
     emitGatewayApiMetrics({
       kiloUserId,
@@ -192,7 +220,7 @@ export async function handleSystemOneRequest(request: NextRequest) {
       isStreaming: false,
       userByok: false,
       mode: mode || undefined,
-      provider: OPENROUTER.id,
+      provider: OPENROUTER.type,
       inferenceProvider: inferenceProvider || undefined,
       requestedModel,
       resolvedModel: normalizeModelId(requestedModel),
@@ -205,120 +233,263 @@ export async function handleSystemOneRequest(request: NextRequest) {
   }
 
   const bouncerVerdict = await bouncerVerdictPromise;
-  const bouncerRejection = bouncerRejectionResponse(bouncerVerdict, bouncerRequestId);
+  const bouncerUsage = await bouncer.usage(
+    {
+      occurredAt: new Date(startedAtMs),
+      clientAttributed: usageBase.clientAttributed,
+      requestedLogprobs: false,
+      samples: null,
+      // System One input is a typed classification payload, not a conversation,
+      // so there is no prompt text to hash (and no raw state leaves the gateway).
+      promptSimHash: null,
+    },
+    payer
+  );
+  const bouncerRejection = bouncer.apply(bouncerVerdict, bouncerUsage);
   if (bouncerRejection) return bouncerRejection;
 
-  let response: Response;
-  let responseBody: unknown;
-  let ttfbMs: number;
-  try {
-    response = await fetch(`${OPENROUTER.apiUrl}/systemone`, {
-      method: 'POST',
-      headers: {
-        ...ATTRIBUTION_HEADERS,
-        Authorization: `Bearer ${OPENROUTER.apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        ...parsed.data,
-        provider: providerPolicy,
-        user: generateProviderSpecificHash(user.id, OPENROUTER),
-      }),
-      signal: AbortSignal.any([request.signal, AbortSignal.timeout(10 * 60 * 1000)]),
+  const usageContextOf = (statusCode: number, ttfb: number | null): MicrodollarUsageContext => ({
+    ...usageBase.context,
+    api_kind: 'systemone',
+    provider: 'openrouter',
+    requested_model: requestedModel,
+    is_free: isFree,
+    promptInfo: { system_prompt_prefix: '', system_prompt_length: 0, user_prompt_prefix: '' },
+    isStreaming: false,
+    status_code: statusCode,
+    user_byok: false,
+    has_tools: false,
+    feature,
+    ttfb_ms: ttfb,
+    bouncer: { ...bouncerUsage },
+  });
+
+  /**
+   * A request that reached the provider but whose cost the gateway cannot read
+   * still owes a ledger row and a bouncer event, so its spend stays visible. The
+   * row carries no debit: the gateway never charges a cost it did not observe.
+   */
+  const zeroCostUsageStats = ({
+    messageId,
+    model = resolvedModel,
+    statusCode,
+    cancelled,
+    ttfb,
+  }: {
+    messageId: string | null;
+    /** The provider's own model id, when the response body named one. */
+    model?: string;
+    statusCode: number;
+    cancelled: boolean;
+    ttfb: number | null;
+  }): MicrodollarUsageStats => ({
+    messageId,
+    model,
+    responseContent: '',
+    hasError: true,
+    inference_provider: null,
+    upstream_id: null,
+    finish_reason: null,
+    latency: ttfb,
+    moderation_latency: null,
+    generation_time: null,
+    streamed: false,
+    cancelled,
+    status_code: statusCode,
+    cost_mUsd: 0,
+    market_cost: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheWriteTokens: 0,
+    cacheHitTokens: 0,
+    is_byok: false,
+  });
+
+  const deferZeroCostUsage = (
+    messageId: string | null,
+    statusCode: number,
+    ttfb: number | null,
+    model?: string
+  ) => {
+    const stats = zeroCostUsageStats({
+      messageId,
+      model,
+      statusCode,
+      cancelled: request.signal.aborted,
+      ttfb,
     });
-    ttfbMs = Math.max(0, Math.round(performance.now() - startedAt));
-    if (response.status === 402) {
-      await response.body?.cancel();
-      emitMetrics(response.status, ttfbMs);
-      errorExceptInTest('OpenRouter System One balance exhausted');
-      return errorResponse('Service temporarily unavailable', 'upstream_error', 503);
+    const context = usageContextOf(statusCode, ttfb);
+    after(async () => {
+      await logMicrodollarUsageAndReportToBouncer(stats, context);
+    });
+  };
+
+  /**
+   * The provider answered, so it may already have billed the generation, but the
+   * body did not carry a usable cost. Reconcile it through the generation
+   * endpoint the rest of the gateway uses for the same purpose.
+   */
+  const deferReconciledUsage = (stats: MicrodollarUsageStats, context: MicrodollarUsageContext) => {
+    after(async () => {
+      const generation = stats.messageId
+        ? await fetchGeneration(stats.messageId, OPENROUTER)
+        : undefined;
+      if (!generation) {
+        await logMicrodollarUsageAndReportToBouncer(stats, context);
+        return;
+      }
+      const reconciled = mapToUsageStats(generation, '', user.id, OPENROUTER.type);
+      const reconciledStats: MicrodollarUsageStats = {
+        ...reconciled,
+        messageId: reconciled.messageId ?? stats.messageId,
+        model: reconciled.model ?? stats.model,
+        hasError: true,
+        status_code: stats.status_code,
+        cancelled: stats.cancelled,
+        // The generation lookup carries no latency, so the gateway's own
+        // measurement is the one this row reports, as it does for the other rows.
+        latency: stats.latency,
+        market_cost: reconciled.cost_mUsd,
+      };
+      // Same pricing the answered path applies: the provider cost stays on the row as
+      // `market_cost`, custom pricing bills the generation's tokens, and a free model charges nothing.
+      applyUsagePricing(reconciledStats, context, customPricingConfig);
+      await logMicrodollarUsageAndReportToBouncer(reconciledStats, context);
+    });
+  };
+
+  /**
+   * A failed upstream call still owes its attempt row. The row reports the first-byte time the
+   * gateway measured, which is absent only when no response ever arrived.
+   */
+  const upstreamFailureResponse = (
+    timedOut: boolean,
+    measuredTtfbMs: number | null,
+    recordUsage = true
+  ) => {
+    if (recordUsage) {
+      deferZeroCostUsage(null, timedOut ? 504 : 502, measuredTtfbMs);
     }
-    if (!response.ok) {
-      emitMetrics(response.status, ttfbMs);
-      return wrapInSafeNextResponse(response);
+    if (request.signal.aborted) {
+      return errorResponse(
+        'The client disconnected before the response was sent, so the request was cancelled.',
+        'client_disconnect',
+        499
+      );
     }
-    responseBody = await response.json();
-  } catch (error) {
-    errorExceptInTest('OpenRouter System One request failed', error);
     return errorResponse('Upstream request failed', 'upstream_error', 502);
+  };
+
+  // Nothing has reached the provider yet, so this request owes no usage row.
+  if (request.signal.aborted) {
+    return errorResponse(
+      'The client disconnected before the response was sent, so the request was cancelled.',
+      'client_disconnect',
+      499
+    );
   }
 
-  const result = systemOneResponseSchema.safeParse(responseBody);
-  emitMetrics(response.status, ttfbMs, result.success ? result.data.provider : undefined);
-  if (!result.success) {
-    errorExceptInTest('Invalid OpenRouter System One response or missing usage');
+  const upstream = await fetchUpstream({
+    provider: OPENROUTER,
+    path: '/systemone',
+    method: 'POST',
+    body: {
+      ...parsed.data,
+      provider: providerPolicy,
+      user: generateProviderSpecificHash(user.id, OPENROUTER),
+    },
+    // No `signal`: the provider's outcome decides what this request costs, and a
+    // client that leaves does not undo a generation the provider already started.
+    // Only the duration bound stops the call, so a disconnect still reaches the
+    // usage record below instead of discarding it.
+    vercelRequestId: extractHeaderAndLimitLength(request, 'x-vercel-id'),
+    // The route's maxDuration matches chat's, and so does the usage work after the response.
+    durationBudgetMs: UPSTREAM_DURATION_BUDGET_MS,
+  });
+  if (upstream.type === 'error') {
+    // The URL policy refused the call before the provider generated anything.
+    if (!upstream.fetchFailure) return upstream.response;
+    // No response arrived, so this request has no first byte to report.
+    return upstreamFailureResponse(upstream.fetchFailure.timedOut, null);
+  }
+  const { response } = upstream;
+  const ttfbMs = Math.max(0, Math.round(performance.now() - startedAt));
+
+  if (!response.ok) {
+    if (response.status === 402) {
+      await response.body?.cancel();
+      errorExceptInTest('OpenRouter System One balance exhausted');
+    }
+    emitMetrics(response.status, ttfbMs);
+    // The row reports the provider's own answer, so it agrees with the metrics
+    // and with the ledger of every other upstream error response.
+    deferZeroCostUsage(null, response.status, ttfbMs);
+    if (response.status === 402) {
+      return errorResponse('Service temporarily unavailable', 'upstream_error', 503);
+    }
+    const readableError = await makeErrorReadable({
+      provider: OPENROUTER.type,
+      requestedModel,
+      request: null,
+      response,
+      userByokProviderIds: null,
+    });
+    return readableError ?? wrapInSafeNextResponse(response);
+  }
+
+  let responseBody: unknown;
+  let bodyRead = false;
+  let answer: z.infer<typeof systemOneResponseSchema> | undefined;
+  const context = usageContextOf(response.status, ttfbMs);
+  const stats = await parseUsageWithRecovery(response, context, async () => {
+    responseBody = await response.json();
+    bodyRead = true;
+    answer = systemOneResponseSchema.parse(responseBody);
+    const { id, model, provider, usage } = answer;
+    return {
+      ...zeroCostUsageStats({
+        messageId: id,
+        model,
+        statusCode: response.status,
+        cancelled: request.signal.aborted,
+        ttfb: ttfbMs,
+      }),
+      hasError: false,
+      inference_provider: provider ?? null,
+      inputTokens: usage.input_tokens,
+      outputTokens: usage.output_tokens,
+    };
+  });
+  emitMetrics(response.status, ttfbMs, stats.inference_provider);
+  if (stats.hasError || !answer) {
+    const reportedModel = providerModelSchema.safeParse(responseBody);
+    const generationId = generationIdSchema.safeParse(responseBody);
+    deferReconciledUsage(
+      {
+        ...stats,
+        messageId: generationId.success ? generationId.data.id : stats.messageId,
+        model: reportedModel.success ? reportedModel.data.model : resolvedModel,
+        latency: ttfbMs,
+        streamed: false,
+        cancelled: request.signal.aborted,
+        market_cost: 0,
+        is_byok: false,
+      },
+      context
+    );
+    if (!bodyRead) return upstreamFailureResponse(false, ttfbMs, false);
     return errorResponse('Invalid upstream response', 'upstream_error', 502);
   }
 
-  const { id, model, provider, usage } = result.data;
-  const cost = toMicrodollars(usage.cost);
+  const cost = toMicrodollars(answer.usage.cost);
+  stats.cost_mUsd = cost;
+  stats.market_cost = cost;
+  // Keeps the provider cost as `market_cost`, then applies custom pricing and zeroes a free model.
+  applyUsagePricing(stats, context, customPricingConfig);
   after(async () => {
-    await logMicrodollarUsageAndReportToBouncer(
-      {
-        messageId: id,
-        model,
-        responseContent: '',
-        hasError: false,
-        inference_provider: provider ?? null,
-        upstream_id: null,
-        finish_reason: null,
-        latency: ttfbMs,
-        moderation_latency: null,
-        generation_time: null,
-        streamed: false,
-        cancelled: false,
-        status_code: response.status,
-        cost_mUsd: isFree ? 0 : cost,
-        market_cost: cost,
-        inputTokens: usage.input_tokens,
-        outputTokens: usage.output_tokens,
-        cacheWriteTokens: 0,
-        cacheHitTokens: 0,
-        is_byok: false,
-      },
-      {
-        api_kind: 'systemone',
-        kiloUserId: user.id,
-        provider: 'openrouter',
-        requested_model: requestedModel,
-        is_free: isFree,
-        promptInfo: { system_prompt_prefix: '', system_prompt_length: 0, user_prompt_prefix: '' },
-        max_tokens: null,
-        has_middle_out_transform: null,
-        reasoning_setting: null,
-        fraudHeaders,
-        isStreaming: false,
-        organizationId,
-        prior_microdollar_usage: user.microdollars_used,
-        posthog_distinct_id: user.google_user_email,
-        project_id: projectId,
-        status_code: response.status,
-        editor_name: extractHeaderAndLimitLength(request, 'x-kilocode-editorname'),
-        machine_id: extractHeaderAndLimitLength(request, 'x-kilocode-machineid'),
-        user_byok: false,
-        has_tools: false,
-        botId,
-        tokenSource,
-        feature,
-        session_id: extractHeaderAndLimitLength(request, 'X-KiloCode-TaskId'),
-        mode: extractHeaderAndLimitLength(request, 'x-kilocode-mode'),
-        auto_model: null,
-        ttfb_ms: ttfbMs,
-        bouncer: {
-          requestId: bouncerRequestId,
-          occurredAt: new Date(startedAtMs),
-          accountId: bouncerAccountId(user.id, organizationId),
-          clientIp: payerSharingIp(bouncerIp, feature),
-          clientAttributed: feature !== null || Boolean(xKiloCodeVersion),
-          requestedLogprobs: false,
-          samples: null,
-          // System One input is a typed classification payload, not a conversation,
-          // so there is no prompt text to hash (and no raw state leaves the gateway).
-          promptSimHash: null,
-          spendWatch: bouncerVerdict?.spendWatch === true,
-        },
-      }
-    );
+    await logMicrodollarUsageAndReportToBouncer(stats, context);
   });
-  return NextResponse.json(responseBody);
+  // The caller gets the model id it asked for and the cost the ledger row bills, as on chat.
+  rewriteBilledUsageEndpointBody(answer, stats, responseUsageContext(context, customPricingConfig));
+  return NextResponse.json(answer);
 }

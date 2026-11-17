@@ -9,21 +9,8 @@
       "lowBalance": "សមតុល្យរបស់អ្នកត្រូវការការយកចិត្តទុកដាក់",
       "spendAlert": "ការចំណាយរបស់អ្នកត្រូវការការយកចិត្តទុកដាក់",
       "securityFinding": "ការរកឃើញសុវត្ថិភាពត្រូវការការយកចិត្តទុកដាក់",
+      "securityUpdate": "ការត្រួតពិនិត្យសុវត្ថិភាពមានការធ្វើបច្ចុប្បន្នភាព",
       "activeAgentsGlanceable": "ភ្នាក់ងារសកម្មមានការធ្វើបច្ចុប្បន្នភាព"
-    }
-  },
-  "cloudAgentSession": {
-    "completed": {
-      "title": "{{sessionTitle}}",
-      "body": "បានបញ្ចប់ភារកិច្ច"
-    },
-    "failed": {
-      "title": "{{sessionTitle}}",
-      "body": "បានបរាជ័យ: {{detail}}"
-    },
-    "interrupted": {
-      "title": "{{sessionTitle}}",
-      "body": "ត្រូវបានរំខាន: {{detail}}"
     }
   },
   "agentSession": {
@@ -47,21 +34,21 @@
       "title": "ការជូនដំណឹងការចំណាយ",
       "body": "ការចំណាយរបស់ {{scopeName}} បានលើស ${{amountUsd}}"
     },
-    "securityFindingNew": {
-      "title": "ការរកឃើញសុវត្ថិភាពថ្មី ({{severity}})",
+    "securityFinding": {
       "body": "{{findingTitle}} នៅក្នុង {{repoFullName}}"
+    },
+    "securityFindingNew": {
+      "title": "ការរកឃើញសុវត្ថិភាពថ្មី ({{severity}})"
     },
     "securityFindingSlaWarning": {
-      "title": "ការព្រមាន SLA",
-      "body": "{{findingTitle}} នៅក្នុង {{repoFullName}}"
+      "title": "ការព្រមាន SLA"
     },
     "securityFindingSlaBreach": {
-      "title": "ការរំលោភ SLA",
-      "body": "{{findingTitle}} នៅក្នុង {{repoFullName}}"
+      "title": "ការរំលោភ SLA"
     },
     "securityLifecycle": {
       "title": "Kilo",
-      "body": "ការរកឃើញសុវត្ថិភាពត្រូវការការយកចិត្តទុកដាក់"
+      "body": "ការត្រួតពិនិត្យសុវត្ថិភាពមានការធ្វើបច្ចុប្បន្នភាព"
     }
   },
   "instanceLifecycle": {

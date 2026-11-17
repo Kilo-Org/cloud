@@ -33,20 +33,13 @@ import { computeEngineIdentity } from './run';
 const CONFIG: BenchmarkConfig = {
   router: 'efficient',
   accuracyNoiseBand: 0.05,
-  frontierMinAccuracyDelta: 0,
   classifierModels: ['typesafe/jev-1.13'],
   deciderModels: [{ id: 'vendor/platform' }],
   minAccuracy: 0.7,
-  switchCostFactor: 3,
-  bestAccuracySwitchThreshold: 0.05,
   productionTokenProfile: null,
   switchHorizonTurns: null,
-  lowConfidenceThreshold: null,
   benchmarkUserId: null,
   benchmarkOrgId: null,
-  classifierRepetitions: 1,
-  deciderRepetitions: 2,
-  classifierMaxP95LatencyMs: 1000,
   updatedAt: null,
   updatedBy: null,
 };
@@ -108,6 +101,7 @@ describe('client eval (real SQLite)', () => {
   let sqlite: DatabaseSync;
   let db: D1Database;
   let judge: Mock<DeciderJudge>;
+  let createJudge: Mock<ClientEvalDeps['createJudge']>;
   let writeUsage: Mock<ClientEvalDeps['writeUsage']>;
   let deps: ClientEvalDeps;
 
@@ -116,38 +110,39 @@ describe('client eval (real SQLite)', () => {
     applyBenchmarkMigrations(sqlite);
     db = sqliteD1(sqlite);
     judge = vi.fn<DeciderJudge>(async () => ({ probability: 0.75, costUsd: 0.0021 }));
+    createJudge = vi.fn<ClientEvalDeps['createJudge']>(async () => judge);
     writeUsage = vi.fn<ClientEvalDeps['writeUsage']>(async usage => ({
       kind: 'recorded',
       result: { usageId: usage.core.id } as never,
     }));
     deps = {
       source: { catalogEnv: { KILO_WEB_API_BASE_URL: 'https://app.test' } },
-      createJudge: async () => judge,
+      createJudge,
       writeUsage,
       now: () => new Date('2026-10-16T12:00:00.000Z'),
     };
   });
 
-  it('plans every variant, case and repetition until uploaded, then only what is missing', async () => {
+  it('plans every variant and case once, then only what is missing', async () => {
+    const otherCase = DECIDER_CASES.find(benchCase => benchCase.id !== exactCase.id);
+    if (!otherCase) throw new Error('dataset needs a second case');
     const fresh = await planClientEval(db, CONFIG, context, deps.source);
     expect(fresh).toMatchObject({
       baseRouter: 'efficient',
       engineIdentity: ENGINE,
-      repetitions: 2,
+      repetitions: 1,
     });
-    expect(fresh.items).toHaveLength(2 * 2 * DECIDER_CASES.length);
+    expect(fresh.items).toHaveLength(2 * DECIDER_CASES.length);
 
     await gradeClientEvalResult(db, CONFIG, upload(), deps);
-    await gradeClientEvalResult(db, CONFIG, upload({ rep: 1 }), deps);
     await gradeClientEvalResult(db, CONFIG, upload({ variant: 'high' }), deps);
 
     const resumed = await planClientEval(db, CONFIG, context, deps.source);
-    expect(resumed.items).toHaveLength(fresh.items.length - 3);
+    expect(resumed.items).toHaveLength(fresh.items.length - 2);
     const planned = new Set(resumed.items.map(i => JSON.stringify([i.variant, i.caseId, i.rep])));
     expect(planned.has(JSON.stringify(['low', exactCase.id, 0]))).toBe(false);
-    expect(planned.has(JSON.stringify(['low', exactCase.id, 1]))).toBe(false);
     expect(planned.has(JSON.stringify(['high', exactCase.id, 0]))).toBe(false);
-    expect(planned.has(JSON.stringify(['high', exactCase.id, 1]))).toBe(true);
+    expect(planned.has(JSON.stringify(['low', otherCase.id, 0]))).toBe(true);
     expect(resumed.staleEntries).toEqual([]);
   });
 
@@ -191,7 +186,7 @@ describe('client eval (real SQLite)', () => {
     sqlite.exec(`UPDATE client_profiles SET engine_identity = 'efficient:v0:old'`);
 
     const plan = await planClientEval(db, CONFIG, context, deps.source);
-    expect(plan.items).toHaveLength(2 * 2 * DECIDER_CASES.length);
+    expect(plan.items).toHaveLength(2 * DECIDER_CASES.length);
     expect(plan.staleEntries).toEqual([
       { entry: { kind: 'client', provider: 'ollama', model: 'qwen3:32b' }, variant: 'low' },
     ]);
@@ -200,16 +195,29 @@ describe('client eval (real SQLite)', () => {
   it('keeps client measurements scoped to their owner', async () => {
     await gradeClientEvalResult(db, CONFIG, upload(), deps);
     const other = await planClientEval(db, CONFIG, { ...context, ownerId: 'org-2' }, deps.source);
-    expect(other.items).toHaveLength(2 * 2 * DECIDER_CASES.length);
+    expect(other.items).toHaveLength(2 * DECIDER_CASES.length);
   });
 
   it('grades mechanically, rolls up the profile, and returns the stored score on retry', async () => {
+    const siblingCase = DECIDER_CASES.find(
+      benchCase =>
+        benchCase.id !== exactCase.id &&
+        benchCase.taskType === exactCase.taskType &&
+        benchCase.subtaskType === exactCase.subtaskType &&
+        benchCase.check.kind === 'exact'
+    );
+    if (!siblingCase) throw new Error('dataset needs a sibling exact case on the same route');
     expect(await gradeClientEvalResult(db, CONFIG, upload(), deps)).toEqual({ score: 1 });
     expect(
       await gradeClientEvalResult(
         db,
         CONFIG,
-        upload({ rep: 1, output: 'wrong answer', durationMs: 3000, costUsd: 0.002 }),
+        upload({
+          caseId: siblingCase.id,
+          output: 'wrong answer',
+          durationMs: 3000,
+          costUsd: 0.002,
+        }),
         deps
       )
     ).toEqual({ score: 0 });
@@ -224,7 +232,7 @@ describe('client eval (real SQLite)', () => {
       accuracy: 0.5,
       avg_cost_usd: 0.001,
       engine_identity: ENGINE,
-      repetitions: 2,
+      repetitions: 1,
     });
     expect(profile?.route_summaries).toEqual([
       expect.objectContaining({
@@ -266,6 +274,103 @@ describe('client eval (real SQLite)', () => {
       cost: 2100,
     });
     expect(usage.metadata.user_prompt_prefix).toBeNull();
+  });
+
+  it('grades a judged case once when parallel uploads race for it', async () => {
+    const judgedUpload = upload({ caseId: judgedCase.id });
+    const grading = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<void>();
+    judge.mockImplementationOnce(async () => {
+      grading.resolve();
+      await held.promise;
+      return { probability: 0.75, costUsd: 0.0021 };
+    });
+
+    const winner = gradeClientEvalResult(db, CONFIG, judgedUpload, deps);
+    await grading.promise;
+    await expect(gradeClientEvalResult(db, CONFIG, judgedUpload, deps)).rejects.toMatchObject({
+      code: 'internal_error',
+    });
+    expect(createJudge).toHaveBeenCalledOnce();
+    expect(judge).toHaveBeenCalledOnce();
+
+    held.resolve();
+    await expect(winner).resolves.toEqual({ score: 0.75 });
+    expect(writeUsage).toHaveBeenCalledOnce();
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM client_case_results').get()).toEqual({ n: 1 });
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM client_case_grading_claims').get()).toEqual({
+      n: 0,
+    });
+
+    await expect(gradeClientEvalResult(db, CONFIG, judgedUpload, deps)).resolves.toEqual({
+      score: 0.75,
+    });
+    expect(judge).toHaveBeenCalledOnce();
+    expect(writeUsage).toHaveBeenCalledOnce();
+  });
+
+  it('lets a retry grade a judged case again after its grading fails', async () => {
+    const judgedUpload = upload({ caseId: judgedCase.id });
+    judge.mockRejectedValueOnce(new Error('judge down'));
+    await expect(gradeClientEvalResult(db, CONFIG, judgedUpload, deps)).rejects.toMatchObject({
+      code: 'internal_error',
+    });
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM client_case_grading_claims').get()).toEqual({
+      n: 0,
+    });
+
+    await expect(gradeClientEvalResult(db, CONFIG, judgedUpload, deps)).resolves.toEqual({
+      score: 0.75,
+    });
+    expect(judge).toHaveBeenCalledTimes(2);
+    expect(writeUsage).toHaveBeenCalledOnce();
+  });
+
+  it('takes over a grading claim whose holder stopped responding', async () => {
+    await gradeClientEvalResult(db, CONFIG, upload(), deps);
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM client_case_grading_claims').get()).toEqual({
+      n: 0,
+    });
+    const [profile] = await listOwnerClientProfiles(db, context, 'efficient');
+    if (!profile) throw new Error('profile missing');
+    sqlite
+      .prepare(`INSERT INTO client_case_grading_claims
+        (profile_id, case_id, rep, token, lease_until, created_at)
+        VALUES (?, ?, 0, 'abandoned', ?, '2026-10-16T11:59:00.000Z')`)
+      .run(profile.id, judgedCase.id, Date.parse('2026-10-16T12:00:00.000Z') - 1);
+
+    await expect(
+      gradeClientEvalResult(db, CONFIG, upload({ caseId: judgedCase.id }), deps)
+    ).resolves.toEqual({ score: 0.75 });
+    expect(judge).toHaveBeenCalledOnce();
+    expect(sqlite.prepare('SELECT COUNT(*) AS n FROM client_case_grading_claims').get()).toEqual({
+      n: 0,
+    });
+  });
+
+  it('keeps a graded case when releasing its claim fails', async () => {
+    const failingRelease = new Proxy(db, {
+      get(target, property) {
+        if (property === 'prepare') {
+          return (query: string) => {
+            if (/^delete from "client_case_grading_claims"/i.test(query)) {
+              throw new Error('delete failed');
+            }
+            return target.prepare(query);
+          };
+        }
+        const value = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    await expect(
+      gradeClientEvalResult(failingRelease, CONFIG, upload({ caseId: judgedCase.id }), deps)
+    ).resolves.toEqual({ score: 0.75 });
+    expect(writeUsage).toHaveBeenCalledOnce();
+    expect(warn).toHaveBeenCalledOnce();
+    warn.mockRestore();
   });
 
   it('stores nothing when grader usage cannot be recorded', async () => {
@@ -418,7 +523,7 @@ describe('client eval (real SQLite)', () => {
         return typeof value === 'function' ? value.bind(target) : value;
       },
     });
-    const planned = 2 * 2 * DECIDER_CASES.length;
+    const planned = 2 * DECIDER_CASES.length;
 
     await refreshClientProfileRollup(racing, profile, planned, '2099-01-02T00:00:00.000Z');
     expect(raced).toBe(true);

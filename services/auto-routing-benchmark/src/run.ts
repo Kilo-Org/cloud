@@ -19,6 +19,7 @@ import {
   taxonomyRouteKey,
 } from '@kilocode/auto-routing-contracts';
 import { formatError } from '@kilocode/worker-utils';
+import { chunkArray } from '@kilocode/worker-utils/chunk-array';
 import * as z from 'zod';
 import { getBenchmarkConfig } from './config';
 import { CLASSIFIER_CASES } from './datasets/classifier-cases';
@@ -93,9 +94,12 @@ import {
   type AttemptUsage,
   DECIDER_CLI_TIMEOUT_MS,
   destroyDeciderCliContainer,
+  hasThrottleDiagnostic,
   isRetryableContainerAvailabilityError,
   isExactModelUnavailableResult,
   isCatalogLoadFailureResult,
+  isKilledBeforeEventsResult,
+  isUnbilledTransientProviderResult,
   isUnsupportedModelResult,
   parseContainerRunResponse,
   runDeciderCaseViaCli,
@@ -104,7 +108,7 @@ import {
 import { variantFromStorage, variantToStorage } from './reasoning-effort';
 import {
   catalogCandidatePrices,
-  catalogSupportsBenchmarkPair,
+  benchmarkPairUnavailableReason,
   fetchBenchmarkModelCatalog,
 } from './platform-models';
 import { pickClassifierWinner } from './winner';
@@ -124,6 +128,7 @@ import {
   getPaidCasePromptRevision,
   cooldownProviders,
   deferChunk,
+  deferThrottledChunk,
   failChunk,
   failScheduledEntry,
   finishChunk,
@@ -140,6 +145,7 @@ import {
   schedulerBackoffSeconds,
   startChunk,
   SCHEDULER_MAX_ATTEMPTS,
+  SCHEDULER_MAX_THROTTLE_DEFERRALS,
   type SchedulerClaim,
   type SchedulerConfig,
 } from './scheduler';
@@ -219,14 +225,6 @@ export const BENCHMARK_CLASSIFIER_PARALLELISM = 80;
 // can exceed that because each classifier case is its own message, so dispatch
 // must be sliced.
 const QUEUE_SEND_BATCH_LIMIT = 100;
-
-export function chunkArray<T>(items: readonly T[], size: number): T[][] {
-  const chunks: T[][] = [];
-  for (let i = 0; i < items.length; i += size) {
-    chunks.push(items.slice(i, i + size));
-  }
-  return chunks;
-}
 
 // Enqueues messages in sendBatch-sized slices. A mid-dispatch failure leaves a
 // partially-enqueued run that can never reach its expected result count, so the
@@ -451,7 +449,7 @@ export async function syncPlatformRegistry(
     {
       router,
       engineIdentity: computeEngineIdentity('decider', router),
-      repetitions: config.deciderRepetitions,
+      repetitions: resolveEffectivePolicy(config).deciderRepetitions,
     },
     desired
   );
@@ -487,7 +485,7 @@ export async function publishPlatformRoutingTable(
   const current = {
     router,
     engineIdentity: computeEngineIdentity('decider', router),
-    repetitions: config.deciderRepetitions,
+    repetitions: resolveEffectivePolicy(config).deciderRepetitions,
   };
   const catalog = await fetchBenchmarkModelCatalog(env, fetchImpl);
   const snapshot = await servingSubscriptionSnapshot(
@@ -784,6 +782,7 @@ export async function startRun(
     throw new Error('benchmark config not set: save it in the admin panel before starting a run');
   }
   const benchmarkIdentity = resolveRunIdentity(config);
+  const policy = resolveEffectivePolicy(config);
 
   // One active run per (kind, purpose). The unique partial index is the atomic
   // backstop; this pre-check turns the common case (a run already going) into a
@@ -794,7 +793,7 @@ export async function startRun(
     throw new RunAlreadyActiveError(kind, activeRun.id);
   }
   const repetitions =
-    kind === 'classifier' ? config.classifierRepetitions : config.deciderRepetitions;
+    kind === 'classifier' ? policy.classifierRepetitions : policy.deciderRepetitions;
 
   // Decider entries always come from the registry queue snapshot (which may
   // include two variants of one model). Classifier still measures its own list.
@@ -901,19 +900,19 @@ export async function startRun(
       {
         id: runId,
         router,
-        accuracy_noise_band: config.accuracyNoiseBand,
-        frontier_min_accuracy_delta: config.frontierMinAccuracyDelta,
+        accuracy_noise_band: policy.accuracyNoiseBand,
+        frontier_min_accuracy_delta: policy.frontierMinAccuracyDelta,
         kind,
         startedAt,
-        min_accuracy: config.minAccuracy,
-        switch_cost_factor: config.switchCostFactor,
-        best_accuracy_switch_threshold: config.bestAccuracySwitchThreshold,
+        min_accuracy: policy.minAccuracy,
+        switch_cost_factor: policy.switchCostFactor,
+        best_accuracy_switch_threshold: policy.bestAccuracySwitchThreshold,
         max_concurrency: laneBudget,
         benchmark_user_id: benchmarkIdentity.benchmarkUserId,
         benchmark_org_id: benchmarkIdentity.benchmarkOrgId,
         repetitions,
         classifier_max_p95_latency_ms:
-          kind === 'classifier' ? config.classifierMaxP95LatencyMs : null,
+          kind === 'classifier' ? policy.classifierMaxP95LatencyMs : null,
         engine_identity: engineIdentity,
         purpose,
       },
@@ -987,14 +986,14 @@ export async function startRun(
     await finalizeRunIfComplete(env, runId, kind, {
       router,
       status: 'running',
-      minAccuracy: config.minAccuracy,
-      switchCostFactor: config.switchCostFactor,
-      bestAccuracySwitchThreshold: config.bestAccuracySwitchThreshold,
+      minAccuracy: policy.minAccuracy,
+      switchCostFactor: policy.switchCostFactor,
+      bestAccuracySwitchThreshold: policy.bestAccuracySwitchThreshold,
       benchmarkUserId: benchmarkIdentity.benchmarkUserId,
       benchmarkOrgId: benchmarkIdentity.benchmarkOrgId,
       models: runModelRows,
       repetitions,
-      classifierMaxP95LatencyMs: kind === 'classifier' ? config.classifierMaxP95LatencyMs : null,
+      classifierMaxP95LatencyMs: kind === 'classifier' ? policy.classifierMaxP95LatencyMs : null,
       startedAt,
       purpose,
       engineIdentity,
@@ -1046,7 +1045,7 @@ export async function drainQueue(
   if (queue === 'platform') await syncPlatformRegistry(env, fetch, router);
 
   const engineIdentity = computeEngineIdentity('decider', router);
-  const repetitions = config.deciderRepetitions;
+  const repetitions = resolveEffectivePolicy(config).deciderRepetitions;
   const maxEntries = 100;
 
   const current = { router, engineIdentity, repetitions };
@@ -1054,20 +1053,23 @@ export async function drainQueue(
   const remeasures = await listQueuedRemeasures(env.BENCH_DB, current, queue);
   if (pending.length === 0 && remeasures.length === 0) return null;
   const catalog = await fetchExecutableBenchmarkModelCatalog(env, resolveRunIdentity(config));
-  const unavailable = pending.filter(
-    row =>
-      !catalogSupportsBenchmarkPair(catalog, {
-        model: row.model,
-        variant: variantFromStorage(row.variant),
-      })
+  const checked = pending.map(row => ({
+    row,
+    reason: benchmarkPairUnavailableReason(catalog, {
+      model: row.model,
+      variant: variantFromStorage(row.variant),
+    }),
+  }));
+  const unavailable = checked.flatMap(({ row, reason }) =>
+    reason === null ? [] : [{ row, reason }]
   );
   if (unavailable.length > 0) {
     await env.BENCH_DB.batch(
-      unavailable.map(row =>
+      unavailable.map(({ row, reason }) =>
         env.BENCH_DB.prepare(
           "UPDATE benchmark_profiles SET status = 'failed', failure_reason = ?, updated_at = ? WHERE router = ? AND model = ? AND variant = ? AND engine_identity = ? AND repetitions = ? AND status = 'pending'"
         ).bind(
-          'Model or variant is unavailable in the executable benchmark catalog.',
+          reason,
           new Date().toISOString(),
           router,
           row.model,
@@ -1078,12 +1080,7 @@ export async function drainQueue(
       )
     );
   }
-  const available = pending.filter(row =>
-    catalogSupportsBenchmarkPair(catalog, {
-      model: row.model,
-      variant: variantFromStorage(row.variant),
-    })
-  );
+  const available = checked.flatMap(({ row, reason }) => (reason === null ? [row] : []));
   // Queued re-measures of ready rows are reserved ahead of the pending backlog, so an
   // operator's repair starts on the next drain instead of waiting for the backlog.
   const queued = [
@@ -1517,9 +1514,7 @@ async function recoverPendingOutputJob(env: Env, message: BenchmarkJobMessage): 
   if (
     isCatalogLoadFailureResult(pending.result) ||
     isUnsupportedModelResult(pending.result, message.model) ||
-    (pending.result.text.length === 0 &&
-      (pending.result.costUsd ?? 0) === 0 &&
-      /(?:\b429\b|rate.?limit|throttl)/i.test(pending.result.stderrTail))
+    isUnbilledTransientProviderResult(pending.result)
   ) {
     await deletePendingDeciderOutput(env.BENCH_DB, key);
     skipRecovery(
@@ -1696,6 +1691,17 @@ async function processScheduledChunk(env: Env, id: string, token: string): Promi
             Math.min(PAID_OUTPUT_RECHECK_MS, outputDeadline - Date.now()) / 1000
           ),
         }
+      );
+    } else if (
+      error instanceof BenchmarkThrottleError &&
+      claim.throttle_deferrals < SCHEDULER_MAX_THROTTLE_DEFERRALS
+    ) {
+      const delaySeconds = schedulerBackoffSeconds(claim.throttle_deferrals + 1);
+      await deferThrottledChunk(env.BENCH_DB, id, token, Date.now() + delaySeconds * 1000);
+      await cooldownProviders(env.BENCH_DB, claim, Date.now() + delaySeconds * 1000);
+      await env.BENCH_QUEUE.send(
+        { runId: claim.run_id, kind: 'decider', model: claim.model, schedulerWake: true },
+        { delaySeconds }
       );
     } else if (
       error instanceof AmbiguousBenchmarkExecutionError ||
@@ -2197,15 +2203,16 @@ async function processDeciderJob(
           });
         const first = await invokeCli();
         // The CLI occasionally ends a session with no assistant text at all
-        // (transient empty completion: a lone step_finish with cost 0). Mirror
-        // the production classifier's policy and retry once.
+        // (transient empty completion: a lone step_finish with cost 0), or dies from
+        // a signal before its first event. Mirror the production classifier's policy
+        // and retry once.
+        const emptyCompletion = first.exitCode === 0 && first.text.length === 0;
         if (
           isExactModelUnavailableResult(first, message.model) ||
           isCatalogLoadFailureResult(first) ||
           isUnsupportedModelResult(first, message.model) ||
-          first.exitCode !== 0 ||
-          first.text.length > 0 ||
-          /(?:\b429\b|rate.?limit|throttl)/i.test(first.stderrTail)
+          !(emptyCompletion || isKilledBeforeEventsResult(first)) ||
+          hasThrottleDiagnostic(first)
         ) {
           return { result: first, retried: false, attemptStartedAt: startedAt };
         }
@@ -2248,10 +2255,7 @@ async function processDeciderJob(
         const output = pending ?? (await runPaidCase());
         const { result, retried } = output;
         attemptStartedAt = output.attemptStartedAt;
-        const throttled =
-          result.text.length === 0 &&
-          (result.costUsd ?? 0) === 0 &&
-          /(?:\b429\b|rate.?limit|throttl)/i.test(result.stderrTail);
+        const throttled = isUnbilledTransientProviderResult(result);
         const unsupported = isUnsupportedModelResult(result, message.model);
         if (isCatalogLoadFailureResult(result) || unsupported || throttled) {
           const { token: _token, ...unbilled } = execution;
@@ -2262,7 +2266,9 @@ async function processDeciderJob(
             await deletePendingDeciderOutput(env.BENCH_DB, pendingKey);
           }
           if (throttled) {
-            throw new BenchmarkThrottleError('Provider throttled an unbilled benchmark request');
+            throw new BenchmarkThrottleError(
+              'Provider throttled or failed an unbilled benchmark request'
+            );
           }
           throw new BenchmarkCatalogLoadError(
             unsupported

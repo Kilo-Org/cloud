@@ -9,21 +9,8 @@
       "lowBalance": "Jou saldo benodig aandag",
       "spendAlert": "Jou besteding benodig aandag",
       "securityFinding": "'n Sekuriteitsbevinding benodig aandag",
+      "securityUpdate": "'n Sekuriteitskontrole het 'n opdatering",
       "activeAgentsGlanceable": "Aktiewe agente het 'n opdatering"
-    }
-  },
-  "cloudAgentSession": {
-    "completed": {
-      "title": "{{sessionTitle}}",
-      "body": "Taak voltooi"
-    },
-    "failed": {
-      "title": "{{sessionTitle}}",
-      "body": "Misluk: {{detail}}"
-    },
-    "interrupted": {
-      "title": "{{sessionTitle}}",
-      "body": "Onderbreek: {{detail}}"
     }
   },
   "agentSession": {
@@ -47,21 +34,21 @@
       "title": "Bestedingswaarskuwing",
       "body": "{{scopeName}} besteding het ${{amountUsd}} oorskry"
     },
-    "securityFindingNew": {
-      "title": "Nuwe sekuriteitsbevinding ({{severity}})",
+    "securityFinding": {
       "body": "{{findingTitle}} in {{repoFullName}}"
+    },
+    "securityFindingNew": {
+      "title": "Nuwe sekuriteitsbevinding ({{severity}})"
     },
     "securityFindingSlaWarning": {
-      "title": "SLA-waarskuwing",
-      "body": "{{findingTitle}} in {{repoFullName}}"
+      "title": "SLA-waarskuwing"
     },
     "securityFindingSlaBreach": {
-      "title": "SLA-oortreding",
-      "body": "{{findingTitle}} in {{repoFullName}}"
+      "title": "SLA-oortreding"
     },
     "securityLifecycle": {
       "title": "Kilo",
-      "body": "'n Sekuriteitsbevinding benodig aandag"
+      "body": "'n Sekuriteitskontrole het 'n opdatering"
     }
   },
   "instanceLifecycle": {

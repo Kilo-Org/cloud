@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -8,19 +8,24 @@ import {
   buildKiloCommandCreatePayload,
   buildKiloCommandUpdatePayload,
   initialKiloCommandFormState,
+  type KiloCommandCreatePayload,
   type KiloCommandFormError,
   type KiloCommandFormState,
   type KiloCommandSource,
+  type KiloCommandUpdatePayload,
   MAX_KILO_COMMAND_DESCRIPTION_LENGTH,
   MAX_KILO_COMMAND_NAME_LENGTH,
   MAX_KILO_COMMAND_TEMPLATE_LENGTH,
   validateKiloCommandForm,
 } from '@/components/profiles/profile-kilo-commands-model';
 import { SheetHeader } from '@/components/sheet-header';
+import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { FormField } from '@/components/ui/form-field';
 import { Switch } from '@/components/ui/switch';
 import { Text } from '@/components/ui/text';
 import { useSheetDismissGuard } from '@/components/ui/use-sheet-dismiss-guard';
+import { HIDDEN_LABEL_PROPS } from '@/lib/a11y/hidden-label';
+import { useFormDraftRef, useFormDraftState } from '@/lib/form-draft';
 import { useFormFieldScroll } from '@/lib/hooks/use-form-field-scroll';
 
 /** Catalog key for each refused field, so the message lands under the input at fault. */
@@ -28,6 +33,7 @@ const ERROR_KEYS = {
   'name-required': 'profiles.slashCommands.nameRequired',
   'name-invalid': 'profiles.slashCommands.nameInvalid',
   'name-conflict': 'profiles.slashCommands.nameConflict',
+  'duplicate-name': 'profiles.slashCommands.duplicateName',
   'template-required': 'profiles.slashCommands.templateRequired',
 } satisfies Record<KiloCommandFormError, string>;
 
@@ -36,46 +42,101 @@ const FIELD_FOR_ERROR = {
   'name-required': 'name',
   'name-invalid': 'name',
   'name-conflict': 'name',
+  'duplicate-name': 'name',
   'template-required': 'template',
 } satisfies Record<KiloCommandFormError, 'name' | 'template'>;
 
-/** The create payload the form hands back for a new command. */
-export type KiloCommandSubmission = ReturnType<typeof buildKiloCommandCreatePayload>;
+/**
+ * The message under Command name: the field's own refusal when validation
+ * refused the name, otherwise a conflict the server reported and validation
+ * had nothing to say about — the same guard the MCP and agent sheets use, so a
+ * later `template-required` does not pin the previous conflict on this field.
+ */
+function nameErrorMessage(
+  t: (key: string) => string,
+  error: KiloCommandFormError | null,
+  serverConflict: boolean
+): string | undefined {
+  if (error !== null && FIELD_FOR_ERROR[error] === 'name') {
+    return t(ERROR_KEYS[error]);
+  }
+  if (error === null && serverConflict) {
+    return t(ERROR_KEYS['duplicate-name']);
+  }
+  return undefined;
+}
+
+/** The save's refusal: a name the server already has, or any other refusal. */
+export type KiloCommandSaveFailure =
+  | { readonly kind: 'name-conflict' }
+  | { readonly kind: 'refused' };
 
 type KiloCommandFormSheetProps = Readonly<{
+  /**
+   * The scope this form's fields are drafted under, shared with the screen's
+   * `useProfileFormDraft`, so a remount reopens the form on what was typed.
+   */
+  draftScope?: string;
   command: KiloCommandSource | null;
+  /** Names of the profile's other commands, so a duplicate fails validation inline. */
+  existingNames?: readonly string[];
   isSaving: boolean;
   onClose: () => void;
-  onCreate: (payload: KiloCommandSubmission) => void;
-  onUpdate: (payload: ReturnType<typeof buildKiloCommandUpdatePayload>) => void;
+  onCreate: (payload: KiloCommandCreatePayload) => void;
+  onUpdate: (payload: KiloCommandUpdatePayload) => void;
+  /** The command's last refusal, each arm rendered where it belongs in the sheet. */
+  saveFailure?: KiloCommandSaveFailure | null;
+  /** A field changed, so the refusal it corrects no longer applies. */
+  onFieldEdited: () => void;
 }>;
 
 /**
  * The add/edit slash command sheet. Mounted only while open, so every open
  * seeds fresh fields from the command it edits. Text fields are uncontrolled
- * (refs), per the app's iOS text-input rule; the subtask flag is state.
+ * (refs), per the app's iOS text-input rule; the subtask flag is state. Both the
+ * refs and the flag are drafts in `draftScope`, so a remount — Android activity
+ * recreation, or the route going away and coming back — reopens the form on what
+ * was typed rather than on the server's copy; the screen clears the scope when
+ * it opens or closes the form.
  *
  * Save validates through `validateKiloCommandForm`; a refused input shows the
- * matching `profiles.slashCommands.*` message under the field at fault. Create
- * omits empty optional fields so the DB default applies; update sends `null` so
- * an emptied field clears.
+ * matching `profiles.slashCommands.*` message under the field at fault. The
+ * name field keeps exactly what was typed, so a name outside the server's
+ * pattern is refused under the field rather than rewritten into a shorter one
+ * the reader never chose. A name the profile already uses is refused here from
+ * `existingNames`, and one only the server can detect (a stale list) arrives in
+ * `saveFailure` as `name-conflict` and shows the same message under the field.
+ * Any other refused save arrives as `refused` and renders one line inside the
+ * sheet, because a toast behind the open sheet is invisible. Create omits empty
+ * optional fields so the DB default applies; update sends `null` so an emptied
+ * field clears.
  */
 export function KiloCommandFormSheet({
+  draftScope,
   command,
+  existingNames = [],
   isSaving,
   onClose,
   onCreate,
   onUpdate,
+  saveFailure = null,
+  onFieldEdited,
 }: KiloCommandFormSheetProps) {
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
-  const initial = initialKiloCommandFormState(command ?? undefined);
-  const nameRef = useRef(initial.name);
-  const descriptionRef = useRef(initial.description);
-  const templateRef = useRef(initial.template);
-  const agentRef = useRef(initial.agent);
-  const modelRef = useRef(initial.model);
-  const [subtask, setSubtask] = useState(initial.subtask);
+  // The values the fields are drawn from belong to the open form, not to the
+  // query: a refetch can rewrite `command` under the sheet, and `FormField`
+  // writes `defaultValue` once at mount. A mount-time snapshot is therefore what
+  // the field shows, and the draft fallback `useFormDraftRef` reads, so Save
+  // submits exactly the text on screen.
+  const [initial] = useState(() => initialKiloCommandFormState(command ?? undefined));
+  const scope = draftScope;
+  const nameRef = useFormDraftRef(scope, 'name', initial.name);
+  const descriptionRef = useFormDraftRef(scope, 'description', initial.description);
+  const templateRef = useFormDraftRef(scope, 'template', initial.template);
+  const agentRef = useFormDraftRef(scope, 'agent', initial.agent);
+  const modelRef = useFormDraftRef(scope, 'model', initial.model);
+  const [subtask, setSubtask] = useFormDraftState(scope, 'subtask', initial.subtask);
   const [error, setError] = useState<KiloCommandFormError | null>(null);
   const { scrollRef, fieldLayout, scrollToField } = useFormFieldScroll<'name' | 'template'>();
 
@@ -87,6 +148,7 @@ export function KiloCommandFormSheet({
       agentRef.current !== initial.agent ||
       modelRef.current !== initial.model ||
       subtask !== initial.subtask,
+    isRunning: () => isSaving,
     onDiscard: onClose,
   });
 
@@ -99,7 +161,7 @@ export function KiloCommandFormSheet({
       model: modelRef.current,
       subtask,
     };
-    const problem = validateKiloCommandForm(state);
+    const problem = validateKiloCommandForm(state, existingNames);
     if (problem !== null) {
       setError(problem);
       scrollToField(FIELD_FOR_ERROR[problem]);
@@ -112,6 +174,8 @@ export function KiloCommandFormSheet({
       onUpdate(buildKiloCommandUpdatePayload(state));
     }
   };
+
+  const nameError = nameErrorMessage(t, error, saveFailure?.kind === 'name-conflict');
 
   return (
     <SessionPageSheet visible onClose={onClose} onRequestDismiss={requestDismiss}>
@@ -131,14 +195,14 @@ export function KiloCommandFormSheet({
         automaticallyAdjustKeyboardInsets
         showsVerticalScrollIndicator={false}
       >
+        <AccessibleStatus
+          message={saveFailure?.kind === 'refused' ? t('profiles.slashCommands.saveFailed') : null}
+          className="text-sm"
+        />
         <FormField
           label={t('profiles.slashCommands.name')}
-          defaultValue={initial.name}
-          error={
-            error === 'name-required' || error === 'name-invalid' || error === 'name-conflict'
-              ? t(ERROR_KEYS[error])
-              : undefined
-          }
+          defaultValue={nameRef.current}
+          error={nameError}
           disabled={isSaving}
           required
           autoCapitalize="none"
@@ -147,13 +211,14 @@ export function KiloCommandFormSheet({
           placeholder={t('profiles.slashCommands.namePlaceholder')}
           containerOnLayout={fieldLayout('name')}
           onChangeText={value => {
-            nameRef.current = value.toLowerCase().replaceAll(/[^a-z0-9-]/g, '');
+            nameRef.current = value;
             setError(null);
+            onFieldEdited();
           }}
         />
         <FormField
           label={t('profiles.slashCommands.description')}
-          defaultValue={initial.description}
+          defaultValue={descriptionRef.current}
           disabled={isSaving}
           maxLength={MAX_KILO_COMMAND_DESCRIPTION_LENGTH}
           placeholder={t('profiles.descriptionPlaceholder')}
@@ -163,7 +228,7 @@ export function KiloCommandFormSheet({
         />
         <FormField
           label={t('profiles.slashCommands.template')}
-          defaultValue={initial.template}
+          defaultValue={templateRef.current}
           error={error === 'template-required' ? t(ERROR_KEYS[error]) : undefined}
           disabled={isSaving}
           required
@@ -182,7 +247,7 @@ export function KiloCommandFormSheet({
         />
         <FormField
           label={t('common.agent')}
-          defaultValue={initial.agent}
+          defaultValue={agentRef.current}
           disabled={isSaving}
           autoCapitalize="none"
           autoCorrect={false}
@@ -193,7 +258,7 @@ export function KiloCommandFormSheet({
         />
         <FormField
           label={t('profiles.agents.model')}
-          defaultValue={initial.model}
+          defaultValue={modelRef.current}
           disabled={isSaving}
           autoCapitalize="none"
           autoCorrect={false}
@@ -203,7 +268,7 @@ export function KiloCommandFormSheet({
           }}
         />
         <View className="min-h-11 flex-row items-center gap-3 rounded-lg bg-secondary p-3">
-          <Text className="flex-1 text-sm font-medium text-foreground">
+          <Text {...HIDDEN_LABEL_PROPS} className="flex-1 text-sm font-medium text-foreground">
             {t('profiles.slashCommands.subtask')}
           </Text>
           <Switch

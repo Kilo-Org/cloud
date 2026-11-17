@@ -1,9 +1,9 @@
 import type { SessionId } from './types/ids.js';
 import type { EnvironmentBuild } from './environment-build/environment-build-do.js';
-import type { getSandbox, ExecutionSession, Sandbox } from '@cloudflare/sandbox';
 import type { CloudAgentQueueReport } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-authority';
 import type {
+  GitHubBrokerRejectionProvenance,
   GitHubRepositoryAuthorizationFailureReason,
   GitHubRepositoryAuthorizationResult,
 } from '@kilocode/worker-utils/github-authorization';
@@ -21,7 +21,10 @@ import type { CallbackJob } from './callbacks/index.js';
 import { AGENT_SANDBOX_PROVIDERS, type AgentSandboxProvider } from './shared/sandbox-provider.js';
 import type { NotificationsBinding } from './notifications-binding.js';
 import type { SessionIngestBinding } from './session-ingest-binding.js';
-import type { ContainerUsageRpcMethods } from '@kilocode/container-usage';
+import type {
+  ContainerBillingStatusRpcMethods,
+  ContainerUsageRpcMethods,
+} from '@kilocode/container-usage';
 import type { SecretBinding } from './auth.js';
 import * as z from 'zod';
 import { Limits } from './schema.js';
@@ -126,11 +129,6 @@ export const envVarsSchema = z
       message: `Cannot set reserved environment variables: ${RESERVED_ENV_VARS.join(', ')}. These are managed by the system.`,
     }
   );
-
-export type SandboxInstance = ReturnType<typeof getSandbox>;
-
-/** Cloudflare Session instance for executing commands within a sandbox */
-export type { ExecutionSession };
 
 /** Unique identifier for a sandbox (container). Covers hash-based prefixes, per-session IDs, and legacy `__`-delimited formats. */
 export type SandboxId =
@@ -246,13 +244,14 @@ type GetCloudAgentAuthForRepoResult =
     }
   | {
       success: false;
-      reason: GitHubRepositoryAuthorizationFailureReason;
+      reason: GitHubRepositoryAuthorizationFailureReason | 'repository_permissions_unavailable';
     };
 
 type IssueGitHubSessionCapabilityResult =
   | {
       success: true;
       capability: string;
+      permissionScope?: 'repository';
       installationId: string;
       accountLogin: string;
       appType: 'standard' | 'lite';
@@ -263,7 +262,11 @@ type IssueGitHubSessionCapabilityResult =
     }
   | {
       success: false;
-      reason: GitHubRepositoryAuthorizationFailureReason | 'capability_configuration_error';
+      rejectionProvenance?: GitHubBrokerRejectionProvenance;
+      reason:
+        | GitHubRepositoryAuthorizationFailureReason
+        | 'capability_configuration_error'
+        | 'repository_permissions_unavailable';
     };
 
 type RedeemGitHubSessionCapabilityResult =
@@ -287,11 +290,12 @@ type RedeemGitHubSessionCapabilityResult =
         | 'repository_mismatch'
         | 'invalid_upstream_request'
         | 'source_unavailable'
+        | 'repository_permissions_unavailable'
         | 'identity_mismatch'
         | 'integration_mismatch';
     };
 
-type GetGitLabTokenFailureReason =
+export type GetGitLabTokenFailureReason =
   | 'database_not_configured'
   | 'no_integration_found'
   | 'invalid_org_id'
@@ -394,50 +398,6 @@ type RedeemBitbucketSessionCapabilityResult =
         | 'source_unavailable';
     };
 
-export type KiloSessionCapabilityTargets = {
-  backendBaseUrl: string;
-  providerBaseUrl: string;
-  sessionIngestBaseUrl: string;
-};
-
-export type KiloCapabilityRouteClass =
-  | 'provider_model'
-  | 'organization_models'
-  | 'backend_api'
-  | 'session_ingest';
-
-type IssueKiloSessionCapabilityResult =
-  | { success: true; capability: string }
-  | {
-      success: false;
-      reason:
-        | 'invalid_targets'
-        | 'invalid_capability'
-        | 'expired_capability'
-        | 'capability_configuration_error';
-    };
-
-type RedeemKiloSessionCapabilityResult =
-  | {
-      success: true;
-      authorization: string;
-      routeClass: KiloCapabilityRouteClass;
-      sessionIngestScope?: {
-        cloudAgentSessionId: string;
-        rootKiloSessionId: string;
-      };
-    }
-  | {
-      success: false;
-      reason:
-        | 'invalid_capability'
-        | 'expired_capability'
-        | 'capability_configuration_error'
-        | 'container_mismatch'
-        | 'invalid_upstream_url'
-        | 'upstream_not_allowed';
-    };
-
 export type GitTokenService = {
   authorizeCloudAgentGitHubRepo?(
     params: Omit<ManagedGitHubAuthParams, 'allowUserAuthorization'>
@@ -453,7 +413,10 @@ export type GitTokenService = {
     params: ManagedGitHubAuthParams
   ): Promise<GetCloudAgentAuthForRepoResult>;
   issueGitHubSessionCapability(
-    params: ManagedGitHubAuthParams & { outboundContainerId: string }
+    params: ManagedGitHubAuthParams & {
+      outboundContainerId: string;
+      permissionScope?: 'repository';
+    }
   ): Promise<IssueGitHubSessionCapabilityResult>;
   redeemGitHubSessionCapability(params: {
     capability: string;
@@ -503,42 +466,14 @@ export type GitTokenService = {
     requestMethod: string;
     requestUrl: string;
   }): Promise<RedeemBitbucketSessionCapabilityResult>;
-  issueKiloSessionCapability(params: {
-    userId: string;
-    cloudAgentSessionId: string;
-    kiloSessionId: string;
-    outboundContainerId: string;
-    userToken: string;
-    targets: KiloSessionCapabilityTargets;
-  }): Promise<IssueKiloSessionCapabilityResult>;
-  redeemKiloSessionCapability(params: {
-    capability: string;
-    outboundContainerId: string;
-    requestMethod: string;
-    requestUrl: string;
-    bootstrapKiloSessionId?: string;
-    sessionIngestProxyVersion?: 1;
-  }): Promise<RedeemKiloSessionCapabilityResult>;
 };
 
 export type Env = {
-  CLOUD_AGENT_CONTAINER_BILLING_ENABLED?: string;
-  CLOUD_AGENT_CONTAINER_BILLING_USER_IDS?: string;
-  CLOUD_AGENT_CONTAINER_BILLING_ORG_IDS?: string;
+  AI?: Ai;
+  CLOUD_AGENT_SENTRY_DSN?: string;
+  CLOUD_AGENT_SENTRY_ENVIRONMENT?: string;
+  CF_VERSION_METADATA?: { id: string };
   CONTAINER_BILLING_HEARTBEAT_SECONDS?: string;
-  Sandbox: DurableObjectNamespace<Sandbox>;
-  /** Durable Object namespace for shared sandbox containers with SCM credential containment */
-  SandboxContainment: DurableObjectNamespace<Sandbox>;
-  /** Durable Object namespace for per-session sandbox containers (standard-3) */
-  SandboxSmall: DurableObjectNamespace<Sandbox>;
-  /** Durable Object namespace for per-session sandbox containers with SCM credential containment */
-  SandboxSmallContainment: DurableObjectNamespace<Sandbox>;
-  /** Durable Object namespace for Docker-in-Docker per-session sandbox containers (standard-3) */
-  SandboxDIND: DurableObjectNamespace<Sandbox>;
-  /** Durable Object namespace for ephemeral Code Reviewer sandbox containers (standard-3) */
-  SandboxCodeReview: DurableObjectNamespace<Sandbox>;
-  /** Durable Object namespace for ephemeral Code Reviewer sandbox containers with SCM credential containment */
-  SandboxCodeReviewContainment: DurableObjectNamespace<Sandbox>;
   /** Durable Object namespace for sandbox-scoped wrapper call-home control */
   SANDBOX_CONTROL: DurableObjectNamespace<SandboxControl>;
   /** Durable Object namespace for organization-scoped BYOC runtime snapshot builds. */
@@ -555,24 +490,26 @@ export type Env = {
   STREAM_TICKET_NONCE_DO: DurableObjectNamespace<StreamTicketNonceDO>;
   /** e2e-only callback sink; bound only by the rendered e2e configs. */
   E2E_CALLBACK_SINK?: DurableObjectNamespace<E2eCallbackSink>;
-  /** One-way shared sandbox failover overrides keyed by shared identity */
-  SHARED_SANDBOX_OVERRIDES: KVNamespace;
   /** Service binding for the session ingest worker */
   SESSION_INGEST: SessionIngestBinding;
-  /** Record-only container lifecycle usage meter. */
-  CONTAINER_USAGE_METER: ContainerUsageRpcMethods;
+  SESSION_SYNC?: Fetcher;
+  CONTAINER_USAGE_METER: ContainerUsageRpcMethods & ContainerBillingStatusRpcMethods;
   /** Shared secret for internal service-to-service authentication */
   INTERNAL_API_SECRET_PROD: SecretsStoreSecret;
   /** R2 bucket for storing session logs */
   R2_BUCKET: R2Bucket;
-  /** Optional until a downloaded target provisions its private artifact bucket. */
+  /** Runtime startup requires this private artifact bucket; missing configuration fails preflight. */
   RUNTIME_RELEASE_BUCKET?: R2Bucket;
   RUNTIME_STARTUP_MODE?: string;
   NATIVE_RUNTIME_IMAGE?: string;
-  /** Comma-separated org UUIDs whose interactive web routes use the scoped startup target. */
+  /** Retired rollout setting, retained only to reject stale deployment configuration. */
   RUNTIME_INTERACTIVE_ORG_IDS?: string;
   /** SHA-256 of the private R2 descriptor; existing allocations can retain inline JSON. */
   RUNTIME_RELEASE_DESCRIPTOR?: string;
+  /** Comma-separated org UUIDs, or `*` for all accounts' new cloud-agent-web sandboxes. */
+  RUNTIME_KILO2_ORG_IDS?: string;
+  /** The v2 release for `RUNTIME_KILO2_ORG_IDS`, in the same form as `RUNTIME_RELEASE_DESCRIPTOR`. */
+  RUNTIME_RELEASE_DESCRIPTOR_KILO2?: string;
   /** Queue for callback messages (optional - supports incremental rollout) */
   CALLBACK_QUEUE?: Queue<CallbackJob>;
   /** Dedicated best-effort Cloud Agent reporting queue. */
@@ -587,7 +524,7 @@ export type Env = {
   GITHUB_LITE_APP_BOT_USER_ID?: string;
   /** Shared secret for JWT token validation */
   NEXTAUTH_SECRET: SecretBinding;
-  /** Comma-separated list of allowed Origins for /stream WebSocket connections */
+  /** Comma-separated allowed Origins for the /stream and /terminal WebSocket connections */
   WS_ALLOWED_ORIGINS?: string;
   /** Backend base URL (used for balance checks before session spin-up) */
   KILOCODE_BACKEND_BASE_URL?: string;
@@ -620,18 +557,12 @@ export type Env = {
   GITHUB_APP_SLUG?: string;
   /** GitHub App bot user ID for git commit email (e.g., '240665456') */
   GITHUB_APP_BOT_USER_ID?: string;
-  /** Comma-separated org IDs that use per-session Cloudflare sandbox containers */
-  PER_SESSION_SANDBOX_ORG_IDS?: string;
-  /** 'true' disables the per-account concurrent-container cap. Set only on the disposable e2e Worker. */
+  /** 'true' skips blocked-account admission and the meter's concurrent-container cap marker. Disposable e2e Workers only. */
   CLOUD_AGENT_CONTAINER_CONCURRENCY_DISABLED?: string;
-  /** Comma-separated user or org IDs whose Code Reviewer sessions use the Cloudflare Containers runtime. `*` includes personal. */
-  CODE_REVIEW_CONTAINERS_ORG_IDS?: string;
   /** User or organization IDs enrolled in customer-paid Vercel compute. */
   BYOC_VERCEL_IDS?: string;
-  RUNTIME_ISOLATION_ENABLED?: string;
   /** Comma-separated user or org IDs allowed to pick a sandbox destination. `*` includes personal. */
   SANDBOX_SELECTION_IDS?: string;
-  CREDENTIAL_CONTAINMENT_ENABLED?: string;
   /**
    * Wrapper-side tool/server memory cgroup partition configuration. See
    * MEMORY_CGROUPS_PLAN.md (W4).
@@ -645,10 +576,8 @@ export type Env = {
   VERCEL_SANDBOX_RUNTIME?: string;
   VERCEL_SANDBOX_INITIAL_TIMEOUT_MS?: string;
   VERCEL_SANDBOX_EXTEND_DURATION_MS?: string;
-  /** Comma-separated org IDs routed to DO-managed Cloudflare containers. Empty is off. `*` includes personal. */
-  CLOUDFLARE_CONTAINERS_ORG_IDS?: string;
-  /** Explicit organization IDs allowed to build and restore environment snapshots. Empty is off. */
-  ENVIRONMENT_SNAPSHOT_ORG_IDS?: string;
+  /** Comma-separated user or organization IDs allowed workspace snapshots; `*` includes everyone. */
+  WORKSPACE_SNAPSHOT_IDS?: string;
   /** R2 endpoint for S3-compatible API access (presigned URL generation) */
   R2_ENDPOINT?: string;
   /** R2 read-only access key ID for downloading image attachments */
@@ -668,8 +597,6 @@ export type Env = {
    * locally or a dedicated zone in production). Unset disables the feature.
    */
   PREVIEW_HOST_SUFFIX?: string;
-  /** Comma-separated user or org IDs shown the preview UI. `*` includes personal. Unset shows nobody. */
-  PREVIEW_ENABLED_IDS?: string;
 };
 
 export type ValidatedSessionAccess = AccessibleCloudAgentSession & {

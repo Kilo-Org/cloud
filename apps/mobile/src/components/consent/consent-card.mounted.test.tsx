@@ -3,7 +3,12 @@ import { createElement } from 'react';
 import * as WebBrowser from 'expo-web-browser';
 import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { LEGAL_LINK_BOX_CLASS } from '@/lib/a11y/tap-target';
+import {
+  INLINE_LINK_BOX_CLASS,
+  MIN_TAP_TARGET_DP,
+  tapTargetReachDp,
+  TOUCH_TARGET_DP,
+} from '@/lib/a11y/tap-target';
 import { CONSENT_DISCLOSURE_MAX_FONT_SCALE, ConsentCard } from './consent-card';
 import { i18n } from '@/i18n';
 
@@ -49,6 +54,7 @@ vi.mock('@/components/ui/icons', () => ({
   MessageSquare: 'MessageSquare',
   Shield: 'Shield',
   Smartphone: 'Smartphone',
+  Sparkles: 'Sparkles',
   User: 'User',
 }));
 vi.mock('@/components/consent/consent-row', () => ({ ConsentRow: 'ConsentRow' }));
@@ -74,6 +80,7 @@ vi.mock('react-native', () => ({
   Alert: { alert: vi.fn() },
   I18nManager: { isRTL: false },
   Platform: { OS: 'ios' },
+  useColorScheme: () => 'light',
   Pressable: 'Pressable',
   ScrollView: 'ScrollView',
   Switch: 'Switch',
@@ -211,24 +218,126 @@ describe('ConsentCard', () => {
     expect(t).toContain('Before we get started');
     expect(t).toContain('Optional — on unless you turn it off');
     expect(t).not.toContain('Data sharing preferences');
-    expect(t).not.toContain('Optional — you can change this any time in Settings');
+    expect(t).not.toContain('Optional');
     expect(t).toContain('Help improve Kilo');
     expect(t).toContain('Accept and continue');
     expect(t).toContain('Decline');
+
+    // The feature-rollout disclosure belongs to the required group, so it is
+    // visible before the user has to open the full details.
+    const rows = renderer.root.findAll(
+      node => typeof node.type === 'string' && (node.type as string) === 'ConsentRow'
+    );
+    const featureRow = rows.find(node => (node.props.title as string) === 'Feature rollout');
+    expect(featureRow).toBeDefined();
+    expect(featureRow?.props.description as string).toContain('PostHog');
+  });
+
+  it('names the brand with the header mark instead of repeating it as text', () => {
+    const renderer = mountCard('onboarding');
+    expect(texts(renderer.root)).not.toContain(i18n.t('consent.kilo'));
+    const marks = renderer.root.findAll(
+      node =>
+        typeof node.type === 'string' && node.props.accessibilityLabel === i18n.t('consent.kilo')
+    );
+    expect(marks).toHaveLength(1);
+    expect(marks[0]?.props.accessibilityRole).toBe('image');
   });
 
   it('renders review wording in review mode', () => {
     const renderer = mountCard('review');
     const t = texts(renderer.root);
     expect(t).toContain('Data sharing preferences');
-    expect(t).toContain('Optional — you can change this any time in Settings');
+    // The optional section header is the headword alone: the toggle card's own
+    // description already says the choice can be changed in Settings.
+    expect(t).toContain('Optional');
+    expect(t).not.toContain('Optional — you can change this any time in Settings');
     expect(t).not.toContain('Before we get started');
     expect(t).not.toContain('Optional — on unless you turn it off');
+
+    // One filled action per footer: the safe way out keeps the fill, and the
+    // destructive one is outlined so it cannot compete with it.
+    const back = findButton(renderer.root, 'Back');
+    const revoke = findButton(renderer.root, 'Revoke consent');
+    expect(back.props.variant ?? 'default').toBe('default');
+    expect(revoke.props.variant).toBe('outline-destructive');
   });
 
-  it('defaults the optional switch to on', () => {
+  it('defaults the optional switch to on', async () => {
     const renderer = mountCard('onboarding');
+    await act(flush);
     expect(singleSwitch(renderer.root).props.value).toBe(true);
+  });
+
+  it('starts the switch from the choice an older consent record carries', async () => {
+    mockedReadConsent.mockResolvedValue({
+      mandatory: false,
+      optional: false,
+      previousOptional: false,
+    });
+    const renderer = mountCard('onboarding');
+    await act(flush);
+
+    expect(singleSwitch(renderer.root).props.value).toBe(false);
+
+    const btn = findButton(renderer.root, 'Accept and continue');
+    await act(async () => {
+      await Promise.resolve();
+      (btn.props.onPress as () => void)();
+    });
+    // Accepting the updated disclosure keeps the choice the user already made.
+    expect(mockedAcceptConsent).toHaveBeenCalledWith('test-user-1', false);
+  });
+
+  it('keeps an on choice carried from an older consent record', async () => {
+    mockedReadConsent.mockResolvedValue({
+      mandatory: false,
+      optional: false,
+      previousOptional: true,
+    });
+    const renderer = mountCard('onboarding');
+    await act(flush);
+
+    expect(singleSwitch(renderer.root).props.value).toBe(true);
+  });
+
+  it('keeps an onboarding toggle made before the account id resolves', async () => {
+    currentUserId.value = undefined;
+    const load = Promise.withResolvers<{
+      mandatory: boolean;
+      optional: boolean;
+      previousOptional?: boolean;
+    }>();
+    mockedReadConsent.mockReturnValue(load.promise);
+
+    const renderer = mountCard('onboarding');
+    await act(flush);
+
+    // No account id yet, so nothing has been read: the switch stays operable and
+    // its position is the user's own answer.
+    expect(countByType(renderer.root, 'Skeleton')).toBe(0);
+    const sw = singleSwitch(renderer.root);
+    expect(sw.props.value).toBe(true);
+    await act(async () => {
+      await Promise.resolve();
+      (sw.props.onValueChange as (v: boolean) => void)(false);
+    });
+
+    // The account id resolves, and then the stored record arrives carrying the
+    // opposite choice.
+    currentUserId.value = 'test-user-1';
+    await act(async () => {
+      renderer.update(createElement(ConsentCard, { mode: 'onboarding' }));
+      await Promise.resolve();
+    });
+    await act(async () => {
+      load.resolve({ mandatory: false, optional: false, previousOptional: true });
+      await Promise.resolve();
+    });
+    await act(flush);
+
+    // The user's toggle survives the late read.
+    expect(singleSwitch(renderer.root).props.value).toBe(false);
   });
 
   it('keeps the privacy line clear of the pinned actions', () => {
@@ -261,6 +370,7 @@ describe('ConsentCard', () => {
 
   it('accepts with optional on when the switch is untouched', async () => {
     const renderer = mountCard('onboarding');
+    await act(flush);
     const btn = findButton(renderer.root, 'Accept and continue');
     await act(async () => {
       await Promise.resolve();
@@ -271,6 +381,7 @@ describe('ConsentCard', () => {
 
   it('calls acceptConsent with optional value on primary action', async () => {
     const renderer = mountCard('onboarding');
+    await act(flush);
     const sw = singleSwitch(renderer.root);
     await act(async () => {
       await Promise.resolve();
@@ -379,10 +490,13 @@ describe('ConsentCard', () => {
     expect(singleSwitch(renderer.root).props.value).toBe(false);
   });
 
-  it('does not call readConsent in onboarding mode', async () => {
-    mountCard('onboarding');
+  it('reads the stored choice in onboarding so an older record can carry it', async () => {
+    const renderer = mountCard('onboarding');
     await act(flush);
-    expect(mockedReadConsent).not.toHaveBeenCalled();
+
+    expect(mockedReadConsent).toHaveBeenCalledWith('test-user-1');
+    // No older record: onboarding keeps its on-by-default.
+    expect(singleSwitch(renderer.root).props.value).toBe(true);
   });
 
   it('clears error when optional toggle succeeds after a prior failure', async () => {
@@ -494,6 +608,13 @@ describe('ConsentCard', () => {
   });
 
   it('caps the pinned disclosure font scale so its footer height stays bounded', () => {
+    // The cap is bounded by the two-line guarantee, not by taste: on the
+    // smallest supported width the card leaves 318dp for the sentence, and
+    // its longer segment (the pt-BR lead-in, `text-sm`) measures 209.52dp at
+    // scale 1, so a cap above 318 / 209.52 = 1.52 would wrap that segment and
+    // push the pinned footer's second action off the sheet. Headroom is why
+    // the shipped value is lower than the bound.
+    expect(CONSENT_DISCLOSURE_MAX_FONT_SCALE * 209.52).toBeLessThanOrEqual(318);
     for (const mode of ['onboarding', 'review'] as const) {
       const root = mountCard(mode).root;
       // The sentence has no line cap: uncapped it grows to several lines at
@@ -530,10 +651,17 @@ describe('ConsentCard', () => {
       if (!link) {
         throw new Error('privacy link not found');
       }
-      // A real 48dp box: the control-size audit reads the node's own rect, so
-      // the 14dp text line alone was reported as too small to tap.
-      expect(String((link.props as { className?: string }).className)).toContain(
-        LEGAL_LINK_BOX_CLASS
+      // A real 28dp box plus the vertical slop: the control-size audit reads
+      // the node's own rect, so the 14dp text line alone was reported as too
+      // small to tap, and the slop carries the 44pt region.
+      // Test renderer props are untyped; name the two reads once.
+      const props = link.props as {
+        className?: string;
+        hitSlop?: { top?: number; bottom?: number };
+      };
+      expect(String(props.className)).toContain(INLINE_LINK_BOX_CLASS);
+      expect(tapTargetReachDp(MIN_TAP_TARGET_DP, props.hitSlop?.top ?? 0)).toBeGreaterThanOrEqual(
+        TOUCH_TARGET_DP
       );
       return link;
     });

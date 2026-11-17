@@ -1,4 +1,3 @@
-import { DarkTheme, DefaultTheme } from 'expo-router';
 import { useColorScheme } from 'react-native';
 
 // generated from src/global.css; do not edit by hand.
@@ -13,21 +12,14 @@ export function useThemeColors(): ThemeColors {
   return colorScheme === 'dark' ? darkColors : lightColors;
 }
 
-export function useNavigationTheme() {
-  const colorScheme = useColorScheme();
-  const colors = colorScheme === 'dark' ? darkColors : lightColors;
-  const baseTheme = colorScheme === 'dark' ? DarkTheme : DefaultTheme;
-
-  return {
-    ...baseTheme,
-    colors: {
-      ...baseTheme.colors,
-      primary: colors.primary,
-      background: colors.background,
-      card: colors.card,
-      text: colors.foreground,
-      border: colors.border,
-      notification: colors.destructive,
-    },
-  };
+/**
+ * The ink a caller-painted mark (an ActivityIndicator, a glyph) takes on the
+ * fill a disabled (not busy) primary action paints. Light keeps the white label
+ * of the palette's disabled primary; dark takes `--foreground`, the light ink
+ * its dim plate carries. Paired with the Button's muted fill in
+ * `components/ui/button.tsx`; a mark painted on that fill must use this ink.
+ */
+export function useMutedDisabledInk(): string {
+  const colors = useThemeColors();
+  return useColorScheme() === 'dark' ? colors.foreground : colors.primaryForeground;
 }

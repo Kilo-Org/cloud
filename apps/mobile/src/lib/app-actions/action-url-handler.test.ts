@@ -11,6 +11,8 @@ import {
 import { handleAppActionPath } from './action-url-handler';
 import { getPendingAppAction, takePendingAppAction } from './pending-app-action';
 
+const SESSION_ID = 'ses_0123456789abcdefghijklmnop';
+
 vi.mock('@sentry/react-native', () => ({ captureException: vi.fn() }));
 
 beforeEach(() => {
@@ -39,11 +41,11 @@ describe('handleAppActionPath', () => {
   it('stashes a session URL on the universal-link rails', () => {
     expect(
       handleAppActionPath({
-        path: 'kiloapp:///actions/open-session?sessionId=ses_1',
+        path: `kiloapp:///actions/open-session?sessionId=${SESSION_ID}`,
         initial: false,
       })
     ).toBe(true);
-    expect(getPendingDeepLink()).toBe('/(app)/agent-chat/ses_1');
+    expect(getPendingDeepLink()).toBe(`/(app)/agent-chat/${SESSION_ID}`);
     expect(getPendingAppAction()).toBeNull();
   });
 
@@ -57,11 +59,37 @@ describe('handleAppActionPath', () => {
     expect(getPendingDeepLink()).toBe('/(app)/pr-review/o/r/7');
   });
 
+  it('opens nothing for a session id the route cannot address', () => {
+    // Still the contract's URL, but its capture is not an id any read could
+    // address, so there is no destination to open: stashing it would replace
+    // the current screen with a screen that cannot exist.
+    expect(
+      handleAppActionPath({
+        path: 'kiloapp:///actions/open-session?sessionId=ses%3A1',
+        initial: false,
+      })
+    ).toBe(true);
+    expect(getPendingDeepLink()).toBeNull();
+    expect(getPendingAppAction()).toBeNull();
+  });
+
+  it('stashes a session id the route can address even when it does not resolve', () => {
+    // The route owns the answer for an id that resolves to nothing: its
+    // not-found state, not a silent drop of the link.
+    expect(
+      handleAppActionPath({
+        path: 'kiloapp:///actions/open-session?sessionId=xmw2l780h18',
+        initial: false,
+      })
+    ).toBe(true);
+    expect(getPendingDeepLink()).toBe('/(app)/agent-chat/xmw2l780h18');
+  });
+
   it('accepts the scheme-less path expo-router hands redirectSystemPath', () => {
     expect(
-      handleAppActionPath({ path: '/actions/open-session?sessionId=ses_1', initial: true })
+      handleAppActionPath({ path: `/actions/open-session?sessionId=${SESSION_ID}`, initial: true })
     ).toBe(true);
-    expect(getPendingDeepLink()).toBe('/(app)/agent-chat/ses_1');
+    expect(getPendingDeepLink()).toBe(`/(app)/agent-chat/${SESSION_ID}`);
   });
 
   it('leaves anything that is not an action URL to the caller', () => {
@@ -108,12 +136,12 @@ describe('handleAppActionPath', () => {
   });
 
   it('does not re-stash a cold action when the launch capture already stashed', () => {
-    _setGetLinkingURLForTests(() => 'https://app.kilo.ai/cloud/sessions/ses_9');
+    _setGetLinkingURLForTests(() => `https://app.kilo.ai/cloud/sessions/${SESSION_ID}`);
     captureLaunchDeepLink();
-    expect(getPendingDeepLink()).toBe('/(app)/agent-chat/ses_9');
+    expect(getPendingDeepLink()).toBe(`/(app)/agent-chat/${SESSION_ID}`);
     expect(
       handleAppActionPath({
-        path: 'kiloapp:///actions/open-session?sessionId=ses_1',
+        path: `kiloapp:///actions/open-session?sessionId=${SESSION_ID}`,
         initial: true,
       })
     ).toBe(true);
@@ -121,10 +149,10 @@ describe('handleAppActionPath', () => {
     // A warm arrival has no launch capture to guard against, so it stashes.
     expect(
       handleAppActionPath({
-        path: 'kiloapp:///actions/open-session?sessionId=ses_1',
+        path: `kiloapp:///actions/open-session?sessionId=${SESSION_ID}`,
         initial: false,
       })
     ).toBe(true);
-    expect(getPendingDeepLink()).toBe('/(app)/agent-chat/ses_1');
+    expect(getPendingDeepLink()).toBe(`/(app)/agent-chat/${SESSION_ID}`);
   });
 });

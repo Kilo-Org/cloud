@@ -4,14 +4,7 @@ import type {
   OpenRouterModelsResponse,
   OpenRouterProvidersResponse,
 } from '@kilocode/web-shared/lib/organizations/organization-types';
-import {
-  OpenRouterProvidersResponseSchema,
-  OpenRouterModelsResponseSchema,
-} from '@kilocode/web-shared/lib/organizations/organization-types';
-import {
-  NormalizedOpenRouterResponse,
-  type OpenRouterModel,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
+import type { OpenRouterModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
 import * as z from 'zod';
 import {
   organizationModelsPath,
@@ -50,6 +43,8 @@ interface OpenRouterProvider {
     className?: string;
   };
   ignoredProviderModels: string[];
+  /** Kilo never routes to this provider; it only serves an organization's own keys. */
+  byokOnly?: boolean;
   models: OpenRouterModel[];
 }
 
@@ -69,6 +64,7 @@ interface OpenRouterData {
       url: string;
       className?: string;
     };
+    byokOnly?: true;
     models: OpenRouterModel[];
   }>;
   total_providers: number;
@@ -85,6 +81,8 @@ export function useOpenRouterModels() {
         throw new Error(`Failed to fetch models: ${response.status} ${response.statusText}`);
       }
       const body = await response.json();
+      const { OpenRouterModelsResponseSchema } =
+        await import('@kilocode/web-shared/lib/organizations/organization-types');
       return OpenRouterModelsResponseSchema.parse(body);
     },
   });
@@ -99,6 +97,8 @@ export function useOpenRouterProviders() {
         throw new Error(`Failed to fetch providers: ${response.status} ${response.statusText}`);
       }
       const data = await response.json();
+      const { OpenRouterProvidersResponseSchema } =
+        await import('@kilocode/web-shared/lib/organizations/organization-types');
       return OpenRouterProvidersResponseSchema.parse(data);
     },
   });
@@ -107,9 +107,11 @@ export function useOpenRouterProviders() {
 export function useModelSelectorList(
   organizationId: string | undefined,
   enabled = true,
-  audience: OrganizationModelAudience = 'member'
+  audience: OrganizationModelAudience = 'member',
+  cacheOptions?: { staleTime: number; gcTime: number }
 ) {
   const query = useQuery({
+    ...cacheOptions,
     queryKey: ['openrouter-models', organizationId, audience],
     enabled,
     queryFn: async (): Promise<OpenRouterModelsResponse> => {
@@ -119,7 +121,10 @@ export function useModelSelectorList(
       if (!response.ok) {
         throw new Error(`Failed to fetch: ${response.status} ${response.statusText}`);
       }
-      const parsedResponse = OpenRouterModelsResponseSchema.safeParse(await response.json());
+      const body: unknown = await response.json();
+      const { OpenRouterModelsResponseSchema } =
+        await import('@kilocode/web-shared/lib/organizations/organization-types');
+      const parsedResponse = OpenRouterModelsResponseSchema.safeParse(body);
       if (!parsedResponse.success) {
         throw new Error('Failed to parse response: ' + z.prettifyError(parsedResponse.error));
       }
@@ -142,7 +147,10 @@ export function useOpenRouterModelsAndProviders() {
       if (!response.ok) {
         throw new Error(`Failed to fetch: ${response.status} ${response.statusText}`);
       }
-      const parsedResponse = NormalizedOpenRouterResponse.safeParse(await response.json());
+      const body: unknown = await response.json();
+      const { NormalizedOpenRouterResponse } =
+        await import('@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types');
+      const parsedResponse = NormalizedOpenRouterResponse.safeParse(body);
       if (!parsedResponse.success) {
         throw new Error('Failed to parse response:\n' + z.prettifyError(parsedResponse.error));
       }
@@ -175,6 +183,7 @@ export function useOpenRouterModelsAndProviders() {
       byokEnabled: false,
       icon: provider.icon,
       ignoredProviderModels: [],
+      byokOnly: provider.byokOnly,
       models: provider.models, // Include all models, filtering will happen in the UI hook
     }));
   }, [query.data]);
@@ -185,8 +194,10 @@ export function useOpenRouterModelsAndProviders() {
 
     // A model can be offered by multiple providers. For consumers that just want a list of
     // selectable model ids, dedupe by model slug.
+    // BYOK-only providers copy models other providers list, with no Kilo pricing, so they are skipped.
     const modelBySlug = new Map<string, OpenRouterModel>();
     for (const provider of query.data.providers) {
+      if (provider.byokOnly) continue;
       for (const model of provider.models) {
         if (!model.endpoint) continue;
         if (!modelBySlug.has(model.slug)) {

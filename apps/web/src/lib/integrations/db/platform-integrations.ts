@@ -1,5 +1,9 @@
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { github_app_installations, platform_integrations } from '@kilocode/db/schema';
+import {
+  organizationWorkflowGitHubConnectionSql,
+  organizationWorkflowGitHubPreferenceSql,
+} from '@kilocode/db';
 import { eq, and, or, isNull, asc, desc, sql, ne } from 'drizzle-orm';
 import type {
   GitHubRequester,
@@ -14,7 +18,12 @@ import { isPlatformIntegrationHealthy, platformIntegrationHealthSql } from '../c
 import { PendingInstallationMetadataWrapperSchema } from '../core/schemas';
 import type { GitHubAppType } from '../platforms/github/app-selector';
 import { canOrganizationUseMultipleGitHubInstallations } from '../github/multiple-installations';
-import { effectiveAppTypeCondition, ownerCondition } from './predicates';
+import {
+  effectiveAppTypeCondition,
+  occupiesAnotherGitHubInstallationSlot,
+  ownerCondition,
+} from './predicates';
+import { getPostgresErrorCode, RETRYABLE_TRANSACTION_SQLSTATES } from '@/lib/db-errors';
 
 /**
  * Exact app-type scope. The writers below must not reach a row whose app type
@@ -24,6 +33,26 @@ import { effectiveAppTypeCondition, ownerCondition } from './predicates';
  */
 function exactAppTypeCondition(appType: GitHubAppType) {
   return eq(platform_integrations.github_app_type, appType);
+}
+
+/**
+ * Scope of one owner's association: owner, platform, and — when the caller
+ * knows them — the exact app type and installation row. Shared by every
+ * owner-scoped suspend, unsuspend and delete so row selection cannot drift
+ * between the entry points.
+ */
+function ownerIntegrationScope(
+  owner: Owner,
+  platform: string,
+  githubAppType?: GitHubAppType,
+  installationId?: string
+) {
+  const conditions = [ownerCondition(owner), eq(platform_integrations.platform, platform)];
+  if (githubAppType) conditions.push(exactAppTypeCondition(githubAppType));
+  if (installationId) {
+    conditions.push(eq(platform_integrations.platform_installation_id, installationId));
+  }
+  return conditions;
 }
 
 /**
@@ -176,12 +205,18 @@ export async function findIntegrationByInstallationIdForOwner(
 /**
  * Gets an organization's preferred integration, including an unhealthy row
  * when no healthy integration exists. Use this for status and recovery UI.
+ *
+ * A GitHub workflow lookup uses the shared organization workflow connection
+ * definition, so a roleless association that is the organization's real
+ * installation resolves here exactly as the installation surfaces and the
+ * operational lookups resolve it.
  */
 export async function getIntegrationForOrganization(
   organizationId: string,
   platform: string,
   purpose: 'workflow' | 'management' = 'workflow'
 ) {
+  const isGithubWorkflow = platform === PLATFORM.GITHUB && purpose === 'workflow';
   const [integration] = await db
     .select()
     .from(platform_integrations)
@@ -189,17 +224,23 @@ export async function getIntegrationForOrganization(
       and(
         eq(platform_integrations.owned_by_organization_id, organizationId),
         eq(platform_integrations.platform, platform),
-        platform === PLATFORM.GITHUB && purpose === 'workflow'
-          ? eq(platform_integrations.github_connection_role, 'workflow')
-          : undefined
+        isGithubWorkflow ? organizationWorkflowGitHubConnectionSql() : undefined
       )
     )
     .orderBy(
       desc(platformIntegrationHealthSql()),
-      platform === PLATFORM.GITHUB
-        ? asc(platform_integrations.created_at)
-        : desc(platform_integrations.updated_at),
-      asc(platform_integrations.id)
+      ...(isGithubWorkflow
+        ? [
+            desc(organizationWorkflowGitHubPreferenceSql()),
+            asc(platform_integrations.created_at),
+            asc(platform_integrations.id),
+          ]
+        : [
+            platform === PLATFORM.GITHUB
+              ? asc(platform_integrations.created_at)
+              : desc(platform_integrations.updated_at),
+            asc(platform_integrations.id),
+          ])
     )
     .limit(1);
 
@@ -209,6 +250,10 @@ export async function getIntegrationForOrganization(
 /**
  * Gets the oldest healthy GitHub integration for an organization.
  * Operational callers must not fall back to an unhealthy installation.
+ *
+ * The healthy organization workflow connection includes a roleless association
+ * that is the organization's real installation, so a Security Agent operation
+ * serves the same installation its entry gate reports.
  */
 export async function getPrimaryGitHubIntegrationForOrganization(organizationId: string) {
   const [integration] = await db
@@ -218,11 +263,15 @@ export async function getPrimaryGitHubIntegrationForOrganization(organizationId:
       and(
         eq(platform_integrations.owned_by_organization_id, organizationId),
         eq(platform_integrations.platform, PLATFORM.GITHUB),
-        eq(platform_integrations.github_connection_role, 'workflow'),
+        organizationWorkflowGitHubConnectionSql(),
         platformIntegrationHealthSql()
       )
     )
-    .orderBy(asc(platform_integrations.created_at), asc(platform_integrations.id))
+    .orderBy(
+      desc(organizationWorkflowGitHubPreferenceSql()),
+      asc(platform_integrations.created_at),
+      asc(platform_integrations.id)
+    )
     .limit(1);
 
   return integration ?? null;
@@ -511,11 +560,8 @@ export async function updateRepositoriesForIntegration(
         .where(eq(platform_integrations.id, integrationId));
     });
   } catch (error) {
-    const code =
-      error && typeof error === 'object' && 'cause' in error
-        ? (error.cause as { code?: string } | undefined)?.code
-        : (error as { code?: string } | undefined)?.code;
-    if (code === '40P01' || code === '55P03' || code === '57014') {
+    const code = getPostgresErrorCode(error);
+    if (code !== null && RETRYABLE_TRANSACTION_SQLSTATES.has(code)) {
       throw new Error('Repository refresh temporarily unavailable; retry', { cause: error });
     }
     throw error;
@@ -589,24 +635,13 @@ export async function suspendIntegration(
   githubAppType?: GitHubAppType,
   installationId?: string
 ) {
-  const conditions = [
-    eq(platform_integrations.owned_by_organization_id, organizationId),
-    eq(platform_integrations.platform, platform),
-  ];
-  if (githubAppType) conditions.push(exactAppTypeCondition(githubAppType));
-  if (installationId) {
-    conditions.push(eq(platform_integrations.platform_installation_id, installationId));
-  }
-
-  await db
-    .update(platform_integrations)
-    .set({
-      integration_status: INTEGRATION_STATUS.SUSPENDED,
-      suspended_at: new Date().toISOString(),
-      suspended_by: suspendedBy,
-      updated_at: new Date().toISOString(),
-    })
-    .where(and(...conditions));
+  await suspendIntegrationForOwner(
+    { type: 'org', id: organizationId },
+    platform,
+    suspendedBy,
+    githubAppType,
+    installationId
+  );
 }
 
 /**
@@ -623,24 +658,12 @@ export async function unsuspendIntegration(
   githubAppType?: GitHubAppType,
   installationId?: string
 ) {
-  const conditions = [
-    eq(platform_integrations.owned_by_organization_id, organizationId),
-    eq(platform_integrations.platform, platform),
-  ];
-  if (githubAppType) conditions.push(exactAppTypeCondition(githubAppType));
-  if (installationId) {
-    conditions.push(eq(platform_integrations.platform_installation_id, installationId));
-  }
-
-  await db
-    .update(platform_integrations)
-    .set({
-      integration_status: INTEGRATION_STATUS.ACTIVE,
-      suspended_at: null,
-      suspended_by: null,
-      updated_at: new Date().toISOString(),
-    })
-    .where(and(...conditions));
+  await unsuspendIntegrationForOwner(
+    { type: 'org', id: organizationId },
+    platform,
+    githubAppType,
+    installationId
+  );
 }
 
 /**
@@ -656,16 +679,12 @@ export async function deleteIntegration(
   githubAppType?: GitHubAppType,
   installationId?: string
 ) {
-  const conditions = [
-    eq(platform_integrations.owned_by_organization_id, organizationId),
-    eq(platform_integrations.platform, platform),
-  ];
-  if (githubAppType) conditions.push(exactAppTypeCondition(githubAppType));
-  if (installationId) {
-    conditions.push(eq(platform_integrations.platform_installation_id, installationId));
-  }
-
-  await db.delete(platform_integrations).where(and(...conditions));
+  await deleteIntegrationForOwner(
+    { type: 'org', id: organizationId },
+    platform,
+    githubAppType,
+    installationId
+  );
 }
 
 export async function deleteGitHubInstallationRecords(
@@ -685,12 +704,24 @@ export async function deleteGitHubInstallationRecords(
 
 /**
  * Gets all platform integrations for an organization (supports multiple)
+ *
+ * A GitHub workflow listing uses the shared organization workflow connection
+ * definition, exactly as the status and operational lookups do, so the
+ * installation an organization's connection surfaces report as connected is
+ * the one whose repositories this listing returns. The listing is also ordered
+ * by the same preference rule those lookups use, so an association that stores
+ * the workflow role comes before a roleless one that resolves to the same
+ * connection.
+ *
+ * The agent purpose keeps its stored-role scope: roleless associations are not
+ * agent connections until a policy decision says they are.
  */
 export async function getIntegrationsByOrganization(
   organizationId: string,
   platform: string,
   purpose: 'workflow' | 'agent' | 'management' = 'workflow'
 ) {
+  const isGithubWorkflow = platform === PLATFORM.GITHUB && purpose === 'workflow';
   return await db
     .select()
     .from(platform_integrations)
@@ -698,8 +729,8 @@ export async function getIntegrationsByOrganization(
       and(
         eq(platform_integrations.owned_by_organization_id, organizationId),
         eq(platform_integrations.platform, platform),
-        platform === PLATFORM.GITHUB && purpose === 'workflow'
-          ? eq(platform_integrations.github_connection_role, 'workflow')
+        isGithubWorkflow
+          ? organizationWorkflowGitHubConnectionSql()
           : platform === PLATFORM.GITHUB && purpose === 'agent'
             ? or(
                 eq(platform_integrations.github_connection_role, 'workflow'),
@@ -708,7 +739,11 @@ export async function getIntegrationsByOrganization(
             : undefined
       )
     )
-    .orderBy(asc(platform_integrations.created_at), asc(platform_integrations.id));
+    .orderBy(
+      ...(isGithubWorkflow ? [desc(organizationWorkflowGitHubPreferenceSql())] : []),
+      asc(platform_integrations.created_at),
+      asc(platform_integrations.id)
+    );
 }
 
 /**
@@ -1069,14 +1104,16 @@ export async function getIntegrationForOwner(
   return integration || null;
 }
 
-/** Connection-status shape consumed by the reviewer status surfaces. */
+/**
+ * Connection-status shape consumed by the reviewer status surfaces. `connected`
+ * already implies health: an unhealthy row resolves to `integration: null`.
+ */
 export type GitHubConnectionStatus = {
   connected: boolean;
   integration: {
     accountLogin: string | null;
     repositorySelection: string | null;
     installedAt: string | null;
-    isValid: boolean;
   } | null;
 };
 
@@ -1086,31 +1123,19 @@ export type GitHubConnectionStatus = {
  * connected only when the integration is healthy, matching what the
  * repository picker, Security Agent, and every operational caller require.
  *
+ * The lookup goes through `getIntegrationForOwner`, so the connection-status
+ * surface and the operational callers select the same row: a personal owner's
+ * associations are ordered by `personalGitHubIntegrationOrder` — healthy
+ * workflow rows first, then the most recently updated row, then a
+ * deterministic ascending `id` tie-break — never an unordered `limit(1)`.
  * A user can hold more than one workflow row (a locally disconnected row is
  * retained on disconnect, and reconnecting a different installation inserts
- * another), so the user lookup orders healthy rows first — the same rule
- * `getInstallation` applies — instead of trusting an unordered `limit(1)`.
+ * another).
  */
 export async function getGitHubConnectionStatusForOwner(
   owner: Owner
 ): Promise<GitHubConnectionStatus> {
-  const integration =
-    owner.type === 'org'
-      ? await getPrimaryGitHubIntegrationForOrganization(owner.id)
-      : ((
-          await db
-            .select()
-            .from(platform_integrations)
-            .where(
-              and(
-                eq(platform_integrations.owned_by_user_id, owner.id),
-                eq(platform_integrations.platform, PLATFORM.GITHUB),
-                eq(platform_integrations.github_connection_role, 'workflow')
-              )
-            )
-            .orderBy(desc(platformIntegrationHealthSql()), desc(platform_integrations.updated_at))
-            .limit(1)
-        )[0] ?? null);
+  const integration = await getIntegrationForOwner(owner, PLATFORM.GITHUB);
 
   if (!isPlatformIntegrationHealthy(integration)) {
     return { connected: false, integration: null };
@@ -1122,7 +1147,6 @@ export async function getGitHubConnectionStatusForOwner(
       accountLogin: integration.platform_account_login,
       repositorySelection: integration.repository_access,
       installedAt: integration.installed_at,
-      isValid: !integration.suspended_at,
     },
   };
 }
@@ -1151,13 +1175,7 @@ export async function deleteIntegrationForOwner(
   githubAppType?: GitHubAppType,
   installationId?: string
 ) {
-  const ownershipCondition = ownerCondition(owner);
-
-  const conditions = [ownershipCondition, eq(platform_integrations.platform, platform)];
-  if (githubAppType) conditions.push(exactAppTypeCondition(githubAppType));
-  if (installationId) {
-    conditions.push(eq(platform_integrations.platform_installation_id, installationId));
-  }
+  const conditions = ownerIntegrationScope(owner, platform, githubAppType, installationId);
 
   await db.delete(platform_integrations).where(and(...conditions));
 }
@@ -1176,13 +1194,7 @@ export async function suspendIntegrationForOwner(
   githubAppType?: GitHubAppType,
   installationId?: string
 ) {
-  const ownershipCondition = ownerCondition(owner);
-
-  const conditions = [ownershipCondition, eq(platform_integrations.platform, platform)];
-  if (githubAppType) conditions.push(exactAppTypeCondition(githubAppType));
-  if (installationId) {
-    conditions.push(eq(platform_integrations.platform_installation_id, installationId));
-  }
+  const conditions = ownerIntegrationScope(owner, platform, githubAppType, installationId);
 
   await db
     .update(platform_integrations)
@@ -1209,13 +1221,7 @@ export async function unsuspendIntegrationForOwner(
   githubAppType?: GitHubAppType,
   installationId?: string
 ) {
-  const ownershipCondition = ownerCondition(owner);
-
-  const conditions = [ownershipCondition, eq(platform_integrations.platform, platform)];
-  if (githubAppType) conditions.push(exactAppTypeCondition(githubAppType));
-  if (installationId) {
-    conditions.push(eq(platform_integrations.platform_installation_id, installationId));
-  }
+  const conditions = ownerIntegrationScope(owner, platform, githubAppType, installationId);
 
   await db
     .update(platform_integrations)
@@ -1292,6 +1298,10 @@ export async function upsertPlatformIntegrationForOwner(
     repository_access: data.repositoryAccess,
     integration_status: INTEGRATION_STATUS.ACTIVE,
     repositories: data.repositories || null,
+    // A stored list is the snapshot the caller read from the provider for this
+    // request, so it carries its sync time; a row without one stays unsynced
+    // and the next repository read fetches a fresh list.
+    repositories_synced_at: data.repositories?.length ? now : null,
     installed_at: data.installedAt || new Date().toISOString(),
     github_app_type: appType,
     ...authorizationProvenance,
@@ -1299,7 +1309,7 @@ export async function upsertPlatformIntegrationForOwner(
 
   // Preserve exclusive behavior for old callback/refresh paths after the
   // database-level global uniqueness constraint is removed.
-  if (data.platform === 'github') {
+  if (data.platform === PLATFORM.GITHUB) {
     const execute = async (tx: DrizzleTransaction): Promise<UpsertPlatformIntegrationResult> => {
       await tx.execute(
         sql`SELECT pg_advisory_xact_lock(hashtext(${`${appType}:${data.platformInstallationId}`}))`
@@ -1346,23 +1356,26 @@ export async function upsertPlatformIntegrationForOwner(
 
       if (requiresOwnerCardinalityLock) {
         const ownerIntegrations = await tx
-          .select({ installationId: platform_integrations.platform_installation_id })
+          .select({
+            installationId: platform_integrations.platform_installation_id,
+            appType: platform_integrations.github_app_type,
+          })
           .from(platform_integrations)
           .where(
             and(
               eq(platform_integrations.owned_by_organization_id, owner.id),
               eq(platform_integrations.platform, PLATFORM.GITHUB),
               // A locally disconnected connection has relinquished its slot;
-              // it must not block attaching a different installation. Matches
-              // the equivalent guard in connectVerifiedGitHubInstallation.
+              // it must not block attaching a different installation.
               isNull(platform_integrations.github_disconnected_at)
             )
           );
         if (
-          ownerIntegrations.some(
-            integration =>
-              integration.installationId !== null &&
-              integration.installationId !== data.platformInstallationId
+          ownerIntegrations.some(integration =>
+            occupiesAnotherGitHubInstallationSlot(integration, {
+              installationId: data.platformInstallationId,
+              appType,
+            })
           )
         ) {
           return { ok: false, reason: 'multiple_installations_disabled' };
@@ -1386,6 +1399,7 @@ export async function upsertPlatformIntegrationForOwner(
           repository_access: values.repository_access,
           integration_status: sql`CASE WHEN ${platform_integrations.github_disconnected_at} IS NULL THEN ${INTEGRATION_STATUS.ACTIVE} ELSE ${platform_integrations.integration_status} END`,
           repositories: values.repositories,
+          repositories_synced_at: values.repositories_synced_at,
           github_app_type: appType,
           auth_invalid_at: sql`CASE WHEN ${platform_integrations.github_disconnected_at} IS NULL THEN NULL ELSE ${platform_integrations.auth_invalid_at} END`,
           auth_invalid_reason: sql`CASE WHEN ${platform_integrations.github_disconnected_at} IS NULL THEN NULL ELSE ${platform_integrations.auth_invalid_reason} END`,
@@ -1424,6 +1438,7 @@ export async function upsertPlatformIntegrationForOwner(
         repository_access: values.repository_access,
         integration_status: sql`CASE WHEN ${platform_integrations.github_disconnected_at} IS NULL THEN ${INTEGRATION_STATUS.ACTIVE} ELSE ${platform_integrations.integration_status} END`,
         repositories: values.repositories,
+        repositories_synced_at: values.repositories_synced_at,
         github_app_type: appType,
         auth_invalid_at: sql`CASE WHEN ${platform_integrations.github_disconnected_at} IS NULL THEN NULL ELSE ${platform_integrations.auth_invalid_at} END`,
         auth_invalid_reason: sql`CASE WHEN ${platform_integrations.github_disconnected_at} IS NULL THEN NULL ELSE ${platform_integrations.auth_invalid_reason} END`,
@@ -1485,23 +1500,6 @@ export async function findGitLabIntegrationByWebhookToken(
     .limit(1);
 
   return integration ?? null;
-}
-
-/**
- * Updates the metadata for a platform integration
- * Used for storing webhook configuration, tokens, etc.
- */
-export async function updateIntegrationMetadata(
-  integrationId: string,
-  metadata: Record<string, unknown>
-) {
-  await db
-    .update(platform_integrations)
-    .set({
-      metadata,
-      updated_at: new Date().toISOString(),
-    })
-    .where(eq(platform_integrations.id, integrationId));
 }
 
 /**

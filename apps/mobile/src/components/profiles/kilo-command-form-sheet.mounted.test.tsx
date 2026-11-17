@@ -1,13 +1,21 @@
+/* eslint-disable max-lines -- one mounted case per slash-command sheet state: bounds, name, duplicate, dismissal, refused save, and the subtask row */
 import { createElement, type ReactNode, type Ref } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
-import { KiloCommandFormSheet } from '@/components/profiles/kilo-command-form-sheet';
-import { act, type ReactTestInstance } from '@/test/renderer';
+import {
+  KiloCommandFormSheet,
+  type KiloCommandSaveFailure,
+} from '@/components/profiles/kilo-command-form-sheet';
+import { type KiloCommandSource } from '@/components/profiles/profile-kilo-commands-model';
+import { resetFormDraftsForTests } from '@/lib/form-draft';
+import { act, type ReactTestInstance, TestRenderer } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 
 const h = vi.hoisted(() => ({
   onClose: vi.fn(),
+  onCreate: vi.fn(),
+  onUpdate: vi.fn(),
   confirm: vi.fn(),
   scrollTo: vi.fn(),
 }));
@@ -23,6 +31,7 @@ vi.mock('react-native', async () => {
   } = await import('react');
   return {
     Platform: { OS: 'ios' },
+    useColorScheme: () => 'light',
     View: 'View',
     Switch: 'Switch',
     ScrollView: forwardRef(function ScrollViewStub(
@@ -122,16 +131,27 @@ function confirmRequest(index: number): ConfirmRequest | undefined {
 }
 
 // eslint-disable-next-line typescript-eslint/promise-function-async -- returning the harness promise unchanged
-function mountSheet() {
+function mountSheet(
+  options: {
+    existingNames?: readonly string[];
+    saveFailure?: KiloCommandSaveFailure | null;
+    onFieldEdited?: () => void;
+  } = {}
+) {
   return renderWithProviders(
     createElement(KiloCommandFormSheet, {
       command: null,
+      existingNames: options.existingNames ?? [],
       isSaving: false,
       onClose: () => {
         h.onClose();
       },
-      onCreate: () => undefined,
+      onCreate: (payload: unknown) => {
+        h.onCreate(payload);
+      },
       onUpdate: () => undefined,
+      saveFailure: options.saveFailure ?? null,
+      onFieldEdited: options.onFieldEdited ?? (() => undefined),
     })
   );
 }
@@ -163,6 +183,54 @@ describe('KiloCommandFormSheet agent identifier field', () => {
     const field = findField(renderer.root, i18n.t('common.agent'));
     expect(field.props.placeholder).toBe('reviewer');
     expect(field.props.placeholder).not.toBe(modeLabel);
+
+    unmount();
+  });
+});
+
+describe('KiloCommandFormSheet command name', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('keeps a typed name the server rejects and refuses the save under the field', async () => {
+    const { renderer, unmount } = await mountSheet();
+    act(() => {
+      (findField(renderer.root, 'Command name').props.onChangeText as (v: string) => void)(
+        'Revisão de Teste'
+      );
+      (findField(renderer.root, 'Template').props.onChangeText as (v: string) => void)('x');
+    });
+
+    callHandler(findOne(renderer.root, 'SheetHeader'), 'onDone');
+
+    // The field holds what was typed, so Save refuses it instead of saving a
+    // shortened name the reader never saw.
+    expect(h.onCreate).not.toHaveBeenCalled();
+    expect(findField(renderer.root, 'Command name').props.error).toBe(
+      i18n.t('profiles.slashCommands.nameInvalid')
+    );
+
+    unmount();
+  });
+
+  it('creates a command under the name exactly as typed', async () => {
+    const { renderer, unmount } = await mountSheet();
+    act(() => {
+      (findField(renderer.root, 'Command name').props.onChangeText as (v: string) => void)(
+        'release-notes'
+      );
+      (findField(renderer.root, 'Template').props.onChangeText as (v: string) => void)('x');
+    });
+
+    callHandler(findOne(renderer.root, 'SheetHeader'), 'onDone');
+
+    expect(h.onCreate).toHaveBeenCalledWith({
+      name: 'release-notes',
+      template: 'x',
+      subtask: false,
+    });
+    expect(findField(renderer.root, 'Command name').props.error).toBeUndefined();
 
     unmount();
   });
@@ -215,6 +283,88 @@ describe('KiloCommandFormSheet dismissal', () => {
   });
 });
 
+describe('KiloCommandFormSheet duplicate name', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('refuses a loaded profile name under the field without calling the caller', async () => {
+    const { renderer, unmount } = await mountSheet({ existingNames: ['release-notes', 'deploy'] });
+    act(() => {
+      (findField(renderer.root, 'Command name').props.onChangeText as (v: string) => void)(
+        'release-notes'
+      );
+      (findField(renderer.root, 'Template').props.onChangeText as (v: string) => void)('x');
+    });
+    layoutField(renderer.root, 'Command name', 200);
+
+    callHandler(findOne(renderer.root, 'SheetHeader'), 'onDone');
+
+    expect(h.onCreate).not.toHaveBeenCalled();
+    expect(findField(renderer.root, 'Command name').props.error).toBe(
+      i18n.t('profiles.slashCommands.duplicateName')
+    );
+    expect(h.scrollTo).toHaveBeenCalledWith({ y: 188, animated: true });
+
+    unmount();
+  });
+
+  it('shows a conflict the server reported and asks the caller to drop it on edit', async () => {
+    const onFieldEdited = vi.fn<() => void>();
+    const { renderer, unmount } = await mountSheet({
+      saveFailure: { kind: 'name-conflict' },
+      onFieldEdited,
+    });
+
+    expect(findField(renderer.root, 'Command name').props.error).toBe(
+      i18n.t('profiles.slashCommands.duplicateName')
+    );
+
+    act(() => {
+      (findField(renderer.root, 'Command name').props.onChangeText as (v: string) => void)(
+        'another-name'
+      );
+    });
+    // The refusal is retired by the caller's store, not mirrored here.
+    expect(onFieldEdited).toHaveBeenCalledTimes(1);
+
+    unmount();
+  });
+
+  it('keeps a template refusal ahead of a server name conflict', async () => {
+    const { renderer, unmount } = await mountSheet({ saveFailure: { kind: 'name-conflict' } });
+
+    act(() => {
+      (findField(renderer.root, 'Command name').props.onChangeText as (v: string) => void)(
+        'ok-name'
+      );
+    });
+    callHandler(findOne(renderer.root, 'SheetHeader'), 'onDone');
+
+    // The field's own refusal wins: the name conflict has nothing to say about
+    // an empty template.
+    expect(findField(renderer.root, 'Template').props.error).toBe(
+      i18n.t('profiles.slashCommands.templateRequired')
+    );
+    expect(findField(renderer.root, 'Command name').props.error).toBeUndefined();
+
+    unmount();
+  });
+
+  it('shows a save failure the caller cannot name inside the sheet', async () => {
+    const { renderer, unmount } = await mountSheet({ saveFailure: { kind: 'refused' } });
+
+    expect(
+      findAll(renderer.root, 'Text').some(
+        node => node.props.children === i18n.t('profiles.slashCommands.saveFailed')
+      )
+    ).toBe(true);
+    expect(findOne(renderer.root, 'SheetHeader')).toBeTruthy();
+
+    unmount();
+  });
+});
+
 describe('KiloCommandFormSheet refused save', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -245,5 +395,100 @@ describe('KiloCommandFormSheet refused save', () => {
     expect(h.scrollTo).toHaveBeenCalledWith({ y: 628, animated: true });
 
     unmount();
+  });
+});
+
+describe('KiloCommandFormSheet subtask row', () => {
+  it('reaches a screen reader as the switch alone, without a duplicate label stop', async () => {
+    const { renderer, unmount } = await mountSheet();
+
+    const label = i18n.t('profiles.slashCommands.subtask');
+    const labels = findAll(renderer.root, 'Text').filter(node => node.props.children === label);
+    expect(labels).toHaveLength(1);
+    expect(labels[0]?.props).toMatchObject({
+      accessible: false,
+      importantForAccessibility: 'no',
+    });
+
+    const toggles = findAll(renderer.root, 'Switch');
+    expect(toggles.map(node => node.props.accessibilityLabel)).toEqual([label]);
+
+    unmount();
+  });
+});
+
+describe('KiloCommandFormSheet refetched command', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetFormDraftsForTests();
+  });
+
+  afterEach(() => {
+    // The draft is module-level: a later case must not reopen on it.
+    resetFormDraftsForTests();
+  });
+
+  it('submits the text the field shows when the profile refetches while the sheet is open', () => {
+    const command: KiloCommandSource = {
+      id: 'cmd-1',
+      name: 'release-notes',
+      description: 'Draft the release notes',
+      template: 'Summarize $ARGUMENTS',
+      agent: 'reviewer',
+      model: null,
+      subtask: false,
+      enabled: true,
+      sortOrder: 0,
+    };
+    /* One host whose `command` prop the case replaces, so the sheet stays
+       mounted the way a refetch leaves it. */
+    function SheetHost({ refetched }: Readonly<{ refetched: KiloCommandSource }>) {
+      return createElement(KiloCommandFormSheet, {
+        draftScope: 'profiles:slash-commands:profile-1',
+        command: refetched,
+        existingNames: [],
+        isSaving: false,
+        onClose: () => {
+          h.onClose();
+        },
+        onCreate: (payload: unknown) => {
+          h.onCreate(payload);
+        },
+        onUpdate: (payload: unknown) => {
+          h.onUpdate(payload);
+        },
+        onFieldEdited: () => undefined,
+      });
+    }
+    const mounted: { renderer?: TestRenderer.ReactTestRenderer } = {};
+    act(() => {
+      mounted.renderer = TestRenderer.create(createElement(SheetHost, { refetched: command }));
+    });
+    const renderer = mounted.renderer;
+    if (!renderer) {
+      throw new Error('the sheet did not mount');
+    }
+
+    // A refetch under the open sheet reports the command with no template. The
+    // field keeps the text it mounted with, so Save must send that text instead
+    // of refusing a visibly non-empty field.
+    act(() => {
+      renderer.update(createElement(SheetHost, { refetched: { ...command, template: '' } }));
+    });
+    callHandler(findOne(renderer.root, 'SheetHeader'), 'onDone');
+
+    expect(findField(renderer.root, 'Template').props.error).toBeUndefined();
+    expect(h.onUpdate).toHaveBeenCalledWith({
+      name: 'release-notes',
+      description: 'Draft the release notes',
+      template: 'Summarize $ARGUMENTS',
+      agent: 'reviewer',
+      model: null,
+      subtask: false,
+    });
+
+    act(() => {
+      renderer.unmount();
+    });
   });
 });

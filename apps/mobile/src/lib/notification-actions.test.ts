@@ -2,7 +2,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type * as Notifications from 'expo-notifications';
 
-import { NEEDS_INPUT_ACTION_IDS, needsInputCategoryDescriptors } from '@kilocode/notifications';
+import {
+  NEEDS_INPUT_ACTION_IDS,
+  needsInputCategoryDescriptors,
+} from '@kilocode/notifications/schemas';
 
 import {
   _resetDeepLinkLaunchForTests,
@@ -18,7 +21,7 @@ import {
   isNeedsInputActionIdentifier,
   registerNeedsInputCategories,
 } from './notification-actions';
-import { notificationIdentifierForSession } from './needs-input-notification';
+import { notificationIdentifierForSession } from './needs-input-presentation';
 import { PENDING_DEEP_LINK_KEY } from './storage-keys';
 
 const mocks = vi.hoisted(() => ({
@@ -453,10 +456,55 @@ describe('handleNeedsInputNotificationResponse — approve and reply', () => {
     );
   });
 
+  it('posts the shared generic title on the result under generic previews', async () => {
+    mocks.runNeedsInputInteraction.mockResolvedValue('ok');
+
+    // The result follows the current choice even when the acted-on notification
+    // was produced under a different one.
+    await handleNeedsInputNotificationResponse(raiseResponse({ title: 'Fix the bug' }), {
+      runInteraction: mocks.runNeedsInputInteraction,
+      readPreviews: () => 'generic',
+    });
+
+    const [request] = mocks.scheduleNotificationAsync.mock.calls[0] as [
+      { content: { title: string; body: string } },
+    ];
+    expect(request.content.title).toBe('Kilo');
+    expect(request.content.body).toBe('Request approved');
+  });
+
+  it('keeps the session title on the result when the user chose full previews', async () => {
+    mocks.runNeedsInputInteraction.mockResolvedValue('ok');
+
+    await handleNeedsInputNotificationResponse(raiseResponse({ title: 'Fix the bug' }), {
+      runInteraction: mocks.runNeedsInputInteraction,
+      readPreviews: () => 'full',
+    });
+
+    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledWith(
+      expect.objectContaining({ content: expect.objectContaining({ title: 'Fix the bug' }) })
+    );
+  });
+
+  it('passes the acted-on title through a headless answer with no preference source', async () => {
+    mocks.runNeedsInputInteraction.mockResolvedValue('ok');
+
+    // The app was closed, so no preference is reachable: the acted-on
+    // notification was posted under the choice at that moment, and the result
+    // adds nothing it had not already shown.
+    await handleNeedsInputNotificationResponse(raiseResponse({ title: 'Fix the bug' }), {
+      runInteraction: mocks.runNeedsInputInteraction,
+    });
+
+    expect(mocks.scheduleNotificationAsync).toHaveBeenCalledWith(
+      expect.objectContaining({ content: expect.objectContaining({ title: 'Fix the bug' }) })
+    );
+  });
+
   it('dismisses an answer action whose notification carries no session', async () => {
     const handled = await handleNeedsInputNotificationResponse(
       raiseResponse({
-        data: { type: 'chat.message', sandboxId: 's1', conversationId: 'c1', messageId: 'm1' },
+        data: { type: 'agent_briefing', url: '/agent-briefing' },
       }),
       { runInteraction: mocks.runNeedsInputInteraction }
     );
@@ -803,9 +851,30 @@ describe('handleNeedsInputNotificationResponse — default action', () => {
     expect(mocks.runNeedsInputInteraction).not.toHaveBeenCalled();
   });
 
-  it('leaves the pending destination alone for malformed tap data', async () => {
+  it('leaves the pending destination alone for a push kind this build does not route', async () => {
     setPendingDeepLink('/(app)/(tabs)/(3_profile)', 'notification');
 
+    // A kind the shared schema does not declare — a retired push, or one a
+    // newer server sends: the tap resolves no destination, so nothing opens and
+    // no route is stashed.
+    const handled = await handleNeedsInputNotificationResponse(
+      raiseResponse({
+        actionIdentifier: 'expo.modules.notifications.actions.DEFAULT',
+        data: { type: 'retired_kind' },
+      }),
+      { runInteraction: mocks.runNeedsInputInteraction }
+    );
+
+    expect(handled).toBe(false);
+    expect(getPendingDeepLinkSnapshot()).toBe('/(app)/(tabs)/(3_profile)');
+    expect(mocks.clearLastNotificationResponse).not.toHaveBeenCalled();
+  });
+
+  it('leaves the pending destination alone for payload data with no destination', async () => {
+    setPendingDeepLink('/(app)/(tabs)/(3_profile)', 'notification');
+
+    // This finding payload fails its schema (no finding id), so the tap has no
+    // destination at all.
     const handled = await handleNeedsInputNotificationResponse(
       raiseResponse({
         actionIdentifier: 'expo.modules.notifications.actions.DEFAULT',

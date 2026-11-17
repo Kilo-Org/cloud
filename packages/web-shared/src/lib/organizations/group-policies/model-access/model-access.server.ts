@@ -19,6 +19,7 @@ import {
   getModelInferenceProviders,
   isModelRestrictionExempt,
   type CustomLlmGrantee,
+  type ProviderLookup,
 } from '@kilocode/web-shared/lib/model-allow.server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -55,20 +56,9 @@ export type EffectiveModelDecision = {
     | 'no_grant';
 };
 
-/**
- * Resolves the providers that can serve a model. Receives the requested model id
- * as-is (including variant suffixes such as `:free`) so implementations can
- * distinguish variants that are served by different providers.
- */
-export type ProviderLookup = (modelId: string) => Promise<ReadonlySet<string>>;
-
 export function evaluateEffectiveModelAccessPolicy(
   context: OrganizationGroupPolicyContext
 ): EffectiveOrganizationModelPolicy {
-  const customLlmGrantee = {
-    organizationId: context.organization.id,
-    groupIds: context.groupIds,
-  };
   const organizationRestrictionsEnabled = context.organization.plan === 'enterprise';
   const organizationModelDenyList = organizationRestrictionsEnabled
     ? (context.organization.settings.model_deny_list ?? []).map(normalizeModelId)
@@ -76,15 +66,26 @@ export function evaluateEffectiveModelAccessPolicy(
   const organizationProviderCeiling = organizationRestrictionsEnabled
     ? context.organization.settings.provider_allow_list
     : undefined;
+  // `organizationModelDenyList` and `organizationProviderCeiling` set the default
+  // model and provider access for organization members. Group policies set the
+  // access of their own members. Organization admins manage both.
+  // The fields below do not vary by branch; each branch adds only the snapshot
+  // requirement and the member grant that its policy mode implies.
+  const organizationFields = {
+    organizationModelDenyList,
+    organizationProviderCeiling,
+    dataCollection: context.organization.settings.data_collection,
+    policyRevision: context.policyRevision,
+    customLlmGrantee: {
+      organizationId: context.organization.id,
+      groupIds: context.groupIds,
+    },
+  };
   if (!organizationRestrictionsEnabled) {
     return {
+      ...organizationFields,
       requireModelInCurrentSnapshot: false,
-      organizationModelDenyList,
-      organizationProviderCeiling,
       memberGrant: { mode: 'unrestricted' },
-      dataCollection: context.organization.settings.data_collection,
-      policyRevision: context.policyRevision,
-      customLlmGrantee,
     };
   }
 
@@ -101,20 +102,15 @@ export function evaluateEffectiveModelAccessPolicy(
   );
   if (selectedPolicies.length === 0 && includeOrganizationBaseline) {
     return {
+      ...organizationFields,
       requireModelInCurrentSnapshot: true,
-      organizationModelDenyList,
-      organizationProviderCeiling,
       memberGrant: { mode: 'organization_baseline' },
-      dataCollection: context.organization.settings.data_collection,
-      policyRevision: context.policyRevision,
-      customLlmGrantee,
     };
   }
 
   return {
+    ...organizationFields,
     requireModelInCurrentSnapshot: true,
-    organizationModelDenyList,
-    organizationProviderCeiling,
     memberGrant: {
       mode: 'selected',
       includeOrganizationBaseline,
@@ -135,9 +131,6 @@ export function evaluateEffectiveModelAccessPolicy(
         ),
       ],
     },
-    dataCollection: context.organization.settings.data_collection,
-    policyRevision: context.policyRevision,
-    customLlmGrantee,
   };
 }
 
@@ -163,6 +156,14 @@ export async function getEffectiveModelDecision(
   providerLookup: ProviderLookup = getProviderSlugsForModel
 ): Promise<EffectiveModelDecision> {
   const normalizedModelId = normalizeModelId(modelId);
+  // An unrestricted grant admits every model, and `evaluateEffectiveModelAccessPolicy`
+  // only ever pairs it with `requireModelInCurrentSnapshot: false`. Neither the
+  // exemption nor the pinned-provider lookup below can change that decision, because
+  // the set the provider lookup pins is never empty: a public custom LLM declares at
+  // least one inference provider. Resolving them per model is pure cost.
+  if (policy.memberGrant.mode === 'unrestricted') {
+    return { allowed: true };
+  }
   if (await isModelRestrictionExempt(modelId, policy.customLlmGrantee)) {
     return { allowed: true };
   }
@@ -198,12 +199,11 @@ export async function getEffectiveModelDecision(
       : { allowed: false, denialSource: 'organization_provider' };
   }
 
-  if (policy.memberGrant.mode === 'unrestricted') {
-    return { allowed: true };
-  }
   if (policy.memberGrant.mode === 'organization_baseline') {
     return await decisionWithinOrganizationBaseline();
   }
+  // A group policy that selects models and providers sets the access of its own
+  // members.
   if (policy.memberGrant.modelAllowList.includes(normalizedModelId)) {
     return { allowed: true };
   }
@@ -228,6 +228,36 @@ export async function getEffectiveModelDecision(
     return await decisionWithinOrganizationBaseline();
   }
   return { allowed: false, denialSource: 'no_grant' };
+}
+
+/**
+ * Whether `decision` admits a request served by one of the organization's provider keys sent
+ * through Vercel that the provider allow-list cannot restrict, because the key's provider has no
+ * OpenRouter slug. Such a key names a provider the organization configured itself, so only the
+ * model restrictions and grants apply. Routing drops Vercel provider keys that the allow-list can
+ * name but does not admit (see `isVercelUserByokProviderAllowed`). Catalog-mode direct BYOK keys
+ * are decided per provider instead (see `isModelAllowedForProviderKey`).
+ */
+export function allowsInferenceProviderUserByok(decision: EffectiveModelDecision): boolean {
+  return decision.allowed || decision.denialSource === 'organization_provider';
+}
+
+/**
+ * Whether the policy admits `modelId` served by the organization's own key for `providerSlug`, as
+ * a catalog-mode direct BYOK key serves it. The key's provider is the only route, whichever
+ * providers the snapshot lists for the model, so provider allow-lists and grants are checked
+ * against it alone. A policy that requires the model in the current snapshot still does.
+ */
+export async function isModelAllowedForProviderKey(
+  policy: EffectiveOrganizationModelPolicy,
+  modelId: string,
+  providerSlug: string,
+  providerLookup: ProviderLookup = getProviderSlugsForModel
+): Promise<boolean> {
+  const decision = await getEffectiveModelDecision(policy, modelId, async lookupModelId =>
+    (await providerLookup(lookupModelId)).size > 0 ? new Set([providerSlug]) : new Set()
+  );
+  return decision.allowed;
 }
 
 export async function isModelRouteAllowed(

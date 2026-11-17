@@ -9,21 +9,8 @@
       "lowBalance": "Your balance needs attention",
       "spendAlert": "Your spend needs attention",
       "securityFinding": "A security finding needs attention",
+      "securityUpdate": "A security check has an update",
       "activeAgentsGlanceable": "Active agents have an update"
-    }
-  },
-  "cloudAgentSession": {
-    "completed": {
-      "title": "{{sessionTitle}}",
-      "body": "Task completed"
-    },
-    "failed": {
-      "title": "{{sessionTitle}}",
-      "body": "Failed: {{detail}}"
-    },
-    "interrupted": {
-      "title": "{{sessionTitle}}",
-      "body": "Interrupted: {{detail}}"
     }
   },
   "agentSession": {
@@ -47,21 +34,21 @@
       "title": "Spend alert",
       "body": "{{scopeName}} spend crossed ${{amountUsd}}"
     },
-    "securityFindingNew": {
-      "title": "New security finding ({{severity}})",
+    "securityFinding": {
       "body": "{{findingTitle}} in {{repoFullName}}"
+    },
+    "securityFindingNew": {
+      "title": "New security finding ({{severity}})"
     },
     "securityFindingSlaWarning": {
-      "title": "SLA warning",
-      "body": "{{findingTitle}} in {{repoFullName}}"
+      "title": "SLA warning"
     },
     "securityFindingSlaBreach": {
-      "title": "SLA breach",
-      "body": "{{findingTitle}} in {{repoFullName}}"
+      "title": "SLA breach"
     },
     "securityLifecycle": {
       "title": "Kilo",
-      "body": "A security finding needs attention"
+      "body": "A security check has an update"
     }
   },
   "instanceLifecycle": {

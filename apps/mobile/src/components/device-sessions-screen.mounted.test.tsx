@@ -34,7 +34,6 @@ vi.mock('react-native', () => ({
   Pressable: 'Pressable',
 }));
 vi.mock('sonner-native', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
-vi.mock('@/components/detail-screen', () => ({ DetailScreenScrollView: 'DetailScreenScrollView' }));
 vi.mock('@/components/tab-screen', () => ({ TabScreenScrollView: 'TabScreenScrollView' }));
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));
 vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
@@ -51,11 +50,11 @@ vi.mock('@/components/ui/dialog', () => ({
   }),
 }));
 vi.mock('@/components/ui/icons', () => ({
-  LogOut: 'LogOut',
   Smartphone: 'Smartphone',
   Shield: 'Shield',
   X: 'X',
 }));
+vi.mock('@/components/ui/directional-icons', () => ({ DirectionalLogOut: 'DirectionalLogOut' }));
 vi.mock('@/lib/auth/auth-context', () => ({
   useAuth: () => ({ token: 'test-token', signOut: vi.fn() }),
 }));
@@ -79,7 +78,10 @@ vi.mock('@/lib/trpc', () => ({
     },
   }),
 }));
-vi.mock('@/lib/utils', () => ({ parseTimestamp: (value: string) => new Date(value) }));
+vi.mock('@/lib/utils', () => ({
+  cn: (...values: unknown[]) => values.filter(Boolean).join(' '),
+  parseTimestamp: (value: string) => new Date(value),
+}));
 vi.mock('@/lib/format', () => ({
   formatDate: (value: Date) => value.toISOString().slice(0, 10),
 }));
@@ -106,7 +108,7 @@ describe('account surface states', () => {
       query.isError = state === 'error';
       const { renderer, unmount } = await renderWithProviders(createElement(DeviceSessionsScreen));
       expect(
-        renderer.root.findAll(node => String(node.type) === 'DetailScreenScrollView')
+        renderer.root.findAll(node => String(node.type) === 'TabScreenScrollView')
       ).toHaveLength(0);
       const body = renderer.root.find(
         node => String(node.type) === (state === 'error' ? 'QueryError' : 'EmptyState')
@@ -126,7 +128,9 @@ describe('account surface states', () => {
     query.data = [
       {
         id: 'device-1',
-        user_agent: 'Kilo/1',
+        kind: 'other',
+        platform: null,
+        clientName: 'Kilo',
         isCurrent: false,
         created_at: '2026-01-01T00:00:00Z',
         last_seen_at: '2026-01-01T00:00:00Z',
@@ -137,14 +141,14 @@ describe('account surface states', () => {
     expect(renderer.root.findAll(node => String(node.type) === 'EmptyState')).toHaveLength(0);
     const signOut = renderer.root.findAll(node => String(node.type) === 'Pressable');
     expect(signOut).toHaveLength(1);
-    // The native rem is 14pt, so `min-h-11`/`min-w-11` is only 38.5pt — below
-    // the app's 44pt minimum. The px form (what button.tsx and the image viewer
-    // use) makes the visible box itself 44pt; hitSlop 8 keeps the effective
-    // area larger still. The loading skeleton reserves this same box (asserted
-    // below), so the taller control does not jump the list when rows arrive.
-    expect(signOut[0]?.props.className).toContain('min-h-[44px]');
-    expect(signOut[0]?.props.className).toContain('min-w-[44px]');
-    expect(signOut[0]?.props.hitSlop).toBe(8);
+    // The control box hugs its 16 pt glyph so its outer edge lines up with the
+    // card padding instead of sitting 14 dp inside it; 28 dp plus 9 dp of hit
+    // slop per side reaches 46 dp, clear of the app's 44 dp minimum even after
+    // pixel rounding. The loading skeleton reserves this same box (asserted
+    // below), so the control does not jump the list when rows arrive.
+    expect(signOut[0]?.props.className).toContain('min-h-[28px]');
+    expect(signOut[0]?.props.className).toContain('min-w-[28px]');
+    expect(signOut[0]?.props.hitSlop).toBe(9);
     unmount();
   });
 
@@ -153,13 +157,13 @@ describe('account surface states', () => {
     query.isError = true;
     const { renderer, unmount } = await renderWithProviders(createElement(DeviceSessionsScreen));
     expect(renderer.root.findAll(node => String(node.type) === 'Skeleton')).toHaveLength(12);
-    // Every skeleton row reserves the sign-out control's final 44x44pt box, so
+    // Every skeleton row reserves the sign-out control's final 28x28pt box, so
     // the loaded rows are the same height and the list does not jump on load.
     const reserved = renderer.root.findAll(
       node =>
         String(node.type) === 'View' &&
-        String(node.props.className).includes('min-h-[44px]') &&
-        String(node.props.className).includes('min-w-[44px]')
+        String(node.props.className).includes('min-h-[28px]') &&
+        String(node.props.className).includes('min-w-[28px]')
     );
     expect(reserved).toHaveLength(3);
     expect(renderer.root.findAll(node => String(node.type) === 'QueryError')).toHaveLength(0);
@@ -218,44 +222,64 @@ const POP_DIRECTIONAL_ISOLATE = '\u2069';
 
 type SessionFixture = {
   id: string;
-  userAgent: string;
+  kind: DeviceSession['kind'];
+  platform?: DeviceSession['platform'];
+  clientName?: DeviceSession['clientName'];
   isCurrent?: boolean;
   signedIn?: string;
+  lastSeen?: string;
 };
 
 function session({
   id,
-  userAgent,
+  kind,
+  platform = null,
+  clientName = null,
   isCurrent = false,
   signedIn = '2026-01-01T00:00:00Z',
+  lastSeen = signedIn,
 }: SessionFixture): DeviceSession {
   return {
     id,
-    user_agent: userAgent,
+    kind,
+    platform,
+    clientName,
     isCurrent,
     created_at: signedIn,
-    last_seen_at: signedIn,
+    last_seen_at: lastSeen,
   };
 }
 
 describe('device session sign-out controls', () => {
-  it('names the device in each non-current label and isolates it in the confirmation', async () => {
+  it('names the device and both dates in each non-current label and isolates the device in the confirmation', async () => {
     query.data = [
       session({
         id: 'current',
-        userAgent: 'Kilo-Code/1.2.3 (android)',
+        kind: 'app',
+        platform: 'android',
         isCurrent: true,
         signedIn: '2026-01-03T00:00:00Z',
       }),
-      session({ id: 'phone', userAgent: 'هاتف-قديم', signedIn: '2026-02-28T09:15:00Z' }),
-      session({ id: 'cli', userAgent: 'axios/1.7.0', signedIn: '2026-03-04T11:00:00Z' }),
+      session({
+        id: 'phone',
+        kind: 'other',
+        clientName: 'هاتف-قديم',
+        signedIn: '2026-02-28T09:15:00Z',
+        lastSeen: '2026-03-11T18:40:00Z',
+      }),
+      session({
+        id: 'legacy-client',
+        kind: 'other',
+        clientName: 'axios',
+        signedIn: '2026-03-04T11:00:00Z',
+      }),
     ];
     const { renderer, unmount } = await renderWithProviders(createElement(DeviceSessionsScreen));
     const buttons = renderer.root.findAll(node => String(node.type) === 'Pressable');
     expect(buttons.map(button => button.props.accessibilityLabel)).toStrictEqual([
       'Sign out this device',
-      `Sign out ${FIRST_STRONG_ISOLATE}هاتف-قديم${POP_DIRECTIONAL_ISOLATE}, signed in 2026-02-28`,
-      `Sign out ${FIRST_STRONG_ISOLATE}axios${POP_DIRECTIONAL_ISOLATE}, signed in 2026-03-04`,
+      `Sign out ${FIRST_STRONG_ISOLATE}هاتف-قديم${POP_DIRECTIONAL_ISOLATE}, signed in 2026-02-28, last seen 2026-03-11`,
+      `Sign out ${FIRST_STRONG_ISOLATE}axios${POP_DIRECTIONAL_ISOLATE}, signed in 2026-03-04, last seen 2026-03-04`,
     ]);
 
     (buttons[1]?.props.onPress as (() => void) | undefined)?.();
@@ -263,32 +287,40 @@ describe('device session sign-out controls', () => {
     // The device name reorders the sentence it sits in unless it is isolated:
     // without the pair, an RTL run pulls the rest of the German line with it.
     expect(confirmations.requests[0]?.message).toBe(
-      `${FIRST_STRONG_ISOLATE}هاتف-قديم${POP_DIRECTIONAL_ISOLATE} will be signed out. It can keep API access for up to an hour.`
+      `${FIRST_STRONG_ISOLATE}هاتف-قديم${POP_DIRECTIONAL_ISOLATE} will be signed out. Last seen 2026-03-11. It can keep API access for up to an hour.`
     );
 
-    const rowLabels = renderer.root.findAll(
+    // Each row is titled by the client the server classified for it, so the
+    // app row names its platform and no row shows a raw `user_agent` token.
+    const rowTitles = renderer.root.findAll(
       node =>
         String(node.type) === 'Text' &&
-        typeof node.props.children === 'string' &&
-        node.props.children.includes('هاتف-قديم')
+        node.props.numberOfLines === 1 &&
+        typeof node.props.children === 'string'
     );
-    expect(rowLabels.map(label => label.props.children)).toStrictEqual(['هاتف-قديم']);
+    expect(rowTitles.map(title => title.props.children)).toStrictEqual([
+      'Kilo app · Android',
+      'هاتف-قديم',
+      'axios',
+    ]);
     unmount();
   });
 
-  // `deviceSessionLabel` collapses browser user agents and app sessions to one
-  // name each, so two browsers would otherwise share a control label.
+  // Rows of one kind share a title, so two browsers would otherwise share a
+  // control label too; the sign-in date keeps them apart.
   it('keeps same-class sessions apart by their sign-in date', async () => {
     query.data = [
       session({
         id: 'browser-1',
-        userAgent: 'Mozilla/5.0 (Macintosh) Safari/605.1.15',
+        kind: 'browser',
         signedIn: '2026-03-10T08:00:00Z',
+        lastSeen: '2026-03-14T06:00:00Z',
       }),
       session({
         id: 'browser-2',
-        userAgent: 'Mozilla/5.0 (Windows NT 10.0) Chrome/130.0',
+        kind: 'browser',
         signedIn: '2026-03-12T09:30:00Z',
+        lastSeen: '2026-03-14T06:00:00Z',
       }),
     ];
     const { renderer, unmount } = await renderWithProviders(createElement(DeviceSessionsScreen));
@@ -296,8 +328,8 @@ describe('device session sign-out controls', () => {
       .findAll(node => String(node.type) === 'Pressable')
       .map(button => button.props.accessibilityLabel as string);
     expect(labels).toStrictEqual([
-      `Sign out ${FIRST_STRONG_ISOLATE}Web browser${POP_DIRECTIONAL_ISOLATE}, signed in 2026-03-10`,
-      `Sign out ${FIRST_STRONG_ISOLATE}Web browser${POP_DIRECTIONAL_ISOLATE}, signed in 2026-03-12`,
+      `Sign out ${FIRST_STRONG_ISOLATE}Web browser${POP_DIRECTIONAL_ISOLATE}, signed in 2026-03-10, last seen 2026-03-14`,
+      `Sign out ${FIRST_STRONG_ISOLATE}Web browser${POP_DIRECTIONAL_ISOLATE}, signed in 2026-03-12, last seen 2026-03-14`,
     ]);
     expect(new Set(labels).size).toBe(2);
     unmount();

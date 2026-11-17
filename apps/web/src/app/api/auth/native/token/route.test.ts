@@ -16,7 +16,7 @@ import { consumeSignInTicket } from '@/lib/auth/passkey';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import {
   createOrUpdateUser,
-  findUserByNormalizedEmail,
+  findUserBySignInCodeEmail,
   findUserIdByAuthProvider,
 } from '@/lib/user';
 import { generateApiToken } from '@kilocode/web-shared/lib/tokens';
@@ -46,6 +46,11 @@ jest.mock('@/lib/auth/native-admission', () => ({
   persistAttestedKey: jest.fn(),
 }));
 jest.mock('@/lib/auth/device-sessions');
+jest.mock('@/lib/auth/pending-link', () => ({
+  createPendingLinkForDifferentOAuth: jest.fn(),
+  resolvePendingLinkForUser: jest.fn(),
+  summarizePendingLink: jest.fn(),
+}));
 jest.mock('@/lib/auth/native-token-rate-limit', () => ({
   isNativeTokenAddressRateLimited: jest.fn(),
   isNativeTokenUserRateLimited: jest.fn(),
@@ -94,6 +99,11 @@ import {
   isNativeTokenUserRateLimited,
 } from '@/lib/auth/native-token-rate-limit';
 import { captureMessage } from '@sentry/nextjs';
+import {
+  createPendingLinkForDifferentOAuth,
+  resolvePendingLinkForUser,
+  summarizePendingLink,
+} from '@/lib/auth/pending-link';
 
 const mockVerifyNativeAppleIdToken = jest.mocked(verifyNativeAppleIdToken);
 const mockVerifyNativeGoogleIdToken = jest.mocked(verifyNativeGoogleIdToken);
@@ -105,7 +115,7 @@ const mockConsumeSignInCode = jest.mocked(consumeSignInCode);
 const mockConsumeSignInTicket = jest.mocked(consumeSignInTicket);
 const mockCreateOrUpdateUser = jest.mocked(createOrUpdateUser);
 const mockFindUserById = jest.mocked(findUserById);
-const mockFindUserByNormalizedEmail = jest.mocked(findUserByNormalizedEmail);
+const mockFindUserBySignInCodeEmail = jest.mocked(findUserBySignInCodeEmail);
 const mockFindUserIdByAuthProvider = jest.mocked(findUserIdByAuthProvider);
 const mockGenerateApiToken = jest.mocked(generateApiToken);
 const mockCheckDomainSignInEligibility = jest.mocked(checkDomainSignInEligibility);
@@ -119,6 +129,9 @@ const mockIsNativeTokenAddressRateLimited = jest.mocked(isNativeTokenAddressRate
 const mockIsNativeTokenUserRateLimited = jest.mocked(isNativeTokenUserRateLimited);
 const mockRevokeDeviceSession = jest.mocked(revokeDeviceSession);
 const mockCaptureMessage = jest.mocked(captureMessage);
+const mockCreatePendingLink = jest.mocked(createPendingLinkForDifferentOAuth);
+const mockResolvePendingLink = jest.mocked(resolvePendingLinkForUser);
+const mockSummarizePendingLink = jest.mocked(summarizePendingLink);
 
 const fakeUser = { id: 'user-1', api_token_pepper: 'pepper' } as User;
 
@@ -152,7 +165,7 @@ describe('POST /api/auth/native/token', () => {
     mockCreateDeviceSession.mockResolvedValue('session-1');
     mockCheckDomainSignInEligibility.mockResolvedValue({ ok: true, existingUser: false });
     mockFindUserById.mockResolvedValue(undefined);
-    mockFindUserByNormalizedEmail.mockResolvedValue(undefined);
+    mockFindUserBySignInCodeEmail.mockResolvedValue(undefined);
     mockFindUserIdByAuthProvider.mockResolvedValue(null);
     mockRequireAdmissionPayload.mockReturnValue({
       platform: 'ios',
@@ -176,6 +189,8 @@ describe('POST /api/auth/native/token', () => {
     mockIsNativeTokenAddressRateLimited.mockResolvedValue(false);
     mockIsNativeTokenUserRateLimited.mockResolvedValue(false);
     mockRevokeDeviceSession.mockResolvedValue(undefined);
+    mockCreatePendingLink.mockResolvedValue(null);
+    mockResolvePendingLink.mockResolvedValue(undefined);
   });
 
   describe('apple', () => {
@@ -681,6 +696,33 @@ describe('POST /api/auth/native/token', () => {
       );
     });
 
+    it('resolves the account for the delivered address, not for an alias of another address', async () => {
+      await POST(
+        createRequest({
+          provider: 'email',
+          email: 'victim+tag@example.com',
+          code: '123456',
+        })
+      );
+
+      expect(mockFindUserBySignInCodeEmail).toHaveBeenCalledWith('victim+tag@example.com');
+      expect(mockCreateOrUpdateUser).toHaveBeenCalledWith(
+        expect.objectContaining({
+          google_user_email: 'victim+tag@example.com',
+          google_user_name: 'victim+tag',
+          provider: 'email',
+          provider_account_id: 'victim+tag@example.com',
+        }),
+        undefined,
+        true,
+        expect.any(Headers),
+        undefined,
+        undefined,
+        true,
+        expect.any(Function)
+      );
+    });
+
     it('returns 401 INVALID_CODE when the code is invalid, without calling createOrUpdateUser', async () => {
       mockReserveSignInCode.mockResolvedValue('invalid');
 
@@ -785,6 +827,68 @@ describe('POST /api/auth/native/token', () => {
       });
       expect(mockReleaseSignInCode).toHaveBeenCalled();
       expect(mockGenerateApiToken).not.toHaveBeenCalled();
+    });
+
+    it('returns the pending link object on an eligible DIFFERENT-OAUTH', async () => {
+      mockCreateOrUpdateUser.mockResolvedValue({
+        success: false,
+        error: 'DIFFERENT-OAUTH',
+        targetUserId: 'user-1',
+        accountHasVerifiedPrimaryAddress: true,
+        providerAlreadyPresent: false,
+      } as never);
+      mockCreatePendingLink.mockResolvedValue({
+        secret: 'pending-secret',
+        pendingLink: { id: 'pending-1' },
+      } as never);
+      mockSummarizePendingLink.mockResolvedValue({
+        provider: 'email',
+        email: 'pending@example.com',
+        methods: ['google'],
+        emailCode: true,
+        expiresAt: '2026-01-01T00:15:00.000Z',
+        kind: 'existing_account',
+        callbackPath: null,
+        kiloUserId: 'user-1',
+      } as never);
+
+      const response = await POST(
+        createRequest({ provider: 'email', email: 'pending@example.com', code: '123456' })
+      );
+
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({
+        error: 'DIFFERENT-OAUTH',
+        pendingLink: {
+          token: 'pending-secret',
+          provider: 'email',
+          email: 'pending@example.com',
+          methods: ['google'],
+          emailCode: true,
+          expiresAt: '2026-01-01T00:15:00.000Z',
+        },
+      });
+    });
+
+    it('adds the pending link result to a successful sign-in that carried a token', async () => {
+      mockResolvePendingLink.mockResolvedValue({
+        status: 'linked',
+        provider: 'github',
+      } as never);
+
+      const response = await POST(
+        createRequest({
+          provider: 'email',
+          email: 'linked@example.com',
+          code: '123456',
+          pendingLinkToken: 'pending-secret',
+        })
+      );
+      const data = await response.json();
+
+      expect(response.status).toBe(200);
+      expect(data.pendingLink).toEqual({ status: 'linked', provider: 'github' });
+      expect(mockResolvePendingLink).toHaveBeenCalledWith('pending-secret', fakeUser.id);
     });
 
     it('releases the code on DIFFERENT-OAUTH settlement failure so retry succeeds', async () => {
@@ -1697,6 +1801,27 @@ describe('POST /api/auth/native/token', () => {
       expect(mockPosthogCapture).not.toHaveBeenCalled();
     });
 
+    it('refuses a settled user with a block timestamp before emitting analytics', async () => {
+      mockVerifyNativeGoogleIdToken.mockResolvedValue({
+        sub: 'google-sub-1',
+        email: 'googleuser@example.com',
+      });
+      mockCreateOrUpdateUser.mockResolvedValue({
+        success: true,
+        user: { ...fakeUser, blocked_reason: null, blocked_at: '2026-01-15T12:00:00.000Z' },
+        isNew: false,
+        deferredSignInEvent: deferredEvent,
+      } as never);
+
+      const response = await POST(
+        createRequest({ provider: 'google', idToken: 'google-id-token' })
+      );
+
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: 'BLOCKED' });
+      expect(mockPosthogCapture).not.toHaveBeenCalled();
+    });
+
     it('does not emit deferred sign-in event when SSO is required', async () => {
       mockVerifyNativeGoogleIdToken.mockResolvedValue({
         sub: 'google-sub-1',
@@ -1929,6 +2054,21 @@ describe('POST /api/auth/native/token', () => {
 
     it('rejects a blocked user without minting a session', async () => {
       mockFindUserById.mockResolvedValue({ ...fakeUser, blocked_reason: 'banned' });
+
+      const response = await POST(createRequest({ ...ticketBody, supportsRefresh: true }));
+
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({ error: 'BLOCKED' });
+      expect(mockCreateDeviceSession).not.toHaveBeenCalled();
+      expect(mockIssueSessionCredentials).not.toHaveBeenCalled();
+    });
+
+    it('rejects a user with a block timestamp without minting a session', async () => {
+      mockFindUserById.mockResolvedValue({
+        ...fakeUser,
+        blocked_reason: null,
+        blocked_at: '2026-01-15T12:00:00.000Z',
+      });
 
       const response = await POST(createRequest({ ...ticketBody, supportsRefresh: true }));
 

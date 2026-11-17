@@ -2,15 +2,32 @@ import { setupCommandsSchema } from '@kilocode/cloud-agent-profile/setup-script'
 import * as z from 'zod';
 import { egressPolicySchema } from '@kilocode/worker-utils/egress-allowlist';
 import { CLOUD_AGENT_PROMPT_MAX_LENGTH } from '@kilocode/cloud-agent-sdk/limits';
-import { ParentSessionCallbackTargetSchema } from '@kilocode/worker-utils/cloud-agent-authority';
-import { SandboxStatusSessionIdSchema } from '../../../../services/cloud-agent-next/src/shared/sandbox-status';
+import {
+  ParentCallbackTargetSchema,
+  requestedEnvironmentSchema,
+} from '@kilocode/worker-utils/cloud-agent-authority';
+import { CloudAgentSafeFailureSchema } from '@kilocode/worker-utils/cloud-agent-failure';
+import {
+  cloudSessionMetadataSchema,
+  cloudSessionMessagesPageInputSchema,
+  cloudSessionMessagesPageWireSchema,
+} from '@kilocode/cloud-agent-sdk/schemas';
+import {
+  cloudToolPartDetailInputSchema,
+  cloudToolPartDetailWireSchema,
+} from '@kilocode/cloud-agent-sdk/tool-part-detail';
+import { SandboxStatusSessionIdSchema } from '@cloud-agent-shared/sandbox-status';
+import { SESSION_ID_RE } from '@cloud-agent-shared/protocol';
+import { GetEgressAuditInputSchema } from '@kilocode/worker-utils/egress-audit';
 import { selectableSandboxAllocationInputSchema } from '@kilocode/worker-utils/sandbox-allocation';
 import {
   clientKiloSessionIdSchema,
   cloudAgentWorktreeIdSchema,
+  MESSAGE_ID_PATTERN,
   sessionIdSchema as kiloSessionIdSchema,
 } from '@kilocode/session-ingest-contracts';
 import { worktreeFileQuerySchema } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
+import { worktreeBranchOperationResultSchema } from '@kilocode/worker-utils/cloud-agent-worktree-operations';
 import {
   CLOUD_AGENT_ATTACHMENT_ALLOWED_TYPES,
   CLOUD_AGENT_ATTACHMENT_DENIED_EXTENSIONS,
@@ -21,21 +38,25 @@ import {
   CLOUD_AGENT_ATTACHMENT_RELAXED_CONTENT_TYPE_REGEX,
   CLOUD_AGENT_ATTACHMENT_RELAXED_FILENAME_REGEX,
 } from '@/lib/cloud-agent/constants';
-import {
-  PREVIEW_PORT_MAX,
-  PREVIEW_PORT_MIN,
-} from '../../../../services/cloud-agent-next/src/shared/preview-port';
+import { PREVIEW_PORT_MAX, PREVIEW_PORT_MIN } from '@cloud-agent-shared/preview-port';
+import { previewTargetSchema, type PreviewTarget } from '@cloud-agent-shared/preview-target';
 
 export {
   SandboxStatusSnapshotSchema as baseGetSandboxStatusNextOutputSchema,
   SANDBOX_STATUS_DETAIL_MESSAGES,
-} from '../../../../services/cloud-agent-next/src/shared/sandbox-status';
+} from '@cloud-agent-shared/sandbox-status';
+export {
+  ListPreviewServicesOutputSchema as baseListPreviewServicesNextOutputSchema,
+  type ListPreviewServicesOutput,
+  type PreviewService,
+} from '@cloud-agent-shared/preview-services';
+export { GetEgressAuditResponseSchema as baseGetEgressAuditNextOutputSchema } from '@kilocode/worker-utils/egress-audit';
 export type {
   SandboxLifecycleStatus,
   SandboxProviderLabel,
   SandboxStatusDetailCode,
   SandboxStatusSnapshot,
-} from '../../../../services/cloud-agent-next/src/shared/sandbox-status';
+} from '@cloud-agent-shared/sandbox-status';
 
 /**
  * Shared schemas for cloud-agent-next routers
@@ -163,26 +184,9 @@ export const cloudAgentReleasePendingUploadsSchema = z.object({
   objectKeys: z.array(z.string().min(1).max(1024)).min(1).max(CLOUD_AGENT_ATTACHMENT_MAX_COUNT),
 });
 
-/**
- * Agent mode enum - all supported modes.
- * - code, plan, debug, orchestrator, ask: CLI agent modes
- * - build, architect: Backward-compatible aliases (build → code, architect → plan)
- * - custom: Custom mode (requires appendSystemPrompt)
- */
-const messageIdNextSchema = z
+export const messageIdNextSchema = z
   .string()
-  .regex(/^msg_[0-9a-f]{12}[0-9A-Za-z]{14}$/, 'Invalid message ID format');
-
-export const agentModeNextSchema = z.enum([
-  'code',
-  'plan',
-  'debug',
-  'orchestrator',
-  'ask',
-  'build',
-  'architect',
-  'custom',
-]);
+  .regex(MESSAGE_ID_PATTERN, 'Invalid message ID format');
 
 // Encrypted envelope shape (re-defined here to avoid importing server-only code).
 const encryptedEnvelopeInputSchema = z.object({
@@ -277,35 +281,31 @@ export const runtimeAgentInputSchema = z.object({
 });
 
 /**
- * Mode field accepted by prepare/update-session calls. Allows built-in
- * enum values plus any custom slug — cloud-agent-next cross-validates the
+ * Agent mode accepted by every cloud-agent-next call that names one: create,
+ * update, and a follow-up send. A mode is a slug, and `custom` is one of them —
+ * it selects the session's stored `appendSystemPrompt`, so a session created in
+ * it stays usable afterwards. cloud-agent-next cross-validates a non-built-in
  * slug against the session's `runtimeAgents` list.
  */
-export const preparedSessionModeSchema = z
+export const agentSessionModeSchema = z
   .string()
   .min(1)
   .max(50)
   .regex(/^[a-z][a-z0-9-]*$/, 'Mode must be a slug');
+
+/**
+ * Thinking-effort variant for a model. Variants are model- and agent-specific
+ * keys (the catalog's `opencode.variants`, or a stored profile agent's
+ * `config.variant`), so only the stored length bound applies — the catalog
+ * decides which keys exist, not this schema.
+ */
+export const agentVariantSchema = z.string().min(1).max(50);
 
 // Combined MCP server configuration schema — CLI-native local/remote format
 export const mcpServerConfigNextSchema = z.discriminatedUnion('type', [
   mcpLocalServerConfigSchema,
   mcpRemoteServerConfigSchema,
 ]);
-
-/**
- * Mode field for sendMessage. Built-in enum slugs plus any custom slug —
- * cloud-agent-next cross-validates against the session's stored runtimeAgents.
- * The reserved slug `custom` is still rejected here (requires prepare).
- */
-export const agentModeSendMessageSchema = z
-  .string()
-  .min(1)
-  .max(50)
-  .regex(/^[a-z][a-z0-9-]*$/, 'Mode must be a slug')
-  .refine(mode => mode !== 'custom', {
-    message: 'Custom mode requires prepareSession/updateSession, not sendMessage',
-  });
 
 /**
  * Discriminated execution payload for follow-up messages and prepared-session
@@ -319,18 +319,17 @@ export const sendMessageNextPayloadSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('prompt'),
     prompt: z.string().min(1).max(CLOUD_AGENT_PROMPT_MAX_LENGTH),
-    mode: agentModeSendMessageSchema,
+    mode: agentSessionModeSchema,
     model: z.string().min(1),
-    variant: z
-      .string()
-      .max(50)
-      .regex(/^[a-zA-Z]+$/)
-      .optional(),
+    variant: agentVariantSchema.optional(),
   }),
   z.object({
     type: z.literal('command'),
     command: z.string().min(1),
     arguments: z.string().max(CLOUD_AGENT_PROMPT_MAX_LENGTH).default(''),
+    mode: agentSessionModeSchema.optional(),
+    model: z.string().min(1).optional(),
+    variant: agentVariantSchema.optional(),
   }),
 ]);
 
@@ -357,7 +356,7 @@ export const sendMessageNextSendPayloadSchema = z.discriminatedUnion('type', [
  * initial turn fields.
  */
 const PrepareSessionSharedFields = {
-  callbackTarget: ParentSessionCallbackTargetSchema.optional(),
+  callbackTarget: ParentCallbackTargetSchema.optional(),
   // Repository source (mutually exclusive - must provide exactly one)
   githubRepo: z
     .string()
@@ -395,13 +394,18 @@ const PrepareSessionSharedFields = {
     .optional(),
 
   // Execution params (required)
-  mode: preparedSessionModeSchema,
+  mode: agentSessionModeSchema,
   model: z.string().min(1),
-  variant: z
-    .string()
-    .max(50)
-    .regex(/^[a-zA-Z]+$/)
-    .optional(),
+  variant: agentVariantSchema.optional(),
+
+  /** The repository environment the user selected, with branches for its additional repositories. */
+  requestedEnvironment: requestedEnvironmentSchema.optional(),
+  /**
+   * Set by a client that shows an environment picker. When several environments
+   * contain the repository and none is selected, the start then fails and names
+   * them; without it, the session runs with no environment.
+   */
+  requireEnvironmentChoice: z.literal(true).optional(),
 
   /**
    * Optional environment profile id. When omitted, the effective default
@@ -416,6 +420,14 @@ const PrepareSessionSharedFields = {
   runtimeSkills: z.array(runtimeSkillInputSchema).max(50).optional(),
   runtimeAgents: z.array(runtimeAgentInputSchema).max(20).optional(),
   upstreamBranch: z.string().optional(),
+  /** Start the new working branch from an existing pushed branch instead of the default. */
+  baseBranch: z.string().min(1).max(256).optional(),
+  /**
+   * Create this workspace on top of another worktree. The server derives the
+   * repository, platform, and integration from that parent; callers cannot
+   * substitute a different repository or base.
+   */
+  stackOnWorktreeId: cloudAgentWorktreeIdSchema.optional(),
   autoCommit: z.boolean().optional(),
   attachments: cloudAgentAttachmentsSchema.optional(),
   devcontainer: z
@@ -462,18 +474,39 @@ export const basePrepareSessionNextSchema = z
   .union([PrepareSessionNonCloneVariant, PrepareSessionCloneVariant])
   .and(egressPolicySchema)
   .refine(
-    data =>
-      [data.githubRepo, data.gitlabProject, data.bitbucketRepo, data.publicRepoUrl].filter(
-        repository => repository !== undefined
-      ).length === 1,
+    data => {
+      const repositoryCount = [
+        data.githubRepo,
+        data.gitlabProject,
+        data.bitbucketRepo,
+        data.publicRepoUrl,
+      ].filter(repository => repository !== undefined).length;
+      return (
+        repositoryCount === 1 || (repositoryCount === 0 && data.stackOnWorktreeId !== undefined)
+      );
+    },
     {
-      message: 'Must provide exactly one repository source',
+      message: 'Must provide exactly one repository source, or stack on an existing worktree',
       path: ['githubRepo'],
     }
   )
-  .refine(data => data.githubIntegrationId === undefined || data.githubRepo !== undefined, {
-    message: 'GitHub integration requires a GitHub repository',
-    path: ['githubIntegrationId'],
+  .refine(
+    data =>
+      data.githubIntegrationId === undefined ||
+      data.githubRepo !== undefined ||
+      data.stackOnWorktreeId !== undefined,
+    {
+      message: 'GitHub integration requires a GitHub repository',
+      path: ['githubIntegrationId'],
+    }
+  )
+  .refine(data => data.baseBranch === undefined || data.upstreamBranch === undefined, {
+    message: 'Choose either a base branch or an upstream branch, not both',
+    path: ['baseBranch'],
+  })
+  .refine(data => data.stackOnWorktreeId === undefined || data.upstreamBranch === undefined, {
+    message: 'A stacked workspace cannot use an upstream branch',
+    path: ['upstreamBranch'],
   });
 
 export const personalPrepareSessionNextSchema = basePrepareSessionNextSchema
@@ -507,9 +540,82 @@ export const organizationPrepareSessionNextSchema = basePrepareSessionNextSchema
 export const basePrepareSessionNextOutputSchema = z.object({
   kiloSessionId: kiloSessionIdSchema,
   cloudAgentSessionId: z.string(),
+  worktreeId: cloudAgentWorktreeIdSchema.optional(),
   /** `true` when the response replays an already-settled create for the same `operationKey`. */
   replayed: z.boolean().optional(),
 });
+
+export const baseGetStackedWorkspaceSourceNextSchema = z
+  .object({
+    worktreeId: cloudAgentWorktreeIdSchema,
+  })
+  .strict();
+
+export const organizationGetStackedWorkspaceSourceNextSchema =
+  baseGetStackedWorkspaceSourceNextSchema.extend({
+    organizationId: z.uuid(),
+  });
+
+export const stackedWorkspaceProviderInputNextSchema = z
+  .object({
+    githubRepo: z.string().optional(),
+    githubIntegrationId: z.uuid().nullable().optional(),
+    gitlabProject: z.string().optional(),
+    bitbucketRepo: z
+      .object({
+        fullName: z.string(),
+        workspaceUuid: z.uuid(),
+        repositoryUuid: z.uuid(),
+      })
+      .strict()
+      .optional(),
+    publicRepoUrl: z.string().optional(),
+  })
+  .strict();
+
+export const baseStackedWorkspaceSourceNextOutputSchema = z
+  .object({
+    worktreeId: z.string(),
+    repository: z.string(),
+    gitUrl: z.string(),
+    platform: z.enum(['github', 'gitlab', 'bitbucket', 'git']),
+    branch: z.string(),
+    prNumber: z.number().int().nullable(),
+    basePushed: z.boolean(),
+    githubIntegrationId: z.uuid().nullable(),
+    providerInput: stackedWorkspaceProviderInputNextSchema,
+  })
+  .strict();
+
+/**
+ * Control-plane `workspace_<uuid>` session id. The accepted shape is the
+ * worker/wrapper `SESSION_ID_RE`, so the accepted set changes in one place. A
+ * boundary that has its own wording passes `message`; the default keeps the
+ * validation message out of the user's way instead of echoing the pattern.
+ */
+function controlPlaneSessionIdSchema(message = 'Invalid session ID format') {
+  return z.string().regex(SESSION_ID_RE, message);
+}
+
+/**
+ * Sync and Restack are session-only: the caller names the session and the
+ * server derives the branch, base, and upstream. No client-supplied SHA or
+ * branch target is accepted.
+ */
+export const baseSyncWorktreeBranchNextSchema = z
+  .object({
+    cloudAgentSessionId: controlPlaneSessionIdSchema(),
+  })
+  .strict();
+
+export const baseRestackWorktreeBranchNextSchema = z
+  .object({
+    cloudAgentSessionId: controlPlaneSessionIdSchema(),
+  })
+  .strict();
+
+export const baseSyncWorktreeBranchNextOutputSchema = worktreeBranchOperationResultSchema;
+export const baseRestackWorktreeBranchNextOutputSchema = worktreeBranchOperationResultSchema;
 
 export const baseCreateWorktreeChatNextSchema = z
   .object({
@@ -523,7 +629,7 @@ export const baseCreateWorktreeChatNextSchema = z
 export const baseCreateWorktreeChatNextOutputSchema = z
   .object({
     kiloSessionId: kiloSessionIdSchema,
-    cloudAgentSessionId: z.templateLiteral(['workspace_', z.uuid()]),
+    cloudAgentSessionId: controlPlaneSessionIdSchema(),
     worktreeId: cloudAgentWorktreeIdSchema,
     replayed: z.boolean().optional(),
   })
@@ -536,12 +642,9 @@ export const baseInitiateFromPreparedSessionNextSchema = z
   })
   .strict();
 
-const controlPlaneSessionIdNextSchema = z
-  .string()
-  .regex(
-    /^workspace_[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/,
-    'Worktree review requires a control-plane session'
-  );
+const controlPlaneSessionIdNextSchema = controlPlaneSessionIdSchema(
+  'Worktree review requires a control-plane session'
+);
 
 // Schema for sending a message (V2 - uses cloudAgentSessionId)
 export const baseSendMessageNextSchema = z
@@ -579,16 +682,67 @@ export const baseSendMessageNextSchema = z
 
 export const baseGetMessageResultNextSchema = z.object({
   cloudAgentSessionId: controlPlaneSessionIdNextSchema,
-  expectedWorktreeId: cloudAgentWorktreeIdSchema,
+  expectedWorktreeId: cloudAgentWorktreeIdSchema
+    .optional()
+    .describe(
+      'Required for ordinary user calls; optional only for delegated Cloud Agent authority.'
+    ),
   messageId: messageIdNextSchema,
 });
 
+const sessionMessageCompletionSourceNextSchema = z.enum([
+  'assistant_message_event',
+  'manual_compact_summarize',
+  'idle_reconciliation',
+  'wrapper_failure',
+  'interrupt',
+  'delivery_failure',
+  'canceled',
+]);
+
+// Mirrors the Worker's public result contract without duplicating its strict
+// validation. Non-strict here keeps a rolling deploy's reads forward
+// compatible; the Worker remains the authority for the full shape.
 export const baseGetMessageResultNextOutputSchema = z.object({
   cloudAgentSessionId: controlPlaneSessionIdNextSchema,
   messageId: messageIdNextSchema,
   status: z.enum(['queued', 'running', 'completed', 'failed', 'interrupted']),
+  createdAt: z.number(),
+  queuedAt: z.number().optional(),
   acceptedAt: z.number().optional(),
+  terminalAt: z.number().optional(),
+  completionSource: sessionMessageCompletionSourceNextSchema.optional(),
+  failure: CloudAgentSafeFailureSchema.extend({ retryable: z.boolean() }).optional(),
+  gateResult: z.enum(['pass', 'fail']).optional(),
+  assistant: z
+    .object({
+      messageId: z.string(),
+      text: z.string().optional(),
+    })
+    .optional(),
 });
+
+export const baseListChildSessionsNextSchema = z
+  .object({
+    limit: z.number().int().min(1).max(50).default(20),
+    cursor: z.uuid().optional(),
+  })
+  .strict();
+
+export const baseListChildSessionsNextOutputSchema = z
+  .object({
+    sessions: z.array(
+      z
+        .object({
+          cloudAgentSessionId: controlPlaneSessionIdNextSchema,
+          initialMessageId: messageIdNextSchema.optional(),
+          worktreeId: cloudAgentWorktreeIdSchema.optional(),
+        })
+        .strict()
+    ),
+    nextCursor: z.uuid().optional(),
+  })
+  .strict();
 
 // Schema for interrupting a session
 export const baseInterruptSessionNextSchema = z.object({
@@ -605,6 +759,15 @@ export const baseCancelQueuedMessageNextSchema = z.object({
 export const baseGetSessionNextSchema = z.object({
   cloudAgentSessionId: z.string(),
 });
+
+export const baseGetEgressAuditNextSchema = GetEgressAuditInputSchema.extend({
+  cloudAgentSessionId: controlPlaneSessionIdSchema(),
+  limit: z.number().int().min(1).max(100).default(50),
+}).strict();
+export const baseGetSessionMessagesPageNextSchema = cloudSessionMessagesPageInputSchema;
+export const baseGetSessionMessagesPageNextOutputSchema = cloudSessionMessagesPageWireSchema;
+export const baseGetSessionToolPartDetailNextSchema = cloudToolPartDetailInputSchema;
+export const baseGetSessionToolPartDetailNextOutputSchema = cloudToolPartDetailWireSchema;
 
 export const baseGetSandboxStatusNextSchema = z
   .object({
@@ -623,12 +786,7 @@ export const baseGetPendingInteractionsNextOutputSchema = z.object({
 
 export const baseWorktreeChangesNextSchema = z
   .object({
-    cloudAgentSessionId: z
-      .string()
-      .regex(
-        /^workspace_[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/,
-        'Changes require a control-plane session'
-      ),
+    cloudAgentSessionId: controlPlaneSessionIdSchema('Changes require a control-plane session'),
   })
   .strict();
 
@@ -705,25 +863,45 @@ export const baseCloseTerminalNextOutputSchema = z.object({
   success: z.boolean(),
 });
 
-const previewSessionIdSchema = z.templateLiteral(['workspace_', z.uuid()]);
+export const baseListPreviewServicesNextSchema = previewTargetSchema;
 
-export const baseCreatePreviewNextSchema = z.object({
-  cloudAgentSessionId: previewSessionIdSchema,
+const previewRequestSchema = z.object({
   port: z.number().int().min(PREVIEW_PORT_MIN).max(PREVIEW_PORT_MAX),
   /** Where the preview opens; the Worker validates it where it redirects. */
   path: z.string().startsWith('/').max(2048).optional(),
 });
+
+export const baseCreatePreviewNextSchema = z.intersection(
+  previewTargetSchema,
+  previewRequestSchema
+);
 
 export const baseCreatePreviewNextOutputSchema = z.object({
   url: z.url(),
   expiresAt: z.number().int().positive(),
 });
 
-export const basePreviewOptionsNextSchema = z.object({
-  cloudAgentSessionId: previewSessionIdSchema,
-  /** The route's organization; the Worker uses it only to decide whether to show preview. */
-  organizationId: z.uuid().optional(),
-});
+export const basePreviewOptionsNextSchema = z.intersection(
+  previewTargetSchema,
+  z.object({
+    organizationId: z.uuid().optional(),
+  })
+);
+
+/**
+ * The target from a parsed preview input. The shared schema guarantees exactly
+ * one field; this narrows the union for the ownership check and ticket payload.
+ */
+export function previewTargetFromInput(input: {
+  worktreeId?: `worktree_${string}`;
+  cloudAgentSessionId?: `workspace_${string}`;
+}): PreviewTarget | null {
+  if (input.worktreeId !== undefined) return { worktreeId: input.worktreeId };
+  if (input.cloudAgentSessionId !== undefined) {
+    return { cloudAgentSessionId: input.cloudAgentSessionId };
+  }
+  return null;
+}
 
 /** The Worker's answer: its preview hostname with a `{port}` placeholder. */
 export const workerPreviewOptionsSchema = z.discriminatedUnion('enabled', [
@@ -758,11 +936,18 @@ export const baseGetSessionNextOutputSchema = z.object({
   userId: z.string(),
   orgId: z.string().optional(),
   sandboxId: z.string().optional(),
+  environmentId: z.string().uuid().optional(),
+  title: cloudSessionMetadataSchema.shape.title,
+  associatedPr: cloudSessionMetadataSchema.shape.associatedPr,
+  totalCostMicrodollars: cloudSessionMetadataSchema.shape.totalCostMicrodollars,
+  createdOnPlatform: cloudSessionMetadataSchema.shape.createdOnPlatform,
+  profileId: cloudSessionMetadataSchema.shape.profileId,
 
   // Worktree ownership (present only for worktree sessions)
   worktreeId: z.string().nullable().optional(),
   parentSessionId: z.string().nullable().optional(),
   cloudAgentSessionScopeId: z.string().nullable().optional(),
+  parentCloudAgentSessionId: z.string().optional(),
 
   // Repository info (no tokens)
   githubRepo: z.string().optional(),
@@ -778,12 +963,15 @@ export const baseGetSessionNextOutputSchema = z.object({
   upstreamBranch: z.string().optional(),
   branchName: z.string().optional(),
 
-  /** Custom agents stored on this session (shown in the chat picker). */
+  /** Custom agents stored on this session, including agents excluded from the chat picker. */
   runtimeAgents: z
     .array(
       z.object({
         slug: z.string(),
         name: z.string(),
+        mode: z.enum(['primary', 'subagent', 'all']).optional(),
+        hidden: z.boolean().optional(),
+        disable: z.boolean().optional(),
         /** Optional model override so the chat UI can lock its model picker. */
         model: z.string().optional(),
         /** Optional thinking-effort variant override so the chat UI can lock its variant picker. */

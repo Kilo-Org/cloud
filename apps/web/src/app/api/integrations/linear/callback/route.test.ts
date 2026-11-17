@@ -12,6 +12,7 @@ import {
   fetchLinearOAuthIdentity,
   getConflictingLinearInstallation,
   LinearWorkspaceAlreadyConnectedError,
+  retirePreviousLinearWorkspace,
   revokeLinearToken,
   upsertLinearInstallation,
 } from '@/lib/integrations/linear-service';
@@ -23,6 +24,10 @@ import {
 } from '@/lib/bot/platform-helpers';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { createSignedToken } from '@/lib/signed-token';
+import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
+import { TRPCError } from '@trpc/server';
+import { captureException } from '@sentry/nextjs';
 
 const mockIsEnabledForBot = jest.fn();
 const mockConsumeProviderOAuthAttempt = jest.fn(async (_input: unknown) => true);
@@ -44,6 +49,7 @@ jest.mock('@/lib/integrations/linear-service', () => {
     exchangeLinearOAuthCode: jest.fn(),
     fetchLinearOAuthIdentity: jest.fn(),
     getConflictingLinearInstallation: jest.fn(),
+    retirePreviousLinearWorkspace: jest.fn(),
     revokeLinearToken: jest.fn(async () => true),
   };
 });
@@ -70,6 +76,9 @@ jest.mock('@/lib/bot/platforms', () => ({
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
   ensureOrganizationAccess: jest.fn(),
 }));
+jest.mock('@/lib/slack-bot/model-allow-list', () => ({
+  getDefaultAllowedModel: jest.fn(async () => 'test/default-model'),
+}));
 jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
   captureMessage: jest.fn(),
@@ -82,6 +91,7 @@ const mockedUnlinkTeamKiloUsers = jest.mocked(unlinkTeamKiloUsers);
 const mockedExchangeLinearOAuthCode = jest.mocked(exchangeLinearOAuthCode);
 const mockedFetchLinearOAuthIdentity = jest.mocked(fetchLinearOAuthIdentity);
 const mockedGetConflictingLinearInstallation = jest.mocked(getConflictingLinearInstallation);
+const mockedRetirePreviousLinearWorkspace = jest.mocked(retirePreviousLinearWorkspace);
 const mockedRevokeLinearToken = jest.mocked(revokeLinearToken);
 const mockedLinkKiloUser = jest.mocked(linkKiloUser);
 const mockedVerifyLinearBotLinkState = jest.mocked(verifyLinearBotLinkState);
@@ -152,6 +162,7 @@ describe('GET /api/integrations/linear/callback', () => {
       organizationName: 'Acme Workspace',
     });
     mockedGetConflictingLinearInstallation.mockResolvedValue(null);
+    mockedRetirePreviousLinearWorkspace.mockResolvedValue(undefined);
 
     getInstallation = jest.fn<Promise<unknown>, [string]>(async () => null);
     setInstallation = jest.fn<Promise<void>, [string, unknown]>(async () => undefined);
@@ -250,7 +261,10 @@ describe('GET /api/integrations/linear/callback', () => {
         provider: 'linear',
       });
       jest.advanceTimersByTime(30_000);
-      mockedUpsertLinearInstallation.mockResolvedValue({} as never);
+      mockedUpsertLinearInstallation.mockResolvedValue({
+        integration: {} as never,
+        previousWorkspace: null,
+      });
 
       const response = await callLinearCallback(
         makeRequest(`/api/integrations/linear/callback?code=abc&state=${state}`)
@@ -299,7 +313,10 @@ describe('GET /api/integrations/linear/callback', () => {
 
   test('rejects a provider-install state whose attempt was already consumed', async () => {
     mockConsumeProviderOAuthAttempt.mockResolvedValue(false);
-    mockedUpsertLinearInstallation.mockResolvedValue({} as never);
+    mockedUpsertLinearInstallation.mockResolvedValue({
+      integration: {} as never,
+      previousWorkspace: null,
+    });
     const state = createProviderState();
     const response = await callLinearCallback(
       makeRequest(`/api/integrations/linear/callback?code=abc&state=${state}`)
@@ -363,7 +380,10 @@ describe('GET /api/integrations/linear/callback', () => {
   });
 
   test('redirects successful installs to returnTo when signed state carries one', async () => {
-    mockedUpsertLinearInstallation.mockResolvedValue({} as never);
+    mockedUpsertLinearInstallation.mockResolvedValue({
+      integration: {} as never,
+      previousWorkspace: null,
+    });
     const state = createProviderState(USER_ID, '/claw/new?step=linear');
     const response = await callLinearCallback(
       makeRequest(`/api/integrations/linear/callback?code=abc&state=${state}`)
@@ -373,7 +393,10 @@ describe('GET /api/integrations/linear/callback', () => {
   });
 
   test('inserts returnTo success query before a fragment', async () => {
-    mockedUpsertLinearInstallation.mockResolvedValue({} as never);
+    mockedUpsertLinearInstallation.mockResolvedValue({
+      integration: {} as never,
+      previousWorkspace: null,
+    });
     const state = createProviderState(USER_ID, '/claw/new#calendar');
     const response = await callLinearCallback(
       makeRequest(`/api/integrations/linear/callback?code=abc&state=${state}`)
@@ -394,7 +417,10 @@ describe('GET /api/integrations/linear/callback', () => {
       expiresIn: 3600,
       scope: null,
     });
-    mockedUpsertLinearInstallation.mockResolvedValue({} as never);
+    mockedUpsertLinearInstallation.mockResolvedValue({
+      integration: {} as never,
+      previousWorkspace: null,
+    });
 
     const before = Date.now();
     const state = createProviderState();
@@ -467,11 +493,234 @@ describe('GET /api/integrations/linear/callback', () => {
     expect(mockedUnlinkTeamKiloUsers).not.toHaveBeenCalled();
     expectRedirectLocation(response, '/integrations/linear?error=workspace_already_connected');
   });
+
+  test('puts back the installation it replaced when the integration write fails', async () => {
+    await insertTestUser({ id: USER_ID });
+    try {
+      const previousInstallation = {
+        accessToken: 'prior_tok',
+        botUserId: 'linear-bot-user',
+        expiresAt: null,
+        organizationId: ORGANIZATION_ID,
+      };
+      const storedInstallations = new Map<string, unknown>().set(
+        ORGANIZATION_ID,
+        previousInstallation
+      );
+      getInstallation.mockImplementation(async (organizationId: string) => {
+        return storedInstallations.get(organizationId) ?? null;
+      });
+      setInstallation.mockImplementation(async (organizationId: string, installation: unknown) => {
+        storedInstallations.set(organizationId, installation);
+      });
+      deleteInstallation.mockImplementation(async (organizationId: string) => {
+        storedInstallations.delete(organizationId);
+      });
+      mockedUpsertLinearInstallation.mockRejectedValue(new Error('integration write failed'));
+      const state = createProviderState();
+
+      const response = await callLinearCallback(
+        makeRequest(`/api/integrations/linear/callback?code=abc&state=${state}`)
+      );
+
+      expectRedirectLocation(response, '/integrations/linear?error=installation_failed');
+      expect(storedInstallations.get(ORGANIZATION_ID)).toEqual(previousInstallation);
+      expect(storedInstallations.size).toBe(1);
+      const stored = await db
+        .select()
+        .from(platform_integrations)
+        .where(eq(platform_integrations.owned_by_user_id, USER_ID));
+      expect(stored).toHaveLength(0);
+      expect(mockedUnlinkTeamKiloUsers).not.toHaveBeenCalled();
+    } finally {
+      await db.delete(kilocode_users).where(eq(kilocode_users.id, USER_ID));
+    }
+  });
+
+  test('retires the replaced workspace only after the connection write commits', async () => {
+    await insertTestUser({ id: USER_ID });
+    try {
+      const priorWorkspaceId = 'org-linear-prior';
+      const priorInstallation = {
+        accessToken: 'prior_tok',
+        botUserId: 'linear-bot-user',
+        expiresAt: null,
+        organizationId: priorWorkspaceId,
+      };
+      const storedInstallations = new Map<string, unknown>([[priorWorkspaceId, priorInstallation]]);
+      getInstallation.mockImplementation(async (organizationId: string) => {
+        return storedInstallations.get(organizationId) ?? null;
+      });
+      setInstallation.mockImplementation(async (organizationId: string, installation: unknown) => {
+        storedInstallations.set(organizationId, installation);
+      });
+      deleteInstallation.mockImplementation(async (organizationId: string) => {
+        storedInstallations.delete(organizationId);
+      });
+      mockedUpsertLinearInstallation.mockRejectedValue(new Error('integration write failed'));
+      const state = createProviderState();
+
+      const failed = await callLinearCallback(
+        makeRequest(`/api/integrations/linear/callback?code=abc&state=${state}`)
+      );
+      expectRedirectLocation(failed, '/integrations/linear?error=installation_failed');
+      expect(mockedRetirePreviousLinearWorkspace).not.toHaveBeenCalled();
+      expect(storedInstallations.get(priorWorkspaceId)).toEqual(priorInstallation);
+      expect(storedInstallations.has(ORGANIZATION_ID)).toBe(false);
+
+      mockedUpsertLinearInstallation.mockResolvedValue({
+        integration: {} as never,
+        previousWorkspace: { organizationId: priorWorkspaceId, accessToken: 'prior_tok' },
+      });
+      const secondState = createProviderState();
+      const succeeded = await callLinearCallback(
+        makeRequest(`/api/integrations/linear/callback?code=abc&state=${secondState}`)
+      );
+      expectRedirectLocation(succeeded, '/integrations/linear?success=installed');
+      expect(mockedRetirePreviousLinearWorkspace).toHaveBeenCalledTimes(1);
+      expect(mockedRetirePreviousLinearWorkspace).toHaveBeenCalledWith(
+        { organizationId: priorWorkspaceId, accessToken: 'prior_tok' },
+        expect.objectContaining({ deleteChatSdkInstallation: expect.any(Function) })
+      );
+    } finally {
+      await db.delete(kilocode_users).where(eq(kilocode_users.id, USER_ID));
+    }
+  });
 });
 
 describe('verifyOAuthState (self-check, to keep tests honest)', () => {
   test('rejects a tampered signature', () => {
     expect(verifyOAuthState('payload.badsig')).toBeNull();
+  });
+});
+
+const mockedEnsureOrganizationAccess = jest.mocked(ensureOrganizationAccess);
+const mockedCaptureException = jest.mocked(captureException);
+
+const memberDeniedError = new TRPCError({
+  code: 'UNAUTHORIZED',
+  message: 'You do not have the required organizational role to access this feature',
+});
+
+function createOrgProviderState() {
+  return createOAuthState(`org_${ORGANIZATION_ID}`, USER_ID, undefined, {
+    provider: 'linear',
+    purpose: 'provider_install',
+  });
+}
+
+describe('GET /api/integrations/linear/callback organization authority', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockConsumeProviderOAuthAttempt.mockResolvedValue(true);
+    mockCancelProviderOAuthAttempt.mockResolvedValue(true);
+    mockedVerifyLinearBotLinkState.mockReturnValue(null);
+    mockedEnsureOrganizationAccess.mockResolvedValue('billing_manager');
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { id: USER_ID },
+      authFailedResponse: null,
+    } as never);
+    mockedExchangeLinearOAuthCode.mockResolvedValue({
+      accessToken: 'lin_app_tok',
+      refreshToken: null,
+      expiresIn: null,
+      scope: null,
+    });
+    mockedFetchLinearOAuthIdentity.mockResolvedValue({
+      viewerId: 'linear-bot-user',
+      viewerName: 'Kilo',
+      organizationId: ORGANIZATION_ID,
+      organizationName: 'Acme Workspace',
+    });
+    mockedGetConflictingLinearInstallation.mockResolvedValue(null);
+    mockedUpsertLinearInstallation.mockResolvedValue({
+      integration: {} as never,
+      previousWorkspace: null,
+    });
+    mockedBotGetAdapter.mockReturnValue({
+      getInstallation: jest.fn(async () => null),
+      setInstallation: jest.fn(async () => undefined),
+      deleteInstallation: jest.fn(async () => undefined),
+    } as never);
+  });
+
+  test('requires the organization integration role to complete an organization install', async () => {
+    mockedEnsureOrganizationAccess.mockRejectedValue(memberDeniedError);
+    const state = createOrgProviderState();
+
+    const response = await callLinearCallback(
+      makeRequest(`/api/integrations/linear/callback?code=abc&state=${state}`)
+    );
+
+    expectRedirectLocation(
+      response,
+      `/organizations/${ORGANIZATION_ID}/integrations/linear?error=permission_required`
+    );
+    expect(mockedEnsureOrganizationAccess).toHaveBeenCalledWith(
+      { user: expect.objectContaining({ id: USER_ID }) },
+      ORGANIZATION_ID,
+      ORGANIZATION_BILLING_ROLES
+    );
+    expect(mockConsumeProviderOAuthAttempt).not.toHaveBeenCalled();
+    expect(mockedExchangeLinearOAuthCode).not.toHaveBeenCalled();
+    expect(mockedUpsertLinearInstallation).not.toHaveBeenCalled();
+    expect(mockedCaptureException).not.toHaveBeenCalled();
+  });
+
+  test('reports a lost organization membership with its own error code', async () => {
+    mockedEnsureOrganizationAccess.mockRejectedValue(
+      new TRPCError({
+        code: 'UNAUTHORIZED',
+        message: 'You do not have access to this organization',
+      })
+    );
+    const state = createOrgProviderState();
+
+    const response = await callLinearCallback(
+      makeRequest(`/api/integrations/linear/callback?code=abc&state=${state}`)
+    );
+
+    expectRedirectLocation(
+      response,
+      `/organizations/${ORGANIZATION_ID}/integrations/linear?error=organization_access_required`
+    );
+    expect(mockConsumeProviderOAuthAttempt).not.toHaveBeenCalled();
+  });
+
+  test.each(['billing_manager', 'admin', 'owner'] as const)(
+    'completes an organization install for a %s',
+    async role => {
+      mockedEnsureOrganizationAccess.mockResolvedValue(role);
+      const state = createOrgProviderState();
+
+      const response = await callLinearCallback(
+        makeRequest(`/api/integrations/linear/callback?code=abc&state=${state}`)
+      );
+
+      expectRedirectLocation(
+        response,
+        `/organizations/${ORGANIZATION_ID}/integrations/linear?success=installed`
+      );
+      expect(mockConsumeProviderOAuthAttempt).toHaveBeenCalledTimes(1);
+      expect(mockedExchangeLinearOAuthCode).toHaveBeenCalledWith('abc');
+      expect(mockedUpsertLinearInstallation).toHaveBeenCalledWith(
+        expect.objectContaining({ owner: { type: 'org', id: ORGANIZATION_ID } }),
+        expect.anything(),
+        expect.anything()
+      );
+    }
+  );
+
+  test('does not require organization authority for a personal install', async () => {
+    const state = createProviderState();
+
+    const response = await callLinearCallback(
+      makeRequest(`/api/integrations/linear/callback?code=abc&state=${state}`)
+    );
+
+    expectRedirectLocation(response, '/integrations/linear?success=installed');
+    expect(mockedEnsureOrganizationAccess).not.toHaveBeenCalled();
+    expect(mockConsumeProviderOAuthAttempt).toHaveBeenCalledTimes(1);
   });
 });
 

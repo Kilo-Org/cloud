@@ -3,21 +3,69 @@ import { createCallerForUser } from '@/routers/test-utils';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { db, pool } from '@kilocode/web-shared/lib/drizzle';
 import {
   agent_environment_profiles,
   agent_environment_profile_vars,
   agent_environment_profile_commands,
+  agent_environment_profile_agents,
   agent_environment_profile_repo_bindings,
   cloud_agent_webhook_triggers,
+  cli_sessions_v2,
 } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import {
   bindProfileToRepo,
   MASKED_SECRET_VALUE,
+  MAX_OWNER_PROFILES,
   MAX_PROFILE_KILO_COMMANDS,
+  MAX_PROFILE_VARS,
 } from '@kilocode/cloud-agent-profile';
 import type { User, Organization } from '@kilocode/db/schema';
+import type { PoolClient } from 'pg';
+
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+/**
+ * Poll `pg_locks` until `expected` other backends of this test connection are
+ * blocked on a lock. Observing the lock waits proves the operations actually
+ * overlapped instead of assuming it from a fixed sleep.
+ */
+async function waitForBlockedLockWaiters(client: PoolClient, expected: number): Promise<void> {
+  const deadline = Date.now() + 10_000;
+  for (;;) {
+    const { rows } = await client.query<{ n: number }>(
+      `SELECT count(DISTINCT locked.pid)::int AS n
+         FROM pg_locks locked
+         JOIN pg_stat_activity activity ON activity.pid = locked.pid
+        WHERE NOT locked.granted
+          AND activity.datname = current_database()
+          AND activity.application_name = current_setting('application_name')
+          AND locked.pid <> pg_backend_pid()`
+    );
+    if (rows[0].n >= expected) return;
+    if (Date.now() > deadline) {
+      const diagnostics = await client.query<{ wait: string | null; query: string }>(
+        `SELECT wait_event_type || ':' || coalesce(wait_event, '') AS wait, query
+           FROM pg_stat_activity
+          WHERE datname = current_database() AND pid <> pg_backend_pid()`
+      );
+      throw new Error(
+        `timed out waiting for ${expected} lock waiters; activity: ${JSON.stringify(diagnostics.rows)}`
+      );
+    }
+    await sleep(20);
+  }
+}
+
+/** Release a held test transaction even when an assertion failed mid-test. */
+async function rollbackQuietly(client: PoolClient): Promise<void> {
+  try {
+    await client.query('ROLLBACK');
+  } catch {
+    // Already committed or rolled back; nothing left to release.
+  }
+}
 
 describe('Agent Profiles Router', () => {
   let ownerUser: User;
@@ -76,6 +124,7 @@ describe('Agent Profiles Router', () => {
       .from(agent_environment_profiles);
 
     for (const profile of profiles) {
+      await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.profile_id, profile.id));
       await db
         .delete(agent_environment_profile_vars)
         .where(eq(agent_environment_profile_vars.profile_id, profile.id));
@@ -249,6 +298,7 @@ describe('Agent Profiles Router', () => {
         expect(result.id).toBe(profileId);
         expect(result.name).toBe('Full Profile');
         expect(result.description).toBe('A complete profile');
+        expect(result.lastUsedAt).toBeNull();
         expect(result.vars).toHaveLength(2);
         expect(result.commands).toHaveLength(1);
 
@@ -261,6 +311,69 @@ describe('Agent Profiles Router', () => {
         const debugVar = result.vars.find(v => v.key === 'DEBUG');
         expect(debugVar?.value).toBe('true');
         expect(debugVar?.isSecret).toBe(false);
+      });
+
+      test.each(['personal', 'organization'] as const)(
+        'should return the latest session activity for a %s profile',
+        async ownerType => {
+          const caller = await createCallerForUser(ownerUser.id);
+          const organizationId = ownerType === 'organization' ? organizationA.id : undefined;
+          const { id: profileId } = await caller.agentProfiles.create({
+            name: 'Used Profile',
+            organizationId,
+          });
+          const { id: otherProfileId } = await caller.agentProfiles.create({
+            name: 'Other Profile',
+            organizationId,
+          });
+          await db.insert(cli_sessions_v2).values([
+            {
+              session_id: `${profileId}-older`,
+              kilo_user_id: ownerUser.id,
+              profile_id: profileId,
+              organization_id: organizationId,
+              created_at: '2026-04-28 01:16:12.945+00',
+              last_activity_at: '2026-04-29 01:16:12.945+00',
+              updated_at: '2026-05-02 01:16:12.945+00',
+            },
+            {
+              session_id: `${profileId}-latest`,
+              kilo_user_id: ownerType === 'organization' ? memberUser.id : ownerUser.id,
+              profile_id: profileId,
+              organization_id: organizationId,
+              created_at: '2026-04-29 00:00:00+00',
+              last_activity_at: '2026-04-30 01:16:12.945+00',
+            },
+            {
+              session_id: `${otherProfileId}-unrelated`,
+              kilo_user_id: ownerUser.id,
+              profile_id: otherProfileId,
+              created_at: '2026-05-01 01:16:12.945+00',
+            },
+          ]);
+
+          const result = await caller.agentProfiles.get({ profileId, organizationId });
+
+          expect(result.lastUsedAt).toBe('2026-04-30T01:16:12.945Z');
+        }
+      );
+
+      test('should use session creation when activity has not been recorded', async () => {
+        const caller = await createCallerForUser(ownerUser.id);
+        const { id: profileId } = await caller.agentProfiles.create({
+          name: 'New Session Profile',
+        });
+        await db.insert(cli_sessions_v2).values({
+          session_id: `${profileId}-new`,
+          kilo_user_id: ownerUser.id,
+          profile_id: profileId,
+          created_at: '2026-04-29 01:16:12.945+00',
+          updated_at: '2026-05-01 01:16:12.945+00',
+        });
+
+        const result = await caller.agentProfiles.get({ profileId });
+
+        expect(result.lastUsedAt).toBe('2026-04-29T01:16:12.945Z');
       });
 
       test('should throw NOT_FOUND for non-existent profile', async () => {
@@ -414,6 +527,141 @@ describe('Agent Profiles Router', () => {
         const { id: profileId } = await callerA.agentProfiles.create({ name: 'Private Profile' });
 
         await expect(callerB.agentProfiles.agents({ profileId })).rejects.toThrow(
+          'Profile not found'
+        );
+      });
+    });
+
+    describe('section reads', () => {
+      test('vars returns the masked list for the profile alone', async () => {
+        const caller = await createCallerForUser(ownerUser.id);
+        const { id: profileId } = await caller.agentProfiles.create({ name: 'Vars Profile' });
+        await caller.agentProfiles.setVar({
+          profileId,
+          key: 'PLAIN',
+          value: 'visible',
+          isSecret: false,
+        });
+        await caller.agentProfiles.setVar({
+          profileId,
+          key: 'SECRET',
+          value: 'hidden',
+          isSecret: true,
+        });
+        await caller.agentProfiles.setCommands({ profileId, commands: ['npm ci'] });
+
+        const vars = await caller.agentProfiles.vars({ profileId });
+
+        expect(vars.map(variable => variable.key)).toEqual(['PLAIN', 'SECRET']);
+        expect(vars.find(variable => variable.key === 'PLAIN')?.value).toBe('visible');
+        expect(vars.find(variable => variable.key === 'SECRET')?.value).toBe('***');
+      });
+
+      test.each([
+        'vars',
+        'commands',
+        'mcpServers',
+        'skills',
+        'kiloCommands',
+        'instructions',
+      ] as const)(
+        '%s keeps answering when another collection holds a row the whole-profile read refuses',
+        async procedure => {
+          const caller = await createCallerForUser(ownerUser.id);
+          const { id: profileId } = await caller.agentProfiles.create({ name: 'Mixed Profile' });
+          await caller.agentProfiles.setVar({
+            profileId,
+            key: 'API_BASE',
+            value: 'http://localhost:3000',
+            isSecret: false,
+          });
+          // An agent config the response contract rejects (a variant is
+          // model-specific). It is not part of any other collection's read.
+          await db.insert(agent_environment_profile_agents).values({
+            profile_id: profileId,
+            slug: 'legacy',
+            name: 'Legacy',
+            config: { variant: 'fast' },
+          });
+
+          await expect(caller.agentProfiles.get({ profileId })).rejects.toThrow();
+
+          const result = await caller.agentProfiles[procedure]({ profileId });
+          expect(Array.isArray(result)).toBe(true);
+        }
+      );
+
+      test('vars lists six variables including secrets', async () => {
+        const caller = await createCallerForUser(ownerUser.id);
+        const { id: profileId } = await caller.agentProfiles.create({ name: 'Full Profile' });
+        const keys = ['ALPHA', 'BETA', 'GAMMA', 'DELTA', 'EPSILON', 'ZETA'];
+        for (const [index, key] of keys.entries()) {
+          await caller.agentProfiles.setVar({
+            profileId,
+            key,
+            value: `value-${String(index)}`,
+            isSecret: index % 2 === 1,
+          });
+        }
+
+        const vars = await caller.agentProfiles.vars({ profileId });
+
+        expect(vars).toHaveLength(keys.length);
+        expect(
+          vars.map(variable => ({
+            key: variable.key,
+            value: variable.value,
+            isSecret: variable.isSecret,
+          }))
+        ).toEqual([
+          { key: 'ALPHA', value: 'value-0', isSecret: false },
+          { key: 'BETA', value: '***', isSecret: true },
+          { key: 'DELTA', value: '***', isSecret: true },
+          { key: 'EPSILON', value: 'value-4', isSecret: false },
+          { key: 'GAMMA', value: 'value-2', isSecret: false },
+          { key: 'ZETA', value: '***', isSecret: true },
+        ]);
+      });
+
+      test('instructions lists the rules files ordered by name', async () => {
+        const caller = await createCallerForUser(ownerUser.id);
+        const { id: profileId } = await caller.agentProfiles.create({ name: 'Rules Profile' });
+        await caller.agentProfiles.createInstruction({
+          profileId,
+          name: 'zeta-rules',
+          content: 'Last alphabetically.',
+        });
+        await caller.agentProfiles.createInstruction({
+          profileId,
+          name: 'alpha-rules',
+          content: 'First alphabetically.',
+        });
+
+        const instructions = await caller.agentProfiles.instructions({ profileId });
+
+        expect(instructions.map(instruction => instruction.name)).toEqual([
+          'alpha-rules',
+          'zeta-rules',
+        ]);
+        expect(instructions.map(instruction => instruction.content)).toEqual([
+          'First alphabetically.',
+          'Last alphabetically.',
+        ]);
+      });
+
+      test.each([
+        'vars',
+        'commands',
+        'mcpServers',
+        'skills',
+        'kiloCommands',
+        'instructions',
+      ] as const)('%s refuses another user profile', async procedure => {
+        const callerA = await createCallerForUser(ownerUser.id);
+        const callerB = await createCallerForUser(otherUser.id);
+        const { id: profileId } = await callerA.agentProfiles.create({ name: 'Private' });
+
+        await expect(callerB.agentProfiles[procedure]({ profileId })).rejects.toThrow(
           'Profile not found'
         );
       });
@@ -628,6 +876,90 @@ describe('Agent Profiles Router', () => {
         expect(result.vars[0].value).toBe('***');
         expect(result.vars[0].isSecret).toBe(true);
       });
+
+      test('should apply the key rules to a new key', async () => {
+        const caller = await createCallerForUser(ownerUser.id);
+
+        const { id: profileId } = await caller.agentProfiles.create({
+          name: 'Key Contract Test',
+        });
+
+        await expect(
+          caller.agentProfiles.setVar({
+            profileId,
+            key: 'api key',
+            value: 'value',
+            isSecret: false,
+          })
+        ).rejects.toThrow('Invalid environment variable key');
+
+        const result = await caller.agentProfiles.get({ profileId });
+        expect(result.vars).toHaveLength(0);
+      });
+
+      test('should apply the reserved-name rule to a new key', async () => {
+        const caller = await createCallerForUser(ownerUser.id);
+
+        const { id: profileId } = await caller.agentProfiles.create({
+          name: 'Reserved Key Test',
+        });
+
+        await expect(
+          caller.agentProfiles.setVar({
+            profileId,
+            key: 'KILO_PROFILE',
+            value: 'value',
+            isSecret: false,
+          })
+        ).rejects.toThrow('Reserved environment variable key');
+
+        const result = await caller.agentProfiles.get({ profileId });
+        expect(result.vars).toHaveLength(0);
+      });
+
+      test('should hold a profile at the variable cap', async () => {
+        const caller = await createCallerForUser(ownerUser.id);
+
+        const { id: profileId } = await caller.agentProfiles.create({
+          name: 'Var Cap Test',
+        });
+
+        await db.insert(agent_environment_profile_vars).values(
+          Array.from({ length: MAX_PROFILE_VARS }, (_, index) => ({
+            profile_id: profileId,
+            key: `VAR_${String(index)}`,
+            value: 'value',
+            is_secret: false,
+          }))
+        );
+
+        await expect(
+          caller.agentProfiles.setVar({
+            profileId,
+            key: 'OVER_CAP',
+            value: 'value',
+            isSecret: false,
+          })
+        ).rejects.toThrow(`Profiles are limited to ${String(MAX_PROFILE_VARS)} variables`);
+
+        const stored = await db
+          .select({ key: agent_environment_profile_vars.key })
+          .from(agent_environment_profile_vars)
+          .where(eq(agent_environment_profile_vars.profile_id, profileId));
+        expect(stored).toHaveLength(MAX_PROFILE_VARS);
+        expect(stored.some(row => row.key === 'OVER_CAP')).toBe(false);
+
+        await caller.agentProfiles.setVar({
+          profileId,
+          key: 'VAR_0',
+          value: 'rotated',
+          isSecret: false,
+        });
+
+        const result = await caller.agentProfiles.get({ profileId });
+        expect(result.vars).toHaveLength(MAX_PROFILE_VARS);
+        expect(result.vars.find(variable => variable.key === 'VAR_0')?.value).toBe('rotated');
+      });
     });
 
     describe('deleteVar', () => {
@@ -824,6 +1156,154 @@ describe('Agent Profiles Router', () => {
 
         const result = await caller.agentProfiles.get({ profileId });
         expect(result.kiloCommands.map(command => command.id)).toEqual([second.id, first.id]);
+      });
+    });
+
+    describe('kiloCommandNameConflicts', () => {
+      test('refuses a second command under a name the profile already uses', async () => {
+        const caller = await createCallerForUser(ownerUser.id);
+        const { id: profileId } = await caller.agentProfiles.create({ name: 'Command Dup Test' });
+
+        await caller.agentProfiles.createKiloCommand({
+          profileId,
+          name: 'release-notes',
+          template: 'Draft the notes',
+        });
+
+        await expect(
+          caller.agentProfiles.createKiloCommand({
+            profileId,
+            name: 'release-notes',
+            template: 'Draft the notes again',
+          })
+        ).rejects.toMatchObject({
+          code: 'CONFLICT',
+          message: 'A command with this name already exists in this profile',
+        });
+
+        const result = await caller.agentProfiles.get({ profileId });
+        expect(result.kiloCommands.map(command => command.name)).toEqual(['release-notes']);
+      });
+
+      test('refuses a rename onto a name another command owns and keeps the old name', async () => {
+        const caller = await createCallerForUser(ownerUser.id);
+        const { id: profileId } = await caller.agentProfiles.create({
+          name: 'Command Rename Test',
+        });
+
+        const { id: commandId } = await caller.agentProfiles.createKiloCommand({
+          profileId,
+          name: 'release-notes',
+          template: 'Draft the notes',
+        });
+        const { id: otherId } = await caller.agentProfiles.createKiloCommand({
+          profileId,
+          name: 'deploy',
+          template: 'Ship it',
+        });
+
+        await expect(
+          caller.agentProfiles.updateKiloCommand({
+            profileId,
+            commandId,
+            name: 'deploy',
+          })
+        ).rejects.toMatchObject({ code: 'CONFLICT' });
+
+        // Saving a command under its own name stays allowed.
+        await caller.agentProfiles.updateKiloCommand({
+          profileId,
+          commandId,
+          name: 'release-notes',
+          template: 'Draft the notes for the next release',
+        });
+
+        const result = await caller.agentProfiles.get({ profileId });
+        expect(result.kiloCommands.map(command => [command.id, command.name])).toEqual([
+          [otherId, 'deploy'],
+          [commandId, 'release-notes'],
+        ]);
+        expect(result.kiloCommands.find(command => command.id === commandId)?.template).toBe(
+          'Draft the notes for the next release'
+        );
+      });
+    });
+
+    describe('mcpServers', () => {
+      test('refuses a second server under a name the profile already uses', async () => {
+        const caller = await createCallerForUser(ownerUser.id);
+        const { id: profileId } = await caller.agentProfiles.create({ name: 'MCP Duplicate Test' });
+
+        const server = {
+          name: 'docs',
+          type: 'remote',
+          enabled: true,
+          config: { url: 'https://docs.example.com/mcp' },
+        } as const;
+
+        await caller.agentProfiles.createMcp({ profileId, server });
+
+        await expect(caller.agentProfiles.createMcp({ profileId, server })).rejects.toMatchObject({
+          code: 'CONFLICT',
+        });
+
+        const result = await caller.agentProfiles.get({ profileId });
+        expect(result.mcpServers.map(item => item.name)).toEqual(['docs']);
+      });
+
+      test('refuses a rename onto a name another server owns and keeps the old name', async () => {
+        const caller = await createCallerForUser(ownerUser.id);
+        const { id: profileId } = await caller.agentProfiles.create({ name: 'MCP Rename Test' });
+
+        const { id: mcpServerId } = await caller.agentProfiles.createMcp({
+          profileId,
+          server: {
+            name: 'docs',
+            type: 'remote',
+            enabled: true,
+            config: { url: 'https://docs.example.com/mcp' },
+          },
+        });
+        const { id: otherId } = await caller.agentProfiles.createMcp({
+          profileId,
+          server: {
+            name: 'search',
+            type: 'remote',
+            enabled: true,
+            config: { url: 'https://search.example.com/mcp' },
+          },
+        });
+
+        await expect(
+          caller.agentProfiles.updateMcp({
+            profileId,
+            mcpServerId,
+            server: {
+              name: 'search',
+              type: 'remote',
+              enabled: true,
+              config: { url: 'https://docs.example.com/mcp' },
+            },
+          })
+        ).rejects.toMatchObject({ code: 'CONFLICT' });
+
+        // Saving a server under its own name stays allowed.
+        await caller.agentProfiles.updateMcp({
+          profileId,
+          mcpServerId,
+          server: {
+            name: 'docs',
+            type: 'remote',
+            enabled: true,
+            config: { url: 'https://docs.example.com/v2' },
+          },
+        });
+
+        const result = await caller.agentProfiles.get({ profileId });
+        expect(result.mcpServers.map(item => [item.id, item.name])).toEqual([
+          [mcpServerId, 'docs'],
+          [otherId, 'search'],
+        ]);
       });
     });
   });
@@ -1785,5 +2265,178 @@ describe('Agent Profiles Router', () => {
         .where(eq(agent_environment_profiles.id, profileId));
       expect(profile).toHaveLength(0);
     });
+  });
+
+  /**
+   * Profile creation is bounded per owner. Rows are seeded directly so each
+   * test starts at the count it needs, and two callers run on their own pool
+   * connections so the owner lock is exercised for real.
+   */
+  describe('profile creation limit', () => {
+    const LIMIT_MESSAGE = `Profiles are limited to ${MAX_OWNER_PROFILES} per user or organization`;
+
+    async function seedProfiles(
+      owner: { userId: string } | { organizationId: string },
+      count: number
+    ): Promise<string[]> {
+      if (count === 0) return [];
+      const rows = await db
+        .insert(agent_environment_profiles)
+        .values(
+          Array.from({ length: count }, (_, index) => ({
+            owned_by_user_id: 'userId' in owner ? owner.userId : null,
+            owned_by_organization_id: 'organizationId' in owner ? owner.organizationId : null,
+            name: `Seeded Profile ${index}`,
+          }))
+        )
+        .returning({ id: agent_environment_profiles.id });
+      return rows.map(row => row.id);
+    }
+
+    async function countProfiles(
+      owner: { userId: string } | { organizationId: string }
+    ): Promise<number> {
+      const rows = await db
+        .select({ id: agent_environment_profiles.id })
+        .from(agent_environment_profiles)
+        .where(
+          'userId' in owner
+            ? eq(agent_environment_profiles.owned_by_user_id, owner.userId)
+            : eq(agent_environment_profiles.owned_by_organization_id, owner.organizationId)
+        );
+      return rows.length;
+    }
+
+    test('rejects a create at the cap without storing a row', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+      await seedProfiles({ userId: ownerUser.id }, MAX_OWNER_PROFILES);
+
+      await expect(caller.agentProfiles.create({ name: 'One Too Many' })).rejects.toMatchObject({
+        code: 'PRECONDITION_FAILED',
+        message: LIMIT_MESSAGE,
+      });
+
+      expect(await countProfiles({ userId: ownerUser.id })).toBe(MAX_OWNER_PROFILES);
+    }, 30000);
+
+    test('stores a create one below the cap', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+      await seedProfiles({ userId: ownerUser.id }, MAX_OWNER_PROFILES - 1);
+
+      const created = await caller.agentProfiles.create({ name: 'Last Free Slot' });
+
+      const stored = await db
+        .select({ name: agent_environment_profiles.name })
+        .from(agent_environment_profiles)
+        .where(eq(agent_environment_profiles.id, created.id));
+      expect(stored).toEqual([{ name: 'Last Free Slot' }]);
+      expect(await countProfiles({ userId: ownerUser.id })).toBe(MAX_OWNER_PROFILES);
+    }, 30000);
+
+    test('lets exactly one of two parallel creates fill the last slot', async () => {
+      await seedProfiles({ userId: ownerUser.id }, MAX_OWNER_PROFILES - 1);
+      const firstCaller = await createCallerForUser(ownerUser.id);
+      const secondCaller = await createCallerForUser(ownerUser.id);
+
+      const holder = await pool.connect();
+      let results: PromiseSettledResult<{ id: string }>[];
+      try {
+        // Hold the owner's creation lock from a separate connection, so both
+        // creates must queue behind it before either counts. Observing the
+        // queue proves the two creates overlap inside the owner lock instead
+        // of relying on a fixed sleep to catch a race.
+        await holder.query('BEGIN');
+        await holder.query(
+          `SELECT pg_catalog.pg_advisory_xact_lock(
+             pg_catalog.hashtextextended('agent-environment-profile-creation:user:' || $1, 0)
+           )`,
+          [ownerUser.id]
+        );
+
+        const both = Promise.allSettled([
+          firstCaller.agentProfiles.create({ name: 'Parallel First' }),
+          secondCaller.agentProfiles.create({ name: 'Parallel Second' }),
+        ]);
+
+        await waitForBlockedLockWaiters(holder, 2);
+        await holder.query('COMMIT');
+        results = await both;
+      } finally {
+        await rollbackQuietly(holder);
+        holder.release();
+      }
+
+      const fulfilled = results.filter(result => result.status === 'fulfilled');
+      const rejected = results.filter(result => result.status === 'rejected');
+      expect(fulfilled).toHaveLength(1);
+      expect(rejected).toHaveLength(1);
+      expect(rejected[0]).toMatchObject({ reason: { code: 'PRECONDITION_FAILED' } });
+      expect(String(rejected[0]?.reason)).toContain(LIMIT_MESSAGE);
+
+      // The loser stored nothing, so the owner holds exactly the cap.
+      expect(await countProfiles({ userId: ownerUser.id })).toBe(MAX_OWNER_PROFILES);
+      const stored = await db
+        .select({ name: agent_environment_profiles.name })
+        .from(agent_environment_profiles)
+        .where(eq(agent_environment_profiles.owned_by_user_id, ownerUser.id));
+      const winners = stored.filter(row => row.name.startsWith('Parallel'));
+      expect(winners).toHaveLength(1);
+    }, 30000);
+
+    test('counts the cap per owner, so a full owner does not block another', async () => {
+      const fullOwnerCaller = await createCallerForUser(ownerUser.id);
+      const otherCaller = await createCallerForUser(otherUser.id);
+      await seedProfiles({ userId: ownerUser.id }, MAX_OWNER_PROFILES);
+
+      await expect(
+        fullOwnerCaller.agentProfiles.create({ name: 'Blocked Profile' })
+      ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+
+      await expect(
+        otherCaller.agentProfiles.create({ name: 'Unaffected Profile' })
+      ).resolves.toMatchObject({ id: expect.any(String) });
+      expect(await countProfiles({ userId: otherUser.id })).toBe(1);
+    }, 30000);
+
+    test('bounds organization profiles at the same cap', async () => {
+      const ownerCaller = await createCallerForUser(ownerUser.id);
+      await seedProfiles({ organizationId: organizationA.id }, MAX_OWNER_PROFILES - 1);
+
+      await expect(
+        ownerCaller.agentProfiles.create({
+          organizationId: organizationA.id,
+          name: 'Org Last Free Slot',
+        })
+      ).resolves.toMatchObject({ id: expect.any(String) });
+      expect(await countProfiles({ organizationId: organizationA.id })).toBe(MAX_OWNER_PROFILES);
+
+      await expect(
+        ownerCaller.agentProfiles.create({
+          organizationId: organizationA.id,
+          name: 'Org One Too Many',
+        })
+      ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED', message: LIMIT_MESSAGE });
+      expect(await countProfiles({ organizationId: organizationA.id })).toBe(MAX_OWNER_PROFILES);
+    }, 30000);
+
+    test('keeps an owner at the cap able to read and update its profiles', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+      const [profileId] = await seedProfiles({ userId: ownerUser.id }, MAX_OWNER_PROFILES);
+
+      const overview = await caller.agentProfiles.overview({ profileId: profileId! });
+      expect(overview.id).toBe(profileId);
+
+      const listed = await caller.agentProfiles.list({});
+      expect(listed).toHaveLength(MAX_OWNER_PROFILES);
+
+      await expect(
+        caller.agentProfiles.update({ profileId: profileId!, name: 'Renamed At The Cap' })
+      ).resolves.toEqual({ success: true });
+      const stored = await db
+        .select({ name: agent_environment_profiles.name })
+        .from(agent_environment_profiles)
+        .where(eq(agent_environment_profiles.id, profileId!));
+      expect(stored).toEqual([{ name: 'Renamed At The Cap' }]);
+    }, 30000);
   });
 });

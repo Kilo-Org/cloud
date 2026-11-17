@@ -1,9 +1,13 @@
+import { type Href } from 'expo-router';
 import { createElement } from 'react';
 import { type QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 import { ProfileCommandsScreen } from '@/components/profiles/profile-commands-screen';
 import { act, type ReactTestInstance, type ReactTestRenderer } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
+
+/** The default destination the Profile tab's routes pass: their own Profiles list. */
+const PROFILES_LIST_HREF = '/(app)/(tabs)/(3_profile)/profiles' as Href;
 
 /**
  * Shared harness for the Profile Setup Commands mounted tests. The `vi.mock`
@@ -13,14 +17,11 @@ import { renderWithProviders } from '@/test/render-with-providers';
 
 type TestCommand = { sequence: number; command: string };
 
-/** The profile detail the mocked `useAgentProfile` returns. */
-export type TestProfileDetail = { id: string; commands: TestCommand[] };
+/** The setup-command list the mocked `useAgentProfileCommands` returns. */
+export type TestCommands = TestCommand[];
 
-export function testProfile(commands: string[] = []): TestProfileDetail {
-  return {
-    id: 'profile-1',
-    commands: commands.map((command, sequence) => ({ sequence, command })),
-  };
+export function testCommands(commands: string[] = []): TestCommands {
+  return commands.map((command, sequence) => ({ sequence, command }));
 }
 
 export function findAll(root: ReactTestInstance, type: string): ReactTestInstance[] {
@@ -122,7 +123,11 @@ export function commitRow(root: ReactTestInstance, index: number): void {
 // eslint-disable-next-line typescript-eslint/promise-function-async -- returning the harness promise unchanged
 export function mountScreen(organizationId?: string) {
   return renderWithProviders(
-    createElement(ProfileCommandsScreen, { profileId: 'profile-1', organizationId })
+    createElement(ProfileCommandsScreen, {
+      profileId: 'profile-1',
+      organizationId,
+      backFallback: PROFILES_LIST_HREF,
+    })
   );
 }
 
@@ -135,7 +140,11 @@ export function rerenderScreen(
     createElement(
       QueryClientProvider,
       { client: queryClient },
-      createElement(ProfileCommandsScreen, { profileId: 'profile-1', organizationId })
+      createElement(ProfileCommandsScreen, {
+        profileId: 'profile-1',
+        organizationId,
+        backFallback: PROFILES_LIST_HREF,
+      })
     )
   );
 }

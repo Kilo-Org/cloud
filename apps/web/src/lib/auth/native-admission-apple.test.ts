@@ -269,12 +269,39 @@ describe('verifyAppleAttestation certificate chain', () => {
     );
     expect(result).toEqual({ ok: false, error: 'CERT_CHAIN_INVALID' });
   });
+
+  test('accepts only the two documented x5c shapes', async () => {
+    const chains = [
+      [REAL_LEAF_DER],
+      [REAL_LEAF_DER, REAL_INTERMEDIATE_DER, REAL_ROOT_DER, REAL_ROOT_DER],
+    ];
+    for (const chain of chains) {
+      const result = await verifyAppleAttestation(
+        attestationFor(chain),
+        challenge,
+        keyId,
+        bundleId
+      );
+      expect(result).toEqual({ ok: false, error: 'INVALID_ATTEST_FORMAT' });
+    }
+  });
+
+  test('returns RP_ID_MISMATCH for a foreign RP ID', async () => {
+    const wrongRpId = createHash('sha256').update('OTHERTEAM.com.example.app').digest();
+    const authData = buildAuthData({ rpIdHash: wrongRpId, credentialId, coseKey: buildCoseKey() });
+    const result = await verifyAppleAttestation(
+      buildAttestation([REAL_LEAF_DER, REAL_INTERMEDIATE_DER, REAL_ROOT_DER], authData),
+      challenge,
+      keyId,
+      bundleId
+    );
+    expect(result).toEqual({ ok: false, error: 'RP_ID_MISMATCH' });
+  });
 });
 
 // ── Assertion verification ─────────────────────────────────────────────────
 
 describe('verifyAppleAssertion', () => {
-  const keyId = createHash('sha256').update('device-key').digest('base64');
   const challenge = 'c2VydmVyLWNoYWxsZW5nZQ';
   const clientDataHash = appAttestClientDataHash(challenge);
   const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
@@ -304,7 +331,6 @@ describe('verifyAppleAssertion', () => {
       .digest();
 
     const result = await verifyAppleAssertion(
-      keyId,
       clientDataHash,
       assertionWith(authenticatorData, nonce),
       publicKeySpkiBase64
@@ -319,7 +345,6 @@ describe('verifyAppleAssertion', () => {
     const authenticatorData = assertionAuthData(7);
 
     const result = await verifyAppleAssertion(
-      keyId,
       clientDataHash,
       assertionWith(authenticatorData, Buffer.concat([authenticatorData, clientDataHash])),
       publicKeySpkiBase64
@@ -335,7 +360,6 @@ describe('verifyAppleAssertion', () => {
       .digest();
 
     const result = await verifyAppleAssertion(
-      keyId,
       clientDataHash,
       assertionWith(authenticatorData, otherNonce),
       publicKeySpkiBase64

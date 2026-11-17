@@ -16,11 +16,9 @@ export const DEFAULT_NOTIFICATION_PREFERENCE = true as const;
 
 /** tRPC keys for the per-category toggles on the dedicated Notifications screen. */
 export const NOTIFICATION_CATEGORY_KEYS = [
-  'chatMessages',
   'agentAttention',
   'agentUpdates',
   'sessionStatus',
-  'kiloclawActivity',
   'balanceAlerts',
   'spendAlerts',
   'securityFindings',
@@ -30,11 +28,9 @@ export type NotificationCategoryKey = (typeof NOTIFICATION_CATEGORY_KEYS)[number
 
 /** Full shape of a single row in the tRPC cache for `getNotificationPreferences`. */
 export type NotificationPreferences = Readonly<{
-  chatMessages: boolean;
   agentAttention: boolean;
   agentUpdates: boolean;
   sessionStatus: boolean;
-  kiloclawActivity: boolean;
   balanceAlerts: boolean;
   spendAlerts: boolean;
   securityFindings: boolean;
@@ -107,11 +103,9 @@ function defaultPreferences(
   overrides: Partial<NotificationPreferences> = {}
 ): NotificationPreferences {
   return {
-    chatMessages: DEFAULT_NOTIFICATION_PREFERENCE,
     agentAttention: DEFAULT_NOTIFICATION_PREFERENCE,
     agentUpdates: DEFAULT_NOTIFICATION_PREFERENCE,
     sessionStatus: DEFAULT_NOTIFICATION_PREFERENCE,
-    kiloclawActivity: DEFAULT_NOTIFICATION_PREFERENCE,
     balanceAlerts: DEFAULT_NOTIFICATION_PREFERENCE,
     spendAlerts: DEFAULT_NOTIFICATION_PREFERENCE,
     securityFindings: DEFAULT_NOTIFICATION_PREFERENCE,
@@ -165,6 +159,26 @@ export function readAgentPushPreferenceIfLoaded(
     return undefined;
   }
   return readFromSnapshot(snapshot)[category];
+}
+
+/**
+ * The user's message-preview choice, or `undefined` while the server-resolved
+ * row has not loaded. A caller that acts on it treats `undefined` as the
+ * server's own default (`generic`): a legacy snapshot that predates the column
+ * carries no choice either, so it reads the same way instead of claiming the
+ * content-revealing value.
+ */
+export function readNotificationPreviewsIfLoaded(
+  queryClient: Pick<QueryClient, 'getQueryData'>,
+  queryKey: readonly unknown[]
+): NotificationPreferences['notificationPreviews'] {
+  const snapshot = queryClient.getQueryData(queryKey) as NotificationPreferencesSnapshot;
+  if (snapshot === undefined) {
+    return undefined;
+  }
+  // Neither a legacy snapshot nor a row from a server that predates the column
+  // carries a choice, so both read as unloaded rather than as `full`.
+  return readFromSnapshot(snapshot).notificationPreviews;
 }
 
 type OptimisticArgs = Readonly<{

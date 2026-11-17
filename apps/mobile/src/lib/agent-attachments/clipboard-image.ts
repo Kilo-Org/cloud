@@ -4,7 +4,7 @@ import { Directory, File, Paths } from 'expo-file-system';
 
 /**
  * `getImageAsync({ format: 'png' })` re-encodes a copied JPEG as PNG.
- * A large photo can grow past the 20 MB agent cap or the 10 MiB kilo-chat cap,
+ * A large photo can grow past the 20 MB agent cap,
  * and is then rejected with the same toast as an oversized pick. Screenshots,
  * the dominant paste case, are already PNG.
  */
@@ -84,6 +84,22 @@ export async function hasClipboardImage(): Promise<boolean> {
 export async function hasClipboardUrl(): Promise<boolean> {
   try {
     return await Clipboard.hasUrlAsync();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Check whether the clipboard holds text of any kind.
+ * Uses `hasStringAsync`, which inspects only the content type and raises
+ * no iOS paste-permission prompt. Returns `false` on any error.
+ *
+ * Pairs with `readClipboardText`: an empty read while this returns `true`
+ * means the read was denied, not that the clipboard is empty.
+ */
+export async function hasClipboardText(): Promise<boolean> {
+  try {
+    return await Clipboard.hasStringAsync();
   } catch {
     return false;
   }

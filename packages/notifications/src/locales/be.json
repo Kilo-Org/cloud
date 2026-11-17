@@ -9,21 +9,8 @@
       "lowBalance": "Ваш баланс патрабуе ўвагі",
       "spendAlert": "Вашы выдаткі патрабуюць увагі",
       "securityFinding": "Знаходка ў бяспецы патрабуе ўвагі",
+      "securityUpdate": "Праверка бяспекі мае абнаўленне",
       "activeAgentsGlanceable": "Актыўныя агенты маюць абнаўленне"
-    }
-  },
-  "cloudAgentSession": {
-    "completed": {
-      "title": "{{sessionTitle}}",
-      "body": "Задача завершаная"
-    },
-    "failed": {
-      "title": "{{sessionTitle}}",
-      "body": "Не ўдалося: {{detail}}"
-    },
-    "interrupted": {
-      "title": "{{sessionTitle}}",
-      "body": "Перарвана: {{detail}}"
     }
   },
   "agentSession": {
@@ -47,21 +34,21 @@
       "title": "Апавяшчэнне аб выдатках",
       "body": "Выдаткі {{scopeName}} перавысілі ${{amountUsd}}"
     },
-    "securityFindingNew": {
-      "title": "Новая знаходка ў бяспецы ({{severity}})",
+    "securityFinding": {
       "body": "{{findingTitle}} у {{repoFullName}}"
+    },
+    "securityFindingNew": {
+      "title": "Новая знаходка ў бяспецы ({{severity}})"
     },
     "securityFindingSlaWarning": {
-      "title": "Папярэджанне SLA",
-      "body": "{{findingTitle}} у {{repoFullName}}"
+      "title": "Папярэджанне SLA"
     },
     "securityFindingSlaBreach": {
-      "title": "Парушэнне SLA",
-      "body": "{{findingTitle}} у {{repoFullName}}"
+      "title": "Парушэнне SLA"
     },
     "securityLifecycle": {
       "title": "Kilo",
-      "body": "Знаходка ў бяспецы патрабуе ўвагі"
+      "body": "Праверка бяспекі мае абнаўленне"
     }
   },
   "instanceLifecycle": {

@@ -9,21 +9,8 @@
       "lowBalance": "Váš zostatok si vyžaduje pozornosť",
       "spendAlert": "Vaša útrata si vyžaduje pozornosť",
       "securityFinding": "Nájdený bezpečnostný problém si vyžaduje pozornosť",
+      "securityUpdate": "Bezpečnostná kontrola má aktualizáciu",
       "activeAgentsGlanceable": "Aktívni agenti majú aktualizáciu"
-    }
-  },
-  "cloudAgentSession": {
-    "completed": {
-      "title": "{{sessionTitle}}",
-      "body": "Úloha dokončená"
-    },
-    "failed": {
-      "title": "{{sessionTitle}}",
-      "body": "Zlyhalo: {{detail}}"
-    },
-    "interrupted": {
-      "title": "{{sessionTitle}}",
-      "body": "Prerušené: {{detail}}"
     }
   },
   "agentSession": {
@@ -47,21 +34,21 @@
       "title": "Upozornenie na útratu",
       "body": "Útrata {{scopeName}} prekročila ${{amountUsd}}"
     },
-    "securityFindingNew": {
-      "title": "Nový bezpečnostný problém ({{severity}})",
+    "securityFinding": {
       "body": "{{findingTitle}} v {{repoFullName}}"
+    },
+    "securityFindingNew": {
+      "title": "Nový bezpečnostný problém ({{severity}})"
     },
     "securityFindingSlaWarning": {
-      "title": "Upozornenie na SLA",
-      "body": "{{findingTitle}} v {{repoFullName}}"
+      "title": "Upozornenie na SLA"
     },
     "securityFindingSlaBreach": {
-      "title": "Porušenie SLA",
-      "body": "{{findingTitle}} v {{repoFullName}}"
+      "title": "Porušenie SLA"
     },
     "securityLifecycle": {
       "title": "Kilo",
-      "body": "Nájdený bezpečnostný problém si vyžaduje pozornosť"
+      "body": "Bezpečnostná kontrola má aktualizáciu"
     }
   },
   "instanceLifecycle": {

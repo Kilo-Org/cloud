@@ -9,21 +9,8 @@
       "lowBalance": "Az egyenleged figyelmet igényel",
       "spendAlert": "A költésed figyelmet igényel",
       "securityFinding": "Egy biztonsági találat figyelmet igényel",
+      "securityUpdate": "Egy biztonsági ellenőrzés frissítést kapott",
       "activeAgentsGlanceable": "Az aktív ügynökök frissítést kaptak"
-    }
-  },
-  "cloudAgentSession": {
-    "completed": {
-      "title": "{{sessionTitle}}",
-      "body": "Feladat befejezve"
-    },
-    "failed": {
-      "title": "{{sessionTitle}}",
-      "body": "Nem sikerült: {{detail}}"
-    },
-    "interrupted": {
-      "title": "{{sessionTitle}}",
-      "body": "Megszakítva: {{detail}}"
     }
   },
   "agentSession": {
@@ -47,21 +34,21 @@
       "title": "Költésfigyelmeztetés",
       "body": "{{scopeName}} költése meghaladta a(z) ${{amountUsd}} összeget"
     },
-    "securityFindingNew": {
-      "title": "Új biztonsági találat ({{severity}})",
+    "securityFinding": {
       "body": "{{findingTitle}} itt: {{repoFullName}}"
+    },
+    "securityFindingNew": {
+      "title": "Új biztonsági találat ({{severity}})"
     },
     "securityFindingSlaWarning": {
-      "title": "SLA figyelmeztetés",
-      "body": "{{findingTitle}} itt: {{repoFullName}}"
+      "title": "SLA figyelmeztetés"
     },
     "securityFindingSlaBreach": {
-      "title": "SLA megsértése",
-      "body": "{{findingTitle}} itt: {{repoFullName}}"
+      "title": "SLA megsértése"
     },
     "securityLifecycle": {
       "title": "Kilo",
-      "body": "Egy biztonsági találat figyelmet igényel"
+      "body": "Egy biztonsági ellenőrzés frissítést kapott"
     }
   },
   "instanceLifecycle": {

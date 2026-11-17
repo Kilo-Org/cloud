@@ -1,4 +1,5 @@
 import { readProfileBundle } from '../../session-profile.js';
+import { commandsPayloadSchema } from '../../session/ingest-handlers/commands-available.js';
 import { z } from 'zod';
 import type { SessionAttachPayload } from '../../shared/sandbox-control-protocol.js';
 import {
@@ -6,6 +7,7 @@ import {
   controlPlaneRouteSpecSchema,
   type ControlPlaneCredentialSource,
   type ControlPlaneRouteSpec,
+  type ControlPlaneWorkspaceRoot,
 } from '../../shared/control-plane-protocol.js';
 import {
   controlPlaneSandboxSelectionSchema,
@@ -33,7 +35,7 @@ import {
 import { hasModernRuntimeAuthorization } from '../../session/runtime-authorization-persistence.js';
 import { getWorktreeCredentialContainment } from '../../sandbox-control/credential-containment.js';
 import { runtimeCredentialProxyFacadeBaseUrl } from '../../runtime-credential-proxy.js';
-import { getControlPlaneSessionDirectory } from '../../workspace.js';
+import { sessionWorkspace } from './workspace-roots.js';
 import { getCommandGuardPolicy, getCommandGuardPermissions } from '../../session/command-guard.js';
 import { codeReviewIdFromCallbackTarget } from '../../router/schemas.js';
 import { isInteractiveSessionOrigin } from '../../shared/control-plane-permission.js';
@@ -64,6 +66,7 @@ export const controlPlaneSessionRegisterInputSchema = z
   .object({
     metadata: CurrentSessionMetadataSchema,
     sandboxSelection: controlPlaneSandboxSelectionSchema,
+    initialCommands: commandsPayloadSchema.optional(),
     runtimeAuthorizationSeal: z
       .string()
       .min(1)
@@ -123,9 +126,15 @@ export function controlPlaneRouteSpecFromAttachPayload(
     directory: payload.directory,
     ...(payload.branch ? { branch: payload.branch } : {}),
     ...(payload.branchMode ? { branchMode: payload.branchMode } : {}),
+    ...(payload.baseBranch ? { baseBranch: payload.baseBranch } : {}),
+    ...(payload.baseSha ? { baseSha: payload.baseSha } : {}),
     ...(git ? { git } : {}),
     ...(env ? { env } : {}),
     ...(payload.setupCommands ? { setupCommands: payload.setupCommands } : {}),
+    ...(payload.startCommands ? { startCommands: payload.startCommands } : {}),
+    ...(payload.environmentSetupCommandCount === undefined
+      ? {}
+      : { environmentSetupCommandCount: payload.environmentSetupCommandCount }),
     ...(runtimeIsolation ? { runtimeIsolation } : {}),
     // The Sandbox DO replaces this with its own route attempt id; the field is
     // only a protocol placeholder until an attempt starts.
@@ -136,20 +145,11 @@ export function controlPlaneRouteSpecFromAttachPayload(
 function materializeAttachPayload(
   metadata: SessionMetadata,
   mcpPrivateKey: string | undefined
-): SessionAttachPayload {
+): { payload: SessionAttachPayload; roots: ControlPlaneWorkspaceRoot[] | undefined } {
   try {
-    const payload = buildSessionAttachPayload(metadata, undefined, mcpPrivateKey);
-    return {
-      ...payload,
-      directory: getControlPlaneSessionDirectory({
-        workspacePath: metadata.workspace?.workspacePath,
-        sandboxId: metadata.workspace?.sandboxId,
-        sandboxKind: metadata.workspace?.sandboxKind,
-        orgId: metadata.identity.orgId,
-        userId: metadata.identity.userId,
-        sessionId: metadata.identity.sessionId,
-      }),
-    };
+    const attach = buildSessionAttachPayload(metadata, undefined, mcpPrivateKey);
+    const workspace = sessionWorkspace(metadata, attach.git);
+    return { payload: { ...attach, directory: workspace.directory }, roots: workspace.roots };
   } catch (error) {
     if (error instanceof McpConfigurationError) {
       throw new McpAttachValidationError(
@@ -208,6 +208,9 @@ export function buildControlPlaneSessionRegistration(
   ) {
     throw new Error('Sandbox selection egress allowlist does not match session metadata');
   }
+  if ((sandboxSelection.egressAudit ?? false) !== (metadata.workspace?.egressAudit ?? false)) {
+    throw new Error('Sandbox selection egress audit does not match session metadata');
+  }
   if (
     sandboxSelection.configuration !== undefined &&
     sandboxSelection.configuration.provider !== sandboxSelection.provider
@@ -224,12 +227,7 @@ export function buildControlPlaneSessionRegistration(
   ) {
     throw new Error('Sandbox selection kind does not match session metadata');
   }
-  const containment =
-    sandboxSelection.containment ??
-    getWorktreeCredentialContainment(runtimeConfiguration?.containmentEnabled ?? true);
-  if (sandboxProvider === 'vercel' && !containment.kilocode && !containment.github) {
-    throw new Error('Vercel requires credential containment');
-  }
+  const containment = getWorktreeCredentialContainment();
   if (!hasModernRuntimeAuthorization(metadata)) {
     throw new SessionCredentialUpgradeRequiredError();
   }
@@ -240,13 +238,13 @@ export function buildControlPlaneSessionRegistration(
   ) {
     throw new Error('Runtime credential proxy configuration is unavailable');
   }
-  const payload = materializeAttachPayload(metadata, mcpPrivateKey);
+  const { payload, roots } = materializeAttachPayload(metadata, mcpPrivateKey);
   if (payload.mcp !== undefined) {
     const validated = parseSessionAttachMcpServers(payload.mcp);
     if (!validated.success) throw new McpAttachValidationError(validated.reason);
   }
   // A read-only Bitbucket review runs with worker-owned env only, so its
-  // encrypted profile secrets, agents, commands and MCP are withheld.
+  // encrypted profile secrets, instructions, agents, commands and MCP are withheld.
   // Its runtime skills stay: they
   // carry the trusted review skill that the Code Reviewer attaches.
   const readOnlyBitbucketReview = isReadOnlyBitbucketReview(metadata);
@@ -255,9 +253,17 @@ export function buildControlPlaneSessionRegistration(
     encryptedSecrets !== undefined && Object.keys(encryptedSecrets).length > 0;
   const profile = readProfileBundle(metadata);
   const runtimeProfile = {
+    ...(!readOnlyBitbucketReview && profile.runtimeInstructions?.length
+      ? { runtimeInstructions: profile.runtimeInstructions }
+      : {}),
     ...(profile.runtimeSkills?.length ? { runtimeSkills: profile.runtimeSkills } : {}),
     ...(!readOnlyBitbucketReview && profile.runtimeAgents?.length
       ? { runtimeAgents: profile.runtimeAgents }
+      : {}),
+    ...(!readOnlyBitbucketReview &&
+    profile.builtinAgents &&
+    Object.keys(profile.builtinAgents).length > 0
+      ? { builtinAgents: profile.builtinAgents }
       : {}),
     ...(!readOnlyBitbucketReview && profile.kiloCommands?.length
       ? { kiloCommands: profile.kiloCommands }
@@ -282,7 +288,9 @@ export function buildControlPlaneSessionRegistration(
   };
   const spec = controlPlaneRouteSpecSchema.parse({
     ...runtimeProfile,
+    ...(metadata.continuation ? { continuation: true } : {}),
     ...(Object.keys(permission).length > 0 ? { permission } : {}),
+    ...(roots === undefined ? {} : { roots }),
     ...controlPlaneRouteSpecFromAttachPayload(
       payload,
       { sessionId: metadata.identity.sessionId, kiloSessionId },

@@ -1,6 +1,14 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState, type ComponentProps } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentProps,
+} from 'react';
 import { useAtomValue } from 'jotai';
 import { AlertCircle, ArrowDown, ArrowLeft, Loader2, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -13,8 +21,8 @@ import {
 } from '@/components/ui/sheet';
 import type { ChildSessionHydrationState, OlderMessagesError } from '@kilocode/cloud-agent-sdk';
 import { useManager } from './CloudAgentProvider';
-import { MessageBubble } from './MessageBubble';
-import { MessageErrorBoundary } from './MessageErrorBoundary';
+import { isMessageStreaming } from './types';
+import { CloudReadOnlyThread } from './assistant-ui/CloudThread';
 import type { ChildSessionDrawerEntry, OpenChildSession } from './ChildSessionSection';
 import { OlderMessagesHeader } from './OlderMessagesHeader';
 import {
@@ -58,11 +66,17 @@ export function ChildSessionDrawer({
   portalContainer,
 }: ChildSessionDrawerProps) {
   const manager = useManager();
+  const useStreaming = useAtomValue(manager.atoms.isStreaming);
+  const activeQuestion = useAtomValue(manager.atoms.activeQuestion);
   const getChildMessages = useAtomValue(manager.atoms.childMessages);
   const getChildSessionHydrationState = useAtomValue(manager.atoms.childSessionHydrationState);
   const selectedEntry = stack[stack.length - 1];
   const selectedSessionId = selectedEntry?.sessionId;
-  const messages = selectedSessionId ? getChildMessages(selectedSessionId) : [];
+  const messages = useMemo(
+    () => (selectedSessionId ? getChildMessages(selectedSessionId) : []),
+    [getChildMessages, selectedSessionId]
+  );
+  const messageGroups = useMemo(() => messages.map(message => [message]), [messages]);
   const hydrationState = selectedSessionId
     ? getChildSessionHydrationState(selectedSessionId)
     : IDLE_HYDRATION_STATE;
@@ -97,6 +111,7 @@ export function ChildSessionDrawer({
   }, [manager, selectedSessionId]);
   const { requestOlderMessages, tryLoadOlderFromScroll } = useOlderMessagesPagination({
     scrollElementRef: scrollContainerRef,
+    scrollContentRef: messagesContentRef,
     hasOlderMessages: readyPagination.hasOlder,
     isLoadingOlderMessages: readyPagination.isLoadingOlder,
     olderMessagesError: readyPagination.olderError,
@@ -112,6 +127,7 @@ export function ChildSessionDrawer({
   const delayedAutoScrollRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const scrollToBottomNow = useCallback(() => {
+    if (!shouldAutoScrollRef.current) return;
     const el = scrollContainerRef.current;
     if (!el) return;
 
@@ -163,10 +179,17 @@ export function ChildSessionDrawer({
     void manager.hydrateChildSession(selectedSessionId);
   }, [manager, selectedSessionId]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!shouldAutoScroll) return;
+    scrollToBottomNow();
     scheduleScrollToBottom();
-  }, [hydrationState.status, messages, scheduleScrollToBottom, shouldAutoScroll]);
+  }, [
+    hydrationState.status,
+    messages,
+    scheduleScrollToBottom,
+    scrollToBottomNow,
+    shouldAutoScroll,
+  ]);
 
   useEffect(() => {
     if (!shouldAutoScroll || typeof ResizeObserver === 'undefined') return;
@@ -332,6 +355,7 @@ export function ChildSessionDrawer({
               </div>
               {hydrationState.status === 'ready' && (
                 <OlderMessagesHeader
+                  hasOlderMessages={readyPagination.hasOlder}
                   isLoadingOlderMessages={readyPagination.isLoadingOlder}
                   olderMessagesError={readyPagination.olderError}
                   olderMessagesOmittedItemCount={readyPagination.omittedItemCount}
@@ -372,15 +396,18 @@ export function ChildSessionDrawer({
 
               {hasMessages ? (
                 <div>
-                  {messages.map(message => (
-                    <MessageErrorBoundary key={message.info.id}>
-                      <MessageBubble
-                        message={message}
-                        getChildMessages={getChildMessages}
-                        onOpenChildSession={onOpenChildSession}
-                      />
-                    </MessageErrorBoundary>
-                  ))}
+                  <CloudReadOnlyThread
+                    messages={messages}
+                    isStreaming={messages.some(isMessageStreaming)}
+                    messageGroups={messageGroups}
+                    getChildMessages={getChildMessages}
+                    onOpenChildSession={onOpenChildSession}
+                    presentationMode="live"
+                    questionState={{
+                      isStreaming: useStreaming,
+                      hasActiveQuestion: Boolean(activeQuestion),
+                    }}
+                  />
                 </div>
               ) : hydrationState.status === 'loading' ||
                 hydrationState.status === 'error' ? null : (

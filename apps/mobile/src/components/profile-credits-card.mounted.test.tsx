@@ -12,12 +12,27 @@ import { act, type ReactTestInstance, type ReactTestRenderer } from '@/test/rend
 import { onlineManager, type QueryClient } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import '@/i18n';
+import { i18n } from '@/i18n';
 import { CreditsCard } from './profile-credits-card';
+import {
+  ICON_TARGET_BOX_CLASS,
+  LINE_ACTION_BOX_CLASS,
+  LINE_ACTION_HIT_SLOP,
+  MIN_TAP_TARGET_DP,
+  tapTargetReachDp,
+  TOUCH_TARGET_DP,
+} from '@/lib/a11y/tap-target';
 import { type OrgListEntry } from '@/lib/hooks/use-organization-queries';
+import { contextPickerSlot, UNFENCED_ROUTE_KEY } from '@/lib/route-registry';
 import { OrganizationProvider } from '@/lib/organization-context';
 import { ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
 import { createTestQueryClient, renderWithProviders, waitFor } from '@/test/render-with-providers';
+
+// The expiry sentence keeps its zone marker on the date's line with a no-break
+// space inside a bidi isolate. Content assertions compare the readable text;
+// the marker itself is asserted only where the wrapping behavior is under test.
+const readable = (text: string) =>
+  text.replaceAll(/[\u2066\u2068\u2069]/g, '').replaceAll('\u00A0', ' ');
 
 // ── Hoisted mocks ──────────────────────────────────────────────────────────
 
@@ -98,7 +113,12 @@ vi.mock('@/lib/hooks/use-organization-queries', () => ({
 
 const routerPush = vi.hoisted(() => vi.fn());
 vi.mock('expo-router', () => ({
-  useRouter: () => ({ push: routerPush }),
+  useRouter: () => ({ push: routerPush, back: vi.fn() }),
+}));
+// The credits row opens its route through the press-burst guard; the assertions
+// below read the router mock, so the guarded push is that same function.
+vi.mock('@/lib/hooks/use-single-push-route', () => ({
+  useSinglePushRoute: () => routerPush,
 }));
 
 // The mounted OrganizationProvider reads the shared memberships from this
@@ -150,12 +170,14 @@ vi.mock('react-native', () => ({
 
 vi.mock('expo-haptics', () => ({ selectionAsync: vi.fn() }));
 
+const balancePreference = vi.hoisted(() => ({ loaded: true }));
+
 vi.mock('@/lib/hooks/use-hide-balance-preference', async () => {
   const { useState } = await vi.importActual<typeof ReactModule>('react');
   return {
     useHideBalancePreference: () => {
       const [hideBalance, setHideBalance] = useState(false);
-      return { hideBalance, hasLoaded: true, setHideBalance };
+      return { hideBalance, hasLoaded: balancePreference.loaded, setHideBalance };
     },
   };
 });
@@ -190,6 +212,12 @@ vi.mock('@/components/add-credits-row', () => ({
 const kiloPassCardProps = vi.hoisted(() => ({
   latest: undefined as { hideLoadingSkeleton?: boolean } | undefined,
 }));
+vi.mock('@/components/credits/credits-links', () => ({
+  // The card's own contract is the balance block; the personal rows have their
+  // own mounted suite.
+  PersonalCreditsLinks: () => null,
+}));
+
 vi.mock('@/components/kilo-pass/kilo-pass-subscription-card', () => ({
   KiloPassSubscriptionCard: (props: { hideLoadingSkeleton?: boolean }) => {
     kiloPassCardProps.latest = props;
@@ -231,6 +259,11 @@ async function mountCard(
       ui.renderer.root
         .findAll(() => true)
         .flatMap(node => node.children.filter(child => typeof child === 'string')),
+    labels: () =>
+      ui.renderer.root
+        .findAll(() => true)
+        .map(node => node.props.accessibilityLabel)
+        .filter(label => typeof label === 'string'),
   };
 }
 
@@ -243,53 +276,117 @@ async function openSheet(renderer: ReactTestRenderer) {
   });
 }
 
-/** The selected state an account action button carries, if it carries one. */
-function selectedState(node: ReactTestInstance): boolean | undefined {
-  const state: unknown = node.props.accessibilityState;
-  if (typeof state !== 'object' || state === null || !('selected' in state)) {
-    return undefined;
+/** The bridge the card handed the shared account picker route. */
+function pickerBridge() {
+  const bridge = contextPickerSlot.get(UNFENCED_ROUTE_KEY);
+  if (bridge === undefined) {
+    throw new Error('the account picker route was not handed a bridge');
   }
-  return typeof state.selected === 'boolean' ? state.selected : undefined;
+  return bridge;
 }
 
-/** An account action button: the picker marks every row's selection. */
-function accountRow(node: ReactTestInstance) {
-  return (
-    node.type === Pressable &&
-    node.props.accessibilityRole === 'button' &&
-    selectedState(node) !== undefined
-  );
+/** The account labels the picker route would render, in option order. */
+function accountLabels() {
+  return pickerBridge().options;
 }
 
-/** The sheet's account rows, in option order. */
-function accountLabels(renderer: ReactTestRenderer) {
-  return renderer.root.findAll(accountRow).map(node => node.props.accessibilityLabel as string);
-}
-
-/** Presses one row of the open sheet: an account row or Cancel (button). */
-async function choose(renderer: ReactTestRenderer, label: string) {
+/** Presses a plain control of the card by its visible label. */
+async function pressLabel(renderer: ReactTestRenderer, label: string) {
   const target = renderer.root.find(
-    node =>
-      node.type === Pressable &&
-      node.props.accessibilityLabel === label &&
-      node.props.onPress !== undefined &&
-      (accountRow(node) ? true : node.props.accessibilityHint === undefined)
+    node => node.type === Pressable && node.props.accessibilityLabel === label
   );
   await act(() => {
     (target.props.onPress as () => void)();
   });
 }
 
-/** The header container's classes: the only View the card gives `min-h-11`. */
+/**
+ * Applies one account choice, or dismisses without one for `Cancel`: the card
+ * presses the choice the route reports, exactly as a row press would.
+ */
+async function choose(label: string) {
+  if (label === 'Cancel') {
+    contextPickerSlot.clear(UNFENCED_ROUTE_KEY);
+    return;
+  }
+  const bridge = pickerBridge();
+  const index = bridge.options.indexOf(label);
+  if (index === -1) {
+    throw new Error(`${label} is not one of the picker's rows`);
+  }
+  await act(() => {
+    bridge.onSelect(index);
+  });
+}
+
+/**
+ * The header container's classes: the row that lays out the credits eyebrow
+ * beside the account picker. The card's outer box is the only View whose whole
+ * class list is `gap-3`, so the header is the one that adds to it.
+ */
 function headerClasses(renderer: ReactTestRenderer): string[] {
-  const header = renderer.root.find(
-    node => Object.is(node.type, 'View') && String(node.props.className).includes('min-h-11')
-  );
+  const header = renderer.root.find(node => {
+    if (!Object.is(node.type, 'View')) {
+      return false;
+    }
+    const className = String(node.props.className);
+    return className.includes('gap-3') && className !== 'gap-3';
+  });
   return String(header.props.className).split(' ');
+}
+
+/** A node's class tokens, so a class assertion never depends on their order. */
+function classesOf(node: ReactTestInstance): string[] {
+  return String(node.props.className ?? '')
+    .split(/\s+/)
+    .filter(Boolean);
+}
+
+function hasClasses(node: ReactTestInstance, expected: readonly string[]): boolean {
+  const tokens = classesOf(node);
+  return expected.every(token => tokens.includes(token));
+}
+
+/** Whether `node` or one of its descendants renders the given string. */
+function renders(node: ReactTestInstance, text: string): boolean {
+  return (
+    node.findAll(
+      candidate =>
+        candidate.children.some(child => typeof child === 'string' && child.includes(text)) ||
+        // A mock child rendered as a bare component name, such as the
+        // purchase action, is its own text.
+        (typeof candidate.type === 'string' && candidate.type === text)
+    ).length > 0
+  );
+}
+
+/** The card's balance shell: its only `min-h-16 rounded-lg bg-secondary` box. */
+function balanceBlock(renderer: ReactTestRenderer): ReactTestInstance {
+  return renderer.root.find(
+    node =>
+      Object.is(node.type, 'View') && hasClasses(node, ['min-h-16', 'rounded-lg', 'bg-secondary'])
+  );
+}
+
+/** The value column of any layout: the amount (or its retry surface) and the note. */
+function valueColumn(renderer: ReactTestRenderer): ReactTestInstance {
+  return renderer.root.find(
+    node => Object.is(node.type, 'View') && hasClasses(node, ['min-h-[48px]', 'flex-1', 'gap-1'])
+  );
+}
+
+/** The value line of the stacked layout: the amount and its visibility toggle. */
+function amountRow(renderer: ReactTestRenderer): ReactTestInstance {
+  return renderer.root.find(
+    node =>
+      Object.is(node.type, 'View') &&
+      String(node.props.className) === 'min-w-0 flex-row items-center gap-1'
+  );
 }
 
 beforeEach(() => {
   Platform.OS = 'ios';
+  balancePreference.loaded = true;
   windowDims.width = 390;
   // A test that simulates the app reporting offline must not leak that state.
   onlineManager.setOnline(true);
@@ -300,6 +397,7 @@ beforeEach(() => {
   // stage a stored selection set their own payload.
   listState.payload = [];
   routerPush.mockReset();
+  contextPickerSlot.clearAll();
   storage.read.mockReset().mockImplementation(async (key: string) => {
     await Promise.resolve();
     return savedMetadata.get(key) ?? null;
@@ -324,6 +422,50 @@ beforeEach(() => {
 });
 
 describe('CreditsCard balance state', () => {
+  it('shows available credit details while the balance request is pending', async () => {
+    currentUser.userId = 'user-a';
+    const pendingBalance = Promise.withResolvers<{ balance: number }>();
+    getContextBalanceQueryFn.mockReturnValue(pendingBalance.promise);
+    personalCreditBlocksQueryFn.mockResolvedValue({
+      creditBlocks: [{ balance_mUsd: 2_000_000, expiry_date: '2099-12-17T12:00:00Z' }],
+    });
+    const { texts, unmount } = await mountCard();
+    try {
+      await waitFor(() => texts().some(text => text.includes('$2.00')));
+      expect(texts()).toContain('SKELETON');
+      expect(texts()).toContain('ADD_CREDITS_BUTTON');
+      expect(texts()).not.toContain('$0.00');
+      await act(async () => {
+        pendingBalance.resolve({ balance: 7 });
+        await pendingBalance.promise;
+      });
+      await waitFor(() => texts().includes('$7.00'));
+      expect(texts().some(text => text.includes('$2.00'))).toBe(true);
+    } finally {
+      unmount();
+      pendingBalance.resolve({ balance: 7 });
+    }
+  });
+
+  it('masks credit amounts until the balance privacy preference loads', async () => {
+    currentUser.userId = 'user-a';
+    balancePreference.loaded = false;
+    getContextBalanceQueryFn.mockResolvedValue({ balance: 7 });
+    personalCreditBlocksQueryFn.mockResolvedValue({
+      creditBlocks: [{ balance_mUsd: 2_000_000, expiry_date: '2099-12-17T12:00:00Z' }],
+    });
+    const { texts, unmount } = await mountCard();
+    try {
+      await waitFor(() => texts().some(text => text.includes('2099')));
+      const rendered = texts().join(' ');
+      expect(rendered).toContain('*****');
+      expect(rendered).not.toContain('$2.00');
+      expect(rendered).not.toContain('$7.00');
+    } finally {
+      unmount();
+    }
+  });
+
   it('shows no in-progress indicator while a cached balance refreshes', async () => {
     currentUser.userId = 'user-a';
     getContextBalanceQueryFn.mockResolvedValue({ balance: 10 });
@@ -377,7 +519,7 @@ describe('CreditsCard balance state', () => {
     const stalled = Promise.withResolvers<undefined>();
     getContextBalanceQueryFn.mockReturnValue(stalled.promise);
     await openSheet(renderer);
-    await choose(renderer, 'Beta');
+    await choose('Beta');
 
     await waitFor(() => texts().includes('SKELETON'));
     expect(texts()).not.toContain('$10.00');
@@ -400,7 +542,7 @@ describe('CreditsCard balance state', () => {
       const { renderer, texts, unmount } = await mountCard();
       await waitFor(() => texts().includes('No expiring credits.'));
 
-      await choose(renderer, 'Hide balance');
+      await pressLabel(renderer, 'Hide balance');
       expect(texts()).toContain('No expiring credits.');
       expect(texts()).toContain('*****');
       expect(texts()).not.toContain('$10.00');
@@ -417,14 +559,18 @@ describe('CreditsCard balance state', () => {
     const { renderer, texts, unmount } = await mountCard();
     const explanation =
       ' in credits expires 12/17/2099 (UTC). Credits with the earliest expiry are used first.';
-    await waitFor(() => texts().includes(`$2.00${explanation}`));
+    await waitFor(() =>
+      texts()
+        .map(text => readable(text))
+        .includes(`$2.00${explanation}`)
+    );
 
-    await choose(renderer, 'Hide balance');
-    expect(texts()).toContain(`*****${explanation}`);
-    expect(texts()).not.toContain(`$2.00${explanation}`);
+    await pressLabel(renderer, 'Hide balance');
+    expect(texts().map(text => readable(text))).toContain(`*****${explanation}`);
+    expect(texts().map(text => readable(text))).not.toContain(`$2.00${explanation}`);
     expect(texts()).not.toContain('$10.00');
-    await choose(renderer, 'Show balance');
-    expect(texts()).toContain(`$2.00${explanation}`);
+    await pressLabel(renderer, 'Show balance');
+    expect(texts().map(text => readable(text))).toContain(`$2.00${explanation}`);
     expect(texts()).toContain('$10.00');
     unmount();
   });
@@ -439,7 +585,7 @@ describe('CreditsCard balance state', () => {
 
     expect(texts()).toContain('SKELETON');
     expect(texts()).not.toContain('No expiring credits.');
-    await choose(renderer, 'Hide balance');
+    await pressLabel(renderer, 'Hide balance');
     expect(texts()).toContain('SKELETON');
     await act(async () => {
       pending.resolve({ creditBlocks: [] });
@@ -468,7 +614,7 @@ describe('CreditsCard balance state', () => {
       const { renderer, texts, unmount } = await mountCard(createTestQueryClient(), orgs);
       await waitFor(() => texts().includes('Credit expiry unavailable.'));
       expect(texts()).not.toContain('No expiring credits.');
-      await choose(renderer, 'Hide balance');
+      await pressLabel(renderer, 'Hide balance');
       expect(texts()).toContain('Credit expiry unavailable.');
       unmount();
     }
@@ -489,11 +635,15 @@ describe('CreditsCard balance state', () => {
     const { renderer, texts, unmount } = await mountCard(createTestQueryClient(), orgs);
     const previousNote =
       '$2.00 in credits expires 12/17/2099 (UTC). Credits with the earliest expiry are used first.';
-    await waitFor(() => texts().includes(previousNote));
+    await waitFor(() =>
+      texts()
+        .map(text => readable(text))
+        .includes(previousNote)
+    );
     const pending = Promise.withResolvers<{ creditBlocks: [] }>();
     orgCreditBlocksQueryFn.mockReturnValue(pending.promise);
     await openSheet(renderer);
-    await choose(renderer, 'Beta');
+    await choose('Beta');
     await waitFor(() => texts().includes('$10.00') && texts().includes('SKELETON'));
 
     expect(texts()).not.toContain(previousNote);
@@ -528,7 +678,7 @@ describe('CreditsCard balance state', () => {
       try {
         await waitFor(() => texts().includes('$0.00') && !texts().includes('SKELETON'));
         const notes = texts().filter(text => text.includes('in credits expires'));
-        expect(notes).toEqual(
+        expect(notes.map(text => readable(text))).toEqual(
           future
             ? [
                 '$2.00 in credits expires 12/17/2026 (UTC). Credits with the earliest expiry are used first.',
@@ -568,7 +718,11 @@ describe('CreditsCard balance state', () => {
       const { texts, unmount } = await mountCard(createTestQueryClient(), orgs);
       try {
         await waitFor(() => texts().includes('$0.00') && !texts().includes('SKELETON'));
-        expect(texts().filter(text => text.includes('in credits expires'))).toEqual([
+        expect(
+          texts()
+            .filter(text => text.includes('in credits expires'))
+            .map(text => readable(text))
+        ).toEqual([
           '$2.00 in credits expires 12/17/2026 (UTC). Credits with the earliest expiry are used first.',
         ]);
       } finally {
@@ -620,13 +774,13 @@ describe('CreditsCard balance state', () => {
       state.orgs as OrgListEntry[]
     );
     await openSheet(renderer);
-    expect([...accountLabels(renderer), 'Cancel']).toEqual(state.options);
-    await choose(renderer, 'Cancel');
+    expect(accountLabels()).toEqual(state.options.filter(label => label !== 'Cancel'));
+    await choose('Cancel');
     expect(savedMetadata.get(ORGANIZATION_STORAGE_KEY)).toBe(
       (state.orgs as OrgListEntry[])[0]?.organizationId ?? undefined
     );
     await openSheet(renderer);
-    await choose(renderer, state.label);
+    await choose(state.label);
     expect(savedMetadata.get(ORGANIZATION_STORAGE_KEY)).toBe(state.expected ?? undefined);
     const label = renderer.root.findByProps({ children: state.label });
     expect(label.props).toMatchObject({ numberOfLines: 1, ellipsizeMode: 'tail' });
@@ -649,7 +803,7 @@ describe('CreditsCard balance state', () => {
       storage.write.mockRejectedValueOnce(new Error('write failed'));
       const { renderer, texts, unmount } = await mountCard(createTestQueryClient(), orgs);
       await openSheet(renderer);
-      await choose(renderer, 'Supplied organization');
+      await choose('Supplied organization');
       expect(texts()).toContain('Could not save setting');
       expect(texts()).toContain('Supplied organization');
       expect(savedMetadata.get(ORGANIZATION_STORAGE_KEY)).toBe('previous-org');
@@ -662,7 +816,7 @@ describe('CreditsCard balance state', () => {
         new Error('latest save failed')
       );
       await openSheet(renderer);
-      await choose(renderer, id === null ? 'Personal' : 'Latest organization');
+      await choose(id === null ? 'Personal' : 'Latest organization');
       const label = id === null ? 'Personal' : 'Latest organization';
       expect(texts()).toContain(label);
       expect(savedMetadata.get(ORGANIZATION_STORAGE_KEY)).toBe('previous-org');
@@ -701,9 +855,9 @@ describe('CreditsCard balance state', () => {
 
     expect(texts()).toContain('SKELETON');
     expect(texts()).not.toContain('$0.00');
-    // The personal CTA lives inside the balance card, so it arrives with the
-    // card instead of beside the balance skeleton.
-    expect(texts()).not.toContain('ADD_CREDITS_BUTTON');
+    // The personal purchase holds its slot while the balance loads, so it never
+    // pops in when the read answers.
+    expect(texts()).toContain('ADD_CREDITS_BUTTON');
 
     unmount();
   });
@@ -770,16 +924,20 @@ describe('CreditsCard balance state', () => {
     b.unmount();
   });
 
-  it('shows the failed-to-load-balance copy when getMe errors, and retries both', async () => {
+  it('retries account and balance reads after the account read fails', async () => {
     currentUser.isError = true;
 
     const { renderer, texts, unmount } = await mountCard();
 
-    expect(texts()).toContain('Failed to load balance. Tap to retry.');
     expect(texts()).toContain('ADD_CREDITS_BUTTON');
     expect(texts()).not.toContain('$0.00');
 
-    const errorPressable = renderer.root.find(node => node.type === Pressable);
+    const errorPressable = renderer.root.find(
+      node =>
+        node.type === Pressable &&
+        node.props.accessibilityRole === 'button' &&
+        node.props.accessibilityLabel === 'Failed to load balance. Tap to retry.'
+    );
     await act(async () => {
       const onPress = errorPressable.props.onPress as () => void;
       onPress();
@@ -792,13 +950,17 @@ describe('CreditsCard balance state', () => {
     unmount();
   });
 
-  it('toggles the balance between the amount and *****', async () => {
+  it('toggles the balance between the amount and ***** with a spoken label per state', async () => {
     currentUser.userId = 'user-A';
     const queryClient = createTestQueryClient();
     queryClient.setQueryData([...BALANCE_KEY], { balance: 10 });
 
-    const { renderer, texts, unmount } = await mountCard(queryClient);
+    const { renderer, texts, labels, unmount } = await mountCard(queryClient);
     await waitFor(() => texts().includes('$10.00'));
+    // The amount is spoken as itself: pass the amount, not nothing, because a
+    // label React Native stops receiving keeps its previous value on Android.
+    expect(labels()).toEqual(expect.arrayContaining(['$10.00']));
+    expect(labels()).not.toContain('Balance hidden');
 
     const hide = renderer.root.findByProps({ accessibilityLabel: 'Hide balance' });
     expect(hide.props.accessibilityRole).toBe('button');
@@ -808,6 +970,8 @@ describe('CreditsCard balance state', () => {
 
     expect(texts()).toContain('*****');
     expect(texts()).not.toContain('$10.00');
+    expect(labels()).toEqual(expect.arrayContaining(['Balance hidden']));
+    expect(labels()).not.toContain('$10.00');
     const show = renderer.root.findByProps({ accessibilityLabel: 'Show balance' });
     expect(show.findAllByType('Eye' as ElementType)).toHaveLength(1);
 
@@ -816,8 +980,97 @@ describe('CreditsCard balance state', () => {
     });
     expect(texts()).toContain('$10.00');
     expect(texts()).not.toContain('*****');
+    expect(labels()).toEqual(expect.arrayContaining(['$10.00']));
+    expect(labels()).not.toContain('Balance hidden');
 
     unmount();
+  });
+
+  it('gives the balance toggle the shared 48dp icon box as its own target', async () => {
+    currentUser.userId = 'user-A';
+    const queryClient = createTestQueryClient();
+    queryClient.setQueryData([...BALANCE_KEY], { balance: 10 });
+
+    const { renderer, texts, unmount } = await mountCard(queryClient);
+    await waitFor(() => texts().includes('$10.00'));
+
+    // The audit reads the button's own node rect: `min-h-11` is 38.5pt under
+    // NativeWind's 14pt rem, and `hitSlop` never widens that rect.
+    const toggle = renderer.root.findByProps({ accessibilityLabel: 'Hide balance' });
+    expect(String(toggle.props.className)).toContain(ICON_TARGET_BOX_CLASS);
+    expect(toggle.props.hitSlop).toBeUndefined();
+
+    unmount();
+  });
+
+  it('keeps the expiry zone on its date when the sentence wraps in a right-to-left language', async () => {
+    currentUser.userId = 'user-A';
+    getContextBalanceQueryFn.mockResolvedValue({ balance: 2 });
+    personalCreditBlocksQueryFn.mockResolvedValue({
+      creditBlocks: [{ balance_mUsd: 2_000_000, expiry_date: '2027-08-27T12:00:00Z' }],
+    });
+    await i18n.changeLanguage('ar');
+    try {
+      const { texts, unmount } = await mountCard();
+      // A breakable space let the wrapped zone marker start the next line, where
+      // a right-to-left sentence reads it after the following sentence, detached
+      // from the date it belongs to.
+      let note = '';
+      await waitFor(() => {
+        note = texts().find(text => text.includes('UTC')) ?? '';
+        return note.includes('\u00A0');
+      });
+      expect(note).toContain('\u00A0\u2068(UTC)\u2069');
+      expect(note).not.toContain(' (UTC)');
+      // The amount reads symbol-first like the headline, not `2.00$`.
+      expect(note).toMatch(/\u2066\$[^\u2069]+\u2069/);
+      unmount();
+    } finally {
+      await i18n.changeLanguage('en');
+    }
+  });
+
+  it('paints a negative balance with the sign in front of the symbol', async () => {
+    currentUser.userId = 'user-A';
+    getContextBalanceQueryFn.mockResolvedValue({ balance: -5 });
+
+    const { texts, unmount } = await mountCard();
+    await waitFor(() => texts().includes('-$5.00'));
+
+    // A balance can go negative; the sign leads the whole amount, and no
+    // "$-5.00" form of the same figure.
+    expect(texts()).not.toContain('$-5.00');
+    unmount();
+  });
+
+  it('keeps the symbol in front of the amount in a right-to-left language', async () => {
+    currentUser.userId = 'user-A';
+    getContextBalanceQueryFn.mockResolvedValue({ balance: 10 });
+    await i18n.changeLanguage('ar');
+    try {
+      const { renderer, texts, unmount } = await mountCard();
+      let amount = '';
+      await waitFor(() => {
+        amount = texts().find(text => text.includes('$')) ?? '';
+        return amount.length > 0;
+      });
+      // The formatter's own pattern for this language puts the currency behind
+      // the number ("0.00 $"), so the same balance read as a different figure
+      // than the "$0.00" the other cells paint (design review, Profile rtl
+      // cell, 2026-11-07). The digits stay the locale's.
+      expect(amount.startsWith('$')).toBe(true);
+      expect(amount).not.toContain('\u00A0');
+      expect(amount).not.toContain(' ');
+      // The run also carries its own direction, so the symbol cannot move
+      // behind the number in a right-to-left paragraph.
+      const amountNode = renderer.root.find(
+        node => Object.is(node.type, 'Text') && node.children.includes(amount)
+      );
+      expect(amountNode.props.style).toEqual({ direction: 'ltr', writingDirection: 'ltr' });
+      unmount();
+    } finally {
+      await i18n.changeLanguage('en');
+    }
   });
 
   it('shows the nearest paid or bonus deadline and masks its amount with the balance', async () => {
@@ -831,15 +1084,15 @@ describe('CreditsCard balance state', () => {
       ],
     });
     const { renderer, texts, unmount } = await mountCard();
-    await waitFor(() => texts().some(text => text.includes('$15.00 in credits expires')));
-    expect(texts().some(text => text.includes('$65.00 in credits expires'))).toBe(false);
-    expect(texts().some(text => text.includes('bonus credits'))).toBe(false);
+    await waitFor(() => texts().some(text => readable(text).includes('$15.00 in credits expires')));
+    expect(texts().some(text => readable(text).includes('$65.00 in credits expires'))).toBe(false);
+    expect(texts().some(text => readable(text).includes('bonus credits'))).toBe(false);
 
     const hide = renderer.root.findByProps({ accessibilityLabel: 'Hide balance' });
     await act(() => {
       (hide.props.onPress as () => void)();
     });
-    expect(texts()).toContain(
+    expect(texts().map(text => readable(text))).toContain(
       '***** in credits expires 10/15/2027 (UTC). Credits with the earliest expiry are used first.'
     );
     unmount();
@@ -897,9 +1150,11 @@ describe('CreditsCard add-credits entry point', () => {
     getContextBalanceQueryFn.mockRejectedValue(new Error('Network request failed'));
     onlineManager.setOnline(false);
 
-    const { texts, unmount } = await mountCard();
-    await waitFor(() => texts().includes('Failed to load balance. Tap to retry.'));
+    const { labels, texts, unmount } = await mountCard();
+    await waitFor(() => labels().includes('Failed to load balance. Tap to retry.'));
 
+    expect(texts()).toContain("Couldn't load balance");
+    expect(texts()).toContain('Retry');
     expect(texts()).not.toContain('SKELETON');
     expect(texts()).not.toContain('$0.00');
     unmount();
@@ -910,8 +1165,8 @@ describe('CreditsCard add-credits entry point', () => {
     currentUser.userId = 'user-1';
     getContextBalanceQueryFn.mockRejectedValue(new Error('Balance unavailable'));
 
-    const { texts, unmount } = await mountCard();
-    await waitFor(() => texts().includes('Failed to load balance. Tap to retry.'));
+    const { labels, texts, unmount } = await mountCard();
+    await waitFor(() => labels().includes('Failed to load balance. Tap to retry.'));
 
     expect(texts()).toContain('ADD_CREDITS_BUTTON');
     expect(texts()).not.toContain('$0.00');
@@ -965,6 +1220,31 @@ describe('CreditsCard add-credits entry point', () => {
     unmount();
   });
 
+  it('paints the org purchase row before the balance read answers', async () => {
+    currentUser.userId = 'user-1';
+    savedMetadata.set(ORGANIZATION_STORAGE_KEY, 'org-a');
+    // The balance read decides nothing about whether the organization has a
+    // purchase entry point, so the row must be part of the card's first paint:
+    // mounting it when the read lands moved every section below it (design
+    // gate, Profile, 2026-11-06).
+    const balance = Promise.withResolvers<{ balance: number }>();
+    getContextBalanceQueryFn.mockReturnValue(balance.promise);
+    const orgs = [
+      { organizationId: 'org-a', organizationName: 'Acme', role: 'owner' },
+    ] as OrgListEntry[];
+    listState.payload = orgs;
+
+    const { texts, unmount } = await mountCard(createTestQueryClient(), orgs);
+    await waitFor(() => texts().includes('Acme'));
+
+    expect(texts()).toContain('ADD_CREDITS_ROW');
+    expect(addCreditsRowProps.latest?.url).toBe(
+      'https://example.com/organizations/org-a/payment-details'
+    );
+
+    unmount();
+  });
+
   it('renders no row for a non-money-role org member', async () => {
     currentUser.userId = 'user-1';
     savedMetadata.set(ORGANIZATION_STORAGE_KEY, 'org-a');
@@ -982,6 +1262,38 @@ describe('CreditsCard add-credits entry point', () => {
     // The personal row may render before the stored org resolves; the settled
     // tree must hold no row at all for a member who cannot manage billing.
     expect(texts()).not.toContain('ADD_CREDITS_ROW');
+
+    unmount();
+  });
+
+  it('keeps the org action on the balance card instead of a block below it', async () => {
+    currentUser.userId = 'user-1';
+    savedMetadata.set(ORGANIZATION_STORAGE_KEY, 'org-a');
+    const queryClient = createTestQueryClient();
+    queryClient.setQueryData([...BALANCE_KEY], { balance: 0 });
+    const orgs = [
+      { organizationId: 'org-a', organizationName: 'Acme', role: 'owner' },
+    ] as OrgListEntry[];
+    listState.payload = orgs;
+
+    const { renderer, unmount } = await mountCard(queryClient, orgs);
+    await waitFor(
+      () => renderer.root.findAll(node => node.children.includes('ADD_CREDITS_ROW')).length > 0
+    );
+
+    // The action shares the balance card, which is the row it tops up: a block
+    // of its own held nothing but the button once the copy beside it left.
+    const action = renderer.root.find(node => node.children.includes('ADD_CREDITS_ROW'));
+    let ancestor = action.parent;
+    let insideBalanceCard = false;
+    while (ancestor !== null) {
+      if (hasClasses(ancestor, ['min-h-16', 'rounded-lg', 'bg-secondary'])) {
+        insideBalanceCard = true;
+        break;
+      }
+      ancestor = ancestor.parent;
+    }
+    expect(insideBalanceCard).toBe(true);
 
     unmount();
   });
@@ -1012,4 +1324,128 @@ describe('CreditsCard credits header', () => {
     expect(texts()).toContain('Credits');
     unmount();
   });
+
+  it('keeps the header one text line tall and reaches the picker target with hitSlop', async () => {
+    const { renderer, unmount } = await mountCard(createTestQueryClient(), headerOrgs);
+
+    // The header is the eyebrow's line, so "Credits" starts at the screen's top
+    // padding like the other Profile section headings; a taller row pushes it
+    // down and opens a hole under the screen title.
+    expect(headerClasses(renderer)).not.toContain('min-h-[44px]');
+    expect(headerClasses(renderer)).toContain('items-center');
+    const picker = renderer.root.find(
+      node => Object.is(node.type, Pressable) && node.props.accessibilityHint === 'Select account'
+    );
+    // The picker floats the shared 28dp line-action box over the line and
+    // reaches the 44pt target with its slop instead of growing the row.
+    for (const token of LINE_ACTION_BOX_CLASS.split(' ')) {
+      expect(String(picker.props.className)).toContain(token);
+    }
+    expect(picker.props.hitSlop).toBe(LINE_ACTION_HIT_SLOP);
+    expect(tapTargetReachDp(MIN_TAP_TARGET_DP, LINE_ACTION_HIT_SLOP.top)).toBeGreaterThanOrEqual(
+      TOUCH_TARGET_DP
+    );
+    // A short account or org name must not shrink the target below 44pt.
+    expect(String(picker.props.className)).toContain('min-w-[44px]');
+    unmount();
+  });
+});
+
+describe('CreditsCard balance row', () => {
+  /** The card's outer box: the only View the card gives `gap-3` and a layout reader. */
+  function cardBox(renderer: ReactTestRenderer) {
+    return renderer.root.find(
+      node => Object.is(node.type, 'View') && node.props.className === 'gap-3'
+    );
+  }
+
+  async function mountAtCardWidth(width: number) {
+    currentUser.userId = 'user-a';
+    getContextBalanceQueryFn.mockResolvedValue({ balance: 12.34 });
+    personalCreditBlocksQueryFn.mockResolvedValue({ creditBlocks: [] });
+    const mounted = await mountCard();
+    const box = cardBox(mounted.renderer);
+    await act(() => {
+      (box.props.onLayout as (event: { nativeEvent: { layout: { width: number } } }) => void)({
+        nativeEvent: { layout: { width } },
+      });
+    });
+    return mounted;
+  }
+
+  /** The nearest host View above the note: the column the note shares with the amount. */
+  function noteColumn(renderer: ReactTestRenderer): ReactTestInstance {
+    const [note] = renderer.root.findAll(
+      node => typeof node.type === 'string' && node.props.children === 'No expiring credits.'
+    );
+    let current = note?.parent ?? null;
+    while (current !== null && !Object.is(current.type, 'View')) {
+      current = current.parent;
+    }
+    if (current === null) {
+      throw new Error('The note has no host column');
+    }
+    return current;
+  }
+
+  it('keeps the note in the amount column on a wide card, with the purchase action in its own column', async () => {
+    const { renderer, unmount } = await mountAtCardWidth(383);
+
+    const column = noteColumn(renderer);
+    expect(renders(column, '$12.34')).toBe(true);
+    expect(renders(column, 'ADD_CREDITS_BUTTON')).toBe(false);
+    expect(renders(balanceBlock(renderer), 'ADD_CREDITS_BUTTON')).toBe(true);
+    unmount();
+  });
+
+  it.each<[string, number]>([
+    // The standard matrix's compact cell (360 dp screen) and a 390 dp screen:
+    // in the one-row layout the note's column there wrapped the sentence to
+    // three lines, so both stack instead.
+    ['the compact cell', 332],
+    ['a 390 dp screen', 362],
+  ])(
+    'gives the note its own line under the amount and the purchase action its own row on %s',
+    async (_name, width) => {
+      const { renderer, unmount } = await mountAtCardWidth(width);
+
+      // A stacked card keeps the value and its caption together: the amount and
+      // its visibility toggle share the value line, the note takes the column's
+      // next line at the column's own gap, and the purchase action takes its
+      // own row under the pair, so no control sits beside the toggle at another
+      // height and the note keeps the card's full width.
+      const shell = balanceBlock(renderer);
+      expect(classesOf(shell)).not.toContain('flex-row');
+      const column = valueColumn(renderer);
+      const wrapper = column.parent;
+      expect(wrapper?.parent).toBe(shell);
+      // The column's wrapper is a row, so its child's `flex-1` is a width
+      // share. In a column wrapper it would be a 0 vertical basis, and the
+      // 48 dp floor would pin the column: a longer note would paint outside
+      // the card instead of growing it.
+      if (wrapper === null) {
+        throw new Error('The stacked value column has no wrapper');
+      }
+      expect(classesOf(wrapper)).toContain('flex-row');
+
+      const row = amountRow(renderer);
+      expect(row.parent).toBe(column);
+      expect(renders(row, 'No expiring credits.')).toBe(false);
+      expect(renders(row, 'ADD_CREDITS_BUTTON')).toBe(false);
+      // The toggle shares the amount's line, so the note under it keeps the
+      // column's full width instead of the width left beside a toggle column.
+      const toggle = renderer.root.findByProps({ accessibilityLabel: 'Hide balance' });
+      expect(row.findAll(node => node === toggle)).toHaveLength(1);
+      expect(wrapper.children.at(-1)).toBe(column);
+      expect(renders(column, 'No expiring credits.')).toBe(true);
+      expect(renders(column, 'ADD_CREDITS_BUTTON')).toBe(false);
+      const actionRow = shell.children.at(-1);
+      if (actionRow === undefined || typeof actionRow === 'string') {
+        throw new Error('The stacked card has no purchase row');
+      }
+      expect(actionRow).not.toBe(wrapper);
+      expect(renders(actionRow, 'ADD_CREDITS_BUTTON')).toBe(true);
+      unmount();
+    }
+  );
 });

@@ -5,6 +5,7 @@
  * `resolveSession` determines the session type and routes to Cloud Agent,
  * CLI live, or CLI historical transport.
  */
+import type { ToolDisplayMode } from './tool-detail-marker';
 import type { QuestionInfo } from '@kilocode/app-shared/opencode';
 import type { NormalizedEvent, ServiceEvent } from './normalizer';
 import type { SuggestionAction } from './types';
@@ -14,7 +15,7 @@ import { createChatProcessor } from './chat-processor';
 import { heartbeatDataSchema, sessionsListDataSchema } from './schemas';
 import { createServiceState } from './service-state';
 import type { ServiceState } from './service-state';
-import { createCloudAgentTransport } from './cloud-agent-transport';
+import { createCloudAgentTransport, type CloudAgentTransportConfig } from './cloud-agent-transport';
 import { createCliLiveTransport } from './cli-live-transport';
 import { createCliHistoricalTransport } from './cli-historical-transport';
 import type { ConnectionLifecycleHooks, WebSocketHeaders } from './base-connection';
@@ -45,6 +46,19 @@ const REMOTE_SESSION_CREATION_NOT_SUPPORTED =
   'Remote session creation is not supported for the current session';
 const REMOTE_SESSION_EXIT_NOT_SUPPORTED =
   'Remote session exit is not supported for the current session';
+/**
+ * A create needs the active session's own scope. The manager reports this while
+ * that scope is not available yet. The message reaches a client's toast
+ * verbatim, so it names the reader's situation and their next step.
+ */
+const REMOTE_SESSION_CREATION_SCOPE_UNRESOLVED =
+  'This session is still loading. Try again in a moment.';
+/**
+ * A create must stay in the active session's organization. The message reaches
+ * a client's toast verbatim, so it names the reader's situation and next step.
+ */
+const REMOTE_SESSION_ORGANIZATION_MISMATCH =
+  "A new session stays in this session's organization. Switch organization first.";
 
 type CloudAgentSessionConfig = {
   kiloSessionId: KiloSessionId;
@@ -155,11 +169,11 @@ type CloudAgentSessionTransport = {
   fetchSnapshot?: ((kiloSessionId: KiloSessionId) => Promise<SessionSnapshot>) | undefined;
   /**
    * Page-aware root snapshot fetch. The transport uses this for its initial
-   * bounded read and any reconnect snapshot replays. After a successful
-   * initial fetch the transport calls `onInitialPageLoaded` so the manager
-   * can record the cursor and `omittedItemCount`; reconnect replays do NOT
+   * bounded read and any reconnect snapshot replays. Once per attach, with the
+   * first page that applies, the transport calls `onInitialPageLoaded` so the
+   * manager can record the cursor and `omittedItemCount`; later replays do NOT
    * fire that callback so the user's already-advanced older-messages cursor
-   * isn't reset to the latest 50 on every reconnect.
+   * isn't reset to the latest 50.
    */
   fetchSnapshotPage?:
     | ((
@@ -167,10 +181,22 @@ type CloudAgentSessionTransport = {
         options: { cursor?: string }
       ) => Promise<SessionSnapshotPageOutcome | null>)
     | undefined;
-  /** Called by the transport after a successful initial bounded page read. */
+  fetchCloudSnapshotPage?:
+    | ((
+        sessionId: CloudAgentSessionId,
+        options: { cursor?: string; limit?: number; kiloSessionId?: string }
+      ) => Promise<unknown>)
+    | undefined;
+  initialSnapshotRead?: CloudAgentTransportConfig['initialSnapshotRead'];
+  /**
+   * Called by the transport once per attach, with the first page that applies
+   * after the initial read starts.
+   */
   onInitialPageLoaded?: ((page: SessionSnapshotPage) => void) | undefined;
   lifecycleHooks?: ConnectionLifecycleHooks | undefined;
   websocketHeaders?: WebSocketHeaders | undefined;
+  /** Requests bounded completed-tool previews in historical stream replay. */
+  toolDisplay?: ToolDisplayMode | undefined;
 
   userWebConnection?: UserWebConnection | undefined;
 };
@@ -193,6 +219,8 @@ type CloudAgentSession = {
   ) => unknown | Promise<unknown>;
   retryRemoteModels: () => void;
   retryRemoteCommands: () => void;
+  retryBackgroundActivity?: () => void;
+  observeProjected: (messages: SessionSnapshot['messages']) => void;
   createRemoteSession: (input?: CreateRemoteSessionInput) => Promise<KiloSessionId>;
   exitRemoteSession: () => Promise<void>;
 
@@ -296,7 +324,7 @@ function createCloudAgentSession(config: CloudAgentSessionConfig): CloudAgentSes
       // carry on rather than surfacing a session error for a single chat
       // event, so the transcript keeps streaming.
       try {
-        chatProcessor.process(event);
+        if (!chatProcessor.process(event)) return;
       } catch (error) {
         console.error(`[Session] Failed to process ${event.type}:`, error);
       }
@@ -314,7 +342,15 @@ function createCloudAgentSession(config: CloudAgentSessionConfig): CloudAgentSes
             messageId: event.messageId,
             sessionId: config.kiloSessionId,
             content: event.content,
+            createdAt: event.createdAt,
           });
+        }
+      }
+      if (event.type === 'cloud.message.sent' && event.turnType === 'command') {
+        replayedQueuedMessages.delete(event.messageId);
+        const message = storage.getMessageInfo(event.messageId);
+        if (message?.role === 'user' && message.synthetic === true) {
+          storage.deleteMessage(event.messageId);
         }
       }
       // `cloud.message.canceled` removes the synthetic (or real) local row the
@@ -347,6 +383,7 @@ function createCloudAgentSession(config: CloudAgentSessionConfig): CloudAgentSes
           messageId: event.messageId,
           sessionId: config.kiloSessionId,
           content: event.content,
+          createdAt: event.createdAt,
         });
       }
       replayedQueuedMessages.clear();
@@ -385,7 +422,10 @@ function createCloudAgentSession(config: CloudAgentSessionConfig): CloudAgentSes
             'CloudAgentSession transport.getTicket is required for Cloud Agent sessions'
           );
         }
-        if (!config.transport.fetchSnapshot) {
+        if (
+          !config.transport.fetchSnapshot &&
+          !resolved.cloudAgentSessionId.startsWith('workspace_')
+        ) {
           throw new Error(
             'CloudAgentSession transport.fetchSnapshot is required for Cloud Agent sessions'
           );
@@ -404,6 +444,8 @@ function createCloudAgentSession(config: CloudAgentSessionConfig): CloudAgentSes
           api: config.transport.api,
           getTicket: config.transport.getTicket,
           fetchSnapshot: config.transport.fetchSnapshot,
+          fetchCloudSnapshotPage: config.transport.fetchCloudSnapshotPage,
+          initialSnapshotRead: config.transport.initialSnapshotRead,
           ...(config.transport.fetchSnapshotPage
             ? { fetchSnapshotPage: config.transport.fetchSnapshotPage }
             : {}),
@@ -412,6 +454,7 @@ function createCloudAgentSession(config: CloudAgentSessionConfig): CloudAgentSes
           onError: config.onError,
           lifecycleHooks: config.transport.lifecycleHooks,
           websocketHeaders: config.transport.websocketHeaders,
+          toolDisplay: config.transport.toolDisplay,
         });
       }
       case 'read-only': {
@@ -577,6 +620,12 @@ function createCloudAgentSession(config: CloudAgentSessionConfig): CloudAgentSes
     retryRemoteCommands() {
       transport?.retryRemoteCommands?.();
     },
+    retryBackgroundActivity() {
+      transport?.retryBackgroundActivity?.();
+    },
+    observeProjected(messages) {
+      transport?.observeProjected?.(messages);
+    },
     createRemoteSession: async (input?: CreateRemoteSessionInput) => {
       if (!transport?.createSession) {
         throw new Error(REMOTE_SESSION_CREATION_NOT_SUPPORTED);
@@ -625,6 +674,8 @@ export {
   createCloudAgentSession,
   REMOTE_SESSION_EXIT_NOT_SUPPORTED,
   REMOTE_SESSION_CREATION_NOT_SUPPORTED,
+  REMOTE_SESSION_CREATION_SCOPE_UNRESOLVED,
+  REMOTE_SESSION_ORGANIZATION_MISMATCH,
 };
 export type {
   CloudAgentSession,

@@ -22,7 +22,7 @@ import * as z from 'zod';
 import {
   updateCodeReviewStatus,
   updateCodeReviewStatusIfNonTerminal,
-  updateCodeReviewUsage,
+  backfillCodeReviewUsage,
   getCodeReviewById,
   getSessionUsageFromBilling,
   updateCodeReviewAttemptForCallback,
@@ -51,7 +51,10 @@ import {
   setCommitStatus,
 } from '@/lib/integrations/platforms/gitlab/adapter';
 import type { GitLabCommitStatusState } from '@/lib/integrations/platforms/gitlab/adapter';
-import { getIntegrationById } from '@/lib/integrations/db/platform-integrations';
+import {
+  resolveReviewProviderIntegration,
+  reviewOwnerScope,
+} from '@/lib/code-reviews/provider-integration';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { CALLBACK_TOKEN_SECRET } from '@/lib/web-config.server';
 import { verifyCallbackToken } from '@kilocode/worker-utils/callback-token';
@@ -95,6 +98,10 @@ import {
   CloudAgentCallbackFailureSchema,
   type CloudAgentSafeFailure,
 } from '@kilocode/worker-utils/cloud-agent-failure';
+import {
+  parseModelNotFoundRuntimeDiagnostics,
+  type ModelNotFoundRuntimeDiagnostics,
+} from '@kilocode/worker-utils/runtime-model-diagnostics';
 import {
   classifyCodeReviewActionRequiredFailure,
   disableCodeReviewForActionRequiredFailure,
@@ -163,89 +170,8 @@ type TerminalOwnerResolution = {
   canDispatch: boolean;
 };
 
-type ModelNotFoundRuntimeDiagnostics = {
-  requestedModel: string;
-  availableModelCount: number;
-  availableModels: string[];
-  suggestedModels: string[];
-  suggestionSource: ModelNotFoundSuggestionSource;
-};
-
-type ModelNotFoundSuggestionSource = 'fuzzy' | 'first-five' | 'none';
-
-const MODEL_DIAGNOSTIC_MAX_MODEL_ID_LENGTH = 512;
-const MODEL_DIAGNOSTIC_MAX_SUGGESTIONS = 5;
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 function parseCodeReviewPlatform(platform: string): CodeReviewPlatform {
   return CodeReviewPlatformSchema.parse(platform);
-}
-
-function isValidDiagnosticModelId(value: unknown): value is string {
-  return (
-    typeof value === 'string' &&
-    value.length > 0 &&
-    value.length <= MODEL_DIAGNOSTIC_MAX_MODEL_ID_LENGTH
-  );
-}
-
-function hasUniqueEntries(values: string[]): boolean {
-  return new Set(values).size === values.length;
-}
-
-function isModelDiagnosticSuggestionSource(value: unknown): value is ModelNotFoundSuggestionSource {
-  return value === 'fuzzy' || value === 'first-five' || value === 'none';
-}
-
-function parseModelNotFoundRuntimeDiagnostics(
-  value: unknown
-): ModelNotFoundRuntimeDiagnostics | undefined {
-  if (!isRecord(value)) return undefined;
-  const requestedModel = value.requestedModel;
-  const availableModelCount = value.availableModelCount;
-  const availableModels = value.availableModels;
-  const suggestedModels = value.suggestedModels;
-  const suggestionSource = value.suggestionSource;
-
-  if (!isValidDiagnosticModelId(requestedModel)) return undefined;
-  if (
-    typeof availableModelCount !== 'number' ||
-    !Number.isInteger(availableModelCount) ||
-    availableModelCount < 0
-  ) {
-    return undefined;
-  }
-  if (!Array.isArray(availableModels) || !availableModels.every(isValidDiagnosticModelId)) {
-    return undefined;
-  }
-  if (availableModels.length !== availableModelCount || !hasUniqueEntries(availableModels)) {
-    return undefined;
-  }
-  if (
-    !Array.isArray(suggestedModels) ||
-    suggestedModels.length > MODEL_DIAGNOSTIC_MAX_SUGGESTIONS ||
-    !suggestedModels.every(isValidDiagnosticModelId) ||
-    !hasUniqueEntries(suggestedModels)
-  ) {
-    return undefined;
-  }
-  if (!isModelDiagnosticSuggestionSource(suggestionSource)) {
-    return undefined;
-  }
-  if (suggestionSource === 'none' && suggestedModels.length > 0) return undefined;
-  if (availableModelCount === 0 && (availableModels.length > 0 || suggestedModels.length > 0)) {
-    return undefined;
-  }
-
-  return {
-    requestedModel,
-    availableModelCount,
-    availableModels,
-    suggestedModels,
-    suggestionSource,
-  };
 }
 
 function getModelNotFoundRuntimeDiagnostics(
@@ -254,7 +180,8 @@ function getModelNotFoundRuntimeDiagnostics(
 ): ModelNotFoundRuntimeDiagnostics | undefined {
   if (terminalReason !== 'model_not_found') return undefined;
   if (!('modelNotFoundRuntimeDiagnostics' in payload)) return undefined;
-  return parseModelNotFoundRuntimeDiagnostics(payload.modelNotFoundRuntimeDiagnostics);
+  const parsed = parseModelNotFoundRuntimeDiagnostics(payload.modelNotFoundRuntimeDiagnostics);
+  return parsed.success ? parsed.data : undefined;
 }
 
 function getLoggableStatusErrorMessage(
@@ -498,6 +425,7 @@ const SESSIONLESS_PRE_DISPATCH_FAILURE_CODES: ReadonlySet<string> = new Set([
 function hasKnownUnretryableTerminalReason(terminalReason?: CodeReviewTerminalReason): boolean {
   return (
     terminalReason === 'billing' ||
+    terminalReason === 'account_blocked' ||
     terminalReason === 'model_not_found' ||
     terminalReason === 'user_cancelled' ||
     terminalReason === 'superseded' ||
@@ -739,7 +667,7 @@ async function getReviewUsageData(reviewId: string) {
     return persistedUsage;
   }
 
-  updateCodeReviewUsage(reviewId, {
+  backfillCodeReviewUsage(reviewId, {
     ...(review.model == null ? { model: billing.model } : {}),
     totalTokensIn: billing.totalTokensIn,
     totalTokensOut: billing.totalTokensOut,
@@ -771,6 +699,10 @@ function getReviewGuidanceFooterData(review: CloudAgentCodeReview) {
  * When `gateResult` is `'fail'` and the review completed successfully (no system error),
  * the conclusion is set to `'failure'` — the agent determined that the review found
  * blocking issues (based on the `gate_threshold` setting in the agent config).
+ *
+ * `errorMessage` is read only to classify the failure. Every string this returns is
+ * authored here or in the copy modules: the check run is published to the pull request,
+ * which may be public, so the callback's own text never becomes part of it.
  */
 function mapStatusToCheckRun(
   reviewStatus: string,
@@ -835,12 +767,14 @@ function mapStatusToCheckRun(
     completed: reviewFailed
       ? 'Code review completed with findings that require attention.'
       : 'Code review completed successfully.',
+    // Authored copy only: the check run renders on the pull request, which may be
+    // public. The raw callback text stays on the review and attempt rows and in the
+    // logs, where only the owning account and Kilo can read it.
     failed: actionRequiredCopy
       ? actionRequiredCopy.checkSummary
       : billingFailure
         ? 'Review could not start because the account has insufficient credits.'
-        : (terminalReasonCopy?.checkSummary ??
-          (errorMessage ? `Review failed: ${errorMessage}` : 'Review failed.')),
+        : (terminalReasonCopy?.checkSummary ?? 'Review failed.'),
     cancelled: modelNotFoundCancellation ? MODEL_NOT_FOUND_STATUS_SUMMARY : 'Review was cancelled.',
   };
 
@@ -904,10 +838,8 @@ function getGitLabStatusDescription(
     const terminalReasonCopy = getCodeReviewTerminalReasonCopy(terminalReason);
     if (terminalReasonCopy) return terminalReasonCopy.checkSummary;
   }
-  if (reviewStatus === 'failed' && errorMessage) {
-    const desc = `Review failed: ${errorMessage}`;
-    return desc.length > 255 ? desc.slice(0, 252) + '...' : desc;
-  }
+  // Fixed sentence, never the callback text: a commit status renders on the merge
+  // request, which may be public. See the failure row in the Kilo app for detail.
   if (reviewStatus === 'failed') return 'Kilo Code Review failed';
   return undefined;
 }
@@ -1155,6 +1087,21 @@ export async function POST(
     const isManualReview = manualConfig !== null;
     const shouldPublishToProvider = shouldPublishCodeReviewToProvider(review);
 
+    // Every provider side effect below runs with the review owner's own integration. A review
+    // row whose integration belongs to another owner resolves to null, so the completion still
+    // records while no foreign credential is used.
+    const reviewOwner = reviewOwnerScope(review);
+    let ownerScopedIntegrationResolved = false;
+    let ownerScopedIntegration: PlatformIntegration | null = null;
+    const getOwnerScopedIntegration = async (): Promise<PlatformIntegration | null> => {
+      if (!shouldPublishToProvider || !reviewOwner) return null;
+      if (!ownerScopedIntegrationResolved) {
+        ownerScopedIntegrationResolved = true;
+        ownerScopedIntegration = await resolveReviewProviderIntegration(review, reviewOwner);
+      }
+      return ownerScopedIntegration;
+    };
+
     const callbackCompletedAt = new Date();
     let attempt: CloudAgentCodeReviewAttempt;
     let latestAttempt = await getLatestCodeReviewAttempt(reviewId);
@@ -1233,7 +1180,7 @@ export async function POST(
             attemptId: preUpdateAttemptId,
             reviewId,
             platform: review.platform,
-            platformIntegrationId: review.platform_integration_id,
+            platformIntegrationId: (await getOwnerScopedIntegration())?.id ?? null,
             repoFullName: review.repo_full_name,
             prNumber: review.pr_number,
             previousSummaryBody: review.previous_summary_body,
@@ -1347,7 +1294,7 @@ export async function POST(
           attemptId: preUpdateAttemptId,
           reviewId,
           platform: review.platform,
-          platformIntegrationId: review.platform_integration_id,
+          platformIntegrationId: (await getOwnerScopedIntegration())?.id ?? null,
           repoFullName: review.repo_full_name,
           prNumber: review.pr_number,
           previousSummaryBody: review.previous_summary_body,
@@ -1692,10 +1639,7 @@ export async function POST(
     }
 
     // Fetch integration once — used for gate check updates and post-completion actions
-    const integration =
-      shouldPublishToProvider && review.platform_integration_id
-        ? await getIntegrationById(review.platform_integration_id)
-        : null;
+    const integration = await getOwnerScopedIntegration();
 
     if (status === 'completed') {
       if (review.platform === PLATFORM.GITHUB) {
@@ -1703,7 +1647,7 @@ export async function POST(
           attemptId: attempt.id,
           reviewId,
           platform: review.platform,
-          platformIntegrationId: review.platform_integration_id,
+          platformIntegrationId: (await getOwnerScopedIntegration())?.id ?? null,
           repoFullName: review.repo_full_name,
           prNumber: review.pr_number,
           previousSummaryBody: review.previous_summary_body,

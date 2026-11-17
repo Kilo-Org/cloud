@@ -1,17 +1,21 @@
 import * as Haptics from 'expo-haptics';
+import { notificationHaptic } from '@/lib/haptics';
 import { type TFunction } from 'i18next';
 import { type ProviderPrPlatform } from '@kilocode/app-shared/provider-review';
 import { type RefObject, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { useConfirmDialog } from '@/components/ui/dialog';
+import { providerPrMergeTitles } from '@/components/pr-review/merge/pr-merge-titles';
 import { providerPrNounKey } from '@/components/pr-review/pr-review-provider-noun';
 import { classifyPrReviewMutationError } from '@/lib/pr-review/classify-pr-review-query-state';
 import { type AllowedMergeMethod } from '@/lib/pr-review/merge/merge-blocked-reasons';
 import { applyMergeSuccessEffects } from '@/lib/pr-review/merge/merge-success-effects';
 import {
+  isPrOperationNotAdmitted,
   isPrOperationPersistenceFailed,
   PR_OPERATION_PERSISTENCE_FAILED_MESSAGE,
+  staleHeadRejectionMessage,
 } from '@/lib/pr-review/merge/pr-operation-ledger';
 import {
   type EnableAutoMergeVars,
@@ -21,15 +25,6 @@ import {
 } from '@/lib/pr-review/merge/use-pr-merge-mutations';
 import { reconnectExpiredMessage } from '@/lib/pr-review/mutation-error-display';
 import { type ProviderPrRef } from '@/lib/pr-review/provider-pr-ref';
-import { readTrpcErrorField } from '@/lib/trpc-error';
-
-function staleHeadRejectionMessage(error: unknown): string | null {
-  if (readTrpcErrorField(error, 'code') !== 'CONFLICT') {
-    return null;
-  }
-  const message = error instanceof Error ? error.message : '';
-  return /changed since it was loaded|closed without merging/.test(message) ? message : null;
-}
 
 function mergeForbiddenCopy(platform: ProviderPrPlatform | undefined, t: TFunction): string {
   return platform
@@ -98,6 +93,13 @@ export function usePrMergeSubmit({
       const staleHead = staleHeadRejectionMessage(lastError);
       if (staleHead !== null) {
         setInlineError(staleHead);
+        setInlineErrorKind('non-retryable');
+        return;
+      }
+      // The intent store refused the merge before anything was sent, and only a
+      // resolved intent frees a slot: a Retry here could never succeed.
+      if (isPrOperationNotAdmitted(lastError)) {
+        setInlineError(lastError.message);
         setInlineErrorKind('non-retryable');
         return;
       }
@@ -185,7 +187,7 @@ export function usePrMergeSubmit({
         celebrate = true;
       }
       if (celebrate) {
-        void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+        notificationHaptic(Haptics.NotificationFeedbackType.Success);
         await onRefetch();
         clearMergeDraft();
         onDismiss();
@@ -205,15 +207,10 @@ export function usePrMergeSubmit({
       void performSubmit();
     };
     if (mode === 'merge') {
-      const [confirmTitle, confirmMessage] = prRef
-        ? [
-            t('prReview.merge.confirmTitleTerm', { term: t(providerPrNounKey(prRef.platform)) }),
-            t('prReview.merge.confirmMessage'),
-          ]
-        : [t('prReview.merge.confirmTitle'), t('prReview.merge.confirmMessage')];
+      const confirmTitle = providerPrMergeTitles(t, prRef ? prRef.platform : 'github').confirm;
       confirm({
         title: confirmTitle,
-        message: confirmMessage,
+        message: t('prReview.merge.confirmMessage'),
         confirmLabel: t('prReview.merge.merge'),
         onConfirm: submit,
       });

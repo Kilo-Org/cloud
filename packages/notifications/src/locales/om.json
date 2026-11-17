@@ -9,21 +9,8 @@
       "lowBalance": "Baalansii kee xiyyeeffannaa barbaada",
       "spendAlert": "Baasiin kee xiyyeeffannaa barbaada",
       "securityFinding": "Arganni nagaa xiyyeeffannaa barbaada",
+      "securityUpdate": "Sakatta'a nagaa keessa bakka jijjiiramni jira",
       "activeAgentsGlanceable": "Eejentoonni hojii irra jiran odeeffannoo haaraa qabu"
-    }
-  },
-  "cloudAgentSession": {
-    "completed": {
-      "title": "{{sessionTitle}}",
-      "body": "Hojii xumurameera"
-    },
-    "failed": {
-      "title": "{{sessionTitle}}",
-      "body": "Hin milkoofne: {{detail}}"
-    },
-    "interrupted": {
-      "title": "{{sessionTitle}}",
-      "body": "Ni ceeceefame: {{detail}}"
     }
   },
   "agentSession": {
@@ -47,21 +34,21 @@
       "title": "Akeekkachiisa baasii",
       "body": "Baasiin {{scopeName}} ${{amountUsd}} darbee"
     },
-    "securityFindingNew": {
-      "title": "Arganni nagaa haaraa ({{severity}})",
+    "securityFinding": {
       "body": "{{findingTitle}} keessa {{repoFullName}}"
+    },
+    "securityFindingNew": {
+      "title": "Arganni nagaa haaraa ({{severity}})"
     },
     "securityFindingSlaWarning": {
-      "title": "Akeekkachiisa SLA",
-      "body": "{{findingTitle}} keessa {{repoFullName}}"
+      "title": "Akeekkachiisa SLA"
     },
     "securityFindingSlaBreach": {
-      "title": "Diinqii SLA",
-      "body": "{{findingTitle}} keessa {{repoFullName}}"
+      "title": "Diinqii SLA"
     },
     "securityLifecycle": {
       "title": "Kilo",
-      "body": "Arganni nagaa xiyyeeffannaa barbaada"
+      "body": "Sakatta'a nagaa keessa bakka jijjiiramni jira"
     }
   },
   "instanceLifecycle": {

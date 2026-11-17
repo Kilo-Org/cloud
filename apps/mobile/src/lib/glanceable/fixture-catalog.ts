@@ -1,5 +1,5 @@
 import { type GlanceableAgentsSnapshotStatus } from '@kilocode/app-shared/glanceable-agents-snapshot';
-import { type SessionLiveOutcomeKind } from '@kilocode/notifications';
+import { type SessionLiveOutcomeKind } from '@kilocode/notifications/schemas';
 
 import { APPROVAL_ROWS, combinationRows, many, mixedRows, roundWake } from './fixture-rows';
 import { SESSION_CARD_FIXTURES } from './session-fixture-catalog';
@@ -230,6 +230,23 @@ export const GLANCEABLE_FIXTURES = {
     rows: now => [
       { status: 'question', ago: 5, title: '' },
       { status: 'scheduled', ago: 8, title: '', scheduledAt: roundWake(now) },
+    ],
+  },
+  'placeholder-title': {
+    description:
+      'Sessions still on the backend creation title: the generic agent label, never the machine text.',
+    rows: now => [
+      {
+        status: 'question',
+        ago: 6,
+        title: `New session - ${new Date(now - 40 * MINUTE_MS).toISOString()}`,
+      },
+      {
+        status: 'scheduled',
+        ago: 9,
+        title: `Child session - ${new Date(now - 50 * MINUTE_MS).toISOString()}`,
+        scheduledAt: roundWake(now),
+      },
     ],
   },
   'stale-idle': {

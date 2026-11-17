@@ -5,6 +5,7 @@ import { clearUserSessionTitles } from '@/components/agents/session-detail-renam
 import { clearSessionGoalCollapseState } from '@/components/agents/session-goal-collapse';
 import { clearToolCardImageCache } from '@/components/agents/tool-card-image-cache';
 import { clearClipboardImages } from '@/lib/agent-attachments/clipboard-image';
+import { clearSessionCatalogBestEffort } from '@/lib/app-actions/session-catalog';
 import { clearArtifactMirror } from '@/lib/artifacts/artifact-mirror';
 import { resetArtifactMirrorSyncState } from '@/lib/artifacts/artifact-mirror-sync';
 import { notifyArtifactsChanged } from '@/lib/artifacts/artifact-provider-native';
@@ -12,10 +13,18 @@ import { clearChatBackends } from '@/lib/chat/backend-store';
 import { forgetRemoteMcp } from '@/lib/chat/remote-mcp';
 import { clearRemoteMcpServers } from '@/lib/chat/remote-mcp-store';
 import { clearSettingsToolsEnabled } from '@/lib/chat/settings-tools-switch';
+import { clearFormDrafts } from '@/lib/form-draft';
 import { clearRepoSelectionSenders } from '@/lib/hooks/repo-selection-senders';
+import { clearCodeReviewerAnalyticsFilters } from '@/lib/hooks/use-code-reviewer-analytics-filters';
 import { clearTrustedImageHosts } from '@/lib/hooks/use-trusted-image-hosts';
 import { clearTrustedHosts } from '@/lib/hooks/use-trusted-hosts';
+import { clearLastOpenedSession } from '@/lib/last-opened-session';
+import { clearLastRoute } from '@/lib/last-route';
+import { noteLauncherSurfacesCleared } from '@/lib/launcher-surfaces-publish';
+import { clearLauncherSurfaces } from '@/lib/native-launcher-surfaces';
 import { clearSystemSearchIndex } from '@/lib/native-system-search';
+import { clearConversationRetention } from '@/lib/pr-review/discussion/conversation-retention';
+import { clearMergeOperationKeys } from '@/lib/pr-review/merge/pr-merge-operation-key';
 import { clearRecentPrs } from '@/lib/pr-review/recent-prs';
 import { reportSystemSearchFailure } from '@/lib/system-search-telemetry';
 import { captureTelemetry } from '@/lib/telemetry/error-sink';
@@ -42,18 +51,14 @@ function clearSearchIndexBestEffort(): void {
 }
 
 /**
- * Re-run the OS search clear on an app launch that restored no session.
- *
- * The sign-out teardown fires the clear once and cannot await it, and the
- * process can be killed before it lands, so a failure there would leave the
- * previous account's session, pull-request and security titles searchable for
- * the whole signed-out window with nothing to retry it — the index sync is
- * gated off while signed out. This is that retry: on a signed-out launch the
- * sync never runs, so a wiped ledger cannot re-index anything, and the next
- * sign-in re-indexes its own account from its own cache.
+ * Re-runs the clears for a launch with no stored session, so the surfaces that
+ * outlive a session start empty.
  */
 export function clearSystemSearchIndexOnSignedOutLaunch(): void {
   clearSearchIndexBestEffort();
+  clearSessionCatalogBestEffort();
+  runClear(clearArtifactMirror);
+  runClear(notifyArtifactsChanged);
 }
 
 /**
@@ -85,16 +90,20 @@ function clearRecentPrsBestEffort(): void {
 /**
  * Clear the session-scoped local state that must not leak across an account
  * boundary: trusted hosts, trusted image hosts, confirmed markdown images, media
- * caches, per-session auto-approve and goal-disclosure flags, the remote MCP
+ * caches, typed profile form drafts, per-session auto-approve and goal-disclosure
+ * flags, the remote MCP
  * connection and the stored servers behind it, the app-settings-tools group
  * switch, the debounced repository-selection send state, the browsable
- * artifact mirror, app-owned temp copies, the stored PR recents, and the
- * phone's own search index. Every member is best-effort; one
- * member's throw falls through to the members after it, and to the caller's own
- * sign-in/sign-out state reset. The recents delete and OS search clear are
- * fired without awaiting, so the function stays synchronous; a rejection is
- * reported through telemetry, and the signed-out-launch re-clear retries the
- * index clear.
+ * artifact mirror, app-owned temp copies, the stored PR recents, the retained
+ * PR discussion conversation, the phone's own search index, the OS launcher
+ * shortcuts and tile, the per-organization code reviewer analytics platform and
+ * period selection, and the durable last-opened-session and last-route
+ * records. Every member is
+ * best-effort; one member's throw falls through to the members after it, and to
+ * the caller's own sign-in/sign-out state reset. The recents delete and OS
+ * search clear are fired without awaiting, so the function stays synchronous;
+ * a rejection is reported through telemetry, and the signed-out-launch re-clear
+ * retries the device-wide members.
  *
  * Both boundaries call this: the sign-out body and the account switch. A clear
  * that only the sign-out path ran would let a direct switch hand the next
@@ -110,6 +119,16 @@ export function clearSessionScopedState(): void {
   runClear(clearToolCardImageCache);
   runClear(clearFilePartCache);
   runClear(clearClipboardImages);
+  // Profile form drafts hold what someone typed, including a secret value, in
+  // this process's memory, so the account boundary drops them with the other
+  // stores: a form left open under the previous account must not reopen under
+  // the next one.
+  runClear(clearFormDrafts);
+  // A retained merge intent is an operation key the server's ledger still holds
+  // for 30 days, and it names this account's pull request. Replaying it under
+  // the next account must be impossible, so the boundary drops the merge
+  // domain's retained keys with the other account-scoped members.
+  runClear(clearMergeOperationKeys);
   runClear(clearSessionAutoApprove);
   runClear(forgetRemoteMcp);
   runClear(clearRemoteMcpServers);
@@ -121,6 +140,11 @@ export function clearSessionScopedState(): void {
   runClear(clearRepoSelectionSenders);
   runClear(clearUserSessionTitles);
   runClear(clearSessionGoalCollapseState);
+  // The analytics platform and period are a per-organization choice held in
+  // memory, so the account boundary drops it with the other session-scoped
+  // members: the next account must not open an organization on the previous
+  // account's analytics choice.
+  runClear(clearCodeReviewerAnalyticsFilters);
   // Wiping the mirror is what makes "signed out shows nothing to browse" true;
   // dropping the engine memo keeps a completed run from repopulating it. The
   // wipe alone is invisible to an open Files app, which keeps the listing it
@@ -138,6 +162,11 @@ export function clearSessionScopedState(): void {
   // index itself. Without this, an account switch re-indexes the previous
   // account's pull requests from the recents the new account then inherits.
   runClear(clearRecentPrsBestEffort);
+  // Cross-account separation for the retained PR discussion conversation: the
+  // sign-in account switch and the sign-out clear it with the other
+  // account-scoped members. Within one account, the organization component of
+  // `conversationRetentionKey` separates organizations' reads of the same PR.
+  runClear(clearConversationRetention);
   // The phone's search index is device-wide, not scoped to the signed-in
   // session, so without this the previous account's session, pull-request and
   // security titles stay searchable in Spotlight and Android app search after a
@@ -146,6 +175,29 @@ export function clearSessionScopedState(): void {
   // ledger the indexer diffs against, so the next sync re-indexes whatever the
   // new account can see.
   runClear(clearSearchIndexBestEffort);
+  // The App Intents session catalog is device-wide for the same reason, and it
+  // is the same titles in another place: without this, Shortcuts and Siri would
+  // keep offering the previous account's sessions after a sign-out or an
+  // account switch, and the next sync would republish them from the cache that
+  // has not been cleared yet.
+  runClear(clearSessionCatalogBestEffort);
+  // The OS launcher surfaces are device-wide too, and their labels come from the
+  // signed-in account's sessions: the Android dynamic shortcuts and
+  // quick-settings tile, and the home-screen quick actions. The account
+  // boundary drops them with the other account-scoped members, and records the
+  // clear in the surface revision, so a mounted publisher writes the derived
+  // list again on the derivation that follows.
+  runClear(() => {
+    clearLauncherSurfaces();
+    noteLauncherSurfacesCleared();
+  });
+  // The durable last-opened session record and the last-route record are read
+  // through the active account's user id, and they are also the inputs the
+  // launcher surfaces and the relaunch restore derive from. The account
+  // boundary deletes both with the other account-bound records, so both belong
+  // to the account that is signed in.
+  runClear(clearLastOpenedSession);
+  runClear(clearLastRoute);
 }
 
 /** One best-effort clear: a throw never stops the clears that follow it. */

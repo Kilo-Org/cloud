@@ -7,7 +7,6 @@ import {
   type SessionShareDuration,
   type SessionLiveSummary,
 } from '@kilocode/session-ingest-contracts';
-import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import {
   desc,
   eq,
@@ -32,7 +31,7 @@ import { getWorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
 import { ingestItems, ingestMeta, agentNotificationDispatch } from '../db/sqlite-schema';
 import type { Env } from '../env';
-import { MAX_INGEST_ITEM_BYTES } from '../util/ingest-limits';
+import { MAX_INGEST_ITEM_BYTES, CLONE_WINDOW_MAX_BYTES } from '../util/ingest-limits';
 import type { IngestBatch } from '../types/session-sync';
 import type { SessionDataItem } from '../types/session-sync';
 import {
@@ -41,6 +40,7 @@ import {
   streamMessagePartRows,
 } from '../util/compaction';
 import { isItemWithinMessageCut } from '../util/message-cut';
+import { cloneSourceRowBytes } from '../util/clone-window';
 import {
   extractNormalizedGitBranchFromItem,
   extractNormalizedGitUrlFromItem,
@@ -54,22 +54,32 @@ import {
   extractStatusTransitionIdFromItem,
 } from './session-ingest-extractors';
 import {
+  assistantExcerptIsComplete,
   attentionKindForNeedsInputStatus,
   buildAssistantExcerpt,
   completedAssistantMessageIdFromItemData,
+  extractTextFromPartItemData,
   isCompletedStatus,
   isNeedsInputStatus,
   type AttentionSignal,
 } from './session-ingest-attention';
 import {
-  computeRunningAssistantCostUsd,
+  adjustRunningAssistantCostUsd,
+  assistantMessageCostUsd,
   computeSessionMetrics,
+  COST_DIVERGENCE_TOLERANCE_USD,
   COST_PERSIST_THROTTLE_MS,
   decideLivePersist,
   INACTIVITY_TIMEOUT_MS,
   POST_CLOSE_DRAIN_MS,
+  RUNNING_ASSISTANT_COST_META_KEY,
+  runningAssistantCostMicrodollars,
+  storedAssistantMessageCostUsd,
+  storedMessageCostUsd,
   type TerminationReason,
 } from './session-metrics';
+import { readSessionMetricsWindow } from './session-metrics-window';
+import { readStoredRunningAssistantCostUsd } from './running-cost-seed';
 import migrations from '../../drizzle/migrations';
 import { refreshGlanceableSessions } from '../remote-session-notifications';
 import {
@@ -115,6 +125,8 @@ type LiveThrottleMetaKey =
 
 type AlarmMetaKey = 'metricsAlarmAt';
 
+type NumericMetaKey = LiveThrottleMetaKey | AlarmMetaKey | typeof RUNNING_ASSISTANT_COST_META_KEY;
+
 type IngestMetaKey =
   | ExtractableMetaKey
   | 'kiloUserId'
@@ -126,8 +138,7 @@ type IngestMetaKey =
   | 'sessionReadyNotified'
   | 'liveSummaryState'
   | 'lastLiveSummaryPersisted'
-  | LiveThrottleMetaKey
-  | AlarmMetaKey
+  | NumericMetaKey
   | ShareInfoMetaKey;
 
 export const SHARE_INFO_TOO_LARGE_ERROR = 'Share snapshot is too large';
@@ -214,10 +225,7 @@ function readLiveSummaryPersisted(db: DrizzleSqliteDODatabase): SessionLiveSumma
   return parsed.success ? parsed.data : null;
 }
 
-function readIngestMetaNumber(
-  db: DrizzleSqliteDODatabase,
-  key: LiveThrottleMetaKey | AlarmMetaKey
-): number | null {
+function readIngestMetaNumber(db: DrizzleSqliteDODatabase, key: NumericMetaKey): number | null {
   const row = db
     .select({ value: ingestMeta.value })
     .from(ingestMeta)
@@ -230,7 +238,7 @@ function readIngestMetaNumber(
 
 function writeIngestMetaNumber(
   db: DrizzleSqliteDODatabase,
-  key: LiveThrottleMetaKey | AlarmMetaKey,
+  key: NumericMetaKey,
   value: number
 ): void {
   const serialized = String(value);
@@ -247,7 +255,10 @@ type CloneMetaKey =
   | 'cloneRollingDigest'
   | 'cloneCopiedItemCount'
   | 'cloneCompleteSourceId'
-  | 'cloneUpToMessageId';
+  | 'cloneUpToMessageId'
+  | 'cloneVerifyCursor'
+  | 'cloneVerifyChain'
+  | 'cloneVerifyRows';
 
 function readCloneMeta(db: DrizzleSqliteDODatabase, key: CloneMetaKey): string | null {
   const row = db
@@ -263,6 +274,37 @@ function writeCloneMeta(db: DrizzleSqliteDODatabase, key: CloneMetaKey, value: s
     .values({ key, value })
     .onConflictDoUpdate({ target: ingestMeta.key, set: { value } })
     .run();
+}
+
+/**
+ * Verification progress of a clone stage. It starts empty and advances one
+ * source window at a time, so a source larger than one request budget is
+ * verified over several requests instead of restarting.
+ */
+function readCloneVerification(db: DrizzleSqliteDODatabase): CloneVerificationProgress {
+  const raw = readCloneMeta(db, 'cloneVerifyCursor');
+  let verifyCursor: IngestOrderCursor | null = null;
+  if (raw !== null) {
+    try {
+      verifyCursor = JSON.parse(raw) as IngestOrderCursor;
+    } catch {
+      verifyCursor = null;
+    }
+  }
+  return {
+    verifyCursor,
+    verifyChain: readCloneMeta(db, 'cloneVerifyChain') ?? '',
+    verifyRows: Number(readCloneMeta(db, 'cloneVerifyRows') ?? '0') || 0,
+  };
+}
+
+function writeCloneVerification(
+  db: DrizzleSqliteDODatabase,
+  progress: CloneVerificationProgress
+): void {
+  writeCloneMeta(db, 'cloneVerifyCursor', JSON.stringify(progress.verifyCursor));
+  writeCloneMeta(db, 'cloneVerifyChain', progress.verifyChain);
+  writeCloneMeta(db, 'cloneVerifyRows', String(progress.verifyRows));
 }
 
 /**
@@ -363,9 +405,6 @@ export type IngestResult =
 /** How many of the newest message rows to inspect when pairing an idle transition with the assistant turn that just finished. */
 const COMPLETED_MESSAGE_SCAN_LIMIT = 50;
 
-/** Part rows read per batch when building the excerpt a completed turn's push carries. */
-const EXCERPT_PART_BATCH_SIZE = 256;
-
 type PartExcerptRow = {
   id: number;
   ingested_at: number | null;
@@ -427,7 +466,6 @@ export type ExportCloneBatchResult = {
   rows: CloneBatchRow[];
   nextCursor: IngestOrderCursor | null;
   done: boolean;
-  digest: string;
 };
 
 /**
@@ -465,22 +503,49 @@ export type StageCloneBatchResult =
 
 export type InspectCloneStageParams = CloneStageIdentity;
 
+/** Verification progress a resumed clone request continues from. */
+export type CloneVerificationProgress = {
+  verifyCursor: IngestOrderCursor | null;
+  verifyChain: string;
+  verifyRows: number;
+};
+
 export type InspectCloneStageResult =
   | { status: 'empty' }
-  | { status: 'complete'; sourceSessionId: string; destinationSessionId: string }
   | {
+      /**
+       * A finalized stage is trusted: the item count and digest it recorded are
+       * returned so a repeat clone request never re-reads the source.
+       */
+      status: 'complete';
+      sourceSessionId: string;
+      destinationSessionId: string;
+      rollingDigest: string;
+      copiedItemCount: number;
+    }
+  | ({
       status: 'in_progress';
       sourceSessionId: string;
       destinationSessionId: string;
       nextCursor: IngestOrderCursor | null;
       rollingDigest: string;
       copiedItemCount: number;
-    }
+    } & CloneVerificationProgress)
   | {
       status: 'mismatch';
       storedSourceSessionId: string | null;
       storedDestinationSessionId: string | null;
       storedStage: 'complete' | 'in_progress';
+    };
+
+export type StageCloneVerificationParams = CloneStageIdentity & CloneVerificationProgress;
+
+export type StageCloneVerificationResult =
+  | { status: 'staged' }
+  | {
+      status: 'mismatch';
+      storedSourceSessionId: string | null;
+      storedDestinationSessionId: string | null;
     };
 
 export type FinalizeCloneStageParams = CloneStageIdentity & {
@@ -511,8 +576,10 @@ type CloneStageState =
       sourceSessionId: string;
       destinationSessionId: string;
       upToMessageId: string | null;
+      rollingDigest: string;
+      copiedItemCount: number;
     }
-  | {
+  | ({
       kind: 'in_progress';
       sourceSessionId: string;
       destinationSessionId: string;
@@ -520,7 +587,7 @@ type CloneStageState =
       nextCursor: IngestOrderCursor | null;
       rollingDigest: string;
       copiedItemCount: number;
-    };
+    } & CloneVerificationProgress);
 
 /** A stage built for another source, destination, or cut is a different clone. */
 function isSameCloneStage(
@@ -532,13 +599,6 @@ function isSameCloneStage(
     stage.destinationSessionId === params.destinationSessionId &&
     stage.upToMessageId === (params.upToMessageId ?? null)
   );
-}
-
-async function computeCloneBatchDigest(rows: CloneBatchRow[]): Promise<string> {
-  const joined = rows
-    .map(row => `${row.itemId}:${row.itemType}:${row.itemDataR2Key ?? row.itemData}`)
-    .join('\n');
-  return sha256Hex(joined);
 }
 
 export class SessionIngestDO extends DurableObject<Env> {
@@ -608,6 +668,10 @@ export class SessionIngestDO extends DurableObject<Env> {
     // Executed upserts only (not stale-skipped). Activity = message|part; cost gate = message.
     let wroteActivityItem = false;
     let wroteAssistantMessageItem = false;
+    // Sums of the message-row costs this batch replaces and stores, in USD. The running
+    // session cost moves by (added - replaced) instead of re-reading the whole history.
+    let replacedMessageCostUsd = 0;
+    let addedMessageCostUsd = 0;
     // §4.10: in-batch {notificationId -> message} so the post-loop signal builder can
     // re-emit on replay without re-reading item_data from SQLite.
     const pendingAgentNotifications = new Map<string, string>();
@@ -618,189 +682,250 @@ export class SessionIngestDO extends DurableObject<Env> {
     // old running state of a tool that already finished would revive its step).
     const storedItems: IngestBatch[number][] = [];
 
-    for (const item of payload) {
-      const { item_id, item_type } = getItemIdentity(item);
+    // The stored rows and the running cost total commit together. A request that fails after
+    // storing rows must not leave their contributions missing from the total: a retried batch
+    // replaces identical rows, so it moves nothing, and a total that exists is never re-seeded.
+    this.ctx.storage.transactionSync(() => {
+      for (const item of payload) {
+        const { item_id, item_type } = getItemIdentity(item);
 
-      // Check timestamp guard: skip if existing row has a newer ingested_at.
-      // Also read the existing R2 key so we can clean up orphaned blobs.
-      if (ingestedAt !== undefined) {
-        const existing = this.db
-          .select({
-            ingested_at: ingestItems.ingested_at,
-            item_data_r2_key: ingestItems.item_data_r2_key,
-          })
-          .from(ingestItems)
-          .where(eq(ingestItems.item_id, item_id))
-          .get();
-        const previousItem =
-          item.type === 'part'
+        // The row this item replaces. A message row's contribution is stored beside the body
+        // it was decided from, so this reads a column; only a row that predates the column
+        // reads the body, which the projection returns for that case alone.
+        const replacedMessageRow =
+          item.type === 'message'
             ? this.db
-                .select({ ingested_at: ingestItems.ingested_at })
+                .select({
+                  ingested_at: ingestItems.ingested_at,
+                  item_data_r2_key: ingestItems.item_data_r2_key,
+                  cost_usd: ingestItems.cost_usd,
+                  legacy_item_data: sql<
+                    string | null
+                  >`CASE WHEN ${ingestItems.cost_usd} IS NULL THEN ${ingestItems.item_data} END`,
+                })
                 .from(ingestItems)
-                .where(
-                  and(
-                    eq(
-                      ingestItems.item_id,
-                      getPreviousPartItemIdentity(item.data.messageID, item.data.id)
-                    ),
-                    eq(ingestItems.item_type, 'part')
-                  )
-                )
+                .where(eq(ingestItems.item_id, item_id))
                 .get()
             : undefined;
-        const existingIsNewer =
-          existing?.ingested_at !== null &&
-          existing?.ingested_at !== undefined &&
-          existing.ingested_at > ingestedAt;
-        const previousIsNewer =
-          previousItem?.ingested_at !== null &&
-          previousItem?.ingested_at !== undefined &&
-          previousItem.ingested_at > ingestedAt;
-        if (existingIsNewer || previousIsNewer) {
-          // Item is stale — if the caller wrote an R2 blob for it, that blob is orphaned
-          const newR2Key = r2References?.[item_id];
-          if (newR2Key) orphanedR2Keys.push(newR2Key);
-          continue;
-        }
-        // If the existing row pointed to a different R2 blob, it will be orphaned after upsert
-        const newR2Key = r2References?.[item_id] ?? null;
-        if (existing?.item_data_r2_key && existing.item_data_r2_key !== newR2Key) {
-          orphanedR2Keys.push(existing.item_data_r2_key);
-        }
-      }
+        const replacedItemRow =
+          item.type === 'message' || ingestedAt === undefined
+            ? undefined
+            : this.db
+                .select({
+                  ingested_at: ingestItems.ingested_at,
+                  item_data_r2_key: ingestItems.item_data_r2_key,
+                })
+                .from(ingestItems)
+                .where(eq(ingestItems.item_id, item_id))
+                .get();
+        const replacedRow = replacedMessageRow ?? replacedItemRow;
 
-      const r2Key = r2References?.[item_id];
-      const itemDataJson = r2Key ? '{}' : JSON.stringify(item.data);
-      const itemDataR2Key = r2Key ?? null;
+        // Check timestamp guard: skip if existing row has a newer ingested_at.
+        // Also read the existing R2 key so we can clean up orphaned blobs.
+        if (ingestedAt !== undefined) {
+          const existingIngestedAt = replacedRow?.ingested_at;
+          const existingR2Key = replacedRow?.item_data_r2_key;
+          const previousItem =
+            item.type === 'part'
+              ? this.db
+                  .select({ ingested_at: ingestItems.ingested_at })
+                  .from(ingestItems)
+                  .where(
+                    and(
+                      eq(
+                        ingestItems.item_id,
+                        getPreviousPartItemIdentity(item.data.messageID, item.data.id)
+                      ),
+                      eq(ingestItems.item_type, 'part')
+                    )
+                  )
+                  .get()
+              : undefined;
+          const existingIsNewer =
+            existingIngestedAt !== null &&
+            existingIngestedAt !== undefined &&
+            existingIngestedAt > ingestedAt;
+          const previousIsNewer =
+            previousItem?.ingested_at !== null &&
+            previousItem?.ingested_at !== undefined &&
+            previousItem.ingested_at > ingestedAt;
+          if (existingIsNewer || previousIsNewer) {
+            // Item is stale — if the caller wrote an R2 blob for it, that blob is orphaned
+            const newR2Key = r2References?.[item_id];
+            if (newR2Key) orphanedR2Keys.push(newR2Key);
+            continue;
+          }
+          // If the existing row pointed to a different R2 blob, it will be orphaned after upsert
+          const newR2Key = r2References?.[item_id] ?? null;
+          if (existingR2Key && existingR2Key !== newR2Key) {
+            orphanedR2Keys.push(existingR2Key);
+          }
+        }
 
-      this.db
-        .insert(ingestItems)
-        .values({
-          item_id,
-          item_type,
-          item_data: itemDataJson,
-          item_data_r2_key: itemDataR2Key,
-          ingested_at: ingestedAt ?? null,
-        })
-        .onConflictDoUpdate({
-          target: ingestItems.item_id,
-          set: {
+        const r2Key = r2References?.[item_id];
+        const itemDataJson = r2Key ? '{}' : JSON.stringify(item.data);
+        const itemDataR2Key = r2Key ?? null;
+        // A message row stores its contribution beside the body it was decided from, so a
+        // later version of the row moves the running total without reading that body. An
+        // offloaded body is not read by the recomputation either, so it contributes nothing.
+        const itemCostUsd =
+          item.type === 'message'
+            ? itemDataR2Key === null
+              ? assistantMessageCostUsd(item.data)
+              : 0
+            : null;
+
+        this.db
+          .insert(ingestItems)
+          .values({
+            item_id,
             item_type,
             item_data: itemDataJson,
             item_data_r2_key: itemDataR2Key,
             ingested_at: ingestedAt ?? null,
-          },
-        })
-        .run();
-      if (item.type === 'part') {
-        // A part row can also exist under the older `<messageID>/<partID>` id. The row just
-        // written supersedes it, so remove it to leave one row per part; the item-type and
-        // timestamp guards keep the delete on a superseded copy of the same part.
-        const superseded = this.db
-          .delete(ingestItems)
-          .where(
-            and(
-              eq(
-                ingestItems.item_id,
-                getPreviousPartItemIdentity(item.data.messageID, item.data.id)
-              ),
-              eq(ingestItems.item_type, 'part'),
-              ingestedAt === undefined
-                ? undefined
-                : or(isNull(ingestItems.ingested_at), lte(ingestItems.ingested_at, ingestedAt))
+            cost_usd: itemCostUsd,
+          })
+          .onConflictDoUpdate({
+            target: ingestItems.item_id,
+            set: {
+              item_type,
+              item_data: itemDataJson,
+              item_data_r2_key: itemDataR2Key,
+              ingested_at: ingestedAt ?? null,
+              cost_usd: itemCostUsd,
+            },
+          })
+          .run();
+        if (item.type === 'part') {
+          // A part row can also exist under the older `<messageID>/<partID>` id. The row just
+          // written supersedes it, so remove it to leave one row per part; the item-type and
+          // timestamp guards keep the delete on a superseded copy of the same part.
+          const superseded = this.db
+            .delete(ingestItems)
+            .where(
+              and(
+                eq(
+                  ingestItems.item_id,
+                  getPreviousPartItemIdentity(item.data.messageID, item.data.id)
+                ),
+                eq(ingestItems.item_type, 'part'),
+                ingestedAt === undefined
+                  ? undefined
+                  : or(isNull(ingestItems.ingested_at), lte(ingestItems.ingested_at, ingestedAt))
+              )
             )
-          )
-          .returning({ item_data_r2_key: ingestItems.item_data_r2_key })
-          .all();
-        for (const row of superseded) {
-          if (row.item_data_r2_key) orphanedR2Keys.push(row.item_data_r2_key);
+            .returning({ item_data_r2_key: ingestItems.item_data_r2_key })
+            .all();
+          for (const row of superseded) {
+            if (row.item_data_r2_key) orphanedR2Keys.push(row.item_data_r2_key);
+          }
         }
-      }
-      storedItems.push(item);
+        storedItems.push(item);
 
-      if (item.type === 'message' || item.type === 'part') {
-        wroteActivityItem = true;
-      }
-      // Cost gate is assistant-only (computeRunningAssistantCostUsd sums role:assistant).
-      // data is looseObject — role is optional at the type level; cheap property check, no parse.
-      if (item.type === 'message' && (item.data as { role?: unknown }).role === 'assistant') {
-        wroteAssistantMessageItem = true;
-      }
+        if (item.type === 'message' || item.type === 'part') {
+          wroteActivityItem = true;
+        }
+        // Cost gate is assistant-only (computeRunningAssistantCostUsd sums role:assistant).
+        // data is looseObject — role is optional at the type level; cheap property check, no parse.
+        if (item.type === 'message' && (item.data as { role?: unknown }).role === 'assistant') {
+          wroteAssistantMessageItem = true;
+        }
+        // An offloaded body is not scanned, so it contributes nothing — the same rule the
+        // full recomputation applies to a stored row.
+        if (item.type === 'message') {
+          replacedMessageCostUsd += storedMessageCostUsd(replacedMessageRow);
+          addedMessageCostUsd += itemCostUsd ?? 0;
+        }
 
-      // §4.10: agent_notification items carry no state transition, so the DO durably tracks
-      // per-identity dispatch state alongside the item. Insert-if-absent keeps replays from
-      // re-arming an already-pending identity; the row is only flipped to `dispatched` after
-      // the caller reports a terminal local decision. The ingest response will emit the
-      // signal below whenever this row's state is `pending`.
-      if (item.type === 'agent_notification') {
-        const identity = `agent_notification/${item.data.id}`;
-        const inserted = this.db
-          .insert(agentNotificationDispatch)
-          .values({ identity, state: 'pending', created_at: Date.now() })
-          .onConflictDoNothing({ target: agentNotificationDispatch.identity })
-          .returning({ state: agentNotificationDispatch.state })
-          .get();
-        // Insert-if-absent: only a fresh row (returning populated) is `pending` for this batch.
-        // A replay where the row was already `dispatched` must not re-emit the signal.
-        if (inserted) {
-          pendingAgentNotifications.set(item.data.id, item.data.message);
-        } else {
-          const existing = this.db
-            .select({ state: agentNotificationDispatch.state })
-            .from(agentNotificationDispatch)
-            .where(eq(agentNotificationDispatch.identity, identity))
+        // §4.10: agent_notification items carry no state transition, so the DO durably tracks
+        // per-identity dispatch state alongside the item. Insert-if-absent keeps replays from
+        // re-arming an already-pending identity; the row is only flipped to `dispatched` after
+        // the caller reports a terminal local decision. The ingest response will emit the
+        // signal below whenever this row's state is `pending`.
+        if (item.type === 'agent_notification') {
+          const identity = `agent_notification/${item.data.id}`;
+          const inserted = this.db
+            .insert(agentNotificationDispatch)
+            .values({ identity, state: 'pending', created_at: Date.now() })
+            .onConflictDoNothing({ target: agentNotificationDispatch.identity })
+            .returning({ state: agentNotificationDispatch.state })
             .get();
-          if (existing?.state === 'pending') {
+          // Insert-if-absent: only a fresh row (returning populated) is `pending` for this batch.
+          // A replay where the row was already `dispatched` must not re-emit the signal.
+          if (inserted) {
             pendingAgentNotifications.set(item.data.id, item.data.message);
+          } else {
+            const existing = this.db
+              .select({ state: agentNotificationDispatch.state })
+              .from(agentNotificationDispatch)
+              .where(eq(agentNotificationDispatch.identity, identity))
+              .get();
+            if (existing?.state === 'pending') {
+              pendingAgentNotifications.set(item.data.id, item.data.message);
+            }
+          }
+        }
+
+        const olderThanIncomingStatus =
+          item.type === 'session_status' &&
+          precedesStatusTransition(
+            {
+              occurredAt: item.data.occurredAt ?? null,
+              transitionId: item.data.transitionId ?? null,
+            },
+            {
+              occurredAt: incomingByKey.statusOccurredAt ?? null,
+              transitionId: incomingByKey.statusTransitionId ?? null,
+            }
+          );
+        for (const extractor of INGEST_META_EXTRACTORS) {
+          if (
+            olderThanIncomingStatus &&
+            (extractor.key === 'status' ||
+              extractor.key === 'statusOccurredAt' ||
+              extractor.key === 'statusTransitionId')
+          )
+            continue;
+          const maybeValue = extractor.extract(item);
+          if (maybeValue !== undefined) {
+            incomingByKey[extractor.key] = maybeValue;
+          }
+        }
+
+        // session_pr_link emits the whole tuple atomically (or nothing), so the change
+        // map always receives all five keys together.
+        const prLink = extractSessionPrLink(item);
+        if (prLink !== undefined) {
+          incomingByKey.prPlatform = prLink.prPlatform;
+          incomingByKey.prUrl = prLink.prUrl;
+          incomingByKey.prNumber = prLink.prNumber;
+          incomingByKey.prHeadRef = prLink.prHeadRef;
+          incomingByKey.prHeadSha = prLink.prHeadSha;
+        }
+
+        if (ingestVersion >= 1) {
+          if (item.type === 'session_open') {
+            lifecycleEvents.push({ type: 'session_open' });
+          } else if (item.type === 'session_close') {
+            lifecycleEvents.push({ type: 'session_close', reason: item.data.reason });
           }
         }
       }
 
-      const olderThanIncomingStatus =
-        item.type === 'session_status' &&
-        precedesStatusTransition(
-          {
-            occurredAt: item.data.occurredAt ?? null,
-            transitionId: item.data.transitionId ?? null,
-          },
-          {
-            occurredAt: incomingByKey.statusOccurredAt ?? null,
-            transitionId: incomingByKey.statusTransitionId ?? null,
-          }
+      // Same transaction as the rows, so the total cannot miss a stored contribution.
+      const priorRunningCostUsd = readIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY);
+      if (priorRunningCostUsd !== null && replacedMessageCostUsd !== addedMessageCostUsd) {
+        writeIngestMetaNumber(
+          this.db,
+          RUNNING_ASSISTANT_COST_META_KEY,
+          adjustRunningAssistantCostUsd(
+            priorRunningCostUsd,
+            replacedMessageCostUsd,
+            addedMessageCostUsd
+          )
         );
-      for (const extractor of INGEST_META_EXTRACTORS) {
-        if (
-          olderThanIncomingStatus &&
-          (extractor.key === 'status' ||
-            extractor.key === 'statusOccurredAt' ||
-            extractor.key === 'statusTransitionId')
-        )
-          continue;
-        const maybeValue = extractor.extract(item);
-        if (maybeValue !== undefined) {
-          incomingByKey[extractor.key] = maybeValue;
-        }
       }
-
-      // session_pr_link emits the whole tuple atomically (or nothing), so the change
-      // map always receives all five keys together.
-      const prLink = extractSessionPrLink(item);
-      if (prLink !== undefined) {
-        incomingByKey.prPlatform = prLink.prPlatform;
-        incomingByKey.prUrl = prLink.prUrl;
-        incomingByKey.prNumber = prLink.prNumber;
-        incomingByKey.prHeadRef = prLink.prHeadRef;
-        incomingByKey.prHeadSha = prLink.prHeadSha;
-      }
-
-      if (ingestVersion >= 1) {
-        if (item.type === 'session_open') {
-          lifecycleEvents.push({ type: 'session_open' });
-        } else if (item.type === 'session_close') {
-          lifecycleEvents.push({ type: 'session_close', reason: item.data.reason });
-        }
-      }
-    }
+    });
 
     // Lifecycle side effects (metrics alarm, open/close meta) run before any incoming
     // metadata is committed, so a failed alarm write leaves that metadata unreported.
@@ -947,7 +1072,7 @@ export class SessionIngestDO extends DurableObject<Env> {
       lastPersistedAtMs: readIngestMetaNumber(this.db, 'lastLiveSummaryPersistedAtMs'),
     });
 
-    // Only scan all inline messages when the cost-persist window is open (KB-3).
+    // Only read the stored cost total when the cost-persist window is open (KB-3).
     // Window needs no cost value: idle forces (D17), else assistant upsert + 30s throttle.
     const nowMs = Date.now();
     const lastCostPersistedAtMs = readIngestMetaNumber(this.db, 'lastCostPersistedAtMs');
@@ -957,16 +1082,22 @@ export class SessionIngestDO extends DurableObject<Env> {
         (lastCostPersistedAtMs === null ||
           nowMs - lastCostPersistedAtMs >= COST_PERSIST_THROTTLE_MS));
 
-    let currentCostMicrodollars: number | null = null;
-    if (costWindowOpen) {
-      const messageRows = this.db
-        .select({ item_data: ingestItems.item_data })
-        .from(ingestItems)
-        .where(and(eq(ingestItems.item_type, 'message'), isNull(ingestItems.item_data_r2_key)))
-        .all();
-      const usd = computeRunningAssistantCostUsd(messageRows);
-      currentCostMicrodollars = Math.max(0, Math.round(usd * 1_000_000));
+    // The running cost is committed with the rows, so a persist reads a stored total instead
+    // of the session's message history. A session without one — created before the total
+    // existed, or a clone destination — seeds it from its stored rows once: bounded batches
+    // that sum the stored contribution of every message row, reading a body only for a row
+    // that predates the column. The write lands after the last batch, so the key marks a
+    // complete seed and a later batch never repeats it.
+    let runningCostUsd = readIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY);
+    if (runningCostUsd === null && costWindowOpen) {
+      runningCostUsd = readStoredRunningAssistantCostUsd(this.db);
+      writeIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY, runningCostUsd);
     }
+
+    const currentCostMicrodollars =
+      costWindowOpen && runningCostUsd !== null
+        ? runningAssistantCostMicrodollars(runningCostUsd)
+        : null;
 
     const lastActivityValueMs = ingestedAt ?? nowMs;
     const decision = decideLivePersist({
@@ -1314,15 +1445,30 @@ export class SessionIngestDO extends DurableObject<Env> {
     return buildBriefingExcerpt(latestMessage, parts);
   }
 
-  /** Builds a text excerpt for a completed assistant message from its already-ingested text parts. */
+  /**
+   * Builds a text excerpt for a completed assistant message from its already-ingested text parts.
+   *
+   * This runs inside the status-change ingest request, so it is bounded like
+   * `latestBriefingExcerpt`: at most `BRIEFING_MAX_EXCERPT_SOURCE_ROWS` text-part rows and
+   * `BRIEFING_MAX_INLINE_BYTES` of text, and it stops as soon as the excerpt is complete. A
+   * message may hold an arbitrary number of parts, and the push only ever shows the start of its
+   * text, so a capped read still returns the excerpt of the text read so far: the caps drop only
+   * text the snippet would not have shown.
+   */
   private buildAssistantExcerptForMessage(messageId: string): string {
-    const itemDataRows: string[] = [];
+    const encoder = new TextEncoder();
+    let fetchedRows = 0;
+    let consumedRows = 0;
+    let textBytes = 0;
+    let text = '';
     for (const row of streamMessagePartRows<PartExcerptRow>({
       messageId,
       order: 'ingest',
-      batchSize: EXCERPT_PART_BATCH_SIZE,
-      fetchPage: (range, after, limit) =>
-        this.db
+      batchSize: BRIEFING_MAX_EXCERPT_SOURCE_ROWS + 1,
+      fetchPage: (range, after, limit) => {
+        const remaining = BRIEFING_MAX_EXCERPT_SOURCE_ROWS + 1 - fetchedRows;
+        if (remaining <= 0) return [];
+        const rows = this.db
           .select({
             id: ingestItems.id,
             ingested_at: ingestItems.ingested_at,
@@ -1335,22 +1481,33 @@ export class SessionIngestDO extends DurableObject<Env> {
               eq(ingestItems.item_type, 'part'),
               gte(ingestItems.item_id, range.start),
               lt(ingestItems.item_id, range.end),
+              // Parts offloaded to R2 (oversized items) store '{}' inline; skip them rather than
+              // fetching from R2 — this is a best-effort excerpt, not a full transcript.
               isNull(ingestItems.item_data_r2_key),
+              // Only text parts carry excerpt text. Filtering them in SQL keeps every other part
+              // body (tool arguments, tool output) out of the row cap and out of the DO's memory.
+              sql`json_extract(${ingestItems.item_data}, '$.type') = 'text'`,
               after
                 ? afterIngestOrderCursor({ ingestedAt: after.ingested_at, id: after.id })
                 : undefined
             )
           )
           .orderBy(ingestItems.ingested_at, ingestItems.id)
-          .limit(limit)
-          .all(),
+          .limit(Math.min(limit, remaining))
+          .all();
+        fetchedRows += rows.length;
+        return rows;
+      },
     })) {
-      itemDataRows.push(row.item_data);
+      if (++consumedRows > BRIEFING_MAX_EXCERPT_SOURCE_ROWS) break;
+      const partText = extractTextFromPartItemData(row.item_data);
+      if (!partText) continue;
+      text += partText;
+      textBytes += encoder.encode(partText).byteLength;
+      if (textBytes >= BRIEFING_MAX_INLINE_BYTES || assistantExcerptIsComplete(text)) break;
     }
 
-    // Parts offloaded to R2 (oversized items) store '{}' inline; skip them rather
-    // than fetching from R2 — this is a best-effort excerpt, not a full transcript.
-    return buildAssistantExcerpt(itemDataRows);
+    return buildAssistantExcerpt([text]);
   }
 
   /**
@@ -1664,25 +1821,39 @@ export class SessionIngestDO extends DurableObject<Env> {
       return false;
     }
 
-    // Note: items that exceeded the DO SQLite row limit (~1.94MB) are stored in R2
-    // with item_data='{}'. Metrics reads only item_data from SQLite, so those items
-    // contribute empty data. This is acceptable — oversized items are rare edge cases
-    // (giant tool results) and metrics only needs small fields (timestamps, types).
-    const rows = this.db
-      .select({
-        item_type: ingestItems.item_type,
-        item_data: ingestItems.item_data,
-      })
-      .from(ingestItems)
-      .where(ne(ingestItems.item_type, 'session_diff'))
-      .orderBy(ingestItems.ingested_at, ingestItems.id)
-      .all();
-
-    if (rows.length === 0) {
+    // The scan reads the newest stored rows that fit in its fixed row and byte ceiling. The
+    // window row does not hand the isolate a whole large body, and the emitted record states
+    // whether the counted figures cover the whole session.
+    const window = readSessionMetricsWindow(this.db);
+    if (window.rowCount === 0) {
       return false;
     }
 
-    const metrics = computeSessionMetrics(rows, closeReason);
+    const computed = computeSessionMetrics(window.rows, closeReason, { bounded: window.bounded });
+
+    // The running total moves with each accepted batch. A read that counted every stored row
+    // recomputes the cost from the rows: a divergence means some path wrote message rows
+    // without adjusting the total, which the monotonic persist could never correct. A partial
+    // read cannot recompute the whole cost, so the stored total is the exact figure there.
+    const storedRunningCostUsd = readIngestMetaNumber(this.db, RUNNING_ASSISTANT_COST_META_KEY);
+    if (!window.bounded) {
+      if (
+        storedRunningCostUsd !== null &&
+        Number.isFinite(computed.totalCost) &&
+        Math.abs(storedRunningCostUsd - computed.totalCost) > COST_DIVERGENCE_TOLERANCE_USD
+      ) {
+        console.warn('SessionIngestDO session cost total diverges from its stored rows', {
+          sessionId,
+          kiloUserId,
+          storedUsd: storedRunningCostUsd,
+          recomputedUsd: computed.totalCost,
+        });
+      }
+    }
+    const metrics =
+      window.bounded && storedRunningCostUsd !== null
+        ? { ...computed, totalCost: Math.max(0, storedRunningCostUsd) }
+        : computed;
 
     const modelRow = this.db
       .select({ item_data: ingestItems.item_data })
@@ -1893,42 +2064,71 @@ export class SessionIngestDO extends DurableObject<Env> {
       .values({ key: pendingKey, value: params.key })
       .onConflictDoUpdate({ target: ingestMeta.key, set: { value: params.key } })
       .run();
+    // Every stage outcome ends with the key in its final state, whichever way
+    // the conditional upload resolved.
     const operation = (async (): Promise<boolean | 'too_large'> => {
-      const reservation = await this.env.SESSION_INGEST_R2.put(params.key, crypto.randomUUID(), {
-        onlyIf: new Headers({ 'If-None-Match': '*' }),
-      });
-      const etag = reservation?.etag ?? (await this.env.SESSION_INGEST_R2.head(params.key))?.etag;
-      if (this.isDeleted()) {
-        await cancelBody();
-        await this.env.SESSION_INGEST_R2.delete(params.key);
-        this.db.delete(ingestMeta).where(eq(ingestMeta.key, pendingKey)).run();
-        return false;
-      }
-      if (!etag) throw new Error('Session R2 reservation disappeared');
-
-      let written: R2Object | null;
-      if (maxBytes === undefined) {
-        written = await this.env.SESSION_INGEST_R2.put(params.key, body, {
-          onlyIf: { etagMatches: etag },
-        });
-      } else if (body instanceof Uint8Array) {
-        written = await this.env.SESSION_INGEST_R2.put(params.key, body, {
-          onlyIf: { etagMatches: etag },
-        });
-      } else {
-        const result = await this.writeBoundedMultipart(params.key, body, maxBytes, etag);
-        if (result === 'too_large') {
+      // The key holds this attempt's stored body once the conditional upload
+      // completes.
+      let ownsStagedObject = false;
+      let published = false;
+      let reservationEtag: string | undefined;
+      // True when the key holds nothing this attempt wrote.
+      const releaseStagedObject = async (): Promise<boolean> => {
+        try {
+          if (!ownsStagedObject) {
+            if (!reservationEtag) return true;
+            const current = await this.env.SESSION_INGEST_R2.head(params.key);
+            if (current?.etag !== reservationEtag) return true;
+          }
           await this.env.SESSION_INGEST_R2.delete(params.key);
-          this.db.delete(ingestMeta).where(eq(ingestMeta.key, pendingKey)).run();
-          return result;
+          return true;
+        } catch (error) {
+          console.error('Failed to release a session ingest staging reservation', {
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return false;
         }
-        written = result;
+      };
+      try {
+        const reservation = await this.env.SESSION_INGEST_R2.put(params.key, crypto.randomUUID(), {
+          onlyIf: new Headers({ 'If-None-Match': '*' }),
+        });
+        reservationEtag =
+          reservation?.etag ?? (await this.env.SESSION_INGEST_R2.head(params.key))?.etag;
+        if (this.isDeleted()) {
+          await cancelBody();
+          return false;
+        }
+        if (!reservationEtag) throw new Error('Session R2 reservation disappeared');
+
+        let written: R2Object | null;
+        if (maxBytes === undefined) {
+          written = await this.env.SESSION_INGEST_R2.put(params.key, body, {
+            onlyIf: { etagMatches: reservationEtag },
+          });
+        } else if (body instanceof Uint8Array) {
+          written = await this.env.SESSION_INGEST_R2.put(params.key, body, {
+            onlyIf: { etagMatches: reservationEtag },
+          });
+        } else {
+          const result = await this.writeBoundedMultipart(
+            params.key,
+            body,
+            maxBytes,
+            reservationEtag
+          );
+          if (result === 'too_large') return result;
+          written = result;
+        }
+        const deleted = this.isDeleted();
+        if (!written && !deleted) throw new Error('Session R2 reservation changed');
+        ownsStagedObject = written !== null;
+        published = written !== null && !deleted;
+        return !deleted;
+      } finally {
+        if (published || (await releaseStagedObject()))
+          this.db.delete(ingestMeta).where(eq(ingestMeta.key, pendingKey)).run();
       }
-      const deleted = this.isDeleted();
-      if (!written && !deleted) throw new Error('Session R2 reservation changed');
-      if (deleted) await this.env.SESSION_INGEST_R2.delete(params.key);
-      this.db.delete(ingestMeta).where(eq(ingestMeta.key, pendingKey)).run();
-      return !deleted;
     })();
     this.activeR2Writes.add(operation);
     return operation.finally(() => this.activeR2Writes.delete(operation));
@@ -2114,10 +2314,14 @@ export class SessionIngestDO extends DurableObject<Env> {
   }
 
   /**
-   * Read the next bounded batch of clone-eligible ingest rows in (ingested_at, id)
-   * order after `cursor`. Returns the rows, the next cursor (null when done), a
-   * `done` flag, and a stable SHA-256 digest over the returned rows. R2 bodies are
-   * not read here; the digest covers the stored reference (item_data or r2 key).
+   * Read the next bounded clone window of clone-eligible ingest rows in
+   * (ingested_at, id) order after `cursor`. Returns the rows, the next cursor
+   * (null when done), and a `done` flag. R2 bodies are not read here.
+   *
+   * The window holds at most `limit` rows and at most
+   * {@link CLONE_WINDOW_MAX_BYTES} of stored row data, always keeping the first
+   * row so a large row cannot stall the cursor, so the returned payload cannot
+   * grow past one window.
    */
   async exportCloneBatch(
     cursor: IngestOrderCursor | null,
@@ -2143,7 +2347,7 @@ export class SessionIngestDO extends DurableObject<Env> {
       .limit(limit)
       .all();
 
-    const batchRows: CloneBatchRow[] = rows.map(row => ({
+    const fetched: CloneBatchRow[] = rows.map(row => ({
       itemId: row.item_id,
       itemType: row.item_type as CloneItemType,
       itemData: row.item_data,
@@ -2151,11 +2355,23 @@ export class SessionIngestDO extends DurableObject<Env> {
       ingestedAt: row.ingested_at,
     }));
 
-    const digest = await computeCloneBatchDigest(batchRows);
-    const done = rows.length < limit;
-    const nextCursor = done ? null : ingestOrderCursor(rows[rows.length - 1]);
+    const window: CloneBatchRow[] = [];
+    let windowBytes = 0;
+    let lastKept = -1;
+    for (const [index, row] of fetched.entries()) {
+      const rowBytes = cloneSourceRowBytes(row);
+      if (window.length > 0 && windowBytes + rowBytes > CLONE_WINDOW_MAX_BYTES) break;
+      window.push(row);
+      windowBytes += rowBytes;
+      lastKept = index;
+    }
 
-    return { rows: batchRows, nextCursor, done, digest };
+    const truncated = window.length < fetched.length;
+    const done = !truncated && fetched.length < limit;
+    const lastRow = lastKept < 0 ? undefined : rows[lastKept];
+    const nextCursor = done || lastRow === undefined ? null : ingestOrderCursor(lastRow);
+
+    return { rows: window, nextCursor, done };
   }
 
   /** True when this session holds a `message` row with exactly this message ID. */
@@ -2179,6 +2395,8 @@ export class SessionIngestDO extends DurableObject<Env> {
         sourceSessionId: completeSource,
         destinationSessionId: readCloneMeta(this.db, 'cloneDestinationSessionId') ?? '',
         upToMessageId,
+        rollingDigest: readCloneMeta(this.db, 'cloneRollingDigest') ?? '',
+        copiedItemCount: Number(readCloneMeta(this.db, 'cloneCopiedItemCount') ?? '0') || 0,
       };
     }
 
@@ -2202,6 +2420,7 @@ export class SessionIngestDO extends DurableObject<Env> {
         nextCursor,
         rollingDigest: readCloneMeta(this.db, 'cloneRollingDigest') ?? '',
         copiedItemCount: Number(readCloneMeta(this.db, 'cloneCopiedItemCount') ?? '0') || 0,
+        ...readCloneVerification(this.db),
       };
     }
 
@@ -2242,6 +2461,15 @@ export class SessionIngestDO extends DurableObject<Env> {
     }
 
     for (const row of params.rows) {
+      // A copied message row keeps the same contribution rule the ingest path stores, so a
+      // replacement in the destination never reads the copied body either.
+      const costUsd =
+        row.itemType === 'message'
+          ? storedAssistantMessageCostUsd({
+              item_data: row.itemData,
+              item_data_r2_key: row.itemDataR2Key,
+            })
+          : null;
       this.db
         .insert(ingestItems)
         .values({
@@ -2250,6 +2478,7 @@ export class SessionIngestDO extends DurableObject<Env> {
           item_data: row.itemData,
           item_data_r2_key: row.itemDataR2Key,
           ingested_at: row.ingestedAt,
+          cost_usd: costUsd,
         })
         .onConflictDoUpdate({
           target: ingestItems.item_id,
@@ -2258,6 +2487,7 @@ export class SessionIngestDO extends DurableObject<Env> {
             item_data: row.itemData,
             item_data_r2_key: row.itemDataR2Key,
             ingested_at: row.ingestedAt,
+            cost_usd: costUsd,
           },
         })
         .run();
@@ -2265,6 +2495,9 @@ export class SessionIngestDO extends DurableObject<Env> {
 
     writeCloneMeta(this.db, 'cloneSourceSessionId', params.sourceSessionId);
     writeCloneMeta(this.db, 'cloneDestinationSessionId', params.destinationSessionId);
+    // Staged rows are written here, outside the ingest loop, so the running cost no longer
+    // describes them: drop it and let the destination seed from its copied rows once.
+    this.db.delete(ingestMeta).where(eq(ingestMeta.key, RUNNING_ASSISTANT_COST_META_KEY)).run();
     // Keep "no cut key <=> full clone" true on every write, without relying on
     // resets wiping the whole meta table.
     if (params.upToMessageId !== undefined) {
@@ -2307,6 +2540,8 @@ export class SessionIngestDO extends DurableObject<Env> {
         status: 'complete',
         sourceSessionId: stage.sourceSessionId,
         destinationSessionId: stage.destinationSessionId,
+        rollingDigest: stage.rollingDigest,
+        copiedItemCount: stage.copiedItemCount,
       };
     }
 
@@ -2317,7 +2552,38 @@ export class SessionIngestDO extends DurableObject<Env> {
       nextCursor: stage.nextCursor,
       rollingDigest: stage.rollingDigest,
       copiedItemCount: stage.copiedItemCount,
+      verifyCursor: stage.verifyCursor,
+      verifyChain: stage.verifyChain,
+      verifyRows: stage.verifyRows,
     };
+  }
+
+  /**
+   * Persist how far the source verification of an in-progress stage has read.
+   * Idempotent for the same stage identity; a stage of another source,
+   * destination, or cut is reported as a mismatch without mutation.
+   */
+  stageCloneVerification(params: StageCloneVerificationParams): StageCloneVerificationResult {
+    const stage = this.readCloneStage();
+
+    if (stage.kind !== 'in_progress' || !isSameCloneStage(stage, params)) {
+      return {
+        status: 'mismatch',
+        storedSourceSessionId: stage.kind === 'empty' ? null : stage.sourceSessionId,
+        storedDestinationSessionId: stage.kind === 'empty' ? null : stage.destinationSessionId,
+      };
+    }
+
+    // One transaction: a cursor, chain, and row count from different write
+    // attempts would make the resumed chain disagree with itself.
+    this.ctx.storage.transactionSync(() => {
+      writeCloneVerification(this.db, {
+        verifyCursor: params.verifyCursor,
+        verifyChain: params.verifyChain,
+        verifyRows: params.verifyRows,
+      });
+    });
+    return { status: 'staged' };
   }
 
   finalizeCloneStage(params: FinalizeCloneStageParams): FinalizeCloneStageResult {

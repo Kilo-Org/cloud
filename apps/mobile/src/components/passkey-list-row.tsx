@@ -1,16 +1,14 @@
-import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 import { useTranslation } from 'react-i18next';
 import { Pressable, View } from 'react-native';
 
 import { KeyRound, Pencil, Trash2 } from '@/components/ui/icons';
+import { IconTile } from '@/components/ui/icon-tile';
 import { Text } from '@/components/ui/text';
+import { NEUTRAL_TINT } from '@/lib/agent-color';
 import { formatDate } from '@/lib/format';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
+import { type PasskeyRow } from '@/lib/passkeys/passkey-types';
 import { parseTimestamp } from '@/lib/utils';
-
-/** The passkey list as `user.getPasskeys` returns it; the types are derived, never copied. */
-export type PasskeysResult = inferRouterOutputs<MobileRouter>['user']['getPasskeys'];
-export type PasskeyRow = PasskeysResult['passkeys'][number];
 
 /** One passkey: its name (or the default when the server stored none), the date
  * it was added, the date it was last used when the server recorded one, and the
@@ -32,7 +30,7 @@ export function PasskeyListRow({
 
   return (
     <View className="flex-row items-center gap-3 rounded-lg bg-secondary p-3">
-      <KeyRound size={18} color={colors.secondaryForeground} />
+      <IconTile icon={KeyRound} tint={NEUTRAL_TINT} />
       <View className="min-w-0 flex-1">
         <Text className="text-sm font-medium" numberOfLines={1}>
           {name && name.length > 0 ? name : t('profile.passkeyDefaultName')}

@@ -12,6 +12,7 @@ import { TabScreenScrollView } from '@/components/tab-screen';
 import { AnalysisRerunAction } from '@/components/security-agent/analysis-rerun-action';
 import { CollapsibleSection } from '@/components/security-agent/collapsible-section';
 import { FindingStatusBadge } from '@/components/security-agent/finding-status-badge';
+import { storedText } from '@/components/security-agent/stored-text';
 import { EmptyState } from '@/components/empty-state';
 import { QueryError } from '@/components/query-error';
 import { Button } from '@/components/ui/button';
@@ -26,7 +27,8 @@ import {
   useRetrySecurityRemediation,
   useStartSecurityRemediation,
 } from '@/lib/hooks/use-security-remediation';
-import { useThemeColors } from '@/lib/hooks/use-theme-colors';
+import { useRelativeTimeNow } from '@/lib/hooks/use-now-ticker';
+import { useMutedDisabledInk, useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { remediationNeedsAnalysisRefresh, type SecurityAnalysis } from '@/lib/security-agent';
 import { getRemediationUnavailableKey } from '@/lib/security-agent-copy';
 import { openFindingLink } from '@/lib/security-agent-link';
@@ -169,9 +171,11 @@ export function FindingRemediationPanel({
   onRetry,
 }: Readonly<FindingRemediationPanelProps>) {
   const colors = useThemeColors();
+  const mutedDisabledInk = useMutedDisabledInk();
   const router = useRouter();
   const { t } = useTranslation();
   const { confirm, dialog } = useConfirmDialog();
+  const now = useRelativeTimeNow();
   const startRemediation = useStartSecurityRemediation(scope);
   const retryRemediation = useRetrySecurityRemediation(scope);
   const cancelRemediation = useCancelSecurityRemediation(scope);
@@ -284,9 +288,9 @@ export function FindingRemediationPanel({
           }}
         >
           {startRemediation.isPending ? (
-            <ActivityIndicator size="small" color={colors.primaryForeground} />
+            <ActivityIndicator size="small" color={mutedDisabledInk} />
           ) : null}
-          <Text className="text-primary-foreground">{t('securityAgent.remediation.start')}</Text>
+          <Text>{t('securityAgent.remediation.start')}</Text>
         </Button>
       ) : null}
 
@@ -363,7 +367,7 @@ export function FindingRemediationPanel({
                 >
                   <Text className="text-xs">{labelKey ? t(labelKey) : event.action}</Text>
                   <Text variant="muted" className="text-xs">
-                    {timeAgo(parseTimestamp(event.occurredAt))}
+                    {timeAgo(parseTimestamp(event.occurredAt), undefined, now)}
                   </Text>
                 </View>
               );
@@ -419,7 +423,7 @@ export function FindingRemediationPanel({
                       })}
                     </Text>
                     <Text variant="muted" className="text-xs">
-                      {timeAgo(parseTimestamp(attempt.updatedAt))}
+                      {timeAgo(parseTimestamp(attempt.updatedAt), undefined, now)}
                     </Text>
                   </View>
                   <FindingStatusBadge
@@ -430,14 +434,26 @@ export function FindingRemediationPanel({
                   />
                   <KvRow
                     label={t('securityAgent.remediation.startedBy')}
-                    value={originKey ? t(originKey) : attempt.origin.replaceAll('_', ' ')}
+                    value={
+                      originKey
+                        ? t(originKey)
+                        : (storedText(attempt.origin)?.replaceAll('_', ' ') ?? t('common.unknown'))
+                    }
+                    valueFace="text"
                   />
                   <KvRow
                     label={t('common.model')}
                     value={attempt.remediationModelSlug}
+                    valueDirection="ltr"
                     selectable
                   />
-                  <KvRow label={t('common.branch')} value={attempt.branchName} last selectable />
+                  <KvRow
+                    label={t('common.branch')}
+                    value={attempt.branchName}
+                    last
+                    valueDirection="ltr"
+                    selectable
+                  />
                   {outcome ? (
                     <Text variant="muted" className="text-xs" selectable>
                       {outcome}

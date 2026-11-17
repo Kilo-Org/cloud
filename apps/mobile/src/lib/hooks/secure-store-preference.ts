@@ -1,4 +1,3 @@
-import * as Sentry from '@sentry/react-native';
 import { toast } from 'sonner-native';
 
 import { i18n } from '@/i18n';
@@ -58,11 +57,19 @@ export function createSecureStorePreference<T>(options: {
   let cleared = false;
   let loadStarted = false;
   /**
-   * Bumped by clear(). A write that started under an earlier epoch still lands
-   * (the delete queued behind it wins), but it must not repaint the value the
-   * clear just reset.
+   * Bumped by clear(), and by the `mergeOnLoad` reconcile that repaints the
+   * value. A write that started under an earlier epoch still lands (the delete
+   * queued behind it wins), but it must not repaint a value the store has
+   * already moved past: the cleared default, or the merged list its own target
+   * is part of.
    */
   let writeEpoch = 0;
+  /**
+   * Bumped by clear() and by nothing else, so a persist-then-apply write can
+   * tell a reset — which discards its choice — apart from a reconcile, which
+   * only repaints the value.
+   */
+  let clearEpoch = 0;
   let markLoaded = noop;
   // Resolves once the disk read settles, so a caller with no React tree (the
   // Android widget task) can await the stored value instead of reading the
@@ -111,13 +118,15 @@ export function createSecureStorePreference<T>(options: {
     }
   };
 
-  /** Applies a value the disk now holds. Skipped once clear() superseded it. */
+  /** Applies a value the disk now holds. Skipped once clear() or a merge
+   *  reconcile superseded it. */
   const applyPersisted = (next: T, epoch: number) => {
     if (epoch !== writeEpoch) {
       return;
     }
+    /* Only the read settles `hasLoaded`: a write landing says what the disk now
+       holds, not that the list it was merged into has been read. */
     value = next;
-    hasLoaded = true;
     emit();
   };
 
@@ -194,16 +203,12 @@ export function createSecureStorePreference<T>(options: {
         requested = value;
         void drainWrites();
       }
-    } catch (error) {
+    } catch {
       // Keep the default on read failure — this runs on mount, before the
       // user has done anything, so there's nothing actionable to tell them.
-      // Just log so we can see failure rates.
-      Sentry.captureException(error, {
-        tags: {
-          'error.subsystem': 'preferences',
-          'error.operation': 'load_secure_store',
-        },
-      });
+      // The SecureStore read path already reports the rejection once (a
+      // warning event for a real failure, a breadcrumb for a locked device's
+      // refusal), so a second record here would only duplicate it.
     } finally {
       loadSettled = true;
       hasLoaded = true;
@@ -259,7 +264,6 @@ export function createSecureStorePreference<T>(options: {
       requested = next;
       dirty = true;
       cleared = false;
-      hasLoaded = true;
       void drainWrites();
     },
     /** Resolves once every requested value has been written or dropped. */
@@ -270,13 +274,35 @@ export function createSecureStorePreference<T>(options: {
      * updates memory and emits, returning true. On failure shows the existing
      * toast, leaves memory unchanged, and returns false. `toastLng` pins the
      * toast language when the caller already switched the active language.
+     *
+     * A `clear()` that runs during either wait supersedes the choice: a write
+     * that has not started is skipped, the value is never applied, and the call
+     * returns false without a toast, because nothing failed — the value was
+     * reset on purpose. A write already handed to the store cannot be recalled.
      */
     setAsync: async (next: T, toastLng?: string): Promise<boolean> => {
+      // The fence `clear()` sets for a write already on its way to disk. A
+      // sign-out during either await below reset this preference, and this
+      // choice belongs to the account that just left: it must not land on disk
+      // (when it has not started yet) and must not repaint memory afterwards.
+      const epoch = clearEpoch;
       await whenPersisted();
+      if (epoch !== clearEpoch) {
+        return false;
+      }
       try {
         await setAccountMetadata(key, serialize(next));
       } catch {
-        toast.error(i18n.t('common.couldNotSaveSetting', toastLng ? { lng: toastLng } : undefined));
+        // A superseded choice is not a save failure, so it does not toast: the
+        // reset already explains why the value is gone.
+        if (epoch === clearEpoch) {
+          toast.error(
+            i18n.t('common.couldNotSaveSetting', toastLng ? { lng: toastLng } : undefined)
+          );
+        }
+        return false;
+      }
+      if (epoch !== clearEpoch) {
         return false;
       }
       value = next;
@@ -290,6 +316,7 @@ export function createSecureStorePreference<T>(options: {
       // A write already on its way to disk must not repaint the value this
       // clear resets; the delete it queues behind still removes the entry.
       writeEpoch += 1;
+      clearEpoch += 1;
       requested = undefined;
       inFlight = undefined;
       value = defaultValue;

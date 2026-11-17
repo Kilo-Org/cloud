@@ -10,7 +10,6 @@ import {
   createUserWebConnection,
   type SessionManager,
   type SessionSnapshot,
-  type ResolvedSession,
   type FetchedSessionData,
   type KiloSessionId,
   type CloudAgentSessionId,
@@ -21,19 +20,33 @@ import type { SendMessagePayload } from '@/lib/cloud-agent-next/cloud-agent-clie
 import { CLOUD_AGENT_NEXT_WS_URL, SESSION_INGEST_WS_URL } from '@kilocode/web-shared/lib/constants';
 import { toFetchedSessionData } from './fetched-session-data';
 import { usePostHog } from 'posthog-js/react';
-import { fetchWebSessionSnapshotPage } from './session-page-adapter';
+import {
+  fetchWebCloudSessionSnapshotPage,
+  fetchWebSessionSnapshotPage,
+} from './session-page-adapter';
 import type { CloudAgentApi } from '@kilocode/cloud-agent-sdk/transport';
+import { cloudAgentSessionIdSchema, kiloSessionIdSchema } from '@kilocode/cloud-agent-sdk/schemas';
 import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
 import { createWorktreeReviewSend, type WorktreeReviewSendApi } from './worktree-review-send';
 import { MarkdownParseCacheProvider } from './markdown-parse-cache';
 import { createWebSessionTranscriptCache, transcriptCacheScope } from './session-transcript-cache';
+import { createWebSessionResolver } from './session-resolver';
+import { dbSessionsAtom } from './store/db-session-atoms';
+import { serializeBackgroundActivityReads } from '@kilocode/cloud-agent-sdk/background-activity';
 
 const ManagerContext = createContext<SessionManager | null>(null);
 const UserWebConnectionContext = createContext<UserWebConnection | null>(null);
 const CloudAgentContext = createContext<WorktreeReviewSendApi | null>(null);
 
+/** Historical and child transcripts must not inherit live interaction handlers. */
+export function ReadOnlyCloudAgentBoundary({ children }: { children: ReactNode }) {
+  return <ManagerContext.Provider value={null}>{children}</ManagerContext.Provider>;
+}
+
 type CloudAgentProviderProps = {
   children: ReactNode;
+  /** The signed-in user: the transcript cache is keyed per user. */
+  userId: string;
   organizationId?: string;
 };
 
@@ -63,7 +76,7 @@ function normalizeTransportPayload(payload: TransportSendPayload): SendMessagePa
   };
 }
 
-export function CloudAgentProvider({ children, organizationId }: CloudAgentProviderProps) {
+export function CloudAgentProvider({ children, userId, organizationId }: CloudAgentProviderProps) {
   const storeRef = useRef(createStore());
   const trpcClient = useRawTRPCClient();
   const trpc = useTRPC();
@@ -71,6 +84,10 @@ export function CloudAgentProvider({ children, organizationId }: CloudAgentProvi
   const posthog = usePostHog();
   const posthogRef = useRef(posthog);
   posthogRef.current = posthog;
+  // The transcript cache reads this on every access, so each operation uses
+  // the user and account context of the current render.
+  const transcriptScopeRef = useRef(transcriptCacheScope(userId, organizationId ?? null));
+  transcriptScopeRef.current = transcriptCacheScope(userId, organizationId ?? null);
 
   const sharedConnectionRef = useRef<ReturnType<typeof createUserWebConnection> | null>(null);
   if (!SESSION_INGEST_WS_URL) {
@@ -139,49 +156,50 @@ export function CloudAgentProvider({ children, organizationId }: CloudAgentProvi
     });
   }
   if (managerRef.current === null) {
-    // Deterministic, so the server can seed it for the first paint of an open chat.
+    // Deterministic per user and account context, so the server can seed it for
+    // the first paint of an open chat.
     const transcriptCache = createWebSessionTranscriptCache(
       queryClient,
-      transcriptCacheScope(organizationId ?? null)
+      () => transcriptScopeRef.current
     );
     managerRef.current = createSessionManager({
       store: storeRef.current,
 
-      resolveSession: async (kiloSessionId: KiloSessionId): Promise<ResolvedSession> => {
-        const fetchedSession = queryClient.getQueryData(
-          trpc.cliSessionsV2.getWithRuntimeState.queryKey({ session_id: kiloSessionId })
-        );
-        if (fetchedSession?.cloud_agent_session_id) {
-          return {
-            type: 'cloud-agent',
-            kiloSessionId,
-            cloudAgentSessionId: fetchedSession.cloud_agent_session_id as CloudAgentSessionId,
-          };
-        }
-        try {
-          const active = await trpcClient.activeSessions.list.query();
-          if (active.sessions.some(s => s.id === kiloSessionId)) {
-            return { type: 'remote', kiloSessionId };
+      resolveSession: createWebSessionResolver({
+        readCachedCloudSessionId: kiloSessionId => {
+          const cachedConfig = transcriptCache.read(kiloSessionId)?.sessionConfig;
+          if (cachedConfig) return cachedConfig.sessionId;
+          const fetchedSession = queryClient.getQueryData(
+            trpc.cliSessionsV2.getWithRuntimeState.queryKey({ session_id: kiloSessionId })
+          );
+          if (fetchedSession?.organization_id === (organizationId ?? null)) {
+            return fetchedSession.cloud_agent_session_id;
           }
-        } catch {
-          // Active sessions unavailable — fall through to other checks
-        }
-
-        try {
-          const session = await trpcClient.cliSessionsV2.get.query({ session_id: kiloSessionId });
-          if (session.cloud_agent_session_id) {
-            return {
-              type: 'cloud-agent',
-              kiloSessionId,
-              cloudAgentSessionId: session.cloud_agent_session_id as CloudAgentSessionId,
-            };
-          }
-        } catch {
-          // Session not found — fall through to read-only
-        }
-
-        return { type: 'read-only', kiloSessionId };
-      },
+          return storeRef.current
+            .get(dbSessionsAtom)
+            .find(
+              session =>
+                session.session_id === kiloSessionId &&
+                session.organization_id === (organizationId ?? null)
+            )?.cloud_agent_session_id;
+        },
+        readCachedActiveSessions: () =>
+          queryClient.getQueryData(trpc.activeSessions.list.queryKey())?.sessions ?? [],
+        getSession: kiloSessionId =>
+          trpcClient.cliSessionsV2.get.query(
+            { session_id: kiloSessionId },
+            { context: { skipBatch: true } }
+          ),
+        listActiveSessions: () =>
+          queryClient.query({
+            ...trpc.activeSessions.list.queryOptions(undefined, {
+              trpc: { context: { skipBatch: true } },
+            }),
+            staleTime: 5000,
+            retry: false,
+            networkMode: 'always',
+          }),
+      }),
 
       getTicket: async (sessionId: CloudAgentSessionId) => {
         const body: Record<string, string> = { cloudAgentSessionId: sessionId };
@@ -217,6 +235,18 @@ export function CloudAgentProvider({ children, organizationId }: CloudAgentProvi
       },
 
       fetchSnapshotPage: (id, options) => fetchWebSessionSnapshotPage(trpcClient, id, options),
+      fetchCloudSnapshotPage: (id, options) =>
+        fetchWebCloudSessionSnapshotPage(trpcClient, id, { ...options, organizationId }),
+      fetchCloudSession: sessionId =>
+        organizationId
+          ? trpcClient.organizations.cloudAgentNext.getSession.query(
+              { cloudAgentSessionId: sessionId, organizationId },
+              { context: { skipBatch: true } }
+            )
+          : trpcClient.cloudAgentNext.getSession.query(
+              { cloudAgentSessionId: sessionId },
+              { context: { skipBatch: true } }
+            ),
       readCachedSnapshotPage: transcriptCache.read,
       writeCachedSnapshotPage: transcriptCache.write,
       invalidateCachedSnapshotPage: transcriptCache.invalidate,
@@ -224,10 +254,37 @@ export function CloudAgentProvider({ children, organizationId }: CloudAgentProvi
       userWebConnection: sharedConnection,
 
       websocketBaseUrl: CLOUD_AGENT_NEXT_WS_URL,
+      // Replay matches the preview history pages, so reconnects do not redownload tool bodies.
+      toolDisplay: 'preview',
 
       lifecycleHooks: createBrowserLifecycleHooks(),
 
       api: {
+        getBackgroundActivity: serializeBackgroundActivityReads(({ sessionId, signal: caller }) =>
+          queryClient.fetchQuery({
+            queryKey: ['cloud-background-activity', userId, organizationId ?? null, sessionId],
+            queryFn: ({ signal }) => {
+              const deadline = AbortSignal.any([
+                signal,
+                ...(caller ? [caller] : []),
+                AbortSignal.timeout(30_000),
+              ]);
+              return organizationId
+                ? trpcClient.organizations.cloudAgentNext.getBackgroundActivity.query(
+                    { cloudAgentSessionId: sessionId, organizationId },
+                    { signal: deadline }
+                  )
+                : trpcClient.cloudAgentNext.getBackgroundActivity.query(
+                    { cloudAgentSessionId: sessionId },
+                    { signal: deadline }
+                  );
+            },
+            staleTime: 0,
+            gcTime: 0,
+            retry: false,
+            networkMode: 'always',
+          })
+        ),
         send,
 
         interrupt: async payload => {
@@ -324,8 +381,8 @@ export function CloudAgentProvider({ children, organizationId }: CloudAgentProvi
             })
           : await trpcClient.cloudAgentNext.prepareSession.mutate(castInput);
         return {
-          cloudAgentSessionId: result.cloudAgentSessionId as CloudAgentSessionId,
-          kiloSessionId: result.kiloSessionId as KiloSessionId,
+          cloudAgentSessionId: cloudAgentSessionIdSchema.parse(result.cloudAgentSessionId),
+          kiloSessionId: kiloSessionIdSchema.parse(result.kiloSessionId),
         };
       },
 
@@ -356,14 +413,6 @@ export function CloudAgentProvider({ children, organizationId }: CloudAgentProvi
           networkMode: 'always',
         });
         return toFetchedSessionData(kiloSessionId, sessionResult);
-      },
-
-      onKiloSessionCreated: (kiloSessionId: KiloSessionId) => {
-        if (typeof window !== 'undefined') {
-          const url = new URL(window.location.href);
-          url.searchParams.set('sessionId', kiloSessionId);
-          window.history.replaceState(window.history.state, '', url.toString());
-        }
       },
 
       onRemoteSessionOpened: ({ kiloSessionId }) => {

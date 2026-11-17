@@ -12,6 +12,7 @@ import { eq, and, isNull, gt, gte, lt, ne, inArray, desc, sql, getTableColumns }
 import { generateApiToken, TOKEN_EXPIRY } from '@kilocode/web-shared/lib/tokens';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { createHash, randomBytes } from 'node:crypto';
 import { persistAttestedKey, type VerifyAdmissionOk } from './native-admission';
 import { checkDomainSignInEligibility } from './email-signin-eligibility';
@@ -32,11 +33,7 @@ function isWithinLostRotationGrace(consumedAt: string): boolean {
 }
 
 async function revokeForReuse(deviceSessionId: string, revokedAt: string): Promise<void> {
-  await db
-    .update(device_sessions)
-    .set({ revoked_at: revokedAt, revoked_reason: 'refresh_reuse_detected' })
-    .where(eq(device_sessions.id, deviceSessionId));
-  invalidateDeviceSession(deviceSessionId);
+  await revokeDeviceSession(deviceSessionId, 'refresh_reuse_detected', revokedAt);
   console.warn('[native-refresh] refresh token reuse detected; session revoked', {
     deviceSessionId,
   });
@@ -143,6 +140,49 @@ async function enforceLiveAppSessionLimit(
 }
 
 /**
+ * Insert one device session inside the caller's transaction and enforce the
+ * app-session cap when the session counts toward it.
+ *
+ * Runs in that transaction so a sign-in never commits above the cap. Returns
+ * the evicted session ids for post-commit invalidation.
+ */
+async function insertDeviceSession(
+  tx: DrizzleTransaction,
+  params: { userId: string; userAgent?: string; deviceAuthRequestId?: string }
+): Promise<{ sessionId: string; evictedSessionIds: string[] }> {
+  const [session] = await tx
+    .insert(device_sessions)
+    .values({
+      kilo_user_id: params.userId,
+      user_agent: params.userAgent,
+      device_auth_request_id: params.deviceAuthRequestId,
+    })
+    .returning({ id: device_sessions.id });
+
+  if (!session) {
+    throw new Error('Failed to create device session');
+  }
+
+  // A device-auth session is minted by the CLI flow, so it neither counts
+  // toward the app-session cap nor evicts one.
+  const evictedSessionIds =
+    params.deviceAuthRequestId === undefined
+      ? await enforceLiveAppSessionLimit(tx, params.userId)
+      : [];
+
+  return { sessionId: session.id, evictedSessionIds };
+}
+
+/**
+ * Drop the cached auth of evicted sessions. Must run after the transaction commits.
+ */
+function invalidateEvictedSessions(evictedSessionIds: string[]): void {
+  for (const evictedSessionId of evictedSessionIds) {
+    invalidateDeviceSession(evictedSessionId);
+  }
+}
+
+/**
  * Create a new device session.
  * @returns the created session ID.
  */
@@ -151,71 +191,51 @@ export async function createDeviceSession(params: {
   userAgent?: string;
   deviceAuthRequestId?: string;
 }): Promise<string> {
-  const { sessionId, evictedSessionIds } = await db.transaction(async tx => {
-    const [session] = await tx
-      .insert(device_sessions)
-      .values({
-        kilo_user_id: params.userId,
-        user_agent: params.userAgent,
-        device_auth_request_id: params.deviceAuthRequestId,
-      })
-      .returning({ id: device_sessions.id });
+  const { sessionId, evictedSessionIds } = await db.transaction(tx =>
+    insertDeviceSession(tx, params)
+  );
 
-    if (!session) {
-      throw new Error('Failed to create device session');
-    }
-
-    // A device-auth session is minted by the CLI flow, so it neither counts
-    // toward the app-session cap nor evicts one.
-    const evictedSessionIds =
-      params.deviceAuthRequestId === undefined
-        ? await enforceLiveAppSessionLimit(tx, params.userId)
-        : [];
-
-    return { sessionId: session.id, evictedSessionIds };
-  });
-
-  for (const evictedSessionId of evictedSessionIds) {
-    invalidateDeviceSession(evictedSessionId);
-  }
+  invalidateEvictedSessions(evictedSessionIds);
 
   return sessionId;
 }
 
 /**
- * Issue an access token + refresh token pair for a device session.
+ * Mint an access token + refresh token pair for a device session and persist the
+ * refresh token's hash, through `executor` so a transaction caller keeps the
+ * insert atomic with the rows around it.
+ *
  * The access token is short-lived (one hour). The refresh token is 30 days.
+ */
+async function mintSessionCredentials(
+  executor: typeof db | DrizzleTransaction,
+  user: User,
+  deviceSessionId: string
+): Promise<{ token: string; refreshToken: string; expiresIn: number }> {
+  const token = generateApiToken(user, { deviceSessionId }, { expiresIn: TOKEN_EXPIRY.oneHour });
+  const refreshToken = generateRefreshToken();
+
+  await executor.insert(device_refresh_tokens).values({
+    token_hash: hashToken(refreshToken),
+    device_session_id: deviceSessionId,
+    expires_at: new Date(Date.now() + TOKEN_EXPIRY.thirtyDays * 1000).toISOString(),
+  });
+
+  return { token, refreshToken, expiresIn: TOKEN_EXPIRY.oneHour };
+}
+
+/**
+ * Issue an access token + refresh token pair for a device session.
  */
 export async function issueSessionCredentials(
   user: User,
   deviceSessionId: string
 ): Promise<{ token: string; refreshToken: string; expiresIn: number }> {
-  const accessToken = generateApiToken(
-    user,
-    { deviceSessionId },
-    { expiresIn: TOKEN_EXPIRY.oneHour }
-  );
-
-  const refreshToken = generateRefreshToken();
-  const tokenHash = hashToken(refreshToken);
-  const expiresAt = new Date(Date.now() + TOKEN_EXPIRY.thirtyDays * 1000).toISOString();
-
-  await db.insert(device_refresh_tokens).values({
-    token_hash: tokenHash,
-    device_session_id: deviceSessionId,
-    expires_at: expiresAt,
-  });
-
-  return {
-    token: accessToken,
-    refreshToken,
-    expiresIn: TOKEN_EXPIRY.oneHour,
-  };
+  return mintSessionCredentials(db, user, deviceSessionId);
 }
 
 /**
  * Rotate a refresh token. On success, returns a new token pair.
- * On failure, returns null with an error code.
  *
  * Precondition checks (session validity, user blocked_reason, and the domain
  * policy of the account's current email) happen BEFORE the atomic consume, so a
@@ -303,8 +323,8 @@ export async function rotateRefreshToken(
     return { ok: false, error: 'SESSION_REVOKED' };
   }
 
-  // User blocked_reason BEFORE consuming.
-  if (user.blocked_reason) {
+  // Blocked account BEFORE consuming.
+  if (isBlockedAccount(user)) {
     return { ok: false, error: 'USER_BLOCKED' };
   }
 
@@ -435,25 +455,9 @@ export async function rotateRefreshToken(
       .where(eq(device_sessions.id, lockedSession.id));
 
     // Step 7: Issue the replacement pair in the same transaction.
-    const accessToken = generateApiToken(
-      user,
-      { deviceSessionId: lockedSession.id },
-      { expiresIn: TOKEN_EXPIRY.oneHour }
-    );
+    const pair = await mintSessionCredentials(tx, user, lockedSession.id);
 
-    const newRefreshToken = generateRefreshToken();
-    const newExpiresAt = new Date(Date.now() + TOKEN_EXPIRY.thirtyDays * 1000).toISOString();
-
-    await tx.insert(device_refresh_tokens).values({
-      token_hash: hashToken(newRefreshToken),
-      device_session_id: lockedSession.id,
-      expires_at: newExpiresAt,
-    });
-
-    return {
-      kind: 'ok',
-      pair: { token: accessToken, refreshToken: newRefreshToken, expiresIn: TOKEN_EXPIRY.oneHour },
-    } as const;
+    return { kind: 'ok', pair } as const;
   });
 
   if (outcome.kind === 'session_revoked') {
@@ -497,62 +501,38 @@ export async function createDeviceSessionWithAttestedKey(params: {
   const { credentials, evictedSessionIds } = await db.transaction(async tx => {
     await persistAttestedKey(params.userId, params.verification, tx);
 
-    const [session] = await tx
-      .insert(device_sessions)
-      .values({
-        kilo_user_id: params.userId,
-        user_agent: params.userAgent,
-      })
-      .returning({ id: device_sessions.id });
-
-    if (!session) {
-      throw new Error('Failed to create device session');
-    }
-
-    const evictedSessionIds = await enforceLiveAppSessionLimit(tx, params.userId);
-
-    const accessToken = generateApiToken(
-      params.user,
-      { deviceSessionId: session.id },
-      { expiresIn: TOKEN_EXPIRY.oneHour }
-    );
-
-    const refreshToken = generateRefreshToken();
-    const tokenHash = hashToken(refreshToken);
-    const expiresAt = new Date(Date.now() + TOKEN_EXPIRY.thirtyDays * 1000).toISOString();
-
-    await tx.insert(device_refresh_tokens).values({
-      token_hash: tokenHash,
-      device_session_id: session.id,
-      expires_at: expiresAt,
+    const { sessionId, evictedSessionIds } = await insertDeviceSession(tx, {
+      userId: params.userId,
+      userAgent: params.userAgent,
     });
 
-    return {
-      credentials: {
-        token: accessToken,
-        refreshToken,
-        expiresIn: TOKEN_EXPIRY.oneHour,
-        sessionId: session.id,
-      },
-      evictedSessionIds,
+    const credentials = {
+      ...(await mintSessionCredentials(tx, params.user, sessionId)),
+      sessionId,
     };
+
+    return { credentials, evictedSessionIds };
   });
 
-  for (const evictedSessionId of evictedSessionIds) {
-    invalidateDeviceSession(evictedSessionId);
-  }
+  invalidateEvictedSessions(evictedSessionIds);
 
   return credentials;
 }
 
 /**
  * Revoke a device session and all its refresh tokens.
+ * `revokedAt` stamps the revocation; callers that must record the request time
+ * (refresh-token reuse) pass it explicitly.
  */
-export async function revokeDeviceSession(sessionId: string, reason: string): Promise<void> {
+export async function revokeDeviceSession(
+  sessionId: string,
+  reason: string,
+  revokedAt?: string
+): Promise<void> {
   await db
     .update(device_sessions)
     .set({
-      revoked_at: new Date().toISOString(),
+      revoked_at: revokedAt ?? new Date().toISOString(),
       revoked_reason: reason,
     })
     .where(eq(device_sessions.id, sessionId));

@@ -45,13 +45,21 @@ export const environmentSnapshotSummarySchema = z
   .object({
     buildId: z.string().uuid(),
     revision: z.number().int().positive(),
-    sourceCommit: z.string(),
-    sourceBranch: z.string(),
+    /** A V2 snapshot leaves the singleton commit and branch null. */
+    sourceCommit: z.string().nullable(),
+    sourceBranch: z.string().nullable(),
+    /** The commit each repository of a V2 snapshot was built at; absent for V1. */
+    repositories: z
+      .array(z.object({ repoFullName: z.string(), commit: z.string() }).strict())
+      .optional(),
     capturedAt: z.number().int(),
     size: z.number().nonnegative().nullable(),
     setupDurationMs: z.number().int().nonnegative(),
-    /** `revision`: a newer configuration exists; `age`: older than the refresh age. */
-    /** `image`: built for another sandbox image or runtime ABI, so sessions start without it. */
+    /**
+     * `revision`: a newer configuration exists; `age`: older than the refresh age;
+     * `image`: built for another sandbox image or runtime ABI. A snapshot from an
+     * earlier image stays usable; one for another runtime ABI does not.
+     */
     stale: z.enum(['revision', 'age', 'image']).nullable(),
     expiresAt: z.number().int(),
   })

@@ -29,12 +29,14 @@ export const STARTER_ROW_HEIGHT = 112;
 
 /**
  * Composer chrome other than the input itself, kept out of the input's
- * remaining-space budget: the control-row padding (20), the toolbar (44), the
+ * remaining-space budget: the control-row padding (20), the toolbar (48), the
  * counter (16), the starter rows (112), and a reserve for the attachment strip
- * (40). Conservative so the input stays clear of the keyboard at every Dynamic
- * Type scale.
+ * (40). The toolbar allowance is the row's tallest control: the voice toggle
+ * renders the shared 48dp target box on either platform, so the row reaches
+ * 48dp even where the send control keeps its 44pt frame. Conservative so the
+ * input stays clear of the keyboard at every Dynamic Type scale.
  */
-export const COMPOSER_CHROME_HEIGHT = 120 + STARTER_ROW_HEIGHT;
+export const COMPOSER_CHROME_HEIGHT = 124 + STARTER_ROW_HEIGHT;
 
 /**
  * New-session prompt chrome other than the input: the control row + toolbar +
@@ -233,7 +235,7 @@ export const NEW_SESSION_PROMPT_INPUT_MAX_HEIGHT = 160;
  * the frame the prompt actually renders instead of re-declaring the numbers.
  */
 export const NEW_SESSION_PROMPT_LINE_HEIGHT = 24;
-export const NEW_SESSION_PROMPT_VERTICAL_PADDING = 16;
+const NEW_SESSION_PROMPT_VERTICAL_PADDING = 16;
 export const NEW_SESSION_PROMPT_DEFAULT_LINES = 3;
 
 /**

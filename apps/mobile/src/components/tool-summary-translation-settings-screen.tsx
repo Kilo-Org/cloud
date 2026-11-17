@@ -1,6 +1,4 @@
-import { useRouter } from 'expo-router';
 import { Cpu, WandSparkles } from '@/components/ui/icons';
-import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
@@ -13,7 +11,9 @@ import { PreferenceRow } from '@/components/ui/preference-row';
 import { Text } from '@/components/ui/text';
 import { modelLabelFromCatalogue } from '@/lib/auto-model-name';
 import { useAvailableModels } from '@/lib/hooks/use-available-models';
+import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
 import { useOrganization } from '@/lib/organization-context';
+import { PROFILE_TAB_HREF } from '@/lib/profile-navigation';
 import { useToolSummaryTranslationPreference } from '@/lib/tool-summary-translation/tool-summary-translation-preference';
 
 /**
@@ -39,7 +39,7 @@ export function ToolSummaryTranslationSettingsScreen() {
     organizationId ?? undefined
   );
   const { t } = useTranslation();
-  const router = useRouter();
+  const pushOnce = useSinglePushRoute();
 
   // TanStack Query v5 resets a no-data query to `pending` when it refetches,
   // clearing `error` and setting `isLoading`, so `isError` alone would unmount
@@ -85,27 +85,20 @@ export function ToolSummaryTranslationSettingsScreen() {
     models.length > 0 &&
     !models.some(candidate => candidate.id === model.id);
 
-  // The translation model carries no reasoning effort: the chosen id is the
-  // whole preference. The shared picker only commits and closes on tap for a
-  // single-variant row, so drop the catalogue's gateway variants here; without
-  // this, choosing a variant model left the sheet open and the row on its
-  // previous value, and Done was the only way to commit.
-  const pickerOptions = useMemo(
-    () => models.map(candidate => ({ ...candidate, variants: [] as string[] })),
-    [models]
-  );
-
   return (
     <View className="flex-1 bg-background">
-      <ScreenHeader title={t('preferences.toolSummaryTranslation')} />
+      <ScreenHeader
+        title={t('preferences.toolSummaryTranslation')}
+        backFallback={PROFILE_TAB_HREF}
+      />
       <TabScreenScrollView
         className="flex-1"
-        contentContainerClassName="px-6 gap-3 pt-4"
+        contentContainerClassName="px-4 gap-3 pt-4"
         showsVerticalScrollIndicator={false}
       >
         <PreferenceRow
           icon={WandSparkles}
-          title={t('preferences.toolSummaryTranslation')}
+          title={t('preferences.translateSummaries')}
           subtitle={t('preferences.toolSummaryTranslationSubtitle')}
           value={enabled}
           disabled={!hasLoaded}
@@ -120,10 +113,14 @@ export function ToolSummaryTranslationSettingsScreen() {
           last
           disabled={modelRowDisabled}
           onPress={() => {
-            openModelPicker(router, {
-              options: pickerOptions,
+            openModelPicker(pushOnce, {
+              options: models,
               value: model.id,
               variant: '',
+              // The translation model carries no reasoning effort: the chosen id
+              // is the whole preference, so the picker offers no effort chips
+              // and a model tap commits and closes in one press.
+              acceptsVariant: false,
               onSelect: id => {
                 setModel({
                   id,

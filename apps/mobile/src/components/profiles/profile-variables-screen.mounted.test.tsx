@@ -1,7 +1,8 @@
 /* eslint-disable max-lines -- one mounted harness pins the form, secret-masking, delete flows, and the inline refusals for the variables screen */
+import { createElement, type ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import '@/i18n';
+import { i18n } from '@/i18n';
 import {
   changeText,
   confirmRequest,
@@ -9,23 +10,29 @@ import {
   findField,
   findOne,
   findPressable,
+  isSecretToggleOn,
   mountScreen,
   pressButton,
   pressPressable,
   rerenderScreen,
   type TestConfirmMock,
-  testProfile,
-  type TestProfileDetail,
+  testVars,
+  type TestVars,
+  toggleSecret,
 } from '@/components/profiles/profile-variables-screen.test-helpers';
+import { SECRET_MASK } from '@/components/profiles/profile-variables-model';
+import { MAX_PROFILE_VARS } from '@/lib/agent-profile-forms';
+import { isolateLtrBidiText } from '@/lib/bidi';
 import { act } from '@/test/renderer';
 import { waitFor } from '@/test/render-with-providers';
+import { resetFormDraftsForTests } from '@/lib/form-draft';
 
 const h = vi.hoisted(() => ({
   confirm: vi.fn(),
   error: vi.fn(),
-  canManage: true,
+  permission: 'allowed' as 'resolving' | 'allowed' | 'read-only',
   query: {
-    data: undefined as TestProfileDetail | undefined,
+    data: undefined as TestVars | undefined,
     isError: false,
     isPending: true,
     isRefetching: false,
@@ -38,16 +45,18 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('@/lib/hooks/use-can-manage-profiles', () => ({
-  useCanManageOrganizationProfiles: () => h.canManage,
+  useOrganizationProfilePermission: () => h.permission,
 }));
 
 vi.mock('@/lib/hooks/use-agent-profiles', () => ({
-  useAgentProfile: () => h.query,
+  useAgentProfileVars: () => h.query,
+  useAgentProfileOverview: () => ({ data: { name: 'Team profile' } }),
   useAgentProfileMutations: () => h.mutations,
 }));
 vi.mock('sonner-native', () => ({ toast: { error: h.error } }));
 vi.mock('react-native', () => ({
   Platform: { OS: 'ios' },
+  useColorScheme: () => 'light',
   View: 'View',
   ScrollView: 'ScrollView',
   Pressable: 'Pressable',
@@ -66,7 +75,12 @@ vi.mock('@/components/ui/dialog', () => ({
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));
 vi.mock('@/components/tab-screen', () => ({ TabScreenScrollView: 'ScrollView' }));
 vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
-vi.mock('@/components/empty-state', () => ({ EmptyState: 'EmptyState' }));
+vi.mock('@/components/empty-state', () => ({
+  // The screen hands its action to the manage slot, so the stub renders what it
+  // is given: the read-only sentence replaces the button in the same subtree.
+  EmptyState: (props: { title: string; description?: ReactNode; action?: ReactNode }) =>
+    createElement('EmptyState', { title: props.title }, props.description, props.action),
+}));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/form-field', () => ({ FormField: 'FormField' }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
@@ -79,20 +93,11 @@ vi.mock('@/components/ui/icons', () => ({
   Trash2: 'Trash2',
 }));
 
-/** Press the add CTA the empty state renders through its `action` prop. */
-function pressEmptyAction(renderer: Awaited<ReturnType<typeof mountScreen>>['renderer']): void {
-  const action = findOne(renderer.root, 'EmptyState').props.action as {
-    props: { onPress: () => void };
-  };
-  act(() => {
-    action.props.onPress();
-  });
-}
-
 describe('ProfileVariablesScreen', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    h.canManage = true;
+    resetFormDraftsForTests();
+    h.permission = 'allowed';
     Object.assign(h.query, {
       data: undefined,
       isError: false,
@@ -127,25 +132,25 @@ describe('ProfileVariablesScreen', () => {
   });
 
   it('empty: shows variablesEmpty and the add CTA opens the form', async () => {
-    h.query.data = testProfile();
+    h.query.data = testVars();
     h.query.isPending = false;
 
     const { renderer, unmount } = await mountScreen();
 
     expect(findOne(renderer.root, 'EmptyState').props.title).toBe('No variables yet');
-    pressEmptyAction(renderer);
+    pressButton(renderer.root, 'Add variable');
     expect(findField(renderer.root, 'Key')).toBeTruthy();
 
     unmount();
   });
 
   it('happy: an added variable is saved with a cleaned key and shown', async () => {
-    h.query.data = testProfile();
+    h.query.data = testVars();
     h.query.isPending = false;
     h.mutations.setVar.mutateAsync.mockResolvedValue({ success: true });
 
     const { renderer, unmount } = await mountScreen();
-    pressEmptyAction(renderer);
+    pressButton(renderer.root, 'Add variable');
     changeText(renderer.root, 'Key', 'api key');
     changeText(renderer.root, 'Value', 'shh');
     pressButton(renderer.root, 'Save');
@@ -164,28 +169,183 @@ describe('ProfileVariablesScreen', () => {
     unmount();
   });
 
-  it('non-retryable: an empty key is refused, and an over-long key names the length', async () => {
-    h.query.data = testProfile();
+  it('names the profile variable limit and refuses a new key at it without a request', async () => {
+    h.query.data = testVars(
+      Array.from({ length: MAX_PROFILE_VARS }, (_, index) => ({
+        key: `VAR_${String(index)}`,
+        value: 'v',
+        isSecret: false,
+      }))
+    );
     h.query.isPending = false;
 
     const { renderer, unmount } = await mountScreen();
-    pressEmptyAction(renderer);
+    const limitCopy = i18n.t('profiles.variableLimitReached', { max: MAX_PROFILE_VARS });
+    expect(
+      findAll(renderer.root, 'Text')
+        .map(node => node.props.children)
+        .includes(limitCopy)
+    ).toBe(true);
+
+    pressButton(renderer.root, 'Add variable');
+    changeText(renderer.root, 'Key', 'NEW_VAR');
+    changeText(renderer.root, 'Value', 'v');
+    pressButton(renderer.root, 'Save');
+
+    expect(h.mutations.setVar.mutateAsync).not.toHaveBeenCalled();
+    expect(h.error).toHaveBeenCalledWith(limitCopy);
+
+    unmount();
+  });
+
+  const atVariableLimit = (): TestVars =>
+    testVars([
+      { key: 'API_KEY', value: 'old', isSecret: false },
+      ...Array.from({ length: MAX_PROFILE_VARS - 1 }, (_, index) => ({
+        key: `VAR_${String(index)}`,
+        value: 'v',
+        isSecret: false,
+      })),
+    ]);
+
+  it('still fills a stored variable at the limit', async () => {
+    h.query.data = atVariableLimit();
+    h.query.isPending = false;
+    h.mutations.setVar.mutateAsync.mockResolvedValue({ success: true });
+
+    const { renderer, unmount } = await mountScreen();
+    pressPressable(renderer.root, 'API_KEY');
+    changeText(renderer.root, 'Value', 'new');
+    pressButton(renderer.root, 'Save');
+
+    await waitFor(() => h.mutations.setVar.mutateAsync.mock.calls.length > 0);
+    expect(h.mutations.setVar.mutateAsync.mock.calls[0]?.[0]).toMatchObject({
+      key: 'API_KEY',
+      value: 'new',
+    });
+    expect(h.error).not.toHaveBeenCalled();
+
+    unmount();
+  });
+
+  it('states the limit only for a reader who can add variables', async () => {
+    h.query.data = atVariableLimit();
+    h.query.isPending = false;
+    h.permission = 'read-only';
+
+    const { renderer, unmount } = await mountScreen();
+    const limitCopy = i18n.t('profiles.variableLimitReached', { max: MAX_PROFILE_VARS });
+    expect(
+      findAll(renderer.root, 'Text')
+        .map(node => node.props.children)
+        .includes(limitCopy)
+    ).toBe(false);
+
+    unmount();
+  });
+
+  it('reaches a screen reader as the mark-secret switch alone, without a duplicate label stop', async () => {
+    h.query.data = testVars();
+    h.query.isPending = false;
+
+    const { renderer, unmount } = await mountScreen();
+    pressButton(renderer.root, 'Add variable');
+
+    const label = i18n.t('profiles.secrets.markSecret');
+    const labels = findAll(renderer.root, 'Text').filter(node => node.props.children === label);
+    expect(labels).toHaveLength(1);
+    expect(labels[0]?.props).toMatchObject({
+      accessible: false,
+      importantForAccessibility: 'no',
+    });
+    expect(findAll(renderer.root, 'Switch').map(node => node.props.accessibilityLabel)).toEqual([
+      label,
+    ]);
+
+    unmount();
+  });
+
+  it('names the key it will store when a typed key would be normalized', async () => {
+    h.query.data = testVars();
+    h.query.isPending = false;
+    h.mutations.setVar.mutateAsync.mockResolvedValue({ success: true });
+
+    const { renderer, unmount } = await mountScreen();
+    pressButton(renderer.root, 'Add variable');
+    changeText(renderer.root, 'Key', 'API_की');
+    changeText(renderer.root, 'Value', 'https://api.example.com/v1');
+
+    // The two Devanagari characters become underscores in the stored key, so the
+    // form says so before the reader taps Save.
+    expect(findAll(renderer.root, 'Text').map(node => node.props.children)).toContain(
+      'Will be saved as API___'
+    );
+
+    pressButton(renderer.root, 'Save');
+
+    await waitFor(() => h.mutations.setVar.mutateAsync.mock.calls.length > 0);
+    // The hint and the payload cannot disagree: both come from the same helper.
+    expect(h.mutations.setVar.mutateAsync.mock.calls[0]?.[0]).toEqual({
+      profileId: 'profile-1',
+      key: 'API___',
+      value: 'https://api.example.com/v1',
+      isSecret: false,
+    });
+
+    unmount();
+  });
+
+  it('stays quiet about a key that saves unchanged', async () => {
+    h.query.data = testVars();
+    h.query.isPending = false;
+
+    const { renderer, unmount } = await mountScreen();
+    pressButton(renderer.root, 'Add variable');
+    changeText(renderer.root, 'Key', 'API_KEY');
+
+    const texts = findAll(renderer.root, 'Text').map(node => node.props.children);
+    expect(texts).not.toContain('Will be saved as API_KEY');
+
+    unmount();
+  });
+
+  it('names the upper-cased key when only the letter case would change', async () => {
+    h.query.data = testVars();
+    h.query.isPending = false;
+
+    const { renderer, unmount } = await mountScreen();
+    pressButton(renderer.root, 'Add variable');
+    changeText(renderer.root, 'Key', 'api_key');
+
+    expect(findAll(renderer.root, 'Text').map(node => node.props.children)).toContain(
+      'Will be saved as API_KEY'
+    );
+
+    unmount();
+  });
+
+  it('non-retryable: an empty key is refused, and an over-long key names the length', async () => {
+    h.query.data = testVars();
+    h.query.isPending = false;
+
+    const { renderer, unmount } = await mountScreen();
+    pressButton(renderer.root, 'Add variable');
     pressButton(renderer.root, 'Save');
 
     expect(h.mutations.setVar.mutateAsync).not.toHaveBeenCalled();
     expect(findField(renderer.root, 'Key').props.error).toBe('required');
 
-    changeText(renderer.root, 'Key', 'a'.repeat(257));
+    changeText(renderer.root, 'Key', 'a'.repeat(129));
     pressButton(renderer.root, 'Save');
 
     expect(h.mutations.setVar.mutateAsync).not.toHaveBeenCalled();
-    expect(findField(renderer.root, 'Key').props.error).toBe('Key must be 256 characters or fewer');
+    expect(findField(renderer.root, 'Key').props.error).toBe('Key must be 128 characters or fewer');
 
     unmount();
   });
 
   it('non-retryable: a new key that cleans onto an existing one is refused', async () => {
-    h.query.data = testProfile([{ key: 'FOO_BAR', value: '1', isSecret: false }]);
+    h.query.data = testVars([{ key: 'FOO_BAR', value: '1', isSecret: false }]);
     h.query.isPending = false;
 
     const { renderer, unmount } = await mountScreen();
@@ -205,7 +365,7 @@ describe('ProfileVariablesScreen', () => {
   });
 
   it('non-retryable: clearing an existing value shows the required message instead of doing nothing', async () => {
-    h.query.data = testProfile([{ key: 'API_KEY', value: '1', isSecret: false }]);
+    h.query.data = testVars([{ key: 'API_KEY', value: '1', isSecret: false }]);
     h.query.isPending = false;
 
     const { renderer, unmount } = await mountScreen();
@@ -224,11 +384,11 @@ describe('ProfileVariablesScreen', () => {
   });
 
   it('non-retryable: a new variable needs a value', async () => {
-    h.query.data = testProfile();
+    h.query.data = testVars();
     h.query.isPending = false;
 
     const { renderer, unmount } = await mountScreen();
-    pressEmptyAction(renderer);
+    pressButton(renderer.root, 'Add variable');
     changeText(renderer.root, 'Key', 'API_KEY');
     pressButton(renderer.root, 'Save');
 
@@ -240,14 +400,14 @@ describe('ProfileVariablesScreen', () => {
   });
 
   it('retryable: a failure with no message toasts the fallback and keeps the form', async () => {
-    h.query.data = testProfile();
+    h.query.data = testVars();
     h.query.isPending = false;
     const error = new Error('placeholder');
     error.message = '';
     h.mutations.setVar.mutateAsync.mockRejectedValue(error);
 
     const { renderer, unmount } = await mountScreen();
-    pressEmptyAction(renderer);
+    pressButton(renderer.root, 'Add variable');
     changeText(renderer.root, 'Key', 'API_KEY');
     changeText(renderer.root, 'Value', 'shh');
     pressButton(renderer.root, 'Save');
@@ -260,7 +420,7 @@ describe('ProfileVariablesScreen', () => {
   });
 
   it('happy: tapping a row edits its value under the same key', async () => {
-    h.query.data = testProfile([{ key: 'API_KEY', value: '1', isSecret: false }]);
+    h.query.data = testVars([{ key: 'API_KEY', value: '1', isSecret: false }]);
     h.query.isPending = false;
     h.mutations.setVar.mutateAsync.mockResolvedValue({ success: true });
 
@@ -288,12 +448,12 @@ describe('ProfileVariablesScreen', () => {
   });
 
   it('happy: a secret row masks its value and never echoes the stored value', async () => {
-    h.query.data = testProfile([{ key: 'TOKEN', value: '***', isSecret: true }]);
+    h.query.data = testVars([{ key: 'TOKEN', value: '***', isSecret: true }]);
     h.query.isPending = false;
 
     const { renderer, unmount } = await mountScreen();
 
-    expect(findAll(renderer.root, 'Text').some(node => node.props.children === '••••••••')).toBe(
+    expect(findAll(renderer.root, 'Text').some(node => node.props.children === SECRET_MASK)).toBe(
       true
     );
     expect(findAll(renderer.root, 'Text').some(node => node.props.children === '***')).toBe(false);
@@ -302,7 +462,7 @@ describe('ProfileVariablesScreen', () => {
   });
 
   it('happy: a secret value can be revealed only while editing', async () => {
-    h.query.data = testProfile([{ key: 'TOKEN', value: '***', isSecret: true }]);
+    h.query.data = testVars([{ key: 'TOKEN', value: '***', isSecret: true }]);
     h.query.isPending = false;
 
     const { renderer, unmount } = await mountScreen();
@@ -324,28 +484,88 @@ describe('ProfileVariablesScreen', () => {
 
     pressPressable(renderer.root, 'Reveal value');
     expect(findField(renderer.root, 'Value').props.secureTextEntry).toBe(false);
+    // The revealed value's control names what it does now: it hides it again.
+    expect(
+      findAll(renderer.root, 'Pressable').some(
+        node => node.props.accessibilityLabel === 'Reveal value'
+      )
+    ).toBe(false);
+    pressPressable(renderer.root, 'Hide value');
+    expect(findField(renderer.root, 'Value').props.secureTextEntry).toBe(true);
 
     unmount();
   });
 
-  it('read-only: rows render without edit or delete controls', async () => {
-    h.canManage = false;
-    h.query.data = testProfile([{ key: 'API_KEY', value: '1', isSecret: false }]);
+  it('names each row delete control after the variable it removes', async () => {
+    h.query.data = testVars([
+      { key: 'API_KEY', value: '1', isSecret: false },
+      { key: 'STRIPE_SECRET_KEY', value: '****', isSecret: true },
+    ]);
+    h.query.isPending = false;
+
+    const { renderer, unmount } = await mountScreen();
+
+    const deleteLabels = findAll(renderer.root, 'Pressable')
+      .map(node => node.props.accessibilityLabel as string)
+      .filter(label => label.startsWith('Delete'));
+    expect(deleteLabels).toEqual(['Delete variable API_KEY', 'Delete variable STRIPE_SECRET_KEY']);
+
+    unmount();
+  });
+
+  it('read-only: rows render without edit or delete controls, under the sentence naming who may act', async () => {
+    h.permission = 'read-only';
+    h.query.data = testVars([{ key: 'API_KEY', value: '1', isSecret: false }]);
     h.query.isPending = false;
     const { renderer, unmount } = await mountScreen();
-    const rowActions = findAll(renderer.root, 'Pressable').filter(
-      node => node.props.accessibilityLabel === 'Delete'
+    const rowActions = findAll(renderer.root, 'Pressable').filter(node =>
+      String(node.props.accessibilityLabel).startsWith('Delete variable')
     );
     expect(rowActions).toHaveLength(0);
+    expect(findAll(renderer.root, 'Button')).toHaveLength(0);
+    expect(findAll(renderer.root, 'Text').map(node => node.props.children)).toContain(
+      i18n.t('profiles.organizationRoleRequired')
+    );
+    unmount();
+  });
+
+  it('read-only: the empty state names who may act in place of the add control', async () => {
+    h.permission = 'read-only';
+    h.query.data = testVars();
+    h.query.isPending = false;
+
+    const { renderer, unmount } = await mountScreen();
+
+    expect(findOne(renderer.root, 'EmptyState').props.title).toBe('No variables yet');
+    expect(findAll(renderer.root, 'Text').map(node => node.props.children)).toContain(
+      i18n.t('profiles.organizationRoleRequired')
+    );
+    expect(findAll(renderer.root, 'Button')).toHaveLength(0);
+
+    unmount();
+  });
+
+  it('resolving: the empty state renders neither the sentence nor an action', async () => {
+    h.permission = 'resolving';
+    h.query.data = testVars();
+    h.query.isPending = false;
+
+    const { renderer, unmount } = await mountScreen();
+
+    expect(findAll(renderer.root, 'Button')).toHaveLength(0);
+    expect(findAll(renderer.root, 'Text').map(node => node.props.children)).not.toContain(
+      i18n.t('profiles.organizationRoleRequired')
+    );
+
     unmount();
   });
 
   it('happy: confirming delete calls deleteVar and drops the row', async () => {
-    h.query.data = testProfile([{ key: 'API_KEY', value: '1', isSecret: false }]);
+    h.query.data = testVars([{ key: 'API_KEY', value: '1', isSecret: false }]);
     h.query.isPending = false;
     h.mutations.deleteVar.mutateAsync.mockResolvedValue({ success: true });
     const { renderer, unmount } = await mountScreen();
-    pressPressable(renderer.root, 'Delete');
+    pressPressable(renderer.root, 'Delete variable API_KEY');
     await act(async () => {
       confirmRequest(h.confirm as TestConfirmMock);
       await Promise.resolve();
@@ -362,12 +582,12 @@ describe('ProfileVariablesScreen', () => {
   });
 
   it('keeps the row and shows a delete-specific fallback for an unreadable error', async () => {
-    h.query.data = testProfile([{ key: 'API_KEY', value: '1', isSecret: false }]);
+    h.query.data = testVars([{ key: 'API_KEY', value: '1', isSecret: false }]);
     h.query.isPending = false;
     h.mutations.deleteVar.mutateAsync.mockRejectedValueOnce(undefined);
 
     const { renderer, unmount } = await mountScreen();
-    pressPressable(renderer.root, 'Delete');
+    pressPressable(renderer.root, 'Delete variable API_KEY');
     await act(async () => {
       confirmRequest(h.confirm as TestConfirmMock);
       await Promise.resolve();
@@ -383,12 +603,12 @@ describe('ProfileVariablesScreen', () => {
   });
 
   it('keeps the row without duplicating the mutation toast for a readable delete error', async () => {
-    h.query.data = testProfile([{ key: 'API_KEY', value: '1', isSecret: false }]);
+    h.query.data = testVars([{ key: 'API_KEY', value: '1', isSecret: false }]);
     h.query.isPending = false;
     h.mutations.deleteVar.mutateAsync.mockRejectedValueOnce(new Error('Permission denied'));
 
     const { renderer, unmount } = await mountScreen();
-    pressPressable(renderer.root, 'Delete');
+    pressPressable(renderer.root, 'Delete variable API_KEY');
     await act(async () => {
       confirmRequest(h.confirm as TestConfirmMock);
       await Promise.resolve();
@@ -401,28 +621,28 @@ describe('ProfileVariablesScreen', () => {
   });
 
   it('disables delete and refuses another confirmation while deletion is pending', async () => {
-    h.query.data = testProfile([{ key: 'API_KEY', value: '1', isSecret: false }]);
+    h.query.data = testVars([{ key: 'API_KEY', value: '1', isSecret: false }]);
     h.query.isPending = false;
     const { renderer, queryClient, unmount } = await mountScreen();
     h.mutations.deleteVar.isPending = true;
     act(() => {
       rerenderScreen(renderer, queryClient);
     });
-    expect(findPressable(renderer.root, 'Delete').props.disabled).toBe(true);
-    pressPressable(renderer.root, 'Delete');
+    expect(findPressable(renderer.root, 'Delete variable API_KEY').props.disabled).toBe(true);
+    pressPressable(renderer.root, 'Delete variable API_KEY');
     expect(h.confirm).not.toHaveBeenCalled();
     h.mutations.deleteVar.isPending = false;
     act(() => {
       rerenderScreen(renderer, queryClient);
     });
-    expect(findPressable(renderer.root, 'Delete').props.disabled).toBe(false);
-    pressPressable(renderer.root, 'Delete');
+    expect(findPressable(renderer.root, 'Delete variable API_KEY').props.disabled).toBe(false);
+    pressPressable(renderer.root, 'Delete variable API_KEY');
     expect(h.confirm).toHaveBeenCalledTimes(1);
     unmount();
   });
 
   it('keeps the rows while a refetch is in flight', async () => {
-    h.query.data = testProfile([{ key: 'API_KEY', value: '1', isSecret: false }]);
+    h.query.data = testVars([{ key: 'API_KEY', value: '1', isSecret: false }]);
     h.query.isPending = false;
     const { renderer, queryClient, unmount } = await mountScreen();
 
@@ -433,6 +653,188 @@ describe('ProfileVariablesScreen', () => {
     });
 
     expect(findPressable(renderer.root, 'API_KEY')).toBeTruthy();
+
+    unmount();
+  });
+
+  it('restores an open add form with its key, value and secret after a remount', async () => {
+    h.query.data = testVars([{ key: 'API_KEY', value: '1', isSecret: false }]);
+    h.query.isPending = false;
+
+    const first = await mountScreen();
+    pressButton(first.renderer.root, 'Add variable');
+    changeText(first.renderer.root, 'Key', 'portal token');
+    changeText(first.renderer.root, 'Value', 'super-secret-value');
+    toggleSecret(first.renderer.root, true);
+    first.unmount();
+
+    const second = await mountScreen();
+    expect(findField(second.renderer.root, 'Key').props.defaultValue).toBe('portal token');
+    expect(findField(second.renderer.root, 'Value').props.defaultValue).toBe('super-secret-value');
+    expect(isSecretToggleOn(second.renderer.root)).toBe(true);
+    // The normalization hint is rebuilt from the restored key, not just the text.
+    expect(findAll(second.renderer.root, 'Text').map(node => node.props.children)).toContain(
+      'Will be saved as PORTAL_TOKEN'
+    );
+    second.unmount();
+  });
+
+  it('restores an edit form with the value typed into it after a remount', async () => {
+    h.query.data = testVars([{ key: 'API_KEY', value: '***', isSecret: true }]);
+    h.query.isPending = false;
+
+    const first = await mountScreen();
+    pressPressable(first.renderer.root, 'API_KEY');
+    changeText(first.renderer.root, 'Value', 'rotated-secret');
+    first.unmount();
+
+    const second = await mountScreen();
+    expect(findField(second.renderer.root, 'Key').props.defaultValue).toBe('API_KEY');
+    expect(findField(second.renderer.root, 'Value').props.defaultValue).toBe('rotated-secret');
+    second.unmount();
+  });
+
+  it('clears the draft when the variable is saved', async () => {
+    h.query.data = testVars([{ key: 'API_KEY', value: '1', isSecret: false }]);
+    h.query.isPending = false;
+    h.mutations.setVar.mutateAsync.mockResolvedValue({ success: true });
+
+    const first = await mountScreen();
+    pressButton(first.renderer.root, 'Add variable');
+    changeText(first.renderer.root, 'Key', 'PORTAL_TOKEN');
+    changeText(first.renderer.root, 'Value', 'super-secret-value');
+    pressButton(first.renderer.root, 'Save');
+    await waitFor(() => h.mutations.setVar.mutateAsync.mock.calls.length > 0);
+    first.unmount();
+
+    const second = await mountScreen();
+    expect(findAll(second.renderer.root, 'FormField')).toHaveLength(0);
+    second.unmount();
+  });
+
+  it('clears the draft when the form is cancelled', async () => {
+    h.query.data = testVars([{ key: 'API_KEY', value: '1', isSecret: false }]);
+    h.query.isPending = false;
+
+    const first = await mountScreen();
+    pressButton(first.renderer.root, 'Add variable');
+    changeText(first.renderer.root, 'Key', 'PORTAL_TOKEN');
+    pressButton(first.renderer.root, 'Cancel');
+    first.unmount();
+
+    const second = await mountScreen();
+    expect(findAll(second.renderer.root, 'FormField')).toHaveLength(0);
+    second.unmount();
+  });
+  it('still offers the add control when the restored edit names a row that is gone', async () => {
+    h.query.data = testVars([{ key: 'API_KEY', value: '1', isSecret: false }]);
+    h.query.isPending = false;
+
+    const first = await mountScreen();
+    pressPressable(first.renderer.root, 'API_KEY');
+    first.unmount();
+
+    // The row was deleted elsewhere while the screen was away, so the restored
+    // edit has nothing to edit; the screen must not strand the reader without
+    // the add control.
+    h.query.data = testVars([{ key: 'OTHER_KEY', value: '2', isSecret: false }]);
+    const second = await mountScreen();
+    expect(findAll(second.renderer.root, 'FormField')).toHaveLength(0);
+    pressButton(second.renderer.root, 'Add variable');
+    expect(findField(second.renderer.root, 'Key').props.defaultValue).toBe('');
+    second.unmount();
+  });
+});
+
+/** The key the fixture row holds; the dialog must isolate exactly this run. */
+const VARIABLE_KEY = 'API_KEY';
+
+/** The confirm sheet's request, as the screen hands it to `useConfirmDialog`. */
+type ConfirmRequest = {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  onConfirm: () => void;
+};
+
+/** Read the request the screen raised, without answering it. */
+function deleteRequest(): ConfirmRequest {
+  const request = h.confirm.mock.calls[0]?.[0] as ConfirmRequest | undefined;
+  if (!request) {
+    throw new Error('the screen asked for no confirmation');
+  }
+  return request;
+}
+
+describe('ProfileVariablesScreen delete confirmation', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetFormDraftsForTests();
+    h.permission = 'allowed';
+    h.query.data = testVars([{ key: VARIABLE_KEY, value: '1', isSecret: false }]);
+    h.query.isError = false;
+    h.query.isPending = false;
+    h.query.isRefetching = false;
+    Object.assign(h.mutations.deleteVar, { isPending: false });
+  });
+
+  // The dialog used to read "Delete" as both its title and its confirm label,
+  // with the bare key as the message, so the reader was never told what removing
+  // the value would do.
+  it('asks for consent with the key in the title and states the consequence', async () => {
+    const { renderer, unmount } = await mountScreen();
+
+    pressPressable(renderer.root, `Delete variable ${VARIABLE_KEY}`);
+    const request = deleteRequest();
+
+    expect(h.confirm).toHaveBeenCalledTimes(1);
+    expect(request).toMatchObject({
+      title: i18n.t('profiles.variableDeleteTitle', { key: isolateLtrBidiText(VARIABLE_KEY) }),
+      message: i18n.t('profiles.variableDeleteMessage'),
+      confirmLabel: i18n.t('profiles.variableDeleteConfirm'),
+    });
+    expect(request.confirmLabel).not.toBe(i18n.t('common.delete'));
+    expect(request.title).not.toBe(request.message);
+    expect(request.title).not.toBe(VARIABLE_KEY);
+    expect(request.message).not.toBe(VARIABLE_KEY);
+
+    unmount();
+  });
+
+  // A variable key is compared character by character, so a right-to-left
+  // sentence must not reorder it: one explicit left-to-right run, no more.
+  it('keeps the key in exactly one left-to-right isolate pair', async () => {
+    const { renderer, unmount } = await mountScreen();
+
+    pressPressable(renderer.root, `Delete variable ${VARIABLE_KEY}`);
+    const { title } = deleteRequest();
+
+    expect(title).toContain(`\u2066${VARIABLE_KEY}\u2069`);
+    expect(title.split('\u2066')).toHaveLength(2);
+    expect(title.split('\u2069')).toHaveLength(2);
+
+    unmount();
+  });
+
+  it('deletes nothing until the reader confirms, then deletes that variable', async () => {
+    h.mutations.deleteVar.mutateAsync.mockResolvedValue({ success: true });
+    const { renderer, unmount } = await mountScreen();
+
+    pressPressable(renderer.root, `Delete variable ${VARIABLE_KEY}`);
+    const request = deleteRequest();
+
+    expect(h.mutations.deleteVar.mutateAsync).not.toHaveBeenCalled();
+
+    await act(async () => {
+      request.onConfirm();
+      await Promise.resolve();
+    });
+
+    expect(h.mutations.deleteVar.mutateAsync).toHaveBeenCalledTimes(1);
+    expect(h.mutations.deleteVar.mutateAsync.mock.calls[0]?.[0]).toEqual({
+      profileId: 'profile-1',
+      key: VARIABLE_KEY,
+    });
 
     unmount();
   });

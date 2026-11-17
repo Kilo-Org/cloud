@@ -1,28 +1,41 @@
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { z } from 'zod';
+import { captureException } from '@sentry/nextjs';
+import type * as Sentry from '@sentry/nextjs';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { TypeSafeClient, choice, noul, score } from '@typesafe-ai/sdk';
 import type { User } from '@kilocode/db/schema';
-import type { StoredModel } from '@kilocode/db';
+import type { GatewayModelWithEndpoints } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { after, NextRequest, NextResponse } from 'next/server';
 import type * as NextServer from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
-import { resolveOrganizationMemberModelDecision } from '@kilocode/web-shared/lib/organizations/effective-model-access.server';
+import { resolveOrganizationMemberModelDecision } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 import {
   gatewayRateLimitKey,
   isGatewayAccountRateLimited,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-account-rate-limit';
+import { isFreeModelRateLimited } from '@kilocode/web-shared/lib/ai-gateway/free-model-rate-limit';
+import { getRuntimeOrganizationFeatures } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
+import { DEFAULT_ORGANIZATION_FEATURES } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
 import {
   creditsBlockedResponse,
   extractFraudAndProjectHeaders,
   extractHeaderAndLimitLength,
   getOrganizationProviderPrivacy,
+  INVALID_TOKEN_CODE,
   modelNotAllowedResponse,
   wrapInSafeNextResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+import type * as LlmProxyHelpers from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+import type * as UpstreamRequest from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
+import type * as UpstreamUrlPolicy from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-url-policy';
+import {
+  isUpstreamUrlPolicyEnforced,
+  rejectDisallowedUpstreamUrls,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-url-policy';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { getProviderSlugsForModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
 import {
@@ -31,7 +44,12 @@ import {
   resolveOpenRouterModelAlias,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { generateProviderSpecificHash } from '@kilocode/web-shared/lib/ai-gateway/providerHash';
-import { logMicrodollarUsageAndReportToBouncer } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
+import {
+  logMicrodollarUsageAndReportToBouncer,
+  mapToUsageStats,
+} from '@kilocode/web-shared/lib/ai-gateway/processUsage';
+import { fetchGeneration } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
+import type { OpenRouterGeneration } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import { emitGatewayApiMetrics } from '@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server';
 import {
   systemOneRequestSchema,
@@ -40,14 +58,22 @@ import {
   TYPESAFE_MODEL,
 } from '@kilocode/web-shared/lib/ai-gateway/typesafe/schemas';
 import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
+import { FEATURE_HEADER } from '@kilocode/web-shared/lib/feature-detection';
 import { startBouncerDecide } from '@kilocode/web-shared/lib/bouncer/inference';
 import type * as BouncerInference from '@kilocode/web-shared/lib/bouncer/inference';
 import type { DecideResponse } from '@kilocode/web-shared/lib/bouncer/client';
+import type { CustomPricingConfig } from '@kilocode/db/schema-types';
+import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
+import { EMPTY_CUSTOM_PRICING_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
 import { handleSystemOneRequest } from './handler';
 
 jest.mock('next/server', () => ({
   ...jest.requireActual<typeof NextServer>('next/server'),
   after: jest.fn(),
+}));
+jest.mock('@sentry/nextjs', () => ({
+  ...jest.requireActual<typeof Sentry>('@sentry/nextjs'),
+  captureException: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   errorExceptInTest: jest.fn(),
@@ -73,14 +99,32 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({ getUserFromAuth: jest
 jest.mock('@kilocode/web-shared/lib/organizations/organization-usage', () => ({
   getBalanceAndOrgSettings: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/organizations/effective-model-access.server', () => ({
-  resolveOrganizationMemberModelDecision: jest.fn(),
-}));
+jest.mock(
+  '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server',
+  () => ({
+    resolveOrganizationMemberModelDecision: jest.fn(),
+  })
+);
 jest.mock('@kilocode/web-shared/lib/ai-gateway/gateway-account-rate-limit', () => ({
   gatewayRateLimitKey: jest.fn(),
   isGatewayAccountRateLimited: jest.fn(),
 }));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/organization-features', () => ({
+  ...jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/lib/ai-gateway/organization-features'
+  ),
+  getRuntimeOrganizationFeatures: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/free-model-rate-limit', () => ({
+  ...jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/lib/ai-gateway/free-model-rate-limit'
+  ),
+  isFreeModelRateLimited: jest.fn(),
+}));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers', () => ({
+  ...jest.requireActual<typeof LlmProxyHelpers>(
+    '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers'
+  ),
   creditsBlockedResponse: jest.fn(),
   extractFraudAndProjectHeaders: jest.fn(),
   extractHeaderAndLimitLength: jest.fn(),
@@ -90,7 +134,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter', () => ({
   OPENROUTER: {
-    id: 'openrouter',
+    type: 'openrouter',
     apiUrl: 'https://openrouter.ai/api/v1',
     apiKey: 'test-platform-openrouter-key',
   },
@@ -100,15 +144,39 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providerHash', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/processUsage', () => ({
   logMicrodollarUsageAndReportToBouncer: jest.fn(),
+  mapToUsageStats: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/upstream-request', () => ({
+  ...jest.requireActual<typeof UpstreamRequest>(
+    '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request'
+  ),
+  fetchGeneration: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/upstream-url-policy', () => ({
+  ...jest.requireActual<typeof UpstreamUrlPolicy>(
+    '@kilocode/web-shared/lib/ai-gateway/providers/upstream-url-policy'
+  ),
+  isUpstreamUrlPolicyEnforced: jest.fn(),
+  rejectDisallowedUpstreamUrls: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server', () => ({
   emitGatewayApiMetrics: jest.fn(),
 }));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config', () => ({
+  getCustomPricingConfig: jest.fn(),
+}));
 
 const routeUrl = 'http://localhost:3000/api/gateway/typesafe/v1/systemone';
+// The handler reads `performance.now()` once per measured point: request start, the upstream
+// fetch start and its headers (read by `fetchUpstream`), first byte, then the metrics read.
+// Advancing by one step per read makes each measured interval exact.
+const CLOCK_START_MS = 1_000;
+const CLOCK_STEP_MS = 500;
+const METERED_LATENCY_MS = 3 * CLOCK_STEP_MS;
+const METERED_COMPLETE_REQUEST_MS = 4 * CLOCK_STEP_MS;
 const OTHER_SYSTEM_ONE_MODEL = 'respan/span-01-lite:free';
 const SYSTEM_ONE_ALIAS = '~typesafe/jev-latest';
-const pricedSystemOneModels: Record<string, StoredModel> = {
+const pricedSystemOneModels: Record<string, GatewayModelWithEndpoints> = {
   [TYPESAFE_MODEL]: {
     id: TYPESAFE_MODEL,
     name: 'TypeSafe: Jev 1.13',
@@ -154,6 +222,11 @@ const upstreamBody = {
   usage: { input_tokens: 23, output_tokens: 7, cost: 0.0001236, total_tokens: 30 },
   upstream_metadata: { retained: true },
 };
+// The caller sees the cost the ledger row bills, in whole microdollars.
+const billedBody = {
+  ...upstreamBody,
+  usage: { ...upstreamBody.usage, cost: 0.000124, is_byok: false },
+};
 const memberDecision = {
   policy: {
     requireModelInCurrentSnapshot: false,
@@ -167,11 +240,55 @@ const memberDecision = {
 const mockedFetch = jest.fn() as jest.MockedFunction<typeof fetch>;
 const originalFetch = globalThis.fetch;
 
-function makeRequest(body: unknown = requestBody, headers: Record<string, string> = {}) {
+const reconciledStats = {
+  messageId: upstreamBody.id,
+  model: TYPESAFE_MODEL,
+  responseContent: '',
+  hasError: false,
+  inference_provider: 'TypeSafe upstream',
+  upstream_id: null,
+  finish_reason: null,
+  latency: null,
+  moderation_latency: null,
+  generation_time: null,
+  streamed: false,
+  cancelled: null,
+  status_code: 200,
+  cost_mUsd: 124,
+  inputTokens: 23,
+  outputTokens: 7,
+  cacheWriteTokens: 0,
+  cacheHitTokens: 0,
+  is_byok: false,
+};
+
+const customPricingTier = {
+  start_context_length: 0,
+  pricing: {
+    prompt_per_million: 2,
+    completion_per_million: 10,
+    input_cache_read_per_million: null,
+    input_cache_write_per_million: null,
+  },
+};
+/** Both System One models billed at $2/M input and $10/M output tokens. */
+const systemOneCustomPricingConfig: CustomPricingConfig = {
+  models: [
+    { model: TYPESAFE_MODEL, pricing: [customPricingTier] },
+    { model: OTHER_SYSTEM_ONE_MODEL, pricing: [customPricingTier] },
+  ],
+};
+
+function makeRequest(
+  body: unknown = requestBody,
+  headers: Record<string, string> = {},
+  signal?: AbortSignal
+) {
   return new NextRequest(routeUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...headers },
     body: JSON.stringify(body),
+    signal,
   });
 }
 
@@ -195,9 +312,13 @@ function upstreamRequest() {
 }
 
 function deferredUsageCallbacks(): Array<() => Promise<unknown>> {
-  return jest
-    .mocked(after)
-    .mock.calls.map(([arg]) => arg)
+  // `fetchUpstream` registers its budget-timer cleanup before it calls fetch; the usage writes
+  // come after the fetch.
+  const fetchedAt = mockedFetch.mock.invocationCallOrder[0] ?? 0;
+  const { calls, invocationCallOrder } = jest.mocked(after).mock;
+  return calls
+    .filter((_call, index) => invocationCallOrder[index] > fetchedAt)
+    .map(([arg]) => arg)
     .filter((arg): arg is () => Promise<unknown> => typeof arg === 'function');
 }
 
@@ -212,6 +333,12 @@ function mockVerdict(verdict: DecideResponse | null) {
   jest.mocked(startBouncerDecide).mockResolvedValue(verdict);
 }
 
+/** Pins every `performance.now()` read to a fixed cadence so the measured times are exact. */
+function mockMeteredClock() {
+  let now = CLOCK_START_MS;
+  jest.spyOn(performance, 'now').mockImplementation(() => (now += CLOCK_STEP_MS));
+}
+
 describe('handleSystemOneRequest', () => {
   beforeEach(() => {
     jest.resetAllMocks();
@@ -221,6 +348,7 @@ describe('handleSystemOneRequest', () => {
     jest.mocked(getBalanceAndOrgSettings).mockResolvedValue({ balance: 1_000_000 });
     jest.mocked(isGatewayAccountRateLimited).mockResolvedValue(false);
     jest.mocked(gatewayRateLimitKey).mockReturnValue('test-rate-limit-key');
+    jest.mocked(getRuntimeOrganizationFeatures).mockResolvedValue(DEFAULT_ORGANIZATION_FEATURES);
     jest.mocked(resolveOrganizationMemberModelDecision).mockResolvedValue(memberDecision);
     jest
       .mocked(getOpenRouterSystemOneModelsFromDatabase)
@@ -252,10 +380,14 @@ describe('handleSystemOneRequest', () => {
       )
     );
     mockedFetch.mockImplementation(async () => Response.json(upstreamBody));
+    jest.mocked(fetchGeneration).mockResolvedValue(undefined);
+    jest.mocked(mapToUsageStats).mockReturnValue(reconciledStats);
+    jest.mocked(getCustomPricingConfig).mockResolvedValue(EMPTY_CUSTOM_PRICING_CONFIG);
   });
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+    jest.restoreAllMocks();
   });
 
   it('supports the TypeSafe SDK contract through a custom fetch transport', async () => {
@@ -274,7 +406,7 @@ describe('handleSystemOneRequest', () => {
     const { data, response } = await client.systemOne(requestBody).withResponse();
 
     expect(response.status).toBe(200);
-    expect(data).toEqual(upstreamBody);
+    expect(data).toEqual(billedBody);
     expect(data.answers.billing.noul).toBe(0.95);
     expect(data.answers.category.choice).toBe('billing');
     expect(data.answers.urgency.score).toBe(0.75);
@@ -352,7 +484,7 @@ describe('handleSystemOneRequest', () => {
     );
 
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual(upstreamBody);
+    expect(await response.json()).toEqual(billedBody);
     expect(logMicrodollarUsageAndReportToBouncer).not.toHaveBeenCalled();
     await runAfter();
     expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledTimes(1);
@@ -392,8 +524,6 @@ describe('handleSystemOneRequest', () => {
         mode: 'code',
         user_byok: false,
         isStreaming: false,
-        botId: 'bot-123',
-        tokenSource: 'api-key',
         ttfb_ms: expect.any(Number),
       })
     );
@@ -458,6 +588,62 @@ describe('handleSystemOneRequest', () => {
       expect(upstreamRequest().body).not.toHaveProperty('provider');
     }
   );
+
+  it('reports the custom-priced cost the ledger row bills', async () => {
+    const customPricing: CustomPricingConfig = {
+      models: [
+        {
+          model: TYPESAFE_MODEL,
+          pricing: [
+            {
+              start_context_length: 0,
+              pricing: {
+                prompt_per_million: 2,
+                completion_per_million: 10,
+                input_cache_read_per_million: null,
+                input_cache_write_per_million: null,
+              },
+            },
+          ],
+        },
+      ],
+    };
+    jest.mocked(getCustomPricingConfig).mockResolvedValue(customPricing);
+
+    const response = await handleSystemOneRequest(makeRequest());
+
+    // 23 input tokens at $2/M plus 7 output tokens at $10/M.
+    expect(await response.json()).toEqual({
+      ...billedBody,
+      usage: { ...billedBody.usage, cost: 0.000116 },
+    });
+    await runAfter();
+    expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledWith(
+      expect.objectContaining({ cost_mUsd: 116, market_cost: 124 }),
+      expect.anything()
+    );
+  });
+
+  it('reports the provider cost the ledger row bills even when the body claims BYOK', async () => {
+    const usage = {
+      ...upstreamBody.usage,
+      is_byok: true,
+      cost_details: { upstream_inference_cost: 0.002 },
+    };
+    mockedFetch.mockResolvedValue(Response.json({ ...upstreamBody, usage }));
+
+    const response = await handleSystemOneRequest(makeRequest());
+
+    expect(await response.json()).toEqual({
+      ...billedBody,
+      usage: { ...usage, cost: 0.000124, is_byok: false },
+    });
+    await runAfter();
+    expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledWith(
+      expect.objectContaining({ cost_mUsd: 124, market_cost: 124 }),
+      expect.anything()
+    );
+  });
 
   it('forwards privacy without exposing client routing, credentials, or identity', async () => {
     const response = await handleSystemOneRequest(
@@ -531,6 +717,25 @@ describe('handleSystemOneRequest', () => {
     expect(deferredUsageCallbacks()).toHaveLength(0);
   });
 
+  it('answers a rejected credential with INVALID_TOKEN', async () => {
+    jest.mocked(getUserFromAuth).mockResolvedValue({
+      user: null,
+      authFailedResponse: NextResponse.json(
+        { success: false as const, error: 'Invalid API token' },
+        { status: 401 }
+      ),
+      credentialsRejected: true,
+    });
+
+    const response = await handleSystemOneRequest(makeRequest());
+
+    expect(response.status).toBe(401);
+    expect(response.headers.get('WWW-Authenticate')).toBe('Bearer error="invalid_token"');
+    await expect(response.json()).resolves.toMatchObject({ error: { code: INVALID_TOKEN_CODE } });
+    expect(getBalanceAndOrgSettings).not.toHaveBeenCalled();
+    expect(mockedFetch).not.toHaveBeenCalled();
+  });
+
   it('rate limits before authentication or upstream work', async () => {
     jest.mocked(isGatewayAccountRateLimited).mockResolvedValue(true);
     const request = makeRequest(requestBody, { 'x-forwarded-for': ' 192.0.2.1, 192.0.2.2' });
@@ -538,11 +743,72 @@ describe('handleSystemOneRequest', () => {
     const response = await handleSystemOneRequest(request);
 
     expect(response.status).toBe(429);
-    expect(await response.json()).toMatchObject({ error_type: 'rate_limit_exceeded' });
+    // The same response chat and the other inference routes answer.
+    expect(await response.json()).toEqual({
+      error: 'Rate limit exceeded',
+      error_type: 'rate_limit_exceeded',
+      message: 'Too many requests. Please try again later.',
+    });
     expect(gatewayRateLimitKey).toHaveBeenCalledWith(request.headers, '192.0.2.1');
     expect(isGatewayAccountRateLimited).toHaveBeenCalledWith(request, 'test-rate-limit-key');
     expect(getUserFromAuth).not.toHaveBeenCalled();
     expect(mockedFetch).not.toHaveBeenCalled();
+  });
+
+  it('limits a free System One model per account before reading the balance', async () => {
+    jest.mocked(isFreeModelRateLimited).mockResolvedValue(true);
+
+    const response = await handleSystemOneRequest(
+      makeRequest({ ...requestBody, model: OTHER_SYSTEM_ONE_MODEL })
+    );
+
+    expect(response.status).toBe(429);
+    expect(response.headers.get('x-should-retry')).toBe('false');
+    await expect(response.json()).resolves.toMatchObject({ error_type: 'rate_limit_exceeded' });
+    expect(isFreeModelRateLimited).toHaveBeenCalledWith(expect.anything(), {
+      kind: 'account',
+      kiloUserId: user.id,
+    });
+    expect(getBalanceAndOrgSettings).not.toHaveBeenCalled();
+    expect(mockedFetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { features: ['org-123'], status: 403 },
+    { features: [], status: 200 },
+  ])(
+    'rejects a request when the organization disabled OpenRouter, with feature organizations $features',
+    async ({ features, status }) => {
+      setAuth('org-123');
+      jest.mocked(getBalanceAndOrgSettings).mockResolvedValue({
+        balance: 1_000_000,
+        settings: { disable_openrouter: true },
+      });
+      jest
+        .mocked(getRuntimeOrganizationFeatures)
+        .mockResolvedValue({ ...DEFAULT_ORGANIZATION_FEATURES, gateway_settings: features });
+
+      const response = await handleSystemOneRequest(makeRequest());
+
+      expect(response.status).toBe(status);
+      if (status === 403) {
+        await expect(response.json()).resolves.toMatchObject({
+          error:
+            'This request would be routed through OpenRouter, which your organization has disabled.',
+          error_type: 'provider_not_allowed',
+        });
+      }
+      expect(mockedFetch).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+    }
+  );
+
+  it('does not count a paid System One model against the free-model limit', async () => {
+    jest.mocked(isFreeModelRateLimited).mockResolvedValue(true);
+
+    const response = await handleSystemOneRequest(makeRequest());
+
+    expect(response.status).toBe(200);
+    expect(isFreeModelRateLimited).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -556,6 +822,11 @@ describe('handleSystemOneRequest', () => {
       const response = await handleSystemOneRequest(makeRequest({ ...requestBody, model }));
 
       expect(response.status).toBe(200);
+      // A free model reports no cost, and an id other than an alias reports the requested model.
+      await expect(response.json()).resolves.toMatchObject({
+        model: model === SYSTEM_ONE_ALIAS ? TYPESAFE_MODEL : model,
+        usage: { cost: isFree ? 0 : 0.000124 },
+      });
       expect(upstreamRequest().body.model).toBe(model);
       expect(resolveOrganizationMemberModelDecision).toHaveBeenCalledWith(
         expect.objectContaining({ modelId: policyModel })
@@ -773,7 +1044,7 @@ describe('handleSystemOneRequest', () => {
     }
   );
 
-  it('cancels the upstream body on credit exhaustion and returns a service error without charging', async () => {
+  it('cancels the upstream body on credit exhaustion and records the attempt row', async () => {
     const cancel = jest.fn();
     mockedFetch.mockResolvedValue(new Response(new ReadableStream({ cancel }), { status: 402 }));
 
@@ -787,12 +1058,51 @@ describe('handleSystemOneRequest', () => {
     });
     expect(errorExceptInTest).toHaveBeenCalledWith('OpenRouter System One balance exhausted');
     expect(wrapInSafeNextResponse).not.toHaveBeenCalled();
-    expect(deferredUsageCallbacks()).toHaveLength(0);
-    expect(logMicrodollarUsageAndReportToBouncer).not.toHaveBeenCalled();
+    await runAfter();
+    expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        messageId: null,
+        hasError: true,
+        cancelled: false,
+        status_code: 402,
+        cost_mUsd: 0,
+        market_cost: 0,
+      }),
+      expect.objectContaining({ api_kind: 'systemone', status_code: 402 })
+    );
+  });
+
+  it('explains an OpenRouter refusal for lack of an allowed provider', async () => {
+    mockedFetch.mockResolvedValue(
+      Response.json(
+        {
+          error: {
+            message: 'No allowed providers are available for the selected model.',
+            code: 404,
+            metadata: { available_providers: ['openai'], requested_providers: ['azure'] },
+          },
+        },
+        { status: 404 }
+      )
+    );
+
+    const response = await handleSystemOneRequest(makeRequest());
+
+    expect(response.status).toBe(404);
+    await expect(response.json()).resolves.toMatchObject({
+      error: 'No eligible provider can serve the selected model.',
+      error_type: 'provider_not_allowed',
+    });
+    expect(wrapInSafeNextResponse).not.toHaveBeenCalled();
+    await runAfter();
+    expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledWith(
+      expect.objectContaining({ hasError: true, status_code: 404, cost_mUsd: 0 }),
+      expect.objectContaining({ status_code: 404 })
+    );
   });
 
   it.each([400, 429, 500])(
-    'delegates upstream HTTP %s to the safe response wrapper',
+    'delegates upstream HTTP %s to the safe response wrapper and records the attempt',
     async status => {
       const upstream = Response.json({ error: 'upstream failure' }, { status });
       const safeResponse = NextResponse.json({ error: 'upstream failure' }, { status });
@@ -801,35 +1111,241 @@ describe('handleSystemOneRequest', () => {
 
       expect(await handleSystemOneRequest(makeRequest())).toBe(safeResponse);
       expect(wrapInSafeNextResponse).toHaveBeenCalledWith(upstream);
-      expect(deferredUsageCallbacks()).toHaveLength(0);
-      expect(logMicrodollarUsageAndReportToBouncer).not.toHaveBeenCalled();
+      await runAfter();
+      expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledWith(
+        expect.objectContaining({ hasError: true, status_code: status, cost_mUsd: 0 }),
+        expect.objectContaining({ status_code: status })
+      );
       expect(emitGatewayApiMetrics).toHaveBeenCalledWith(
         expect.objectContaining({ statusCode: status, inferenceProvider: undefined })
       );
     }
   );
 
-  it.each(['network failure', 'non-JSON success'])('handles %s without charging', async failure => {
-    if (failure === 'network failure') {
-      mockedFetch.mockRejectedValue(new Error('connection failed'));
-    } else {
-      mockedFetch.mockResolvedValue(new Response('not JSON', { status: 200 }));
+  it.each([
+    {
+      case: 'a transport failure',
+      arrange: () => mockedFetch.mockRejectedValue(new Error('connection failed')),
+      latency: null,
+    },
+  ])(
+    'records a zero-cost attempt row when the upstream call ends with $case',
+    async ({ arrange, latency }) => {
+      mockMeteredClock();
+      arrange();
+
+      const response = await handleSystemOneRequest(makeRequest());
+
+      expect(response.status).toBe(502);
+      expect(await response.json()).toEqual({
+        message: 'Upstream request failed',
+        error_type: 'upstream_error',
+      });
+      expect(errorExceptInTest).toHaveBeenCalledWith(
+        'AI gateway upstream fetch failed',
+        expect.objectContaining({ path: '/systemone', failureFamily: 'unknown' })
+      );
+      await runAfter();
+      expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledWith(
+        expect.objectContaining({
+          messageId: null,
+          hasError: true,
+          status_code: 502,
+          latency,
+          cost_mUsd: 0,
+        }),
+        expect.objectContaining({ status_code: 502, ttfb_ms: latency })
+      );
     }
+  );
 
-    const response = await handleSystemOneRequest(makeRequest());
+  it.each([
+    { bodyFailure: 'invalid JSON', recovered: false, readError: { errorName: 'SyntaxError' } },
+    { bodyFailure: 'invalid JSON', recovered: true, readError: { errorName: 'SyntaxError' } },
+    { bodyFailure: 'read failure', recovered: false, readError: { errorName: 'Error' } },
+    { bodyFailure: 'read failure', recovered: true, readError: { errorName: 'Error' } },
+  ])(
+    'reconciles an unreadable $bodyFailure response using its header id (recovered: $recovered)',
+    async ({ bodyFailure, recovered, readError }) => {
+      mockMeteredClock();
+      const messageId = 'gen-systemone-header';
+      const body =
+        bodyFailure === 'read failure'
+          ? new ReadableStream({ start: controller => controller.error(new Error('private body')) })
+          : 'private body, not JSON';
+      mockedFetch.mockResolvedValue(
+        new Response(body, {
+          status: 201,
+          headers: { 'content-type': 'application/json', 'x-generation-id': messageId },
+        })
+      );
+      if (recovered) {
+        jest
+          .mocked(fetchGeneration)
+          .mockResolvedValue({ data: { id: messageId } } as OpenRouterGeneration);
+        jest.mocked(mapToUsageStats).mockReturnValue({ ...reconciledStats, messageId });
+      }
 
-    expect(response.status).toBe(502);
-    expect(await response.json()).toEqual({
-      message: 'Upstream request failed',
-      error_type: 'upstream_error',
-    });
-    expect(errorExceptInTest).toHaveBeenCalledWith(
-      'OpenRouter System One request failed',
-      expect.objectContaining({ message: expect.any(String) })
-    );
-    expect(deferredUsageCallbacks()).toHaveLength(0);
-    expect(logMicrodollarUsageAndReportToBouncer).not.toHaveBeenCalled();
-  });
+      const response = await handleSystemOneRequest(makeRequest());
+
+      expect(response.status).toBe(502);
+      expect(await response.json()).toEqual({
+        message: 'Upstream request failed',
+        error_type: 'upstream_error',
+      });
+      expect(logMicrodollarUsageAndReportToBouncer).not.toHaveBeenCalled();
+      await runAfter();
+      expect(fetchGeneration).toHaveBeenCalledWith(messageId, OPENROUTER);
+      expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledTimes(1);
+      expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledWith(
+        expect.objectContaining({
+          messageId,
+          model: TYPESAFE_MODEL,
+          hasError: true,
+          status_code: 201,
+          latency: METERED_LATENCY_MS,
+          cost_mUsd: recovered ? 124 : 0,
+          market_cost: recovered ? 124 : 0,
+          inputTokens: recovered ? 23 : 0,
+          outputTokens: recovered ? 7 : 0,
+          streamed: false,
+          cancelled: false,
+          is_byok: false,
+        }),
+        expect.objectContaining({
+          status_code: 201,
+          ttfb_ms: METERED_LATENCY_MS,
+          bouncer: expect.objectContaining({
+            requestId: expect.any(String),
+            accountId: `user:${user.id}`,
+          }),
+        })
+      );
+      expect(captureException).toHaveBeenCalledTimes(1);
+      expect(captureException).toHaveBeenCalledWith(
+        new Error('Unable to read or parse upstream usage response'),
+        {
+          tags: { source: 'usage_response_parsing', api_kind: 'systemone' },
+          extra: {
+            usageId: undefined,
+            kiloUserId: user.id,
+            organizationId: undefined,
+            provider: 'openrouter',
+            messageId,
+            ...readError,
+          },
+        }
+      );
+      expect(errorExceptInTest).not.toHaveBeenCalled();
+    }
+  );
+
+  const rootZodIssue = { errorName: 'ZodError', issues: [{ path: '', code: 'invalid_type' }] };
+  it.each([
+    [null, rootZodIssue],
+    [7, rootZodIssue],
+    [[], rootZodIssue],
+    [
+      { answers: 'private answer' },
+      {
+        errorName: 'ZodError',
+        issues: [
+          { path: 'id', code: 'invalid_type' },
+          { path: 'model', code: 'invalid_type' },
+          { path: 'answers', code: 'invalid_type' },
+          { path: 'usage', code: 'invalid_type' },
+        ],
+      },
+    ],
+    [
+      { ...upstreamBody, id: undefined, usage: 'private usage' },
+      {
+        errorName: 'ZodError',
+        issues: [
+          { path: 'id', code: 'invalid_type' },
+          { path: 'usage', code: 'invalid_type' },
+        ],
+      },
+    ],
+  ])(
+    'records malformed response %j using its header id and upstream status',
+    async (body, readError) => {
+      mockMeteredClock();
+      setAuth('org-123');
+      mockedFetch.mockResolvedValue(
+        Response.json(body, {
+          status: 202,
+          headers: { 'x-generation-id': 'gen-malformed-header' },
+        })
+      );
+
+      expect((await handleSystemOneRequest(makeRequest())).status).toBe(502);
+
+      await runAfter();
+      expect(fetchGeneration).toHaveBeenCalledWith('gen-malformed-header', OPENROUTER);
+      expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledTimes(1);
+      expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledWith(
+        expect.objectContaining({
+          messageId: 'gen-malformed-header',
+          model: TYPESAFE_MODEL,
+          hasError: true,
+          status_code: 202,
+          cost_mUsd: 0,
+          market_cost: 0,
+          inputTokens: 0,
+          outputTokens: 0,
+          latency: METERED_LATENCY_MS,
+        }),
+        expect.objectContaining({ status_code: 202, ttfb_ms: METERED_LATENCY_MS })
+      );
+      expect(captureException).toHaveBeenCalledTimes(1);
+      expect(captureException).toHaveBeenCalledWith(
+        new Error('Unable to read or parse upstream usage response'),
+        {
+          tags: { source: 'usage_response_parsing', api_kind: 'systemone' },
+          extra: {
+            usageId: undefined,
+            kiloUserId: user.id,
+            organizationId: 'org-123',
+            provider: 'openrouter',
+            messageId: 'gen-malformed-header',
+            ...readError,
+          },
+        }
+      );
+    }
+  );
+
+  it.each([
+    ['the gateway duration budget', new DOMException('The operation was aborted', 'TimeoutError')],
+    [
+      "undici's header timeout",
+      new TypeError('fetch failed', {
+        cause: Object.assign(new Error('Headers Timeout Error'), {
+          code: 'UND_ERR_HEADERS_TIMEOUT',
+        }),
+      }),
+    ],
+  ])(
+    'records a duration-bound attempt row when %s ends the upstream call',
+    async (_case, error) => {
+      mockedFetch.mockRejectedValue(error);
+
+      const response = await handleSystemOneRequest(makeRequest());
+
+      expect(response.status).toBe(502);
+      expect(await response.json()).toEqual({
+        message: 'Upstream request failed',
+        error_type: 'upstream_error',
+      });
+
+      await runAfter();
+      expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledWith(
+        expect.objectContaining({ hasError: true, status_code: 504, cost_mUsd: 0 }),
+        expect.objectContaining({ status_code: 504 })
+      );
+    }
+  );
 
   it.each([
     ['missing usage', undefined],
@@ -840,8 +1356,19 @@ describe('handleSystemOneRequest', () => {
     ['missing input tokens', { output_tokens: 7, cost: 0.01 }],
     ['negative tokens', { ...upstreamBody.usage, input_tokens: -1 }],
     ['fractional tokens', { ...upstreamBody.usage, output_tokens: 1.5 }],
-  ])('rejects upstream %s without scheduling billing', async (_name, usage) => {
-    mockedFetch.mockResolvedValue(Response.json({ ...upstreamBody, usage }));
+  ])('reconciles the cost of an upstream %s rejection', async (_name, usage) => {
+    mockMeteredClock();
+    mockedFetch.mockResolvedValue(
+      Response.json(
+        { ...upstreamBody, usage },
+        {
+          headers: { 'x-generation-id': 'gen-other-header' },
+        }
+      )
+    );
+    jest.mocked(fetchGeneration).mockResolvedValue({
+      data: { id: upstreamBody.id },
+    } as OpenRouterGeneration);
 
     const response = await handleSystemOneRequest(makeRequest());
 
@@ -850,11 +1377,260 @@ describe('handleSystemOneRequest', () => {
       message: 'Invalid upstream response',
       error_type: 'upstream_error',
     });
-    expect(errorExceptInTest).toHaveBeenCalledWith(
-      'Invalid OpenRouter System One response or missing usage'
+    expect(captureException).toHaveBeenCalledTimes(1);
+    await runAfter();
+    expect(fetchGeneration).toHaveBeenCalledWith(
+      upstreamBody.id,
+      expect.objectContaining({ type: 'openrouter' })
     );
-    expect(deferredUsageCallbacks()).toHaveLength(0);
+    expect(mapToUsageStats).toHaveBeenCalledWith(expect.anything(), '', user.id, 'openrouter');
+    expect(emitGatewayApiMetrics).toHaveBeenCalledWith(
+      expect.objectContaining({
+        ttfbMs: METERED_LATENCY_MS,
+        completeRequestMs: METERED_COMPLETE_REQUEST_MS,
+      })
+    );
+    expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        hasError: true,
+        status_code: 200,
+        latency: METERED_LATENCY_MS,
+        cost_mUsd: 124,
+        market_cost: 124,
+      }),
+      expect.objectContaining({ status_code: 200, ttfb_ms: METERED_LATENCY_MS })
+    );
+  });
+
+  it('records a zero-cost row when an invalid body carries no generation id', async () => {
+    mockedFetch.mockResolvedValue(
+      Response.json({ ...upstreamBody, id: undefined, usage: undefined })
+    );
+
+    expect((await handleSystemOneRequest(makeRequest())).status).toBe(502);
+
+    await runAfter();
+    expect(fetchGeneration).not.toHaveBeenCalled();
+    expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledWith(
+      expect.objectContaining({ messageId: null, hasError: true, cost_mUsd: 0, status_code: 200 }),
+      expect.objectContaining({ status_code: 200 })
+    );
+  });
+
+  it('records a zero-cost row when the generation lookup has no answer', async () => {
+    mockMeteredClock();
+    mockedFetch.mockResolvedValue(Response.json({ ...upstreamBody, usage: undefined }));
+
+    expect((await handleSystemOneRequest(makeRequest())).status).toBe(502);
+
+    await runAfter();
+    expect(fetchGeneration).toHaveBeenCalledTimes(1);
+    expect(mapToUsageStats).not.toHaveBeenCalled();
+    expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        messageId: upstreamBody.id,
+        hasError: true,
+        latency: METERED_LATENCY_MS,
+        cost_mUsd: 0,
+        status_code: 200,
+      }),
+      expect.objectContaining({ status_code: 200, ttfb_ms: METERED_LATENCY_MS })
+    );
+  });
+
+  it.each([false, true])(
+    'attributes an unusable body to its provider model (recovered: %s)',
+    async recovered => {
+      mockedFetch.mockResolvedValue(
+        Response.json({
+          id: upstreamBody.id,
+          model: OTHER_SYSTEM_ONE_MODEL,
+          answers: { billing: { type: 'noul', noul: 0.5 } },
+        })
+      );
+      if (recovered) {
+        jest
+          .mocked(fetchGeneration)
+          .mockResolvedValue({ data: { id: upstreamBody.id } } as OpenRouterGeneration);
+        jest.mocked(mapToUsageStats).mockReturnValue({ ...reconciledStats, model: null });
+      }
+
+      expect((await handleSystemOneRequest(makeRequest())).status).toBe(502);
+
+      await runAfter();
+      expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledWith(
+        expect.objectContaining({ messageId: upstreamBody.id, model: OTHER_SYSTEM_ONE_MODEL }),
+        expect.anything()
+      );
+    }
+  );
+
+  it('attributes an unusable body without a model name to the resolved model', async () => {
+    mockedFetch.mockResolvedValue(Response.json({ answers: { billing: { type: 'noul' } } }));
+
+    expect(
+      (await handleSystemOneRequest(makeRequest({ ...requestBody, model: SYSTEM_ONE_ALIAS })))
+        .status
+    ).toBe(502);
+
+    await runAfter();
+    expect(fetchGeneration).not.toHaveBeenCalled();
+    expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledWith(
+      expect.objectContaining({ messageId: null, model: TYPESAFE_MODEL, cost_mUsd: 0 }),
+      expect.anything()
+    );
+  });
+
+  it('keeps the reconciled provider cost as market cost and charges a free model nothing', async () => {
+    mockedFetch.mockResolvedValue(
+      Response.json({ ...upstreamBody, model: OTHER_SYSTEM_ONE_MODEL, usage: undefined })
+    );
+    jest.mocked(fetchGeneration).mockResolvedValue({
+      data: { id: upstreamBody.id },
+    } as OpenRouterGeneration);
+
+    const response = await handleSystemOneRequest(
+      makeRequest({ ...requestBody, model: OTHER_SYSTEM_ONE_MODEL })
+    );
+
+    expect(response.status).toBe(502);
+    await runAfter();
+    expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledWith(
+      expect.objectContaining({ cost_mUsd: 0, market_cost: 124, hasError: true }),
+      expect.objectContaining({ is_free: true })
+    );
+  });
+
+  it('bills and reports custom pricing for an answered request', async () => {
+    jest.mocked(getCustomPricingConfig).mockResolvedValue(systemOneCustomPricingConfig);
+
+    const response = await handleSystemOneRequest(makeRequest());
+
+    expect(response.status).toBe(200);
+    // 23 input tokens at $2/M plus 7 output tokens at $10/M.
+    expect(await response.json()).toEqual({
+      ...billedBody,
+      usage: { ...billedBody.usage, cost: 0.000116 },
+    });
+    await runAfter();
+    expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledWith(
+      expect.objectContaining({ cost_mUsd: 116, market_cost: 124, hasError: false }),
+      expect.objectContaining({ requested_model: TYPESAFE_MODEL, is_free: false })
+    );
+  });
+
+  it('bills custom pricing from the generation tokens when the body is unusable', async () => {
+    mockMeteredClock();
+    jest.mocked(getCustomPricingConfig).mockResolvedValue(systemOneCustomPricingConfig);
+    mockedFetch.mockResolvedValue(Response.json({ ...upstreamBody, usage: undefined }));
+    jest.mocked(fetchGeneration).mockResolvedValue({
+      data: { id: upstreamBody.id },
+    } as OpenRouterGeneration);
+    jest
+      .mocked(mapToUsageStats)
+      .mockReturnValue({ ...reconciledStats, inputTokens: 50, outputTokens: 10 });
+
+    expect((await handleSystemOneRequest(makeRequest())).status).toBe(502);
+
+    await runAfter();
+    // 50 input tokens at $2/M plus 10 output tokens at $10/M.
+    expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        messageId: upstreamBody.id,
+        model: TYPESAFE_MODEL,
+        hasError: true,
+        status_code: 200,
+        latency: METERED_LATENCY_MS,
+        inputTokens: 50,
+        outputTokens: 10,
+        cost_mUsd: 200,
+        market_cost: 124,
+      }),
+      expect.objectContaining({ requested_model: TYPESAFE_MODEL, is_free: false })
+    );
+  });
+
+  it('charges a custom-priced free model nothing when the body is unusable', async () => {
+    jest.mocked(getCustomPricingConfig).mockResolvedValue(systemOneCustomPricingConfig);
+    mockedFetch.mockResolvedValue(
+      Response.json({ ...upstreamBody, model: OTHER_SYSTEM_ONE_MODEL, usage: undefined })
+    );
+    jest.mocked(fetchGeneration).mockResolvedValue({
+      data: { id: upstreamBody.id },
+    } as OpenRouterGeneration);
+
+    expect(
+      (await handleSystemOneRequest(makeRequest({ ...requestBody, model: OTHER_SYSTEM_ONE_MODEL })))
+        .status
+    ).toBe(502);
+
+    await runAfter();
+    expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledWith(
+      expect.objectContaining({ cost_mUsd: 0, market_cost: 124, hasError: true }),
+      expect.objectContaining({ requested_model: OTHER_SYSTEM_ONE_MODEL, is_free: true })
+    );
+  });
+
+  it('does not recover deferred accounting errors as parsing failures', async () => {
+    const accountingError = new Error('Accounting unavailable');
+    jest.mocked(logMicrodollarUsageAndReportToBouncer).mockRejectedValue(accountingError);
+
+    expect((await handleSystemOneRequest(makeRequest())).status).toBe(200);
+
+    await expect(runAfter()).rejects.toBe(accountingError);
+    expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledTimes(1);
+    expect(captureException).not.toHaveBeenCalled();
+    expect(fetchGeneration).not.toHaveBeenCalled();
+  });
+
+  it('returns a URL policy refusal without sending or recording', async () => {
+    const refusal = NextResponse.json({ error_type: 'upstream_url_rejected' }, { status: 503 });
+    jest.mocked(isUpstreamUrlPolicyEnforced).mockReturnValue(true);
+    jest.mocked(rejectDisallowedUpstreamUrls).mockResolvedValue(refusal);
+
+    const response = await handleSystemOneRequest(makeRequest());
+
+    expect(response).toBe(refusal);
+    expect(mockedFetch).not.toHaveBeenCalled();
+    // The only deferred work is `fetchUpstream`'s budget-timer cleanup.
+    for (const [callback] of jest.mocked(after).mock.calls) {
+      if (typeof callback === 'function') await callback();
+    }
     expect(logMicrodollarUsageAndReportToBouncer).not.toHaveBeenCalled();
+    expect(emitGatewayApiMetrics).not.toHaveBeenCalled();
+  });
+
+  it('answers 499 without sending or recording when the client left before the upstream call', async () => {
+    const controller = new AbortController();
+    jest.mocked(startBouncerDecide).mockImplementation(async () => {
+      controller.abort();
+      return null;
+    });
+
+    const response = await handleSystemOneRequest(makeRequest(requestBody, {}, controller.signal));
+
+    expect(response.status).toBe(499);
+    expect(await response.json()).toMatchObject({ error_type: 'client_disconnect' });
+    expect(mockedFetch).not.toHaveBeenCalled();
+    expect(deferredUsageCallbacks()).toHaveLength(0);
+  });
+
+  it('keeps the upstream call alive and bills the reported cost when the client leaves', async () => {
+    const controller = new AbortController();
+    mockedFetch.mockImplementation(async (_input, init) => {
+      controller.abort();
+      expect(init?.signal?.aborted).toBe(false);
+      return Response.json(upstreamBody);
+    });
+
+    const response = await handleSystemOneRequest(makeRequest(requestBody, {}, controller.signal));
+
+    expect(response.status).toBe(200);
+    await runAfter();
+    expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledWith(
+      expect.objectContaining({ cancelled: true, cost_mUsd: 124, status_code: 200 }),
+      expect.objectContaining({ status_code: 200 })
+    );
   });
 
   it('starts one decide and rejects an enforced throttle before upstream', async () => {
@@ -882,8 +1658,8 @@ describe('handleSystemOneRequest', () => {
     await runAfter();
 
     expect(response.status).toBe(200);
-    const decideParams = jest.mocked(startBouncerDecide).mock.calls[0]?.[0];
-    if (!decideParams || decideParams instanceof Promise) throw new Error('Expected decide params');
+    const decideParams = await jest.mocked(startBouncerDecide).mock.calls[0]?.[0];
+    if (!decideParams) throw new Error('Expected decide params');
     expect(decideParams.account).toMatchObject({
       accountId: `user:${user.id}`,
       userId: user.id,
@@ -892,6 +1668,47 @@ describe('handleSystemOneRequest', () => {
       expect.anything(),
       expect.objectContaining({
         bouncer: expect.objectContaining({ spendWatch: true, requestId: decideParams.requestId }),
+      })
+    );
+  });
+
+  it('gives bouncer the raw IP and the usage row the payer-safe IP, under one request id', async () => {
+    const ja4Digest = 'T13D1516H2_8DAAF6152771';
+    jest.mocked(extractFraudAndProjectHeaders).mockReturnValue({
+      fraudHeaders: { ...EmptyFraudDetectionHeaders, http_x_vercel_ja4_digest: ja4Digest },
+      projectId: 'project-123',
+      xKiloCodeVersion: null,
+      numericKiloCodeVersion: 0,
+    });
+    mockVerdict({ enforced: false, spendWatch: false, flags: [] });
+    const cloudflareIp = '104.16.0.1';
+    const headers = { 'x-forwarded-for': cloudflareIp, [FEATURE_HEADER]: 'cloud-agent' };
+
+    const response = await handleSystemOneRequest(makeRequest(requestBody, headers));
+    await runAfter();
+
+    expect(response.status).toBe(200);
+    expect(startBouncerDecide).toHaveBeenCalledTimes(1);
+    const decideParams = await jest.mocked(startBouncerDecide).mock.calls[0]?.[0];
+    expect(decideParams).toMatchObject({
+      ip: cloudflareIp,
+      ja4: ja4Digest.toLowerCase(),
+      account: { accountId: `user:${user.id}`, userId: user.id, tier: 'paid' },
+    });
+    expect(logMicrodollarUsageAndReportToBouncer).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        bouncer: {
+          requestId: decideParams?.requestId,
+          occurredAt: expect.any(Date),
+          accountId: `user:${user.id}`,
+          clientIp: undefined,
+          clientAttributed: expect.any(Boolean),
+          requestedLogprobs: false,
+          samples: null,
+          promptSimHash: null,
+          spendWatch: false,
+        },
       })
     );
   });

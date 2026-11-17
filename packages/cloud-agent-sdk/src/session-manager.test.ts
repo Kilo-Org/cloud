@@ -13,6 +13,8 @@ import {
   createCloudAgentSession,
   REMOTE_SESSION_EXIT_NOT_SUPPORTED,
   REMOTE_SESSION_CREATION_NOT_SUPPORTED,
+  REMOTE_SESSION_CREATION_SCOPE_UNRESOLVED,
+  REMOTE_SESSION_ORGANIZATION_MISMATCH,
 } from './session';
 import type {
   CloudAgentSession,
@@ -25,6 +27,7 @@ import type {
 } from './session';
 import type { JotaiSessionStorage } from './storage/jotai';
 import { createChatProcessor } from './chat-processor';
+import { readKilo2Messages } from './kilo2-source-messages';
 import { createServiceState } from './service-state';
 import type {
   AssistantMessage,
@@ -111,6 +114,7 @@ const mockSession = {
   dismissSuggestion: jest.fn(),
   retryRemoteModels: jest.fn(),
   retryRemoteCommands: jest.fn(),
+  observeProjected: jest.fn(),
   createRemoteSession: jest.fn(() => Promise.resolve(kiloId('ses_12345678901234567890123456'))),
   exitRemoteSession: jest.fn(() => Promise.resolve()),
   canSend: true,
@@ -124,6 +128,7 @@ const mockSession = {
     getStatus: jest.fn<AgentStatus, []>(() => ({ type: 'idle' })),
     getCloudStatus: jest.fn<CloudStatus | null, []>(() => null),
     getSetupLog: jest.fn<readonly string[], []>(() => []),
+    getPreparationAttempts: jest.fn<readonly PreparationAttempt[], []>(() => []),
     getCommits: jest.fn(() => []),
     clearCommits: jest.fn(),
     clearPreparationAttempts: jest.fn(),
@@ -171,6 +176,9 @@ jest.mock('./session', () => ({
   REMOTE_SESSION_EXIT_NOT_SUPPORTED: 'Remote session exit is not supported for the current session',
   REMOTE_SESSION_CREATION_NOT_SUPPORTED:
     'Remote session creation is not supported for the current session',
+  REMOTE_SESSION_CREATION_SCOPE_UNRESOLVED: 'This session is still loading. Try again in a moment.',
+  REMOTE_SESSION_ORGANIZATION_MISMATCH:
+    "A new session stays in this session's organization. Switch organization first.",
   createCloudAgentSession: jest.fn(
     (sessionConfig: {
       kiloSessionId: string;
@@ -421,6 +429,8 @@ function createStoredAssistantMessage(
   };
 }
 
+const PENDING_CONFIRMS_CAP = 20;
+
 describe('createSessionManager', () => {
   beforeEach(() => {
     jest.restoreAllMocks();
@@ -438,6 +448,7 @@ describe('createSessionManager', () => {
     mockSession.exitRemoteSession.mockClear();
     mockSession.exitRemoteSession.mockResolvedValue();
     mockSession.respondToPermission.mockClear();
+    mockSession.observeProjected.mockClear();
     mockSession.canSend = true;
     mockSession.canInterrupt = true;
     mockSession.state.subscribe.mockImplementation(callback => {
@@ -447,6 +458,7 @@ describe('createSessionManager', () => {
     mockSession.state.getStatus.mockReturnValue({ type: 'idle' });
     mockSession.state.getCloudStatus.mockReturnValue(null);
     mockSession.state.getSetupLog.mockReturnValue([]);
+    mockSession.state.getPreparationAttempts.mockReturnValue([]);
     mockSession.state.getPendingMessages.mockReturnValue(new Map());
     mockSession.state.getActivity.mockReturnValue({ type: 'idle' });
     mockSession.storage = latestStorage;
@@ -738,7 +750,7 @@ describe('createSessionManager', () => {
         callback();
         return () => {};
       });
-      Object.assign(mockSession.state, { getPreparationAttempts: livePreparation });
+      mockSession.state.getPreparationAttempts.mockImplementation(livePreparation);
       try {
         const config = createMockConfig({
           writeCachedSnapshotPage: page => cached.set(page.info.id, page),
@@ -768,7 +780,7 @@ describe('createSessionManager', () => {
         expect(config.store.get(mgr.atoms.preparationAttempts)).toEqual([replayed]);
         mgr.destroy();
       } finally {
-        delete (mockSession.state as { getPreparationAttempts?: unknown }).getPreparationAttempts;
+        mockSession.state.getPreparationAttempts.mockReturnValue([]);
       }
     });
 
@@ -789,7 +801,7 @@ describe('createSessionManager', () => {
         callback();
         return () => {};
       });
-      Object.assign(mockSession.state, { getPreparationAttempts: livePreparation });
+      mockSession.state.getPreparationAttempts.mockImplementation(livePreparation);
       try {
         const config = createMockConfig({
           fetchSession: async id => ({ ...defaultFetchedSession, kiloSessionId: id }),
@@ -810,7 +822,7 @@ describe('createSessionManager', () => {
         expect(config.store.get(mgr.atoms.preparationAttempts)).toEqual([replayed]);
         mgr.destroy();
       } finally {
-        delete (mockSession.state as { getPreparationAttempts?: unknown }).getPreparationAttempts;
+        mockSession.state.getPreparationAttempts.mockReturnValue([]);
       }
     });
 
@@ -1124,6 +1136,160 @@ describe('createSessionManager', () => {
         expect(atomValue<boolean>(config.store, mgr.atoms.isRefreshingCachedTranscript)).toBe(
           false
         );
+      });
+
+      it('keeps the composer model picks through a same-session retry', async () => {
+        let metadataReads = 0;
+        const config = createMockConfig({
+          // The retry fails the same way the first open did, so the preserved
+          // state is what the user is looking at.
+          fetchSession: jest.fn(async (id: KiloSessionId) => {
+            metadataReads += 1;
+            if (metadataReads <= 2) throw new Error('offline');
+            return { ...defaultFetchedSession, kiloSessionId: id };
+          }),
+          readCachedSnapshotPage: jest.fn().mockResolvedValue(cachedPage('ses-1', ['cached'])),
+        });
+        const mgr = createSessionManager(config);
+        const remoteOverride = {
+          source: 'cli-catalog',
+          selection: {
+            model: { providerID: 'anthropic', modelID: 'claude-sonnet-4' },
+            variant: 'high',
+          },
+        } as const;
+        const cloudAgentOverride = { model: 'openai/gpt-5', variant: 'high' };
+
+        await mgr.switchSession(kiloId('ses-1'));
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(config.store.get(mgr.atoms.messagesList)).toHaveLength(1);
+        mgr.setRemoteModelOverride(remoteOverride);
+        mgr.setCloudAgentModelOverride(cloudAgentOverride);
+        config.store.set(mgr.atoms.sessionConfig, {
+          sessionId: cloudAgentId('agent-1'),
+          repository: 'test/repo',
+          model: 'gpt-5',
+          providerID: 'openai',
+          mode: 'architect',
+          variant: 'high',
+        });
+        const sessionConfig = config.store.get(mgr.atoms.sessionConfig);
+
+        const retry = mgr.switchSession(kiloId('ses-1'));
+        // The retry runs the preserve path: the rows stay, and the picks belong
+        // to the session those rows are the transcript of.
+        expect(atomValue<boolean>(config.store, mgr.atoms.isRefreshingCachedTranscript)).toBe(true);
+        expect(config.store.get(mgr.atoms.messagesList)).toHaveLength(1);
+        expect(atomValue(config.store, mgr.atoms.remoteModelOverride)).toEqual(remoteOverride);
+        expect(atomValue(config.store, mgr.atoms.cloudAgentModelOverride)).toEqual(
+          cloudAgentOverride
+        );
+
+        await retry;
+        expect(atomValue(config.store, mgr.atoms.remoteModelOverride)).toEqual(remoteOverride);
+        expect(atomValue(config.store, mgr.atoms.cloudAgentModelOverride)).toEqual(
+          cloudAgentOverride
+        );
+        // The web composer's own selection lives in the session config, so it
+        // has to survive with the picks the retry keeps.
+        expect(config.store.get(mgr.atoms.sessionConfig)).toEqual(sessionConfig);
+
+        // A later retry that succeeds applies the session's stored metadata,
+        // and the picks the user set still stand.
+        expect(await mgr.switchSession(kiloId('ses-1'))).toBeUndefined();
+        expect(config.store.get(mgr.atoms.sessionConfig)).toEqual(
+          expect.objectContaining({ model: defaultFetchedSession.model })
+        );
+        expect(atomValue(config.store, mgr.atoms.remoteModelOverride)).toEqual(remoteOverride);
+        expect(atomValue(config.store, mgr.atoms.cloudAgentModelOverride)).toEqual(
+          cloudAgentOverride
+        );
+
+        // The retried session's CLI is rediscovered after the open, so the
+        // pick must also survive that attach and the catalog it brings.
+        mockSessionCallbacks.onResolved?.({ type: 'remote', kiloSessionId: kiloId('ses-1') });
+        mockSessionCallbacks.onRemoteModelStateChange?.({
+          ownerConnectionId: null,
+          protocol: 'unknown',
+          refresh: 'idle',
+        });
+        mockSessionCallbacks.onRemoteModelStateChange?.({
+          ownerConnectionId: 'owner-after-retry',
+          protocol: 'unknown',
+          refresh: 'loading',
+        });
+        expect(atomValue(config.store, mgr.atoms.remoteModelOverride)).toEqual(remoteOverride);
+        mockSessionCallbacks.onRemoteModelStateChange?.({
+          ownerConnectionId: 'owner-after-retry',
+          protocol: 'v1',
+          catalog: {
+            protocolVersion: 1,
+            providers: [
+              {
+                id: 'anthropic',
+                name: 'Anthropic',
+                models: [
+                  {
+                    id: 'claude-sonnet-4',
+                    name: 'Claude Sonnet 4',
+                    variants: ['high'],
+                    capabilities: { attachment: true, reasoning: true },
+                    limits: { context: 200_000, output: 64_000 },
+                  },
+                ],
+              },
+            ],
+            truncated: false,
+          },
+          refresh: 'idle',
+        });
+        expect(atomValue(config.store, mgr.atoms.remoteModelOverride)).toEqual(remoteOverride);
+
+        // A catalog that does not offer the pick drops it.
+        mockSessionCallbacks.onRemoteModelStateChange?.({
+          ownerConnectionId: 'owner-after-retry',
+          protocol: 'v1',
+          catalog: {
+            protocolVersion: 1,
+            providers: [
+              {
+                id: 'anthropic',
+                name: 'Anthropic',
+                models: [
+                  {
+                    id: 'claude-opus-4',
+                    name: 'Claude Opus 4',
+                    variants: [],
+                    capabilities: { attachment: true, reasoning: true },
+                    limits: { context: 200_000, output: 64_000 },
+                  },
+                ],
+              },
+            ],
+            truncated: false,
+          },
+          refresh: 'idle',
+        });
+        expect(atomValue(config.store, mgr.atoms.remoteModelOverride)).toBeNull();
+
+        // A real switch still drops them: they never apply to another session.
+        // The catalog above already cleared the remote pick, so it is re-set
+        // here for the switch to have something to drop.
+        mgr.setRemoteModelOverride(remoteOverride);
+        mgr.setCloudAgentModelOverride(cloudAgentOverride);
+        await mgr.switchSession(kiloId('ses-2'));
+        expect(atomValue(config.store, mgr.atoms.remoteModelOverride)).toBeNull();
+        expect(atomValue(config.store, mgr.atoms.cloudAgentModelOverride)).toBeNull();
+        expect(config.store.get(mgr.atoms.sessionConfig)).toEqual(
+          expect.objectContaining({ model: defaultFetchedSession.model })
+        );
+
+        mgr.setRemoteModelOverride(remoteOverride);
+        mgr.setCloudAgentModelOverride(cloudAgentOverride);
+        mgr.destroy();
+        expect(atomValue(config.store, mgr.atoms.remoteModelOverride)).toBeNull();
+        expect(atomValue(config.store, mgr.atoms.cloudAgentModelOverride)).toBeNull();
+        expect(config.store.get(mgr.atoms.sessionConfig)).toBeNull();
       });
 
       it('never advertises a refresh without a cached-page reader', async () => {
@@ -2020,6 +2186,113 @@ describe('createSessionManager', () => {
       });
     });
 
+    it('replaces a message-sourced observation when the session owner changes', async () => {
+      const config = createMockConfig();
+      const mgr = createSessionManager(config);
+
+      await mgr.switchSession(kiloId('ses-1'));
+      mockSessionCallbacks.onResolved?.({ type: 'remote', kiloSessionId: kiloId('ses-1') });
+      mockSessionCallbacks.onRemoteModelStateChange?.({
+        ownerConnectionId: 'owner-a',
+        protocol: 'v1',
+        catalog: {
+          protocolVersion: 1,
+          providers: [],
+          currentModel: { model: { providerID: 'provider-a', modelID: 'model-a' } },
+          truncated: false,
+        },
+        refresh: 'idle',
+      });
+      // A message the first owner ran is the freshest model it reported.
+      mockSessionCallbacks.onEvent?.({
+        type: 'message.updated',
+        info: createStoredAssistantMessage('msg-owner-a', 'ses-1', {
+          providerID: 'provider-message',
+          modelID: 'model-from-message',
+        }).info,
+      });
+      expect(atomValue(config.store, mgr.atoms.observedModel)).toEqual({
+        model: { providerID: 'provider-message', modelID: 'model-from-message' },
+      });
+
+      // The replacement owner has no catalog yet: the replaced owner's
+      // observation must not stand in for it.
+      mockSessionCallbacks.onRemoteModelStateChange?.({
+        ownerConnectionId: 'owner-b',
+        protocol: 'unknown',
+        refresh: 'loading',
+      });
+      expect(atomValue(config.store, mgr.atoms.observedModel)).toBeNull();
+
+      mockSessionCallbacks.onRemoteModelStateChange?.({
+        ownerConnectionId: 'owner-b',
+        protocol: 'v1',
+        catalog: {
+          protocolVersion: 1,
+          providers: [],
+          currentModel: { model: { providerID: 'provider-b', modelID: 'model-b' } },
+          truncated: false,
+        },
+        refresh: 'idle',
+      });
+      expect(atomValue(config.store, mgr.atoms.observedModel)).toEqual({
+        model: { providerID: 'provider-b', modelID: 'model-b' },
+      });
+    });
+
+    it('drops the replaced owner observation when a disconnect separates the two owners', async () => {
+      const config = createMockConfig();
+      const mgr = createSessionManager(config);
+
+      await mgr.switchSession(kiloId('ses-1'));
+      mockSessionCallbacks.onResolved?.({ type: 'remote', kiloSessionId: kiloId('ses-1') });
+      mockSessionCallbacks.onRemoteModelStateChange?.({
+        ownerConnectionId: 'owner-a',
+        protocol: 'v1',
+        catalog: {
+          protocolVersion: 1,
+          providers: [],
+          currentModel: { model: { providerID: 'provider-message', modelID: 'model-a' } },
+          truncated: false,
+        },
+        refresh: 'idle',
+      });
+      mockSessionCallbacks.onEvent?.({
+        type: 'message.updated',
+        info: createStoredAssistantMessage('msg-owner-a', 'ses-1', {
+          providerID: 'provider-message',
+          modelID: 'model-a',
+        }).info,
+      });
+      expect(atomValue(config.store, mgr.atoms.observedModel)).toEqual({
+        model: { providerID: 'provider-message', modelID: 'model-a' },
+      });
+
+      // The replaced CLI leaves before its successor attaches, as it does when
+      // a session is taken over: the observation leaves with it.
+      mockSessionCallbacks.onRemoteModelStateChange?.({
+        ownerConnectionId: null,
+        protocol: 'unknown',
+        refresh: 'idle',
+      });
+      expect(atomValue(config.store, mgr.atoms.observedModel)).toBeNull();
+
+      mockSessionCallbacks.onRemoteModelStateChange?.({
+        ownerConnectionId: 'owner-b',
+        protocol: 'v1',
+        catalog: {
+          protocolVersion: 1,
+          providers: [],
+          currentModel: { model: { providerID: 'provider-b', modelID: 'model-b' } },
+          truncated: false,
+        },
+        refresh: 'idle',
+      });
+      expect(atomValue(config.store, mgr.atoms.observedModel)).toEqual({
+        model: { providerID: 'provider-b', modelID: 'model-b' },
+      });
+    });
+
     it('recomputes remote send capability without marking a disconnected owner read-only', async () => {
       const config = createMockConfig();
       const mgr = createSessionManager(config);
@@ -2116,6 +2389,42 @@ describe('createSessionManager', () => {
       expect(atomValue(config.store, mgr.atoms.observedModel)).toEqual({
         model: { providerID: 'anthropic', modelID: 'claude-sonnet-4' },
       });
+    });
+
+    it('keeps the selected Kilo2 variant through live user and assistant updates', async () => {
+      const config = createMockConfig();
+      const mgr = createSessionManager(config);
+      await mgr.switchSession(kiloId('ses-1'));
+      const model = { providerID: 'kilo', id: 'openai/gpt-5', variant: 'high' };
+      mockSessionCallbacks.onSessionCreated?.({ id: 'ses-1', model });
+      mockSessionCallbacks.onReplayComplete?.();
+      const messages = readKilo2Messages(
+        {
+          id: 'ses-1',
+          location: { directory: '/workspace/app' },
+          model,
+          time: { created: 1, updated: 3 },
+        },
+        [
+          { id: 'msg_native_user', type: 'user', time: { created: 2 }, text: 'Continue' },
+          {
+            id: 'msg_native_assistant',
+            type: 'assistant',
+            agent: 'code',
+            model,
+            time: { created: 3 },
+            content: [{ type: 'text', text: 'Working' }],
+          },
+        ]
+      );
+      for (const message of messages) {
+        mockSessionCallbacks.onEvent?.({ type: 'message.updated', info: message.info });
+        expect(atomValue(config.store, mgr.atoms.observedModel)).toEqual({
+          model: { providerID: 'kilo', modelID: 'openai/gpt-5' },
+          variant: 'high',
+        });
+      }
+      expect(atomValue(config.store, mgr.atoms.sessionConfig)).toMatchObject({ variant: 'high' });
     });
 
     it('uses a replayed root message model when session metadata has no model', async () => {
@@ -2937,6 +3246,384 @@ describe('createSessionManager', () => {
       });
     });
 
+    it('forwards command mode, model, and variant to a cloud-agent transport', async () => {
+      const config = createMockConfig();
+      const mgr = createSessionManager(config);
+
+      await mgr.switchSession(kiloId('ses-1'));
+
+      mockSession.send.mockResolvedValue(undefined);
+      const accepted = await mgr.send({
+        payload: {
+          type: 'command',
+          command: 'compact',
+          arguments: '--aggressive',
+          mode: 'code',
+          model: 'selected/model',
+          variant: 'high',
+        },
+      });
+
+      expect(accepted).toBe(true);
+      expect(mockSession.send).toHaveBeenCalledWith({
+        messageId: expect.stringMatching(/^msg_/),
+        payload: {
+          type: 'command',
+          command: 'compact',
+          arguments: '--aggressive',
+          mode: 'code',
+          model: { providerID: 'kilo', modelID: 'selected/model' },
+          variant: 'high',
+        },
+      });
+    });
+
+    it('prefers the in-session cloud agent override for a command', async () => {
+      const config = createMockConfig();
+      const mgr = createSessionManager(config);
+
+      await mgr.switchSession(kiloId('ses-1'));
+      mgr.setCloudAgentModelOverride({ model: 'override/model', variant: 'low' });
+
+      mockSession.send.mockResolvedValue(undefined);
+      await mgr.send({
+        payload: {
+          type: 'command',
+          command: 'compact',
+          arguments: '',
+          mode: 'code',
+          model: 'stale/model',
+          variant: 'high',
+        },
+      });
+
+      expect(mockSession.send).toHaveBeenCalledWith({
+        messageId: expect.stringMatching(/^msg_/),
+        payload: {
+          type: 'command',
+          command: 'compact',
+          arguments: '',
+          mode: 'code',
+          model: { providerID: 'kilo', modelID: 'override/model' },
+          variant: 'low',
+        },
+      });
+    });
+
+    it('leaves a command without overrides to the stored session default', async () => {
+      const config = createMockConfig();
+      const mgr = createSessionManager(config);
+
+      await mgr.switchSession(kiloId('ses-1'));
+
+      mockSession.send.mockResolvedValue(undefined);
+      await mgr.send({ payload: { type: 'command', command: 'help', arguments: '' } });
+
+      expect(mockSession.send).toHaveBeenCalledWith({
+        messageId: expect.stringMatching(/^msg_/),
+        payload: { type: 'command', command: 'help', arguments: '' },
+      });
+    });
+
+    it('waits for the expanded command message instead of inserting the command text', async () => {
+      const config = createMockConfig();
+      const mgr = createSessionManager(config);
+      await mgr.switchSession(kiloId('ses-1'));
+      const onOptimisticSend = jest.fn();
+      mockSession.send.mockResolvedValue(undefined);
+
+      expect(
+        await mgr.send({
+          payload: { type: 'command', command: 'review', arguments: 'main' },
+          onOptimisticSend,
+        })
+      ).toBe(true);
+
+      expect(atomValue<StoredMessage[]>(config.store, mgr.atoms.messagesList)).toEqual([]);
+      expect(onOptimisticSend).not.toHaveBeenCalled();
+      expect(mockSession.send).toHaveBeenCalledWith({
+        messageId: expect.stringMatching(/^msg_/),
+        payload: { type: 'command', command: 'review', arguments: 'main' },
+      });
+
+      const storage = mockSession.storage!;
+      const processor = createChatProcessor(storage);
+      const messageId = mockSession.send.mock.calls[0][0].messageId;
+      if (!messageId) throw new Error('Command submission did not receive a message id');
+      processor.synthesizeQueuedUserMessage({ messageId, sessionId: 'ses-1', content: '' });
+      processor.process({
+        type: 'message.updated',
+        info: stubUserMessage({ id: 'msg_expanded', sessionID: 'ses-1' }),
+      });
+      processor.process({
+        type: 'message.part.updated',
+        part: {
+          id: 'prt_expanded',
+          messageID: 'msg_expanded',
+          sessionID: 'ses-1',
+          type: 'text',
+          text: 'Review the changes against main',
+          synthetic: true,
+        },
+      });
+
+      expect(atomValue<StoredMessage[]>(config.store, mgr.atoms.messagesList)).toEqual([
+        expect.objectContaining({
+          info: expect.objectContaining({ id: 'msg_expanded' }),
+          parts: [expect.objectContaining({ text: 'Review the changes against main' })],
+        }),
+      ]);
+    });
+
+    it('restores a command when its transport send fails', async () => {
+      const config = createMockConfig();
+      const mgr = createSessionManager(config);
+      await mgr.switchSession(kiloId('ses-1'));
+      mockSession.send.mockRejectedValue(new Error('network down'));
+
+      expect(
+        await mgr.send({ payload: { type: 'command', command: 'review', arguments: 'main' } })
+      ).toBe(false);
+
+      expect(atomValue<StoredMessage[]>(config.store, mgr.atoms.messagesList)).toEqual([]);
+      expect(atomValue<string | null>(config.store, mgr.atoms.failedPrompt)).toBe('/review main');
+    });
+
+    it('withdraws an ambiguous command draft when the queue confirms its submission', async () => {
+      const persistPendingSendConfirmation = jest.fn();
+      const clearPendingSendConfirmation = jest.fn();
+      const config = createMockConfig({
+        persistPendingSendConfirmation,
+        clearPendingSendConfirmation,
+      });
+      const mgr = createSessionManager(config);
+      await mgr.switchSession(kiloId('ses-1'));
+      mockSession.send.mockRejectedValue(new Error('ECONNRESET'));
+      await expect(
+        mgr.send({ payload: { type: 'command', command: 'review', arguments: 'main' } })
+      ).resolves.toBe(false);
+      const messageId = mockSession.send.mock.calls[0][0].messageId;
+      if (!messageId || !mockSession.storage)
+        throw new Error('Expected command submission and storage');
+      expect(persistPendingSendConfirmation).toHaveBeenCalledWith(
+        kiloId('ses-1'),
+        messageId,
+        '/review main'
+      );
+      createChatProcessor(mockSession.storage).synthesizeQueuedUserMessage({
+        messageId,
+        sessionId: 'ses-1',
+        content: '/review main',
+      });
+      expect(atomValue<string | null>(config.store, mgr.atoms.failedPrompt)).toBeNull();
+      expect(atomValue(config.store, mgr.atoms.deliveredFailedPrompt)).toEqual({
+        messageId,
+        text: '/review main',
+        sequence: 1,
+      });
+      expect(clearPendingSendConfirmation).toHaveBeenCalledWith(kiloId('ses-1'), messageId);
+    });
+
+    it('keeps a refused command draft across session switches without pending confirmation', async () => {
+      const persistPendingSendConfirmation = jest.fn();
+      const config = createMockConfig({ persistPendingSendConfirmation });
+      const mgr = createSessionManager(config);
+      await mgr.switchSession(kiloId('ses-1'));
+      mockSession.send.mockRejectedValueOnce(
+        Object.assign(new Error('Insufficient credits'), {
+          data: { code: 'PAYMENT_REQUIRED', httpStatus: 402 },
+        })
+      );
+      await expect(
+        mgr.send({ payload: { type: 'command', command: 'review', arguments: 'main' } })
+      ).resolves.toBe(false);
+      expect(persistPendingSendConfirmation).not.toHaveBeenCalled();
+      await mgr.switchSession(kiloId('ses-2'));
+      await mgr.switchSession(kiloId('ses-1'));
+      expect(atomValue<string | null>(config.store, mgr.atoms.failedPrompt)).toBe('/review main');
+    });
+
+    it.each(['queued', 'sent', 'completed'] as const)(
+      'keeps a command acknowledged as %s before its transport rejects out of the composer',
+      async delivery => {
+        const config = createMockConfig();
+        const mgr = createSessionManager(config);
+        await mgr.switchSession(kiloId('ses-1'));
+        let rejectSend: (error: Error) => void = () => {
+          throw new Error('Send did not start');
+        };
+        mockSession.send.mockImplementation(
+          () =>
+            new Promise((_resolve, reject) => {
+              rejectSend = reject;
+            })
+        );
+        const sending = mgr.send({
+          payload: { type: 'command', command: 'review', arguments: 'main' },
+        });
+        const messageId = mockSession.send.mock.calls[0][0].messageId;
+        const storage = mockSession.storage;
+        if (!messageId || !storage) throw new Error('Expected command submission and storage');
+        createChatProcessor(storage).synthesizeQueuedUserMessage({
+          messageId,
+          sessionId: 'ses-1',
+          content: '/review main',
+        });
+        mockSessionCallbacks.onEvent?.({
+          type: 'cloud.message.queued',
+          messageId,
+          content: '/review main',
+        });
+        if (delivery !== 'queued') {
+          storage.deleteMessage(messageId);
+          mockSessionCallbacks.onEvent?.({
+            type: 'cloud.message.sent',
+            messageId,
+            turnType: 'command',
+          });
+        }
+        if (delivery === 'completed')
+          mockSessionCallbacks.onEvent?.({ type: 'cloud.message.completed', messageId });
+        rejectSend(new Error('ECONNRESET'));
+        await expect(sending).resolves.toBe(true);
+        expect(atomValue<string | null>(config.store, mgr.atoms.failedPrompt)).toBeNull();
+        expect(storage.getMessageInfo(messageId) !== undefined).toBe(delivery === 'queued');
+        await mgr.switchSession(kiloId('ses-2'));
+        await mgr.switchSession(kiloId('ses-1'));
+        expect(atomValue<string | null>(config.store, mgr.atoms.failedPrompt)).toBeNull();
+      }
+    );
+
+    it.each([false, true])(
+      'retires a command draft from a rowless accepted receipt after reopening=%s',
+      async reopen => {
+        const config = createMockConfig();
+        const mgr = createSessionManager(config);
+        await mgr.switchSession(kiloId('ses-1'));
+        mockSession.send.mockRejectedValueOnce(new Error('ECONNRESET'));
+        await expect(
+          mgr.send({ payload: { type: 'command', command: 'review', arguments: 'main' } })
+        ).resolves.toBe(false);
+        const messageId = mockSession.send.mock.calls[0][0].messageId;
+        if (!messageId) throw new Error('Expected command submission');
+        if (reopen) {
+          await mgr.switchSession(kiloId('ses-2'));
+          await mgr.switchSession(kiloId('ses-1'));
+        }
+        expect(atomValue<StoredMessage[]>(config.store, mgr.atoms.messagesList)).toEqual([]);
+        mockSessionCallbacks.onEvent?.({
+          type: 'cloud.message.sent',
+          messageId,
+          turnType: 'command',
+        });
+        expect(atomValue<string | null>(config.store, mgr.atoms.failedPrompt)).toBeNull();
+        expect(atomValue(config.store, mgr.atoms.deliveredFailedPrompt)).toMatchObject({
+          messageId,
+          text: '/review main',
+        });
+      }
+    );
+
+    it.each([
+      { type: 'cloud.message.completed' },
+      { type: 'cloud.message.failed', accepted: true },
+      { type: 'cloud.message.failed', delivery: 'sent' },
+    ] as const)(
+      'retires a rowless command draft after reopening from $type $accepted $delivery',
+      async receipt => {
+        const clearPendingSendConfirmation = jest.fn();
+        const config = createMockConfig({ clearPendingSendConfirmation });
+        const mgr = createSessionManager(config);
+        await mgr.switchSession(kiloId('ses-1'));
+        mockSession.send.mockRejectedValueOnce(new Error('ECONNRESET'));
+        await expect(
+          mgr.send({ payload: { type: 'command', command: 'review', arguments: 'main' } })
+        ).resolves.toBe(false);
+        const messageId = mockSession.send.mock.calls[0][0].messageId;
+        if (!messageId) throw new Error('Expected command submission');
+        await mgr.switchSession(kiloId('ses-2'));
+        await mgr.switchSession(kiloId('ses-1'));
+        expect(atomValue<string | null>(config.store, mgr.atoms.failedPrompt)).toBe('/review main');
+        mockSessionCallbacks.onEvent?.({ type: 'cloud.message.queued', messageId, content: '' });
+        mockSessionCallbacks.onEvent?.(
+          receipt.type === 'cloud.message.completed'
+            ? { ...receipt, messageId }
+            : { ...receipt, messageId, error: 'Runtime failed', reason: 'execution' }
+        );
+        expect(atomValue<StoredMessage[]>(config.store, mgr.atoms.messagesList)).toEqual([]);
+        expect(atomValue<string | null>(config.store, mgr.atoms.failedPrompt)).toBeNull();
+        expect(clearPendingSendConfirmation).toHaveBeenCalledWith(kiloId('ses-1'), messageId);
+        expect(atomValue(config.store, mgr.atoms.deliveredFailedPrompt)).toMatchObject({
+          messageId,
+          text: '/review main',
+        });
+        await mgr.switchSession(kiloId('ses-2'));
+        await mgr.switchSession(kiloId('ses-1'));
+        expect(atomValue<string | null>(config.store, mgr.atoms.failedPrompt)).toBeNull();
+      }
+    );
+
+    it.each([
+      {},
+      { accepted: false, delivery: 'queued' },
+      { accepted: false, delivery: 'sent' },
+    ] as const)('retains an unconfirmed command draft for failure %j', async failure => {
+      const clearPendingSendConfirmation = jest.fn();
+      const config = createMockConfig({ clearPendingSendConfirmation });
+      const mgr = createSessionManager(config);
+      await mgr.switchSession(kiloId('ses-1'));
+      mockSession.send.mockRejectedValueOnce(new Error('ECONNRESET'));
+      await mgr.send({ payload: { type: 'command', command: 'review', arguments: 'main' } });
+      const messageId = mockSession.send.mock.calls[0][0].messageId;
+      if (!messageId) throw new Error('Expected command submission');
+      mockSessionCallbacks.onEvent?.({
+        type: 'cloud.message.failed',
+        messageId,
+        error: 'Preparation failed',
+        reason: 'execution',
+        ...failure,
+      });
+      expect(atomValue<string | null>(config.store, mgr.atoms.failedPrompt)).toBe('/review main');
+      expect(clearPendingSendConfirmation).not.toHaveBeenCalled();
+    });
+
+    it.each(['sent', 'completed', 'failed'] as const)(
+      'settles a persisted command confirmation loaded after its %s receipt',
+      async status => {
+        const pendingRead = deferred<readonly { messageId: string; text: string }[]>();
+        const clearPendingSendConfirmation = jest.fn();
+        const config = createMockConfig({
+          readPendingSendConfirmations: () => pendingRead.promise,
+          clearPendingSendConfirmation,
+        });
+        const mgr = createSessionManager(config);
+        await mgr.switchSession(kiloId('ses-1'));
+        const messageId = 'msg_command';
+        const receipt: NormalizedEvent =
+          status === 'sent'
+            ? { type: 'cloud.message.sent', messageId, turnType: 'command' }
+            : status === 'completed'
+              ? { type: 'cloud.message.completed', messageId }
+              : {
+                  type: 'cloud.message.failed',
+                  messageId,
+                  accepted: true,
+                  error: 'Runtime failed',
+                  reason: 'execution',
+                };
+        mockSessionCallbacks.onEvent?.(receipt);
+        pendingRead.resolve([{ messageId, text: '/review main' }]);
+        await pendingRead.promise;
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(clearPendingSendConfirmation).toHaveBeenCalledWith(kiloId('ses-1'), messageId);
+        expect(atomValue(config.store, mgr.atoms.deliveredFailedPrompt)).toMatchObject({
+          messageId,
+          text: '/review main',
+        });
+      }
+    );
+
     it('inserts one optimistic row before cloud.message.queued arrives', async () => {
       const config = createMockConfig();
       const mgr = createSessionManager(config);
@@ -3130,8 +3817,323 @@ describe('createSessionManager', () => {
       expect(atomValue<StoredMessage[]>(config.store, mgr.atoms.messagesList)).toHaveLength(1);
 
       rejectSend!(new Error('ECONNREFUSED'));
-      await sendPromise;
+      // Nothing was delivered, so the send reports failure and the caller may
+      // keep the prompt as its draft for another attempt.
+      await expect(sendPromise).resolves.toBe(false);
       expect(atomValue<StoredMessage[]>(config.store, mgr.atoms.messagesList)).toHaveLength(0);
+      expect(atomValue<string | null>(config.store, mgr.atoms.failedPrompt)).toBe('Hello');
+      expect(atomValue(config.store, mgr.atoms.deliveredFailedPrompt)).toBeNull();
+    });
+
+    it('withdraws the restored prompt once the server confirms the failed send', async () => {
+      const config = createMockConfig();
+      const mgr = createSessionManager(config);
+      await mgr.switchSession(kiloId('ses-1'));
+      const storage = mockSession.storage;
+      if (!storage) throw new Error('expected session storage');
+
+      let rejectSend: (error: Error) => void;
+      mockSession.send.mockImplementation(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectSend = reject;
+          })
+      );
+      const sendPromise = mgr.send({
+        payload: { type: 'prompt', prompt: 'Delivered late', mode: 'code' },
+      });
+      const [messageId] = storage.getMessageIds();
+      expect(messageId).toBeDefined();
+
+      // The response was lost while the server accepted the message: the row is
+      // withdrawn and the caller is told to keep the text.
+      rejectSend!(new Error('ECONNRESET'));
+      await expect(sendPromise).resolves.toBe(false);
+      expect(atomValue<string | null>(config.store, mgr.atoms.failedPrompt)).toBe('Delivered late');
+      expect(atomValue(config.store, mgr.atoms.deliveredFailedPrompt)).toBeNull();
+
+      // The confirmed record arrives with the next page: the transcript owns the
+      // text now, so the restored draft must go with it. The server keeps the
+      // client id, and the row is the client's own synthetic placeholder that the
+      // server echoed — the client deleted its row when the send failed.
+      storage.upsertMessage(
+        stubUserMessage({
+          id: messageId!,
+          sessionID: kiloId('ses-1'),
+          time: { created: 2 },
+          agent: 'test-agent',
+          model: { providerID: 'test-provider', modelID: 'test-model' },
+          synthetic: true,
+        })
+      );
+
+      expect(atomValue<string | null>(config.store, mgr.atoms.failedPrompt)).toBeNull();
+      expect(atomValue(config.store, mgr.atoms.deliveredFailedPrompt)).toEqual({
+        messageId,
+        text: 'Delivered late',
+        sequence: 1,
+      });
+      // The delivered prompt is a send, not a draft: returning offers nothing.
+      await mgr.switchSession(kiloId('ses-2'));
+      await mgr.switchSession(kiloId('ses-1'));
+      expect(atomValue<string | null>(config.store, mgr.atoms.failedPrompt)).toBeNull();
+    });
+
+    it('keeps the restored prompt while no row carries its message id', async () => {
+      const config = createMockConfig();
+      const mgr = createSessionManager(config);
+      await mgr.switchSession(kiloId('ses-1'));
+      const storage = mockSession.storage;
+      if (!storage) throw new Error('expected session storage');
+
+      let rejectSend: (error: Error) => void;
+      mockSession.send.mockImplementation(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectSend = reject;
+          })
+      );
+      const sendPromise = mgr.send({
+        payload: { type: 'prompt', prompt: 'Never delivered', mode: 'code' },
+      });
+      rejectSend!(new Error('ECONNREFUSED'));
+      await expect(sendPromise).resolves.toBe(false);
+
+      // A confirmed row under another id is some other message: it says nothing
+      // about this prompt, so the draft stays where the caller put it.
+      storage.upsertMessage(
+        stubUserMessage({
+          id: 'msg-someone-else',
+          sessionID: kiloId('ses-1'),
+          time: { created: 2 },
+          agent: 'test-agent',
+          model: { providerID: 'test-provider', modelID: 'test-model' },
+        })
+      );
+
+      expect(atomValue<string | null>(config.store, mgr.atoms.failedPrompt)).toBe(
+        'Never delivered'
+      );
+      expect(atomValue(config.store, mgr.atoms.deliveredFailedPrompt)).toBeNull();
+    });
+
+    it('settles a failed send whose confirmation arrives on a later open', async () => {
+      const persisted: { messageId: string; text: string }[] = [];
+      const config = createMockConfig({
+        readPendingSendConfirmations: async () => [...persisted],
+        persistPendingSendConfirmation: (_id, messageId, text) => {
+          persisted.push({ messageId, text });
+        },
+        clearPendingSendConfirmation: (_id, messageId) => {
+          persisted.splice(
+            persisted.findIndex(entry => entry.messageId === messageId),
+            1
+          );
+        },
+      });
+      const mgr = createSessionManager(config);
+      await mgr.switchSession(kiloId('ses-1'));
+
+      let rejectSend: (error: Error) => void;
+      mockSession.send.mockImplementation(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectSend = reject;
+          })
+      );
+      const sendPromise = mgr.send({
+        payload: { type: 'prompt', prompt: 'Lost response', mode: 'code' },
+      });
+      const storage = mockSession.storage;
+      if (!storage) throw new Error('expected session storage');
+      const [messageId] = storage.getMessageIds();
+      rejectSend!(new Error('ECONNRESET'));
+      await expect(sendPromise).resolves.toBe(false);
+      expect(persisted).toEqual([{ messageId, text: 'Lost response' }]);
+
+      // The route that sent it is gone; a fresh manager opens the session and
+      // its page carries the row the server had accepted.
+      const persisted0 = persisted[0]!.messageId;
+      mgr.destroy();
+      const reopenedStore = createStore();
+      const reopened = createSessionManager({
+        ...config,
+        store: reopenedStore,
+        fetchSnapshotPage: async () =>
+          makePage({
+            messages: [makePageMessage(persisted[0]!.messageId, kiloId('ses-1'), 'Lost response')],
+          }),
+      });
+      await reopened.switchSession(kiloId('ses-1'));
+
+      // The transcript owns the delivered message, so the restore is withdrawn.
+      await new Promise(resolve => setImmediate(resolve));
+      expect(atomValue(reopenedStore, reopened.atoms.deliveredFailedPrompt)).toMatchObject({
+        messageId: persisted0,
+        text: 'Lost response',
+      });
+      expect(persisted).toEqual([]);
+      reopened.destroy();
+    });
+
+    it("keeps another failure's cause when a different message settles", async () => {
+      const config = createMockConfig();
+      const mgr = createSessionManager(config);
+      await mgr.switchSession(kiloId('ses-1'));
+      const storage = mockSession.storage;
+      if (!storage) throw new Error('expected session storage');
+
+      // m1 fails with an unknown outcome, so it stays pending.
+      let rejectFirst: (error: Error) => void;
+      mockSession.send.mockImplementationOnce(
+        () =>
+          new Promise((_resolve, reject) => {
+            rejectFirst = reject;
+          })
+      );
+      const first = mgr.send({ payload: { type: 'prompt', prompt: 'First', mode: 'code' } });
+      const firstId = storage.getMessageIds()[0]!;
+      rejectFirst!(new Error('ECONNRESET'));
+      await expect(first).resolves.toBe(false);
+
+      // m2 is refused for credits, and that refusal is the session's live cause.
+      mockSession.send.mockRejectedValueOnce(
+        Object.assign(new Error('Insufficient credits'), {
+          data: { code: 'PAYMENT_REQUIRED', httpStatus: 402 },
+        })
+      );
+      await expect(
+        mgr.send({ payload: { type: 'prompt', prompt: 'Second', mode: 'code' } })
+      ).resolves.toBe(false);
+      expect(atomValue<string | null>(config.store, mgr.atoms.failedPrompt)).toBe('Second');
+
+      // m1's row arrives later: it says nothing about m2's cause, which stays.
+      storage.upsertMessage(
+        stubUserMessage({
+          id: firstId,
+          sessionID: kiloId('ses-1'),
+          time: { created: 2 },
+          agent: 'test-agent',
+          model: { providerID: 'test-provider', modelID: 'test-model' },
+        })
+      );
+
+      expect(atomValue(config.store, mgr.atoms.deliveredFailedPrompt)).toMatchObject({
+        messageId: firstId,
+        text: 'First',
+      });
+      expect(atomValue<string | null>(config.store, mgr.atoms.failedPrompt)).toBe('Second');
+    });
+
+    it('keeps the pending record bounded across sessions with no durable hook', async () => {
+      // The web manager runs without a durable read, so this map is the only
+      // memory of a failed send. Confirm the cap on real outcomes: the oldest
+      // session was evicted, the newest survived.
+      const config = createMockConfig();
+      const mgr = createSessionManager(config);
+      const sentIds: string[] = [];
+
+      for (let index = 0; index < PENDING_CONFIRMS_CAP + 1; index += 1) {
+        await mgr.switchSession(kiloId(`ses-pending-${index}`));
+        mockSession.send.mockRejectedValueOnce(new Error('ECONNRESET'));
+        const sendFor = mgr.send({
+          payload: { type: 'prompt', prompt: `Prompt ${index}`, mode: 'code' },
+        });
+        const pendingId = mockSession.storage?.getMessageIds().at(-1);
+        sentIds.push(pendingId ?? '');
+        await expect(sendFor).resolves.toBe(false);
+      }
+
+      // The oldest session's row: its record was evicted, so settling is
+      // silent.
+      await mgr.switchSession(kiloId('ses-pending-0'));
+      mockSession.storage?.upsertMessage(
+        stubUserMessage({
+          id: sentIds[0]!,
+          sessionID: kiloId('ses-pending-0'),
+          time: { created: 3 },
+          agent: 'test-agent',
+          model: { providerID: 'test-provider', modelID: 'test-model' },
+        })
+      );
+      expect(atomValue(config.store, mgr.atoms.deliveredFailedPrompt)).toBeNull();
+
+      // The newest session survived the cap: its row settles and publishes.
+      await mgr.switchSession(kiloId(`ses-pending-${PENDING_CONFIRMS_CAP}`));
+      mockSession.storage?.upsertMessage(
+        stubUserMessage({
+          id: sentIds.at(-1)!,
+          sessionID: kiloId(`ses-pending-${PENDING_CONFIRMS_CAP}`),
+          time: { created: 4 },
+          agent: 'test-agent',
+          model: { providerID: 'test-provider', modelID: 'test-model' },
+        })
+      );
+      expect(atomValue(config.store, mgr.atoms.deliveredFailedPrompt)).toMatchObject({
+        messageId: sentIds.at(-1),
+      });
+    });
+
+    it('records no pending confirmation when the server answered with a status', async () => {
+      const persistPendingSendConfirmation = jest.fn();
+      const config = createMockConfig({ persistPendingSendConfirmation });
+      const mgr = createSessionManager(config);
+      await mgr.switchSession(kiloId('ses-1'));
+
+      mockSession.send.mockRejectedValueOnce(
+        Object.assign(new Error('Rate limited'), {
+          data: { code: 'TOO_MANY_REQUESTS', httpStatus: 429 },
+        })
+      );
+      await expect(
+        mgr.send({ payload: { type: 'prompt', prompt: 'Busy', mode: 'code' } })
+      ).resolves.toBe(false);
+
+      expect(persistPendingSendConfirmation).not.toHaveBeenCalled();
+    });
+
+    it('keeps the server reason on the error indicator for an unmapped code', async () => {
+      const config = createMockConfig();
+      const mgr = createSessionManager(config);
+      await mgr.switchSession(kiloId('ses-1'));
+
+      mockSession.send.mockRejectedValueOnce(
+        Object.assign(new Error('Sandbox eviction in progress'), {
+          data: { code: 'SANDBOX_EVICTED', httpStatus: 500 },
+        })
+      );
+      await expect(
+        mgr.send({ payload: { type: 'prompt', prompt: 'Still there?', mode: 'code' } })
+      ).resolves.toBe(false);
+
+      expect(config.store.get(mgr.atoms.statusIndicator)).toEqual(
+        expect.objectContaining({
+          type: 'error',
+          message: 'Something went wrong. Please retry in a moment.',
+          code: 'generic-error',
+          detail: 'Sandbox eviction in progress',
+        })
+      );
+    });
+
+    it('records no pending confirmation for a refusal the server answered', async () => {
+      const persistPendingSendConfirmation = jest.fn();
+      const config = createMockConfig({ persistPendingSendConfirmation });
+      const mgr = createSessionManager(config);
+      await mgr.switchSession(kiloId('ses-1'));
+
+      mockSession.send.mockRejectedValueOnce(
+        Object.assign(new Error('Insufficient credits'), {
+          data: { code: 'PAYMENT_REQUIRED', httpStatus: 402 },
+        })
+      );
+      await expect(
+        mgr.send({ payload: { type: 'prompt', prompt: 'No balance', mode: 'code' } })
+      ).resolves.toBe(false);
+
+      // A refusal never produced a message, so no confirmation can arrive.
+      expect(persistPendingSendConfirmation).not.toHaveBeenCalled();
+      expect(atomValue<string | null>(config.store, mgr.atoms.failedPrompt)).toBe('No balance');
     });
 
     it('removes the optimistic row from the storage that sent it when a switch lands mid-send', async () => {
@@ -3296,7 +4298,10 @@ describe('createSessionManager', () => {
       );
 
       rejectSend!(new Error('ECONNRESET'));
-      await expect(sendPromise).resolves.toBe(false);
+      // The server accepted the prompt, so the send succeeded even though the
+      // response was lost: the caller keeps its composer empty rather than
+      // putting the same text back beside the confirmed row.
+      await expect(sendPromise).resolves.toBe(true);
 
       // Server history stays in the transcript, and a delivered prompt is not
       // also offered as a draft to send twice.
@@ -3358,7 +4363,9 @@ describe('createSessionManager', () => {
       expect(cached.get('ses-1')?.messages.map(message => message.info.id)).toContain(messageId);
 
       rejectSend!(new Error('ECONNRESET'));
-      await expect(sendPromise).resolves.toBe(false);
+      // The server accepted the prompt, so this is a sent message, not a draft:
+      // the caller must not offer it for a second send.
+      await expect(sendPromise).resolves.toBe(true);
 
       // The delivered prompt consumes the draft: returning offers nothing to resend.
       await mgr.switchSession(kiloId('ses-1'));
@@ -3401,6 +4408,81 @@ describe('createSessionManager', () => {
 
       await mgr.switchSession(kiloId('ses-2'));
       expect(atomValue(config.store, mgr.atoms.cloudAgentModelOverride)).toBeNull();
+    });
+
+    it('lets a runtime agent pin beat the explicit cloud override and payload on send', async () => {
+      const config = createMockConfig({
+        fetchSession: jest.fn().mockResolvedValue({
+          ...defaultFetchedSession,
+          runtimeAgents: [
+            { slug: 'locked-bot', name: 'Locked Bot', model: 'openai/gpt-5', variant: 'high' },
+            { slug: 'plain-bot', name: 'Plain Bot', model: 'anthropic/claude-sonnet-4' },
+          ],
+        }),
+      });
+      const mgr = createSessionManager(config);
+
+      await mgr.switchSession(kiloId('ses-1'));
+      mockSession.send.mockResolvedValue(undefined);
+      const override = { model: 'override/model', variant: 'low' };
+      mgr.setCloudAgentModelOverride(override);
+
+      await mgr.send({
+        payload: {
+          type: 'prompt',
+          prompt: 'pinned send',
+          mode: 'locked-bot',
+          model: 'payload/model',
+          variant: 'payload-variant',
+        },
+      });
+
+      expect(mockSession.send).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          payload: {
+            type: 'prompt',
+            prompt: 'pinned send',
+            mode: 'locked-bot',
+            model: { providerID: 'kilo', modelID: 'openai/gpt-5' },
+            variant: 'high',
+          },
+        })
+      );
+      // The pin must not consume the user's override: leaving the agent restores it.
+      expect(atomValue(config.store, mgr.atoms.cloudAgentModelOverride)).toEqual(override);
+
+      await mgr.send({
+        payload: {
+          type: 'prompt',
+          prompt: 'pinned without variant',
+          mode: 'plain-bot',
+          model: 'payload/model',
+          variant: 'payload-variant',
+        },
+      });
+      const noVariantPayload = mockSession.send.mock.calls.at(-1)?.[0].payload;
+      expect(noVariantPayload).toEqual({
+        type: 'prompt',
+        prompt: 'pinned without variant',
+        mode: 'plain-bot',
+        model: { providerID: 'kilo', modelID: 'anthropic/claude-sonnet-4' },
+      });
+      expect(atomValue(config.store, mgr.atoms.cloudAgentModelOverride)).toEqual(override);
+
+      await mgr.send({
+        payload: { type: 'prompt', prompt: 'left the pin', mode: 'code' },
+      });
+      expect(mockSession.send).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          payload: {
+            type: 'prompt',
+            prompt: 'left the pin',
+            mode: 'code',
+            model: { providerID: 'kilo', modelID: 'override/model' },
+            variant: 'low',
+          },
+        })
+      );
     });
 
     it('sends only the explicit remote override and omits stale session model fields after clear', async () => {
@@ -3460,6 +4542,20 @@ describe('createSessionManager', () => {
           mode: 'code',
         },
       });
+    });
+
+    it('keeps remote command reconciliation unchanged', async () => {
+      const config = createMockConfig();
+      const mgr = createSessionManager(config);
+      await mgr.switchSession(kiloId('ses-1'));
+      mockSessionCallbacks.onResolved?.({ type: 'remote', kiloSessionId: kiloId('ses-1') });
+      mockSession.send.mockResolvedValue(undefined);
+
+      await mgr.send({ payload: { type: 'command', command: 'review', arguments: 'main' } });
+
+      expect(atomValue<StoredMessage[]>(config.store, mgr.atoms.messagesList)).toEqual([
+        expect.objectContaining({ parts: [expect.objectContaining({ text: '/review main' })] }),
+      ]);
     });
 
     it('persists one optimistic row for remote sessions', async () => {
@@ -3673,6 +4769,31 @@ describe('createSessionManager', () => {
       await mgr.send({ payload: { type: 'command', command: 'help', arguments: '' } });
       expect(atomValue(config.store, mgr.atoms.billingFailure)).toEqual(billingFailure);
       expect(atomValue(config.store, mgr.atoms.failedPrompt)).toBe('/help');
+    });
+
+    it('shows streamed billing failure details and clears them when a new message starts', async () => {
+      const config = createMockConfig();
+      const mgr = createSessionManager(config);
+      await mgr.switchSession(kiloId('ses-1'));
+      const billingFailure = {
+        code: 'INSUFFICIENT_CREDITS' as const,
+        payer: { type: 'org' as const, id: 'org-1' },
+        retryable: true,
+        remainingMicrodollars: 4_000_000,
+        minimumRequiredMicrodollars: 5_000_000,
+      };
+      mockSessionCallbacks.onEvent?.({
+        type: 'cloud.message.failed',
+        messageId: 'm1',
+        reason: 'execution',
+        error: 'Sandbox billing requires additional credits',
+        accepted: true,
+        billingFailure,
+      });
+      expect(atomValue(config.store, mgr.atoms.billingFailure)).toEqual(billingFailure);
+      mockSessionCallbacks.onEvent?.({ type: 'cloud.message.queued', messageId: 'm2' });
+      expect(atomValue(config.store, mgr.atoms.billingFailure)).toBeNull();
+      mgr.destroy();
     });
 
     it('clears structured billing state for a normal failure and on reset', async () => {
@@ -4153,6 +5274,51 @@ describe('createSessionManager', () => {
   });
 
   describe('message filtering', () => {
+    it('tracks child lifecycle status independently from root activity and clears it on switch', async () => {
+      const config = createMockConfig();
+      const mgr = createSessionManager(config);
+      await mgr.switchSession(kiloId('ses-root'));
+      const childStatus = () => config.store.get(mgr.atoms.childSessionStatus)('ses-child');
+      const rootStatus = () => config.store.get(mgr.atoms.childSessionStatus)('ses-root');
+      expect(childStatus()).toBeUndefined();
+      mockSessionCallbacks.onEvent?.({
+        type: 'session.status',
+        sessionId: 'ses-child',
+        status: { type: 'busy' },
+      });
+      expect(childStatus()).toEqual({ type: 'busy' });
+      expect(config.store.get(mgr.atoms.isStreaming)).toBe(false);
+      mockSessionCallbacks.onEvent?.({
+        type: 'session.status',
+        sessionId: 'ses-root',
+        status: { type: 'idle' },
+      });
+      expect(rootStatus()).toBeUndefined();
+      expect(childStatus()).toEqual({ type: 'busy' });
+      mockSessionCallbacks.onEvent?.({
+        type: 'session.status',
+        sessionId: 'ses-child',
+        status: { type: 'idle' },
+      });
+      expect(childStatus()).toEqual({ type: 'idle' });
+      await mgr.switchSession(kiloId('ses-other'));
+      expect(childStatus()).toBeUndefined();
+    });
+
+    it('clears a stale child error when that child starts again', async () => {
+      const config = createMockConfig();
+      const mgr = createSessionManager(config);
+      await mgr.switchSession(kiloId('ses-root'));
+      mockSessionCallbacks.onChildSessionError?.('ses-child', 'Synthetic failure');
+      expect(config.store.get(mgr.atoms.childSessionError)('ses-child')).toBe('Synthetic failure');
+      mockSessionCallbacks.onEvent?.({
+        type: 'session.status',
+        sessionId: 'ses-child',
+        status: { type: 'busy' },
+      });
+      expect(config.store.get(mgr.atoms.childSessionError)('ses-child')).toBeNull();
+    });
+
     it('main chat excludes child messages even if child session.created never arrived', async () => {
       const config = createMockConfig();
       const mgr = createSessionManager(config);
@@ -5339,6 +6505,11 @@ describe('createSessionManager', () => {
         { info: firstMessage.info, parts: [firstPart] },
         { info: secondMessage.info, parts: [secondPart] },
       ]);
+      // Both child pages seed the live part positions.
+      expect(mockSession.observeProjected.mock.calls).toEqual([
+        [[{ info: firstMessage.info, parts: [firstPart] }]],
+        [[{ info: secondMessage.info, parts: [secondPart] }]],
+      ]);
       const state = atomValue<
         (childSessionId: string) => {
           status: string;
@@ -5929,6 +7100,74 @@ describe('createSessionManager', () => {
       expect(sc?.mode).toBe('debug');
       expect(sc?.variant).toBe('max');
     });
+
+    it('keeps the session model over older replay while restoring the assistant mode', async () => {
+      const config = createMockConfig({
+        fetchSession: jest.fn().mockResolvedValue({
+          ...defaultFetchedSession,
+          model: 'openai/gpt-5',
+          mode: 'code',
+          variant: null,
+        }),
+      });
+      const mgr = createSessionManager(config);
+
+      await mgr.switchSession(kiloId('ses-1'));
+      mockSessionCallbacks.onSessionCreated?.({
+        id: 'ses-1',
+        model: { providerID: 'openai', id: 'gpt-5', variant: 'high' },
+      });
+      const initialConfig = config.store.get(mgr.atoms.sessionConfig);
+      expect(initialConfig).toEqual(
+        expect.objectContaining({
+          model: 'openai/gpt-5',
+          mode: 'code',
+          variant: null,
+        })
+      );
+
+      mockSessionCallbacks.onEvent?.({
+        type: 'message.updated',
+        info: createStoredAssistantMessage('msg-old', 'ses-1', {
+          providerID: 'anthropic',
+          modelID: 'claude-sonnet-4',
+          agent: 'plan',
+          variant: 'max',
+        }).info,
+      });
+
+      expect(config.store.get(mgr.atoms.sessionConfig)).toEqual({ ...initialConfig, mode: 'plan' });
+      expect(atomValue(config.store, mgr.atoms.observedModel)).toEqual({
+        model: { providerID: 'openai', modelID: 'gpt-5' },
+        variant: 'high',
+      });
+    });
+
+    it('keeps the cloud-agent model override selection through a late assistant config write', async () => {
+      const config = createMockConfig({
+        fetchSession: jest.fn().mockResolvedValue({ ...defaultFetchedSession, mode: 'plan' }),
+      });
+      const mgr = createSessionManager(config);
+
+      await mgr.switchSession(kiloId('ses-1'));
+      mockSessionCallbacks.onReplayComplete?.();
+      const initialConfig = config.store.get(mgr.atoms.sessionConfig);
+      const override = { model: 'openai/gpt-5', variant: 'high' };
+      mgr.setCloudAgentModelOverride(override);
+
+      mockSessionCallbacks.onEvent?.({
+        type: 'message.updated',
+        info: createStoredAssistantMessage('msg-live', 'ses-1', {
+          providerID: 'anthropic',
+          modelID: 'claude-sonnet-4',
+          agent: 'code',
+          variant: 'max',
+        }).info,
+      });
+
+      expect(config.store.get(mgr.atoms.sessionConfig)).toEqual({ ...initialConfig, mode: 'code' });
+      expect(atomValue(config.store, mgr.atoms.cloudAgentModelOverride)).toEqual(override);
+    });
   });
 
   describe('interrupt', () => {
@@ -6275,7 +7514,7 @@ describe('createSessionManager', () => {
       expect(atomValue<string | null>(config.store, mgr.atoms.error)).toBe('Aborted');
     });
 
-    it('does not suppress Aborted from a stale session after switchSession', async () => {
+    it('ignores Aborted from a superseded session after switchSession', async () => {
       const config = createMockConfig();
       const mgr = createSessionManager(config);
       await mgr.switchSession(kiloId('ses-1'));
@@ -6290,7 +7529,9 @@ describe('createSessionManager', () => {
 
       firstSessionOnError?.('Aborted');
 
-      expect(atomValue<string | null>(config.store, mgr.atoms.error)).toBe('Aborted');
+      // The retired open no longer owns the transcript or its error state, so
+      // its Aborted never reaches the active session's errorAtom.
+      expect(atomValue<string | null>(config.store, mgr.atoms.error)).toBeNull();
 
       await interruptPromise;
     });
@@ -6334,14 +7575,15 @@ describe('createSessionManager', () => {
       await mgr.interrupt();
 
       sessionAOnError?.('Aborted');
-      expect(atomValue<string | null>(config.store, mgr.atoms.error)).toBe('Aborted');
+      // A retired open's Aborted is dropped, so B's armed guard is untouched.
+      expect(atomValue<string | null>(config.store, mgr.atoms.error)).toBeNull();
 
-      mgr.clearError();
       mockSessionCallbacks.onError?.('Aborted');
+      // B's own guard is still armed: its Aborted is the one that is suppressed.
       expect(atomValue<string | null>(config.store, mgr.atoms.error)).toBeNull();
     });
 
-    it('clears the abort guard on destroy so late Aborted is not suppressed', async () => {
+    it('clears the abort guard on destroy so a fresh open is not suppressed', async () => {
       const config = createMockConfig();
       const mgr = createSessionManager(config);
       await mgr.switchSession(kiloId('ses-1'));
@@ -6355,10 +7597,16 @@ describe('createSessionManager', () => {
       mgr.destroy();
 
       firstSessionOnError?.('Aborted');
-
-      expect(atomValue<string | null>(config.store, mgr.atoms.error)).toBe('Aborted');
+      // The destroyed open is inert: neither its Aborted nor its interrupt
+      // guard can reach the store.
+      expect(atomValue<string | null>(config.store, mgr.atoms.error)).toBeNull();
 
       await interruptPromise;
+
+      await mgr.switchSession(kiloId('ses-2'));
+      mockSessionCallbacks.onError?.('Aborted');
+      // No leaked guard suppresses the fresh open's own Aborted.
+      expect(atomValue<string | null>(config.store, mgr.atoms.error)).toBe('Aborted');
     });
 
     it('suppresses Aborted emitted after interrupt settles so errorAtom stays clear', async () => {
@@ -7744,6 +8992,107 @@ describe('createSessionManager', () => {
       expect(mockSession.createRemoteSession).not.toHaveBeenCalled();
     });
 
+    it('rejects before traffic until the active session scope is available', async () => {
+      const config = createMockConfig();
+      const mgr = createSessionManager(config);
+
+      await mgr.switchSession(kiloId('ses-1'));
+      mockSessionCallbacks.onResolved?.({ type: 'remote', kiloSessionId: kiloId('ses-1') });
+      mockSession.createRemoteSession.mockClear();
+      // The active session's own row has not landed yet.
+      config.store.set(mgr.atoms.fetchedSessionData, {
+        ...defaultFetchedSession,
+        kiloSessionId: kiloId('ses-2'),
+        organizationId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+      });
+
+      await expect(mgr.createRemoteSession()).rejects.toThrow(
+        REMOTE_SESSION_CREATION_SCOPE_UNRESOLVED
+      );
+      expect(mockSession.createRemoteSession).not.toHaveBeenCalled();
+    });
+
+    it('rejects before traffic while the active session has no row yet', async () => {
+      const config = createMockConfig();
+      const mgr = createSessionManager(config);
+
+      await mgr.switchSession(kiloId('ses-1'));
+      mockSessionCallbacks.onResolved?.({ type: 'remote', kiloSessionId: kiloId('ses-1') });
+      mockSession.createRemoteSession.mockClear();
+      config.store.set(mgr.atoms.fetchedSessionData, null);
+
+      await expect(mgr.createRemoteSession()).rejects.toThrow(
+        REMOTE_SESSION_CREATION_SCOPE_UNRESOLVED
+      );
+      expect(mockSession.createRemoteSession).not.toHaveBeenCalled();
+    });
+
+    it('forwards a caller organization that repeats the active session row', async () => {
+      const organizationId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+      const config = createMockConfig({
+        fetchSession: jest.fn().mockResolvedValue({
+          ...defaultFetchedSession,
+          organizationId,
+        }),
+      });
+      const mgr = createSessionManager(config);
+      mockSession.createRemoteSession.mockResolvedValue(kiloId('ses_99999999999999999999999999'));
+
+      await mgr.switchSession(kiloId('ses-1'));
+      mockSessionCallbacks.onResolved?.({ type: 'remote', kiloSessionId: kiloId('ses-1') });
+
+      await mgr.createRemoteSession({ orgId: organizationId });
+
+      expect(mockSession.createRemoteSession).toHaveBeenCalledWith(
+        expect.objectContaining({ orgId: organizationId })
+      );
+    });
+
+    it('rejects before traffic when the caller organization differs from the active session row', async () => {
+      const config = createMockConfig({
+        fetchSession: jest.fn().mockResolvedValue({
+          ...defaultFetchedSession,
+          organizationId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+        }),
+      });
+      const mgr = createSessionManager(config);
+
+      await mgr.switchSession(kiloId('ses-1'));
+      mockSessionCallbacks.onResolved?.({ type: 'remote', kiloSessionId: kiloId('ses-1') });
+      mockSession.createRemoteSession.mockClear();
+
+      await expect(
+        mgr.createRemoteSession({ orgId: '11111111-2222-4333-8444-555555555555' })
+      ).rejects.toThrow(REMOTE_SESSION_ORGANIZATION_MISMATCH);
+      expect(mockSession.createRemoteSession).not.toHaveBeenCalled();
+    });
+
+    it('rejects a caller organization before traffic while the active session has no own row', async () => {
+      const orgId = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+
+      for (const row of [
+        {
+          ...defaultFetchedSession,
+          kiloSessionId: kiloId('ses-2'),
+          organizationId: orgId,
+        },
+        null,
+      ]) {
+        const config = createMockConfig();
+        const mgr = createSessionManager(config);
+
+        await mgr.switchSession(kiloId('ses-1'));
+        mockSessionCallbacks.onResolved?.({ type: 'remote', kiloSessionId: kiloId('ses-1') });
+        mockSession.createRemoteSession.mockClear();
+        config.store.set(mgr.atoms.fetchedSessionData, row);
+
+        await expect(mgr.createRemoteSession({ orgId })).rejects.toThrow(
+          REMOTE_SESSION_CREATION_SCOPE_UNRESOLVED
+        );
+        expect(mockSession.createRemoteSession).not.toHaveBeenCalled();
+      }
+    });
+
     it('rejects before traffic with a stable error when the transport lacks createSession capability', async () => {
       const config = createMockConfig();
       const mgr = createSessionManager(config);
@@ -8051,6 +9400,99 @@ describe('createSessionManager', () => {
       expect(fetchSnapshotPage).not.toHaveBeenCalled();
     });
 
+    it('rehydrates a child whose page was already ready before the clear', async () => {
+      const childMessage = createStoredMessage('msg-child-cleared', 'child-cleared', 'assistant');
+      const childPart = stubTextPart({
+        id: 'part-child-cleared',
+        sessionID: 'child-cleared',
+        messageID: childMessage.info.id,
+        text: 'Child history',
+      });
+      const fetchSnapshotPage = createPageFetchMock(async () =>
+        makePage({
+          kiloSessionId: 'child-cleared',
+          messages: [{ info: childMessage.info, parts: [childPart] }],
+        })
+      );
+      const config = createMockConfig({ fetchSnapshotPage });
+      const mgr = createSessionManager(config);
+      const childRows = () =>
+        atomValue<(childSessionId: string) => StoredMessage[]>(
+          config.store,
+          mgr.atoms.childMessages
+        );
+      const hydrationState = () =>
+        atomValue<(childSessionId: string) => { status: string }>(
+          config.store,
+          mgr.atoms.childSessionHydrationState
+        );
+
+      await mgr.switchSession(kiloId('ses-root'));
+      await mgr.hydrateChildSession(kiloId('child-cleared'));
+
+      expect(childRows()('child-cleared')).toHaveLength(1);
+      expect(hydrationState()('child-cleared')).toEqual(
+        expect.objectContaining({ status: 'ready' })
+      );
+
+      mgr.clearTranscript();
+
+      // The cleared storage holds no child rows, so the child cannot stay ready:
+      // the next open must hydrate instead of trusting a pre-clear page.
+      expect(childRows()('child-cleared')).toEqual([]);
+      expect(hydrationState()('child-cleared')).toEqual({ status: 'idle' });
+
+      fetchSnapshotPage.mockClear();
+      await mgr.hydrateChildSession(kiloId('child-cleared'));
+
+      expect(fetchSnapshotPage).toHaveBeenCalledTimes(1);
+      expect(fetchSnapshotPage).toHaveBeenCalledWith(kiloId('child-cleared'), {});
+      expect(childRows()('child-cleared')).toHaveLength(1);
+      expect(hydrationState()('child-cleared')).toEqual(
+        expect.objectContaining({ status: 'ready' })
+      );
+      mgr.destroy();
+    });
+
+    it('drops a child page that was in flight when the transcript was cleared', async () => {
+      const page = deferred<SessionSnapshotPageOutcome>();
+      const childMessage = createStoredMessage('msg-child-inflight', 'child-inflight', 'assistant');
+      const fetchSnapshotPage = createPageFetchMock(() => page.promise);
+      // The root open's own page read settles first, so the deferred promise
+      // belongs to the child hydration alone.
+      fetchSnapshotPage.mockResolvedValueOnce(makePage({ kiloSessionId: 'ses-root' }));
+      const config = createMockConfig({ fetchSnapshotPage });
+      const mgr = createSessionManager(config);
+
+      await mgr.switchSession(kiloId('ses-root'));
+      const hydration = mgr.hydrateChildSession(kiloId('child-inflight'));
+
+      mgr.clearTranscript();
+      page.resolve(
+        makePage({
+          kiloSessionId: 'child-inflight',
+          messages: [{ info: childMessage.info, parts: [] }],
+        })
+      );
+      await hydration;
+
+      // Replaying the pre-clear page would put rows back into the cleared
+      // transcript, so the stale request must land nowhere, not even an error.
+      expect(
+        atomValue<(childSessionId: string) => StoredMessage[]>(
+          config.store,
+          mgr.atoms.childMessages
+        )('child-inflight')
+      ).toEqual([]);
+      expect(
+        atomValue<(childSessionId: string) => { status: string }>(
+          config.store,
+          mgr.atoms.childSessionHydrationState
+        )('child-inflight')
+      ).toEqual({ status: 'idle' });
+      mgr.destroy();
+    });
+
     it('empties restored preparation and commit rows and the next written page has none', async () => {
       const attempt: PreparationAttempt = {
         id: 'prep-1',
@@ -8270,14 +9712,15 @@ describe('createSessionManager', () => {
       latestStorage?.upsertMessage(stubUserMessage({ id: 'msg_post_clear', sessionID: 'ses-1' }));
       mockSessionCallbacks.onReplayComplete?.();
 
-      // The successful send left its optimistic row (a `msg_<hex>…` id sorts
-      // before any `msg_p…`), plus the replayed pre- and post-clear history.
+      // The successful send left its optimistic row, stamped with the device
+      // clock, so it is the newest row and closes the transcript. The replayed
+      // pre- and post-clear rows share the stored epoch time and keep id order.
       const ids = atomValue<StoredMessage[]>(config.store, mgr.atoms.messagesList).map(
         m => m.info.id
       );
       expect(ids).toHaveLength(3);
-      expect(ids[0]).toMatch(/^msg_[0-9a-f]{12}/);
-      expect(ids.slice(1)).toEqual(['msg_post_clear', 'msg_pre_clear']);
+      expect(ids.slice(0, 2)).toEqual(['msg_post_clear', 'msg_pre_clear']);
+      expect(ids[2]).toMatch(/^msg_[0-9a-f]{12}/);
     });
 
     it('re-sets marker on a second /clear after send so reconnect purges again', async () => {
@@ -8661,6 +10104,73 @@ describe('createSessionManager', () => {
         refresh: 'idle',
         commands: [{ name: 'new', hints: [] }],
       });
+    });
+  });
+
+  describe('superseded open callbacks', () => {
+    it('drops every callback of a retired open once another session is active', async () => {
+      const config = createMockConfig();
+      const mgr = createSessionManager(config);
+      await mgr.switchSession(kiloId('ses-1'));
+      const retired = { ...mockSessionCallbacks };
+
+      await mgr.switchSession(kiloId('ses-2'));
+      if (!latestStorage) throw new Error('expected session storage');
+      latestStorage.upsertMessage(createStoredMessage('msg-ses-2', 'ses-2', 'assistant').info);
+
+      const observed = () => ({
+        messageIds: atomValue<StoredMessage[]>(config.store, mgr.atoms.messagesList).map(
+          row => row.info.id
+        ),
+        error: atomValue<string | null>(config.store, mgr.atoms.error),
+        isLoading: atomValue<boolean>(config.store, mgr.atoms.isLoading),
+        sessionType: atomValue<string | null>(config.store, mgr.atoms.sessionType),
+        observedModel: atomValue(config.store, mgr.atoms.observedModel),
+        pendingQuestions: atomValue<readonly unknown[]>(config.store, mgr.atoms.pendingQuestions),
+        pendingPermissions: atomValue<readonly unknown[]>(
+          config.store,
+          mgr.atoms.pendingPermissions
+        ),
+        activeSuggestion: atomValue(config.store, mgr.atoms.activeSuggestion),
+        childError: atomValue<(childSessionId: string) => string | null>(
+          config.store,
+          mgr.atoms.childSessionError
+        )('child-retired'),
+      });
+      const before = observed();
+      // eslint-disable-next-line no-console
+      console.log('DEBUG', JSON.stringify({ storageRows: latestStorage.getMessageIds(), before }));
+      expect(before.messageIds).toEqual(['msg-ses-2']);
+
+      retired.onSessionCreated?.({ id: 'ses-retired-root' });
+      retired.onSessionUpdated?.({
+        id: 'ses-retired-root',
+        model: { providerID: 'retired', id: 'retired-model' },
+      });
+      retired.onError?.('Connection to agent lost');
+      retired.onMessageFailed?.('msg-retired', {
+        status: 'failed',
+        error: 'retired failure',
+        reason: 'exhausted',
+      });
+      retired.onChildSessionError?.('child-retired', 'Retired child failed');
+      retired.onQuestionAsked?.('req-retired', [
+        { question: 'Retired question?', header: 'q', options: [] },
+      ]);
+      retired.onPermissionAsked?.('perm-retired', 'write', ['*.ts'], {}, []);
+      retired.onSuggestionAsked?.('sug-retired', 'Retired suggestion', []);
+      retired.onResolved?.({ type: 'read-only', kiloSessionId: kiloId('ses-1') });
+
+      // A retired root id would filter the active transcript away, and its
+      // error, model, type and pending cards would land on the wrong session.
+      expect(observed()).toEqual(before);
+
+      // The live open is still wired: the fence silences retired opens only.
+      mockSessionCallbacks.onError?.('Connection to agent lost');
+      expect(atomValue<string | null>(config.store, mgr.atoms.error)).toBe(
+        'Connection to agent lost'
+      );
+      mgr.destroy();
     });
   });
 
@@ -9137,6 +10647,47 @@ describe('createSessionManager — paginated initial snapshot + loadOlderMessage
     const reopened = config.store.get(mgr.atoms.messagesList).map(row => row.info.id);
     expect(reopened).toContain('a-reply');
     expect(reopened.indexOf('z-prompt')).toBeLessThan(reopened.indexOf('a-reply'));
+    mgr.destroy();
+  });
+
+  it('orders a stored transcript by creation time and keeps an older page above the loaded rows', async () => {
+    // A stored session whose ids descend while the clock rises. The store keeps
+    // ids in id order, so the transcript used to read newest-first.
+    const row = (id: string, text: string, created: number) => ({
+      info: stubUserMessage({
+        id,
+        sessionID: 'ses-1',
+        time: { created },
+        agent: 'build',
+        model: { providerID: 'kilo', modelID: 'anthropic/claude-sonnet-4' },
+      }),
+      parts: [stubTextPart({ id: `${id}-text`, sessionID: 'ses-1', messageID: id, text })],
+    });
+    const fetchSnapshotPage = createPageFetchMock(async (_id, options) =>
+      options.cursor
+        ? makePage({
+            messages: [row('msg_z_old', 'Older prompt', 10), row('msg_a_old', 'Older reply', 20)],
+            nextCursor: null,
+          })
+        : makePage({
+            messages: [row('msg_z_new', 'Newest prompt', 30), row('msg_a_new', 'Newest reply', 40)],
+            nextCursor: 'opaque-older',
+          })
+    );
+    const config = createMockConfig({ fetchSnapshotPage });
+    const mgr = createSessionManager(config);
+    await mgr.switchSession(kiloId('ses-1'));
+    expect(config.store.get(mgr.atoms.messagesList).map(entry => entry.info.id)).toEqual([
+      'msg_z_new',
+      'msg_a_new',
+    ]);
+    await mgr.loadOlderMessages();
+    expect(config.store.get(mgr.atoms.messagesList).map(entry => entry.info.id)).toEqual([
+      'msg_z_old',
+      'msg_a_old',
+      'msg_z_new',
+      'msg_a_new',
+    ]);
     mgr.destroy();
   });
 
@@ -9800,7 +11351,48 @@ describe('createSessionManager — paginated initial snapshot + loadOlderMessage
       expect(atomValue<StoredMessage[]>(config.store, mgr.atoms.messagesList)).toHaveLength(250);
     });
 
-    it('restores the OLDEST popped cursor when two pages drop in one pass', async () => {
+    it('keeps a contiguous recent window when only one of several older pages is trimmed', async () => {
+      const fetchSnapshotPage = createPageFetchMock(async (_id, options) => {
+        const pages: Record<string, { prefix: string; count: number; nextCursor: string | null }> =
+          {
+            start: { prefix: 'init', count: 100, nextCursor: 'cursor-A' },
+            'cursor-A': { prefix: 'olderA', count: 50, nextCursor: 'cursor-B' },
+            'cursor-B': { prefix: 'olderB', count: 50, nextCursor: 'cursor-C' },
+            'cursor-C': { prefix: 'olderC', count: 50, nextCursor: null },
+          };
+        const page = pages[options.cursor ?? 'start'];
+        if (!page) throw new Error('Unexpected history cursor');
+        return makePage({
+          kiloSessionId: 'ses-1',
+          messages: makeMessages(page.prefix, page.count),
+          nextCursor: page.nextCursor,
+        });
+      });
+      const config = createMockConfig({ fetchSnapshotPage });
+      const mgr = createSessionManager(config);
+      await mgr.switchSession(kiloId('ses-1'));
+      await mgr.loadOlderMessages();
+      await mgr.loadOlderMessages();
+      await mgr.loadOlderMessages();
+
+      mgr.trimRetainedHistory();
+
+      const retained = atomValue<StoredMessage[]>(config.store, mgr.atoms.messagesList).map(
+        message => message.info.id
+      );
+      expect(retained).toHaveLength(200);
+      expect(retained).toContain('olderA-0');
+      expect(retained).toContain('olderB-0');
+      expect(retained).not.toContain('olderC-0');
+      await mgr.loadOlderMessages();
+      expect(fetchSnapshotPage).toHaveBeenLastCalledWith(
+        kiloId('ses-1'),
+        expect.objectContaining({ cursor: 'cursor-C' })
+      );
+      expect(atomValue<StoredMessage[]>(config.store, mgr.atoms.messagesList)).toHaveLength(250);
+    });
+
+    it('restores the continuation immediately before all trimmed pages', async () => {
       const calls: Array<{ cursor?: string }> = [];
       const fetchSnapshotPage = createPageFetchMock(async (_id, options) => {
         calls.push({ ...options });
@@ -9843,14 +11435,128 @@ describe('createSessionManager — paginated initial snapshot + loadOlderMessage
 
       calls.length = 0;
       await mgr.loadOlderMessages();
-      // Re-fetch starts from the OLDEST dropped page's cursor, so the oldest
-      // page (oldA) comes back, not the newer dropped page (oldB).
       expect(calls[calls.length - 1]).toEqual({ cursor: 'cursor-A' });
       const ids = atomValue<StoredMessage[]>(config.store, mgr.atoms.messagesList).map(
         m => m.info.id
       );
       expect(ids).toContain('oldA-0');
       expect(ids).not.toContain('oldB-0');
+    });
+
+    // Loads one older page, fails the next one terminally, then trims the loaded
+    // page out of the retained window. The rewound cursor points at a page the
+    // backend already served, so the advertised load must really fetch.
+    async function trimAfterTerminalOlderPageFailure(
+      terminal: SessionSnapshotPageOutcome | null
+    ): Promise<void> {
+      const loadedPage = makePage({
+        kiloSessionId: 'ses-1',
+        messages: makeMessages('old', 100),
+        nextCursor: 'cursor-B',
+      });
+      const fetchSnapshotPage = jest.fn() as jest.MockedFunction<SessionSnapshotPageFetch>;
+      fetchSnapshotPage
+        .mockResolvedValueOnce(
+          makePage({
+            kiloSessionId: 'ses-1',
+            messages: makeMessages('init', 150),
+            nextCursor: 'cursor-A',
+          })
+        )
+        .mockResolvedValueOnce(loadedPage)
+        .mockResolvedValueOnce(terminal)
+        .mockResolvedValueOnce(loadedPage);
+
+      const config = createMockConfig({ fetchSnapshotPage });
+      const mgr = createSessionManager(config);
+
+      await mgr.switchSession(kiloId('ses-1'));
+      await mgr.loadOlderMessages();
+      await mgr.loadOlderMessages();
+
+      expect(atomValue<StoredMessage[]>(config.store, mgr.atoms.messagesList)).toHaveLength(250);
+      expect(
+        atomValue<{ kind: string } | null>(config.store, mgr.atoms.olderMessagesError)
+      ).not.toBeNull();
+      expect(atomValue<boolean>(config.store, mgr.atoms.hasOlderMessages)).toBe(false);
+
+      mgr.trimRetainedHistory();
+
+      expect(atomValue<StoredMessage[]>(config.store, mgr.atoms.messagesList)).toHaveLength(150);
+      // `hasOlderMessages` is the load control's promise: a true value must
+      // produce a real backend fetch from the restored cursor.
+      expect(atomValue<boolean>(config.store, mgr.atoms.hasOlderMessages)).toBe(true);
+
+      await mgr.loadOlderMessages();
+      expect(fetchSnapshotPage).toHaveBeenLastCalledWith('ses-1', { cursor: 'cursor-A' });
+      expect(atomValue<StoredMessage[]>(config.store, mgr.atoms.messagesList)).toHaveLength(250);
+      expect(atomValue<boolean>(config.store, mgr.atoms.hasOlderMessages)).toBe(true);
+      expect(
+        atomValue<{ kind: string } | null>(config.store, mgr.atoms.olderMessagesError)
+      ).toBeNull();
+    }
+
+    it('clears an invalid_data older-page failure when the trim rewinds to a cursor that already loaded', async () => {
+      await trimAfterTerminalOlderPageFailure({ kind: 'invalid_data' });
+    });
+
+    it('clears a too_large older-page failure when the trim rewinds to a cursor that already loaded', async () => {
+      await trimAfterTerminalOlderPageFailure({ kind: 'too_large' });
+    });
+
+    it('clears a worker-404 older-page failure when the trim rewinds to a cursor that already loaded', async () => {
+      await trimAfterTerminalOlderPageFailure(null);
+    });
+
+    it('keeps a retryable older-page error and its retry path when the trim rewinds the cursor', async () => {
+      const fetchSnapshotPage = jest.fn() as jest.MockedFunction<SessionSnapshotPageFetch>;
+      fetchSnapshotPage
+        .mockResolvedValueOnce(
+          makePage({
+            kiloSessionId: 'ses-1',
+            messages: makeMessages('init', 150),
+            nextCursor: 'cursor-A',
+          })
+        )
+        .mockResolvedValueOnce(
+          makePage({
+            kiloSessionId: 'ses-1',
+            messages: makeMessages('old', 100),
+            nextCursor: 'cursor-B',
+          })
+        )
+        .mockResolvedValueOnce({ kind: 'retryable_failure' })
+        .mockResolvedValueOnce(
+          makePage({
+            kiloSessionId: 'ses-1',
+            messages: makeMessages('old', 100),
+            nextCursor: 'cursor-B',
+          })
+        );
+
+      const config = createMockConfig({ fetchSnapshotPage });
+      const mgr = createSessionManager(config);
+
+      await mgr.switchSession(kiloId('ses-1'));
+      await mgr.loadOlderMessages();
+      await mgr.loadOlderMessages();
+      expect(
+        atomValue<{ kind: string } | null>(config.store, mgr.atoms.olderMessagesError)
+      ).toEqual({ kind: 'retryable' });
+
+      mgr.trimRetainedHistory();
+
+      expect(atomValue<StoredMessage[]>(config.store, mgr.atoms.messagesList)).toHaveLength(150);
+      // A retryable failure is retried in place, so the trim leaves its banner
+      // up instead of clearing it with a terminal latch.
+      expect(
+        atomValue<{ kind: string } | null>(config.store, mgr.atoms.olderMessagesError)
+      ).toEqual({ kind: 'retryable' });
+      expect(atomValue<boolean>(config.store, mgr.atoms.hasOlderMessages)).toBe(true);
+
+      await mgr.loadOlderMessages();
+      expect(fetchSnapshotPage).toHaveBeenLastCalledWith('ses-1', { cursor: 'cursor-A' });
+      expect(atomValue<StoredMessage[]>(config.store, mgr.atoms.messagesList)).toHaveLength(250);
     });
 
     it('does not evict a root older page when hydrated child rows push the shared store over the window', async () => {
@@ -10307,5 +12013,159 @@ describe('createSessionManager — paginated initial snapshot + loadOlderMessage
         attachmentParts,
       });
     });
+  });
+});
+
+describe('createSessionManager — spawned session open', () => {
+  const notFound = { data: { code: 'NOT_FOUND' } };
+
+  const settle = async (): Promise<void> => {
+    jest.advanceTimersByTime(10);
+    for (let tick = 0; tick < 5; tick += 1) await Promise.resolve();
+  };
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  it('keeps a just-spawned NOT_FOUND out of the terminal state and retries the open', async () => {
+    const fetchSession = jest
+      .fn()
+      .mockRejectedValueOnce(notFound)
+      .mockRejectedValueOnce(notFound)
+      .mockResolvedValue(defaultFetchedSession);
+    const config = createMockConfig({
+      fetchSession,
+      spawnedSessionOpen: { graceMs: 10_000, maxAttempts: 5, retryDelayMs: 1 },
+    });
+    const mgr = createSessionManager(config);
+    mgr.noteSpawnedSession(kiloId('ses-1'));
+
+    await mgr.switchSession(kiloId('ses-1'));
+
+    expect(atomValue(config.store, mgr.atoms.statusIndicator)).toBeNull();
+    await settle();
+    await settle();
+    expect(fetchSession.mock.calls.length).toBeGreaterThanOrEqual(3);
+    expect(
+      atomValue<{ code?: string } | null>(config.store, mgr.atoms.statusIndicator)?.code
+    ).not.toBe('child-session-not-found');
+  });
+
+  it('fails immediately when the option is absent', async () => {
+    const fetchSession = jest.fn().mockRejectedValue(notFound);
+    const config = createMockConfig({ fetchSession });
+    const mgr = createSessionManager(config);
+    mgr.noteSpawnedSession(kiloId('ses-1'));
+
+    await mgr.switchSession(kiloId('ses-1'));
+
+    expect(atomValue<{ code?: string } | null>(config.store, mgr.atoms.statusIndicator)?.code).toBe(
+      'child-session-not-found'
+    );
+    expect(fetchSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancels a pending retry when the user switches to another session', async () => {
+    const fetchSession = jest.fn((id: KiloSessionId) =>
+      id === kiloId('ses-2') ? Promise.resolve(defaultFetchedSession) : Promise.reject(notFound)
+    );
+    const config = createMockConfig({
+      fetchSession,
+      spawnedSessionOpen: { graceMs: 10_000, maxAttempts: 5, retryDelayMs: 10 },
+    });
+    const mgr = createSessionManager(config);
+    mgr.noteSpawnedSession(kiloId('ses-1'));
+
+    await mgr.switchSession(kiloId('ses-1'));
+    const callsForSpawned = (): number =>
+      fetchSession.mock.calls.filter(([id]) => id === kiloId('ses-1')).length;
+    expect(callsForSpawned()).toBe(1);
+
+    await mgr.switchSession(kiloId('ses-2'));
+    for (let attempt = 0; attempt < 3; attempt += 1) await settle();
+
+    expect(callsForSpawned()).toBe(1);
+  });
+
+  it('cancels a pending retry on dispose', async () => {
+    const fetchSession = jest.fn().mockRejectedValue(notFound);
+    const config = createMockConfig({
+      fetchSession,
+      spawnedSessionOpen: { graceMs: 10_000, maxAttempts: 5, retryDelayMs: 10 },
+    });
+    const mgr = createSessionManager(config);
+    mgr.noteSpawnedSession(kiloId('ses-1'));
+
+    await mgr.switchSession(kiloId('ses-1'));
+    expect(fetchSession).toHaveBeenCalledTimes(1);
+
+    mgr.destroy();
+    for (let attempt = 0; attempt < 3; attempt += 1) await settle();
+
+    expect(fetchSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops scheduling retries once the same session is denied terminally', async () => {
+    const fetchSession = jest.fn().mockRejectedValue(notFound);
+    const config = createMockConfig({
+      fetchSession,
+      spawnedSessionOpen: { graceMs: 10_000, maxAttempts: 1, retryDelayMs: 10 },
+    });
+    const mgr = createSessionManager(config);
+    mgr.noteSpawnedSession(kiloId('ses-1'));
+
+    await mgr.switchSession(kiloId('ses-1'));
+    for (let attempt = 0; attempt < 6; attempt += 1) await settle();
+
+    expect(fetchSession).toHaveBeenCalledTimes(2);
+    expect(atomValue<{ code?: string } | null>(config.store, mgr.atoms.statusIndicator)?.code).toBe(
+      'child-session-not-found'
+    );
+  });
+
+  it('evicts a spawned entry once its grace has passed when a new id is noted', async () => {
+    const fetchSession = jest.fn().mockRejectedValue(notFound);
+    const config = createMockConfig({
+      fetchSession,
+      spawnedSessionOpen: { graceMs: 1_000, maxAttempts: 5, retryDelayMs: 10 },
+    });
+    const mgr = createSessionManager(config);
+
+    mgr.noteSpawnedSession(kiloId('ses-stale'));
+    jest.advanceTimersByTime(5_000);
+    mgr.noteSpawnedSession(kiloId('ses-fresh'));
+
+    await mgr.switchSession(kiloId('ses-stale'));
+    expect(fetchSession.mock.calls.filter(([id]) => id === kiloId('ses-stale'))).toHaveLength(1);
+    expect(atomValue<{ code?: string } | null>(config.store, mgr.atoms.statusIndicator)?.code).toBe(
+      'child-session-not-found'
+    );
+
+    await mgr.switchSession(kiloId('ses-fresh'));
+    await settle();
+    expect(
+      fetchSession.mock.calls.filter(([id]) => id === kiloId('ses-fresh')).length
+    ).toBeGreaterThan(1);
+  });
+
+  it('gives up after maxAttempts so a session that never appears still surfaces', async () => {
+    const config = createMockConfig({
+      fetchSession: jest.fn().mockRejectedValue(notFound),
+      spawnedSessionOpen: { graceMs: 10_000, maxAttempts: 2, retryDelayMs: 1 },
+    });
+    const mgr = createSessionManager(config);
+    mgr.noteSpawnedSession(kiloId('ses-1'));
+
+    await mgr.switchSession(kiloId('ses-1'));
+    for (let attempt = 0; attempt < 6; attempt += 1) await settle();
+
+    expect(atomValue<{ code?: string } | null>(config.store, mgr.atoms.statusIndicator)?.code).toBe(
+      'child-session-not-found'
+    );
   });
 });

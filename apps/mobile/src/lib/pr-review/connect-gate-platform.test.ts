@@ -1,9 +1,11 @@
 /* eslint-disable max-lines -- one helper's whole launch contract: both platforms, the abort edges and the foreground return. */
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  FOREGROUND_DEPARTURE_DEADLINE_MS,
   launchConnectGateBrowser,
   openAuthorizationAndWaitForReturn,
+  reportLateLaunchFailure,
 } from './connect-gate-platform';
 
 const mocks = vi.hoisted(() => ({
@@ -175,6 +177,76 @@ describe('Android launch', () => {
     expect(retryHandlers.onReturn).toHaveBeenCalledOnce();
     expect(mocks.subscriptions[1]?.remove).toHaveBeenCalledOnce();
   });
+
+  // `opened` is only the browser's hand-off: Android reports it as soon as the
+  // URL leaves the app, so the app leaving the foreground is the evidence the
+  // browser reached the screen. These cases pin the deadline that bounds it.
+  describe('hand-off deadline', () => {
+    beforeEach(() => {
+      // The app starts in the foreground, so only a real departure counts.
+      mocks.appState.currentState = 'active';
+      vi.useFakeTimers();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('rejects a hand-off that never takes the app out of the foreground', async () => {
+      mocks.openBrowserAsync.mockResolvedValue({ type: 'opened' });
+
+      const wait = openAuthorizationAndWaitForReturn('https://example.com/connect');
+      const settled = Promise.allSettled([wait]);
+      await flushMicrotasks();
+      await vi.advanceTimersByTimeAsync(FOREGROUND_DEPARTURE_DEADLINE_MS);
+
+      const [outcome] = await settled;
+      expect(outcome.status).toBe('rejected');
+      expect(outcome.status === 'rejected' ? outcome.reason : undefined).toMatchObject({
+        message: 'The browser did not take the screen after the hand-off',
+      });
+      expect(mocks.subscriptions[0]?.remove).toHaveBeenCalledOnce();
+    });
+
+    it('reports that hand-off as an open failure, never as a return', async () => {
+      mocks.openBrowserAsync.mockResolvedValue({ type: 'opened' });
+      const handlers = returnHandlers();
+
+      const launch = launchConnectGateBrowser('https://example.com/connect', handlers);
+      await flushMicrotasks();
+      await vi.advanceTimersByTimeAsync(FOREGROUND_DEPARTURE_DEADLINE_MS);
+      await launch;
+
+      expect(handlers.onOpenFailure).toHaveBeenCalledOnce();
+      expect(handlers.onReturn).not.toHaveBeenCalled();
+    });
+
+    it('still ends on the foreground return once the browser took the screen', async () => {
+      mocks.openBrowserAsync.mockResolvedValue({ type: 'opened' });
+
+      const wait = openAuthorizationAndWaitForReturn('https://example.com/connect');
+      await flushMicrotasks();
+      emitAppState('background');
+      emitAppState('active');
+
+      await expect(wait).resolves.toMatchObject({ settledByLaunch: true });
+      // The departure cleared the deadline instead of leaving it running.
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('does not wait for the deadline when the app is already away', async () => {
+      mocks.appState.currentState = 'background';
+      mocks.openBrowserAsync.mockResolvedValue({ type: 'opened' });
+
+      const wait = openAuthorizationAndWaitForReturn('https://example.com/connect');
+      await flushMicrotasks();
+      emitAppState('active');
+
+      // Nothing advanced the clock: the departure was already true.
+      await expect(wait).resolves.toMatchObject({ settledByLaunch: true });
+      expect(vi.getTimerCount()).toBe(0);
+    });
+  });
 });
 
 describe.each(['ios', 'android'])('shared launch contract on %s', os => {
@@ -307,21 +379,24 @@ describe.each(['ios', 'android'])('shared launch contract on %s', os => {
     expect(mocks.subscriptions[0]?.remove).toHaveBeenCalledOnce();
   });
 
-  it('ignores a launch failure that lands after the foreground ended the wait', async () => {
+  it('reports a launch failure that lands after the foreground ended the wait', async () => {
     const pending = pendingLaunch();
     const handlers = returnHandlers();
 
     const launch = launchConnectGateBrowser('https://example.com/connect', handlers);
     emitAppState('active');
     await launch;
+    expect(handlers.onOpenFailure).not.toHaveBeenCalled();
 
-    // Settled union: a late rejection of the losing branch must not surface as
-    // a browser error or an unhandled rejection.
+    // A failure that lands after the foreground edge settled the wait still
+    // means no browser ever opened, so the user has to hear about it instead of
+    // watching an inert control.
     pending.reject(new Error('late launch failure'));
-    await Promise.resolve();
 
     expect(handlers.onReturn).toHaveBeenCalledOnce();
-    expect(handlers.onOpenFailure).not.toHaveBeenCalled();
+    await vi.waitFor(() => {
+      expect(handlers.onOpenFailure).toHaveBeenCalledOnce();
+    });
   });
 
   it('needs a real return, not an active delivery while the app never left', async () => {
@@ -421,5 +496,73 @@ describe('openAuthorizationAndWaitForReturn', () => {
     await expect(openAuthorizationAndWaitForReturn('https://example.com/connect')).rejects.toBe(
       error
     );
+  });
+});
+
+describe('reportLateLaunchFailure', () => {
+  /** A launch that stays pending until the test settles it. */
+  function openPending() {
+    const pending = Promise.withResolvers<{ type: string }>();
+    mocks.openAuthSessionAsync.mockReturnValue(pending.promise);
+    mocks.openBrowserAsync.mockReturnValue(pending.promise);
+    mocks.appState.currentState = 'active';
+    return pending;
+  }
+
+  function settleThroughForeground() {
+    emitAppState('background');
+    emitAppState('active');
+  }
+
+  it('reports a launch that failed after the foreground edge settled the wait', async () => {
+    const pending = openPending();
+    const onFailure = vi.fn<() => void>();
+
+    const waitPromise = openAuthorizationAndWaitForReturn('https://example.com/connect');
+    settleThroughForeground();
+    const wait = await waitPromise;
+    expect(wait.settledByLaunch).toBe(false);
+
+    reportLateLaunchFailure(wait, { onFailure });
+    expect(onFailure).not.toHaveBeenCalled();
+
+    pending.reject(new Error('no browser'));
+    await vi.waitFor(() => {
+      expect(onFailure).toHaveBeenCalledOnce();
+    });
+  });
+
+  it('stays silent when the browser reported its own outcome', async () => {
+    const pending = openPending();
+    const onFailure = vi.fn<() => void>();
+
+    const waitPromise = openAuthorizationAndWaitForReturn('https://example.com/connect');
+    pending.resolve({ type: 'dismiss' });
+    const wait = await waitPromise;
+    expect(wait.settledByLaunch).toBe(true);
+
+    reportLateLaunchFailure(wait, { onFailure });
+    await flushMicrotasks();
+    expect(onFailure).not.toHaveBeenCalled();
+  });
+
+  it('reports nothing after the caller aborted', async () => {
+    const pending = openPending();
+    const controller = new AbortController();
+    const onFailure = vi.fn<() => void>();
+
+    const waitPromise = openAuthorizationAndWaitForReturn(
+      'https://example.com/connect',
+      controller.signal
+    );
+    settleThroughForeground();
+    const wait = await waitPromise;
+
+    reportLateLaunchFailure(wait, { signal: controller.signal, onFailure });
+    controller.abort();
+    pending.reject(new Error('no browser'));
+    await flushMicrotasks();
+
+    expect(onFailure).not.toHaveBeenCalled();
   });
 });

@@ -1,8 +1,14 @@
 import { describe, it, expect, beforeEach, afterEach } from '@jest/globals';
 import { captureException, captureMessage } from '@sentry/nextjs';
+import { after } from 'next/server';
+import * as sharedUsage from './processUsage.shared';
 import type { MicrodollarUsageContext, MicrodollarUsageStats } from './processUsage.types';
-import type { GatewayRequest } from './providers/openrouter/types';
+import type { GatewayRequest, VercelProviderConfig } from './providers/openrouter/types';
 import { createMockUsageContext } from '@kilocode/web-shared/tests/helpers/microdollar-usage.helper';
+import { applyUpstreamErrorPolicy } from '@kilocode/web-shared/lib/ai-gateway/upstream-error-policy';
+import type { Provider } from './providers/types';
+import { createUserOpenRouterProvider } from './providers/definitions/openrouter';
+import { createUserVercelAiGatewayProvider } from './providers/definitions/vercel';
 
 // `countAndStoreEditUsage` schedules the usage write through `next/server`'s
 // `after()` post-response hook, which only works in a request context. Replace
@@ -20,19 +26,43 @@ jest.mock('next/server', () => ({
 const mockedLogMicrodollarUsage = jest.fn(
   async (_stats: MicrodollarUsageStats, _ctx: MicrodollarUsageContext) => null
 );
+const mockedProcessTokenData = jest.fn(
+  async (
+    _stats: MicrodollarUsageStats | null,
+    _ctx: MicrodollarUsageContext,
+    _servingProvider?: Provider
+  ) => {}
+);
 jest.mock('./processUsage', () => ({
   ...(jest.requireActual('./processUsage') as Record<string, unknown>),
   logMicrodollarUsageAndReportToBouncer: (
     stats: MicrodollarUsageStats,
     ctx: MicrodollarUsageContext
   ) => mockedLogMicrodollarUsage(stats, ctx),
+  processTokenData: (
+    stats: MicrodollarUsageStats | null,
+    ctx: MicrodollarUsageContext,
+    servingProvider?: Provider
+  ) => mockedProcessTokenData(stats, ctx, servingProvider),
 }));
 
+jest.mock('./custom-pricing-config', () => ({
+  getCustomPricingConfig: jest.fn(async () => ({ models: [] })),
+}));
 jest.mock('@sentry/nextjs', () => ({
   ...(jest.requireActual('@sentry/nextjs') as Record<string, unknown>),
   captureMessage: jest.fn(),
   captureException: jest.fn(),
 }));
+
+jest.mock('./processUsage.shared', () => {
+  const actual = jest.requireActual<typeof sharedUsage>('./processUsage.shared');
+  return {
+    ...actual,
+    computeOpenRouterCostFields: jest.fn(actual.computeOpenRouterCostFields),
+    selectUsageCostFields: jest.fn(actual.selectUsageCostFields),
+  };
+});
 
 const mockedErrorExceptInTest = jest.fn();
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
@@ -41,18 +71,16 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
 }));
 
 import {
-  kiloExclusiveModelFixture,
-  useKiloExclusiveModel,
-} from '@kilocode/web-shared/tests/helpers/kilo-exclusive-models.helper';
-import {
   captureProxyError,
   countAndStoreEditUsage,
   countAndStoreFimUsage,
   countAndStoreEmbeddingUsage,
+  countAndStoreTranscriptionUsage,
   extractEditPromptInfo,
   extractEmbeddingPromptInfo,
   extractHeaderAndLimitLength,
   extractReasoningSetting,
+  extractInferenceRegion,
   getOrganizationProviderPrivacy,
   getOutputHeaders,
   lastUserPromptText,
@@ -62,14 +90,29 @@ import {
   parseTranscriptionUsageFromResponse,
   requestedLogprobs,
   requestedSamples,
+  claudeBillingReconnectResponse,
 } from './llm-proxy-helpers';
 import { createControlledClock } from '@kilocode/web-shared/tests/helpers/timed-body.helper';
+import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 
 const clock = createControlledClock();
 
 const waitForUsageWrite = () => new Promise(resolve => setImmediate(resolve));
 
-useKiloExclusiveModel();
+describe('claudeBillingReconnectResponse', () => {
+  it('points the owner at the organization billing page', async () => {
+    const organizationId = '00000000-0000-4000-8000-000000000042';
+    const response = claudeBillingReconnectResponse('The connector is unusable.', organizationId);
+
+    expect(response.status).toBe(400);
+    expect(response.headers.get('retry-after')).toBeNull();
+    const body = (await response.json()) as { error: string; error_type: string; message: string };
+    expect(body.error_type).toBe(ProxyErrorType.byok_error);
+    expect(body.message).toContain('An organization owner must link Claude billing again');
+    expect(body.message).toContain(`/organizations/${organizationId}/byok`);
+    expect(body.error).toBe(body.message);
+  });
+});
 
 describe('getOutputHeaders', () => {
   it.each(['text/event-stream', 'text/event-stream; charset=utf-8', 'Text/Event-Stream'])(
@@ -99,6 +142,23 @@ describe('getOutputHeaders', () => {
       expect(headers.get('cache-control')).toBe('no-cache, no-transform');
     }
   );
+});
+
+describe('extractInferenceRegion', () => {
+  const body = (gateway?: VercelProviderConfig['gateway']) =>
+    ({ model: 'anthropic/claude-haiku-4.5', messages: [], providerOptions: { gateway } }) as never;
+
+  it('returns the pinned zone', () => {
+    expect(
+      extractInferenceRegion(body({ inferenceRegion: { scope: 'zone', geoRegion: 'eu' } }))
+    ).toBe('eu');
+  });
+
+  it('returns null for global or unset regions', () => {
+    expect(extractInferenceRegion(body({ inferenceRegion: { scope: 'global' } }))).toBeNull();
+    expect(extractInferenceRegion(body({}))).toBeNull();
+    expect(extractInferenceRegion({ model: 'x', messages: [] } as never)).toBeNull();
+  });
 });
 
 describe('extractReasoningSetting', () => {
@@ -419,7 +479,180 @@ describe('parseEditUsageFromResponse', () => {
 describe('countAndStoreEmbeddingUsage', () => {
   beforeEach(() => {
     mockedLogMicrodollarUsage.mockClear();
+    mockedProcessTokenData.mockClear();
+    jest.mocked(after).mockClear();
+    jest.mocked(sharedUsage.selectUsageCostFields).mockClear();
+    jest.mocked(captureException).mockClear();
     jest.mocked(captureMessage).mockClear();
+  });
+
+  describe.each(['openrouter', 'vercel'] as const)('%s generation recovery', provider => {
+    const servingProvider =
+      provider === 'openrouter'
+        ? createUserOpenRouterProvider('test-openrouter-key')
+        : createUserVercelAiGatewayProvider('test-vercel-key');
+
+    it.each([
+      { name: 'missing body', body: () => null },
+      { name: 'invalid JSON', body: () => 'invalid JSON' },
+      { name: 'unexpected shape', body: () => '{"usage":[]}' },
+      {
+        name: 'read interruption',
+        body: () =>
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              controller.error(new TypeError('terminated'));
+            },
+          }),
+      },
+    ])(
+      'passes $name to generation accounting with the header id and response status',
+      async ({ body }) => {
+        const context: MicrodollarUsageContext = {
+          ...createMockUsageContext('embedding-user', 'unused@example.com', 0),
+          api_kind: 'embeddings',
+          provider,
+          requested_model: 'test/embedding',
+          status_code: 200,
+          user_byok: true,
+        };
+        countAndStoreEmbeddingUsage(
+          new Response(body(), {
+            status: 202,
+            headers: { 'x-generation-id': 'embedding-generation' },
+          }),
+          context,
+          undefined,
+          servingProvider
+        );
+        await waitForUsageWrite();
+
+        expect(mockedProcessTokenData).toHaveBeenCalledTimes(1);
+        expect(mockedProcessTokenData).toHaveBeenCalledWith(
+          expect.objectContaining({
+            messageId: 'embedding-generation',
+            status_code: 202,
+            hasError: true,
+            model: null,
+            responseContent: '',
+            inputTokens: 0,
+            outputTokens: 0,
+            cacheHitTokens: 0,
+            cacheWriteTokens: 0,
+            cost_mUsd: 0,
+            is_byok: null,
+          }),
+          context,
+          servingProvider
+        );
+        expect(mockedProcessTokenData.mock.calls[0][2]).toBe(servingProvider);
+        expect(mockedLogMicrodollarUsage).not.toHaveBeenCalled();
+        expect(sharedUsage.selectUsageCostFields).not.toHaveBeenCalled();
+      }
+    );
+
+    it('does not swallow generation-accounting failures after parse recovery', async () => {
+      const accountingError = new Error('generation accounting failed');
+      mockedProcessTokenData.mockRejectedValueOnce(accountingError);
+      countAndStoreEmbeddingUsage(
+        new Response('invalid JSON', { headers: { 'x-generation-id': 'embedding-generation' } }),
+        {
+          ...createMockUsageContext('embedding-user', 'unused@example.com', 0),
+          api_kind: 'embeddings',
+          provider,
+        },
+        undefined
+      );
+
+      await expect(jest.mocked(after).mock.calls[0][0]).rejects.toBe(accountingError);
+      expect(mockedLogMicrodollarUsage).not.toHaveBeenCalled();
+    });
+
+    it('keeps successfully parsed embeddings on the direct pricing path', async () => {
+      const context: MicrodollarUsageContext = {
+        ...createMockUsageContext('embedding-user', 'unused@example.com', 0),
+        api_kind: 'embeddings',
+        provider,
+        requested_model: 'test/embedding',
+      };
+      const upstreamCost =
+        provider === 'openrouter'
+          ? { usage: { prompt_tokens: 10, cost: 0.001, is_byok: false } }
+          : {
+              usage: { prompt_tokens: 10 },
+              providerMetadata: { gateway: { cost: '0.001', marketCost: '0.001' } },
+            };
+      countAndStoreEmbeddingUsage(
+        Response.json({ id: 'embedding-body-id', model: 'test/embedding', ...upstreamCost }),
+        context,
+        undefined,
+        servingProvider
+      );
+      await waitForUsageWrite();
+
+      expect(mockedLogMicrodollarUsage).toHaveBeenCalledTimes(1);
+      expect(mockedLogMicrodollarUsage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          messageId: 'embedding-body-id',
+          status_code: 200,
+          hasError: false,
+          inputTokens: 10,
+          outputTokens: 0,
+          cost_mUsd: 1000,
+          market_cost: 1000,
+        }),
+        context
+      );
+      expect(mockedProcessTokenData).not.toHaveBeenCalled();
+      expect(captureException).not.toHaveBeenCalled();
+    });
+  });
+
+  it('hands the read body and the billed stats to the response', async () => {
+    const usageContext: MicrodollarUsageContext = {
+      ...createMockUsageContext('user-id', 'embedding@example.com', 0),
+      api_kind: 'embeddings',
+      requested_model: 'test/embedding',
+    };
+    const text = JSON.stringify({
+      id: 'embedding-id',
+      model: 'test/embedding',
+      usage: { prompt_tokens: 10, cost: 0.001, is_byok: false },
+    });
+
+    const accounting = countAndStoreEmbeddingUsage(new Response(text), usageContext, undefined);
+    await accounting.usagePromise;
+
+    await expect(accounting.bodyPromise).resolves.toEqual({
+      text,
+      json: { value: JSON.parse(text) },
+    });
+    const billed = await accounting.pricedStatsPromise;
+    expect(billed).toMatchObject({ cost_mUsd: 1000, market_cost: 1000 });
+    expect(mockedLogMicrodollarUsage.mock.calls[0]?.[0]).toBe(billed);
+  });
+
+  it('rejects the read body and prices nothing when the body cannot be read', async () => {
+    const readError = new TypeError('terminated');
+    const accounting = countAndStoreEmbeddingUsage(
+      new Response(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            controller.error(readError);
+          },
+        })
+      ),
+      {
+        ...createMockUsageContext('user-id', 'embedding@example.com', 0),
+        api_kind: 'embeddings',
+      },
+      undefined
+    );
+    await accounting.usagePromise;
+
+    await expect(accounting.bodyPromise).rejects.toBe(readError);
+    await expect(accounting.pricedStatsPromise).resolves.toBeNull();
+    expect(mockedProcessTokenData).toHaveBeenCalledTimes(1);
   });
 
   it.each([400, 429])(
@@ -522,6 +755,109 @@ describe('countAndStoreEmbeddingUsage', () => {
   });
 });
 
+describe.each([
+  {
+    apiKind: 'embeddings' as const,
+    countUsage: countAndStoreEmbeddingUsage,
+    recordedStats: () => mockedLogMicrodollarUsage.mock.calls[0]?.[0],
+    chunks: [
+      [500, '{"id":"embedding-timed","model":"test/embedding",'],
+      [540, '"usage":{"prompt_tokens":10,"cost":0.001,"is_byok":false}}'],
+    ] satisfies [number, string][],
+  },
+  {
+    apiKind: 'audio_transcriptions' as const,
+    countUsage: countAndStoreTranscriptionUsage,
+    recordedStats: () => mockedProcessTokenData.mock.calls[0]?.[0],
+    chunks: [
+      [500, '{"id":"transcription-timed","model":"test/transcribe",'],
+      [540, '"text":"hello","usage":{"cost":0.001,"is_byok":false}}'],
+    ] satisfies [number, string][],
+  },
+])('$apiKind response timing', ({ apiKind, countUsage, recordedStats, chunks }) => {
+  beforeEach(() => {
+    mockedLogMicrodollarUsage.mockClear();
+    mockedProcessTokenData.mockClear();
+  });
+
+  it('measures the response from the request start', async () => {
+    const clockSpy = clock.install();
+    try {
+      countUsage(
+        new Response(clock.bodyArrivingAt(chunks)),
+        {
+          ...createMockUsageContext('timing-user', 'unused@example.com', 0),
+          api_kind: apiKind,
+          requested_model: 'test/model',
+          requestStartedAt: 200,
+        },
+        undefined
+      );
+      await waitForUsageWrite();
+    } finally {
+      clockSpy.mockRestore();
+    }
+
+    expect(recordedStats()).toMatchObject({ latency: 300, generation_time: 40 });
+  });
+});
+
+describe.each(['openrouter', 'vercel'] as const)(
+  'countAndStoreTranscriptionUsage %s credentials',
+  provider => {
+    beforeEach(() => {
+      mockedProcessTokenData.mockClear();
+    });
+
+    it.each([
+      { name: 'parse recovery', body: 'invalid JSON', hasError: true, inputTokens: 0 },
+      {
+        name: 'successful parsing',
+        body: JSON.stringify({
+          text: 'transcription',
+          usage: { input_tokens: 10, output_tokens: 4, cost: 0, is_byok: true },
+        }),
+        hasError: false,
+        inputTokens: 10,
+      },
+    ])(
+      'forwards the exact serving provider after $name',
+      async ({ body, hasError, inputTokens }) => {
+        const servingProvider =
+          provider === 'openrouter'
+            ? createUserOpenRouterProvider('test-openrouter-key')
+            : createUserVercelAiGatewayProvider('test-vercel-key');
+        const context: MicrodollarUsageContext = {
+          ...createMockUsageContext('audio-user', 'unused@example.com', 0),
+          api_kind: 'audio_transcriptions',
+          provider,
+          user_byok: true,
+        };
+        countAndStoreTranscriptionUsage(
+          new Response(body, { status: 202, headers: { 'x-generation-id': 'audio-generation' } }),
+          context,
+          undefined,
+          servingProvider
+        );
+        await waitForUsageWrite();
+
+        expect(mockedProcessTokenData).toHaveBeenCalledTimes(1);
+        expect(mockedProcessTokenData).toHaveBeenCalledWith(
+          expect.objectContaining({
+            messageId: 'audio-generation',
+            status_code: 202,
+            hasError,
+            inputTokens,
+          }),
+          context,
+          servingProvider
+        );
+        expect(mockedProcessTokenData.mock.calls[0][2]).toBe(servingProvider);
+      }
+    );
+  }
+);
+
 describe('countAndStoreFimUsage', () => {
   function makeUsageContext(
     overrides: Partial<MicrodollarUsageContext> = {}
@@ -555,6 +891,7 @@ describe('countAndStoreFimUsage', () => {
       mode: null,
       auto_model: null,
       reasoning_setting: null,
+      inference_region: null,
       ttfb_ms: null,
       ...overrides,
     } as MicrodollarUsageContext;
@@ -622,20 +959,182 @@ describe('countAndStoreFimUsage', () => {
     expect(stats.market_cost).toBe(325);
   });
 
-  it('reports a JSON response it cannot parse instead of rejecting', async () => {
+  it('accounts for a malformed successful response instead of dropping the request', async () => {
     jest.mocked(captureException).mockClear();
-    const response = new Response(JSON.stringify({ error: { message: 'rate limited' } }), {
-      status: 429,
-    });
+    const response = new Response('not JSON');
 
-    countAndStoreFimUsage(response, makeUsageContext({ status_code: 429 }), undefined);
+    countAndStoreFimUsage(response, makeUsageContext(), undefined);
     await waitForUsageWrite();
 
-    expect(captureException).toHaveBeenCalledWith(expect.any(TypeError), {
-      tags: { source: 'fim_usage_processing' },
-      extra: { statusCode: 429 },
+    expect(captureException).toHaveBeenCalledWith(
+      new Error('Unable to read or parse upstream usage response'),
+      expect.objectContaining({
+        tags: { source: 'usage_response_parsing', api_kind: 'fim_completions' },
+      })
+    );
+    expect(mockedLogMicrodollarUsage).toHaveBeenCalledWith(
+      expect.objectContaining({ hasError: true, cost_mUsd: 0, status_code: 200 }),
+      expect.anything()
+    );
+  });
+
+  const rootZodIssue = { errorName: 'ZodError', issues: [{ path: '', code: 'invalid_type' }] };
+  it.each([
+    ['not JSON containing private-response-content', { errorName: 'SyntaxError' }],
+    ['null', rootZodIssue],
+    ['false', rootZodIssue],
+    ['[]', rootZodIssue],
+    ['42', rootZodIssue],
+    [
+      '{"usage":{"prompt_tokens":"private-response-content","completion_tokens":1}}',
+      { errorName: 'ZodError', issues: [{ path: 'usage.prompt_tokens', code: 'invalid_type' }] },
+    ],
+    [
+      '{"choices":{"text":"private-response-content"}}',
+      { errorName: 'ZodError', issues: [{ path: 'choices', code: 'invalid_type' }] },
+    ],
+    [
+      '{"choices":[{"delta":[]}]}',
+      { errorName: 'ZodError', issues: [{ path: 'choices.0.delta', code: 'invalid_type' }] },
+    ],
+  ])('retains later FIM usage after a malformed event: %s', async (malformedEvent, readError) => {
+    jest.mocked(captureException).mockClear();
+    jest.mocked(captureMessage).mockClear();
+    countAndStoreFimUsage(
+      new Response(
+        `data: ${malformedEvent}\n\n` +
+          'data: {"id":"fim-recovered","model":"mercury-edit-2","choices":[{"text":"completion"}],"usage":{"prompt_tokens":1000,"completion_tokens":100}}\n\n' +
+          'data: [DONE]\n\n'
+      ),
+      makeUsageContext({ isStreaming: true }),
+      undefined
+    );
+    await waitForUsageWrite();
+
+    expect(mockedLogMicrodollarUsage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        hasError: true,
+        messageId: 'fim-recovered',
+        responseContent: 'completion',
+        inputTokens: 1000,
+        outputTokens: 100,
+        cost_mUsd: 325,
+      }),
+      expect.anything()
+    );
+    expect(captureMessage).toHaveBeenCalledTimes(1);
+    expect(captureMessage).toHaveBeenCalledWith('Malformed upstream usage SSE events', {
+      level: 'error',
+      tags: { source: 'usage_stream_parsing' },
+      extra: {
+        messageId: 'fim-recovered',
+        model: 'mercury-edit-2',
+        malformedEventCount: 1,
+        ...readError,
+      },
     });
-    expect(mockedLogMicrodollarUsage).not.toHaveBeenCalled();
+    expect(captureException).not.toHaveBeenCalled();
+    expect(JSON.stringify(jest.mocked(captureMessage).mock.calls)).not.toContain(
+      'private-response-content'
+    );
+  });
+
+  it('does not treat a null stream error as a failure', async () => {
+    jest.mocked(captureException).mockClear();
+    jest.mocked(captureMessage).mockClear();
+    countAndStoreFimUsage(
+      new Response(
+        'data: {"error":null}\n\n' +
+          'data: {}\n\n' +
+          'data: {"id":"fim-ok","model":"mercury-edit-2","error":null,"usage":{"prompt_tokens":1000,"completion_tokens":100},"choices":[]}\n\n'
+      ),
+      makeUsageContext({ isStreaming: true }),
+      undefined
+    );
+    await waitForUsageWrite();
+
+    expect(mockedLogMicrodollarUsage).toHaveBeenCalledWith(
+      expect.objectContaining({ hasError: false, cost_mUsd: 325 }),
+      expect.anything()
+    );
+    expect(captureException).not.toHaveBeenCalled();
+    expect(captureMessage).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { error: { code: 429, message: 'rate limited' }, userByok: false, captured: false },
+    { error: { code: 503, message: 'overloaded' }, userByok: false, captured: false },
+    { error: { type: 'server_error', message: 'failed' }, userByok: false, captured: false },
+    { error: { code: 401, message: 'invalid key' }, userByok: false, captured: true },
+    { error: { type: 'billing_error', message: 'no credit' }, userByok: false, captured: true },
+    { error: { code: 401, message: 'invalid key' }, userByok: true, captured: false },
+    { error: { type: 'billing_error', message: 'no credit' }, userByok: true, captured: false },
+  ])('filters upstream FIM stream errors: %j', async ({ error, userByok, captured }) => {
+    jest.mocked(captureException).mockClear();
+    jest.mocked(captureMessage).mockClear();
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      countAndStoreFimUsage(
+        new Response(`data: ${JSON.stringify({ error })}\n\ndata: [DONE]\n\n`),
+        makeUsageContext({ isStreaming: true, user_byok: userByok }),
+        undefined
+      );
+      await waitForUsageWrite();
+
+      expect(captureException).toHaveBeenCalledTimes(captured ? 1 : 0);
+      expect(warn).toHaveBeenCalledTimes(captured ? 0 : 1);
+      expect(captureMessage).not.toHaveBeenCalled();
+      expect(mockedLogMicrodollarUsage).toHaveBeenCalledWith(
+        expect.objectContaining({ hasError: true, cost_mUsd: 0, status_code: error.code ?? 200 }),
+        expect.anything()
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('preserves partial usage when an upstream FIM stream fails', async () => {
+    jest.mocked(captureException).mockClear();
+    jest.mocked(captureMessage).mockClear();
+    countAndStoreFimUsage(
+      new Response(
+        'data: {"id":"fim-partial","model":"mercury-edit-2","choices":[{"text":"partial"}],"usage":{"prompt_tokens":1000,"completion_tokens":100,"total_tokens":1100}}\n\n' +
+          'data: {"error":{"code":503,"message":"overloaded"}}\n\n'
+      ),
+      makeUsageContext({ isStreaming: true }),
+      undefined
+    );
+    await waitForUsageWrite();
+
+    expect(mockedLogMicrodollarUsage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        hasError: true,
+        messageId: 'fim-partial',
+        responseContent: 'partial',
+        inputTokens: 1000,
+        outputTokens: 100,
+        cost_mUsd: 325,
+        status_code: 503,
+      }),
+      expect.anything()
+    );
+    expect(captureException).not.toHaveBeenCalled();
+    expect(captureMessage).not.toHaveBeenCalled();
+  });
+
+  it('still reports a successful FIM stream without usage', async () => {
+    jest.mocked(captureMessage).mockClear();
+    countAndStoreFimUsage(
+      new Response('data: {"model":"mercury-edit-2","choices":[]}\n\n'),
+      makeUsageContext({ isStreaming: true }),
+      undefined
+    );
+    await waitForUsageWrite();
+
+    expect(captureMessage).toHaveBeenCalledWith(
+      'SUSPICIOUS: No usage info in FIM stream',
+      expect.anything()
+    );
   });
 
   describe('response timing', () => {
@@ -734,6 +1233,331 @@ describe('countAndStoreFimUsage', () => {
   });
 });
 
+describe.each<{
+  apiKind: MicrodollarUsageContext['api_kind'];
+  countUsage: typeof countAndStoreFimUsage;
+}>([
+  { apiKind: 'fim_completions', countUsage: countAndStoreFimUsage },
+  { apiKind: 'edit_completions', countUsage: countAndStoreEditUsage },
+  { apiKind: 'embeddings', countUsage: countAndStoreEmbeddingUsage },
+  { apiKind: 'audio_transcriptions', countUsage: countAndStoreTranscriptionUsage },
+])('$apiKind upstream error accounting', ({ apiKind, countUsage }) => {
+  beforeEach(() => {
+    mockedLogMicrodollarUsage.mockClear();
+    mockedProcessTokenData.mockClear();
+    jest.mocked(captureException).mockClear();
+    jest.mocked(captureMessage).mockClear();
+  });
+
+  it.each([400, 401, 402, 403, 429, 502])(
+    'does not re-report HTTP %i error bodies',
+    async status => {
+      const context = {
+        ...createMockUsageContext('user-id', 'user@example.com', 0),
+        api_kind: apiKind,
+        provider: 'inception',
+        status_code: status,
+      } satisfies MicrodollarUsageContext;
+
+      for (const body of [
+        JSON.stringify({ error: { message: 'rejected' } }),
+        '',
+        '<html>error</html>',
+      ]) {
+        countUsage(new Response(body, { status }), context, undefined);
+        await waitForUsageWrite();
+      }
+
+      const storeUsage =
+        apiKind === 'audio_transcriptions' ? mockedProcessTokenData : mockedLogMicrodollarUsage;
+      expect(storeUsage).toHaveBeenCalledTimes(3);
+      expect(storeUsage.mock.calls.at(-1)).toEqual([
+        expect.objectContaining({ hasError: true, cost_mUsd: 0, status_code: status }),
+        context,
+        ...(apiKind === 'audio_transcriptions' ? [undefined] : []),
+      ]);
+      expect(captureException).not.toHaveBeenCalled();
+      expect(captureMessage).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['missing', 'unreadable'])('accounts for a %s HTTP error body', async kind => {
+    const body =
+      kind === 'missing'
+        ? null
+        : new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.error(new Error('upstream disconnected'));
+            },
+          });
+    countUsage(
+      new Response(body, { status: 429 }),
+      {
+        ...createMockUsageContext('user-id', 'user@example.com', 0),
+        api_kind: apiKind,
+        status_code: 429,
+      },
+      undefined
+    );
+    await waitForUsageWrite();
+
+    const storeUsage =
+      apiKind === 'audio_transcriptions' || apiKind === 'embeddings'
+        ? mockedProcessTokenData
+        : mockedLogMicrodollarUsage;
+    expect(storeUsage.mock.calls[0]).toEqual([
+      expect.objectContaining({ hasError: true, cost_mUsd: 0, status_code: 429 }),
+      expect.anything(),
+      ...(apiKind === 'audio_transcriptions' || apiKind === 'embeddings' ? [undefined] : []),
+    ]);
+    if (apiKind === 'embeddings') expect(mockedLogMicrodollarUsage).not.toHaveBeenCalled();
+    expect(captureException).toHaveBeenCalledWith(
+      new Error('Unable to read or parse upstream usage response'),
+      expect.objectContaining({ tags: { source: 'usage_response_parsing', api_kind: apiKind } })
+    );
+    expect(captureMessage).not.toHaveBeenCalled();
+  });
+
+  it('still reports a malformed successful response', async () => {
+    countUsage(
+      new Response('not JSON'),
+      {
+        ...createMockUsageContext('user-id', 'user@example.com', 0),
+        api_kind: apiKind,
+        status_code: 200,
+      },
+      undefined
+    );
+    await waitForUsageWrite();
+
+    expect(captureException).toHaveBeenCalledWith(
+      new Error('Unable to read or parse upstream usage response'),
+      expect.objectContaining({ tags: { source: 'usage_response_parsing', api_kind: apiKind } })
+    );
+    expect(captureMessage).not.toHaveBeenCalled();
+  });
+});
+
+describe.each<{
+  apiKind: MicrodollarUsageContext['api_kind'];
+  countUsage: typeof countAndStoreFimUsage;
+}>([
+  { apiKind: 'fim_completions', countUsage: countAndStoreFimUsage },
+  { apiKind: 'edit_completions', countUsage: countAndStoreEditUsage },
+  { apiKind: 'embeddings', countUsage: countAndStoreEmbeddingUsage },
+  { apiKind: 'audio_transcriptions', countUsage: countAndStoreTranscriptionUsage },
+])('$apiKind usage recovery', ({ apiKind, countUsage }) => {
+  const makeContext = (): MicrodollarUsageContext => ({
+    ...createMockUsageContext('usage-user', 'unused@example.com', 0),
+    api_kind: apiKind,
+    provider: 'inception',
+    status_code: 200,
+    usageId: 'usage-recovery-id',
+    organizationId: 'usage-organization',
+    promptInfo: {
+      system_prompt_prefix: 'private-prompt',
+      user_prompt_prefix: 'private-prompt',
+      system_prompt_length: 14,
+    },
+  });
+
+  const validPayload = {
+    model: 'test/model',
+    text: 'transcription',
+    choices: [{ text: 'completion', message: { content: 'edit' } }],
+    usage: {
+      prompt_tokens: 1000,
+      completion_tokens: 100,
+      input_tokens: 10,
+      output_tokens: 4,
+      cost: 0.001,
+      is_byok: false,
+    },
+    error: null,
+  };
+
+  beforeEach(() => {
+    mockedLogMicrodollarUsage.mockClear();
+    mockedProcessTokenData.mockClear();
+    jest.mocked(after).mockClear();
+    jest.mocked(captureException).mockClear();
+    jest.mocked(captureMessage).mockClear();
+  });
+
+  const rootZodIssue = { errorName: 'ZodError', issues: [{ path: '', code: 'invalid_type' }] };
+  const invalidTokenPath =
+    apiKind === 'audio_transcriptions' ? 'usage.input_tokens' : 'usage.prompt_tokens';
+
+  it.each([
+    { name: 'missing body', body: () => null, error: { errorName: 'Error' } },
+    {
+      name: 'read interruption',
+      body: () =>
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            controller.error(new TypeError('terminated private-response-content'));
+          },
+        }),
+      error: { errorName: 'TypeError' },
+    },
+    {
+      name: 'invalid JSON',
+      body: () => 'invalid JSON private-response-content',
+      error: { errorName: 'SyntaxError' },
+    },
+    { name: 'null', body: () => 'null', error: rootZodIssue },
+    { name: 'array', body: () => '[]', error: rootZodIssue },
+    { name: 'primitive', body: () => '42', error: rootZodIssue },
+    {
+      name: 'unexpected object',
+      body: () => '{"unrecognized":"private-response-content"}',
+      error: { errorName: 'Error' },
+    },
+    {
+      name: 'invalid model type',
+      body: () =>
+        JSON.stringify({ ...validPayload, model: { secret: 'private-response-content' } }),
+      error: { errorName: 'ZodError', issues: [{ path: 'model', code: 'invalid_type' }] },
+    },
+    {
+      name: 'invalid token type',
+      body: () =>
+        JSON.stringify({
+          ...validPayload,
+          usage: {
+            ...validPayload.usage,
+            prompt_tokens: 'private-response-content',
+            input_tokens: 'private-response-content',
+          },
+        }),
+      error: {
+        errorName: 'ZodError',
+        issues: [{ path: invalidTokenPath, code: 'invalid_type' }],
+      },
+    },
+  ])('persists errored usage for $name with sanitized diagnostics', async ({ body, error }) => {
+    const context = makeContext();
+    countUsage(
+      new Response(body(), { headers: { 'x-generation-id': 'generation-recovery' } }),
+      context,
+      undefined
+    );
+    await waitForUsageWrite();
+
+    const storeUsage =
+      apiKind === 'audio_transcriptions' || apiKind === 'embeddings'
+        ? mockedProcessTokenData
+        : mockedLogMicrodollarUsage;
+    expect(storeUsage).toHaveBeenCalledTimes(1);
+    expect(storeUsage.mock.calls[0]).toEqual([
+      expect.objectContaining({
+        messageId: 'generation-recovery',
+        hasError: true,
+        inputTokens: 0,
+        outputTokens: 0,
+        cacheHitTokens: 0,
+        cacheWriteTokens: 0,
+        cost_mUsd: 0,
+        status_code: 200,
+      }),
+      context,
+      ...(apiKind === 'audio_transcriptions' || apiKind === 'embeddings' ? [undefined] : []),
+    ]);
+    if (apiKind === 'embeddings') expect(mockedLogMicrodollarUsage).not.toHaveBeenCalled();
+    expect(captureException).toHaveBeenCalledTimes(1);
+    expect(captureException).toHaveBeenCalledWith(
+      new Error('Unable to read or parse upstream usage response'),
+      {
+        tags: { source: 'usage_response_parsing', api_kind: apiKind },
+        extra: {
+          usageId: 'usage-recovery-id',
+          kiloUserId: context.kiloUserId,
+          organizationId: context.organizationId,
+          provider: 'inception',
+          messageId: 'generation-recovery',
+          ...error,
+        },
+      }
+    );
+    expect(JSON.stringify(jest.mocked(captureException).mock.calls)).not.toContain('private-');
+    expect(captureMessage).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { id: undefined, expectedId: 'generation-header' },
+    { id: 'generation-body', expectedId: 'generation-body' },
+  ])('uses the generation id $expectedId on successful usage', async ({ id, expectedId }) => {
+    const context = makeContext();
+    countUsage(
+      new Response(JSON.stringify({ ...validPayload, id }), {
+        headers: { 'x-generation-id': 'generation-header' },
+      }),
+      context,
+      undefined
+    );
+    await waitForUsageWrite();
+
+    const storeUsage =
+      apiKind === 'audio_transcriptions' ? mockedProcessTokenData : mockedLogMicrodollarUsage;
+    expect(storeUsage.mock.calls[0]).toEqual([
+      expect.objectContaining({ messageId: expectedId, hasError: false }),
+      context,
+      ...(apiKind === 'audio_transcriptions' ? [undefined] : []),
+    ]);
+    expect(captureException).not.toHaveBeenCalled();
+  });
+
+  it('keeps the reported usage of a body without a model', async () => {
+    const context = makeContext();
+    const { model: _model, ...payloadWithoutModel } = validPayload;
+    countUsage(new Response(JSON.stringify(payloadWithoutModel)), context, undefined);
+    await waitForUsageWrite();
+
+    const storeUsage =
+      apiKind === 'audio_transcriptions' ? mockedProcessTokenData : mockedLogMicrodollarUsage;
+    const stats = storeUsage.mock.calls[0]?.[0];
+    expect(stats?.inputTokens).toBeGreaterThan(0);
+    // Transcriptions fall back to the requested model; the others record the missing model as an error.
+    if (apiKind !== 'audio_transcriptions') {
+      expect(stats).toMatchObject({ model: null, hasError: true });
+    }
+    expect(captureException).not.toHaveBeenCalled();
+  });
+
+  it('does not recover from persistence failures', async () => {
+    const accountingError = new Error('usage persistence failed');
+    if (apiKind === 'audio_transcriptions') {
+      mockedProcessTokenData.mockRejectedValueOnce(accountingError);
+    } else {
+      mockedLogMicrodollarUsage.mockRejectedValueOnce(accountingError);
+    }
+
+    countUsage(new Response(JSON.stringify(validPayload)), makeContext(), undefined);
+
+    await expect(jest.mocked(after).mock.calls[0][0]).rejects.toBe(accountingError);
+    expect(captureException).not.toHaveBeenCalled();
+  });
+
+  if (apiKind === 'embeddings' || apiKind === 'audio_transcriptions') {
+    it('does not recover from pricing failures', async () => {
+      const accountingError = new Error('usage pricing failed');
+      const pricing =
+        apiKind === 'embeddings'
+          ? sharedUsage.selectUsageCostFields
+          : sharedUsage.computeOpenRouterCostFields;
+      jest.mocked(pricing).mockImplementationOnce(() => {
+        throw accountingError;
+      });
+      countUsage(new Response(JSON.stringify(validPayload)), makeContext(), undefined);
+
+      await expect(jest.mocked(after).mock.calls[0][0]).rejects.toBe(accountingError);
+      expect(captureException).not.toHaveBeenCalled();
+      expect(mockedLogMicrodollarUsage).not.toHaveBeenCalled();
+      expect(mockedProcessTokenData).not.toHaveBeenCalled();
+    });
+  }
+});
+
 describe('countAndStoreEditUsage', () => {
   function makeUsageContext(
     overrides: Partial<MicrodollarUsageContext> = {}
@@ -767,6 +1591,7 @@ describe('countAndStoreEditUsage', () => {
       mode: null,
       auto_model: null,
       reasoning_setting: null,
+      inference_region: null,
       ttfb_ms: null,
       ...overrides,
     } as MicrodollarUsageContext;
@@ -859,14 +1684,17 @@ describe('countAndStoreEditUsage', () => {
     expect(stats).toMatchObject({ messageId: 'edit-timed', latency: 300, generation_time: 40 });
   });
 
-  it('does not log usage when the upstream body is missing', async () => {
+  it('logs errored usage when the upstream body is missing', async () => {
     const bodylessResponse = new Response(null, { status: 502 });
 
     countAndStoreEditUsage(bodylessResponse, makeUsageContext({ status_code: 502 }), undefined);
 
     await new Promise(resolve => setImmediate(resolve));
 
-    expect(mockedLogMicrodollarUsage).not.toHaveBeenCalled();
+    expect(mockedLogMicrodollarUsage).toHaveBeenCalledWith(
+      expect.objectContaining({ hasError: true, cost_mUsd: 0, status_code: 502 }),
+      expect.anything()
+    );
   });
 });
 
@@ -955,6 +1783,22 @@ describe('parseEmbeddingUsageFromResponse', () => {
 
     expect(result.inputTokens).toBe(42);
   });
+
+  it('extracts the inference provider OpenRouter reports', () => {
+    const result = parseEmbeddingUsageFromResponse(
+      makeResponse({ provider: 'OpenAI' }),
+      200,
+      'openrouter'
+    );
+
+    expect(result.inference_provider).toBe('OpenAI');
+  });
+
+  it('sets the inference provider to null when the response has none', () => {
+    const result = parseEmbeddingUsageFromResponse(makeResponse(), 200, 'openrouter');
+
+    expect(result.inference_provider).toBeNull();
+  });
 });
 
 describe('parseEmbeddingUsageFromResponse upstream cost shapes', () => {
@@ -1004,6 +1848,19 @@ describe('parseEmbeddingUsageFromResponse upstream cost shapes', () => {
 
     expect(result.cost_mUsd).toBe(450);
     expect(result.is_byok).toBe(true);
+  });
+
+  it('reads Vercel AI Gateway cost from snake_case provider_metadata, as the response does', () => {
+    const response = JSON.stringify({
+      object: 'list',
+      model: 'mistral/codestral-embed',
+      usage: { prompt_tokens: 3000, total_tokens: 3000 },
+      provider_metadata: { gateway: { cost: '0.00045', marketCost: '0.00045' } },
+    });
+
+    const result = parseEmbeddingUsageFromResponse(response, 200, 'openrouter');
+
+    expect(result.cost_mUsd).toBe(450);
   });
 });
 
@@ -1150,6 +2007,8 @@ describe('parseTranscriptionUsageFromResponse', () => {
 describe('captureProxyError', () => {
   beforeEach(() => {
     mockedErrorExceptInTest.mockClear();
+    jest.mocked(captureMessage).mockClear();
+    jest.mocked(captureException).mockClear();
   });
 
   async function capturedErrorData() {
@@ -1163,6 +2022,40 @@ describe('captureProxyError', () => {
     expect(mockedErrorExceptInTest).toHaveBeenCalledTimes(1);
     return mockedErrorExceptInTest.mock.calls[0][1] as Record<string, unknown>;
   }
+
+  it.each(
+    [500, 502, 503, 504].flatMap(status =>
+      [false, true].map(isUserByok => ({ status, isUserByok }))
+    )
+  )(
+    'keeps upstream $status diagnostics in logs without Sentry events with BYOK=$isUserByok',
+    async ({ status, isUserByok }) => {
+      const response = Response.json({ error: 'upstream unavailable' }, { status });
+      const replacement = await applyUpstreamErrorPolicy({
+        response,
+        providerId: 'openrouter',
+        isUserByok,
+        user: { id: 'user-1' },
+        request: { model: 'vendor/model' },
+        organizationId: undefined,
+        model: 'vendor/model',
+      });
+
+      expect(await capturedErrorData()).toMatchObject({
+        status,
+        model: 'vendor/model',
+        first4kOfResponse: '{"error":"upstream unavailable"}',
+      });
+      expect(mockedErrorExceptInTest).toHaveBeenCalledWith(
+        `openrouter returned error ${status}`,
+        expect.anything()
+      );
+      expect(captureMessage).not.toHaveBeenCalled();
+      expect(captureException).not.toHaveBeenCalled();
+      expect(replacement).toBeUndefined();
+      expect(await response.json()).toEqual({ error: 'upstream unavailable' });
+    }
+  );
 
   it('logs the gateway model, BYOK providers, and request field names', async () => {
     await captureProxyError({
@@ -1230,7 +2123,7 @@ describe('makeErrorReadable', () => {
   it('returns undefined for non-error responses', async () => {
     const response = new Response('{}', { status: 200 });
     const result = await makeErrorReadable({
-      providerId: 'openrouter',
+      provider: 'openrouter',
       requestedModel: 'anything',
       request,
       response,
@@ -1252,7 +2145,7 @@ describe('makeErrorReadable', () => {
     );
 
     const result = await makeErrorReadable({
-      providerId: 'vercel',
+      provider: 'vercel',
       requestedModel: 'anthropic/claude-sonnet-4.5',
       request,
       response,
@@ -1276,7 +2169,7 @@ describe('makeErrorReadable', () => {
     );
 
     const result = await makeErrorReadable({
-      providerId: 'vercel',
+      provider: 'vercel',
       requestedModel: 'anthropic/claude-sonnet-4.5',
       request,
       response,
@@ -1293,7 +2186,7 @@ describe('makeErrorReadable', () => {
     const response = Response.json({ error: { message: 'AI_APICallError' } }, { status: 404 });
 
     const result = await makeErrorReadable({
-      providerId: 'vercel',
+      provider: 'vercel',
       requestedModel: 'anthropic/claude-sonnet-5',
       request,
       response,
@@ -1314,7 +2207,7 @@ describe('makeErrorReadable', () => {
     const response = Response.json({ error: { message: 'Model not found' } }, { status: 404 });
 
     const result = await makeErrorReadable({
-      providerId: 'vercel',
+      provider: 'vercel',
       requestedModel: 'anthropic/claude-sonnet-5',
       request,
       response,
@@ -1331,7 +2224,7 @@ describe('makeErrorReadable', () => {
 
   it.each([
     {
-      providerId: 'direct-byok',
+      provider: 'direct-byok',
       userByokProviderIds: ['opencode-go'],
       body: {
         error: { type: 'server_error', message: 'A synthetic region setting blocks this model.' },
@@ -1339,7 +2232,7 @@ describe('makeErrorReadable', () => {
       expectedMessage: 'A synthetic region setting blocks this model.',
     },
     {
-      providerId: 'vercel',
+      provider: 'vercel',
       userByokProviderIds: ['anthropic'],
       body: {
         error: {
@@ -1351,36 +2244,33 @@ describe('makeErrorReadable', () => {
       expectedMessage: 'Synthetic provider account configuration needs attention.',
     },
     {
-      providerId: 'vercel',
+      provider: 'vercel',
       userByokProviderIds: [],
       body: { message: 'Synthetic request option is unsupported.' },
       expectedMessage: 'Synthetic request option is unsupported.',
     },
-  ] as const)(
-    'marks a $providerId BYOK 400 without forwarding upstream metadata',
-    async fixture => {
-      const result = await makeErrorReadable({
-        providerId: fixture.providerId,
-        requestedModel: 'synthetic-model',
-        request,
-        response: Response.json(fixture.body, { status: 400 }),
-        userByokProviderIds: [...fixture.userByokProviderIds],
-      });
+  ] as const)('marks a $provider BYOK 400 without forwarding upstream metadata', async fixture => {
+    const result = await makeErrorReadable({
+      provider: fixture.provider,
+      requestedModel: 'synthetic-model',
+      request,
+      response: Response.json(fixture.body, { status: 400 }),
+      userByokProviderIds: [...fixture.userByokProviderIds],
+    });
 
-      expect(result?.status).toBe(400);
-      await expect(result?.json()).resolves.toEqual({
-        error: `[BYOK] ${fixture.expectedMessage}`,
-        error_type: 'byok_error',
-        message: `[BYOK] ${fixture.expectedMessage}`,
-      });
-    }
-  );
+    expect(result?.status).toBe(400);
+    await expect(result?.json()).resolves.toEqual({
+      error: `[BYOK] ${fixture.expectedMessage}`,
+      error_type: 'byok_error',
+      message: `[BYOK] ${fixture.expectedMessage}`,
+    });
+  });
 
   it.each([400, 404, 405, 408, 409, 422, 499])(
     'preserves the upstream status for a generic BYOK %i',
     async status => {
       const result = await makeErrorReadable({
-        providerId: 'vercel',
+        provider: 'vercel',
         requestedModel: 'synthetic-model',
         request,
         response: Response.json({}, { status }),
@@ -1403,7 +2293,7 @@ describe('makeErrorReadable', () => {
       error: { message: 'The maximum context length is 1024 tokens. Requested 2048 tokens.' },
     };
     const result = await makeErrorReadable({
-      providerId: 'direct-byok',
+      provider: 'direct-byok',
       requestedModel: 'synthetic-model',
       request,
       response: Response.json(body, { status: 400 }),
@@ -1428,7 +2318,7 @@ describe('makeErrorReadable', () => {
     'keeps the specific BYOK %i mapping ahead of an upstream overflow body for %j',
     async (status, providerIds) => {
       const options = {
-        providerId: 'vercel',
+        provider: 'vercel',
         requestedModel: 'synthetic-model',
         request,
         userByokProviderIds: [...providerIds],
@@ -1457,7 +2347,7 @@ describe('makeErrorReadable', () => {
 
   it('appends the provider explanation to a specific BYOK 401 message', async () => {
     const result = await makeErrorReadable({
-      providerId: 'direct-byok',
+      provider: 'direct-byok',
       requestedModel: 'opencode-go/glm-5.3-flash',
       request,
       response: Response.json(
@@ -1486,7 +2376,7 @@ describe('makeErrorReadable', () => {
 
   it('appends the provider explanation to the OpenCode Go BYOK permission message', async () => {
     const result = await makeErrorReadable({
-      providerId: 'direct-byok',
+      provider: 'direct-byok',
       requestedModel: 'opencode-go/mimo-v2.5',
       request,
       response: Response.json(
@@ -1507,7 +2397,7 @@ describe('makeErrorReadable', () => {
 
   it('removes control characters and bounds provider text appended to a specific BYOK message', async () => {
     const result = await makeErrorReadable({
-      providerId: 'vercel',
+      provider: 'vercel',
       requestedModel: 'synthetic-model',
       request,
       response: Response.json(
@@ -1531,7 +2421,7 @@ describe('makeErrorReadable', () => {
       for (const userByokProviderIds of status === 400 ? [null] : [null, ['anthropic'] as const]) {
         await expect(
           makeErrorReadable({
-            providerId: 'vercel',
+            provider: 'vercel',
             requestedModel: 'synthetic-model',
             request,
             response: Response.json(
@@ -1547,7 +2437,7 @@ describe('makeErrorReadable', () => {
 
   it('removes control characters and bounds generic BYOK provider text', async () => {
     const result = await makeErrorReadable({
-      providerId: 'vercel',
+      provider: 'vercel',
       requestedModel: 'synthetic-model',
       request,
       response: Response.json(
@@ -1569,7 +2459,7 @@ describe('makeErrorReadable', () => {
     'falls back to fixed BYOK text for an unusable provider body: %s',
     async body => {
       const result = await makeErrorReadable({
-        providerId: 'vercel',
+        provider: 'vercel',
         requestedModel: 'synthetic-model',
         request,
         response: new Response(body, { status: 400 }),
@@ -1593,7 +2483,7 @@ describe('makeErrorReadable', () => {
     [429, ['anthropic']],
   ] as const)('treats a non-null provider set as user BYOK for status %i', async (status, ids) => {
     const result = await makeErrorReadable({
-      providerId: 'vercel',
+      provider: 'vercel',
       requestedModel: 'anthropic/claude-sonnet-5',
       request,
       response: Response.json({}, { status }),
@@ -1607,7 +2497,7 @@ describe('makeErrorReadable', () => {
 
   it('names the model in a generic BYOK permission error', async () => {
     const result = await makeErrorReadable({
-      providerId: 'vercel',
+      provider: 'vercel',
       requestedModel: 'anthropic/claude-sonnet-5',
       request,
       response: Response.json({}, { status: 403 }),
@@ -1625,7 +2515,7 @@ describe('makeErrorReadable', () => {
 
   it('mentions OpenCode Go opt-in requirements on a BYOK permission error', async () => {
     const result = await makeErrorReadable({
-      providerId: 'direct-byok',
+      provider: 'direct-byok',
       requestedModel: 'opencode-go/mimo-v2.5',
       request,
       response: Response.json({ model: 'mimo-v2.5' }, { status: 403 }),
@@ -1644,7 +2534,7 @@ describe('makeErrorReadable', () => {
   it('does not use generic BYOK errors for a null provider set', async () => {
     await expect(
       makeErrorReadable({
-        providerId: 'vercel',
+        provider: 'vercel',
         requestedModel: 'anthropic/claude-sonnet-5',
         request,
         response: Response.json({}, { status: 401 }),
@@ -1669,7 +2559,7 @@ describe('makeErrorReadable', () => {
       );
 
       const result = await makeErrorReadable({
-        providerId: 'openrouter',
+        provider: 'openrouter',
         requestedModel: 'qwen/qwen3.7-plus',
         request,
         response,
@@ -1702,7 +2592,7 @@ describe('makeErrorReadable', () => {
     );
 
     const result = await makeErrorReadable({
-      providerId: 'openrouter',
+      provider: 'openrouter',
       requestedModel: 'qwen/qwen3.7-plus',
       request,
       response,
@@ -1713,6 +2603,65 @@ describe('makeErrorReadable', () => {
     if (!result) throw new Error('Expected a readable provider error response');
     expect(result.status).toBe(404);
     expect((await result.json()).error_type).toBe('provider_not_allowed');
+  });
+
+  it('recognizes the current OpenRouter error with explanatory text appended to the message', async () => {
+    const response = Response.json(
+      {
+        error: {
+          message:
+            "No allowed providers are available for the selected model. Providers serving openai/gpt-4o-mini: azure, openai, but your request's provider.only preference permits only: nonexistent-provider-slug.",
+          code: 404,
+          metadata: {
+            available_providers: ['azure', 'openai'],
+            requested_providers: ['nonexistent-provider-slug'],
+            routing_funnel: [
+              { step: 'Initial Endpoints', endpoint_count: 3 },
+              { step: 'Filter by Regional Surcharge', endpoint_count: 2 },
+            ],
+            failed_routing_step: 'Filter by Allowed Providers',
+          },
+        },
+      },
+      { status: 404 }
+    );
+
+    const result = await makeErrorReadable({
+      provider: 'openrouter',
+      requestedModel: 'openai/gpt-4o-mini',
+      request,
+      response,
+      userByokProviderIds: null,
+    });
+
+    expect(result?.status).toBe(404);
+    await expect(result?.json()).resolves.toEqual({
+      error: 'No eligible provider can serve the selected model.',
+      error_type: 'provider_not_allowed',
+      message:
+        'No eligible provider can serve the selected model. Select another model or update the provider routing settings.',
+    });
+  });
+
+  it('recognizes an unwrapped error with appended message text', async () => {
+    const response = Response.json(
+      {
+        message: 'No allowed providers are available for the selected model. Extra detail.',
+        code: 404,
+        metadata: { available_providers: ['alibaba'], requested_providers: ['openai'] },
+      },
+      { status: 404 }
+    );
+
+    const result = await makeErrorReadable({
+      provider: 'openrouter',
+      requestedModel: 'qwen/qwen3.7-plus',
+      request,
+      response,
+      userByokProviderIds: null,
+    });
+
+    expect((await result?.json())?.error_type).toBe('provider_not_allowed');
   });
 
   it('does not rewrite matching errors from other providers', async () => {
@@ -1730,7 +2679,7 @@ describe('makeErrorReadable', () => {
 
     await expect(
       makeErrorReadable({
-        providerId: 'vercel',
+        provider: 'vercel',
         requestedModel: 'anything',
         request,
         response,
@@ -1750,13 +2699,23 @@ describe('makeErrorReadable', () => {
         { status: 404 }
       ),
       Response.json({ message: 'Model not found', code: 404 }, { status: 404 }),
+      Response.json(
+        {
+          error: {
+            message: 'No endpoints found for this model.',
+            code: 404,
+            metadata: { available_providers: ['alibaba'], requested_providers: ['openai'] },
+          },
+        },
+        { status: 404 }
+      ),
       new Response('not json', { status: 404 }),
     ];
 
     for (const response of responses) {
       await expect(
         makeErrorReadable({
-          providerId: 'openrouter',
+          provider: 'openrouter',
           requestedModel: 'anything',
           request,
           response,
@@ -1773,25 +2732,8 @@ describe('makeErrorReadable', () => {
     );
 
     const result = await makeErrorReadable({
-      providerId: 'custom',
+      provider: 'custom',
       requestedModel: 'kilo-internal/custom-endpoint',
-      request,
-      response,
-      userByokProviderIds: null,
-    });
-
-    expect(result).toBeUndefined();
-  });
-
-  it('does not redact errors for Kilo-exclusive models', async () => {
-    const response = Response.json(
-      { error: { message: 'Upstream vendor error' } },
-      { status: 502 }
-    );
-
-    const result = await makeErrorReadable({
-      providerId: 'openrouter',
-      requestedModel: kiloExclusiveModelFixture.public_id,
       request,
       response,
       userByokProviderIds: null,

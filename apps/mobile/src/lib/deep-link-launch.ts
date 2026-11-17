@@ -1,5 +1,5 @@
+/* eslint-disable max-lines -- the launch capture, the pending slot and its durable mirror share one module so their precedence rules cannot drift */
 import * as Sentry from '@sentry/react-native';
-import * as z from 'zod';
 
 import {
   type IncomingResume,
@@ -7,11 +7,14 @@ import {
   SESSION_RESUME_ANCHOR_PARAM,
 } from '@kilocode/app-shared/universal-links';
 
+import { isRemovedMobileDeepLink } from './deep-link-policy';
+import { parsePendingDeepLinkRecord, type PendingDeepLinkRecord } from './deep-link-record';
 import { currentRouteHref } from './current-route-href';
+import { opensDestination, shellRouteHref } from './deep-link-destination';
 import { PENDING_DEEP_LINK_KEY } from './storage-keys';
 import { APP_SCHEME, isSystemSearchFamilyLink } from './system-search-families';
 
-type DeepLinkSource = 'universal-link' | 'notification' | 'system-search';
+type DeepLinkSource = PendingDeepLinkRecord['source'];
 
 type GetLinkingURL = () => string | null;
 
@@ -41,13 +44,6 @@ type SecureStoreLike = {
   getItemAsync: (key: string) => Promise<string | null>;
 };
 
-/**
- * Persisted shape of the pending slot, mirroring the in-memory slot. Derived
- * from `pendingDeepLinkRecordSchema` (declared with the parser below) so the
- * durable record and the shape read back can never drift.
- */
-type PendingDeepLinkRecord = z.infer<typeof pendingDeepLinkRecordSchema>;
-
 /** A persisted record older than this is discarded on restore. */
 const PENDING_DEEP_LINK_TTL_MS = 24 * 60 * 60 * 1000;
 
@@ -56,6 +52,10 @@ let pendingSource: DeepLinkSource | null = null;
 // The href the cold-start capture stashed; 'none' once handled without one;
 // null until the capture has run.
 let launchCapturedHref: string | null = null;
+
+// The launch opened one of the app's own routes (`kiloapp:///(app)/…`): the
+// request this process started for, which the relaunch repair leaves alone.
+let launchCapturedAppRoute = false;
 
 // True while the pending slot holds a universal link the cold-launch capture
 // derived from an app-scheme (`kiloapp://`) launch URL. On Android a tap on one
@@ -225,6 +225,9 @@ export function setPendingDeepLink(
   source: DeepLinkSource,
   options?: PendingDeepLinkOptions
 ): void {
+  if (isRemovedMobileDeepLink(href)) {
+    return;
+  }
   const sessionBound = source === 'system-search' || options?.sessionBound === true;
   if (sessionBound) {
     // A destination captured before the account is known. The native
@@ -301,6 +304,9 @@ export function getPendingDeepLink(): string | null {
   return consumePendingDeepLink()?.href ?? null;
 }
 
+/** A consumed pending destination together with the organization it belongs to. */
+export type ConsumedPendingDeepLink = { href: string; organizationId: string | null };
+
 /**
  * Get-and-clear of the pending destination together with the organization it
  * belongs to. The single gated consumer in `_layout.tsx` reads both: the
@@ -308,13 +314,33 @@ export function getPendingDeepLink(): string | null {
  * first fetch runs in the session's context. `organizationId` is null when the
  * destination carries none (Personal, or a source that never had one).
  */
-export function consumePendingDeepLink(): { href: string; organizationId: string | null } | null {
+export function consumePendingDeepLink(): ConsumedPendingDeepLink | null {
   const result =
     pendingDeepLink === null
       ? null
       : { href: pendingDeepLink, organizationId: pendingDeepLinkOrganizationId };
   clearPendingDeepLink();
   return result;
+}
+
+/**
+ * The single gated consumer step `_layout.tsx` runs: the organization switches
+ * the app before the href navigates, so the route's first fetch runs in the
+ * session's context. A destination with no organization leaves the selection
+ * untouched; a null destination does nothing.
+ */
+export function applyConsumedPendingDeepLink(
+  pending: ConsumedPendingDeepLink | null,
+  setOrganizationId: (organizationId: string) => void,
+  navigate: (href: string) => void
+): void {
+  if (pending === null) {
+    return;
+  }
+  if (pending.organizationId !== null) {
+    setOrganizationId(pending.organizationId);
+  }
+  navigate(pending.href);
 }
 
 /**
@@ -401,7 +427,11 @@ export async function restorePersistedPendingDeepLink(): Promise<void> {
     return;
   }
 
-  if (record === null || Date.now() - record.storedAt > PENDING_DEEP_LINK_TTL_MS) {
+  if (
+    record === null ||
+    Date.now() - record.storedAt > PENDING_DEEP_LINK_TTL_MS ||
+    isRemovedMobileDeepLink(record.href)
+  ) {
     deletePersistedPendingDeepLink();
     return;
   }
@@ -421,7 +451,7 @@ export async function restorePersistedPendingDeepLink(): Promise<void> {
   }
 
   const { href, source, sessionBound, organizationId } = record;
-  setPendingDeepLink(href, source, { sessionBound, organizationId });
+  setPendingDeepLink(currentRouteHref(href), source, { sessionBound, organizationId });
 }
 
 async function readPersistedPendingDeepLink(): Promise<string | null> {
@@ -431,32 +461,6 @@ async function readPersistedPendingDeepLink(): Promise<string | null> {
     Sentry.captureException(error, {
       tags: { 'error.subsystem': 'deep_link', 'error.operation': 'read_pending_link' },
     });
-    return null;
-  }
-}
-
-const pendingDeepLinkRecordSchema = z.object({
-  href: z.string(),
-  source: z.enum(['universal-link', 'notification', 'system-search']),
-  storedAt: z.number(),
-  // Signed-in user id at persist time, or null when captured while signed out.
-  userId: z.string().nullable(),
-  // Absent in a record written before the session binding existed: such a
-  // record can only be an account-independent destination (a link or a
-  // notification), which is what the default restores as.
-  sessionBound: z.boolean().default(false),
-  // Absent in a record written before the organization rode with the pending
-  // slot: such a record restores as no organization, which leaves the
-  // selection unchanged on the tap.
-  organizationId: z.string().nullable().default(null),
-});
-
-function parsePendingDeepLinkRecord(raw: string): PendingDeepLinkRecord | null {
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    const result = pendingDeepLinkRecordSchema.safeParse(parsed);
-    return result.success ? { ...result.data, href: currentRouteHref(result.data.href) } : null;
-  } catch {
     return null;
   }
 }
@@ -508,11 +512,15 @@ export function captureLaunchDeepLink(): void {
     return;
   }
   const url = readLaunchUrl();
-  if (!url) {
+  if (!url || isRemovedMobileDeepLink(url)) {
     return;
   }
   const resume = resolveIncomingResume(url);
-  if (resume) {
+  // A launch link that cannot open its destination is not captured at all: the
+  // slot is the layout's only navigation input, so stashing the composer
+  // fallback of an unusable session capture would replace the restored screen
+  // with it. `redirectSystemPath` applies the same rule to a warm arrival.
+  if (resume && opensDestination(resume.href)) {
     // An app-scheme launch URL is the shape the Android system-search tap
     // delivers; flag it so the exact `system-search` route for that tap may
     // replace this lossy web-table mapping. An `https://` link is never flagged.
@@ -523,6 +531,17 @@ export function captureLaunchDeepLink(): void {
     setPendingDeepLink(launchCapturedHref, 'universal-link', {
       fromLaunchAppScheme: url.startsWith(APP_SCHEME),
       sessionBound: isSystemSearchFamilyLink(url),
+    });
+    return;
+  }
+  // A launch that names one of the app's own routes is captured for the same
+  // reason, and latched so the relaunch repair leaves it to the consumer.
+  const appRoute = shellRouteHref(url);
+  if (appRoute !== null) {
+    launchCapturedHref = appRoute;
+    launchCapturedAppRoute = true;
+    setPendingDeepLink(appRoute, 'universal-link', {
+      fromLaunchAppScheme: url.startsWith(APP_SCHEME),
     });
   }
 }
@@ -536,6 +555,12 @@ export function wasLaunchLinkHandled(): string | null {
   return launchCapturedHref === 'none' ? null : launchCapturedHref;
 }
 
+/** Whether the launch opened one of the app's own routes, which the relaunch
+ *  repair must leave to the pending consumer. */
+export function wasLaunchAppRouteCaptured(): boolean {
+  return launchCapturedAppRoute;
+}
+
 /** Test-only: reset module-private latch, pending slot, and listeners between cases. */
 export function _resetDeepLinkLaunchForTests(): void {
   pendingDeepLink = null;
@@ -545,6 +570,7 @@ export function _resetDeepLinkLaunchForTests(): void {
   pendingDeepLinkSessionBound = false;
   pendingDeepLinkOrganizationId = null;
   launchCapturedHref = null;
+  launchCapturedAppRoute = false;
   getLinkingURLForTests = null;
   pendingDeepLinkListeners.clear();
   currentDeepLinkUserId = null;

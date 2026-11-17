@@ -37,11 +37,12 @@ describe('Hermes Intl surface', () => {
 
       for (const language of SUPPORTED_LANGUAGES) {
         prewarmIntl(language);
-        expect(format.formatMoney(1234.5, language)).toBeTruthy();
+        expect(format.formatPrefixedMoney(1234.5, language)).toBeTruthy();
         expect(format.formatNumber(3, language)).toBeTruthy();
         expect(format.formatPercent(0.5, language)).toBeTruthy();
         expect(format.formatList(['a', 'b', 'c'], language)).toBeTruthy();
         expect(format.formatDuration(3725, language)).toBeTruthy();
+        expect(format.formatDurationIncludingZero(0, language)).toBeTruthy();
         expect(format.formatFileSize(2048, language)).toBeTruthy();
         expect(format.firstGrapheme('👍🏽x', language)).toBe('👍🏽');
         expect(format.formatDate(new Date(0), language)).toBeTruthy();

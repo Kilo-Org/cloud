@@ -7,6 +7,7 @@ import {
   genericPushContentForPushData,
   iosInterruptionLevelForPushData,
   iosMutableContentForPushData,
+  pushBodyCatalogKey,
   resolvePushLocale,
   translatePush,
   type DispatchPushInput,
@@ -212,8 +213,10 @@ export class NotificationChannelDO extends DurableObject<Env> {
     // choice when the app is not in the foreground.
     const channelId = androidChannelIdForPushData(input.push.data);
     // Attention extras keep the action category; the shared kind model below
-    // owns interruption levels and Focus filtering for every push.
-    const pushExtras = expoPushExtrasForPushData(input.push.data);
+    // owns interruption levels and Focus filtering for every push. Progress
+    // extras additionally carry the iOS thread, which is scoped to this
+    // account because the DO instance is the account's.
+    const pushExtras = await expoPushExtrasForPushData(input.push.data, input.userId);
     const interruptionLevel = iosInterruptionLevelForPushData(input.push.data);
     const mutableContent = iosMutableContentForPushData(input.push.data);
     let previews: 'generic' | 'full' = 'generic';
@@ -290,7 +293,9 @@ export class NotificationChannelDO extends DurableObject<Env> {
       } else if (input.push.i18nKey !== undefined) {
         // Per-token translation of the system copy. User-authored fields
         // (session title, conversation title, finding title, instance name)
-        // arrive as i18nParams and pass through the catalog templates.
+        // arrive as i18nParams and pass through the catalog templates. The body
+        // key comes from `pushBodyCatalogKey` because sibling kinds can share
+        // one body entry, while each keeps its own title under `i18nKey`.
         title = translatePush(
           resolvedLocale,
           `${input.push.i18nKey}.title`,
@@ -299,7 +304,7 @@ export class NotificationChannelDO extends DurableObject<Env> {
         );
         body = translatePush(
           resolvedLocale,
-          `${input.push.i18nKey}.body`,
+          pushBodyCatalogKey(input.push.i18nKey),
           input.push.i18nParams,
           input.push.body
         );

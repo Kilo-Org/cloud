@@ -1,5 +1,5 @@
 import { FlashList, type FlashListRef } from '@shopify/flash-list';
-import * as Haptics from 'expo-haptics';
+import { selectionHaptic } from '@/lib/haptics';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { AlertCircle, Info, Search, SearchX, X } from '@/components/ui/icons';
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
@@ -13,7 +13,7 @@ import { PickerSheet } from '@/components/picker-sheet';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Text } from '@/components/ui/text';
-import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
+import { FIELD_CLEAR_BOX_CLASS, STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { useModelPreferences } from '@/lib/hooks/use-model-preferences';
 import { type SessionModelOption } from '@/lib/hooks/use-session-model-options';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
@@ -23,6 +23,7 @@ import {
   type ModelPickerRow,
 } from '@/lib/model-picker-rows';
 import { commitModelPickerSelection, resolveModelPickerSelection } from '@/lib/picker-bridge';
+import { dismissSearchPickerKeyboard, SEARCHABLE_PICKER_LIST_PROPS } from '@/lib/picker-list';
 import { parseParam } from '@/lib/route-params';
 import { modelPickerSlot, UNFENCED_ROUTE_KEY, useRouteRegistry } from '@/lib/route-registry';
 
@@ -60,6 +61,11 @@ export function ModelPickerContent() {
   const closePicker = useCallback(() => {
     router.back();
   }, [router]);
+
+  // A caller that keeps no variant cannot apply an effort picked here, so the
+  // rows leave the chips out and a model tap is the whole selection. Read from
+  // the bridge rather than a prop: the slot is the picker route's only input.
+  const acceptsVariant = bridge?.acceptsVariant ?? true;
 
   useFocusEffect(
     useCallback(() => {
@@ -134,7 +140,8 @@ export function ModelPickerContent() {
 
   const handleSelectVariant = useCallback(
     (variant: string) => {
-      void Haptics.selectionAsync();
+      selectionHaptic();
+      dismissSearchPickerKeyboard();
       selectionChangedRef.current = true;
       selectedVariantRef.current = variant;
       setSelectedVariant(variant);
@@ -155,22 +162,26 @@ export function ModelPickerContent() {
       if (option.unavailable || !bridge) {
         return;
       }
-      void Haptics.selectionAsync();
+      selectionHaptic();
       const selection = resolveModelPickerSelection(bridge, option.id, selectedVariantRef.current);
       if (!selection) {
         return;
       }
 
+      // The pick is applied: close the search keyboard with it, so the chosen
+      // row's check mark and its thinking-effort chips are visible whether or
+      // not the sheet stays open for a variant choice.
+      dismissSearchPickerKeyboard();
       selectionChangedRef.current = true;
       selectedModelRef.current = option.id;
       selectedVariantRef.current = selection.variant;
       setSelectedModel(option.id);
       setSelectedVariant(selection.variant);
-      if (option.variants.length <= 1) {
+      if (!acceptsVariant || option.variants.length <= 1) {
         closePicker();
       }
     },
-    [bridge, closePicker]
+    [acceptsVariant, bridge, closePicker]
   );
 
   // Hoisted out of the list body: the inline arrow gave the virtualized list a
@@ -198,14 +209,23 @@ export function ModelPickerContent() {
           option={item.model}
           selected={item.model.id === selectedModel}
           selectedVariant={selectedVariant}
+          acceptsVariant={acceptsVariant}
           isFavorite={item.isFavorite}
+          showProvider={item.showsProvider}
           onSelectModel={handleSelectModel}
           onSelectVariant={handleSelectVariant}
           onToggleFavorite={handleToggleFavorite}
         />
       );
     },
-    [handleSelectModel, handleSelectVariant, handleToggleFavorite, selectedModel, selectedVariant]
+    [
+      acceptsVariant,
+      handleSelectModel,
+      handleSelectVariant,
+      handleToggleFavorite,
+      selectedModel,
+      selectedVariant,
+    ]
   );
 
   if (!bridge) {
@@ -260,15 +280,24 @@ export function ModelPickerContent() {
                 </View>
               ) : null}
             </View>
-            {/* In-field clear, on every platform: `clearButtonMode` is iOS
-                only, so Android rendered the query with no way to reset it. */}
+            {/* In-field clear, on every platform: the native clear affordance is not
+                available on the platform without one, so the field carries its
+                own control. The frame, not the 16pt glyph, is what a
+                control-size audit reads, so the control renders a box that
+                carries the whole target on its own node, and it adds no
+                `hitSlop`: the box already reaches past the target, and a reach
+                across `gap-2` would take taps the search field should get. The
+                box cancels its own extra height, so the field keeps its height.
+                `-me-3` (the field's own `px-3`) puts the box's trailing edge on
+                the field's edge, so the whole box stays inside the field's
+                frame; it is a logical margin, so it mirrors with the row in
+                right-to-left layouts. */}
             {search.length > 0 ? (
               <Pressable
                 onPress={handleClearSearch}
                 accessibilityLabel={t('common.clearSearch')}
                 accessibilityRole="button"
-                hitSlop={12}
-                className="active:opacity-70"
+                className={`${FIELD_CLEAR_BOX_CLASS} -me-3 active:opacity-70`}
               >
                 <X size={16} color={colors.mutedForeground} />
               </Pressable>
@@ -332,8 +361,7 @@ export function ModelPickerContent() {
           // callbacks are absent.
           keyExtractor={(item: ModelPickerRow | undefined, index) => item?.key ?? String(index)}
           getItemType={(item: ModelPickerRow | undefined) => item?.type}
-          keyboardShouldPersistTaps="handled"
-          keyboardDismissMode="on-drag"
+          {...SEARCHABLE_PICKER_LIST_PROPS}
           renderItem={renderItem}
         />
       )}

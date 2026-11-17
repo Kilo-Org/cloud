@@ -31,6 +31,7 @@ import {
   handlePullRequest,
   upsertCliSessionPullRequestsFromWebhook,
   upsertCliSessionPullRequestReviewFromWebhook,
+  linkStackedPullRequestsFromWebhook,
 } from '@/lib/integrations/platforms/github/webhook-handlers';
 import { PLATFORM, GITHUB_EVENT, GITHUB_ACTION } from '@/lib/integrations/core/constants';
 import { handleGitHubReviewCommentReply } from '@/lib/code-reviews/review-memory/github-feedback';
@@ -51,6 +52,8 @@ import {
   materializeGitHubInstallationIdentity,
   releaseGitHubInstallationDelivery,
 } from '@/lib/integrations/db/github-installations';
+import { observeWatchPrWebhook } from '@/lib/cloud-agent/watch-pr-webhook';
+import { observePrWebhook } from './pr-observations-webhook';
 
 /**
  * A retained but unhealthy association (locally disconnected, suspended, or
@@ -185,6 +188,21 @@ export async function handleGitHubWebhook(
         { error: 'Missing x-github-delivery header in GitHub webhook request' },
         { status: 400 }
       );
+    }
+
+    try {
+      await observeWatchPrWebhook({ eventType, payload, deliveryId: eventSignature, appType });
+    } catch (error) {
+      logExceptInTest(`Error observing Watch PR webhook${logSuffix}:`, error);
+      captureException(error, {
+        tags: {
+          source: `${sentryPrefix}watch_pr_observation`,
+          ...(eventType ? { event: eventType } : {}),
+          ...(deliveryId ? { delivery: deliveryId } : {}),
+          ...(deliveryInstallationId ? { installation: deliveryInstallationId } : {}),
+          ...(deliveryAction ? { action: deliveryAction } : {}),
+        },
+      });
     }
 
     const logWebhook = async (
@@ -586,6 +604,21 @@ export async function handleGitHubWebhook(
       return NextResponse.json({ message: 'Missing installation ID' }, { status: 400 });
     }
 
+    try {
+      await observePrWebhook({ eventType, payload, appType });
+    } catch (error) {
+      logExceptInTest(`Error observing PR webhook${logSuffix}:`, error);
+      captureException(error, {
+        tags: {
+          source: `${sentryPrefix}pr_observation`,
+          ...(eventType ? { event: eventType } : {}),
+          ...(deliveryId ? { delivery: deliveryId } : {}),
+          ...(deliveryInstallationId ? { installation: deliveryInstallationId } : {}),
+          ...(deliveryAction ? { action: deliveryAction } : {}),
+        },
+      });
+    }
+
     const integration = await findIntegrationByInstallationId(
       PLATFORM.GITHUB,
       installationId,
@@ -704,6 +737,14 @@ export async function handleGitHubWebhook(
         after(async () => {
           if (!(await isAvailableForDeferredGitHubDispatch(integration))) return;
           await upsertCliSessionPullRequestsFromWebhook(parseResult.data, upsertOwner);
+          // Link a verified layer's PR to its verified parent's stack. Best
+          // effort and gated by the stacked-workspaces flag inside the helper.
+          await linkStackedPullRequestsFromWebhook({
+            payload: parseResult.data,
+            owner: upsertOwner,
+            installationId: integration.platform_installation_id,
+            appType: integration.github_app_type ?? 'standard',
+          });
         });
       }
 

@@ -13,9 +13,8 @@ import { MessageDetailsSheet } from '@/components/agents/message-details-sheet';
 import { PartDetailSheetHost } from '@/components/agents/part-detail-sheet-host';
 import { SessionSkeletonMessages } from '@/components/agents/session-detail-skeleton';
 import { SessionMessageList } from '@/components/agents/session-message-list';
-import { EmptyState } from '@/components/empty-state';
 import { ScreenHeader } from '@/components/screen-header';
-import { MessageCircle, Wrench } from '@/components/ui/icons';
+import { Wrench } from '@/components/ui/icons';
 import { useAvailableModels } from '@/lib/hooks/use-available-models';
 import { useSessionModelOptions } from '@/lib/hooks/use-session-model-options';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
@@ -28,7 +27,7 @@ import { getChatBackendsHasLoaded, useChatBackends } from '@/lib/chat/backend-st
 import { useTargetSupportsImages } from '@/lib/chat/backend-capabilities';
 import { rememberModelFacts } from '@/lib/chat/layers';
 import { requiresBackendDisclosure } from '@/lib/chat/backend-model-options';
-import { chatTargetKind, resolveChatTarget } from '@/lib/chat/backend-target';
+import { chatTargetKind, CREDITS_FAILURE_KEY, resolveChatTarget } from '@/lib/chat/backend-target';
 import { useLocalModels } from '@/lib/chat/local-models';
 import { useChatModelOptions } from '@/lib/chat/use-chat-model-options';
 import { type EffortChoices, effortOfVariant, variantOfEffort } from '@/lib/chat/effort';
@@ -37,11 +36,14 @@ import { cn } from '@/lib/utils';
 
 import { ChatTitle } from './chat-title';
 import { ChatComposerArea } from './chat-composer-area';
+import { ChatTranscriptFailure } from './chat-transcript-failure';
 import { ChatDetailsSheet } from './chat-details-sheet';
+import { ChatEmptyState } from './chat-empty-state';
 import { useChatDetails } from './chat-details-state';
 import { McpSettingsSheet, useMcpSettings } from './mcp-settings-sheet';
 import { BackendSettingsControl } from './backend-settings-sheet';
 import { useChatMessageActions } from './use-chat-message-actions';
+import { useChatAddCredits } from './use-chat-add-credits';
 import { useWebSearchSetting } from './web-search-row';
 
 /**
@@ -65,6 +67,14 @@ type ChatScreenProps = {
   /** The session the route named. A model switch moves the chat off it. */
   opened: string;
 };
+
+/**
+ * The chats a chat was opened from, and the destination its error state's Back
+ * names. A chat is also reachable without that list beneath it — a deep link,
+ * or a stack where the list itself already left — so Back cannot just pop and
+ * inherit whatever route happens to be there.
+ */
+const CHAT_LIST_HREF: Href = '/(app)/(tabs)/(4_chat)';
 
 export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
   const { t } = useTranslation();
@@ -121,7 +131,7 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
   // Until the list loads, the chat keeps the effort it was opened with rather
   // than dropping it for a model the screen cannot see yet.
   const effort = pickedOption === undefined ? state.effort : effortOfVariant(choices, variant);
-  const webSearch = useWebSearchSetting(state.sessionId, model);
+  const webSearch = useWebSearchSetting(place, state.sessionId, model);
   const imagesSupported = useTargetSupportsImages(model);
 
   // The attach control and the send path read image support from the gateway
@@ -173,8 +183,12 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
     selectModel(modelId, null);
   };
 
+  // Where the account buys the credit a refused send needs. Both the failed
+  // question and the row above the composer reach it through this one action.
+  const addCredits = useChatAddCredits(place);
+
   const messages = asMessages(state);
-  const actions = useChatMessageActions(state, messages, retry);
+  const actions = useChatMessageActions(state, messages, { retry, addCredits });
   const { actionsFor } = actions;
   const details = useChatDetails({
     model: state.model === '' ? model : state.model,
@@ -220,6 +234,25 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
     void stop();
   }, [stop]);
 
+  // A chat that settled with a failure and no transcript has nothing to read:
+  // the failure is the transcript. The area draws it once, in place of the
+  // empty state, so the screen does not show a chat that is ready for a first
+  // message beside an error saying there is nothing to open.
+  const transcriptFailure =
+    state.status === 'idle' && messages.length === 0 ? state.failureKey : null;
+  // A chat that is not one this place may read is not one this place can retry
+  // into: entering it again settles the same state. Neither is a send the
+  // balance refused: a re-send meets the same refusal, so the action that
+  // settles it is Add credits, never a Retry.
+  const creditsRefused = state.failureKey === CREDITS_FAILURE_KEY;
+  const retryable =
+    !actions.hasUnanswered && state.failureKey !== CHAT_UNAVAILABLE_KEY && !creditsRefused;
+  // The refused question's own bubble states the credits cause and carries Add
+  // credits, so the row above the composer does not repeat them. With no
+  // question on screen that row is the only place that can state it, and the
+  // only place that can offer the action.
+  const rowFailureKey = creditsRefused && actions.hasUnanswered ? null : state.failureKey;
+
   function renderTranscript() {
     if (state.status === 'opening') {
       // The chat is being reopened. A stored conversation has history that is
@@ -227,24 +260,27 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
       // that is empty: the empty state waits for the open to finish.
       //
       // It is the sessions list's own placeholder — anchored to the bottom and
-      // shaped like the bubbles — and it is rendered as a direct child of the
-      // area so its fade-out plays as the stored transcript arrives. The
-      // transcript lands where the placeholder stood instead of jumping from
-      // the top of the area to the bottom when the open finishes.
+      // shaped like the bubbles — so the transcript lands where the placeholder
+      // stood instead of jumping from the top of the area to the bottom when
+      // the open finishes.
       return <SessionSkeletonMessages sessionId={state.sessionId} />;
     }
-    if (messages.length === 0) {
+    if (transcriptFailure !== null) {
       return (
-        <EmptyState
-          icon={MessageCircle}
-          // i18n-dup-ok: 'modelChat.empty.title' was renamed from the base catalog's
-          // quickChat.empty.title in the harness-chat rebuild; no other live key carries it.
-          title={t('modelChat.empty.title')}
-          // i18n-dup-ok: 'modelChat.empty.description' was renamed from the base catalog's
-          // quickChat.empty.description in the harness-chat rebuild; no other live key carries it.
-          description={t('modelChat.empty.description')}
+        <ChatTranscriptFailure
+          failureKey={transcriptFailure}
+          retryable={retryable}
+          onRetry={() => void retry()}
+          onBack={() => {
+            // POP_TO keeps the list's scroll position when the chat was opened
+            // from it, and puts the list on the stack when it was not.
+            router.dismissTo(CHAT_LIST_HREF);
+          }}
         />
       );
+    }
+    if (messages.length === 0) {
+      return <ChatEmptyState />;
     }
     // The host lets a folded thinking row open its text in the part sheet.
     return (
@@ -269,28 +305,30 @@ export function ChatScreen({ opened }: Readonly<ChatScreenProps>) {
       <>
         <View className="flex-1">{renderTranscript()}</View>
 
-        <ChatComposerArea
-          status={state.status}
-          messages={messages}
-          failureKey={state.failureKey}
-          // A chat that is not one this place may read is not one this place can
-          // retry into: entering it again settles the same state.
-          retryable={!actions.hasUnanswered && state.failureKey !== CHAT_UNAVAILABLE_KEY}
-          onRetry={() => void retry()}
-          onAddCredits={() => {
-            router.push('/(app)/credits' as Href);
-          }}
-          onSend={handleSend}
-          composerControlRef={actions.composerControlRef}
-          onStop={handleStop}
-          model={model}
-          variant={variant}
-          onModelSelect={selectModel}
-          modelOptions={availableOptions}
-          attachmentsEnabled={imagesSupported}
-          organizationId={organizationId ?? undefined}
-          disabled={modelsFailed && availableOptions.length === 0}
-        />
+        {/* A failure with no transcript owns the screen: there is no chat to
+            type into, so the composer would offer a question the state cannot
+            take, and sit beside the state's own way out as a second answer to
+            the same screen. It returns as soon as the chat has a transcript. */}
+        {transcriptFailure === null ? (
+          <ChatComposerArea
+            status={state.status}
+            messages={messages}
+            failureKey={rowFailureKey}
+            retryable={retryable}
+            onRetry={() => void retry()}
+            addCredits={addCredits}
+            onSend={handleSend}
+            composerControlRef={actions.composerControlRef}
+            onStop={handleStop}
+            model={model}
+            variant={variant}
+            onModelSelect={selectModel}
+            modelOptions={availableOptions}
+            attachmentsEnabled={imagesSupported}
+            organizationId={organizationId ?? undefined}
+            disabled={modelsFailed && availableOptions.length === 0}
+          />
+        ) : null}
       </>
     );
   }

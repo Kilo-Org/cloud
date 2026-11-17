@@ -9,21 +9,8 @@
       "lowBalance": "თქვენი ბალანსი ყურადღებას საჭიროებს",
       "spendAlert": "თქვენი ხარჯი ყურადღებას საჭიროებს",
       "securityFinding": "უსაფრთხოების დასკვნა ყურადღებას საჭიროებს",
+      "securityUpdate": "უსაფრთხოების შემოწმებას განახლება აქვს",
       "activeAgentsGlanceable": "აქტიურ აგენტებს განახლება აქვთ"
-    }
-  },
-  "cloudAgentSession": {
-    "completed": {
-      "title": "{{sessionTitle}}",
-      "body": "ამოცანა დასრულდა"
-    },
-    "failed": {
-      "title": "{{sessionTitle}}",
-      "body": "ჩავარდა: {{detail}}"
-    },
-    "interrupted": {
-      "title": "{{sessionTitle}}",
-      "body": "შეწყდა: {{detail}}"
     }
   },
   "agentSession": {
@@ -47,21 +34,21 @@
       "title": "ხარჯის შეტყობინება",
       "body": "{{scopeName}}-ის ხარჯმა გადააჭარბა ${{amountUsd}}-ს"
     },
-    "securityFindingNew": {
-      "title": "ახალი უსაფრთხოების დასკვნა ({{severity}})",
+    "securityFinding": {
       "body": "{{findingTitle}} {{repoFullName}}-ში"
+    },
+    "securityFindingNew": {
+      "title": "ახალი უსაფრთხოების დასკვნა ({{severity}})"
     },
     "securityFindingSlaWarning": {
-      "title": "SLA გაფრთხილება",
-      "body": "{{findingTitle}} {{repoFullName}}-ში"
+      "title": "SLA გაფრთხილება"
     },
     "securityFindingSlaBreach": {
-      "title": "SLA დარღვევა",
-      "body": "{{findingTitle}} {{repoFullName}}-ში"
+      "title": "SLA დარღვევა"
     },
     "securityLifecycle": {
       "title": "Kilo",
-      "body": "უსაფრთხოების დასკვნა ყურადღებას საჭიროებს"
+      "body": "უსაფრთხოების შემოწმებას განახლება აქვს"
     }
   },
   "instanceLifecycle": {

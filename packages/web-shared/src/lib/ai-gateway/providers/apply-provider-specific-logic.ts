@@ -1,7 +1,7 @@
 import * as z from 'zod';
+import type { OrganizationDataRegion } from '@kilocode/db/schema-types';
 import { GEMINI_THOUGHT_TAG_MARKER } from '@kilocode/web-shared/lib/ai-gateway/reasoning-details-transform';
 import {
-  isOpenRouterProviderConfig,
   type GatewayResponsesRequest,
   type OpenRouterChatCompletionRequest,
   type GatewayRequest,
@@ -12,14 +12,15 @@ import {
   applyMistralModelSettings,
   isMistralModel,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/mistral';
+import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import {
-  applyKiloExclusiveModelSettings,
-  findKiloExclusiveModel,
-  isKiloExclusiveModel,
-} from '@kilocode/web-shared/lib/ai-gateway/kilo-exclusive-models';
+  AUTO_SMALL_FREE_MODEL_UPSTREAM_ID,
+  isAutoSmallFreeModel,
+} from '@kilocode/web-shared/lib/ai-gateway/auto-small-free-model';
 import { applyVercelSettings } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
-import { applyAnthropicModelSettings } from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic';
-import { isClaudeModel } from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic.constants';
+import { applyAnthropicModelSettings } from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/model-settings';
+import { isClaudeModel } from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/claude-model';
+import { isOpenAiModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openai';
 import {
   isGatewayUserByokProviderId,
   OpenRouterInferenceProviderIdSchema,
@@ -37,7 +38,7 @@ import {
   type Provider,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import type { FraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
-import { isFreeModelExcludingCustomLlms } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
+import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { applyTrackingIds } from '@kilocode/web-shared/lib/ai-gateway/providerHash';
 import {
   repairChatCompletionsTools,
@@ -63,17 +64,15 @@ import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/cust
 import { isGeminiModel } from '@kilocode/web-shared/lib/ai-gateway/providers/google';
 import { sanitizeJsonRefToolResults } from '@kilocode/web-shared/lib/ai-gateway/providers/sanitize-json-ref-tool-results';
 import { isMuseModel } from '@kilocode/web-shared/lib/ai-gateway/providers/meta';
+import { addMissingToolSchemaEnumTypes } from '@kilocode/web-shared/lib/ai-gateway/providers/add-missing-tool-schema-enum-types';
 import { removeRecursiveToolSchemaRefs } from '@kilocode/web-shared/lib/ai-gateway/providers/remove-recursive-tool-schema-refs';
 import { removeTopLevelToolSchemaCombinators } from '@kilocode/web-shared/lib/ai-gateway/providers/remove-top-level-tool-schema-combinators';
 import { removePaidServerFeatures } from '@kilocode/web-shared/lib/ai-gateway/providers/remove-paid-server-features';
+import { removeWhitespaceOnlyMessages } from '@kilocode/web-shared/lib/ai-gateway/providers/remove-whitespace-only-messages';
 import {
   addReflectionReasoningPlaceholders,
   isReflectionModel,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/reflection';
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 function setGeminiThoughtSignature(value: Record<string, unknown>, signature: string) {
   const extraContent = isRecord(value.extra_content) ? value.extra_content : {};
@@ -154,15 +153,22 @@ function applyGeminiReasoningTransform(request: OpenRouterChatCompletionRequest)
 }
 
 /**
- * Claude goes to Anthropic directly only for non-trial enterprise
- * organizations; everyone else is served by the other Claude providers.
+ * Claude goes to Anthropic and OpenAI models go to Amazon Bedrock only for
+ * non-trial enterprise organizations; everyone else is served by the other
+ * providers of the model.
  */
 export function getIgnoredProviders(
   requestedModel: string,
-  isAnthropicProviderAllowed: boolean
+  isNonTrialEnterprise: boolean
 ): string[] {
-  if (!isAnthropicProviderAllowed && isClaudeModel(requestedModel)) {
+  if (isNonTrialEnterprise) {
+    return [];
+  }
+  if (isClaudeModel(requestedModel)) {
     return [OpenRouterInferenceProviderIdSchema.enum.anthropic];
+  }
+  if (isOpenAiModel(requestedModel)) {
+    return [OpenRouterInferenceProviderIdSchema.enum['amazon-bedrock']];
   }
   return [];
 }
@@ -184,19 +190,17 @@ export function applyPreferredProvider(
     | OpenRouterChatCompletionRequest
     | GatewayResponsesRequest
     | GatewayMessagesRequest,
-  isAnthropicProviderAllowed: boolean
+  isNonTrialEnterprise: boolean
 ) {
   const preferredProviderOrder = resolvePreferredProviderOrder(
     preferredProviderOrderConfig,
     requestedModel
   );
-  const ignoredProviders = getIgnoredProviders(requestedModel, isAnthropicProviderAllowed);
+  const ignoredProviders = getIgnoredProviders(requestedModel, isNonTrialEnterprise);
   if (preferredProviderOrder.length === 0 && ignoredProviders.length === 0) {
     return;
   }
-  const provider = isOpenRouterProviderConfig(requestToMutate.provider)
-    ? requestToMutate.provider
-    : {};
+  const provider = isRecord(requestToMutate.provider) ? requestToMutate.provider : {};
   if (preferredProviderOrder.length > 0 && !provider.order) {
     console.debug(
       `[applyPreferredProvider] Preferentially routing ${requestedModel} to ${preferredProviderOrder.join()}`
@@ -253,8 +257,8 @@ export function removeUnsupportedRequestServiceTier(
   const reason =
     customPricing && !customPricing.fallbackOnly
       ? 'non-fallback custom pricing'
-      : isKiloExclusiveModel(requestedModel)
-        ? 'Kilo-exclusive model'
+      : isAutoSmallFreeModel(requestedModel)
+        ? 'auto small free model'
         : null;
   const serviceTier = requestToMutate.body.service_tier;
   if (!reason || serviceTier === undefined) {
@@ -313,7 +317,8 @@ export async function applyProviderSpecificLogic(
   organizationId: string | null,
   sessionId: string | null,
   taskId: string | null,
-  isNonTrialEnterprise: boolean
+  isNonTrialEnterprise: boolean,
+  dataRegion: OrganizationDataRegion | null
 ) {
   // A user's own gateway key bills their account, so Kilo's routing preferences
   // do not override what the request and their account ask for, and the
@@ -322,10 +327,7 @@ export async function applyProviderSpecificLogic(
     userByok?.some(byok => isGatewayUserByokProviderId(byok.providerId)) ?? false;
 
   removeModelsFallback(requestedModel, requestToMutate);
-  if (
-    isFreeModelExcludingCustomLlms(requestedModel) ||
-    (userByok !== null && !usesUserGatewayKey)
-  ) {
+  if (isFreeModel(requestedModel) || (userByok !== null && !usesUserGatewayKey)) {
     removePaidServerFeatures(provider, requestedModel, requestToMutate, userId);
   }
   applyTrackingIds(requestToMutate, provider, userId, taskId);
@@ -346,6 +348,11 @@ export async function applyProviderSpecificLogic(
     removeTopLevelToolSchemaCombinators(requestToMutate);
   }
 
+  if (isKimiModel(requestedModel)) {
+    // Moonshot rejects tools with "tools.function.parameters is not a valid moonshot flavored json schema, details: <At path '...': type is not defined>"
+    addMissingToolSchemaEnumTypes(requestToMutate);
+  }
+
   if (requestToMutate.kind === 'chat_completions') {
     scrubOpenCodeSpecificProperties(requestToMutate.body);
 
@@ -360,6 +367,7 @@ export async function applyProviderSpecificLogic(
 
   if (requestToMutate.kind === 'messages') {
     repairMessagesTools(requestToMutate.body);
+    removeWhitespaceOnlyMessages(requestToMutate.body);
   }
 
   if (requestToMutate.kind === 'responses') {
@@ -373,22 +381,21 @@ export async function applyProviderSpecificLogic(
     requestToMutate,
     getCustomPricing(await getCustomPricingConfig(), requestedModel)
   );
-  const kiloExclusiveModel = findKiloExclusiveModel(requestedModel);
-  if (kiloExclusiveModel) {
-    applyKiloExclusiveModelSettings(requestToMutate, kiloExclusiveModel);
+  if (isAutoSmallFreeModel(requestedModel)) {
+    requestToMutate.body.model = AUTO_SMALL_FREE_MODEL_UPSTREAM_ID;
   }
 
   if (isClaudeModel(requestedModel)) {
     applyAnthropicModelSettings(requestToMutate, extraHeaders);
   }
 
-  if (!usesUserGatewayKey && (provider.id === 'openrouter' || provider.id === 'vercel')) {
-    // A user's own BYOK credential is never ignored.
+  // Kilo's provider order and exclusions only shape routes Kilo pays for, never a user's own keys.
+  if (userByok === null && (provider.type === 'openrouter' || provider.type === 'vercel')) {
     applyPreferredProvider(
       await getPreferredProviderOrderConfig(),
       requestedModel,
       requestToMutate.body,
-      isNonTrialEnterprise || userByok !== null
+      isNonTrialEnterprise
     );
   }
 
@@ -408,13 +415,14 @@ export async function applyProviderSpecificLogic(
     addReflectionReasoningPlaceholders(requestedModel, requestToMutate);
   }
 
-  if (provider.id === 'vercel') {
+  if (provider.type === 'vercel') {
     // A user's own Vercel AI Gateway key is shaped like a managed request: the
     // user's account pays and the provider routing settings still apply.
     await applyVercelSettings(
       requestedModel,
       requestToMutate,
-      usesUserGatewayKey ? null : userByok
+      usesUserGatewayKey ? null : userByok,
+      dataRegion
     );
   }
 

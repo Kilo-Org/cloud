@@ -9,21 +9,8 @@
       "lowBalance": "Zure saldoak arreta behar du",
       "spendAlert": "Zure gastuak arreta behar du",
       "securityFinding": "Aurkitutako segurtasun-arazo batek arreta behar du",
+      "securityUpdate": "Segurtasun-egiaztapen batek eguneratze bat du",
       "activeAgentsGlanceable": "Agente aktiboek eguneratze bat dute"
-    }
-  },
-  "cloudAgentSession": {
-    "completed": {
-      "title": "{{sessionTitle}}",
-      "body": "Ataza amaituta"
-    },
-    "failed": {
-      "title": "{{sessionTitle}}",
-      "body": "Huts egin du: {{detail}}"
-    },
-    "interrupted": {
-      "title": "{{sessionTitle}}",
-      "body": "Etena: {{detail}}"
     }
   },
   "agentSession": {
@@ -47,21 +34,21 @@
       "title": "Gastu-alerta",
       "body": "{{scopeName}} gastuak ${{amountUsd}} gainditu du"
     },
-    "securityFindingNew": {
-      "title": "Aurkitutako segurtasun-arazo berria ({{severity}})",
+    "securityFinding": {
       "body": "{{findingTitle}} {{repoFullName}}-n"
+    },
+    "securityFindingNew": {
+      "title": "Aurkitutako segurtasun-arazo berria ({{severity}})"
     },
     "securityFindingSlaWarning": {
-      "title": "SLA abisua",
-      "body": "{{findingTitle}} {{repoFullName}}-n"
+      "title": "SLA abisua"
     },
     "securityFindingSlaBreach": {
-      "title": "SLA haustura",
-      "body": "{{findingTitle}} {{repoFullName}}-n"
+      "title": "SLA haustura"
     },
     "securityLifecycle": {
       "title": "Kilo",
-      "body": "Aurkitutako segurtasun-arazo batek arreta behar du"
+      "body": "Segurtasun-egiaztapen batek eguneratze bat du"
     }
   },
   "instanceLifecycle": {

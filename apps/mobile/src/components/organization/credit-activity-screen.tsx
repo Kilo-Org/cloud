@@ -2,29 +2,35 @@ import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { FlashList, type ListRenderItemInfo } from '@shopify/flash-list';
 import { useLocalSearchParams } from 'expo-router';
 import { Receipt } from '@/components/ui/icons';
-import { memo, type ReactNode, useCallback, useEffect } from 'react';
+import { memo, type ReactNode, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View, type ViewStyle } from 'react-native';
 import Animated, { FadeIn, FadeOut } from 'react-native-reanimated';
 
 import { EmptyState } from '@/components/empty-state';
 import { OrganizationBoundary } from '@/components/organization/organization-boundary';
-import { QueryError } from '@/components/query-error';
+import { QueryError, type QueryErrorVariant } from '@/components/query-error';
 import { ScreenHeader } from '@/components/screen-header';
 import { useTabBarBottomPadding } from '@/components/tab-screen';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
 import { i18n } from '@/i18n';
-import { formatDate, formatMoney } from '@/lib/format';
+import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
+import { isolateLtrBidiText } from '@/lib/bidi';
+import { keepZoneWithDate } from '@/lib/credits/expiry-zone';
+import { formatDate, formatPrefixedMoney } from '@/lib/format';
 import {
   type CreditTransaction,
   useOrgBoundary,
   useOrgCreditTransactionsPage,
 } from '@/lib/hooks/use-organization-queries';
+import { useOrgDeepLinkSelection } from '@/lib/hooks/use-org-deep-link-selection';
 import { useRouteForegroundRefresh } from '@/lib/hooks/use-route-foreground-refresh';
 import { useOrganization } from '@/lib/organization-context';
-import { reconcileOrgDeepLink } from '@/lib/org-deep-link';
+import { normalizeOrgQueryParam } from '@/lib/org-deep-link';
+import { ORGANIZATION_HUB_PATH } from '@/lib/organization-navigation';
+import { trpcErrorVariant } from '@/lib/trpc-error';
 import { cn, firstNonEmpty, parseTimestamp } from '@/lib/utils';
 
 // FlashList takes `contentContainerStyle` (no className), so the FlatList's
@@ -92,8 +98,12 @@ const CreditRow = memo(function CreditRow({
           {title}
         </Text>
         <Text className={cn('text-sm font-medium', isPositive ? 'text-good' : 'text-foreground')}>
-          {isPositive ? '+' : '-'}
-          {formatMoney(Math.abs(amount), i18n.language)}
+          {/* The sign and the symbol are neutral characters, which a
+              right-to-left paragraph may move behind the number; the isolate
+              keeps the amount in its own left-to-right run. */}
+          {isolateLtrBidiText(
+            `${isPositive ? '+' : '-'}${formatPrefixedMoney(Math.abs(amount), i18n.language)}`
+          )}
         </Text>
       </View>
       <View className="flex-row flex-wrap items-center justify-between gap-x-3 gap-y-1">
@@ -102,11 +112,13 @@ const CreditRow = memo(function CreditRow({
         </Text>
         {transaction.expiry_date != null && (
           <Text className="text-xs text-muted-foreground">
-            {t('organization.creditActivity.expiresUtc', {
-              date: formatDate(parseTimestamp(transaction.expiry_date), i18n.language, {
-                timeZone: 'UTC',
-              }),
-            })}
+            {keepZoneWithDate(
+              t('organization.creditActivity.expiresUtc', {
+                date: formatDate(parseTimestamp(transaction.expiry_date), i18n.language, {
+                  timeZone: 'UTC',
+                }),
+              })
+            )}
           </Text>
         )}
       </View>
@@ -114,46 +126,24 @@ const CreditRow = memo(function CreditRow({
   );
 });
 
-function firstSearchParam(value: string | string[] | undefined): string | undefined {
-  if (!Array.isArray(value) && value !== undefined && value.length > 0) {
-    return value;
-  }
-  if (Array.isArray(value) && value[0] !== undefined && value[0].length > 0) {
-    return value[0];
-  }
-  return undefined;
-}
-
 export function OrganizationCreditActivityScreen() {
   const { t } = useTranslation();
   const { org: orgParamRaw } = useLocalSearchParams<{ org?: string | string[] }>();
-  const orgParam = firstSearchParam(orgParamRaw);
+  const orgParam = normalizeOrgQueryParam(orgParamRaw);
 
-  const { organizationId: contextOrganizationId, isLoaded, setOrganizationId } = useOrganization();
+  const { organizationId: contextOrganizationId } = useOrganization();
   // When `org` is present, resolve role/membership against the param only — never
   // the pre-tap context selection — so wrong-org data cannot render.
   const { org, orgs, isLoading: orgsLoading, isResolving, isError } = useOrgBoundary(orgParam);
 
-  // While the list is loading, pass `undefined` so reconcile marks `isResolving`.
-  // Once settled (success or error), pass the array (or empty) so a foreign param
-  // cannot fall through to the context org's transactions.
-  const reconcile = reconcileOrgDeepLink({
+  // The param's organization becomes the selection once it resolves to a
+  // membership, so the rest of the app follows the scope this link opened.
+  const reconcile = useOrgDeepLinkSelection({
     orgParam,
     contextOrganizationId,
-    orgs: orgsLoading ? undefined : (orgs ?? []),
+    orgs,
+    isOrgListLoading: orgsLoading,
   });
-
-  useEffect(() => {
-    // Wait for SecureStore hydration so the deep-link selection always wins over stored org.
-    if (isLoaded && reconcile.shouldPersistOverride && reconcile.effectiveOrganizationId != null) {
-      setOrganizationId(reconcile.effectiveOrganizationId);
-    }
-  }, [
-    isLoaded,
-    reconcile.shouldPersistOverride,
-    reconcile.effectiveOrganizationId,
-    setOrganizationId,
-  ]);
 
   // Key transactions only on the reconcile query id — never the pre-tap context
   // org while a deep-link param is present and unvalidated/invalid.
@@ -183,6 +173,7 @@ export function OrganizationCreditActivityScreen() {
     return (
       <OrganizationBoundary
         title={t('organization.creditActivity.title')}
+        backFallback={ORGANIZATION_HUB_PATH}
         organizationIdOverride={orgParam}
       />
     );
@@ -199,13 +190,14 @@ export function OrganizationCreditActivityScreen() {
     errorCode === 'NOT_FOUND' || errorCode === 'FORBIDDEN' || errorCode === 'UNAUTHORIZED';
 
   // NOT_FOUND maps to the not-found state; FORBIDDEN/UNAUTHORIZED map to the
-  // permission state. Any other error stays the retryable neutral state.
-  let errorVariant: 'neutral' | 'server' | 'not-found' | 'permission' = 'neutral';
-  if (errorCode === 'NOT_FOUND') {
-    errorVariant = 'not-found';
-  } else if (errorCode === 'FORBIDDEN' || errorCode === 'UNAUTHORIZED') {
-    errorVariant = 'permission';
-  }
+  // permission state, and a request that ran out its deadline keeps the
+  // retryable slow-response state. Any other error stays the retryable neutral
+  // state.
+  const classified = trpcErrorVariant(query.error);
+  const errorVariant: QueryErrorVariant =
+    classified === 'not-found' || classified === 'permission' || classified === 'timeout'
+      ? classified
+      : 'neutral';
 
   // A later-page failure must keep the already-loaded rows and offer an inline
   // retry instead of replacing the list. Read `isFetchNextPageError`, not
@@ -269,6 +261,7 @@ export function OrganizationCreditActivityScreen() {
             <Button
               variant="outline"
               size="sm"
+              className={STATE_ACTION_CLASS}
               onPress={() => void query.fetchNextPage()}
               loading={query.isFetchingNextPage}
               accessibilityLabel={t('common.retry')}
@@ -307,7 +300,10 @@ export function OrganizationCreditActivityScreen() {
 
   return (
     <View className="flex-1 bg-background">
-      <ScreenHeader title={t('organization.creditActivity.title')} />
+      <ScreenHeader
+        title={t('organization.creditActivity.title')}
+        backFallback={ORGANIZATION_HUB_PATH}
+      />
       {body}
     </View>
   );

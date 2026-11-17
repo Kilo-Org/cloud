@@ -1,11 +1,20 @@
 import { createElement } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
-import { containsJoinedScript, hasRtlScript, JOINED_SCRIPT, withoutMonoFamily } from './rtl-text';
+import {
+  containsJoinedScript,
+  hasRtlScript,
+  ltrValueTextStyle,
+  rtlBlockTextAlign,
+  withoutMonoFamily,
+} from './rtl-text';
 
 // `rtl-text` imports `I18nManager` for its direction helpers; the real module
-// is Flow-syntax source this node project cannot load.
-vi.mock('react-native', () => ({ I18nManager: { isRTL: false } }));
+// is Flow-syntax source this node project cannot load. Hoisted so a test can
+// flip the interface direction between calls.
+const i18nManager = vi.hoisted(() => ({ isRTL: false }));
+
+vi.mock('react-native', () => ({ I18nManager: i18nManager }));
 
 // U+0870 and U+089F are the first and last characters of Arabic Extended-B,
 // the block between Arabic Supplement (ends U+077F) and Arabic Extended-A
@@ -73,15 +82,6 @@ describe('hasRtlScript', () => {
     expect(hasRtlScript(true)).toBe(false);
     expect(hasRtlScript(null)).toBe(false);
   });
-});
-
-describe('JOINED_SCRIPT', () => {
-  it.each(['\u0600', '\u0750', '\u0870', '\u08A0', '\uFB50', '\uFE70'])(
-    'covers the block that starts at %j',
-    value => {
-      expect(JOINED_SCRIPT.test(value)).toBe(true);
-    }
-  );
 });
 
 describe('containsJoinedScript', () => {
@@ -183,5 +183,41 @@ describe('withoutMonoFamily', () => {
 
   it('keeps an unrelated token that merely starts with font-mono', () => {
     expect(withoutMonoFamily('font-mono-bold text-sm')).toBe('font-mono-bold text-sm');
+  });
+});
+
+describe('rtlBlockTextAlign', () => {
+  // A native markdown paragraph resolves its direction from its first strong
+  // character, so an English reply would sit at the left edge of an Arabic
+  // interface while the rows around it sit on the start edge.
+  it('names the start edge in a right-to-left interface', () => {
+    expect(rtlBlockTextAlign(true)).toEqual({ textAlign: 'right' });
+  });
+
+  it('leaves the renderer its natural alignment in a left-to-right interface', () => {
+    expect(rtlBlockTextAlign(false)).toEqual({});
+  });
+});
+
+describe('ltrValueTextStyle', () => {
+  it('keeps a value in its natural left alignment in a left-to-right interface', () => {
+    expect(ltrValueTextStyle()).toEqual({ direction: 'ltr', writingDirection: 'ltr' });
+  });
+
+  // A path starts with a neutral character and a number can carry a sign, so a
+  // right-to-left paragraph would move either to the other end of the run. The
+  // alignment puts the block under its label, which already uses that edge.
+  it('pins a value to left-to-right order on the interface start edge in a right-to-left interface', () => {
+    i18nManager.isRTL = true;
+    try {
+      expect(ltrValueTextStyle()).toEqual({
+        direction: 'ltr',
+        writingDirection: 'ltr',
+        textAlign: 'right',
+      });
+    } finally {
+      i18nManager.isRTL = false;
+    }
+    expect(ltrValueTextStyle().textAlign).toBeUndefined();
   });
 });

@@ -21,6 +21,7 @@ import * as Notifications from 'expo-notifications';
 
 import {
   androidChannelIdForPushData,
+  genericPushContentForPushData,
   NEEDS_INPUT_ACTION_IDS,
   type NeedsInputActionId,
   needsInputCategoryDescriptors,
@@ -30,7 +31,7 @@ import {
 
 import * as Sentry from '@sentry/react-native';
 
-import { i18n } from '@/i18n';
+import { getLanguageSnapshot, i18n } from '@/i18n';
 
 import { type PendingDeepLinkOptions, setPendingDeepLink } from './deep-link-launch';
 import {
@@ -41,7 +42,8 @@ import { notificationPathForData, prPathForData } from './notification-path';
 import {
   clearPostedNeedsInputNotification,
   notificationIdentifierForSession,
-} from './needs-input-notification';
+} from './needs-input-presentation';
+import { type NotificationPreviews } from './needs-input-notification';
 
 /** Register one category per (raise kind × hasPr) descriptor. */
 export async function registerNeedsInputCategories(): Promise<void> {
@@ -111,6 +113,7 @@ function needsInputActionFor(actionId: NeedsInputActionId): Notifications.Notifi
 type NeedsInputInteractionRunner = (input: {
   kiloSessionId: string;
   action: NeedsInputAction;
+  raiseId?: string;
   text?: string;
 }) => Promise<NeedsInputActionOutcome>;
 
@@ -122,6 +125,14 @@ export type NeedsInputActionDeps = {
    * `defaultRefreshGlanceableSurfaces`).
    */
   refreshGlanceableSurfaces?: () => Promise<void>;
+  /**
+   * The user's message-preview choice, read from the notification-preferences
+   * query the app already holds. Only an in-app response has it: a response
+   * handled while the app is closed runs outside that cache, so it passes none
+   * and the result keeps the title of the notification the user acted on,
+   * which was produced under the choice at that moment.
+   */
+  readPreviews?: () => NotificationPreviews | undefined;
 };
 
 /** The shape of the s4 entry point, kept as an annotation on the lazy load. */
@@ -176,49 +187,45 @@ const headlessStringDataSchema = z.string();
  * With the app alive in the background, Expo hands the same response to both
  * the JS response listener and the registered background task
  * (ExpoHandlingDelegate.handleNotificationResponse), so one tap can arrive
- * twice. Concurrent dispatches of one response share the first interaction;
- * once it settles, a later tap — on the replaced result notification — is
- * answered again.
+ * twice. Concurrent dispatches of one response share the first one — an action
+ * answers once, and a body tap stashes its destination once; once it settles, a
+ * later tap — on the replaced result notification — is answered again.
  */
 // eslint-disable-next-line promise-function-async -- passthrough dispatch: one interaction per tap shares an in-flight promise
 export function handleNeedsInputNotificationResponse(
   response: Notifications.NotificationResponse,
   deps: NeedsInputActionDeps = {}
 ): Promise<boolean> {
-  const key = actionDispatchKey(response);
-  if (key === null) {
-    return dispatchNeedsInputResponse(response, deps);
-  }
-  const inFlight = inFlightActionDispatches.get(key);
+  const key = responseDispatchKey(response);
+  const inFlight = inFlightDispatches.get(key);
   if (inFlight) {
     return inFlight;
   }
-  const dispatch = trackActionDispatch(key, dispatchNeedsInputResponse(response, deps));
-  inFlightActionDispatches.set(key, dispatch);
+  const dispatch = trackDispatch(key, dispatchNeedsInputResponse(response, deps));
+  inFlightDispatches.set(key, dispatch);
   return dispatch;
 }
 
-// One interaction per tap: the in-flight dispatch for each OS response, keyed
-// by its notification identifier and action. Entries are removed on settle so
-// a retry tap on the replaced notification runs again.
-const inFlightActionDispatches = new Map<string, Promise<boolean>>();
+// One dispatch per tap: the in-flight dispatch for each OS response, keyed by
+// its notification identifier and action. A body tap is deduped like an action
+// button, because Expo delivers a warm-background tap to both the JS listener
+// and the registered background task. Entries are removed on settle so a retry
+// tap on the replaced notification runs again.
+const inFlightDispatches = new Map<string, Promise<boolean>>();
 
-/** The OS identity of a response, or null for identifiers outside our four actions. */
-function actionDispatchKey(response: Notifications.NotificationResponse): string | null {
-  if (!isNeedsInputActionIdentifier(response.actionIdentifier)) {
-    return null;
-  }
+/** The OS identity of a response: its notification identifier and action id. */
+function responseDispatchKey(response: Notifications.NotificationResponse): string {
   return `${response.notification.request.identifier}:${response.actionIdentifier}`;
 }
 
 /** Forget the in-flight dispatch once it settles, without disturbing its result. */
-async function trackActionDispatch(key: string, dispatch: Promise<boolean>): Promise<boolean> {
+async function trackDispatch(key: string, dispatch: Promise<boolean>): Promise<boolean> {
   try {
     const result = await dispatch;
-    inFlightActionDispatches.delete(key);
+    inFlightDispatches.delete(key);
     return result;
   } catch (error) {
-    inFlightActionDispatches.delete(key);
+    inFlightDispatches.delete(key);
     throw error;
   }
 }
@@ -286,16 +293,16 @@ async function dispatchNeedsInputResponse(
   if (data === null) {
     return false;
   }
+  const href = notificationPathForData(data);
+  if (href === null) {
+    return false;
+  }
   Notifications.clearLastNotificationResponse();
   // Always stash: the gated consumer in `_layout.tsx` owns every navigation.
   // `router.navigate` queues rather than throws when the router is unmounted,
   // so a tap while at the consent/force-update/login gate would navigate past
   // the gate and be dropped by the root redirect.
-  setPendingDeepLink(
-    notificationPathForData(data),
-    'notification',
-    pendingDeepLinkOptionsForData(data)
-  );
+  setPendingDeepLink(href, 'notification', pendingDeepLinkOptionsForData(data));
   return false;
 }
 
@@ -432,6 +439,25 @@ function resultPresentationFor(
   }
 }
 
+/**
+ * The title the result notification carries. It is the copy already on screen,
+ * except when the app knows the user chose `generic` previews: the result then
+ * uses the shared generic title, so the result follows the same preview rule as
+ * the raise. Without a preference source (a response handled while the app is
+ * closed) the acted-on title passes through unchanged — it was produced under
+ * the choice at post time.
+ */
+function resultTitleFor(args: {
+  previews: NotificationPreviews | undefined;
+  actedOnTitle: string | null | undefined;
+  data: NeedsInputRaiseData;
+}): string {
+  if (args.previews === 'generic') {
+    return genericPushContentForPushData(args.data, getLanguageSnapshot()).title;
+  }
+  return args.actedOnTitle ?? i18n.t('notifications.category.agentAttentionTitle');
+}
+
 async function runAnswerAction(args: {
   response: Notifications.NotificationResponse;
   data: NeedsInputRaiseData;
@@ -445,6 +471,10 @@ async function runAnswerAction(args: {
     outcome = await (deps.runInteraction ?? defaultRunInteraction)({
       kiloSessionId: data.cliSessionId,
       action,
+      // The raise this notification presented. The interaction answers only
+      // that raise; a payload posted before the field existed omits it and
+      // keeps the earlier behaviour.
+      ...(data.raiseId === undefined ? {} : { raiseId: data.raiseId }),
       ...(action === 'reply' ? { text: response.userText } : {}),
     });
   } catch (error) {
@@ -466,9 +496,11 @@ async function runAnswerAction(args: {
   await replaceNotification({
     resultIdentifier: notificationIdentifierForSession(data.cliSessionId),
     originalIdentifier: response.notification.request.identifier,
-    title:
-      response.notification.request.content.title ??
-      i18n.t('notifications.category.agentAttentionTitle'),
+    title: resultTitleFor({
+      previews: deps.readPreviews?.(),
+      actedOnTitle: response.notification.request.content.title,
+      data,
+    }),
     body: presentation.body,
     data,
     categoryIdentifier: presentation.categoryIdentifier,

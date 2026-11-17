@@ -1,3 +1,4 @@
+import { needsPartTextRepair } from '@kilocode/session-ingest-contracts';
 import type { Part, FilePart, StepFinishPart, ToolPart, ToolState } from './types';
 
 function isFilePart(part: Part): part is FilePart {
@@ -21,7 +22,7 @@ function isToolPart(part: Part): part is ToolPart {
  * reader validates for itself — `status`, `Array.isArray(attachments)`, and a
  * numeric `time.end`.
  */
-function toolStateOf(part: ToolPart): ToolState | null {
+export function toolStateOf(part: ToolPart): ToolState | null {
   const state: unknown = part.state;
   if (typeof state !== 'object' || state === null || Array.isArray(state)) {
     return null;
@@ -144,16 +145,17 @@ export function stripPartContentIfFile(part: Part): Part {
  *
  * Identity-preserving: when nothing needs fixing the SAME object is returned
  * so memoized stored messages keep their reference. Whitespace-only text is
- * left untouched; only absent or non-string text is filled with `''`.
+ * left untouched; only absent or non-string text is filled with `''`. The rule
+ * is declared once in `needsPartTextRepair` in
+ * `@kilocode/session-ingest-contracts`.
  */
 export function normalizeMissingPartText(part: Part): Part {
-  if (part.type !== 'text' && part.type !== 'reasoning') {
-    return part;
-  }
-  if (typeof part.text === 'string') {
-    return part;
-  }
-  return { ...part, text: '' };
+  if (!needsPartTextRepair(part)) return part;
+  // A fresh object literal is excess-property-checked against every `Part`
+  // member, and the predicate does not narrow the union, so build the repaired
+  // value first and return it instead of the literal.
+  const repaired = { ...part, text: '' };
+  return repaired;
 }
 
 /**
@@ -252,7 +254,7 @@ export function normalizeToolPartState(part: Part): Part | null {
  * the live-stream path (`messagePartUpdatedDataSchema` uses `.passthrough()`)
  * and the history-load path (mirrored in `kiloSdkPartSchema` step-finish
  * variant). Absent from the externally generated `StepFinishPart` type
- * (`apps/web/src/types/opencode.gen.ts` cannot be regenerated in-repo), so
+ * (`packages/app-shared/src/opencode.gen.ts` cannot be regenerated in-repo), so
  * read the field through {@link getStepFinishRoutedModel}.
  */
 export type RoutedModelRef = { providerID: string; modelID: string };

@@ -116,10 +116,13 @@ describe('parseAwsBedrockCredentials', () => {
 });
 
 describe('awsBedrock definition', () => {
-  function createContext(request: GatewayRequest): TransformRequestContext {
+  function createContext(
+    request: GatewayRequest,
+    model = 'bedrock-byok/global.anthropic.claude-sonnet-4-6'
+  ): TransformRequestContext {
     return {
       provider: {
-        id: 'direct-byok',
+        type: 'direct-byok',
         apiUrl: 'https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1',
         apiUrlOverrides: {},
         disableUrlSuffix: false,
@@ -129,7 +132,7 @@ describe('awsBedrock definition', () => {
         responseTransforms: null,
         async transformRequest() {},
       },
-      model: 'bedrock-byok/global.anthropic.claude-sonnet-4-6',
+      model,
       request,
       originalHeaders: EmptyFraudDetectionHeaders,
       extraHeaders: {},
@@ -154,6 +157,66 @@ describe('awsBedrock definition', () => {
     });
     awsBedrock.transformRequest(chat);
     expect(chat.extraHeaders).toEqual({});
+  });
+
+  it.each(
+    [
+      {
+        model: 'bedrock-byok/global.anthropic.claude-sonnet-5-5',
+        upstreamModel: 'global.anthropic.claude-sonnet-5-5',
+      },
+      {
+        model: 'bedrock-byok/global.anthropic.claude-sonnet-latest',
+        upstreamModel: 'global.anthropic.claude-sonnet-latest',
+      },
+    ].flatMap(models =>
+      (['adaptive', 'disabled', 'omitted'] as const).map(mode => ({ ...models, mode }))
+    )
+  )('handles $mode Claude thinking for $model', ({ model, upstreamModel, mode }) => {
+    const context = createContext(
+      {
+        kind: 'messages',
+        body: {
+          model: upstreamModel,
+          messages: [
+            { role: 'user', content: 'hello' },
+            {
+              role: 'assistant',
+              content: [
+                { type: 'thinking', thinking: '', signature: 'FAKE_BEDROCK_TEST_SIGNATURE' },
+                { type: 'redacted_thinking', data: 'FAKE_BEDROCK_TEST_REDACTED_DATA' },
+                { type: 'text', text: 'Previous answer.' },
+              ],
+            },
+          ],
+          max_tokens: 10,
+          ...(mode !== 'omitted' && { thinking: { type: mode } }),
+        },
+      },
+      model
+    );
+
+    awsBedrock.transformRequest(context);
+
+    expect(context.request.body).toMatchObject({
+      thinking:
+        mode === 'disabled'
+          ? { type: 'disabled' }
+          : { type: 'adaptive', block_binding: { prefix_mismatch_behavior: 'drop_block' } },
+    });
+    if (context.request.kind !== 'messages') throw new Error('Expected Messages request');
+    expect(context.request.body.messages[1]).toMatchObject({
+      role: 'assistant',
+      content:
+        mode === 'disabled'
+          ? [{ type: 'text', text: 'Previous answer.' }]
+          : [{ type: 'thinking' }, { type: 'redacted_thinking' }, { type: 'text' }],
+    });
+    expect(context.extraHeaders).toEqual({
+      'anthropic-version': '2023-06-01',
+      'anthropic-beta': 'thinking-binding-controls-2026-08-01',
+      'x-anthropic-beta': 'thinking-binding-controls-2026-08-01',
+    });
   });
 
   it('tells clients which API each model uses', () => {

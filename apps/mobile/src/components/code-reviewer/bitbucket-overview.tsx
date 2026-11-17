@@ -1,5 +1,5 @@
-import * as Haptics from 'expo-haptics';
-import { type Href, useRouter } from 'expo-router';
+import { selectionHaptic } from '@/lib/haptics';
+import { type Href } from 'expo-router';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 import Animated, { FadeIn, LinearTransition } from 'react-native-reanimated';
@@ -11,9 +11,9 @@ import {
   buildOverviewRows,
   resolveRowOnPress,
 } from '@/components/code-reviewer/platform-overview-rows';
-import { useSinglePushRoute } from '@/components/code-reviewer/use-single-push-route';
+import { useSinglePushRoute } from '@/lib/hooks/use-single-push-route';
 import { QueryError } from '@/components/query-error';
-import { ScreenHeader } from '@/components/screen-header';
+import { ReviewerHeader } from '@/components/code-reviewer/reviewer-header';
 import { Button } from '@/components/ui/button';
 import { ConfigureRow } from '@/components/ui/configure-row';
 import { Switch } from '@/components/ui/switch';
@@ -50,7 +50,6 @@ export function BitbucketOverview({
   canEdit: boolean;
   permissionLoading: boolean;
 }>) {
-  const router = useRouter();
   const pushOnce = useSinglePushRoute();
   const { t } = useTranslation();
   const readiness = useBitbucketReadiness(scope);
@@ -73,7 +72,7 @@ export function BitbucketOverview({
   if (providerState.status === 'error') {
     return (
       <View className="flex-1 bg-background">
-        <ScreenHeader title={capabilities.label} eyebrow={t('common.codeReviewer')} />
+        <ReviewerHeader title={capabilities.label} eyebrow={t('common.codeReviewer')} />
         <QueryError
           onRetry={() => {
             providerState.refetch();
@@ -94,7 +93,7 @@ export function BitbucketOverview({
   if (!isLoading && connected && (configBody.body.status === 'error' || configBody.exhausted)) {
     return (
       <View className="flex-1 bg-background">
-        <ScreenHeader title={capabilities.label} eyebrow={t('common.codeReviewer')} />
+        <ReviewerHeader title={capabilities.label} eyebrow={t('common.codeReviewer')} />
         <QueryError
           variant={configBody.body.status === 'error' ? configBody.body.variant : 'server'}
           onRetry={configBody.body.status === 'error' ? configBody.body.refetch : configBody.retry}
@@ -107,7 +106,7 @@ export function BitbucketOverview({
   if (!isLoading && !connected) {
     return (
       <View className="flex-1 bg-background">
-        <ScreenHeader title={capabilities.label} eyebrow={t('common.codeReviewer')} />
+        <ReviewerHeader title={capabilities.label} eyebrow={t('common.codeReviewer')} />
         <CenteredState contentContainerClassName="px-6">
           {canEdit ? (
             <BitbucketConnectForm scope={scope} />
@@ -134,6 +133,10 @@ export function BitbucketOverview({
     (data.repositorySelectionMode === 'all' || data.selectedRepositoryIds.length > 0);
   const isReady = readiness.data?.ready !== false;
   const canEnableAutoReview = hasRepoSelection && isReady;
+  // The workspace line under the Automatic reviews label is optional: a
+  // readiness read without a workspace slug paints the label alone, so the row
+  // keeps one line and matches the sibling Follow REVIEW.md row.
+  const autoReviewsWorkspace = readiness.data?.workspace?.slug;
   const rows =
     data == null
       ? null
@@ -143,10 +146,11 @@ export function BitbucketOverview({
           models,
           modelsLoading,
           onOpenModelPicker: () => {
-            openModelPicker(router, {
+            openModelPicker(pushOnce, {
               options: models,
               value: data.modelSlug,
               variant: data.thinkingEffort ?? '',
+              acceptsVariant: true,
               onSelect: (modelSlug, variant) => {
                 save.mutate({ modelSlug, thinkingEffort: variant || null });
               },
@@ -156,7 +160,7 @@ export function BitbucketOverview({
 
   return (
     <View className="flex-1 bg-background">
-      <ScreenHeader title={capabilities.label} eyebrow={t('common.codeReviewer')} />
+      <ReviewerHeader title={capabilities.label} eyebrow={t('common.codeReviewer')} />
       <TabScreenScrollView
         className="flex-1"
         contentContainerClassName="px-6 pt-4"
@@ -194,11 +198,13 @@ export function BitbucketOverview({
 
               <View className="rounded-lg bg-secondary p-4">
                 <View className="flex-row items-center justify-between">
-                  <View className="flex-1 pr-3">
+                  <View className="flex-1 pe-3">
                     <Text className="text-sm font-medium">{t('codeReviewer.autoReviews')}</Text>
-                    <Text variant="muted" className="text-xs">
-                      {readiness.data?.workspace?.slug ?? ''}
-                    </Text>
+                    {autoReviewsWorkspace ? (
+                      <Text variant="muted" className="text-xs">
+                        {autoReviewsWorkspace}
+                      </Text>
+                    ) : null}
                   </View>
                   <Switch
                     accessibilityLabel={t('codeReviewer.autoReviews')}
@@ -209,7 +215,7 @@ export function BitbucketOverview({
                       (!canEnableAutoReview && !config.data.isEnabled)
                     }
                     onValueChange={value => {
-                      void Haptics.selectionAsync();
+                      selectionHaptic();
                       toggle.mutate({ isEnabled: value });
                     }}
                   />

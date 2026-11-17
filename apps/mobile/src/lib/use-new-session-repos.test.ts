@@ -9,13 +9,18 @@ import {
   type NewSessionRepository,
   setSelectedBranchOverride,
 } from '@/components/agents/new-session-repository-state';
-import { useNewSessionRepos, useRepositoryBranches } from './use-new-session-repos';
+import {
+  PROVIDER_QUERY_SETTLE_BOUND_MS,
+  useNewSessionRepos,
+  useRepositoryBranches,
+} from './use-new-session-repos';
 
 const mocks = vi.hoisted(() => ({
   query: vi.fn(async (_opts: unknown): Promise<unknown> => ({})),
   setQueryData: vi.fn(() => undefined),
   toastError: vi.fn(),
   refreshGitHubForceFresh: vi.fn(async () => undefined),
+  openGithub: vi.fn(async (): Promise<void> => undefined),
   listBranches: vi.fn(async (_input: unknown): Promise<unknown> => ({
     defaultBranch: 'main',
     branches: ['main'],
@@ -24,6 +29,10 @@ const mocks = vi.hoisted(() => ({
   queryCalls: [] as { queryKey?: unknown[]; enabled?: boolean; staleTime?: number }[],
   /** Result the branch query (the one with a `queryFn`) reports. */
   branchQueryResult: emptyQueryResult(),
+  /** Provider list queries, by their key's first element, still in their first load. */
+  pendingProviders: [] as string[],
+  /** The browser launch every provider's connect flow waits on. */
+  openAuthorization: vi.fn(async (_url: string): Promise<void> => undefined),
 }));
 
 function emptyQueryResult(): Record<string, unknown> {
@@ -55,7 +64,13 @@ vi.mock('@tanstack/react-query', () => ({
       error: null,
       refetch: vi.fn(),
     };
-    return options.queryFn ? { ...base, ...mocks.branchQueryResult } : base;
+    if (options.queryFn) {
+      return { ...base, ...mocks.branchQueryResult };
+    }
+    // A provider list query: a case holds the providers it names in their first
+    // load, which is what a throttled link does to all three at once.
+    const pending = mocks.pendingProviders.includes(String(options.queryKey?.[0]));
+    return { ...base, isLoading: pending, isPending: pending };
   },
   useQueryClient: () => ({ query: mocks.query, setQueryData: mocks.setQueryData }),
 }));
@@ -67,17 +82,18 @@ vi.mock('@/lib/hooks/use-agent-sessions', () => ({
 }));
 
 vi.mock('@/lib/integration-urls', () => ({
-  getGitLabIntegrationUrl: vi.fn(() => ''),
-  getBitbucketIntegrationUrl: vi.fn(() => ''),
+  getGitLabIntegrationUrl: vi.fn(() => 'gitlab-url'),
+  getBitbucketIntegrationUrl: vi.fn(() => 'bitbucket-url'),
 }));
 
 vi.mock('@/lib/pr-review/connect-gate-platform', () => ({
-  openAuthorizationAndWaitForReturn: vi.fn(async () => undefined),
+  openAuthorizationAndWaitForReturn: mocks.openAuthorization,
+  reportLateLaunchFailure: vi.fn(),
 }));
 
 vi.mock('@/lib/use-github-repos-refresh', () => ({
   useGitHubReposRefresh: () => ({
-    openGitHubIntegration: vi.fn(),
+    openGitHubIntegration: mocks.openGithub,
     refreshReposForceFresh: mocks.refreshGitHubForceFresh,
     isRefreshingRepos: false,
     connectCheckFailed: false,
@@ -179,6 +195,39 @@ function requireResult(resultRef: { current: ReposResult | null }): ReposResult 
   return result;
 }
 
+/** Mount the hook and keep the renderer, so a case can change the organization prop or re-render. */
+function mountReposScoped(initialOrganizationId: string | undefined) {
+  const resultRef: { current: ReposResult | null } = { current: null };
+  const renderer: { current: TestRenderer.ReactTestRenderer | null } = { current: null };
+  let organizationId = initialOrganizationId;
+  act(() => {
+    renderer.current = TestRenderer.create(
+      React.createElement(Harness, { organizationId, resultRef })
+    );
+  });
+  return {
+    result: () => requireResult(resultRef),
+    /**
+     * Render the same props again with whatever the fakes now report. The
+     * provider queries are the fake's own state, so this is how a case moves
+     * them — a retry of a list that is still in flight, or a list that answered.
+     */
+    rerender() {
+      act(() => {
+        renderer.current?.update(React.createElement(Harness, { organizationId, resultRef }));
+      });
+      return requireResult(resultRef);
+    },
+    changeScope(nextOrganizationId: string | undefined) {
+      organizationId = nextOrganizationId;
+      act(() => {
+        renderer.current?.update(React.createElement(Harness, { organizationId, resultRef }));
+      });
+      return requireResult(resultRef);
+    },
+  };
+}
+
 // Every provider's force-fresh reads `query` with a `queryKey` whose first
 // element names the provider, so the fake can answer Bitbucket and GitLab
 // differently from one call site.
@@ -196,6 +245,7 @@ beforeEach(() => {
   mocks.query.mockImplementation(async (_opts: unknown) => ({ repositories: [] }));
   mocks.queryCalls.length = 0;
   mocks.branchQueryResult = {};
+  mocks.pendingProviders = [];
 });
 
 describe('useNewSessionRepos force-fresh Bitbucket cache write', () => {
@@ -262,6 +312,220 @@ describe('useNewSessionRepos provider staleTime', () => {
     mountRepos('org-1');
 
     expectProviderStaleTime();
+  });
+});
+
+// The form paints its Ambiente row on the repository region's settled signal, so
+// a provider list that never lands must not withhold it: the wait is bounded,
+// and a scope change re-arms the bound for the scope it now asks about.
+describe('useNewSessionRepos provider settle bound', () => {
+  const ALL_PROVIDERS = ['github', 'gitlab', 'bitbucket'];
+
+  it('stops waiting for provider lists that outlive the bound and keeps them settled', () => {
+    vi.useFakeTimers();
+    try {
+      mocks.pendingProviders = ALL_PROVIDERS;
+      const mounted = mountReposScoped('org-1');
+
+      expect(mounted.result().providerQueriesResolved).toBe(false);
+
+      act(() => {
+        vi.advanceTimersByTime(PROVIDER_QUERY_SETTLE_BOUND_MS);
+      });
+      expect(mounted.result().providerQueriesResolved).toBe(true);
+
+      // The lists are still in flight, so the bound — not their answer —
+      // released the region, and the same wait stays released.
+      act(() => {
+        vi.advanceTimersByTime(PROVIDER_QUERY_SETTLE_BOUND_MS);
+      });
+      expect(mounted.result().providerQueriesResolved).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('settles on the provider answers that arrive before the bound', () => {
+    const mounted = mountReposScoped('org-1');
+
+    // Every list answered, so no timer had to run for the region to be final.
+    expect(mounted.result().providerQueriesResolved).toBe(true);
+  });
+
+  it('settles at the bound even when the lists are still loading', () => {
+    vi.useFakeTimers();
+    try {
+      mocks.pendingProviders = ALL_PROVIDERS;
+      const mounted = mountReposScoped('org-1');
+
+      // Every list is in its first load and none has answered: without the bound
+      // the region would wait for all of them, and the form's rows with it.
+      expect(mounted.result().providerQueriesResolved).toBe(false);
+
+      act(() => {
+        vi.advanceTimersByTime(PROVIDER_QUERY_SETTLE_BOUND_MS);
+      });
+
+      expect(mounted.result().providerQueriesResolved).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the region settled across a retry of the same lists', () => {
+    vi.useFakeTimers();
+    try {
+      mocks.pendingProviders = ALL_PROVIDERS;
+      const mounted = mountReposScoped('org-1');
+      act(() => {
+        vi.advanceTimersByTime(PROVIDER_QUERY_SETTLE_BOUND_MS);
+      });
+      expect(mounted.result().providerQueriesResolved).toBe(true);
+
+      // A retry re-issues the same lists. It is the same question, so the rows
+      // that are already on screen must stay: a bound keyed to the request
+      // re-armed here and dropped them again.
+      mocks.pendingProviders = [];
+      expect(mounted.rerender().providerQueriesResolved).toBe(true);
+      mocks.pendingProviders = ALL_PROVIDERS;
+      expect(mounted.rerender().providerQueriesResolved).toBe(true);
+
+      // No timer ran for either render: the scope was already settled.
+      expect(mounted.result().providerQueriesResolved).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('waits out the bound again after an organization change', () => {
+    vi.useFakeTimers();
+    try {
+      mocks.pendingProviders = ALL_PROVIDERS;
+      const mounted = mountReposScoped('org-1');
+      act(() => {
+        vi.advanceTimersByTime(PROVIDER_QUERY_SETTLE_BOUND_MS);
+      });
+      expect(mounted.result().providerQueriesResolved).toBe(true);
+
+      // The new scope asks its own question, so the previous scope's expiry
+      // cannot settle it: the region waits again from the change.
+      expect(mounted.changeScope('org-2').providerQueriesResolved).toBe(false);
+
+      act(() => {
+        vi.advanceTimersByTime(PROVIDER_QUERY_SETTLE_BOUND_MS - 1);
+      });
+      expect(mounted.result().providerQueriesResolved).toBe(false);
+
+      act(() => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(mounted.result().providerQueriesResolved).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('leaves the repositories-settled flag to the provider answers', () => {
+    vi.useFakeTimers();
+    try {
+      mocks.pendingProviders = ALL_PROVIDERS;
+      const mounted = mountReposScoped('org-1');
+      expect(mounted.result().reposSettled).toBe(false);
+
+      act(() => {
+        vi.advanceTimersByTime(PROVIDER_QUERY_SETTLE_BOUND_MS);
+      });
+
+      // The bound releases the form's rows; it never reports that a repository
+      // list arrived, so the picker's own content waits for a real answer.
+      expect(mounted.result().providerQueriesResolved).toBe(true);
+      expect(mounted.result().reposSettled).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('useNewSessionRepos connect busy state', () => {
+  // The connect flow's first step is a network round trip (GitHub mints an
+  // install state), so the control that starts it has to show the flow running
+  // from the tap; a caller reading only `isRetrying` sees nothing until the
+  // round trip settles, which is what made the tap look inert.
+  function deferred(): { promise: Promise<void>; resolve: () => void } {
+    let settle: (() => void) | undefined = undefined;
+    const promise = new Promise<void>(resolve => {
+      settle = resolve;
+    });
+
+    return { promise, resolve: () => settle?.() };
+  }
+
+  it('reports the provider whose connect flow is running and clears it after', async () => {
+    const pending = deferred();
+    mocks.openGithub.mockImplementation(async () => pending.promise);
+    const resultRef = mountRepos(undefined);
+
+    act(() => {
+      requireResult(resultRef).openIntegration('github');
+    });
+    expect(requireResult(resultRef).connectingProvider).toBe('github');
+
+    await act(async () => {
+      pending.resolve();
+      await pending.promise;
+    });
+    expect(requireResult(resultRef).connectingProvider).toBeNull();
+  });
+
+  it('reports a GitLab flow, which opens the browser without a mint first', async () => {
+    const pending = deferred();
+    mocks.openAuthorization.mockImplementation(async () => pending.promise);
+    const resultRef = mountRepos('org-1');
+
+    act(() => {
+      requireResult(resultRef).openIntegration('gitlab');
+    });
+    expect(requireResult(resultRef).connectingProvider).toBe('gitlab');
+    expect(mocks.openAuthorization).toHaveBeenCalledWith('gitlab-url');
+
+    await act(async () => {
+      pending.resolve();
+      await pending.promise;
+    });
+    expect(requireResult(resultRef).connectingProvider).toBeNull();
+  });
+
+  it('ignores a second tap while a connect flow runs', () => {
+    const pending = deferred();
+    mocks.openGithub.mockImplementation(async () => pending.promise);
+    const resultRef = mountRepos(undefined);
+
+    act(() => {
+      requireResult(resultRef).openIntegration('github');
+    });
+    act(() => {
+      requireResult(resultRef).openIntegration('github');
+      requireResult(resultRef).openIntegration('gitlab');
+    });
+
+    // One mint, one browser: the second tap never reaches another flow.
+    expect(mocks.openGithub).toHaveBeenCalledTimes(1);
+    expect(mocks.openAuthorization).not.toHaveBeenCalled();
+    expect(requireResult(resultRef).connectingProvider).toBe('github');
+  });
+
+  it('clears the busy state when the flow fails', async () => {
+    mocks.openAuthorization.mockImplementationOnce(async () => {
+      throw new Error('no browser');
+    });
+    const resultRef = mountRepos('org-1');
+
+    await act(async () => {
+      requireResult(resultRef).openIntegration('gitlab');
+    });
+
+    expect(mocks.toastError).toHaveBeenCalledWith('Could not open GitLab setup. Please try again.');
+    expect(requireResult(resultRef).connectingProvider).toBeNull();
   });
 });
 

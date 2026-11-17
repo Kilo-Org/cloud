@@ -6,7 +6,12 @@ import { TestRenderer } from '@/test/renderer';
 import { toast } from 'sonner-native';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import '@/i18n';
-import { LEGAL_LINK_BOX_CLASS } from '@/lib/a11y/tap-target';
+import {
+  INLINE_LINK_BOX_CLASS,
+  MIN_TAP_TARGET_DP,
+  tapTargetReachDp,
+  TOUCH_TARGET_DP,
+} from '@/lib/a11y/tap-target';
 import { ConsentDetails, VoiceTranscriptionControl } from './consent-details';
 
 // ---- mocks ----
@@ -25,6 +30,7 @@ vi.mock('react-native-safe-area-context', () => ({
 
 vi.mock('react-native', () => ({
   Platform: { OS: 'ios' },
+  useColorScheme: () => 'light',
   Pressable: 'Pressable',
   ScrollView: 'ScrollView',
   Switch: 'Switch',
@@ -134,6 +140,7 @@ vi.mock('@/lib/voice-input/gateway/gateway-transcription-preference', () => ({
 type SectionProps = {
   title?: string;
   what?: string;
+  why?: string;
   who?: string;
   footer?: React.ReactElement;
 };
@@ -221,6 +228,18 @@ describe('ConsentDetails copy', () => {
     expect(titles).toContain('Performance profiling');
     expect(titles).toContain('Install attribution');
     expect(titles).toContain('Voice transcription');
+    expect(titles).toContain('Feature rollout');
+  });
+
+  it('feature rollout section discloses the email, its purpose, and PostHog', () => {
+    const renderer = mount();
+    const section = findAllSectionProps(renderer.root).find(s => s.title === 'Feature rollout');
+    expect(section).toBeDefined();
+    expect(section?.what).toBe('Your account email.');
+    expect(section?.why).toBe(
+      'To decide which features you see, including ones we are still rolling out.'
+    );
+    expect(section?.who).toBe('PostHog, the feature-flag service.');
   });
 
   it('onboarding heading states the default-on behavior', () => {
@@ -232,7 +251,7 @@ describe('ConsentDetails copy', () => {
   it('review heading does not claim optional telemetry is on', () => {
     const renderer = mount('review');
     const texts = findTextStrings(renderer.root);
-    expect(texts).toContain('Optional — you can change this any time in Settings');
+    expect(texts).toContain('Optional');
     expect(texts).not.toContain('Optional — on unless you turn it off');
   });
 
@@ -333,11 +352,16 @@ describe('ConsentDetails copy', () => {
     if (!link) {
       throw new Error('privacy link not found');
     }
-    // A real 48dp box: the control-size audit reads the node's own rect, so the
-    // 14dp text line alone was reported as too small to tap.
-    expect(String((link.props as { className?: string }).className)).toContain(
-      LEGAL_LINK_BOX_CLASS
+    // A real 28dp box plus the vertical slop: the control-size audit reads the
+    // node's own rect, and the 14dp text line alone was reported as too small
+    // to tap; the slop carries the 44pt region.
+    // Test renderer props are untyped (`any` from the JSON tree); name them once.
+    const props = link.props as { className?: string; hitSlop?: { top?: number; bottom?: number } };
+    expect(String(props.className)).toContain(INLINE_LINK_BOX_CLASS);
+    expect(tapTargetReachDp(MIN_TAP_TARGET_DP, props.hitSlop?.top ?? 0)).toBeGreaterThanOrEqual(
+      TOUCH_TARGET_DP
     );
+    expect(props.hitSlop?.bottom).toBe(props.hitSlop?.top);
 
     await TestRenderer.act(async () => {
       await Promise.resolve();

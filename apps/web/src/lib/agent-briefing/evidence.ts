@@ -4,12 +4,13 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
 import { sessionLiveSummarySchema } from '@kilocode/session-ingest-contracts';
 import {
+  BRIEFING_FALLBACK_TITLE,
   BRIEFING_MAX_SESSIONS,
   BRIEFING_MAX_SNAPSHOT_BYTES,
-  BRIEFING_MAX_TITLE_LENGTH,
   BRIEFING_MAX_URL_LENGTH,
   briefingReportSchema,
-  redactBriefingExcerpt,
+  redactBriefingExcerptOrDrop,
+  redactBriefingTitle,
   type BriefingSource,
 } from '@kilocode/app-shared/agent-briefing';
 
@@ -20,6 +21,17 @@ export const briefingFactsSchema = briefingReportSchema.pick({
   coverage: true,
   truncated: true,
 });
+export type BriefingFacts = z.infer<typeof briefingFactsSchema>;
+
+function scorecardFor(facts: BriefingFacts) {
+  return {
+    sessions: facts.sessions.length,
+    pullRequests: new Set(
+      facts.sources.filter(source => source.kind === 'pull_request').map(source => source.url)
+    ).size,
+    blockers: facts.sources.filter(source => source.kind === 'blocker').length,
+  };
+}
 const completedExcerptSchema = z.object({
   messageId: z.string(),
   completedAt: z.string().datetime(),
@@ -47,10 +59,13 @@ export function buildBriefingSnapshot(rows: SnapshotSession[]) {
   });
   for (const row of rows.slice(0, BRIEFING_MAX_SESSIONS)) {
     if (!row.last_activity_at) continue;
-    const title = redactBriefingExcerpt(row.title ?? 'Agent session', BRIEFING_MAX_TITLE_LENGTH);
+    const title = redactBriefingTitle(row.title ?? BRIEFING_FALLBACK_TITLE);
     const url = `/cloud/sessions/${encodeURIComponent(row.session_id)}`;
     const occurredAt = new Date(row.last_activity_at).toISOString();
     const excerpt = completedExcerptSchema.safeParse(row.briefing_excerpt);
+    const excerptText = excerpt.success
+      ? redactBriefingExcerptOrDrop(excerpt.data.text)
+      : undefined;
     const activity: BriefingSource = {
       id: `activity:${row.session_id}`,
       sessionId: row.session_id,
@@ -58,7 +73,7 @@ export function buildBriefingSnapshot(rows: SnapshotSession[]) {
       title,
       url,
       occurredAt: excerpt.success ? new Date(excerpt.data.completedAt).toISOString() : occurredAt,
-      ...(excerpt.success ? { excerpt: redactBriefingExcerpt(excerpt.data.text) } : {}),
+      ...(excerptText ? { excerpt: excerptText } : {}),
     };
     const sources: BriefingSource[] = [activity];
     const live = sessionLiveSummarySchema.safeParse(row.live_summary);
@@ -89,15 +104,17 @@ export function buildBriefingSnapshot(rows: SnapshotSession[]) {
         );
       }
       if (live.data.failure) metadata.push(`Last turn failure: ${live.data.failure.kind}.`);
-      sources.push({
-        id: `metadata:${row.session_id}`,
-        sessionId: row.session_id,
-        kind: 'artifact',
-        title: 'Captured session metadata',
-        url,
-        occurredAt,
-        excerpt: redactBriefingExcerpt(metadata.join('\n')),
-      });
+      const metadataExcerpt = redactBriefingExcerptOrDrop(metadata.join('\n'));
+      if (metadataExcerpt)
+        sources.push({
+          id: `metadata:${row.session_id}`,
+          sessionId: row.session_id,
+          kind: 'artifact',
+          title: 'Captured session metadata',
+          url,
+          occurredAt,
+          excerpt: metadataExcerpt,
+        });
     }
     if (row.pr_url && row.pr_link_verified_at && row.pr_url.length <= BRIEFING_MAX_URL_LENGTH) {
       try {
@@ -121,23 +138,11 @@ export function buildBriefingSnapshot(rows: SnapshotSession[]) {
     const session = { sessionId: row.session_id, title, url, status: row.status, sources };
     facts.sessions.push(session);
     facts.sources.push(...sources);
-    facts.scorecard = {
-      sessions: facts.sessions.length,
-      pullRequests: new Set(
-        facts.sources.filter(source => source.kind === 'pull_request').map(source => source.url)
-      ).size,
-      blockers: facts.sources.filter(source => source.kind === 'blocker').length,
-    };
+    facts.scorecard = scorecardFor(facts);
     if (Buffer.byteLength(JSON.stringify(facts), 'utf8') > BRIEFING_MAX_SNAPSHOT_BYTES) {
       facts.sessions.pop();
       facts.sources.splice(facts.sources.length - sources.length, sources.length);
-      facts.scorecard = {
-        sessions: facts.sessions.length,
-        pullRequests: new Set(
-          facts.sources.filter(source => source.kind === 'pull_request').map(source => source.url)
-        ).size,
-        blockers: facts.sources.filter(source => source.kind === 'blocker').length,
-      };
+      facts.scorecard = scorecardFor(facts);
       facts.truncated = true;
       break;
     }

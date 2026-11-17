@@ -6,6 +6,7 @@ import { useMemo } from 'react';
 import { useOrganizationsList } from '@/lib/hooks/use-organizations-list';
 import { useOrganization } from '@/lib/organization-context';
 import { hasRetentionBudget, withInfiniteRetention } from '@/lib/query/infinite-retention';
+import { SETTLE_WHILE_OFFLINE } from '@/lib/query/settle-while-offline';
 import { useTRPC } from '@/lib/trpc';
 
 type RouterOutputs = inferRouterOutputs<MobileRouter>;
@@ -92,6 +93,38 @@ export function useOrgWithMembers(organizationId: string | null) {
   );
 }
 
+/**
+ * Whether the organization is a child of another one, from the two payloads
+ * that report the link, plus the membership query those callers also read.
+ *
+ * `organizations.list` carries the parent link, so a billing screen knows from
+ * its first frame whether the organization has a Kilo Pass row instead of
+ * adding one a request later and pushing the rows under it down. A device that
+ * persisted the list before that field existed hydrates an entry without it,
+ * and an entry written before an admin moved the organization under a parent
+ * still says `null`, so the membership payload fills the gap in both
+ * directions: a parent id from either payload makes this a child, because only
+ * an admin change moves an organization under a parent after creation and that
+ * id is never the stale side. A `null` confirms a top-level organization only
+ * from the freshly fetched membership payload; the list's own `null` is a
+ * cached value and leaves the link unknown until membership answers.
+ */
+export function useOrgParentLink(
+  organizationId: string | null,
+  listParentLink: string | null | undefined
+) {
+  const membership = useOrgWithMembers(organizationId);
+  const membershipParentLink = membership.data?.parent_organization_id;
+  const reportedParentLink = listParentLink ?? membershipParentLink;
+  const topLevelConfirmed = membershipParentLink === null;
+  const parentLink = reportedParentLink ?? (topLevelConfirmed ? null : undefined);
+  // No membership payload and a failed or paused fetch: the payload that would
+  // settle anything waiting on it will not arrive on its own.
+  const membershipUnavailable =
+    membership.data == null && (membership.isError || membership.isPaused);
+  return { membership, parentLink, membershipUnavailable };
+}
+
 export type OrgWithMembers = NonNullable<ReturnType<typeof useOrgWithMembers>['data']>;
 export type OrgMember = OrgWithMembers['members'][number];
 export type ActiveOrgMember = Extract<OrgMember, { status: 'active' }>;
@@ -109,8 +142,13 @@ export function isInvitedOrgMember(member: OrgMember): member is InvitedOrgMembe
  * Parent organization's Kilo Pass for Orgs summary. The API is restricted to
  * the parent agreement owner (`organizationParentBillingProcedure` rejects
  * child orgs and non-billing roles), so `enabled` must only be true when the
- * user has a billing-capable role AND `withMembers` confirmed
- * `parent_organization_id === null` — children must never fire this query.
+ * user has a billing-capable role AND no payload reports a parent id AND the
+ * membership payload confirmed this organization is top-level
+ * (`parent_organization_id === null` on `withMembers`). A child organization —
+ * from either payload — and one whose parent link is still unknown must never
+ * fire this query. A `null` in an `organizations.list` entry is not
+ * confirmation on its own: that entry can be a persisted value written before
+ * an admin moved the organization under a parent.
  */
 export function useOrgKiloPassSummary(organizationId: string | null, enabled: boolean) {
   const trpc = useTRPC();
@@ -183,18 +221,13 @@ export function useOrgCreditTransactionsPage(organizationId: string | null) {
   return { query, entries, hasMore };
 }
 
-export type OrgInvoice = RouterOutputs['organizations']['invoicesPage']['entries'][number];
-
 /**
  * Build the invoices infinite-query options. Kept as a pure builder so the
  * retention bound, the fixed `period: 'year'` input, and the cursor
  * passthrough are testable without mounting the hook.
  *
- * The first page must settle while the online manager reports offline: a
- * paused read leaves the screen's `isLoading` branch (its skeleton rows) with
- * no exit, because a paused query is pending but never fetching, so it neither
- * errors nor loads. This read either answers or fails once the control-plane
- * deadline lands, and the screen's error state then offers Retry.
+ * The first page waits on the screen's loading branch, so a read that never
+ * settles would leave its skeleton rows with no exit.
  */
 export function buildOrgInvoicesPageQueryOptions(
   trpc: ReturnType<typeof useTRPC>,
@@ -209,11 +242,8 @@ export function buildOrgInvoicesPageQueryOptions(
           lastPage.hasMore && hasRetentionBudget(pages.length)
             ? (lastPage.nextCursor ?? undefined)
             : undefined,
-        networkMode: 'always',
-        // `networkMode: 'always'` also disables the derived reconnect refetch
-        // (`@tanstack/query-core` sets `refetchOnReconnect = networkMode !==
-        // 'always'` when it is undefined), so ask for it explicitly.
-        refetchOnReconnect: true,
+        // A paused first page leaves the skeleton rows with no exit.
+        ...SETTLE_WHILE_OFFLINE,
       }
     )
   );

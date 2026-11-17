@@ -41,24 +41,43 @@ async function delayEdge<Edge extends string>(
  * Only a transition back from a non-active state counts: a stray `active`
  * delivery while the app never left (the first Android state echo) is not a
  * return to the app.
+ *
+ * `departed` is the other half of that pair: the first non-active state, which
+ * is what a browser taking the screen looks like. It resolves at once when the
+ * app is already away, because the transition it waits for has happened: a
+ * later `active` is a return, and the launch has nothing left to prove.
  */
 function waitForForeground() {
-  let resolveReturn: (() => void) | undefined = undefined;
-  const returned = new Promise<void>(resolve => {
-    resolveReturn = resolve;
-  });
+  const returnSignal = Promise.withResolvers<undefined>();
+  const departureSignal = Promise.withResolvers<undefined>();
   let away = AppState.currentState !== 'active';
+  if (away) {
+    departureSignal.resolve(undefined);
+  }
   const subscription = AppState.addEventListener('change', (state: AppStateStatus) => {
     if (state !== 'active') {
       away = true;
+      departureSignal.resolve(undefined);
       return;
     }
     if (away) {
-      resolveReturn?.();
+      returnSignal.resolve(undefined);
     }
   });
-  return { returned, subscription };
+  return { returned: returnSignal.promise, departed: departureSignal.promise, subscription };
 }
+
+/**
+ * How long a launched browser has to take the app out of the foreground.
+ *
+ * Android's plain browser reports `opened` as soon as it hands the URL over, so
+ * the departure is the only evidence the browser actually reached the screen,
+ * and it follows within a moment. Without a deadline, a launch that
+ * reports `opened` and never leaves the app — a browser that refused to start,
+ * a hand-off the system dropped — waits on a return that can never arrive, and
+ * the row spins with no error and no retry.
+ */
+export const FOREGROUND_DEPARTURE_DEADLINE_MS = 10_000;
 
 export type AuthorizationWait = {
   /**
@@ -134,6 +153,26 @@ export async function openAuthorizationAndWaitForReturn(
       throw first.error;
     }
     if (first.result.type === WebBrowser.WebBrowserResultType.OPENED) {
+      // `opened` only says the URL was handed over, so the departure is the
+      // evidence that the browser took the screen. A hand-off that never
+      // happens — the browser refused the URL, the system dropped it — leaves
+      // the return edge with nothing to end it, so it fails here instead.
+      const deadline = Promise.withResolvers<undefined>();
+      const timer = setTimeout(() => {
+        deadline.resolve(undefined);
+      }, FOREGROUND_DEPARTURE_DEADLINE_MS);
+      try {
+        const departure = await Promise.race([
+          delayEdge(foreground.departed, 'departed'),
+          delayEdge(cancelled, 'aborted'),
+          delayEdge(deadline.promise, 'deadline'),
+        ]);
+        if (departure.edge === 'deadline') {
+          throw new Error('The browser did not take the screen after the hand-off');
+        }
+      } finally {
+        clearTimeout(timer);
+      }
       await Promise.race([foreground.returned, cancelled]);
     }
     return { reported, settledByLaunch: true };
@@ -172,6 +211,37 @@ function whenAborted(signal: AbortSignal | undefined): Promise<undefined> {
 }
 
 /**
+ * Reports a launch that failed after the wait had already ended on another
+ * edge.
+ *
+ * `openAuthorizationAndWaitForReturn` settles on whichever edge comes first, so
+ * a foreground return can win while the browser is still reporting. When that
+ * report turns out to be a failure, the caller's `catch` never ran and the user
+ * saw no browser: without this report the action looks inert. Call it with the
+ * wait a caller is not awaiting further, so a platform that never delivers a
+ * report costs nothing and an aborted caller hears nothing.
+ */
+export function reportLateLaunchFailure(
+  wait: AuthorizationWait,
+  handlers: { signal?: AbortSignal; onFailure: () => void }
+): void {
+  if (wait.settledByLaunch || handlers.signal?.aborted) {
+    return;
+  }
+  void (async () => {
+    const reported = await Promise.race([wait.reported, whenAborted(handlers.signal)]);
+    if (handlers.signal?.aborted) {
+      return;
+    }
+    // A report is the browser's own outcome; `undefined` is the same launch
+    // failure that would have thrown had it arrived first.
+    if (reported === undefined) {
+      handlers.onFailure();
+    }
+  })();
+}
+
+/**
  * Launch failures are reported separately from refetch failures. Closing the
  * browser still refetches: the server-driven connection may have completed.
  * Aborting on unmount instead skips callbacks belonging to the stale caller.
@@ -204,9 +274,15 @@ export async function launchConnectGateBrowser(
   }
   void (async () => {
     const late = await Promise.race([wait.reported, whenAborted(handlers.signal)]);
-    // A failed launch is already behind us, and an aborted caller wants nothing
-    // more: only a real dismissal or sign-in after the fact is worth a read.
-    if (late === undefined || handlers.signal?.aborted) {
+    // An aborted caller wants nothing more: only a real dismissal or sign-in
+    // after the fact is worth a read, and only a live caller hears a failure.
+    if (handlers.signal?.aborted) {
+      return;
+    }
+    if (late === undefined) {
+      // The launch failed after the app's own return edge ended the wait, so
+      // the caller's catch never ran and no browser ever appeared.
+      handlers.onOpenFailure();
       return;
     }
     try {

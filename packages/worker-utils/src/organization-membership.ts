@@ -209,6 +209,27 @@ export function activeOrganizationAccessSql(
   )`;
 }
 
+/** The {@link hasOrganizationAccess} lookup, unexecuted, for use inside `EXISTS`. */
+export function organizationAccessQuery(
+  db: OrganizationMembershipDb,
+  params: { kiloUserId: string; organizationId: string }
+) {
+  return db
+    .select({ id: organization_memberships.id })
+    .from(organization_memberships)
+    .innerJoin(
+      organizations,
+      activeOrganizationJoinCondition(organization_memberships.organization_id)
+    )
+    .where(
+      and(
+        eq(organization_memberships.organization_id, params.organizationId),
+        eq(organization_memberships.kilo_user_id, params.kiloUserId)
+      )
+    )
+    .limit(1);
+}
+
 /**
  * True when the user has a direct membership row for the organization and the
  * organization is not soft-deleted. Mirrors worker session-access predicates in
@@ -228,20 +249,30 @@ export async function hasOrganizationAccess(
   db: OrganizationMembershipDb,
   params: { kiloUserId: string; organizationId: string }
 ): Promise<boolean> {
+  const rows = await organizationAccessQuery(db, params);
+  return rows[0] !== undefined;
+}
+
+/**
+ * True when the user may act for the organization through any membership the
+ * read paths honour: a direct membership in the live organization, or a
+ * permitted role in its live parent organization. Session reads gate on
+ * {@link activeOrganizationAccessSql}, so a user who can read a session in an
+ * organization can also create one there.
+ */
+export async function hasInheritedOrganizationAccess(
+  db: OrganizationMembershipDb,
+  params: { kiloUserId: string; organizationId: string }
+): Promise<boolean> {
   const rows = await db
-    .select({ id: organization_memberships.id })
-    .from(organization_memberships)
-    .innerJoin(
-      organizations,
-      activeOrganizationJoinCondition(organization_memberships.organization_id)
-    )
+    .select({ id: organizations.id })
+    .from(organizations)
     .where(
       and(
-        eq(organization_memberships.organization_id, params.organizationId),
-        eq(organization_memberships.kilo_user_id, params.kiloUserId)
+        eq(organizations.id, params.organizationId),
+        activeOrganizationAccessSql(organizations.id, params.kiloUserId)
       )
     )
     .limit(1);
-
   return rows[0] !== undefined;
 }

@@ -9,21 +9,8 @@
       "lowBalance": "உங்கள் இருப்புக்கு கவனம் தேவை",
       "spendAlert": "உங்கள் செலவுக்கு கவனம் தேவை",
       "securityFinding": "ஒரு பாதுகாப்பு கண்டுபிடிப்புக்கு கவனம் தேவை",
+      "securityUpdate": "பாதுகாப்பு சரிபார்ப்பில் ஒரு புதுப்பிப்பு உள்ளது",
       "activeAgentsGlanceable": "செயலில் உள்ள முகவர்களில் ஒரு புதுப்பிப்பு உள்ளது"
-    }
-  },
-  "cloudAgentSession": {
-    "completed": {
-      "title": "{{sessionTitle}}",
-      "body": "பணி முடிந்தது"
-    },
-    "failed": {
-      "title": "{{sessionTitle}}",
-      "body": "தோல்வி: {{detail}}"
-    },
-    "interrupted": {
-      "title": "{{sessionTitle}}",
-      "body": "குறுக்கீடு: {{detail}}"
     }
   },
   "agentSession": {
@@ -47,21 +34,21 @@
       "title": "செலவு எச்சரிக்கை",
       "body": "{{scopeName}} செலவு ${{amountUsd}} ஐ தாண்டியது"
     },
-    "securityFindingNew": {
-      "title": "புதிய பாதுகாப்பு கண்டுபிடிப்பு ({{severity}})",
+    "securityFinding": {
       "body": "{{repoFullName}} இல் {{findingTitle}}"
+    },
+    "securityFindingNew": {
+      "title": "புதிய பாதுகாப்பு கண்டுபிடிப்பு ({{severity}})"
     },
     "securityFindingSlaWarning": {
-      "title": "SLA எச்சரிக்கை",
-      "body": "{{repoFullName}} இல் {{findingTitle}}"
+      "title": "SLA எச்சரிக்கை"
     },
     "securityFindingSlaBreach": {
-      "title": "SLA மீறல்",
-      "body": "{{repoFullName}} இல் {{findingTitle}}"
+      "title": "SLA மீறல்"
     },
     "securityLifecycle": {
       "title": "Kilo",
-      "body": "ஒரு பாதுகாப்பு கண்டுபிடிப்புக்கு கவனம் தேவை"
+      "body": "பாதுகாப்பு சரிபார்ப்பில் ஒரு புதுப்பிப்பு உள்ளது"
     }
   },
   "instanceLifecycle": {

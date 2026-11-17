@@ -1,4 +1,5 @@
 import 'server-only';
+import { NextResponse } from 'next/server';
 import { captureMessage } from '@sentry/nextjs';
 import { checkRateLimit } from '@vercel/firewall';
 
@@ -15,7 +16,16 @@ import { checkRateLimit } from '@vercel/firewall';
 const RATE_LIMIT_REPORT_INTERVAL_MS = 60_000;
 const lastReportAt = new Map<string, number>();
 
-function reportRateLimitIssue(rateLimitId: string, source: string, message: string): void {
+/**
+ * Emits one error-level Sentry message per rule id per interval. Callers that
+ * report a limiter answer on their own share this throttle, so the whole app
+ * keeps a single reporting cadence.
+ */
+export function reportFirewallRateLimitIssue(
+  rateLimitId: string,
+  source: string,
+  message: string
+): void {
   const now = Date.now();
   if (now - (lastReportAt.get(rateLimitId) ?? 0) >= RATE_LIMIT_REPORT_INTERVAL_MS) {
     lastReportAt.set(rateLimitId, now);
@@ -60,13 +70,13 @@ export async function checkFirewallRateLimit(
   const { rateLimited, error } = await checkRateLimit(rateLimitId, options);
 
   if (error === 'not-found') {
-    reportRateLimitIssue(
+    reportFirewallRateLimitIssue(
       rateLimitId,
       source,
       `Firewall rate limit '${rateLimitId}' is not configured`
     );
   } else if (error === 'blocked') {
-    reportRateLimitIssue(
+    reportFirewallRateLimitIssue(
       rateLimitId,
       source,
       `Firewall rate limit '${rateLimitId}' could not be evaluated`
@@ -77,6 +87,22 @@ export async function checkFirewallRateLimit(
     return 'limited';
   }
   return error ? 'unavailable' : 'allowed';
+}
+
+/**
+ * The refusal a route returns for a limiter result: 429 when the caller exceeded
+ * the rule, 503 when the limiter could not be consulted, and `null` when the
+ * branch may proceed. Routes that guard a branch call this so the status codes
+ * and `{ error }` bodies are written once.
+ */
+export function firewallRateLimitRefusal(limit: FirewallRateLimitResult): NextResponse | null {
+  if (limit === 'limited') {
+    return NextResponse.json({ error: 'RATE_LIMITED' }, { status: 429 });
+  }
+  if (limit === 'unavailable') {
+    return NextResponse.json({ error: 'RATE_LIMIT_UNAVAILABLE' }, { status: 503 });
+  }
+  return null;
 }
 
 /** Clears the report throttle between tests that share this module instance. */

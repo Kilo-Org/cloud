@@ -28,6 +28,12 @@ import { AFTER_IDLE_FALLBACK_MS } from '@/lib/hooks/use-after-idle';
 import { act } from '@/test/renderer';
 import { createTestQueryClient, waitFor } from '@/test/render-with-providers';
 
+// The tour row pushes through the press-burst guard, and these assertions read
+// the router mock, so the guarded push is that same function.
+vi.mock('@/lib/hooks/use-single-push-route', () => ({
+  useSinglePushRoute: () => routerPush,
+}));
+
 describe('ProfileScreen deferred queries', () => {
   beforeEach(() => {
     vi.useRealTimers();
@@ -250,17 +256,19 @@ describe('ProfileScreen deferred queries', () => {
     const { renderer, unmount } = await mountProfile();
 
     flushIdle();
+    // The resolved role is the settle signal: the row stays disabled until the
+    // organizations read hands the active context its membership.
     await waitFor(
       () =>
         findConfigureRows(renderer.root, i18n.t('profile.manageOrganization'))[0]?.props
-          .subtitle === 'Kilo'
+          .disabled === false
     );
 
     const [organizationRow] = findConfigureRows(
       renderer.root,
       i18n.t('profile.manageOrganization')
     );
-    expect(organizationRow?.props.subtitle).toBe('Kilo');
+    expect(organizationRow?.props.disabled).toBe(false);
     expect(nodeCount(renderer.root, 'QueryError')).toBe(0);
 
     unmount();

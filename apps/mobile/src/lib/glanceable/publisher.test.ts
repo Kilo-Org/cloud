@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   buildGlanceableSnapshot,
+  buildOpaqueScopeKey,
   GLANCEABLE_COALESCE_MS,
   GLANCEABLE_SNAPSHOT_EXPIRY_MS,
   GLANCEABLE_STALE_MS,
@@ -128,6 +129,33 @@ describe('GlanceablePublisher', () => {
     // The privacy contract: the title rides beside the snapshot, which stays
     // content-free and is what the widget host persists.
     expect(JSON.stringify(lastSnapshot(calls, 'publish'))).not.toContain('Newest session');
+    publisher.dispose();
+  });
+
+  it('stops naming a session when the tray rows arrive without titles', () => {
+    const { sink } = makeSink();
+    const publisher = new GlanceablePublisher({ sinks: [sink], now: () => NOW });
+    publisher.handleSessions(
+      [
+        { status: 'idle', title: 'Older session', updatedAt: '2026-01-01T00:00:00.000Z' },
+        { status: 'question', title: 'Newest session', updatedAt: '2026-01-02T00:00:00.000Z' },
+      ],
+      PUB_CTX
+    );
+    expect(getSurfaceExtras().newestSessionTitle).toBe('Newest session');
+
+    // Same rows, same statuses and timestamps: the counts and the wait anchor
+    // are identical, and only the name is gone. The surface extras must still
+    // stop naming a session, because the tray can no longer name one — nothing
+    // may leave the stale name on the widget.
+    publisher.handleSessions(
+      [
+        { status: 'idle', updatedAt: '2026-01-01T00:00:00.000Z' },
+        { status: 'question', updatedAt: '2026-01-02T00:00:00.000Z' },
+      ],
+      PUB_CTX
+    );
+    expect(getSurfaceExtras().newestSessionTitle).toBeNull();
     publisher.dispose();
   });
 
@@ -720,6 +748,32 @@ describe('GlanceablePublisher', () => {
     publisher.handleFetchError(PUB_CTX);
 
     expect(count(calls, 'startOrUpdate')).toBe(0);
+    publisher.dispose();
+  });
+
+  it('drops a held frame of another scope at a failed read', () => {
+    const { sink, calls } = makeSink();
+    const foreign = buildGlanceableSnapshot({
+      sessions: [{ status: 'question' }, { status: 'busy' }],
+      userId: 'u2',
+      organizationId: null,
+      now: NOW - 60_000,
+      previousRevision: 7,
+    });
+    const publisher = new GlanceablePublisher({ sinks: [sink], now: () => NOW, initial: foreign });
+
+    // The first read of this context fails before it derived a frame.
+    publisher.handleFetchError(PUB_CTX);
+    expect(calls).toEqual([]);
+
+    // The next derive is this publisher's first write, on its own scope.
+    publisher.handleSessions([{ status: 'busy' }], PUB_CTX);
+    expect(lastSnapshot(calls, 'startOrUpdate')).toMatchObject({
+      scopeKey: buildOpaqueScopeKey(PUB_CTX),
+      running: 1,
+      needsInput: 0,
+      revision: foreign.revision + 1,
+    });
     publisher.dispose();
   });
 

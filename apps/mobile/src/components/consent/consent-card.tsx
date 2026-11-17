@@ -1,13 +1,13 @@
 import * as WebBrowser from 'expo-web-browser';
 import { type Href, useRouter } from 'expo-router';
-import { LineChart, MessageSquare, Shield, Smartphone, User } from '@/components/ui/icons';
+import { LineChart, Shield } from '@/components/ui/icons';
 import { DirectionalChevronRight } from '@/components/ui/directional-icons';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Platform, Pressable, ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { ConsentRow } from '@/components/consent/consent-row';
+import { ConsentRequiredRows } from '@/components/consent/consent-required-rows';
 import { type ConsentMode, getConsentActions } from '@/components/consent/consent-mode';
 import { ConsentPolicySentence } from '@/components/consent/consent-policy-sentence';
 import { Button } from '@/components/ui/button';
@@ -31,17 +31,23 @@ type ConsentCardProps = {
  * Maximum font scale honoured by the pinned privacy disclosure.
  *
  * The disclosure sits in the card's pinned footer with the reserved error
- * line and two `size="lg"` buttons. Uncapped, the `text-xs` sentence grows
+ * line and two `size="lg"` buttons. Uncapped, the `text-sm` sentence grows
  * with Dynamic Type to several lines at the largest system text size, and
  * that height comes out of the sheet, not the scroll region: the footer has
- * no room left and the second action clips at the sheet bottom. Capped at
- * 1.6 the sentence stays within two bounded lines on the smallest supported
- * width, so the footer keeps a bounded height and the actions stay on
- * screen; scales below 1.6 pass through untouched, so a11y users keep most
- * of their preferred scale. Same cap and reasoning as the tour header (see
- * `tour-font-scale`).
+ * no room left and the second action clips at the sheet bottom.
+ *
+ * 1.4 is the cap that keeps the sentence within two bounded lines on the
+ * smallest supported width (360dp; the card's `px-6` leaves 318dp for the
+ * row) now that the copy is `text-sm`. The sentence's longer segment — the
+ * pt-BR lead-in — measures 209.52dp at scale 1 and the link 169.52dp, so at
+ * 1.4 the lead-in is 293.3dp and each segment still takes its own line. It
+ * also keeps the largest rendered sentence the size it already was: the old
+ * `text-xs` copy at the previous 1.6 cap rendered 16.8dp, and 12.25dp at 1.4
+ * renders 17.15dp. Scales below the cap pass through untouched, so a11y
+ * users keep most of their preferred scale. Same reasoning as the tour
+ * header's cap (see `tour-font-scale`).
  */
-export const CONSENT_DISCLOSURE_MAX_FONT_SCALE = 1.6;
+export const CONSENT_DISCLOSURE_MAX_FONT_SCALE = 1.4;
 
 export function ConsentCard({ mode = 'onboarding' }: ConsentCardProps) {
   const router = useRouter();
@@ -67,28 +73,37 @@ export function ConsentCard({ mode = 'onboarding' }: ConsentCardProps) {
     paddingBottom: Math.max(bottom, 16) + (Platform.OS === 'android' ? 8 : 0),
   };
   const [pendingAction, setPendingAction] = useState<'primary' | 'secondary' | null>(null);
+  // The catalogue key, not the copy: the card translates it at render, so the
+  // line follows an applied language instead of keeping the words of the
+  // language the action failed under.
   const [error, setError] = useState<string | null>(null);
-  // Onboarding pre-selects optional telemetry. Review mode starts off and the
-  // stored value loads over it, so a stored decline never flashes as on.
+  // Onboarding pre-selects optional telemetry; review mode starts off. The
+  // stored value loads over either default, so a stored decline never flashes
+  // as on.
   const [optionalToggle, setOptionalToggle] = useState(mode === 'onboarding');
-  // Review mode must not present a switch state before the stored value has
-  // loaded: the pre-load OFF looked like a completed revoke in the b911 vr5
+  // The switch must not present a state before the stored value has loaded: in
+  // review mode the pre-load OFF looked like a completed revoke in the b911 vr5
   // e3 evidence (e3-toggled-off.png showed the switch off while the realm was
-  // still consented — no toggle had landed). Until loaded, the switch slot
-  // holds a same-size placeholder, so the card never claims a choice the
-  // user has not made and a tap cannot flip the wrong way. With no userId
-  // there is nothing to load: the switch renders as before and its toggle
-  // path shows the account error.
-  const [storedValueLoaded, setStoredValueLoaded] = useState(mode !== 'review');
-  const optionalControlPending = mode === 'review' && userId !== undefined && !storedValueLoaded;
+  // still consented — no toggle had landed), and onboarding needs the read
+  // because an older consent record carries the choice it must start from.
+  // Until loaded, the switch slot holds a same-size placeholder, so the card
+  // never claims a choice the user has not made and a tap cannot flip the wrong
+  // way. With no userId there is nothing to load: the switch renders as before
+  // and its toggle path shows the account error.
+  const [storedValueLoaded, setStoredValueLoaded] = useState(false);
+  const optionalControlPending = userId !== undefined && !storedValueLoaded;
   const [savingOptional, setSavingOptional] = useState(false);
   const loadedRef = useRef(false);
   const userToggledRef = useRef(false);
 
-  // Load the stored optional value in review mode only.  The active flag
-  // stops a late resolve from overwriting a value the user just toggled.
+  // Load the stored optional value. Review mode shows the accepted choice; a
+  // record from an older consent version re-opens onboarding, and its choice is
+  // what the switch must show, because an updated disclosure must never
+  // re-enable analytics for someone who turned it off. With nothing to carry,
+  // onboarding keeps its on-by-default. The active flag stops a late resolve
+  // from overwriting a value the user just toggled.
   useEffect(() => {
-    if (mode !== 'review' || !userId || loadedRef.current) {
+    if (!userId || loadedRef.current) {
       return undefined;
     }
     let active = true;
@@ -98,7 +113,9 @@ export function ConsentCard({ mode = 'onboarding' }: ConsentCardProps) {
       stored => {
         if (active) {
           if (!userToggledRef.current) {
-            setOptionalToggle(stored.optional);
+            setOptionalToggle(
+              mode === 'review' ? stored.optional : (stored.previousOptional ?? true)
+            );
             loadedRef.current = true;
           }
           setStoredValueLoaded(true);
@@ -109,14 +126,14 @@ export function ConsentCard({ mode = 'onboarding' }: ConsentCardProps) {
           // The error names the unreliability, so the switch may show its
           // default; the placeholder only covers the silent loading window.
           setStoredValueLoaded(true);
-          setError(t('consent.couldNotLoadConsentSettings'));
+          setError('consent.couldNotLoadConsentSettings');
         }
       }
     );
     return () => {
       active = false;
     };
-  }, [mode, userId, t]);
+  }, [mode, userId]);
 
   const handlePrimaryAction = async () => {
     if (mode === 'review') {
@@ -125,7 +142,7 @@ export function ConsentCard({ mode = 'onboarding' }: ConsentCardProps) {
     }
 
     if (!userId) {
-      setError(t('consent.couldNotLoadAccount'));
+      setError('consent.couldNotLoadAccount');
       return;
     }
 
@@ -135,7 +152,7 @@ export function ConsentCard({ mode = 'onboarding' }: ConsentCardProps) {
       await acceptConsent(userId, optionalToggle);
       router.replace('/(app)/(tabs)' as Href);
     } catch {
-      setError(t('consent.couldNotSaveConsent'));
+      setError('consent.couldNotSaveConsent');
       setPendingAction(null);
     }
   };
@@ -146,7 +163,7 @@ export function ConsentCard({ mode = 'onboarding' }: ConsentCardProps) {
 
     if (mode === 'review') {
       if (!userId) {
-        setError(t('consent.couldNotLoadAccount'));
+        setError('consent.couldNotLoadAccount');
         setPendingAction(null);
         return;
       }
@@ -154,7 +171,7 @@ export function ConsentCard({ mode = 'onboarding' }: ConsentCardProps) {
       try {
         await revokeConsent(userId);
       } catch {
-        setError(t('consent.couldNotRevokeConsent'));
+        setError('consent.couldNotRevokeConsent');
         setPendingAction(null);
         return;
       }
@@ -163,9 +180,7 @@ export function ConsentCard({ mode = 'onboarding' }: ConsentCardProps) {
     try {
       await signOut();
     } catch {
-      setError(
-        mode === 'review' ? t('consent.revokedSignOutFailed') : t('consent.couldNotSignOut')
-      );
+      setError(mode === 'review' ? 'consent.revokedSignOutFailed' : 'consent.couldNotSignOut');
       setPendingAction(null);
     }
   };
@@ -204,31 +219,41 @@ export function ConsentCard({ mode = 'onboarding' }: ConsentCardProps) {
           },
           () => {
             setOptionalToggle(!next);
-            setError(t('consent.couldNotSaveChoice'));
+            setError('consent.couldNotSaveChoice');
             setSavingOptional(false);
           }
         );
       } else if (mode === 'review') {
         setOptionalToggle(!next);
-        setError(t('consent.couldNotLoadAccount'));
+        setError('consent.couldNotLoadAccount');
+      } else {
+        // Onboarding: the switch is the user's own answer. The stored read can
+        // still land later — the account id may resolve after this render — and
+        // it must not overwrite a choice the user already made.
+        userToggledRef.current = true;
       }
     },
-    [mode, userId, t]
+    [mode, userId]
   );
 
   return (
     <View className="flex-1 bg-background" style={rootStyle}>
-      <ScrollView
-        className="flex-1"
-        contentContainerStyle={contentContainerStyle}
-        showsVerticalScrollIndicator={false}
-      >
+      {/* The body keeps the platform scroll indicator: at a compact window it
+          is taller than the viewport, and the hidden thumb made the rest of it
+          read as missing rather than as one scroll away. */}
+      <ScrollView className="flex-1" contentContainerStyle={contentContainerStyle}>
         <View className="px-6">
-          <View className="flex-row items-center gap-3">
-            <View className="h-10 w-10 items-center justify-center rounded-lg bg-secondary">
-              <Shield size={20} color={colors.foreground} />
-            </View>
-            <Text className="text-base font-semibold text-foreground">{t('consent.kilo')}</Text>
+          {/* The badge alone carries the brand: the title below already states
+              what the screen is about, and repeating the product name beside
+              the mark said nothing a reader did not already see. The mark keeps
+              the name for assistive tech, which cannot read the glyph. */}
+          <View
+            accessible
+            accessibilityRole="image"
+            accessibilityLabel={t('consent.kilo')}
+            className="h-10 w-10 items-center justify-center rounded-lg bg-secondary"
+          >
+            <Shield size={20} color={colors.foreground} />
           </View>
 
           <Text className="mt-6 text-2xl font-bold text-foreground">
@@ -242,23 +267,7 @@ export function ConsentCard({ mode = 'onboarding' }: ConsentCardProps) {
             {t('consent.required')}
           </Text>
 
-          <View className="mt-3 gap-5">
-            <ConsentRow
-              icon={MessageSquare}
-              title={t('consent.promptsTitle')}
-              description={t('consent.promptsDescription')}
-            />
-            <ConsentRow
-              icon={User}
-              title={t('consent.accountTitle')}
-              description={t('consent.accountDescription')}
-            />
-            <ConsentRow
-              icon={Smartphone}
-              title={t('consent.diagnosticsTitle')}
-              description={t('consent.diagnosticsDescription')}
-            />
-          </View>
+          <ConsentRequiredRows />
 
           <Text className="mt-6 text-sm font-semibold text-foreground">
             {mode === 'review' ? t('consent.optionalReview') : t('consent.optionalOnboarding')}
@@ -301,7 +310,10 @@ export function ConsentCard({ mode = 'onboarding' }: ConsentCardProps) {
             hitSlop={8}
             accessibilityRole="button"
             accessibilityLabel={t('consent.seeFullDetails')}
-            className="mt-6 flex-row items-center gap-1 active:opacity-70"
+            // The row's own node carries the control-size floor: the link's
+            // text line is 17.5dp, below the audit's 28dp minimum, and the
+            // 8dp slop carries the 44pt region on top of it.
+            className="mt-6 min-h-[28px] flex-row items-center gap-1 active:opacity-70"
           >
             <Text className="text-sm font-semibold text-primary">
               {t('consent.seeFullDetails')}
@@ -320,7 +332,10 @@ export function ConsentCard({ mode = 'onboarding' }: ConsentCardProps) {
             moving the actions. The privacy disclosure is pinned here too,
             because at the foot of the scrolling body the footer edge cut the
             sentence in half. Its font scale is capped so the pinned height
-            stays bounded (see CONSENT_DISCLOSURE_MAX_FONT_SCALE). */}
+            stays bounded (see CONSENT_DISCLOSURE_MAX_FONT_SCALE). The policy
+            link's 28dp box overflows its 17.5dp line by 5.25dp, which stays
+            inside this footer's `pt-3` top padding rather than reaching the
+            scroll region above it. */}
         <ConsentPolicySentence
           prefix={t('consent.privacyPolicyPrefix')}
           linkLabel={t('consent.privacyPolicy')}
@@ -328,7 +343,7 @@ export function ConsentCard({ mode = 'onboarding' }: ConsentCardProps) {
           onOpenPolicy={handleOpenPrivacy}
         />
         <View className="min-h-5 justify-center">
-          <AccessibleStatus message={error} className="text-sm" />
+          <AccessibleStatus message={error ? t(error) : null} className="text-sm" />
         </View>
         <Button
           onPress={() => {
@@ -336,13 +351,15 @@ export function ConsentCard({ mode = 'onboarding' }: ConsentCardProps) {
           }}
           size="lg"
           accessibilityLabel={actions.primaryLabel}
-          disabled={pendingAction === 'secondary'}
+          // Accepting before the stored (or carried) choice has loaded would
+          // write the default over a decision the user already made.
+          disabled={pendingAction === 'secondary' || optionalControlPending}
           loading={pendingAction === 'primary'}
         >
           <Text>{actions.primaryLabel}</Text>
         </Button>
         <Button
-          variant={mode === 'review' ? 'destructive' : 'outline'}
+          variant={mode === 'review' ? 'outline-destructive' : 'outline'}
           size="lg"
           onPress={handleSecondaryAction}
           accessibilityLabel={actions.secondaryLabel}

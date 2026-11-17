@@ -9,21 +9,8 @@
       "lowBalance": "残高の確認が必要です",
       "spendAlert": "支出の確認が必要です",
       "securityFinding": "セキュリティの検出結果の確認が必要です",
+      "securityUpdate": "セキュリティチェックに更新があります",
       "activeAgentsGlanceable": "アクティブなエージェントに更新があります"
-    }
-  },
-  "cloudAgentSession": {
-    "completed": {
-      "title": "{{sessionTitle}}",
-      "body": "タスクが完了しました"
-    },
-    "failed": {
-      "title": "{{sessionTitle}}",
-      "body": "失敗: {{detail}}"
-    },
-    "interrupted": {
-      "title": "{{sessionTitle}}",
-      "body": "中断: {{detail}}"
     }
   },
   "agentSession": {
@@ -47,21 +34,21 @@
       "title": "支出アラート",
       "body": "{{scopeName}} の支出が ${{amountUsd}} を超えました"
     },
-    "securityFindingNew": {
-      "title": "新しいセキュリティ検出結果 ({{severity}})",
+    "securityFinding": {
       "body": "{{repoFullName}} の {{findingTitle}}"
+    },
+    "securityFindingNew": {
+      "title": "新しいセキュリティ検出結果 ({{severity}})"
     },
     "securityFindingSlaWarning": {
-      "title": "SLA 警告",
-      "body": "{{repoFullName}} の {{findingTitle}}"
+      "title": "SLA 警告"
     },
     "securityFindingSlaBreach": {
-      "title": "SLA 違反",
-      "body": "{{repoFullName}} の {{findingTitle}}"
+      "title": "SLA 違反"
     },
     "securityLifecycle": {
       "title": "Kilo",
-      "body": "セキュリティの検出結果の確認が必要です"
+      "body": "セキュリティチェックに更新があります"
     }
   },
   "instanceLifecycle": {

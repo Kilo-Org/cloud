@@ -9,21 +9,8 @@
       "lowBalance": "Vaš saldo treba pažnju",
       "spendAlert": "Vaša potrošnja treba pažnju",
       "securityFinding": "Sigurnosni nalaz treba pažnju",
+      "securityUpdate": "Sigurnosna provjera ima ažuriranje",
       "activeAgentsGlanceable": "Aktivni agenti imaju ažuriranje"
-    }
-  },
-  "cloudAgentSession": {
-    "completed": {
-      "title": "{{sessionTitle}}",
-      "body": "Zadatak završen"
-    },
-    "failed": {
-      "title": "{{sessionTitle}}",
-      "body": "Nije uspjelo: {{detail}}"
-    },
-    "interrupted": {
-      "title": "{{sessionTitle}}",
-      "body": "Prekinuto: {{detail}}"
     }
   },
   "agentSession": {
@@ -47,21 +34,21 @@
       "title": "Upozorenje o potrošnji",
       "body": "Potrošnja za {{scopeName}} premašila je ${{amountUsd}}"
     },
-    "securityFindingNew": {
-      "title": "Novi sigurnosni nalaz ({{severity}})",
+    "securityFinding": {
       "body": "{{findingTitle}} u {{repoFullName}}"
+    },
+    "securityFindingNew": {
+      "title": "Novi sigurnosni nalaz ({{severity}})"
     },
     "securityFindingSlaWarning": {
-      "title": "SLA upozorenje",
-      "body": "{{findingTitle}} u {{repoFullName}}"
+      "title": "SLA upozorenje"
     },
     "securityFindingSlaBreach": {
-      "title": "SLA prekršaj",
-      "body": "{{findingTitle}} u {{repoFullName}}"
+      "title": "SLA prekršaj"
     },
     "securityLifecycle": {
       "title": "Kilo",
-      "body": "Sigurnosni nalaz treba pažnju"
+      "body": "Sigurnosna provjera ima ažuriranje"
     }
   },
   "instanceLifecycle": {

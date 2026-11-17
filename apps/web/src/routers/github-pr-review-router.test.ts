@@ -1084,6 +1084,22 @@ describe('githubPrReviewRouter.listInbox', () => {
     });
   }
 
+  it('answers a spent mobile budget retryably before asking GitHub', async () => {
+    const caller = createCaller({
+      user: { id: 'user-1' } as User,
+      controlPlaneStartedAt: performance.now() - 9_900,
+    });
+    const octokit = buildOctokit('t1');
+
+    await expect(caller.listInbox({ direction: 'forward' })).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Your review inbox took too long to load. Try again.',
+    });
+
+    expect(octokit.request).not.toHaveBeenCalled();
+    expect(getGitHubUserAccessToken).not.toHaveBeenCalled();
+  });
+
   it('maps search nodes to inbox items and returns nextCursor from pageInfo', async () => {
     getGitHubUserAccessToken.mockResolvedValueOnce(connected('t1', 'auth_1', 1));
     const caller = createCaller({ user: { id: 'user-1' } as User });
@@ -2464,6 +2480,21 @@ describe('githubPrReviewRouter PR operation ledger (P1-A-08c)', () => {
       admission: 'duplicate_settled',
       row: ledgerRow({ intent: 'merge', resource_key: mergeResourceKey }),
     });
+    const caller = createCaller({ user: { id: 'user-1' } as User });
+    const t1Octokit = buildOctokit('t1');
+
+    await expect(caller.createReviewComment(ledgerCommentInput)).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: OPERATION_KEY_REUSE_MISMATCH_MESSAGE,
+    });
+    expect(t1Octokit.pulls.createReviewComment).not.toHaveBeenCalled();
+    expect(mockSettleOperation).not.toHaveBeenCalled();
+    expect(mockMarkReconcilePending).not.toHaveBeenCalled();
+  });
+
+  it('refuses an admission stored in another organization scope (no effect, no replay)', async () => {
+    getGitHubUserAccessToken.mockResolvedValueOnce(connected('t1', 'auth_1', 1));
+    mockAdmitOperation.mockResolvedValueOnce({ admission: 'organization_mismatch' });
     const caller = createCaller({ user: { id: 'user-1' } as User });
     const t1Octokit = buildOctokit('t1');
 

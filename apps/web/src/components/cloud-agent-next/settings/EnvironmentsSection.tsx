@@ -1,40 +1,9 @@
 'use client';
 
-import { useMemo, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
-import {
-  Boxes,
-  GitBranch,
-  Hammer,
-  Loader2,
-  MoreHorizontal,
-  Pencil,
-  Plus,
-  RefreshCw,
-  Square,
-  Trash2,
-} from 'lucide-react';
-import { toast } from 'sonner';
+import { useCallback, useEffect, useState } from 'react';
+import { Boxes, GitBranch, Loader2, Plus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog';
 import {
   Command,
   CommandEmpty,
@@ -43,385 +12,317 @@ import {
   CommandItem,
   CommandList,
 } from '@/components/ui/command';
-import { useTRPC } from '@/lib/trpc/utils';
+import { cn } from '@/lib/utils';
 import {
-  useCloudAgentEnvironmentMutations,
+  useEnvironmentRepositoryChoices,
+  type EnvironmentRepositoryChoice,
+} from '@/hooks/useEnvironmentRepositoryChoices';
+import {
+  environmentMembers,
   useCloudAgentEnvironmentsForOwner,
-  useEnvironmentBuildStatus,
   type EnvironmentRepository,
   type EnvironmentSummary,
 } from '@/hooks/useCloudAgentEnvironments';
-import { findRepositoryEnvironment, formatEnvironmentCounts } from '../environment-display';
-import { EnvironmentDialog } from '../EnvironmentDialog';
-import { useEnvironmentBuildControl } from '../EnvironmentBuildPanel';
-import { buildAction, snapshotBadge } from '../environment-build-display';
+import { EnvironmentDetailPane, type EnvironmentEditorPage } from '../EnvironmentDialog';
 
 type EnvironmentsSectionProps = {
   organizationId?: string;
   canManage: boolean;
+  active?: boolean;
 };
 
-type RepoChoice = {
-  platform: 'github' | 'gitlab' | 'bitbucket';
-  label: string;
-  repository: EnvironmentRepository;
-};
-
-export function EnvironmentsSection({ organizationId, canManage }: EnvironmentsSectionProps) {
-  const trpc = useTRPC();
-  const query = useCloudAgentEnvironmentsForOwner({ organizationId });
-  const { deleteEnvironment } = useCloudAgentEnvironmentMutations();
+export function EnvironmentsSection({
+  organizationId,
+  canManage,
+  active = true,
+}: EnvironmentsSectionProps) {
+  const query = useCloudAgentEnvironmentsForOwner({ organizationId, enabled: active });
+  const repoChoices = useEnvironmentRepositoryChoices(organizationId);
+  const environments = query.data ?? [];
+  const listLoading = query.isLoading && !query.data;
+  const listError = query.isError && !query.data;
 
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [dialogOpen, setDialogOpen] = useState(false);
-  const [dialogEnvironmentId, setDialogEnvironmentId] = useState<string | null>(null);
-  const [dialogRepository, setDialogRepository] = useState<EnvironmentRepository | undefined>();
-  const [pendingDelete, setPendingDelete] = useState<EnvironmentSummary | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [createRepository, setCreateRepository] = useState<EnvironmentRepository | null>(null);
+  const [createVersion, setCreateVersion] = useState(0);
+  const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [editorPage, setEditorPage] = useState<EnvironmentEditorPage>('overview');
+  const [editorVersion, setEditorVersion] = useState(0);
 
-  const { data: githubRepoData } = useQuery(
-    organizationId
-      ? trpc.organizations.cloudAgentNext.listGitHubRepositories.queryOptions({
-          organizationId,
-          forceRefresh: false,
-        })
-      : trpc.cloudAgentNext.listGitHubRepositories.queryOptions({ forceRefresh: false })
-  );
-  const { data: gitlabRepoData } = useQuery(
-    organizationId
-      ? trpc.organizations.cloudAgentNext.listGitLabRepositories.queryOptions({
-          organizationId,
-          forceRefresh: false,
-        })
-      : trpc.cloudAgentNext.listGitLabRepositories.queryOptions({ forceRefresh: false })
-  );
-  const { data: bitbucketRepoData } = useQuery({
-    ...trpc.organizations.cloudAgentNext.listBitbucketRepositories.queryOptions({
-      organizationId: organizationId ?? '',
-      forceRefresh: false,
-    }),
-    enabled: !!organizationId,
-  });
-
-  const repoChoices = useMemo<RepoChoice[]>(() => {
-    const github = (githubRepoData?.repositories ?? []).map(repo => ({
-      platform: 'github' as const,
-      label: repo.fullName,
-      repository: { platform: 'github' as const, fullName: repo.fullName },
-    }));
-    const gitlab = (gitlabRepoData?.repositories ?? []).map(repo => ({
-      platform: 'gitlab' as const,
-      label: repo.fullName,
-      repository: { platform: 'gitlab' as const, projectPath: repo.fullName },
-    }));
-    const bitbucket = (
-      bitbucketRepoData?.status === 'available' ? bitbucketRepoData.repositories : []
-    ).map(repo => ({
-      platform: 'bitbucket' as const,
-      label: repo.fullName,
-      repository: {
-        platform: 'bitbucket' as const,
-        fullName: repo.fullName,
-        workspaceUuid: repo.workspaceUuid,
-        repositoryUuid: String(repo.id),
-      },
-    }));
-    return [...github, ...gitlab, ...bitbucket];
-  }, [githubRepoData, gitlabRepoData, bitbucketRepoData]);
-
-  const environments = query.data ?? [];
-
-  const openCreate = (choice: RepoChoice) => {
-    setDialogEnvironmentId(null);
-    setDialogRepository(choice.repository);
-    setPickerOpen(false);
-    setDialogOpen(true);
-  };
-
-  const openEdit = (environmentId: string) => {
-    setDialogEnvironmentId(environmentId);
-    setDialogRepository(undefined);
-    setPickerOpen(false);
-    setDialogOpen(true);
-  };
-
-  const confirmDelete = async () => {
-    if (!pendingDelete) return;
-    try {
-      await deleteEnvironment.mutateAsync({ organizationId, environmentId: pendingDelete.id });
-      toast.success(`Environment "${pendingDelete.name}" deleted`);
-      setPendingDelete(null);
-    } catch {
-      toast.error('Failed to delete environment');
+  useEffect(() => {
+    if (!active || createRepository || saving || query.isError) return;
+    if (selectedId !== null && environments.some(environment => environment.id === selectedId)) {
+      return;
     }
+    const next = environments[0]?.id ?? null;
+    if (next !== selectedId) {
+      setDirty(false);
+      setEditorPage('overview');
+      setSelectedId(next);
+    }
+  }, [active, createRepository, environments, query.isError, saving, selectedId]);
+
+  const canLeaveEditor = useCallback(() => {
+    if (!dirty) return true;
+    if (typeof window === 'undefined' || typeof window.confirm !== 'function') return true;
+    return window.confirm('Discard unsaved changes to this environment?');
+  }, [dirty]);
+
+  const selectEnvironment = (environmentId: string) => {
+    if (saving) return;
+    if (environmentId === selectedId && !createRepository) return;
+    if (!canLeaveEditor()) return;
+    setDirty(false);
+    setEditorPage('overview');
+    setCreateRepository(null);
+    setSelectedId(environmentId);
+  };
+
+  const openCreate = (choice: EnvironmentRepositoryChoice) => {
+    if (saving) return;
+    if (!canLeaveEditor()) return;
+    setDirty(false);
+    setEditorPage('overview');
+    setPickerOpen(false);
+    setCreateVersion(version => version + 1);
+    setCreateRepository(choice.repository);
+  };
+
+  const cancelCreate = () => {
+    if (saving) return;
+    if (!canLeaveEditor()) return;
+    setDirty(false);
+    setEditorPage('overview');
+    setCreateRepository(null);
+  };
+
+  const handleCreated = (environmentId: string) => {
+    setSaving(false);
+    if (!createRepository) return;
+    setDirty(false);
+    setCreateRepository(null);
+    setSelectedId(environmentId);
+  };
+
+  const handleSaved = (environmentId: string) => {
+    setSaving(false);
+    if (selectedId !== null && selectedId !== environmentId) return;
+    setDirty(false);
+    setSelectedId(environmentId);
+    setEditorVersion(version => version + 1);
+  };
+
+  const handleDeleted = () => {
+    if (!selectedId) return;
+    const index = environments.findIndex(environment => environment.id === selectedId);
+    const remaining = environments.filter(environment => environment.id !== selectedId);
+    const next = remaining[Math.min(Math.max(index, 0), remaining.length - 1)];
+    setSaving(false);
+    setDirty(false);
+    setEditorPage('overview');
+    setSelectedId(next?.id ?? null);
   };
 
   return (
-    <section className="space-y-3">
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <h3 className="text-sm font-medium">Environments</h3>
-          <p className="text-muted-foreground text-xs">
-            Each repository can have one environment: setup commands, variables, secrets, and a
-            sandbox size. New sessions in the repository use it automatically.
-          </p>
-        </div>
-        {canManage && (
-          <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
-            <PopoverTrigger asChild>
-              <Button variant="outline" size="sm" className="shrink-0">
-                <Plus className="mr-1.5 h-4 w-4" />
-                Add environment
+    <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+      <div className="flex max-h-40 shrink-0 flex-col border-b md:max-h-none md:w-64 md:border-r md:border-b-0 lg:w-72">
+        <div className="min-h-0 min-w-0 flex-1 overflow-y-auto">
+          {listLoading ? (
+            <div className="flex items-center justify-center py-8">
+              <Loader2 className="text-muted-foreground h-5 w-5 animate-spin" />
+            </div>
+          ) : listError ? (
+            <div className="flex flex-col items-center gap-2 py-8 text-center">
+              <p className="text-destructive text-xs">Failed to load environments.</p>
+              <Button variant="outline" size="sm" onClick={() => void query.refetch()}>
+                Retry
               </Button>
-            </PopoverTrigger>
-            <PopoverContent className="w-[320px] p-0" align="end">
-              <Command>
-                <CommandInput placeholder="Search repositories..." />
-                <CommandEmpty>No repositories match your search</CommandEmpty>
-                <CommandList className="max-h-64 overflow-auto">
-                  {(['github', 'gitlab', 'bitbucket'] as const).map(platform => {
-                    const choices = repoChoices.filter(choice => choice.platform === platform);
-                    if (choices.length === 0) return null;
-                    return (
-                      <CommandGroup
-                        key={platform}
-                        heading={
-                          platform === 'github'
-                            ? 'GitHub'
-                            : platform === 'gitlab'
-                              ? 'GitLab'
-                              : 'Bitbucket'
-                        }
-                      >
-                        {choices.map(choice => {
-                          // A repository has one environment, so choosing it again edits it.
-                          const existing = findRepositoryEnvironment(
-                            environments,
-                            choice.repository
-                          );
-                          return (
+            </div>
+          ) : environments.length === 0 ? (
+            <p className="text-muted-foreground px-3 py-6 text-center text-xs">
+              No environments yet.
+            </p>
+          ) : (
+            <div className="py-1">
+              {environments.map(environment => (
+                <EnvironmentRow
+                  key={environment.id}
+                  environment={environment}
+                  canManage={canManage}
+                  selected={!createRepository && selectedId === environment.id}
+                  disabled={saving}
+                  onSelect={() => selectEnvironment(environment.id)}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+
+        {canManage && (
+          <div className="border-t p-2">
+            <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
+              <PopoverTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={saving}
+                  className="text-muted-foreground hover:text-foreground w-full justify-start gap-1.5 text-xs"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Add environment
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent className="w-[320px] max-w-[calc(100vw-2rem)] p-0" align="start">
+                <Command>
+                  <CommandInput placeholder="Search repositories..." />
+                  <CommandEmpty>No repositories match your search</CommandEmpty>
+                  <CommandList className="max-h-64 overflow-auto">
+                    {(['github', 'gitlab', 'bitbucket'] as const).map(platform => {
+                      const choices = repoChoices.filter(choice => choice.platform === platform);
+                      if (choices.length === 0) return null;
+                      return (
+                        <CommandGroup
+                          key={platform}
+                          heading={
+                            platform === 'github'
+                              ? 'GitHub'
+                              : platform === 'gitlab'
+                                ? 'GitLab'
+                                : 'Bitbucket'
+                          }
+                        >
+                          {choices.map(choice => (
                             <CommandItem
                               key={`${platform}:${choice.label}`}
                               value={`${platform}:${choice.label}`}
-                              onSelect={() =>
-                                existing ? openEdit(existing.id) : openCreate(choice)
-                              }
+                              onSelect={() => openCreate(choice)}
                               className="flex items-center gap-2"
                             >
                               <GitBranch className="text-muted-foreground size-3.5 shrink-0" />
                               <span className="flex-1 truncate" title={choice.label}>
                                 {choice.label}
                               </span>
-                              {existing && (
-                                <span className="text-muted-foreground shrink-0 text-xs">Edit</span>
-                              )}
                             </CommandItem>
-                          );
-                        })}
-                      </CommandGroup>
-                    );
-                  })}
-                </CommandList>
-              </Command>
-            </PopoverContent>
-          </Popover>
+                          ))}
+                        </CommandGroup>
+                      );
+                    })}
+                  </CommandList>
+                </Command>
+              </PopoverContent>
+            </Popover>
+          </div>
         )}
       </div>
 
-      {query.isLoading ? (
-        <div className="flex items-center justify-center py-10">
-          <Loader2 className="text-muted-foreground h-5 w-5 animate-spin" />
-        </div>
-      ) : query.isError ? (
-        <div className="space-y-3 py-8 text-center">
-          <p className="text-destructive text-sm">Failed to load environments.</p>
-          <Button variant="outline" size="sm" onClick={() => query.refetch()}>
-            Retry
-          </Button>
-        </div>
-      ) : environments.length === 0 ? (
-        <div className="rounded-lg border border-dashed px-4 py-8 text-center">
-          <p className="text-muted-foreground text-sm">No environments</p>
-          <p className="text-muted-foreground mt-1 text-xs">
-            Add one to give a repository setup commands, variables, secrets, and a sandbox size.
-          </p>
-        </div>
-      ) : (
-        <div className="space-y-2">
-          {environments.map(environment => (
-            <EnvironmentRow
-              key={environment.id}
-              environment={environment}
-              organizationId={organizationId}
-              canManage={canManage}
-              onEdit={() => openEdit(environment.id)}
-              onDelete={() => setPendingDelete(environment)}
-            />
-          ))}
-        </div>
-      )}
-
-      <EnvironmentDialog
-        open={dialogOpen}
-        onOpenChange={setDialogOpen}
-        organizationId={organizationId}
-        repository={dialogRepository}
-        repositoryLabel={dialogRepository ? repositoryLabel(dialogRepository) : undefined}
-        environmentId={dialogEnvironmentId}
-        canManage={canManage}
-        onSaved={() => setDialogOpen(false)}
-        onDeleted={() => setDialogOpen(false)}
-      />
-
-      <AlertDialog
-        open={!!pendingDelete}
-        onOpenChange={isOpen => {
-          if (!isOpen) setPendingDelete(null);
-        }}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Delete environment</AlertDialogTitle>
-            <AlertDialogDescription>
-              Permanently removes &quot;{pendingDelete?.name}&quot; and its commands, variables, and
-              secrets. This cannot be undone.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={deleteEnvironment.isPending}>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              disabled={deleteEnvironment.isPending}
-              onClick={() => void confirmDelete()}
-            >
-              Delete environment
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-    </section>
+      <div className="min-h-0 min-w-0 flex-1 overflow-hidden">
+        {createRepository ? (
+          <EnvironmentDetailPane
+            key={`new:${repositoryLabel(createRepository)}:${createVersion}`}
+            environmentId={null}
+            organizationId={organizationId}
+            repository={createRepository}
+            repositoryLabel={repositoryLabel(createRepository)}
+            canManage={canManage}
+            active={active}
+            initialPage={editorPage}
+            onPageChange={setEditorPage}
+            onSavingChange={setSaving}
+            onSaved={handleCreated}
+            onDeleted={() => undefined}
+            onCancel={cancelCreate}
+            onDirtyChange={setDirty}
+          />
+        ) : listLoading ? (
+          <div className="flex h-full items-center justify-center">
+            <Loader2 className="text-muted-foreground h-5 w-5 animate-spin" />
+          </div>
+        ) : listError ? (
+          <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
+            <p className="text-destructive text-xs">Failed to load environments.</p>
+            <Button variant="outline" size="sm" onClick={() => void query.refetch()}>
+              Retry
+            </Button>
+          </div>
+        ) : selectedId ? (
+          <EnvironmentDetailPane
+            key={`${selectedId}:${editorVersion}`}
+            environmentId={selectedId}
+            organizationId={organizationId}
+            canManage={canManage}
+            active={active}
+            initialPage={editorPage}
+            onPageChange={setEditorPage}
+            onSavingChange={setSaving}
+            onSaved={handleSaved}
+            onDeleted={handleDeleted}
+            onDirtyChange={setDirty}
+          />
+        ) : (
+          <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center">
+            <Boxes className="text-muted-foreground size-6" aria-hidden />
+            <p className="text-sm font-medium">
+              {environments.length === 0 ? 'No environments' : 'Select an environment'}
+            </p>
+            <p className="text-muted-foreground max-w-sm text-xs">
+              {environments.length === 0
+                ? 'Add one to give a repository setup commands, variables, secrets, a sandbox size, and network access.'
+                : 'Choose an environment from the list to view or edit it.'}
+            </p>
+          </div>
+        )}
+      </div>
+    </div>
   );
 }
 
 function EnvironmentRow({
   environment,
-  organizationId,
   canManage,
-  onEdit,
-  onDelete,
+  selected,
+  disabled,
+  onSelect,
 }: {
   environment: EnvironmentSummary;
-  organizationId?: string;
   canManage: boolean;
-  onEdit: () => void;
-  onDelete: () => void;
+  selected: boolean;
+  disabled: boolean;
+  onSelect: () => void;
 }) {
-  const meta = formatEnvironmentCounts(environment);
-  const { data: buildStatus } = useEnvironmentBuildStatus(environment.id, { organizationId });
-  const badge = snapshotBadge(buildStatus, Date.now());
+  const members = environmentMembers(environment);
   return (
-    <div className="flex items-start gap-2 rounded-lg border px-3 py-2.5">
-      <Boxes className="text-muted-foreground mt-0.5 h-4 w-4 shrink-0" />
-      <div className="min-w-0 flex-1">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="truncate text-sm font-medium" title={environment.name}>
-            {environment.name}
-          </span>
-          <Badge variant="secondary" className="shrink-0 text-[10px]">
-            {platformLabel(environment.platform)}
-          </Badge>
-          {badge && (
-            <Badge variant="outline" className="shrink-0 text-[10px]">
-              {badge}
-            </Badge>
-          )}
-        </div>
-        <p className="text-muted-foreground truncate text-xs" title={environment.repoFullName}>
-          {environment.repoFullName}
-        </p>
-        {meta && <p className="text-muted-foreground text-xs">{meta}</p>}
-      </div>
-      {canManage && (
-        <EnvironmentRowMenu
-          environment={environment}
-          organizationId={organizationId}
-          buildStatus={buildStatus}
-          onEdit={onEdit}
-          onDelete={onDelete}
-        />
+    <button
+      type="button"
+      aria-pressed={selected}
+      aria-label={`${canManage ? 'Edit' : 'View'} environment ${environment.name}`}
+      disabled={disabled}
+      className={cn(
+        'mx-1 flex w-[calc(100%-0.5rem)] cursor-pointer items-start gap-2 rounded-md px-2 py-1.5 text-left transition-colors focus-visible:ring-ring outline-none focus-visible:ring-2 pointer-coarse:min-h-11 disabled:cursor-not-allowed disabled:opacity-60',
+        selected ? 'bg-accent text-foreground' : 'hover:bg-accent/50 text-muted-foreground'
       )}
-    </div>
-  );
-}
-
-function EnvironmentRowMenu({
-  environment,
-  organizationId,
-  buildStatus,
-  onEdit,
-  onDelete,
-}: {
-  environment: EnvironmentSummary;
-  organizationId?: string;
-  buildStatus: ReturnType<typeof useEnvironmentBuildStatus>['data'];
-  onEdit: () => void;
-  onDelete: () => void;
-}) {
-  const control = useEnvironmentBuildControl({
-    organizationId,
-    environmentId: environment.id,
-    status: buildStatus,
-  });
-  const action = buildAction(buildStatus, { canManage: true, hasUnsavedChanges: false });
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button
-          variant="ghost"
-          size="icon"
-          className="text-muted-foreground h-7 w-7 shrink-0"
-          title={`Actions for ${environment.name}`}
-          aria-label={`Actions for ${environment.name}`}
-        >
-          <MoreHorizontal className="h-3.5 w-3.5" />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
-        <DropdownMenuItem onSelect={onEdit}>
-          <Pencil className="h-3.5 w-3.5" />
-          Edit
-        </DropdownMenuItem>
-        {(action.kind === 'build' || action.kind === 'refresh') && (
-          <DropdownMenuItem disabled={control.isPending} onSelect={() => void control.start()}>
-            {action.kind === 'refresh' ? (
-              <RefreshCw className="h-3.5 w-3.5" />
-            ) : (
-              <Hammer className="h-3.5 w-3.5" />
-            )}
-            {action.kind === 'refresh' ? 'Refresh snapshot' : 'Build snapshot'}
-          </DropdownMenuItem>
-        )}
-        {action.kind === 'cancel' && (
-          <DropdownMenuItem
-            disabled={control.isPending}
-            onSelect={() => control.cancel(action.buildId)}
+      onClick={onSelect}
+    >
+      <Boxes className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-sm font-medium" title={environment.name}>
+          {environment.name}
+        </span>
+        {members.map(member => (
+          <span
+            key={`${member.platform}:${member.repoFullName}`}
+            className="text-muted-foreground block truncate text-xs"
+            title={member.repoFullName}
           >
-            <Square className="h-3.5 w-3.5" />
-            Cancel build
-          </DropdownMenuItem>
-        )}
-        <DropdownMenuSeparator />
-        <DropdownMenuItem variant="destructive" onSelect={onDelete}>
-          <Trash2 className="h-3.5 w-3.5" />
-          Delete
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
+            {member.repoFullName}
+          </span>
+        ))}
+      </span>
+    </button>
   );
 }
 
 function repositoryLabel(repository: EnvironmentRepository): string {
   return repository.platform === 'gitlab' ? repository.projectPath : repository.fullName;
-}
-
-function platformLabel(platform: EnvironmentSummary['platform']): string {
-  return platform === 'gitlab' ? 'GL' : platform === 'bitbucket' ? 'BB' : 'GH';
 }

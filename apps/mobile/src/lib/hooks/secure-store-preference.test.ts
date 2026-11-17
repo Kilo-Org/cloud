@@ -1,6 +1,13 @@
+/* oxlint-disable max-lines -- one suite for the SecureStore-backed preference store: the initial read, the write drain, and what a failed read reports all drive the same mocked keychain */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createSecureStorePreference } from './secure-store-preference';
+import {
+  setBreadcrumbSink,
+  setTelemetrySink,
+  type TelemetryBreadcrumb,
+  type TelemetryEvent,
+} from '@/lib/telemetry/error-sink';
 
 const { getItemAsync, setItemAsync, deleteItemAsync } = vi.hoisted(() => ({
   getItemAsync: vi.fn(),
@@ -33,10 +40,6 @@ function flushMicrotasks(): Promise<void> {
 // eslint-disable-next-line no-empty-function -- listener body is irrelevant, only subscribe()'s side effect (starting the load) is under test
 function noopListener(): void {}
 
-// The retrying read backs off 250/500/1000 ms, so a test that drives a
-// rejection must let those timers fire before the read settles.
-const RETRY_BUDGET_MS = 250 + 500 + 1000 + 250;
-
 describe('createSecureStorePreference', () => {
   beforeEach(() => {
     getItemAsync.mockReset();
@@ -46,9 +49,10 @@ describe('createSecureStorePreference', () => {
     toastError.mockReset();
   });
 
-  it('logs to Sentry (not a toast) on a read failure and keeps the default value', async () => {
-    // Every attempt rejects, so the retry budget is exhausted before the
-    // failure is surfaced.
+  it('keeps the default value and files no second event on a read failure', async () => {
+    // Every attempt rejects, so the retry policy gives up and the SecureStore
+    // read path reports the failure once. The store must not add a record of
+    // its own for the same rejection.
     getItemAsync.mockRejectedValue(new Error('disk error'));
     const store = createSecureStorePreference<boolean>({
       key: 'k',
@@ -56,21 +60,65 @@ describe('createSecureStorePreference', () => {
       parse: raw => raw === 'true',
       serialize: value => (value ? 'true' : 'false'),
     });
+    const events: TelemetryEvent[] = [];
+    setTelemetrySink(event => {
+      events.push(event);
+    });
 
     vi.useFakeTimers();
     try {
-      const unsubscribe = store.subscribe(noopListener);
-      await vi.advanceTimersByTimeAsync(RETRY_BUDGET_MS);
+      // Fake timers stay on, so the backoff must still fire. The wait is on the
+      // store's own completion signal, not on a copied delay budget.
+      const loading = store.whenLoaded();
+      await vi.runAllTimersAsync();
+      await loading;
 
       expect(store.get()).toBe(false);
       expect(store.getHasLoaded()).toBe(true);
-      expect(getItemAsync).toHaveBeenCalledTimes(4);
-      expect(captureException).toHaveBeenCalledWith(expect.any(Error), {
-        tags: { 'error.subsystem': 'preferences', 'error.operation': 'load_secure_store' },
-      });
+      expect(events.map(event => event.fingerprint)).toEqual([['secure-store-failure', 'read']]);
+      expect(captureException).not.toHaveBeenCalled();
       expect(toastError).not.toHaveBeenCalled();
-      unsubscribe();
     } finally {
+      setTelemetrySink(null);
+      vi.useRealTimers();
+    }
+  });
+
+  it('files no event for a keychain refusal while the device is locked', async () => {
+    // iOS rejects every read with this message until unlock; the store keeps
+    // its default and the refusal leaves a breadcrumb instead of an event.
+    getItemAsync.mockRejectedValue(new Error('User interaction is not allowed'));
+    const store = createSecureStorePreference<boolean>({
+      key: 'k',
+      defaultValue: false,
+      parse: raw => raw === 'true',
+      serialize: value => (value ? 'true' : 'false'),
+    });
+    const events: TelemetryEvent[] = [];
+    const breadcrumbs: TelemetryBreadcrumb[] = [];
+    setTelemetrySink(event => {
+      events.push(event);
+    });
+    setBreadcrumbSink(breadcrumb => {
+      breadcrumbs.push(breadcrumb);
+    });
+
+    vi.useFakeTimers();
+    try {
+      const loading = store.whenLoaded();
+      await vi.runAllTimersAsync();
+      await loading;
+
+      expect(store.get()).toBe(false);
+      expect(store.getHasLoaded()).toBe(true);
+      expect(events).toHaveLength(0);
+      expect(breadcrumbs.map(breadcrumb => breadcrumb.message)).toEqual([
+        'keychain refused a call while the device was locked',
+      ]);
+      expect(captureException).not.toHaveBeenCalled();
+    } finally {
+      setTelemetrySink(null);
+      setBreadcrumbSink(null);
       vi.useRealTimers();
     }
   });
@@ -88,12 +136,14 @@ describe('createSecureStorePreference', () => {
 
     vi.useFakeTimers();
     try {
-      const unsubscribe = store.subscribe(noopListener);
-      await vi.advanceTimersByTimeAsync(RETRY_BUDGET_MS);
+      // The first read rejects; the retry timer must fire before the second
+      // attempt can apply the stored value.
+      const loading = store.whenLoaded();
+      await vi.runAllTimersAsync();
+      await loading;
 
       expect(store.get()).toBe(true);
       expect(store.getHasLoaded()).toBe(true);
-      unsubscribe();
     } finally {
       vi.useRealTimers();
     }
@@ -237,6 +287,76 @@ describe('createSecureStorePreference', () => {
     await flushMicrotasks();
 
     expect(store.get()).toBe(false);
+    unsubscribe();
+  });
+
+  it('never repaints a pre-merge choice over the merged value', async () => {
+    const pendingRead = Promise.withResolvers<string | null>();
+    const writeGate = Promise.withResolvers<undefined>();
+    getItemAsync.mockReturnValueOnce(pendingRead.promise).mockResolvedValue(null);
+    setItemAsync.mockImplementationOnce(async () => {
+      await writeGate.promise;
+    });
+    const store = createSecureStorePreference<string[]>({
+      key: 'k',
+      defaultValue: [],
+      parse: raw => (raw ? (JSON.parse(raw) as string[]) : []),
+      serialize: value => JSON.stringify(value),
+      mergeOnLoad: (disk, pending) => [...new Set([...disk, ...pending])],
+    });
+
+    const seen: string[][] = [];
+    const unsubscribe = store.subscribe(() => {
+      seen.push(store.get());
+    });
+
+    // The choice starts its write, then the read settles and reconciles the
+    // disk entries into the value, which supersedes that in-flight write: it
+    // must not paint its own target back over the merge while the reconciliation
+    // write is still to come.
+    store.set(['local']);
+    pendingRead.resolve('["disk"]');
+    await flushMicrotasks();
+    writeGate.resolve(undefined);
+    await store.whenPersisted();
+
+    // The merged value is visible once the read settles, and no later repaint
+    // may drop back to the pre-merge target (which would hide the disk entries
+    // until the reconciliation write lands).
+    const mergedAt = seen.findIndex(entry => entry.length === 2);
+    expect(mergedAt).toBeGreaterThanOrEqual(0);
+    // Every repaint after the merge keeps the disk entries; none drops back to
+    // the pre-merge target, which would hide them until the reconciliation
+    // write lands.
+    expect(seen.slice(mergedAt).every(entry => entry.length === 2)).toBe(true);
+    expect(seen.at(-1)).toEqual(['disk', 'local']);
+    unsubscribe();
+  });
+
+  it('does not claim the list was read when a set lands before the initial read', async () => {
+    const pendingRead = Promise.withResolvers<string | null>();
+    getItemAsync.mockReturnValueOnce(pendingRead.promise);
+    const store = createSecureStorePreference<string[]>({
+      key: 'k',
+      defaultValue: [],
+      parse: raw => (raw === null || raw === '' ? [] : raw.split(',')),
+      serialize: value => value.join(','),
+      mergeOnLoad: (disk, pending) => [...new Set([...disk, ...pending])],
+    });
+
+    /* A screen that adds a server before the first read has to be able to tell
+       "the stored list is known" from "the stored list is still on its way". A
+       write landing answers neither, so it must not settle the read. */
+    const unsubscribe = store.subscribe(noopListener);
+    store.set(['local']);
+    await store.whenPersisted();
+    expect(store.getHasLoaded()).toBe(false);
+
+    pendingRead.resolve('disk');
+    await store.whenLoaded();
+
+    expect(store.getHasLoaded()).toBe(true);
+    expect(store.get()).toEqual(['disk', 'local']);
     unsubscribe();
   });
 

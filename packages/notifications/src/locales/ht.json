@@ -9,21 +9,8 @@
       "lowBalance": "Saldo ou bezwen atansyon",
       "spendAlert": "Depans ou bezwen atansyon",
       "securityFinding": "Yon rezilta sekirite bezwen atansyon",
+      "securityUpdate": "Yon chèk sekirite gen yon aktyalizasyon",
       "activeAgentsGlanceable": "Ajans aktif yo gen yon aktyalizasyon"
-    }
-  },
-  "cloudAgentSession": {
-    "completed": {
-      "title": "{{sessionTitle}}",
-      "body": "Travay fini"
-    },
-    "failed": {
-      "title": "{{sessionTitle}}",
-      "body": "Echwe: {{detail}}"
-    },
-    "interrupted": {
-      "title": "{{sessionTitle}}",
-      "body": "Entèwonp: {{detail}}"
     }
   },
   "agentSession": {
@@ -47,21 +34,21 @@
       "title": "Alèt depans",
       "body": "Depans {{scopeName}} te depase ${{amountUsd}}"
     },
-    "securityFindingNew": {
-      "title": "Nouvo rezilta sekirite ({{severity}})",
+    "securityFinding": {
       "body": "{{findingTitle}} nan {{repoFullName}}"
+    },
+    "securityFindingNew": {
+      "title": "Nouvo rezilta sekirite ({{severity}})"
     },
     "securityFindingSlaWarning": {
-      "title": "Avètisman SLA",
-      "body": "{{findingTitle}} nan {{repoFullName}}"
+      "title": "Avètisman SLA"
     },
     "securityFindingSlaBreach": {
-      "title": "Vyolasyon SLA",
-      "body": "{{findingTitle}} nan {{repoFullName}}"
+      "title": "Vyolasyon SLA"
     },
     "securityLifecycle": {
       "title": "Kilo",
-      "body": "Yon rezilta sekirite bezwen atansyon"
+      "body": "Yon chèk sekirite gen yon aktyalizasyon"
     }
   },
   "instanceLifecycle": {

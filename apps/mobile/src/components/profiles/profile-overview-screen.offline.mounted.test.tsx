@@ -36,13 +36,14 @@ vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
   useCommittedConnectivityStatus: () => h.connectivity,
 }));
 vi.mock('@/lib/hooks/use-can-manage-profiles', () => ({
-  useCanManageOrganizationProfiles: () => true,
+  useOrganizationProfilePermission: () => 'allowed',
 }));
 vi.mock('sonner-native', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock('expo-router', () => ({
   useRouter: () => ({ back: vi.fn(), push: vi.fn(), replace: vi.fn() }),
+  usePreventRemove: () => undefined,
 }));
-vi.mock('@/lib/navigation/pop-when-focused', () => ({ usePopWhenFocused: () => vi.fn() }));
+vi.mock('@/lib/navigation/pop-once', () => ({ usePopOnce: () => vi.fn() }));
 vi.mock('@/lib/trpc', () => ({
   useTRPC: () => ({
     agentProfiles: {
@@ -57,6 +58,7 @@ vi.mock('@/lib/profile-agent-navigation', () => ({
   getProfileCommandsPath: (id: string) => `/profiles/${id}/commands`,
   getProfileSlashCommandsPath: (id: string) => `/profiles/${id}/slash-commands`,
   getProfileMcpPath: (id: string) => `/profiles/${id}/mcp`,
+  getProfileInstructionsPath: (id: string) => `/profiles/${id}/instructions`,
   getProfileSkillsPath: (id: string) => `/profiles/${id}/skills`,
   getProfileAgentsPath: (id: string) => `/profiles/${id}/agents`,
 }));
@@ -90,6 +92,8 @@ vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/ui/icons', () => ({
   Bot: 'Bot',
   CornerDownLeft: 'CornerDownLeft',
+  Download: 'Download',
+  FileText: 'FileText',
   KeyRound: 'KeyRound',
   Server: 'Server',
   Sparkles: 'Sparkles',

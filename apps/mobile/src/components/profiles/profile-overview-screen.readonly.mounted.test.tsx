@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import '@/i18n';
 import {
+  changeText,
   findAll,
   mountScreen,
   resetOverviewState,
@@ -15,7 +16,9 @@ const h = vi.hoisted(() => ({
   success: vi.fn(),
   error: vi.fn(),
   confirm: vi.fn(),
+  guard: { enabled: false as boolean },
   connectivity: 'online' as string,
+  permission: 'read-only' as 'resolving' | 'allowed' | 'read-only',
   query: {
     data: undefined as TestProfileDetail | undefined,
     isError: false,
@@ -32,7 +35,7 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('@/lib/hooks/use-can-manage-profiles', () => ({
-  useCanManageOrganizationProfiles: () => false,
+  useOrganizationProfilePermission: () => h.permission,
 }));
 
 vi.mock('@/lib/trpc', () => ({
@@ -53,7 +56,10 @@ vi.mock('@/lib/hooks/use-offline-banner-state', () => ({
 }));
 vi.mock('sonner-native', () => ({ toast: { success: h.success, error: h.error } }));
 vi.mock('expo-router', () => ({
-  useNavigation: () => ({ isFocused: () => true }),
+  useNavigation: () => ({ isFocused: () => true, addListener: () => () => undefined }),
+  usePreventRemove: (enabled: boolean) => {
+    h.guard.enabled = enabled;
+  },
   useRouter: () => ({ back: h.back, push: h.push }),
 }));
 vi.mock('@/lib/profile-agent-navigation', () => ({
@@ -65,12 +71,15 @@ vi.mock('@/lib/profile-agent-navigation', () => ({
   getProfileSlashCommandsPath: (id: string, org?: string) =>
     `/profiles/${id}/slash-commands${org ? `?org=${org}` : ''}`,
   getProfileMcpPath: (id: string, org?: string) => `/profiles/${id}/mcp${org ? `?org=${org}` : ''}`,
+  getProfileInstructionsPath: (id: string, org?: string) =>
+    `/profiles/${id}/instructions${org ? `?org=${org}` : ''}`,
   getProfileSkillsPath: (id: string, org?: string) =>
     `/profiles/${id}/skills${org ? `?org=${org}` : ''}`,
   getProfileAgentsPath: (id: string, org?: string) =>
     `/profiles/${id}/agents${org ? `?org=${org}` : ''}`,
 }));
 vi.mock('react-native', () => ({
+  BackHandler: { addEventListener: vi.fn(() => ({ remove: vi.fn() })) },
   Platform: { OS: 'ios' },
   useWindowDimensions: () => ({ width: 402, height: 874, fontScale: 1 }),
   View: 'View',
@@ -101,6 +110,8 @@ vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/ui/icons', () => ({
   Bot: 'Bot',
   CornerDownLeft: 'CornerDownLeft',
+  Download: 'Download',
+  FileText: 'FileText',
   KeyRound: 'KeyRound',
   Server: 'Server',
   Sparkles: 'Sparkles',
@@ -113,6 +124,7 @@ describe('ProfileOverviewScreen without the manage role', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     h.connectivity = 'online';
+    h.guard.enabled = false;
     resetOverviewState(h);
   });
 
@@ -121,6 +133,12 @@ describe('ProfileOverviewScreen without the manage role', () => {
     h.query.isPending = false;
 
     const { renderer, unmount } = await mountScreen('org-1');
+
+    // The statement that names who may change an organization profile sits in
+    // the slot the manager's delete action would occupy, above the inert form.
+    expect(findAll(renderer.root, 'Text').map(node => node.props.children)).toContain(
+      'Only organization owners and admins can change organization profiles.'
+    );
 
     // No destructive delete action for a non-manager.
     expect(findAll(renderer.root, 'Button')).toHaveLength(1);
@@ -131,6 +149,38 @@ describe('ProfileOverviewScreen without the manage role', () => {
     // The default toggle is disabled.
     expect(findAll(renderer.root, 'PreferenceRow')[0]?.props.disabled).toBe(true);
     expect(findAll(renderer.root, 'ProfileRepoPinsSection')[0]?.props.canManage).toBe(false);
+
+    unmount();
+  });
+
+  it('never guards the metadata of a read-only viewer', async () => {
+    h.query.data = testProfile();
+    h.query.isPending = false;
+
+    const { renderer, unmount } = await mountScreen('org-1');
+
+    changeText(renderer.root, 'Profile description', 'Typed into a disabled field');
+
+    expect(h.guard.enabled).toBe(false);
+
+    unmount();
+  });
+
+  it('claims neither of the two roles while the role is unresolved', async () => {
+    h.query.data = testProfile();
+    h.query.isPending = false;
+    h.permission = 'resolving';
+
+    const { renderer, unmount } = await mountScreen('org-1');
+
+    // The membership list has not answered, so the screen says neither that
+    // the reader may change the profile nor that someone else must.
+    expect(findAll(renderer.root, 'Text').map(node => node.props.children)).not.toContain(
+      'Only organization owners and admins can change organization profiles.'
+    );
+    // The metadata form's own Save button is the only one left: no Import and
+    // no Delete, the same as a member.
+    expect(findAll(renderer.root, 'Button')).toHaveLength(1);
 
     unmount();
   });

@@ -1,26 +1,37 @@
 import { useFocusEffect, useRouter } from 'expo-router';
-import * as Haptics from 'expo-haptics';
+import { selectionHaptic } from '@/lib/haptics';
 import { Check, Info, Lock, Search, SearchX, Unlock } from '@/components/ui/icons';
 import { useCallback, useDeferredValue, useMemo, useRef, useState } from 'react';
-import { Pressable, View } from 'react-native';
+import { Pressable, ScrollView, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 
 import { EmptyState } from '@/components/empty-state';
 import { PickerSheet } from '@/components/picker-sheet';
 import { Input } from '@/components/ui/input';
 import { Text } from '@/components/ui/text';
+import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
 import { REPO_PLATFORM_LABEL_KEYS, type RepoOption } from '@/lib/picker-bridge';
+import { dismissSearchPickerKeyboard, SEARCHABLE_PICKER_LIST_PROPS } from '@/lib/picker-list';
 import { repoPickerSlot, UNFENCED_ROUTE_KEY, useRouteRegistry } from '@/lib/route-registry';
 import { filterRepoPickerOptions } from '@/lib/repo-picker-filter';
+import { selectionCheckColor } from '@/lib/selection-check-color';
 
 type PickerListItem =
   | { key: string; kind: 'header'; titleKey: string }
   | { key: string; kind: 'repo'; repo: RepoOption; showPlatform: boolean };
 
+/**
+ * Satisfies the adapter's failure parameter; this surface has no failure arm —
+ * a refused tap is the same as the first tap, so it never publishes one.
+ */
+type PickerSelectionFailure = { readonly kind: 'select-failed' };
+
 export default function RepoPickerScreen() {
   const router = useRouter();
   const colors = useThemeColors();
+  const { bottom } = useSafeAreaInsets();
   const { t } = useTranslation();
   const [search, setSearch] = useState('');
   // The input stays urgent; the filtered list trails behind so a typing burst
@@ -90,15 +101,25 @@ export default function RepoPickerScreen() {
     return items;
   }, [bridge, filtered, deferredSearch]);
 
+  const selection = useSurfaceFeedback<PickerSelectionFailure>();
+
   const handleSelect = useCallback(
     (repo: string) => {
-      void Haptics.selectionAsync();
+      if (selection.begin() === null) {
+        // A second tap in the dismissal burst must not select and pop again.
+        // The attempt stays pending until this route unmounts, which is the
+        // adapter's invalidation; a picker that fails to pop therefore keeps
+        // refusing rather than popping the screen beneath it.
+        return;
+      }
+      selectionHaptic();
+      dismissSearchPickerKeyboard();
       bridgeRef.current?.onSelect(repo);
       repoPickerSlot.clear(UNFENCED_ROUTE_KEY);
       bridgeRef.current = undefined;
       closePicker();
     },
-    [closePicker]
+    [closePicker, selection]
   );
 
   if (!bridge) {
@@ -116,6 +137,7 @@ export default function RepoPickerScreen() {
     <PickerSheet
       title={t('agentChat.repoPicker.title')}
       onDone={closePicker}
+      scrollable={false}
       headerContent={
         <View className="flex-row items-center gap-2 rounded-full bg-secondary px-3 py-2 mx-4 mb-3 mt-3">
           <Search size={18} color={colors.mutedForeground} />
@@ -175,11 +197,17 @@ export default function RepoPickerScreen() {
           }
         />
       ) : (
-        // Mapped rows inside the shell ScrollView instead of a FlatList: the
-        // FlatList stretches into the space the formSheet offers and its rows
-        // painted over the pinned search header while scrolling. The shell
-        // scroll view starts below the header, so a row can never overlap it.
-        <View>
+        // Mapped rows inside the list's own scroll view rather than a virtualized
+        // list: the shell keeps its header and the pinned search field above the
+        // scroller, so a row can never paint over them. The list owns the sheet's
+        // scroll so its search field and rows share one tap contract — the first
+        // tap on a row arrives even while the search keyboard is up.
+        <ScrollView
+          className="flex-1"
+          nestedScrollEnabled
+          {...SEARCHABLE_PICKER_LIST_PROPS}
+          contentContainerStyle={{ paddingBottom: bottom + 16 }}
+        >
           {listItems.map(item => {
             if (item.kind === 'header') {
               return (
@@ -233,12 +261,12 @@ export default function RepoPickerScreen() {
                     {repo.fullName}
                   </Text>
                 </View>
-                {isSelected ? <Check size={18} color={colors.primary} /> : null}
+                {isSelected ? <Check size={18} color={selectionCheckColor(colors)} /> : null}
               </Pressable>
             );
           })}
           {renderBitbucketNote()}
-        </View>
+        </ScrollView>
       )}
     </PickerSheet>
   );

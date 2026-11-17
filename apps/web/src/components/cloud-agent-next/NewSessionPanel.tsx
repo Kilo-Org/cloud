@@ -2,14 +2,17 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Arrow as PopoverArrow } from '@radix-ui/react-popover';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useAtom, useSetAtom } from 'jotai';
 import { toast } from 'sonner';
 import { v4 as uuidv4 } from 'uuid';
+import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
 import {
   AlertCircle,
   Brain,
+  ChevronDown,
   FolderGit2,
   Lock,
   RefreshCw,
@@ -21,6 +24,7 @@ import {
 } from 'lucide-react';
 import { startOfDay, subDays } from 'date-fns';
 import { useTRPC } from '@/lib/trpc/utils';
+import { useStackedWorkspaceSource } from './hooks/useStackedWorkspaceSource';
 import { SetPageTitle } from '@/components/SetPageTitle';
 import { Badge } from '@/components/ui/badge';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
@@ -44,18 +48,24 @@ import {
 } from '@/components/shared/RepositoryCombobox';
 import { ModelCombobox, type ModelOption } from '@/components/shared/ModelCombobox';
 import { formatShortModelDisplayName } from '@/lib/format-model-name';
-import { ModeCombobox, NEXT_MODE_OPTIONS, type ModeOption } from '@/components/shared/ModeCombobox';
+import type { ModeOption } from '@/components/shared/ModeCombobox';
+import { CloudAgentModeCombobox } from './CloudAgentModeCombobox';
 import { VariantCombobox } from '@/components/shared/VariantCombobox';
 import { thinkingEffortLabel } from '@/lib/code-reviews/core/model-variants';
 import { InsufficientBalanceBanner } from '@/components/shared/InsufficientBalanceBanner';
 import { ProfilePickerPopover } from '@/components/cloud-agent/ProfilePickerPopover';
-import { EnvironmentProfileSetupNotice } from '@/components/cloud-agent-next/EnvironmentProfileSetupNotice';
-import { EnvironmentSnapshotNotice } from '@/components/cloud-agent-next/EnvironmentSnapshotNotice';
 import { RepositoryEnvironmentChip } from '@/components/cloud-agent-next/RepositoryEnvironmentChip';
+import { environmentBlocksStart } from '@/components/cloud-agent-next/environment-selection';
+import { useSessionEnvironment } from '@/hooks/useSessionEnvironment';
+import type { EnvironmentRepository } from '@/hooks/useCloudAgentEnvironments';
+import { StackedOnSegment } from '@/components/cloud-agent-next/StackedOnSegment';
+import { NewSessionComputePrice } from '@/components/cloud-agent-next/NewSessionComputePrice';
 import {
-  useRepositoryEnvironment,
-  type EnvironmentRepository,
-} from '@/hooks/useCloudAgentEnvironments';
+  contextGroupClassName,
+  contextSegmentClassName,
+  interactiveContextSegmentClassName,
+  SegmentText,
+} from '@/components/cloud-agent-next/session-context-segments';
 import { Popover, PopoverContent, PopoverTrigger, PopoverAnchor } from '@/components/ui/popover';
 import {
   Command as UICommand,
@@ -95,6 +105,7 @@ import {
 import { AttachmentPreviewStrip } from './AttachmentPreviewStrip';
 import {
   CLOUD_AGENT_ATTACHMENT_MAX_COUNT,
+  CLOUD_AGENT_METADATA_STALE_TIME,
   CLOUD_AGENT_PROMPT_MAX_LENGTH,
 } from '@/lib/cloud-agent/constants';
 import {
@@ -123,6 +134,7 @@ import {
   shouldIncludeBitbucketRepositoryRefresh,
 } from '@/components/cloud-agent-next/repository-refresh';
 import { RepositoryProviderOnboardingPanel } from './RepositoryProviderOnboardingPanel';
+import { stackedWorkspaceTargetAtom } from './store/stacked-workspace-atoms';
 
 type Repository = {
   id: string | number;
@@ -187,25 +199,38 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
     !isEligibilityLoading && eligibilityData && !eligibilityData.isEligible;
   const hasLimitedAccess = !isEligibilityLoading && eligibilityData?.accessLevel === 'limited';
 
-  const { data: modelsData } = useModelSelectorList(organizationId);
+  const { data: modelsData, error: modelsError } = useModelSelectorList(
+    organizationId,
+    true,
+    'member',
+    {
+      staleTime: CLOUD_AGENT_METADATA_STALE_TIME,
+      gcTime: CLOUD_AGENT_METADATA_STALE_TIME,
+    }
+  );
   const { lastSelected: serverLastSelected, setLastSelected: persistServerLastSelected } =
     useModelPreferences(organizationId);
   const { data: defaultsData } = useOrganizationDefaults(organizationId);
 
   const allModels = modelsData?.data || [];
 
+  const allModelOptions = useMemo<ModelOption[]>(
+    () =>
+      allModels.map(model => ({
+        id: model.id,
+        name: model.name,
+        isFree: model.isFree,
+        mayTrainOnYourPrompts: model.mayTrainOnYourPrompts,
+        hasUserByokAvailable: model.hasUserByokAvailable,
+        variants: model.opencode?.variants ? Object.keys(model.opencode.variants) : undefined,
+      })),
+    [allModels]
+  );
+
   const modelOptions = useMemo<ModelOption[]>(() => {
-    const options = allModels.map(model => ({
-      id: model.id,
-      name: model.name,
-      isFree: model.isFree,
-      mayTrainOnYourPrompts: model.mayTrainOnYourPrompts,
-      hasUserByokAvailable: model.hasUserByokAvailable,
-      variants: model.opencode?.variants ? Object.keys(model.opencode.variants) : undefined,
-    }));
-    if (!hasLimitedAccess) return options;
-    return options.filter(option => option.isFree || option.hasUserByokAvailable);
-  }, [allModels, hasLimitedAccess]);
+    if (!hasLimitedAccess) return allModelOptions;
+    return allModelOptions.filter(option => option.isFree || option.hasUserByokAvailable);
+  }, [allModelOptions, hasLimitedAccess]);
 
   const [prompt, setPrompt] = useState(() => discardedPrompt ?? '');
   useEffect(() => {
@@ -222,12 +247,34 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
     string | undefined
   >();
   const [selectedPlatform, setSelectedPlatform] = useState<RepositoryPlatform>('github');
+  const [stackedWorkspaceTarget, setStackedWorkspaceTarget] = useAtom(stackedWorkspaceTargetAtom);
+  const stackedTarget =
+    stackedWorkspaceTarget &&
+    (stackedWorkspaceTarget.organizationId ?? null) === (organizationId ?? null)
+      ? stackedWorkspaceTarget
+      : null;
+  const parsedStackedWorktreeId = stackedTarget
+    ? cloudAgentWorktreeIdSchema.safeParse(stackedTarget.worktreeId)
+    : null;
+  const stackedSourceQuery = useStackedWorkspaceSource({
+    worktreeId: stackedTarget?.worktreeId,
+    organizationId,
+    enabled: Boolean(stackedTarget),
+  });
+  const stackedSource = stackedSourceQuery.data;
   const [mode, setMode] = useState<AgentMode>('code');
   const [model, setModel] = useState<string>('');
   const [variant, setVariant] = useState<string | undefined>(undefined);
   const [isModelUserSelected, setIsModelUserSelected] = useState(false);
   const [isRepoUserSelected, setIsRepoUserSelected] = useState(false);
-  const [showRepositoryRequiredMessage, setShowRepositoryRequiredMessage] = useState(false);
+  const [startValidation, setStartValidation] = useState<{
+    field: 'repository' | 'environment';
+  } | null>(null);
+  useEffect(() => {
+    if (!startValidation) return;
+    const timeout = setTimeout(() => setStartValidation(null), 5000);
+    return () => clearTimeout(timeout);
+  }, [startValidation]);
   // Dev-only: clone a public repository by URL when no source-control
   // integration is configured. See `public-repo-url`.
   const [publicRepoUrl, setPublicRepoUrl] = useState('');
@@ -387,87 +434,41 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
     }
   }, [allProfiles, selectedProfileId, setSelectedProfileId]);
 
-  // Resolve the profile whose custom agents should appear in the mode picker.
-  // Prefers an explicit selection; otherwise falls back to the effective
-  // default (personal default wins over org default). This mirrors the
-  // server-side resolution in mergeProfileConfiguration for a useful preview.
-  const effectiveAgentProfileId =
-    selectedProfileId ??
-    (organizationId
-      ? combinedProfilesData?.effectiveDefaultId
-      : (personalProfiles?.find(p => p.isDefault)?.id ?? null)) ??
-    null;
-  const effectiveAgentProfileOrg =
-    effectiveAgentProfileId && organizationId
-      ? combinedProfilesData?.orgProfiles.some(p => p.id === effectiveAgentProfileId)
-        ? organizationId
-        : undefined
-      : undefined;
-  const { data: selectedProfileDetails } = useProfile(effectiveAgentProfileId ?? '', {
-    organizationId: effectiveAgentProfileOrg,
-    enabled: !!effectiveAgentProfileId,
-  });
-  // Expose only agents that would actually surface in the chat picker:
-  // not disabled, not hidden, and not subagent-only. Matches the
-  // extension's `session.agents().filter(a => a.mode !== 'subagent' && !a.hidden)`.
-  const visibleCustomAgents = (selectedProfileDetails?.agents ?? []).filter(
-    a => !a.config.disable && !a.config.hidden && a.config.mode !== 'subagent'
-  );
-  const customModeOptions: ModeOption<AgentMode>[] = visibleCustomAgents.map(a => ({
-    value: a.slug as AgentMode,
-    label: a.name,
-    description: a.config.description ?? '',
-  }));
-
-  // When a custom agent pins a `model`, the override wins over the user's
-  // model combobox selection. The agent's `variant` is only meaningful when
-  // it also pins a model (variants are model-specific, validated at write
-  // time in AgentConfigSchema), so it travels with the locked model.
-  const selectedCustomAgent = visibleCustomAgents.find(a => a.slug === mode);
-  const agentModelOverride = selectedCustomAgent?.config.model?.trim() || undefined;
-  const hasAgentModelOverride = !!agentModelOverride;
-  const agentVariantOverride = hasAgentModelOverride
-    ? selectedCustomAgent?.config.variant?.trim() || undefined
-    : undefined;
-  const displayModel = agentModelOverride ?? model;
-  const displayModelOption = modelOptions.find(m => m.id === displayModel);
-  const displayModelLabel = displayModelOption
-    ? formatShortModelDisplayName(displayModelOption.name)
-    : displayModel;
-  const displayVariant = hasAgentModelOverride ? agentVariantOverride : variant;
-  const displayVariants = hasAgentModelOverride ? [] : availableVariants;
-
   const {
     data: githubRepoData,
     isLoading: isLoadingGitHubRepos,
     error: githubRepoError,
     refetch: refetchGitHubRepositories,
-  } = useQuery(
-    organizationId
+  } = useQuery({
+    ...(organizationId
       ? trpc.organizations.cloudAgentNext.listGitHubRepositories.queryOptions({
           organizationId,
           forceRefresh: false,
         })
       : trpc.cloudAgentNext.listGitHubRepositories.queryOptions({
           forceRefresh: false,
-        })
-  );
+        })),
+    staleTime: CLOUD_AGENT_METADATA_STALE_TIME,
+    gcTime: CLOUD_AGENT_METADATA_STALE_TIME,
+  });
 
   const {
     data: gitlabRepoData,
     isLoading: isLoadingGitLabRepos,
     error: gitlabRepoError,
     refetch: refetchGitLabRepositories,
-  } = useQuery(
-    organizationId
+  } = useQuery({
+    ...(organizationId
       ? trpc.organizations.cloudAgentNext.listGitLabRepositories.queryOptions({
           organizationId,
           forceRefresh: false,
         })
       : trpc.cloudAgentNext.listGitLabRepositories.queryOptions({
           forceRefresh: false,
-        })
-  );
+        })),
+    staleTime: CLOUD_AGENT_METADATA_STALE_TIME,
+    gcTime: CLOUD_AGENT_METADATA_STALE_TIME,
+  });
 
   const {
     data: bitbucketRepoData,
@@ -480,12 +481,16 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
       forceRefresh: false,
     }),
     enabled: Boolean(organizationId),
+    staleTime: CLOUD_AGENT_METADATA_STALE_TIME,
+    gcTime: CLOUD_AGENT_METADATA_STALE_TIME,
   });
   const { data: bitbucketStatusData, refetch: refetchBitbucketStatus } = useQuery({
     ...trpc.organizations.bitbucket.getStatus.queryOptions({
       organizationId: organizationId ?? '',
     }),
     enabled: Boolean(organizationId),
+    staleTime: CLOUD_AGENT_METADATA_STALE_TIME,
+    gcTime: CLOUD_AGENT_METADATA_STALE_TIME,
   });
 
   const repoUpdatedSince = useMemo(() => startOfDay(subDays(new Date(), 5)).toISOString(), []);
@@ -532,6 +537,105 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
     return [...github, ...gitlab, ...bitbucket];
   }, [githubRepositories, gitlabRepositories, bitbucketRepositories]);
 
+  const bitbucketRepo = useMemo(() => {
+    if (!organizationId || selectedPlatform !== 'bitbucket') return undefined;
+    if (stackedSource?.platform === 'bitbucket') {
+      return stackedSource.providerInput.bitbucketRepo ?? undefined;
+    }
+    const repository = unifiedRepositories.find(
+      repository => repository.fullName === selectedRepo && repository.platform === 'bitbucket'
+    );
+    if (!repository || typeof repository.id !== 'string' || !repository.workspaceUuid) {
+      return undefined;
+    }
+    return {
+      fullName: selectedRepo,
+      workspaceUuid: repository.workspaceUuid,
+      repositoryUuid: repository.id,
+    };
+  }, [organizationId, selectedPlatform, selectedRepo, stackedSource, unifiedRepositories]);
+
+  const environmentRepository = useMemo<EnvironmentRepository | undefined>(() => {
+    if (hasPublicRepo || !selectedRepo) return undefined;
+    if (selectedPlatform === 'bitbucket') {
+      if (!bitbucketRepo) return undefined;
+      return {
+        platform: 'bitbucket',
+        fullName: bitbucketRepo.fullName,
+        workspaceUuid: bitbucketRepo.workspaceUuid,
+        repositoryUuid: bitbucketRepo.repositoryUuid,
+      };
+    }
+    if (selectedPlatform === 'gitlab') {
+      return { platform: 'gitlab', projectPath: selectedRepo };
+    }
+    return { platform: 'github', fullName: selectedRepo };
+  }, [hasPublicRepo, selectedRepo, selectedPlatform, bitbucketRepo]);
+  const sessionEnvironment = useSessionEnvironment({
+    organizationId,
+    repository: environmentRepository,
+  });
+  const repositoryEnvironment = sessionEnvironment.environment;
+  const { requestedEnvironment } = sessionEnvironment;
+  const startValidationMessage =
+    startValidation?.field === 'repository'
+      ? 'Select a repository to start the session.'
+      : startValidation?.field === 'environment' && sessionEnvironment.selection.status === 'choose'
+        ? 'Select an environment to start the session.'
+        : null;
+
+  // Resolve the profile whose custom agents should appear in the mode picker.
+  // Prefers an explicit selection; otherwise falls back to the effective
+  // default (personal default wins over org default). This mirrors the
+  // server-side resolution in mergeProfileConfiguration for a useful preview.
+  const effectiveAgentProfileId =
+    selectedProfileId ??
+    (organizationId
+      ? combinedProfilesData?.effectiveDefaultId
+      : (personalProfiles?.find(p => p.isDefault)?.id ?? null)) ??
+    null;
+  const effectiveAgentProfileOrg =
+    effectiveAgentProfileId && organizationId
+      ? combinedProfilesData?.orgProfiles.some(p => p.id === effectiveAgentProfileId)
+        ? organizationId
+        : undefined
+      : undefined;
+  const { data: selectedProfileDetails } = useProfile(effectiveAgentProfileId ?? '', {
+    organizationId: effectiveAgentProfileOrg,
+    enabled: !!effectiveAgentProfileId,
+  });
+  // Expose only agents that would actually surface in the chat picker:
+  // not disabled, not hidden, and not subagent-only. Matches the
+  // extension's `session.agents().filter(a => a.mode !== 'subagent' && !a.hidden)`.
+  const visibleCustomAgents = (selectedProfileDetails?.agents ?? []).filter(
+    a => !a.config.disable && !a.config.hidden && a.config.mode !== 'subagent'
+  );
+  const customModeOptions: ModeOption<AgentMode>[] = visibleCustomAgents.map(a => ({
+    value: a.slug as AgentMode,
+    label: a.name,
+    description: a.config.description ?? '',
+  }));
+
+  // When a custom agent pins a `model`, the override wins over the user's
+  // model combobox selection. The agent's `variant` is only meaningful when
+  // it also pins a model (variants are model-specific, validated at write
+  // time in AgentConfigSchema), so it travels with the locked model.
+  const selectedCustomAgent = visibleCustomAgents.find(a => a.slug === mode);
+  const agentModelOverride = selectedCustomAgent?.config.model?.trim() || undefined;
+  const hasAgentModelOverride = !!agentModelOverride;
+  const agentVariantOverride = hasAgentModelOverride
+    ? selectedCustomAgent?.config.variant?.trim() || undefined
+    : undefined;
+  const displayModel = agentModelOverride ?? model;
+  // The submitted model drives the label and the start-readiness check, so it
+  // resolves in the full catalog.
+  const displayModelOption = allModelOptions.find(m => m.id === displayModel);
+  const displayModelLabel = displayModelOption
+    ? formatShortModelDisplayName(displayModelOption.name)
+    : displayModel;
+  const displayVariant = hasAgentModelOverride ? agentVariantOverride : variant;
+  const displayVariants = hasAgentModelOverride ? [] : availableVariants;
+
   const recentRepos = useMemo<RepositoryOption[]>(() => {
     const recentList = recentRepoData?.repositories;
     if (!recentList?.length || unifiedRepositories.length === 0) return [];
@@ -563,7 +667,7 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
         repo.platform === 'github' ? repo.platformIntegrationId : undefined
       );
       setPublicRepoUrl('');
-      setShowRepositoryRequiredMessage(false);
+      setStartValidation(null);
       if (userInitiated) setIsRepoUserSelected(true);
       if (repo.platform) {
         setSelectedPlatform(repo.platform);
@@ -574,6 +678,54 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
     },
     [organizationId]
   );
+
+  useEffect(() => {
+    if (!stackedWorkspaceTarget) return;
+    if ((stackedWorkspaceTarget.organizationId ?? null) !== (organizationId ?? null)) {
+      setStackedWorkspaceTarget(null);
+    }
+  }, [organizationId, setStackedWorkspaceTarget, stackedWorkspaceTarget]);
+
+  const mountedRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      queueMicrotask(() => {
+        if (!mountedRef.current) setStackedWorkspaceTarget(null);
+      });
+    };
+  }, [setStackedWorkspaceTarget]);
+
+  useEffect(() => {
+    if (!stackedSource) return;
+    const provider = stackedSource.providerInput;
+    if (stackedSource.platform === 'git') {
+      setPublicRepoUrl(provider.publicRepoUrl ?? stackedSource.gitUrl);
+      setSelectedRepo(stackedSource.repository);
+      setSelectedGitHubIntegrationId(undefined);
+      return;
+    }
+    setPublicRepoUrl('');
+    setStartValidation(null);
+    if (stackedSource.platform === 'bitbucket') {
+      setSelectedPlatform('bitbucket');
+      setSelectedRepo(provider.bitbucketRepo?.fullName ?? stackedSource.repository);
+      setSelectedGitHubIntegrationId(undefined);
+      return;
+    }
+    if (stackedSource.platform === 'gitlab') {
+      setSelectedPlatform('gitlab');
+      setSelectedRepo(provider.gitlabProject ?? stackedSource.repository);
+      setSelectedGitHubIntegrationId(undefined);
+      return;
+    }
+    setSelectedPlatform('github');
+    setSelectedRepo(provider.githubRepo ?? stackedSource.repository);
+    setSelectedGitHubIntegrationId(
+      stackedSource.githubIntegrationId ?? provider.githubIntegrationId ?? undefined
+    );
+  }, [stackedSource]);
 
   // Auto-select repo from saved preference, recent session, or the only
   // available repository, in that priority order.
@@ -968,51 +1120,21 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
 
   const isPromptTooLong = prompt.length > CLOUD_AGENT_PROMPT_MAX_LENGTH;
 
-  const selectedModelOption = modelOptions.find(m => m.id === model);
-  // Limited-access users can submit when they've picked a free or BYOK-capable
-  // model from the filtered picker; the server still gates paid models behind
-  // the minimum balance, but the submit button shouldn't pretend otherwise.
+  // Submit readiness follows the submitted model and the composer's catalog
+  // rules, matching what the session creation request sends.
   const limitedAccessModelIsAllowed =
     hasLimitedAccess &&
-    !!selectedModelOption &&
-    (selectedModelOption.isFree || selectedModelOption.hasUserByokAvailable);
-
-  const bitbucketRepo = useMemo(() => {
-    if (!organizationId || selectedPlatform !== 'bitbucket') return undefined;
-    const repository = unifiedRepositories.find(
-      repository => repository.fullName === selectedRepo && repository.platform === 'bitbucket'
-    );
-    if (!repository || typeof repository.id !== 'string' || !repository.workspaceUuid) {
-      return undefined;
-    }
-    return {
-      fullName: selectedRepo,
-      workspaceUuid: repository.workspaceUuid,
-      repositoryUuid: repository.id,
-    };
-  }, [organizationId, selectedPlatform, selectedRepo, unifiedRepositories]);
-
-  const environmentRepository = useMemo<EnvironmentRepository | undefined>(() => {
-    if (hasPublicRepo || !selectedRepo) return undefined;
-    if (selectedPlatform === 'bitbucket') {
-      if (!bitbucketRepo) return undefined;
-      return {
-        platform: 'bitbucket',
-        fullName: bitbucketRepo.fullName,
-        workspaceUuid: bitbucketRepo.workspaceUuid,
-        repositoryUuid: bitbucketRepo.repositoryUuid,
-      };
-    }
-    if (selectedPlatform === 'gitlab') {
-      return { platform: 'gitlab', projectPath: selectedRepo };
-    }
-    return { platform: 'github', fullName: selectedRepo };
-  }, [hasPublicRepo, selectedRepo, selectedPlatform, bitbucketRepo]);
-  const repositoryEnvironment = useRepositoryEnvironment({
-    organizationId,
-    repository: environmentRepository,
-  });
-  const showSnapshotNotice = !!repositoryEnvironment;
+    !!displayModelOption &&
+    (displayModelOption.isFree || displayModelOption.hasUserByokAvailable);
+  const isModelCatalogLoaded = modelsData !== undefined;
+  // Both notes require the catalog: it decides what a model costs, and the
+  // failed case has its own note.
+  const submittedModelNeedsCredits =
+    hasLimitedAccess &&
+    isModelCatalogLoaded &&
+    displayModel.length > 0 &&
+    !limitedAccessModelIsAllowed;
+  const modelCatalogUnavailable = hasLimitedAccess && !isModelCatalogLoaded && !!modelsError;
 
   const creationInput = useMemo(() => {
     const trimmed = prompt.trim();
@@ -1027,6 +1149,10 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
       model: displayModel,
       variant: displayVariant,
       profileId: selectedProfileId ?? undefined,
+      ...(sessionEnvironment.selection.status !== 'unknown'
+        ? { requireEnvironmentChoice: true as const }
+        : {}),
+      ...(requestedEnvironment ? { requestedEnvironment } : {}),
       autoCommit: true,
       autoInitiate: true,
       attachments: buildCloudAgentAttachments(attachmentMessageUuid, attachmentUpload.attachments),
@@ -1047,14 +1173,20 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
     displayModel,
     displayVariant,
     selectedProfileId,
+    sessionEnvironment.selection.status,
+    requestedEnvironment,
     attachmentMessageUuid,
     attachmentUpload.attachments,
   ]);
   const isFormValid =
     prompt.trim().length > 0 &&
+    sessionEnvironment.selection.status !== 'loading' &&
     !isPromptTooLong &&
     !publicRepoUrlError &&
-    model.length > 0 &&
+    displayModel.length > 0 &&
+    (!stackedTarget ||
+      (Boolean(stackedSource) &&
+        (stackedSource?.platform === 'git' ? hasPublicRepo : selectedRepo.length > 0))) &&
     (!hasInsufficientBalance || limitedAccessModelIsAllowed) &&
     !attachmentUpload.hasUploadingAttachments;
 
@@ -1076,7 +1208,31 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
       return;
     }
     if (!selectedRepo && !hasPublicRepo) {
-      setShowRepositoryRequiredMessage(true);
+      setStartValidation({ field: 'repository' });
+      guard.end();
+      return;
+    }
+    if (environmentBlocksStart(sessionEnvironment.selection)) {
+      setStartValidation({ field: 'environment' });
+      guard.end();
+      return;
+    }
+    if (stackedTarget && !stackedSource) {
+      toast.error('Cannot load the repository of the workspace you are stacking on.', {
+        description: 'Open that workspace again, or start a normal session instead.',
+      });
+      guard.end();
+      return;
+    }
+    if (stackedTarget && stackedSourceQuery.isError) {
+      toast.error('That workspace is no longer available to stack on.');
+      setStackedWorkspaceTarget(null);
+      guard.end();
+      return;
+    }
+    if (parsedStackedWorktreeId && !parsedStackedWorktreeId.success) {
+      toast.error('That workspace is no longer available to stack on.');
+      setStackedWorkspaceTarget(null);
       guard.end();
       return;
     }
@@ -1099,7 +1255,14 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
     const submittedPrompt = prompt.trim();
     const basePath = organizationId ? `/organizations/${organizationId}/cloud` : '/cloud';
     const initialMessageId = generateMessageId();
-    const sessionInput = { ...creationInput, initialMessageId };
+    const stackedInput =
+      stackedTarget && parsedStackedWorktreeId?.success
+        ? {
+            baseBranch: stackedSource?.branch ?? stackedTarget.branch,
+            stackOnWorktreeId: parsedStackedWorktreeId.data,
+          }
+        : {};
+    const sessionInput = { ...creationInput, initialMessageId, ...stackedInput };
     const request: LocalSessionRequest = organizationId
       ? {
           kind: 'new-organization-session',
@@ -1167,6 +1330,10 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
     selectedPlatform,
     selectedRepo,
     selectedGitHubIntegrationId,
+    sessionEnvironment.selection,
+    stackedTarget,
+    stackedSource,
+    stackedSourceQuery.isError,
     trimmedPublicRepoUrl,
   ]);
 
@@ -1430,10 +1597,9 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
             />
             {/* Desktop: individual pickers */}
             <div className="hidden md:contents">
-              <ModeCombobox<AgentMode>
+              <CloudAgentModeCombobox
                 value={mode}
                 onValueChange={setMode}
-                options={NEXT_MODE_OPTIONS}
                 customOptions={customModeOptions}
                 variant="compact"
                 className="min-w-0"
@@ -1506,277 +1672,347 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
             >
               <Paperclip className="h-4 w-4" />
             </UIButton>
-            {showRepositoryRequiredMessage && (
-              <p
-                id="new-session-repository-required"
-                className="flex shrink-0 items-center gap-1 text-xs text-amber-400"
-                role="alert"
-              >
-                <AlertCircle className="h-3 w-3 shrink-0" />
-                Select a repository
-              </p>
-            )}
-            <UIButton
-              type="button"
-              variant="primary"
-              size="icon"
-              onClick={() => void handleStartSession()}
-              disabled={!isFormValid || attachmentUpload.hasUploadingAttachments}
-              className="relative h-8 w-8 rounded-lg before:absolute before:-inset-1.5"
-              aria-describedby={
-                showRepositoryRequiredMessage ? 'new-session-repository-required' : undefined
-              }
-              aria-label="Start session"
+            <Popover
+              open={Boolean(startValidationMessage)}
+              onOpenChange={open => {
+                if (!open) setStartValidation(null);
+              }}
             >
-              <Send className="h-4 w-4" />
-            </UIButton>
+              <PopoverAnchor asChild>
+                <UIButton
+                  type="button"
+                  variant="primary"
+                  size="icon"
+                  onClick={() => void handleStartSession()}
+                  disabled={!isFormValid || attachmentUpload.hasUploadingAttachments}
+                  className="relative h-8 w-8 rounded-lg before:absolute before:-inset-1.5"
+                  aria-describedby={
+                    startValidationMessage ? 'new-session-start-validation' : undefined
+                  }
+                  aria-label="Start session"
+                >
+                  <Send className="h-4 w-4" />
+                </UIButton>
+              </PopoverAnchor>
+              <PopoverContent
+                id="new-session-start-validation"
+                role="alert"
+                side="left"
+                sideOffset={8}
+                className="flex w-auto max-w-[min(16rem,calc(100vw-2rem))] items-center gap-2 p-3 text-xs"
+                onOpenAutoFocus={event => event.preventDefault()}
+                onCloseAutoFocus={event => event.preventDefault()}
+              >
+                <AlertCircle className="h-3.5 w-3.5 shrink-0 text-amber-400" aria-hidden />
+                {startValidationMessage}
+                <PopoverArrow className="fill-popover" />
+              </PopoverContent>
+            </Popover>
           </div>
         </div>
 
-        {/* Repo + Settings row (outside prompt box) */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          {/* Repo and its environment — bottom left */}
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1">
-            <Popover open={repoPopoverOpen} onOpenChange={setRepoPopoverOpen}>
-              <PopoverTrigger asChild>
-                <button
-                  type="button"
-                  className={cn(
-                    'text-muted-foreground hover:text-foreground inline-flex min-w-0 cursor-pointer items-center gap-1 text-sm',
-                    selectedRepo && 'text-foreground'
-                  )}
+        {submittedModelNeedsCredits && (
+          <p className="text-muted-foreground px-1 text-xs" role="status">
+            {hasAgentModelOverride
+              ? `Agent "${selectedCustomAgent?.name}" uses a model that needs credits. Pick another agent or add credits.`
+              : 'This model needs credits. Pick a free model or add credits.'}
+          </p>
+        )}
+
+        {modelCatalogUnavailable && (
+          <p className="text-muted-foreground px-1 text-xs" role="status">
+            The model list did not load, so start is unavailable. Reload the page to try again.
+          </p>
+        )}
+
+        {/* Session context (outside prompt box): code source left, sandbox setup right */}
+        <div className="@container/context flex flex-col gap-1.5">
+          <div className="flex flex-col items-start gap-2 @xl/context:flex-row @xl/context:items-center">
+            <div className={contextGroupClassName}>
+              {stackedTarget ? (
+                <span
+                  className={cn(contextSegmentClassName, 'text-foreground')}
+                  title={`${stackedSource?.repository ?? stackedTarget.repository}: set by the workspace you stack on`}
                 >
-                  <FolderGit2 className="h-3.5 w-3.5" />
-                  <span className="max-w-[min(16rem,50vw)] truncate">
-                    {(hasPublicRepo ? trimmedPublicRepoUrl : '') || selectedRepo || 'Repository'}
-                  </span>
-                </button>
-              </PopoverTrigger>
-              <PopoverContent className="w-[min(20rem,calc(100vw-2rem))] p-0" align="start">
-                {isPublicRepoDevEnabled && (
-                  <div className="space-y-2 border-b p-3">
-                    <label
-                      htmlFor="new-session-public-repo-url"
-                      className="text-muted-foreground text-xs font-medium"
-                    >
-                      Public repository URL
-                    </label>
-                    <Input
-                      id="new-session-public-repo-url"
-                      type="url"
-                      inputMode="url"
-                      spellCheck={false}
-                      autoComplete="off"
-                      placeholder="https://github.com/owner/repo.git"
-                      value={publicRepoUrl}
-                      onChange={event => {
-                        setPublicRepoUrl(event.target.value);
-                        setShowRepositoryRequiredMessage(false);
-                      }}
-                      aria-invalid={publicRepoUrlError ? true : undefined}
-                      aria-describedby={
-                        publicRepoUrlError
-                          ? 'new-session-public-repo-error'
-                          : 'new-session-public-repo-help'
-                      }
-                    />
-                    {publicRepoUrlError ? (
-                      <p id="new-session-public-repo-error" className="text-xs text-red-400">
-                        {publicRepoUrlError}
-                      </p>
-                    ) : (
-                      <p
-                        id="new-session-public-repo-help"
-                        className="text-muted-foreground text-xs"
-                      >
-                        Local dev only. Clones a public repository without a source-control
-                        integration.
-                      </p>
-                    )}
-                  </div>
-                )}
-
-                {isLoadingRepos ? (
-                  <div className="text-muted-foreground p-4 text-center text-sm">
-                    Loading repositories...
-                  </div>
-                ) : repoError ? (
-                  <div className="p-4 text-center text-sm text-red-400">
-                    Failed to load repositories
-                  </div>
-                ) : unifiedRepositories.length === 0 ? (
-                  <div className="text-muted-foreground space-y-2 p-4 text-center text-sm">
-                    <p>No repositories found</p>
-                    {organizationId && bitbucketRepoData?.status === 'temporarily_unavailable' && (
-                      <p>The Bitbucket repository cache is temporarily unavailable.</p>
-                    )}
-                    {organizationId &&
-                      bitbucketIntegrationHref &&
-                      bitbucketRepoData?.status &&
-                      bitbucketRepoData.status !== 'available' &&
-                      bitbucketRepoData.status !== 'temporarily_unavailable' && (
-                        <Link
-                          href={bitbucketIntegrationHref}
-                          className="text-link hover:text-link-hover underline underline-offset-4"
-                        >
-                          {bitbucketRepoData.status === 'reconnect_required' ||
-                          bitbucketRepoData.status === 'insufficient_permissions'
-                            ? 'Replace the Bitbucket token'
-                            : bitbucketRepoData.status === 'invalid_request'
-                              ? 'Review the Bitbucket connection'
-                              : 'Connect Bitbucket'}
-                        </Link>
-                      )}
-                    <UIButton
+                  <FolderGit2 className="size-3.5 shrink-0" aria-hidden="true" />
+                  <SegmentText className="max-w-[min(16rem,50vw)]">
+                    {stackedSource?.repository ?? stackedTarget.repository}
+                  </SegmentText>
+                </span>
+              ) : (
+                <Popover open={repoPopoverOpen} onOpenChange={setRepoPopoverOpen}>
+                  <PopoverTrigger asChild>
+                    <button
                       type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => void refreshRepositories()}
-                      disabled={isRefreshingRepos}
-                      className="mx-auto"
+                      className={cn(
+                        contextSegmentClassName,
+                        interactiveContextSegmentClassName,
+                        selectedRepo && 'text-foreground'
+                      )}
                     >
-                      <RefreshCw className={cn('size-3.5', isRefreshingRepos && 'animate-spin')} />
-                      {isRefreshingRepos ? 'Refreshing repositories...' : 'Refresh repositories'}
-                    </UIButton>
-                  </div>
-                ) : (
-                  <UICommand>
-                    <div className="flex items-center border-b pr-2 [&_[cmdk-input-wrapper]]:flex-1 [&_[cmdk-input-wrapper]]:border-b-0">
-                      <CommandInput placeholder="Search repositories..." />
-                      <button
-                        type="button"
-                        onClick={() => void refreshRepositories()}
-                        disabled={isRefreshingRepos}
-                        className="text-muted-foreground hover:text-foreground shrink-0 rounded-sm p-1 disabled:opacity-50"
-                        aria-label="Refresh repositories"
-                        title="Refresh repositories"
-                      >
-                        <RefreshCw
-                          className={cn('h-3.5 w-3.5', isRefreshingRepos && 'animate-spin')}
+                      <FolderGit2 className="size-3.5 shrink-0" aria-hidden="true" />
+                      <SegmentText className="max-w-[min(16rem,50vw)]">
+                        {(hasPublicRepo ? trimmedPublicRepoUrl : '') ||
+                          selectedRepo ||
+                          'Repository'}
+                      </SegmentText>
+                      <ChevronDown className="size-3 shrink-0 opacity-50" aria-hidden="true" />
+                    </button>
+                  </PopoverTrigger>
+                  <PopoverContent className="w-[min(20rem,calc(100vw-2rem))] p-0" align="start">
+                    {isPublicRepoDevEnabled && (
+                      <div className="space-y-2 border-b p-3">
+                        <label
+                          htmlFor="new-session-public-repo-url"
+                          className="text-muted-foreground text-xs font-medium"
+                        >
+                          Public repository URL
+                        </label>
+                        <Input
+                          id="new-session-public-repo-url"
+                          type="url"
+                          inputMode="url"
+                          spellCheck={false}
+                          autoComplete="off"
+                          placeholder="https://github.com/owner/repo.git"
+                          value={publicRepoUrl}
+                          onChange={event => {
+                            setPublicRepoUrl(event.target.value);
+                            setStartValidation(null);
+                          }}
+                          aria-invalid={publicRepoUrlError ? true : undefined}
+                          aria-describedby={
+                            publicRepoUrlError
+                              ? 'new-session-public-repo-error'
+                              : 'new-session-public-repo-help'
+                          }
                         />
-                      </button>
-                    </div>
-                    {(bitbucketRepoData?.status === 'reconnect_required' ||
-                      bitbucketRepoData?.status === 'insufficient_permissions') &&
-                      bitbucketIntegrationHref && (
-                        <div className="border-b px-3 py-2 text-xs">
-                          <Link
-                            href={bitbucketIntegrationHref}
-                            className="text-link hover:text-link-hover underline underline-offset-4"
+                        {publicRepoUrlError ? (
+                          <p id="new-session-public-repo-error" className="text-xs text-red-400">
+                            {publicRepoUrlError}
+                          </p>
+                        ) : (
+                          <p
+                            id="new-session-public-repo-help"
+                            className="text-muted-foreground text-xs"
                           >
-                            Replace the Bitbucket token to list repositories
-                          </Link>
-                        </div>
-                      )}
-                    <CommandEmpty>No repositories match your search</CommandEmpty>
-                    <CommandList className="max-h-64 overflow-auto">
-                      {recentRepos.length > 0 && (
-                        <CommandGroup heading="Recently used">
-                          {recentRepos.map(repo => (
-                            <RepoCommandItem
-                              key={`recent-${repositoryKey(repo)}`}
-                              repo={repo}
-                              isSelected={isSelectedRepository(repo)}
-                              onSelect={handleRepoPillSelect}
-                            />
-                          ))}
-                        </CommandGroup>
-                      )}
-                      {hasMultiplePlatforms || hasMultipleGitHubAccounts ? (
-                        <>
-                          {Object.entries(githubRepoGroups).map(([accountLogin, repositories]) =>
-                            repositories?.length ? (
-                              <CommandGroup key={accountLogin} heading={accountLogin}>
-                                {repositories.map(repo => (
-                                  <RepoCommandItem
-                                    key={repositoryKey(repo)}
-                                    repo={repo}
-                                    isSelected={isSelectedRepository(repo)}
-                                    onSelect={handleRepoPillSelect}
-                                  />
-                                ))}
-                              </CommandGroup>
-                            ) : null
-                          )}
-                          {gitlabRepos.length > 0 && (
-                            <CommandGroup heading="GitLab">
-                              {gitlabRepos.map(repo => (
-                                <RepoCommandItem
-                                  key={repositoryKey(repo)}
-                                  repo={repo}
-                                  isSelected={isSelectedRepository(repo)}
-                                  onSelect={handleRepoPillSelect}
-                                />
-                              ))}
-                            </CommandGroup>
-                          )}
-                          {bitbucketRepos.length > 0 && (
-                            <CommandGroup heading="Bitbucket">
-                              {bitbucketRepos.map(repo => (
-                                <RepoCommandItem
-                                  key={repositoryKey(repo)}
-                                  repo={repo}
-                                  isSelected={isSelectedRepository(repo)}
-                                  onSelect={handleRepoPillSelect}
-                                />
-                              ))}
-                            </CommandGroup>
-                          )}
-                          {otherRepos.length > 0 && (
-                            <CommandGroup heading="Other">
-                              {otherRepos.map(repo => (
-                                <RepoCommandItem
-                                  key={repositoryKey(repo)}
-                                  repo={repo}
-                                  isSelected={isSelectedRepository(repo)}
-                                  onSelect={handleRepoPillSelect}
-                                />
-                              ))}
-                            </CommandGroup>
-                          )}
-                        </>
-                      ) : (
-                        <CommandGroup>
-                          {filteredUnifiedRepos.map(repo => (
-                            <RepoCommandItem
-                              key={repositoryKey(repo)}
-                              repo={repo}
-                              isSelected={isSelectedRepository(repo)}
-                              onSelect={handleRepoPillSelect}
-                            />
-                          ))}
-                        </CommandGroup>
-                      )}
-                    </CommandList>
-                  </UICommand>
-                )}
-              </PopoverContent>
-            </Popover>
-            <RepositoryEnvironmentChip
-              organizationId={organizationId}
-              repository={environmentRepository}
-              repositoryLabel={selectedRepo}
-              environment={repositoryEnvironment}
-              selectedProfileId={selectedProfileId}
-            />
-          </div>
+                            Local dev only. Clones a public repository without a source-control
+                            integration.
+                          </p>
+                        )}
+                      </div>
+                    )}
 
-          <div className="flex w-full shrink-0 items-center gap-1 sm:w-auto">
-            {repositoryEnvironment && environmentRepository && (
-              <EnvironmentProfileSetupNotice
+                    {isLoadingRepos ? (
+                      <div className="text-muted-foreground p-4 text-center text-sm">
+                        Loading repositories...
+                      </div>
+                    ) : repoError ? (
+                      <div className="p-4 text-center text-sm text-red-400">
+                        Failed to load repositories
+                      </div>
+                    ) : unifiedRepositories.length === 0 ? (
+                      <div className="text-muted-foreground space-y-2 p-4 text-center text-sm">
+                        <p>No repositories found</p>
+                        {organizationId &&
+                          bitbucketRepoData?.status === 'temporarily_unavailable' && (
+                            <p>The Bitbucket repository cache is temporarily unavailable.</p>
+                          )}
+                        {organizationId &&
+                          bitbucketIntegrationHref &&
+                          bitbucketRepoData?.status &&
+                          bitbucketRepoData.status !== 'available' &&
+                          bitbucketRepoData.status !== 'temporarily_unavailable' && (
+                            <Link
+                              href={bitbucketIntegrationHref}
+                              className="text-link hover:text-link-hover underline underline-offset-4"
+                            >
+                              {bitbucketRepoData.status === 'reconnect_required' ||
+                              bitbucketRepoData.status === 'insufficient_permissions'
+                                ? 'Replace the Bitbucket token'
+                                : bitbucketRepoData.status === 'invalid_request'
+                                  ? 'Review the Bitbucket connection'
+                                  : 'Connect Bitbucket'}
+                            </Link>
+                          )}
+                        <UIButton
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => void refreshRepositories()}
+                          disabled={isRefreshingRepos}
+                          className="mx-auto"
+                        >
+                          <RefreshCw
+                            className={cn('size-3.5', isRefreshingRepos && 'animate-spin')}
+                          />
+                          {isRefreshingRepos
+                            ? 'Refreshing repositories...'
+                            : 'Refresh repositories'}
+                        </UIButton>
+                      </div>
+                    ) : (
+                      <UICommand>
+                        <div className="flex items-center border-b pr-2 [&_[cmdk-input-wrapper]]:flex-1 [&_[cmdk-input-wrapper]]:border-b-0">
+                          <CommandInput placeholder="Search repositories..." />
+                          <button
+                            type="button"
+                            onClick={() => void refreshRepositories()}
+                            disabled={isRefreshingRepos}
+                            className="text-muted-foreground hover:text-foreground shrink-0 rounded-sm p-1 disabled:opacity-50"
+                            aria-label="Refresh repositories"
+                            title="Refresh repositories"
+                          >
+                            <RefreshCw
+                              className={cn('h-3.5 w-3.5', isRefreshingRepos && 'animate-spin')}
+                            />
+                          </button>
+                        </div>
+                        {(bitbucketRepoData?.status === 'reconnect_required' ||
+                          bitbucketRepoData?.status === 'insufficient_permissions') &&
+                          bitbucketIntegrationHref && (
+                            <div className="border-b px-3 py-2 text-xs">
+                              <Link
+                                href={bitbucketIntegrationHref}
+                                className="text-link hover:text-link-hover underline underline-offset-4"
+                              >
+                                Replace the Bitbucket token to list repositories
+                              </Link>
+                            </div>
+                          )}
+                        <CommandEmpty>No repositories match your search</CommandEmpty>
+                        <CommandList className="max-h-64 overflow-auto">
+                          {recentRepos.length > 0 && (
+                            <CommandGroup heading="Recently used">
+                              {recentRepos.map(repo => (
+                                <RepoCommandItem
+                                  key={`recent-${repositoryKey(repo)}`}
+                                  repo={repo}
+                                  isSelected={isSelectedRepository(repo)}
+                                  onSelect={handleRepoPillSelect}
+                                />
+                              ))}
+                            </CommandGroup>
+                          )}
+                          {hasMultiplePlatforms || hasMultipleGitHubAccounts ? (
+                            <>
+                              {Object.entries(githubRepoGroups).map(
+                                ([accountLogin, repositories]) =>
+                                  repositories?.length ? (
+                                    <CommandGroup key={accountLogin} heading={accountLogin}>
+                                      {repositories.map(repo => (
+                                        <RepoCommandItem
+                                          key={repositoryKey(repo)}
+                                          repo={repo}
+                                          isSelected={isSelectedRepository(repo)}
+                                          onSelect={handleRepoPillSelect}
+                                        />
+                                      ))}
+                                    </CommandGroup>
+                                  ) : null
+                              )}
+                              {gitlabRepos.length > 0 && (
+                                <CommandGroup heading="GitLab">
+                                  {gitlabRepos.map(repo => (
+                                    <RepoCommandItem
+                                      key={repositoryKey(repo)}
+                                      repo={repo}
+                                      isSelected={isSelectedRepository(repo)}
+                                      onSelect={handleRepoPillSelect}
+                                    />
+                                  ))}
+                                </CommandGroup>
+                              )}
+                              {bitbucketRepos.length > 0 && (
+                                <CommandGroup heading="Bitbucket">
+                                  {bitbucketRepos.map(repo => (
+                                    <RepoCommandItem
+                                      key={repositoryKey(repo)}
+                                      repo={repo}
+                                      isSelected={isSelectedRepository(repo)}
+                                      onSelect={handleRepoPillSelect}
+                                    />
+                                  ))}
+                                </CommandGroup>
+                              )}
+                              {otherRepos.length > 0 && (
+                                <CommandGroup heading="Other">
+                                  {otherRepos.map(repo => (
+                                    <RepoCommandItem
+                                      key={repositoryKey(repo)}
+                                      repo={repo}
+                                      isSelected={isSelectedRepository(repo)}
+                                      onSelect={handleRepoPillSelect}
+                                    />
+                                  ))}
+                                </CommandGroup>
+                              )}
+                            </>
+                          ) : (
+                            <CommandGroup>
+                              {filteredUnifiedRepos.map(repo => (
+                                <RepoCommandItem
+                                  key={repositoryKey(repo)}
+                                  repo={repo}
+                                  isSelected={isSelectedRepository(repo)}
+                                  onSelect={handleRepoPillSelect}
+                                />
+                              ))}
+                            </CommandGroup>
+                          )}
+                        </CommandList>
+                      </UICommand>
+                    )}
+                  </PopoverContent>
+                </Popover>
+              )}
+              {stackedTarget && (
+                <StackedOnSegment
+                  branch={stackedSource?.branch ?? stackedTarget.branch}
+                  prNumber={stackedTarget.prNumber}
+                  status={
+                    stackedSource ? 'ready' : stackedSourceQuery.isError ? 'missing' : 'loading'
+                  }
+                  onRemove={() => setStackedWorkspaceTarget(null)}
+                />
+              )}
+            </div>
+
+            <div className={cn(contextGroupClassName, '@xl/context:ml-auto')}>
+              <RepositoryEnvironmentChip
                 organizationId={organizationId}
                 repository={environmentRepository}
+                repositoryLabel={selectedRepo}
+                environments={sessionEnvironment.matches}
+                environment={repositoryEnvironment}
+                onChooseEnvironment={environmentId => {
+                  setStartValidation(null);
+                  sessionEnvironment.chooseEnvironment(environmentId);
+                }}
                 selectedProfileId={selectedProfileId}
               />
-            )}
-            <ProfilePickerPopover
-              organizationId={organizationId}
-              selectedOverrideProfileId={selectedProfileId}
-              onOverrideProfileSelect={setSelectedProfileId}
-              repoFullName={selectedRepo || undefined}
-              platform={profileBindingPlatform}
-            />
+              <ProfilePickerPopover
+                organizationId={organizationId}
+                selectedOverrideProfileId={selectedProfileId}
+                onOverrideProfileSelect={setSelectedProfileId}
+                repoFullName={selectedRepo || undefined}
+                platform={profileBindingPlatform}
+                environment={repositoryEnvironment}
+              />
+            </div>
           </div>
+          {stackedTarget && !stackedSource && stackedSourceQuery.isError && (
+            <p className="text-status-destructive text-xs" role="status">
+              This workspace is being deleted or no longer exists. Remove the stack target and start
+              a normal session.
+            </p>
+          )}
+          {!organizationId && (
+            <NewSessionComputePrice
+              repository={environmentRepository}
+              environment={repositoryEnvironment}
+            />
+          )}
         </div>
 
         {githubNotices.length > 0 && (
@@ -1809,7 +2045,6 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
             ))}
           </div>
         )}
-        {showSnapshotNotice && <EnvironmentSnapshotNotice />}
 
         {githubIdentityHint && (
           <ContextualTip {...githubIdentityHint} onDismiss={handleDismissGitHubIdentityHint} />

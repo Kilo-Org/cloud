@@ -9,7 +9,7 @@ import { createElement } from 'react';
 import { act, TestRenderer } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { CODE_REVIEW_ACTION_REQUIRED_REASONS } from '@kilocode/app-shared/code-reviews';
+import { CODE_REVIEW_ACTION_REQUIRED_REASONS } from '@kilocode/app-shared/code-review';
 import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
 
 import '@/i18n';
@@ -26,9 +26,11 @@ const config = vi.hoisted(() => ({
 }));
 
 const provider = vi.hoisted(() => ({ status: 'connected' }));
+const integrationAccount = vi.hoisted(() => ({ login: 'alice' as string | undefined }));
 const connectivity = vi.hoisted(() => ({ known: true }));
 const platformError = vi.hoisted(() => ({
   variants: [] as string[],
+  backFallbacks: [] as (string | undefined)[],
   retries: [] as (() => void)[],
   retrying: [] as boolean[],
 }));
@@ -39,7 +41,11 @@ const scrollView = vi.hoisted(() => vi.fn());
 const permission = vi.hoisted(() => ({
   status: 'ready',
   canEdit: true,
+  canManage: true,
 }));
+
+const webhookWarning = vi.hoisted(() => ({ shown: false }));
+const saveMutation = vi.hoisted(() => ({ isPending: false, mutate: vi.fn() }));
 
 const mintInstallState = vi.hoisted(() =>
   vi.fn(() => Promise.resolve({ token: 'install-state-token' }))
@@ -48,9 +54,12 @@ const launchBrowser = vi.hoisted(() => vi.fn(() => Promise.resolve()));
 const openExternal = vi.hoisted(() => vi.fn());
 const openPicker = vi.hoisted(() => vi.fn());
 
+const councilUi = vi.hoisted(() => ({ allowed: false }));
+
 vi.mock('@/components/ui/activity-indicator', () => ({ ActivityIndicator: 'ActivityIndicator' }));
 vi.mock('react-native', () => ({
   Platform: { OS: 'ios' },
+  useColorScheme: () => 'light',
   View: 'View',
   Switch: 'Switch',
   Pressable: 'Pressable',
@@ -91,6 +100,7 @@ vi.mock('@/lib/config', () => ({ WEB_BASE_URL: 'https://app.kilo.ai' }));
 vi.mock('@/lib/external-link', () => ({ openExternalUrl: openExternal }));
 vi.mock('@/lib/pr-review/connect-gate-platform', () => ({
   openAuthorizationAndWaitForReturn: launchBrowser,
+  reportLateLaunchFailure: vi.fn(),
 }));
 vi.mock('@/lib/trpc', () => ({
   trpcClient: { githubApps: { mintInstallState: { mutate: mintInstallState } } },
@@ -104,15 +114,17 @@ vi.mock('@/components/code-reviewer/platform-overview-rows', () => ({
   resolveRowOnPress: () => undefined,
 }));
 vi.mock('@/components/code-reviewer/provider-connect-card', () => ({
-  ProviderConnectCard: () => null,
+  ProviderConnectCard: 'ProviderConnectCard',
 }));
 vi.mock('@/components/platform-error-screen', () => ({
   PlatformErrorScreen: (props: {
     variant?: string;
+    backFallback?: string;
     onRetry?: () => void;
     isRetrying?: boolean;
   }) => {
     platformError.variants.push(props.variant ?? 'server');
+    platformError.backFallbacks.push(props.backFallback);
     platformError.retrying.push(props.isRetrying ?? false);
     if (props.onRetry) {
       platformError.retries.push(props.onRetry);
@@ -152,6 +164,10 @@ vi.mock('@/lib/code-reviewer-config', () => ({
 vi.mock('@/lib/hooks/use-reviewer-models', () => ({
   useReviewerModels: () => ({ models: [], isLoading: false }),
 }));
+vi.mock('@/lib/hooks/use-reviewer-council', () => ({
+  useCouncilGate: () => ({ allowed: councilUi.allowed, pending: false }),
+  useCouncilUiEnabled: () => councilUi.allowed,
+}));
 vi.mock('@/lib/hooks/use-code-reviewer', () => ({
   classifyProviderState: () => provider,
   PERSONAL_SCOPE: 'personal',
@@ -159,20 +175,20 @@ vi.mock('@/lib/hooks/use-code-reviewer', () => ({
     isLoading: false,
     isError: false,
     isFetching: false,
-    data: { connected: true, integration: { accountLogin: 'alice' } },
+    data: { connected: true, integration: { accountLogin: integrationAccount.login } },
     refetch: vi.fn(),
   }),
   useGitLabStatus: () => ({
     isLoading: false,
     isError: false,
     isFetching: false,
-    data: { connected: true, integration: { accountLogin: 'alice' } },
+    data: { connected: true, integration: { accountLogin: integrationAccount.login } },
     refetch: vi.fn(),
   }),
-  useGitLabWebhookWarning: () => ({ hasWebhookSyncWarning: false }),
+  useGitLabWebhookWarning: () => ({ hasWebhookSyncWarning: webhookWarning.shown }),
   useReviewConfig: () => config,
   useReviewerPermission: () => permission,
-  useSaveReviewConfig: () => ({ isPending: false, mutate: vi.fn() }),
+  useSaveReviewConfig: () => saveMutation,
   useToggleReviewer: () => ({ isPending: false, mutate: vi.fn() }),
 }));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
@@ -278,9 +294,15 @@ beforeEach(() => {
   config.refetch.mockClear();
   permission.status = 'ready';
   permission.canEdit = true;
+  permission.canManage = true;
+  webhookWarning.shown = false;
+  saveMutation.isPending = false;
+  saveMutation.mutate.mockClear();
   provider.status = 'connected';
+  integrationAccount.login = 'alice';
   connectivity.known = true;
   platformError.variants = [];
+  platformError.backFallbacks = [];
   platformError.retries = [];
   platformError.retrying = [];
   skeletonRenders.count = 0;
@@ -294,12 +316,36 @@ beforeEach(() => {
 });
 
 describe('PlatformOverviewScreen disconnected setup', () => {
-  it.each([false, true])('centers setup with edit permission %s', async canEdit => {
+  it.each([
+    ['an owner or admin', { canEdit: true, canManage: true }, true],
+    ['a billing manager', { canEdit: true, canManage: false }, false],
+    ['a member', { canEdit: false, canManage: false }, false],
+  ] as const)(
+    'offers the GitHub app install to %s only when that role may run it',
+    async (_who, capabilities, showsCard) => {
+      provider.status = 'disconnected';
+      permission.canEdit = capabilities.canEdit;
+      permission.canManage = capabilities.canManage;
+
+      const renderer = await render('org-1', 'github');
+      const texts = collectText(renderer.toJSON());
+
+      expect(centeredState).toHaveBeenCalledOnce();
+      expect(scrollView).not.toHaveBeenCalled();
+      expect(renderer.root.findAllByType('ProviderConnectCard')).toHaveLength(showsCard ? 1 : 0);
+      const notice = "GitHub isn't connected. Only organization owners and admins can connect it.";
+      expect(texts.includes(notice)).toBe(!showsCard);
+    }
+  );
+
+  it('keeps the GitLab account connect card for a billing manager', async () => {
     provider.status = 'disconnected';
-    permission.canEdit = canEdit;
-    await renderScreen();
-    expect(centeredState).toHaveBeenCalledOnce();
-    expect(scrollView).not.toHaveBeenCalled();
+    permission.canEdit = true;
+    permission.canManage = false;
+
+    const renderer = await render('org-1', 'gitlab');
+
+    expect(renderer.root.findAllByType('ProviderConnectCard')).toHaveLength(1);
   });
 
   it.each([
@@ -311,6 +357,7 @@ describe('PlatformOverviewScreen disconnected setup', () => {
   ] as const)('states who can connect %s to a read-only viewer', async (platform, copy) => {
     provider.status = 'disconnected';
     permission.canEdit = false;
+    permission.canManage = false;
 
     const texts = await renderScreen(platform);
 
@@ -329,6 +376,9 @@ describe('PlatformOverviewScreen connected with unavailable config', () => {
     await renderScreen();
 
     expect(platformError.variants).toEqual(['offline']);
+    // The failed state offers Back, so a review screen reached without history
+    // is not a dead end.
+    expect(platformError.backFallbacks).toEqual(['/(app)/(tabs)/(0_home)']);
     expect(skeletonRenders.count).toBe(0);
   });
 
@@ -614,6 +664,101 @@ describe('PlatformOverviewScreen actionRequired recovery', () => {
     expect(texts).toContain(
       'Only organization owners, admins, and billing managers can change these settings.'
     );
+  });
+});
+
+describe('PlatformOverviewScreen Automatic reviews account line', () => {
+  /** The muted line painted under the Automatic reviews label, when present. */
+  function accountLines(renderer: TestRenderer.ReactTestRenderer): unknown[] {
+    return renderer.root
+      .findAllByType('Text')
+      .filter(node => node.props.variant === 'muted')
+      .map(node => node.props.children);
+  }
+
+  it('paints the connected account under the label', async () => {
+    config.data = makeConfig();
+
+    const renderer = await render('personal', 'gitlab');
+
+    expect(accountLines(renderer)).toEqual(['alice']);
+  });
+
+  it('paints the label alone so the row keeps one line without a login', async () => {
+    // An empty line here made the card taller than the sibling Follow REVIEW.md
+    // row and lifted the label above the switch's centre.
+    integrationAccount.login = undefined;
+    config.data = makeConfig();
+
+    const renderer = await render('personal', 'gitlab');
+
+    expect(accountLines(renderer)).toEqual([]);
+  });
+});
+
+describe('PlatformOverviewScreen GitLab webhook warning', () => {
+  const SELECTION = [7, 11];
+
+  /** Rendered copy of an element subtree, before it becomes host nodes. */
+  function elementCopy(node: unknown): string[] {
+    if (node == null) {
+      return [];
+    }
+    if (typeof node === 'string') {
+      return [node];
+    }
+    if (Array.isArray(node)) {
+      return node.flatMap(item => elementCopy(item));
+    }
+    if (typeof node !== 'object') {
+      return [];
+    }
+    if ('children' in node) {
+      return elementCopy(node.children);
+    }
+    if ('props' in node && node.props != null && typeof node.props === 'object') {
+      return 'children' in node.props ? elementCopy(node.props.children) : [];
+    }
+    return [];
+  }
+
+  /** Controls whose own rendered copy includes `label`. */
+  function controlsLabelled(
+    renderer: TestRenderer.ReactTestRenderer,
+    label: string
+  ): TestRenderer.ReactTestInstance[] {
+    return renderer.root
+      .findAllByType('Pressable')
+      .filter(node => elementCopy(node.props.children).includes(label));
+  }
+
+  function renderWarning(scope = 'org-1'): Promise<TestRenderer.ReactTestRenderer> {
+    webhookWarning.shown = true;
+    config.data = makeConfig({
+      repositorySelectionMode: 'selected',
+      selectedRepositoryIds: SELECTION,
+    });
+    return render(scope, 'gitlab');
+  }
+
+  it('re-runs the sync with the current selection for an editor', async () => {
+    const renderer = await renderWarning();
+    const [retry] = controlsLabelled(renderer, 'Retry');
+
+    expect(retry?.props.disabled).toBe(false);
+    await press(retry as TestRenderer.ReactTestInstance);
+    // The PATCH routers sync project hooks only for a patch that carries the
+    // selection, so the retry re-sends the current one.
+    expect(saveMutation.mutate).toHaveBeenCalledWith({ selectedRepositoryIds: SELECTION });
+  });
+
+  it('keeps the retry disabled for a member who cannot edit', async () => {
+    permission.canEdit = false;
+    const renderer = await renderWarning();
+    const [retry] = controlsLabelled(renderer, 'Retry');
+
+    expect(collectText(renderer.toJSON())).toContain('Webhook setup incomplete');
+    expect(retry?.props.disabled).toBe(true);
   });
 });
 

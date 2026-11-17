@@ -47,6 +47,10 @@ jest.mock('@/lib/organizations/organization-billing', () => {
     ),
   };
 });
+jest.mock('@kilocode/web-shared/lib/utils.server', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/lib/utils.server');
+  return { ...actual, warnExceptInTest: jest.fn() };
+});
 jest.mock(
   'tldts',
   () => ({
@@ -85,6 +89,7 @@ import {
   getStripeSeatsCheckoutUrl,
 } from '@/lib/stripe';
 import { client } from '@kilocode/web-shared/lib/stripe-client';
+import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { chargeDecide, deliverCreditEventWireBody } from '@kilocode/web-shared/lib/bouncer/client';
 import * as kiloPassOrgStripe from '@/lib/kilo-pass-org/stripe-adapter';
 import {
@@ -2938,6 +2943,7 @@ describe('handleSuccessfulChargeWithPayment (org/user routing & side-effects)', 
   let listCheckoutSessionsSpy: { mockRestore: () => void } | undefined;
 
   beforeEach(async () => {
+    jest.mocked(warnExceptInTest).mockClear();
     const { client } = await import('@kilocode/web-shared/lib/stripe-client');
     listCheckoutSessionsSpy = jest.spyOn(client.checkout.sessions, 'list').mockResolvedValue({
       object: 'list',
@@ -3217,19 +3223,45 @@ describe('handleSuccessfulChargeWithPayment (org/user routing & side-effects)', 
     const piId = `pi_unknown_${Math.random()}`;
     const chId = `ch_unknown_${Math.random()}`;
 
-    const charge = makeCharge({
-      id: chId,
-      amount: amountInCents,
-      customer: user.stripe_customer_id,
-    });
-    const paymentIntent = makePaymentIntent({
-      id: piId,
-      // Unknown charge type - no stripe-checkout-topup
-      metadata: { kiloUserId: user.id, type: 'something-else' },
-      payment_method: null,
-    });
+    const charge = {
+      ...makeCharge({
+        id: chId,
+        amount: amountInCents,
+        customer: user.stripe_customer_id,
+      }),
+      billing_details: { email: 'sensitive@example.test' },
+      receipt_url: 'https://stripe.example/receipt-sensitive',
+    } as unknown as Stripe.Charge;
+    const paymentIntent = {
+      ...makePaymentIntent({
+        id: piId,
+        // Unknown charge type - no stripe-checkout-topup
+        metadata: {
+          kiloUserId: user.id,
+          type: 'something-else',
+          serviceFeeFlow: 'sensitive-metadata',
+        },
+        payment_method: null,
+      }),
+      client_secret: 'pi_unknown_secret_sensitive',
+    } as Stripe.PaymentIntent;
 
     await handleSuccessfulChargeWithPayment(charge, paymentIntent);
+
+    expect(warnExceptInTest).toHaveBeenCalledWith(
+      'Unknown charge type (not stripe-checkout-topup, not auto-topup-setup). Ignoring.',
+      {
+        chargeId: chId,
+        paymentIntentId: piId,
+        customerId: user.stripe_customer_id,
+        paymentIntentType: 'something-else',
+      }
+    );
+    const warningLogs = JSON.stringify(jest.mocked(warnExceptInTest).mock.calls);
+    expect(warningLogs).not.toContain('pi_unknown_secret_sensitive');
+    expect(warningLogs).not.toContain('sensitive@example.test');
+    expect(warningLogs).not.toContain('receipt-sensitive');
+    expect(warningLogs).not.toContain('sensitive-metadata');
 
     // Should NOT create a credit transaction
     const creditTx = await db.query.credit_transactions.findFirst({
@@ -3287,14 +3319,33 @@ describe('handleSuccessfulChargeWithPayment (org/user routing & side-effects)', 
     const piId = `pi_neither_${Math.random()}`;
     const chId = `ch_neither_${Math.random()}`;
 
-    const charge = makeCharge({ id: chId, amount: amountInCents, customer: 'cus_nonexistent' });
-    const paymentIntent = makePaymentIntent({
-      id: piId,
-      metadata: {}, // no orgId, no kiloUserId, no topup type
-      payment_method: null,
-    });
+    const charge = {
+      ...makeCharge({ id: chId, amount: amountInCents, customer: 'cus_nonexistent' }),
+      billing_details: { email: 'sensitive@example.test' },
+    } as unknown as Stripe.Charge;
+    const paymentIntent = {
+      ...makePaymentIntent({
+        id: piId,
+        metadata: {}, // no orgId, no kiloUserId, no topup type
+        payment_method: null,
+      }),
+      client_secret: 'pi_no_user_secret_sensitive',
+    } as Stripe.PaymentIntent;
 
     await handleSuccessfulChargeWithPayment(charge, paymentIntent);
+
+    expect(warnExceptInTest).toHaveBeenCalledWith(
+      'No user found for Stripe charge; skipping processing.',
+      {
+        chargeId: chId,
+        paymentIntentId: piId,
+        customerId: 'cus_nonexistent',
+        paymentIntentType: null,
+      }
+    );
+    const warningLogs = JSON.stringify(jest.mocked(warnExceptInTest).mock.calls);
+    expect(warningLogs).not.toContain('pi_no_user_secret_sensitive');
+    expect(warningLogs).not.toContain('sensitive@example.test');
 
     const txByPi = await db.query.credit_transactions.findFirst({
       where: eq(credit_transactions.stripe_payment_id, piId),
@@ -4407,6 +4458,117 @@ describe('handleSuccessfulChargeWithPayment (org/user routing & side-effects)', 
       }
     }
   );
+
+  test('a fee-only charge.refunded records the fee refund without suspending the organization agreement', async () => {
+    await cleanupDbForTest();
+    const user = await insertTestUser();
+    const organization = await createOrganization('Organization fee refund', user.id);
+    const subscriptionId = `sub_org_fee_refund_${crypto.randomUUID()}`;
+    const chargeId = `ch_org_fee_refund_${crypto.randomUUID()}`;
+    const window = {
+      start: new Date('2026-07-01T00:00:00.000Z'),
+      end: new Date('2026-08-01T00:00:00.000Z'),
+    };
+    const pending = await createPendingAgreement({
+      parentOrganizationId: organization.id,
+      actorUserId: user.id,
+      tier: 'tier_19',
+      cadence: 'monthly',
+      paidSeatCount: 1,
+      issuanceAnchorAt: window.start,
+      providerSubscriptionId: subscriptionId,
+      providerSeatAddOnItemId: `si_${crypto.randomUUID()}`,
+      initialAllocations: [],
+    });
+    await activatePaidAgreement({
+      agreementId: pending.agreementId,
+      recipientUserId: user.id,
+      paidFrom: window.start,
+      paidUntil: window.end,
+      paidSeatCount: 1,
+      firstWindow: window,
+      isBridge: false,
+    });
+    const assessmentKey = `invoice:${crypto.randomUUID()}`;
+    await db.insert(stripe_service_fee_assessments).values({
+      assessment_key: assessmentKey,
+      version: 'test',
+      flow: 'organization_kilo_pass',
+      outcome: 'charged',
+      currency: 'usd',
+      kilo_user_id: user.id,
+      organization_id: organization.id,
+      stripe_invoice_id: `in_${chargeId}`,
+      stripe_charge_id: chargeId,
+      stripe_invoice_fee_line_item_id: `il_fee_${chargeId}`,
+      eligibility_created_at: '2026-11-01T12:00:00.000Z',
+      eligible_subtotal_minor: 1_900,
+      expected_fee_minor: 95,
+      charged_fee_minor: 95,
+      gross_paid_minor: 1_995,
+      settled_product_minor: 1_900,
+      settled_at: '2026-11-01T12:01:00.000Z',
+    });
+    const invoice = {
+      id: `in_${chargeId}`,
+      object: 'invoice',
+      parent: {
+        subscription_details: {
+          subscription: subscriptionId,
+          metadata: {
+            type: 'kilo-pass-org',
+            organizationId: organization.id,
+            kiloUserId: user.id,
+            tier: 'tier_19',
+            cadence: 'monthly',
+          },
+        },
+      },
+      lines: { data: [] },
+    } as unknown as Stripe.Invoice;
+    const feeRefund = {
+      id: `re_${chargeId}`,
+      object: 'refund',
+      amount: 95,
+      status: 'succeeded',
+      metadata: { serviceFeeRefundProductMinor: '0', serviceFeeRefundFeeMinor: '95' },
+    } as unknown as Stripe.Refund;
+    const provider = mockChargeInvoice(invoice, { customer: user.stripe_customer_id });
+    const listRefunds = jest.spyOn(client.refunds, 'list').mockResolvedValue({
+      object: 'list',
+      data: [feeRefund],
+      has_more: false,
+      url: '/v1/refunds',
+      lastResponse: { headers: {}, requestId: 'req_fee_refund', statusCode: 200 },
+    } as unknown as Stripe.Response<Stripe.ApiList<Stripe.Refund>>);
+    const charge = sampleStripeCharge({
+      id: chargeId,
+      customer: user.stripe_customer_id,
+      payment_intent: 'pi_invoice_context',
+      amount: 1_995,
+      amount_refunded: 95,
+      refunds: { object: 'list', data: [feeRefund], has_more: false, url: '' },
+    });
+    try {
+      await processStripePaymentEventHook({
+        ...baseStripeEvent(),
+        type: 'charge.refunded',
+        data: { object: charge },
+      } as Stripe.Event);
+
+      const agreement = await db.query.kilo_pass_org_agreements.findFirst({
+        where: eq(kilo_pass_org_agreements.id, pending.agreementId),
+      });
+      expect(agreement?.payment_review_required_at).toBeNull();
+      const assessment = await db.query.stripe_service_fee_assessments.findFirst({
+        where: eq(stripe_service_fee_assessments.assessment_key, assessmentKey),
+      });
+      expect(assessment).toMatchObject({ refunded_fee_minor: 95, refunded_product_minor: 0 });
+    } finally {
+      listRefunds.mockRestore();
+      provider.mockRestore();
+    }
+  });
 });
 
 describe('getStripeInvoicesPage', () => {
@@ -5728,7 +5890,11 @@ describe('processStripePaymentEventHook bouncer credit events', () => {
       metadata: {},
       parent: {
         subscription_details: {
-          metadata: { type: 'seats', kiloUserId: testUser.id, organizationId: 'org_bouncer_inv' },
+          metadata: {
+            type: 'seats',
+            kiloUserId: testUser.id,
+            organizationId: '0b0b0b0b-0000-4000-8000-000000000001',
+          },
         },
       },
     } as unknown as Stripe.Invoice;
@@ -5751,7 +5917,7 @@ describe('processStripePaymentEventHook bouncer credit events', () => {
         type: 'charge.succeeded',
         eventId: 'evt_bouncer_inv',
         userId: testUser.id,
-        orgId: 'org_bouncer_inv',
+        orgId: '0b0b0b0b-0000-4000-8000-000000000001',
         amountCents: 4900,
         cardFingerprint: 'fp_inv',
       })
@@ -5781,7 +5947,7 @@ describe('getStripeSeatsCheckoutUrl bouncer charge.attempted', () => {
       kiloUserId: 'user-seats',
       stripeCustomerId: 'cus_seats',
       quantity: 3,
-      organizationId: 'org-seats',
+      organizationId: '0b0b0b0b-0000-4000-8000-000000000002',
       cancelUrl: 'https://app.test/cancel',
       plan: 'teams',
       billingCycle,
@@ -5803,7 +5969,7 @@ describe('getStripeSeatsCheckoutUrl bouncer charge.attempted', () => {
         type: 'charge.attempted',
         flow: 'seats',
         userId: 'user-seats',
-        orgId: 'org-seats',
+        orgId: '0b0b0b0b-0000-4000-8000-000000000002',
         amountCents,
         accountCreatedAt: '2026-01-01T00:00:00.000Z',
         accountUsedMicrodollars: 1_250_000,

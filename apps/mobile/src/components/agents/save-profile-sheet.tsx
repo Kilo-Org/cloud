@@ -4,14 +4,21 @@ import { ScrollView, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { SessionPageSheet } from '@/components/agents/session-page-sheet';
+import {
+  ProfileDescriptionField,
+  ProfileNameField,
+} from '@/components/profiles/profile-bound-field';
 import { SheetHeader } from '@/components/sheet-header';
-import { FormField } from '@/components/ui/form-field';
+import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { Lock } from '@/components/ui/icons';
 import { Switch } from '@/components/ui/switch';
 import { Text } from '@/components/ui/text';
 import { useSheetDismissGuard } from '@/components/ui/use-sheet-dismiss-guard';
-import { validateProfileDescription, validateProfileName } from '@/lib/agent-profile-forms';
+import { validateProfileDescription } from '@/lib/agent-profile-forms';
+import { useProfileNameField } from '@/lib/hooks/use-profile-name-field';
+import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
 import { useThemeColors } from '@/lib/hooks/use-theme-colors';
+import { draftProfileCountItems, formatProfileCountItems } from '@/lib/profile-count-labels';
 
 /** One manual environment variable as the sheet saves it. */
 type SaveProfileVar = Readonly<{ key: string; value: string; isSecret: boolean }>;
@@ -34,6 +41,14 @@ export type SaveProfileSheetProps = Readonly<{
   onSave: (submission: SaveProfileSubmission) => Promise<boolean>;
 }>;
 
+/** The save's own refusal; the sheet's one line is the copy, so no message travels. */
+type SaveProfileFailure = { readonly kind: 'save-failed' };
+
+/** The sheet's one line for this failure; it has a single refusal arm. */
+function saveFailureMessage(t: (key: string) => string): string {
+  return t('profiles.saveFailed');
+}
+
 /**
  * The `Save as Profile` sheet. Mounted only while open, so every open seeds
  * fresh fields. Fields are uncontrolled (refs) per the app's iOS text-input
@@ -50,47 +65,62 @@ export function SaveProfileSheet({
   const { t } = useTranslation();
   const colors = useThemeColors();
   const insets = useSafeAreaInsets();
-  const nameRef = useRef('');
+  const nameField = useProfileNameField();
   const descriptionRef = useRef('');
   const [setAsDefault, setSetAsDefault] = useState(false);
-  const [nameError, setNameError] = useState<string | null>(null);
   const [descriptionError, setDescriptionError] = useState<string | null>(null);
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const save = useSurfaceFeedback<SaveProfileFailure>();
+  const feedback = save.feedback;
+  const isSaving = feedback.status === 'pending';
 
   const hasSecrets = envVars.some(envVar => envVar.isSecret);
+  // Both numbers are counted messages, so the line agrees with each one instead
+  // of naming a fixed plural; it shares the wording of every profile surface.
+  const summary = formatProfileCountItems(
+    t,
+    draftProfileCountItems(envVars.length, setupCommands.length)
+  ).join(' · ');
 
   const { requestClose, requestDismiss, dialog } = useSheetDismissGuard({
     isDirty: () =>
-      nameRef.current.trim().length > 0 || descriptionRef.current.trim().length > 0 || setAsDefault,
+      nameField.valueRef.current.trim().length > 0 ||
+      descriptionRef.current.trim().length > 0 ||
+      setAsDefault,
+    isRunning: () => isSaving,
     onDiscard: onClose,
   });
 
   const submit = async () => {
-    const name = nameRef.current.trim();
-    const description = descriptionRef.current.trim();
-
-    const nameIssue = validateProfileName(name);
-    if (nameIssue !== null) {
-      setNameError(
-        nameIssue === 'empty' ? t('profiles.nameRequired') : t('agentChat.newSession.nameTooLong')
-      );
+    const name = nameField.commit();
+    if (name === null) {
       return;
     }
+    const description = descriptionRef.current.trim();
+
     if (validateProfileDescription(description) !== null) {
       setDescriptionError(t('agentChat.newSession.descriptionTooLong'));
       return;
     }
-    setNameError(null);
     setDescriptionError(null);
 
-    setIsSubmitting(true);
+    const attempt = save.begin();
+    if (attempt === null) {
+      return;
+    }
     try {
       const saved = await onSave({ name, description, setAsDefault });
+      // The sheet closing is its own new state, so a success publishes no phase.
+      // It is still fenced: a token from a closed sheet is dead, and the panel's
+      // instance id stops this closure from closing its successor.
       if (saved) {
-        onClose();
+        if (attempt.abandon()) {
+          onClose();
+        }
+        return;
       }
-    } finally {
-      setIsSubmitting(false);
+      attempt.fail({ kind: 'save-failed' });
+    } catch {
+      attempt.fail({ kind: 'save-failed' });
     }
   };
 
@@ -103,7 +133,7 @@ export function SaveProfileSheet({
         }}
         onCancel={requestClose}
         doneLabel={t('common.save')}
-        doneDisabled={isSubmitting}
+        doneDisabled={isSaving}
         topInset="ios-page-sheet"
       />
       <ScrollView
@@ -114,33 +144,35 @@ export function SaveProfileSheet({
         showsVerticalScrollIndicator={false}
       >
         <Text variant="muted">{t('agentChat.newSession.saveProfileDescription')}</Text>
-        <FormField
-          label={t('profiles.nameLabel')}
+        {/* The refusal overlays the copy this slot already lays out, so a
+            rejected save never inserts space and the fields cannot move. */}
+        <View testID="save-profile-status">
+          <View
+            className="opacity-0"
+            pointerEvents="none"
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+            testID="save-profile-status-reserve"
+          >
+            <Text className="text-sm">{saveFailureMessage(t)}</Text>
+          </View>
+          {save.failure !== null ? (
+            <View className="absolute inset-0 justify-center" testID="save-profile-status-live">
+              <AccessibleStatus className="text-sm" message={saveFailureMessage(t)} />
+            </View>
+          ) : null}
+        </View>
+        <ProfileNameField
           defaultValue=""
-          placeholder={t('profiles.namePlaceholder')}
-          error={nameError ?? undefined}
-          disabled={isSubmitting}
-          required
-          autoCapitalize="sentences"
+          error={nameField.error}
+          disabled={isSaving}
           autoCorrect={false}
-          returnKeyType="next"
-          onChangeText={value => {
-            nameRef.current = value;
-            if (nameError !== null) {
-              setNameError(validateProfileName(value.trim()) === null ? null : nameError);
-            }
-          }}
+          onChangeText={nameField.handleChangeText}
         />
-        <FormField
-          label={t('profiles.descriptionLabel')}
+        <ProfileDescriptionField
           defaultValue=""
-          placeholder={t('profiles.descriptionPlaceholder')}
           error={descriptionError ?? undefined}
-          disabled={isSubmitting}
-          multiline
-          textAlignVertical="top"
-          className="min-h-20 leading-[1.25rem]"
-          autoCapitalize="sentences"
+          disabled={isSaving}
           autoCorrect={false}
           onChangeText={value => {
             descriptionRef.current = value;
@@ -157,27 +189,26 @@ export function SaveProfileSheet({
           <Switch
             value={setAsDefault}
             accessibilityLabel={t('profiles.setAsDefault')}
-            disabled={isSubmitting}
+            disabled={isSaving}
             onValueChange={setSetAsDefault}
           />
         </View>
 
-        <View className="gap-1 rounded-lg bg-muted p-3">
-          <Text className="text-sm font-medium text-foreground">
-            {t('agentChat.newSession.profileSummary', {
-              vars: envVars.length,
-              commands: setupCommands.length,
-            })}
-          </Text>
-          {hasSecrets ? (
-            <View className="mt-1 flex-row items-center gap-1.5">
-              <Lock size={12} color={colors.mutedForeground} />
-              <Text className="text-xs text-muted-foreground">
-                {t('agentChat.newSession.secretsEncrypted')}
-              </Text>
-            </View>
-          ) : null}
-        </View>
+        {summary.length > 0 || hasSecrets ? (
+          <View className="gap-1 rounded-lg bg-muted p-3">
+            {summary.length > 0 ? (
+              <Text className="text-sm font-medium text-foreground">{summary}</Text>
+            ) : null}
+            {hasSecrets ? (
+              <View className="mt-1 flex-row items-center gap-1.5">
+                <Lock size={12} color={colors.mutedForeground} />
+                <Text className="text-xs text-muted-foreground">
+                  {t('agentChat.newSession.secretsEncrypted')}
+                </Text>
+              </View>
+            ) : null}
+          </View>
+        ) : null}
       </ScrollView>
       <View style={{ height: insets.bottom }} className="bg-background" />
       {dialog}

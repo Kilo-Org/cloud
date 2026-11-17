@@ -1,4 +1,4 @@
-import type { ChatEvent } from './normalizer';
+import type { ChatEvent, ChatEventVersion } from './normalizer';
 import { messageUpdatedDataSchema } from './schemas';
 import type { SessionSnapshot, SessionSnapshotPage, SessionSnapshotPageOutcome } from './types';
 import { partSettledAt } from './part-utils';
@@ -35,37 +35,50 @@ export function snapshotPageFromSnapshot(snapshot: SessionSnapshot): SessionSnap
  */
 export function replayStoredMessages(
   messages: SessionSnapshot['messages'],
-  emit: (event: ChatEvent) => void
+  emit: (event: ChatEvent) => void,
+  version?: ChatEventVersion
 ): void {
   for (const msg of messages) {
     if (!messageUpdatedDataSchema.safeParse({ info: msg.info }).success) continue;
-    emit({ type: 'message.updated', info: msg.info });
+    emit({ type: 'message.updated', info: msg.info, ...(version ? { version } : {}) });
 
     for (const part of msg.parts) {
       const settledAt = partSettledAt(part);
       emit({
         type: 'message.part.updated',
         part,
+        ...(version ? { version } : {}),
         ...(settledAt === undefined ? {} : { time: settledAt }),
       });
     }
   }
 }
 
-export function replaySnapshotPage(sink: TransportSink, page: SessionSnapshotPage): void {
+export function replaySnapshotPage(
+  sink: TransportSink,
+  page: SessionSnapshotPage,
+  version?: ChatEventVersion
+): void {
   sink.onServiceEvent({ type: 'session.created', info: page.info });
 
-  replayStoredMessages(page.messages, event => sink.onChatEvent(event));
+  replayStoredMessages(page.messages, event => sink.onChatEvent(event), version);
 }
 
 export function replaySnapshot(sink: TransportSink, snapshot: SessionSnapshot): void {
   replaySnapshotPage(sink, snapshotPageFromSnapshot(snapshot));
 }
 
+/**
+ * The one message for a session-history read that can be retried. Both the
+ * `retryable_failure` outcome and a rejected read that carries no message of
+ * its own report it.
+ */
+export const SESSION_HISTORY_UNAVAILABLE_MESSAGE = 'Session history temporarily unavailable';
+
 export function sessionSnapshotFailureMessage(kind: SessionSnapshotFailureKind): string {
   switch (kind) {
     case 'retryable_failure':
-      return 'Session history temporarily unavailable';
+      return SESSION_HISTORY_UNAVAILABLE_MESSAGE;
     case 'too_large':
       return 'Session history too large to load';
     case 'invalid_data':

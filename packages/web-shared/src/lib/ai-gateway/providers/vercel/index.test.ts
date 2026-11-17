@@ -1,3 +1,7 @@
+import {
+  OrganizationDataRegionSchema,
+  type OrganizationDataRegion,
+} from '@kilocode/db/schema-types';
 import { afterEach, describe, it, expect, jest } from '@jest/globals';
 
 import {
@@ -285,23 +289,16 @@ describe('convertProviderOptions', () => {
   });
 });
 
-describe('shouldRouteToVercel', () => {
-  function request(provider?: GatewayRequest['body']['provider']): GatewayRequest {
-    return {
-      kind: 'chat_completions',
-      body: {
-        model: 'anthropic/claude-sonnet-4.5',
-        messages: [{ role: 'user', content: 'hello' }],
-        provider,
-      },
-    };
-  }
+const unrestrictedRouting = {
+  requestedModel: 'anthropic/claude-sonnet-4.5',
+  boundedSpending: false,
+};
 
-  async function loadShouldRouteToVercel(options?: { optOut?: boolean; enabled?: boolean }) {
+describe('shouldRouteToVercel', () => {
+  async function loadShouldRouteToVercel(options?: { optOut?: boolean }) {
     jest.resetModules();
     jest.doMock('@kilocode/web-shared/lib/ai-gateway/providers/routing-config', () => ({
       getRuntimeGatewayRoutingConfig: jest.fn(async () => ({
-        vercelEnabled: options?.enabled ?? true,
         vercelOptOutModels: new Set(options?.optOut ? ['anthropic/claude-sonnet-4.5'] : []),
       })),
     }));
@@ -317,21 +314,19 @@ describe('shouldRouteToVercel', () => {
     const shouldRouteToVercel = await loadShouldRouteToVercel();
 
     await expect(
-      shouldRouteToVercel('anthropic/claude-sonnet-4.5', request(), async () => ({
+      shouldRouteToVercel(unrestrictedRouting, async () => ({
         only: ['google-vertex'],
       }))
     ).resolves.toBe(false);
   });
 
-  it('falls back to request preferences when no policy config is resolved', async () => {
+  it('routes to Vercel when the resolved provider policy allows a Vercel provider', async () => {
     const shouldRouteToVercel = await loadShouldRouteToVercel();
 
     await expect(
-      shouldRouteToVercel(
-        'anthropic/claude-sonnet-4.5',
-        request({ only: ['anthropic'] }),
-        async () => undefined
-      )
+      shouldRouteToVercel(unrestrictedRouting, async () => ({
+        only: ['anthropic'],
+      }))
     ).resolves.toBe(true);
   });
 
@@ -342,35 +337,38 @@ describe('shouldRouteToVercel', () => {
       only: ['anthropic'],
     };
 
-    await expect(
-      shouldRouteToVercel('anthropic/claude-sonnet-4.5', request(provider), async () => provider)
-    ).resolves.toBe(true);
+    await expect(shouldRouteToVercel(unrestrictedRouting, async () => provider)).resolves.toBe(
+      true
+    );
   });
 
-  it('routes eligible traffic to Vercel without per-user randomization when switched on', async () => {
+  it('routes eligible traffic to Vercel without per-user randomization', async () => {
     const shouldRouteToVercel = await loadShouldRouteToVercel();
 
-    await expect(
-      shouldRouteToVercel('anthropic/claude-sonnet-4.5', request(), async () => undefined)
-    ).resolves.toBe(true);
-  });
-
-  it('does not route to Vercel or resolve provider policy when switched off', async () => {
-    const shouldRouteToVercel = await loadShouldRouteToVercel({ enabled: false });
-    const getRoutingProviderConfig = jest.fn(async () => undefined);
-
-    await expect(
-      shouldRouteToVercel('anthropic/claude-sonnet-4.5', request(), getRoutingProviderConfig)
-    ).resolves.toBe(false);
-    expect(getRoutingProviderConfig).not.toHaveBeenCalled();
+    await expect(shouldRouteToVercel(unrestrictedRouting, async () => undefined)).resolves.toBe(
+      true
+    );
   });
 
   it('does not resolve provider policy for models opted out of Vercel routing', async () => {
     const shouldRouteToVercel = await loadShouldRouteToVercel({ optOut: true });
     const getRoutingProviderConfig = jest.fn(async () => ({ only: ['anthropic'] }));
 
+    await expect(shouldRouteToVercel(unrestrictedRouting, getRoutingProviderConfig)).resolves.toBe(
+      false
+    );
+    expect(getRoutingProviderConfig).not.toHaveBeenCalled();
+  });
+
+  it('leaves a spend-bounded request on OpenRouter without resolving provider policy', async () => {
+    const shouldRouteToVercel = await loadShouldRouteToVercel();
+    const getRoutingProviderConfig = jest.fn(async () => undefined);
+
     await expect(
-      shouldRouteToVercel('anthropic/claude-sonnet-4.5', request(), getRoutingProviderConfig)
+      shouldRouteToVercel(
+        { ...unrestrictedRouting, boundedSpending: true },
+        getRoutingProviderConfig
+      )
     ).resolves.toBe(false);
     expect(getRoutingProviderConfig).not.toHaveBeenCalled();
   });
@@ -422,6 +420,30 @@ describe('canRouteToVercel', () => {
   });
 });
 
+describe('isValidVercelModelId', () => {
+  async function loadIsValidVercelModelId(vercelModelIds: string[]) {
+    jest.resetModules();
+    jest.doMock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
+      getVercelModelsFromDatabase: jest.fn(async () => new Set(vercelModelIds)),
+    }));
+    return (await import('@kilocode/web-shared/lib/ai-gateway/providers/vercel'))
+      .isValidVercelModelId;
+  }
+
+  it('accepts a model whose Vercel id is listed and rejects one that is not', async () => {
+    const isValidVercelModelId = await loadIsValidVercelModelId(['alibaba/qwen3.5-flash']);
+
+    await expect(isValidVercelModelId('qwen/qwen3.5-flash')).resolves.toBe(true);
+    await expect(isValidVercelModelId('vendor/unknown-model')).resolves.toBe(false);
+  });
+
+  it("assumes a model is valid while Vercel's model list is unavailable", async () => {
+    const isValidVercelModelId = await loadIsValidVercelModelId([]);
+
+    await expect(isValidVercelModelId('vendor/unknown-model')).resolves.toBe(true);
+  });
+});
+
 describe('applyVercelSettings BYOK pinning', () => {
   function byokRequest(ignore: string[]): GatewayRequest {
     return {
@@ -468,10 +490,15 @@ describe('applyVercelSettings BYOK pinning', () => {
     const request = byokRequest([]);
     request.body.provider = { sort: sort as OpenRouterProviderConfig['sort'] };
 
-    await applyVercelSettings('anthropic/claude-sonnet-4.5', request, [
-      { decryptedAPIKey: 'sk-anthropic', providerId: 'anthropic' },
-      { decryptedAPIKey: bedrockCredentials, providerId: 'bedrock' },
-    ]);
+    await applyVercelSettings(
+      'anthropic/claude-sonnet-4.5',
+      request,
+      [
+        { decryptedAPIKey: 'sk-anthropic', providerId: 'anthropic' },
+        { decryptedAPIKey: bedrockCredentials, providerId: 'bedrock' },
+      ],
+      null
+    );
 
     expect(request.body.providerOptions?.gateway).toEqual({
       sort: expected,
@@ -502,9 +529,12 @@ describe('applyVercelSettings BYOK pinning', () => {
       },
     };
 
-    await applyVercelSettings('anthropic/claude-sonnet-4.5', byok, [
-      { decryptedAPIKey: 'sk-anthropic', providerId: 'anthropic' },
-    ]);
+    await applyVercelSettings(
+      'anthropic/claude-sonnet-4.5',
+      byok,
+      [{ decryptedAPIKey: 'sk-anthropic', providerId: 'anthropic' }],
+      null
+    );
     const managedOptions = convertProviderOptions(managed, null).gateway;
     if (!managedOptions) {
       throw new Error('convertProviderOptions did not produce managed gateway options');
@@ -530,10 +560,15 @@ describe('applyVercelSettings BYOK pinning', () => {
     const request = byokRequest([]);
     request.body.provider = { zdr: true, data_collection: 'deny' };
 
-    await applyVercelSettings('anthropic/claude-sonnet-4.5', request, [
-      { decryptedAPIKey: 'sk-anthropic', providerId: 'anthropic' },
-      { decryptedAPIKey: bedrockCredentials, providerId: 'bedrock' },
-    ]);
+    await applyVercelSettings(
+      'anthropic/claude-sonnet-4.5',
+      request,
+      [
+        { decryptedAPIKey: 'sk-anthropic', providerId: 'anthropic' },
+        { decryptedAPIKey: bedrockCredentials, providerId: 'bedrock' },
+      ],
+      null
+    );
 
     expect(request.body.providerOptions?.gateway).toMatchObject({
       zeroDataRetention: true,
@@ -551,9 +586,12 @@ describe('applyVercelSettings BYOK pinning', () => {
     const request = byokRequest([]);
     request.body.provider = { data_collection: 'allow' };
 
-    await applyVercelSettings('anthropic/claude-sonnet-4.5', request, [
-      { decryptedAPIKey: 'sk-anthropic', providerId: 'anthropic' },
-    ]);
+    await applyVercelSettings(
+      'anthropic/claude-sonnet-4.5',
+      request,
+      [{ decryptedAPIKey: 'sk-anthropic', providerId: 'anthropic' }],
+      null
+    );
 
     expect(request.body.providerOptions?.gateway?.zeroDataRetention).toBeUndefined();
     expect(request.body.providerOptions?.gateway?.disallowPromptTraining).toBeUndefined();
@@ -562,10 +600,15 @@ describe('applyVercelSettings BYOK pinning', () => {
   it('drops a BYOK provider the caller ignored when another serving provider remains', async () => {
     const request = byokRequest(['anthropic']);
 
-    await applyVercelSettings('anthropic/claude-sonnet-4.5', request, [
-      { decryptedAPIKey: 'sk-anthropic', providerId: 'anthropic' },
-      { decryptedAPIKey: bedrockCredentials, providerId: 'bedrock' },
-    ]);
+    await applyVercelSettings(
+      'anthropic/claude-sonnet-4.5',
+      request,
+      [
+        { decryptedAPIKey: 'sk-anthropic', providerId: 'anthropic' },
+        { decryptedAPIKey: bedrockCredentials, providerId: 'bedrock' },
+      ],
+      null
+    );
 
     expect(request.body.providerOptions?.gateway?.byok).toEqual({
       bedrock: [{ accessKeyId: 'AKIAEXAMPLE', secretAccessKey: 'secret', region: 'us-east-1' }],
@@ -579,9 +622,12 @@ describe('applyVercelSettings BYOK pinning', () => {
   it('keeps BYOK credentials when the caller ignores every provider it holds keys for', async () => {
     const request = byokRequest(['anthropic']);
 
-    await applyVercelSettings('anthropic/claude-sonnet-4.5', request, [
-      { decryptedAPIKey: 'sk-anthropic', providerId: 'anthropic' },
-    ]);
+    await applyVercelSettings(
+      'anthropic/claude-sonnet-4.5',
+      request,
+      [{ decryptedAPIKey: 'sk-anthropic', providerId: 'anthropic' }],
+      null
+    );
 
     expect(request.body.providerOptions?.gateway?.byok).toEqual({
       anthropic: [{ apiKey: 'sk-anthropic' }],
@@ -593,9 +639,12 @@ describe('applyVercelSettings BYOK pinning', () => {
     process.env.FRIENDLI_API_KEY = 'friendli-managed-key';
     const request = byokRequest([]);
 
-    await applyVercelSettings('anthropic/claude-sonnet-4.5', request, [
-      { decryptedAPIKey: 'sk-anthropic', providerId: 'anthropic' },
-    ]);
+    await applyVercelSettings(
+      'anthropic/claude-sonnet-4.5',
+      request,
+      [{ decryptedAPIKey: 'sk-anthropic', providerId: 'anthropic' }],
+      null
+    );
 
     expect(request.body.providerOptions?.gateway?.byok).toEqual({
       anthropic: [{ apiKey: 'sk-anthropic' }],
@@ -624,9 +673,12 @@ describe('applyVercelSettings BYOK pinning', () => {
     },
   ])('forwards Bedrock API key credentials for $kind', async request => {
     const credentials = { apiKey: 'bedrock-api-key', region: 'eu-west-1' };
-    await applyVercelSettings('anthropic/claude-sonnet-4.5', request, [
-      { decryptedAPIKey: JSON.stringify(credentials), providerId: 'bedrock' },
-    ]);
+    await applyVercelSettings(
+      'anthropic/claude-sonnet-4.5',
+      request,
+      [{ decryptedAPIKey: JSON.stringify(credentials), providerId: 'bedrock' }],
+      null
+    );
 
     expect(request.body.providerOptions?.gateway?.byok).toEqual({ bedrock: [credentials] });
     expect(request.body.providerOptions?.gateway?.only).toEqual(['bedrock']);
@@ -635,9 +687,12 @@ describe('applyVercelSettings BYOK pinning', () => {
   it('retains a Bedrock API key when the caller ignores its only BYOK provider', async () => {
     const request = byokRequest(['amazon-bedrock']);
     const credentials = { apiKey: 'bedrock-api-key', region: 'us-east-1' };
-    await applyVercelSettings('anthropic/claude-sonnet-4.5', request, [
-      { decryptedAPIKey: JSON.stringify(credentials), providerId: 'bedrock' },
-    ]);
+    await applyVercelSettings(
+      'anthropic/claude-sonnet-4.5',
+      request,
+      [{ decryptedAPIKey: JSON.stringify(credentials), providerId: 'bedrock' }],
+      null
+    );
 
     expect(request.body.providerOptions?.gateway?.byok).toEqual({ bedrock: [credentials] });
     expect(request.body.providerOptions?.gateway?.only).toEqual(['bedrock']);
@@ -646,9 +701,12 @@ describe('applyVercelSettings BYOK pinning', () => {
   it('forwards structured Azure credentials', async () => {
     const request = byokRequest([]);
 
-    await applyVercelSettings('openai/gpt-5.4-nano', request, [
-      { decryptedAPIKey: azureCredentials, providerId: 'azure' },
-    ]);
+    await applyVercelSettings(
+      'openai/gpt-5.4-nano',
+      request,
+      [{ decryptedAPIKey: azureCredentials, providerId: 'azure' }],
+      null
+    );
 
     expect(request.body.providerOptions?.gateway?.byok).toEqual({
       azure: [JSON.parse(azureCredentials)],
@@ -658,9 +716,12 @@ describe('applyVercelSettings BYOK pinning', () => {
 
   it('rejects malformed Azure credentials without including credential contents', async () => {
     await expect(
-      applyVercelSettings('openai/gpt-5.4-nano', byokRequest([]), [
-        { decryptedAPIKey: '{"apiKey":"secret"}', providerId: 'azure' },
-      ])
+      applyVercelSettings(
+        'openai/gpt-5.4-nano',
+        byokRequest([]),
+        [{ decryptedAPIKey: '{"apiKey":"secret"}', providerId: 'azure' }],
+        null
+      )
     ).rejects.toEqual(new Error('Failed to parse Azure credentials'));
   });
 
@@ -671,18 +732,24 @@ describe('applyVercelSettings BYOK pinning', () => {
     '{"apiKey":"bedrock-secret","region":"us-east-1","accessKeyId":"AKIAEXAMPLE","secretAccessKey":"secret"}',
   ])('rejects malformed Bedrock credentials without exposing secrets: %s', async credentials => {
     await expect(
-      applyVercelSettings('anthropic/claude-sonnet-4.5', byokRequest([]), [
-        { decryptedAPIKey: credentials, providerId: 'bedrock' },
-      ])
+      applyVercelSettings(
+        'anthropic/claude-sonnet-4.5',
+        byokRequest([]),
+        [{ decryptedAPIKey: credentials, providerId: 'bedrock' }],
+        null
+      )
     ).rejects.toEqual(new Error('Failed to parse AWS credentials'));
   });
 
   it('uses one Vertex credential key for Anthropic models served by Vertex', async () => {
     const request = byokRequest([]);
 
-    await applyVercelSettings('anthropic/claude-sonnet-4.5', request, [
-      { decryptedAPIKey: vertexCredentials, providerId: 'vertex' },
-    ]);
+    await applyVercelSettings(
+      'anthropic/claude-sonnet-4.5',
+      request,
+      [{ decryptedAPIKey: vertexCredentials, providerId: 'vertex' }],
+      null
+    );
 
     expect(request.body.providerOptions?.gateway?.byok).toEqual({
       vertex: [
@@ -703,21 +770,66 @@ describe('applyVercelSettings BYOK pinning', () => {
     const request = byokRequest([]);
 
     await expect(
-      applyVercelSettings('google/gemini-2.5-flash-lite', request, [
-        { decryptedAPIKey: '{"privateKey":"secret"}', providerId: 'vertex' },
-      ])
+      applyVercelSettings(
+        'google/gemini-2.5-flash-lite',
+        request,
+        [{ decryptedAPIKey: '{"privateKey":"secret"}', providerId: 'vertex' }],
+        null
+      )
     ).rejects.toThrow('Failed to parse Google Vertex credentials');
+  });
+
+  it('pins BYOK inference to the data region', async () => {
+    const request = byokRequest([]);
+
+    await applyVercelSettings(
+      'openai/gpt-5',
+      request,
+      [{ decryptedAPIKey: 'sk-user-openai', providerId: 'openai' }],
+      'eu'
+    );
+
+    expect(request.body.providerOptions?.gateway).toMatchObject({
+      only: ['openai'],
+      inferenceRegion: { scope: 'zone', geoRegion: 'eu' },
+    });
   });
 
   it('forwards user OpenAI BYOK credentials', async () => {
     const request = byokRequest([]);
 
-    await applyVercelSettings('openai/gpt-5', request, [
-      { decryptedAPIKey: 'sk-user-openai', providerId: 'openai' },
-    ]);
+    await applyVercelSettings(
+      'openai/gpt-5',
+      request,
+      [{ decryptedAPIKey: 'sk-user-openai', providerId: 'openai' }],
+      null
+    );
 
     expect(request.body.providerOptions?.gateway?.byok).toEqual({
       openai: [{ apiKey: 'sk-user-openai' }],
+    });
+  });
+
+  it('pins Cohere requests to the provider and forwards the user API key', async () => {
+    const request: GatewayRequest = {
+      kind: 'chat_completions',
+      body: {
+        model: 'cohere/command-a',
+        messages: [{ role: 'user', content: 'hello' }],
+      },
+    };
+
+    await applyVercelSettings(
+      'cohere/command-a',
+      request,
+      [{ decryptedAPIKey: 'cohere-user-key', providerId: 'cohere' }],
+      null
+    );
+
+    expect(request.body.model).toBe('cohere/command-a');
+    expect(request.body.providerOptions?.gateway).toMatchObject({
+      only: ['cohere'],
+      byok: { cohere: [{ apiKey: 'cohere-user-key' }] },
     });
   });
 });
@@ -726,7 +838,8 @@ describe('applyVercelSettings managed requests', () => {
   async function applyManagedVercelSettings(
     requestedModel: string,
     request: GatewayRequest,
-    vercelInferenceProviders: string[] | null = ['openai']
+    vercelInferenceProviders: string[] | null = ['openai'],
+    dataRegion: OrganizationDataRegion | null = null
   ) {
     jest.resetModules();
     const getVercelInferenceProvidersMock = jest
@@ -739,9 +852,31 @@ describe('applyVercelSettings managed requests', () => {
     const { applyVercelSettings: applyManagedSettings } =
       await import('@kilocode/web-shared/lib/ai-gateway/providers/vercel');
 
-    await applyManagedSettings(requestedModel, request, null);
+    await applyManagedSettings(requestedModel, request, null, dataRegion);
     return getVercelInferenceProvidersMock;
   }
+
+  it.each(OrganizationDataRegionSchema.options)(
+    'pins managed inference to the %s data region',
+    async region => {
+      const request = managedRequest({ only: ['openai'] });
+
+      await applyManagedVercelSettings('moonshotai/kimi-k3', request, ['openai'], region);
+
+      expect(request.body.providerOptions?.gateway).toMatchObject({
+        only: ['openai'],
+        inferenceRegion: { scope: 'zone', geoRegion: region },
+      });
+    }
+  );
+
+  it('leaves the region unset without a data region', async () => {
+    const request = managedRequest();
+
+    await applyManagedVercelSettings('moonshotai/kimi-k3', request);
+
+    expect(request.body.providerOptions?.gateway?.inferenceRegion).toBeUndefined();
+  });
 
   function managedRequest(provider?: GatewayRequest['body']['provider']): GatewayRequest {
     return {
@@ -878,7 +1013,7 @@ describe('applyVercelSettings session affinity', () => {
     const applySettings = await loadApplyVercelSettings();
     const request = requestWithConversationId(kind, conversationId);
 
-    await applySettings('anthropic/claude-sonnet-4.5', request, null);
+    await applySettings('anthropic/claude-sonnet-4.5', request, null, null);
 
     expect(request.body.providerOptions?.gateway).toMatchObject({
       sessionId: conversationId,
@@ -890,9 +1025,12 @@ describe('applyVercelSettings session affinity', () => {
   it.each(kinds)('sends the conversation ID for BYOK %s requests', async kind => {
     const request = requestWithConversationId(kind, conversationId);
 
-    await applyVercelSettings('anthropic/claude-sonnet-4.5', request, [
-      { decryptedAPIKey: 'sk-anthropic', providerId: 'anthropic' },
-    ]);
+    await applyVercelSettings(
+      'anthropic/claude-sonnet-4.5',
+      request,
+      [{ decryptedAPIKey: 'sk-anthropic', providerId: 'anthropic' }],
+      null
+    );
 
     expect(request.body.providerOptions?.gateway).toMatchObject({
       sessionId: conversationId,
@@ -905,10 +1043,13 @@ describe('applyVercelSettings session affinity', () => {
     const managed = requestWithConversationId(kind, undefined);
     const byok = requestWithConversationId(kind, '');
 
-    await applySettings('anthropic/claude-sonnet-4.5', managed, null);
-    await applySettings('anthropic/claude-sonnet-4.5', byok, [
-      { decryptedAPIKey: 'sk-anthropic', providerId: 'anthropic' },
-    ]);
+    await applySettings('anthropic/claude-sonnet-4.5', managed, null, null);
+    await applySettings(
+      'anthropic/claude-sonnet-4.5',
+      byok,
+      [{ decryptedAPIKey: 'sk-anthropic', providerId: 'anthropic' }],
+      null
+    );
 
     for (const request of [managed, byok]) {
       expect(request.body.providerOptions?.gateway?.sessionAffinity).toBe(true);

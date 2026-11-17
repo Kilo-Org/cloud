@@ -24,33 +24,6 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/refresh', () => ({
   resolveOpenAiChatGptAccessToken: jest.fn(),
   OPENAI_CHATGPT_RECONNECT_MESSAGE: 'Your ChatGPT connection has expired. Reconnect to continue.',
 }));
-// The catalog's Kilo-exclusive models come and go as promotions end, and at one
-// point none were live at all, which silently turned the exclusive cases below
-// into ordinary-model cases. Stub a synthetic alias, but preserve the real lookup
-// for every other model.
-jest.mock('@kilocode/web-shared/lib/ai-gateway/kilo-exclusive-models', () => {
-  const actual = jest.requireActual<typeof gatewayModels>(
-    '@kilocode/web-shared/lib/ai-gateway/kilo-exclusive-models'
-  );
-  const testExclusiveModel: KiloExclusiveModel = {
-    public_id: 'openai/kilo-exclusive-test-model',
-    internal_id: 'openai/upstream-test-model',
-    display_name: 'OpenAI exclusive test model',
-    description: 'Test model',
-    context_length: 8_192,
-    max_completion_tokens: 4_096,
-    vision: false,
-  };
-  return {
-    ...actual,
-    findKiloExclusiveModel: jest.fn((model: string) =>
-      model === testExclusiveModel.public_id
-        ? testExclusiveModel
-        : actual.findKiloExclusiveModel(model)
-    ),
-    kiloExclusiveModels: [...actual.kiloExclusiveModels, testExclusiveModel],
-  };
-});
 jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
   captureMessage: jest.fn(),
@@ -65,11 +38,6 @@ jest.mock('next/server', () => ({
 }));
 
 import { afterAll, beforeEach, describe, expect, it } from '@jest/globals';
-import type * as gatewayModels from '@kilocode/web-shared/lib/ai-gateway/kilo-exclusive-models';
-import {
-  kiloExclusiveModels,
-  type KiloExclusiveModel,
-} from '@kilocode/web-shared/lib/ai-gateway/kilo-exclusive-models';
 import { resolveOpenAiChatGptAccessToken } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/refresh';
 import { getOpenAiChatGptStoredConnection } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
 import { isOpenAiModelServed } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/served-models';
@@ -77,7 +45,10 @@ import type {
   GatewayRequest,
   GatewayResponsesRequest,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
-import { upstreamRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
+import {
+  UPSTREAM_DURATION_BUDGET_MS,
+  upstreamRequest,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
 import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import {
   buildOpenAiChatGptProvider,
@@ -99,10 +70,6 @@ const USER_ID = 'user-1';
 const ORG_ID = '00000000-0000-4000-8000-000000000001';
 const USER_OWNER: OpenAiChatGptOwner = { kiloUserId: USER_ID, organizationId: null };
 const ORG_OWNER: OpenAiChatGptOwner = { kiloUserId: USER_ID, organizationId: ORG_ID };
-const exclusiveTestModel = kiloExclusiveModels.find(
-  model => model.public_id === 'openai/kilo-exclusive-test-model'
-);
-if (!exclusiveTestModel) throw new Error('Expected synthetic Kilo-exclusive model');
 
 const originalOpenAiChatGptApiKey = process.env.OPENAI_CHATGPT_API_KEY;
 const originalFetch = global.fetch;
@@ -238,13 +205,6 @@ describe('isOpenAiChatGptEligible', () => {
         requestedModel: 'anthropic/claude-sonnet-5',
       },
     },
-    {
-      label: 'a Kilo-exclusive OpenAI model',
-      overrides: {
-        request: responsesRequest('openai/kilo-exclusive-test-model'),
-        requestedModel: 'openai/kilo-exclusive-test-model',
-      },
-    },
     { label: 'an anonymous caller', overrides: { userId: null } },
   ] satisfies Array<{ label: string; overrides: Partial<OpenAiChatGptRoutingInput> }>)(
     'is not eligible for $label',
@@ -359,13 +319,10 @@ describe('getOpenAiChatGptByokModelIds', () => {
     ).resolves.toBeNull();
   });
 
-  it('never tags a gpt-oss or Kilo-exclusive model', async () => {
-    await expect(
-      getOpenAiChatGptByokModelIds(USER_OWNER, [
-        'openai/gpt-oss-20b',
-        'openai/kilo-exclusive-test-model',
-      ])
-    ).resolves.toEqual(new Set());
+  it('never tags a gpt-oss model', async () => {
+    await expect(getOpenAiChatGptByokModelIds(USER_OWNER, ['openai/gpt-oss-20b'])).resolves.toEqual(
+      new Set()
+    );
     expect(isOpenAiModelServed).not.toHaveBeenCalled();
   });
 });
@@ -383,10 +340,27 @@ describe('tagOpenAiChatGptByokModels', () => {
         { id: 'openai/gpt-5-nano', hasUserByokAvailable: false },
       ])
     ).resolves.toEqual([
-      { id: 'openai/gpt-5-nano', hasUserByokAvailable: true },
+      { id: 'openai/gpt-5-nano', hasUserByokAvailable: true, isFree: false },
       { id: 'anthropic/claude-sonnet-5' },
-      { id: 'openai/gpt-5-nano', hasUserByokAvailable: true },
+      { id: 'openai/gpt-5-nano', hasUserByokAvailable: true, isFree: false },
     ]);
+  });
+
+  it('clears the free flag for new and existing BYOK models without changing other models', async () => {
+    jest.mocked(isOpenAiModelServed).mockResolvedValue(true);
+    const models = [
+      { id: 'openai/gpt-5-nano', isFree: true },
+      { id: 'anthropic/byok-model', hasUserByokAvailable: true, isFree: true },
+      { id: 'anthropic/free-model', hasUserByokAvailable: false, isFree: true },
+    ];
+
+    await expect(tagOpenAiChatGptByokModels(USER_OWNER, models)).resolves.toEqual([
+      { ...models[0], hasUserByokAvailable: true, isFree: false },
+      { ...models[1], isFree: false },
+      models[2],
+    ]);
+    expect(models[0].isFree).toBe(true);
+    expect(models[1].isFree).toBe(true);
   });
 
   it('returns the same list when there is no usable connection', async () => {
@@ -394,44 +368,6 @@ describe('tagOpenAiChatGptByokModels', () => {
     const models = [{ id: 'openai/gpt-5-nano' }];
 
     await expect(tagOpenAiChatGptByokModels(USER_OWNER, models)).resolves.toBe(models);
-  });
-});
-
-describe('Kilo-exclusive aliases', () => {
-  const modelId = exclusiveTestModel.public_id;
-
-  it('rejects eligibility before looking up the upstream model or connection', async () => {
-    await expect(
-      isOpenAiChatGptEligible(
-        routingInput({ request: responsesRequest(modelId), requestedModel: ` ${modelId} ` })
-      )
-    ).resolves.toBe(false);
-    expect(isOpenAiModelServed).not.toHaveBeenCalled();
-    expect(getOpenAiChatGptStoredConnection).not.toHaveBeenCalled();
-  });
-
-  it('does not mark the alias BYOK-available, even when the upstream lookup would accept it', async () => {
-    await expect(tagOpenAiChatGptByokModels(USER_OWNER, [{ id: modelId }])).resolves.toEqual([
-      { id: modelId },
-    ]);
-    expect(isOpenAiModelServed).not.toHaveBeenCalled();
-  });
-
-  it('still tags a served ordinary model alongside the exclusive alias', async () => {
-    await expect(
-      tagOpenAiChatGptByokModels(USER_OWNER, [{ id: modelId }, { id: REQUESTED_MODEL }])
-    ).resolves.toEqual([{ id: modelId }, { id: REQUESTED_MODEL, hasUserByokAvailable: true }]);
-    expect(isOpenAiModelServed).toHaveBeenCalledTimes(1);
-    expect(isOpenAiModelServed).toHaveBeenCalledWith(PARTNER_KEY, 'gpt-5-nano');
-  });
-
-  it('does not resolve a delegated token or build a provider for the alias', async () => {
-    await expect(
-      checkOpenAiChatGptByok(
-        routingInput({ request: responsesRequest(modelId), requestedModel: modelId })
-      )
-    ).resolves.toBeNull();
-    expect(resolveOpenAiChatGptAccessToken).not.toHaveBeenCalled();
   });
 });
 
@@ -488,7 +424,8 @@ describe('checkOpenAiChatGptByok', () => {
       bypassAccessCheck: false,
       skipBalanceCheck: true,
       provider: {
-        id: 'openai-chatgpt',
+        type: 'openai-chatgpt',
+        inferenceProviderId: 'openai-chatgpt',
         apiUrl: OPENAI_CHATGPT_API_URL,
         apiKey: PARTNER_KEY,
         // A null apiKeyHeader makes `upstream-request.ts` send the partner key
@@ -589,6 +526,107 @@ describe('checkOpenAiChatGptByok', () => {
     expect('top_p' in body).toBe(false);
   });
 
+  it.each([
+    { label: 'omitted', strictField: {} },
+    { label: 'undefined', strictField: { strict: undefined } },
+  ])('defaults $label function-tool strict without rewriting schemas', async ({ strictField }) => {
+    const provider = await buildProviderForTest();
+    const parameters = {
+      type: 'object',
+      properties: {
+        query: { type: 'string' },
+        limit: { type: 'integer', default: 10 },
+        labels: { type: 'object', additionalProperties: { type: 'string' } },
+      },
+      required: ['query'],
+    };
+    const text: GatewayResponsesRequest['text'] = {
+      format: { type: 'json_schema', name: 'result', schema: { type: 'object' } },
+    };
+    const originalParameters = structuredClone(parameters);
+    const originalText = structuredClone(text);
+    const tool = { type: 'function' as const, name: 'search', parameters, strict: false };
+    // Incoming JSON can omit strict even though the SDK's function-tool type requires it.
+    Reflect.deleteProperty(tool, 'strict');
+    Object.assign(tool, strictField);
+    const body: GatewayResponsesRequest = {
+      model: REQUESTED_MODEL,
+      input: 'hello',
+      tools: [tool],
+      parallel_tool_calls: true,
+      text,
+    };
+
+    await transformResponsesRequest(provider, body);
+
+    expect(body.tools).toEqual([
+      { type: 'function', name: 'search', parameters: originalParameters, strict: false },
+    ]);
+    expect(body.parallel_tool_calls).toBe(true);
+    expect(body.text).toEqual(originalText);
+  });
+
+  it.each([true, false, null])('preserves explicit function-tool strict %p', async strict => {
+    const provider = await buildProviderForTest();
+    const tools: GatewayResponsesRequest['tools'] = [
+      { type: 'function', name: 'search', parameters: { type: 'object' }, strict },
+    ];
+    const originalTools = structuredClone(tools);
+    const body: GatewayResponsesRequest = { model: REQUESTED_MODEL, input: 'hello', tools };
+
+    await transformResponsesRequest(provider, body);
+
+    expect(body.tools).toEqual(originalTools);
+  });
+
+  it('leaves hosted and custom tools untouched', async () => {
+    const provider = await buildProviderForTest();
+    const tools: GatewayResponsesRequest['tools'] = [
+      { type: 'web_search' },
+      { type: 'custom', name: 'emit_text', format: { type: 'text' } },
+    ];
+    const originalTools = structuredClone(tools);
+    const body: GatewayResponsesRequest = { model: REQUESTED_MODEL, input: 'hello', tools };
+
+    await transformResponsesRequest(provider, body);
+
+    expect(body.tools).toEqual(originalTools);
+  });
+
+  it.each([null, {}, [null]])(
+    'leaves malformed tool definitions %p for upstream validation',
+    async tools => {
+      const provider = await buildProviderForTest();
+      const body = JSON.parse(
+        JSON.stringify({ model: REQUESTED_MODEL, input: 'hello', tools })
+      ) as GatewayResponsesRequest;
+
+      await transformResponsesRequest(provider, body);
+
+      expect(body.tools).toEqual(tools);
+    }
+  );
+
+  it.each([true, false, undefined])(
+    'leaves absent tools and parallel_tool_calls %p unchanged',
+    async parallelToolCalls => {
+      const provider = await buildProviderForTest();
+      const body: GatewayResponsesRequest = {
+        model: REQUESTED_MODEL,
+        input: 'hello',
+        ...(parallelToolCalls === undefined ? {} : { parallel_tool_calls: parallelToolCalls }),
+      };
+
+      await transformResponsesRequest(provider, body);
+
+      expect(body).not.toHaveProperty('tools');
+      expect(body.parallel_tool_calls).toBe(parallelToolCalls);
+      if (parallelToolCalls === undefined) {
+        expect(body).not.toHaveProperty('parallel_tool_calls');
+      }
+    }
+  );
+
   it('keeps only the reasoning fields OpenAI accepts', async () => {
     const provider = await buildProviderForTest();
     const body: GatewayResponsesRequest = {
@@ -614,6 +652,128 @@ describe('checkOpenAiChatGptByok', () => {
     await transformResponsesRequest(provider, body);
 
     expect('reasoning' in body).toBe(false);
+  });
+
+  it('promotes a replayed effort update without changing conversation items', async () => {
+    const provider = await buildProviderForTest();
+    const history = [
+      { type: 'message', role: 'user', content: 'Inspect the code.' },
+      { type: 'reasoning', summary: [], encrypted_content: 'opaque-reasoning' },
+      { type: 'function_call', call_id: 'call-1', name: 'read', arguments: '{}' },
+      {
+        type: 'function_call_output',
+        call_id: 'call-1',
+        output: [
+          { type: 'input_text', text: 'Tool output' },
+          { type: 'input_text', text: 'Exit code: 0' },
+        ],
+      },
+    ];
+    const followUp = { type: 'message', role: 'user', content: 'Review the changes.' };
+    const body = {
+      model: 'openai/gpt-6.1-sol',
+      input: [
+        ...history,
+        { type: 'configuration_update', reasoning: { effort: 'high' } },
+        followUp,
+      ],
+      reasoning: { effort: 'medium', summary: 'auto' },
+    } as GatewayResponsesRequest;
+
+    await transformResponsesRequest(provider, body);
+
+    expect(body.reasoning).toEqual({ effort: 'high', summary: 'auto' });
+    expect(body.input).toEqual([...history, followUp]);
+    expect(body.input?.[0]).toBe(history[0]);
+  });
+
+  it.each(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const)(
+    'uses the latest effort update %s when reasoning was absent',
+    async effort => {
+      const provider = await buildProviderForTest();
+      const body = {
+        model: 'openai/gpt-6.1-sol',
+        input: [
+          { type: 'configuration_update', reasoning: { effort: 'high' } },
+          { role: 'user', content: 'First turn.' },
+          { type: 'configuration_update', id: 'update-2', reasoning: { effort } },
+          { role: 'user', content: 'Next turn.' },
+        ],
+      } as GatewayResponsesRequest;
+
+      await transformResponsesRequest(provider, body);
+
+      expect(body.reasoning).toEqual({ effort });
+      expect(body.input).toEqual([
+        { role: 'user', content: 'First turn.' },
+        { role: 'user', content: 'Next turn.' },
+      ]);
+    }
+  );
+
+  it.each([
+    { type: 'configuration_update', reasoning: { effort: 'unsupported' } },
+    { type: 'configuration_update', reasoning: { effort: null } },
+    { type: 'configuration_update', reasoning: {} },
+    { type: 'configuration_update', reasoning: { effort: 'high', summary: 'detailed' } },
+    { type: 'configuration_update', reasoning: { effort: 'high', future_option: true } },
+    { type: 'configuration_update', reasoning: { effort: 'high' }, future_option: true },
+    {
+      type: 'configuration_update',
+      reasoning: { effort: 'high' },
+      text: { format: { type: 'text' } },
+    },
+    { type: 'configuration_update', text: { format: { type: 'text' } } },
+  ])('preserves an update that cannot be translated safely: %j', async update => {
+    const provider = await buildProviderForTest();
+    const body = {
+      model: 'openai/gpt-6.1-sol',
+      input: [update, { role: 'user', content: 'Continue.' }],
+      reasoning: { effort: 'medium', summary: 'auto' },
+    } as GatewayResponsesRequest;
+
+    await transformResponsesRequest(provider, body);
+
+    expect(body.input).toEqual([update, { role: 'user', content: 'Continue.' }]);
+    expect(body.reasoning).toEqual({ effort: 'medium', summary: 'auto' });
+  });
+
+  it('preserves untranslatable updates interleaved with recognized effort updates', async () => {
+    const provider = await buildProviderForTest();
+    const reset = { type: 'configuration_update', reasoning: { effort: null } };
+    const unknown = { type: 'configuration_update', text: { format: { type: 'text' } } };
+    const message = { role: 'user', content: 'Continue.' };
+    const body = {
+      model: 'openai/gpt-6.1-sol',
+      input: [
+        { type: 'configuration_update', reasoning: { effort: 'high' } },
+        reset,
+        message,
+        unknown,
+        { type: 'configuration_update', reasoning: { effort: 'low' } },
+      ],
+      reasoning: { effort: 'medium', summary: 'auto' },
+    } as GatewayResponsesRequest;
+
+    await transformResponsesRequest(provider, body);
+
+    expect(body.input).toEqual([reset, message, unknown]);
+    expect(body.reasoning).toEqual({ effort: 'low', summary: 'auto' });
+  });
+
+  it('does not rewrite an input history without effort updates', async () => {
+    const provider = await buildProviderForTest();
+    const input = [{ role: 'user' as const, content: 'Continue.' }];
+    const body: GatewayResponsesRequest = {
+      model: 'openai/gpt-6.1-sol',
+      input,
+      reasoning: { effort: 'low', summary: 'auto' },
+    };
+
+    await transformResponsesRequest(provider, body);
+
+    expect(body.input).toEqual(input);
+    expect(body.reasoning).toEqual({ effort: 'low', summary: 'auto' });
   });
 
   it.each([
@@ -645,10 +805,18 @@ describe('checkOpenAiChatGptByok', () => {
 
   it('sends the partner key as Authorization and the delegated token upstream', async () => {
     const provider = await buildProviderForTest();
+    const tool = {
+      type: 'function' as const,
+      name: 'search',
+      parameters: { type: 'object' },
+      strict: false,
+    };
+    Reflect.deleteProperty(tool, 'strict');
     const body: GatewayResponsesRequest = {
       model: 'openai/gpt-5-nano',
       input: 'hello',
       provider: { only: ['openai'] },
+      tools: [tool],
     };
     const extraHeaders = await transformResponsesRequest(provider, body);
 
@@ -663,6 +831,7 @@ describe('checkOpenAiChatGptByok', () => {
       extraHeaders,
       provider,
       reasoningEffort: null,
+      durationBudgetMs: UPSTREAM_DURATION_BUDGET_MS,
     });
 
     expect(outcome.type).toBe('success');
@@ -671,8 +840,12 @@ describe('checkOpenAiChatGptByok', () => {
     const headers = init.headers as Headers;
     expect(headers.get('Authorization')).toBe(`Bearer ${PARTNER_KEY}`);
     expect(headers.get(OPENAI_ON_BEHALF_OF_TOKEN_HEADER)).toBe(DELEGATED_TOKEN);
+    const outgoingBody = JSON.parse(init.body as string);
+    expect(outgoingBody.tools).toEqual([
+      { type: 'function', name: 'search', parameters: { type: 'object' }, strict: false },
+    ]);
     // api.openai.com rejects the gateway-only routing object.
-    expect(JSON.parse(init.body as string)).not.toHaveProperty('provider');
+    expect(outgoingBody).not.toHaveProperty('provider');
   });
 
   it('resolves the organization credential for an organization request', async () => {

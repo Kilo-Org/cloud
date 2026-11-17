@@ -20,6 +20,13 @@ export type ModelPickerBridge = {
   options: SessionModelOption[];
   currentValue: string;
   currentVariant: string;
+  /**
+   * Whether the caller keeps the thinking effort it picks. A caller that stores
+   * only the model id cannot, so the picker leaves the effort chips out for it
+   * and treats a model tap as the whole selection: offering a choice the caller
+   * must drop would discard the user's pick without saying so.
+   */
+  acceptsVariant: boolean;
   selectionScope: ModelPickerSelectionScope;
   isSelectionCurrent: (scope: ModelPickerSelectionScope) => boolean;
   onSelect: (selection: ModelPickerSelection) => void;
@@ -141,6 +148,19 @@ export type FolderPickerBridge = {
   onSelect: (path: string) => void;
 };
 
+/**
+ * Bridge for the shared account picker route. The caller owns the membership
+ * rows and the pick; the route only renders them, so every surface that opens
+ * the account picker presents the same sheet with its own list.
+ */
+export type ContextPickerBridge = {
+  /** Account labels in list order; a row's index is its selection index. */
+  options: string[];
+  /** The row that carries the check mark, or -1 when nothing is listed for it. */
+  currentIndex: number;
+  onSelect: (index: number) => void;
+};
+
 type LanguagePickerBridge = {
   beforeReload?: () => Promise<void>;
   onApplied?: () => void;
@@ -149,7 +169,7 @@ type LanguagePickerBridge = {
 let languageBridge: LanguagePickerBridge | null = null;
 
 export function resolveModelPickerSelection(
-  bridge: ModelPickerBridge,
+  bridge: Pick<ModelPickerBridge, 'options'>,
   value: string,
   variant: string
 ): ModelPickerSelection | null {
@@ -165,7 +185,7 @@ export function resolveModelPickerSelection(
 }
 
 export function commitModelPickerSelection(
-  bridge: ModelPickerBridge,
+  bridge: Pick<ModelPickerBridge, 'options' | 'selectionScope' | 'isSelectionCurrent' | 'onSelect'>,
   value: string,
   variant: string
 ): boolean {

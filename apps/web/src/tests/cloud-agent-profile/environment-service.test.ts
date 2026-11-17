@@ -5,6 +5,7 @@
  * setup already live.
  */
 import { generateKeyPairSync } from 'node:crypto';
+import { decryptWithPrivateKey } from '@kilocode/encryption';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import {
   cloud_agent_environment_vars,
@@ -31,16 +32,42 @@ import {
   MASKED_SECRET_VALUE,
   type EnvironmentCreateInput,
   type EnvironmentOwner,
+  type EnvironmentForSession,
   type EnvironmentRepositoryIdentity,
   type EnvironmentUpdateInput,
 } from '@kilocode/cloud-agent-profile';
 
-const { publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const publicKeyBase64 = Buffer.from(publicKey.export({ type: 'spki', format: 'pem' })).toString(
   'base64'
 );
+const privateKeyPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
 
 const SECRET_PLAINTEXT = 'swordfish-secret-value';
+
+/** Wrap a transaction so a test can see which statements the service built. */
+function recordStatements<T extends object>(tx: T, statements: string[]): T {
+  return new Proxy(tx, {
+    get(target, property) {
+      const value = Reflect.get(target, property);
+      if (typeof value === 'function') {
+        if (typeof property === 'string') statements.push(property);
+        return value.bind(target);
+      }
+      return value;
+    },
+  });
+}
+
+/** The matched environment of a resolution, or null for none; throws on a conflict. */
+async function loadMatchedEnvironment(
+  database: Parameters<typeof loadEnvironmentForSession>[0],
+  input: Parameters<typeof loadEnvironmentForSession>[1]
+): Promise<EnvironmentForSession | null> {
+  const resolution = await loadEnvironmentForSession(database, input);
+  if (resolution.status === 'conflict') throw new Error('unexpected environment conflict');
+  return resolution.status === 'match' ? resolution.environment : null;
+}
 
 async function createEnv(input: EnvironmentCreateInput): Promise<string> {
   return db.transaction(async tx => {
@@ -723,6 +750,189 @@ describe('repository environment service', () => {
     });
   });
 
+  describe('network policy', () => {
+    async function storedPolicy(environmentId: string) {
+      const [row] = await db
+        .select({
+          mode: cloud_agent_environments.egress_mode,
+          allowlist: cloud_agent_environments.egress_allowlist,
+        })
+        .from(cloud_agent_environments)
+        .where(eq(cloud_agent_environments.id, environmentId));
+      return row;
+    }
+
+    test('stores None as an empty allowlist and reloads it for the session', async () => {
+      const user = await insertTestUser();
+      const owner = userOwner(user.id);
+      const id = await createEnv({
+        owner,
+        createdByUserId: user.id,
+        name: 'none',
+        platform: 'github',
+        repoFullName: 'acme/widgets',
+        egressMode: 'allowlist',
+      });
+
+      expect(await storedPolicy(id)).toEqual({ mode: 'allowlist', allowlist: [] });
+
+      const environment = await getEnvironment(db, id, owner);
+      expect(environment.egressMode).toBe('allowlist');
+      expect(environment.egressAllowlist).toEqual([]);
+
+      const session = await loadMatchedEnvironment(db, {
+        owner,
+        repository: { platform: 'github', repoFullName: 'acme/widgets' },
+      });
+      expect(session).toMatchObject({ egressMode: 'allowlist', egressAllowlist: [] });
+    });
+
+    test('stores Limited with normalized domains and Full as unrestricted without a list', async () => {
+      const user = await insertTestUser();
+      const owner = userOwner(user.id);
+      const limitedId = await createEnv({
+        owner,
+        createdByUserId: user.id,
+        name: 'limited',
+        platform: 'github',
+        repoFullName: 'acme/limited',
+        egressMode: 'allowlist',
+        egressAllowlist: ['Z.Example.COM.', 'example.com'],
+      });
+      const fullId = await createEnv({
+        owner,
+        createdByUserId: user.id,
+        name: 'full',
+        platform: 'github',
+        repoFullName: 'acme/full',
+        egressMode: 'unrestricted',
+      });
+      const absentId = await createEnv({
+        owner,
+        createdByUserId: user.id,
+        name: 'absent',
+        platform: 'github',
+        repoFullName: 'acme/absent',
+      });
+
+      expect(await storedPolicy(limitedId)).toEqual({
+        mode: 'allowlist',
+        allowlist: ['example.com', 'z.example.com'],
+      });
+      expect(await storedPolicy(fullId)).toEqual({ mode: 'unrestricted', allowlist: null });
+      expect(await storedPolicy(absentId)).toEqual({ mode: null, allowlist: null });
+
+      const limited = await getEnvironment(db, limitedId, owner);
+      expect(limited.egressAllowlist).toEqual(['example.com', 'z.example.com']);
+      expect((await getEnvironment(db, fullId, owner)).egressMode).toBe('unrestricted');
+      const absent = await getEnvironment(db, absentId, owner);
+      expect(absent).toMatchObject({ egressMode: null, egressAllowlist: null });
+    });
+
+    test('rejects an allowlist without a mode and invalid hostnames', async () => {
+      const user = await insertTestUser();
+      const base = {
+        owner: userOwner(user.id),
+        createdByUserId: user.id,
+        platform: 'github' as const,
+      };
+
+      await expect(
+        createEnv({ ...base, name: 'no-mode', repoFullName: 'acme/one', egressAllowlist: [] })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+      for (const [name, repoFullName, domain] of [
+        ['wildcard', 'acme/two', '*.example.com'],
+        ['url', 'acme/three', 'https://example.com'],
+        ['ip', 'acme/four', '127.0.0.1'],
+      ] as const) {
+        await expect(
+          createEnv({
+            ...base,
+            name,
+            repoFullName,
+            egressMode: 'allowlist',
+            egressAllowlist: [domain],
+          })
+        ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      }
+
+      await expect(
+        createEnv({
+          ...base,
+          name: 'too-many',
+          repoFullName: 'acme/five',
+          egressMode: 'allowlist',
+          egressAllowlist: Array.from({ length: 101 }, (_, index) => `host${index}.example.com`),
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    });
+
+    test('a policy-only update keeps commands, variables, secrets, and the allocation', async () => {
+      const user = await insertTestUser();
+      const owner = userOwner(user.id);
+      const id = await createEnv({
+        owner,
+        createdByUserId: user.id,
+        name: 'limited',
+        platform: 'github',
+        repoFullName: 'acme/widgets',
+        plainVars: { PLAIN: 'plain-value' },
+        secrets: { API_KEY: SECRET_PLAINTEXT },
+        commands: ['npm ci'],
+        sandboxAllocation: 'cloudflare-single',
+        egressMode: 'allowlist',
+        egressAllowlist: ['api.example.com'],
+      });
+
+      await updateEnv({
+        owner,
+        environmentId: id,
+        egressMode: 'allowlist',
+        egressAllowlist: ['Z.Example.COM.'],
+      });
+      await updateEnv({ owner, environmentId: id, name: 'renamed' });
+
+      const environment = await getEnvironment(db, id, owner);
+      expect(environment).toMatchObject({
+        name: 'renamed',
+        commands: ['npm ci'],
+        sandboxAllocation: 'cloudflare-single',
+        egressMode: 'allowlist',
+        egressAllowlist: ['z.example.com'],
+        secretKeys: ['API_KEY'],
+      });
+      expect(environment.plainVars).toEqual([
+        expect.objectContaining({ key: 'PLAIN', value: 'plain-value' }),
+      ]);
+      expect(await storedSecretValue(id, 'API_KEY')).not.toContain(SECRET_PLAINTEXT);
+
+      await updateEnv({ owner, environmentId: id, egressMode: 'unrestricted' });
+      expect(await storedPolicy(id)).toEqual({ mode: 'unrestricted', allowlist: null });
+
+      await updateEnv({ owner, environmentId: id, egressMode: 'allowlist' });
+      expect(await storedPolicy(id)).toEqual({ mode: 'allowlist', allowlist: [] });
+    });
+
+    test('rejects a policy list on update without a mode', async () => {
+      const user = await insertTestUser();
+      const owner = userOwner(user.id);
+      const id = await createEnv({
+        owner,
+        createdByUserId: user.id,
+        name: 'full',
+        platform: 'github',
+        repoFullName: 'acme/widgets',
+        egressMode: 'unrestricted',
+      });
+
+      await expect(
+        updateEnv({ owner, environmentId: id, egressAllowlist: ['api.example.com'] })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      expect(await storedPolicy(id)).toEqual({ mode: 'unrestricted', allowlist: null });
+    });
+  });
+
   describe('loadEnvironmentForSession', () => {
     test('does not mix variable values with a concurrent configuration revision', async () => {
       const user = await insertTestUser();
@@ -780,14 +990,14 @@ describe('repository environment service', () => {
             return value.bind(target);
           },
         });
-      const loaded = await loadEnvironmentForSession(instrument(db), {
+      const loaded = await loadMatchedEnvironment(instrument(db), {
         owner,
         repository: { platform: 'github', repoFullName: 'acme/consistent' },
       });
       expect(edited).toBe(true);
       expect(loaded?.reference.configurationRevision).toBe(1);
       expect(loaded?.layer.envVars).toEqual({ VALUE: 'before' });
-      const current = await loadEnvironmentForSession(db, {
+      const current = await loadMatchedEnvironment(db, {
         owner,
         repository: { platform: 'github', repoFullName: 'acme/consistent' },
       });
@@ -809,7 +1019,7 @@ describe('repository environment service', () => {
         sandboxAllocation: 'cloudflare-shared',
       });
 
-      const environment = await loadEnvironmentForSession(db, {
+      const environment = await loadMatchedEnvironment(db, {
         owner: userOwner(user.id),
         repository: { platform: 'github', repoFullName: 'ACME/widgets' },
       });
@@ -842,10 +1052,10 @@ describe('repository environment service', () => {
           owner: userOwner(user.id),
           repository: { platform: 'github', repoFullName: 'acme/other' },
         })
-      ).resolves.toBeNull();
+      ).resolves.toEqual({ status: 'none' });
       await expect(
         loadEnvironmentForSession(db, { owner: userOwner(other.id), repository })
-      ).resolves.toBeNull();
+      ).resolves.toEqual({ status: 'none' });
 
       const organization = await createTestOrganization('Loader org', user.id, 0);
       const orgOwner: EnvironmentOwner = { type: 'organization', id: organization.id };
@@ -858,15 +1068,15 @@ describe('repository environment service', () => {
       });
       await expect(
         loadEnvironmentForSession(db, { owner: orgOwner, repository })
-      ).resolves.not.toBeNull();
+      ).resolves.toMatchObject({ status: 'match' });
       await db
         .update(organizations)
         .set({ deleted_at: new Date().toISOString() })
         .where(eq(organizations.id, organization.id));
 
-      await expect(
-        loadEnvironmentForSession(db, { owner: orgOwner, repository })
-      ).resolves.toBeNull();
+      await expect(loadEnvironmentForSession(db, { owner: orgOwner, repository })).resolves.toEqual(
+        { status: 'none' }
+      );
     });
 
     test('matches GitLab by the canonical clone URL and Bitbucket by UUID pair', async () => {
@@ -891,7 +1101,7 @@ describe('repository environment service', () => {
         bitbucketRepositoryUuid: 'BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB',
       });
 
-      const gitlab = await loadEnvironmentForSession(db, {
+      const gitlab = await loadMatchedEnvironment(db, {
         owner,
         repository: { platform: 'gitlab', cloneUrl: 'https://gitlab.com/group/project.git' },
       });
@@ -902,10 +1112,10 @@ describe('repository environment service', () => {
           owner,
           repository: { platform: 'gitlab', cloneUrl: 'https://gitlab.com/group/other.git' },
         })
-      ).resolves.toBeNull();
+      ).resolves.toEqual({ status: 'none' });
 
       // The session path was renamed; the UUID pair still matches.
-      const bitbucket = await loadEnvironmentForSession(db, {
+      const bitbucket = await loadMatchedEnvironment(db, {
         owner,
         repository: {
           platform: 'bitbucket',
@@ -924,7 +1134,7 @@ describe('repository environment service', () => {
             repositoryUuid: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
           },
         })
-      ).resolves.toBeNull();
+      ).resolves.toEqual({ status: 'none' });
     });
   });
 
@@ -964,6 +1174,33 @@ describe('repository environment service', () => {
       expect((await getEnvironment(db, id, owner)).configurationRevision).toBe(1);
     });
 
+    test('saves start commands without advancing the revision and loads them for sessions', async () => {
+      const user = await insertTestUser();
+      const id = await createRevisionEnv(user.id);
+      const owner = userOwner(user.id);
+
+      await expect(
+        updateEnv({ owner, environmentId: id, startCommands: ['docker compose up -d'] })
+      ).resolves.toBe(1);
+      const saved = await getEnvironment(db, id, owner);
+      expect(saved.startCommands).toEqual(['docker compose up -d']);
+      expect(saved.commands).toEqual(['install']);
+
+      const loaded = await loadEnvironmentForSession(db, {
+        owner,
+        repository: { platform: 'github', repoFullName: 'acme/widgets' },
+      });
+      expect(loaded.status).toBe('match');
+      if (loaded.status !== 'match') return;
+      expect(loaded.environment.layer.setupCommands).toEqual(['install']);
+      expect(loaded.environment.layer.startCommands).toEqual(['docker compose up -d']);
+      expect(loaded.environment.reference.configurationRevision).toBe(1);
+
+      await expect(
+        updateEnv({ owner, environmentId: id, startCommands: ['x'.repeat(16_001)] })
+      ).rejects.toThrow('Start commands must be 1-16000 characters');
+    });
+
     test('advances for command, plaintext variable and secret changes', async () => {
       const user = await insertTestUser();
       const id = await createRevisionEnv(user.id);
@@ -994,7 +1231,7 @@ describe('repository environment service', () => {
       await updateEnv({ owner, environmentId: id, commands: ['install\nbuild'] });
 
       const reference = (
-        await loadEnvironmentForSession(db, {
+        await loadMatchedEnvironment(db, {
           owner,
           repository: { platform: 'github', repoFullName: 'Acme/Widgets' },
         })
@@ -1059,6 +1296,245 @@ describe('repository environment service', () => {
           secrets: { ONE_MORE: 'v' },
         })
       ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    });
+
+    test('rejects an update that would exceed the cap before it issues any write', async () => {
+      const user = await insertTestUser();
+      const owner = userOwner(user.id);
+      const secrets = Object.fromEntries(
+        Array.from({ length: ENVIRONMENT_LIMITS.MAX_VARS - 10 }, (_, index) => [
+          `SECRET_${index}`,
+          SECRET_PLAINTEXT,
+        ])
+      );
+      const id = await createEnv({
+        owner,
+        createdByUserId: user.id,
+        name: 'at-limit',
+        platform: 'github',
+        repoFullName: 'acme/at-limit',
+        secrets,
+      });
+      const plainVars = Object.fromEntries(
+        Array.from({ length: 11 }, (_, index) => [`VAR_${index}`, 'value'])
+      );
+
+      const statements: string[] = [];
+      await expect(
+        db.transaction(tx =>
+          updateEnvironment(recordStatements(tx, statements), publicKeyBase64, {
+            owner,
+            environmentId: id,
+            name: 'renamed',
+            plainVars,
+          })
+        )
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: `Maximum ${ENVIRONMENT_LIMITS.MAX_VARS} variables and secrets allowed`,
+      });
+
+      expect(statements).toContain('select');
+      expect(statements.filter(statement => statement !== 'select')).toEqual([]);
+      const environment = await getEnvironment(db, id, owner);
+      expect(environment.name).toBe('at-limit');
+      expect(environment.plainVars).toEqual([]);
+      expect(environment.secretKeys).toHaveLength(ENVIRONMENT_LIMITS.MAX_VARS - 10);
+      expect(environment.configurationRevision).toBe(1);
+    });
+
+    test('rejects an oversized submission before it reads or writes', async () => {
+      const user = await insertTestUser();
+      const owner = userOwner(user.id);
+      const id = await createEnv({
+        owner,
+        createdByUserId: user.id,
+        name: 'oversized',
+        platform: 'github',
+        repoFullName: 'acme/oversized',
+        plainVars: { EXISTING: 'value' },
+      });
+      const plainVars = Object.fromEntries(
+        Array.from({ length: ENVIRONMENT_LIMITS.MAX_VARS + 1 }, (_, index) => [
+          `VAR_${index}`,
+          'value',
+        ])
+      );
+
+      const statements: string[] = [];
+      await expect(
+        db.transaction(tx =>
+          updateEnvironment(recordStatements(tx, statements), publicKeyBase64, {
+            owner,
+            environmentId: id,
+            plainVars,
+          })
+        )
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: `Maximum ${ENVIRONMENT_LIMITS.MAX_VARS} variables and secrets allowed`,
+      });
+
+      expect(statements).toEqual([]);
+    });
+
+    test('applies an update at the cap and replaces the whole set', async () => {
+      const user = await insertTestUser();
+      const owner = userOwner(user.id);
+      const half = ENVIRONMENT_LIMITS.MAX_VARS / 2;
+      const plainVarsBefore = Object.fromEntries(
+        Array.from({ length: half }, (_, index) => [`PLAIN_${index}`, 'before'])
+      );
+      const secretsBefore = Object.fromEntries(
+        Array.from({ length: half }, (_, index) => [`SECRET_${index}`, 'before'])
+      );
+      const id = await createEnv({
+        owner,
+        createdByUserId: user.id,
+        name: 'cap-update',
+        platform: 'github',
+        repoFullName: 'acme/cap-update',
+        plainVars: plainVarsBefore,
+        secrets: secretsBefore,
+      });
+      const plainVars = {
+        ...Object.fromEntries(
+          Array.from({ length: half - 1 }, (_, index) => [`PLAIN_${index + 1}`, 'after'])
+        ),
+        PLAIN_NEW: 'after',
+      };
+      const secrets = [
+        ...Object.keys(secretsBefore).map(key => ({ key, delete: true as const })),
+        ...Array.from({ length: half }, (_, index) => ({
+          key: `REPLACEMENT_${index}`,
+          value: 'after',
+        })),
+      ];
+
+      const revision = await updateEnv({
+        owner,
+        environmentId: id,
+        plainVars,
+        secrets,
+      });
+
+      expect(revision).toBe(2);
+      const input = await loadEnvironmentBuildInput(db, id);
+      if (!input) throw new Error('expected a stored environment');
+      expect(input.plainVars).toEqual(plainVars);
+      const secretKeys = Object.keys(input.encryptedSecrets);
+      expect(secretKeys).toHaveLength(half);
+      expect(secretKeys).toEqual(
+        expect.arrayContaining(Array.from({ length: half }, (_, index) => `REPLACEMENT_${index}`))
+      );
+      expect(decryptWithPrivateKey(input.encryptedSecrets.REPLACEMENT_0, privateKeyPem)).toBe(
+        'after'
+      );
+    });
+
+    test('a repeated key in one change list keeps the last entry', async () => {
+      const user = await insertTestUser();
+      const owner = userOwner(user.id);
+      const id = await createEnv({
+        owner,
+        createdByUserId: user.id,
+        name: 'repeated-key',
+        platform: 'github',
+        repoFullName: 'acme/repeated-key',
+      });
+
+      await updateEnv({
+        owner,
+        environmentId: id,
+        secrets: [
+          { key: 'REPEATED', value: 'first' },
+          { key: 'REPEATED', value: 'second' },
+        ],
+      });
+      let input = await loadEnvironmentBuildInput(db, id);
+      if (!input) throw new Error('expected a stored environment');
+      expect(decryptWithPrivateKey(input.encryptedSecrets.REPEATED, privateKeyPem)).toBe('second');
+
+      await updateEnv({
+        owner,
+        environmentId: id,
+        secrets: [
+          { key: 'REPEATED', delete: true },
+          { key: 'REPEATED', value: 'third' },
+        ],
+      });
+      input = await loadEnvironmentBuildInput(db, id);
+      if (!input) throw new Error('expected a stored environment');
+      expect(decryptWithPrivateKey(input.encryptedSecrets.REPEATED, privateKeyPem)).toBe('third');
+
+      await updateEnv({
+        owner,
+        environmentId: id,
+        secrets: [
+          { key: 'REPEATED', value: 'fourth' },
+          { key: 'REPEATED', delete: true },
+        ],
+      });
+      input = await loadEnvironmentBuildInput(db, id);
+      if (!input) throw new Error('expected a stored environment');
+      expect(input.encryptedSecrets.REPEATED).toBeUndefined();
+    });
+
+    test('a secret added under a stored plaintext key converts it at the cap', async () => {
+      const user = await insertTestUser();
+      const owner = userOwner(user.id);
+      const id = await createEnv({
+        owner,
+        createdByUserId: user.id,
+        name: 'converted',
+        platform: 'github',
+        repoFullName: 'acme/converted',
+        plainVars: Object.fromEntries(
+          Array.from({ length: ENVIRONMENT_LIMITS.MAX_VARS }, (_, index) => [
+            `PLAIN_${index}`,
+            'before',
+          ])
+        ),
+      });
+
+      const revision = await updateEnv({
+        owner,
+        environmentId: id,
+        secrets: [{ key: 'PLAIN_0', value: 'converted' }],
+      });
+
+      expect(revision).toBe(2);
+      const environment = await getEnvironment(db, id, owner);
+      expect(environment.secretKeys).toEqual(['PLAIN_0']);
+      expect(environment.plainVars).toHaveLength(ENVIRONMENT_LIMITS.MAX_VARS - 1);
+      expect(environment.plainVars.map(variable => variable.key)).not.toContain('PLAIN_0');
+    });
+
+    test('a final delete of a repeated key leaves a plaintext variable in place', async () => {
+      const user = await insertTestUser();
+      const owner = userOwner(user.id);
+      const id = await createEnv({
+        owner,
+        createdByUserId: user.id,
+        name: 'repeated-delete',
+        platform: 'github',
+        repoFullName: 'acme/repeated-delete',
+        plainVars: { KEPT: 'plain' },
+      });
+
+      const revision = await updateEnv({
+        owner,
+        environmentId: id,
+        secrets: [
+          { key: 'KEPT', value: 'transient' },
+          { key: 'KEPT', delete: true },
+        ],
+      });
+
+      expect(revision).toBe(1);
+      const environment = await getEnvironment(db, id, owner);
+      expect(environment.secretKeys).toEqual([]);
+      expect(environment.plainVars.map(variable => variable.key)).toEqual(['KEPT']);
     });
   });
 });

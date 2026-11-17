@@ -10,6 +10,7 @@ import { FormField } from '@/components/ui/form-field';
 import { Switch } from '@/components/ui/switch';
 import { Text } from '@/components/ui/text';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
+import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import { type BriefingPreferences } from '@/lib/agent-briefing';
 import { briefingMoney } from '@/lib/agent-briefing-format';
 import {
@@ -32,6 +33,13 @@ const SAFEGUARD_INPUT_FORMAT: Intl.NumberFormatOptions = {
   maximumFractionDigits: 6,
   useGrouping: false,
 };
+
+/**
+ * A disclosure names the limit to the nearest hundredth of a minute, so a
+ * duration that is not a whole number of minutes reads as `0.13`, not as the
+ * full quotient. Locale formatting supplies the decimal separator.
+ */
+const SAFEGUARD_DISCLOSURE_FORMAT: Intl.NumberFormatOptions = { maximumFractionDigits: 2 };
 
 export function BriefingContextSettings({
   preference,
@@ -73,6 +81,14 @@ export function BriefingContextSettings({
     enabled: !offline && valid,
     staleTime: 0,
   });
+  type LimitQuote =
+    | { readonly kind: 'invalid' }
+    | { readonly kind: 'quoted'; readonly quote: typeof estimate.data };
+  // An unparsable field disables the query, so the last estimate cannot speak
+  // for the current limits: invalid paints the line alone, never a stale quote.
+  const limitQuote: LimitQuote = valid
+    ? { kind: 'quoted', quote: estimate.data }
+    : { kind: 'invalid' };
   const update = useMutation(
     trpc.agentBriefing.updateContextPreferences.mutationOptions({
       onMutate: async input => {
@@ -140,7 +156,7 @@ export function BriefingContextSettings({
       t('agentBriefing.paidDisclosure', {
         estimate: briefingMoney(quote.estimatedCostMicrodollars, i18n.language),
         maximum: briefingMoney(quote.maximumCostMicrodollars, i18n.language),
-        minutes: quote.maxDurationSeconds / 60,
+        minutes: formatNumber(quote.maxDurationSeconds / 60, locale, SAFEGUARD_DISCLOSURE_FORMAT),
       }),
       [
         { text: t('common.cancel'), style: 'cancel' },
@@ -158,7 +174,9 @@ export function BriefingContextSettings({
             });
           },
         },
-      ]
+      ],
+      // Android back dismisses, which equals Cancel: nothing is enabled.
+      { cancelable: true }
     );
   };
   return (
@@ -194,6 +212,9 @@ export function BriefingContextSettings({
         options={catalog.models}
         isLoading={catalog.isLoading}
         disabled={offline || update.isPending}
+        // The brief's context stores a model slug only, so the picker must not
+        // offer a thinking effort it would have to drop.
+        acceptsVariant={false}
         onSelect={id => {
           setModel(id);
         }}
@@ -242,26 +263,28 @@ export function BriefingContextSettings({
         <Text className="text-xs text-muted-foreground">
           {t('agentBriefing.snapshotSafeguards')}
         </Text>
-        {!valid ? (
-          <Text className="text-sm text-destructive">{t('agentBriefing.invalidSafeguards')}</Text>
-        ) : null}
       </View>
-      {estimate.data?.canGenerate ? (
+      {limitQuote.kind === 'invalid' ? (
+        <Text className="text-sm text-destructive">{t('agentBriefing.invalidSafeguards')}</Text>
+      ) : null}
+      {limitQuote.kind === 'quoted' && limitQuote.quote?.canGenerate ? (
         <Text className="text-xs text-muted-foreground">
           {t('agentBriefing.estimate', {
-            estimate: briefingMoney(estimate.data.estimatedCostMicrodollars, i18n.language),
-            maximum: briefingMoney(estimate.data.maximumCostMicrodollars, i18n.language),
+            estimate: briefingMoney(limitQuote.quote.estimatedCostMicrodollars, i18n.language),
+            maximum: briefingMoney(limitQuote.quote.maximumCostMicrodollars, i18n.language),
           })}
         </Text>
-      ) : (
+      ) : null}
+      {limitQuote.kind === 'quoted' && !limitQuote.quote?.canGenerate ? (
         <Text className="text-xs text-muted-foreground">
-          {t(briefingEstimateUnavailableKey(estimate.data?.unavailableReason))}
+          {t(briefingEstimateUnavailableKey(limitQuote.quote?.unavailableReason))}
         </Text>
-      )}
+      ) : null}
       {estimate.isError ? (
         <Button
           variant="ghost"
           size="sm"
+          className={STATE_ACTION_CLASS}
           onPress={() => {
             void estimate.refetch();
           }}

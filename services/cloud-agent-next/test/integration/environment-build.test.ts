@@ -1,6 +1,14 @@
+import {
+  ContainerAccountBlockedError,
+  ContainerCapacityUnavailableError,
+} from '../../src/container-concurrency.js';
+import { containerLimitError } from '../../src/container-limit-test-helpers.js';
 import { env, reset, runInDurableObject } from 'cloudflare:test';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { EnvironmentReference } from '@kilocode/cloud-agent-profile';
+import type {
+  EnvironmentReference,
+  EnvironmentReferenceRepository,
+} from '@kilocode/cloud-agent-profile';
 import {
   EnvironmentBuildCoordinator,
   type CoordinatorDeps,
@@ -13,8 +21,10 @@ import type {
 } from '../../src/environment-build/builder-provider.js';
 import type { BuildStore } from '../../src/environment-build/store.js';
 import type { NativeCaptureResult } from '../../src/sandbox-containers/native-capture.js';
+import { BuilderRetryableError } from '../../src/environment-build/builder-errors.js';
 import { MAX_BUILD_LOG_BYTES } from '../../src/environment-build/policy.js';
-import { isEnvironmentSnapshotsEnabled } from '../../src/environment-build/enrollment.js';
+import type { BuildTargetResolution } from '../../src/environment-build/target.js';
+import { vercelSnapshotBaseImage } from '../../src/byoc/vercel-snapshot-compatibility.js';
 
 const OWNER = { type: 'organization' as const, id: '22222222-2222-4222-8222-222222222222' };
 const REPOSITORY = { platform: 'github' as const, repoFullName: 'acme/widgets' };
@@ -27,6 +37,8 @@ type Harness = {
   environmentId: string;
   stub: DurableObjectStub<EnvironmentBuild>;
   environment: { revision: number; deleted: boolean; access: 'manage' | 'read' | 'none' };
+  /** The repositories of a multi-repository environment; null for a one-repository one. */
+  repositories: EnvironmentReferenceRepository[] | null;
   launches: Array<{ allocation: BuilderAllocation; runner: { url: string; credential: string } }>;
   captures: Array<{ captureId: string }>;
   snapshotsTaken: Map<string, number>;
@@ -34,20 +46,34 @@ type Harness = {
   captureResult: (captureId: string) => NativeCaptureResult;
   stopResult: 'terminal' | 'retryable';
   launchError: Error | null;
+  accountError?: Error;
+  target: BuildTargetResolution;
+  targetError?: Error;
   /** The image a container would start from now; null when it cannot be read. */
   currentImage: string | null;
   alarms: number[];
   gitUnavailable?: boolean;
   billingAdmission?: (allocation: BuilderAllocation) => Promise<void>;
-  snapshotOrgIds: string;
+  unsupportedReason: string | null;
 };
 
+/** The profile package's reference, the shape `readEnvironmentReference` returns. */
 function reference(harness: Harness): EnvironmentReference {
-  return {
+  const base = {
     environmentId: harness.environmentId,
     owner: OWNER,
     configurationRevision: harness.environment.revision,
-    repository: REPOSITORY,
+  };
+  return harness.repositories === null
+    ? { ...base, repository: REPOSITORY }
+    : { ...base, repositories: harness.repositories };
+}
+
+function referenceRepository(repoFullName: string): EnvironmentReferenceRepository {
+  return {
+    identity: { platform: 'github', repoFullName },
+    repoFullName,
+    leaf: repoFullName.split('/')[1] ?? repoFullName,
   };
 }
 
@@ -59,6 +85,7 @@ async function setup(): Promise<Harness> {
     environmentId,
     stub,
     environment: { revision: 1, deleted: false, access: 'manage' },
+    repositories: null,
     launches: [],
     captures: [],
     snapshotsTaken: new Map(),
@@ -73,9 +100,13 @@ async function setup(): Promise<Harness> {
     }),
     stopResult: 'terminal',
     launchError: null,
+    target: {
+      ok: true,
+      target: { provider: 'cloudflare-containers', instance: 'standard-4' },
+    },
     currentImage: 'registry.example/runtime-free:1',
     alarms: [],
-    snapshotOrgIds: OWNER.id,
+    unsupportedReason: null,
   };
   const provider: BuilderProvider = {
     admitBilling: async allocation => {
@@ -122,9 +153,12 @@ async function setup(): Promise<Harness> {
             ? null
             : {
                 reference: reference(harness),
-                repoFullName: 'acme/widgets',
+                ...(harness.repositories === null
+                  ? { repoFullName: 'acme/widgets' }
+                  : { repositories: harness.repositories }),
                 commands: ['pnpm install'],
                 plainVars: { PLAIN: 'value' },
+                sandboxAllocation: null,
                 encryptedSecrets: {
                   TOKEN: {
                     encryptedData: 'x',
@@ -134,7 +168,14 @@ async function setup(): Promise<Harness> {
                   },
                 },
               },
-        actorAccess: async () => harness.environment.access,
+        buildTarget: async () => {
+          if (harness.targetError) throw harness.targetError;
+          return harness.target;
+        },
+        actorAccess: async () => {
+          if (harness.accountError) throw harness.accountError;
+          return harness.environment.access;
+        },
         gitSource: async () =>
           harness.gitUnavailable
             ? { ok: false, reason: 'unavailable' }
@@ -146,7 +187,6 @@ async function setup(): Promise<Harness> {
                   platform: 'github',
                 },
               },
-        capacity: async () => 'ok',
       },
       provider,
       runnerUrl: (environment, build) =>
@@ -163,13 +203,7 @@ async function setup(): Promise<Harness> {
         metadata: { origin: 'environment-build' },
       }),
       builderSandboxId: 'sbx-' + '0'.repeat(48),
-      unsupportedReason: owner =>
-        isEnvironmentSnapshotsEnabled(
-          { ENVIRONMENT_SNAPSHOT_ORG_IDS: harness.snapshotOrgIds },
-          owner
-        )
-          ? null
-          : 'Snapshots are not enabled for this organization',
+      unsupportedReason: () => harness.unsupportedReason,
       log: () => undefined,
     };
     host.coordinator = new EnvironmentBuildCoordinator(environmentId, deps);
@@ -238,6 +272,55 @@ afterEach(async () => {
 });
 
 describe('environment build lifecycle', () => {
+  it.each([
+    ['account_blocked', () => new ContainerAccountBlockedError()],
+    ['billing_unavailable', () => new ContainerCapacityUnavailableError()],
+  ] as const)(
+    'settles %s during queue admission and permits a later build',
+    async (reason, error) => {
+      const h = await setup();
+      await manualBuild(h);
+      h.accountError = error();
+      await tick(h);
+      expect(await status(h)).toMatchObject({
+        activeBuild: null,
+        latestBuild: { state: 'failed', failureReason: reason },
+      });
+      expect(h.launches).toHaveLength(0);
+      h.accountError = undefined;
+      await readyBuild(h);
+      expect(h.launches).toHaveLength(1);
+    }
+  );
+
+  it.each([
+    ['account_blocked', () => new ContainerAccountBlockedError()],
+    ['billing_unavailable', () => new ContainerCapacityUnavailableError()],
+  ] as const)(
+    'cleans up %s during publication and permits a later build',
+    async (reason, error) => {
+      const h = await setup();
+      const { auth } = await readyBuild(h);
+      await h.stub.runnerResult(auth, {
+        outcome: 'ready',
+        commit: 'a'.repeat(40),
+        branch: 'main',
+        setupDurationMs: 1,
+      });
+      h.accountError = error();
+      await drive(h);
+      expect(await status(h)).toMatchObject({
+        activeBuild: null,
+        published: null,
+        latestBuild: { state: 'failed', failureReason: reason, cleanup: 'confirmed' },
+      });
+      expect(h.stops.map(stop => stop.allocationId)).toEqual([auth.allocationId]);
+      h.accountError = undefined;
+      await readyBuild(h);
+      expect(h.launches).toHaveLength(2);
+    }
+  );
+
   it('settles a billing admission when cancellation wins before launch', async () => {
     const h = await setup();
     const accepted = await manualBuild(h);
@@ -490,6 +573,147 @@ describe('environment build lifecycle', () => {
     expect(harness.stops).toHaveLength(1);
   });
 
+  describe('multi-repository environment', () => {
+    const members = [referenceRepository('acme/api'), referenceRepository('acme/web')];
+
+    it('admits a queued build whose environment reference carries repositories', async () => {
+      const harness = await setup();
+      harness.repositories = members;
+      const accepted = await manualBuild(harness);
+      if (accepted.status !== 'accepted') throw new Error('not accepted');
+      await tick(harness);
+
+      expect(harness.launches).toHaveLength(1);
+      const { activeBuild } = await status(harness);
+      expect(activeBuild).toMatchObject({ buildId: accepted.buildId, state: 'preparing' });
+    });
+
+    it.each([
+      ['one repository', ['acme/api'], '/workspace/api', ['/workspace/api']],
+      [
+        'several repositories',
+        ['acme/api', 'acme/web'],
+        '/workspace',
+        ['/workspace/api', '/workspace/web'],
+      ],
+    ])(
+      'builds %s at the layout a session has, publishes one commit each and restores it',
+      async (_label, names, cwd, directories) => {
+        const harness = await setup();
+        harness.repositories = names.map(referenceRepository);
+        const { buildId, auth } = await readyBuild(harness);
+
+        const input = await harness.stub.runnerInput(auth);
+        expect(input).toMatchObject({
+          directory: cwd,
+          members: directories.map((directory, index) => ({
+            directory,
+            repoFullName: names[index],
+          })),
+        });
+        expect(input).not.toHaveProperty('git');
+
+        const commits = names.map((_name, index) => String(index + 1).repeat(40));
+        await harness.stub.runnerResult(auth, {
+          outcome: 'ready',
+          members: {
+            members: names.map((repoFullName, index) => ({
+              repoFullName,
+              commit: commits[index] ?? '',
+              branch: 'main',
+            })),
+          },
+          setupDurationMs: 1,
+        });
+        await drive(harness);
+
+        const done = await status(harness);
+        expect(done.latestBuild).toMatchObject({
+          buildId,
+          state: 'succeeded',
+          sourceCommit: null,
+          sourceBranch: null,
+        });
+        expect(done.published).toMatchObject({
+          buildId,
+          sourceCommit: null,
+          sourceBranch: null,
+          repositories: names.map((repoFullName, index) => ({
+            repoFullName,
+            commit: commits[index],
+          })),
+        });
+        const session = {
+          environmentId: harness.environmentId,
+          owner: OWNER,
+          configurationRevision: harness.environment.revision,
+          repositories: harness.repositories.map(repository => ({
+            ...repository,
+            branch: 'kilo/session',
+          })),
+        };
+        expect(
+          (
+            await harness.stub.resolveSnapshot({
+              reference: session,
+              actorUserId: 'user-1',
+              provider: 'cloudflare-containers',
+            })
+          ).snapshot
+        ).toMatchObject({ buildId });
+        const persisted = await runInDurableObject(harness.stub, instance => {
+          const host = instance as unknown as { store: BuildStore };
+          return host.store.published();
+        });
+        expect(persisted).toMatchObject({
+          repositories: names.map(repoFullName => ({
+            repoFullName,
+            identity: referenceRepository(repoFullName).identity,
+          })),
+        });
+        expect(
+          (
+            await harness.stub.resolveSnapshot({
+              reference: {
+                ...session,
+                configurationRevision: session.configurationRevision + 1,
+                repositories: session.repositories.map((repository, index) =>
+                  index === 0
+                    ? {
+                        ...repository,
+                        identity: {
+                          platform: 'gitlab' as const,
+                          cloneUrl: `https://gitlab.com/${repository.repoFullName}.git`,
+                        },
+                      }
+                    : repository
+                ),
+              },
+              actorUserId: 'user-1',
+              provider: 'cloudflare-containers',
+            })
+          ).snapshot
+        ).toBeNull();
+      }
+    );
+
+    it('makes a queued build obsolete when a repository is removed', async () => {
+      const harness = await setup();
+      harness.repositories = members;
+      const accepted = await manualBuild(harness);
+      if (accepted.status !== 'accepted') throw new Error('not accepted');
+      harness.repositories = members.slice(0, 1);
+      await tick(harness);
+
+      expect(harness.launches).toHaveLength(0);
+      expect((await status(harness)).latestBuild).toMatchObject({
+        buildId: accepted.buildId,
+        state: 'obsolete',
+        failureReason: 'configuration_changed',
+      });
+    });
+  });
+
   it('stops a build when the environment is deleted and refuses new admission', async () => {
     const harness = await setup();
     const { buildId, auth } = await readyBuild(harness);
@@ -609,9 +833,11 @@ describe('environment snapshot resolution', () => {
     repository: REPOSITORY,
   });
 
-  it('denies manual and automatic builds for an organization outside the allowlist', async () => {
+  const UNSUPPORTED = 'Native containers are not configured';
+
+  it('denies manual and automatic builds while builds are unsupported', async () => {
     const harness = await setup();
-    harness.snapshotOrgIds = 'another-org';
+    harness.unsupportedReason = UNSUPPORTED;
     expect(await manualBuild(harness)).toEqual({
       status: 'rejected',
       reason: 'unsupported_provider',
@@ -620,6 +846,7 @@ describe('environment snapshot resolution', () => {
       await harness.stub.resolveSnapshot({
         reference: sessionReference(harness, 1),
         actorUserId: 'user-1',
+        provider: 'cloudflare-containers',
       })
     ).toEqual({
       snapshot: null,
@@ -628,13 +855,14 @@ describe('environment snapshot resolution', () => {
     });
     expect(await status(harness)).toMatchObject({
       supported: false,
+      unsupportedReason: UNSUPPORTED,
       activeBuild: null,
       published: null,
     });
     expect(harness.launches).toHaveLength(0);
   });
 
-  it('retains a published snapshot but refuses restore after organization access is removed', async () => {
+  it('retains a published snapshot but refuses restore once builds become unsupported', async () => {
     const harness = await setup();
     const { auth } = await readyBuild(harness);
     await harness.stub.runnerResult(auth, {
@@ -645,11 +873,12 @@ describe('environment snapshot resolution', () => {
     });
     await drive(harness);
     expect((await status(harness)).published).not.toBeNull();
-    harness.snapshotOrgIds = '';
+    harness.unsupportedReason = UNSUPPORTED;
     expect(
       await harness.stub.resolveSnapshot({
         reference: sessionReference(harness, 1),
         actorUserId: 'user-1',
+        provider: 'cloudflare-containers',
       })
     ).toMatchObject({
       snapshot: null,
@@ -659,6 +888,31 @@ describe('environment snapshot resolution', () => {
     expect(await status(harness)).toMatchObject({
       supported: false,
       published: expect.any(Object),
+    });
+  });
+
+  it('does not launch a queued build once builds become unsupported', async () => {
+    const harness = await setup();
+    await manualBuild(harness);
+    harness.unsupportedReason = UNSUPPORTED;
+    await drive(harness);
+    expect(harness.launches).toHaveLength(0);
+    expect(await status(harness)).toMatchObject({
+      activeBuild: null,
+      latestBuild: { state: 'obsolete', failureReason: 'snapshots_disabled' },
+    });
+  });
+
+  it('stops a running builder once builds become unsupported', async () => {
+    const harness = await setup();
+    await readyBuild(harness);
+    harness.unsupportedReason = UNSUPPORTED;
+    await drive(harness);
+    expect(harness.stops).toHaveLength(1);
+    expect(harness.captures).toHaveLength(0);
+    expect(await status(harness)).toMatchObject({
+      activeBuild: null,
+      latestBuild: { state: 'obsolete' },
     });
   });
 
@@ -685,40 +939,17 @@ describe('environment snapshot resolution', () => {
     }
   );
 
-  it('does not launch a queued build after organization access is removed', async () => {
-    const harness = await setup();
-    await manualBuild(harness);
-    harness.snapshotOrgIds = '';
-    await drive(harness);
-    expect(harness.launches).toHaveLength(0);
-    expect(await status(harness)).toMatchObject({
-      activeBuild: null,
-      latestBuild: { state: 'obsolete', failureReason: 'snapshots_disabled' },
-    });
-  });
-
-  it('stops a running builder after organization access is removed', async () => {
-    const harness = await setup();
-    await readyBuild(harness);
-    harness.snapshotOrgIds = '';
-    await drive(harness);
-    expect(harness.stops).toHaveLength(1);
-    expect(harness.captures).toHaveLength(0);
-    expect(await status(harness)).toMatchObject({
-      activeBuild: null,
-      latestBuild: { state: 'obsolete' },
-    });
-  });
-
   it('admits one build however many sessions start without a snapshot', async () => {
     const harness = await setup();
     const first = await harness.stub.resolveSnapshot({
       reference: sessionReference(harness, 1),
       actorUserId: 'user-2',
+      provider: 'cloudflare-containers',
     });
     const second = await harness.stub.resolveSnapshot({
       reference: sessionReference(harness, 1),
       actorUserId: 'user-3',
+      provider: 'cloudflare-containers',
     });
 
     expect(first).toMatchObject({
@@ -747,6 +978,7 @@ describe('environment snapshot resolution', () => {
       harness.stub.resolveSnapshot({
         reference: sessionReference(harness, 1),
         actorUserId: 'user-1',
+        provider: 'cloudflare-containers',
       })
     ).resolves.toMatchObject({
       reason: 'eligible',
@@ -758,6 +990,7 @@ describe('environment snapshot resolution', () => {
     const after = await harness.stub.resolveSnapshot({
       reference: sessionReference(harness, 2),
       actorUserId: 'user-1',
+      provider: 'cloudflare-containers',
     });
     expect(after).toMatchObject({
       reason: 'eligible',
@@ -768,7 +1001,7 @@ describe('environment snapshot resolution', () => {
     harness.environment.revision = 1;
   });
 
-  it('skips a snapshot for another sandbox image and admits its replacement', async () => {
+  it('uses an earlier-image snapshot and admits its replacement', async () => {
     const harness = await setup();
     const { auth } = await readyBuild(harness);
     await harness.stub.runnerResult(auth, {
@@ -784,11 +1017,18 @@ describe('environment snapshot resolution', () => {
       harness.stub.resolveSnapshot({
         reference: sessionReference(harness, 1),
         actorUserId: 'user-1',
+        provider: 'cloudflare-containers',
       })
     ).resolves.toMatchObject({
-      reason: 'incompatible',
-      snapshot: null,
+      reason: 'eligible',
+      snapshot: {
+        revision: 1,
+        stale: 'image',
+        baseImage: 'registry.example/runtime-free:1',
+      },
+      currentBaseImage: 'registry.example/runtime-free:2',
       admission: { status: 'admitted' },
+      build: { state: 'queued', outcome: null, failureReason: null },
     });
     const view = await status(harness);
     expect(view.published).toMatchObject({ revision: 1, stale: 'image' });
@@ -802,6 +1042,7 @@ describe('environment snapshot resolution', () => {
       harness.stub.resolveSnapshot({
         reference: sessionReference(harness, 2),
         actorUserId: 'user-1',
+        provider: 'cloudflare-containers',
       })
     ).resolves.toMatchObject({ admission: { status: 'skipped', reason: 'revision_superseded' } });
 
@@ -811,8 +1052,35 @@ describe('environment snapshot resolution', () => {
       harness.stub.resolveSnapshot({
         reference: sessionReference(harness, 3),
         actorUserId: 'user-1',
+        provider: 'cloudflare-containers',
       })
     ).resolves.toMatchObject({ reason: 'deleted', admission: { status: 'skipped' } });
+  });
+
+  it('backs off capacity-refused automatic builds and still permits manual recovery', async () => {
+    const harness = await setup();
+    harness.billingAdmission = async () => {
+      throw containerLimitError();
+    };
+    await harness.stub.resolveSnapshot({
+      reference: sessionReference(harness, 1),
+      actorUserId: 'user-1',
+      provider: 'cloudflare-containers',
+    });
+    await drive(harness);
+    await expect(
+      harness.stub.resolveSnapshot({
+        reference: sessionReference(harness, 1),
+        actorUserId: 'user-1',
+        provider: 'cloudflare-containers',
+      })
+    ).resolves.toMatchObject({ admission: { status: 'skipped', reason: 'backoff' } });
+    expect((await status(harness)).automaticBackoff).toMatchObject({ revision: 1, failures: 1 });
+    expect(harness.launches).toHaveLength(0);
+    await expect(manualBuild(harness)).resolves.toMatchObject({
+      status: 'accepted',
+      created: true,
+    });
   });
 
   it('backs off a failed automatic build while a manual build still admits', async () => {
@@ -820,6 +1088,7 @@ describe('environment snapshot resolution', () => {
     const lookup = await harness.stub.resolveSnapshot({
       reference: sessionReference(harness, 1),
       actorUserId: 'user-1',
+      provider: 'cloudflare-containers',
     });
     const buildId = (lookup.admission as { buildId: string }).buildId;
     await tick(harness);
@@ -835,6 +1104,7 @@ describe('environment snapshot resolution', () => {
       harness.stub.resolveSnapshot({
         reference: sessionReference(harness, 1),
         actorUserId: 'user-1',
+        provider: 'cloudflare-containers',
       })
     ).resolves.toMatchObject({ admission: { status: 'skipped', reason: 'backoff' } });
     expect((await status(harness)).automaticBackoff).toMatchObject({ revision: 1, failures: 1 });
@@ -842,5 +1112,135 @@ describe('environment snapshot resolution', () => {
       status: 'accepted',
       created: true,
     });
+  });
+
+  it('pins a Vercel target and publishes its base identity', async () => {
+    const harness = await setup();
+    const target = {
+      provider: 'vercel' as const,
+      credentialId: '44444444-4444-4444-8444-444444444444',
+      teamId: 'team-1',
+      projectId: 'project-1',
+      runtimeBuildId: 'runtime-1',
+      baseSnapshotId: 'snap-base',
+      instance: 'vercel-small' as const,
+    };
+    harness.target = { ok: true, target };
+
+    const { auth } = await readyBuild(harness);
+    expect(harness.launches.at(-1)?.allocation).toMatchObject({ provider: 'vercel', target });
+
+    await harness.stub.runnerResult(auth, {
+      outcome: 'ready',
+      commit: 'a'.repeat(40),
+      branch: 'main',
+      setupDurationMs: 1,
+    });
+    await drive(harness);
+
+    await expect(
+      harness.stub.resolveSnapshot({
+        reference: sessionReference(harness, 1),
+        actorUserId: 'user-1',
+        provider: 'vercel',
+      })
+    ).resolves.toMatchObject({
+      reason: 'eligible',
+      snapshot: { provider: 'vercel', baseImage: vercelSnapshotBaseImage(target) },
+    });
+
+    // A session pinned to native containers cannot use the snapshot, and a
+    // rebuild would target Vercel again, so no replacement build is admitted.
+    await expect(
+      harness.stub.resolveSnapshot({
+        reference: sessionReference(harness, 1),
+        actorUserId: 'user-1',
+        provider: 'cloudflare-containers',
+      })
+    ).resolves.toEqual({
+      snapshot: null,
+      reason: 'provider_mismatch',
+      admission: { status: 'skipped', reason: 'unsupported' },
+    });
+    expect((await status(harness)).activeBuild).toBeNull();
+  });
+
+  it('uses a Vercel snapshot from an earlier base in the same account and admits its replacement', async () => {
+    const harness = await setup();
+    const target = {
+      provider: 'vercel' as const,
+      credentialId: '44444444-4444-4444-8444-444444444444',
+      teamId: 'team-1',
+      projectId: 'project-1',
+      runtimeBuildId: 'runtime-1',
+      baseSnapshotId: 'snap-base',
+      instance: 'vercel-small' as const,
+    };
+    harness.target = { ok: true, target };
+    const { auth } = await readyBuild(harness);
+    await harness.stub.runnerResult(auth, {
+      outcome: 'ready',
+      commit: 'a'.repeat(40),
+      branch: 'main',
+      setupDurationMs: 1,
+    });
+    await drive(harness);
+
+    const otherAccount = { ...target, projectId: 'project-2' };
+    harness.target = { ok: true, target: otherAccount };
+    await expect(
+      harness.stub.resolveSnapshot({
+        reference: sessionReference(harness, 1),
+        actorUserId: 'user-1',
+        provider: 'vercel',
+      })
+    ).resolves.toMatchObject({ snapshot: null, reason: 'incompatible' });
+
+    const rebuiltBase = { ...target, runtimeBuildId: 'runtime-2', baseSnapshotId: 'snap-base-2' };
+    harness.target = { ok: true, target: rebuiltBase };
+    await expect(
+      harness.stub.resolveSnapshot({
+        reference: sessionReference(harness, 1),
+        actorUserId: 'user-1',
+        provider: 'vercel',
+      })
+    ).resolves.toMatchObject({
+      reason: 'eligible',
+      snapshot: { revision: 1, stale: 'image', baseImage: vercelSnapshotBaseImage(target) },
+      currentBaseImage: vercelSnapshotBaseImage(rebuiltBase),
+    });
+    expect((await status(harness)).published).toMatchObject({ revision: 1, stale: 'image' });
+  });
+
+  it('keeps status readable and the snapshot current while the target cannot be resolved', async () => {
+    const harness = await setup();
+    const { auth } = await readyBuild(harness);
+    await harness.stub.runnerResult(auth, {
+      outcome: 'ready',
+      commit: 'a'.repeat(40),
+      branch: 'main',
+      setupDurationMs: 1,
+    });
+    await drive(harness);
+
+    harness.targetError = new Error('resolver unavailable');
+    const read = await status(harness);
+    expect(read.supported).toBe(true);
+    expect(read.published).toMatchObject({ stale: null });
+  });
+
+  it('retries a retryable Vercel builder launch instead of failing the build', async () => {
+    const harness = await setup();
+    harness.launchError = new BuilderRetryableError('lost');
+    const accepted = await manualBuild(harness);
+    if (accepted.status !== 'accepted') throw new Error('not accepted');
+
+    await tick(harness);
+    expect(harness.launches).toHaveLength(0);
+    expect((await status(harness)).activeBuild?.state).toBe('preparing');
+
+    harness.launchError = null;
+    await tick(harness);
+    expect(harness.launches).toHaveLength(1);
   });
 });

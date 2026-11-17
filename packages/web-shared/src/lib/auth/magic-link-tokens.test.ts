@@ -114,6 +114,33 @@ describe('Magic Link Tokens', () => {
       expect(verified).toBeNull();
     });
 
+    // The stored digest is a storage contract: rows written by earlier releases
+    // hold the SHA-256 hex of the plaintext, so a change to the algorithm or the
+    // encoding would strand every issued link. This row is inserted with a
+    // literal digest computed outside the module.
+    it('accepts a row stored with the SHA-256 hex of the plaintext', async () => {
+      const plaintextToken = 'a'.repeat(64);
+      const storedDigest = 'ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb';
+      await db.insert(magic_link_tokens).values({
+        token_hash: storedDigest,
+        email: testEmail,
+        expires_at: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
+        purpose: 'magic_link',
+      });
+
+      const verified = await verifyAndConsumeMagicLinkToken(plaintextToken);
+
+      expect(verified?.token_hash).toBe(storedDigest);
+      expect(verified?.consumed_at).not.toBeNull();
+    });
+
+    it('stores the SHA-256 hex of the issued plaintext', async () => {
+      const created = await createMagicLinkToken(testEmail);
+      const expectedDigest = createHash('sha256').update(created.plaintext_token).digest('hex');
+
+      expect(created.token_hash).toBe(expectedDigest);
+    });
+
     it('should not allow consuming the same token twice', async () => {
       const created = await createMagicLinkToken(testEmail);
 
@@ -179,18 +206,36 @@ describe('Magic Link Tokens', () => {
       expect(row?.purpose).toBe('sign_in_code');
     });
 
-    it('uses one live code and attempt budget for aliases of the same mailbox', async () => {
+    it('binds the code to the address it was delivered to', async () => {
       const { code: firstCode, challengeId: firstChallenge } =
         await createSignInCode('te.st+first@gmail.com');
       const { code: secondCode, challengeId: secondChallenge } =
         await createSignInCode('test@gmail.com');
 
+      // Both codes are live: a plus suffix and Gmail dots are part of the
+      // identity, so neither verifies against the other address.
+      expect(await verifyAndConsumeSignInCode('test@gmail.com', firstCode, firstChallenge)).toBe(
+        'invalid'
+      );
       expect(
-        await verifyAndConsumeSignInCode('te.st+first@gmail.com', firstCode, firstChallenge)
+        await verifyAndConsumeSignInCode('te.st+first@gmail.com', secondCode, secondChallenge)
       ).toBe('invalid');
       expect(
-        await verifyAndConsumeSignInCode('test+second@googlemail.com', secondCode, secondChallenge)
+        await verifyAndConsumeSignInCode('te.st+first@gmail.com', firstCode, firstChallenge)
       ).toBe('ok');
+    });
+
+    it('keeps a plus suffix and dots on the stored address', async () => {
+      const { code, challengeId } = await createSignInCode('Alias+News@Example.com');
+      const rows = await db
+        .select()
+        .from(magic_link_tokens)
+        .where(eq(magic_link_tokens.email, 'alias+news@example.com'));
+
+      expect(rows).toHaveLength(1);
+      expect(await verifyAndConsumeSignInCode('alias+news@example.com', code, challengeId)).toBe(
+        'ok'
+      );
     });
 
     it('sets an expiry approximately 10 minutes out', async () => {

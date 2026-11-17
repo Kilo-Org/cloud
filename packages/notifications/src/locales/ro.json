@@ -9,21 +9,8 @@
       "lowBalance": "Soldul tău necesită atenție",
       "spendAlert": "Cheltuiala ta necesită atenție",
       "securityFinding": "O constatare de securitate necesită atenție",
+      "securityUpdate": "O verificare de securitate are o actualizare",
       "activeAgentsGlanceable": "Agenții activi au o actualizare"
-    }
-  },
-  "cloudAgentSession": {
-    "completed": {
-      "title": "{{sessionTitle}}",
-      "body": "Sarcină finalizată"
-    },
-    "failed": {
-      "title": "{{sessionTitle}}",
-      "body": "Eșuat: {{detail}}"
-    },
-    "interrupted": {
-      "title": "{{sessionTitle}}",
-      "body": "Întrerupt: {{detail}}"
     }
   },
   "agentSession": {
@@ -47,21 +34,21 @@
       "title": "Alertă de cheltuială",
       "body": "Cheltuiala pentru {{scopeName}} a depășit ${{amountUsd}}"
     },
-    "securityFindingNew": {
-      "title": "Constatare de securitate nouă ({{severity}})",
+    "securityFinding": {
       "body": "{{findingTitle}} în {{repoFullName}}"
+    },
+    "securityFindingNew": {
+      "title": "Constatare de securitate nouă ({{severity}})"
     },
     "securityFindingSlaWarning": {
-      "title": "Avertisment SLA",
-      "body": "{{findingTitle}} în {{repoFullName}}"
+      "title": "Avertisment SLA"
     },
     "securityFindingSlaBreach": {
-      "title": "Încălcare SLA",
-      "body": "{{findingTitle}} în {{repoFullName}}"
+      "title": "Încălcare SLA"
     },
     "securityLifecycle": {
       "title": "Kilo",
-      "body": "O constatare de securitate necesită atenție"
+      "body": "O verificare de securitate are o actualizare"
     }
   },
   "instanceLifecycle": {

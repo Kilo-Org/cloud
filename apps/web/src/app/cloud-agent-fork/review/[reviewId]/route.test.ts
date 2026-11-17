@@ -350,6 +350,19 @@ describe('/cloud-agent-fork/review/[reviewId]', () => {
       expect(response.status).toBe(303);
     });
 
+    it('returns the confirmation page when the request names no addressed host', async () => {
+      const response = await submitFixSession(REVIEW_ID, {
+        origin: 'https://kilo.test',
+        host: null,
+        secFetchSite: 'same-origin',
+      });
+
+      expect(response.status).toBe(303);
+      expectConfirmationRedirect(response, 'invalid_origin');
+      expect(mockCreateTRPCContext).not.toHaveBeenCalled();
+      expectNoSessionCreation();
+    });
+
     it('rejects invalid UUIDs without authenticating, loading reviews, or creating sessions', async () => {
       const response = await submitFixSession('not-a-uuid');
 
@@ -399,6 +412,10 @@ describe('/cloud-agent-fork/review/[reviewId]', () => {
         autoCommit: false,
       });
       expect(mockOrganizationPrepareSession).not.toHaveBeenCalled();
+      // This page has no environment picker, so it must not ask for a choice.
+      expect(mockPersonalPrepareSession.mock.calls[0]?.[0]).not.toHaveProperty(
+        'requireEnvironmentChoice'
+      );
 
       const prompt = sessionPrompt();
       expect(prompt).toContain(`GitHub PR URL: ${PR_URL}`);

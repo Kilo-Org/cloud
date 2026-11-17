@@ -26,3 +26,26 @@ services/cloud-agent-next/wrapper/src/control/git-credentials\.test\.ts
 # in branch history. Exclude the fixture path so the historical commit does not
 # fail the scan.
 apps/mobile/src/lib/telemetry/sentry-scrub-message-redaction\.test\.ts
+
+# MCP guardrail fixtures. These tests assert that an MCP server URL with embedded
+# credentials ("user:secret@mcp.example.com") is rejected or denied without being
+# recorded. The commit that added them stays in branch history, so exclude the
+# fixture paths so the synthetic credential URLs do not fail the scan. The first two
+# paths are where earlier commits kept these files before they were renamed.
+apps/web/src/lib/organizations/addons/mcp-identity\.test\.ts
+apps/web/src/lib/organizations/addons/guardrails-policy\.test\.ts
+apps/web/src/lib/organizations/guardrails/mcp-identity\.test\.ts
+apps/web/src/lib/organizations/guardrails/guardrails-policy\.test\.ts
+apps/web/src/routers/organizations/organization-mcp-guardrails-router\.test\.ts
+apps/web/src/app/api/organizations/\[id\]/guardrails/mcp-connections/route\.test\.ts
+
+# Dev seed target fixtures. db.test.ts builds database connection strings for a
+# loopback host and a non-loopback host. The commit that added the fixture used a
+# placeholder user and password, and a later commit replaced it with a
+# credential-free value; the earlier commit stays in branch history. Exclude the
+# fixture path so the synthetic URI does not fail the scan.
+dev/seed/lib/db\.test\.ts
+
+# Sentry privacy fixtures use synthetic URL credentials to test sanitization.
+# Exclude this fixture path because the literal URI remains in branch history.
+services/cloud-agent-next/src/shared/sentry\.test\.ts

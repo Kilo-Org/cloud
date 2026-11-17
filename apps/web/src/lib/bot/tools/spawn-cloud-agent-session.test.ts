@@ -12,20 +12,33 @@ import type {
 } from '@/lib/cloud-agent/gitlab-integration-helpers';
 import type { getBotUserId as GetBotUserId } from '@/lib/bot-users/bot-user-service';
 import type { resolveGitHubRepositoryForOwner as ResolveGitHubRepositoryForOwner } from '@/lib/slack-bot/github-repository-context';
+import type { authorizeGitHubRepository as AuthorizeGitHubRepository } from '@/lib/bot/github-repository-permission';
 import type SpawnCloudAgentSession from './spawn-cloud-agent-session';
 import { INSUFFICIENT_CREDITS_RESPONSE } from '@/lib/cloud-agent-next/run-session';
+import { deriveCallbackToken } from '@kilocode/worker-utils/callback-token';
 
 const mockGetGitHubIntegrationById =
   jest.fn<(...args: unknown[]) => Promise<PlatformIntegration | null>>();
-const mockAuthorizeGitHubRepositoryFn =
-  jest.fn<(params: unknown) => Promise<{ allowed: true } | { allowed: false; markdown: string }>>();
+const mockAuthorizeGitHubRepositoryFn = jest.fn<typeof AuthorizeGitHubRepository>();
 
-function authorizeGitHubRepository(params: unknown) {
+function authorizeGitHubRepository(params: Parameters<typeof AuthorizeGitHubRepository>[0]) {
   return mockAuthorizeGitHubRepositoryFn(params);
 }
 
 jest.mock('@/lib/bot/github-repository-permission', () => ({
   authorizeGitHubRepository,
+}));
+
+jest.mock('@/lib/integrations/github/runtime-authorization', () => ({
+  assertGitHubInstallationRuntimeAuthorized: jest.fn(),
+}));
+
+const mockLinkUploadedAttachmentsFn = jest.fn<(...args: unknown[]) => Promise<string[]>>();
+const mockReleaseRefusedAttachmentsFn = jest.fn<(...args: unknown[]) => Promise<void>>();
+
+jest.mock('@/lib/bot/attachments', () => ({
+  linkUploadedAttachments: (...args: unknown[]) => mockLinkUploadedAttachmentsFn(...args),
+  releaseRefusedAttachments: (...args: unknown[]) => mockReleaseRefusedAttachmentsFn(...args),
 }));
 
 // Hoisted jest fns referenced from the jest.mock factories below; typed
@@ -102,6 +115,10 @@ const attachments: CloudAgentAttachments = {
   path: 'message-attachments',
   files: ['image.png', 'requirements.md'],
 };
+const linkedAttachmentKeys = [
+  'user-9/cloud-agent/message-attachments/image.png',
+  'user-9/cloud-agent/message-attachments/requirements.md',
+];
 const profileDerivedInlineFields = [
   'envVars',
   'encryptedSecrets',
@@ -202,6 +219,8 @@ describe('spawnCloudAgentSession delegation', () => {
     mockValidateGitLabRepoAccessForUser.mockResolvedValue(true);
     mockValidateGitLabRepoAccessForOrganization.mockResolvedValue(true);
     mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockLinkUploadedAttachmentsFn.mockResolvedValue(linkedAttachmentKeys);
+    mockReleaseRefusedAttachmentsFn.mockResolvedValue(undefined);
   });
 
   it('delegates GitHub profile resolution while preserving repository and organization context', async () => {
@@ -227,7 +246,13 @@ describe('spawnCloudAgentSession delegation', () => {
         attachments,
         callbackTarget: expect.objectContaining({
           url: expect.stringContaining('/api/internal/bot-session-callback/request-1'),
-          headers: { 'X-Bot-Callback-Token': expect.any(String) },
+          headers: {
+            'X-Bot-Callback-Token': await deriveCallbackToken({
+              secret: 'callback-secret',
+              scope: 'bot-session-callback',
+              resourceParts: ['request-1'],
+            }),
+          },
         }),
       })
     );
@@ -295,6 +320,88 @@ describe('spawnCloudAgentSession delegation', () => {
       actorLogin: 'octocat',
     });
     expect(mockPrepareSession).toHaveBeenCalled();
+  });
+
+  it('prepares an organization Slack session without a linked GitHub identity through its connection', async () => {
+    const slackIntegration = {
+      owned_by_organization_id: 'organization-1',
+      owned_by_user_id: null,
+      platform: 'slack',
+    } as PlatformIntegration;
+    mockAuthorizeGitHubRepositoryFn.mockImplementation(
+      jest.requireActual<{ authorizeGitHubRepository: typeof AuthorizeGitHubRepository }>(
+        '@/lib/bot/github-repository-permission'
+      ).authorizeGitHubRepository
+    );
+
+    await expect(
+      spawnCloudAgentSession(
+        { githubRepo: 'owner/repo', prompt: 'Read the source', mode: 'ask' },
+        'model',
+        slackIntegration,
+        'auth-token',
+        'request-chat-allowed',
+        undefined,
+        { chatPlatform: 'slack', payerUserId: 'user-without-github' }
+      )
+    ).resolves.toEqual({
+      response:
+        'Cloud Agent session started. I will post the final response back in this thread when it completes.',
+      cloudAgentSessionId: 'cloud-session-1',
+      kiloSessionId: 'kilo-session-1',
+    });
+
+    expect(mockResolveGitHubRepositoryForOwner).toHaveBeenCalledTimes(1);
+    expect(mockResolveGitHubRepositoryForOwner).toHaveBeenCalledWith(
+      { type: 'org', id: 'organization-1' },
+      'owner/repo',
+      'agent'
+    );
+    expect(mockPrepareSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        githubRepo: 'owner/repo',
+        githubIntegrationId: 'github-association-1',
+        githubAccessPurpose: 'agent',
+        kilocodeOrganizationId: 'organization-1',
+        mode: 'ask',
+      })
+    );
+  });
+
+  it('rejects an unavailable organization Slack repository without a linked GitHub identity before prepare', async () => {
+    const slackIntegration = {
+      ...organizationIntegration,
+      platform: 'slack',
+    } as PlatformIntegration;
+    mockAuthorizeGitHubRepositoryFn.mockImplementation(
+      jest.requireActual<{ authorizeGitHubRepository: typeof AuthorizeGitHubRepository }>(
+        '@/lib/bot/github-repository-permission'
+      ).authorizeGitHubRepository
+    );
+    mockResolveGitHubRepositoryForOwner.mockResolvedValue(null);
+
+    await expect(
+      spawnCloudAgentSession(
+        { githubRepo: 'other/repo', prompt: 'Read the source', mode: 'ask' },
+        'model',
+        slackIntegration,
+        'auth-token',
+        'request-chat-unavailable',
+        undefined,
+        { chatPlatform: 'slack', payerUserId: 'user-without-github' }
+      )
+    ).resolves.toEqual({
+      response:
+        "Error: That GitHub repository is not uniquely available through this organization's approved GitHub connections.",
+    });
+    expect(mockResolveGitHubRepositoryForOwner).toHaveBeenCalledTimes(1);
+    expect(mockResolveGitHubRepositoryForOwner).toHaveBeenCalledWith(
+      { type: 'org', id: 'organization-1' },
+      'other/repo',
+      'agent'
+    );
+    expect(mockGetGitHubIntegrationById).not.toHaveBeenCalled();
+    expect(mockPrepareSession).not.toHaveBeenCalled();
   });
 
   it('rejects GitHub repositories outside the owner inventory', async () => {
@@ -405,6 +512,143 @@ describe('spawnCloudAgentSession delegation', () => {
         kilocodeOrganizationId: 'organization-1',
       })
     );
+  });
+
+  it('prepares an organization Slack GitLab session without a personal GitLab connection', async () => {
+    mockGetGitLabTokenForUser.mockResolvedValue(undefined);
+
+    await expect(
+      spawnCloudAgentSession(
+        { gitlabProject: 'group/repo', prompt: 'Use the files', mode: 'code' },
+        'model',
+        { ...organizationIntegration, platform: 'slack' },
+        'auth-token',
+        'request-gitlab-no-identity',
+        undefined,
+        { chatPlatform: 'slack', payerUserId: 'user-9' }
+      )
+    ).resolves.toEqual({
+      response:
+        'Cloud Agent session started. I will post the final result back in this thread when it completes.',
+      cloudAgentSessionId: 'cloud-session-1',
+      kiloSessionId: 'kilo-session-1',
+    });
+    expect(mockValidateGitLabRepoAccessForOrganization).toHaveBeenCalledWith(
+      'organization-1',
+      'bot-user-1',
+      'group/repo'
+    );
+    expect(mockGetGitLabTokenForOrganization).toHaveBeenCalledWith('organization-1', 'bot-user-1');
+    expect(mockGetGitLabTokenForUser).not.toHaveBeenCalled();
+    expect(mockGetGitLabInstanceUrlForUser).not.toHaveBeenCalled();
+    expect(mockValidateGitLabRepoAccessForUser).not.toHaveBeenCalled();
+    expect(mockPrepareSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        gitUrl: 'https://gitlab.com/group/repo.git',
+        gitToken: 'gitlab-org-token',
+        platform: 'gitlab',
+        kilocodeOrganizationId: 'organization-1',
+        createdOnPlatform: 'slack',
+      })
+    );
+  });
+
+  it('returns the specific connection reply for an invalid organization GitLab instance URL', async () => {
+    mockGetGitLabInstanceUrlForOrganization.mockResolvedValue('http://gitlab.example.test');
+
+    await expect(
+      spawnCloudAgentSession(
+        { gitlabProject: 'group/repo', prompt: 'Use the files', mode: 'code' },
+        'model',
+        { ...organizationIntegration, platform: 'slack' },
+        'auth-token',
+        'request-gitlab-invalid-organization-instance',
+        undefined,
+        { chatPlatform: 'slack', payerUserId: 'user-9' }
+      )
+    ).resolves.toEqual({
+      response:
+        "Error: The GitLab connection for this integration has an invalid instance URL. Update the integration's GitLab connection in Kilo Code settings.",
+    });
+    expect(mockGetGitLabInstanceUrlForUser).not.toHaveBeenCalled();
+    expect(mockValidateGitLabRepoAccessForOrganization).not.toHaveBeenCalled();
+    expect(mockGetGitLabTokenForOrganization).not.toHaveBeenCalled();
+    expect(mockPrepareSession).not.toHaveBeenCalled();
+  });
+
+  it('rejects an organization Slack GitLab project outside the organization connection before prepare', async () => {
+    mockValidateGitLabRepoAccessForOrganization.mockResolvedValue(false);
+    mockGetGitLabTokenForUser.mockResolvedValue(undefined);
+
+    await expect(
+      spawnCloudAgentSession(
+        { gitlabProject: 'group/repo', prompt: 'Use the files', mode: 'code' },
+        'model',
+        { ...organizationIntegration, platform: 'slack' },
+        'auth-token',
+        'request-gitlab-org-denied',
+        undefined,
+        { chatPlatform: 'slack', payerUserId: 'user-9' }
+      )
+    ).resolves.toEqual({
+      response:
+        "Error: That GitLab project is not available through this account's GitLab integration.",
+    });
+    expect(mockValidateGitLabRepoAccessForOrganization).toHaveBeenCalledWith(
+      'organization-1',
+      'bot-user-1',
+      'group/repo'
+    );
+    expect(mockGetGitLabTokenForOrganization).not.toHaveBeenCalled();
+    expect(mockGetGitLabTokenForUser).not.toHaveBeenCalled();
+    expect(mockBuildGitLabCloneUrl).not.toHaveBeenCalled();
+    expect(mockPrepareSession).not.toHaveBeenCalled();
+  });
+
+  it.each(['provider unavailable', 'transport timeout'])(
+    'returns the retry response without preparing a session when the organization lookup fails: %s',
+    async message => {
+      mockValidateGitLabRepoAccessForOrganization.mockRejectedValueOnce(new Error(message));
+
+      await expect(
+        spawnCloudAgentSession(
+          { gitlabProject: 'group/repo', prompt: 'Use the files', mode: 'code' },
+          'model',
+          organizationIntegration,
+          'auth-token',
+          'request-gitlab-org-lookup-failed'
+        )
+      ).resolves.toEqual({
+        response: 'Error: Could not verify access to that GitLab project. Please try again.',
+      });
+      expect(mockValidateGitLabRepoAccessForOrganization).toHaveBeenCalledWith(
+        'organization-1',
+        'bot-user-1',
+        'group/repo'
+      );
+      expect(mockPrepareSession).not.toHaveBeenCalled();
+      expect(mockGetGitLabTokenForOrganization).not.toHaveBeenCalled();
+    }
+  );
+
+  it('prepares an organization GitLab project for a run with no requesting account', async () => {
+    await expect(
+      spawnCloudAgentSession(
+        { gitlabProject: 'group/repo', prompt: 'Use the files', mode: 'code' },
+        'model',
+        organizationIntegration,
+        'auth-token',
+        'request-gitlab-org-no-requester'
+      )
+    ).resolves.toEqual(expect.objectContaining({ cloudAgentSessionId: 'cloud-session-1' }));
+    expect(mockValidateGitLabRepoAccessForOrganization).toHaveBeenCalledWith(
+      'organization-1',
+      'bot-user-1',
+      'group/repo'
+    );
+    expect(mockGetGitLabTokenForUser).not.toHaveBeenCalled();
+    expect(mockGetGitLabInstanceUrlForUser).not.toHaveBeenCalled();
+    expect(mockPrepareSession).toHaveBeenCalled();
   });
 
   it('prepares no session when the project lookup fails', async () => {
@@ -550,6 +794,184 @@ describe('spawnCloudAgentSession delegation', () => {
 
     expect(mockComputeCloudAgentNextBalanceCheckEligibility).toHaveBeenCalledWith(
       expect.objectContaining({ user: { id: 'owner-1' } })
+    );
+  });
+
+  it('links the message attachments before preparing the session', async () => {
+    await spawnCloudAgentSession(
+      { githubRepo: 'owner/repo', prompt: 'Use the files', mode: 'code' },
+      'model',
+      userIntegration,
+      'auth-token',
+      'request-link',
+      undefined,
+      { chatPlatform: 'slack', attachments, payerUserId: 'user-9' }
+    );
+
+    expect(mockLinkUploadedAttachmentsFn).toHaveBeenCalledWith('user-9', attachments);
+    expect(mockLinkUploadedAttachmentsFn.mock.invocationCallOrder[0]).toBeLessThan(
+      mockPrepareSession.mock.invocationCallOrder[0] ?? Number.POSITIVE_INFINITY
+    );
+    expect(mockReleaseRefusedAttachmentsFn).not.toHaveBeenCalled();
+  });
+
+  it('refuses the session when a linked attachment row is gone', async () => {
+    mockLinkUploadedAttachmentsFn.mockRejectedValueOnce(
+      new Error('Attachment upload expired. Add the file again to send it.')
+    );
+
+    const result = await spawnCloudAgentSession(
+      { githubRepo: 'owner/repo', prompt: 'Use the files', mode: 'code' },
+      'model',
+      userIntegration,
+      'auth-token',
+      'request-link-failed',
+      undefined,
+      { chatPlatform: 'slack', attachments, payerUserId: 'user-9' }
+    );
+
+    expect(result.response).toBe(
+      'Error: Attachment upload expired. Add the file again to send it.'
+    );
+    expect(mockPrepareSession).not.toHaveBeenCalled();
+  });
+
+  it('releases the linked attachments when prepare is rejected for insufficient credits', async () => {
+    const { InsufficientCreditsError } = await import('@/lib/cloud-agent-next/cloud-agent-client');
+    mockPrepareSession.mockRejectedValueOnce(new InsufficientCreditsError());
+
+    const result = await spawnCloudAgentSession(
+      { githubRepo: 'owner/repo', prompt: 'Use the files', mode: 'code' },
+      'model',
+      userIntegration,
+      'auth-token',
+      'request-credits-link',
+      undefined,
+      { chatPlatform: 'slack', attachments, payerUserId: 'user-9' }
+    );
+
+    expect(result.response).toBe(INSUFFICIENT_CREDITS_RESPONSE);
+    expect(mockReleaseRefusedAttachmentsFn).toHaveBeenCalledWith(
+      'user-9',
+      attachments,
+      linkedAttachmentKeys
+    );
+  });
+
+  it.each([
+    [400, true],
+    [408, false],
+    [499, false],
+    [503, false],
+  ] as const)(
+    'returns the linked attachments for a prepare rejection of %s only when it proves a refusal',
+    async (status, releases) => {
+      mockPrepareSession.mockRejectedValueOnce(
+        Object.assign(new Error('prepare failed'), { httpStatus: status })
+      );
+
+      const result = await spawnCloudAgentSession(
+        { githubRepo: 'owner/repo', prompt: 'Use the files', mode: 'code' },
+        'model',
+        userIntegration,
+        'auth-token',
+        `request-prepare-${String(status)}-link`,
+        undefined,
+        { chatPlatform: 'slack', attachments, payerUserId: 'user-9' }
+      );
+
+      expect(result.response).toContain('Error preparing Cloud Agent');
+      expect(mockReleaseRefusedAttachmentsFn).toHaveBeenCalledTimes(releases ? 1 : 0);
+    }
+  );
+
+  it('releases the linked attachments when initiate is rejected for insufficient credits', async () => {
+    const { InsufficientCreditsError } = await import('@/lib/cloud-agent-next/cloud-agent-client');
+    mockInitiateFromPreparedSession.mockRejectedValueOnce(new InsufficientCreditsError());
+
+    const result = await spawnCloudAgentSession(
+      { githubRepo: 'owner/repo', prompt: 'Use the files', mode: 'code' },
+      'model',
+      userIntegration,
+      'auth-token',
+      'request-credits-initiate-link',
+      undefined,
+      { chatPlatform: 'slack', attachments, payerUserId: 'user-9' }
+    );
+
+    expect(result.response).toBe(INSUFFICIENT_CREDITS_RESPONSE);
+    expect(mockReleaseRefusedAttachmentsFn).toHaveBeenCalledWith(
+      'user-9',
+      attachments,
+      linkedAttachmentKeys
+    );
+  });
+
+  it('keeps the linked attachments when an initiate failure does not prove a refusal', async () => {
+    // A transport failure or a 5xx may arrive after the worker accepted the
+    // turn, so the session may still reference these rows.
+    mockInitiateFromPreparedSession.mockRejectedValueOnce(
+      Object.assign(new Error('worker unavailable'), { httpStatus: 503 })
+    );
+
+    const result = await spawnCloudAgentSession(
+      { githubRepo: 'owner/repo', prompt: 'Use the files', mode: 'code' },
+      'model',
+      userIntegration,
+      'auth-token',
+      'request-initiate-5xx-link',
+      undefined,
+      { chatPlatform: 'slack', attachments, payerUserId: 'user-9' }
+    );
+
+    expect(result.response).toContain('Error initiating Cloud Agent');
+    expect(mockReleaseRefusedAttachmentsFn).not.toHaveBeenCalled();
+  });
+
+  it.each([408, 499])(
+    'keeps the linked attachments when the initiate answer %s proves nothing about admission',
+    async status => {
+      // The worker may have accepted the turn and only the answer was lost, so
+      // the session may still reference these rows.
+      mockInitiateFromPreparedSession.mockRejectedValueOnce(
+        Object.assign(new Error('no answer'), { httpStatus: status })
+      );
+
+      const result = await spawnCloudAgentSession(
+        { githubRepo: 'owner/repo', prompt: 'Use the files', mode: 'code' },
+        'model',
+        userIntegration,
+        'auth-token',
+        `request-initiate-${String(status)}-link`,
+        undefined,
+        { chatPlatform: 'slack', attachments, payerUserId: 'user-9' }
+      );
+
+      expect(result.response).toContain('Error initiating Cloud Agent');
+      expect(mockReleaseRefusedAttachmentsFn).not.toHaveBeenCalled();
+    }
+  );
+
+  it('releases the linked attachments when the worker refuses the initiate with a 4xx', async () => {
+    mockInitiateFromPreparedSession.mockRejectedValueOnce(
+      Object.assign(new Error('initiate rejected'), { httpStatus: 400 })
+    );
+
+    const result = await spawnCloudAgentSession(
+      { githubRepo: 'owner/repo', prompt: 'Use the files', mode: 'code' },
+      'model',
+      userIntegration,
+      'auth-token',
+      'request-initiate-4xx-link',
+      undefined,
+      { chatPlatform: 'slack', attachments, payerUserId: 'user-9' }
+    );
+
+    expect(result.response).toContain('Error initiating Cloud Agent');
+    expect(mockReleaseRefusedAttachmentsFn).toHaveBeenCalledWith(
+      'user-9',
+      attachments,
+      linkedAttachmentKeys
     );
   });
 });

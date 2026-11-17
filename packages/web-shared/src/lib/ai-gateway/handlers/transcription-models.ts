@@ -8,7 +8,7 @@ import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-t
 import {
   getEffectiveModelDecision,
   resolveOrganizationMemberModelPolicy,
-} from '@kilocode/web-shared/lib/organizations/effective-model-access.server';
+} from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 
 /**
  * Test using:
@@ -19,6 +19,9 @@ export async function handleTranscriptionModelsRequest(): Promise<
 > {
   try {
     const data = await getOpenRouterTranscriptionModels();
+    // Public catalog read. Every caller receives the public catalog, and a
+    // verified organization member receives it filtered to that member's own
+    // model access; `gateway-admission.ts` covers the inference admission rule.
     const auth = await getUserFromAuth({
       adminOnly: false,
       expectedAudience: KILO_GATEWAY_AUDIENCE,

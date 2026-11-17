@@ -4,6 +4,7 @@ import {
   sandboxAllocationSchema,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import {
+  AdoptWorktreeBaseInput,
   ExecutionResponse,
   GetMessageResultInput,
   GetMessageResultOutput,
@@ -15,6 +16,7 @@ import {
   SendMessageV2Input,
   StartSessionOutput,
   StartSessionInput,
+  SyncWorktreeBranchInput,
   branchNameSchema,
 } from './schemas.js';
 import { parseCanonicalBitbucketCloneUrl } from '../types.js';
@@ -46,6 +48,29 @@ const baseStartInput = {
   },
   repository: { type: 'github' as const, repo: 'acme/repo' },
 };
+
+describe('GetSessionOutput runtime agents', () => {
+  it('preserves picker visibility without removing agents used for delegation', () => {
+    const runtimeAgents = [
+      { slug: 'primary', name: 'Primary', mode: 'primary', hidden: false, disable: false },
+      { slug: 'subagent', name: 'Subagent', mode: 'subagent' },
+      { slug: 'hidden', name: 'Hidden', mode: 'all', hidden: true },
+      { slug: 'disabled', name: 'Disabled', disable: true },
+      { slug: 'legacy', name: 'Legacy' },
+    ];
+
+    const response = GetSessionOutput.parse({
+      sessionId: validSessionId,
+      userId: 'user_test',
+      execution: null,
+      timestamp: 1,
+      version: 1,
+      runtimeAgents,
+    });
+
+    expect(response.runtimeAgents).toEqual(runtimeAgents);
+  });
+});
 
 describe('grouped unified session input contracts', () => {
   it('accepts an optional operation key on start for any client origin', () => {
@@ -89,6 +114,25 @@ describe('grouped unified session input contracts', () => {
         replayed: 'true',
       }).success
     ).toBe(false);
+  });
+
+  it.each([
+    { egressAudit: false },
+    { egressAudit: true },
+    { egressMode: 'unrestricted', egressAudit: false },
+    { egressMode: 'unrestricted', egressAudit: true },
+    { egressMode: 'allowlist', egressAudit: false },
+    { egressMode: 'allowlist', egressAudit: true },
+  ])('preserves audit settings at grouped and legacy boundaries: %j', policy => {
+    expect(StartSessionInput.parse({ ...baseStartInput, runtime: policy }).runtime).toEqual(policy);
+    const legacy = PrepareSessionInput.parse({
+      ...basePromptInput,
+      githubRepo: 'acme/repo',
+      ...policy,
+    });
+    expect(legacy.egressAudit).toBe(policy.egressAudit);
+    expect(legacy.egressMode).toBe('egressMode' in policy ? policy.egressMode : undefined);
+    expect(legacy.egressAllowlist).toBeUndefined();
   });
 
   it.each(
@@ -137,6 +181,8 @@ describe('grouped unified session input contracts', () => {
     { egressMode: 'unrestricted', egressAllowlist: ['example.com'] },
     { egressMode: 'deny-all' },
     { egressMode: null },
+    { egressMode: 'allowlist', egressAudit: null },
+    { egressMode: 'allowlist', egressAudit: 'true' },
   ])('rejects ambiguous or unsupported egress policies: %j', policy => {
     const grouped = StartSessionInput.safeParse({ ...baseStartInput, runtime: policy });
     const legacy = PrepareSessionInput.safeParse({
@@ -775,6 +821,58 @@ describe('sendMessageV2 input compatibility', () => {
     });
   });
 
+  it('accepts optional command mode, model, and variant overrides', () => {
+    const result = SendMessageV2Input.safeParse({
+      cloudAgentSessionId: validSessionId,
+      messageId: validMessageId,
+      payload: {
+        type: 'command',
+        command: 'compact',
+        arguments: '--aggressive',
+        mode: 'code',
+        model: 'claude-sonnet-4-5-20250929',
+        variant: 'thinking',
+      },
+    });
+
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+
+    expect(result.data).toMatchObject({
+      payload: {
+        type: 'command',
+        command: 'compact',
+        arguments: '--aggressive',
+        mode: 'code',
+        model: 'claude-sonnet-4-5-20250929',
+        variant: 'thinking',
+      },
+    });
+  });
+
+  it('accepts custom mode on a command payload', () => {
+    // Whether the session has the appended system prompt `custom` runs is
+    // decided against the session's stored metadata, not by this input schema:
+    // a client resuming a custom-mode session sends the mode it stored.
+    expect(
+      SendMessageV2Input.safeParse({
+        cloudAgentSessionId: validSessionId,
+        payload: { type: 'command', command: 'compact', arguments: '', mode: 'custom' },
+      }).success
+    ).toBe(true);
+  });
+
+  it('accepts a variant key the model catalog may define', () => {
+    for (const variant of ['thinking', 'high-2', 'xhigh_1']) {
+      expect(
+        SendMessageV2Input.safeParse({
+          cloudAgentSessionId: validSessionId,
+          payload: { type: 'prompt', prompt: 'Try again', mode: 'code', model: 'm', variant },
+        }).success
+      ).toBe(true);
+    }
+  });
+
   it('rejects attachment descriptors on nested command payloads', () => {
     for (const descriptor of [{ attachments: validAttachments }]) {
       expect(
@@ -1132,5 +1230,120 @@ describe('legacy V2 output schema keeps executionId compatibility', () => {
     });
 
     expect(result.success).toBe(true);
+  });
+});
+
+describe('stacked workspace inputs', () => {
+  const baseSha = 'a'.repeat(40);
+  const parentWorktreeId = 'worktree_12345678-1234-4123-8123-123456789012';
+
+  it('accepts stacked fields on the flat prepare input', () => {
+    const parsed = PrepareSessionInput.parse({
+      ...basePromptInput,
+      githubRepo: 'acme/repo',
+      baseBranch: 'feat/parent',
+      baseSha,
+      parentWorktreeId,
+    });
+    expect(parsed).toMatchObject({
+      baseBranch: 'feat/parent',
+      baseSha,
+      parentWorktreeId,
+    });
+  });
+
+  it('accepts stacked fields on the grouped start input', () => {
+    const parsed = StartSessionInput.parse({
+      ...baseStartInput,
+      baseBranch: 'feat/parent',
+      baseSha,
+      parentWorktreeId,
+    });
+    expect(parsed).toMatchObject({ baseBranch: 'feat/parent', baseSha, parentWorktreeId });
+  });
+
+  it('rejects baseBranch combined with an upstream branch at either boundary', () => {
+    expect(
+      PrepareSessionInput.safeParse({
+        ...basePromptInput,
+        githubRepo: 'acme/repo',
+        baseBranch: 'feat/parent',
+        upstreamBranch: 'feat/parent',
+      }).success
+    ).toBe(false);
+    expect(
+      StartSessionInput.safeParse({
+        ...baseStartInput,
+        repository: { type: 'github', repo: 'acme/repo', branch: 'feat/parent' },
+        baseBranch: 'feat/parent',
+      }).success
+    ).toBe(false);
+  });
+
+  it('requires baseBranch when baseSha or parentWorktreeId is present', () => {
+    for (const input of [
+      { ...basePromptInput, githubRepo: 'acme/repo', baseSha },
+      { ...basePromptInput, githubRepo: 'acme/repo', parentWorktreeId },
+    ]) {
+      expect(PrepareSessionInput.safeParse(input).success).toBe(false);
+    }
+    expect(StartSessionInput.safeParse({ ...baseStartInput, baseSha }).success).toBe(false);
+    expect(StartSessionInput.safeParse({ ...baseStartInput, parentWorktreeId }).success).toBe(
+      false
+    );
+  });
+
+  it('rejects a malformed commit SHA', () => {
+    expect(
+      PrepareSessionInput.safeParse({
+        ...basePromptInput,
+        githubRepo: 'acme/repo',
+        baseBranch: 'feat/parent',
+        baseSha: 'abc123',
+      }).success
+    ).toBe(false);
+  });
+});
+
+describe('worktree branch operation additions', () => {
+  const baseSha = 'a'.repeat(40);
+
+  it('accepts the current fork point on sync as it already does on restack', () => {
+    expect(
+      SyncWorktreeBranchInput.parse({
+        cloudAgentSessionId: validSessionId,
+        baseBranch: 'main',
+        upstreamSha: baseSha,
+      })
+    ).toEqual({
+      cloudAgentSessionId: validSessionId,
+      baseBranch: 'main',
+      upstreamSha: baseSha,
+    });
+  });
+
+  it('accepts an adoptWorktreeBase request with an exact worktree and commit', () => {
+    expect(
+      AdoptWorktreeBaseInput.parse({
+        cloudAgentSessionId: validSessionId,
+        expectedWorktreeId: 'worktree_12345678-1234-4123-8123-123456789012',
+        baseBranch: 'main',
+        baseSha,
+      })
+    ).toMatchObject({ baseBranch: 'main', baseSha });
+  });
+
+  it('rejects a malformed worktree or commit on adoptWorktreeBase', () => {
+    const valid = {
+      cloudAgentSessionId: validSessionId,
+      expectedWorktreeId: 'worktree_12345678-1234-4123-8123-123456789012',
+      baseBranch: 'main',
+      baseSha,
+    };
+    expect(
+      AdoptWorktreeBaseInput.safeParse({ ...valid, expectedWorktreeId: 'worktree_nope' }).success
+    ).toBe(false);
+    expect(AdoptWorktreeBaseInput.safeParse({ ...valid, baseSha: 'abc' }).success).toBe(false);
+    expect(AdoptWorktreeBaseInput.safeParse({ ...valid, baseBranch: '' }).success).toBe(false);
   });
 });

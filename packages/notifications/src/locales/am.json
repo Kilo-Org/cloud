@@ -9,21 +9,8 @@
       "lowBalance": "ቀሪ ሂሳብዎ ትኩረት ይፈልጋል",
       "spendAlert": "ወጪዎ ትኩረት ይፈልጋል",
       "securityFinding": "የደህንነት ግኝት ትኩረት ይፈልጋል",
+      "securityUpdate": "የደህንነት ፍተሻ ማዘመኛ አለው",
       "activeAgentsGlanceable": "ንቁ ወኪሎች ማዘመኛ አላቸው"
-    }
-  },
-  "cloudAgentSession": {
-    "completed": {
-      "title": "{{sessionTitle}}",
-      "body": "ተግባር ተጠናቋል"
-    },
-    "failed": {
-      "title": "{{sessionTitle}}",
-      "body": "አልተሳካም፦ {{detail}}"
-    },
-    "interrupted": {
-      "title": "{{sessionTitle}}",
-      "body": "ተቋርጧል፦ {{detail}}"
     }
   },
   "agentSession": {
@@ -47,21 +34,21 @@
       "title": "የወጪ ማንቂያ",
       "body": "የ{{scopeName}} ወጪ ${{amountUsd}} አልፏል"
     },
-    "securityFindingNew": {
-      "title": "አዲስ የደህንነት ግኝት ({{severity}})",
+    "securityFinding": {
       "body": "{{findingTitle}} በ{{repoFullName}}"
+    },
+    "securityFindingNew": {
+      "title": "አዲስ የደህንነት ግኝት ({{severity}})"
     },
     "securityFindingSlaWarning": {
-      "title": "የSLA ማስጠንቀቂያ",
-      "body": "{{findingTitle}} በ{{repoFullName}}"
+      "title": "የSLA ማስጠንቀቂያ"
     },
     "securityFindingSlaBreach": {
-      "title": "የSLA ጥሰት",
-      "body": "{{findingTitle}} በ{{repoFullName}}"
+      "title": "የSLA ጥሰት"
     },
     "securityLifecycle": {
       "title": "Kilo",
-      "body": "የደህንነት ግኝት ትኩረት ይፈልጋል"
+      "body": "የደህንነት ፍተሻ ማዘመኛ አለው"
     }
   },
   "instanceLifecycle": {

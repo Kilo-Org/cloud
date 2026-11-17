@@ -9,21 +9,8 @@
       "lowBalance": "ଆପଣଙ୍କ ବ୍ୟାଲାନ୍ସର ଧ୍ୟାନ ଦରକାର",
       "spendAlert": "ଆପଣଙ୍କ ଖର୍ଚ୍ଚର ଧ୍ୟାନ ଦରକାର",
       "securityFinding": "ଏକ ସୁରକ୍ଷା ନିଷ୍କର୍ଷର ଧ୍ୟାନ ଦରକାର",
+      "securityUpdate": "ଏକ ସୁରକ୍ଷା ଯାଞ୍ଚରେ ଅପଡେଟ୍ ଅଛି",
       "activeAgentsGlanceable": "ସକ୍ରିୟ ଏଜେଣ୍ଟଗୁଡ଼ିକରେ ଅପଡେଟ୍ ଅଛି"
-    }
-  },
-  "cloudAgentSession": {
-    "completed": {
-      "title": "{{sessionTitle}}",
-      "body": "କାର୍ଯ୍ୟ ସମାପ୍ତ"
-    },
-    "failed": {
-      "title": "{{sessionTitle}}",
-      "body": "ବିଫଳ: {{detail}}"
-    },
-    "interrupted": {
-      "title": "{{sessionTitle}}",
-      "body": "ବ୍ୟାହତ: {{detail}}"
     }
   },
   "agentSession": {
@@ -47,21 +34,21 @@
       "title": "ଖର୍ଚ୍ଚ ସତର୍କ",
       "body": "{{scopeName}} ର ଖର୍ଚ୍ଚ ${{amountUsd}} ଅତିକ୍ରମ କଲା"
     },
-    "securityFindingNew": {
-      "title": "ନୂତନ ସୁରକ୍ଷା ନିଷ୍କର୍ଷ ({{severity}})",
+    "securityFinding": {
       "body": "{{findingTitle}} {{repoFullName}} ରେ"
+    },
+    "securityFindingNew": {
+      "title": "ନୂତନ ସୁରକ୍ଷା ନିଷ୍କର୍ଷ ({{severity}})"
     },
     "securityFindingSlaWarning": {
-      "title": "SLA ସତର୍କ",
-      "body": "{{findingTitle}} {{repoFullName}} ରେ"
+      "title": "SLA ସତର୍କ"
     },
     "securityFindingSlaBreach": {
-      "title": "SLA ଉଲ୍ଲଂଘନ",
-      "body": "{{findingTitle}} {{repoFullName}} ରେ"
+      "title": "SLA ଉଲ୍ଲଂଘନ"
     },
     "securityLifecycle": {
       "title": "Kilo",
-      "body": "ଏକ ସୁରକ୍ଷା ନିଷ୍କର୍ଷର ଧ୍ୟାନ ଦରକାର"
+      "body": "ଏକ ସୁରକ୍ଷା ଯାଞ୍ଚରେ ଅପଡେଟ୍ ଅଛି"
     }
   },
   "instanceLifecycle": {

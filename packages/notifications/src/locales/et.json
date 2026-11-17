@@ -3,27 +3,14 @@
     "title": "Kilo",
     "body": {
       "cloudAgentSession": "Sinu agendi seansil on uuendus",
-      "chatMessage": "Teil on uus sõnum",
+      "chatMessage": "Sul on uus sõnum",
       "instanceLifecycle": "Sinu eksemplaril on uuendus",
       "scheduledAction": "Planeeritud toimingul on uuendus",
       "lowBalance": "Sinu saldo vajab tähelepanu",
       "spendAlert": "Sinu kulutused vajavad tähelepanu",
       "securityFinding": "Turbetuvastus vajab tähelepanu",
+      "securityUpdate": "Turvakontrollil on uuendus",
       "activeAgentsGlanceable": "Aktiivsetel agentidel on uuendus"
-    }
-  },
-  "cloudAgentSession": {
-    "completed": {
-      "title": "{{sessionTitle}}",
-      "body": "Ülesanne lõpetatud"
-    },
-    "failed": {
-      "title": "{{sessionTitle}}",
-      "body": "Ebaõnnestus: {{detail}}"
-    },
-    "interrupted": {
-      "title": "{{sessionTitle}}",
-      "body": "Katkestatud: {{detail}}"
     }
   },
   "agentSession": {
@@ -47,21 +34,21 @@
       "title": "Kulutuste hoiatus",
       "body": "{{scopeName}} kulutused ületasid ${{amountUsd}}"
     },
+    "securityFinding": {
+      "body": "{{findingTitle}} hoidlas {{repoFullName}}"
+    },
     "securityFindingNew": {
-      "title": "Uus turbetuvastus ({{severity}})",
-      "body": "{{findingTitle}} saidis {{repoFullName}}"
+      "title": "Uus turbetuvastus ({{severity}})"
     },
     "securityFindingSlaWarning": {
-      "title": "SLA hoiatus",
-      "body": "{{findingTitle}} saidis {{repoFullName}}"
+      "title": "SLA hoiatus"
     },
     "securityFindingSlaBreach": {
-      "title": "SLA rikkumine",
-      "body": "{{findingTitle}} saidis {{repoFullName}}"
+      "title": "SLA rikkumine"
     },
     "securityLifecycle": {
       "title": "Kilo",
-      "body": "Turbetuvastus vajab tähelepanu"
+      "body": "Turvakontrollil on uuendus"
     }
   },
   "instanceLifecycle": {

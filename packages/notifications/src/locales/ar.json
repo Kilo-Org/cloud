@@ -9,21 +9,8 @@
       "lowBalance": "رصيدك يحتاج إلى انتباه",
       "spendAlert": "إنفاقك يحتاج إلى انتباه",
       "securityFinding": "نتيجة أمان تحتاج إلى انتباه",
+      "securityUpdate": "فحص أمان به تحديث",
       "activeAgentsGlanceable": "الوكلاء النشطون لديهم تحديث"
-    }
-  },
-  "cloudAgentSession": {
-    "completed": {
-      "title": "{{sessionTitle}}",
-      "body": "اكتملت المهمة"
-    },
-    "failed": {
-      "title": "{{sessionTitle}}",
-      "body": "فشل: {{detail}}"
-    },
-    "interrupted": {
-      "title": "{{sessionTitle}}",
-      "body": "تمت المقاطعة: {{detail}}"
     }
   },
   "agentSession": {
@@ -47,21 +34,21 @@
       "title": "تنبيه الإنفاق",
       "body": "تجاوز إنفاق {{scopeName}} ${{amountUsd}}"
     },
-    "securityFindingNew": {
-      "title": "نتيجة أمان جديدة ({{severity}})",
+    "securityFinding": {
       "body": "{{findingTitle}} في {{repoFullName}}"
+    },
+    "securityFindingNew": {
+      "title": "نتيجة أمان جديدة ({{severity}})"
     },
     "securityFindingSlaWarning": {
-      "title": "تحذير SLA",
-      "body": "{{findingTitle}} في {{repoFullName}}"
+      "title": "تحذير SLA"
     },
     "securityFindingSlaBreach": {
-      "title": "خرق SLA",
-      "body": "{{findingTitle}} في {{repoFullName}}"
+      "title": "خرق SLA"
     },
     "securityLifecycle": {
       "title": "Kilo",
-      "body": "نتيجة أمان تحتاج إلى انتباه"
+      "body": "فحص أمان به تحديث"
     }
   },
   "instanceLifecycle": {

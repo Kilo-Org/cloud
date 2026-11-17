@@ -8,6 +8,7 @@ import type {
   VertexCredentials,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import type Anthropic from '@anthropic-ai/sdk';
+import type { OrganizationDataRegion } from '@kilocode/db/schema-types';
 
 // Base types for OpenRouter API that don't depend on other lib files
 // This breaks circular dependencies with mistral.ts, minimax.ts, etc.
@@ -29,10 +30,6 @@ export type OpenRouterProviderConfig = {
   max_price?: { prompt?: number; completion?: number; request?: number; image?: number };
 };
 
-export function isOpenRouterProviderConfig(value: unknown): value is OpenRouterProviderConfig {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
 export type VercelInferenceProviderConfig =
   | { apiKey: string; baseURL?: string }
   | AzureCredentials
@@ -45,6 +42,8 @@ export type VercelProviderConfig = {
     // https://vercel.com/docs/ai-gateway/models-and-providers/session-affinity
     sessionId?: string;
     sessionAffinity?: boolean;
+    // https://vercel.com/docs/ai-gateway/security-and-compliance/regional-inference
+    inferenceRegion?: { scope: 'zone'; geoRegion: OrganizationDataRegion } | { scope: 'global' };
   };
   anthropic?: AnthropicProviderOptions;
 };
@@ -82,7 +81,7 @@ export type SharedGatewayRequestProperties = {
   provider?: OpenRouterProviderConfig;
   providerOptions?: VercelProviderConfig;
 
-  // OpenRouter specific field we do not support
+  // Forwarded as providerOptions.gateway.models on the Vercel path
   // https://openrouter.ai/docs/api/api-reference/chat/send-chat-completion-request#request.body.models
   models?: string[];
 
@@ -102,10 +101,18 @@ export type SharedGatewayRequestProperties = {
 export type GatewayResponsesRequest = SharedGatewayRequestProperties &
   OpenAI.Responses.ResponseCreateParams;
 
+// https://platform.claude.com/docs/en/build-with-claude/preserved-thinking
+export type ThinkingBlockBinding = {
+  prefix_mismatch_behavior?: 'error' | 'drop_block';
+  /** Deprecated alias of `prefix_mismatch_behavior`; sending both is rejected. */
+  mismatch_behavior?: 'error' | 'drop_block';
+};
+
 export type GatewayMessagesRequest = SharedGatewayRequestProperties &
   Anthropic.MessageCreateParams & {
     user?: string;
     session_id?: string;
+    thinking?: Anthropic.ThinkingConfigParam & { block_binding?: ThinkingBlockBinding };
   };
 
 /**

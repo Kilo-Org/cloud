@@ -1,14 +1,24 @@
-import { createElement } from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { type Href } from 'expo-router';
+/* eslint-disable max-lines -- one mounted harness pins the mode badge, draft restore, save ownership, row layout, manage slot, and delete confirmation */
+import { createElement, type ReactNode } from 'react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
+import { resetFormDraftsForTests } from '@/lib/form-draft';
+import { isolateBidiText } from '@/lib/bidi';
 import { ProfileAgentsScreen } from '@/components/profiles/profile-agents-screen';
 import { type AgentSource } from '@/components/profiles/profile-agents-model';
+import { act, type ReactTestInstance } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
 
+/** The default destination the Profile tab's routes pass: their own Profiles list. */
+const PROFILES_LIST_HREF = '/(app)/(tabs)/(3_profile)/profiles' as Href;
+
 const h = vi.hoisted(() => ({
+  confirm: vi.fn(),
+  permission: 'allowed' as 'resolving' | 'allowed' | 'read-only',
   query: {
-    data: undefined as { id: string; agents: AgentSource[] } | undefined,
+    data: undefined as AgentSource[] | undefined,
     isError: false,
     isPending: false,
     isRefetching: false,
@@ -22,11 +32,12 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('@/lib/hooks/use-agent-profiles', () => ({
-  useAgentProfile: () => h.query,
+  useAgentProfileAgents: () => h.query,
+  useAgentProfileOverview: () => ({ data: { name: 'Team profile' } }),
   useAgentProfileSectionMutations: () => h.mutations,
 }));
 vi.mock('@/lib/hooks/use-can-manage-profiles', () => ({
-  useCanManageOrganizationProfiles: () => true,
+  useOrganizationProfilePermission: () => h.permission,
 }));
 vi.mock('sonner-native', () => ({ toast: { error: vi.fn() } }));
 vi.mock('react-native', () => ({
@@ -40,10 +51,14 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));
 vi.mock('@/components/tab-screen', () => ({ TabScreenScrollView: 'ScrollView' }));
 vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
-vi.mock('@/components/empty-state', () => ({ EmptyState: 'EmptyState' }));
+vi.mock('@/components/empty-state', () => ({
+  // The real state renders its action inside its body, so the slot that stands in
+  // for the add action belongs to the tree; the stub keeps only that slot.
+  EmptyState: (props: { action?: ReactNode }) => props.action,
+}));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/dialog', () => ({
-  useConfirmDialog: () => ({ confirm: vi.fn(), dialog: null }),
+  useConfirmDialog: () => ({ confirm: h.confirm, dialog: null }),
 }));
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
@@ -58,16 +73,31 @@ function agent(id: string, mode: AgentSource['config']['mode']): AgentSource {
   return { id, slug: id, name: id, config: mode === undefined ? {} : { mode } };
 }
 
+/** How many form sheets the screen currently renders. */
+function sheetCount(root: ReactTestInstance): number {
+  return root.findAll(node => String(node.type) === 'AgentFormSheet').length;
+}
+
+/** Press the row control whose accessibility label starts with `prefix`. */
+function pressRow(root: ReactTestInstance, prefix: string): void {
+  const control = root.findAll(
+    node =>
+      String(node.type) === 'Pressable' &&
+      typeof node.props.onPress === 'function' &&
+      String(node.props.accessibilityLabel).startsWith(prefix)
+  )[0];
+  // The test renderer exposes host props untyped; the screen passes this handler.
+  const onPress = control?.props.onPress as (() => void) | undefined;
+  act(() => {
+    onPress?.();
+  });
+}
+
 describe('ProfileAgentsScreen mode badge', () => {
   it('renders the localized short label for every visibility mode', async () => {
     await i18n.changeLanguage('hi');
-    h.query.data = {
-      id: 'profile-1',
-      agents: [agent('alpha', 'primary'), agent('beta', 'subagent'), agent('gamma', 'all')],
-    };
-    const { renderer, unmount } = await renderWithProviders(
-      createElement(ProfileAgentsScreen, { profileId: 'profile-1' })
-    );
+    h.query.data = [agent('alpha', 'primary'), agent('beta', 'subagent'), agent('gamma', 'all')];
+    const { renderer, unmount } = await mountScreen();
 
     const labels = renderer.root
       .findAll(node => String(node.type) === 'Text')
@@ -88,10 +118,8 @@ describe('ProfileAgentsScreen mode badge', () => {
 
   it('falls back to the primary mode label when the config carries none', async () => {
     await i18n.changeLanguage('hi');
-    h.query.data = { id: 'profile-1', agents: [agent('alpha', undefined)] };
-    const { renderer, unmount } = await renderWithProviders(
-      createElement(ProfileAgentsScreen, { profileId: 'profile-1' })
-    );
+    h.query.data = [agent('alpha', undefined)];
+    const { renderer, unmount } = await mountScreen();
 
     const labels = renderer.root
       .findAll(node => String(node.type) === 'Text')
@@ -102,5 +130,347 @@ describe('ProfileAgentsScreen mode badge', () => {
 
     unmount();
     await i18n.changeLanguage('en');
+  });
+
+  it('announces the agent identity before its controls', async () => {
+    h.query.data = [agent('alpha', 'primary')];
+    const { renderer, unmount } = await mountScreen();
+
+    const identity = renderer.root.findAll(
+      node => String(node.type) === 'View' && node.props.accessibilityRole === 'text'
+    )[0];
+
+    expect(identity?.props.accessibilityLabel).toBe('alpha, Primary only');
+    expect(identity?.props.accessible).toBe(true);
+
+    unmount();
+  });
+
+  it('drops the row presses of the burst that closed the sheet', async () => {
+    h.query.data = [agent('alpha', 'primary')];
+    const { renderer, unmount } = await mountScreen();
+
+    pressRow(renderer.root, 'Edit');
+    const sheet = renderer.root.find(node => String(node.type) === 'AgentFormSheet');
+    // The test renderer exposes host props untyped; the screen passes this handler.
+    const closeSheet = sheet.props.onClose as () => void;
+    act(() => {
+      closeSheet();
+    });
+
+    pressRow(renderer.root, 'Delete');
+    pressRow(renderer.root, 'Edit');
+
+    expect(sheetCount(renderer.root)).toBe(0);
+    expect(h.confirm).not.toHaveBeenCalled();
+
+    unmount();
+  });
+});
+
+type PressableProps = { onPress: () => void; onClose?: () => void };
+
+/** Fire one handler a host stub carries; the stubs keep props untyped. */
+function press(node: { props: unknown }): void {
+  const props = node.props as PressableProps;
+  act(() => {
+    props.onPress();
+  });
+}
+
+function pressClose(sheet: { props: unknown }): void {
+  const props = sheet.props as PressableProps;
+  const onClose = props.onClose;
+  if (typeof onClose !== 'function') {
+    throw new TypeError('the sheet rendered no onClose');
+  }
+  act(() => {
+    onClose();
+  });
+}
+
+describe('ProfileAgentsScreen form draft', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetFormDraftsForTests();
+  });
+
+  it('reopens the add sheet after a remount', async () => {
+    h.query.data = [agent('alpha', 'primary')];
+    const first = await mountScreen();
+    const addButton = first.renderer.root.findAll(node => String(node.type) === 'Button')[0];
+    if (!addButton) {
+      throw new Error('the add button was not rendered');
+    }
+    press(addButton);
+    expect(
+      first.renderer.root.findAll(node => String(node.type) === 'AgentFormSheet')
+    ).toHaveLength(1);
+    first.unmount();
+
+    const second = await mountScreen();
+    expect(
+      second.renderer.root.findAll(node => String(node.type) === 'AgentFormSheet')
+    ).toHaveLength(1);
+    second.unmount();
+  });
+
+  it('keeps the add sheet closed after the form was cancelled', async () => {
+    h.query.data = [agent('alpha', 'primary')];
+    const first = await mountScreen();
+    const addButton = first.renderer.root.findAll(node => String(node.type) === 'Button')[0];
+    if (!addButton) {
+      throw new Error('the add button was not rendered');
+    }
+    press(addButton);
+    const sheet = first.renderer.root.findAll(node => String(node.type) === 'AgentFormSheet')[0];
+    if (!sheet) {
+      throw new Error('the sheet was not rendered');
+    }
+    pressClose(sheet);
+    first.unmount();
+
+    const second = await mountScreen();
+    expect(
+      second.renderer.root.findAll(node => String(node.type) === 'AgentFormSheet')
+    ).toHaveLength(0);
+    second.unmount();
+  });
+});
+
+type MountedRenderer = Awaited<ReturnType<typeof renderWithProviders>>['renderer'];
+
+/** The nodes of one host type; the stubs keep their props untyped. */
+function nodesOfType(renderer: MountedRenderer, type: string) {
+  return renderer.root.findAll(node => String(node.type) === type);
+}
+
+/** Mount the agents screen against this test's query and permission state. */
+function mountScreen() {
+  return renderWithProviders(
+    createElement(ProfileAgentsScreen, { profileId: 'profile-1', backFallback: PROFILES_LIST_HREF })
+  );
+}
+
+/** The open sheet, which the screen wires to its own save pipeline. */
+function openSheet(renderer: MountedRenderer) {
+  const sheet = nodesOfType(renderer, 'AgentFormSheet')[0];
+  if (!sheet) {
+    throw new Error('the sheet was not rendered');
+  }
+  return sheet;
+}
+
+function pressAdd(renderer: MountedRenderer): void {
+  const button = nodesOfType(renderer, 'Button')[0];
+  if (!button) {
+    throw new Error('the add button was not rendered');
+  }
+  act(() => {
+    (button.props as { onPress: () => void }).onPress();
+  });
+}
+
+describe('ProfileAgentsScreen save ownership', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetFormDraftsForTests();
+    h.query.data = [agent('alpha', 'primary')];
+    h.query.isPending = false;
+  });
+
+  it('leaves the form opened after a refused save alone when that save settles', async () => {
+    const pendingSave = Promise.withResolvers<unknown>();
+    h.mutations.createAgent.mutateAsync.mockImplementation(() => pendingSave.promise);
+
+    const { renderer, unmount } = await mountScreen();
+    pressAdd(renderer);
+    const first = openSheet(renderer);
+    act(() => {
+      (first.props.onSave as (payload: unknown) => void)({
+        slug: 'first-agent',
+        name: 'First agent',
+        config: {},
+      });
+    });
+    expect(h.mutations.createAgent.mutateAsync).toHaveBeenCalledTimes(1);
+
+    // Dismiss that attempt and open a different form: the refusal of the first
+    // save belongs to the first form and must not appear under the second.
+    act(() => {
+      (first.props.onClose as () => void)();
+    });
+    pressAdd(renderer);
+    const second = openSheet(renderer);
+
+    await act(async () => {
+      pendingSave.reject({ data: { code: 'CONFLICT' } });
+      await Promise.resolve();
+    });
+
+    expect(second.props.slugConflictFromServer).toBe(false);
+    expect(nodesOfType(renderer, 'AgentFormSheet')).toHaveLength(1);
+    unmount();
+  });
+});
+
+describe('ProfileAgentsScreen agent row layout', () => {
+  it('keeps the mode label off the name row', async () => {
+    h.query.data = [agent('Alpha', 'subagent')];
+    const { renderer, unmount } = await mountScreen();
+
+    const texts = renderer.root.findAll(node => String(node.type) === 'Text');
+    const nameText = texts.find(node => node.props.children === 'Alpha');
+    const label = texts.find(node => String(node.props.className ?? '').includes('uppercase'));
+
+    // A label beside the name takes the width a short name needs, so the row
+    // ellipsizes "Alpha" on a compact card. The label belongs to the column,
+    // where it sits at the same gap as the model and the description.
+    expect(label?.parent).not.toBe(nameText?.parent);
+    expect(label?.parent).toBe(nameText?.parent?.parent);
+
+    unmount();
+  });
+});
+
+/** The visible strings of one mounted tree, in render order. */
+function screenTexts(renderer: MountedRenderer): unknown[] {
+  return nodesOfType(renderer, 'Text').map(node => node.props.children);
+}
+
+describe('ProfileAgentsScreen manage slot', () => {
+  beforeEach(() => {
+    resetFormDraftsForTests();
+  });
+
+  it('empty list: a member reads who may change the profile instead of an add action', async () => {
+    h.permission = 'read-only';
+    h.query.data = [];
+    const { renderer, unmount } = await mountScreen();
+
+    expect(screenTexts(renderer)).toContain(i18n.t('profiles.organizationRoleRequired'));
+    expect(nodesOfType(renderer, 'Button')).toHaveLength(0);
+
+    unmount();
+  });
+
+  it('populated list: a member gets the sentence and no add action or row control', async () => {
+    h.permission = 'read-only';
+    h.query.data = [agent('alpha', 'primary')];
+    const { renderer, unmount } = await mountScreen();
+
+    expect(screenTexts(renderer)).toContain(i18n.t('profiles.organizationRoleRequired'));
+    expect(nodesOfType(renderer, 'Button')).toHaveLength(0);
+    expect(nodesOfType(renderer, 'Pressable')).toHaveLength(0);
+
+    unmount();
+  });
+
+  it('an unresolved role shows neither the action nor the sentence', async () => {
+    h.permission = 'resolving';
+    h.query.data = [];
+    const { renderer, unmount } = await mountScreen();
+
+    expect(screenTexts(renderer)).not.toContain(i18n.t('profiles.organizationRoleRequired'));
+    expect(nodesOfType(renderer, 'Button')).toHaveLength(0);
+
+    unmount();
+  });
+});
+
+/** The agent name the fixture row holds; the dialog must isolate exactly this run. */
+const AGENT_NAME = 'alpha';
+
+/** The confirm sheet's request, as the screen hands it to `useConfirmDialog`. */
+type ConfirmRequest = {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  onConfirm: () => void;
+};
+
+/** Read the request the screen raised, without answering it. */
+function deleteRequest(): ConfirmRequest {
+  const request = h.confirm.mock.calls[0]?.[0] as ConfirmRequest | undefined;
+  if (!request) {
+    throw new Error('the screen asked for no confirmation');
+  }
+  return request;
+}
+
+describe('ProfileAgentsScreen delete confirmation', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetFormDraftsForTests();
+    h.permission = 'allowed';
+    h.query.data = [agent(AGENT_NAME, 'primary')];
+    h.query.isError = false;
+    h.query.isPending = false;
+    h.query.isRefetching = false;
+    for (const mutation of Object.values(h.mutations)) {
+      Object.assign(mutation, { isPending: false });
+    }
+  });
+
+  // The dialog used to read "Delete" as both its title and its confirm label,
+  // with the bare name as the message, so the reader was never told what
+  // removing the agent would do.
+  it('asks for consent with the agent name in the title and states the consequence', async () => {
+    const { renderer, unmount } = await mountScreen();
+
+    pressRow(renderer.root, 'Delete');
+    const request = deleteRequest();
+
+    expect(h.confirm).toHaveBeenCalledTimes(1);
+    expect(request).toMatchObject({
+      title: i18n.t('profiles.agents.deleteTitle', { name: isolateBidiText(AGENT_NAME) }),
+      message: i18n.t('profiles.agents.deleteMessage'),
+      confirmLabel: i18n.t('profiles.agents.deleteConfirm'),
+    });
+    expect(request.confirmLabel).not.toBe(i18n.t('common.delete'));
+    expect(request.title).not.toBe(request.message);
+    expect(request.title).not.toBe(AGENT_NAME);
+    expect(request.message).not.toBe(AGENT_NAME);
+
+    unmount();
+  });
+
+  // An agent name is user prose, so its own first strong character picks the
+  // direction: one first-strong isolate pair, no more.
+  it('keeps the agent name in exactly one first-strong isolate pair', async () => {
+    const { renderer, unmount } = await mountScreen();
+
+    pressRow(renderer.root, 'Delete');
+    const { title } = deleteRequest();
+
+    expect(title).toContain(`\u2068${AGENT_NAME}\u2069`);
+    expect(title.split('\u2068')).toHaveLength(2);
+    expect(title.split('\u2069')).toHaveLength(2);
+    expect(title).not.toContain('\u2066');
+
+    unmount();
+  });
+
+  it('deletes nothing until the reader confirms, then deletes that agent', async () => {
+    h.mutations.deleteAgent.mutateAsync.mockResolvedValue({ success: true });
+    const { renderer, unmount } = await mountScreen();
+
+    pressRow(renderer.root, 'Delete');
+    const request = deleteRequest();
+
+    expect(h.mutations.deleteAgent.mutateAsync).not.toHaveBeenCalled();
+
+    await act(async () => {
+      request.onConfirm();
+      await Promise.resolve();
+    });
+
+    expect(h.mutations.deleteAgent.mutateAsync).toHaveBeenCalledTimes(1);
+    expect(h.mutations.deleteAgent.mutateAsync.mock.calls[0]?.[0]).toEqual({
+      profileId: 'profile-1',
+      agentId: AGENT_NAME,
+    });
+
+    unmount();
   });
 });

@@ -1,5 +1,5 @@
 /* eslint-disable max-lines -- one mounted harness: the paged list, its states, the chip filter, the row tap and the push banner share one fake tRPC surface */
-import { createElement, type ReactElement } from 'react';
+import { createElement, type ReactElement, useState } from 'react';
 import { onlineManager } from '@tanstack/react-query';
 import { act, type ReactTestInstance } from '@/test/renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -27,6 +27,7 @@ type PreferencesFixture = { capabilities: Record<string, { available: boolean }>
 type GateFixture = {
   loading: boolean;
   settled: boolean;
+  answered: boolean;
   permissionGranted: boolean;
   pushEnabled: boolean;
 };
@@ -36,6 +37,7 @@ const state = vi.hoisted(() => {
   const gate: GateFixture = {
     loading: false,
     settled: true,
+    answered: true,
     permissionGranted: true,
     pushEnabled: true,
   };
@@ -53,6 +55,8 @@ const state = vi.hoisted(() => {
     pageSize: undefined as number | undefined,
     /** A failure for a non-first page only. */
     pageError: undefined as Error | undefined,
+    /** Cursors requested after page one; an unbounded read-on would grow this. */
+    pageRequests: 0,
     /** The rendered list's paging hook, so a test can drive a next page. */
     listProps: undefined as { onEndReached?: () => void; onRefresh?: () => void } | undefined,
   };
@@ -89,6 +93,7 @@ vi.mock('@shopify/flash-list', () => ({
 }));
 
 vi.mock('react-native', () => ({
+  Platform: { OS: 'ios' },
   View: 'View',
   Pressable: 'Pressable',
   ScrollView: 'ScrollView',
@@ -106,7 +111,7 @@ vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/tab-screen', () => ({ useTabBarBottomPadding: () => 24 }));
 vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => ({ token: 'jwt' }) }));
-vi.mock('@/lib/hooks/use-now-ticker', () => ({ useNowTicker: () => NOW }));
+vi.mock('@/lib/hooks/use-now-ticker', () => ({ useRelativeTimeNow: () => NOW }));
 vi.mock('@/lib/hooks/use-notification-master-gate', () => ({
   useNotificationMasterGate: () => state.gate,
 }));
@@ -137,6 +142,9 @@ vi.mock('@/lib/trpc', () => ({
             queryKey: [HISTORY_PATH, { input, type: 'infinite' }],
             initialPageParam: undefined,
             queryFn: ({ pageParam }: { pageParam: string | undefined }) => {
+              if (pageParam !== undefined) {
+                state.pageRequests += 1;
+              }
               if (pageParam !== undefined && state.pageError) {
                 throw state.pageError;
               }
@@ -249,11 +257,18 @@ beforeEach(() => {
   state.historyError = undefined;
   state.preferencesError = undefined;
   state.preferences = { capabilities: {} };
-  state.gate = { loading: false, settled: true, permissionGranted: true, pushEnabled: true };
+  state.gate = {
+    loading: false,
+    settled: true,
+    answered: true,
+    permissionGranted: true,
+    pushEnabled: true,
+  };
   state.historyInputs = [];
   state.historyOptions = [];
   state.pageSize = undefined;
   state.pageError = undefined;
+  state.pageRequests = 0;
   state.listProps = undefined;
   vi.clearAllMocks();
 });
@@ -278,15 +293,15 @@ describe('NotificationHistoryScreen', () => {
   });
 
   it('filters the list by the tapped chip', async () => {
-    state.rows = [row(), row({ id: 'row-2', category: 'chatMessages', pushType: 'chat.message' })];
+    state.rows = [row(), row({ id: 'row-2', category: 'sessionStatus' })];
     await mount();
     expect(byType('Cell')).toHaveLength(2);
 
-    const chatChip = withText(byType('Button'), 'Chat messages');
-    press(chatChip);
+    const sessionChip = withText(byType('Button'), 'Session status');
+    press(sessionChip);
 
     await waitFor(() => byType('Cell').length === 1);
-    expect(state.historyInputs.at(-1)).toMatchObject({ category: 'chatMessages' });
+    expect(state.historyInputs.at(-1)).toMatchObject({ category: 'sessionStatus' });
   });
 
   it('opens a row through the pending deep link slot, not the router', async () => {
@@ -316,6 +331,37 @@ describe('NotificationHistoryScreen', () => {
     expect(byType('Cell')).toHaveLength(1);
   });
 
+  it('hides a stored row of a retired kind and keeps the rows it still routes', async () => {
+    state.rows = [
+      row({
+        id: 'retired',
+        pushType: 'chat.message',
+        payload: { type: 'chat.message', conversationId: 'c1' },
+      }),
+      row({ id: 'kept' }),
+    ];
+    await mount();
+
+    expect(byType('Cell')).toHaveLength(1);
+    expect(byType('Pressable')).toHaveLength(1);
+  });
+
+  it('reads past a page of retired rows instead of reporting an empty account', async () => {
+    state.rows = [
+      row({
+        id: 'retired',
+        pushType: 'chat.message',
+        payload: { type: 'chat.message', conversationId: 'c1' },
+      }),
+      row({ id: 'kept' }),
+    ];
+    state.pageSize = 1;
+    await mount();
+
+    await waitFor(() => byType('Cell').length === 1);
+    expect(byType('EmptyState')).toHaveLength(0);
+  });
+
   it('states the retention window when the account has no rows', async () => {
     await mount();
 
@@ -336,7 +382,13 @@ describe('NotificationHistoryScreen', () => {
   });
 
   it('shows the settings banner while the push gate is closed and still loads the list', async () => {
-    state.gate = { loading: false, settled: true, permissionGranted: false, pushEnabled: false };
+    state.gate = {
+      loading: false,
+      settled: true,
+      answered: true,
+      permissionGranted: false,
+      pushEnabled: false,
+    };
     state.rows = [row()];
     await mount();
 
@@ -348,6 +400,82 @@ describe('NotificationHistoryScreen', () => {
     expect(mocks.push).toHaveBeenCalledWith('/(app)/notifications');
   });
 
+  it('mounts the banner, the chips and the rows in one pass instead of pushing them later', async () => {
+    // The push banner sits above the filters and the list. A banner that
+    // mounted after either of them had settled would move them by its height,
+    // so nothing under it renders while its gate is still answering.
+    state.gate = {
+      loading: true,
+      settled: false,
+      answered: false,
+      permissionGranted: false,
+      pushEnabled: false,
+    };
+    state.rows = [row()];
+    let settle: (() => void) | undefined = undefined;
+    function Harness() {
+      const [, rerender] = useState(0);
+      settle = () => {
+        rerender(version => version + 1);
+      };
+      return <NotificationHistoryScreen />;
+    }
+    view = await renderWithProviders(<Harness />);
+    // Both reads under the banner answer first; only the gate is still out.
+    await waitFor(() => {
+      const history = view?.queryClient.getQueryCache().findAll({ queryKey: [HISTORY_PATH] }) ?? [];
+      return (
+        history.length > 0 &&
+        history.every(entry => entry.state.status === 'success') &&
+        view?.queryClient.getQueryState(['user', 'getNotificationPreferences'])?.status ===
+          'success'
+      );
+    });
+    // The cache check above can pass one flush before the observer renders, so
+    // let the resolved reads reach the tree before asserting on it.
+    const settledTick = Promise.withResolvers<undefined>();
+    setTimeout(() => {
+      settledTick.resolve(undefined);
+    }, 0);
+    await act(async () => {
+      await settledTick.promise;
+    });
+    expect(withText(byType('Button'), 'All')).toBeUndefined();
+    expect(byType('Cell')).toHaveLength(0);
+
+    state.gate = {
+      loading: false,
+      settled: true,
+      answered: true,
+      permissionGranted: false,
+      pushEnabled: false,
+    };
+    act(() => {
+      settle?.();
+    });
+    await waitFor(() => byType('Cell').length === 1);
+    expect(withText(byType('Button'), 'Notification settings')).toBeDefined();
+    expect(withText(byType('Button'), 'All')).toBeDefined();
+  });
+
+  it('claims nothing about pushes when the gate could not answer', async () => {
+    // A failed read is not an answer: the banner may not tell the user their
+    // pushes are off, and the rows still render.
+    state.gate = {
+      loading: false,
+      settled: true,
+      answered: false,
+      permissionGranted: true,
+      pushEnabled: false,
+    };
+    state.rows = [row()];
+    await mount();
+
+    const texts = byType('Text').map(node => node.props.children);
+    expect(texts).not.toContain('Notification settings');
+    expect(byType('Cell')).toHaveLength(1);
+  });
+
   it('shows no banner while push reaches the device', async () => {
     state.rows = [row()];
     await mount();
@@ -357,19 +485,21 @@ describe('NotificationHistoryScreen', () => {
   });
 
   it('announces the chip row as a tab list with the selected chip marked', async () => {
-    state.rows = [row({ category: 'chatMessages', pushType: 'chat.message' })];
+    state.rows = [row({ category: 'sessionStatus' })];
     await mount();
 
-    const chip = withText(byType('Button'), 'Chat messages');
+    const chip = withText(byType('Button'), 'Session status');
     expect(chipProps(chip)).toMatchObject({
-      role: 'tab',
+      // iOS is the mocked platform: a chip is typed as a button there so
+      // VoiceOver gives it a control trait (see lib/a11y/tab-entry).
+      role: 'button',
       accessibilityState: { selected: false },
     });
 
     press(chip);
     await waitFor(
       () =>
-        chipProps(withText(byType('Button'), 'Chat messages'))?.accessibilityState?.selected ===
+        chipProps(withText(byType('Button'), 'Session status'))?.accessibilityState?.selected ===
         true
     );
   });
@@ -377,7 +507,7 @@ describe('NotificationHistoryScreen', () => {
   it('says a category has nothing rather than that the account has nothing', async () => {
     state.rows = [row({ category: 'balanceAlerts' })];
     await mount();
-    press(withText(byType('Button'), 'Chat messages'));
+    press(withText(byType('Button'), 'Session status'));
     await waitFor(() => byType('EmptyState').length === 1);
 
     const empty = byType('EmptyState')[0];
@@ -434,6 +564,26 @@ describe('NotificationHistoryScreen', () => {
     expect(footer).toBeDefined();
   });
 
+  it('stops reading on after a failed next page instead of retrying without bound', async () => {
+    // Page one is nothing but a retired row, so the list reads on: the failed
+    // second page keeps the cursor and clears the fetching flag, and only the
+    // footer's Retry may request it again.
+    state.pageSize = 1;
+    state.pageError = new Error('paging failed');
+    state.rows = [
+      row({
+        id: 'retired',
+        pushType: 'chat.message',
+        payload: { type: 'chat.message', conversationId: 'c1' },
+      }),
+      row({ id: 'kept' }),
+    ];
+    await mount();
+
+    await waitFor(() => withText(byType('Button'), 'Retry loading more') !== undefined);
+    expect(state.pageRequests).toBe(1);
+  });
+
   it('settles the chip row offline instead of holding its skeletons', async () => {
     // The online manager reports offline, so a read that keeps the default
     // `networkMode: 'online'` pauses in `pending` and never renders a chip.
@@ -442,7 +592,7 @@ describe('NotificationHistoryScreen', () => {
     await mount();
 
     expect(withText(byType('Button'), 'All')).toBeDefined();
-    expect(withText(byType('Button'), 'Chat messages')).toBeDefined();
+    expect(withText(byType('Button'), 'Session status')).toBeDefined();
   });
 
   it('turns off the network gate so an offline first load can fail into its retry', async () => {

@@ -9,21 +9,8 @@
       "lowBalance": "Balansınız diqqət tələb edir",
       "spendAlert": "Xərciniz diqqət tələb edir",
       "securityFinding": "Təhlükəsizlik tapıntısı diqqət tələb edir",
+      "securityUpdate": "Təhlükəsizlik yoxlamasında yenilənmə var",
       "activeAgentsGlanceable": "Aktiv agentlərdə yenilənmə var"
-    }
-  },
-  "cloudAgentSession": {
-    "completed": {
-      "title": "{{sessionTitle}}",
-      "body": "Tapşırıq tamamlandı"
-    },
-    "failed": {
-      "title": "{{sessionTitle}}",
-      "body": "Uğursuz oldu: {{detail}}"
-    },
-    "interrupted": {
-      "title": "{{sessionTitle}}",
-      "body": "Kəsildi: {{detail}}"
     }
   },
   "agentSession": {
@@ -47,21 +34,21 @@
       "title": "Xərc xəbərdarlığı",
       "body": "{{scopeName}} xərci ${{amountUsd}} həddini keçdi"
     },
-    "securityFindingNew": {
-      "title": "Yeni təhlükəsizlik tapıntısı ({{severity}})",
+    "securityFinding": {
       "body": "{{repoFullName}} içində {{findingTitle}}"
+    },
+    "securityFindingNew": {
+      "title": "Yeni təhlükəsizlik tapıntısı ({{severity}})"
     },
     "securityFindingSlaWarning": {
-      "title": "SLA xəbərdarlığı",
-      "body": "{{repoFullName}} içində {{findingTitle}}"
+      "title": "SLA xəbərdarlığı"
     },
     "securityFindingSlaBreach": {
-      "title": "SLA pozuntusu",
-      "body": "{{repoFullName}} içində {{findingTitle}}"
+      "title": "SLA pozuntusu"
     },
     "securityLifecycle": {
       "title": "Kilo",
-      "body": "Təhlükəsizlik tapıntısı diqqət tələb edir"
+      "body": "Təhlükəsizlik yoxlamasında yenilənmə var"
     }
   },
   "instanceLifecycle": {

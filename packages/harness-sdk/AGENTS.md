@@ -258,7 +258,10 @@ timing gate, which needs a machine nobody else is using, and it is what the
 
 The job exists for `check:migrations`. The repository's own workspace test job
 runs `pnpm test` and nothing else, so without it the inlined SQL could drift
-from the schema and every check in the repository would still be green.
+from the schema and every check in the repository would still be green. That
+job leaves out this workspace while the `harness_sdk` filter matches, because
+this job already ran the suite; a lockfile change that selects the workspace
+through its dependents still puts the matrix entry back.
 
 The live runs are not in CI and must not be: they cost money and they need a
 kilo token.
@@ -316,8 +319,15 @@ stack it printed.
 `pnpm install --filter @kilocode/harness-sdk` left `ttsx` throwing
 `no transform has been configured` on 2026-09-04 while `ttsc` and vitest kept
 transforming, so only the live runs failed. A full `pnpm install` from the
-repository root fixed it. Install for the whole workspace, not for this
-package.
+repository root fixed it.
+
+The transform needs the toolchain the root project installs, so install
+`--filter '@kilocode/harness-sdk...' --filter kilocode-monorepo`. That closure
+runs every `ttsx` step of `check:ci` — `check:migrations`, `check:package` and
+`check:platform` included — and the whole chain passed on 2026-11-11. CI uses
+the same command, in `kilo-app-ci.yml`, `mobile-native-build.yml` and the
+`harness-sdk` job of `ci.yml`. A bare `--filter @kilocode/harness-sdk` has
+failed this way, so never install the package alone.
 
 ## Rules
 
@@ -549,6 +559,10 @@ that takes its time over one of them holds the whole run there.
 `models` fails about one run in five on a single third-party model that answers
 one turn with nothing. It is the model, not the package: the same model passes
 on the next run, and the failure is an empty answer rather than a refused call.
+The run therefore holds the whole conversation once more before an empty answer
+counts, and only a second one fails it — the rule `live` and `time` already
+keep. A refused call is not retried: that fallback to `chat_completions` is
+already in `run`.
 
 `shapes` reads a ratio of zero about as often, and for the provider's own
 reason: the entry is not readable yet. `google/gemini-3.7-flash` on `messages`
@@ -613,8 +627,10 @@ minimum, 4096 tokens on Haiku 4.5, or nothing caches and the check fails for
 the wrong reason.
 
 About one run in five fails with a ratio of 0, because the provider has not
-made the entry readable yet. Re-run before looking for a bug — a real prefix
-regression fails every time, not one time in five.
+made the entry readable yet. `e2e/live.ts` asks a second time when the first
+call read nothing back, so a zero in its output is a provider that read nothing
+twice: look for a bug then. A real prefix regression fails every time, not one
+time in five.
 
 Measured on 2026-09-03, `anthropic/claude-haiku-4.5`, the Kilo organization:
 
@@ -1804,8 +1820,8 @@ the entry even with the key.
 
 `openai` and `@anthropic-ai/sdk` are the contract the three wires are written
 against, and every import of either is a type. Nothing of either survives the
-build, so both are dev dependencies and a consumer installs neither: 21.5 MiB
-and 14.2 MiB unpacked at `openai` 7.36.0 and `@anthropic-ai/sdk` 0.137.0,
+build, so both are dev dependencies and a consumer installs neither: 22.9 MiB
+and 14.2 MiB unpacked at `openai` 7.55.0 and `@anthropic-ai/sdk` 0.137.0,
 against 4 runtime dependencies that are all used.
 
 That holds only while no published declaration names one. Exporting a type
@@ -2072,8 +2088,15 @@ Add a row when you turn one off, and give the reason.
 | `typescript/require-await` | The same false positive as `require-await`, on the TypeScript side. |
 | `typescript/explicit-module-boundary-types` | Off for tests only. A test's helper reads better with an inferred return. |
 | `import/max-dependencies` | Off for tests only. A test wires every plugin it exercises. |
-| `unicorn/require-module-specifiers` | Off for the config files, which use bare re-exports. |
 | `import/no-namespace` | Off for `src/index.test.ts` only. Asking what a barrel exports needs the namespace; there is no other way to read it. |
+| `typescript/no-unsafe-type-assertion` | Off for `src/plugins/remote-mcp/validator.ts` only. The permissive validator hands its `unknown` input back as the SDK's generic `T`, and an assertion is how it returns the value unchanged. |
+
+The block under `no-underscore-dangle` in `.oxlintrc.json` — `node/no-sync`,
+`one-var`, the `typescript/*`, `unicorn/*` and `vitest/*` rules that follow it —
+is one deviation, not one row per rule. The comment above the block states the
+reason: the oxlint 1.88 upgrade reports about 3,000 findings on its own, and
+each rule is adopted separately, with its findings fixed in a change that can
+review them.
 
 The `**/*.test.ts` override also covers `**/*-fixture.ts`, and
 `pnpm check:boundaries` exempts both. A fixture is test code: it may reach for a
@@ -2084,8 +2107,8 @@ declarations this compiler rejects, and the package cannot fix them. It is the
 one relaxed compiler flag, and it is the reason principle 12 cannot be enforced
 by the type system alone.
 
-`new-cap` stays on with `Tag`, `GenericTag`, `TaggedError` and `TaggedClass`
-as exceptions, because each is a call, not a constructor.
+`new-cap` stays on with `Service`, `TaggedError` and `TaggedClass` as
+exceptions, because each is a call, not a constructor.
 
 `isolatedDeclarations` is off. It cannot infer a typia validator's type.
 

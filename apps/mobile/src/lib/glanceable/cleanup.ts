@@ -6,9 +6,10 @@ import {
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
 
 import { clearHomeWidgetData } from './home-widget-data';
-import { getLastGlanceableSnapshot } from './persist';
+import { getGlanceableSnapshotForSignedInScope, getLastGlanceableSnapshot } from './persist';
 import { withStatus } from './publisher';
 import { forEachSink, getGlanceableDelivery, guardSink } from './sink-registry';
+import { recordWaitingAsk } from './waiting-ask';
 
 // Monotonic epoch bumped on every terminal blank (signed-out or privacy). The
 // publisher captures it at construction and refuses to emit once it advances,
@@ -26,9 +27,20 @@ export function getTerminalBlankEpoch(): number {
 // blocks every publisher until a successful org list confirms membership.
 let orgMembershipLost = false;
 
+// Bumped only when a lost org is confirmed again. A decision latched on the
+// lost membership — the Home widget credential — compares it to the value it
+// captured, so a refusal caused by the missing membership is retried once the
+// org returns, while an unrelated refusal keeps its latch.
+let orgConfirmationEpoch = 0;
+
 /** True while a confirmed lost org blocks publication. */
 export function isGlanceableOrgLost(): boolean {
   return orgMembershipLost;
+}
+
+/** How many times a lost org has been confirmed again in this process. */
+export function getGlanceableOrgConfirmationEpoch(): number {
+  return orgConfirmationEpoch;
 }
 
 /**
@@ -112,6 +124,11 @@ function writeTerminalAndEnd(status: 'signed_out' | 'privacy'): void {
   // Arm the publisher gate before any sink writes, so a cache success that
   // lands during this window can never emit for the torn-down session.
   terminalBlankEpoch += 1;
+  // The ask names a session and an organization of the scope that is ending.
+  // End it with that scope, in memory and in the mirror: the surfaces read the
+  // record at draw time, so a record left behind would keep naming the previous
+  // scope's session to whoever picks up the device next.
+  recordWaitingAsk(null);
   clearHomeWidgetData();
   // The scope cleanup also deletes the followed session card tokens.
   getGlanceableDelivery().cleanupTokens('scope');
@@ -147,7 +164,11 @@ export function writeLostOrgSnapshotAndEnd(): void {
 
 /** A successful org list holds the selection: release the lost-org latch. */
 export function confirmGlanceableOrgMembership(): void {
+  if (!orgMembershipLost) {
+    return;
+  }
   orgMembershipLost = false;
+  orgConfirmationEpoch += 1;
 }
 
 /**
@@ -155,7 +176,9 @@ export function confirmGlanceableOrgMembership(): void {
  * by the org fence when the org list errors: stale, not lost-org.
  */
 export function republishLastSnapshotStale(): void {
-  const previous = getLastGlanceableSnapshot();
+  // A restored record is drawn only for the scope signed in now: the surfaces
+  // never take another context's frame.
+  const previous = getGlanceableSnapshotForSignedInScope();
   if (previous === null) {
     return;
   }

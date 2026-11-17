@@ -9,21 +9,8 @@
       "lowBalance": "O seu saldo requer atenção",
       "spendAlert": "O seu gasto requer atenção",
       "securityFinding": "Uma descoberta de segurança requer atenção",
+      "securityUpdate": "Uma verificação de segurança tem uma atualização",
       "activeAgentsGlanceable": "Os agentes ativos têm uma atualização"
-    }
-  },
-  "cloudAgentSession": {
-    "completed": {
-      "title": "{{sessionTitle}}",
-      "body": "Tarefa concluída"
-    },
-    "failed": {
-      "title": "{{sessionTitle}}",
-      "body": "Falhou: {{detail}}"
-    },
-    "interrupted": {
-      "title": "{{sessionTitle}}",
-      "body": "Interrompido: {{detail}}"
     }
   },
   "agentSession": {
@@ -47,21 +34,21 @@
       "title": "Alerta de gasto",
       "body": "O gasto de {{scopeName}} ultrapassou ${{amountUsd}}"
     },
-    "securityFindingNew": {
-      "title": "Nova descoberta de segurança ({{severity}})",
+    "securityFinding": {
       "body": "{{findingTitle}} em {{repoFullName}}"
+    },
+    "securityFindingNew": {
+      "title": "Nova descoberta de segurança ({{severity}})"
     },
     "securityFindingSlaWarning": {
-      "title": "Aviso de SLA",
-      "body": "{{findingTitle}} em {{repoFullName}}"
+      "title": "Aviso de SLA"
     },
     "securityFindingSlaBreach": {
-      "title": "Incumprimento de SLA",
-      "body": "{{findingTitle}} em {{repoFullName}}"
+      "title": "Incumprimento de SLA"
     },
     "securityLifecycle": {
       "title": "Kilo",
-      "body": "Uma descoberta de segurança requer atenção"
+      "body": "Uma verificação de segurança tem uma atualização"
     }
   },
   "instanceLifecycle": {

@@ -3,11 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   buildGlanceableSnapshot,
+  buildOpaqueScopeKey,
   GLANCEABLE_STALE_MS,
   type GlanceableAgentsSnapshot,
 } from '@kilocode/app-shared/glanceable-agents-snapshot';
-import { type GlanceableLiveActivityContentState } from '@kilocode/notifications';
+import { type GlanceableLiveActivityContentState } from '@kilocode/notifications/schemas';
 import { EMPTY_HOME_WIDGET_DETAILS } from '@kilocode/app-shared/home-widget';
+import { WIDGET_STORE_CLASS_MARKER } from '@/lib/auth/secure-store-gated';
 import {
   _resetHomeWidgetDataForTests,
   _setHomeWidgetStoreForTests,
@@ -1175,7 +1177,9 @@ describe('iosSink approve-failed notice', () => {
     kiloSessionId: 'session-1',
     status: 'permission',
     isCloudAgent: true,
-    scopeKey: 'scope',
+    // The scope key the record is stored under, as `selectWaitingAsk` derives
+    // it: the notice draws on the stored snapshot for this same scope.
+    scopeKey: buildOpaqueScopeKey(CTX),
     organizationId: null,
     userId: 'u1',
     recordedAt: NOW,
@@ -1846,9 +1850,11 @@ describe('iosSink stray sweep', () => {
     const gate = Promise.withResolvers<null>();
     _setSecureStoreForTests({
       setItemAsync: secureStoreMock.setItemAsync,
-      getItemAsync: async () => {
+      getItemAsync: async (key: string) => {
         await gate.promise;
-        return null;
+        // The probe answers, so the empty mirror is a real answer rather than an
+        // unreadable keychain.
+        return key === WIDGET_STORE_CLASS_MARKER.key ? WIDGET_STORE_CLASS_MARKER.value : null;
       },
     });
 

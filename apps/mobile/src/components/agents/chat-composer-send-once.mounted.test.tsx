@@ -1,11 +1,12 @@
 /* eslint-disable max-lines -- the mocked native surface needs one mock block per bridge */
 /* eslint-disable require-await, @typescript-eslint/require-await -- mock factories settle without await, matching chat-composer.test.ts */
 import * as React from 'react';
-import { createElement } from 'react';
+import { createElement, createRef } from 'react';
+import * as Haptics from 'expo-haptics';
 import { act, TestRenderer } from '@/test/renderer';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ChatComposer } from './chat-composer';
+import { ChatComposer, type ChatComposerControl } from './chat-composer';
 
 // Pins the session send contract at the component level: ONE send press sends
 // the current draft exactly once, with the keyboard reported open or closed
@@ -164,7 +165,7 @@ vi.mock('@/lib/persist/use-draft-flush', () => ({
   useDraftFlushOnBackground: vi.fn(),
 }));
 vi.mock('@/lib/share-prefill', () => ({
-  useSharePrefill: vi.fn(),
+  useSharePrefill: () => ({ failed: false, retry: () => undefined, dismiss: () => undefined }),
 }));
 
 const uploadMock = vi.hoisted(() => ({
@@ -190,7 +191,7 @@ vi.mock('@/lib/agent-attachments/use-android-pending-picker-recovery', () => ({
   useAndroidPendingPickerRecovery: vi.fn(),
 }));
 vi.mock('@/lib/agent-attachments/use-clipboard-paste', () => ({
-  clipboardPasteEmptyMessage: () => 'Clipboard is empty',
+  clipboardPasteFailureMessage: () => 'Clipboard is empty',
   useClipboardPaste: () => ({ paste: vi.fn() }),
 }));
 
@@ -319,6 +320,36 @@ describe('ChatComposer send — one tap sends exactly once', () => {
     renderer.unmount();
   });
 
+  it('sends the typed message when the send haptic rejects', async () => {
+    const onSend = vi.fn(async () => undefined);
+    vi.mocked(Haptics.impactAsync).mockRejectedValueOnce(new Error('no haptic engine'));
+    const unhandledRejections: unknown[] = [];
+    const onUnhandledRejection = (reason: unknown) => {
+      unhandledRejections.push(reason);
+    };
+    const renderer = await mountComposer(baseProps({ onSend }));
+
+    process.on('unhandledRejection', onUnhandledRejection);
+    try {
+      await typeIntoComposer(renderer, 'sent with no haptics');
+
+      const send = sendControl(renderer.root);
+      expect(send.disabled).toBe(false);
+
+      await act(async () => {
+        send.press();
+        await flushSubmitChain();
+      });
+
+      expect(onSend).toHaveBeenCalledTimes(1);
+      expect(onSend).toHaveBeenCalledWith('sent with no haptics', expect.anything());
+      expect(unhandledRejections).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandledRejection);
+      renderer.unmount();
+    }
+  });
+
   it('sends the typed message on the first send press, keyboard open', async () => {
     const onSend = vi.fn(async () => undefined);
 
@@ -414,6 +445,53 @@ describe('ChatComposer send — one tap sends exactly once', () => {
     });
 
     expect(onSend).toHaveBeenCalledTimes(1);
+
+    renderer.unmount();
+  });
+});
+
+describe('ChatComposer withdraws a restored send the server delivered', () => {
+  it('clears the restored draft, and keeps a draft the reader edited', async () => {
+    const controlRef = createRef<ChatComposerControl>();
+    // The real host clears the draft through `onOptimisticSend` and only then
+    // reports the failure, which is when the composer restores the text.
+    const onSend = vi.fn(async () => {
+      throw new Error('Failed to send message');
+    });
+    const sendThatClearsDraft = vi.fn(
+      async (_text: string, options?: { onOptimisticSend?: () => void }) => {
+        options?.onOptimisticSend?.();
+        await onSend();
+      }
+    );
+    const renderer = await mountComposer(baseProps({ controlRef, onSend: sendThatClearsDraft }));
+
+    await typeIntoComposer(renderer, 'Delivered late');
+    await act(async () => {
+      sendControl(renderer.root).press();
+      await flushSubmitChain();
+    });
+    // The send failed, so the text came back into the composer.
+    expect(controlRef.current?.hasContent()).toBe(true);
+
+    // The confirmed message then reached the transcript: the restore is a
+    // duplicate, so it leaves the input.
+    await act(async () => {
+      controlRef.current?.withdrawRestoredSend('Delivered late');
+    });
+    expect(controlRef.current?.hasContent()).toBe(false);
+
+    // A draft typed over a restore is the next message and stays.
+    await typeIntoComposer(renderer, 'Restored prompt');
+    await act(async () => {
+      sendControl(renderer.root).press();
+      await flushSubmitChain();
+    });
+    await typeIntoComposer(renderer, 'Next message');
+    await act(async () => {
+      controlRef.current?.withdrawRestoredSend('Restored prompt');
+    });
+    expect(controlRef.current?.hasContent()).toBe(true);
 
     renderer.unmount();
   });

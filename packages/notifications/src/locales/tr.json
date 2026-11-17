@@ -9,21 +9,8 @@
       "lowBalance": "Bakiyeniz dikkat gerektiriyor",
       "spendAlert": "Harcamanız dikkat gerektiriyor",
       "securityFinding": "Bir güvenlik bulgusu dikkat gerektiriyor",
+      "securityUpdate": "Bir güvenlik kontrolünde güncelleme var",
       "activeAgentsGlanceable": "Etkin ajanlarda bir güncelleme var"
-    }
-  },
-  "cloudAgentSession": {
-    "completed": {
-      "title": "{{sessionTitle}}",
-      "body": "Görev tamamlandı"
-    },
-    "failed": {
-      "title": "{{sessionTitle}}",
-      "body": "Başarısız: {{detail}}"
-    },
-    "interrupted": {
-      "title": "{{sessionTitle}}",
-      "body": "Kesildi: {{detail}}"
     }
   },
   "agentSession": {
@@ -47,21 +34,21 @@
       "title": "Harcama uyarısı",
       "body": "{{scopeName}} harcaması ${{amountUsd}} değerini aştı"
     },
-    "securityFindingNew": {
-      "title": "Yeni güvenlik bulgusu ({{severity}})",
+    "securityFinding": {
       "body": "{{repoFullName}} içinde {{findingTitle}}"
+    },
+    "securityFindingNew": {
+      "title": "Yeni güvenlik bulgusu ({{severity}})"
     },
     "securityFindingSlaWarning": {
-      "title": "SLA uyarısı",
-      "body": "{{repoFullName}} içinde {{findingTitle}}"
+      "title": "SLA uyarısı"
     },
     "securityFindingSlaBreach": {
-      "title": "SLA ihlali",
-      "body": "{{repoFullName}} içinde {{findingTitle}}"
+      "title": "SLA ihlali"
     },
     "securityLifecycle": {
       "title": "Kilo",
-      "body": "Bir güvenlik bulgusu dikkat gerektiriyor"
+      "body": "Bir güvenlik kontrolünde güncelleme var"
     }
   },
   "instanceLifecycle": {

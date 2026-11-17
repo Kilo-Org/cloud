@@ -6,6 +6,7 @@ import {
   notificationHistoryFilters,
   notificationHistoryTarget,
 } from '@/lib/notification-history';
+import { isRetiredPushType } from '@/lib/retired-push-types';
 
 const LOW_BALANCE_PARAMS = { organizationName: 'Acme', minimumBalanceUsd: '5' };
 
@@ -21,8 +22,29 @@ describe('notificationHistoryCopy', () => {
       'de'
     );
 
-    expect(copy.title).toBe('Warnung bei niedrigem Guthaben');
-    expect(copy.body).toBe('Das Guthaben von Acme fiel unter $5');
+    expect(copy.headline).toBe('Warnung bei niedrigem Guthaben');
+    expect(copy.detail).toBe('Das Guthaben von Acme fiel unter $5');
+  });
+
+  it('renders the shared body entry of a security finding row in the requested language', () => {
+    const copy = notificationHistoryCopy(
+      {
+        i18nKey: 'internal.securityFindingSlaBreach',
+        i18nParams: {
+          severity: 'high',
+          findingTitle: 'XSS in admin',
+          repoFullName: 'acme/api',
+        },
+        title: 'SLA breach',
+        body: 'XSS in admin in acme/api',
+      },
+      'es'
+    );
+
+    expect(copy).toEqual({
+      headline: 'Incumplimiento de SLA',
+      detail: 'XSS in admin en acme/api',
+    });
   });
 
   it('renders English copy for a locale the push catalog does not carry', () => {
@@ -32,8 +54,8 @@ describe('notificationHistoryCopy', () => {
     );
 
     expect(copy).toEqual({
-      title: 'Low balance alert',
-      body: 'Acme balance fell below $5',
+      headline: 'Low balance alert',
+      detail: 'Acme balance fell below $5',
     });
   });
 
@@ -48,7 +70,7 @@ describe('notificationHistoryCopy', () => {
       'de'
     );
 
-    expect(copy).toEqual({ title: 'Stored title', body: 'Stored body' });
+    expect(copy).toEqual({ headline: 'Stored title', detail: 'Stored body' });
   });
 
   it('uses the stored copy for a push that carried no catalog key', () => {
@@ -57,7 +79,64 @@ describe('notificationHistoryCopy', () => {
       'de'
     );
 
-    expect(copy).toEqual({ title: 'Raw title', body: 'Raw body' });
+    expect(copy).toEqual({ headline: 'Raw title', detail: 'Raw body' });
+  });
+
+  it('leads with the message when the catalog title is only the app name', () => {
+    const copy = notificationHistoryCopy(
+      {
+        i18nKey: 'internal.securityLifecycle',
+        i18nParams: null,
+        title: 'Kilo',
+        body: 'A security check has an update',
+      },
+      'en'
+    );
+
+    expect(copy).toEqual({ headline: 'A security check has an update', detail: null });
+  });
+
+  it('matches the app name of the row language, not the English one', () => {
+    const copy = notificationHistoryCopy(
+      {
+        i18nKey: 'internal.securityLifecycle',
+        i18nParams: null,
+        title: 'I-Kilo',
+        body: 'Ukuhlola kokuphepha kunokubuyekezwa',
+      },
+      'zu'
+    );
+
+    expect(copy).toEqual({
+      headline: 'Ukuhlola kokuphepha kunokubuyekezwa',
+      detail: null,
+    });
+  });
+
+  it('leads with the message of a stored copy that only names the app', () => {
+    const copy = notificationHistoryCopy(
+      { i18nKey: null, i18nParams: null, title: 'Kilo', body: 'New message' },
+      'en'
+    );
+
+    expect(copy).toEqual({ headline: 'New message', detail: null });
+  });
+
+  it('keeps the title of a session the user named after the app', () => {
+    const copy = notificationHistoryCopy(
+      {
+        i18nKey: 'sessionReady',
+        i18nParams: { sessionTitle: 'Kilo' },
+        title: 'Kilo',
+        body: 'Your Kilo session is ready to control from your phone',
+      },
+      'en'
+    );
+
+    expect(copy).toEqual({
+      headline: 'Kilo',
+      detail: 'Your Kilo session is ready to control from your phone',
+    });
   });
 });
 
@@ -69,34 +148,27 @@ describe('notificationHistoryTarget', () => {
     ],
     [{ type: 'agent_briefing', url: '/agent-briefing' }, '/(app)/agent-briefing'],
   ])('opens the push destination of a %o row without the push marker', (payload, href) => {
-    expect(notificationHistoryTarget(payload)).toMatchObject({ href });
+    expect(notificationHistoryTarget(payload)?.href).toBe(href);
   });
 
   it('keeps the other query params and drops only the push marker', () => {
     expect(
-      notificationHistoryTarget({ type: 'low_balance', organizationId: 'org-acme' })
-    ).toMatchObject({
-      href: '/(app)/(tabs)/(3_profile)/organization/credit-activity?org=org-acme',
-    });
+      notificationHistoryTarget({ type: 'low_balance', organizationId: 'org-acme' })?.href
+    ).toBe('/(app)/(tabs)/(3_profile)/organization/credit-activity?org=org-acme');
     expect(
       notificationHistoryTarget({
         type: 'spend_alert',
         scope: 'organization',
         organizationId: 'org-acme',
-      })
-    ).toMatchObject({
-      href: '/(app)/(tabs)/(3_profile)/spend-alerts?org=org-acme',
-    });
+      })?.href
+    ).toBe('/(app)/(tabs)/(3_profile)/spend-alerts?org=org-acme');
   });
 
   it('routes a security finding row to its scope', () => {
     expect(
-      notificationHistoryTarget({
-        type: 'security_finding',
-        findingId: 'f-1',
-        scope: 'org-9',
-      })
-    ).toMatchObject({ href: '/(app)/security-agent/org-9/findings/f-1' });
+      notificationHistoryTarget({ type: 'security_finding', findingId: 'f-1', scope: 'org-9' })
+        ?.href
+    ).toBe('/(app)/security-agent/org-9/findings/f-1');
   });
 
   it('carries the payload the row was recorded from', () => {
@@ -117,13 +189,48 @@ describe('notificationHistoryTarget', () => {
     expect(notificationHistoryTarget({ type: 'retired_kind' })).toBeNull();
     expect(notificationHistoryTarget({})).toBeNull();
   });
+
+  it('reports no destination for a kind the schema declares but this app retired', () => {
+    expect(
+      notificationHistoryTarget({
+        type: 'chat.message',
+        sandboxId: 's1',
+        conversationId: 'c1',
+        messageId: 'm1',
+      })
+    ).toBeNull();
+    expect(
+      notificationHistoryTarget({ type: 'instance-lifecycle', event: 'ready', sandboxId: 's1' })
+    ).toBeNull();
+    expect(
+      notificationHistoryTarget({
+        type: 'scheduled-action',
+        event: 'scheduled_restart_notice',
+        sandboxId: 's1',
+      })
+    ).toBeNull();
+  });
+});
+
+describe('isRetiredPushType', () => {
+  it.each(['chat.message', 'instance-lifecycle', 'scheduled-action'])(
+    'retires a %s row',
+    pushType => {
+      expect(isRetiredPushType(pushType)).toBe(true);
+    }
+  );
+
+  it('keeps a kind the app still routes, and anything it does not know', () => {
+    expect(isRetiredPushType('cloud_agent_session')).toBe(false);
+    expect(isRetiredPushType('low_balance')).toBe(false);
+    expect(isRetiredPushType('retired_kind')).toBe(false);
+  });
 });
 
 describe('notificationHistoryFilters', () => {
-  it('offers every recorded category behind an "All" chip', () => {
+  it('offers supported recorded categories behind an "All" chip', () => {
     expect(NOTIFICATION_HISTORY_FILTERS.map(filter => filter.category)).toEqual([
       null,
-      'chatMessages',
       'agentAttention',
       'sessionStatus',
       'balanceAlerts',
@@ -140,7 +247,6 @@ describe('notificationHistoryFilters', () => {
 
     expect(filters.map(filter => filter.category)).toEqual([
       null,
-      'chatMessages',
       'agentAttention',
       'sessionStatus',
       'spendAlerts',

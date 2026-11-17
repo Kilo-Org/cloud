@@ -1,11 +1,11 @@
-/* eslint-disable max-lines -- Use the repository's DOM-free mounted renderer; one shared harness mocks every native module the five layouts reach. */
+/* eslint-disable max-lines -- Use the repository's DOM-free mounted renderer; one shared harness mocks every native module the layouts reach. */
 import { createElement, type ElementType, type ReactElement, useEffect, useState } from 'react';
 import { type AppStateStatus } from 'react-native';
 import { act, type ReactTestInstance } from '@/test/renderer';
 import { expect, vi } from 'vitest';
 import { appUnlockScreenLayout } from '@/components/app-unlock-screen';
 import { AppRootProviders } from '@/components/app-root-providers';
-import KiloClawLayout from '@/app/(app)/(tabs)/(1_kiloclaw)/_layout';
+import OrganizationLayout from '@/app/(app)/(tabs)/(3_profile)/organization/_layout';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { i18n } from '@/i18n';
 import { renderWithProviders } from '@/test/render-with-providers';
@@ -17,7 +17,7 @@ export function unlockRoot() {
   }
   return view.renderer.root;
 }
-export async function mount(ui: ReactElement = <KiloClawLayout />, languageReady = true) {
+export async function mount(ui: ReactElement = <OrganizationLayout />, languageReady = true) {
   view = await renderWithProviders(
     <AppRootProviders languageReady={languageReady}>{ui}</AppRootProviders>
   );
@@ -136,6 +136,7 @@ vi.mock('react-native', () => ({
   Switch: 'Switch',
   ActivityIndicator: 'ActivityIndicator',
   Platform: platform,
+  useColorScheme: () => 'light',
   BackHandler: {
     addEventListener: vi.fn(() => ({ remove: vi.fn() })),
   },
@@ -294,6 +295,7 @@ vi.mock('@/lib/hooks/use-theme-colors', () => ({
 vi.mock('@/lib/hooks/use-current-user-id', () => ({ useCurrentUserId: () => ({ userId: null }) }));
 vi.mock('@/lib/form-sheet', () => ({
   useFormSheetDetents: () => ({ fullSheetDetent: 1 }),
+  useSheetHeaderTopClearance: () => 0,
   useFormSheetScreenOptions: () => ({
     presentation: 'formSheet',
     sheetAllowedDetents: [0.5, 1],
@@ -302,7 +304,10 @@ vi.mock('@/lib/form-sheet', () => ({
     sheetShouldOverflowTopInset: true,
   }),
 }));
-vi.mock('@/lib/hooks/use-route-foreground-refresh', () => ({ useRouteForegroundRefresh: vi.fn() }));
+vi.mock('@/lib/hooks/use-route-foreground-refresh', () => ({
+  useRouteForegroundRefresh: vi.fn(),
+  useAppWideForegroundRefresh: vi.fn(),
+}));
 vi.mock('@/lib/hooks/use-security-lifecycle-invalidation', () => ({
   useSecurityLifecycleInvalidation: vi.fn(),
 }));
@@ -314,11 +319,8 @@ vi.mock('@rn-primitives/slot', () => ({}));
 vi.mock('@/components/agents/user-web-connection-provider', () => ({
   UserWebConnectionProvider: 'UserWebConnectionProvider',
 }));
-vi.mock('@/components/kilo-chat/kilo-chat-provider', () => ({
-  KiloChatProvider: 'KiloChatProvider',
-}));
-vi.mock('@/components/kilo-chat/kilo-chat-presence-mount', () => ({
-  KiloChatPresenceMount: 'KiloChatPresenceMount',
+vi.mock('@/components/event-service-provider', () => ({
+  EventServiceProvider: 'EventServiceProvider',
 }));
 vi.mock('@/components/share/share-payload-navigator', () => ({
   SharePayloadNavigator: 'SharePayloadNavigator',
@@ -355,6 +357,11 @@ vi.mock('@/components/security-agent/security-agent-command-observer', () => ({
   SecurityAgentCommandObserver: 'SecurityAgentCommandObserver',
 }));
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));
+// `(app)/_layout` names this boundary in `unstable_settings`; the harness only
+// needs the module to load, not the fallback's own providers.
+vi.mock('@/components/screen-error-boundary', () => ({
+  ScreenErrorBoundary: 'ScreenErrorBoundary',
+}));
 vi.mock('@/components/tab-screen', () => ({ TabScreenScrollView: 'ScrollView' }));
 vi.mock('@/components/ui/configure-row', () => ({ ConfigureRow: 'ConfigureRow' }));
 vi.mock('@/components/ui/segmented-control', () => ({ SegmentedControl: 'SegmentedControl' }));
@@ -461,9 +468,23 @@ export function expectFeedback(root: ReactTestInstance, message: string, copies:
   );
 }
 
+/**
+ * The scene navigation the layouts' `screenLayout` receives. The unlock
+ * surfaces under test read focus and state events; a layout that repairs the
+ * Stack it belongs to (the Security Agent group's dashboard) reads a Stack
+ * that already has its parent, so its repair no-ops here.
+ */
+const SCENE_NAVIGATION = {
+  isFocused: () => true,
+  addListener: () => () => undefined,
+  getState: () => ({ index: 0, routes: [{ key: 'index', name: 'index' }] }),
+  reset: () => undefined,
+};
+
 export function unlockScene(children: ReactElement, layout = appUnlockScreenLayout) {
-  const props = { children };
-  return layout(props as Parameters<typeof appUnlockScreenLayout>[0]);
+  const props = { children, navigation: SCENE_NAVIGATION };
+  // The harness supplies the props these layouts read, not the whole scene.
+  return layout(props as unknown as Parameters<typeof appUnlockScreenLayout>[0]);
 }
 
 export function nestedUnlockScenes(children: ReactElement) {

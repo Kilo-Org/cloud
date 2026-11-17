@@ -3,19 +3,16 @@ import { byok_api_keys } from '@kilocode/db/schema';
 import { ByokApiKeySettingsSchema } from '@kilocode/db/schema-types';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
-import type { BYOKApiKeyEnvelope, EncryptedData } from '@kilocode/db/schema-types';
-import {
-  decryptByokEnvelope,
-  getByokKmsClientConfig,
-  type ByokKmsContext,
-} from '@kilocode/web-shared/lib/ai-gateway/byok/kms-client';
-import { decryptApiKey } from '@kilocode/web-shared/lib/ai-gateway/byok/encryption';
-import { BYOK_ENCRYPTION_KEY } from '@kilocode/web-shared/lib/config.server';
+import type { BYOKApiKeyEnvelope } from '@kilocode/db/schema-types';
+import { claimReportWindow } from '@kilocode/web-shared/lib/ai-gateway/report-window';
+import { decryptByokEnvelope } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-client';
+import type { ByokKmsContext } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-context';
 import {
   GatewayUserByokProviderIdSchema,
   UserByokProviderIdSchema,
   getVercelUserByokProviderIdForEndpoint,
   isGatewayUserByokProviderId,
+  isVercelUserByokProviderAllowed,
   type GatewayUserByokProviderId,
   type UserByokProviderId,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
@@ -26,20 +23,21 @@ import {
   getVercelModelsFromDatabase,
   getVercelModelsMetadataFromDatabase,
   isValidOpenRouterModelId,
-  type StoredModelMap,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
+import type { GatewayModelMap } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import type { OpenRouterModel } from '@kilocode/web-shared/lib/organizations/organization-types';
-import { isKiloExclusiveModel } from '@kilocode/web-shared/lib/ai-gateway/kilo-exclusive-models';
-import { isFreeModelExcludingCustomLlms } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
+import { isAutoSmallFreeModel } from '@kilocode/web-shared/lib/ai-gateway/auto-small-free-model';
+import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { hasEnabledUserByokForModel } from '@kilocode/web-shared/lib/ai-gateway/byok/availability';
+import { isCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 
 // A BYOK key belongs to exactly one owner, either a user or an organization.
 type ByokOwnerColumn = typeof byok_api_keys.kilo_user_id | typeof byok_api_keys.organization_id;
-type ByokSourceDb = typeof db | DrizzleTransaction;
+export type ByokSourceDb = typeof db | DrizzleTransaction;
 
 async function deriveModelInferenceUserByokProviders(
   modelId: string,
-  vercelModelMetadata: StoredModelMap
+  vercelModelMetadata: GatewayModelMap
 ): Promise<UserByokProviderId[]> {
   const providers: UserByokProviderId[] = [
     ...new Set(
@@ -49,7 +47,6 @@ async function deriveModelInferenceUserByokProviders(
     ),
   ];
   if (providers.length === 0) {
-    console.debug(`[getModelUserByokProviders] no user byok providers for ${modelId}`);
     return [];
   }
   if (isCodestralModel(modelId)) {
@@ -59,13 +56,13 @@ async function deriveModelInferenceUserByokProviders(
 }
 
 /**
- * Kilo-exclusive and free models stay on Kilo's own accounts: they are served
- * through Kilo-specific routes or paid for by Kilo, so a gateway key must not
- * take them over. Custom LLMs are never in the gateway catalogs, so the
- * built-in free rules suffice.
+ * Free models stay on Kilo's own accounts: they are served through
+ * Kilo-specific routes or paid for by Kilo, so a gateway key must not take
+ * them over. A custom LLM can share an id with a gateway catalog model, so
+ * callers that may see custom LLM ids exclude them separately.
  */
 export function isGatewayUserByokEligibleModel(modelId: string): boolean {
-  return !isKiloExclusiveModel(modelId) && !isFreeModelExcludingCustomLlms(modelId);
+  return !isFreeModel(modelId);
 }
 
 export async function getModelGatewayUserByokProviders(
@@ -84,7 +81,7 @@ export async function getModelGatewayUserByokProviders(
   );
 }
 
-async function getVercelModelMetadata(caller: string): Promise<StoredModelMap | null> {
+async function getVercelModelMetadata(caller: string): Promise<GatewayModelMap | null> {
   const vercelModelMetadata = await getVercelModelsMetadataFromDatabase();
   if (Object.keys(vercelModelMetadata).length === 0) {
     console.error('[%s] no Vercel model metadata', caller);
@@ -93,14 +90,32 @@ async function getVercelModelMetadata(caller: string): Promise<StoredModelMap | 
   return vercelModelMetadata;
 }
 
-/** The inference providers routed through Vercel whose key can serve `modelId`. */
-export async function getModelInferenceUserByokProviders(
+/** The inference providers for `modelId`, or null when the Vercel metadata is unavailable. */
+async function lookupInferenceUserByokProviders(
   modelId: string
-): Promise<UserByokProviderId[]> {
+): Promise<UserByokProviderId[] | null> {
   const vercelModelMetadata = await getVercelModelMetadata('getModelInferenceUserByokProviders');
   return vercelModelMetadata
     ? deriveModelInferenceUserByokProviders(modelId, vercelModelMetadata)
-    : [];
+    : null;
+}
+
+/**
+ * The inference providers routed through Vercel whose key can serve `modelId`.
+ * This is the single-model lookup the routing path uses, so it keeps one record
+ * per call; catalog passes aggregate their own counts instead.
+ */
+export async function getModelInferenceUserByokProviders(
+  modelId: string
+): Promise<UserByokProviderId[]> {
+  const providers = await lookupInferenceUserByokProviders(modelId);
+  if (!providers) {
+    return [];
+  }
+  if (providers.length === 0) {
+    console.debug(`[getModelUserByokProviders] no user byok providers for ${modelId}`);
+  }
+  return providers;
 }
 
 /**
@@ -143,30 +158,144 @@ export function servesCatalogModels(settings: unknown): boolean {
   return parsed.success && parsed.data.serve_catalog_models === true;
 }
 
+/** The owner's chosen priority of a key, or undefined when the key keeps its default order. */
+export function getByokKeyPriority(settings: unknown): number | undefined {
+  return ByokApiKeySettingsSchema.safeParse(settings).data?.priority;
+}
+
+const byokKeyPriority = sql`case when jsonb_typeof(${byok_api_keys.settings}->'priority') = 'number' then (${byok_api_keys.settings}->>'priority')::numeric end`;
+
+/** Prioritized keys first, the rest oldest first. `sortByokKeysInRouteOrder` gives the
+ * route order. */
+export const BYOK_KEY_ORDER = [
+  sql`${byokKeyPriority} asc nulls last`,
+  byok_api_keys.created_at,
+  byok_api_keys.id,
+];
+
 export type EnabledByokProvider = {
   providerId: UserByokProviderId;
   /** Catalog mode as stored; only providers that support it can store true. */
   serveCatalogModels: boolean;
 };
 
+export type ByokKeyState = EnabledByokProvider & { isEnabled: boolean; priority?: number };
+
+const encryptedByokKeyColumns = {
+  id: byok_api_keys.id,
+  encrypted_api_key_envelope: byok_api_keys.encrypted_api_key_envelope,
+  organization_id: byok_api_keys.organization_id,
+  kilo_user_id: byok_api_keys.kilo_user_id,
+  provider_id: byok_api_keys.provider_id,
+};
+
+function reportByokDecryptFailure(keyId: string, error: unknown): void {
+  // A key that stays undecryptable reports once per window instead of once per lookup.
+  if (claimReportWindow(keyId, Date.now())) {
+    captureException(error, { tags: { source: 'byok_decrypt' } });
+  }
+}
+
+const byokKeyStateColumns = {
+  provider_id: byok_api_keys.provider_id,
+  settings: byok_api_keys.settings,
+  is_enabled: byok_api_keys.is_enabled,
+};
+
+function toByokKeyState(row: {
+  provider_id: string;
+  settings: unknown;
+  is_enabled: boolean;
+}): ByokKeyState | null {
+  const providerId = UserByokProviderIdSchema.safeParse(row.provider_id);
+  return providerId.success
+    ? {
+        providerId: providerId.data,
+        serveCatalogModels: servesCatalogModels(row.settings),
+        isEnabled: row.is_enabled,
+        priority: getByokKeyPriority(row.settings),
+      }
+    : null;
+}
+
+async function selectByokKeyStates(
+  fromDb: ByokSourceDb,
+  owner: ByokOwner,
+  { enabledOnly }: { enabledOnly: boolean }
+): Promise<ByokKeyState[]> {
+  const rows = await fromDb
+    .select(byokKeyStateColumns)
+    .from(byok_api_keys)
+    .where(
+      and(
+        eq(ownerColumn(owner), owner.id),
+        enabledOnly ? eq(byok_api_keys.is_enabled, true) : undefined
+      )
+    )
+    .orderBy(...BYOK_KEY_ORDER);
+
+  return rows.flatMap(row => toByokKeyState(row) ?? []);
+}
+
 export async function getEnabledByokProviders(
   fromDb: ByokSourceDb,
   owner: ByokOwner
 ): Promise<EnabledByokProvider[]> {
-  const rows = await fromDb
-    .select({
-      provider_id: byok_api_keys.provider_id,
-      settings: byok_api_keys.settings,
-    })
-    .from(byok_api_keys)
-    .where(and(eq(ownerColumn(owner), owner.id), eq(byok_api_keys.is_enabled, true)));
+  const keys = await selectByokKeyStates(fromDb, owner, { enabledOnly: true });
+  return keys.map(({ providerId, serveCatalogModels }) => ({ providerId, serveCatalogModels }));
+}
 
-  return rows.flatMap(row => {
-    const providerId = UserByokProviderIdSchema.safeParse(row.provider_id);
-    return providerId.success
-      ? [{ providerId: providerId.data, serveCatalogModels: servesCatalogModels(row.settings) }]
-      : [];
-  });
+/**
+ * Every key the owner stored, enabled or not, in the order `getByokCredentials` returns them. Reads
+ * no key material, so it suits previews that must not decrypt keys.
+ */
+export async function getByokKeyStates(
+  fromDb: ByokSourceDb,
+  owner: ByokOwner
+): Promise<ByokKeyState[]> {
+  return selectByokKeyStates(fromDb, owner, { enabledOnly: false });
+}
+
+export type StoredByokKeys = {
+  /** Every key the owner stored, enabled or not, in `getByokKeyStates` order. */
+  keys: ByokKeyState[];
+  /** Decrypts the enabled stored key of a provider in `keys`, from the same read. */
+  decrypt(providerId: UserByokProviderId): Promise<BYOKResult>;
+};
+
+/**
+ * `getByokKeyStates` with the ciphertext of each key, for routing: it decides from this one read
+ * and decrypts only the key it picks, so a key cannot vanish between the decision and the
+ * decryption. Previews that must not touch key material use `getByokKeyStates` instead.
+ */
+export async function getStoredByokKeys(
+  fromDb: ByokSourceDb,
+  owner: ByokOwner
+): Promise<StoredByokKeys> {
+  const rows = await fromDb
+    .select({ ...byokKeyStateColumns, ...encryptedByokKeyColumns })
+    .from(byok_api_keys)
+    .where(eq(ownerColumn(owner), owner.id))
+    .orderBy(...BYOK_KEY_ORDER);
+
+  return {
+    keys: rows.flatMap(row => toByokKeyState(row) ?? []),
+    async decrypt(providerId) {
+      // Keys are unique per owner and provider.
+      const row = rows.find(candidate => candidate.provider_id === providerId);
+      if (!row?.is_enabled) throw new Error(`No enabled BYOK key for ${providerId}`);
+      const priority = getByokKeyPriority(row.settings);
+      try {
+        return {
+          ...(await decryptByokRow(row)),
+          ...(priority !== undefined && { priority }),
+        };
+      } catch (error) {
+        reportByokDecryptFailure(row.id, error);
+        throw error;
+      }
+    },
+  };
 }
 
 export async function getUserByokProviderIds(
@@ -190,7 +319,8 @@ export async function getOrganizationByokProviderIds(
 
 /**
  * `getAllowedProviders` returns the organization's allowed providers for a
- * model, or undefined when every provider is allowed.
+ * model, or undefined when every provider is allowed. No key serves an id a
+ * custom LLM owns, because `getProvider` serves the custom LLM first.
  */
 export async function addUserByokAvailability(
   models: OpenRouterModel[],
@@ -203,15 +333,23 @@ export async function addUserByokAvailability(
     ? await getVercelModelMetadata('addUserByokAvailability')
     : null;
   const hasGatewayKey = enabled.some(isGatewayUserByokProviderId);
-  return Promise.all(
+  const derived = { examined: 0, withoutInferenceProviders: 0 };
+  const modelsWithAvailability = await Promise.all(
     models.map(async model => {
-      if (enabledProviders.size === 0 || isKiloExclusiveModel(model.id)) {
+      if (enabledProviders.size === 0 || (await isCustomLlm(model.id))) {
         return { ...model, hasUserByokAvailable: false };
       }
+      const inferenceProviders = vercelModelMetadata
+        ? await deriveModelInferenceUserByokProviders(model.id, vercelModelMetadata)
+        : [];
+      if (vercelModelMetadata) {
+        derived.examined += 1;
+        if (inferenceProviders.length === 0) {
+          derived.withoutInferenceProviders += 1;
+        }
+      }
       const modelProviders = [
-        ...(vercelModelMetadata
-          ? await deriveModelInferenceUserByokProviders(model.id, vercelModelMetadata)
-          : []),
+        ...inferenceProviders,
         ...(hasGatewayKey ? await getModelGatewayUserByokProviders(model.id) : []),
       ];
       const hasUserByokAvailable = await hasEnabledUserByokForModel({
@@ -220,8 +358,56 @@ export async function addUserByokAvailability(
         enabledProviderIds: enabledProviders,
         allowedProviders: getAllowedProviders(model.id),
       });
-      return { ...model, hasUserByokAvailable };
+      return {
+        ...model,
+        hasUserByokAvailable,
+        ...(hasUserByokAvailable ? { isFree: false } : {}),
+      };
     })
+  );
+  // One record per pass: the availability pass touches every catalog model, so a
+  // per-model record would grow with the catalog rather than with the request.
+  if (derived.withoutInferenceProviders > 0) {
+    console.debug(
+      `[getModelUserByokProviders] no user byok providers for ${derived.withoutInferenceProviders} of ${derived.examined} models`
+    );
+  }
+  return modelsWithAvailability;
+}
+
+const NO_ALLOWED_PROVIDERS: ReadonlySet<string> = new Set();
+
+/**
+ * Whether a provider key among `enabledProviderIds` serves `modelId` through Vercel although the
+ * organization provider allow-list admits none of its providers, as `getProvider` routes it: only
+ * a key whose provider the allow-list cannot name counts (see `isVercelUserByokProviderAllowed`).
+ * Gateway keys leave the choice of provider to the gateway, so they do not count, and neither does
+ * any key for an id a custom LLM owns, which `getProvider` serves first. Catalog-mode direct BYOK
+ * keys are decided per provider instead (see `getAllowedDirectByokCatalogModelIds`).
+ * Catalog passes call this once per model, so it reads the lookup without writing a record.
+ */
+export async function hasInferenceProviderUserByokForModel(
+  modelId: string,
+  enabledProviderIds: readonly UserByokProviderId[]
+): Promise<boolean> {
+  if (await isCustomLlm(modelId)) return false;
+  if (isAutoSmallFreeModel(modelId) || enabledProviderIds.every(isGatewayUserByokProviderId)) {
+    return false;
+  }
+  const modelProviders = (await lookupInferenceUserByokProviders(modelId)) ?? [];
+  return modelProviders.some(
+    providerId =>
+      enabledProviderIds.includes(providerId) &&
+      isVercelUserByokProviderAllowed(providerId, NO_ALLOWED_PROVIDERS)
+  );
+}
+
+/** Whether `userByok` are inference provider keys rather than a gateway key. */
+export function isInferenceProviderUserByok(userByok: readonly BYOKResult[] | null): boolean {
+  return (
+    userByok !== null &&
+    userByok.length > 0 &&
+    !userByok.some(byok => isGatewayUserByokProviderId(byok.providerId))
   );
 }
 
@@ -235,7 +421,9 @@ export function addDirectByokCatalogAvailability(
 ): OpenRouterModel[] {
   if (directByokCatalogModelIds.size === 0) return models;
   return models.map(model =>
-    directByokCatalogModelIds.has(model.id) ? { ...model, hasUserByokAvailable: true } : model
+    directByokCatalogModelIds.has(model.id)
+      ? { ...model, hasUserByokAvailable: true, isFree: false }
+      : model
   );
 }
 
@@ -266,18 +454,18 @@ export function getByokKmsContext(row: {
 
 export async function decryptByokRow(row: {
   id: string;
-  encrypted_api_key: EncryptedData;
   encrypted_api_key_envelope: BYOKApiKeyEnvelope | null;
   organization_id: string | null;
   kilo_user_id: string | null;
   provider_id: string;
 }) {
-  // The legacy column is always written alongside the envelope, so with the KMS service
-  // unconfigured (rollback) it is still valid and we read it instead of failing.
-  const decryptedAPIKey =
-    row.encrypted_api_key_envelope && getByokKmsClientConfig()
-      ? await decryptByokEnvelope(row.encrypted_api_key_envelope, getByokKmsContext(row))
-      : decryptApiKey(row.encrypted_api_key, BYOK_ENCRYPTION_KEY);
+  if (!row.encrypted_api_key_envelope) {
+    throw new Error(`BYOK key ${row.id} has no encryption envelope`);
+  }
+  const decryptedAPIKey = await decryptByokEnvelope(
+    row.encrypted_api_key_envelope,
+    getByokKmsContext(row)
+  );
   return {
     decryptedAPIKey,
     providerId: UserByokProviderIdSchema.parse(row.provider_id),
@@ -286,55 +474,45 @@ export async function decryptByokRow(row: {
 
 export type ByokCredential = BYOKResult & { serveCatalogModels: boolean };
 
-/** The owner's enabled keys for `providerIds`, oldest first; `catalogModeOnly` keeps catalog-mode keys. */
+/** The owner's enabled keys for `providerIds`, in `BYOK_KEY_ORDER`. */
 export async function getByokCredentials(
   fromDb: ByokSourceDb,
   owner: ByokOwner,
-  providerIds: UserByokProviderId[],
-  { catalogModeOnly = false }: { catalogModeOnly?: boolean } = {}
+  providerIds: UserByokProviderId[]
 ): Promise<ByokCredential[]> {
   if (providerIds.length === 0) {
     return [];
   }
   const rows = await fromDb
-    .select({
-      id: byok_api_keys.id,
-      encrypted_api_key: byok_api_keys.encrypted_api_key,
-      encrypted_api_key_envelope: byok_api_keys.encrypted_api_key_envelope,
-      organization_id: byok_api_keys.organization_id,
-      kilo_user_id: byok_api_keys.kilo_user_id,
-      provider_id: byok_api_keys.provider_id,
-      settings: byok_api_keys.settings,
-    })
+    .select({ ...encryptedByokKeyColumns, settings: byok_api_keys.settings })
     .from(byok_api_keys)
     .where(
       and(
         eq(ownerColumn(owner), owner.id),
         eq(byok_api_keys.is_enabled, true),
-        inArray(byok_api_keys.provider_id, providerIds),
-        // Filtering before decryption keeps keys that cannot serve the request out of the KMS
-        // round-trips and out of the fail-closed decryption check below.
-        catalogModeOnly
-          ? sql`(${byok_api_keys.settings}->>'serve_catalog_models')::boolean is true`
-          : undefined
+        inArray(byok_api_keys.provider_id, providerIds)
       )
     )
-    .orderBy(byok_api_keys.created_at);
+    .orderBy(...BYOK_KEY_ORDER);
 
   const results = await Promise.allSettled(
     rows.map(async row => ({
       ...(await decryptByokRow(row)),
       serveCatalogModels: servesCatalogModels(row.settings),
+      priority: getByokKeyPriority(row.settings),
     }))
   );
 
   const credentials: ByokCredential[] = [];
   const failures: unknown[] = [];
-  for (const result of results) {
-    if (result.status === 'fulfilled') credentials.push(result.value);
-    else failures.push(result.reason);
+  for (const [index, result] of results.entries()) {
+    if (result.status === 'fulfilled') {
+      credentials.push(result.value);
+      continue;
+    }
+    failures.push(result.reason);
+    reportByokDecryptFailure(rows[index].id, result.reason);
   }
-  for (const failure of failures) captureException(failure);
 
   // Fail closed when no key could be decrypted so the request never falls back to Kilo-paid routing.
   if (credentials.length === 0 && failures.length > 0) throw failures[0];
@@ -349,7 +527,11 @@ async function getByokRowsForOwner(
   const credentials = await getByokCredentials(fromDb, owner, providerIds);
   return credentials.length === 0
     ? null
-    : credentials.map(({ decryptedAPIKey, providerId }) => ({ decryptedAPIKey, providerId }));
+    : credentials.map(({ decryptedAPIKey, providerId, priority }) => ({
+        decryptedAPIKey,
+        providerId,
+        ...(priority !== undefined && { priority }),
+      }));
 }
 
 export async function getBYOKforUser(

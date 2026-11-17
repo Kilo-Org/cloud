@@ -13,7 +13,9 @@ import { type ChatComposer } from './chat-composer';
 // `resolveChatComposerControlState` so `canSend` follows text and ready
 // attachments, and mocks `useAgentAttachmentUpload` with a controllable return.
 
-const onSendMock = vi.fn(async () => undefined);
+const onSendMock = vi.fn(
+  async (_prompt: string, _options?: { onOptimisticSend?: () => void }) => undefined
+);
 
 // ── React hooks (real useEffect needs rendering context, so mock all hooks) ──
 // `useRef` hands out slots in call order and keeps them across calls of the
@@ -53,6 +55,11 @@ vi.mock('react', async () => {
     ...actual,
     useCallback: vi.fn(<T extends (...args: never[]) => unknown>(fn: T) => fn),
     useEffect: vi.fn((fn: React.EffectCallback) => {
+      fn();
+    }),
+    // The composer publishes its input growth from a layout effect, which must
+    // run before the frame is painted; the mock runs it like `useEffect`.
+    useLayoutEffect: vi.fn((fn: React.EffectCallback) => {
       fn();
     }),
     useMemo: vi.fn(<T>(factory: () => T) => factory()),
@@ -246,6 +253,7 @@ vi.mock('@/lib/agent-attachments/use-agent-attachment-upload', () => ({
     reset: vi.fn(() => undefined),
     releaseUnclaimedUploads: leaveMock.releaseUnclaimedUploads,
     commitSent: vi.fn(() => undefined),
+    clearOptimistic: vi.fn(() => undefined),
     isUploading: uploadState.isUploading,
     hasFailedAttachments: uploadState.attachments.some(attachment => attachment.status === 'error'),
     hasUnclaimedAttachments: uploadState.attachments.some(
@@ -279,14 +287,16 @@ vi.mock('@/lib/agent-attachments/validate', () => ({
   describeClassificationFailure: vi.fn(),
 }));
 
+const clearDraftMock = vi.hoisted(() => vi.fn(async () => undefined));
+
 vi.mock('@/lib/persist/drafts', () => ({
   saveDraft: vi.fn(),
   flushDraft: vi.fn(async () => undefined),
-  clearDraft: vi.fn(async () => undefined),
+  clearDraft: clearDraftMock,
 }));
 
 vi.mock('@/lib/share-prefill', () => ({
-  useSharePrefill: vi.fn(),
+  useSharePrefill: () => ({ failed: false, retry: () => undefined, dismiss: () => undefined }),
 }));
 
 vi.mock('@/lib/voice-input/use-voice-input', () => ({
@@ -398,6 +408,35 @@ describe('ChatComposer attachment-only send', () => {
     });
   });
 
+  it('treats an invisible draft with a ready attachment as the empty prompt and clears it', async () => {
+    uploadState.attachments = [{ status: 'uploaded', remoteFilename: 'file.png' }];
+    uploadState.uploadPending = () => ({
+      ok: true,
+      wire: { path: 'path-1', files: ['file.png'] },
+      submission: undefined,
+    });
+
+    const render = await mount(makeProps({ draftKey: 'agent-composer:sess-1' }));
+    // The live draft holds nothing a reader can see, which is what the composer
+    // sends as an empty prompt; the clear-after-send guard has to agree with
+    // that, or the invisible characters would survive the send.
+    const textRefSlot = refSlots.slots[0];
+    if (textRefSlot === undefined) {
+      throw new Error('ChatComposer did not create its live text ref');
+    }
+    textRefSlot.current = '\u200B\u200B';
+
+    requireInputRowOnSubmit(render)();
+    await settle();
+
+    expect(onSendMock).toHaveBeenCalledTimes(1);
+    const [prompt, options] = onSendMock.mock.calls[0] ?? [];
+    expect(prompt).toBe('');
+    options?.onOptimisticSend?.();
+
+    expect(clearDraftMock).toHaveBeenCalledWith('u1', 'agent-composer:sess-1');
+  });
+
   it('does not send an empty draft with no attachments', async () => {
     const render = await mount(makeProps({ draftKey: 'agent-composer:sess-1' }));
 
@@ -417,7 +456,7 @@ describe('ChatComposer attachment-only send', () => {
 
     // A strip-fail chip is a terminal error: the send is blocked with the
     // remove-or-retry copy, and onSend never fires.
-    expect(toastErrorMock).toHaveBeenCalledWith('Remove or retry failed attachments first.');
+    expect(toastErrorMock).toHaveBeenCalledWith('Remove the attachments that failed to upload.');
     expect(onSendMock).not.toHaveBeenCalled();
   });
 
@@ -430,7 +469,7 @@ describe('ChatComposer attachment-only send', () => {
     await settle();
 
     // A retryable error chip also blocks send until it is retried or removed.
-    expect(toastErrorMock).toHaveBeenCalledWith('Remove or retry failed attachments first.');
+    expect(toastErrorMock).toHaveBeenCalledWith('Remove the attachments that failed to upload.');
     expect(onSendMock).not.toHaveBeenCalled();
   });
 

@@ -1,9 +1,14 @@
 import { i18n } from '@/i18n';
 import { CLOUD_AGENT_CONNECTION_ID } from '@/lib/active-sessions-live';
-import { CURRENCY_ZERO_THRESHOLD, formatCurrency } from '@/lib/format';
+import { isolateLtrBidiText } from '@/lib/bidi';
+import {
+  CURRENCY_ZERO_THRESHOLD,
+  formatClockTime,
+  formatNumber,
+  formatPrefixedUsd,
+} from '@/lib/format';
 import { type StoredSession } from '@/lib/hooks/use-agent-sessions';
-import { dateTimeFormat } from '@/lib/intl-cache';
-import { platformLabel } from '@/lib/platform-label';
+import { isUnknownOrigin, platformLabel, remoteAgentState } from '@/lib/platform-label';
 import { parseTimestamp, timeAgo } from '@/lib/utils';
 
 /**
@@ -13,7 +18,24 @@ import { parseTimestamp, timeAgo } from '@/lib/utils';
 export type SessionSection = {
   title: string;
   data: StoredSession[];
+  /** The zone this section's day boundary was computed in, so a row under it
+   * names the same day the heading does. */
+  timeZone: string;
 };
+
+/**
+ * Spoken heading for one session-list section: the day label with the number of
+ * sessions under it, counted in the active language. The visible row keeps the
+ * label and a bare numeral apart, so this is the one string that ties the count
+ * to what it counts.
+ */
+export function sessionSectionAccessibilityLabel(title: string, count: number): string {
+  return i18n.t('agents.sessionList.sectionAccessibility', {
+    title,
+    count,
+    displayCount: formatNumber(count, i18n.language),
+  });
+}
 
 /** Platform buckets offered by the session filters, in display order. */
 export const PLATFORM_FILTERS = [
@@ -88,11 +110,37 @@ export function normalisePlatformSelection(filter: readonly string[]): string[] 
   return [...new Set(filter.map(platform => knownPlatformBucket(platform) ?? platform))];
 }
 
+/**
+ * Decode every segment of a git URL path. Splitting before decoding keeps an
+ * encoded slash inside its own segment, so the path keeps the boundaries the
+ * raw URL had. A malformed escape (a lone `%` or a truncated sequence) cannot
+ * be decoded, and its raw segment is kept instead of throwing: one bad segment
+ * never blanks the label.
+ */
+function decodePathSegments(path: string): string {
+  return path
+    .split('/')
+    .map(segment => {
+      try {
+        return decodeURIComponent(segment);
+      } catch {
+        return segment;
+      }
+    })
+    .join('/');
+}
+
+/**
+ * Render a git URL as the `owner/repo` path its labels and filter keys show.
+ * Segments are percent-decoded because a session stores the encoded URL while
+ * the repository's own name is the decoded one, and each segment is decoded
+ * once: a name holding a literal `%` stays intact.
+ */
 export function formatGitUrlProject(gitUrl: string): string {
   const sshMatch = /^git@[^:]+:(.+?)(?:\.git)?$/.exec(gitUrl);
   const sshPath = sshMatch?.[1];
   if (sshPath) {
-    return stripGitSuffix(sshPath);
+    return stripGitSuffix(decodePathSegments(sshPath));
   }
 
   const protocolIndex = gitUrl.indexOf('://');
@@ -111,7 +159,7 @@ export function formatGitUrlProject(gitUrl: string): string {
   const projectParts = dashIndex >= 2 ? pathParts.slice(0, dashIndex) : pathParts;
 
   if (projectParts.length >= 2) {
-    return stripGitSuffix(projectParts.join('/'));
+    return stripGitSuffix(decodePathSegments(projectParts.join('/')));
   }
 
   return gitUrl;
@@ -144,20 +192,67 @@ export function formatMeta(timestamp: string | null | undefined, nowMs?: number)
 }
 
 /**
- * Clock time of a scheduled session's wake, in the active language
- * (e.g. `"9:00 AM"`), for the `SCHEDULED · <wake>` eyebrow.
+ * Time of day of a row's own timestamp, in the active language
+ * (e.g. `"9:00 AM"`), for a label that carries no relative day.
  *
- * Returns `null` when the timestamp does not parse, so a missing or garbage
- * `scheduledAt` shows the `SCHEDULED` label with no time rather than an
- * `"Invalid Date"` or a midnight that the CLI never reported. The caller
- * appends the value only when it is non-null.
+ * Returns `null` when the timestamp does not parse, so a caller shows nothing
+ * rather than an `"Invalid Date"` or a midnight the record never held.
  */
-export function formatScheduledWake(at: string): string | null {
-  const date = parseTimestamp(at);
+function clockTime(timestamp: string | null | undefined): string | null {
+  const date = parseTimestamp(timestamp);
   if (Number.isNaN(date.getTime())) {
     return null;
   }
-  return dateTimeFormat(i18n.language, { hour: 'numeric', minute: '2-digit' }).format(date);
+  return formatClockTime(date, i18n.language);
+}
+
+/**
+ * Clock time of a scheduled session's wake, for the `SCHEDULED · <wake>`
+ * eyebrow. `null` when the timestamp does not parse, so a missing or garbage
+ * `scheduledAt` shows the `SCHEDULED` label with no time; the caller appends
+ * the value only when it is non-null.
+ */
+export function formatScheduledWake(at: string): string | null {
+  return clockTime(at);
+}
+
+/**
+ * The one place a visible session cost decides its digits: at or above half a
+ * cent (`>= 5000` µ$) the amount needs two decimals, below it four, and the
+ * band that would round to `$0.0000` (1..49 µ$) is omitted rather than printed
+ * as a false zero. `null` means the surface shows no cost at all.
+ */
+function visibleCostAmount(
+  microdollars: number | null | undefined
+): { usd: number; fractionDigits: number } | null {
+  if (microdollars == null || !Number.isFinite(microdollars) || microdollars <= 0) {
+    return null;
+  }
+  const usd = microdollars / 1_000_000;
+  if (usd < CURRENCY_ZERO_THRESHOLD) {
+    return null;
+  }
+  return { usd, fractionDigits: usd >= 0.005 ? 2 : 4 };
+}
+
+/**
+ * One visible cost in the canonical shape: the sign leads the digits in every
+ * language, the digits, their separators and the minus glyph stay the
+ * language's own, and the whole run is wrapped in a left-to-right isolate
+ * (U+2066 … U+2069) because `$` is a neutral character a right-to-left
+ * paragraph would otherwise move behind the number.
+ */
+function prefixedVisibleCost(microdollars: number | null | undefined): string | null {
+  const amount = visibleCostAmount(microdollars);
+  if (amount === null) {
+    return null;
+  }
+  return isolateLtrBidiText(
+    formatPrefixedUsd(amount.usd, i18n.language, {
+      minimumFractionDigits: amount.fractionDigits,
+      maximumFractionDigits: amount.fractionDigits,
+    })
+  );
 }
 
 /**
@@ -171,21 +266,27 @@ export function formatScheduledWake(at: string): string | null {
  * Conversion: microdollars → USD. At or above half a cent (`>= 5000` µ$),
  * two-decimal dollars (e.g. `$0.01`, `$1.23`). Below half a cent, four
  * decimals (e.g. `$0.0031`); values that would render `$0.0000` (1..49 µ$)
- * are omitted instead of a false zero. Formatted with the active language so
- * the currency follows the applied locale.
+ * are omitted instead of a false zero.
+ *
+ * The string carries the sign in front of the digits in every language, so a
+ * right-to-left locale reads the same `$0.0005` the rest of the screen paints
+ * rather than its own suffix shape (`0.0005 $`). The digits, their separators
+ * and the minus glyph stay the language's own, and the run is wrapped in an
+ * LTR isolate (U+2066 … U+2069) because `$` is a neutral character an RTL
+ * paragraph would otherwise move behind the number.
  */
 export function formatSessionTotalCost(microdollars: number | null | undefined): string | null {
-  if (microdollars == null || !Number.isFinite(microdollars) || microdollars <= 0) {
-    return null;
-  }
-  const usd = microdollars / 1_000_000;
-  if (usd >= 0.005) {
-    return formatCurrency(usd, i18n.language, 2);
-  }
-  if (usd < CURRENCY_ZERO_THRESHOLD) {
-    return null;
-  }
-  return formatCurrency(usd, i18n.language, 4);
+  return prefixedVisibleCost(microdollars);
+}
+
+/**
+ * The header pill's cost slot: the same canonical string as
+ * `formatSessionTotalCost` (sign in front of the digits in every language, the
+ * digits and separators the language's own, the run in an LTR isolate), kept
+ * as its own slot-named export so the pill names the value it shows.
+ */
+export function formatSessionCostBadge(microdollars: number | null | undefined): string | null {
+  return prefixedVisibleCost(microdollars);
 }
 
 /**
@@ -302,7 +403,7 @@ export function selectRemoteRowSpokenMeta(params: {
       composeActiveSessionSpokenMeta(params.costSpoken, params.timeSpoken),
     ].filter(Boolean);
     // Intl unit lists still add a conjunction in Arabic; the outer label owns its connector.
-    return parts.join(', ') || null;
+    return parts.join(i18n.t('common.listJoiner')) || null;
   }
   if (params.scheduled) {
     return params.scheduledWake;
@@ -317,10 +418,16 @@ export function selectRemoteRowSpokenMeta(params: {
  * Pinned-tray label for an active session. Reuses `platformLabel` when the
  * origin is known, otherwise falls back to 'LIVE'. An undefined, empty, or
  * 'unknown' origin is treated as unknown and returns 'LIVE' rather than a
- * definitive (and potentially wrong) label.
+ * definitive (and potentially wrong) label: this row is live, so the word
+ * names its state and the row draws the live glyph beside it. A stored row
+ * never takes this path — `storedSessionEyebrowLabel` shows the neutral origin
+ * label instead.
+ *
+ * The word is catalog copy, so its text changes per locale. A row that renders
+ * it takes its tint from {@link remoteAgentState}, never from the string.
  */
 export function remoteAgentLabel(createdOnPlatform: string | undefined): string {
-  if (!createdOnPlatform || createdOnPlatform === 'unknown') {
+  if (remoteAgentState(createdOnPlatform) === 'live') {
     return i18n.t('agents.sessionList.live');
   }
   return platformLabel(createdOnPlatform);
@@ -372,8 +479,9 @@ export function repoNameFromGitUrl(gitUrl: string | null | undefined): string | 
 
 /**
  * Canonical eyebrow label for a stored session: repo name (uppercased) when
- * a git URL is present, else the platform fallback. Replaces the legacy
- * platform-only label in the Agents list.
+ * a git URL is present, else the origin label from `platformLabel`. A stored
+ * row has no live state, so an unrecorded origin reads the neutral origin
+ * label, never "LIVE".
  */
 export function storedSessionEyebrowLabel(session: {
   git_url: string | null;
@@ -398,37 +506,40 @@ export function remoteSessionEyebrowLabel(session: {
 }
 
 /**
+ * Tint key for a remote row's eyebrow, next to the label it belongs to: `live`
+ * for a state word, `platform` for the kind of agent the row ran on, and
+ * `repository` when the eyebrow names the repository it ran in.
+ */
+export function remoteSessionEyebrowState(session: {
+  gitUrl?: string | null;
+  createdOnPlatform?: string;
+}): 'live' | 'platform' | 'repository' {
+  return repoNameFromGitUrl(session.gitUrl)
+    ? 'repository'
+    : remoteAgentState(session.createdOnPlatform);
+}
+
+/**
+ * Tint key for a stored row's eyebrow, next to {@link storedSessionEyebrowLabel}:
+ * `repository` when the eyebrow names the repository the row ran in, `unknown`
+ * for the placeholder of an origin the row cannot name, and `platform` when it
+ * names only the kind of agent the row ran on.
+ */
+export function storedSessionEyebrowState(session: {
+  git_url: string | null;
+  created_on_platform: string;
+}): 'unknown' | 'platform' | 'repository' {
+  if (repoNameFromGitUrl(session.git_url)) {
+    return 'repository';
+  }
+  return isUnknownOrigin(session.created_on_platform) ? 'unknown' : 'platform';
+}
+
+/**
  * Whether the Active now row's long-press menu may offer Exit session.
  * Cloud-agent rows carry the sentinel `connectionId` and have no CLI
  * connection to receive `exit_cli`; only real CLI rows can be exited.
  */
 export function canExitSessionFromList(session: { connectionId: string }): boolean {
   return session.connectionId !== CLOUD_AGENT_CONNECTION_ID;
-}
-
-/**
- * Compose the provenance subtitle for a session row.
- *
- *   - both branch and PR number → `"branch · #N"`
- *   - branch only → the branch
- *   - PR number only → `"#N"`
- *   - neither → `null`
- */
-export function composeSessionProvenanceSubtitle(params: {
-  branch: string | null | undefined;
-  prNumber: number | null | undefined;
-}): string | null {
-  const { branch, prNumber } = params;
-  const hasBranch = branch != null && branch !== '';
-  const hasPr = prNumber != null;
-  if (hasBranch && hasPr) {
-    return `${branch} · #${prNumber}`;
-  }
-  if (hasBranch) {
-    return branch;
-  }
-  if (hasPr) {
-    return `#${prNumber}`;
-  }
-  return null;
 }

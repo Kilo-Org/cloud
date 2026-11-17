@@ -9,21 +9,8 @@
       "lowBalance": "ستاسو توازن ته پاملرنه اړینه ده",
       "spendAlert": "ستاسو لګښت ته پاملرنه اړینه ده",
       "securityFinding": "یو امنیتي موندنې ته پاملرنه اړینه ده",
+      "securityUpdate": "یوه امنیتي کتنه تازه معلومات لري",
       "activeAgentsGlanceable": "فعال اجنټان تازه معلومات لري"
-    }
-  },
-  "cloudAgentSession": {
-    "completed": {
-      "title": "{{sessionTitle}}",
-      "body": "دنده بشپړه شوه"
-    },
-    "failed": {
-      "title": "{{sessionTitle}}",
-      "body": "ناکام شو: {{detail}}"
-    },
-    "interrupted": {
-      "title": "{{sessionTitle}}",
-      "body": "مداخله شوه: {{detail}}"
     }
   },
   "agentSession": {
@@ -47,21 +34,21 @@
       "title": "د لګښت خبرتیا",
       "body": "د {{scopeName}} لګښت ${{amountUsd}} واوښت"
     },
-    "securityFindingNew": {
-      "title": "نوې امنیتي موندنه ({{severity}})",
+    "securityFinding": {
       "body": "{{findingTitle}} په {{repoFullName}} کې"
+    },
+    "securityFindingNew": {
+      "title": "نوې امنیتي موندنه ({{severity}})"
     },
     "securityFindingSlaWarning": {
-      "title": "د SLA خبرداری",
-      "body": "{{findingTitle}} په {{repoFullName}} کې"
+      "title": "د SLA خبرداری"
     },
     "securityFindingSlaBreach": {
-      "title": "د SLA سرغړونه",
-      "body": "{{findingTitle}} په {{repoFullName}} کې"
+      "title": "د SLA سرغړونه"
     },
     "securityLifecycle": {
       "title": "Kilo",
-      "body": "یو امنیتي موندنې ته پاملرنه اړینه ده"
+      "body": "یوه امنیتي کتنه تازه معلومات لري"
     }
   },
   "instanceLifecycle": {

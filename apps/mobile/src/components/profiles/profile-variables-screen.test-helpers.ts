@@ -1,9 +1,13 @@
+import { type Href } from 'expo-router';
 import { createElement } from 'react';
 import { type QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 import { ProfileVariablesScreen } from '@/components/profiles/profile-variables-screen';
 import { act, type ReactTestInstance, type ReactTestRenderer } from '@/test/renderer';
 import { renderWithProviders } from '@/test/render-with-providers';
+
+/** The default destination the Profile tab's routes pass: their own Profiles list. */
+const PROFILES_LIST_HREF = '/(app)/(tabs)/(3_profile)/profiles' as Href;
 
 /**
  * Shared harness for the Profile Variables mounted tests. The `vi.mock` calls
@@ -13,11 +17,11 @@ import { renderWithProviders } from '@/test/render-with-providers';
 
 type TestVar = { key: string; value: string; isSecret: boolean };
 
-/** The profile detail the mocked `useAgentProfile` returns. */
-export type TestProfileDetail = { id: string; vars: TestVar[] };
+/** The variable list the mocked `useAgentProfileVars` returns. */
+export type TestVars = TestVar[];
 
-export function testProfile(vars: TestVar[] = []): TestProfileDetail {
-  return { id: 'profile-1', vars };
+export function testVars(vars: TestVar[] = []): TestVars {
+  return vars;
 }
 
 export function findAll(root: ReactTestInstance, type: string): ReactTestInstance[] {
@@ -84,6 +88,35 @@ export function changeText(root: ReactTestInstance, label: string, value: string
   changeField(findField(root, label), value);
 }
 
+type TestSwitchProps = { value: boolean; onValueChange: (value: boolean) => void };
+
+/** The form's secret toggle; the mocked `react-native` renders it as a node. */
+function findSwitch(root: ReactTestInstance): ReactTestInstance {
+  const node = findAll(root, 'Switch')[0];
+  if (!node) {
+    throw new Error('the form rendered no Switch');
+  }
+  return node;
+}
+
+export function isSecretToggleOn(root: ReactTestInstance): boolean {
+  const props: Record<string, unknown> = findSwitch(root).props;
+  return props.value === true;
+}
+
+export function toggleSecret(root: ReactTestInstance, value: boolean): void {
+  const props: Record<string, unknown> = findSwitch(root).props;
+  const onValueChange = props.onValueChange;
+  if (typeof onValueChange !== 'function') {
+    throw new TypeError('the secret toggle rendered no onValueChange');
+  }
+  // The renderer's props are untyped records; the node above is the Switch itself.
+  const handler = onValueChange as TestSwitchProps['onValueChange'];
+  act(() => {
+    handler(value);
+  });
+}
+
 type TestConfirmRequest = { onConfirm?: () => void };
 
 /** The mock surface `useConfirmDialog().confirm` exposes to the harness. */
@@ -101,7 +134,11 @@ export function confirmRequest(confirm: TestConfirmMock): void {
 // eslint-disable-next-line typescript-eslint/promise-function-async -- returning the harness promise unchanged
 export function mountScreen(organizationId?: string) {
   return renderWithProviders(
-    createElement(ProfileVariablesScreen, { profileId: 'profile-1', organizationId })
+    createElement(ProfileVariablesScreen, {
+      profileId: 'profile-1',
+      organizationId,
+      backFallback: PROFILES_LIST_HREF,
+    })
   );
 }
 
@@ -114,7 +151,11 @@ export function rerenderScreen(
     createElement(
       QueryClientProvider,
       { client: queryClient },
-      createElement(ProfileVariablesScreen, { profileId: 'profile-1', organizationId })
+      createElement(ProfileVariablesScreen, {
+        profileId: 'profile-1',
+        organizationId,
+        backFallback: PROFILES_LIST_HREF,
+      })
     )
   );
 }

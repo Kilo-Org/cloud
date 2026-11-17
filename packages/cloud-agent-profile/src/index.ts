@@ -22,6 +22,7 @@ export { MASKED_SECRET_VALUE } from './types';
 
 // Pure resolution helpers
 export {
+  appliesRepoBindings,
   resolveProfileLayers,
   type ProfileLayer,
   type ProfileLayerSource,
@@ -50,6 +51,7 @@ export {
 export { buildOwnershipCondition, verifyProfileOwnership } from './profile-utils';
 
 // Profile CRUD + lookups
+export { MAX_OWNER_PROFILES } from './contracts/profiles';
 export {
   createProfile,
   updateProfile,
@@ -65,11 +67,11 @@ export {
 
 // Var CRUD
 export {
+  MAX_PROFILE_VARS,
   setVar,
   deleteVar,
   listVars,
   getVarsForSession,
-  setVars,
   type VarForSession,
 } from './profile-vars-service';
 
@@ -87,6 +89,7 @@ export {
   mcpRemoteServerInputSchema,
   mcpServerFullInputSchema,
   listMcpServersForProfile,
+  getProfileMcpServers,
   createMcpServer,
   updateMcpServer,
   deleteMcpServer,
@@ -113,6 +116,7 @@ export {
   skillsShInputSchema,
   parseSkillFrontmatter,
   listSkillsForProfile,
+  getProfileSkills,
   createCustomSkill,
   createSkillsShSkill,
   updateSkill,
@@ -126,6 +130,9 @@ export {
 } from './profile-skills-service';
 
 export type { SkillsShSource } from './skills-sh';
+
+// Size-limit copy shared by the profile and runtime contracts
+export { LIMIT_UNIT, overLimitMessage, overTotalMessage } from './contracts/limit-copy';
 
 // Agent CRUD + session helpers
 export {
@@ -160,6 +167,7 @@ export {
   kiloCommandCreateInputSchema,
   kiloCommandUpdateInputSchema,
   listKiloCommandsForProfile,
+  getProfileKiloCommands,
   createKiloCommand,
   updateKiloCommand,
   deleteKiloCommand,
@@ -177,6 +185,7 @@ export {
   instructionCreateInputSchema,
   instructionUpdateInputSchema,
   listInstructionsForProfile,
+  getProfileInstructions,
   createInstruction,
   updateInstruction,
   deleteInstruction,
@@ -217,6 +226,25 @@ export {
   type RepositoryAllocationSetting,
 } from './sandbox-allocation-settings-service';
 
+// User-scoped built-in agent overrides (model, variant, visibility)
+export {
+  CLOUD_AGENT_BUILTIN_AGENTS,
+  CLOUD_AGENT_BUILTIN_AGENT_SLUGS,
+  BuiltinAgentOverrideSchema,
+  BuiltinAgentSettingsSchema,
+  BuiltinAgentSettingsInputSchema,
+  getCloudAgentBuiltinAgent,
+  normalizeBuiltinAgentSettings,
+  hasBuiltinAgentSettings,
+  MAX_BUILTIN_AGENT_MODEL_LENGTH,
+  MAX_BUILTIN_AGENT_VARIANT_LENGTH,
+  type CloudAgentBuiltinAgentDefinition,
+  type CloudAgentBuiltinAgentSlug,
+  type BuiltinAgentOverride,
+  type BuiltinAgentSettings,
+} from './builtin-agents';
+export { getBuiltinAgentSettings, setBuiltinAgentSettings } from './builtin-agent-settings-service';
+
 // Local config import (preview diff + selective upsert)
 export {
   buildImportPreview,
@@ -242,9 +270,19 @@ export {
   validateEnvironmentSecretValue,
   validateEnvironmentCommands,
   validateEnvironmentVarCount,
+  bitbucketCloneUrl,
+  repositoryLeaf,
+  isSafeRepositoryLeaf,
+  normalizeRepoFullName,
+  sameRepositoryIdentity,
   type EnvironmentOwner,
   type EnvironmentPlatform,
   type EnvironmentRepositoryIdentity,
+  type EnvironmentReferenceRepository,
+  type EnvironmentIdentityInput,
+  type EnvironmentIdentityResponse,
+  type EnvironmentV1CreateInput,
+  type EnvironmentV2CreateInput,
   type EnvironmentCreateInput,
   type EnvironmentSecretChange,
   type EnvironmentUpdateInput,
@@ -256,6 +294,11 @@ export {
   type EnvironmentSummary,
 } from './environment-contracts';
 export {
+  environmentRepositoryEntrySchema,
+  environmentRepositoriesSchema,
+  type EnvironmentRepositoryEntry,
+} from './environment-repository-entry';
+export {
   createEnvironment,
   updateEnvironment,
   deleteEnvironment,
@@ -266,5 +309,6 @@ export {
   loadEnvironmentBuildInput,
   readEnvironmentReference,
   lockActiveOrganization,
+  type EnvironmentSessionResolution,
   type EnvironmentTransaction,
 } from './environment-service';

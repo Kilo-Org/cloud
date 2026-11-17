@@ -9,21 +9,8 @@
       "lowBalance": "Saldo Anda perlu diperhatikan",
       "spendAlert": "Pengeluaran Anda perlu diperhatikan",
       "securityFinding": "Temuan keamanan perlu diperhatikan",
+      "securityUpdate": "Pemeriksaan keamanan memiliki pembaruan",
       "activeAgentsGlanceable": "Agen aktif memiliki pembaruan"
-    }
-  },
-  "cloudAgentSession": {
-    "completed": {
-      "title": "{{sessionTitle}}",
-      "body": "Tugas selesai"
-    },
-    "failed": {
-      "title": "{{sessionTitle}}",
-      "body": "Gagal: {{detail}}"
-    },
-    "interrupted": {
-      "title": "{{sessionTitle}}",
-      "body": "Terputus: {{detail}}"
     }
   },
   "agentSession": {
@@ -47,21 +34,21 @@
       "title": "Peringatan pengeluaran",
       "body": "Pengeluaran {{scopeName}} melewati ${{amountUsd}}"
     },
-    "securityFindingNew": {
-      "title": "Temuan keamanan baru ({{severity}})",
+    "securityFinding": {
       "body": "{{findingTitle}} di {{repoFullName}}"
+    },
+    "securityFindingNew": {
+      "title": "Temuan keamanan baru ({{severity}})"
     },
     "securityFindingSlaWarning": {
-      "title": "Peringatan SLA",
-      "body": "{{findingTitle}} di {{repoFullName}}"
+      "title": "Peringatan SLA"
     },
     "securityFindingSlaBreach": {
-      "title": "Pelanggaran SLA",
-      "body": "{{findingTitle}} di {{repoFullName}}"
+      "title": "Pelanggaran SLA"
     },
     "securityLifecycle": {
       "title": "Kilo",
-      "body": "Temuan keamanan perlu diperhatikan"
+      "body": "Pemeriksaan keamanan memiliki pembaruan"
     }
   },
   "instanceLifecycle": {

@@ -9,21 +9,8 @@
       "lowBalance": "आपके बैलेंस पर ध्यान देने की आवश्यकता है",
       "spendAlert": "आपके खर्च पर ध्यान देने की आवश्यकता है",
       "securityFinding": "एक सुरक्षा निष्कर्ष पर ध्यान देने की आवश्यकता है",
+      "securityUpdate": "एक सुरक्षा जाँच में अपडेट है",
       "activeAgentsGlanceable": "सक्रिय एजेंटों में एक अपडेट है"
-    }
-  },
-  "cloudAgentSession": {
-    "completed": {
-      "title": "{{sessionTitle}}",
-      "body": "कार्य पूर्ण हुआ"
-    },
-    "failed": {
-      "title": "{{sessionTitle}}",
-      "body": "विफल: {{detail}}"
-    },
-    "interrupted": {
-      "title": "{{sessionTitle}}",
-      "body": "बाधित: {{detail}}"
     }
   },
   "agentSession": {
@@ -47,21 +34,21 @@
       "title": "खर्च अलर्ट",
       "body": "{{scopeName}} का खर्च ${{amountUsd}} से अधिक हो गया"
     },
-    "securityFindingNew": {
-      "title": "नया सुरक्षा निष्कर्ष ({{severity}})",
+    "securityFinding": {
       "body": "{{repoFullName}} में {{findingTitle}}"
+    },
+    "securityFindingNew": {
+      "title": "नया सुरक्षा निष्कर्ष ({{severity}})"
     },
     "securityFindingSlaWarning": {
-      "title": "SLA चेतावनी",
-      "body": "{{repoFullName}} में {{findingTitle}}"
+      "title": "SLA चेतावनी"
     },
     "securityFindingSlaBreach": {
-      "title": "SLA उल्लंघन",
-      "body": "{{repoFullName}} में {{findingTitle}}"
+      "title": "SLA उल्लंघन"
     },
     "securityLifecycle": {
       "title": "Kilo",
-      "body": "एक सुरक्षा निष्कर्ष पर ध्यान देने की आवश्यकता है"
+      "body": "एक सुरक्षा जाँच में अपडेट है"
     }
   },
   "instanceLifecycle": {

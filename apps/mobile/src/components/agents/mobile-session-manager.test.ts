@@ -7,9 +7,12 @@ import { RequestDeadlineError } from '@kilocode/event-service';
 import { type AgentAttachmentSubmissionPayload } from '@/lib/agent-attachments/agent-attachment-types';
 import { SPAWNED_NOT_FOUND_MAX_ATTEMPTS } from '@/lib/spawned-not-found-retry';
 import {
+  type CloudAgentSessionId,
   type KiloSessionId,
+  type SessionInfo,
   type SessionManager,
   type SessionManagerConfig,
+  type SessionSnapshotPageOutcome,
 } from '@kilocode/cloud-agent-sdk';
 
 // Keep this suite on the pure vitest project: mock every RN / Expo / SDK
@@ -27,7 +30,7 @@ const { configHolder, mockCreateSessionManager } = vi.hoisted(() => {
   const holder: { current: SessionManagerConfig | null } = { current: null };
   const createSessionManagerMock = vi.fn((config: SessionManagerConfig): SessionManager => {
     holder.current = config;
-    return { atoms: {} } as unknown as SessionManager;
+    return { atoms: {}, destroy: () => undefined } as unknown as SessionManager;
   });
   return { configHolder: holder, mockCreateSessionManager: createSessionManagerMock };
 });
@@ -45,12 +48,18 @@ vi.mock('@/components/agents/mobile-session-diagnostics', () => ({
 }));
 vi.mock('@/components/agents/mobile-session-page-adapter', () => ({
   fetchMobileSessionSnapshotPage: vi.fn(),
+  readMobileSessionSnapshotPage: vi.fn(),
 }));
 // The resolved-delivery-failure memory owns the encrypted KV (SQLCipher)
 // chain; this suite is pure and only needs the call seam.
 vi.mock('@/lib/persist/resolved-delivery-failures', () => ({
   readResolvedDeliveryFailures: vi.fn(async () => []),
   persistResolvedDeliveryFailure: vi.fn(async () => undefined),
+}));
+vi.mock('@/lib/persist/pending-send-confirmations', () => ({
+  readPendingSendConfirmations: vi.fn(async () => []),
+  persistPendingSendConfirmation: vi.fn(async () => undefined),
+  clearPendingSendConfirmation: vi.fn(async () => undefined),
 }));
 vi.mock('@/lib/config', () => ({
   API_BASE_URL: 'https://api.test',
@@ -80,14 +89,24 @@ const cancelQueuedMessageMutate = vi.fn();
 const getSessionQuery = vi.fn();
 const getWithRuntimeStateQuery = vi.fn();
 const getSessionMessagesPageQuery = vi.fn();
+const getCloudSessionQuery = vi.fn();
+const getCloudSessionMessagesPageQuery = vi.fn();
+const getOrganizationCloudSessionQuery = vi.fn();
+const getOrganizationCloudSessionMessagesPageQuery = vi.fn();
+const activeSessionsListQuery = vi.fn();
 vi.mock('@/lib/trpc', () => ({
   trpcClient: {
+    activeSessions: {
+      list: { query: activeSessionsListQuery },
+    },
     cliSessionsV2: {
       get: { query: getSessionQuery },
       getWithRuntimeState: { query: getWithRuntimeStateQuery },
       getSessionMessagesPage: { query: getSessionMessagesPageQuery },
     },
     cloudAgentNext: {
+      getSession: { query: getCloudSessionQuery },
+      getSessionMessagesPage: { query: getCloudSessionMessagesPageQuery },
       getAttachmentDownloadUrl: { mutate },
       prepareSession: { mutate: prepareSessionMutate },
       sendMessage: { mutate: sendMessageMutate },
@@ -95,6 +114,8 @@ vi.mock('@/lib/trpc', () => ({
     },
     organizations: {
       cloudAgentNext: {
+        getSession: { query: getOrganizationCloudSessionQuery },
+        getSessionMessagesPage: { query: getOrganizationCloudSessionMessagesPageQuery },
         prepareSession: { mutate: prepareSessionMutate },
         sendMessage: { mutate: sendMessageMutate },
         cancelQueuedMessage: { mutate: cancelQueuedMessageMutate },
@@ -109,7 +130,7 @@ const { answerSessionPermission: mockedAnswerSessionPermission } =
   await import('@/lib/glanceable/approve-ask');
 const answerSessionPermissionMock = vi.mocked(mockedAnswerSessionPermission);
 const { toast: sonnerToast } = await import('sonner-native');
-const { fetchMobileSessionSnapshotPage } =
+const { fetchMobileSessionSnapshotPage, readMobileSessionSnapshotPage } =
   await import('@/components/agents/mobile-session-page-adapter');
 const {
   createMobileAgentSessionManager,
@@ -122,6 +143,10 @@ const {
 } = await import('@/components/agents/mobile-session-manager');
 
 const SESSION_ID = 'ses_test_session_id_0000000001' as KiloSessionId;
+// Organization ids are UUIDs: the org procedures validate them, so a fixture
+// with any other shape reads as "no organization scope".
+const ORGANIZATION_ID = '5b0f5a0e-8a1f-4a54-9d0d-2a1c1b3d4e5f';
+const OTHER_ORGANIZATION_ID = '0c8b1e45-6d2a-4f83-9a71-7c5e2d4b1a09';
 
 function notFoundError(): Error {
   const error = new Error('Session not found') as Error & { data: { code: string } };
@@ -469,6 +494,147 @@ describe('StreamTicketResponseSchema', () => {
   });
 });
 
+describe('mobile workspace DO callbacks', () => {
+  const sessionId = 'workspace_12345678-1234-4234-9234-123456789abc' as CloudAgentSessionId;
+  const organizationId = ORGANIZATION_ID;
+
+  beforeEach(() => {
+    configHolder.current = null;
+    vi.clearAllMocks();
+  });
+
+  function setup(scope?: string): SessionManagerConfig {
+    const options = { store: {}, userWebConnection: {}, organizationId: scope };
+    createMobileAgentSessionManager(options as never);
+    const config = configHolder.current;
+    if (!config) {
+      throw new Error('Missing session manager config');
+    }
+    return config;
+  }
+
+  it.each([undefined, organizationId])(
+    'routes metadata and initial/older pages through DO APIs for scope %s',
+    async scope => {
+      const config = setup(scope);
+      await config.fetchCloudSession?.(sessionId);
+      await config.fetchCloudSnapshotPage?.(sessionId, {});
+      await config.fetchCloudSnapshotPage?.(sessionId, { cursor: 'older', limit: 20 });
+      const childPageOptions = {
+        kiloSessionId: 'ses_bbbbbbbbbbbbbbbbbbbbbbbbbb',
+        cursor: 'child-older',
+        limit: 10,
+      };
+      await config.fetchCloudSnapshotPage?.(sessionId, childPageOptions);
+
+      if (scope) {
+        expect(getOrganizationCloudSessionQuery).toHaveBeenCalledWith({
+          cloudAgentSessionId: sessionId,
+          organizationId: scope,
+        });
+        expect(getOrganizationCloudSessionMessagesPageQuery).toHaveBeenNthCalledWith(1, {
+          sessionId,
+          organizationId,
+        });
+        expect(getOrganizationCloudSessionMessagesPageQuery).toHaveBeenNthCalledWith(2, {
+          sessionId,
+          organizationId,
+          cursor: 'older',
+          limit: 20,
+        });
+        expect(getOrganizationCloudSessionMessagesPageQuery).toHaveBeenNthCalledWith(3, {
+          sessionId,
+          organizationId,
+          ...childPageOptions,
+        });
+        expect(getCloudSessionMessagesPageQuery).not.toHaveBeenCalled();
+      } else {
+        expect(getCloudSessionQuery).toHaveBeenCalledWith({ cloudAgentSessionId: sessionId });
+        expect(getCloudSessionMessagesPageQuery).toHaveBeenNthCalledWith(1, { sessionId });
+        expect(getCloudSessionMessagesPageQuery).toHaveBeenNthCalledWith(2, {
+          sessionId,
+          cursor: 'older',
+          limit: 20,
+        });
+        expect(getCloudSessionMessagesPageQuery).toHaveBeenNthCalledWith(3, {
+          sessionId,
+          ...childPageOptions,
+        });
+        expect(getOrganizationCloudSessionMessagesPageQuery).not.toHaveBeenCalled();
+      }
+      expect(getWithRuntimeStateQuery).not.toHaveBeenCalled();
+      expect(getSessionMessagesPageQuery).not.toHaveBeenCalled();
+    }
+  );
+
+  it('adopts organization scope from catalog discovery before requesting DO metadata', async () => {
+    getSessionQuery.mockResolvedValueOnce({
+      session_id: SESSION_ID,
+      cloud_agent_session_id: sessionId,
+      organization_id: organizationId,
+    });
+    const config = setup();
+    await config.resolveSession(SESSION_ID);
+    await config.fetchCloudSession?.(sessionId);
+    await config.fetchCloudSnapshotPage?.(sessionId, {});
+    expect(getOrganizationCloudSessionQuery).toHaveBeenCalledWith({
+      cloudAgentSessionId: sessionId,
+      organizationId,
+    });
+    expect(getOrganizationCloudSessionMessagesPageQuery).toHaveBeenCalledWith({
+      sessionId,
+      organizationId,
+    });
+    expect(getWithRuntimeStateQuery).not.toHaveBeenCalled();
+    expect(getSessionMessagesPageQuery).not.toHaveBeenCalled();
+  });
+
+  it('keeps an invalid organization scope off the org procedures', async () => {
+    // A hand-built link (or a navigation that lost its param) can carry a value
+    // the org procedures reject as a non-UUID: every request would answer a
+    // permanent BAD_REQUEST, so the scope must read as "personal" instead.
+    getSessionQuery.mockResolvedValueOnce({
+      session_id: SESSION_ID,
+      cloud_agent_session_id: sessionId,
+      organization_id: 'undefined',
+    });
+    const config = setup('personal');
+    await config.resolveSession(SESSION_ID);
+    await config.fetchCloudSession?.(sessionId);
+
+    expect(getOrganizationCloudSessionQuery).not.toHaveBeenCalled();
+    expect(getCloudSessionQuery).toHaveBeenCalledWith({ cloudAgentSessionId: sessionId });
+  });
+
+  it('treats a blank cloud agent id as not a cloud session', async () => {
+    getSessionQuery.mockResolvedValueOnce({
+      session_id: SESSION_ID,
+      cloud_agent_session_id: '  ',
+    });
+    activeSessionsListQuery.mockResolvedValueOnce({ sessions: [] });
+    const config = setup();
+
+    await expect(config.resolveSession(SESSION_ID)).resolves.toEqual({
+      type: 'read-only',
+      kiloSessionId: SESSION_ID,
+    });
+  });
+
+  it('refuses cloud metadata for a blank session id without a request', async () => {
+    const config = setup();
+    const fetchCloudSession = config.fetchCloudSession;
+    if (!fetchCloudSession) {
+      throw new Error('expected fetchCloudSession');
+    }
+
+    await expect(fetchCloudSession('' as CloudAgentSessionId)).rejects.toThrow(
+      'Cloud Agent session metadata requires a session id'
+    );
+    expect(getCloudSessionQuery).not.toHaveBeenCalled();
+    expect(getOrganizationCloudSessionQuery).not.toHaveBeenCalled();
+  });
+});
+
 describe('getTicket', () => {
   const CLOUD_AGENT_ID = 'agent_12345678-1234-1234-1234-123456789abc';
 
@@ -643,7 +809,7 @@ describe('createMobileAgentSessionManager api.cancelQueuedMessage', () => {
   it('adds organizationId to the org mutation payload', async () => {
     cancelQueuedMessageMutate.mockReset();
     cancelQueuedMessageMutate.mockResolvedValue({ dropped: false });
-    const config = setup('org-1');
+    const config = setup(ORGANIZATION_ID);
     const cancel = config.api.cancelQueuedMessage;
     if (!cancel) {
       throw new Error('expected cancelQueuedMessage api');
@@ -653,7 +819,7 @@ describe('createMobileAgentSessionManager api.cancelQueuedMessage', () => {
 
     expect(cancelQueuedMessageMutate).toHaveBeenCalledTimes(1);
     expect(cancelQueuedMessageMutate).toHaveBeenCalledWith(
-      { sessionId: 'c-1', messageId: 'm-1', organizationId: 'org-1' },
+      { sessionId: 'c-1', messageId: 'm-1', organizationId: ORGANIZATION_ID },
       { context: { skipBatch: true } }
     );
   });
@@ -703,21 +869,27 @@ describe('createMobileAgentSessionManager organization adoption', () => {
     // The route mounted before its metadata read settled (offline or stalled)
     // and handed in no scope. The manager's own read resolves it a beat later;
     // org-scoped requests must carry it without recreating the manager.
-    getWithRuntimeStateQuery.mockResolvedValue({ organization_id: 'org-1', runtimeState: null });
+    getWithRuntimeStateQuery.mockResolvedValue({
+      organization_id: ORGANIZATION_ID,
+      runtimeState: null,
+    });
     const config = setup();
 
     await config.fetchSession(SESSION_ID);
 
-    await expectCancelOrganization(config, 'org-1');
+    await expectCancelOrganization(config, ORGANIZATION_ID);
   });
 
   it('keeps the explicit route organization over the one its read names', async () => {
-    getWithRuntimeStateQuery.mockResolvedValue({ organization_id: 'org-2', runtimeState: null });
-    const config = setup('org-1');
+    getWithRuntimeStateQuery.mockResolvedValue({
+      organization_id: OTHER_ORGANIZATION_ID,
+      runtimeState: null,
+    });
+    const config = setup(ORGANIZATION_ID);
 
     await config.fetchSession(SESSION_ID);
 
-    await expectCancelOrganization(config, 'org-1');
+    await expectCancelOrganization(config, ORGANIZATION_ID);
   });
 });
 
@@ -757,7 +929,7 @@ describe('createMobileAgentSessionManager api.respondToPermission', () => {
   });
 
   it('passes the manager organization through to the shared body', async () => {
-    const config = setup('org-1');
+    const config = setup(ORGANIZATION_ID);
     const input = { sessionId: 'c-1', requestId: 'p-1', response: 'always' };
     await config.api.respondToPermission(input as never);
 
@@ -765,7 +937,7 @@ describe('createMobileAgentSessionManager api.respondToPermission', () => {
       cloudAgentSessionId: 'c-1',
       requestId: 'p-1',
       response: 'always',
-      organizationId: 'org-1',
+      organizationId: ORGANIZATION_ID,
     });
   });
 });
@@ -853,16 +1025,6 @@ describe('createMobileAgentSessionManager cold open', () => {
     getSessionMessagesPageQuery.mockReset();
   });
 
-  it('omits the cached-snapshot reader so a cold open cannot paint stale rows', () => {
-    const options = { store: {}, userWebConnection: {} };
-    createMobileAgentSessionManager(options as never);
-    const config = configHolder.current;
-    if (config === null) {
-      throw new Error('createSessionManager did not capture a config');
-    }
-    expect(config.readCachedSnapshotPage).toBeUndefined();
-  });
-
   it('leaves the transcript empty while the live page has not landed', async () => {
     const store = createStore();
     // The live metadata read never settles: the open is still in flight, so the
@@ -903,16 +1065,17 @@ describe('createMobileAgentSessionManager cloned session first page', () => {
     fetchPage.mockReset();
   });
 
-  function setup(
-    clonedSessionId?: KiloSessionId
-  ): NonNullable<SessionManagerConfig['fetchSnapshotPage']> {
+  function setup(clonedSessionId?: KiloSessionId): {
+    reader: NonNullable<SessionManagerConfig['fetchSnapshotPage']>;
+    manager: SessionManager;
+  } {
     const options = { store: {}, userWebConnection: {}, clonedSessionId };
-    createMobileAgentSessionManager(options as never);
+    const manager = createMobileAgentSessionManager(options as never);
     const reader = configHolder.current?.fetchSnapshotPage;
     if (reader === undefined) {
       throw new Error('createSessionManager did not capture a page reader');
     }
-    return reader;
+    return { reader, manager };
   }
 
   it('re-reads an empty first page until the CLI sync of the clone lands', async () => {
@@ -922,7 +1085,7 @@ describe('createMobileAgentSessionManager cloned session first page', () => {
         .mockResolvedValueOnce(emptyPage as never)
         .mockResolvedValueOnce(emptyPage as never)
         .mockResolvedValueOnce(syncedPage as never);
-      const fetchSnapshotPage = setup(SESSION_ID);
+      const { reader: fetchSnapshotPage } = setup(SESSION_ID);
 
       const result = fetchSnapshotPage(SESSION_ID, {});
       await vi.advanceTimersByTimeAsync(2000);
@@ -943,7 +1106,7 @@ describe('createMobileAgentSessionManager cloned session first page', () => {
     vi.useFakeTimers();
     try {
       fetchPage.mockResolvedValue(emptyPage as never);
-      const fetchSnapshotPage = setup(SESSION_ID);
+      const { reader: fetchSnapshotPage } = setup(SESSION_ID);
 
       const result = fetchSnapshotPage(SESSION_ID, {});
       await vi.advanceTimersByTimeAsync(SPAWNED_NOT_FOUND_MAX_ATTEMPTS * 1000);
@@ -955,13 +1118,124 @@ describe('createMobileAgentSessionManager cloned session first page', () => {
     }
   });
 
+  it('stops re-reading an empty first page once the manager is destroyed', async () => {
+    vi.useFakeTimers();
+    try {
+      fetchPage.mockResolvedValue(emptyPage as never);
+      const { reader, manager } = setup(SESSION_ID);
+
+      const result = reader(SESSION_ID, {});
+      // The first delay elapses, so the loop is on its second read.
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(fetchPage).toHaveBeenCalledTimes(2);
+
+      manager.destroy();
+      await vi.advanceTimersByTimeAsync(SPAWNED_NOT_FOUND_MAX_ATTEMPTS * 1000);
+
+      await expect(result).resolves.toBe(emptyPage);
+      expect(fetchPage).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('ends the wait as soon as the manager is destroyed mid-delay', async () => {
+    vi.useFakeTimers();
+    try {
+      fetchPage.mockResolvedValue(emptyPage as never);
+      const { reader, manager } = setup(SESSION_ID);
+
+      const result = reader(SESSION_ID, {});
+      await vi.advanceTimersByTimeAsync(250);
+      manager.destroy();
+
+      // The read settles on the abort instead of at the end of the delay.
+      await expect(result).resolves.toBe(emptyPage);
+      expect(fetchPage).toHaveBeenCalledTimes(1);
+      // No timer from the abandoned budget is left to fire a request.
+      await vi.advanceTimersByTimeAsync(SPAWNED_NOT_FOUND_MAX_ATTEMPTS * 1000);
+      expect(fetchPage).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('reads an ordinary session, a child, and an older page once', async () => {
     fetchPage.mockResolvedValue(emptyPage as never);
-    await setup()(SESSION_ID, {});
-    const cloned = setup(SESSION_ID);
+    await setup().reader(SESSION_ID, {});
+    const cloned = setup(SESSION_ID).reader;
     await cloned('ses_child' as KiloSessionId, {});
     await cloned(SESSION_ID, { cursor: 'older' });
 
     expect(fetchPage).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('createMobileAgentSessionManager fetchSnapshot', () => {
+  const readPage = vi.mocked(readMobileSessionSnapshotPage);
+
+  function pageWith(info: SessionInfo): Extract<SessionSnapshotPageOutcome, { kind: 'success' }> {
+    return {
+      kind: 'success',
+      info,
+      messages: [],
+      nextCursor: null,
+      omittedItemCount: 0,
+    };
+  }
+
+  beforeEach(() => {
+    configHolder.current = null;
+    mockCreateSessionManager.mockClear();
+    getSessionQuery.mockReset();
+    getWithRuntimeStateQuery.mockReset();
+    readPage.mockReset();
+  });
+
+  function setup(): NonNullable<SessionManagerConfig['fetchSnapshot']> {
+    const options = { store: {}, userWebConnection: {} };
+    createMobileAgentSessionManager(options as never);
+    const reader = configHolder.current?.fetchSnapshot;
+    if (reader === undefined) {
+      throw new Error('createSessionManager did not capture a snapshot reader');
+    }
+    return reader;
+  }
+
+  it('reads one page and takes the parent id from it, without a session query', async () => {
+    readPage.mockResolvedValueOnce({
+      parentSessionId: 'ses_parent_from_page_0000000001',
+      outcome: pageWith({ id: SESSION_ID }),
+    });
+
+    await expect(setup()(SESSION_ID)).resolves.toMatchObject({
+      info: { id: SESSION_ID, parentID: 'ses_parent_from_page_0000000001' },
+    });
+    expect(readPage).toHaveBeenCalledTimes(1);
+    expect(getSessionQuery).not.toHaveBeenCalled();
+  });
+
+  it('keeps a root session root without a session query', async () => {
+    readPage.mockResolvedValueOnce({
+      parentSessionId: null,
+      outcome: pageWith({ id: SESSION_ID }),
+    });
+
+    await expect(setup()(SESSION_ID)).resolves.toMatchObject({ info: { id: SESSION_ID } });
+    expect(getSessionQuery).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the session query when the page payload cannot answer the parent', async () => {
+    readPage.mockResolvedValueOnce({
+      parentSessionId: undefined,
+      outcome: pageWith({ id: SESSION_ID }),
+    });
+    getSessionQuery.mockResolvedValue({ parent_session_id: 'ses_parent_from_query_00000001' });
+
+    await expect(setup()(SESSION_ID)).resolves.toMatchObject({
+      info: { id: SESSION_ID, parentID: 'ses_parent_from_query_00000001' },
+    });
+    expect(readPage).toHaveBeenCalledTimes(1);
+    expect(getSessionQuery).toHaveBeenCalledWith({ session_id: SESSION_ID });
   });
 });

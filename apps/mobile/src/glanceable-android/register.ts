@@ -24,18 +24,18 @@ import {
   getLiveActivityEnabled,
   subscribeLiveActivityEnabled,
 } from '@/lib/glanceable/live-activity-switch';
-import { getLastGlanceableSnapshot, restorePersistedGlanceable } from '@/lib/glanceable/persist';
+import {
+  getAuthenticatedGlanceableScopeKey,
+  getGlanceableSnapshotForSignedInScope,
+  restorePersistedGlanceable,
+} from '@/lib/glanceable/persist';
 import { registerGlanceableSink } from '@/lib/glanceable/sink-registry';
 import { getSurfaceExtras, setSurfaceExtras } from '@/lib/glanceable/surface-extras';
 import { runWidgetApprove } from '@/lib/glanceable/widget-actions';
 
 import { renderActiveAgentsWidget, WIDGET_NAME } from './active-agents-widget';
-import {
-  androidSink,
-  getCurrentWidgetProps,
-  handleAppStateActive,
-  refreshPostedCardAction,
-} from './android-sink';
+import { getCurrentWidgetProps } from './widget-render';
+import { androidSink, handleAppStateActive, refreshPostedCardAction } from './android-sink';
 import {
   formatGlanceableAgo,
   formatGlanceableClock,
@@ -58,14 +58,18 @@ registerGlanceableSink(androidSink);
  * The two session-follow entries this file calls. The module loads on demand:
  * a widget redraw must not carry the notification graph.
  */
-type SessionFollowLazy = {
-  endAllSessionCards: () => void;
-  restoreFollowedSessionCardsFromStorage: () => Promise<boolean>;
-};
+type SessionFollowLazy = { endAllSessionCards: () => void };
+
+type SessionFollowStorageLazy = { restoreFollowedSessionCardsFromStorage: () => Promise<boolean> };
 
 function sessionFollow(): SessionFollowLazy {
   // eslint-disable-next-line typescript-eslint/no-require-imports, typescript-eslint/no-var-requires, unicorn/prefer-module -- lazy native load
   return require('./session-follow') as SessionFollowLazy;
+}
+
+function sessionFollowStorage(): SessionFollowStorageLazy {
+  // eslint-disable-next-line typescript-eslint/no-require-imports, typescript-eslint/no-var-requires, unicorn/prefer-module -- lazy native load
+  return require('./session-follow-storage') as SessionFollowStorageLazy;
 }
 
 // A sign-out, an account change, or a privacy lock blanks every surface; the
@@ -83,12 +87,12 @@ AppState.addEventListener('change', state => {
     // have updated them while no process ran, and a dismissal the receiver
     // missed leaves a stored card for a session the app no longer follows.
     // Loaded here for the same reason as the terminal end above.
-    void sessionFollow().restoreFollowedSessionCardsFromStorage();
+    void sessionFollowStorage().restoreFollowedSessionCardsFromStorage();
   }
 });
 
 if (AppState.currentState === 'active') {
-  void sessionFollow().restoreFollowedSessionCardsFromStorage();
+  void sessionFollowStorage().restoreFollowedSessionCardsFromStorage();
 }
 
 // Turning the in-app switch off must clear the Live Update already in the
@@ -199,9 +203,10 @@ export async function handleWidgetTask(task: WidgetTaskHandlerProps): Promise<vo
 
   // Re-read native storage even in a live process. An old alarm can already have
   // queued this task when newer work or a privacy blank replaces its deadline.
+  // The Home-only record is adopted for the signed-in scope only.
   const beforeRestore = getStoredWidgetSnapshot();
   if (beforeRestore !== null) {
-    await restoreHomeWidgetData(beforeRestore.scopeKey);
+    await restoreHomeWidgetData(await getAuthenticatedGlanceableScopeKey());
   }
   const stored = getStoredWidgetSnapshot();
   let snapshot = stored;
@@ -217,12 +222,11 @@ export async function handleWidgetTask(task: WidgetTaskHandlerProps): Promise<vo
           getHomeWidgetDataForSnapshot(stored)
         );
   if (props === null) {
-    // Migrate the existing mirror when this installation has no native snapshot yet.
+    // Migrate the existing mirror when this installation has no native snapshot
+    // yet. The restore above already adopted the Home-only record for the
+    // signed-in scope, and the mirror record is drawn on the same scope.
     await restorePersistedGlanceable();
-    const restored = getLastGlanceableSnapshot();
-    if (restored !== null) {
-      await restoreHomeWidgetData(restored.scopeKey);
-    }
+    const restored = getGlanceableSnapshotForSignedInScope();
     if (restored !== null && getCurrentWidgetProps() === null) {
       setWidgetSnapshot(restored);
     }

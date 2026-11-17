@@ -4,6 +4,8 @@
  * is not expressed as a unit test.
  */
 import * as Haptics from 'expo-haptics';
+import { impactHaptic } from '@/lib/haptics';
+import { captureTelemetry } from '@/lib/telemetry/error-sink';
 import { useActionSheet } from '@expo/react-native-action-sheet';
 import {
   type SlashCommandCatalogStatus,
@@ -35,7 +37,7 @@ import {
   View,
 } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
-import { useKeyboardState, useReanimatedKeyboardAnimation } from 'react-native-keyboard-controller';
+import { useKeyboardState } from 'react-native-keyboard-controller';
 import Animated, {
   FadeIn,
   FadeOut,
@@ -49,7 +51,10 @@ import { toast } from 'sonner-native';
 import { useLiveFontScale } from '@/lib/font-scale/system-font-scale-context';
 import { i18n } from '@/i18n';
 import { AttachmentPreviewStrip } from '@/components/agents/attachment-preview-strip';
+import { SharePrefillFailure } from '@/components/agents/share-prefill-failure';
 import { ChatToolbar, type ChatToolbarModeControl } from '@/components/agents/chat-toolbar';
+import { useInsideKeyboardFollowPane } from '@/components/keyboard-follow-pane';
+import { useKeyboardMotionProgress } from '@/components/keyboard-motion-provider';
 import { pickAgentAttachments, pickAgentImages } from '@/components/agents/attachment-picker';
 import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { useConfirmDialog } from '@/components/ui/dialog';
@@ -106,8 +111,9 @@ import {
 import { type LocalImage } from '@/lib/agent-attachments/local-image';
 import { describeClassificationFailure } from '@/lib/agent-attachments/validate';
 import { useAndroidPendingPickerRecovery } from '@/lib/agent-attachments/use-android-pending-picker-recovery';
+import { composerPromptText, hasVisibleComposerText } from '@/lib/composer-text';
 import {
-  clipboardPasteEmptyMessage,
+  clipboardPasteFailureMessage,
   useClipboardPaste,
 } from '@/lib/agent-attachments/use-clipboard-paste';
 import { type ModelOption } from '@/lib/hooks/use-available-models';
@@ -157,6 +163,14 @@ export type ChatComposerControl = {
   setText: (text: string) => void;
   hasContent: () => boolean;
   restoreAttachments: (parts: readonly { filename?: string; mime: string; url: string }[]) => void;
+  /**
+   * Withdraw a draft this composer restored after a failed send, once the server
+   * turns out to have accepted that send: the confirmed message is in the
+   * transcript, so the same text must leave the input. Only the untouched
+   * restore is withdrawn — a draft the reader edited stays, because that is the
+   * next message — and only the attachments that restore put back are removed.
+   */
+  withdrawRestoredSend: (text: string) => void;
 };
 
 /** Optional send extras the composer threads through to the host's `onSend`. */
@@ -253,6 +267,21 @@ type ChatComposerProps = {
    * text the user typed while identity and the draft were still loading.
    */
   initialDraft?: string;
+  /**
+   * A draft whose send the server turned out to accept. The stored draft is the
+   * text of that delivered message, so it must not be applied: the transcript
+   * owns it, and applying it would show the message twice. The host publishes
+   * this when the confirmation arrives, which can be before or after the draft
+   * load settles; the withdrawal path covers the case where the draft was
+   * already applied.
+   */
+  deliveredDraft?: string | null;
+  /**
+   * Called once the composer has consumed `deliveredDraft`. The host clears the
+   * record with it, so the suppression cannot outlive the load it was published
+   * for and take a later draft with the same words.
+   */
+  onDeliveredDraftConsumed?: () => void;
   /** Active session id, used to scope the Android picker launch context. */
   sessionId?: string | null;
   /** Active Remote CLI `suggest` tool request. */
@@ -261,7 +290,32 @@ type ChatComposerProps = {
   onDismissSuggestion?: (requestId: string) => Promise<void>;
   /** Imperative handle the host binds to call `setText`. */
   controlRef?: Ref<ChatComposerControl>;
+  /**
+   * How far the input has grown past its one-line floor, in dp. The host reads
+   * it to hold the transcript's bottom edge while this composer takes that
+   * space: a scroll correction issued from the list's later `onLayout` is a
+   * visible late jump of the whole transcript, so the space is reserved in the
+   * same commit the input grows instead. Reported once per rendered line, not
+   * per keystroke, and never for the chrome around the input.
+   */
+  onInputBottomInsetChange?: (insetDp: number) => void;
 };
+
+/**
+ * Runs the send path the composer launches without awaiting it. A failure
+ * escaping `submit` is reported, never left as an unhandled rejection.
+ */
+async function runSubmit(submit: () => Promise<void>): Promise<void> {
+  try {
+    await submit();
+  } catch (error) {
+    captureTelemetry({
+      level: 'error',
+      error,
+      tags: { 'error.subsystem': 'agent-chat', 'error.operation': 'submit' },
+    });
+  }
+}
 
 export function ChatComposer({
   onSend,
@@ -295,11 +349,14 @@ export function ChatComposer({
   autoSend,
   draftKey,
   initialDraft,
+  deliveredDraft = null,
+  onDeliveredDraftConsumed,
   sessionId = null,
   suggestion = null,
   onAcceptSuggestion,
   onDismissSuggestion,
   controlRef,
+  onInputBottomInsetChange,
 }: Readonly<ChatComposerProps>) {
   const colors = useThemeColors();
   const themedSheet = useThemedActionSheetOptions();
@@ -334,6 +391,9 @@ export function ChatComposer({
   const restoreFocusTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [hasText, setHasText] = useState(false);
   const keyboardHeight = useKeyboardState(state => state.height);
+  // The provider's keyboard height caps the remaining space and keeps the
+  // toolbar row in place while the IME still owns the bottom of the screen.
+  const keyboardVisible = keyboardHeight > 0;
   const [slashCommandInput, setSlashCommandInput] = useState<string | null>(null);
   // Inline validation feedback for a rejected slash-command submission. A
   // transient toast (sonner-native) renders outside the accessibility /
@@ -364,6 +424,16 @@ export function ChatComposer({
   // mounts with editable=true from the start. Draft text is restored after
   // remount.
   const [inputEpoch, setInputEpoch] = useState(0);
+  // The draft this composer put back after a failed send, with the chips that
+  // restore added. The server can accept a send whose response was lost, and the
+  // confirmed message then appears in the transcript; that makes the restored
+  // text a duplicate, so the host withdraws exactly this restore. It is dropped
+  // as soon as the reader edits the draft, because then the text is their next
+  // message rather than the failed one.
+  const restoredFailedSendRef = useRef<{
+    text: string;
+    attachmentIds: readonly string[];
+  } | null>(null);
   // Armed by handleStop; the remount effect restores the live text once.
   const pendingDraftRestoreRef = useRef(false);
   const stopRemountPhaseRef = useRef<StopRemountPhase>('idle');
@@ -383,6 +453,12 @@ export function ChatComposer({
   // cannot mutate the draft while a send is in flight. A second submit can
   // never slip through the brief window where React has not yet committed
   // `isSending=true`.
+  //
+  // A press that arrives while this lock is held is dropped before it reaches
+  // the host, and the press that holds it empties the draft (the host's
+  // `onOptimisticSend`) before the chat sees the words. So one burst sends
+  // once: a second tap finds the lock held, or an empty draft, and never adds
+  // a second question to the chat behind the composer.
   const sendLockRef = useRef<SubmitLock>(createSubmitLock());
   // `settleVoiceInputBeforeSubmit` expects a `{ current: boolean }` ref-like
   // and writes through it during settle. The adapter routes every read and
@@ -435,10 +511,6 @@ export function ChatComposer({
     absoluteMaxHeight: COMPOSER_INPUT_MAX_HEIGHT * fontScale,
   });
 
-  // The provider's keyboard height caps the remaining space and keeps the
-  // toolbar row in place while the IME still owns the bottom of the screen.
-  const keyboardVisible = keyboardHeight > 0;
-
   // The mirror measurement lives in `ChatComposerMeasure`, a leaf that owns the
   // per-keystroke text state. It publishes the height and the line-snapped cap
   // back through `handleMeasureChange`, so this component re-renders only when
@@ -447,11 +519,50 @@ export function ChatComposer({
   // leaf's first measurement lands.
   const [measureHeight, setMeasureHeight] = useState(inputMinHeight);
   const [inputMaxHeight, setInputMaxHeight] = useState(rawInputMaxHeight);
-  const handleMeasureChange = useCallback((height: number, maxHeight: number) => {
-    setMeasureHeight(height);
-    setInputMaxHeight(maxHeight);
-  }, []);
+  // The last reservation this composer published, so a repeated measurement
+  // publishes nothing and the mount can publish the floor once.
+  const reportedInputBottomInsetRef = useRef<number | null>(null);
+  const handleMeasureChange = useCallback(
+    (height: number, maxHeight: number) => {
+      setMeasureHeight(height);
+      setInputMaxHeight(maxHeight);
+      // The transcript's reservation has to land in the same commit as the
+      // height it reserves, so it is published here, beside that height, rather
+      // than from an effect that would need a second commit.
+      const nextInset = Math.max(0, height - inputMinHeight);
+      if (reportedInputBottomInsetRef.current !== nextInset) {
+        reportedInputBottomInsetRef.current = nextInset;
+        onInputBottomInsetChange?.(nextInset);
+      }
+    },
+    [inputMinHeight, onInputBottomInsetChange]
+  );
   const measureHandleRef = useRef<ChatComposerMeasureHandle | null>(null);
+  // The host reserves this in the transcript's layout. The measurement path
+  // publishes it beside the height it reserves, so both land in one commit;
+  // this effect covers the two cases that carry no measurement: the mount, and
+  // a window or font-scale change that moves the one-line floor under a
+  // standing height. The floor is the input's own one-line height, so a taller
+  // window never reads as growth, and a cleared draft reports zero again.
+  //
+  // The mount reports the floor as well. A composer remounted under another
+  // key starts on that floor and would otherwise publish nothing, leaving the
+  // reservation of the instance it replaced in the transcript.
+  //
+  // This is a passive effect, not a layout one: the host state lives in the
+  // screen that mounts this composer, so publishing from a layout effect
+  // updated a component whose own mount commit was still running, and React
+  // reported it as a state update on a component that has not mounted yet. The
+  // mount carries no growth to anchor, one commit later is early enough, and
+  // the growth path beside the height keeps the same-frame anchor.
+  const inputBottomInset = Math.max(0, measureHeight - inputMinHeight);
+  useEffect(() => {
+    const previous = reportedInputBottomInsetRef.current;
+    reportedInputBottomInsetRef.current = inputBottomInset;
+    if (previous !== inputBottomInset) {
+      onInputBottomInsetChange?.(inputBottomInset);
+    }
+  }, [inputBottomInset, onInputBottomInsetChange]);
   // The row reports the real input's content height (dp, padding included) on
   // every content change, and `useTextHeight` reads the line pitch that input
   // lays out at from it, so the capped height it publishes lands on a whole
@@ -478,12 +589,16 @@ export function ChatComposer({
   // paths) goes through it, and each setter fires only when the value the
   // composer renders actually changed.
   const publishDerivedState = useCallback((value: string, slashCandidate: string | null) => {
-    const nextHasText = value.trim().length > 0;
-    if (nextHasText !== publishedHasTextRef.current) {
-      publishedHasTextRef.current = nextHasText;
-      setHasText(nextHasText);
+    const hasVisible = hasVisibleComposerText(value);
+    if (hasVisible !== publishedHasTextRef.current) {
+      publishedHasTextRef.current = hasVisible;
+      setHasText(hasVisible);
     }
-    const nextInputEmpty = value.length === 0;
+    // The placeholder follows the same reading: a draft that draws nothing is
+    // an empty composer to look at, so it must show the hint an empty one
+    // shows. Deriving it from `value.length` left such a draft with no glyph,
+    // no hint and a disabled Send — an empty state that reads as broken.
+    const nextInputEmpty = !hasVisible;
     if (nextInputEmpty !== publishedInputEmptyRef.current) {
       publishedInputEmptyRef.current = nextInputEmpty;
       setInputEmpty(nextInputEmpty);
@@ -584,11 +699,34 @@ export function ChatComposer({
       return;
     }
     initialDraftAppliedRef.current = true;
+    // The stored draft is the text of a message the server accepted: applying it
+    // would show that message twice, in the transcript and in the input. It is
+    // consumed, not restored — and the durable draft goes with it. Only the one
+    // load the record was published for is consumed: a draft the reader stored
+    // afterwards may carry the same words and is theirs.
+    if (deliveredDraft !== null && initialDraft === deliveredDraft) {
+      if (draftKey && userId) {
+        void clearStoredDraft(userId, draftKey);
+      }
+      onDeliveredDraftConsumed?.();
+      return;
+    }
     if (initialDraft === '' || textRef.current !== '') {
       return;
     }
     restoreTextIntoInput(initialDraft);
-  }, [initialDraft, restoreTextIntoInput]);
+    // A stored draft can be the text of a send whose outcome was unknown when
+    // its route closed. The host publishes that send's confirmation later, and
+    // this draft — loaded, not typed — is what it must withdraw.
+    restoredFailedSendRef.current = { text: initialDraft, attachmentIds: [] };
+  }, [
+    initialDraft,
+    deliveredDraft,
+    draftKey,
+    userId,
+    onDeliveredDraftConsumed,
+    restoreTextIntoInput,
+  ]);
 
   // After Stop, remount the input row once the SDK has restored the composer
   // (Item 14 E2E gate).  The state machine is armed in handleStop and
@@ -645,12 +783,18 @@ export function ChatComposer({
   // Imperative occupancy check: the host asks whether the composer holds any
   // text or attachment so a queued-message cancel can pick restore vs drop.
   const hasContentRef = useRef(
-    () => textRef.current.trim().length > 0 || upload.attachments.length > 0
+    () => hasVisibleComposerText(textRef.current) || upload.attachments.length > 0
   );
-  hasContentRef.current = () => textRef.current.trim().length > 0 || upload.attachments.length > 0;
+  hasContentRef.current = () =>
+    hasVisibleComposerText(textRef.current) || upload.attachments.length > 0;
 
   const restoreFilePartsRef = useRef(upload.restoreFileParts);
   restoreFilePartsRef.current = upload.restoreFileParts;
+
+  const removeAttachmentRef = useRef(upload.removeAttachment);
+  removeAttachmentRef.current = upload.removeAttachment;
+  const clearDraftRef = useRef<() => void>(() => undefined);
+  const onDeliveredDraftConsumedRef = useRef<() => void>(() => undefined);
 
   useImperativeHandle(
     controlRef,
@@ -662,11 +806,34 @@ export function ChatComposer({
       restoreAttachments: parts => {
         restoreFilePartsRef.current(parts);
       },
+      withdrawRestoredSend: (text: string) => {
+        const restored = restoredFailedSendRef.current;
+        if (restored === null || restored.text !== text) {
+          return;
+        }
+        // A draft the reader edited is their next message, not the send that
+        // turned out to be delivered.
+        if (composerPromptText(textRef.current) !== text) {
+          return;
+        }
+        restoredFailedSendRef.current = null;
+        for (const id of restored.attachmentIds) {
+          removeAttachmentRef.current(id);
+        }
+        clearDraftRef.current();
+        // The restore this record was published for is spent: the host must not
+        // keep holding the same words against a later draft.
+        onDeliveredDraftConsumedRef.current();
+      },
     }),
     []
   );
+  onDeliveredDraftConsumedRef.current = onDeliveredDraftConsumed ?? (() => undefined);
 
   function handleChangeText(value: string) {
+    // A keystroke makes the draft the reader's own: a restored failed send is
+    // no longer that exact text, so the host must not withdraw it later.
+    restoredFailedSendRef.current = null;
     textRef.current = value;
     // Any edit clears a stale slash-command rejection: the reader is fixing
     // the input the message is about.
@@ -705,7 +872,7 @@ export function ChatComposer({
     addCandidates,
   });
 
-  useSharePrefill({
+  const sharePrefill = useSharePrefill({
     shareId,
     inputRef,
     maxLength: CLOUD_AGENT_PROMPT_MAX_LENGTH,
@@ -798,7 +965,21 @@ export function ChatComposer({
   // keeps its space for as long as the keyboard has any claim on the composer:
   // losing it in the same frames the keyboard moved collapsed the chip through
   // the message field (video V1 ~4.5s and ~19s).
-  const showToolbarRow = control.showToolbar || keyboardVisible;
+  //
+  // Inside `KeyboardFollowPane` the transcript and the composer move with the
+  // keyboard as one transform, so the row must NOT resize with it: a per-frame
+  // height change resized the list on every keyboard frame, and the list
+  // corrected its tail on each of those layout events. There the row's height is
+  // a decision of the composer's own state, so the container never re-lays out
+  // during the animation. Every other host still avoids its own keyboard, so it
+  // keeps the collapse that moves with it.
+  const insideKeyboardFollowPane = useInsideKeyboardFollowPane();
+  // Inside the pane the row's presence follows the chip alone. A row that
+  // waits for the JS keyboard flag appears only after the keyboard has landed,
+  // and the composer would give that height back in one step right after the
+  // animation; following the chip alone moves the composer at blur, before the
+  // keyboard starts to move.
+  const showToolbarRow = control.showToolbar || (!insideKeyboardFollowPane && keyboardVisible);
 
   // Once the chip is hidden, its row gives its height back in the same frames
   // as the keyboard. `keyboardVisible` reaches false only after the keyboard
@@ -807,18 +988,26 @@ export function ChatComposer({
   // worklet reads only shared values and always writes `maxHeight`: Reanimated
   // keeps a style key a worklet stops returning, so a conditional key would
   // leave the row stuck at its collapsed height.
-  const { progress: keyboardProgress } = useReanimatedKeyboardAnimation();
+  const keyboardProgress = useKeyboardMotionProgress();
   const toolbarRowHeight = useSharedValue(0);
   const toolbarRowCollapsing = useSharedValue(false);
   useEffect(() => {
     toolbarRowCollapsing.value = !control.showToolbar;
   }, [control.showToolbar, toolbarRowCollapsing]);
-  const toolbarRowStyle = useAnimatedStyle(() => ({
+  const collapsingRowStyle = useAnimatedStyle(() => ({
     maxHeight: toolbarRowCollapsing.value
       ? toolbarRowHeight.value * keyboardProgress.value
       : TOOLBAR_ROW_UNCLAMPED_HEIGHT,
     overflow: 'hidden',
   }));
+  const constantRowStyle = useMemo(
+    () => ({
+      maxHeight: TOOLBAR_ROW_UNCLAMPED_HEIGHT,
+      overflow: 'hidden' as const,
+    }),
+    []
+  );
+  const toolbarRowStyle = insideKeyboardFollowPane ? constantRowStyle : collapsingRowStyle;
 
   const { paste: pasteClipboard } = useClipboardPaste({
     addFile: async file => {
@@ -842,9 +1031,7 @@ export function ChatComposer({
       });
     },
     onFailure: reason => {
-      toast.error(
-        reason === 'empty' ? clipboardPasteEmptyMessage() : describeClassificationFailure(reason)
-      );
+      toast.error(clipboardPasteFailureMessage(reason) ?? describeClassificationFailure(reason));
     },
     maxBytes: AGENT_ATTACHMENT_MAX_BYTES,
   });
@@ -1005,6 +1192,7 @@ export function ChatComposer({
     // after `submit`'s `flush`). Publishing it here clears `hasPending` so the
     // already-scheduled frame callback becomes a no-op; the direct setters
     // below then override the published value in the same batched commit.
+    restoredFailedSendRef.current = null;
     composerFrameCoalescer.flush();
     textRef.current = '';
     publishDerivedState('', null);
@@ -1017,9 +1205,13 @@ export function ChatComposer({
       void clearStoredDraft(userId, draftKey);
     }
   }
+  clearDraftRef.current = clearDraft;
 
   async function handleSend() {
-    const trimmed = textRef.current.trim();
+    // Trim alone keeps zero-width and control characters, which draw nothing:
+    // a draft of them must send exactly what an empty one sends, so the prompt
+    // below is empty even though the input still holds them.
+    const trimmed = composerPromptText(textRef.current);
     // Decide admission from live values, not render-time `control.canSend`,
     // which can lag behind a same-frame edit. An empty prompt with no sendable
     // attachment is never sent. "Sendable" counts non-terminal chips: upload is
@@ -1036,7 +1228,7 @@ export function ChatComposer({
       return;
     }
     if (upload.hasFailedAttachments) {
-      toast.error(i18n.t('agentChat.composer.removeOrRetryFailed'));
+      toast.error(i18n.t('agentChat.composer.removeFailedAttachments'));
       return;
     }
     // The model changed after the images were attached, to one that reads none.
@@ -1087,7 +1279,7 @@ export function ChatComposer({
     // executes the submission without re-acquiring/releasing the lock or
     // toggling pending state. That keeps one authority and lets the lock
     // protect the entire asynchronous send.
-    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    impactHaptic(Haptics.ImpactFeedbackStyle.Light);
     try {
       // Upload pending attachments on the prompt branch only. Slash commands
       // and session controls never carry chips (`parseChatComposerSubmission`
@@ -1134,7 +1326,7 @@ export function ChatComposer({
                   // keyboard is left exactly where the person had it — dismissing
                   // it here took the focused input away on every send (video V1
                   // ~4.4s and ~18.9s).
-                  if (textRef.current.trim() === trimmed) {
+                  if (composerPromptText(textRef.current) === trimmed) {
                     clearDraft();
                   }
                   upload.clearOptimistic();
@@ -1153,6 +1345,13 @@ export function ChatComposer({
                   applyComposerText(prompt);
                 }
                 upload.restoreChips(optimisticChips);
+                // Remember exactly this restore: the send may have been accepted
+                // after all, and the confirmed row then makes the text a
+                // duplicate the host withdraws.
+                restoredFailedSendRef.current = {
+                  text: prompt,
+                  attachmentIds: optimisticChips.map(chip => chip.id),
+                };
               }
               throw error;
             }
@@ -1240,11 +1439,11 @@ export function ChatComposer({
       return;
     }
     autoSendFiredRef.current = true;
-    void submitRef.current();
+    void runSubmit(submitRef.current);
   }, [autoSendArmed, shareDelivered, hasText, attachmentsEnabled, control.canSend, upload]);
 
   function handleStop() {
-    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    impactHaptic(Haptics.ImpactFeedbackStyle.Medium);
     // Arm the remount restore; the remount effect reads the live text, so
     // a transcript that lands between this tap and the remount is kept (the
     // gateway upload resolves after Stop).
@@ -1405,6 +1604,17 @@ export function ChatComposer({
           </Animated.View>
         ) : null}
 
+        {sharePrefill.failed ? (
+          <SharePrefillFailure
+            onRetry={() => {
+              sharePrefill.retry();
+            }}
+            onDismiss={() => {
+              sharePrefill.dismiss();
+            }}
+          />
+        ) : null}
+
         {showAttachments ? (
           <AttachmentPreviewStrip
             attachments={upload.attachments}
@@ -1507,7 +1717,7 @@ export function ChatComposer({
               onSelectionChange={handleSelectionChange}
               onStop={handleStop}
               onSubmit={() => {
-                void submit();
+                void runSubmit(submit);
               }}
               onToggleVoice={() => {
                 void voiceInput.toggle();

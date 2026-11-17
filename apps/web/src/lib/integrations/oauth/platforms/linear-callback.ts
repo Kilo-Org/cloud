@@ -2,14 +2,17 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import { captureException, captureMessage } from '@sentry/nextjs';
-import { getCallbackReportParams } from '@/lib/integrations/oauth/callback-params';
+import { safeCallbackContext } from '@/lib/integrations/oauth/callback-safety';
 import {
   exchangeLinearOAuthCode,
   fetchLinearOAuthIdentity,
   getConflictingLinearInstallation,
   LinearWorkspaceAlreadyConnectedError,
   type LinearOAuthIdentity,
+  type PreviousLinearWorkspace,
+  retirePreviousLinearWorkspace,
   revokeLinearToken,
   upsertLinearInstallation,
 } from '@/lib/integrations/linear-service';
@@ -33,9 +36,11 @@ import {
   buildIntegrationOAuthRedirectPathFromOwner,
   parseOAuthStateOwner,
   cancelMissingCodeProviderOAuthAttempt,
+  organizationAccessDenialErrorCode,
 } from '@/lib/integrations/oauth/common';
 import { consumeProviderOAuthAttempt } from '@/lib/integrations/provider-oauth-attempts';
 import { withWorkspaceInstallationLock } from '@/lib/integrations/oauth/workspace-installation-lock';
+import { restoreProviderInstallation } from '@/lib/integrations/oauth/provider-installation-restore';
 import { getDefaultAllowedModel } from '@/lib/slack-bot/model-allow-list';
 import { DEFAULT_BOT_MODEL } from '@/lib/bot/constants';
 
@@ -222,7 +227,7 @@ export async function handleLinearOAuthCallback(request: NextRequest) {
       captureMessage('Linear OAuth error', {
         level: 'warning',
         tags: { endpoint: 'linear/callback', source: 'linear_oauth' },
-        extra: { error, state },
+        extra: { error, ...safeCallbackContext(searchParams) },
       });
       return NextResponse.redirect(
         new URL(
@@ -242,7 +247,7 @@ export async function handleLinearOAuthCallback(request: NextRequest) {
       captureMessage('Linear callback missing code', {
         level: 'warning',
         tags: { endpoint: 'linear/callback', source: 'linear_oauth' },
-        extra: { state, allParams: getCallbackReportParams(searchParams) },
+        extra: safeCallbackContext(searchParams),
       });
       return NextResponse.redirect(
         new URL(
@@ -261,7 +266,7 @@ export async function handleLinearOAuthCallback(request: NextRequest) {
       captureMessage('Linear callback invalid or tampered state signature', {
         level: 'warning',
         tags: { endpoint: 'linear/callback', source: 'linear_oauth' },
-        extra: { code: '***', state, allParams: getCallbackReportParams(searchParams) },
+        extra: safeCallbackContext(searchParams),
       });
       return NextResponse.redirect(new URL('/integrations?error=invalid_state', APP_URL));
     }
@@ -286,8 +291,11 @@ export async function handleLinearOAuthCallback(request: NextRequest) {
       return NextResponse.redirect(new URL('/integrations?error=invalid_state', APP_URL));
     }
 
+    // An organization connection carries a shared bot token and model policy, and
+    // completing an install can move the connection to another workspace, so this
+    // completion requires the organization role that governs the integration.
     if (owner.type === 'org') {
-      await ensureOrganizationAccess({ user }, owner.id);
+      await ensureOrganizationAccess({ user }, owner.id, ORGANIZATION_BILLING_ROLES);
     } else if (user.id !== owner.id) {
       return NextResponse.redirect(new URL('/integrations?error=unauthorized', APP_URL));
     }
@@ -334,72 +342,107 @@ export async function handleLinearOAuthCallback(request: NextRequest) {
       )
     );
 
-    return await withWorkspaceInstallationLock(PLATFORM.LINEAR, owner, organizationId, async tx => {
-      const conflicting = await getConflictingLinearInstallation(owner, organizationId, tx);
-      if (conflicting) {
-        return conflictRedirect;
-      }
-
-      const previousInstallation = await linearAdapter.getInstallation(organizationId);
-
-      await linearAdapter.setInstallation(organizationId, {
-        accessToken,
-        botUserId: identity.viewerId,
-        expiresAt: expiresIn === null ? null : Date.now() + expiresIn * 1000,
-        organizationId,
-        ...(refreshToken ? { refreshToken } : {}),
-      });
-
-      const workspaceName = identity.organizationName ?? organizationId;
-
-      try {
-        await upsertLinearInstallation(
-          {
-            owner,
-            organizationId,
-            organizationName: workspaceName,
-            botUserId: identity.viewerId,
-          },
-          {
-            getChatSdkAccessToken: getChatSdkLinearAccessToken,
-            deleteChatSdkInstallation: deleteChatSdkLinearInstallation,
-            deleteChatSdkIdentityCache: deleteChatSdkLinearIdentityCache,
-            defaultModel,
-          },
-          tx
-        );
-      } catch (error) {
-        if (error instanceof LinearWorkspaceAlreadyConnectedError) {
-          if (previousInstallation) {
-            await linearAdapter.setInstallation(organizationId, previousInstallation);
-          } else {
-            await linearAdapter.deleteInstallation(organizationId);
-          }
-          return conflictRedirect;
+    const install = await withWorkspaceInstallationLock(
+      PLATFORM.LINEAR,
+      owner,
+      organizationId,
+      async tx => {
+        const conflicting = await getConflictingLinearInstallation(owner, organizationId, tx);
+        if (conflicting) {
+          return { response: conflictRedirect, previousWorkspace: null };
         }
-        throw error;
+
+        const previousInstallation = await linearAdapter.getInstallation(organizationId);
+
+        await linearAdapter.setInstallation(organizationId, {
+          accessToken,
+          botUserId: identity.viewerId,
+          expiresAt: expiresIn === null ? null : Date.now() + expiresIn * 1000,
+          organizationId,
+          ...(refreshToken ? { refreshToken } : {}),
+        });
+
+        const workspaceName = identity.organizationName ?? organizationId;
+
+        let previousWorkspace: PreviousLinearWorkspace | null = null;
+        try {
+          const result = await upsertLinearInstallation(
+            {
+              owner,
+              organizationId,
+              organizationName: workspaceName,
+              botUserId: identity.viewerId,
+            },
+            {
+              getChatSdkAccessToken: getChatSdkLinearAccessToken,
+              defaultModel,
+            },
+            tx
+          );
+          previousWorkspace = result.previousWorkspace;
+        } catch (error) {
+          // The installation store is not part of the database transaction, so a
+          // rolled-back write must put back what this install replaced.
+          await restoreProviderInstallation({
+            provider: 'linear',
+            previousInstallation,
+            setInstallation: restored => linearAdapter.setInstallation(organizationId, restored),
+            deleteInstallation: () => linearAdapter.deleteInstallation(organizationId),
+          });
+
+          if (error instanceof LinearWorkspaceAlreadyConnectedError) {
+            return { response: conflictRedirect, previousWorkspace: null };
+          }
+          throw error;
+        }
+
+        const successPath = verified.returnTo
+          ? appendIntegrationOAuthRedirectQuery(verified.returnTo, 'success=linear_installed')
+          : buildIntegrationOAuthRedirectPath(PLATFORM.LINEAR, owner, 'success=installed');
+
+        return {
+          response: NextResponse.redirect(new URL(successPath, APP_URL)),
+          previousWorkspace,
+        };
       }
+    );
 
-      const successPath = verified.returnTo
-        ? appendIntegrationOAuthRedirectQuery(verified.returnTo, 'success=linear_installed')
-        : buildIntegrationOAuthRedirectPath(PLATFORM.LINEAR, owner, 'success=installed');
+    // The workspace this install replaces is retired only after the connection
+    // write has committed, giving the two writes one outcome.
+    if (install.previousWorkspace) {
+      await retirePreviousLinearWorkspace(install.previousWorkspace, {
+        deleteChatSdkInstallation: deleteChatSdkLinearInstallation,
+        deleteChatSdkIdentityCache: deleteChatSdkLinearIdentityCache,
+      });
+    }
 
-      return NextResponse.redirect(new URL(successPath, APP_URL));
-    });
+    return install.response;
   } catch (error) {
     const searchParams = request.nextUrl.searchParams;
     const state = searchParams.get('state');
     const verified = state ? verifyOAuthState(state) : null;
+
+    const denialCode = organizationAccessDenialErrorCode(error);
+    if (denialCode) {
+      return NextResponse.redirect(
+        new URL(
+          buildIntegrationOAuthRedirectPathFromOwner(
+            PLATFORM.LINEAR,
+            verified?.owner,
+            `error=${denialCode}`,
+            verified?.returnTo
+          ),
+          APP_URL
+        )
+      );
+    }
 
     captureException(error, {
       tags: {
         endpoint: 'linear/callback',
         source: 'linear_oauth',
       },
-      extra: {
-        state,
-        hasCode: !!searchParams.get('code'),
-      },
+      extra: safeCallbackContext(searchParams),
     });
 
     return NextResponse.redirect(

@@ -1,9 +1,16 @@
 /* eslint-disable max-lines -- one file for the save/toggle serialization and generation-guard rollback suites */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { i18n } from '@/i18n';
 import { type ConfigPatch, PERSONAL_SCOPE } from '@/lib/code-reviewer-config';
+import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@/lib/server-error-copy';
 
 import { useReviewConfig, useSaveReviewConfig, useToggleReviewer } from './use-code-reviewer';
+
+/** A tRPC client rejection, as `readTrpcErrorField` reads it. */
+function makeServerError(code: string, message: string): Error {
+  return Object.assign(new Error(message), { data: { code, message } });
+}
 
 type MutationOptions = {
   mutationFn?: (vars: unknown) => Promise<unknown>;
@@ -402,6 +409,61 @@ describe('useSaveReviewConfig mutationFn payload shape', () => {
   });
 });
 
+describe('useSaveReviewConfig GitLab webhook warning flag', () => {
+  const WARNING_KEY = ['codeReviewerGitLabWebhookWarning', 'org_42', 'gitlab'];
+
+  it('leaves the stored warning alone for an edit that does not touch the selection', async () => {
+    const opts = getSaveOptions('org_42', 'gitlab');
+
+    await opts.mutationFn?.({ focusAreas: ['security'] });
+
+    // The server syncs project hooks only for a selection patch, so an
+    // unrelated save must not dismiss a warning it never re-checked.
+    expect(setQueryDataMock).not.toHaveBeenCalled();
+  });
+
+  it('records a selection save whose sync reported errors', async () => {
+    orgPatchMutateMock.mockResolvedValue({
+      success: true,
+      webhookSync: { errors: ['repo 7 webhook sync failed'] },
+    });
+    const opts = getSaveOptions('org_42', 'gitlab');
+
+    await opts.mutationFn?.({ selectedRepositoryIds: [7] });
+
+    expect(setQueryDataMock).toHaveBeenCalledWith(WARNING_KEY, true);
+  });
+
+  it('clears the warning once the selection sync reports no errors', async () => {
+    orgPatchMutateMock.mockResolvedValue({ success: true, webhookSync: { errors: [] } });
+    const opts = getSaveOptions('org_42', 'gitlab');
+
+    await opts.mutationFn?.({ selectedRepositoryIds: [7] });
+
+    expect(setQueryDataMock).toHaveBeenCalledWith(WARNING_KEY, false);
+  });
+
+  it('leaves the stored warning alone for a mode save, which never syncs hooks', async () => {
+    const opts = getSaveOptions('org_42', 'gitlab');
+
+    await opts.mutationFn?.({ repositorySelectionMode: 'all' });
+
+    expect(setQueryDataMock).not.toHaveBeenCalled();
+  });
+
+  it('leaves the stored warning alone when a selection save reports no sync', async () => {
+    // The PATCH routers answer `webhookSync: null` when they skip the sync:
+    // no connected integration, or no stored hook secret. Such a save proved
+    // nothing about the stored hooks.
+    orgPatchMutateMock.mockResolvedValue({ success: true, webhookSync: null });
+    const opts = getSaveOptions('org_42', 'gitlab');
+
+    await opts.mutationFn?.({ selectedRepositoryIds: [7] });
+
+    expect(setQueryDataMock).not.toHaveBeenCalled();
+  });
+});
+
 describe('useSaveReviewConfig onError', () => {
   it('toasts the thrown error message and does not call invalidateQueries from onError', async () => {
     personalPatchMutateMock.mockReset();
@@ -427,7 +489,7 @@ describe('useSaveReviewConfig onError', () => {
     expect(invalidateQueriesMock).not.toHaveBeenCalled();
   });
 
-  it('propagates a transport-level rejection from patchReviewConfig verbatim and still toasts it', async () => {
+  it('propagates a transport-level rejection from patchReviewConfig verbatim but toasts the app copy', async () => {
     personalPatchMutateMock.mockReset();
     personalPatchMutateMock.mockRejectedValue(new Error('Network unreachable'));
     const opts = getSaveOptions(PERSONAL_SCOPE, 'github');
@@ -440,8 +502,27 @@ describe('useSaveReviewConfig onError', () => {
       opts.onError?.(error);
     }
 
+    // The promise rejection keeps the transport detail for the caller; the
+    // toast never shows a raw transport or server sentence.
     expect((thrown as Error).message).toBe('Network unreachable');
-    expect(toastErrorMock).toHaveBeenCalledWith('Network unreachable');
+    expect(toastErrorMock).toHaveBeenCalledWith(i18n.t('codeReviewer.configSaveFailed'));
+  });
+
+  it('explains the organization trial gate instead of quoting the server sentence', async () => {
+    orgPatchMutateMock.mockReset();
+    orgPatchMutateMock.mockRejectedValue(
+      makeServerError('FORBIDDEN', ORGANIZATION_TRIAL_EXPIRED_MESSAGE)
+    );
+    const opts = getSaveOptions('org-1', 'github');
+
+    try {
+      await opts.mutationFn?.({ focusAreas: ['bugs'] });
+    } catch (error) {
+      opts.onError?.(error);
+    }
+
+    expect(toastErrorMock).toHaveBeenCalledWith(i18n.t('common.organizationTrialEnded'));
+    expect(toastErrorMock).not.toHaveBeenCalledWith(ORGANIZATION_TRIAL_EXPIRED_MESSAGE);
   });
 });
 
@@ -477,7 +558,7 @@ describe('useSaveReviewConfig (generation guard)', () => {
     setQueryDataMock.mockClear();
     opts.onError?.(new Error('boom'), { reviewStyle: 'strict' }, context);
     expect(setQueryDataMock).toHaveBeenCalledTimes(1);
-    expect(toastErrorMock).toHaveBeenCalledWith('boom');
+    expect(toastErrorMock).toHaveBeenCalledWith(i18n.t('codeReviewer.configSaveFailed'));
   });
 });
 
@@ -546,6 +627,24 @@ describe('useToggleReviewer (generation guard + chain join)', () => {
     setQueryDataMock.mockClear();
     opts.onError?.(new Error('boom'), { isEnabled: true }, context);
     expect(setQueryDataMock).toHaveBeenCalledTimes(1);
-    expect(toastErrorMock).toHaveBeenCalledWith('boom');
+    // The toggle's own failure line, not the config-save one.
+    expect(toastErrorMock).toHaveBeenCalledWith(i18n.t('codeReviewer.updateFailed'));
+  });
+
+  it('explains the organization trial gate on the toggle instead of quoting the server sentence', async () => {
+    orgToggleMutateMock.mockReset();
+    orgToggleMutateMock.mockRejectedValue(
+      makeServerError('FORBIDDEN', ORGANIZATION_TRIAL_EXPIRED_MESSAGE)
+    );
+    const opts = getToggleOptions('org-1', 'github');
+
+    try {
+      await opts.mutationFn?.({ isEnabled: true });
+    } catch (error) {
+      opts.onError?.(error);
+    }
+
+    expect(toastErrorMock).toHaveBeenCalledWith(i18n.t('common.organizationTrialEnded'));
+    expect(toastErrorMock).not.toHaveBeenCalledWith(ORGANIZATION_TRIAL_EXPIRED_MESSAGE);
   });
 });

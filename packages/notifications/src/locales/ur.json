@@ -9,21 +9,8 @@
       "lowBalance": "آپ کے بیلنس پر توجہ کی ضرورت ہے",
       "spendAlert": "آپ کے خرچ پر توجہ کی ضرورت ہے",
       "securityFinding": "سیکیورٹی کے معاملے پر توجہ کی ضرورت ہے",
+      "securityUpdate": "سیکیورٹی چیک میں اپڈیٹ ہے",
       "activeAgentsGlanceable": "فعال ایجنٹس میں اپڈیٹ ہے"
-    }
-  },
-  "cloudAgentSession": {
-    "completed": {
-      "title": "{{sessionTitle}}",
-      "body": "کام مکمل ہو گیا"
-    },
-    "failed": {
-      "title": "{{sessionTitle}}",
-      "body": "ناکام: {{detail}}"
-    },
-    "interrupted": {
-      "title": "{{sessionTitle}}",
-      "body": "مداخلت شدہ: {{detail}}"
     }
   },
   "agentSession": {
@@ -47,21 +34,21 @@
       "title": "خرچ الرٹ",
       "body": "{{scopeName}} کا خرچ ${{amountUsd}} سے تجاوز کر گیا"
     },
-    "securityFindingNew": {
-      "title": "نیا سیکیورٹی معاملہ ({{severity}})",
+    "securityFinding": {
       "body": "{{findingTitle}} میں {{repoFullName}}"
+    },
+    "securityFindingNew": {
+      "title": "نیا سیکیورٹی معاملہ ({{severity}})"
     },
     "securityFindingSlaWarning": {
-      "title": "SLA انتباہ",
-      "body": "{{findingTitle}} میں {{repoFullName}}"
+      "title": "SLA انتباہ"
     },
     "securityFindingSlaBreach": {
-      "title": "SLA خلاف ورزی",
-      "body": "{{findingTitle}} میں {{repoFullName}}"
+      "title": "SLA خلاف ورزی"
     },
     "securityLifecycle": {
       "title": "Kilo",
-      "body": "سیکیورٹی کے معاملے پر توجہ کی ضرورت ہے"
+      "body": "سیکیورٹی چیک میں اپڈیٹ ہے"
     }
   },
   "instanceLifecycle": {

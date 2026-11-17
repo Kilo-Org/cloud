@@ -9,21 +9,8 @@
       "lowBalance": "您的余额需要关注",
       "spendAlert": "您的支出需要关注",
       "securityFinding": "安全发现需要关注",
+      "securityUpdate": "安全检查有更新",
       "activeAgentsGlanceable": "活跃代理有更新"
-    }
-  },
-  "cloudAgentSession": {
-    "completed": {
-      "title": "{{sessionTitle}}",
-      "body": "任务已完成"
-    },
-    "failed": {
-      "title": "{{sessionTitle}}",
-      "body": "失败：{{detail}}"
-    },
-    "interrupted": {
-      "title": "{{sessionTitle}}",
-      "body": "已中断：{{detail}}"
     }
   },
   "agentSession": {
@@ -47,21 +34,21 @@
       "title": "支出提醒",
       "body": "{{scopeName}} 的支出已超过 ${{amountUsd}}"
     },
-    "securityFindingNew": {
-      "title": "新的安全发现 ({{severity}})",
+    "securityFinding": {
       "body": "{{repoFullName}} 中的 {{findingTitle}}"
+    },
+    "securityFindingNew": {
+      "title": "新的安全发现 ({{severity}})"
     },
     "securityFindingSlaWarning": {
-      "title": "SLA 警告",
-      "body": "{{repoFullName}} 中的 {{findingTitle}}"
+      "title": "SLA 警告"
     },
     "securityFindingSlaBreach": {
-      "title": "SLA 违约",
-      "body": "{{repoFullName}} 中的 {{findingTitle}}"
+      "title": "SLA 违约"
     },
     "securityLifecycle": {
       "title": "Kilo",
-      "body": "安全发现需要关注"
+      "body": "安全检查有更新"
     }
   },
   "instanceLifecycle": {

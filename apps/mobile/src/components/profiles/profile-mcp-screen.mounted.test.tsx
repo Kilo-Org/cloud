@@ -1,7 +1,8 @@
 /* eslint-disable max-lines -- one mounted case per MCP screen state: loading, error, empty, row toggle, edit, add, validation, failure fallbacks, and delete */
+import { createElement, type ReactNode } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import '@/i18n';
+import { i18n } from '@/i18n';
 import {
   changeText,
   confirmRequest,
@@ -9,15 +10,20 @@ import {
   findField,
   findOne,
   mountScreen,
+  pressAddButton,
   pressEmptyAction,
   pressPressable,
+  pressSheetCancel,
   pressSheetDone,
   rerenderScreen,
+  type TestConfirmMock,
   testProfile,
   testServer,
 } from '@/components/profiles/profile-mcp-screen.test-helpers';
 import { act } from '@/test/renderer';
 import { waitFor } from '@/test/render-with-providers';
+import { resetFormDraftsForTests } from '@/lib/form-draft';
+import { isolateLtrBidiText } from '@/lib/bidi';
 
 const h = vi.hoisted(() => ({
   confirm: vi.fn(),
@@ -37,19 +43,23 @@ const h = vi.hoisted(() => ({
   },
 }));
 
-const permissionState = vi.hoisted(() => ({ canManage: true }));
+const permissionState = vi.hoisted(() => ({
+  permission: 'allowed' as 'resolving' | 'allowed' | 'read-only',
+}));
 
 vi.mock('@/lib/hooks/use-can-manage-profiles', () => ({
-  useCanManageOrganizationProfiles: () => permissionState.canManage,
+  useOrganizationProfilePermission: () => permissionState.permission,
 }));
 
 vi.mock('@/lib/hooks/use-agent-profiles', () => ({
-  useAgentProfile: () => h.query,
+  useAgentProfileMcpServers: () => h.query,
+  useAgentProfileOverview: () => ({ data: { name: 'Team profile' } }),
   useAgentProfileSectionMutations: () => h.mutations,
 }));
 vi.mock('sonner-native', () => ({ toast: { error: h.error } }));
 vi.mock('react-native', () => ({
   Platform: { OS: 'ios' },
+  useColorScheme: () => 'light',
   View: 'View',
   ScrollView: 'ScrollView',
   Pressable: 'Pressable',
@@ -71,7 +81,12 @@ vi.mock('@/components/sheet-header', () => ({ SheetHeader: 'SheetHeader' }));
 vi.mock('@/components/screen-header', () => ({ ScreenHeader: 'ScreenHeader' }));
 vi.mock('@/components/tab-screen', () => ({ TabScreenScrollView: 'ScrollView' }));
 vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
-vi.mock('@/components/empty-state', () => ({ EmptyState: 'EmptyState' }));
+vi.mock('@/components/empty-state', () => ({
+  // The screen hands its action to the manage slot, so the stub renders what it
+  // is given: the read-only sentence replaces the button in the same subtree.
+  EmptyState: (props: { title: string; description?: ReactNode; action?: ReactNode }) =>
+    createElement('EmptyState', { title: props.title }, props.description, props.action),
+}));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/form-field', () => ({ FormField: 'FormField' }));
 vi.mock('@/components/ui/segmented-control', () => ({ SegmentedControl: 'SegmentedControl' }));
@@ -84,9 +99,14 @@ vi.mock('@/components/ui/icons', () => ({
   Trash2: 'Trash2',
 }));
 
+/** The props a mocked Switch host element exposes, which the renderer keeps untyped. */
+type ToggleProps = { onValueChange: (value: boolean) => void };
+
 describe('ProfileMcpScreen', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    resetFormDraftsForTests();
+    permissionState.permission = 'allowed';
     Object.assign(h.query, {
       data: undefined,
       isError: false,
@@ -133,6 +153,54 @@ describe('ProfileMcpScreen', () => {
     unmount();
   });
 
+  it('read-only: the empty state names who may act in place of the add control', async () => {
+    permissionState.permission = 'read-only';
+    h.query.data = testProfile();
+    h.query.isPending = false;
+
+    const { renderer, unmount } = await mountScreen();
+
+    expect(findOne(renderer.root, 'EmptyState').props.title).toBe('No MCP servers yet');
+    expect(findAll(renderer.root, 'Text').map(node => node.props.children)).toContain(
+      i18n.t('profiles.organizationRoleRequired')
+    );
+    expect(findAll(renderer.root, 'Button')).toHaveLength(0);
+
+    unmount();
+  });
+
+  it('read-only: a loaded list keeps its rows, drops its controls and names who may act', async () => {
+    permissionState.permission = 'read-only';
+    h.query.data = testProfile([testServer()]);
+    h.query.isPending = false;
+
+    const { renderer, unmount } = await mountScreen();
+
+    expect(findOne(renderer.root, 'Switch').props.accessibilityLabel).toBe('docs');
+    expect(findAll(renderer.root, 'Pressable')).toHaveLength(0);
+    expect(findAll(renderer.root, 'Button')).toHaveLength(0);
+    expect(findAll(renderer.root, 'Text').map(node => node.props.children)).toContain(
+      i18n.t('profiles.organizationRoleRequired')
+    );
+
+    unmount();
+  });
+
+  it('resolving: the empty state renders neither the sentence nor an action', async () => {
+    permissionState.permission = 'resolving';
+    h.query.data = testProfile();
+    h.query.isPending = false;
+
+    const { renderer, unmount } = await mountScreen();
+
+    expect(findAll(renderer.root, 'Button')).toHaveLength(0);
+    expect(findAll(renderer.root, 'Text').map(node => node.props.children)).not.toContain(
+      i18n.t('profiles.organizationRoleRequired')
+    );
+
+    unmount();
+  });
+
   it('happy: a row shows name, type and summary; the switch toggles the server', async () => {
     h.query.data = testProfile([testServer()]);
     h.query.isPending = false;
@@ -164,7 +232,7 @@ describe('ProfileMcpScreen', () => {
     h.mutations.updateMcp.mutateAsync.mockResolvedValue({ success: true });
 
     const { renderer, unmount } = await mountScreen();
-    pressPressable(renderer.root, 'Edit MCP server');
+    pressPressable(renderer.root, 'Edit MCP server docs');
 
     expect(findField(renderer.root, 'Server name').props.defaultValue).toBe('docs');
     expect(findField(renderer.root, 'Command line').props.defaultValue).toBe('npx @example/mcp');
@@ -198,7 +266,7 @@ describe('ProfileMcpScreen', () => {
     h.query.isPending = false;
     h.mutations.updateMcp.mutateAsync.mockResolvedValue({ success: true });
     const { renderer, unmount } = await mountScreen();
-    pressPressable(renderer.root, 'Edit MCP server');
+    pressPressable(renderer.root, 'Edit MCP server docs');
     expect(findAll(renderer.root, 'SegmentedControl')).toHaveLength(0);
     pressSheetDone(renderer.root);
     await waitFor(() => h.mutations.updateMcp.mutateAsync.mock.calls.length > 0);
@@ -287,12 +355,10 @@ describe('ProfileMcpScreen', () => {
     unmount();
   });
 
-  it('retryable: a failure with no message toasts the fallback and keeps the sheet', async () => {
+  it('retryable: a save failure shows its message inside the sheet and keeps the sheet open', async () => {
     h.query.data = testProfile();
     h.query.isPending = false;
-    const error = new Error('placeholder');
-    error.message = '';
-    h.mutations.createMcp.mutateAsync.mockRejectedValue(error);
+    h.mutations.createMcp.mutateAsync.mockRejectedValue(new Error('Internal server error'));
 
     const { renderer, unmount } = await mountScreen();
     pressEmptyAction(renderer);
@@ -300,28 +366,124 @@ describe('ProfileMcpScreen', () => {
     changeText(renderer.root, 'Command line', 'npx some-mcp');
     pressSheetDone(renderer.root);
 
-    await waitFor(() => h.error.mock.calls.length > 0);
-    expect(h.error).toHaveBeenCalledWith("Couldn't save MCP server");
+    await waitFor(() =>
+      findAll(renderer.root, 'Text').some(
+        node => node.props.children === i18n.t('profiles.mcp.saveFailed')
+      )
+    );
     expect(findOne(renderer.root, 'SheetHeader')).toBeTruthy();
 
     unmount();
   });
 
-  it('a11y: the secret badge is one counted node and the lock glyph is hidden', async () => {
+  it('refuses a name a loaded server already uses, without calling the server', async () => {
+    h.query.data = testProfile([testServer()]);
+    h.query.isPending = false;
+
+    const { renderer, unmount } = await mountScreen();
+    pressAddButton(renderer);
+    changeText(renderer.root, 'Server name', 'docs');
+    changeText(renderer.root, 'Command line', 'npx some-mcp');
+    pressSheetDone(renderer.root);
+    expect(findField(renderer.root, 'Server name').props.error).toBe(
+      i18n.t('profiles.mcp.nameConflict')
+    );
+    expect(findOne(renderer.root, 'SheetHeader')).toBeTruthy();
+
+    unmount();
+  });
+
+  it('lets an edit keep its own name and refuses one another server owns', async () => {
+    h.query.data = testProfile([
+      testServer(),
+      testServer({ id: 'mcp-2', name: 'search', config: { command: ['npx', '@example/search'] } }),
+    ]);
+    h.query.isPending = false;
+    h.mutations.updateMcp.mutateAsync.mockResolvedValue({ success: true });
+
+    const { renderer, unmount } = await mountScreen();
+    pressPressable(renderer.root, 'Edit MCP server docs');
+    expect(findField(renderer.root, 'Server name').props.error).toBeUndefined();
+
+    changeText(renderer.root, 'Server name', 'search');
+    pressSheetDone(renderer.root);
+
+    expect(h.mutations.updateMcp.mutateAsync).not.toHaveBeenCalled();
+    expect(findField(renderer.root, 'Server name').props.error).toBe(
+      i18n.t('profiles.mcp.nameConflict')
+    );
+
+    unmount();
+  });
+
+  it("shows the server's name conflict on the name field, not only a toast", async () => {
+    h.query.data = testProfile();
+    h.query.isPending = false;
+    h.mutations.createMcp.mutateAsync.mockRejectedValue(
+      Object.assign(new Error('An MCP server with this name already exists in this profile'), {
+        data: { code: 'CONFLICT' },
+      })
+    );
+
+    const { renderer, unmount } = await mountScreen();
+    pressEmptyAction(renderer);
+    changeText(renderer.root, 'Server name', 'new-server');
+    changeText(renderer.root, 'Command line', 'npx some-mcp');
+    pressSheetDone(renderer.root);
+
+    await waitFor(() =>
+      findAll(renderer.root, 'FormField').some(
+        node => node.props.label === 'Server name' && node.props.error !== undefined
+      )
+    );
+    expect(findField(renderer.root, 'Server name').props.error).toBe(
+      i18n.t('profiles.mcp.nameConflict')
+    );
+    expect(h.error).not.toHaveBeenCalled();
+
+    unmount();
+  });
+
+  it('a11y: the switch is the row element named after the server, and the count names itself', async () => {
     h.query.data = testProfile([testServer()]);
     h.query.isPending = false;
 
     const { renderer, unmount } = await mountScreen();
 
-    const badge = findAll(renderer.root, 'View').find(node =>
-      String(node.props.accessibilityLabel ?? '').startsWith('Secret count:')
+    // The visible name is painted only, so the switch beside it is the single
+    // stop that speaks the server's name.
+    expect(findOne(renderer.root, 'Switch').props.accessibilityLabel).toBe('docs');
+    const nameLine = findAll(renderer.root, 'Text').find(
+      node => node.props.children === 'docs' && node.props.variant === 'mono'
     );
-    expect(badge?.props.accessibilityLabel).toBe('Secret count: 1');
-    expect(badge?.props.accessible).toBe(true);
-    expect(findOne(renderer.root, 'Lock').parent?.props).toMatchObject({
-      accessibilityElementsHidden: true,
-      importantForAccessibility: 'no-hide-descendants',
+    expect(nameLine?.props).toMatchObject({
+      accessible: false,
+      importantForAccessibility: 'no',
     });
+    // The counted glyphs stay decorative; the count line carries their meaning.
+    expect(findOne(renderer.root, 'Lock').parent?.props.accessibilityLabel).toBeUndefined();
+
+    unmount();
+  });
+
+  it('a11y: the count names itself in the plural form', async () => {
+    h.query.data = testProfile([
+      testServer({
+        type: 'remote',
+        config: {
+          url: 'https://example.com/mcp',
+          headers: { API_KEY: '••••', TEAM: '••••', REGION: 'eu' },
+        },
+      }),
+    ]);
+    h.query.isPending = false;
+
+    const { renderer, unmount } = await mountScreen();
+
+    const counts = findAll(renderer.root, 'Text').filter(node => node.props.children === 3);
+    expect(counts).toHaveLength(1);
+    expect(counts[0]?.props.accessibilityLabel).toBe('3 secrets');
+    expect(findOne(renderer.root, 'Switch').props.accessibilityLabel).toBe('docs');
 
     unmount();
   });
@@ -332,7 +494,7 @@ describe('ProfileMcpScreen', () => {
     h.mutations.deleteMcp.mutateAsync.mockResolvedValue({ success: true });
 
     const { renderer, unmount } = await mountScreen();
-    pressPressable(renderer.root, 'Delete');
+    pressPressable(renderer.root, 'Delete MCP server docs');
     await act(async () => {
       confirmRequest(h.confirm);
       await Promise.resolve();
@@ -353,7 +515,7 @@ describe('ProfileMcpScreen', () => {
     h.mutations.deleteMcp.mutateAsync.mockRejectedValue(new Error(' '));
 
     const { renderer, unmount } = await mountScreen();
-    pressPressable(renderer.root, 'Delete');
+    pressPressable(renderer.root, 'Delete MCP server docs');
     await act(async () => {
       confirmRequest(h.confirm);
       await Promise.resolve();
@@ -376,9 +538,7 @@ describe('ProfileMcpScreen', () => {
 
     const { renderer, unmount } = await mountScreen();
     // The test renderer exposes host props untyped; the screen passes this handler.
-    const toggleProps = findOne(renderer.root, 'Switch').props as {
-      onValueChange: (value: boolean) => void;
-    };
+    const toggleProps = findOne(renderer.root, 'Switch').props as ToggleProps;
     act(() => {
       toggleProps.onValueChange(false);
     });
@@ -400,6 +560,197 @@ describe('ProfileMcpScreen', () => {
       await Promise.resolve();
     });
     expect(findOne(renderer.root, 'Switch').props.accessibilityLabel).toBe('docs');
+
+    unmount();
+  });
+  it('reopens the add sheet with its typed fields after a remount', async () => {
+    h.query.data = testProfile();
+    h.query.isPending = false;
+
+    const first = await mountScreen();
+    pressEmptyAction(first.renderer);
+    changeText(first.renderer.root, 'Server name', 'portal-server');
+    changeText(first.renderer.root, 'Command line', 'npx portal-mcp');
+    first.unmount();
+
+    const second = await mountScreen();
+    expect(findOne(second.renderer.root, 'SheetHeader')).toBeTruthy();
+    expect(findField(second.renderer.root, 'Server name').props.defaultValue).toBe('portal-server');
+    expect(findField(second.renderer.root, 'Command line').props.defaultValue).toBe(
+      'npx portal-mcp'
+    );
+    second.unmount();
+  });
+
+  it('starts a later add empty once the draft was saved', async () => {
+    h.query.data = testProfile();
+    h.query.isPending = false;
+    h.mutations.createMcp.mutateAsync.mockResolvedValue({ id: 'mcp-2' });
+
+    const first = await mountScreen();
+    pressEmptyAction(first.renderer);
+    changeText(first.renderer.root, 'Server name', 'portal-server');
+    changeText(first.renderer.root, 'Command line', 'npx portal-mcp');
+    pressSheetDone(first.renderer.root);
+    await waitFor(() => h.mutations.createMcp.mutateAsync.mock.calls.length > 0);
+    first.unmount();
+
+    const second = await mountScreen();
+    expect(findAll(second.renderer.root, 'SheetHeader')).toHaveLength(0);
+    pressEmptyAction(second.renderer);
+    expect(findField(second.renderer.root, 'Server name').props.defaultValue).toBe('');
+    second.unmount();
+  });
+  it('leaves the form opened after a failed save alone when that save settles', async () => {
+    h.query.data = testProfile();
+    h.query.isPending = false;
+    const pendingSave = Promise.withResolvers<unknown>();
+    h.mutations.createMcp.mutateAsync.mockImplementation(() => pendingSave.promise);
+
+    const { renderer, unmount } = await mountScreen();
+    pressEmptyAction(renderer);
+    changeText(renderer.root, 'Server name', 'first-server');
+    changeText(renderer.root, 'Command line', 'npx first-mcp');
+    pressSheetDone(renderer.root);
+    expect(h.mutations.createMcp.mutateAsync).toHaveBeenCalledTimes(1);
+
+    // Dismiss that attempt and open a different form: the refusal of the first
+    // save belongs to the first form and must not appear under the second.
+    pressSheetCancel(renderer.root);
+    await act(async () => {
+      confirmRequest(h.confirm as TestConfirmMock);
+      await Promise.resolve();
+    });
+    pressEmptyAction(renderer);
+
+    await act(async () => {
+      pendingSave.reject(new Error('late failure'));
+      await Promise.resolve();
+    });
+
+    expect(findAll(renderer.root, 'Text').map(node => node.props.children)).not.toContain(
+      i18n.t('profiles.mcp.saveFailed')
+    );
+    expect(findOne(renderer.root, 'SheetHeader')).toBeTruthy();
+    unmount();
+  });
+
+  it('drops the row presses of the burst that saved the sheet', async () => {
+    h.query.data = testProfile([testServer()]);
+    h.query.isPending = false;
+    h.mutations.updateMcp.mutateAsync.mockResolvedValue({ success: true });
+
+    const { renderer, unmount } = await mountScreen();
+    pressPressable(renderer.root, 'Edit MCP server docs');
+    pressSheetDone(renderer.root);
+    await waitFor(() => findAll(renderer.root, 'SheetHeader').length === 0);
+
+    pressPressable(renderer.root, 'Delete MCP server docs');
+    pressPressable(renderer.root, 'Edit MCP server docs');
+    // The test renderer exposes host props untyped; the screen passes this handler.
+    const toggleProps = findOne(renderer.root, 'Switch').props as ToggleProps;
+    act(() => {
+      toggleProps.onValueChange(false);
+    });
+
+    expect(h.confirm).not.toHaveBeenCalled();
+    expect(findAll(renderer.root, 'SheetHeader')).toHaveLength(0);
+    expect(h.mutations.setMcpEnabled.mutate).not.toHaveBeenCalled();
+    unmount();
+  });
+});
+
+/** The server name the fixture row holds; the dialog must isolate exactly this run. */
+const SERVER_NAME = 'docs';
+
+/** The confirm sheet's request, as the screen hands it to `useConfirmDialog`. */
+type ConfirmRequest = {
+  title: string;
+  message: string;
+  confirmLabel: string;
+  onConfirm: () => void;
+};
+
+/** Read the request the screen raised, without answering it. */
+function deleteRequest(): ConfirmRequest {
+  const request = h.confirm.mock.calls[0]?.[0] as ConfirmRequest | undefined;
+  if (!request) {
+    throw new Error('the screen asked for no confirmation');
+  }
+  return request;
+}
+
+describe('ProfileMcpScreen delete confirmation', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    resetFormDraftsForTests();
+    permissionState.permission = 'allowed';
+    h.query.data = testProfile([testServer({ name: SERVER_NAME })]);
+    h.query.isError = false;
+    h.query.isPending = false;
+    h.query.isRefetching = false;
+    for (const mutation of Object.values(h.mutations)) {
+      Object.assign(mutation, { isPending: false });
+    }
+  });
+
+  // The dialog used to read "Delete" as both its title and its confirm label,
+  // with the bare name as the message, so the reader was never told what
+  // removing the server would do.
+  it('asks for consent with the server name in the title and states the consequence', async () => {
+    const { renderer, unmount } = await mountScreen();
+
+    pressPressable(renderer.root, `Delete MCP server ${SERVER_NAME}`);
+    const request = deleteRequest();
+
+    expect(h.confirm).toHaveBeenCalledTimes(1);
+    expect(request).toMatchObject({
+      title: i18n.t('profiles.mcp.deleteTitle', { name: isolateLtrBidiText(SERVER_NAME) }),
+      message: i18n.t('profiles.mcp.deleteMessage'),
+      confirmLabel: i18n.t('profiles.mcp.deleteConfirm'),
+    });
+    expect(request.confirmLabel).not.toBe(i18n.t('common.delete'));
+    expect(request.title).not.toBe(request.message);
+    expect(request.title).not.toBe(SERVER_NAME);
+    expect(request.message).not.toBe(SERVER_NAME);
+
+    unmount();
+  });
+
+  // A server name is compared character by character, so a right-to-left
+  // sentence must not reorder it: one explicit left-to-right run, no more.
+  it('keeps the server name in exactly one left-to-right isolate pair', async () => {
+    const { renderer, unmount } = await mountScreen();
+
+    pressPressable(renderer.root, `Delete MCP server ${SERVER_NAME}`);
+    const { title } = deleteRequest();
+
+    expect(title).toContain(`\u2066${SERVER_NAME}\u2069`);
+    expect(title.split('\u2066')).toHaveLength(2);
+    expect(title.split('\u2069')).toHaveLength(2);
+
+    unmount();
+  });
+
+  it('deletes nothing until the reader confirms, then deletes that server', async () => {
+    h.mutations.deleteMcp.mutateAsync.mockResolvedValue({ success: true });
+    const { renderer, unmount } = await mountScreen();
+
+    pressPressable(renderer.root, `Delete MCP server ${SERVER_NAME}`);
+    const request = deleteRequest();
+
+    expect(h.mutations.deleteMcp.mutateAsync).not.toHaveBeenCalled();
+
+    await act(async () => {
+      request.onConfirm();
+      await Promise.resolve();
+    });
+
+    expect(h.mutations.deleteMcp.mutateAsync).toHaveBeenCalledTimes(1);
+    expect(h.mutations.deleteMcp.mutateAsync.mock.calls[0]?.[0]).toEqual({
+      profileId: 'profile-1',
+      mcpServerId: 'mcp-1',
+    });
 
     unmount();
   });

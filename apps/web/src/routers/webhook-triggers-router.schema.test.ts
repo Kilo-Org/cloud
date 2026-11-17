@@ -1,12 +1,14 @@
 import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import type { SQL } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
+import * as z from 'zod';
 import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import type { User } from '@kilocode/db/schema';
 import type { CloudAgentNextClient } from '@/lib/cloud-agent-next/cloud-agent-client';
 import type { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import type { adminWebhookTriggersRouter as AdminWebhookTriggersRouter } from './admin-webhook-triggers-router';
 import type { getWebhookRequestLogs } from '@/lib/webhook-request-logs';
+import { webhookTriggerModeSchema } from '@/lib/webhook-trigger-validation';
 import type {
   createWorkerTrigger as createWorkerTriggerType,
   getWorkerTrigger as getWorkerTriggerType,
@@ -21,6 +23,7 @@ import type {
   webhookTriggersRouter as webhookTriggersRouterType,
 } from './webhook-triggers-router';
 import {
+  CLOUDFLARE_SANDBOX_SMALL_NATIVE_ALLOCATION,
   getSandboxAllocationRequest,
   sandboxAllocationSchema,
 } from '@kilocode/worker-utils/sandbox-allocation';
@@ -52,23 +55,21 @@ const mockDbInsert = jest.fn();
 const mockDbUpdate = jest.fn();
 const mockDbDelete = jest.fn();
 const mockFindAdmin = jest.fn<() => Promise<Partial<User> | undefined>>();
-const mockSelectWhere = jest.fn<
-  (condition?: SQL) => Promise<
-    Array<{
-      id: string;
-      activation_mode: string;
-      target_type: 'cloud_agent' | 'kiloclaw_chat';
-      github_repo?: string | null;
-    }>
-  >
->();
+const mockSelectWhere = jest.fn<(condition?: SQL) => Promise<Array<Record<string, unknown>>>>();
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   db: {
     query: { kilocode_users: { findFirst: mockFindAdmin } },
     select: () => ({
       from: () => ({
-        where: mockSelectWhere,
+        where: (condition?: SQL) => {
+          const result = mockSelectWhere(condition);
+          return {
+            limit: () => result,
+            orderBy: () => result,
+            then: result.then.bind(result),
+          };
+        },
       }),
     }),
     insert: mockDbInsert.mockImplementation(() => ({
@@ -279,16 +280,129 @@ describe('webhook trigger variant inputs', () => {
     expect(mockGetWebhookRequestLogs).not.toHaveBeenCalled();
   });
 
-  it.each(['high', 'High', 'a'.repeat(50)])('accepts valid create variant %s', variant => {
-    expect(WebhookTriggerCreateInput.safeParse({ ...createInput, variant }).success).toBe(true);
-  });
-
-  it.each(['', 'high-effort', 'high1', 'a'.repeat(51)])(
-    'rejects invalid create variant %s',
-    variant => {
-      expect(WebhookTriggerCreateInput.safeParse({ ...createInput, variant }).success).toBe(false);
+  it.each(['architect', 'code', 'ask', 'debug', 'orchestrator', 'plan', 'build'])(
+    'preserves built-in mode %s in create and update inputs',
+    mode => {
+      expect(webhookTriggerModeSchema.parse(mode)).toBe(mode);
+      expect(WebhookTriggerCreateInput.parse({ ...createInput, mode }).mode).toBe(mode);
+      expect(WebhookTriggerUpdateInput.parse({ triggerId: 'trigger-id', mode }).mode).toBe(mode);
     }
   );
+
+  it('expresses the reserved custom slug in the generated JSON Schema', () => {
+    const schema = z.toJSONSchema(webhookTriggerModeSchema);
+    expect(schema.pattern).toBeDefined();
+    const pattern = new RegExp(schema.pattern ?? '');
+    expect(pattern.test('custom')).toBe(false);
+    expect(pattern.test('custom-reviewer')).toBe(true);
+    expect(pattern.test('plan')).toBe(true);
+  });
+
+  it.each(['a', 'reviewer', 'team-reviewer-2', 'a'.repeat(50)])(
+    'accepts named custom mode %s without rewriting it',
+    mode => {
+      expect(webhookTriggerModeSchema.parse(mode)).toBe(mode);
+      expect(WebhookTriggerCreateInput.parse({ ...createInput, mode }).mode).toBe(mode);
+      expect(WebhookTriggerUpdateInput.parse({ triggerId: 'trigger-id', mode }).mode).toBe(mode);
+    }
+  );
+
+  it.each([
+    '',
+    'a'.repeat(51),
+    'Reviewer',
+    'teamReviewer',
+    'team_reviewer',
+    'team.reviewer',
+    'team/reviewer',
+    'team reviewer',
+    ' reviewer',
+    'reviewer ',
+    'reviewer\n',
+    '1reviewer',
+    '-reviewer',
+    'r\u00e9viewer',
+    'custom',
+    null,
+    123,
+  ])('rejects malformed or reserved mode %j in create and update inputs', mode => {
+    expect(webhookTriggerModeSchema.safeParse(mode).success).toBe(false);
+    expect(WebhookTriggerCreateInput.safeParse({ ...createInput, mode }).success).toBe(false);
+    expect(WebhookTriggerUpdateInput.safeParse({ triggerId: 'trigger-id', mode }).success).toBe(
+      false
+    );
+  });
+
+  describe.each(['webhook', 'scheduled'] as const)('%s custom agent forwarding', activationMode => {
+    it.each([createInput.profileId, undefined, null])(
+      'forwards the custom mode and create profile %j to the worker',
+      async profileId => {
+        await createCaller({ user }).create({
+          ...createInput,
+          mode: 'team-reviewer-2',
+          profileId,
+          activationMode,
+          ...(activationMode === 'scheduled' ? { cronExpression: '0 9 * * *' } : {}),
+        });
+
+        expect(mockCreateWorkerTrigger).toHaveBeenCalledTimes(1);
+        expect(mockCreateWorkerTrigger).toHaveBeenCalledWith(
+          user.id,
+          undefined,
+          createInput.triggerId,
+          expect.objectContaining({ mode: 'team-reviewer-2', profileId, activationMode })
+        );
+      }
+    );
+
+    it.each([createInput.profileId, undefined, null])(
+      'forwards the custom mode and update profile %j to the worker',
+      async profileId => {
+        mockSelectWhere.mockResolvedValue([
+          { id: 'trigger-row', activation_mode: activationMode, target_type: 'cloud_agent' },
+        ]);
+
+        await createCaller({ user }).update({
+          triggerId: createInput.triggerId,
+          mode: 'team-reviewer-2',
+          profileId,
+        });
+
+        expect(mockUpdateWorkerTrigger).toHaveBeenCalledTimes(1);
+        expect(mockUpdateWorkerTrigger).toHaveBeenCalledWith(
+          user.id,
+          undefined,
+          createInput.triggerId,
+          expect.objectContaining({ mode: 'team-reviewer-2', profileId })
+        );
+      }
+    );
+  });
+
+  it.each(['create', 'update'] as const)(
+    'rejects reserved custom mode before %s reaches the worker',
+    async operation => {
+      const caller = createCaller({ user });
+      await expect(caller[operation]({ ...createInput, mode: 'custom' })).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+      });
+      expect(mockDbInsert).not.toHaveBeenCalled();
+      expect(mockDbUpdate).not.toHaveBeenCalled();
+      expect(mockCreateWorkerTrigger).not.toHaveBeenCalled();
+      expect(mockUpdateWorkerTrigger).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['high', 'High', 'high-2', 'a'.repeat(50)])(
+    'accepts valid create variant %s',
+    variant => {
+      expect(WebhookTriggerCreateInput.safeParse({ ...createInput, variant }).success).toBe(true);
+    }
+  );
+
+  it.each(['', 'a'.repeat(51)])('rejects invalid create variant %s', variant => {
+    expect(WebhookTriggerCreateInput.safeParse({ ...createInput, variant }).success).toBe(false);
+  });
 
   it('accepts set and clear updates while preserving omission', () => {
     expect(WebhookTriggerUpdateInput.safeParse({ triggerId: 'trigger-id' })).toMatchObject({
@@ -303,14 +417,11 @@ describe('webhook trigger variant inputs', () => {
     ).toMatchObject({ success: true, data: { triggerId: 'trigger-id', variant: null } });
   });
 
-  it.each(['', 'high-effort', 'high1', 'a'.repeat(51)])(
-    'rejects invalid update variant %s',
-    variant => {
-      expect(
-        WebhookTriggerUpdateInput.safeParse({ triggerId: 'trigger-id', variant }).success
-      ).toBe(false);
-    }
-  );
+  it.each(['', 'a'.repeat(51)])('rejects invalid update variant %s', variant => {
+    expect(WebhookTriggerUpdateInput.safeParse({ triggerId: 'trigger-id', variant }).success).toBe(
+      false
+    );
+  });
 
   it('forwards an omitted create variant', async () => {
     await createCaller({ user }).create(createInput);
@@ -773,17 +884,37 @@ describe('webhook trigger variant inputs', () => {
     expect(mockGetSandboxSelectionOptions).not.toHaveBeenCalled();
   });
 
-  it.each([
-    { activationMode: 'webhook', sandboxAllocation: 'isolated-standard' },
-    { activationMode: 'scheduled', sandboxAllocation: 'isolated-standard' },
-    { activationMode: 'webhook', sandboxAllocation: 'cloudflare-single' },
-    { activationMode: 'scheduled', sandboxAllocation: 'cloudflare-single' },
-  ] as const)(
-    'allows an enrolled organization member to retain $sandboxAllocation on $activationMode triggers without a picker option',
-    async ({ activationMode, sandboxAllocation }) => {
+  it.each(['webhook', 'scheduled'] as const)(
+    'rejects the retired isolated-standard allocation on %s triggers without a picker option',
+    async activationMode => {
       const organizationId = '00000000-0000-4000-8000-000000000003';
       mockEnsureOrganizationAccess.mockResolvedValue('member');
       mockGetSandboxSelectionOptions.mockResolvedValue({ enabled: true, options: [] });
+      await expect(
+        createCaller({ user }).create({
+          ...createInput,
+          organizationId,
+          activationMode,
+          ...(activationMode === 'scheduled' ? { cronExpression: '* * * * *' } : {}),
+          sandboxAllocation: 'isolated-standard',
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+      expect(mockCreateWorkerTrigger).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(['webhook', 'scheduled'] as const)(
+    'allows an enrolled organization member to retain the cloudflare-single alias on %s triggers when its native size is offered',
+    async activationMode => {
+      const sandboxAllocation = 'cloudflare-single';
+      const organizationId = '00000000-0000-4000-8000-000000000003';
+      mockEnsureOrganizationAccess.mockResolvedValue('member');
+      mockGetSandboxSelectionOptions.mockResolvedValue({
+        enabled: true,
+        options: [
+          { allocation: getSandboxAllocationRequest(CLOUDFLARE_SANDBOX_SMALL_NATIVE_ALLOCATION) },
+        ],
+      });
       await createCaller({ user }).create({
         ...createInput,
         organizationId,
@@ -857,13 +988,13 @@ describe('webhook trigger variant inputs', () => {
     ]);
     mockGetSandboxSelectionOptions.mockResolvedValueOnce({
       enabled: true,
-      options: [{ allocation: getSandboxAllocationRequest('cloudflare-shared') }],
+      options: [{ allocation: getSandboxAllocationRequest('vercel-large') }],
     });
 
     await createCaller({ user }).update({
       triggerId: 'trigger-id',
       organizationId,
-      sandboxAllocation: 'cloudflare-shared',
+      sandboxAllocation: 'vercel-large',
     });
 
     expect(mockGetSandboxSelectionOptions).toHaveBeenCalledWith({
@@ -875,7 +1006,7 @@ describe('webhook trigger variant inputs', () => {
       undefined,
       organizationId,
       'trigger-id',
-      expect.objectContaining({ sandboxAllocation: 'cloudflare-shared' })
+      expect.objectContaining({ sandboxAllocation: 'vercel-large' })
     );
   });
 
@@ -1064,6 +1195,274 @@ describe('webhook trigger variant inputs', () => {
         sandboxAllocation: 'isolated-standard',
       })
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(mockUpdateWorkerTrigger).not.toHaveBeenCalled();
+  });
+});
+
+describe('webhook trigger environment selection', () => {
+  const organizationId = '00000000-0000-4000-8000-000000000003';
+  const environmentId = '00000000-0000-4000-8000-000000000006';
+  const triggerRow = {
+    id: '00000000-0000-4000-8000-000000000002',
+    activation_mode: 'webhook',
+    target_type: 'cloud_agent' as const,
+    github_repo: 'owner/repo',
+  };
+
+  function environmentRow(repoFullName = 'owner/repo') {
+    return {
+      id: environmentId,
+      name: 'Trigger environment',
+      platform: 'github',
+      repo_full_name: repoFullName,
+      gitlab_clone_url: null,
+      bitbucket_workspace_uuid: null,
+      bitbucket_repository_uuid: null,
+      repositories: null,
+      commands: [],
+      start_commands: [],
+      configuration_revision: 1,
+      sandbox_allocation: null,
+      egress_mode: null,
+      egress_allowlist: null,
+      created_at: '2026-01-01T00:00:00.000Z',
+      updated_at: '2026-01-01T00:00:00.000Z',
+    };
+  }
+
+  async function environmentQueries() {
+    const { PgDialect } = await import('drizzle-orm/pg-core');
+    const dialect = new PgDialect();
+    return mockSelectWhere.mock.calls
+      .map(([condition]) => condition)
+      .filter((condition): condition is SQL => condition !== undefined)
+      .map(condition => dialect.sqlToQuery(condition))
+      .filter(query => query.sql.includes('cloud_agent_environments'));
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockSelectWhere.mockResolvedValue([triggerRow]);
+    mockCreateWorkerTrigger.mockResolvedValue({ success: true, inboundUrl: 'https://inbound' });
+    mockGetWorkerTrigger.mockResolvedValue({ found: true, config: triggerConfig });
+    mockUpdateWorkerTrigger.mockResolvedValue({ success: true, config: triggerConfig });
+    mockEnsureOrganizationAccess.mockResolvedValue('owner');
+    mockGetSandboxSelectionOptions.mockResolvedValue({ enabled: false, options: [] });
+  });
+
+  it('accepts nullable UUID environment IDs and rejects malformed values', () => {
+    for (const value of [environmentId, null]) {
+      expect(
+        WebhookTriggerCreateInput.safeParse({ ...createInput, environmentId: value }).success
+      ).toBe(true);
+      expect(
+        WebhookTriggerUpdateInput.safeParse({ triggerId: 'trigger-id', environmentId: value })
+          .success
+      ).toBe(true);
+    }
+    expect(
+      WebhookTriggerCreateInput.safeParse({ ...createInput, environmentId: 'invalid' }).success
+    ).toBe(false);
+    expect(
+      WebhookTriggerUpdateInput.safeParse({ triggerId: 'trigger-id', environmentId: 'invalid' })
+        .success
+    ).toBe(false);
+  });
+
+  it('rejects a configured environment for KiloClaw Chat creates', () => {
+    const result = WebhookTriggerCreateInput.safeParse({
+      triggerId: 'trigger-id',
+      targetType: 'kiloclaw_chat',
+      kiloclawInstanceId: environmentId,
+      promptTemplate: 'Run task',
+      environmentId,
+    });
+    expect(result.success).toBe(false);
+    expect(result.error?.issues[0]?.path).toEqual(['environmentId']);
+    expect(
+      WebhookTriggerCreateInput.safeParse({
+        triggerId: 'trigger-id',
+        targetType: 'kiloclaw_chat',
+        kiloclawInstanceId: environmentId,
+        promptTemplate: 'Run task',
+        environmentId: null,
+      }).success
+    ).toBe(true);
+  });
+
+  it('validates personal environment ownership and the selected repository before creating', async () => {
+    mockSelectWhere.mockResolvedValue([environmentRow()]);
+
+    await createCaller({ user }).create({
+      ...createInput,
+      profileId: undefined,
+      environmentId,
+    });
+
+    const [environmentQuery] = await environmentQueries();
+    expect(environmentQuery?.sql).toContain('owned_by_user_id');
+    expect(environmentQuery?.params).toContain(user.id);
+    expect(mockCreateWorkerTrigger).toHaveBeenCalledWith(
+      user.id,
+      undefined,
+      'trigger-id',
+      expect.objectContaining({ environmentId })
+    );
+  });
+
+  it('retains organization environment ownership when creating a creator-run trigger', async () => {
+    mockSelectWhere.mockResolvedValue([environmentRow()]);
+
+    await createCaller({ user }).create({
+      ...createInput,
+      profileId: undefined,
+      organizationId,
+      runAsCreator: true,
+      environmentId,
+      webhookAuth: { header: 'x-secret', secret: creatorSecret },
+    });
+
+    const [environmentQuery] = await environmentQueries();
+    expect(environmentQuery?.sql).toContain('owned_by_organization_id');
+    expect(environmentQuery?.params).toContain(organizationId);
+    expect(mockCreateWorkerTrigger).toHaveBeenCalledWith(
+      undefined,
+      organizationId,
+      'trigger-id',
+      expect.objectContaining({ environmentId, executionUserId: user.id })
+    );
+  });
+
+  it('accepts a V2 environment that contains the selected repository', async () => {
+    mockSelectWhere.mockResolvedValue([
+      {
+        ...environmentRow(),
+        platform: null,
+        repo_full_name: null,
+        repositories: [{ platform: 'github', repoFullName: 'owner/repo' }],
+      },
+    ]);
+
+    await createCaller({ user }).create({
+      ...createInput,
+      profileId: undefined,
+      environmentId,
+    });
+
+    expect(mockCreateWorkerTrigger).toHaveBeenCalledWith(
+      user.id,
+      undefined,
+      'trigger-id',
+      expect.objectContaining({ environmentId })
+    );
+  });
+
+  it('rejects an environment owned elsewhere', async () => {
+    mockSelectWhere.mockResolvedValue([]);
+
+    await expect(
+      createCaller({ user }).create({ ...createInput, profileId: undefined, environmentId })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(mockDbInsert).not.toHaveBeenCalled();
+    expect(mockCreateWorkerTrigger).not.toHaveBeenCalled();
+  });
+
+  it('rejects an environment that does not contain the selected repository', async () => {
+    mockSelectWhere.mockResolvedValue([environmentRow('owner/other')]);
+
+    await expect(
+      createCaller({ user }).create({ ...createInput, profileId: undefined, environmentId })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'Environment does not include the selected repository',
+    });
+    expect(mockDbInsert).not.toHaveBeenCalled();
+    expect(mockCreateWorkerTrigger).not.toHaveBeenCalled();
+  });
+
+  it('validates and forwards an environment update using the stored repository', async () => {
+    mockSelectWhere.mockResolvedValue([environmentRow()]);
+    mockSelectWhere.mockResolvedValueOnce([triggerRow]);
+
+    await createCaller({ user }).update({ triggerId: 'trigger-id', environmentId });
+
+    expect(mockUpdateWorkerTrigger).toHaveBeenCalledWith(
+      user.id,
+      undefined,
+      'trigger-id',
+      expect.objectContaining({ environmentId })
+    );
+  });
+
+  it('retains organization environment ownership when updating a creator-run trigger', async () => {
+    mockSelectWhere.mockResolvedValue([environmentRow()]);
+    mockSelectWhere.mockResolvedValueOnce([triggerRow]);
+    mockGetWorkerTrigger.mockResolvedValue({
+      found: true,
+      config: { ...triggerConfig, executionUserId: user.id },
+    });
+
+    await createCaller({ user }).update({
+      triggerId: 'trigger-id',
+      organizationId,
+      environmentId,
+    });
+
+    const [environmentQuery] = await environmentQueries();
+    expect(environmentQuery?.sql).toContain('owned_by_organization_id');
+    expect(environmentQuery?.params).toContain(organizationId);
+  });
+
+  it('forwards environment clearing and preserves omission on update', async () => {
+    await createCaller({ user }).update({ triggerId: 'trigger-id', environmentId: null });
+    expect(mockUpdateWorkerTrigger).toHaveBeenLastCalledWith(
+      user.id,
+      undefined,
+      'trigger-id',
+      expect.objectContaining({ environmentId: null })
+    );
+
+    await createCaller({ user }).update({ triggerId: 'trigger-id', promptTemplate: 'Updated' });
+    expect(mockUpdateWorkerTrigger).toHaveBeenLastCalledWith(
+      user.id,
+      undefined,
+      'trigger-id',
+      expect.objectContaining({ environmentId: undefined })
+    );
+  });
+
+  it('rejects an environment that omits the stored repository on update', async () => {
+    mockSelectWhere.mockResolvedValue([environmentRow('owner/other')]);
+    mockSelectWhere.mockResolvedValueOnce([triggerRow]);
+
+    await expect(
+      createCaller({ user }).update({ triggerId: 'trigger-id', environmentId })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'Environment does not include the selected repository',
+    });
+    expect(mockUpdateWorkerTrigger).not.toHaveBeenCalled();
+  });
+
+  it('accepts a null environment update for stored KiloClaw Chat triggers', async () => {
+    mockSelectWhere.mockResolvedValue([{ ...triggerRow, target_type: 'kiloclaw_chat' }]);
+
+    await createCaller({ user }).update({ triggerId: 'trigger-id', environmentId: null });
+
+    expect(mockUpdateWorkerTrigger).toHaveBeenCalledWith(
+      user.id,
+      undefined,
+      'trigger-id',
+      expect.objectContaining({ environmentId: null })
+    );
+  });
+
+  it('rejects an environment selection for stored KiloClaw Chat triggers', async () => {
+    mockSelectWhere.mockResolvedValue([{ ...triggerRow, target_type: 'kiloclaw_chat' }]);
+
+    await expect(
+      createCaller({ user }).update({ triggerId: 'trigger-id', environmentId })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     expect(mockUpdateWorkerTrigger).not.toHaveBeenCalled();
   });
 });

@@ -14,25 +14,46 @@
  * `DYNAMIC_COUNTED_KEYS` list, which names the keys each expression can
  * produce; an unlisted variable-key call is a problem of its own. With
  * `--source-only` it stops after English, which is the check the mobile app
- * owns. Without the flag it also measures every other catalog: for each family
- * and each language it looks for the categories that language's own plural
- * rules require, and prints one line per language with the number of families
- * the language is missing. That is the report the translation pass works from,
- * so the app's `check:plurals` passes `--source-only`; the locale categories
- * are gated in CI by `check:i18n` (`check-catalogs.mjs`).
+ * owned. Without the flag it also measures every other catalog: for each family
+ * and each language it asks the rule the CI catalog gate enforces,
+ * `missingPluralCategories` in tools/lib/catalogs.mjs, and prints one line per
+ * language with the number of families that language is missing. That is the
+ * report the translation pass works from, so the app's `check:plurals` passes
+ * `--source-only`; the locale categories are gated in CI by `check:i18n`
+ * (`check-catalogs.mjs`), which asks the same rule. A locale that has not opted
+ * into an owed English family is reported by that gate as a missing parity key,
+ * not by this worklist. A catalog that cannot be read, parsed, or given plural
+ * rules is one problem line naming its language, and the rest of the audit still
+ * runs.
  *
  * A counted message whose copy owns no word whose form the count changes — a
  * participle, a bare number in parentheses, a label — needs no family, because
  * there is nothing to inflect. Those are the reviewed `NO_AGREEMENT` entries
  * below, each with the reason it holds.
  *
+ * The call sites come from the syntax tree oxc builds (tools/lib/ast.mjs): a
+ * call is a call, its arguments are arguments, and an option is a property in
+ * key position. Text that only looks like a call — a comment, a string, a type
+ * argument — can no longer be counted, and a syntax error is reported instead
+ * of leaving the file's messages unaudited.
+ *
  * Usage: node tools/i18n/check-plurals.mjs [--source-only]
  */
-import { readdirSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
-const ROOT = new URL('../../', import.meta.url).pathname;
+import { isTranslateCallee, propertyName, unwrap, walk } from '../lib/ast.mjs';
+import {
+  catalogTags,
+  declaresPluralFamily,
+  flattenCatalog,
+  missingPluralCategories,
+} from '../lib/catalogs.mjs';
+import { runIfMain } from '../lib/entry-point.mjs';
+import { isTestArtifact, parseSourceTree } from '../lib/source-files.mjs';
+
+const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const SOURCE_DIR = join(ROOT, 'apps/mobile/src');
 const LOCALES_DIR = join(ROOT, 'apps/mobile/src/i18n/locales');
 
@@ -64,22 +85,29 @@ export const NO_AGREEMENT = new Map([
     'ordinal position: "Setup command {{index}} of {{displayCount}}" names no inflected word',
   ],
   [
+    'agentChat.sessionChanges.reviewTitle',
+    'bare count in parentheses: "Review ({{count}})" names no inflected word',
+  ],
+  [
     'chat.reactions.accessibility',
     'bare count after a label: "{{emoji}} reaction, {{displayCount}}"',
   ],
-  ['codeReviewer.overview.nSelected', 'participle: "{{displayCount}} selected" has no count form'],
+  [
+    'codeReviewer.repos.allModeCount',
+    'bare count after a label: "Repositories available: {{displayCount}}" names no inflected word',
+  ],
+  [
+    'securityAgent.orphanedFindings.count',
+    'bare count after a label: "Findings: {{count}}" names no inflected word',
+  ],
+  [
+    'securityAgent.orphanedFindings.cleared',
+    'bare count after a label: "Findings cleared: {{count}}" names no inflected word',
+  ],
   ['prReview.checks.pending', 'participle: "{{displayCount}} pending" has no count form'],
   [
     'prReview.discussion.reactionPill',
     'the noun is already a family: "{{emoji}} reaction, {{displayCount}} {{countLabel}}"',
-  ],
-  [
-    'securityAgent.auditReport.severityCount',
-    'bare count before a severity adjective: "{{displayCount}} Critical" has no inflected word',
-  ],
-  [
-    'securityAgent.analysis.whereFound',
-    'bare count in parentheses: "Where this was found ({{displayCount}})"',
   ],
   [
     'securityAgent.remediation.attemptHistory',
@@ -96,14 +124,6 @@ export const NO_AGREEMENT = new Map([
   [
     'prReview.fileList.filesViewed',
     'counts of a total, not a count of the noun: "Files · {{viewed}} of {{total}} viewed"',
-  ],
-  [
-    'prReview.fileNavigator.viewedCount',
-    'counts of a total, not a count of the noun: "{{viewed}} of {{total}} viewed"',
-  ],
-  [
-    'prReview.fileNavigator.viewedOfListed',
-    'counts of a total, not a count of the noun: "{{viewed}} of {{total}} viewed of listed files"',
   ],
   [
     'prReview.fileNavigator.loadingFiles',
@@ -143,209 +163,81 @@ export const NO_AGREEMENT = new Map([
     'carried count, no inflected word: "Sign in to use this server"',
   ],
   ['profiles.counts.mcp', 'initialism, not agreement: "{{count}} MCP" names no inflected word'],
-  [
-    'profiles.mcp.secretCount',
-    'bare count after a label: "Secret count: {{count}}" names no inflected word',
-  ],
 ]);
 
-/** The source files the audit scans: app code, not tests or mounted harnesses. */
-function sourceFiles(dir, out = []) {
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const path = join(dir, entry.name);
-    if (entry.isDirectory()) {
-      if (entry.name !== 'node_modules') {
-        sourceFiles(path, out);
-      }
-    } else if (
-      /\.tsx?$/.test(entry.name) &&
-      !entry.name.includes('.test.') &&
-      !entry.name.includes('.mounted.')
-    ) {
-      out.push(path);
-    }
-  }
-  return out;
-}
-
-/** Skip a quoted run, returning the index of its closing quote. */
-function skipString(text, start) {
-  const quote = text[start];
-  let i = start + 1;
-  while (i < text.length) {
-    if (text[i] === '\\') {
-      i += 2;
-      continue;
-    }
-    if (text[i] === quote) {
-      return i;
-    }
-    i++;
-  }
-  return text.length - 1;
-}
-
-/** Whether the character opens/closes a bracket that changes nesting depth. */
-const OPENERS = '([{';
-const CLOSERS = ')]}';
-
 /**
- * The index of the bracket that closes the call opened at `openIndex`, matching
- * the call's own parentheses so a nested call's parens do not end the scan.
+ * The call's key: a string or a template literal without an interpolation is
+ * the key itself, and anything else is the expression the key comes from,
+ * written the way the source writes it with its whitespace collapsed.
  */
-function findCallClose(text, openIndex) {
-  const stack = [];
-  for (let i = openIndex; i < text.length; i++) {
-    const ch = text[i];
-    if (ch === "'" || ch === '"' || ch === '`') {
-      i = skipString(text, i);
-      continue;
-    }
-    if (ch === '/' && text[i + 1] === '/') {
-      const newline = text.indexOf('\n', i);
-      if (newline === -1) {
-        return -1;
-      }
-      i = newline;
-      continue;
-    }
-    if (OPENERS.includes(ch)) {
-      stack.push(ch);
-    } else if (CLOSERS.includes(ch)) {
-      stack.pop();
-      if (stack.length === 0) {
-        return i;
-      }
-    }
+function countedKey(argument, text) {
+  if (argument.type === 'Literal' && typeof argument.value === 'string') {
+    return { key: argument.value };
   }
-  return -1;
-}
-
-/** The index of the first comma that is not inside a string or bracket. */
-function findTopLevelComma(text) {
-  const stack = [];
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (ch === "'" || ch === '"' || ch === '`') {
-      i = skipString(text, i);
-      continue;
-    }
-    if (OPENERS.includes(ch)) {
-      stack.push(ch);
-    } else if (CLOSERS.includes(ch)) {
-      stack.pop();
-    } else if (ch === ',' && stack.length === 0) {
-      return i;
-    }
+  if (argument.type === 'TemplateLiteral' && argument.expressions.length === 0) {
+    const [chunk] = argument.quasis;
+    return { key: chunk.value.cooked ?? chunk.value.raw };
   }
-  return -1;
+  return { dynamic: text.slice(argument.start, argument.end).replace(/\s+/g, ' ').trim() };
 }
 
 /**
- * The property names written directly on the options object `{ … }`. A nested
- * call's argument named `count` is not a property of the options, so the depth
- * filter keeps the scan honest.
+ * One counted call, read from its `CallExpression`, or null when the call is
+ * not a counted message: it hands i18next a key and an options object, and one
+ * of the object's own keys names a count.
  */
-function optionsPropertyNames(objectText) {
-  const names = new Set();
-  if (!objectText.startsWith('{')) {
-    return names;
+function countedCall(node, text) {
+  if (node.type !== 'CallExpression' || !isTranslateCallee(node.callee)) {
+    return null;
   }
-  let depth = 0;
-  let i = 0;
-  while (i < objectText.length) {
-    const ch = objectText[i];
-    if (ch === "'" || ch === '"' || ch === '`') {
-      i = skipString(objectText, i) + 1;
-      continue;
-    }
-    if (OPENERS.includes(ch)) {
-      depth++;
-      i++;
-      continue;
-    }
-    if (CLOSERS.includes(ch)) {
-      depth--;
-      i++;
-      continue;
-    }
-    if (depth === 1 && /[A-Za-z_$]/.test(ch)) {
-      let end = i;
-      while (end < objectText.length && /[\w$]/.test(objectText[end])) {
-        end++;
-      }
-      const name = objectText.slice(i, end);
-      let next = end;
-      while (next < objectText.length && /\s/.test(objectText[next])) {
-        next++;
-      }
-      if (objectText[next] === ':' || objectText[next] === ',' || objectText[next] === '}') {
-        names.add(name);
-      }
-      i = end;
-      continue;
-    }
-    i++;
+  if (node.arguments.length < 2) {
+    return null;
   }
-  return names;
+  const options = unwrap(node.arguments[1]);
+  if (options.type !== 'ObjectExpression') {
+    return null;
+  }
+  // Only a property's own key counts: `{ label: count }` names `label`. An
+  // empty string key is a name too, so the filter keeps `''`.
+  const names = new Set(options.properties.map(propertyName).filter(name => name !== null));
+  if (!COUNTED_OPTIONS.some(name => names.has(name))) {
+    return null;
+  }
+  return countedKey(unwrap(node.arguments[0]), text);
 }
 
-/** A quoted literal key argument: `'k'`, `"k"` or a backtick run without `${`. */
-function literalKeyArgument(text, start) {
-  const quote = text[start];
-  if (quote !== "'" && quote !== '"' && quote !== '`') {
-    return null;
+/**
+ * One traversal of the source tree: every counted call, and every file the
+ * parser refused. It is the one traversal the accessors below project from, so
+ * an audit that asks several questions of the same tree scans it once.
+ */
+export function auditCountedCalls(rootDir = SOURCE_DIR) {
+  const calls = [];
+  const problems = [];
+  // The app's sources read the way every other diagnostic names them; a
+  // fixture tree outside the repository reads from its own root.
+  for (const { text, program, problems: unparsed } of parseSourceTree(
+    rootDir,
+    ROOT,
+    isTestArtifact
+  )) {
+    problems.push(...unparsed);
+    walk(program, node => {
+      const call = countedCall(node, text);
+      if (call !== null) {
+        calls.push(call);
+      }
+    });
   }
-  let i = start + 1;
-  while (i < text.length) {
-    const ch = text[i];
-    if (ch === '\\') {
-      i += 2;
-      continue;
-    }
-    if (quote === '`' && ch === '$' && text[i + 1] === '{') {
-      return null;
-    }
-    if (ch === quote) {
-      return text.slice(start + 1, i).replace(/\\(['"`\\])/g, '$1');
-    }
-    i++;
-  }
-  return null;
+  return { calls, problems };
 }
 
-/** One counted call: its literal key, or the expression the key comes from. */
-function countedCall(text, keyStart) {
-  const openIndex = text.indexOf('(', keyStart);
-  if (openIndex === -1) {
-    return null;
-  }
-  const closeIndex = findCallClose(text, openIndex);
-  if (closeIndex === -1) {
-    return null;
-  }
-  const argsText = text.slice(openIndex + 1, closeIndex);
-  const comma = findTopLevelComma(argsText);
-  if (comma === -1) {
-    return null;
-  }
-  const options = argsText.slice(comma + 1).trim();
-  if (!options.startsWith('{')) {
-    return null;
-  }
-  const optionNames = optionsPropertyNames(options);
-  if (!COUNTED_OPTIONS.some(name => optionNames.has(name))) {
-    return null;
-  }
-  const first = argsText.slice(0, comma).replace(/\s+/g, ' ').trim();
-  const firstArgStart = argsText.length - argsText.trimStart().length;
-  const literal = literalKeyArgument(argsText, firstArgStart);
-  return literal === null ? { dynamic: first } : { key: literal };
-}
-
-/** Every static counted key: `t('key', { … count … })` and its quoted variants. */
-export function collectCountedKeys(rootDir = SOURCE_DIR) {
-  return countedKeysFrom(collectCountedCalls(rootDir));
+/**
+ * Every static counted key: `t('key', { … count … })` and its quoted variants.
+ * It projects a scan the caller made once with `auditCountedCalls`.
+ */
+export function collectCountedKeys(scan) {
+  return countedKeysFrom(scan.calls);
 }
 
 /**
@@ -353,9 +245,20 @@ export function collectCountedKeys(rootDir = SOURCE_DIR) {
  * source writes it, whitespace-normalized. A listed expression in
  * `DYNAMIC_COUNTED_KEYS` names the keys it can produce; an unlisted one is an
  * audit problem, because the audit cannot see which messages a count reaches.
+ * It projects a scan the caller made once with `auditCountedCalls`.
  */
-export function collectDynamicCountedCalls(rootDir = SOURCE_DIR) {
-  return dynamicCallsFrom(collectCountedCalls(rootDir));
+export function collectDynamicCountedCalls(scan) {
+  return dynamicCallsFrom(scan.calls);
+}
+
+/**
+ * Every source file the parser refused, as one problem line per error. The
+ * tree of such a file is empty, so its counted messages are invisible; saying
+ * so keeps a syntax error from passing as a clean audit. It projects a scan the
+ * caller made once with `auditCountedCalls`.
+ */
+export function findUnparsedFiles(scan) {
+  return scan.problems;
 }
 
 /** The literal-key view of one collection of counted calls. */
@@ -380,21 +283,23 @@ function dynamicCallsFrom(calls) {
   return [...dynamic].sort();
 }
 
-/** One traversal of the source tree: every counted call the audit found. */
-function collectCountedCalls(rootDir) {
-  const calls = [];
-  const callPattern = /(?<![\w.$])(?:i18n\.)?t\s*\(/g;
-  for (const file of sourceFiles(rootDir)) {
-    const text = readFileSync(file, 'utf8');
-    for (const match of text.matchAll(callPattern)) {
-      const call = countedCall(text, match.index);
-      if (call !== null) {
-        calls.push(call);
-      }
-    }
-  }
-  return calls;
-}
+/**
+ * Every key the `McpStatusKey` union in `mcp-settings-state.ts` can name, in the
+ * order the union lists them. Two call sites select from that union, so the
+ * set is written once: a member added to the union is audited by adding it
+ * here, and the audit then expects a plural family or its own `NO_AGREEMENT`
+ * entry for it. The list decides which keys the audit looks at, never whether
+ * their copy inflects.
+ */
+const MCP_STATUS_KEYS = [
+  'modelChat.mcp.available',
+  'modelChat.mcp.connecting',
+  'modelChat.mcp.none',
+  'modelChat.mcp.off',
+  'modelChat.mcp.unauthorized',
+  'modelChat.mcp.unavailable',
+  'modelChat.mcp.unreachable',
+];
 
 /**
  * The variable-key counted calls the audit has reviewed, with the keys each
@@ -405,30 +310,14 @@ export const DYNAMIC_COUNTED_KEYS = new Map([
   [
     'mcp.view.statusKey',
     {
-      keys: [
-        'modelChat.mcp.available',
-        'modelChat.mcp.connecting',
-        'modelChat.mcp.none',
-        'modelChat.mcp.off',
-        'modelChat.mcp.unauthorized',
-        'modelChat.mcp.unavailable',
-        'modelChat.mcp.unreachable',
-      ],
+      keys: MCP_STATUS_KEYS,
       reason: 'McpStatusKey union in mcp-settings-state.ts; only the count-free statuses',
     },
   ],
   [
     'kilo.statusKey',
     {
-      keys: [
-        'modelChat.mcp.available',
-        'modelChat.mcp.connecting',
-        'modelChat.mcp.none',
-        'modelChat.mcp.off',
-        'modelChat.mcp.unauthorized',
-        'modelChat.mcp.unavailable',
-        'modelChat.mcp.unreachable',
-      ],
+      keys: MCP_STATUS_KEYS,
       reason: 'same McpStatusKey union through kiloServerRow in mcp-settings-state.ts',
     },
   ],
@@ -473,44 +362,26 @@ export const DYNAMIC_COUNTED_KEYS = new Map([
         'STATUS_LABEL_KEY map in pr-review-checks-status-row.tsx; passed, failed and skipped use plural families; pending remains invariant',
     },
   ],
+  [
+    'BUCKET_KEYS[bucket]',
+    {
+      keys: [
+        'securityAgent.dashboard.repoSummaryOpen',
+        'securityAgent.dashboard.repoSummaryCritical',
+        'securityAgent.dashboard.repoSummaryHigh',
+        'securityAgent.dashboardMetrics.breakdownCritical',
+        'securityAgent.dashboardMetrics.breakdownHigh',
+        'securityAgent.dashboardMetrics.breakdownMediumLow',
+      ],
+      reason:
+        'BUCKET_KEYS map in severity-count-phrase.ts; each bucket of a dashboard line agrees with its own count',
+    },
+  ],
 ]);
-
-/** Flatten a catalog to dotted keys, the same shape check-catalogs.mjs uses. */
-function flatten(value, prefix = '', out = new Map()) {
-  for (const [key, child] of Object.entries(value)) {
-    const path = prefix ? `${prefix}.${key}` : key;
-    if (child && typeof child === 'object' && !Array.isArray(child)) {
-      flatten(child, path, out);
-    } else {
-      out.set(path, String(child));
-    }
-  }
-  return out;
-}
 
 /** The English catalog, flattened. */
 export function readEnglishCatalog(localesDir = LOCALES_DIR) {
-  return flatten(JSON.parse(readFileSync(join(localesDir, 'en.json'), 'utf8')));
-}
-
-const PLURAL_SUFFIX_RE = /_(?:zero|one|two|few|many|other)$/;
-
-/** The base key of a plural family, or null when the key is not a category. */
-export function pluralFamilyBase(key) {
-  return PLURAL_SUFFIX_RE.test(key) ? key.replace(PLURAL_SUFFIX_RE, '') : null;
-}
-
-/** Every plural family English declares, as its base key. */
-export function englishPluralFamilies(english = readEnglishCatalog()) {
-  return [...new Set([...english.keys()].map(pluralFamilyBase).filter(Boolean))].sort();
-}
-
-/**
- * Whether English declares a plural family for `key`. English needs the `_one`
- * and `_other` categories, so a family is complete only when both are present.
- */
-function hasFamily(english, key) {
-  return english.has(`${key}_one`) && english.has(`${key}_other`);
+  return flattenCatalog(JSON.parse(readFileSync(join(localesDir, 'en.json'), 'utf8')));
 }
 
 /**
@@ -537,40 +408,41 @@ function unlistedDynamicCalls(calls) {
 
 /** The countless counted keys among one collection, checked against `english`. */
 function countlessFamilies(calls, english) {
-  return auditKeys(calls).filter(key => !NO_AGREEMENT.has(key) && !hasFamily(english, key));
+  return auditKeys(calls).filter(
+    key => !NO_AGREEMENT.has(key) && !declaresPluralFamily(english, key)
+  );
 }
 
 /**
  * The variable-key counted calls that are not in `DYNAMIC_COUNTED_KEYS`. Each
- * one is a call whose possible messages the audit cannot see.
+ * one is a call whose possible messages the audit cannot see. It projects a
+ * scan the caller made once with `auditCountedCalls`.
  */
-export function findUnlistedDynamicCalls(rootDir = SOURCE_DIR) {
-  return unlistedDynamicCalls(collectCountedCalls(rootDir));
+export function findUnlistedDynamicCalls(scan) {
+  return unlistedDynamicCalls(scan.calls);
 }
 
 /**
  * The counted keys — literal, or produced by a reviewed dynamic call — that
  * are neither a plural family in English nor a reviewed `NO_AGREEMENT` entry.
  * Empty on a healthy tree; every entry is a message whose count cannot select
- * a form.
+ * a form. It projects a scan the caller made once with `auditCountedCalls`,
+ * and reads the English catalog per call.
  */
-export function findCountlessFamilies(rootDir = SOURCE_DIR, localesDir = LOCALES_DIR) {
-  return countlessFamilies(collectCountedCalls(rootDir), readEnglishCatalog(localesDir));
-}
-
-/** The locale tags present on disk, without the `.json` extension. */
-function localeTags(localesDir = LOCALES_DIR) {
-  return readdirSync(localesDir)
-    .filter(name => name.endsWith('.json'))
-    .map(name => name.replace(/\.json$/, ''))
-    .sort();
+export function findCountlessFamilies(scan, localesDir = LOCALES_DIR) {
+  return countlessFamilies(scan.calls, readEnglishCatalog(localesDir));
 }
 
 function run() {
   const sourceOnly = process.argv.includes('--source-only');
   const problems = [];
-  const calls = collectCountedCalls(SOURCE_DIR);
+  const report = [];
+  const { calls, problems: unparsed } = auditCountedCalls(SOURCE_DIR);
   const english = readEnglishCatalog();
+
+  for (const problem of unparsed) {
+    problems.push(problem);
+  }
 
   for (const key of countlessFamilies(calls, english)) {
     problems.push(
@@ -585,46 +457,26 @@ function run() {
   }
 
   if (!sourceOnly) {
-    const families = englishPluralFamilies(english);
-    const countedBases = new Set(
-      [...english]
-        .filter(([, value]) => /{{\s*count\s*}}/.test(value))
-        .map(([key]) => pluralFamilyBase(key) ?? key)
-    );
-    const report = [];
     let totalKeys = 0;
-    for (const tag of localeTags()) {
+    for (const tag of catalogTags(LOCALES_DIR)) {
       if (tag === 'en') {
         continue;
       }
-      const catalog = flatten(JSON.parse(readFileSync(join(LOCALES_DIR, `${tag}.json`), 'utf8')));
-      const categories = new Intl.PluralRules(tag).resolvedOptions().pluralCategories;
-      const localeFamilyBases = new Set();
-      for (const key of catalog.keys()) {
-        const base = pluralFamilyBase(key);
-        if (base !== null) {
-          localeFamilyBases.add(base);
-        }
+      let catalog;
+      let missing;
+      try {
+        catalog = flattenCatalog(
+          JSON.parse(readFileSync(join(LOCALES_DIR, `${tag}.json`), 'utf8'))
+        );
+        missing = missingPluralCategories(english, catalog, tag);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        problems.push(`${tag}: cannot audit catalog: ${message}`);
+        continue;
       }
-      let flagged = 0;
-      for (const family of families) {
-        // A locale may keep the flat counted key and fall back to it when the
-        // copy inflects no word of its own; it only owes categories once it
-        // (or the audit's own rule) declares the family.
-        const localeDeclared = localeFamilyBases.has(family);
-        const mandatory =
-          localeDeclared || (hasFamily(english, family) && !countedBases.has(family));
-        if (!mandatory) {
-          continue;
-        }
-        if (categories.some(category => !catalog.has(`${family}_${category}`))) {
-          flagged++;
-        }
-      }
-      if (flagged > 0) {
-        report.push(`${tag}: ${flagged} keys`);
-        totalKeys += flagged;
-        problems.push(`${tag}: ${flagged} plural family key(s) lack a category of ${tag}`);
+      if (missing.size > 0) {
+        report.push(`${tag}: ${missing.size} keys`);
+        totalKeys += missing.size;
       }
     }
     if (report.length > 0) {
@@ -633,23 +485,27 @@ function run() {
     }
   }
 
-  if (problems.length > 0) {
-    for (const problem of problems) {
-      console.error(problem);
+  for (const problem of problems) {
+    console.error(problem);
+  }
+
+  if (problems.length > 0 || report.length > 0) {
+    const counts = [];
+    if (problems.length > 0) {
+      counts.push(`${problems.length} problem(s)`);
     }
-    console.error(`\ncheck-plurals: ${problems.length} problem(s)`);
+    if (report.length > 0) {
+      counts.push(`${report.length} language(s) with missing plural categories`);
+    }
+    console.error(`\ncheck-plurals: ${counts.join('; ')}`);
     process.exit(1);
   }
 
   console.log(
     sourceOnly
-      ? 'check-plurals: en declares a plural family for every counted message'
-      : 'check-plurals: every counted message and every locale declares its plural categories'
+      ? 'check-plurals: every counted message declares a plural family or is reviewed in NO_AGREEMENT'
+      : 'check-plurals: every counted message declares a plural family or is reviewed in NO_AGREEMENT, and every required plural family declares its locale categories'
   );
 }
 
-const invokedDirectly =
-  process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
-if (invokedDirectly) {
-  run();
-}
+runIfMain(run, import.meta.url);

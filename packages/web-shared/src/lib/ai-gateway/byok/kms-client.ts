@@ -1,16 +1,24 @@
 import { z } from 'zod';
 import type { BYOKApiKeyEnvelope } from '@kilocode/db/schema-types';
+import {
+  cacheByokDataKey,
+  evictCachedByokDataKey,
+  getCachedByokDataKey,
+} from '@kilocode/web-shared/lib/ai-gateway/byok/data-key-cache';
+import type { ByokKmsContext } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-context';
 import { decryptApiKey, encryptApiKey } from '@kilocode/web-shared/lib/ai-gateway/byok/encryption';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 
 const KMS_REQUEST_TIMEOUT_MS = 5000;
-
-export type ByokKmsContext = {
-  key_id: string;
-  owner_type: 'user' | 'organization';
-  owner_id: string;
-  provider_id: string;
-};
+/** One attempt plus two retries for a transient failure. */
+export const KMS_MAX_ATTEMPTS = 3;
+const KMS_RETRY_BASE_DELAY_MS = 100;
+/** Time all attempts may take together, so an outage fails closed promptly instead of
+ * stalling the gateway request for one full timeout per attempt. */
+const KMS_TOTAL_BUDGET_MS = 8000;
+/** A retry is worth issuing only with a slice of budget this large left: a shorter one can
+ * only abort and would replace the specific error of the attempt before it with a timeout. */
+const KMS_MIN_ATTEMPT_BUDGET_MS = 500;
 
 type ByokKmsClientConfig = {
   url: string;
@@ -26,9 +34,9 @@ const CreatedDataKeySchema = z.object({
 
 const RetrievedDataKeySchema = z.object({ data_key: z.string().min(1) });
 
-export function getByokKmsClientConfig(): ByokKmsClientConfig | null {
+export function getByokKmsClientConfig(): ByokKmsClientConfig {
   const url = getEnvVariable('BYOK_KMS_SERVICE_URL');
-  if (!url) return null;
+  if (!url) throw new Error('BYOK_KMS_SERVICE_URL is required');
 
   const token = getEnvVariable('BYOK_KMS_SERVICE_TOKEN');
   if (!token)
@@ -37,17 +45,95 @@ export function getByokKmsClientConfig(): ByokKmsClientConfig | null {
   return { url: url.replace(/\/+$/, ''), token };
 }
 
-async function sendToKms(config: ByokKmsClientConfig, url: string, init: RequestInit) {
-  const response = await fetch(url, {
-    ...init,
-    cache: 'no-store',
-    headers: { ...init.headers, authorization: `Bearer ${config.token}` },
-    signal: AbortSignal.timeout(KMS_REQUEST_TIMEOUT_MS),
-  });
-  if (!response.ok) {
-    throw new Error(`BYOK KMS ${new URL(url).pathname} failed with status ${response.status}`);
+/** A timeout or a connection failure: the only transport failures a repeat can change. */
+function isTransientKmsError(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  // fetch raises a TypeError for network-level failures such as a reset connection.
+  if (error instanceof TypeError) return true;
+  // AbortSignal.timeout rejects with a TimeoutError DOMException, which does not extend Error.
+  const { name } = error as { name?: unknown };
+  return name === 'TimeoutError' || name === 'AbortError';
+}
+
+type KmsAttempt =
+  | { kind: 'response'; response: Response }
+  | { kind: 'error'; error: unknown; retryable: boolean };
+
+/** The wait a `Retry-After` header asks for, in ms; a date is measured from `now`. */
+function retryAfterMs(response: Response, now: number): number | null {
+  const header = response.headers.get('retry-after')?.trim();
+  if (!header) return null;
+  if (/^\d+$/.test(header)) return Number(header) * 1000;
+  const at = Date.parse(header);
+  return Number.isNaN(at) ? null : Math.max(0, at - now);
+}
+
+async function attemptKmsRequest(
+  config: ByokKmsClientConfig,
+  url: string,
+  init: RequestInit,
+  timeoutMs: number
+): Promise<KmsAttempt> {
+  try {
+    const response = await fetch(url, {
+      ...init,
+      cache: 'no-store',
+      headers: { ...init.headers, authorization: `Bearer ${config.token}` },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    return { kind: 'response', response };
+  } catch (error) {
+    return { kind: 'error', error, retryable: isTransientKmsError(error) };
   }
-  return response.json();
+}
+
+async function sendToKms(
+  config: ByokKmsClientConfig,
+  url: string,
+  init: RequestInit
+): Promise<unknown> {
+  const deadline = Date.now() + KMS_TOTAL_BUDGET_MS;
+  let failure: unknown;
+  for (let attempt = 1; ; attempt++) {
+    // A retry only gets the time that is left, so the whole sequence stays inside the budget,
+    // and a slice too short to answer is not spent: the earlier error is the specific one.
+    const remainingMs = deadline - Date.now();
+    if (attempt > 1 && remainingMs < KMS_MIN_ATTEMPT_BUDGET_MS) throw failure;
+    const timeoutMs = Math.min(KMS_REQUEST_TIMEOUT_MS, remainingMs);
+    const outcome = await attemptKmsRequest(config, url, init, timeoutMs);
+
+    let error: unknown;
+    let retryable: boolean;
+    let retryAfter: number | null = null;
+    if (outcome.kind === 'response') {
+      if (outcome.response.ok) {
+        const body: unknown = await outcome.response.json();
+        return body;
+      }
+      const { status } = outcome.response;
+      // Release the unused body so the retry reuses the connection.
+      void outcome.response.body?.cancel().catch(() => {});
+      error = new Error(`BYOK KMS ${new URL(url).pathname} failed with status ${status}`);
+      // 408 and 429 are the 4xx answers a lagging or rate-limited KMS returns; every other 4xx
+      // rejects the request itself, so a repeat would only add latency.
+      retryable = status === 408 || status === 429 || status >= 500;
+      if (retryable) retryAfter = retryAfterMs(outcome.response, Date.now());
+    } else {
+      ({ error, retryable } = outcome);
+    }
+
+    // A rate-limited service can ask for a specific wait; sleeping shorter gains nothing, and a
+    // hint that reaches past the budget fails the call now instead of after another attempt.
+    const delayMs = Math.max(
+      KMS_RETRY_BASE_DELAY_MS * attempt + Math.random() * KMS_RETRY_BASE_DELAY_MS,
+      retryAfter ?? 0
+    );
+    if (!retryable || attempt >= KMS_MAX_ATTEMPTS || Date.now() + delayMs >= deadline) throw error;
+    failure = error;
+    const { promise: slept, resolve } = Promise.withResolvers<void>();
+    setTimeout(resolve, delayMs);
+    await slept;
+  }
 }
 
 export type ByokDataKey = z.infer<typeof CreatedDataKeySchema>;
@@ -63,9 +149,8 @@ export async function createByokDataKey({
 }: {
   context: ByokKmsContext;
   actorUserId: string;
-}): Promise<ByokDataKey | null> {
+}): Promise<ByokDataKey> {
   const config = getByokKmsClientConfig();
-  if (!config) return null;
 
   return CreatedDataKeySchema.parse(
     await sendToKms(config, `${config.url}/data-key`, {
@@ -95,9 +180,9 @@ export async function encryptByokForStorage({
   apiKey: string;
   context: ByokKmsContext;
   actorUserId: string;
-}): Promise<BYOKApiKeyEnvelope | null> {
+}): Promise<BYOKApiKeyEnvelope> {
   const dataKey = await createByokDataKey({ context, actorUserId });
-  return dataKey ? encryptByokWithDataKey(apiKey, dataKey) : null;
+  return encryptByokWithDataKey(apiKey, dataKey);
 }
 
 export async function decryptByokEnvelope(
@@ -105,21 +190,36 @@ export async function decryptByokEnvelope(
   context: ByokKmsContext
 ): Promise<string> {
   const config = getByokKmsClientConfig();
-  if (!config) {
-    throw new Error('BYOK_KMS_SERVICE_URL is required to decrypt an envelope-encrypted BYOK key');
+
+  // The KMS request is always sent, in parallel with the cache read, so every decrypt reaches the
+  // service. A cache hit does not wait for it and ignores its result; a miss uses it.
+  const kmsRequest = sendToKms(config, `${config.url}/decrypt`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      ...context,
+      wrapped_dek: envelope.wrapped_dek,
+      kms_key_id: envelope.kms_key_id,
+      kms_key_version: envelope.kms_key_version,
+    }),
+  }).then(response => RetrievedDataKeySchema.parse(response));
+  // Marks a failure as handled while the cache read is pending; a miss still awaits it below.
+  kmsRequest.catch(() => {});
+
+  const cachedDataKey = await getCachedByokDataKey(envelope, context);
+  if (cachedDataKey) {
+    try {
+      return decryptApiKey(envelope.encrypted_data, cachedDataKey);
+    } catch {
+      // An entry that no longer opens the ciphertext is damaged; the KMS response decides.
+      void evictCachedByokDataKey(envelope, context);
+    }
   }
 
-  const { data_key } = RetrievedDataKeySchema.parse(
-    await sendToKms(config, `${config.url}/decrypt`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        ...context,
-        wrapped_dek: envelope.wrapped_dek,
-        kms_key_id: envelope.kms_key_id,
-        kms_key_version: envelope.kms_key_version,
-      }),
-    })
-  );
-  return decryptApiKey(envelope.encrypted_data, data_key);
+  const { data_key } = await kmsRequest;
+  const apiKey = decryptApiKey(envelope.encrypted_data, data_key);
+  // Cached only once it has opened the ciphertext. Not awaited, so a slow Redis never delays
+  // the request that already has its key.
+  void cacheByokDataKey(envelope, context, data_key);
+  return apiKey;
 }

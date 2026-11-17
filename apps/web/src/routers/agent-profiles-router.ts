@@ -171,6 +171,7 @@ const ProfileResponseSchema = z.object({
   isDefault: z.boolean(),
   createdAt: z.string(),
   updatedAt: z.string(),
+  lastUsedAt: z.iso.datetime().nullable(),
   vars: z.array(ProfileVarResponseSchema),
   commands: z.array(ProfileCommandResponseSchema),
   mcpServers: z.array(ProfileMcpServerResponseSchema),
@@ -399,7 +400,94 @@ export const agentProfilesRouter = createTRPCRouter({
     }),
 
   /**
+   * List a single profile's environment variables, secret values masked.
+   *
+   * Every profile-editor section screen renders one collection. It reads its
+   * own collection here rather than `get`, so a row outside a contract in a
+   * collection the screen never renders cannot take the whole screen down.
+   */
+  vars: baseProcedure
+    .input(ProfileIdSchema.extend({ organizationId: z.uuid().optional() }))
+    .output(z.array(ProfileVarResponseSchema))
+    .query(async ({ ctx, input }) => {
+      if (input.organizationId) {
+        await ensureOrganizationAccess(ctx, input.organizationId);
+      }
+      const owner = getOwner(input.organizationId, ctx.user.id);
+      return profileVarsService.listVars(db, input.profileId, owner);
+    }),
+
+  /** A single profile's setup commands, in sequence order. See `vars`. */
+  commands: baseProcedure
+    .input(ProfileIdSchema.extend({ organizationId: z.uuid().optional() }))
+    .output(z.array(ProfileCommandResponseSchema))
+    .query(async ({ ctx, input }) => {
+      if (input.organizationId) {
+        await ensureOrganizationAccess(ctx, input.organizationId);
+      }
+      const owner = getOwner(input.organizationId, ctx.user.id);
+      return profileCommandsService.listCommands(db, input.profileId, owner);
+    }),
+
+  /** A single profile's MCP servers, env/header values masked. See `vars`. */
+  mcpServers: baseProcedure
+    .input(ProfileIdSchema.extend({ organizationId: z.uuid().optional() }))
+    .output(z.array(ProfileMcpServerResponseSchema))
+    .query(async ({ ctx, input }) => {
+      if (input.organizationId) {
+        await ensureOrganizationAccess(ctx, input.organizationId);
+      }
+      const owner = getOwner(input.organizationId, ctx.user.id);
+      return profileMcpService.getProfileMcpServers(db, input.profileId, owner);
+    }),
+
+  /** A single profile's skills. See `vars`. */
+  skills: baseProcedure
+    .input(ProfileIdSchema.extend({ organizationId: z.uuid().optional() }))
+    .output(z.array(ProfileSkillResponseSchema))
+    .query(async ({ ctx, input }) => {
+      if (input.organizationId) {
+        await ensureOrganizationAccess(ctx, input.organizationId);
+      }
+      const owner = getOwner(input.organizationId, ctx.user.id);
+      return profileSkillsService.getProfileSkills(db, input.profileId, owner);
+    }),
+
+  /** A single profile's slash commands, in display order. See `vars`. */
+  kiloCommands: baseProcedure
+    .input(ProfileIdSchema.extend({ organizationId: z.uuid().optional() }))
+    .output(z.array(ProfileKiloCommandResponseSchema))
+    .query(async ({ ctx, input }) => {
+      if (input.organizationId) {
+        await ensureOrganizationAccess(ctx, input.organizationId);
+      }
+      const owner = getOwner(input.organizationId, ctx.user.id);
+      return profileKiloCommandsService.getProfileKiloCommands(db, input.profileId, owner);
+    }),
+
+  /**
+   * Returns the profile's instruction (rules) files: name, content, and the
+   * enabled flag, ordered by name. See `vars`.
+   *
+   * The Instructions screen renders these rows and nothing else the profile
+   * carries, so it reads this rather than `get`, which ships every collection.
+   */
+  instructions: baseProcedure
+    .input(ProfileIdSchema.extend({ organizationId: z.uuid().optional() }))
+    .output(z.array(ProfileInstructionResponseSchema))
+    .query(async ({ ctx, input }) => {
+      if (input.organizationId) {
+        await ensureOrganizationAccess(ctx, input.organizationId);
+      }
+      const owner = getOwner(input.organizationId, ctx.user.id);
+      return profileInstructionsService.getProfileInstructions(db, input.profileId, owner);
+    }),
+
+  /**
    * Create a new profile.
+   *
+   * The service refuses a create past `MAX_OWNER_PROFILES` with
+   * `PRECONDITION_FAILED`, whose sentence the dialog shows as the reason.
    */
   create: baseProcedure
     .input(ProfileNameSchema.extend({ organizationId: z.uuid().optional() }))
@@ -646,7 +734,25 @@ export const agentProfilesRouter = createTRPCRouter({
         await ensureOrganizationManageAccess(ctx, input.organizationId);
       }
       const owner = getOwner(input.organizationId, ctx.user.id);
-      return profileMcpService.createMcpServer(db, publicKey, input.profileId, input.server, owner);
+      try {
+        return await profileMcpService.createMcpServer(
+          db,
+          publicKey,
+          input.profileId,
+          input.server,
+          owner
+        );
+      } catch (error) {
+        // The per-profile name unique index: the mobile sheet turns CONFLICT
+        // into its inline duplicate-name message.
+        if (isUniqueViolation(error)) {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message: 'An MCP server with this name already exists in this profile',
+          });
+        }
+        throw error;
+      }
     }),
 
   /**
@@ -667,14 +773,24 @@ export const agentProfilesRouter = createTRPCRouter({
         await ensureOrganizationManageAccess(ctx, input.organizationId);
       }
       const owner = getOwner(input.organizationId, ctx.user.id);
-      await profileMcpService.updateMcpServer(
-        db,
-        publicKey,
-        input.profileId,
-        input.mcpServerId,
-        input.server,
-        owner
-      );
+      try {
+        await profileMcpService.updateMcpServer(
+          db,
+          publicKey,
+          input.profileId,
+          input.mcpServerId,
+          input.server,
+          owner
+        );
+      } catch (error) {
+        if (isUniqueViolation(error)) {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message: 'An MCP server with this name already exists in this profile',
+          });
+        }
+        throw error;
+      }
       return { success: true };
     }),
 
@@ -984,19 +1100,31 @@ export const agentProfilesRouter = createTRPCRouter({
         await ensureOrganizationManageAccess(ctx, input.organizationId);
       }
       const owner = getOwner(input.organizationId, ctx.user.id);
-      return profileKiloCommandsService.createKiloCommand(
-        db,
-        input.profileId,
-        {
-          name: input.name,
-          description: input.description,
-          template: input.template,
-          agent: input.agent,
-          model: input.model,
-          subtask: input.subtask,
-        },
-        owner
-      );
+      try {
+        return await profileKiloCommandsService.createKiloCommand(
+          db,
+          input.profileId,
+          {
+            name: input.name,
+            description: input.description,
+            template: input.template,
+            agent: input.agent,
+            model: input.model,
+            subtask: input.subtask,
+          },
+          owner
+        );
+      } catch (error) {
+        // The per-profile name unique index: the clients turn CONFLICT into
+        // their duplicate-name message instead of an opaque server error.
+        if (isUniqueViolation(error)) {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message: 'A command with this name already exists in this profile',
+          });
+        }
+        throw error;
+      }
     }),
 
   updateKiloCommand: baseProcedure
@@ -1012,20 +1140,30 @@ export const agentProfilesRouter = createTRPCRouter({
         await ensureOrganizationManageAccess(ctx, input.organizationId);
       }
       const owner = getOwner(input.organizationId, ctx.user.id);
-      await profileKiloCommandsService.updateKiloCommand(
-        db,
-        input.profileId,
-        input.commandId,
-        {
-          name: input.name,
-          description: input.description,
-          template: input.template,
-          agent: input.agent,
-          model: input.model,
-          subtask: input.subtask,
-        },
-        owner
-      );
+      try {
+        await profileKiloCommandsService.updateKiloCommand(
+          db,
+          input.profileId,
+          input.commandId,
+          {
+            name: input.name,
+            description: input.description,
+            template: input.template,
+            agent: input.agent,
+            model: input.model,
+            subtask: input.subtask,
+          },
+          owner
+        );
+      } catch (error) {
+        if (isUniqueViolation(error)) {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message: 'A command with this name already exists in this profile',
+          });
+        }
+        throw error;
+      }
       return { success: true };
     }),
 

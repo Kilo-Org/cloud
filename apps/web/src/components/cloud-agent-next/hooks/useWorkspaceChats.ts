@@ -1,32 +1,20 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useMemo, useState } from 'react';
 import { skipToken, useInfiniteQuery } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import type { CloudAgentWorktreeId } from '@kilocode/session-ingest-contracts';
-import type { inferRouterOutputs } from '@trpc/server';
-import type { RootRouter } from '@/routers/root-router';
 import type { StoredSession } from '../types';
 import type { WorkspaceSummary } from './useWorkspaceSummaries';
+import { workspaceChatToStoredSession } from './sidebar-workspace-model';
 
-type ChatPage = inferRouterOutputs<RootRouter>['cliSessionsV2']['workspaceChats'];
-const WORKSPACE_CHAT_PAGE_SIZE = 200;
+export const OPEN_CHAT_TAB_PAGE_SIZE = 50;
+export const CLOSED_CHAT_TAB_PAGE_SIZE = 20;
 
-function withWorkspaceChatPages(workspace: WorkspaceSummary, pages: readonly ChatPage[]) {
-  const chats = [
-    ...new Map(
-      pages.flatMap(page => page.chats.map(chat => [chat.sessionId, chat] as const))
-    ).values(),
-  ];
-  const position = (value: number | null) => value ?? Number.MAX_SAFE_INTEGER;
-  return {
-    ...workspace,
-    openChats: chats
-      .filter(chat => chat.closedPosition === null)
-      .sort((a, b) => position(a.tabPosition) - position(b.tabPosition)),
-    closedChats: chats
-      .filter(chat => chat.closedPosition !== null)
-      .sort((a, b) => position(a.closedPosition) - position(b.closedPosition)),
-  };
-}
+export type ChatTabPages = {
+  hasMore: boolean;
+  loading: boolean;
+  error: boolean;
+  loadMore: () => void;
+};
 
 export function mergeWorkspaceChats(
   worktreeId: string | null,
@@ -46,50 +34,94 @@ export function useWorkspaceChats({
   organizationId,
   worktreeId,
   workspace,
+  currentSessionId,
 }: {
   organizationId: string | null;
   worktreeId: CloudAgentWorktreeId | null;
   workspace: WorkspaceSummary | undefined;
+  currentSessionId: string | null;
 }) {
   const trpc = useTRPC();
-  const needsPages = Boolean(worktreeId && workspace?.chatTabsTruncated);
-  const { data, fetchNextPage, hasNextPage, isError, isFetchNextPageError, isFetching, refetch } =
-    useInfiniteQuery({
-      ...trpc.cliSessionsV2.workspaceChats.infiniteQueryOptions(
-        worktreeId ? { organizationId, worktreeId, limit: WORKSPACE_CHAT_PAGE_SIZE } : skipToken,
-        { getNextPageParam: page => page.nextCursor ?? undefined }
-      ),
-      enabled: needsPages,
-      gcTime: 60_000,
-    });
-  useEffect(() => {
-    if (needsPages && hasNextPage && !isFetching && !isError) void fetchNextPage();
-  }, [fetchNextPage, hasNextPage, isError, isFetching, needsPages]);
-
-  const snapshot = useRef<{ key: string; revision: string } | null>(null);
-  const key = JSON.stringify([organizationId, worktreeId]);
-  const revision = `${workspace?.chatTabsRevision}:${workspace?.chatCount}`;
-  useEffect(() => {
-    const previous = snapshot.current;
-    snapshot.current = needsPages ? { key, revision } : null;
-    if (needsPages && previous?.key === key && previous.revision !== revision) void refetch();
-  }, [key, needsPages, refetch, revision]);
-
-  const waitingForPages = needsPages && (!data || hasNextPage);
-  const workspaceWithTabs = useMemo(
-    () =>
-      needsPages && workspace && data && !hasNextPage
-        ? withWorkspaceChatPages(workspace, data.pages)
-        : workspace,
-    [data, hasNextPage, needsPages, workspace]
+  const [requestedHistory, setRequestedHistory] = useState<string | null>(null);
+  const scope = worktreeId ? { organizationId, worktreeId } : null;
+  const scopeKey = scope ? JSON.stringify(scope) : null;
+  const historyRequested = scopeKey !== null && requestedHistory === scopeKey;
+  const open = useInfiniteQuery({
+    ...trpc.cliSessionsV2.workspaceChats.infiniteQueryOptions(
+      scope ? { ...scope, tabState: 'open', limit: OPEN_CHAT_TAB_PAGE_SIZE } : skipToken,
+      { getNextPageParam: page => page.nextCursor ?? undefined }
+    ),
+    staleTime: 5_000,
+  });
+  const closed = useInfiniteQuery({
+    ...trpc.cliSessionsV2.workspaceChats.infiniteQueryOptions(
+      scope ? { ...scope, tabState: 'closed', limit: CLOSED_CHAT_TAB_PAGE_SIZE } : skipToken,
+      { getNextPageParam: page => page.nextCursor ?? undefined }
+    ),
+    enabled: historyRequested,
+    staleTime: 5_000,
+  });
+  const currentInOpen = open.data?.pages.some(page =>
+    page.chats.some(chat => chat.sessionId === currentSessionId)
   );
-  const retry = useCallback(() => {
-    void (isFetchNextPageError ? fetchNextPage() : refetch());
-  }, [fetchNextPage, isFetchNextPageError, refetch]);
+  const current = useInfiniteQuery({
+    ...trpc.cliSessionsV2.workspaceChats.infiniteQueryOptions(
+      scope && currentSessionId ? { ...scope, sessionId: currentSessionId, limit: 1 } : skipToken,
+      { getNextPageParam: () => undefined }
+    ),
+    enabled: scope !== null && currentSessionId !== null && !currentInOpen,
+    staleTime: 5_000,
+  });
+  const { openChats, closedChats } = useMemo(() => {
+    const openChats = open.data?.pages.flatMap(page => page.chats) ?? [];
+    const closedChats = closed.data?.pages.flatMap(page => page.chats) ?? [];
+    const active = current.data?.pages[0]?.chats[0];
+    if (active && !currentInOpen) {
+      if (!active.tabClosed) openChats.push(active);
+      else if (!closedChats.some(chat => chat.sessionId === active.sessionId))
+        closedChats.push(active);
+    }
+    const openIds = new Set(openChats.map(chat => chat.sessionId));
+    return {
+      openChats,
+      closedChats: closedChats.filter(chat => !openIds.has(chat.sessionId)),
+    };
+  }, [open.data, closed.data, current.data, currentInOpen]);
+  const serverChats = useMemo(
+    () =>
+      workspace
+        ? [...openChats, ...closedChats].map(chat => workspaceChatToStoredSession(workspace, chat))
+        : [],
+    [workspace, openChats, closedChats]
+  );
   return {
-    workspaceWithTabs,
-    waitingForPages,
-    hasError: needsPages && isError,
-    retry,
+    serverChats,
+    openChats,
+    closedChats,
+    closedHistoryIds: useMemo(
+      () => new Set(closed.data?.pages.flatMap(page => page.chats.map(chat => chat.sessionId))),
+      [closed.data]
+    ),
+    requestClosedHistory: () => setRequestedHistory(scopeKey),
+    openPages: {
+      hasMore: open.hasNextPage,
+      loading: open.isFetching,
+      error: open.isError,
+      loadMore: () => {
+        if (open.isFetching) return;
+        if (open.data) void open.fetchNextPage();
+        else void open.refetch();
+      },
+    },
+    closedPages: {
+      hasMore: closed.hasNextPage,
+      loading: !historyRequested || closed.isFetching,
+      error: closed.isError,
+      loadMore: () => {
+        if (closed.isFetching) return;
+        if (closed.data) void closed.fetchNextPage();
+        else void closed.refetch();
+      },
+    },
   };
 }

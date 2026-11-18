@@ -238,8 +238,9 @@ export default function CloudChatPage({
     worktreeChats,
     openWorktreeChats,
     closedWorktreeChats,
-    workspaceTabsStatus,
-    retryWorkspaceTabs,
+    openChatPages,
+    closedChatPages,
+    requestClosedHistory,
     openSession,
     composerFocusRequest,
     closeSession,
@@ -1820,10 +1821,13 @@ export default function CloudChatPage({
                             currentChatLoadingLabel={currentChatLoadingLabel}
                             openChatSessionIds={openWorktreeChats.map(chat => chat.sessionId)}
                             closedChatSessionIds={closedWorktreeChats.map(chat => chat.sessionId)}
+                            openChatPages={openChatPages}
+                            closedChatPages={closedChatPages}
+                            requestClosedHistory={requestClosedHistory}
                             currentSessionId={sessionIdFromParams}
                             worktreeId={selectedWorktreeId}
                             onSelectChat={openSession}
-                            onCloseChat={workspaceTabsStatus === null ? handleCloseChat : undefined}
+                            onCloseChat={handleCloseChat}
                             onCreateChat={selectedWorktreeId ? handleCreateWorktreeChat : undefined}
                             canCreateChat={canCreateWorktreeChat}
                             onRenameChat={renameSession}
@@ -1840,16 +1844,6 @@ export default function CloudChatPage({
                             }}
                             selectionSuppressed={changesViewOpen}
                           />
-                        )}
-                        {workspaceTabsStatus === 'loading' && (
-                          <p role="status" className="text-muted-foreground px-2 text-xs">
-                            Loading more chat tabs…
-                          </p>
-                        )}
-                        {workspaceTabsStatus === 'error' && (
-                          <Button variant="ghost" size="sm" onClick={retryWorkspaceTabs}>
-                            Could not load all chat tabs. Retry
-                          </Button>
                         )}
                       </div>
                       <WorktreeReviewDialog

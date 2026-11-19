@@ -31,6 +31,7 @@ import { AwsComputeSettings } from './AwsComputeSettings';
 import { useCloudAgentSettings } from '@/hooks/useCloudAgentSettings';
 import { useVercelComputeEnrollment } from '@/hooks/useVercelComputeEnrollment';
 import { useVercelComputeStatus } from '@/hooks/useVercelComputeStatus';
+import { usePullRequestAutoFixAccess } from '@/hooks/usePullRequestAutoFixAccess';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { cn } from '@/lib/utils';
 import { BuiltinAgentsSection } from './BuiltinAgentsSection';
@@ -118,6 +119,7 @@ function CloudAgentSettings({
   const isMobile = useIsMobile();
   const settingsQuery = useCloudAgentSettings({ organizationId });
   const settings = settingsQuery.data;
+  const canUseAutoFix = usePullRequestAutoFixAccess();
   const canManage = organizationId ? (settings?.canManage ?? false) : true;
   const enrollmentQuery = useVercelComputeEnrollment({
     organizationId,
@@ -138,7 +140,11 @@ function CloudAgentSettings({
       enrollmentQuery.isError ||
       statusQuery.isError ||
       awsComputeAccess);
-  const activeSection = section === 'compute' && !canManageCompute ? 'general' : section;
+  const activeSection =
+    (section === 'compute' && !canManageCompute) ||
+    (section === 'auto-fix' && !canUseAutoFix)
+      ? 'general'
+      : section;
 
   return (
     <>
@@ -176,7 +182,7 @@ function CloudAgentSettings({
             (value === 'personal-profiles' && organizationId) ||
             value === 'environments' ||
             value === 'sidebar' ||
-            value === 'auto-fix' ||
+            (value === 'auto-fix' && canUseAutoFix) ||
             value === 'preferences' ||
             (value === 'compute' && canManageCompute)
           ) {
@@ -250,21 +256,25 @@ function CloudAgentSettings({
             <LayoutList className="size-4 shrink-0" aria-hidden />
             Sidebar
           </TabsTrigger>
-          <TabsTrigger
-            value="auto-fix"
-            className="gap-2 pointer-coarse:min-h-11 md:w-full md:justify-start"
-          >
-            <Zap className="size-4 shrink-0" aria-hidden />
-            PR auto-fix
-          </TabsTrigger>
+          {canUseAutoFix && (
+            <TabsTrigger
+              value="auto-fix"
+              className="gap-2 pointer-coarse:min-h-11 md:w-full md:justify-start"
+            >
+              <Zap className="size-4 shrink-0" aria-hidden />
+              PR auto-fix
+            </TabsTrigger>
+          )}
         </TabsList>
 
-        <TabsContent
-          value="auto-fix"
-          className="mt-0 min-h-0 min-w-0 flex-1 overflow-y-auto px-6 py-5"
-        >
-          <PullRequestAutoFixSection />
-        </TabsContent>
+        {canUseAutoFix && (
+          <TabsContent
+            value="auto-fix"
+            className="mt-0 min-h-0 min-w-0 flex-1 overflow-y-auto px-6 py-5"
+          >
+            <PullRequestAutoFixSection />
+          </TabsContent>
+        )}
         <TabsContent
           value="general"
           className="mt-0 min-h-0 min-w-0 flex-1 overflow-y-auto px-6 py-5"

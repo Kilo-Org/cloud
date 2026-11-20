@@ -513,6 +513,7 @@ export type Env = {
    * production with the top-level config and development with `env.dev`.
    */
   ENVIRONMENT?: string;
+  LOCAL_CLOUD_WAKEUPS?: string;
   /** Unset is legacy-only; UTS session reads need the matching environment's feed. */
   USER_BEARER_ACCEPT?: string;
   /** Opts the two personal environment-build reads into the user bearer policy; unset is off. */

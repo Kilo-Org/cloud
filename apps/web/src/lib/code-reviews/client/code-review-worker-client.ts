@@ -54,7 +54,6 @@ export const CODE_REVIEW_WORKER_SCOPES = {
 
 type CodeReviewWorkerAction = keyof typeof CODE_REVIEW_WORKER_SCOPES;
 
-// Types for API responses
 export type DispatchReviewResponse = {
   reviewId: string;
   attemptId?: string;

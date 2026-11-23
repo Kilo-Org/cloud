@@ -84,7 +84,7 @@ export type ScopeBackingAnswer = ScopeBackingToken | typeof SCOPE_BACKING_DENIED
  * transport and none served, so the facade returns a retryable 503.
  */
 export type ScopeHandleResolution =
-  | ({ type: 'served'; scopeView: ScopeGrantView } & ScopeBackingToken)
+  | ({ type: 'served'; scopeView: ScopeGrantView; originVerified?: true } & ScopeBackingToken)
   | { type: 'denied' }
   | { type: 'unavailable' };
 

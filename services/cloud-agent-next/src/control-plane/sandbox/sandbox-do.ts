@@ -37,6 +37,7 @@ import {
 import {
   markRuntimeProxyOriginAllocation,
   runtimeProxyOriginAdmitted,
+  runtimeProxyOriginStatus,
 } from './runtime-proxy-origin-gate.js';
 import { DurableObject } from 'cloudflare:workers';
 import { admitVercelScmForward } from '../../scm-broker/vercel-admission.js';
@@ -867,6 +868,7 @@ export type RuntimeProxyScopeViewUnavailableReason = 'scope_mismatch' | 'missing
 
 /** The fence plus, for an adopted handle, the current scope view or the reason it is unavailable. */
 export type ControlRuntimeCredentialProxyFenceScope = ControlRuntimeCredentialProxyFence & {
+  originVerified?: true;
   scopeView?: ScopeGrantView;
   scopeViewUnavailable?: RuntimeProxyScopeViewUnavailableReason;
 };
@@ -2849,6 +2851,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     directory: string;
     handle?: string;
     originProof?: string;
+    purpose?: 'presence-runner';
   }): Promise<ControlRuntimeCredentialProxyFenceScope | null> {
     await this.initialized;
     if (
@@ -2861,11 +2864,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
     }
     return this.enqueue(async () => {
       const state = await this.readAllocation();
-      const fence = this.runtimeProxyFenceFor(state);
-      if (fence === null) return null;
-      if (!(await this.runtimeProxyOriginAdmitted(fence.allocationId, input.originProof))) {
+      const currentFence = this.runtimeProxyFenceFor(state);
+      if (currentFence === null) return null;
+      const origin = await this.admitRuntimeProxyOrigin(currentFence.allocationId, input);
+      if (origin === null) {
         return null;
       }
+      const fence = { ...currentFence, ...origin };
       const owner = await this.requireOwner();
       if (owner === null || owner !== input.ownerId) return null;
       const route = await readRoute(this.db, input.sessionId);
@@ -3002,6 +3007,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   async resolveScopeHandle(input: {
     handle: string;
     originProof?: string;
+    purpose?: 'presence-runner';
     /** The service that receives the backing token. Only an earlier Worker version omits it. */
     destination?: RuntimeTokenDestination;
   }): Promise<ScopeHandleResolution> {
@@ -3026,7 +3032,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
     if (owner === null || owner !== claims.userId) return { type: 'denied' };
     const fence = this.runtimeProxyFenceFor(await this.readAllocation());
     if (fence === null || !runtimeProxyClaimsMatchFence(claims, fence)) return { type: 'denied' };
-    if (!(await this.runtimeProxyOriginAdmitted(fence.allocationId, input.originProof))) {
+    const origin = await this.admitRuntimeProxyOrigin(fence.allocationId, input);
+    if (origin === null) {
       return { type: 'denied' };
     }
     const match = await lookupAcceptedHandle(this.ctx.storage, input.handle, fence);
@@ -3097,6 +3104,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         type: 'served',
         scopeView: buildScopeGrantView(latestGrant, latestRoutes),
         ...backing,
+        ...origin,
       };
     }
     if (sawUnavailable) return { type: 'unavailable' };
@@ -6251,15 +6259,14 @@ export class SandboxControlV2 extends DurableObject<Env> {
     };
   }
 
-  /** Whether a runtime proxy request carried this sandbox's platform egress proof. */
-  private async runtimeProxyOriginAdmitted(
+  private async admitRuntimeProxyOrigin(
     allocationId: string,
-    presented: unknown
-  ): Promise<boolean> {
+    { originProof: presented, purpose }: { originProof?: string; purpose?: 'presence-runner' }
+  ): Promise<{ originVerified?: true } | null> {
     const proof = typeof presented === 'string' ? presented : undefined;
     const pin = this.providerPin;
     const payer = pin?.billing?.subject;
-    const admitted = await runtimeProxyOriginAdmitted({
+    const input = {
       storage: this.ctx.storage.kv,
       env: this.env,
       ctx: this.ctx,
@@ -6271,13 +6278,22 @@ export class SandboxControlV2 extends DurableObject<Env> {
       allocationId,
       outboundId: this.outboundContainerIdFor(),
       presented: proof,
-    });
+    };
+    if (purpose === 'presence-runner') {
+      const reason = await runtimeProxyOriginStatus(input);
+      if (reason === 'verified') return { originVerified: true };
+      logger
+        .withFields({ logTag: 'runtime_proxy_origin_unverified', reason })
+        .warn('Runner origin proof rejected');
+      return null;
+    }
+    const admitted = await runtimeProxyOriginAdmitted(input);
     if (!admitted) {
       logger
         .withFields({ sandboxId: this.sandboxId, allocationId, proofPresent: proof !== undefined })
         .warn('Runtime proxy origin proof rejected');
     }
-    return admitted;
+    return admitted ? {} : null;
   }
 
   /** Fail one preparation attempt, fenced by attempt id (late mint failure). */

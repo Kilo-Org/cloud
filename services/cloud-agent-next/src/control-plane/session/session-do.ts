@@ -678,6 +678,7 @@ export type ControlPlaneSandboxPeer = SharedWorktreeChangesPeer & {
     handle: string;
     /** The platform-added sandbox egress proof, when the request carried one. */
     originProof?: string;
+    purpose?: 'presence-runner';
   }): Promise<ControlRuntimeCredentialProxyFenceScope | null>;
   /**
    * Asks the Sandbox DO to serve the handle on behalf of a surviving member of
@@ -686,6 +687,7 @@ export type ControlPlaneSandboxPeer = SharedWorktreeChangesPeer & {
   resolveScopeHandle(input: {
     handle: string;
     originProof?: string;
+    purpose?: 'presence-runner';
     /** The service that receives the backing token. */
     destination?: RuntimeTokenDestination;
   }): Promise<ScopeHandleResolution>;
@@ -2221,6 +2223,32 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     destination?: RuntimeTokenDestination | 'ingest-binding',
     allowUtsInference = false
   ): Promise<RuntimeProxyGrantResolution> {
+    return this.resolveRuntimeProxyGrant(handle, originProof, destination, allowUtsInference);
+  }
+
+  async resolvePresenceRunnerGrant(handle: string, originProof: string) {
+    const credential = await this.resolveRuntimeProxyGrant(
+      handle,
+      originProof,
+      'ingest-binding',
+      false,
+      'presence-runner'
+    );
+    if (!credential || 'type' in credential || credential.originVerified !== true) return null;
+    return {
+      userId: credential.runtimeAuthorization.userId,
+      organizationId: credential.organizationId,
+      originVerified: credential.originVerified,
+    };
+  }
+
+  private async resolveRuntimeProxyGrant(
+    handle: string,
+    originProof: string | undefined,
+    destination: RuntimeTokenDestination | 'ingest-binding' | undefined,
+    allowUtsInference: boolean,
+    purpose?: 'presence-runner'
+  ): Promise<RuntimeProxyGrantResolution> {
     await this.initialized;
     const botRuntime = await this.isReservedBot();
     const target =
@@ -2262,9 +2290,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
               directory,
               handle,
               originProof,
+              ...(purpose === undefined ? {} : { purpose }),
             },
             correlation: { sessionId: metadata.identity.sessionId, kiloSessionId, sandboxId },
           });
+          if (purpose === 'presence-runner' && result?.originVerified !== true) return null;
           if (result) admittedSandboxId ??= sandboxId;
           localScopeView = result?.scopeView;
           return result?.fence ?? null;
@@ -2284,11 +2314,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       localDenial = fenceOutcome;
     }
     if (local) {
-      if (!botRuntime && localScopeView === undefined) return local;
+      if (!botRuntime && localScopeView === undefined && purpose === undefined) return local;
       return {
         ...local,
         ...(botRuntime ? { botRuntime: true } : {}),
         ...(localScopeView === undefined ? {} : { scopeView: localScopeView }),
+        ...(purpose === 'presence-runner' ? { originVerified: true as const } : {}),
       };
     }
     if (this.metadata?.auth.runtimeCredentialKind === 'uts-inference') return null;
@@ -2306,7 +2337,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       const fromScope = await this.resolveRuntimeCredentialProxyGrantFromScope(
         handle,
         originProof,
-        target
+        target,
+        purpose
       );
       if (fromScope === undefined && localDenial !== null) {
         throw new Error('Runtime credential proxy scope resolution unavailable');
@@ -2362,7 +2394,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   private async resolveRuntimeCredentialProxyGrantFromScope(
     handle: string,
     originProof: string | undefined,
-    destination: RuntimeTokenDestination | undefined
+    destination: RuntimeTokenDestination | undefined,
+    purpose?: 'presence-runner'
   ): Promise<RuntimeProxyCredential | null | undefined> {
     const peer = this.scopeResolutionPeer();
     if (peer === null) return undefined;
@@ -2375,6 +2408,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
             current.resolveScopeHandle({
               handle,
               originProof,
+              ...(purpose === undefined ? {} : { purpose }),
               ...(destination === undefined ? {} : { destination }),
             }),
           'resolveScopeHandle'
@@ -2389,11 +2423,13 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       throw new Error('Runtime credential proxy scope resolution unavailable');
     }
     if (outcome.type === 'denied') return null;
+    if (purpose === 'presence-runner' && outcome.originVerified !== true) return null;
     return {
       token: outcome.token,
       ...(outcome.organizationId === undefined ? {} : { organizationId: outcome.organizationId }),
       runtimeAuthorization: outcome.runtimeAuthorization,
       scopeView: outcome.scopeView,
+      ...(outcome.originVerified === true ? { originVerified: outcome.originVerified } : {}),
     };
   }
 

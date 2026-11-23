@@ -47,6 +47,10 @@ export type CloudAgentSyncAuthorizationBinding = {
     sessionID?: string;
     originProof?: string;
   }): Promise<CloudAgentSyncAuthorization | null>;
+  authorizePresenceRunner?(input: {
+    handle: string;
+    originProof: string;
+  }): Promise<CloudAgentSyncAuthorization | null>;
 };
 
 /** Classification only. The Cloud Agent binding verifies the signature and current runtime fence. */

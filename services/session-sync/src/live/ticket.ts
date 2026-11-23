@@ -197,16 +197,60 @@ export async function mintTicket(
   ) {
     throw new LiveTicketError(401, 'invalid_grant', 'The sync grant is invalid or expired');
   }
+  return mintSignedLiveTicket(
+    env,
+    { principal: bound.data, expiresAt: credential.expiresAt },
+    audience,
+    role,
+    sessionID,
+    ctx
+  );
+}
+
+export async function mintCloudAgentRunnerTicket(
+  env: Env,
+  credential: SyncCredential,
+  ctx?: SecretsExecutionContext
+): Promise<{ ticket: string; expiresAt: string }> {
+  try {
+    if (!syncBearerAcceptance(env)?.legacy) {
+      throw new LiveTicketError(503, 'auth_unavailable', 'Signed presence tickets are unavailable');
+    }
+    return await mintSignedLiveTicket(
+      env,
+      credential,
+      'session-presence',
+      'runner',
+      undefined,
+      ctx
+    );
+  } catch (error) {
+    console.warn({
+      event: 'cloud_agent_presence_runner_ticket_failed',
+      code: error instanceof LiveTicketError ? error.code : 'internal_error',
+    });
+    throw error;
+  }
+}
+
+async function mintSignedLiveTicket(
+  env: Env,
+  { principal, expiresAt }: SyncCredential,
+  audience: LiveAudience,
+  role: LiveRole,
+  sessionID?: string,
+  ctx?: SecretsExecutionContext
+): Promise<{ ticket: string; expiresAt: string }> {
   const claims = ticketClaims(
     env,
     {
       audience,
       role,
-      tenant: bound.data.tenant,
-      userID: bound.data.userID,
+      tenant: principal.tenant,
+      userID: principal.userID,
       ...(sessionID === undefined ? {} : { sessionID }),
     },
-    credential.expiresAt
+    expiresAt
   );
   return {
     ticket: await signTicket(env, claims, LEGACY_TICKET_TYPE, ctx),

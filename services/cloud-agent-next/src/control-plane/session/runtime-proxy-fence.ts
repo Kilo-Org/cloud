@@ -37,6 +37,7 @@ type RuntimeProxyFencePeer = {
     directory: string;
     handle: string;
     originProof?: string;
+    purpose?: 'presence-runner';
   }): Promise<ControlRuntimeCredentialProxyFenceScope | null>;
 };
 
@@ -128,9 +129,14 @@ export async function readRuntimeProxyFence(input: {
     directory: string;
     handle: string;
     originProof?: string;
+    purpose?: 'presence-runner';
   };
   correlation: RuntimeProxyFenceCorrelation;
-}): Promise<{ fence: ControlRuntimeCredentialProxyFence; scopeView?: ScopeGrantView } | null> {
+}): Promise<{
+  fence: ControlRuntimeCredentialProxyFence;
+  scopeView?: ScopeGrantView;
+  originVerified?: true;
+} | null> {
   const peer = input.getPeer();
   if (peer === null) return null;
   let resolution: ControlRuntimeCredentialProxyFenceScope | null;
@@ -154,6 +160,10 @@ export async function readRuntimeProxyFence(input: {
     });
     throw new RuntimeProxyScopeViewDenialError(resolution.scopeViewUnavailable);
   }
-  const { scopeView, ...fence } = resolution;
-  return scopeView === undefined ? { fence } : { fence, scopeView };
+  const { scopeView, originVerified, ...fence } = resolution;
+  return {
+    fence,
+    ...(scopeView === undefined ? {} : { scopeView }),
+    ...(originVerified === true ? { originVerified } : {}),
+  };
 }

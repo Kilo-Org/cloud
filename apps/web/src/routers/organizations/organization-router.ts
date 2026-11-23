@@ -615,8 +615,6 @@ export const organizationsRouter = createTRPCRouter({
     .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
     .output(UsageStatsSchema)
     .query(async opts => {
-      // Fetch and return usage stats for the organization (last 30 days)
-      // Get usage statistics
       const rows = await timedUsageQuery(
         {
           db: readDb,

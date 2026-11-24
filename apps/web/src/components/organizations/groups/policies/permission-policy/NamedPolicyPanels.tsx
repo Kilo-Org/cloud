@@ -250,7 +250,7 @@ export function NamedPolicyLibraryPanel({
             })
           }
         >
-          New policy
+          Create policy
         </Button>
       )}
       {list.data.policies.length === 0 ? (

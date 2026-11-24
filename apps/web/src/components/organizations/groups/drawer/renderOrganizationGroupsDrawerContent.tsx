@@ -45,7 +45,9 @@ export function renderOrganizationGroupsDrawerContent(
     case 'named-policy-editor':
       return {
         header: (
-          <h2 className="type-body font-medium">{entry.policyId ? 'Edit policy' : 'New policy'}</h2>
+          <h2 className="type-body font-medium">
+            {entry.policyId ? 'Edit policy' : 'Create policy'}
+          </h2>
         ),
         body: (
           <NamedPolicyEditorPanel

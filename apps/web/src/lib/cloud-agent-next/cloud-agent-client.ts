@@ -259,11 +259,13 @@ export type PrepareSessionNonCloneInput = PrepareSessionSharedFields & {
   kiloSessionId?: string;
   cloneFromKiloSessionId?: undefined;
   cloneUpToMessageId?: undefined;
+  workspaceContinuation?: undefined;
 };
 
 /** Clone-only prepare input: copies the source session and forbids a synthetic initial turn. */
 export type PrepareSessionCloneInput = PrepareSessionSharedFields & {
   cloneFromKiloSessionId: string;
+  workspaceContinuation?: true;
   /** Inclusive cut: copy source messages up to and including this ID. */
   cloneUpToMessageId?: string;
   autoInitiate: true;
@@ -272,6 +274,13 @@ export type PrepareSessionCloneInput = PrepareSessionSharedFields & {
 
 /** Input for prepareSession procedure */
 export type PrepareSessionInput = PrepareSessionNonCloneInput | PrepareSessionCloneInput;
+
+type PrepareSessionWorkerInput =
+  | PrepareSessionInput
+  | (Omit<PrepareSessionCloneInput, 'autoInitiate'> & {
+      workspaceContinuation: true;
+      autoInitiate?: undefined;
+    });
 
 export type GetSandboxSelectionOptionsInput = {
   kilocodeOrganizationId?: string;
@@ -911,7 +920,7 @@ type CloudAgentNextTRPCClient = {
   };
   prepareSession: {
     mutate: (
-      input: PrepareSessionInput,
+      input: PrepareSessionWorkerInput,
       options?: { signal?: AbortSignal }
     ) => Promise<PrepareSessionOutput>;
   };
@@ -1594,10 +1603,15 @@ export class CloudAgentNextClient {
       typeof input.operationKey === 'string' &&
       input.operationKey.length > 0;
     try {
+      // Older Workers require autoInitiate on clones. Omit it for workspace
+      // continuation so they reject the request before creating a session.
+      const workerInput = input.workspaceContinuation
+        ? { ...input, workspaceContinuation: true as const, autoInitiate: undefined }
+        : input;
       const run = () =>
         options?.signal === undefined
-          ? this.client.prepareSession.mutate(input)
-          : this.client.prepareSession.mutate(input, { signal: options.signal });
+          ? this.client.prepareSession.mutate(workerInput)
+          : this.client.prepareSession.mutate(workerInput, { signal: options.signal });
       const result = replaySafe
         ? await this.withWorkerCall('prepareSession', options, run)
         : await run();

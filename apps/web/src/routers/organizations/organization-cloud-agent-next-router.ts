@@ -135,6 +135,7 @@ import { TRPCError } from '@trpc/server';
 import { TRPCClientError } from '@trpc/client';
 import { createScopedOrganizationQuery } from '@/lib/cloud-agent-next/scoped-browser-read';
 import { queryOrgPendingInteractions } from '@/lib/cloud-agent-next/org-pending-interactions';
+import { normalizeGitLabInstanceUrl } from '@kilocode/worker-utils/gitlab-url';
 import { getBalanceForOrganizationUser } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { APP_CLIENT_HEADER, isMobileClient } from '@kilocode/web-shared/lib/app-headers';
 import {
@@ -479,6 +480,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
 
       const {
         gitlabProject,
+        expectedGitLabInstanceUrl,
         githubRepo,
         githubIntegrationId,
         bitbucketRepo,
@@ -587,6 +589,15 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         }
 
         const instanceUrl = await getGitLabInstanceUrlForOrganization(organizationId);
+        if (
+          expectedGitLabInstanceUrl &&
+          expectedGitLabInstanceUrl !== normalizeGitLabInstanceUrl(instanceUrl)
+        ) {
+          throw new TRPCError({
+            code: 'PRECONDITION_FAILED',
+            message: 'The connected GitLab instance does not match the source repository.',
+          });
+        }
         const gitUrl = buildGitLabCloneUrl(gitlabProject, instanceUrl);
         gitParams = { gitUrl, platform: PLATFORM.GITLAB };
         repository = { platform: 'gitlab', fullName: gitlabProject, canonicalUrl: gitUrl };

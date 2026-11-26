@@ -588,8 +588,8 @@ apps/web/src/lib/stytch.test.ts	e5185e2129c2be15cc233b31146d53a2ea6f334236cf6034
 apps/web/src/lib/stytch.ts	ea9031046e0c0799658e416827687db8c47e026e2f42457e11db749980a54908	none
 apps/web/src/lib/usage-record-auth.test.ts	00b6f01a3ea552af5a9d8f226b3382ca0840bf932848a3d087b88a78adc39f7b	none
 apps/web/src/lib/usage-record-auth.ts	871a651c205852e57cb09875116a3681389979b8b6a9f4c216095c4026dae8cf	none
-apps/web/src/lib/user/index.test.ts	ba44926789657d9b78e1f3e9417243775dd11fdfd6c300af6094b81bbcf93e16	none
-apps/web/src/lib/user/index.ts	b08f1347ee17f98a1ab30a84c223cc5c03e46206a67e4c4cbf80a90c54460359	none
+apps/web/src/lib/user/index.test.ts	a609e6a912fccb6dc956b8f5c80d70a25dbea3b066dea2becc21963c0fac80c1	none
+apps/web/src/lib/user/index.ts	b0c559d598de33e3b4d3ca9f7d7c540bba3472c84f7ddece22ab72907982afac	none
 apps/web/src/lib/user/next-auth-options.test.ts	04c7ff6f32fdbec0b4b9274a7a0bc3133ea0dfdac0d7fc0aa542f0bf28d8b316	none
 apps/web/src/lib/user/next-auth-options.ts	7049e0095800b46ff10a540031d0413a849777463dcaf49c4ca0ca930bbcfab4	none
 apps/web/src/lib/user/recompute-balances.test.ts	4f1dc5fca14de1b2d5cff92d7db67df4e8c8a75981dec2aec6634044afbc9f6e	none

@@ -7,6 +7,8 @@ import {
 const SENSITIVE_HEADERS = new Set([
   'authorization',
   'proxy-authorization',
+  'x-kilo-egress-identity',
+  'x-kilo-egress-credential',
   'cookie',
   'set-cookie',
   'x-api-key',
@@ -15,6 +17,7 @@ const SENSITIVE_HEADERS = new Set([
   GIT_TOKEN_USER_ASSERTION_HEADER,
   BALANCE_BYPASS_AUTHORIZATION_HEADER,
   'x-gitlab-token',
+  'private-token',
   'x-hub-signature',
   'x-hub-signature-256',
 ]);

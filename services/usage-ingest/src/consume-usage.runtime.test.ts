@@ -3,7 +3,6 @@ import { setTimeout } from 'node:timers/promises';
 import { createTestHarness } from 'wrangler';
 import { expect, it, vi } from 'vitest';
 import { STS_STAND_IN_TOKEN, stsStandIn, stsStandInToken } from './sts-stand-in.test-fixture';
-import { toUsageRecordWireBody } from '@kilocode/usage-contracts';
 import { usage } from './usage.test-fixture';
 
 // The committed `USAGE_WRITER_AUTH`: production (no entry) is unset, so legacy sends the secret;
@@ -114,7 +113,7 @@ it.each([
       expect(calls).toEqual(
         Array.from({ length: 2 }, () => ({
           path: '/api/internal/usage/record',
-          body: toUsageRecordWireBody(event),
+          body: event,
           ...credential,
           bypass: 'local-bypass',
           source: 'queue',

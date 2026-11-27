@@ -2850,6 +2850,13 @@
       "when": 1796214499195,
       "tag": "0406_worktree_deletion_sole_root",
       "breakpoints": true
+    },
+    {
+      "idx": 407,
+      "version": "7",
+      "when": 1796224239735,
+      "tag": "0407_routing_usage_metadata",
+      "breakpoints": true
     }
   ]
 }

@@ -43,7 +43,9 @@ import { parseInternalServiceEndpoint } from '@kilocode/web-shared/lib/internal-
  * Every call sends `x-internal-api-key`, except with `BOUNCER_CLIENT_AUTH=sts`; an app that
  * installed `BouncerAuth` (`sts-auth.ts`) also names itself in `x-kilo-caller` and, with `dual` or
  * `sts`, sends the route's STS token as `Authorization: Bearer`. A missing token never stops a
- * call; in `sts` such a call carries no credential and Bouncer refuses it.
+ * call; in `sts` such a call carries no credential and Bouncer refuses it. A call that carried a
+ * token is sent once more, at once and within its deadline, when Bouncer could not check that token
+ * in time (`isStsUnavailable`).
  */
 
 /** Bouncer keeps ids to 128 characters. */
@@ -508,7 +510,9 @@ type PostResult =
  * missing key outside `sts`, is `unconfigured` and sends nothing. The STS headers are read within
  * the call's own deadline: one signal bounds the token wait (the call's `BouncerTokenWait`,
  * `sts-auth.ts`; outbox deliveries never wait) and the request, so the call never takes longer
- * than `timeoutMs`; that read never fails, and a token goes only to `BOUNCER_STS_ORIGIN`. A 401 or
+ * than `timeoutMs`; that read never fails, and a token goes only to `BOUNCER_STS_ORIGIN`. A call
+ * that carried a token and got Bouncer's pre-handler STS refusal (`isStsUnavailable`) is sent once
+ * more with the same headers and body, within the same deadline (`retryStsUnavailable`). A 401 or
  * 403 to a call that carried a token is reported with its reason. In `dual`, when Bouncer blamed
  * the token (401 `invalid_token`, 403 `insufficient_scope`), the auth also holds that scope's token
  * back for a while, and an admission call sends itself once more without the token, within the
@@ -563,7 +567,11 @@ async function postWithResult(
     });
   try {
     let response = await send(auth);
-    const refusal = auth.authorization === undefined ? null : tokenRefusal(response);
+    const carriedToken = auth.authorization !== undefined;
+    if (carriedToken && (await isStsUnavailable(response))) {
+      response = await retryStsUnavailable(path, async () => await send(auth));
+    }
+    const refusal = carriedToken ? tokenRefusal(response) : null;
     if (refusal !== null) {
       bouncerTokenRefused(scope, refusal);
       // `dual` only, an admission call only, and only when Bouncer blamed the token: the legacy
@@ -592,6 +600,64 @@ async function postWithResult(
   }
 }
 
+/** The exact body of Bouncer's pre-handler STS 503 (`isStsUnavailable`). */
+const stsUnavailableBodySchema = z.strictObject({ error: z.literal('temporarily_unavailable') });
+
+/**
+ * Whether Bouncer refused the call before any route handler ran because it could not check the
+ * token in time: the 503 of Bouncer's `stsUnavailable` (`src/sts-deadline.ts`: `jwks_deadline`
+ * when the STS module or the key set missed the deadline, `verifier_unavailable` when the module
+ * failed), and of the vendored verifier's `unavailable` failure
+ * (`src/vendor/kilocode-verify/failure.ts`, the key set unreachable). All of them answer 503 with
+ * a `retry-after` header and the exact JSON body `{"error":"temporarily_unavailable"}`, and all
+ * come from `authorize`, which every API handler awaits (`readBody`, `src/api-body.ts`) before it
+ * parses the body or touches any state. No handler-level 503 has that shape: credit-event's full
+ * queue has no body and no `retry-after`, signup-history names its own error, and an edge 503 is
+ * not that JSON. Reads the body only of a 503 with `retry-after` and a JSON content type, under
+ * the call's deadline; a failed read rejects, so a timeout stays a timeout.
+ */
+async function isStsUnavailable(response: Response): Promise<boolean> {
+  if (response.status !== 503 || !response.headers.has('retry-after')) return false;
+  if (!response.headers.get('content-type')?.startsWith('application/json')) return false;
+  const text = await response.text();
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    return false;
+  }
+  return stsUnavailableBodySchema.safeParse(body).success;
+}
+
+/**
+ * The one resend of a call Bouncer refused with `isStsUnavailable`: the same token, headers and
+ * body, at once, under the call's own deadline (`send` carries it), so it adds no time beyond the
+ * caller's budget. Bouncer has run no handler for the refused request, so the resend cannot double
+ * a decide, a rate token, or a usage or credit write. It is never repeated, whatever it gets back.
+ * Each resend logs `[bouncer] sts_retry` with the route and its outcome, never the token or an id.
+ */
+async function retryStsUnavailable(
+  path: BouncerApiPath,
+  send: () => Promise<Response>
+): Promise<Response> {
+  let outcome = 'unknown';
+  try {
+    const response = await send();
+    // A failed call's body is never read again, so the retry's 503 is read here.
+    outcome = response.ok
+      ? 'ok'
+      : (await isStsUnavailable(response))
+        ? 'sts_unavailable'
+        : `http_${response.status}`;
+    return response;
+  } catch (error) {
+    outcome = errorName(error);
+    throw error;
+  } finally {
+    console.warn('[bouncer] sts_retry', { route: path, outcome });
+  }
+}
+
 /**
  * Bouncer's refusal of a call that carried a token (`BouncerTokenRefusalReason`): a 401 or 403,
  * read by the RFC 6750 `error` of its `WWW-Authenticate` header. Null for any other status.
@@ -606,13 +672,16 @@ function tokenRefusal(response: Response): BouncerTokenRefusal | null {
 
 /** A request that got no answer: a transport error, a timeout, or a secret that could not be read. */
 function failedWithoutResponse(error: unknown): PostResult {
-  const name = (error as { name?: unknown } | null)?.name;
-  return {
-    ok: false,
-    kind: 'failed',
-    status: null,
-    error: typeof name === 'string' ? name : String(error),
-  };
+  return { ok: false, kind: 'failed', status: null, error: errorName(error) };
+}
+
+/**
+ * The error's name, else its text. The name is kept because an abort reason is a DOMException,
+ * which is not always `instanceof Error`.
+ */
+function errorName(error: unknown): string {
+  const name = typeof error === 'object' && error !== null && 'name' in error ? error.name : null;
+  return typeof name === 'string' ? name : String(error);
 }
 
 /**

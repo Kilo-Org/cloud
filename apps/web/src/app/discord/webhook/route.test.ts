@@ -1,5 +1,7 @@
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import { after, NextRequest } from 'next/server';
 import type { PlatformIntegration } from '@kilocode/db';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { processDiscordBotMessage } from '@/lib/discord-bot';
 import {
   addDiscordReaction,
@@ -11,6 +13,7 @@ import type { ForwardedGatewayEvent } from '@/lib/discord-bot/forwarded-gateway-
 import { POST } from './route';
 
 const mockRedisSet = jest.fn<Promise<'OK' | null>, [string, string, { nx: boolean; ex: number }]>();
+const mockGetRedisClient = jest.fn<Promise<{ set: typeof mockRedisSet }>, []>();
 const mockGetInstallationByGuildId = jest.fn(
   async (_guildId: string): Promise<PlatformIntegration | null> => null
 );
@@ -24,10 +27,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   DISCORD_PUBLIC_KEY: 'test-public-key',
 }));
 jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  getRedisClient: async () => ({
-    set: (key: string, value: string, options: { nx: boolean; ex: number }) =>
-      mockRedisSet(key, value, options),
-  }),
+  getRedisClient: () => mockGetRedisClient(),
 }));
 jest.mock('@/lib/discord-bot', () => ({ processDiscordBotMessage: jest.fn() }));
 jest.mock('@/lib/integrations/discord-service', () => ({
@@ -65,12 +65,13 @@ function makeEvent(
   };
 }
 
-function deliver(event: unknown, token = 'test-bot-token') {
+function deliver(event: unknown, token = 'test-bot-token', signal?: AbortSignal) {
   return POST(
     new NextRequest('http://localhost/discord/webhook', {
       method: 'POST',
       headers: { 'x-discord-gateway-token': token },
       body: JSON.stringify(event),
+      signal,
     })
   );
 }
@@ -80,6 +81,35 @@ function expectNoEffects() {
   expect(addDiscordReaction).not.toHaveBeenCalled();
   expect(removeDiscordReaction).not.toHaveBeenCalled();
   expect(postDiscordMessage).not.toHaveBeenCalled();
+}
+
+type CredentialLookup = 'bot token' | 'Redis client';
+
+function pauseCredentialLookup(lookup: CredentialLookup) {
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const pause = async () => {
+    started.resolve();
+    await release.promise;
+  };
+  if (lookup === 'bot token') {
+    installServerSecretRead(async () => {
+      await pause();
+      return 'test-bot-token';
+    });
+  } else {
+    mockGetRedisClient.mockImplementationOnce(async () => {
+      await pause();
+      return { set: mockRedisSet };
+    });
+  }
+  return { started: started.promise, release: release.resolve };
+}
+
+function expectNoAdmission() {
+  expect(mockRedisSet).not.toHaveBeenCalled();
+  expect(after).not.toHaveBeenCalled();
+  expectNoEffects();
 }
 
 function discordInstallation(
@@ -119,6 +149,7 @@ function expectCompletedMessages(messageIds: string[]) {
 describe('Discord forwarded message admission', () => {
   const acceptedUntil = new Map<string, number>();
   const afterCallbacks: Array<() => unknown> = [];
+  const previousSecretRead = globalThis.__kilocodeServerSecretRead;
   let nowMs = 0;
 
   async function finishBackgroundWork() {
@@ -136,6 +167,8 @@ describe('Discord forwarded message admission', () => {
       afterCallbacks.push(typeof task === 'function' ? task : () => task);
     });
     mockRedisSet.mockReset();
+    mockGetRedisClient.mockReset();
+    mockGetRedisClient.mockResolvedValue({ set: mockRedisSet });
     mockRedisSet.mockImplementation(async (key, _value, options) => {
       await Promise.resolve();
       const expiresAt = acceptedUntil.get(key);
@@ -161,6 +194,7 @@ describe('Discord forwarded message admission', () => {
   });
 
   afterEach(() => {
+    globalThis.__kilocodeServerSecretRead = previousSecretRead;
     jest.restoreAllMocks();
   });
 
@@ -348,6 +382,91 @@ describe('Discord forwarded message admission', () => {
       '[DiscordBot:Webhook] Message admission unavailable'
     );
     expect(console.error).toHaveBeenCalledTimes(1);
+  });
+
+  it('accepts the selected bot token without falling back to the env token', async () => {
+    installServerSecretRead(async () => 'selected-bot-token');
+
+    expect((await deliver(makeEvent())).status).toBe(401);
+    expect(mockGetRedisClient).not.toHaveBeenCalled();
+    expectNoAdmission();
+
+    expect((await deliver(makeEvent(), 'selected-bot-token')).status).toBe(200);
+    await finishBackgroundWork();
+    expectCompletedMessages([MESSAGE_ID]);
+  });
+
+  it('does not start credential acquisition for an already-disconnected request', async () => {
+    const readSecret = jest.fn(async () => 'test-bot-token');
+    installServerSecretRead(readSecret);
+
+    expect((await deliver(makeEvent(), 'test-bot-token', AbortSignal.abort())).status).toBe(503);
+    expect(readSecret).not.toHaveBeenCalled();
+    expect(mockGetRedisClient).not.toHaveBeenCalled();
+    expectNoAdmission();
+  });
+
+  describe.each(['bot token', 'Redis client'] as const)('%s acquisition', lookup => {
+    it('returns a retryable 503 on failure and admits a successful retry once', async () => {
+      const failure = new Error('Credential detail must remain private');
+      if (lookup === 'bot token') {
+        installServerSecretRead(
+          jest.fn().mockRejectedValueOnce(failure).mockResolvedValue('test-bot-token')
+        );
+      } else {
+        mockGetRedisClient.mockRejectedValueOnce(failure);
+      }
+
+      const response = await deliver(makeEvent());
+      expect(response.status).toBe(503);
+      await expect(response.text()).resolves.toBe('Service unavailable');
+      expect(console.error).toHaveBeenCalledWith(
+        '[DiscordBot:Webhook] Message admission unavailable'
+      );
+      expectNoAdmission();
+
+      expect((await deliver(makeEvent())).status).toBe(200);
+      expect((await deliver(makeEvent())).status).toBe(200);
+      expect(after).toHaveBeenCalledTimes(1);
+      await finishBackgroundWork();
+      expectCompletedMessages([MESSAGE_ID]);
+    });
+
+    it.each(['credential timeout', 'client disconnect'] as const)(
+      'returns 503 on %s without waiting for or admitting a late read',
+      async cause => {
+        const client = new AbortController();
+        const timeout = new AbortController();
+        const timer = jest.spyOn(AbortSignal, 'timeout').mockReturnValue(timeout.signal);
+        const { started, release } = pauseCredentialLookup(lookup);
+
+        const response = deliver(makeEvent(), 'test-bot-token', client.signal);
+        await started;
+        expect(timer.mock.calls).toEqual([[2_000]]);
+        (cause === 'credential timeout' ? timeout : client).abort();
+
+        expect((await response).status).toBe(503);
+        release();
+        await nextTurn();
+        if (lookup === 'bot token') expect(mockGetRedisClient).not.toHaveBeenCalled();
+        expectNoAdmission();
+      }
+    );
+
+    it('refuses late credentials before the timeout event is delivered', async () => {
+      jest.spyOn(AbortSignal, 'timeout').mockReturnValue(new AbortController().signal);
+      const clock = jest.spyOn(performance, 'now').mockReturnValue(1_000);
+      const { started, release } = pauseCredentialLookup(lookup);
+
+      const response = deliver(makeEvent());
+      await started;
+      clock.mockReturnValue(3_000);
+      release();
+
+      expect((await response).status).toBe(503);
+      if (lookup === 'bot token') expect(mockGetRedisClient).not.toHaveBeenCalled();
+      expectNoAdmission();
+    });
   });
 
   it('retains acceptance when background processing fails', async () => {

@@ -7,6 +7,7 @@ import { DISCORD_PUBLIC_KEY } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { discordGatewayMessageRedisKey } from '@kilocode/web-shared/lib/redis-keys';
+import { untilAborted } from '@kilocode/web-shared/lib/until-aborted';
 import { processDiscordBotMessage } from '@/lib/discord-bot';
 import { isPlatformIntegrationActive } from '@/lib/integrations/core/health';
 import {
@@ -35,6 +36,8 @@ export const maxDuration = 800;
 const PROCESSING_EMOJI = '\u23f3'; // hourglass
 const COMPLETE_EMOJI = '\u2705'; // white check mark
 const MESSAGE_ACCEPTANCE_TTL_SECONDS = 900;
+// The gateway listener has 10 seconds total for up to three attempts, including retry backoff.
+const GATEWAY_CREDENTIAL_BUDGET_MS = 2_000;
 
 /**
  * Discord webhook handler.
@@ -48,7 +51,25 @@ export async function POST(request: NextRequest) {
   // Check if this is a forwarded Gateway event (from our Gateway listener)
   const gatewayToken = request.headers.get('x-discord-gateway-token');
   if (gatewayToken) {
-    const botToken = await readServerSecret('DISCORD_BOT_TOKEN');
+    const deadlineAt = performance.now() + GATEWAY_CREDENTIAL_BUDGET_MS;
+    const deadline = AbortSignal.any([
+      request.signal,
+      AbortSignal.timeout(GATEWAY_CREDENTIAL_BUDGET_MS),
+    ]);
+    const checkDeadline = () => {
+      deadline.throwIfAborted();
+      // An awaited read can settle after the cutoff but before the timeout event runs.
+      if (performance.now() >= deadlineAt) throw new Error('Gateway credential budget expired');
+    };
+
+    let botToken: string;
+    try {
+      checkDeadline();
+      botToken = await untilAborted(readServerSecret('DISCORD_BOT_TOKEN'), deadline);
+      checkDeadline();
+    } catch {
+      return messageAdmissionUnavailable();
+    }
     if (!botToken || !timingSafeTokenEqual(gatewayToken, botToken)) {
       return new NextResponse('Unauthorized', { status: 401 });
     }
@@ -70,7 +91,10 @@ export async function POST(request: NextRequest) {
     }
 
     try {
-      const redis = await getRedisClient();
+      checkDeadline();
+      const redis = await untilAborted(getRedisClient(), deadline);
+      checkDeadline();
+      // Once the dedup write starts, honor any successful claim rather than abandoning it.
       const accepted = await redis.set(
         discordGatewayMessageRedisKey(event.botUserId, event.data.id),
         '1',
@@ -80,8 +104,7 @@ export async function POST(request: NextRequest) {
         return new NextResponse(null, { status: 200 });
       }
     } catch {
-      console.error('[DiscordBot:Webhook] Message admission unavailable');
-      return new NextResponse('Service unavailable', { status: 503 });
+      return messageAdmissionUnavailable();
     }
 
     after(() => processGatewayMessage(event));
@@ -123,6 +146,11 @@ export async function POST(request: NextRequest) {
   }
 
   return new NextResponse(null, { status: 200 });
+}
+
+function messageAdmissionUnavailable() {
+  console.error('[DiscordBot:Webhook] Message admission unavailable');
+  return new NextResponse('Service unavailable', { status: 503 });
 }
 
 /**

@@ -7,6 +7,7 @@
   "compatibility_flags": ["nodejs_compat", "enhanced_error_serialization"],
   "workers_dev": false,
   "preview_urls": false,
+  "logpush": true,
   "routes": [
     {
       "pattern": "git-token-service.kilosessions.ai",
@@ -90,6 +91,7 @@
   "env": {
     "dev": {
       "name": "git-token-service-dev",
+      "logpush": true,
       // Local `wrangler dev` only; never deployed. Closed explicitly so a stray
       // `--env dev` deploy gets no route, workers.dev or preview URL.
       "workers_dev": false,

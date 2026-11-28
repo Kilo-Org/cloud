@@ -18,10 +18,11 @@
 //      A writer secret that expires more than 60 minutes after start is refused.
 //      Then the core's validated name table, printed once; a refusal stops before any network call.
 //   3. GitHub guard: no Worker rollout workflow is queued or running. A rollout workflow that
-//      cannot be read stops the run. The copy uses its own concurrency group, so it never displaces
-//      a pending rollout. The protected environment is not read here: the job token cannot read it.
-//      GitHub enforces its required reviewers, self-review prevention and branch policy before this
-//      job starts, and the operator reads every environment back with admin rights before dispatch.
+//      cannot be read stops the run. The copy uses its own concurrency group, so it never
+//      displaces a pending rollout. The protected environment is not read back here: the job
+//      token cannot read environment settings (that needs administration). The operator reads it
+//      back with an admin token before dispatch (see the workflow header), and GitHub enforces
+//      its reviewers and branch policy before this job starts.
 //   4. Names-only snapshot of every existing Worker's current deployment (versions and percentages).
 //      The copier script must be absent.
 //   5. Render (core render-config.mjs), then `wrangler deploy` UNARMED: no writer secret. The
@@ -128,7 +129,7 @@ export const ROLLOUT_WORKFLOWS = Object.freeze([
   // Counts only its direct workflow_dispatch runs: its workflow_call runs are listed under the
   // calling deploy-production/deploy-staging run, which is already guarded above.
   'deploy-workers.yml',
-  // Deploys the closed cloud-agent e2e stack from main.
+  // Deploys the closed e2e stack (the e2e and fake-LLM Workers) into this account.
   'cloud-agent-e2e.yml',
 ]);
 const ACTIVE_RUN_STATUSES = Object.freeze([
@@ -202,9 +203,11 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const MINUTE = 60_000;
 
 export class StopError extends Error {
-  constructor(reason) {
+  /** `detail`: names, ids and status codes only; reported beside the reason. */
+  constructor(reason, detail) {
     super(reason);
     this.reason = reason;
+    if (detail !== undefined) this.detail = detail;
   }
 }
 
@@ -1375,6 +1378,7 @@ export async function run(io) {
   } catch (err) {
     report.status = 'stopped';
     report.stopReason = err instanceof StopError ? err.reason : 'internal';
+    if (err instanceof StopError && err.detail) report.stopDetail = err.detail;
     if (err?.codes?.length) report.errorCodes = err.codes;
   } finally {
     try {

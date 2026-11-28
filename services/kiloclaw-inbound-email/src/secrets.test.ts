@@ -1,8 +1,10 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
 import {
   readKiloclawInboundEmailSecret,
+  resetStsReadMarkerForTest,
   secretsSource,
+  STS_SOURCE_READ_EVENT,
   type KiloclawInboundEmailSecretName,
 } from './secrets';
 
@@ -125,5 +127,53 @@ describe('readKiloclawInboundEmailSecret', () => {
       'bundle-internal'
     );
     expect(sts.getBundle).toHaveBeenCalledOnce();
+  });
+});
+
+describe('the selected STS read marker', () => {
+  beforeEach(() => {
+    resetStsReadMarkerForTest();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function markerLines(log: { mock: { calls: unknown[][] } }) {
+    return log.mock.calls.filter(call => call[0] === STS_SOURCE_READ_EVENT);
+  }
+
+  it('logs once, on the first non-empty value the sts source serves', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const empty = stsBinding(okBundle({ INTERNAL_API_SECRET: '' }));
+    const served = stsBinding(okBundle({ INTERNAL_API_SECRET: 'bundle-internal' }));
+
+    expect(
+      await readKiloclawInboundEmailSecret(
+        { STS: empty.binding, SECRETS_SOURCE: 'sts' },
+        'INTERNAL_API_SECRET'
+      )
+    ).toBe('');
+    expect(markerLines(log)).toEqual([]);
+
+    const env = { STS: served.binding, SECRETS_SOURCE: 'sts' };
+    await readKiloclawInboundEmailSecret(env, 'INTERNAL_API_SECRET');
+    await readKiloclawInboundEmailSecret(env, 'INTERNAL_API_SECRET');
+
+    expect(markerLines(log)).toEqual([[STS_SOURCE_READ_EVENT, { source: 'sts' }]]);
+    expect(JSON.stringify(log.mock.calls)).not.toContain('bundle-internal');
+  });
+
+  it('is never logged by the legacy source', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const sts = stsBinding();
+
+    await readKiloclawInboundEmailSecret(
+      { INTERNAL_API_SECRET: 'legacy-value', STS: sts.binding },
+      'INTERNAL_API_SECRET'
+    );
+
+    expect(markerLines(log)).toEqual([]);
+    expect(sts.getBundle).not.toHaveBeenCalled();
   });
 });

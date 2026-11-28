@@ -10,9 +10,13 @@ import { repoRoot, shippedPolicyDocuments } from './repo';
 import {
   AUDIT_RELAY_DEPLOYMENTS,
   CLASSIFIED_KEYS,
+  LOGPUSH_EXCEPTIONS,
   type WorkerConfig,
   deployConfigEntries,
+  deployedWorkerConfigPaths,
   internalWorkerProblems,
+  isDeployedWorkerConfig,
+  logpushProblems,
   stsVarProblems,
   parseWorkerConfig,
   trackedPaths,
@@ -137,6 +141,81 @@ describe('repository Worker configs', () => {
 
   it('bind STS as every worker-binding policy, unless its Worker is listed as external', () => {
     expect(workerBindingPolicyProblems(repoConfigs(), shippedPolicies())).toEqual([]);
+  });
+
+  it('set logpush: true in every raw block of each deploy config, bar the exceptions', () => {
+    const paths = deployedWorkerConfigPaths(repoRoot);
+    expect(paths).toContain('services/sts/wrangler.jsonc');
+    const configs = paths.map(path => readWorkerConfig(repoRoot, path));
+    expect(configs.flatMap(logpushProblems)).toEqual([]);
+    // An exception names a deploy config whose top level still leaves Logpush off.
+    const stale = [...LOGPUSH_EXCEPTIONS.keys()].filter(path => {
+      const worker = configs.find(candidate => candidate.path === path);
+      return worker === undefined || worker.config.logpush === true;
+    });
+    expect(stale).toEqual([]);
+  });
+});
+
+describe('logpush rule', () => {
+  it('reads only the wrangler.jsonc files the deploy find lists, nested ones included', () => {
+    const entries = [
+      { path: 'services/a/wrangler.jsonc', directory: false },
+      { path: 'services/a/worker/wrangler.jsonc', directory: false },
+      { path: 'services/a/mywrangler.jsonc', directory: false },
+      { path: 'services/a/wrangler.json', directory: false },
+      { path: 'services/a/wrangler.test.jsonc', directory: false },
+      { path: 'services/a/test/fixtures/wrangler.jsonc', directory: false },
+      { path: 'services/a/test/fixtures/e2e/wrangler.jsonc', directory: false },
+      { path: 'services/b/wrangler.jsonc', directory: true },
+    ];
+    expect(entries.filter(isDeployedWorkerConfig).map(entry => entry.path)).toEqual([
+      'services/a/wrangler.jsonc',
+      'services/a/worker/wrangler.jsonc',
+    ]);
+  });
+
+  it('reports a missing or non-true logpush in each raw block', () => {
+    const configs = [
+      parseWorkerConfig('services/a/wrangler.jsonc', {
+        name: 'a',
+        logpush: true,
+        env: { staging: {}, dev: { logpush: true } },
+      }),
+      parseWorkerConfig('services/a/worker/wrangler.jsonc', { name: 'a-worker', logpush: false }),
+      parseWorkerConfig('services/b/wrangler.jsonc', {
+        name: 'b',
+        env: { local: { logpush: 'true' } },
+      }),
+    ];
+    expect(configs.flatMap(logpushProblems)).toEqual([
+      'services/a/wrangler.jsonc env.staging logpush: missing, must be true',
+      'services/a/worker/wrangler.jsonc top level logpush: false, must be true',
+      'services/b/wrangler.jsonc top level logpush: missing, must be true',
+      'services/b/wrangler.jsonc env.local logpush: "true", must be true',
+    ]);
+  });
+
+  it('waives only the top level of the exact Pages path', () => {
+    const off = (path: string) =>
+      logpushProblems(parseWorkerConfig(path, { name: 'probe', env: { staging: {} } }));
+    expect(off('services/pages/wrangler.jsonc')).toEqual([
+      'services/pages/wrangler.jsonc env.staging logpush: missing, must be true',
+    ]);
+    for (const path of [
+      'services/pages-output/wrangler.jsonc',
+      'services/pages-dev/wrangler.jsonc',
+      'services/pages/nested/wrangler.jsonc',
+      'services/other/pages/wrangler.jsonc',
+      'services/Pages/wrangler.jsonc',
+      './services/pages/wrangler.jsonc',
+      'pages/wrangler.jsonc',
+    ]) {
+      expect(off(path), path).toEqual([
+        `${path} top level logpush: missing, must be true`,
+        `${path} env.staging logpush: missing, must be true`,
+      ]);
+    }
   });
 });
 
@@ -546,6 +625,36 @@ describe('worker config rules', () => {
     const configs = [stsFixture(), relay, relayTest];
     expect(workerConfigProblems(configs, shippedPolicies())).toEqual([]);
     expect(internalWorkerProblems(configs)).toEqual([]);
+  });
+
+  it('accepts the UTS mint Worker binding STS as uts in staging and production, and only there', () => {
+    const utsBinding = (service: string) => ({
+      binding: 'STS',
+      service,
+      entrypoint: 'SecretsBroker',
+      props: { caller: 'uts' },
+    });
+    const audit = (queue: string) => ({ producers: [{ binding: 'AUDIT_QUEUE', queue }] });
+    const uts = (env: Record<string, unknown> = {}) =>
+      parseWorkerConfig('services/uts/wrangler.jsonc', {
+        name: 'uts',
+        ...NO_TRACES,
+        queues: audit('kilo-audit-uts'),
+        services: [utsBinding('sts')],
+        env: {
+          staging: {
+            name: 'uts-staging',
+            queues: audit('kilo-audit-uts-staging'),
+            services: [utsBinding('sts-staging')],
+          },
+          ...env,
+        },
+      });
+    expect(workerConfigProblems([uts()], shippedPolicies())).toEqual([]);
+    const withLocal = uts({ local: { services: [utsBinding('sts-local')] } });
+    expect(workerConfigProblems([withLocal], shippedPolicies())).toContain(
+      'services/uts/wrangler.jsonc (env.local): policy uts does not list development, which sts-local serves'
+    );
   });
 
   it('refuses a producer on an audit queue outside its own producer and environment', () => {

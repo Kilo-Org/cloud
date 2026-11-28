@@ -2623,7 +2623,7 @@ describe('UserConnectionDO', () => {
       await disconnectCli(doInstance, cliWs);
 
       sessionIngestMocks.resetAttentionStatusOnCliDisconnect.mockRejectedValueOnce(
-        new Error('db down')
+        new Error('db down for session s1 user usr_1 token sk-live-SECRETVALUE')
       );
       vi.spyOn(Date, 'now').mockReturnValue(now + CLI_ABSENCE_ATTENTION_RESET_MS + 1);
       await doInstance.alarm();
@@ -2633,8 +2633,9 @@ describe('UserConnectionDO', () => {
       });
       expect(error).toHaveBeenCalledWith(
         'Failed to reset attention status after the CLI absence window',
-        expect.objectContaining({ sessionId: 's1', error: 'db down' })
+        { dueAt: now + CLI_ABSENCE_ATTENTION_RESET_MS + 1 + 5_000, errorClass: 'Error' }
       );
+      expect(JSON.stringify(error.mock.calls)).not.toMatch(/\bs1\b|usr_1|SECRETVALUE/);
     });
 
     it('keeps the alarm when a held attention reset outlives its in-memory mirror', async () => {
@@ -6734,6 +6735,8 @@ describe('UserConnectionDO', () => {
 
     it('claim-then-delete: RPC rejection keeps the entry; drops after 3 attempts', async () => {
       const { doInstance, mockCtx, ctx, claimSessionReadyPush } = setupWithIngestDO();
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const leakyMessage = 'DO down for ses_retry user usr_1 token sk-live-SECRETVALUE';
       const now = 1_700_000_000_000;
       vi.spyOn(Date, 'now').mockReturnValue(now);
       const cliWs = addCliSocketForUser(mockCtx, 'cli-1', 'usr_1');
@@ -6751,7 +6754,7 @@ describe('UserConnectionDO', () => {
         attempts: 0,
       });
 
-      claimSessionReadyPush.mockRejectedValueOnce(new Error('DO down'));
+      claimSessionReadyPush.mockRejectedValueOnce(new Error(leakyMessage));
       await doInstance.alarm();
       const after1 = ctx.storage.store.get('readyPush:ses_retry') as {
         attempts: number;
@@ -6763,7 +6766,7 @@ describe('UserConnectionDO', () => {
       expect(internal.readyPushFireAt.get('ses_retry')).toBe(now + 5_000);
 
       vi.spyOn(Date, 'now').mockReturnValue(now + 5_000);
-      claimSessionReadyPush.mockRejectedValueOnce(new Error('DO down'));
+      claimSessionReadyPush.mockRejectedValueOnce(new Error(leakyMessage));
       await doInstance.alarm();
       const after2 = ctx.storage.store.get('readyPush:ses_retry') as {
         attempts: number;
@@ -6773,10 +6776,26 @@ describe('UserConnectionDO', () => {
       expect(after2.fireAt).toBe(now + 10_000);
 
       vi.spyOn(Date, 'now').mockReturnValue(now + 10_000);
-      claimSessionReadyPush.mockRejectedValueOnce(new Error('DO down'));
+      claimSessionReadyPush.mockRejectedValueOnce(new TypeError(leakyMessage));
       await doInstance.alarm();
       expect(ctx.storage.store.has('readyPush:ses_retry')).toBe(false);
       expect(internal.readyPushFireAt.has('ses_retry')).toBe(false);
+
+      expect(error).toHaveBeenCalledWith('Session-ready push claim failed; will retry', {
+        attempts: 1,
+        fireAt: now + 5_000,
+        errorClass: 'Error',
+      });
+      expect(error).toHaveBeenCalledWith('Session-ready push claim failed; will retry', {
+        attempts: 2,
+        fireAt: now + 10_000,
+        errorClass: 'Error',
+      });
+      expect(error).toHaveBeenCalledWith('Dropping session-ready push after max attempts', {
+        attempts: 3,
+        errorClass: 'TypeError',
+      });
+      expect(JSON.stringify(error.mock.calls)).not.toMatch(/ses_retry|usr_1|SECRETVALUE/);
     });
 
     it('claim rejection re-arms at now+backoff, not now', async () => {

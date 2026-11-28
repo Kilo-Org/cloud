@@ -10,6 +10,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import {
   OPERATOR_META,
@@ -521,6 +522,45 @@ test('happy path: unarmed preflight, then arm, one copy, cleanup; Cloudflare hal
   assert.deepEqual(leaked, []);
 });
 
+test('whole run with the real GitHub client never requests environment settings', async t => {
+  // The copy job's token cannot read environments; the operator reads them back before dispatch.
+  const scenarios = {
+    happy: [{}, 'cloudflare_complete'],
+    // Drift also lists rollout runs during cleanup, so every GitHub read of the driver is covered.
+    drift: [
+      {
+        onSnapshot: (w, n) => {
+          if (n === 2)
+            w.scripts.get('other-a').versions = [{ version_id: randomUUID(), percentage: 100 }];
+        },
+      },
+      null,
+    ],
+  };
+  for (const [name, [o, status]] of Object.entries(scenarios)) {
+    await t.test(name, async () => {
+      const urls = [];
+      const fetchImpl = async url => {
+        urls.push(new URL(url));
+        return new Response(JSON.stringify({ total_count: 0, workflow_runs: [] }), {
+          status: 200,
+        });
+      };
+      const world = makeWorld(o);
+      world.gh = github({ token: 'synthetic-github-token', fetchImpl });
+      const report = await run({ ...ioOf(world, o, baseEnv()), log: () => {} });
+      if (status) assert.equal(report.status, status, JSON.stringify(report.gates));
+      else assert.equal(report.stopReason, 'drift_before_arm');
+      assert.ok(urls.length >= ROLLOUT_WORKFLOWS.length);
+      if (name === 'drift') assert.ok(urls.some(u => u.searchParams.has('created')));
+      for (const u of urls) {
+        assert.ok(!/\/environments\b|deployment-branch-policies/.test(u.pathname), u.pathname);
+        assert.match(u.pathname, /^\/repos\/Kilo-Org\/cloud\/actions\/workflows\/[\w.-]+\/runs$/);
+      }
+    });
+  }
+});
+
 test('window: the earliest minute tick that both the lead and the writer expiry allow', () => {
   const env = baseEnv();
   const at = (expiresMs, nowMs = T0) =>
@@ -555,6 +595,7 @@ test('context and operator refusals make no provider, GitHub or process call', a
     [{ GITHUB_REPOSITORY: 'someone/cloud' }, 'repository'],
     [{ GITHUB_EVENT_NAME: 'push' }, 'event'],
     [{ EXPECTED_COMMIT: 'd'.repeat(40) }, 'expected_commit'],
+    [{ GITHUB_TOKEN: '' }, 'github_token'],
     [{ [WRITER_SECRET]: '' }, 'writer_secret'],
     [{ [OPERATOR_META]: '' }, 'operator_meta'],
     [{ M65_INFISICAL_CLIENT_ID: 'not-a-uuid' }, 'client_id'],

@@ -160,6 +160,7 @@
     // is emptied, so such a deploy reaches no production schedule, data or secret.
     "local": {
       "name": "o11y-local",
+      "logpush": true,
       "workers_dev": false,
       "preview_urls": false,
       "routes": [],

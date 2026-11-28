@@ -494,6 +494,10 @@ export const MODEL_EVAL_INGEST_SENDER_AUTH = getEnvVariable('MODEL_EVAL_INGEST_S
 export const WEBHOOK_AGENT_INGEST_SENDER_AUTH = getEnvVariable('WEBHOOK_AGENT_INGEST_SENDER_AUTH');
 export const SESSION_SYNC_SENDER_AUTH = getEnvVariable('SESSION_SYNC_SENDER_AUTH');
 export const NOTIFICATIONS_SENDER_AUTH = getEnvVariable('NOTIFICATIONS_SENDER_AUTH');
+// `kilocode-ai-gateway` only: the gateway's low-balance push (notifications-worker-client.ts).
+export const NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH = getEnvVariable(
+  'NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH'
+);
 
 // Session ingest worker (public share proxy)
 export const SESSION_INGEST_WORKER_URL = getEnvVariable('SESSION_INGEST_WORKER_URL') || '';

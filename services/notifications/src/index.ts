@@ -19,9 +19,13 @@ import {
   observeInternalAuth,
   type InternalAuthAnalyticsBinding,
 } from '@kilocode/worker-utils/internal-auth-observation';
-import { STS_NOTIFICATIONS_INTERNAL_CALL } from '@kilocode/sts-contracts';
+import {
+  STS_NOTIFICATIONS_INTERNAL_CALL,
+  STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH,
+} from '@kilocode/sts-contracts';
 import {
   createInternalServiceReceiver,
+  type InternalAdmission,
   type InternalReceiverEnv,
   type InternalRouteContract,
 } from '@kilocode/worker-utils/internal-service-receiver';
@@ -145,13 +149,20 @@ async function hasValidInternalSecret(
   return true;
 }
 
-/** The two routes the web app calls here: one scope, sent only by the `web` workload. */
+/**
+ * The two routes the web app calls here: `notifications:internal.call`, sent only by the `web`
+ * workload, for every kind. The dispatch route also admits the AI gateway's
+ * `notifications:low-balance.dispatch`, which `dispatchKindAllowed` holds to kind `low_balance`.
+ */
 const WEB_ROUTES = {
   dispatch: {
     label: 'dispatch',
     scope: STS_NOTIFICATIONS_INTERNAL_CALL.scope,
     workloads: ['web'],
     legacyHeader: 'X-Internal-Secret',
+    narrowGrants: [
+      { scope: STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH.scope, workloads: ['ai-gateway'] },
+    ],
   },
   glanceableRefresh: {
     label: 'glanceable_refresh',
@@ -167,13 +178,30 @@ const internalReceiver = createInternalServiceReceiver({
   routes: Object.values(WEB_ROUTES),
 });
 
+type InternalRouteContext = {
+  req: { raw: Request; header(name: string): string | undefined };
+  env: Env & { INTERNAL_AUTH_COUNTER?: InternalAuthAnalyticsBinding };
+  executionCtx: { waitUntil(promise: Promise<unknown>): void };
+};
+
+/** The Worker's own legacy check, unchanged: the shared secret in `X-Internal-Secret`. */
+function legacyInternalCheck(c: InternalRouteContext, route: InternalRouteContract) {
+  return async () =>
+    (await hasValidInternalSecret(c, route.label))
+      ? null
+      : Response.json({ error: 'Unauthorized' }, { status: 401 });
+}
+
+function admitOptions(c: InternalRouteContext) {
+  return {
+    waitUntil: (promise: Promise<unknown>) => c.executionCtx.waitUntil(promise),
+    sink: internalAuthAnalyticsSink(c.env.INTERNAL_AUTH_COUNTER),
+  };
+}
+
 /** `INTERNAL_CREDENTIAL_ACCEPT` selects the shared secret, an STS token or either. */
 function webInternalRefusal(
-  c: {
-    req: { raw: Request; header(name: string): string | undefined };
-    env: Env & { INTERNAL_AUTH_COUNTER?: InternalAuthAnalyticsBinding };
-    executionCtx: { waitUntil(promise: Promise<unknown>): void };
-  },
+  c: InternalRouteContext,
   route: InternalRouteContract
 ): Promise<Response | null> {
   const receiverEnv: Env & InternalReceiverEnv = c.env;
@@ -181,15 +209,26 @@ function webInternalRefusal(
     c.req.raw,
     receiverEnv,
     route,
-    async () =>
-      (await hasValidInternalSecret(c, route.label))
-        ? null
-        : Response.json({ error: 'Unauthorized' }, { status: 401 }),
-    {
-      waitUntil: promise => c.executionCtx.waitUntil(promise),
-      sink: internalAuthAnalyticsSink(c.env.INTERNAL_AUTH_COUNTER),
-    }
+    legacyInternalCheck(c, route),
+    admitOptions(c)
   );
+}
+
+/**
+ * Whether the credential that admitted a dispatch may send `kind`: the legacy secret and
+ * `notifications:internal.call` every kind, `notifications:low-balance.dispatch` only
+ * `low_balance`. Any other scope sends nothing.
+ */
+function dispatchKindAllowed(
+  admission: Exclude<InternalAdmission, { kind: 'refused' }>,
+  kind: string
+): boolean {
+  if (admission.kind === 'legacy') return true;
+  if (admission.scope === STS_NOTIFICATIONS_INTERNAL_CALL.scope) return true;
+  if (admission.scope === STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH.scope) {
+    return kind === 'low_balance';
+  }
+  return false;
 }
 
 app.get('/.well-known/oauth-protected-resource', c => {
@@ -201,8 +240,15 @@ app.get('/.well-known/oauth-protected-resource', c => {
 // security-finding). Intentionally outside `/v1/*` so user-JWT auth
 // middleware does not apply.
 app.post('/internal/v1/dispatch', async c => {
-  const refusal = await webInternalRefusal(c, WEB_ROUTES.dispatch);
-  if (refusal !== null) return refusal;
+  const receiverEnv: Env & InternalReceiverEnv = c.env;
+  const admission = await internalReceiver.admitCaller(
+    c.req.raw,
+    receiverEnv,
+    WEB_ROUTES.dispatch,
+    legacyInternalCheck(c, WEB_ROUTES.dispatch),
+    admitOptions(c)
+  );
+  if (admission.kind === 'refused') return admission.response;
 
   const body: unknown = await c.req.json().catch(() => null);
   if (body === null) {
@@ -212,6 +258,11 @@ app.post('/internal/v1/dispatch', async c => {
   const parsed = internalDispatchRequestSchema.safeParse(body);
   if (!parsed.success) {
     return c.json({ error: 'Invalid body' }, 400);
+  }
+  // The narrow scope's kind check runs on the parsed body, before any database client, recipient
+  // object or push: a low-balance token asking for any other kind is refused here.
+  if (!dispatchKindAllowed(admission, parsed.data.kind)) {
+    return internalReceiver.refuseGrant(receiverEnv, WEB_ROUTES.dispatch, 'kind_not_allowed');
   }
 
   // Staging push gate (`lib/push-gate.ts`): no database client and no

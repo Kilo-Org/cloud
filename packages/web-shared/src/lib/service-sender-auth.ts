@@ -40,12 +40,14 @@ function stsEnvironmentOf(runtime: VercelRuntime): ServiceSenderStsEnvironment |
 /**
  * Why a switch sends nothing. `not_web_workload` is for senders whose scopes STS grants only to the
  * `web` workload: an `sts` switch in another build (the ai-gateway, `KILO_STS_WORKLOAD`) is refused.
+ * `origin_mismatch` is for senders that pin their receiver's exact origin per STS environment.
  */
 export type ServiceSenderRefusal =
   | 'invalid_auth'
   | 'sts_production_only'
   | 'insecure_url'
-  | 'not_web_workload';
+  | 'not_web_workload'
+  | 'origin_mismatch';
 
 export type ServiceSenderAuth =
   | { kind: 'legacy' }
@@ -96,6 +98,8 @@ export function serviceSenderRefusalMessage(
       return `${variable}=sts needs an https receiver URL (loopback in local development)`;
     case 'not_web_workload':
       return `${variable}=sts is for the web app only; STS grants its scopes only to web`;
+    case 'origin_mismatch':
+      return `${variable}=sts sends only to the receiver's own origin of this STS environment`;
   }
 }
 

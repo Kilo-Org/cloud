@@ -1,4 +1,8 @@
-import { STS_ISSUERS, STS_NOTIFICATIONS_INTERNAL_CALL } from '@kilocode/sts-contracts';
+import {
+  STS_ISSUERS,
+  STS_NOTIFICATIONS_INTERNAL_CALL,
+  STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH,
+} from '@kilocode/sts-contracts';
 import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { resetInternalAuthObservation } from './internal-auth-observation';
@@ -286,5 +290,158 @@ describe('protected-resource metadata', () => {
       bearer_methods_supported: ['header'],
       scopes_supported: [ROUTE.scope],
     });
+  });
+});
+
+describe('narrow grants', () => {
+  const LOW_BALANCE = STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH.scope;
+  const NARROW_ROUTE: InternalRouteContract = {
+    ...ROUTE,
+    narrowGrants: [{ scope: LOW_BALANCE, workloads: ['ai-gateway'] }],
+  };
+  const gateway = { sub: 'service:ai-gateway', client_id: 'ai-gateway', req: 'ai-gateway' };
+
+  function narrowReceiver() {
+    return createInternalServiceReceiver({
+      receiver: 'notifications',
+      audience: STS_NOTIFICATIONS_INTERNAL_CALL.audience,
+      routes: [NARROW_ROUTE],
+    });
+  }
+
+  it('admits the narrow scope from its workload and names it', async () => {
+    const req = request({
+      authorization: `Bearer ${await token({ ...gateway, scope: LOW_BALANCE })}`,
+    });
+    const legacy = legacyFor(req);
+    const admission = await narrowReceiver().admitCaller(
+      req,
+      env('sts-only'),
+      NARROW_ROUTE,
+      legacy,
+      options
+    );
+    expect(admission).toEqual({ kind: 'sts', scope: LOW_BALANCE, workload: 'ai-gateway' });
+    expect(legacy).not.toHaveBeenCalled();
+    expect(stsLines()).toEqual([
+      expect.objectContaining({ route: 'dispatch', auth: 'sts', caller: 'ai-gateway' }),
+    ]);
+  });
+
+  it("admits the route's own scope from web as before and names it", async () => {
+    const req = request({ authorization: `Bearer ${await token()}` });
+    const admission = await narrowReceiver().admitCaller(
+      req,
+      env('legacy-and-sts'),
+      NARROW_ROUTE,
+      legacyFor(req),
+      options
+    );
+    expect(admission).toEqual({ kind: 'sts', scope: ROUTE.scope, workload: 'web' });
+  });
+
+  it.each([
+    ['the narrow scope from web', { scope: LOW_BALANCE }],
+    ["the route's scope from ai-gateway", gateway],
+    [
+      'the narrow scope for another audience',
+      { ...gateway, scope: LOW_BALANCE, aud: 'session-sync' },
+    ],
+    ['an unknown scope from ai-gateway', { ...gateway, scope: 'notifications:other.call' }],
+  ])('refuses %s', async (_name, overrides) => {
+    const req = request({ authorization: `Bearer ${await token(overrides)}` });
+    const legacy = legacyFor(req);
+    const admission = await narrowReceiver().admitCaller(
+      req,
+      env('sts-only'),
+      NARROW_ROUTE,
+      legacy,
+      options
+    );
+    expect(admission.kind).toBe('refused');
+    if (admission.kind !== 'refused') throw new Error('admitted');
+    expect(admission.response.status).toBe(403);
+    expect(legacy).not.toHaveBeenCalled();
+    expect(stsLines()).toEqual([]);
+  });
+
+  it('admit never admits a narrow grant, so a route without admitCaller stays closed', async () => {
+    const req = request({
+      authorization: `Bearer ${await token({ ...gateway, scope: LOW_BALANCE })}`,
+    });
+    const refused = await narrowReceiver().admit(
+      req,
+      env('sts-only'),
+      NARROW_ROUTE,
+      legacyFor(req),
+      options
+    );
+    expect(refused?.status).toBe(403);
+    expect(stsLines()).toEqual([]);
+  });
+
+  it('a route without narrow grants refuses the narrow token, through either entry point', async () => {
+    const bearer = await token({ ...gateway, scope: LOW_BALANCE });
+    const req = request({ authorization: `Bearer ${bearer}` });
+    expect(
+      (await receiver().admit(req, env('sts-only'), ROUTE, legacyFor(req), options))?.status
+    ).toBe(403);
+    const admission = await receiver().admitCaller(
+      req,
+      env('sts-only'),
+      ROUTE,
+      legacyFor(req),
+      options
+    );
+    expect(admission.kind).toBe('refused');
+    expect(stsLines()).toEqual([]);
+  });
+
+  it('legacy-only takes no STS path, even for a narrow bearer', async () => {
+    const bearer = await token({ ...gateway, scope: LOW_BALANCE });
+    const req = request({ [ROUTE.legacyHeader]: SECRET, authorization: `Bearer ${bearer}` });
+    const legacy = legacyFor(req);
+    const admission = await narrowReceiver().admitCaller(
+      req,
+      env('legacy-only'),
+      NARROW_ROUTE,
+      legacy,
+      options
+    );
+    expect(admission).toEqual({ kind: 'legacy' });
+    expect(legacy).toHaveBeenCalledOnce();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    const bare = request({ authorization: `Bearer ${bearer}` });
+    const refused = await narrowReceiver().admitCaller(
+      bare,
+      env(undefined),
+      NARROW_ROUTE,
+      legacyFor(bare),
+      options
+    );
+    expect(refused.kind).toBe('refused');
+    if (refused.kind !== 'refused') throw new Error('admitted');
+    expect(refused.response.status).toBe(401);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("refuseGrant answers 403 insufficient_scope naming the route's scope", async () => {
+    const response = narrowReceiver().refuseGrant(
+      env('sts-only'),
+      NARROW_ROUTE,
+      'kind_not_allowed'
+    );
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'insufficient_scope', scope: ROUTE.scope });
+    expect(response.headers.get('www-authenticate')).toBe(
+      `Bearer error="insufficient_scope", scope="${ROUTE.scope}", resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource"`
+    );
+    expect(logs.some(line => line.includes('"reason":"kind_not_allowed"'))).toBe(true);
+  });
+
+  it('lists the narrow scope in the metadata', async () => {
+    const response = narrowReceiver().protectedResourceMetadata(env('legacy-and-sts'));
+    expect(await response?.json()).toMatchObject({ scopes_supported: [ROUTE.scope, LOW_BALANCE] });
   });
 });

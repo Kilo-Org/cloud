@@ -502,10 +502,11 @@ imported at `packages/web-shared/src/lib/organizations/organization-usage.ts:30`
 `packages/web-shared/src/lib/ai-gateway/processUsage.ts:853`). That edge has its own scope,
 `notifications:low-balance.dispatch`, granted to `ai-gateway` alone in production. `ai-gateway`
 holds no `notifications:internal.call` grant, and that is deliberate: that scope names only `web`.
-Cutover prerequisite: today the dispatch route checks only
-`X-Internal-Secret`; at cutover the receiver must accept `notifications:low-balance.dispatch` for
-kind `low_balance` only. Until the gateway sends the new token and the receiver accepts it, those
-pushes keep the legacy secret, and they stop if the Notifications receiver goes STS-only first.
+The dispatch route admits `notifications:low-balance.dispatch` from `ai-gateway` for kind
+`low_balance` only, checked on the parsed body before any side effect (any other kind is 403), and
+the gateway sends it only under `NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH=sts`. Until that switch is set
+and the receiver accepts STS, those pushes keep the legacy secret, and they stop if the
+Notifications receiver goes STS-only first.
 `kilo-chat:messages.post-as-user` is the web app's one call to Kilo Chat's `/internal/*` routes
 (`POST /internal/v1/post-message-as-user`, from
 `apps/web/src/lib/kiloclaw/kilo-chat-internal-client.ts`). Two Workers reach Kilo Chat over RPC

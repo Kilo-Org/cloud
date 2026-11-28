@@ -58,16 +58,33 @@ export type InternalReceiverEnv = {
   STS_RESOURCE_ORIGIN?: string;
 };
 
-/** One route family's contract: its STS scope, the workloads that may call it, its label. */
-export type InternalRouteContract = {
-  /** The observation label of the route family, as the legacy counter already writes it. */
-  label: string;
+/** One STS scope a route admits, and the only workloads that may present it. */
+export type InternalScopeGrant = {
   scope: string;
   /** STS policy grants the scope only to these workloads; the receiver repeats the check. */
   workloads: readonly string[];
+};
+
+/** One route family's contract: its STS scope, the workloads that may call it, its label. */
+export type InternalRouteContract = InternalScopeGrant & {
+  /** The observation label of the route family, as the legacy counter already writes it. */
+  label: string;
   /** The header the legacy check reads, so a request carrying both is refused. */
   legacyHeader: string;
+  /**
+   * Narrower scopes the route also admits, each from its own workloads, through `admitCaller`
+   * only (`admit` ignores them). The receiver reads only headers, so the route must check what the
+   * narrow scope allows on its parsed body before any side effect, and refuse the rest with
+   * `refuseGrant`.
+   */
+  narrowGrants?: readonly InternalScopeGrant[];
 };
+
+/** Who `admitCaller` let in: the legacy credential, or the STS scope and workload it verified. */
+export type InternalAdmission =
+  | { kind: 'refused'; response: Response }
+  | { kind: 'legacy' }
+  | { kind: 'sts'; scope: string; workload: string };
 
 export type InternalServiceReceiverConfig = {
   /** The counter's receiver label, such as `notifications`. */
@@ -120,7 +137,8 @@ function stsRouteConfig(env: InternalReceiverEnv): StsRouteConfig | { error: str
 export type InternalServiceReceiver = {
   /**
    * Admits one request to `route`: null admits it, a response refuses it. Reads only the
-   * request's headers, never its body.
+   * request's headers, never its body. It admits only the route's own scope and never one of its
+   * `narrowGrants`, so a route that has none behaves exactly as before they existed.
    */
   admit: (
     request: Request,
@@ -129,6 +147,22 @@ export type InternalServiceReceiver = {
     legacy: LegacyCheck,
     options: AdmitOptions
   ) => Promise<Response | null>;
+  /**
+   * `admit` that also admits the route's `narrowGrants` and says which credential let the request
+   * in, so the route can hold a narrow scope to what it allows once the body is parsed.
+   */
+  admitCaller: (
+    request: Request,
+    env: InternalReceiverEnv,
+    route: InternalRouteContract,
+    legacy: LegacyCheck,
+    options: AdmitOptions
+  ) => Promise<InternalAdmission>;
+  /**
+   * The 403 for a request a narrow scope admitted but does not allow (its parsed body asks for
+   * more), logged as `reason`. Only after an `sts` admission, whose settings were valid.
+   */
+  refuseGrant: (env: InternalReceiverEnv, route: InternalRouteContract, reason: string) => Response;
   /**
    * `GET /.well-known/oauth-protected-resource`: the metadata the STS challenge names, only while
    * the receiver admits STS and its STS settings are valid; otherwise null (the Worker's 404).
@@ -191,77 +225,138 @@ export function createInternalServiceReceiver(
   async function stsCheck(
     request: Request,
     route: InternalRouteContract,
+    narrowGrants: readonly InternalScopeGrant[],
     sts: StsRouteConfig,
     options: AdmitOptions
-  ): Promise<Response | null> {
-    const metadata = `resource_metadata="${sts.origin}${RESOURCE_METADATA_PATH}"`;
+  ): Promise<InternalAdmission> {
+    const metadata = resourceMetadata(sts);
     if (request.headers.has('authorization') && request.headers.has(route.legacyHeader)) {
       // Two credentials: answer neither, so no request is decided by the weaker one.
       refused(route, 400, 'mixed_credentials');
-      return Response.json(
-        { error: 'invalid_request' },
-        {
-          status: 400,
-          headers: {
-            ...NO_STORE,
-            'www-authenticate': `Bearer error="invalid_request", ${metadata}`,
-          },
-        }
-      );
+      return {
+        kind: 'refused',
+        response: Response.json(
+          { error: 'invalid_request' },
+          {
+            status: 400,
+            headers: {
+              ...NO_STORE,
+              'www-authenticate': `Bearer error="invalid_request", ${metadata}`,
+            },
+          }
+        ),
+      };
     }
-    const result = await verifierFor(sts).verify(
-      request.headers.get('authorization'),
-      { issuer: 'sts', scope: route.scope },
-      { waitUntil: options.waitUntil }
-    );
-    if (!result.ok) {
+    const verifier = verifierFor(sts);
+    const authorization = request.headers.get('authorization');
+    const verify = (scope: string) =>
+      verifier.verify(authorization, { issuer: 'sts', scope }, { waitUntil: options.waitUntil });
+    const result = await verify(route.scope);
+    let grant: InternalScopeGrant = route;
+    let admitted = result.ok ? result : null;
+    // A token names one scope, so only a token every check but the scope passed can hold a narrow
+    // grant. The route's own scope stays first: its callers never pay a second verification.
+    if (!result.ok && result.reason === 'scope_mismatch') {
+      for (const narrow of narrowGrants) {
+        const read = await verify(narrow.scope);
+        if (read.ok) {
+          grant = narrow;
+          admitted = read;
+          break;
+        }
+      }
+    }
+    if (admitted === null) {
+      if (result.ok) throw new Error('unreachable: an admitted token has a grant');
       refused(route, result.status, result.reason);
-      return failureResponse(result);
+      return { kind: 'refused', response: failureResponse(result) };
     }
-    const workload = result.caller.kind === 'service' ? result.caller.workload : null;
-    if (workload === null || !route.workloads.includes(workload)) {
+    const workload = admitted.caller.kind === 'service' ? admitted.caller.workload : null;
+    if (workload === null || !grant.workloads.includes(workload)) {
       refused(route, 403, 'workload_not_allowed');
-      return Response.json(
-        { error: 'insufficient_scope', scope: route.scope },
-        {
-          status: 403,
-          headers: {
-            ...NO_STORE,
-            'www-authenticate': `Bearer error="insufficient_scope", scope="${route.scope}", ${metadata}`,
-          },
-        }
-      );
+      return { kind: 'refused', response: insufficientScope(route, metadata) };
     }
     observeInternalAuth(config.receiver, route.label, 'sts', workload, options.sink);
-    return null;
+    return { kind: 'sts', scope: grant.scope, workload };
+  }
+
+  function resourceMetadata(sts: StsRouteConfig): string {
+    return `resource_metadata="${sts.origin}${RESOURCE_METADATA_PATH}"`;
+  }
+
+  function insufficientScope(route: InternalRouteContract, metadata: string): Response {
+    return Response.json(
+      { error: 'insufficient_scope', scope: route.scope },
+      {
+        status: 403,
+        headers: {
+          ...NO_STORE,
+          'www-authenticate': `Bearer error="insufficient_scope", scope="${route.scope}", ${metadata}`,
+        },
+      }
+    );
+  }
+
+  async function admitWith(
+    request: Request,
+    env: InternalReceiverEnv,
+    route: InternalRouteContract,
+    narrowGrants: readonly InternalScopeGrant[],
+    legacy: LegacyCheck,
+    options: AdmitOptions
+  ): Promise<InternalAdmission> {
+    const fromLegacy = async (): Promise<InternalAdmission> => {
+      const response = await legacy();
+      return response === null ? { kind: 'legacy' } : { kind: 'refused', response };
+    };
+    const acceptance = internalCredentialAcceptance(env.INTERNAL_CREDENTIAL_ACCEPT);
+    if (acceptance === null) return { kind: 'refused', response: misconfigured('accept_mode') };
+    // The default: exactly the legacy path. No verifier, key set or new header read.
+    if (acceptance.legacy && !acceptance.sts) return fromLegacy();
+    if (!acceptance.legacy && !acceptance.sts) {
+      return {
+        kind: 'refused',
+        response: Response.json({ error: 'Unauthorized' }, { status: 401, headers: NO_STORE }),
+      };
+    }
+    // An STS bearer arrives only in `Authorization`, the shared secret only in its own header.
+    if (acceptance.legacy && !request.headers.has('authorization')) return fromLegacy();
+    const sts = stsRouteConfig(env);
+    if ('error' in sts) return { kind: 'refused', response: misconfigured(sts.error) };
+    return stsCheck(request, route, narrowGrants, sts, options);
   }
 
   return {
     async admit(request, env, route, legacy, options) {
-      const acceptance = internalCredentialAcceptance(env.INTERNAL_CREDENTIAL_ACCEPT);
-      if (acceptance === null) return misconfigured('accept_mode');
-      // The default: exactly the legacy path. No verifier, key set or new header read.
-      if (acceptance.legacy && !acceptance.sts) return legacy();
-      if (!acceptance.legacy && !acceptance.sts) {
-        return Response.json({ error: 'Unauthorized' }, { status: 401, headers: NO_STORE });
-      }
-      // An STS bearer arrives only in `Authorization`, the shared secret only in its own header.
-      if (acceptance.legacy && !request.headers.has('authorization')) return legacy();
+      const admission = await admitWith(request, env, route, [], legacy, options);
+      return admission.kind === 'refused' ? admission.response : null;
+    },
+
+    admitCaller(request, env, route, legacy, options) {
+      return admitWith(request, env, route, route.narrowGrants ?? [], legacy, options);
+    },
+
+    refuseGrant(env, route, reason) {
       const sts = stsRouteConfig(env);
       if ('error' in sts) return misconfigured(sts.error);
-      return stsCheck(request, route, sts, options);
+      refused(route, 403, reason);
+      return insufficientScope(route, resourceMetadata(sts));
     },
 
     protectedResourceMetadata(env) {
       if (internalCredentialAcceptance(env.INTERNAL_CREDENTIAL_ACCEPT)?.sts !== true) return null;
       const sts = stsRouteConfig(env);
       if ('error' in sts) return null;
+      const scopes = config.routes.flatMap(route => [
+        route.scope,
+        ...(route.narrowGrants ?? []).map(grant => grant.scope),
+      ]);
       return Response.json(
         {
           resource: sts.origin,
           authorization_servers: [STS_ISSUERS[sts.environment]],
           bearer_methods_supported: ['header'],
-          scopes_supported: [...new Set(config.routes.map(route => route.scope))],
+          scopes_supported: [...new Set(scopes)],
         },
         { headers: { 'cache-control': 'public, max-age=300' } }
       );

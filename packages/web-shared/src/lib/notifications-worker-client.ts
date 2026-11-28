@@ -12,8 +12,13 @@ import {
   type InternalDispatchSecurityLifecycleRequest,
   type InternalDispatchSpendAlertRequest,
 } from '@kilocode/notifications/schemas';
-import { STS_NOTIFICATIONS_INTERNAL_CALL } from '@kilocode/sts-contracts';
+import type { ServiceTokenRequest } from '@kilocode/service-token-client';
 import {
+  STS_NOTIFICATIONS_INTERNAL_CALL,
+  STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH,
+} from '@kilocode/sts-contracts';
+import {
+  NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH,
   NOTIFICATIONS_SENDER_AUTH,
   NOTIFICATIONS_WORKER_URL,
 } from '@kilocode/web-shared/lib/config.server';
@@ -62,6 +67,8 @@ const GLANCEABLE_REFRESH_ENDPOINT: InternalWorkerEndpointSpec = {
 type InternalWorkerEndpoint = {
   url: URL;
   credential: Record<string, string>;
+  /** An STS token is for this origin only: a redirect never carries it on. */
+  refuseRedirects: boolean;
   failureLabel: string;
   /** What the credential read left of the spec's timeout, for the first attempt. */
   firstAttemptTimeoutMs: number;
@@ -77,13 +84,71 @@ const resolvedNotificationsSender = resolveServiceSenderAuth({
  * `NOTIFICATIONS_SENDER_AUTH` (`service-sender-auth.ts`), the credential of both internal routes:
  * `legacy` sends the internal API secret in `X-Internal-Secret`, as before (also when unset);
  * explicit `sts` sends only a `notifications:internal.call` STS token, never following a redirect.
- * The Worker admits only the `web` workload, so an ai-gateway build (its low-balance pushes come
- * through here; `next.config.mjs` inlines `KILO_STS_WORKLOAD`) refuses `sts` and sends nothing.
+ * The Worker admits that scope only from the `web` workload, so an ai-gateway build
+ * (`next.config.mjs` inlines `KILO_STS_WORKLOAD`) refuses `sts` and sends nothing; its low-balance
+ * pushes have their own switch, `NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH` below.
  */
 const notificationsSender: ServiceSenderAuth =
   resolvedNotificationsSender.kind === 'sts' && process.env.KILO_STS_WORKLOAD !== undefined
     ? { kind: 'refused', reason: 'not_web_workload' }
     : resolvedNotificationsSender;
+
+/** The switch, its name and the token a request asks for under `sts`. */
+type NotificationsCredential = {
+  sender: ServiceSenderAuth;
+  variable: string;
+  request: ServiceTokenRequest;
+};
+
+const internalCallCredential: NotificationsCredential = {
+  sender: notificationsSender,
+  variable: 'NOTIFICATIONS_SENDER_AUTH',
+  request: STS_NOTIFICATIONS_INTERNAL_CALL,
+};
+
+/**
+ * The Notifications Worker's origin in each STS environment a sender mints from
+ * (`services/notifications/wrangler.jsonc`: its production custom domain and its `wrangler dev`
+ * port): the only places a low-balance token is sent.
+ */
+export const NOTIFICATIONS_STS_ORIGINS = {
+  production: 'https://notifications.kiloapps.io',
+  development: 'http://localhost:8804',
+} as const;
+
+/**
+ * `NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH`, read only by the ai-gateway build (`KILO_STS_WORKLOAD`
+ * is `ai-gateway`, inlined by its `next.config.mjs`), is the credential of `dispatchLowBalancePush`,
+ * that build's one Notifications call:
+ * - absent, empty or `legacy`: `NOTIFICATIONS_SENDER_AUTH`, exactly as before this switch existed
+ *   (the internal API secret);
+ * - `sts`: only a `notifications:low-balance.dispatch` token, which STS grants to `ai-gateway`
+ *   alone, minted from the deployment's STS environment (Vercel production, or development outside
+ *   Vercel) and sent only to that environment's `NOTIFICATIONS_STS_ORIGINS` origin, never following
+ *   a redirect. No token means no push; the secret is never read.
+ * Any other value sends nothing. Every other build keeps `NOTIFICATIONS_SENDER_AUTH` for its
+ * low-balance pushes, and every other call of the ai-gateway build keeps refusing `sts`.
+ */
+const lowBalanceCredential: NotificationsCredential = (() => {
+  if (process.env.KILO_STS_WORKLOAD !== 'ai-gateway') return internalCallCredential;
+  const resolved = resolveServiceSenderAuth({
+    auth: NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH,
+    url: NOTIFICATIONS_WORKER_URL,
+    runtime: process.env,
+  });
+  if (resolved.kind === 'legacy') return internalCallCredential;
+  const sender: ServiceSenderAuth =
+    resolved.kind === 'sts' &&
+    (!URL.canParse(NOTIFICATIONS_WORKER_URL) ||
+      new URL(NOTIFICATIONS_WORKER_URL).origin !== NOTIFICATIONS_STS_ORIGINS[resolved.environment])
+      ? { kind: 'refused', reason: 'origin_mismatch' }
+      : resolved;
+  return {
+    sender,
+    variable: 'NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH',
+    request: STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH,
+  };
+})();
 
 type InternalPostResult =
   | { ok: true; response: Response }
@@ -95,10 +160,12 @@ type InternalPostResult =
  * that parses as https or loopback http, then its credential. Returns `null`
  * after logging which gate skipped the call, or after capturing a credential
  * that could not be read (a rejected secret read, a refused switch, no STS
- * token), so the caller only has to return its never-rejects value.
+ * token), so the caller only has to return its never-rejects value. The
+ * credential is read once per call, before any attempt: a retry reuses it.
  */
 async function resolveInternalWorkerEndpoint(
-  spec: InternalWorkerEndpointSpec
+  spec: InternalWorkerEndpointSpec,
+  { sender, variable, request }: NotificationsCredential = internalCallCredential
 ): Promise<InternalWorkerEndpoint | null> {
   if (!NOTIFICATIONS_WORKER_URL) {
     console.error(
@@ -125,10 +192,10 @@ async function resolveInternalWorkerEndpoint(
   try {
     credential = await Promise.race([
       serviceSenderHeaders({
-        sender: notificationsSender,
-        variable: 'NOTIFICATIONS_SENDER_AUTH',
+        sender,
+        variable,
         label: 'notifications worker client',
-        request: STS_NOTIFICATIONS_INTERNAL_CALL,
+        request,
         legacyHeaders: async () => ({ 'X-Internal-Secret': await readInternalApiSecret() }),
       }),
       expired.promise,
@@ -151,6 +218,7 @@ async function resolveInternalWorkerEndpoint(
   return {
     url,
     credential,
+    refuseRedirects: sender.kind === 'sts',
     failureLabel: spec.failureLabel,
     firstAttemptTimeoutMs: Math.max(1, spec.timeoutMs - (Date.now() - startedAt)),
   };
@@ -176,8 +244,7 @@ async function postInternal(
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(timeoutMs),
   };
-  // An STS token is for this origin only; a redirect never carries it on.
-  if (notificationsSender.kind === 'sts') init.redirect = 'error';
+  if (endpoint.refuseRedirects) init.redirect = 'error';
   const response = await fetch(endpoint.url.toString(), init);
 
   if (response.ok) {
@@ -222,8 +289,11 @@ function sleep(ms: number): Promise<void> {
  * bounded in-call retry. A partial failure that a retry delivered is a
  * structured warning, never an alert.
  */
-async function dispatchInternal(body: InternalDispatchRequest): Promise<boolean> {
-  const endpoint = await resolveInternalWorkerEndpoint(DISPATCH_ENDPOINT);
+async function dispatchInternal(
+  body: InternalDispatchRequest,
+  credential?: NotificationsCredential
+): Promise<boolean> {
+  const endpoint = await resolveInternalWorkerEndpoint(DISPATCH_ENDPOINT, credential);
   if (!endpoint) {
     return false;
   }
@@ -350,10 +420,15 @@ async function dispatchInternal(body: InternalDispatchRequest): Promise<boolean>
   }
 }
 
+/**
+ * Runs inside the caller's `after()` (`sendOrganizationLowBalanceAlert`). In the ai-gateway build
+ * under `NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH=sts` this is where its token is read: held, or one
+ * mint from the shared token client for every recipient of the push, before the first attempt.
+ */
 export async function dispatchLowBalancePush(
   input: Omit<InternalDispatchLowBalanceRequest, 'kind'>
 ): Promise<void> {
-  await dispatchInternal({ kind: 'low_balance', ...input });
+  await dispatchInternal({ kind: 'low_balance', ...input }, lowBalanceCredential);
 }
 
 /**

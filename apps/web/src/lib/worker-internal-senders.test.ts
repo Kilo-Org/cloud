@@ -583,3 +583,225 @@ test('notifications under sts in an ai-gateway build sends nothing and mints not
     { reason: 'not_web_workload' }
   );
 });
+
+// The ai-gateway build's low-balance push under its own switch, `NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH`.
+describe('ai-gateway low-balance push', () => {
+  const NOTIFICATIONS_ORIGIN = 'https://notifications.kiloapps.io';
+  const DISPATCH_URL = `${NOTIFICATIONS_ORIGIN}/internal/v1/dispatch`;
+  const LOW_BALANCE_TARGET = {
+    audience: 'notifications',
+    scope: 'notifications:low-balance.dispatch',
+  };
+  const lowBalance = {
+    recipientUserIds: ['user-1', 'user-2'],
+    organizationId: 'org-1',
+    organizationName: 'Acme',
+    minimumBalanceUsd: 5,
+  };
+
+  /**
+   * Loads the client with both notifications switches, in the runtime the test set. Dynamic on
+   * purpose, as `load` above: the client resolves its switches at module load.
+   */
+  async function loadClient(config: {
+    lowBalanceAuth?: string;
+    notificationsAuth?: string;
+    url?: string;
+  }) {
+    jest.resetModules();
+    jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
+      ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/config.server'),
+      ...URLS,
+      NOTIFICATIONS_WORKER_URL: config.url ?? NOTIFICATIONS_ORIGIN,
+      NOTIFICATIONS_SENDER_AUTH: config.notificationsAuth,
+      NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH: config.lowBalanceAuth,
+      INTERNAL_API_SECRET: SECRET,
+    }));
+    const client = await import('@kilocode/web-shared/lib/notifications-worker-client');
+    const { captureException } = await import('@sentry/nextjs');
+    jest.dontMock('@kilocode/web-shared/lib/config.server');
+    return { client, captureException: jest.mocked(captureException) };
+  }
+
+  function sent(index = 0) {
+    const [url, init] = mockFetch.mock.calls[index] ?? [];
+    return { url: String(url), init, headers: new Headers(init?.headers) };
+  }
+
+  beforeEach(() => {
+    setRuntime({ ...PRODUCTION, KILO_STS_WORKLOAD: 'ai-gateway' });
+    mockFetch.mockImplementation(async () => Response.json({ perRecipient: [] }));
+  });
+
+  test.each([undefined, '', 'legacy'])(
+    'legacy (%j) sends the internal secret as before and mints nothing',
+    async lowBalanceAuth => {
+      const { client } = await loadClient({ lowBalanceAuth });
+      await client.dispatchLowBalancePush(lowBalance);
+
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      const { url, init, headers } = sent();
+      expect(url).toBe(DISPATCH_URL);
+      expect(headers.get('x-internal-secret')).toBe(SECRET);
+      expect(headers.has('authorization')).toBe(false);
+      expect(init?.redirect).toBeUndefined();
+      expect(mockMint).not.toHaveBeenCalled();
+    }
+  );
+
+  test('sts sends one bearer for the low-balance audience and scope, never the secret', async () => {
+    const { client } = await loadClient({ lowBalanceAuth: 'sts' });
+    await client.dispatchLowBalancePush(lowBalance);
+
+    expect(mockMint).toHaveBeenCalledTimes(1);
+    expect(mockMint.mock.calls[0]?.[0]).toEqual({ tokens: [LOW_BALANCE_TARGET] });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    const { url, init, headers } = sent();
+    expect(url).toBe(DISPATCH_URL);
+    expect(headers.get('authorization')).toBe(`Bearer token:${LOW_BALANCE_TARGET.scope}`);
+    expect(headers.has('x-internal-secret')).toBe(false);
+    expect(JSON.stringify(init)).not.toContain(SECRET);
+    expect(init?.redirect).toBe('error');
+    expect(JSON.parse(String(init?.body))).toEqual({ kind: 'low_balance', ...lowBalance });
+  });
+
+  test('sts: two pushes cause one mint', async () => {
+    const { client } = await loadClient({ lowBalanceAuth: 'sts' });
+    await client.dispatchLowBalancePush(lowBalance);
+    await client.dispatchLowBalancePush(lowBalance);
+
+    expect(mockMint).toHaveBeenCalledTimes(1);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    for (const index of [0, 1]) {
+      expect(sent(index).headers.get('authorization')).toBe(
+        `Bearer token:${LOW_BALANCE_TARGET.scope}`
+      );
+    }
+  });
+
+  test('sts: a retried push reuses its token, with no second mint', async () => {
+    mockFetch
+      .mockImplementationOnce(async () =>
+        Response.json({ perRecipient: [{ userId: 'user-1', outcome: 'failed' }] })
+      )
+      .mockImplementationOnce(async () =>
+        Response.json({ perRecipient: [{ userId: 'user-1', outcome: 'duplicate' }] })
+      );
+    // The retry waits its real 1 s backoff: the mint's lazy imports are not timer-driven.
+    const { client } = await loadClient({ lowBalanceAuth: 'sts' });
+    await client.dispatchLowBalancePush({ ...lowBalance, recipientUserIds: ['user-1'] });
+
+    expect(mockMint).toHaveBeenCalledTimes(1);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(sent(1).headers.get('authorization')).toBe(`Bearer token:${LOW_BALANCE_TARGET.scope}`);
+  });
+
+  test.each(['STS', 'bearer', 'none'])(
+    'an invalid value (%j) sends nothing and mints nothing',
+    async lowBalanceAuth => {
+      const { client, captureException } = await loadClient({ lowBalanceAuth });
+      await expect(client.dispatchLowBalancePush(lowBalance)).resolves.toBeUndefined();
+
+      expect(mockFetch).not.toHaveBeenCalled();
+      expect(mockMint).not.toHaveBeenCalled();
+      expect(consoleError).toHaveBeenCalledWith(
+        expect.stringContaining('invalid sender configuration; request refused'),
+        { reason: 'invalid_auth' }
+      );
+      expect(captureException).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  test('sts to any origin but the Notifications origin sends nothing', async () => {
+    const { client } = await loadClient({
+      lowBalanceAuth: 'sts',
+      url: URLS.NOTIFICATIONS_WORKER_URL,
+    });
+    await client.dispatchLowBalancePush(lowBalance);
+
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(mockMint).not.toHaveBeenCalled();
+    expect(consoleError).toHaveBeenCalledWith(
+      expect.stringContaining('invalid sender configuration; request refused'),
+      { reason: 'origin_mismatch' }
+    );
+  });
+
+  test('sts outside Vercel production sends nothing', async () => {
+    setRuntime({
+      VERCEL_ENV: 'preview',
+      VERCEL_TARGET_ENV: 'staging',
+      KILO_STS_WORKLOAD: 'ai-gateway',
+    });
+    const { client } = await loadClient({ lowBalanceAuth: 'sts' });
+    await client.dispatchLowBalancePush(lowBalance);
+
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(mockMint).not.toHaveBeenCalled();
+    expect(consoleError).toHaveBeenCalledWith(
+      expect.stringContaining('invalid sender configuration; request refused'),
+      { reason: 'sts_production_only' }
+    );
+  });
+
+  test('a failed mint drops the push: reported once, no retry, no request, no secret', async () => {
+    mockMint.mockResolvedValue({ status: 'unavailable', retryAfterSeconds: 5 });
+    const { client, captureException } = await loadClient({ lowBalanceAuth: 'sts' });
+    await expect(client.dispatchLowBalancePush(lowBalance)).resolves.toBeUndefined();
+
+    expect(mockMint).toHaveBeenCalledTimes(1);
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(consoleError).toHaveBeenCalledWith(
+      expect.stringContaining('no STS token; request refused'),
+      expect.objectContaining({ reason: 'unavailable' })
+    );
+    expect(captureException).toHaveBeenCalledTimes(1);
+  });
+
+  test('the gateway still refuses sts for every other notifications call', async () => {
+    const { client } = await loadClient({ lowBalanceAuth: 'sts', notificationsAuth: 'sts' });
+    await expect(client.dispatchSpendAlertPush(spendAlert)).resolves.toBe(false);
+    await client.refreshGlanceableScope({ userId: 'user-1', organizationId: null });
+
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(mockMint).not.toHaveBeenCalled();
+    expect(consoleError).toHaveBeenCalledWith(
+      expect.stringContaining('invalid sender configuration; request refused'),
+      { reason: 'not_web_workload' }
+    );
+
+    await client.dispatchLowBalancePush(lowBalance);
+    expect(mockMint).toHaveBeenCalledTimes(1);
+    expect(mockMint.mock.calls[0]?.[0]).toEqual({ tokens: [LOW_BALANCE_TARGET] });
+    expect(sent().headers.get('authorization')).toBe(`Bearer token:${LOW_BALANCE_TARGET.scope}`);
+  });
+
+  test("the low-balance switch leaves the gateway's other calls on their own switch", async () => {
+    const { client } = await loadClient({ lowBalanceAuth: 'sts' });
+    await expect(client.dispatchSpendAlertPush(spendAlert)).resolves.toBe(true);
+
+    expect(mockMint).not.toHaveBeenCalled();
+    expect(sent().headers.get('x-internal-secret')).toBe(SECRET);
+    expect(sent().headers.has('authorization')).toBe(false);
+  });
+
+  test('a web build never reads the low-balance switch: legacy stays the secret', async () => {
+    setRuntime(PRODUCTION);
+    const { client } = await loadClient({ lowBalanceAuth: 'sts' });
+    await client.dispatchLowBalancePush(lowBalance);
+
+    expect(mockMint).not.toHaveBeenCalled();
+    expect(sent().headers.get('x-internal-secret')).toBe(SECRET);
+    expect(sent().headers.has('authorization')).toBe(false);
+  });
+
+  test('a web build never reads the low-balance switch: sts stays internal.call', async () => {
+    setRuntime(PRODUCTION);
+    const { client } = await loadClient({ lowBalanceAuth: 'STS', notificationsAuth: 'sts' });
+    await client.dispatchLowBalancePush(lowBalance);
+
+    expect(mockMint).toHaveBeenCalledTimes(1);
+    expect(mockMint.mock.calls[0]?.[0]).toEqual({ tokens: [NOTIFICATIONS_TARGET] });
+    expect(sent().headers.get('authorization')).toBe(`Bearer token:${NOTIFICATIONS_TARGET.scope}`);
+  });
+});

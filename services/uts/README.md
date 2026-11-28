@@ -1655,13 +1655,31 @@ In this order:
    the five sign-in client secrets are not part of it. The watch required production's
    `uts.secrets.read` lines with `source` `sts` to name none of the five client secrets under
    `absent` or `empty`, so the bundle held a value for each before any client id needed it.
-3. **The client id change merged** after the flip was on the base branch, so its `test/repo` check
+3. **The new Discord secret served** before the Discord client id merges. Production's
+   `SIGNIN_DISCORD_CLIENT_SECRET` is version 3 in `/workloads/uts`, written at
+   2026-11-28T13:32:16Z; an earlier version is the legacy registration's secret, which Discord
+   refuses for the new client id. Both of these must exist in production:
+   - an STS `ai.kilo.sts.bundle.delivered` audit row for workload `uts`, later than that write,
+     with `stale` false and `SIGNIN_DISCORD_CLIENT_SECRET:3` in `attributes.secrets`. STS records
+     each delivered secret as `<name>:<manager version>` (`services/sts/src/audit/events.ts`,
+     `bundleDeliveredEvent`), so this row names the version UTS received.
+   - a `uts.secrets.read` line with `source` `sts`, `stale` false and `fetched_at` later than that
+     write, which names `SIGNIN_DISCORD_CLIENT_SECRET` under neither `absent` nor `empty`.
+     `fetched_at` is when STS last read the manager folders the bundle comes from
+     (`services/sts/src/dos/RefresherDO.ts`), and each isolate logs a line for each new bundle
+     (`src/secrets.ts`), so the line shows UTS holds a bundle read after the write. A line with
+     `stale` true or an earlier `fetched_at` is a held copy and proves nothing.
+
+   STS reads the folder every 4 minutes, and sooner after a `secrets.modified` webhook, and UTS
+   revalidates its bundle after 4 minutes, so both appear within minutes of the write while STS
+   reaches the manager.
+4. **The client id change merged** after the flip was on the base branch, so its `test/repo` check
    passed in CI; the deploy workflow deploys it on merge.
-4. **Prove it** against production with the client ids from `wrangler.jsonc`:
+5. **Prove it** against production with the client ids from `wrangler.jsonc`:
 
    ```sh
    UTS_PROOF_ISSUER=https://uts.kiloapps.io \
-   UTS_PROOF_PROVIDERS=github=<client id>,google=<client id>,gitlab=<client id>,discord=1576007028156006440,linkedin=<client id> \
+   UTS_PROOF_PROVIDERS=github=Ov23lie6u5czgxYlcfcO,google=1000529458754-3qjv67tvqek9r5q1u8ico35mng699t96.apps.googleusercontent.com,gitlab=1d7b8acf64d4298f8438f0d7019e91c17c205832c19151f73460fc224e1d3f56,discord=1576007028156006440,linkedin=78ip501sirfk5q \
    pnpm exec tsx scripts/provider-signin-proof.ts
    ```
 
@@ -1679,12 +1697,20 @@ In this order:
    and how many may have got a separate account (new LinkedIn accounts, which also include
    first-time users).
 
-**Rollback**, in this order: remove the five `SIGNIN_<PROVIDER>_CLIENT_ID` vars from the top level
-of `wrangler.jsonc` and let that deploy, so production offers none of the five providers (the proof
-with `UTS_PROOF_PROVIDERS` empty passes: the page offers no provider and every provider's start
-answers 404, not the 503 of a client id still set without its secret; reverting the change instead
-would also delete the proof script, the `test/repo` rule and this runbook); then, only if the source
-itself must go back, deploy `SECRETS_SOURCE` `worker` as in step 4 of "Runtime secrets".
+   The real Discord sign-in after the deploy is the final proof of step 3: it is the first call
+   that sends the client secret to Discord. If Discord refuses the client (`invalid_client`, which
+   UTS logs as `uts.signin.provider_failed` with `provider` `discord`, `kind` `refused` and
+   `reason` `token_401` or `token_400`, the status of the token call), roll back
+   `SIGNIN_DISCORD_CLIENT_ID` at once: remove that var alone, as below; the other four providers
+   stay.
+
+**Rollback**, in this order: remove the five `SIGNIN_<PROVIDER>_CLIENT_ID` vars (or only the
+failing provider's) from the top level of `wrangler.jsonc` and let that deploy, so production offers
+none of the removed providers (the proof with those providers left out of `UTS_PROOF_PROVIDERS`
+passes: the page does not offer them and their start answers 404, not the 503 of a client id still
+set without its secret; reverting the change instead would also delete the proof script, the
+`test/repo` rule and this runbook); then, only if the source itself must go back and all five are
+gone, deploy `SECRETS_SOURCE` `worker` as in step 4 of "Runtime secrets".
 `test/repo` refuses the reverse order, because under `worker` production holds no client secret.
 Accounts created through these providers keep their other methods only: production has no email
 sign-in, so an account whose only other method is a passkey signs in with the passkey alone until

@@ -444,15 +444,10 @@ describe('the UTS configs themselves', () => {
     const NAMES =
       'SIGNIN_DISCORD_CLIENT_ID, SIGNIN_GITHUB_CLIENT_ID, SIGNIN_GITLAB_CLIENT_ID, SIGNIN_GOOGLE_CLIENT_ID, SIGNIN_LINKEDIN_CLIENT_ID';
 
-    it('set the five provider client ids in the real production block, under the sts source', () => {
+    it('keep a production Discord client id, when set, on the production registration', () => {
+      // Unset is the rollback state; a set id must not be the staging registration's.
       const vars = z.record(z.string(), z.unknown()).parse(configAt(MINT_CONFIG).config.vars);
-      expect(
-        Object.keys(vars)
-          .filter(name => name.endsWith('_CLIENT_ID'))
-          .sort()
-          .join(', ')
-      ).toBe(NAMES);
-      expect(vars.SECRETS_SOURCE).toBe('sts');
+      expect([undefined, '1576007028156006440']).toContain(vars.SIGNIN_DISCORD_CLIENT_ID);
     });
 
     it('accept production client ids under the sts source, which holds their client secrets', () => {

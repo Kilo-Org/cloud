@@ -47,6 +47,12 @@ const KeySetDocumentSchema = z.strictObject({
   read: z.boolean(),
   /** Store order across all lists (higher is more recent): which lists are kept, after a restart. */
   stored: z.number().int(),
+  /**
+   * While background rebuilds of this list fail or come back stale: the alarm retries them until
+   * `until` (the expiry of the document that first needed one), and no refresh of the list, from
+   * a read or an alarm, runs before `next`. Stored, so an eviction keeps the backoff. Null: none.
+   */
+  retry: z.strictObject({ until: z.number().int(), next: z.number().int() }).nullable(),
 });
 type KeySetDocument = z.infer<typeof KeySetDocumentSchema>;
 
@@ -114,12 +120,6 @@ export class TokenKeySetDO extends DurableObject<Env> {
   readonly #changes: number[] = Array.from({ length: TOKEN_SIGNER_SHARDS }, () => 0);
   /** The alarm time this instance last read or set (null: none); undefined until first read. */
   #alarmAt: number | null | undefined = undefined;
-  /**
-   * Per list, while background rebuilds fail or come back stale: the alarm retries them until
-   * `until` (the expiry of the document that first needed one), and no refresh of that list,
-   * from a read or an alarm, runs before `next`. Then a read rebuilds for itself.
-   */
-  readonly #retries = new Map<string, { until: number; next: number }>();
   /** The highest store order this instance gave or loaded. */
   #lastStored = 0;
 
@@ -176,11 +176,10 @@ export class TokenKeySetDO extends DurableObject<Env> {
     const shard = ShardSchema.parse(shardInput);
     this.#changes[shard] += 1;
     // A change starts a new run of retries for every list.
-    this.#retries.clear();
     let marked = false;
     for (const document of [...this.#documents.values()]) {
-      if (document.stale) continue;
-      await this.#store({ ...document, stale: true });
+      if (document.stale && document.retry === null) continue;
+      await this.#store({ ...document, stale: true, retry: null });
       marked = true;
     }
     if (marked) await this.#scheduleAlarm(Date.now());
@@ -206,28 +205,28 @@ export class TokenKeySetDO extends DurableObject<Env> {
         await this.#scheduleAlarm(this.#nextRefresh(document));
         return;
       }
-    } else if (now < (this.#retries.get(document.revokedKids)?.next ?? now)) {
-      await this.#scheduleAlarm(this.#retries.get(document.revokedKids)?.next ?? now);
+    } else if (now < (document.retry?.next ?? now)) {
+      await this.#scheduleAlarm(document.retry?.next ?? now);
       return;
     }
     const { revokedKids } = document;
     const rebuilt = await this.#rebuildOnce(revokedKids, true);
     if (rebuilt !== null && !rebuilt.stale) return;
-    const until = this.#retries.get(revokedKids)?.until ?? document.builtAt + TOKEN_JWKS_CACHE_MS;
+    // The list's document now (a stale rebuild replaced it); gone if a newer list pushed it out.
+    const current = this.#documents.get(revokedKids);
+    if (current === undefined) return;
+    const until = document.retry?.until ?? document.builtAt + TOKEN_JWKS_CACHE_MS;
     const retryAt = Date.now() + TOKEN_KEY_SET_RETRY_MS;
-    if (retryAt < until) {
-      this.#retries.set(revokedKids, { until, next: retryAt });
-      await this.#scheduleAlarm(retryAt);
-    } else {
-      // Given up: no background refresh of this list before the document expires; a later
-      // change note starts a new run of retries, and a read rebuilds once it has expired.
-      this.#retries.set(revokedKids, { until, next: until });
-    }
+    // Given up (retryAt past until): no background refresh of this list before the document
+    // expires; a later change note starts a new run of retries, and a read rebuilds once expired.
+    const next = retryAt < until ? retryAt : until;
+    await this.#update({ ...current, retry: { until, next } });
+    if (retryAt < until) await this.#scheduleAlarm(retryAt);
   }
 
   /** The earliest time a refresh of `document` may run: ahead of its expiry, after any backoff. */
   #nextRefresh(document: KeySetDocument): number {
-    return Math.max(refreshAt(document), this.#retries.get(document.revokedKids)?.next ?? 0);
+    return Math.max(refreshAt(document), document.retry?.next ?? 0);
   }
 
   /**
@@ -323,13 +322,13 @@ export class TokenKeySetDO extends DurableObject<Env> {
       stale,
       read: false,
       stored: 0,
+      retry: null,
     };
     // A concurrent build of this list may have stored a newer document meanwhile; keep that one.
     const held = this.#documents.get(revokedKids);
     // Kept lists only: a list the read of a newer one pushed out must not push that one out.
     if (keptOnly && held === undefined) return document;
     if (held !== undefined && held.builtAt > builtAt) return document;
-    if (!stale) this.#retries.delete(revokedKids);
     const kept = await this.#store(document);
     await this.#keepLatestLists();
     return kept;
@@ -348,21 +347,30 @@ export class TokenKeySetDO extends DurableObject<Env> {
     return kept;
   }
 
+  /** Rewrites a kept document in place: its store order (and so its place in the map) stays. */
+  async #update(document: KeySetDocument): Promise<void> {
+    this.#documents.set(document.revokedKids, document);
+    await this.ctx.storage.put(await documentName(document.revokedKids), document);
+  }
+
   /** Deletes the documents of all but the `KEPT_LISTS` most recently stored lists. */
   async #keepLatestLists(): Promise<void> {
     const older = [...this.#documents.values()].slice(0, -KEPT_LISTS);
     for (const document of older) {
       this.#documents.delete(document.revokedKids);
-      this.#retries.delete(document.revokedKids);
       await this.ctx.storage.delete(await documentName(document.revokedKids));
     }
   }
 
-  /** Sets the alarm for `at` unless one is due sooner; the kept time spares a storage read. */
+  /**
+   * Sets the alarm for `at` unless one is set for no later, even one already past that has not
+   * run yet (it runs as soon as it can, and `alarm()` clears the kept time); the kept time spares a
+   * storage read.
+   */
   async #scheduleAlarm(at: number): Promise<void> {
     if (this.#alarmAt === undefined) this.#alarmAt = await this.ctx.storage.getAlarm();
     const current = this.#alarmAt;
-    if (current !== null && current <= at && current >= Date.now()) return;
+    if (current !== null && current <= at) return;
     await this.ctx.storage.setAlarm(at);
     this.#alarmAt = at;
   }

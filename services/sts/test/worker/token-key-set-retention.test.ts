@@ -1,4 +1,5 @@
-import { runInDurableObject } from 'cloudflare:test';
+import { createExecutionContext, runInDurableObject } from 'cloudflare:test';
+import { JWKS_PATH } from '@kilocode/sts-contracts';
 import { bytesToBase64url } from '@kilocode/worker-utils/base64url';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
@@ -8,8 +9,9 @@ import {
   TOKEN_SIGNER_SHARDS,
 } from '../../src/constants';
 import { getTokenKeySetStub, getTokenSignerStub } from '../../src/dos/stubs';
-import { DOCUMENT_PREFIX, documentName } from '../../src/dos/TokenKeySetDO';
+import { DOCUMENT_PREFIX, TokenKeySetDO, documentName } from '../../src/dos/TokenKeySetDO';
 import { TokenSignerDO } from '../../src/dos/TokenSignerDO';
+import { handleRequest } from '../../src/http';
 import { stubOfflineNetwork } from './manager';
 import { resetTokenKeySetObject, resetTokenSignerObject } from './reset';
 import { config, env } from './test-env';
@@ -79,24 +81,103 @@ it('does not write back a list a newer read pushed out while a read waited on it
   // are in flight a read of a third list pushes the first list out.
   const getJwks = TokenSignerDO.prototype.getJwks;
   let started = false;
+  let joined = false;
+  let shardCallsWhileJoined = 0;
   vi.spyOn(TokenSignerDO.prototype, 'getJwks').mockImplementation(async function (
     this: TokenSignerDO
   ) {
     if (!started) {
       started = true;
-      // Joins the alarm's rebuild of the first list; it settles after that rebuild.
-      void keySet().read([first]);
+      // Hold the alarm's rebuild of the first list until the read of it has joined.
+      while (!joined) await scheduler.wait(5);
       await scheduler.wait(20);
       await keySet().read([third]);
+    } else if (joined) {
+      shardCallsWhileJoined += 1;
     }
     return await getJwks.call(this);
   });
-  await runInDurableObject(keySet(), instance => instance.alarm());
-  // Let the joined read finish its work after the rebuild it waited on.
-  await scheduler.wait(200);
+  const alarm = runInDurableObject(keySet(), instance => instance.alarm());
+  while (!started) await scheduler.wait(5);
+  const joinedRead = keySet().read([first]);
+  joined = true;
+  const [, answer] = await Promise.all([alarm, joinedRead]);
 
-  expect(started).toBe(true);
+  // The read got the rebuilt set and built nothing of its own: after it joined, the shards were
+  // called by the third list's build and at most the alarm's three other calls, never by a second
+  // build of the first list (which would add four more).
+  expect(answer).toMatchObject({ status: 'ok', stale: false });
+  expect(shardCallsWhileJoined).toBeGreaterThanOrEqual(TOKEN_SIGNER_SHARDS);
+  expect(shardCallsWhileJoined).toBeLessThan(2 * TOKEN_SIGNER_SHARDS);
   expect(await storedLists()).toEqual([second, third].sort());
+});
+
+it('keeps a due alarm that has not run yet when a read of another list asks for a later one', async () => {
+  const [first, second] = [unusedKid(), unusedKid()];
+  await keySet().read([first]);
+  const builtAt = await runInDurableObject(
+    keySet(),
+    async (_instance, state) =>
+      (await state.storage.get<{ builtAt: number }>(await documentName(first)))?.builtAt ?? 0
+  );
+  const firstRefresh = builtAt + TOKEN_JWKS_CACHE_MS - TOKEN_KEY_SET_REFRESH_AHEAD_MS;
+  expect(await storedAlarm()).toBe(firstRefresh);
+
+  // The first list's refresh is due but has not run; a read of a second list arrives.
+  vi.spyOn(Date, 'now').mockReturnValue(firstRefresh + 1);
+  await keySet().read([second]);
+  expect(await storedAlarm()).toBe(firstRefresh);
+});
+
+it('keeps the retry backoff across an eviction', async () => {
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  await keySet().read([]);
+  const builtAt = await runInDurableObject(
+    keySet(),
+    async (_instance, state) =>
+      (await state.storage.get<{ builtAt: number }>(await documentName('')))?.builtAt ?? 0
+  );
+  const refreshAt = builtAt + TOKEN_JWKS_CACHE_MS - TOKEN_KEY_SET_REFRESH_AHEAD_MS;
+  vi.spyOn(Date, 'now').mockReturnValue(refreshAt);
+  vi.spyOn(TokenSignerDO.prototype, 'getJwks').mockRejectedValue(new Error('shard down'));
+  await runInDurableObject(keySet(), instance => instance.alarm());
+  expect(await storedAlarm()).toBe(refreshAt + TOKEN_KEY_SET_RETRY_MS);
+
+  await runInDurableObject(keySet(), (_instance, state) => state.abort('evicted')).catch(
+    () => undefined
+  );
+  expect(await keySet().read([])).toMatchObject({ status: 'ok', stale: false });
+  expect(await storedAlarm()).toBe(refreshAt + TOKEN_KEY_SET_RETRY_MS);
+});
+
+it('does not keep a set that is past its period when it reaches the Worker', async () => {
+  const served = async (revoked: string) => {
+    const response = await handleRequest(
+      new Request(`${config.issuer}${JWKS_PATH}`),
+      { ...env, TOKEN_SIGNING_KIDS_REVOKED: revoked },
+      createExecutionContext()
+    );
+    return response.status;
+  };
+  const [kept, aged] = [unusedKid(), unusedKid()];
+  const read = TokenKeySetDO.prototype.read;
+  const reads = vi.spyOn(TokenKeySetDO.prototype, 'read').mockImplementation(async function (
+    this: TokenKeySetDO,
+    revokedKids: readonly string[]
+  ) {
+    const answer = await read.call(this, revokedKids);
+    // The answer for `aged` arrives one period after its build: expired in transit.
+    return revokedKids.includes(aged) && answer.status === 'ok'
+      ? { ...answer, builtAt: Date.now() - TOKEN_JWKS_CACHE_MS }
+      : answer;
+  });
+
+  expect(await served(kept)).toBe(200);
+  // Answered once, as the stale fallback is...
+  expect(await served(aged)).toBe(200);
+  // ...and not kept: the isolate's copy for the other list still serves.
+  expect(await served(kept)).toBe(200);
+  expect(reads).toHaveBeenCalledTimes(2);
 });
 
 it('keeps the most recently stored lists across a restart', async () => {

@@ -275,7 +275,9 @@ async function tokenKeySet(env: Env, config: StsConfig): Promise<Response> {
       });
       return unavailableResponse();
     }
-    const { builtAt, stale } = outcome.value;
+    const { builtAt } = outcome.value;
+    // A set past its period on arrival (it aged in transit) counts as stale here too.
+    const stale = outcome.value.stale || builtAt + TOKEN_JWKS_CACHE_MS <= Date.now();
     keys = outcome.value.keys.map(key => ({ ...key }));
     // A stale set answers this request only; whatever copy the isolate holds stays as it is.
     if (!stale) {

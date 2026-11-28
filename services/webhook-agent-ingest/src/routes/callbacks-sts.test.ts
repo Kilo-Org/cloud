@@ -23,6 +23,7 @@ import {
   createExecutionCallbackStsCheck,
   executionCallbackStsCheck,
 } from '../util/callback-sts';
+import type * as CallbackStsModule from '../util/callback-sts';
 import { logger } from '../util/logger';
 
 vi.mock('cloudflare:workers', () => ({ waitUntil: vi.fn() }));
@@ -37,7 +38,7 @@ vi.mock('../util/do-retry', () => ({
 // The route runs the real check on the shared `STS_SCOPE_REGISTRY`; the wrapper only records calls,
 // so a test can prove the legacy paths never reach it.
 vi.mock('../util/callback-sts', async importOriginal => {
-  const original = await importOriginal<typeof import('../util/callback-sts')>();
+  const original = await importOriginal<typeof CallbackStsModule>();
   return { ...original, executionCallbackStsCheck: vi.fn(original.executionCallbackStsCheck) };
 });
 

@@ -510,14 +510,17 @@ type PostResult =
  * missing key outside `sts`, is `unconfigured` and sends nothing. The STS headers are read within
  * the call's own deadline: one signal bounds the token wait (the call's `BouncerTokenWait`,
  * `sts-auth.ts`; outbox deliveries never wait) and the request, so the call never takes longer
- * than `timeoutMs`; that read never fails, and a token goes only to `BOUNCER_STS_ORIGIN`. A call
- * that carried a token and got Bouncer's pre-handler STS refusal (`isStsUnavailable`) is sent once
- * more with the same headers and body, within the same deadline (`retryStsUnavailable`). A 401 or
- * 403 to a call that carried a token is reported with its reason. In `dual`, when Bouncer blamed
- * the token (401 `invalid_token`, 403 `insufficient_scope`), the auth also holds that scope's token
- * back for a while, and an admission call sends itself once more without the token, within the
- * same deadline; a 401 naming no token error is the legacy key's failure and gets neither. `sts`
- * does neither. That retry and the hold-back go away with the legacy key (main design 9.5).
+ * than `timeoutMs`; that read never fails, and a token goes only to `BOUNCER_STS_ORIGIN`. The body
+ * is serialized once, before the first await, and every send of the call carries those bytes, so
+ * a caller that changes the object meanwhile cannot change a resend or its dedup id. A call that
+ * carried a token and got Bouncer's pre-handler STS refusal (`isStsUnavailable`) is sent once
+ * more with the same headers and body, within the same deadline, when enough of it is left
+ * (`retryStsUnavailable`). A 401 or 403 to a call that carried a token is reported with its
+ * reason. In `dual`, when Bouncer blamed the token (401 `invalid_token`, 403
+ * `insufficient_scope`), the auth also holds that scope's token back for a while, and an
+ * admission call sends itself once more without the token, within the same deadline; a 401
+ * naming no token error is the legacy key's failure and gets neither. `sts` does neither. That
+ * retry and the hold-back go away with the legacy key (main design 9.5).
  */
 async function postWithResult(
   path: BouncerApiPath,
@@ -530,6 +533,7 @@ async function postWithResult(
     ? parseInternalServiceEndpoint(BOUNCER_URL, path)
     : null;
   if (!endpoint) return { ok: false, kind: 'unconfigured' };
+  const payload = JSON.stringify(body);
   // `sts` sends no legacy key, so the secret is neither read nor required there.
   let internalApiSecret: string | null = null;
   const legacyKey = bouncerSendsLegacyKey();
@@ -542,6 +546,7 @@ async function postWithResult(
     if (!internalApiSecret) return { ok: false, kind: 'unconfigured' };
   }
   const timeout = AbortSignal.timeout(timeoutMs);
+  const startedAt = Date.now();
   const deadline = signal ? AbortSignal.any([timeout, signal]) : timeout;
   const { scope } = BOUNCER_ROUTES[path];
   const auth = await bouncerAuthHeaders({
@@ -558,7 +563,7 @@ async function postWithResult(
         'content-type': 'application/json',
         ...(internalApiSecret === null ? {} : { 'x-internal-api-key': internalApiSecret }),
       },
-      body: JSON.stringify(body),
+      body: payload,
       signal: deadline,
       cache: 'no-store',
       // The request carries the internal key and an STS token: a redirect is never followed, and a
@@ -569,7 +574,13 @@ async function postWithResult(
     let response = await send(auth);
     const carriedToken = auth.authorization !== undefined;
     if (carriedToken && (await isStsUnavailable(response))) {
-      response = await retryStsUnavailable(path, async () => await send(auth));
+      const elapsedMs = Date.now() - startedAt;
+      response = await retryStsUnavailable(path, {
+        refused: response,
+        elapsedMs,
+        remainingMs: timeoutMs - elapsedMs,
+        send: async () => await send(auth),
+      });
     }
     const refusal = carriedToken ? tokenRefusal(response) : null;
     if (refusal !== null) {
@@ -630,18 +641,43 @@ async function isStsUnavailable(response: Response): Promise<boolean> {
 }
 
 /**
+ * The least of the call's deadline worth a resend. The resend usually reaches an isolate that
+ * has just loaded its key set and answers in milliseconds, and the shared deadline still bounds a
+ * slow one, so the floor stays small: a cold refusal (about 500 ms into decide's 1,000 ms, after up
+ * to 250 ms of token wait) is still resent.
+ */
+const STS_RETRY_MIN_REMAINING_MS = 150;
+
+/**
  * The one resend of a call Bouncer refused with `isStsUnavailable`: the same token, headers and
  * body, at once, under the call's own deadline (`send` carries it), so it adds no time beyond the
- * caller's budget. Bouncer has run no handler for the refused request, so the resend cannot double
- * a decide, a rate token, or a usage or credit write. It is never repeated, whatever it gets back.
- * Each resend logs `[bouncer] sts_retry` with the route and its outcome, never the token or an id.
+ * caller's budget. With less than `STS_RETRY_MIN_REMAINING_MS` of that budget left it sends
+ * nothing and returns `refused`. Bouncer has run no handler for the refused request, so the resend
+ * cannot double a decide, a rate token, or a usage or credit write. It is never repeated, whatever
+ * it gets back. Each refusal it handles logs `[bouncer] sts_retry` with the route, the outcome
+ * and `elapsed_ms` (the call's time when the resend began or was skipped), never the token or an
+ * id.
  */
 async function retryStsUnavailable(
   path: BouncerApiPath,
-  send: () => Promise<Response>
+  {
+    refused,
+    elapsedMs,
+    remainingMs,
+    send,
+  }: {
+    refused: Response;
+    elapsedMs: number;
+    remainingMs: number;
+    send: () => Promise<Response>;
+  }
 ): Promise<Response> {
   let outcome = 'unknown';
   try {
+    if (remainingMs < STS_RETRY_MIN_REMAINING_MS) {
+      outcome = 'skipped_budget';
+      return refused;
+    }
     const response = await send();
     // A failed call's body is never read again, so the retry's 503 is read here.
     outcome = response.ok
@@ -654,7 +690,7 @@ async function retryStsUnavailable(
     outcome = errorName(error);
     throw error;
   } finally {
-    console.warn('[bouncer] sts_retry', { route: path, outcome });
+    console.warn('[bouncer] sts_retry', { route: path, outcome, elapsed_ms: elapsedMs });
   }
 }
 
@@ -676,12 +712,13 @@ function failedWithoutResponse(error: unknown): PostResult {
 }
 
 /**
- * The error's name, else its text. The name is kept because an abort reason is a DOMException,
- * which is not always `instanceof Error`.
+ * The error's name, else `unknown`; never the error's text, which can carry a URL or a header.
+ * The name is kept because an abort reason is a DOMException, which is not always
+ * `instanceof Error`.
  */
 function errorName(error: unknown): string {
   const name = typeof error === 'object' && error !== null && 'name' in error ? error.name : null;
-  return typeof name === 'string' ? name : String(error);
+  return typeof name === 'string' ? name : 'unknown';
 }
 
 /**
@@ -917,7 +954,8 @@ export function usageEventWireBody(event: UsageEvent): Record<string, unknown> {
 
 /**
  * Reports one inference request after its upstream response. Resolves on any failure. Nothing
- * retries it (it has no outbox), so in `sts` it waits up to 250 ms for its token.
+ * retries it durably (it has no outbox; only the one immediate resend after Bouncer's pre-handler
+ * STS refusal applies), so in `sts` it waits up to 250 ms for its token.
  */
 export async function reportUsageEvent(event: UsageEvent): Promise<void> {
   await post(

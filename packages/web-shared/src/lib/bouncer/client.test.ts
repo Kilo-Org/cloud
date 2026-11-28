@@ -1119,11 +1119,12 @@ describe("one resend after Bouncer's pre-handler STS refusal", () => {
     expect(second.body).toBe(first.body);
     expect(second.signal).toBe(first.signal);
     expect(headersOf).toHaveBeenCalledTimes(1);
-    // The marker carries the route and the outcome only: no token, no request or account id.
+    // The marker carries the route, the outcome and the call's time only: no token, no id.
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn).toHaveBeenCalledWith('[bouncer] sts_retry', {
       route: '/api/v1/decide',
       outcome: 'ok',
+      elapsed_ms: expect.any(Number),
     });
     expect(refused).not.toHaveBeenCalled();
   });
@@ -1146,6 +1147,22 @@ describe("one resend after Bouncer's pre-handler STS refusal", () => {
     }
   );
 
+  it('resends the bytes it first sent, even when the caller changes the body object meanwhile', async () => {
+    const body: Record<string, unknown> = { requestId: 'original' };
+    mockFetch
+      .mockImplementationOnce(async () => {
+        body.requestId = 'changed';
+        return preHandlerStsRefusal();
+      })
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    await expect(deliverUsageEventWireBody(body)).resolves.toEqual({
+      delivered: true,
+      status: 204,
+    });
+    expect(sentAt(0).body).toBe('{"requestId":"original"}');
+    expect(sentAt(1).body).toBe('{"requestId":"original"}');
+  });
+
   it('never retries twice: a second pre-handler STS refusal ends the call', async () => {
     mockFetch.mockImplementation(async () => preHandlerStsRefusal());
     await expect(anonymousDecide()).resolves.toBeNull();
@@ -1154,6 +1171,7 @@ describe("one resend after Bouncer's pre-handler STS refusal", () => {
     expect(warn).toHaveBeenCalledWith('[bouncer] sts_retry', {
       route: '/api/v1/decide',
       outcome: 'sts_unavailable',
+      elapsed_ms: expect.any(Number),
     });
 
     mockFetch.mockClear();
@@ -1253,6 +1271,15 @@ describe("one resend after Bouncer's pre-handler STS refusal", () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
+  it('names a nameless transport error unknown, never by its text', async () => {
+    mockFetch.mockRejectedValue('https://bouncer.example.com/?leaked=text');
+    await expect(deliverUsageEventWireBody({ requestId: 'r' })).resolves.toMatchObject({
+      delivered: false,
+      status: null,
+      error: 'unknown',
+    });
+  });
+
   it('never retries the refusal of a call that carried no token', async () => {
     headersOf.mockResolvedValue({ 'x-kilo-caller': 'kilocode-ai-gateway' });
     mockFetch.mockImplementation(async () => preHandlerStsRefusal());
@@ -1289,9 +1316,11 @@ describe("one resend after Bouncer's pre-handler STS refusal", () => {
     expect(mockFetch).toHaveBeenCalledTimes(3);
     expect(sentAt(1).headers.get('authorization')).toBe('Bearer token-for-bouncer:decide');
     expect(sentAt(2).headers.get('authorization')).toBeNull();
+    expect(sentAt(2).body).toBe(sentAt(0).body);
     expect(warn).toHaveBeenCalledWith('[bouncer] sts_retry', {
       route: '/api/v1/decide',
       outcome: 'http_401',
+      elapsed_ms: expect.any(Number),
     });
   });
 
@@ -1311,15 +1340,58 @@ describe("one resend after Bouncer's pre-handler STS refusal", () => {
       jest.useRealTimers();
     });
 
+    /** Bouncer's pre-handler refusal, arriving `ms` into the call. */
+    function refusalAfter(ms: number) {
+      return async () => {
+        const arrived = Promise.withResolvers<void>();
+        setTimeout(arrived.resolve, ms);
+        await arrived.promise;
+        return preHandlerStsRefusal();
+      };
+    }
+
+    function settledFlag(call: Promise<unknown>): { settled: boolean } {
+      const flag = { settled: false };
+      void call.then(() => {
+        flag.settled = true;
+      });
+      return flag;
+    }
+
+    it("resends a cold refusal that arrives at 500 ms of decide's 1,000 ms budget", async () => {
+      mockFetch
+        .mockImplementationOnce(refusalAfter(500))
+        .mockResolvedValueOnce(Response.json(verdict));
+      const call = anonymousDecide();
+      await jest.advanceTimersByTimeAsync(500);
+      await expect(call).resolves.toEqual(verdict);
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+      expect(warn).toHaveBeenCalledWith('[bouncer] sts_retry', {
+        route: '/api/v1/decide',
+        outcome: 'ok',
+        elapsed_ms: 500,
+      });
+    });
+
+    it("skips the resend of a refusal at 900 ms of decide's 1,000 ms budget and returns at once", async () => {
+      mockFetch.mockImplementationOnce(refusalAfter(900));
+      const call = anonymousDecide();
+      const flag = settledFlag(call);
+      await jest.advanceTimersByTimeAsync(900);
+      expect(flag.settled).toBe(true);
+      await expect(call).resolves.toBeNull();
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith('[bouncer] sts_retry', {
+        route: '/api/v1/decide',
+        outcome: 'skipped_budget',
+        elapsed_ms: 900,
+      });
+    });
+
     it('the retry gets no time of its own: it ends at the same 1,000 ms deadline as the first send', async () => {
       // The refusal arrives after 600 ms; the retry then hangs until the call's signal aborts.
       mockFetch
-        .mockImplementationOnce(async () => {
-          const arrived = Promise.withResolvers<void>();
-          setTimeout(arrived.resolve, 600);
-          await arrived.promise;
-          return preHandlerStsRefusal();
-        })
+        .mockImplementationOnce(refusalAfter(600))
         .mockImplementationOnce(async (_url, init) => {
           const aborted = Promise.withResolvers<Response>();
           const signal = init?.signal;
@@ -1327,22 +1399,20 @@ describe("one resend after Bouncer's pre-handler STS refusal", () => {
           signal?.addEventListener('abort', () => aborted.reject(signal.reason));
           return await aborted.promise;
         });
-      let settled = false;
-      const call = anonymousDecide().then(result => {
-        settled = true;
-        return result;
-      });
+      const call = anonymousDecide();
+      const flag = settledFlag(call);
       await jest.advanceTimersByTimeAsync(600);
       expect(mockFetch).toHaveBeenCalledTimes(2);
       expect(sentAt(1).signal).toBe(sentAt(0).signal);
       await jest.advanceTimersByTimeAsync(399);
-      expect(settled).toBe(false);
+      expect(flag.settled).toBe(false);
       await jest.advanceTimersByTimeAsync(1);
       await expect(call).resolves.toBeNull();
       expect(mockFetch).toHaveBeenCalledTimes(2);
       expect(warn).toHaveBeenCalledWith('[bouncer] sts_retry', {
         route: '/api/v1/decide',
         outcome: 'TimeoutError',
+        elapsed_ms: 600,
       });
     });
   });

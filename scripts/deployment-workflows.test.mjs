@@ -1908,13 +1908,19 @@ test('only the Worker deploy calls may hold an OIDC token in a deploy workflow',
       ].sort(),
       `${name} jobs with id-token`
     );
-    for (const id of ['deploy-workers', 'detect-workers']) {
-      assert.deepEqual(deployment.jobs[id].permissions, {
-        contents: 'read',
-        actions: 'read',
-        'id-token': 'write',
-      });
-    }
+    assert.deepEqual(deployment.jobs['detect-workers'].permissions, {
+      contents: 'read',
+      actions: 'read',
+      'id-token': 'write',
+    });
+    // The deploy call also writes one deployment record per Worker: the hash of
+    // the bundle it uploaded (scripts/deploy-bundle.mjs).
+    assert.deepEqual(deployment.jobs['deploy-workers'].permissions, {
+      contents: 'read',
+      actions: 'read',
+      'id-token': 'write',
+      deployments: 'write',
+    });
   }
 });
 
@@ -1978,6 +1984,13 @@ test('each STS twin is its deploy job plus only the token steps', () => {
     assert.ok(twin, `${id} has an STS twin`);
     const legacy = structuredClone(job);
     delete legacy.if;
+    // Both twins record the bundle hash; only the twin also needs the OIDC token,
+    // which `asSecretJob` drops with the block.
+    delete legacy.permissions;
+    if (file === workers) {
+      assert.equal(job.permissions.deployments, 'write', `${id} records the bundle hash`);
+      assert.equal(twin.permissions.deployments, 'write', `${id}-sts records the bundle hash`);
+    }
     assert.deepEqual(asSecretJob(twin), legacy, `${id}-sts must stay in step with ${id}`);
     // The same condition, with the switch flipped and the ordered predecessor's twin.
     assert.match(job.if, / && \s*vars\.DEPLOY_TOKEN_SOURCE != 'sts'$/, `${id} condition`);
@@ -2196,5 +2209,314 @@ test('every zone route a production Worker deploys is in ci-deploy-cloud zones a
     assert.ok(grant.intendedRoutes.includes(pattern), `${pattern} is an intended route`);
     assert.ok(ROUTE_ZONE_IDS[zone], `${zone} (${pattern}) has a known zone id`);
     assert.ok(grant.zones.includes(ROUTE_ZONE_IDS[zone]), `${zone} (${pattern}) is a policy zone`);
+  }
+});
+
+const WORKER_DEPLOY_JOBS = [
+  'deploy-manual',
+  'deploy-changed',
+  'deploy-session-ingest',
+  'deploy-cloud-agent-after-session-ingest',
+  'deploy-uts',
+  'deploy-uts-feed-after-uts',
+].flatMap(id => [id, `${id}-sts`]);
+
+test('every Worker deploy path gates its upload on the built bundle hash', () => {
+  // The matrix selects candidates by source change; most of them would upload a
+  // byte-identical bundle and restart the Worker's containers for nothing. The
+  // gate compares the hash of what this job would upload with the hash recorded
+  // for the live version (scripts/deploy-bundle.mjs), and the upload runs unless
+  // the gate printed an explicit `deploy=false`, so a crash in the gate can only
+  // add an upload.
+  for (const id of WORKER_DEPLOY_JOBS) {
+    const job = workers.jobs[id];
+    const steps = job.steps;
+    const at = predicate => steps.findIndex(predicate);
+    const gateIndex = at(step => step.id === 'bundle');
+    assert.ok(gateIndex >= 0, `${id} gates its upload`);
+    const gate = steps[gateIndex];
+    assert.equal(gate['continue-on-error'], true, `${id} never fails on the gate`);
+    assert.equal(gate.if, undefined, `${id} computes the hash unconditionally`);
+    assert.match(gate.run, /node scripts\/deploy-bundle\.mjs decide/, id);
+    assert.match(gate.run, /--worker "/, id);
+    assert.match(gate.run, /--environment "\$DEPLOY_ENVIRONMENT"/, id);
+    assert.match(gate.run, /--args "\$WRANGLER_DEPLOY_ARGS"/, id);
+    assert.match(gate.run, /--sha "\$SOURCE_SHA"/, id);
+    assert.equal(gate.env.DEPLOY_ENVIRONMENT, '${{ inputs.target_environment }}', id);
+    assert.equal(gate.env.SOURCE_SHA, '${{ inputs.source_sha || github.sha }}', id);
+    assert.equal(gate.env.GH_TOKEN, '${{ github.token }}', `${id} reads the record`);
+    assert.ok(
+      gate.env.WRANGLER_DEPLOY_ARGS.includes('inputs.target_environment'),
+      `${id} hashes the environment's config`
+    );
+    // The bundle it hashes is the installed one: the gate follows the install.
+    const install = at(step => (step.run ?? '').includes('pnpm install'));
+    assert.ok(install >= 0 && install < gateIndex, `${id} hashes after installing`);
+    // A manual dispatch always deploys; only the automatic paths may skip.
+    if (id.startsWith('deploy-manual')) {
+      assert.match(gate.run, /--manual true/, `${id} always deploys a requested Worker`);
+    } else {
+      assert.doesNotMatch(gate.run, /--manual/, id);
+    }
+
+    const isUpload = step =>
+      step.uses?.startsWith('cloudflare/wrangler-action@') || step.run === 'pnpm run deploy';
+    const uploads = steps.map((step, index) => [step, index]).filter(([step]) => isUpload(step));
+    assert.ok(uploads.length > 0, `${id} uploads`);
+    for (const [step, index] of uploads) {
+      assert.ok(index > gateIndex, `${id}: ${step.name} runs after the gate`);
+      // A retry follows its own failed attempt, so it carries no second gate;
+      // its first attempt is checked below.
+      if (/^steps\.[\w-]+\.outcome == 'failure'$/.test(String(step.if))) continue;
+      assert.ok(
+        String(step.if).startsWith("steps.bundle.outputs.deploy != 'false'"),
+        `${id}: ${step.name} runs unless the gate proved the bundle is live`
+      );
+      // Fail open: an absent output (a crashed gate) is not a skip.
+      assert.doesNotMatch(String(step.if), /steps\.bundle\.outputs\.deploy == 'true'/, id);
+    }
+    // Every retry belongs to a gated first attempt.
+    for (const step of uploads.map(([step]) => step)) {
+      const dependency = /^steps\.([\w-]+)\.outcome == 'failure'$/.exec(String(step.if));
+      if (!dependency) continue;
+      const first = steps.find(candidate => candidate.id === dependency[1]);
+      assert.ok(first, `${id}: ${step.name} retries a known step`);
+      assert.ok(
+        String(first.if).startsWith("steps.bundle.outputs.deploy != 'false'"),
+        `${id}: the retried ${first.name} is gated`
+      );
+    }
+
+    const recordIndex = at(step => step.name === 'Record the deployed bundle hash');
+    assert.ok(recordIndex > 0, `${id} records the hash it deployed`);
+    const record = steps[recordIndex];
+    assert.ok(recordIndex > Math.max(...uploads.map(([, index]) => index)), `${id}: after the upload`);
+    assert.equal(record.if, "steps.bundle.outputs.deploy != 'false'", `${id} records on every deploy`);
+    assert.match(record.run, /node scripts\/deploy-bundle\.mjs record/, id);
+    assert.match(record.run, /--hash "\$\{\{ steps\.bundle\.outputs\.hash \}\}"/, id);
+    assert.equal(record.env.GH_TOKEN, '${{ github.token }}', id);
+
+    if (id.endsWith('-sts')) {
+      // A skip mints no deploy token: the gate runs before the mint.
+      const mint = at(step => step.id === 'sts');
+      assert.ok(mint >= 0 && gateIndex < mint, `${id} hashes before minting a deploy token`);
+    }
+  }
+  // Detection deploys nothing, so it never hashes a bundle.
+  assert.equal(
+    workers.jobs['detect-changes'].steps.some(step => step.id === 'bundle'),
+    false
+  );
+});
+
+test('a Vercel app stages only when its own build inputs changed', () => {
+  assert.equal(
+    gate.on.workflow_call.outputs.deploy_app.value,
+    '${{ jobs.check.outputs.deploy_app }}'
+  );
+  assert.equal(
+    gate.on.workflow_call.outputs.deploy_ai_gateway.value,
+    '${{ jobs.check.outputs.deploy_ai_gateway }}'
+  );
+  assert.equal(gate.jobs.check.outputs.deploy_app, '${{ steps.vercel.outputs.app }}');
+  assert.equal(gate.jobs.check.outputs.deploy_ai_gateway, '${{ steps.vercel.outputs.ai_gateway }}');
+
+  const step = gate.jobs.check.steps.find(candidate => candidate.id === 'vercel');
+  assert.equal(step.if, "steps.changes.outputs.should_deploy == 'true'");
+  // One detector answers for both pipelines: the selection CI already trusts.
+  assert.match(step.run, /node scripts\/affected-workspaces\.mjs "\$BASE_SHA"/);
+  assert.match(step.run, /\.base_valid/);
+  assert.match(step.run, /\.full/);
+  assert.match(step.run, /grep -Fxq apps\/web/);
+  assert.match(step.run, /grep -Fxq apps\/ai-gateway/);
+  // Fail open: both apps stage unless the detector names neither.
+  assert.match(step.run, /^\s*app=true$/m);
+  assert.match(step.run, /^\s*ai_gateway=true$/m);
+  // The detector parses a dependency input with the root dependencies.
+  const install = gate.jobs.check.steps.find(
+    candidate => candidate.name === 'Install root dependencies'
+  );
+  assert.equal(
+    install.run,
+    'pnpm --filter kilocode-monorepo install --frozen-lockfile --ignore-scripts'
+  );
+  assert.ok(
+    gate.jobs.check.steps.indexOf(install) < gate.jobs.check.steps.indexOf(step),
+    'the detector runs after its install'
+  );
+
+  for (const [deployment, legs] of [
+    [production, [['stage-app', 'deploy_app'], ['stage-ai-gateway', 'deploy_ai_gateway']]],
+    [staging, [['deploy-app', 'deploy_app'], ['deploy-ai-gateway', 'deploy_ai_gateway']]],
+  ]) {
+    for (const [id, output] of legs) {
+      const job = deployment.jobs[id];
+      assert.equal(job.needs, 'check-changes');
+      assert.ok(job.if.includes(`${output} == 'true'`), `${id} gates on ${output}`);
+      assert.ok(job.if.includes("should_deploy == 'true'"), `${id} still gates on the release`);
+      const condition = job.if.replace(/needs\.([\w-]+)\./g, 'needs["$1"].');
+      const evaluate = (shouldDeploy, app) =>
+        runInNewContext(condition, {
+          github: { repository: 'Kilo-Org/cloud' },
+          needs: { 'check-changes': { outputs: { should_deploy: shouldDeploy, [output]: app } } },
+        });
+      assert.equal(evaluate('true', 'true'), true, id);
+      assert.equal(evaluate('true', 'false'), false, `${id} skips an unchanged app`);
+      assert.equal(evaluate('false', 'true'), false, id);
+      assert.equal(evaluate('true', ''), false, `${id}: an absent output skips nothing else`);
+    }
+    // The gateway promotion needs its own stage: a skipped stage skips it.
+    if (deployment === production) {
+      assert.ok(
+        production.jobs['promote-ai-gateway'].if.includes(
+          "needs.stage-ai-gateway.result == 'success'"
+        )
+      );
+    }
+  }
+});
+
+test('a skipped Vercel leg still records the release and a failed one does not', () => {
+  const run = (job, results, cancelled = false) => {
+    const condition = job.if
+      .replace(/^\$\{\{|\}\}$/g, '')
+      .replace(/needs\.([\w-]+)\./g, 'needs["$1"].');
+    const expression = /\b(always|cancelled|failure|success)\(/.test(condition)
+      ? condition
+      : `success() && (${condition})`;
+    const needs = Object.fromEntries(
+      job.needs.map(id => [
+        id,
+        {
+          result: results[id] ?? 'success',
+          outputs: { should_deploy: results.should_deploy ?? 'true' },
+        },
+      ])
+    );
+    return runInNewContext(expression, {
+      needs,
+      github: { repository: 'Kilo-Org/cloud' },
+      cancelled: () => cancelled,
+      success: () => Object.values(needs).every(dependency => dependency.result === 'success'),
+    });
+  };
+
+  const productionRecord = run(production.jobs['record-deployment'], {});
+  assert.equal(productionRecord, true, 'a fully deployed release records');
+  for (const skipped of [
+    { 'stage-app': 'skipped', 'promote-app': 'skipped' },
+    { 'stage-ai-gateway': 'skipped', 'promote-ai-gateway': 'skipped' },
+    {
+      'stage-app': 'skipped',
+      'promote-app': 'skipped',
+      'stage-ai-gateway': 'skipped',
+      'promote-ai-gateway': 'skipped',
+    },
+  ]) {
+    assert.equal(
+      run(production.jobs['record-deployment'], skipped),
+      true,
+      `an unchanged app must not hold the release record: ${JSON.stringify(skipped)}`
+    );
+  }
+  for (const failure of [
+    { 'stage-app': 'failure' },
+    { 'promote-app': 'failure' },
+    { 'stage-ai-gateway': 'failure' },
+    { 'promote-ai-gateway': 'failure' },
+    { 'deploy-workers': 'failure' },
+    { 'db-gate': 'failure' },
+    { should_deploy: 'false' },
+  ]) {
+    assert.equal(
+      run(production.jobs['record-deployment'], failure),
+      false,
+      `a failed leg must not record the release: ${JSON.stringify(failure)}`
+    );
+  }
+  assert.equal(run(production.jobs['record-deployment'], {}, true), false, 'a cancelled run');
+  assert.equal(
+    run(staging.jobs['record-deployment'], { 'deploy-app': 'skipped' }),
+    true,
+    'staging records a release whose app did not change'
+  );
+  assert.equal(
+    run(staging.jobs['record-deployment'], { 'deploy-workers': 'failure' }),
+    false
+  );
+});
+
+test('the app decision reads the detector, and stages both apps when it cannot', () => {
+  // The step runs the selection CI already trusts; a document that names an app
+  // stages it, and anything else (an unreadable detector, a widened one, an
+  // empty document) stages both.
+  const step = gate.jobs.check.steps.find(candidate => candidate.id === 'vercel');
+  const dir = mkdtempSync(join(tmpdir(), 'vercel-inputs-'));
+  const bin = join(dir, 'bin');
+  mkdirSync(bin);
+  writeFileSync(
+    join(bin, 'git'),
+    '#!/usr/bin/env bash\necho "git $*" >> "$CALLS"\nexit 0\n',
+    { mode: 0o755 }
+  );
+  // The stub stands in for `node scripts/affected-workspaces.mjs`.
+  writeFileSync(
+    join(bin, 'node'),
+    '#!/usr/bin/env bash\necho "node $*" >> "$CALLS"\n[ -n "$AFFECTED" ] || exit 3\nprintf %s "$AFFECTED"\n',
+    { mode: 0o755 }
+  );
+  try {
+    const run = affected => {
+      const output = join(dir, 'output');
+      const calls = join(dir, 'calls');
+      writeFileSync(output, '');
+      writeFileSync(calls, '');
+      const result = spawnSync('bash', ['-e', '-c', step.run], {
+        cwd: dir,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          PATH: `${bin}:${process.env.PATH}`,
+          GITHUB_OUTPUT: output,
+          GITHUB_STEP_SUMMARY: join(dir, 'summary'),
+          BASE_SHA: 'a'.repeat(40),
+          TARGET_SHA: 'b'.repeat(40),
+          AFFECTED: affected,
+          CALLS: calls,
+        },
+      });
+      assert.equal(result.status, 0, result.stderr);
+      return {
+        outputs: Object.fromEntries(
+          readFileSync(output, 'utf8').trim().split('\n').map(line => line.split('='))
+        ),
+        calls: readFileSync(calls, 'utf8').trim().split('\n'),
+      };
+    };
+    const document = (dirs, extra = {}) =>
+      JSON.stringify({ base_valid: true, full: false, dirs, ...extra });
+
+    const both = run(document(['apps/web', 'apps/ai-gateway', 'services/sts']));
+    assert.deepEqual(both.outputs, { app: 'true', ai_gateway: 'true' });
+    assert.ok(both.calls.some(call => call.startsWith(`node scripts/affected-workspaces.mjs`)));
+    assert.ok(both.calls.some(call => call.startsWith(`git checkout --detach `)));
+
+    assert.deepEqual(run(document(['apps/web'])).outputs, { app: 'true', ai_gateway: 'false' });
+    assert.deepEqual(run(document(['services/sts', 'packages/db'])).outputs, {
+      app: 'false',
+      ai_gateway: 'false',
+    });
+    assert.deepEqual(run(document([], { full: true })).outputs, {
+      app: 'true',
+      ai_gateway: 'true',
+    });
+    assert.deepEqual(run(document(['apps/web'], { base_valid: false })).outputs, {
+      app: 'true',
+      ai_gateway: 'true',
+    });
+    // A detector that cannot read the base or crashes: stage both.
+    assert.deepEqual(run('').outputs, { app: 'true', ai_gateway: 'true' });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

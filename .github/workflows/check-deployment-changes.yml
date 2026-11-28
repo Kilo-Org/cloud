@@ -13,6 +13,10 @@ on:
         value: ${{ jobs.check.outputs.target_sha }}
       should_deploy:
         value: ${{ jobs.check.outputs.should_deploy }}
+      deploy_app:
+        value: ${{ jobs.check.outputs.deploy_app }}
+      deploy_ai_gateway:
+        value: ${{ jobs.check.outputs.deploy_ai_gateway }}
 
 permissions:
   contents: read
@@ -31,6 +35,8 @@ jobs:
       base_sha: ${{ steps.changes.outputs.base_sha }}
       target_sha: ${{ steps.changes.outputs.target_sha }}
       should_deploy: ${{ steps.changes.outputs.should_deploy }}
+      deploy_app: ${{ steps.vercel.outputs.app }}
+      deploy_ai_gateway: ${{ steps.vercel.outputs.ai_gateway }}
     steps:
       # The caller admits the trigger. The `github` context belongs to the
       # caller workflow, so the trigger is available here for the run summary.
@@ -59,6 +65,22 @@ jobs:
           # Nothing here pushes, and the repository is public: the lazy blob
           # fetches below need no token.
           persist-credentials: false
+
+      # The Vercel app decision below runs scripts/affected-workspaces.mjs, which
+      # parses a dependency input (pnpm-lock.yaml, pnpm-workspace.yaml or a patch
+      # file) with scripts/changed-dependencies.mjs. That needs the root
+      # dependencies; nothing else in this job reads them.
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'pnpm'
+
+      - name: Install root dependencies
+        run: pnpm --filter kilocode-monorepo install --frozen-lockfile --ignore-scripts
 
       - name: Check changes since last complete deployment
         id: changes
@@ -196,3 +218,44 @@ jobs:
 
           echo "Deploying candidate \`$target_sha\`." >> "$GITHUB_STEP_SUMMARY"
           echo "should_deploy=true" >> "$GITHUB_OUTPUT"
+
+      # Each Vercel caller deploys one app, and an app's build reads only its own
+      # sources, the workspaces in its install closure, and the root build inputs.
+      # scripts/affected-workspaces.mjs resolves exactly that selection for CI: a
+      # file inside a workspace, a relative reference into one, a
+      # dependency-manifest change (the lockfile's effect reaches the workspaces
+      # whose graph moved) or a root build input (package.json, .npmrc, .nvmrc,
+      # tsconfig) selects a workspace, and a diff it cannot attribute selects
+      # everything. An app the document does not select keeps its current
+      # deployment, which is what the stage below would have rebuilt.
+      #
+      # Fail open: a detector that cannot answer, or one that selected everything,
+      # stages both apps. Only a document that names neither app skips a stage, and
+      # a stage is the only way a Vercel project changes.
+      - name: Decide which Vercel apps to rebuild
+        id: vercel
+        if: steps.changes.outputs.should_deploy == 'true'
+        env:
+          BASE_SHA: ${{ steps.changes.outputs.base_sha }}
+          TARGET_SHA: ${{ steps.changes.outputs.target_sha }}
+        run: |
+          set -uo pipefail
+          app=true
+          ai_gateway=true
+          decided=fallback
+          # The detector reads manifests and sources from the worktree, so check
+          # out the candidate whose diff it attributes.
+          if git checkout --detach "$TARGET_SHA" >/dev/null 2>&1 \
+            && affected=$(node scripts/affected-workspaces.mjs "$BASE_SHA") \
+            && [ "$(jq -r '.base_valid' <<< "$affected")" = true ] \
+            && [ "$(jq -r '.full' <<< "$affected")" = false ]; then
+            selected=$(jq -r '.dirs[]' <<< "$affected")
+            grep -Fxq apps/web <<< "$selected" || app=false
+            grep -Fxq apps/ai-gateway <<< "$selected" || ai_gateway=false
+            decided=detector
+          else
+            echo "::warning::The workspace detector could not attribute this diff; staging both apps"
+          fi
+          echo "app=$app" >> "$GITHUB_OUTPUT"
+          echo "ai_gateway=$ai_gateway" >> "$GITHUB_OUTPUT"
+          echo "Vercel inputs decided by \`$decided\`: kilocode-app=$app, kilocode-ai-gateway=$ai_gateway" >> "$GITHUB_STEP_SUMMARY"

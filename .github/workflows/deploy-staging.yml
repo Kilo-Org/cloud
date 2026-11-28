@@ -94,10 +94,17 @@ jobs:
   # exists only while a migration outlasts the deploy, bounded by the gate's
   # timeout. A failed migration still fails db-gate, which stops the Worker
   # deploy and the release record below.
+  # Each app deploys only when its own build inputs changed (the `deploy_app` /
+  # `deploy_ai_gateway` outputs of check-deployment-changes.yml), so a merge that
+  # touches neither app leaves the staging deployment in place. record-deployment
+  # below still records the SHA.
   deploy-app:
     needs: check-changes
     # Guard: privileged workflow — only the canonical repo may run it.
-    if: github.repository == 'Kilo-Org/cloud' && needs.check-changes.outputs.should_deploy == 'true'
+    if: >-
+      github.repository == 'Kilo-Org/cloud' &&
+      needs.check-changes.outputs.should_deploy == 'true' &&
+      needs.check-changes.outputs.deploy_app == 'true'
     uses: ./.github/workflows/stage-vercel-deployment.yml
     with:
       target_environment: staging
@@ -109,7 +116,10 @@ jobs:
   deploy-ai-gateway:
     needs: check-changes
     # Guard: privileged workflow — only the canonical repo may run it.
-    if: github.repository == 'Kilo-Org/cloud' && needs.check-changes.outputs.should_deploy == 'true'
+    if: >-
+      github.repository == 'Kilo-Org/cloud' &&
+      needs.check-changes.outputs.should_deploy == 'true' &&
+      needs.check-changes.outputs.deploy_ai_gateway == 'true'
     uses: ./.github/workflows/stage-vercel-deployment.yml
     with:
       target_environment: staging
@@ -147,11 +157,13 @@ jobs:
     if: github.repository == 'Kilo-Org/cloud' && needs.check-changes.outputs.should_deploy == 'true'
     # The ceiling of the called jobs: only its `-sts` deploy jobs request id-token, and their
     # tokens name deploy-workers.yml, so they match the ci-deploy-cloud-staging policy and never
-    # this workflow's trigger-only ci-db-migrate-staging.
+    # this workflow's trigger-only ci-db-migrate-staging. `deployments: write` is the record of
+    # each Worker's deployed bundle hash (scripts/deploy-bundle.mjs).
     permissions:
       contents: read
       actions: read
       id-token: write
+      deployments: write
     uses: ./.github/workflows/deploy-workers.yml
     with:
       target_environment: staging
@@ -169,9 +181,9 @@ jobs:
         !cancelled() &&
         needs.check-changes.outputs.should_deploy == 'true' &&
         needs.db-gate.result == 'success' &&
-        needs.deploy-app.result == 'success' &&
-        needs.deploy-ai-gateway.result == 'success' &&
-        needs.deploy-workers.result == 'success'
+        needs.deploy-workers.result == 'success' &&
+        (needs.deploy-app.result == 'success' || needs.deploy-app.result == 'skipped') &&
+        (needs.deploy-ai-gateway.result == 'success' || needs.deploy-ai-gateway.result == 'skipped')
       }}
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 5

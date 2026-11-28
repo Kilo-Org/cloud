@@ -93,6 +93,13 @@ jobs:
     timeout-minutes: ${{ inputs.worker == 'services/cloud-agent-next' && 75 || inputs.worker == 'services/auto-routing-benchmark' && inputs.target_environment == 'production' && 60 || 25 }}
     name: Deploy ${{ inputs.worker }}
     environment: ${{ inputs.target_environment }}
+    # The bundle gate reads the recorded hash and the record step writes it
+    # (scripts/deploy-bundle.mjs); the upload itself needs only the Worker
+    # credentials the step's own token provides.
+    permissions:
+      contents: read
+      actions: read
+      deployments: write
     steps:
       - name: Checkout code
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
@@ -171,8 +178,30 @@ jobs:
             pnpm exec tsx scripts/prepare-runtime-deploy.ts "$TARGET_ENVIRONMENT" "$SOURCE_SHA"
           fi
 
+      # The deployed version is a function of the uploaded script and the config
+      # beside it, so a Worker whose bundle and bindings are byte-identical to the
+      # live version buys nothing from an upload: it would create a new version
+      # and restart the Worker's containers (scripts/deploy-bundle.mjs). The step
+      # never fails the job, and the upload below runs unless it printed an
+      # explicit `deploy=false`, so an error here can only add an upload.
+      - name: Compare the built bundle with the live version
+        id: bundle
+        continue-on-error: true
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
+          SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
+          GH_TOKEN: ${{ github.token }}
+          WRANGLER_DEPLOY_ARGS: ${{ format('{0}{1}', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment)), inputs.worker == 'services/cloud-agent-next' && ' dist/worker/index.js --no-bundle --upload-source-maps' || '') }}
+        run: |
+          node scripts/deploy-bundle.mjs decide \
+            --worker "${{ inputs.worker }}" \
+            --environment "$DEPLOY_ENVIRONMENT" \
+            --args "$WRANGLER_DEPLOY_ARGS" \
+            --sha "$SOURCE_SHA" \
+            --manual true
+
       - name: Drain and deploy benchmark
-        if: inputs.worker == 'services/auto-routing-benchmark' && inputs.target_environment == 'production'
+        if: steps.bundle.outputs.deploy != 'false' && (inputs.worker == 'services/auto-routing-benchmark' && inputs.target_environment == 'production')
         working-directory: ${{ inputs.worker }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -210,7 +239,7 @@ jobs:
 
       - name: Deploy to Cloudflare Workers
         id: deploy
-        if: inputs.worker != 'services/auto-routing-benchmark' || inputs.target_environment != 'production'
+        if: steps.bundle.outputs.deploy != 'false' && (inputs.worker != 'services/auto-routing-benchmark' || inputs.target_environment != 'production')
         # One bounded retry for Cloudflare's flaky upload validation; the matrix
         # job below carries the evidence. A real failure fails both attempts.
         continue-on-error: true
@@ -248,6 +277,21 @@ jobs:
 
   # The detection-only call: a deploy call passes `worker_matrix`, so this job
   # skips there and no caller runs the diff twice.
+      # Record the hash of what this deploy uploaded, so the next merge compares
+      # against it. Only a successful upload reaches this step: a failed attempt
+      # retries above and fails the job before this one runs.
+      - name: Record the deployed bundle hash
+        if: steps.bundle.outputs.deploy != 'false'
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/deploy-bundle.mjs record \
+            --worker "${{ inputs.worker }}" \
+            --environment "$DEPLOY_ENVIRONMENT" \
+            --hash "${{ steps.bundle.outputs.hash }}" \
+            --sha "${{ inputs.source_sha || github.sha }}"
+
   detect-changes:
     # Manual dispatch has no `base_sha` (it is a `workflow_call` input only), so
     # change detection is reachable only through `workflow_call`.
@@ -444,6 +488,13 @@ jobs:
       matrix:
         worker: ${{ fromJson(inputs.worker_matrix) }}
     name: Deploy ${{ matrix.worker }}
+    # The bundle gate reads the recorded hash and the record step writes it
+    # (scripts/deploy-bundle.mjs); the upload itself needs only the Worker
+    # credentials the step's own token provides.
+    permissions:
+      contents: read
+      actions: read
+      deployments: write
     steps:
       - name: Checkout code
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
@@ -506,8 +557,29 @@ jobs:
             pnpm exec tsx scripts/prepare-runtime-deploy.ts "$TARGET_ENVIRONMENT" "$SOURCE_SHA"
           fi
 
+      # The deployed version is a function of the uploaded script and the config
+      # beside it, so a Worker whose bundle and bindings are byte-identical to the
+      # live version buys nothing from an upload: it would create a new version
+      # and restart the Worker's containers (scripts/deploy-bundle.mjs). The step
+      # never fails the job, and the upload below runs unless it printed an
+      # explicit `deploy=false`, so an error here can only add an upload.
+      - name: Compare the built bundle with the live version
+        id: bundle
+        continue-on-error: true
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
+          SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
+          GH_TOKEN: ${{ github.token }}
+          WRANGLER_DEPLOY_ARGS: ${{ format('{0}{1}', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment)), matrix.worker == 'services/cloud-agent-next' && ' dist/worker/index.js --no-bundle --upload-source-maps' || '') }}
+        run: |
+          node scripts/deploy-bundle.mjs decide \
+            --worker "${{ matrix.worker }}" \
+            --environment "$DEPLOY_ENVIRONMENT" \
+            --args "$WRANGLER_DEPLOY_ARGS" \
+            --sha "$SOURCE_SHA"
+
       - name: Drain and deploy benchmark
-        if: matrix.worker == 'services/auto-routing-benchmark' && inputs.target_environment == 'production'
+        if: steps.bundle.outputs.deploy != 'false' && (matrix.worker == 'services/auto-routing-benchmark' && inputs.target_environment == 'production')
         working-directory: ${{ matrix.worker }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -545,7 +617,7 @@ jobs:
 
       - name: Deploy to Cloudflare Workers
         id: deploy
-        if: matrix.worker != 'services/auto-routing-benchmark' || inputs.target_environment != 'production'
+        if: steps.bundle.outputs.deploy != 'false' && (matrix.worker != 'services/auto-routing-benchmark' || inputs.target_environment != 'production')
         # Cloudflare's upload validation is flaky for a script that sits close to
         # its startup budget: a byte-identical cloud-agent-next bundle reported
         # widely different startup times, and a rejection with "Script startup
@@ -585,6 +657,21 @@ jobs:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
         run: pnpm run sentry:sourcemaps
 
+      # Record the hash of what this deploy uploaded, so the next merge compares
+      # against it. Only a successful upload reaches this step: a failed attempt
+      # retries above and fails the job before this one runs.
+      - name: Record the deployed bundle hash
+        if: steps.bundle.outputs.deploy != 'false'
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/deploy-bundle.mjs record \
+            --worker "${{ matrix.worker }}" \
+            --environment "$DEPLOY_ENVIRONMENT" \
+            --hash "${{ steps.bundle.outputs.hash }}" \
+            --sha "${{ inputs.source_sha || github.sha }}"
+
   deploy-session-ingest:
     # Guard: this reusable workflow can be invoked from a fork, and the job
     # deploys to the target environment with inherited repo secrets. Only the
@@ -595,6 +682,13 @@ jobs:
     timeout-minutes: 25
     environment: ${{ inputs.target_environment }}
     name: Deploy session-ingest before cloud-agent-next
+    # The bundle gate reads the recorded hash and the record step writes it
+    # (scripts/deploy-bundle.mjs); the upload itself needs only the Worker
+    # credentials the step's own token provides.
+    permissions:
+      contents: read
+      actions: read
+      deployments: write
     steps:
       - name: Checkout code
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
@@ -628,8 +722,30 @@ jobs:
           done
           exit 1
 
+      # The deployed version is a function of the uploaded script and the config
+      # beside it, so a Worker whose bundle and bindings are byte-identical to the
+      # live version buys nothing from an upload: it would create a new version
+      # and restart the Worker's containers (scripts/deploy-bundle.mjs). The step
+      # never fails the job, and the upload below runs unless it printed an
+      # explicit `deploy=false`, so an error here can only add an upload.
+      - name: Compare the built bundle with the live version
+        id: bundle
+        continue-on-error: true
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
+          SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
+          GH_TOKEN: ${{ github.token }}
+          WRANGLER_DEPLOY_ARGS: ${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }}
+        run: |
+          node scripts/deploy-bundle.mjs decide \
+            --worker "services/session-ingest" \
+            --environment "$DEPLOY_ENVIRONMENT" \
+            --args "$WRANGLER_DEPLOY_ARGS" \
+            --sha "$SOURCE_SHA"
+
       - name: Deploy to Cloudflare Workers
         id: deploy
+        if: steps.bundle.outputs.deploy != 'false'
         continue-on-error: true
         uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
         with:
@@ -649,6 +765,21 @@ jobs:
             if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ]; then pnpm run predeploy; fi
           command: ${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }}
 
+      # Record the hash of what this deploy uploaded, so the next merge compares
+      # against it. Only a successful upload reaches this step: a failed attempt
+      # retries above and fails the job before this one runs.
+      - name: Record the deployed bundle hash
+        if: steps.bundle.outputs.deploy != 'false'
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/deploy-bundle.mjs record \
+            --worker "services/session-ingest" \
+            --environment "$DEPLOY_ENVIRONMENT" \
+            --hash "${{ steps.bundle.outputs.hash }}" \
+            --sha "${{ inputs.source_sha || github.sha }}"
+
   deploy-cloud-agent-after-session-ingest:
     needs: deploy-session-ingest
     # GitHub skips a dependent job when a needed job fails: cloud-agent-next never
@@ -662,6 +793,13 @@ jobs:
     timeout-minutes: 75
     environment: ${{ inputs.target_environment }}
     name: Deploy cloud-agent-next after session-ingest
+    # The bundle gate reads the recorded hash and the record step writes it
+    # (scripts/deploy-bundle.mjs); the upload itself needs only the Worker
+    # credentials the step's own token provides.
+    permissions:
+      contents: read
+      actions: read
+      deployments: write
     steps:
       - name: Checkout code
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
@@ -720,8 +858,30 @@ jobs:
             pnpm exec tsx scripts/prepare-runtime-deploy.ts "$TARGET_ENVIRONMENT" "$SOURCE_SHA"
           fi
 
+      # The deployed version is a function of the uploaded script and the config
+      # beside it, so a Worker whose bundle and bindings are byte-identical to the
+      # live version buys nothing from an upload: it would create a new version
+      # and restart the Worker's containers (scripts/deploy-bundle.mjs). The step
+      # never fails the job, and the upload below runs unless it printed an
+      # explicit `deploy=false`, so an error here can only add an upload.
+      - name: Compare the built bundle with the live version
+        id: bundle
+        continue-on-error: true
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
+          SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
+          GH_TOKEN: ${{ github.token }}
+          WRANGLER_DEPLOY_ARGS: ${{ format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) }}
+        run: |
+          node scripts/deploy-bundle.mjs decide \
+            --worker "services/cloud-agent-next" \
+            --environment "$DEPLOY_ENVIRONMENT" \
+            --args "$WRANGLER_DEPLOY_ARGS" \
+            --sha "$SOURCE_SHA"
+
       - name: Deploy cloud-agent-next
         id: deploy-cloud-agent
+        if: steps.bundle.outputs.deploy != 'false'
         continue-on-error: true
         uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
         env:
@@ -753,6 +913,21 @@ jobs:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
         run: pnpm run sentry:sourcemaps
 
+      # Record the hash of what this deploy uploaded, so the next merge compares
+      # against it. Only a successful upload reaches this step: a failed attempt
+      # retries above and fails the job before this one runs.
+      - name: Record the deployed bundle hash
+        if: steps.bundle.outputs.deploy != 'false'
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/deploy-bundle.mjs record \
+            --worker "services/cloud-agent-next" \
+            --environment "$DEPLOY_ENVIRONMENT" \
+            --hash "${{ steps.bundle.outputs.hash }}" \
+            --sha "${{ inputs.source_sha || github.sha }}"
+
   deploy-uts:
     # Guard: this reusable workflow can be invoked from a fork, and the job
     # deploys to the target environment with inherited repo secrets. Only the
@@ -763,6 +938,13 @@ jobs:
     timeout-minutes: 25
     environment: ${{ inputs.target_environment }}
     name: Deploy uts before uts-feed
+    # The bundle gate reads the recorded hash and the record step writes it
+    # (scripts/deploy-bundle.mjs); the upload itself needs only the Worker
+    # credentials the step's own token provides.
+    permissions:
+      contents: read
+      actions: read
+      deployments: write
     steps:
       - name: Checkout code
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
@@ -796,8 +978,30 @@ jobs:
           done
           exit 1
 
+      # The deployed version is a function of the uploaded script and the config
+      # beside it, so a Worker whose bundle and bindings are byte-identical to the
+      # live version buys nothing from an upload: it would create a new version
+      # and restart the Worker's containers (scripts/deploy-bundle.mjs). The step
+      # never fails the job, and the upload below runs unless it printed an
+      # explicit `deploy=false`, so an error here can only add an upload.
+      - name: Compare the built bundle with the live version
+        id: bundle
+        continue-on-error: true
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
+          SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
+          GH_TOKEN: ${{ github.token }}
+          WRANGLER_DEPLOY_ARGS: ${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }}
+        run: |
+          node scripts/deploy-bundle.mjs decide \
+            --worker "services/uts" \
+            --environment "$DEPLOY_ENVIRONMENT" \
+            --args "$WRANGLER_DEPLOY_ARGS" \
+            --sha "$SOURCE_SHA"
+
       - name: Deploy uts
         id: deploy
+        if: steps.bundle.outputs.deploy != 'false'
         continue-on-error: true
         uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
         with:
@@ -817,6 +1021,21 @@ jobs:
             if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ]; then pnpm run predeploy; fi
           command: ${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }}
 
+      # Record the hash of what this deploy uploaded, so the next merge compares
+      # against it. Only a successful upload reaches this step: a failed attempt
+      # retries above and fails the job before this one runs.
+      - name: Record the deployed bundle hash
+        if: steps.bundle.outputs.deploy != 'false'
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/deploy-bundle.mjs record \
+            --worker "services/uts" \
+            --environment "$DEPLOY_ENVIRONMENT" \
+            --hash "${{ steps.bundle.outputs.hash }}" \
+            --sha "${{ inputs.source_sha || github.sha }}"
+
   deploy-uts-feed-after-uts:
     needs: deploy-uts
     # GitHub skips a dependent job when a needed job fails: uts-feed never
@@ -830,6 +1049,13 @@ jobs:
     timeout-minutes: 25
     environment: ${{ inputs.target_environment }}
     name: Deploy uts-feed after uts
+    # The bundle gate reads the recorded hash and the record step writes it
+    # (scripts/deploy-bundle.mjs); the upload itself needs only the Worker
+    # credentials the step's own token provides.
+    permissions:
+      contents: read
+      actions: read
+      deployments: write
     steps:
       - name: Checkout code
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
@@ -863,8 +1089,30 @@ jobs:
           done
           exit 1
 
+      # The deployed version is a function of the uploaded script and the config
+      # beside it, so a Worker whose bundle and bindings are byte-identical to the
+      # live version buys nothing from an upload: it would create a new version
+      # and restart the Worker's containers (scripts/deploy-bundle.mjs). The step
+      # never fails the job, and the upload below runs unless it printed an
+      # explicit `deploy=false`, so an error here can only add an upload.
+      - name: Compare the built bundle with the live version
+        id: bundle
+        continue-on-error: true
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
+          SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
+          GH_TOKEN: ${{ github.token }}
+          WRANGLER_DEPLOY_ARGS: ${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }}
+        run: |
+          node scripts/deploy-bundle.mjs decide \
+            --worker "services/uts-feed" \
+            --environment "$DEPLOY_ENVIRONMENT" \
+            --args "$WRANGLER_DEPLOY_ARGS" \
+            --sha "$SOURCE_SHA"
+
       - name: Deploy uts-feed
         id: deploy
+        if: steps.bundle.outputs.deploy != 'false'
         continue-on-error: true
         uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
         with:
@@ -888,6 +1136,21 @@ jobs:
   # token from STS over GitHub OIDC (policy ci-deploy-cloud or ci-deploy-cloud-staging, which count
   # their limits per run), deploys Secrets Store bindings as inherited ones, takes temporary R2
   # credentials from the token for the Cloud Agent runtime, and revokes the token at the end.
+      # Record the hash of what this deploy uploaded, so the next merge compares
+      # against it. Only a successful upload reaches this step: a failed attempt
+      # retries above and fails the job before this one runs.
+      - name: Record the deployed bundle hash
+        if: steps.bundle.outputs.deploy != 'false'
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/deploy-bundle.mjs record \
+            --worker "services/uts-feed" \
+            --environment "$DEPLOY_ENVIRONMENT" \
+            --hash "${{ steps.bundle.outputs.hash }}" \
+            --sha "${{ inputs.source_sha || github.sha }}"
+
   deploy-manual-sts:
     # Guard: this workflow_dispatch is reachable from a fork, and it deploys
     # Cloudflare Workers with an STS deploy token. Only the canonical repo may run
@@ -902,6 +1165,8 @@ jobs:
       contents: read
       actions: read
       id-token: write
+      # Record the bundle hash this job deployed, and let the gate read the previous one.
+      deployments: write
     steps:
       # Exactly `sts`: job conditions compare without case, so `STS` passes them and stops here.
       - name: Check DEPLOY_TOKEN_SOURCE
@@ -1022,6 +1287,28 @@ jobs:
           TOKEN_ID: ${{ steps.sts_runtime.outputs.token_id }}
         run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"
 
+      # The deployed version is a function of the uploaded script and the config
+      # beside it, so a Worker whose bundle and bindings are byte-identical to the
+      # live version buys nothing from an upload: it would create a new version
+      # and restart the Worker's containers (scripts/deploy-bundle.mjs). The step
+      # never fails the job, and the upload below runs unless it printed an
+      # explicit `deploy=false`, so an error here can only add an upload.
+      - name: Compare the built bundle with the live version
+        id: bundle
+        continue-on-error: true
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
+          SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
+          GH_TOKEN: ${{ github.token }}
+          WRANGLER_DEPLOY_ARGS: ${{ format('{0}{1}', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment)), inputs.worker == 'services/cloud-agent-next' && ' dist/worker/index.js --no-bundle --upload-source-maps' || '') }}
+        run: |
+          node scripts/deploy-bundle.mjs decide \
+            --worker "${{ inputs.worker }}" \
+            --environment "$DEPLOY_ENVIRONMENT" \
+            --args "$WRANGLER_DEPLOY_ARGS" \
+            --sha "$SOURCE_SHA" \
+            --manual true
+
       - name: Get a deploy token from STS
         id: sts
         env:
@@ -1041,7 +1328,7 @@ jobs:
           node "$GITHUB_WORKSPACE/scripts/ci/inherit-secret-bindings.mjs" "$config" "$TARGET_ENVIRONMENT"
 
       - name: Drain and deploy benchmark
-        if: inputs.worker == 'services/auto-routing-benchmark' && inputs.target_environment == 'production'
+        if: steps.bundle.outputs.deploy != 'false' && (inputs.worker == 'services/auto-routing-benchmark' && inputs.target_environment == 'production')
         working-directory: ${{ inputs.worker }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
@@ -1079,7 +1366,7 @@ jobs:
 
       - name: Deploy to Cloudflare Workers
         id: deploy
-        if: inputs.worker != 'services/auto-routing-benchmark' || inputs.target_environment != 'production'
+        if: steps.bundle.outputs.deploy != 'false' && (inputs.worker != 'services/auto-routing-benchmark' || inputs.target_environment != 'production')
         # One bounded retry for Cloudflare's flaky upload validation; the matrix
         # job below carries the evidence. A real failure fails both attempts.
         continue-on-error: true
@@ -1117,6 +1404,18 @@ jobs:
 
       # Also after a failed or cancelled deploy, with a fresh OIDC token. A token that is not
       # revoked stays valid until STS deletes it at its expiry.
+      - name: Record the deployed bundle hash
+        if: steps.bundle.outputs.deploy != 'false'
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/deploy-bundle.mjs record \
+            --worker "${{ inputs.worker }}" \
+            --environment "$DEPLOY_ENVIRONMENT" \
+            --hash "${{ steps.bundle.outputs.hash }}" \
+            --sha "${{ inputs.source_sha || github.sha }}"
+
       - name: Revoke the deploy token
         if: always() && steps.sts.outputs.token_id != ''
         env:
@@ -1124,6 +1423,9 @@ jobs:
           TOKEN_ID: ${{ steps.sts.outputs.token_id }}
         run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"
 
+      # Record the hash of what this deploy uploaded, so the next merge compares
+      # against it. Only a successful upload reaches this step: a failed attempt
+      # retries above and fails the job before this one runs.
   deploy-changed-sts:
     if: inputs.worker_matrix != '[]' && inputs.worker_matrix != '' && github.repository == 'Kilo-Org/cloud' && vars.DEPLOY_TOKEN_SOURCE == 'sts'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
@@ -1133,6 +1435,8 @@ jobs:
       contents: read
       actions: read
       id-token: write
+      # Record the bundle hash this job deployed, and let the gate read the previous one.
+      deployments: write
     strategy:
       fail-fast: false
       matrix:
@@ -1242,6 +1546,27 @@ jobs:
           TOKEN_ID: ${{ steps.sts_runtime.outputs.token_id }}
         run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"
 
+      # The deployed version is a function of the uploaded script and the config
+      # beside it, so a Worker whose bundle and bindings are byte-identical to the
+      # live version buys nothing from an upload: it would create a new version
+      # and restart the Worker's containers (scripts/deploy-bundle.mjs). The step
+      # never fails the job, and the upload below runs unless it printed an
+      # explicit `deploy=false`, so an error here can only add an upload.
+      - name: Compare the built bundle with the live version
+        id: bundle
+        continue-on-error: true
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
+          SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
+          GH_TOKEN: ${{ github.token }}
+          WRANGLER_DEPLOY_ARGS: ${{ format('{0}{1}', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment)), matrix.worker == 'services/cloud-agent-next' && ' dist/worker/index.js --no-bundle --upload-source-maps' || '') }}
+        run: |
+          node scripts/deploy-bundle.mjs decide \
+            --worker "${{ matrix.worker }}" \
+            --environment "$DEPLOY_ENVIRONMENT" \
+            --args "$WRANGLER_DEPLOY_ARGS" \
+            --sha "$SOURCE_SHA"
+
       - name: Get a deploy token from STS
         id: sts
         env:
@@ -1261,7 +1586,7 @@ jobs:
           node "$GITHUB_WORKSPACE/scripts/ci/inherit-secret-bindings.mjs" "$config" "$TARGET_ENVIRONMENT"
 
       - name: Drain and deploy benchmark
-        if: matrix.worker == 'services/auto-routing-benchmark' && inputs.target_environment == 'production'
+        if: steps.bundle.outputs.deploy != 'false' && (matrix.worker == 'services/auto-routing-benchmark' && inputs.target_environment == 'production')
         working-directory: ${{ matrix.worker }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
@@ -1299,7 +1624,7 @@ jobs:
 
       - name: Deploy to Cloudflare Workers
         id: deploy
-        if: matrix.worker != 'services/auto-routing-benchmark' || inputs.target_environment != 'production'
+        if: steps.bundle.outputs.deploy != 'false' && (matrix.worker != 'services/auto-routing-benchmark' || inputs.target_environment != 'production')
         # Cloudflare's upload validation is flaky for a script that sits close to
         # its startup budget: a byte-identical cloud-agent-next bundle reported
         # widely different startup times, and a rejection with "Script startup
@@ -1341,6 +1666,18 @@ jobs:
 
       # Also after a failed or cancelled deploy, with a fresh OIDC token. A token that is not
       # revoked stays valid until STS deletes it at its expiry.
+      - name: Record the deployed bundle hash
+        if: steps.bundle.outputs.deploy != 'false'
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/deploy-bundle.mjs record \
+            --worker "${{ matrix.worker }}" \
+            --environment "$DEPLOY_ENVIRONMENT" \
+            --hash "${{ steps.bundle.outputs.hash }}" \
+            --sha "${{ inputs.source_sha || github.sha }}"
+
       - name: Revoke the deploy token
         if: always() && steps.sts.outputs.token_id != ''
         env:
@@ -1348,6 +1685,9 @@ jobs:
           TOKEN_ID: ${{ steps.sts.outputs.token_id }}
         run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"
 
+      # Record the hash of what this deploy uploaded, so the next merge compares
+      # against it. Only a successful upload reaches this step: a failed attempt
+      # retries above and fails the job before this one runs.
   deploy-session-ingest-sts:
     # Guard: this reusable workflow can be invoked from a fork, and the job
     # deploys to the target environment with an STS deploy token. Only the
@@ -1361,6 +1701,8 @@ jobs:
       contents: read
       actions: read
       id-token: write
+      # Record the bundle hash this job deployed, and let the gate read the previous one.
+      deployments: write
     name: Deploy session-ingest before cloud-agent-next
     steps:
       # Exactly `sts`: job conditions compare without case, so `STS` passes them and stops here.
@@ -1407,6 +1749,27 @@ jobs:
 
       # Masks the token and hands it on only as a step output. A refusal fails the job: it never
       # falls back to the secret; rolling back means setting DEPLOY_TOKEN_SOURCE to `secret`.
+      # The deployed version is a function of the uploaded script and the config
+      # beside it, so a Worker whose bundle and bindings are byte-identical to the
+      # live version buys nothing from an upload: it would create a new version
+      # and restart the Worker's containers (scripts/deploy-bundle.mjs). The step
+      # never fails the job, and the upload below runs unless it printed an
+      # explicit `deploy=false`, so an error here can only add an upload.
+      - name: Compare the built bundle with the live version
+        id: bundle
+        continue-on-error: true
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
+          SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
+          GH_TOKEN: ${{ github.token }}
+          WRANGLER_DEPLOY_ARGS: ${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }}
+        run: |
+          node scripts/deploy-bundle.mjs decide \
+            --worker "services/session-ingest" \
+            --environment "$DEPLOY_ENVIRONMENT" \
+            --args "$WRANGLER_DEPLOY_ARGS" \
+            --sha "$SOURCE_SHA"
+
       - name: Get a deploy token from STS
         id: sts
         env:
@@ -1427,6 +1790,7 @@ jobs:
 
       - name: Deploy to Cloudflare Workers
         id: deploy
+        if: steps.bundle.outputs.deploy != 'false'
         continue-on-error: true
         uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
         with:
@@ -1448,6 +1812,18 @@ jobs:
 
       # Also after a failed or cancelled deploy, with a fresh OIDC token. A token that is not
       # revoked stays valid until STS deletes it at its expiry.
+      - name: Record the deployed bundle hash
+        if: steps.bundle.outputs.deploy != 'false'
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/deploy-bundle.mjs record \
+            --worker "services/session-ingest" \
+            --environment "$DEPLOY_ENVIRONMENT" \
+            --hash "${{ steps.bundle.outputs.hash }}" \
+            --sha "${{ inputs.source_sha || github.sha }}"
+
       - name: Revoke the deploy token
         if: always() && steps.sts.outputs.token_id != ''
         env:
@@ -1455,6 +1831,9 @@ jobs:
           TOKEN_ID: ${{ steps.sts.outputs.token_id }}
         run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"
 
+      # Record the hash of what this deploy uploaded, so the next merge compares
+      # against it. Only a successful upload reaches this step: a failed attempt
+      # retries above and fails the job before this one runs.
   deploy-cloud-agent-after-session-ingest-sts:
     needs: deploy-session-ingest-sts
     # GitHub skips a dependent job when a needed job fails: cloud-agent-next never
@@ -1471,6 +1850,8 @@ jobs:
       contents: read
       actions: read
       id-token: write
+      # Record the bundle hash this job deployed, and let the gate read the previous one.
+      deployments: write
     name: Deploy cloud-agent-next after session-ingest
     steps:
       # Exactly `sts`: job conditions compare without case, so `STS` passes them and stops here.
@@ -1570,6 +1951,27 @@ jobs:
           TOKEN_ID: ${{ steps.sts_runtime.outputs.token_id }}
         run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"
 
+      # The deployed version is a function of the uploaded script and the config
+      # beside it, so a Worker whose bundle and bindings are byte-identical to the
+      # live version buys nothing from an upload: it would create a new version
+      # and restart the Worker's containers (scripts/deploy-bundle.mjs). The step
+      # never fails the job, and the upload below runs unless it printed an
+      # explicit `deploy=false`, so an error here can only add an upload.
+      - name: Compare the built bundle with the live version
+        id: bundle
+        continue-on-error: true
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
+          SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
+          GH_TOKEN: ${{ github.token }}
+          WRANGLER_DEPLOY_ARGS: ${{ format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) }}
+        run: |
+          node scripts/deploy-bundle.mjs decide \
+            --worker "services/cloud-agent-next" \
+            --environment "$DEPLOY_ENVIRONMENT" \
+            --args "$WRANGLER_DEPLOY_ARGS" \
+            --sha "$SOURCE_SHA"
+
       - name: Get a deploy token from STS
         id: sts
         env:
@@ -1590,6 +1992,7 @@ jobs:
 
       - name: Deploy cloud-agent-next
         id: deploy-cloud-agent
+        if: steps.bundle.outputs.deploy != 'false'
         continue-on-error: true
         uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
         env:
@@ -1623,6 +2026,18 @@ jobs:
 
       # Also after a failed or cancelled deploy, with a fresh OIDC token. A token that is not
       # revoked stays valid until STS deletes it at its expiry.
+      - name: Record the deployed bundle hash
+        if: steps.bundle.outputs.deploy != 'false'
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/deploy-bundle.mjs record \
+            --worker "services/cloud-agent-next" \
+            --environment "$DEPLOY_ENVIRONMENT" \
+            --hash "${{ steps.bundle.outputs.hash }}" \
+            --sha "${{ inputs.source_sha || github.sha }}"
+
       - name: Revoke the deploy token
         if: always() && steps.sts.outputs.token_id != ''
         env:
@@ -1630,6 +2045,9 @@ jobs:
           TOKEN_ID: ${{ steps.sts.outputs.token_id }}
         run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"
 
+      # Record the hash of what this deploy uploaded, so the next merge compares
+      # against it. Only a successful upload reaches this step: a failed attempt
+      # retries above and fails the job before this one runs.
   deploy-uts-sts:
     # Guard: this reusable workflow can be invoked from a fork, and the job
     # deploys to the target environment with an STS deploy token. Only the
@@ -1643,6 +2061,8 @@ jobs:
       contents: read
       actions: read
       id-token: write
+      # Record the bundle hash this job deployed, and let the gate read the previous one.
+      deployments: write
     name: Deploy uts before uts-feed
     steps:
       # Exactly `sts`: job conditions compare without case, so `STS` passes them and stops here.
@@ -1689,6 +2109,27 @@ jobs:
 
       # Masks the token and hands it on only as a step output. A refusal fails the job: it never
       # falls back to the secret; rolling back means setting DEPLOY_TOKEN_SOURCE to `secret`.
+      # The deployed version is a function of the uploaded script and the config
+      # beside it, so a Worker whose bundle and bindings are byte-identical to the
+      # live version buys nothing from an upload: it would create a new version
+      # and restart the Worker's containers (scripts/deploy-bundle.mjs). The step
+      # never fails the job, and the upload below runs unless it printed an
+      # explicit `deploy=false`, so an error here can only add an upload.
+      - name: Compare the built bundle with the live version
+        id: bundle
+        continue-on-error: true
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
+          SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
+          GH_TOKEN: ${{ github.token }}
+          WRANGLER_DEPLOY_ARGS: ${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }}
+        run: |
+          node scripts/deploy-bundle.mjs decide \
+            --worker "services/uts" \
+            --environment "$DEPLOY_ENVIRONMENT" \
+            --args "$WRANGLER_DEPLOY_ARGS" \
+            --sha "$SOURCE_SHA"
+
       - name: Get a deploy token from STS
         id: sts
         env:
@@ -1709,6 +2150,7 @@ jobs:
 
       - name: Deploy uts
         id: deploy
+        if: steps.bundle.outputs.deploy != 'false'
         continue-on-error: true
         uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
         with:
@@ -1730,6 +2172,18 @@ jobs:
 
       # Also after a failed or cancelled deploy, with a fresh OIDC token. A token that is not
       # revoked stays valid until STS deletes it at its expiry.
+      - name: Record the deployed bundle hash
+        if: steps.bundle.outputs.deploy != 'false'
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/deploy-bundle.mjs record \
+            --worker "services/uts" \
+            --environment "$DEPLOY_ENVIRONMENT" \
+            --hash "${{ steps.bundle.outputs.hash }}" \
+            --sha "${{ inputs.source_sha || github.sha }}"
+
       - name: Revoke the deploy token
         if: always() && steps.sts.outputs.token_id != ''
         env:
@@ -1737,6 +2191,9 @@ jobs:
           TOKEN_ID: ${{ steps.sts.outputs.token_id }}
         run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"
 
+      # Record the hash of what this deploy uploaded, so the next merge compares
+      # against it. Only a successful upload reaches this step: a failed attempt
+      # retries above and fails the job before this one runs.
   deploy-uts-feed-after-uts-sts:
     needs: deploy-uts-sts
     # GitHub skips a dependent job when a needed job fails: uts-feed never
@@ -1753,6 +2210,8 @@ jobs:
       contents: read
       actions: read
       id-token: write
+      # Record the bundle hash this job deployed, and let the gate read the previous one.
+      deployments: write
     name: Deploy uts-feed after uts
     steps:
       # Exactly `sts`: job conditions compare without case, so `STS` passes them and stops here.
@@ -1799,6 +2258,27 @@ jobs:
 
       # Masks the token and hands it on only as a step output. A refusal fails the job: it never
       # falls back to the secret; rolling back means setting DEPLOY_TOKEN_SOURCE to `secret`.
+      # The deployed version is a function of the uploaded script and the config
+      # beside it, so a Worker whose bundle and bindings are byte-identical to the
+      # live version buys nothing from an upload: it would create a new version
+      # and restart the Worker's containers (scripts/deploy-bundle.mjs). The step
+      # never fails the job, and the upload below runs unless it printed an
+      # explicit `deploy=false`, so an error here can only add an upload.
+      - name: Compare the built bundle with the live version
+        id: bundle
+        continue-on-error: true
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
+          SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
+          GH_TOKEN: ${{ github.token }}
+          WRANGLER_DEPLOY_ARGS: ${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }}
+        run: |
+          node scripts/deploy-bundle.mjs decide \
+            --worker "services/uts-feed" \
+            --environment "$DEPLOY_ENVIRONMENT" \
+            --args "$WRANGLER_DEPLOY_ARGS" \
+            --sha "$SOURCE_SHA"
+
       - name: Get a deploy token from STS
         id: sts
         env:
@@ -1819,6 +2299,7 @@ jobs:
 
       - name: Deploy uts-feed
         id: deploy
+        if: steps.bundle.outputs.deploy != 'false'
         continue-on-error: true
         uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
         with:
@@ -1840,9 +2321,25 @@ jobs:
 
       # Also after a failed or cancelled deploy, with a fresh OIDC token. A token that is not
       # revoked stays valid until STS deletes it at its expiry.
+      - name: Record the deployed bundle hash
+        if: steps.bundle.outputs.deploy != 'false'
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/deploy-bundle.mjs record \
+            --worker "services/uts-feed" \
+            --environment "$DEPLOY_ENVIRONMENT" \
+            --hash "${{ steps.bundle.outputs.hash }}" \
+            --sha "${{ inputs.source_sha || github.sha }}"
+
       - name: Revoke the deploy token
         if: always() && steps.sts.outputs.token_id != ''
         env:
           STS_ENVIRONMENT: ${{ inputs.target_environment }}
           TOKEN_ID: ${{ steps.sts.outputs.token_id }}
         run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"
+
+      # Record the hash of what this deploy uploaded, so the next merge compares
+      # against it. Only a successful upload reaches this step: a failed attempt
+      # retries above and fails the job before this one runs.

@@ -7,7 +7,7 @@ import { handleEmailRequest } from '../../src/signin/email/routes';
 import { type SignInMethods, flowCookieName } from '../../src/signin/flows';
 import { signInPage } from '../../src/signin/pages';
 import { readSignInConfig } from '../../src/signin/providers/config';
-import { signInInput } from '../secrets-support';
+import { envSettings, signInInput } from '../secrets-support';
 import { handleProviderRequest } from '../../src/signin/providers/routes';
 import type { ProviderSignInStore } from '../../src/signin/providers/store';
 import { handleSsoRequest } from '../../src/signin/sso/routes';
@@ -519,7 +519,8 @@ describe('sign-in page', () => {
 
 describe('configuration', () => {
   it('keeps the token and metadata routes working with a bad sign-in setting', async () => {
-    const badEnv = { ...env, SIGNIN_EMAIL_HASH_KEY: 'not-a-key', SIGNIN_DEV_ENDPOINTS: '{' };
+    const badSettings = { SIGNIN_EMAIL_HASH_KEY: 'not-a-key', SIGNIN_DEV_ENDPOINTS: '{' };
+    const badEnv = { ...env, ...envSettings(badSettings) };
     const ctx = createExecutionContext();
     const metadata = await handleRequest(
       new Request(`${ISSUER}/.well-known/oauth-authorization-server`),
@@ -537,7 +538,7 @@ describe('configuration', () => {
       ctx
     );
     expect(token.status).toBe(400);
-    const settings = readSignInConfig(signInInput(badEnv), config);
+    const settings = readSignInConfig(signInInput(badSettings), config);
     expect(settings.emailHashKey).toEqual({
       status: 'misconfigured',
       missing: ['SIGNIN_EMAIL_HASH_KEY'],

@@ -11,7 +11,6 @@ const config: UtsConfig = {
   environment: 'staging',
   endpoints: UTS_ENDPOINTS.staging,
   jurisdiction: 'eu',
-  secretsSource: 'worker',
   relyingParty: { rpId: 'staging-app.kilo.ai', origins: ['https://uts-staging.kiloapps.io'] },
   managerBaseUrl: null,
   loginRotation: { status: 'off' },

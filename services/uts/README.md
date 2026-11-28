@@ -205,6 +205,15 @@ cd services/uts-feed && pnpm exec wrangler dev --env local --persist-to ../../.w
 curl -s http://localhost:8801/.well-known/jwks.json
 ```
 
+A development run reads its runtime secrets (Deploys, "Runtime secrets") and the rotation job's
+`UTS_HYPERDRIVE_SWITCH_TOKEN` from a local bundle in place of STS: `UTS_LOCAL_SECRETS`, a JSON
+object of those names to non-empty values, served through the same bundle client
+(`src/secrets.ts`). Put it in a 0600 env file that `wrangler dev --env-file` reads, as the
+end-to-end scripts do. Unset, the run holds no secret, so each method that needs one is `off` or
+`misconfigured`; a value that is not such an object makes every secret read fail with an error that
+names the var. Only development reads it, and only while `STS` is not bound; staging and
+production read `STS` alone.
+
 The local revocation-feed run (`scripts/feed-e2e.ts`) needs the mint Worker with `IDENTITY_STORE`
 (below), the feed Worker and the verifier Worker of `services/uts-feed/test/fixtures/e2e` running
 together, with `UTS_E2E_BASE_URL`, `UTS_E2E_FEED_URL`, `UTS_E2E_READER_URL` and
@@ -1108,10 +1117,9 @@ Open items before deploy:
 
 A method is offered only when every value it needs is set; with some set and others missing it is
 not offered and its routes answer 500 (`uts.signin.misconfigured` log line, names only). A method
-with none of its plain vars set is `off`, whatever the secret source holds: the vars are the switch.
-The secrets come from the source `SECRETS_SOURCE` names (Deploys, "Runtime secrets"); with a
-method's vars set and no usable STS bundle it is not offered and its routes answer 503 with
-`Retry-After`.
+with none of its plain vars set is `off`, whatever the bundle holds: the vars are the switch. The
+secrets come only from the UTS STS bundle (Deploys, "Runtime secrets"); with a method's vars set
+and no usable bundle it is not offered and its routes answer 503 with `Retry-After`.
 
 | Method | Vars | Secrets |
 |---|---|---|
@@ -1131,10 +1139,10 @@ host. `UTS_MAIL_ALLOWED_RECIPIENTS` is a comma-separated list of exact addresses
 (`tester@example.com`) and whole domains (`@example.com`, no subdomains); staging and development
 must set it, and production must not (either mistake makes the mail settings misconfigured). The
 three vars are the switch: the secrets alone turn nothing on, so put `SIGNIN_EMAIL_HASH_KEY`,
-`UTS_MAILGUN_SENDING_KEY` and `UTS_TURNSTILE_SECRET_KEY` in the selected source first (Deploys,
-"Runtime secrets"), then deploy the vars in `wrangler.jsonc`; vars without both secrets make the
-routes answer 500. The Turnstile widget lists the issuer host (`uts-staging.kiloapps.io`,
-`uts.kiloapps.io`) as its hostname.
+`UTS_MAILGUN_SENDING_KEY` and `UTS_TURNSTILE_SECRET_KEY` in the environment's `/workloads/uts`
+bundle first (Deploys, "Runtime secrets"), then deploy the vars in `wrangler.jsonc`; vars without
+both secrets make the routes answer 500. The Turnstile widget lists the issuer host
+(`uts-staging.kiloapps.io`, `uts.kiloapps.io`) as its hostname.
 
 `SIGNIN_DEV_ENDPOINTS` (development only, loopback URLs only) points providers at local
 stand-ins. Each registration lists the callback of its environment's issuer:
@@ -1514,29 +1522,21 @@ The 15 runtime secrets (`UTS_SECRET_NAMES` in `src/secrets.ts`: `DEVICE_USER_COD
 `SIGNIN_EMAIL_HASH_KEY`, `SIGNIN_<PROVIDER>_CLIENT_SECRET` for Google, OpenAI, Anaconda, GitHub,
 GitLab, Discord and LinkedIn, `SIGNIN_APPLE_PRIVATE_KEY`, `SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY`,
 `SIGNIN_WORKOS_API_KEY`, `UTS_MAILGUN_SENDING_KEY`, `UTS_TURNSTILE_SECRET_KEY` and
-`ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY`) come from one source per environment, the var
-`SECRETS_SOURCE`:
+`ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY`) come only from the UTS STS bundle, `/workloads/uts` of
+the environment, over the `STS` binding (`SecretsBroker`, caller `uts`, policy
+`services/sts/policy/uts.yaml`). `@kilocode/secrets-client` keeps one bundle per isolate,
+revalidates it in the background after 4 minutes, waits for STS only on a cold isolate or past the
+5-minute cache life, and serves the held copy for up to 24 hours while STS fails.
 
-- `sts`: the UTS STS bundle, `/workloads/uts` of the environment, over the `STS` binding
-  (`SecretsBroker`, caller `uts`, policy `services/sts/policy/uts.yaml`). It never falls back to
-  the Worker secrets. `@kilocode/secrets-client` keeps one bundle per isolate, revalidates it in
-  the background after 4 minutes, waits for STS only on a cold isolate or past the 5-minute cache
-  life, and serves the held copy for up to 24 hours while STS fails.
-- `worker`: the Worker secrets of the same names, read once per isolate. `secrets-store`, the
-  legacy value other services use, means the same here (it logs `source` `worker`), so the
-  standard rollback value works for UTS too. Any other value refuses to start (`src/env.ts`).
+No code reads the legacy Worker secrets of the same names. They stay set, unread, until the change
+that deletes them. `test/repo` fails a deployed block that does not bind its own environment's STS
+as caller `uts`, or that sets `SECRETS_SOURCE`, the removed source switch. A development run reads
+its local bundle instead (Local development).
 
-Both environments read `sts`. Staging and production refuse to start without the var
-(`src/env.ts`), and `test/repo` fails a deployed block that does not name a source or does not
-bind its own environment's STS as caller `uts`. The Worker secrets stay set under either source,
-so a rollback is the var alone. The `worker` source is removed in the same change that deletes the
-Worker secrets, never before. `UTS_HYPERDRIVE_SWITCH_TOKEN` has no Worker secret; the rotation job
-always reads it from the bundle ("Login rotation").
-
-Under `sts` the client holds the whole bundle in every request isolate that reads it. Once the
-policy grants `UTS_HYPERDRIVE_SWITCH_TOKEN`, that token, which can edit every Hyperdrive config in
-the account, sits in the memory of those isolates too, not only in the rotation object's. So the
-`uts` policy grants it only in the change that turns the rotation job on.
+The client holds the whole bundle in every request isolate that reads it. Once the policy grants
+`UTS_HYPERDRIVE_SWITCH_TOKEN`, that token, which can edit every Hyperdrive config in the account,
+sits in the memory of those isolates too, not only in the rotation object's. So the `uts` policy
+grants it only in the change that turns the rotation job on.
 
 Only the routes that use a secret read them, once per request: the sign-in pages and their calls,
 the provider, SSO and email routes, `/authorize`, the device pages, the issuer metadata, a
@@ -1561,34 +1561,18 @@ With no usable bundle, the device grant answers 503 (`temporarily_unavailable` o
 until the bundle is back; the cron's notice step only runs retention, so pending notices wait.
 
 Each isolate logs one `uts.secrets.read` line when it first reads, and again for each new bundle
-version: `source` (`worker` or `sts`), `absent` (names the source holds no value for), `empty`
-(names it holds an empty value for, a manager placeholder; the readers treat both as unset), and
-for `sts` the bundle's `stale` and `fetched_at`. Names only, never a value. Zero legacy reads over
-a window is a logs query for `event = "uts.secrets.read"` with `source = "worker"` that finds
-nothing.
+version or staleness: `source` (always `sts`), `absent` (names the bundle holds no value for),
+`empty` (names it holds an empty value for, a manager placeholder; the readers treat both as
+unset), and the bundle's `stale` and `fetched_at`. Names only, never a value.
 
 The secrets client caches a denial per isolate: once STS refuses the `uts` workload, an isolate
 keeps refusing until it is replaced. After fixing a denial (`uts.secrets.unavailable` with
-`reason` `denied`), redeploy UTS, or roll the var back to `worker`.
+`reason` `denied`), redeploy UTS.
 
-**Flip, per environment** (done for staging, then for production once the staging flip held), with
-the environment's `uts` policy live in STS:
-
-1. **Parity.** Every name in the environment's `/workloads/uts` holds the Worker secret's value,
-   compared by fingerprint, never printed, and the environment's read lines list no name under
-   `empty` that is set as a Worker secret. `DEVICE_USER_CODE_KEY` and `SIGNIN_EMAIL_HASH_KEY` key
-   hashes that the identity store holds (pending user codes, email codes and links), so a
-   different value breaks those flows.
-2. **Deploy** `SECRETS_SOURCE` `sts` for that environment, in a quiet window for production.
-3. **Watch** for one hour: `uts.secrets.read` lines only with `source` `sts` and an `absent` and
-   `empty` list that matches the environment's unset methods; no `uts.secrets.unavailable`; no new
-   `uts.signin.misconfigured`; the issuer metadata still lists `device_authorization_endpoint`
-   where the device grant was served; the sign-in proofs of that environment pass; and STS audit
-   rows for the `uts` deliveries.
-4. **Rollback** is a deploy with `SECRETS_SOURCE` `worker` (or the standard `secrets-store`, read as
-   `worker`), after re-running the parity check of step 1 the other way: a value changed in the
-   bundle while on `sts` (a rotated provider secret) must reach the Worker secret first, or the
-   rollback serves the old one.
+**Rollback** is a revert of the change that made STS the only source. The revert brings back the
+`SECRETS_SOURCE` switch set to `sts`; the legacy Worker secrets serve again only after a further
+deploy with `SECRETS_SOURCE` `worker`, and only after every value changed in the bundle since the
+flip (a rotated provider secret) has reached its Worker secret, or that deploy serves the old one.
 
 ### Provisioning per environment
 
@@ -1599,10 +1583,9 @@ the environment's `uts` policy live in STS:
 | `IDENTITY_STORE_REPLICA` | Hyperdrive binding | The read-replica config (logins `uts_reader_a`, `uts_reader_b`) for the account views |
 | `WEBAUTHN_RP_ID` | var | The relying-party id: the app host whose passkeys users hold in production (`app.kilo.ai`); the issuer host in staging (`uts-staging.kiloapps.io`), which keeps its own passkeys |
 | `WEBAUTHN_ORIGINS` | var | The issuer origin; in production the app host must list it in `/.well-known/webauthn` (WebAuthn related origins, design 5.14) before its passkeys work here |
-| `DEVICE_USER_CODE_KEY` | runtime secret | 32 random bytes in base64url, the HMAC key of RFC 8628 user codes; unset or malformed, the device grant is not served and every other route works (a malformed value logs `uts.signin.misconfigured` with the name on each device page request). Generate it once, put it in the environment's `/workloads/uts` folder, and set the Worker secret to the same value with `wrangler secret put DEVICE_USER_CODE_KEY --env <env>` reading standard input |
+| `DEVICE_USER_CODE_KEY` | runtime secret | 32 random bytes in base64url, the HMAC key of RFC 8628 user codes; unset or malformed, the device grant is not served and every other route works (a malformed value logs `uts.signin.misconfigured` with the name on each device page request). Generate it once and put it in the environment's `/workloads/uts` folder |
 | `SIGNIN_GITHUB_CLIENT_ID`, `SIGNIN_GOOGLE_CLIENT_ID`, `SIGNIN_GITLAB_CLIENT_ID`, `SIGNIN_DISCORD_CLIENT_ID`, `SIGNIN_LINKEDIN_CLIENT_ID` | var | The OAuth client ids of the GitHub, Google, GitLab, Discord and LinkedIn sign-in registrations; staging sets all five, production sets none, so production offers none of these providers (Sign-in providers, "Configuration") |
-| `SIGNIN_GITHUB_CLIENT_SECRET`, `SIGNIN_GOOGLE_CLIENT_SECRET`, `SIGNIN_GITLAB_CLIENT_SECRET`, `SIGNIN_DISCORD_CLIENT_SECRET`, `SIGNIN_LINKEDIN_CLIENT_SECRET` | runtime secret | The client secrets of those registrations, set only where the matching client id is set: in the environment's `/workloads/uts` folder in the secrets manager, and copied from there to the Worker secret with `wrangler secret put <name> --env <env>` reading standard input, before the deploy that adds the client id |
-| `SECRETS_SOURCE` | var | `sts` or `worker` (`secrets-store` is read as `worker`; Deploys, "Runtime secrets"); both environments `sts`, and a rollback is this one var back to `worker` |
+| `SIGNIN_GITHUB_CLIENT_SECRET`, `SIGNIN_GOOGLE_CLIENT_SECRET`, `SIGNIN_GITLAB_CLIENT_SECRET`, `SIGNIN_DISCORD_CLIENT_SECRET`, `SIGNIN_LINKEDIN_CLIENT_SECRET` | runtime secret | The client secrets of those registrations, set only where the matching client id is set: in the environment's `/workloads/uts` folder in the secrets manager, before the deploy that adds the client id |
 | `STS` | service binding | `sts` (`sts-staging` in staging), entrypoint `SecretsBroker`, props `{ "caller": "uts" }` |
 
 ## Identity store

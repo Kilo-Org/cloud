@@ -365,7 +365,7 @@ describe('the UTS configs themselves', () => {
     const problems = utsConfigProblems(
       mintWith(raw => ({
         ...raw,
-        vars: { UTS_ENVIRONMENT: 'production', DO_JURISDICTION: 'none', SECRETS_SOURCE: 'worker' },
+        vars: { UTS_ENVIRONMENT: 'production', DO_JURISDICTION: 'none' },
         placement: { mode: 'smart' },
       }))
     );
@@ -387,52 +387,33 @@ describe('the UTS configs themselves', () => {
     const problems = utsConfigProblems(
       mintWith(raw => ({
         ...raw,
-        vars: { UTS_ENVIRONMENT: 'staging', DO_JURISDICTION: 'eu', SECRETS_SOURCE: 'worker' },
+        vars: { UTS_ENVIRONMENT: 'staging', DO_JURISDICTION: 'eu' },
       }))
     );
     expect(problems).toEqual([expect.stringContaining('deploys uts-staging=staging, uts=staging')]);
   });
 
-  it('fail a deployed mint block without a secrets source or with another STS binding', () => {
+  it('fail a deployed mint block that sets SECRETS_SOURCE or binds another STS', () => {
     const problems = utsConfigProblems(
-      mintWith(raw => {
-        const { SECRETS_SOURCE: _source, ...vars } = z
-          .record(z.string(), z.unknown())
-          .parse(raw.vars);
-        return {
-          ...raw,
-          vars,
-          services: [
-            {
-              binding: 'STS',
-              service: 'sts-staging',
-              entrypoint: 'SecretsBroker',
-              props: { caller: 'uts' },
-            },
-          ],
-        };
-      })
+      mintWith(raw => ({
+        ...raw,
+        vars: { ...z.record(z.string(), z.unknown()).parse(raw.vars), SECRETS_SOURCE: 'worker' },
+        services: [
+          {
+            binding: 'STS',
+            service: 'sts-staging',
+            entrypoint: 'SecretsBroker',
+            props: { caller: 'uts' },
+          },
+        ],
+      }))
     );
     expect(problems).toEqual([
-      expect.stringContaining('(top level): SECRETS_SOURCE resolves to undefined'),
+      expect.stringContaining(
+        '(top level): sets SECRETS_SOURCE; runtime secrets come only from STS'
+      ),
       expect.stringContaining(
         '(top level): binds STS as sts-staging/SecretsBroker/uts; expected sts/SecretsBroker/uts'
-      ),
-    ]);
-  });
-
-  it('accept secrets-store, the shared rollback value, and fail an unknown source', () => {
-    const withSource = (source: string) =>
-      utsConfigProblems(
-        mintWith(raw => ({
-          ...raw,
-          vars: { ...z.record(z.string(), z.unknown()).parse(raw.vars), SECRETS_SOURCE: source },
-        }))
-      );
-    expect(withSource('secrets-store')).toEqual([]);
-    expect(withSource('foo')).toEqual([
-      expect.stringContaining(
-        '(top level): SECRETS_SOURCE resolves to foo; it must be one of worker, secrets-store, sts'
       ),
     ]);
   });

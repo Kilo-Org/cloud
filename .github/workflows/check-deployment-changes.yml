@@ -222,10 +222,16 @@ jobs:
       # a stage is the only way a Vercel project changes.
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        # Best effort: a setup failure leaves both app flags on their
+        # fail-open default (stage both) and must not hold the Worker deploy.
+        continue-on-error: true
         if: steps.changes.outputs.should_deploy == 'true'
 
       - name: Setup Node.js
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        # Best effort: a setup failure leaves both app flags on their
+        # fail-open default (stage both) and must not hold the Worker deploy.
+        continue-on-error: true
         if: steps.changes.outputs.should_deploy == 'true'
         with:
           node-version-file: '.nvmrc'

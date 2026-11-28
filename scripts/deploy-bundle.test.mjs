@@ -417,3 +417,22 @@ test('a record is trusted only from the pipeline, on an ancestor, from a release
   assert.equal(trusted({ run: false }).reason, 'record-untrusted-run');
   assert.equal(trusted({ deployment: undefined }).reason, 'no-record');
 });
+
+test('the hash covers every setting wrangler uploads, logpush included', () => {
+  // The config half is the whole resolved document, so a setting with no code
+  // path of its own (logpush, observability, limits, placement, routes) still
+  // changes the hash. A logpush-only pull request must not be skipped.
+  const base = { name: 'sts', main: 'src/index.ts', logpush: false };
+  const digest = configDigest(base, '/checkout');
+  assert.notEqual(digest, configDigest({ ...base, logpush: true }, '/checkout'));
+  assert.notEqual(
+    digest,
+    configDigest({ ...base, observability: { enabled: true, head_sampling_rate: 0.1 } }, '/checkout')
+  );
+  assert.notEqual(digest, configDigest({ ...base, limits: { cpu_ms: 30000 } }, '/checkout'));
+  assert.notEqual(digest, configDigest({ ...base, placement: { mode: 'smart' } }, '/checkout'));
+  assert.notEqual(
+    digest,
+    configDigest({ ...base, routes: [{ pattern: 'x.kiloapps.io/*', zone_name: 'kiloapps.io' }] }, '/checkout')
+  );
+});

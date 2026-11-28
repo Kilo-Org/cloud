@@ -132,8 +132,9 @@ test('the header says to delete the workflow after its run', () => {
 // A curl stand-in: GitHub's OIDC token endpoint and the Infisical endpoints the script calls.
 // State and a request log (no values: only which source variable a submitted value equals) live
 // in FAKE_STATE; state.store persists across runs that share a directory.
-// state.createOutcome[target]: a status to refuse with, 'store_502' (stores, then answers 502) or
-// 'echo_differs' (stores, then echoes another value).
+// state.createOutcome[target]: a status to refuse with, 'store_502' (stores, then answers 502),
+// 'echo_differs' (stores, then echoes another value) or { readbackVersion } (creates normally, then
+// reads back at that version). A store entry may set type and hidden for the describe answer.
 const FAKE_CURL = String.raw`#!/usr/bin/env node
 const fs = require('node:fs');
 const path = require('node:path');
@@ -193,7 +194,7 @@ if (url.host === 'oidc.test') {
     status = 400;
     body = { message: "Secret '" + name + "' already exists in path '" + req.secretPath + "' of environment '" + req.environment + "'" };
   } else {
-    state.store[k] = { version: 1 };
+    state.store[k] = { version: outcome?.readbackVersion ?? 1 };
     status = outcome === 'store_502' ? 502 : 200;
     const echoed = outcome === 'echo_differs' ? req.secretValue + 'x' : req.secretValue;
     body = status === 200
@@ -208,7 +209,7 @@ if (url.host === 'oidc.test') {
   const s = state.store[k];
   if (s) {
     status = 200;
-    body = { secret: { secretKey: name, secretPath: q.get('secretPath'), environment: q.get('environment'), type: 'shared', version: s.version, secretValue: '<hidden-by-infisical>', secretValueHidden: true } };
+    body = { secret: { secretKey: name, secretPath: q.get('secretPath'), environment: q.get('environment'), type: s.type ?? 'shared', version: s.version, secretValue: '<hidden-by-infisical>', secretValueHidden: s.hidden ?? true } };
   } else {
     body = { message: "Secret with name '" + name + "' not found" };
   }
@@ -417,7 +418,7 @@ test('script: a reconciled existing target is skipped and reported exists_unveri
   assert.equal(r.status, 0, r.output);
   assert.match(
     r.stdout,
-    /^preflight production \/ci\/ci-vercel-promote VERCEL_TOKEN exists=true reconciled=true \(skipped, not written\)$/m
+    /^preflight production \/ci\/ci-vercel-promote VERCEL_TOKEN exists=true reconciled=true version=1 \(skipped, not written\)$/m
   );
   assert.deepEqual(
     r.state.requests
@@ -511,22 +512,70 @@ test('script: an unconfirmed create echo fails the run and blocks the next plain
   }
 });
 
-test('script: a readback version that is not the number 1 fails the run', () => {
+test('script: a reconciled target that is not at the number version 1 stops the run before any create', () => {
   for (const version of [3, -1, '1', 'v1']) {
     const target = 'production /ci/ci-auto-docs DOC_WEBHOOK_SECRET';
     const r = runScript({
       existing: { [target]: { version } },
       reconciled: '/ci/ci-auto-docs:DOC_WEBHOOK_SECRET',
     });
+    const shown = JSON.stringify(version).replace(/[^0-9A-Za-z."-]/g, '');
     assert.equal(r.status, 1, `version ${JSON.stringify(version)}`);
+    assert.ok(
+      r.stdout.includes(
+        `preflight ${target} exists=true reconciled=true version=${shown} version_ok=false value_hidden=true`
+      ),
+      r.output
+    );
     assert.match(
       r.stdout,
-      new RegExp(
-        `READBACK ${target} http=200 present=true version=${JSON.stringify(version).replace(/[^0-9A-Za-z."-]/g, '')} version_ok=false`
-      )
+      /::error::reconciled targets are not at version 1 \(a number\) with the value hidden: \/ci\/ci-auto-docs:DOC_WEBHOOK_SECRET; nothing was written/
     );
-    assert.match(r.stdout, /::error::readback: a target is not present at version 1/);
+    assert.equal(r.state.requests.filter(isCreate).length, 0);
+    // Only the 13 preflight describes ran; no readback.
+    assert.equal(r.state.requests.filter(isDescribe).length, 13);
     assert.match(r.stdout, /revoked=true/);
+  }
+});
+
+test('script: a reconciled target with a shown value or another type stops the run before any create', () => {
+  const target = 'production /ci/ci-auto-docs DOC_WEBHOOK_SECRET';
+  for (const [entry, message] of [
+    [{ version: 1, hidden: false }, /reconciled=true version=1 version_ok=true value_hidden=false/],
+    [
+      { version: 1, type: 'personal' },
+      /preflight: production \/ci\/ci-auto-docs DOC_WEBHOOK_SECRET answered HTTP 200 match=false; nothing was written/,
+    ],
+  ]) {
+    const r = runScript({
+      existing: { [target]: entry },
+      reconciled: '/ci/ci-auto-docs:DOC_WEBHOOK_SECRET',
+    });
+    assert.equal(r.status, 1, JSON.stringify(entry));
+    assert.match(r.stdout, message);
+    assert.equal(r.state.requests.filter(isCreate).length, 0);
+    assert.match(r.stdout, /revoked=true/);
+  }
+});
+
+test('script: a readback version that is not the number 1 fails the run', () => {
+  // The target passes preflight as absent, is created, then reads back at another version.
+  const dir = mkdtempSync(join(tmpdir(), 'copy-ci-oidc-runs-'));
+  try {
+    for (const version of [2, '1']) {
+      writeFileSync(join(dir, 'state.json'), JSON.stringify({ store: {} }));
+      const r = runScript({ dir, createOutcome: { [TARGETS[11]]: { readbackVersion: version } } });
+      assert.equal(r.status, 1, `version ${JSON.stringify(version)}`);
+      assert.match(
+        r.stdout,
+        new RegExp(
+          `READBACK ${TARGETS[11]} http=200 present=true version=${JSON.stringify(version).replace(/[^0-9A-Za-z."-]/g, '')} version_ok=false`
+        )
+      );
+      assert.match(r.stdout, /::error::readback: a target is not present at version 1/);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

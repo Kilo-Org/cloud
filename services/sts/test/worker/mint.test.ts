@@ -1053,8 +1053,8 @@ describe('phase 4 service scopes and CI scopes under the shipped policies', () =
         {
           workload: 'ai-gateway',
           entry: STS_USAGE_RECORD,
-          // In production the gateway holds audience web for its region handoff and payer reads.
-          reason: environment === 'production' ? 'scope_not_allowed' : 'audience_not_allowed',
+          // In staging and production the gateway holds audience web, but not the queue scope.
+          reason: environment === 'development' ? 'audience_not_allowed' : 'scope_not_allowed',
         },
         { workload: 'o11y', entry: STS_O11Y_API_METRICS_WRITE, reason: 'audience_not_allowed' },
         {

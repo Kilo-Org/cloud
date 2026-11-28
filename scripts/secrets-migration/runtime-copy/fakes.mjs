@@ -195,8 +195,8 @@ export function fakeInfisical(opts = {}) {
       return json({ message: 'Permission denied' }, 403);
     }
     if (req.method === 'POST' && u.pathname.startsWith('/api/v4/secrets/')) {
-      s.creates++;
       if (!bearer(auth)) return json({ message: 'Unauthorized' }, 401);
+      s.creates++;
       const hook = opts.onCreate?.(s.creates);
       if (hook) return hook;
       const b = await req.json();

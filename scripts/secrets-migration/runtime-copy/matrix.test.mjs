@@ -156,9 +156,9 @@ function textsOf(worker, src) {
       .join('')}} as const;\n`,
   };
 }
-const sourceFailures = (worker, src, batch = TABLE.batches[worker]) => {
+const sourceFailures = (worker, src, table = TABLE) => {
   const t = textsOf(worker, src);
-  return checkSource(t.wranglerText, t.policyText, t.readerText, batch, src, TABLE);
+  return checkSource(t.wranglerText, t.policyText, t.readerText, table.batches[worker], src, table);
 };
 
 test('every table Worker has a reviewed source entry consistent with its batch and the folder rules', () => {
@@ -180,14 +180,16 @@ test('every table Worker has a reviewed source entry consistent with its batch a
 
 test('a target may equal its own store name, never another row’s store name', () => {
   const scim = WORKER_SOURCES['cloudflare-scim-sync'];
-  const scimBatch = batchesOf(
-    scim.names.map(n =>
-      row('cloudflare-scim-sync', n.binding, n.secretName, `${n.secretPath}/${n.secretKey}`)
-    )
-  )['cloudflare-scim-sync'];
+  const table = tableOf(
+    scim.names
+      .filter(n => n.secretPath === scim.folder)
+      .map(n => row('cloudflare-scim-sync', n.binding, n.secretName, `${n.secretPath}/${n.secretKey}`))
+  );
+  assert.deepEqual(table.problems, []);
+  const scimBatch = table.batches['cloudflare-scim-sync'];
   // WORKOS_API_KEY and WORKOS_CLIENT_ID read store entries named like their lookup names: accepted
   // by the source check and by the batch closure.
-  assert.deepEqual(sourceFailures('cloudflare-scim-sync', scim, scimBatch), []);
+  assert.deepEqual(sourceFailures('cloudflare-scim-sync', scim, table), []);
   assert.equal(validateBatch(scimBatch), null);
   // Another row's store entry named like a target: refused by the source check ...
   const crossed = {
@@ -197,7 +199,7 @@ test('a target may equal its own store name, never another row’s store name', 
     ),
   };
   assert.ok(
-    sourceFailures('cloudflare-scim-sync', crossed, scimBatch).includes(
+    sourceFailures('cloudflare-scim-sync', crossed, table).includes(
       'target_is_store_name_WORKOS_CLIENT_ID'
     )
   );
@@ -463,7 +465,7 @@ test('a refused first row does not stop later rows or overwrite the existing val
 // A passing preflight input for `batch` of a Worker whose reviewed names are `names` (by default a
 // synthetic Worker reviewed only by `names`), with the writer identity bound exactly as the console
 // holds it (one create per row, rows + 1 uses, the OIDC subject, audience and claims).
-function writerScope(batch, names, sources = { [batch.sourceScript]: { names } }) {
+function writerScope(batch, names, sources = { [batch.sourceScript]: { names } }, table = TABLE) {
   const worker = batch.sourceScript;
   const pins = {
     M65_RUN_ID: RUN_ID,
@@ -561,7 +563,7 @@ function writerScope(batch, names, sources = { [batch.sourceScript]: { names } }
     nowMs: T0,
   };
   const failures = (patch = {}) =>
-    evaluatePreflight({ ...input, meta: { ...meta, ...patch } }, batch, sources).failures;
+    evaluatePreflight({ ...input, meta: { ...meta, ...patch } }, batch, sources, table).failures;
   const withWriter = w => ({ writer: { ...meta.writer, ...w } });
   const withAuth = a => withWriter({ auth: { ...meta.writer.auth, ...a } });
   return { sources, pins, perm, meta, input, failures, withWriter, withAuth, oidcClaims };
@@ -840,7 +842,7 @@ test('M142 live parity: the creating entry reads every other binder of its share
     [],
     'kilo-ops creates nothing shared'
   );
-  const { failures } = writerScope(batch, src.names, WORKER_SOURCES);
+  const { failures } = writerScope(batch, src.names, WORKER_SOURCES, M142);
   const VERSION = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
   const kiloOps = bindings => ({
     sharedBinders: {

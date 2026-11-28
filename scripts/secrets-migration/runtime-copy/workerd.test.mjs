@@ -203,7 +203,15 @@ test('lifecycle: unarmed readiness, one armed copy, idle repeats, no fetch path,
       [repeat.outcome, repeat.reason, repeat.prior, repeat.reads],
       ['idle', 'already_consumed', 'complete', 0]
     );
-    assert.equal(fake.calls.length, 4, 'no new provider call');
+    assert.deepEqual(
+      fake.calls.map(({ method, path }) => `${method} ${path}`),
+      [
+        'POST /api/v4/secrets/NOTIFICATIONS_EXPO_ACCESS_TOKEN',
+        'POST /api/v1/auth/token/revoke',
+        'GET /api/v4/secrets',
+      ],
+      'one Create, revoke and proof, no login or repeat'
+    );
     assert.deepEqual(
       [...fake.store.keys()],
       ['/workloads/notifications/NOTIFICATIONS_EXPO_ACCESS_TOKEN']

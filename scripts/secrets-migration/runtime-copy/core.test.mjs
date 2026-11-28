@@ -474,26 +474,36 @@ test('mid-run stops before that row write: read failure, window end, token expir
   );
 
   const end = Date.parse(NOT_AFTER);
-  const late = await tick({ now: clock(T0, T0, end) });
+  const late = await tick({ now: clock(T0, end) });
   assert.deepEqual(
     [late.receipt.reason, late.receipt.reads, late.receipt.posts, late.receipt.revoked],
     ['window_closed_before_read', 0, 0, true]
   );
+  const finishedLate = await tick({ now: clock(T0, T0, end) });
+  assert.deepEqual(
+    [
+      finishedLate.receipt.reason,
+      finishedLate.receipt.reads,
+      finishedLate.receipt.posts,
+      finishedLate.receipt.revoked,
+    ],
+    ['window_closed_before_create', 1, 0, true]
+  );
 
   const exp = await tick({
     tokenExpiresAt: T0 + 300_000,
-    now: clock(T0, T0, T0, T0, T0 + 295_000),
+    now: clock(T0, T0, T0 + 295_000),
   });
   assert.deepEqual(
     [exp.receipt.reason, exp.receipt.reads, exp.receipt.posts, exp.receipt.revoked],
     ['token_expiring_before_create', 1, 0, true]
   );
 
-  // now() calls: window, two pre-read checks, then the post-read check (#4) throws.
+  // now() calls: window, pre-read check, then the post-read check (#3) throws.
   let n = 0;
   const boom = await tick({
     now: () => {
-      if (++n === 4) throw new Error('synthetic internal failure');
+      if (++n === 3) throw new Error('synthetic internal failure');
       return T0;
     },
   });

@@ -13,10 +13,9 @@
 //      readback and the OIDC request variables are taken out of process.env, so no child process
 //      inherits them. The operator readback must be compact JSON (one line, so the runner masks it
 //      as one value), bound to this commit, batch, source and targets, and fresh.
-//   2. Check the operator's exact OIDC and writer policy, then exchange only a GitHub JWT with
-//      the approved claims. The token is handed to the copier only at arm, and revoked at exit.
+//   2. Check the reviewed row and exact writer policy offline, then exchange only a GitHub JWT
+//      with the approved claims. The token reaches the copier only at arm, and is revoked at exit.
 //   3. Find the earliest eligible 15-minute window covered by the 45-minute access token.
-//      Validate the reviewed name table before doing anything in Cloudflare.
 //   4. GitHub guard: no Worker rollout workflow is queued or running. A rollout workflow that
 //      cannot be read stops the run, naming it and the cause. The copy uses its own concurrency
 //      group, so it never displaces a pending rollout.
@@ -1264,6 +1263,12 @@ export async function run(io) {
   if (writer.length) return { ...report, status: 'refused', problems: writer };
   if (signal?.aborted) return { ...report, status: 'stopped', stopReason: 'stopped_by_signal' };
 
+  phase('name_table');
+  const names = (io.nameTable ?? (b => validatedNameTable(b, REPO_ROOT, table)))(batch);
+  report.gates.push(verdictOf(names));
+  if (!names.ok) return { ...report, status: 'stopped', stopReason: 'name_table_refused' };
+  io.printTable(names.table);
+
   const revoke = async (token, workerRevoked = false) => {
     report.driverRevoke = await driverRevoke(token, target, {
       fetchImpl,
@@ -1315,12 +1320,6 @@ export async function run(io) {
   let tail = null;
 
   try {
-    phase('name_table');
-    const names = (io.nameTable ?? (b => validatedNameTable(b, REPO_ROOT, table)))(batch);
-    report.gates.push(verdictOf(names));
-    if (!names.ok) throw new StopError('name_table_refused');
-    io.printTable(names.table);
-
     phase('github_guards');
     const rolloutsAtStart = await activeRollouts(io.gh);
     if (rolloutsAtStart.length) {

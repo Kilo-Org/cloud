@@ -1,11 +1,12 @@
 // Holds the one-shot environment-less copier (.github/workflows/copy-ci-secrets-oidc.yml) to its
 // reviewed shape, its row table to the STS CI policies (scripts/copy-secrets-to-infisical-rows.mjs),
 // and runs its whole script against a stand-in curl that plays GitHub's OIDC endpoint and
-// Infisical: fail-closed checks, masking, create-only with skip, the names-only readback, the run
-// summary and the revoke. Delete this file with the workflow.
+// Infisical: fail-closed checks, masking, the preflight that blocks on unreconciled existing
+// targets, create-only, the names-only readback, the run summary and the revoke. Delete this file
+// with the workflow.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -27,12 +28,18 @@ const AUDIENCE = 'urn:kilo:cloud:copy-ci-secrets-oidc';
 const GATE =
   "github.repository == 'Kilo-Org/cloud' && github.repository_id == '1145038391' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'";
 const IDENTITY_ENV = '${{ vars.CI_COPY_OIDC_IDENTITY_ID }}';
+const RECONCILED_ENV = '${{ inputs.reconciled }}';
 
 const job = workflow.jobs.copy;
 const step = job.steps[0];
 const run = step.run;
 
 const SOURCES = [...new Set(COPY_LIST.map(row => row.split(' ')[0]))];
+const TARGETS = COPY_LIST.map(row => row.split(' ').slice(1).join(' '));
+const pathName = target => {
+  const [, path, name] = target.split(' ');
+  return `${path}:${name}`;
+};
 
 test('the row table is the reviewed copy list', () => {
   assert.deepEqual(workflowRows(step), COPY_LIST);
@@ -48,7 +55,9 @@ test('the policy files present match the snapshot', () => {
 
 test('runs only on a dispatch on main of this repository, in no environment', () => {
   assert.deepEqual(Object.keys(workflow.on), ['workflow_dispatch']);
-  assert.equal(workflow.on.workflow_dispatch, null, 'no inputs');
+  assert.deepEqual(Object.keys(workflow.on.workflow_dispatch.inputs), ['reconciled']);
+  assert.equal(workflow.on.workflow_dispatch.inputs.reconciled.required, false);
+  assert.equal(workflow.on.workflow_dispatch.inputs.reconciled.type, 'string');
   assert.deepEqual(workflow.permissions, {});
   assert.deepEqual(workflow.concurrency, {
     group: 'copy-ci-secrets-oidc',
@@ -64,7 +73,7 @@ test('runs only on a dispatch on main of this repository, in no environment', ()
   assert.equal(job.steps.length, 1, 'one step, no checkout and no action');
   assert.equal(step.uses, undefined);
   assert.equal(step.shell, 'bash --noprofile --norc -euo pipefail {0}');
-  // Values reach the script through env only, never through an expression.
+  // Inputs and values reach the script through env only, never through an expression.
   assert.doesNotMatch(run, /\$\{\{/);
   assert.ok(run.includes(`readonly AUDIENCE=${AUDIENCE}\n`));
   assert.ok(run.includes('readonly ORIGIN=https://eu.infisical.com\n'));
@@ -76,19 +85,21 @@ test('no step uses the job token or the GitHub API', () => {
   assert.doesNotMatch(text, /GH_TOKEN|GITHUB_TOKEN|GITHUB_API_URL|api\.github\.com/);
 });
 
-test('the step binds the identity id variable and only the copied secrets', () => {
+test('the step binds the identity id variable, the reconciled input and only the copied secrets', () => {
   assert.deepEqual(Object.keys(step.env), [
     'IDENTITY_ID',
-    ...COPY_LIST.map(row => `V_${row.split(' ')[0]}`).filter((v, i, all) => all.indexOf(v) === i),
+    'RECONCILED',
+    ...SOURCES.map(s => `V_${s}`),
   ]);
   assert.equal(step.env.IDENTITY_ID, IDENTITY_ENV);
+  assert.equal(step.env.RECONCILED, RECONCILED_ENV);
   const secrets = [...workflowText.matchAll(/secrets\.(\w+)/g)].map(match => match[1]);
   assert.deepEqual([...new Set(secrets)].sort(), [...SOURCES].sort());
   const vars = [...workflowText.matchAll(/vars\.(\w+)/g)].map(match => match[1]);
   assert.deepEqual(vars, ['CI_COPY_OIDC_IDENTITY_ID']);
 });
 
-test('the script creates only, skips an existing name, and reads back names only', () => {
+test('the script creates only and reads back names only', () => {
   assert.match(run, /"\$ORIGIN\/api\/v4\/secrets\/\$name"\) \|\| resp=/);
   assert.doesNotMatch(run, /-X\s|--request|PATCH|DELETE|--retry|upload-artifact/);
   assert.match(run, /trap on_exit EXIT/);
@@ -103,6 +114,13 @@ test('the script creates only, skips an existing name, and reads back names only
     const at = run.indexOf(marker);
     assert.ok(at > 0 && at < firstRequest, `${marker} precedes the first request`);
   }
+  // The OIDC token is masked before the login sends it; the access token before it is used.
+  const login = run.indexOf('login=$(printf');
+  assert.ok(run.indexOf('mask jwt') > firstRequest && run.indexOf('mask jwt') < login);
+  assert.ok(
+    run.indexOf('mask token') > login &&
+      run.indexOf('mask token') < run.indexOf('before_request() {')
+  );
 });
 
 test('the header says to delete the workflow after its run', () => {
@@ -113,7 +131,9 @@ test('the header says to delete the workflow after its run', () => {
 
 // A curl stand-in: GitHub's OIDC token endpoint and the Infisical endpoints the script calls.
 // State and a request log (no values: only which source variable a submitted value equals) live
-// in FAKE_STATE.
+// in FAKE_STATE; state.store persists across runs that share a directory.
+// state.createOutcome[target]: a status to refuse with, 'store_502' (stores, then answers 502) or
+// 'echo_differs' (stores, then echoes another value).
 const FAKE_CURL = String.raw`#!/usr/bin/env node
 const fs = require('node:fs');
 const path = require('node:path');
@@ -121,14 +141,13 @@ const stateFile = path.join(process.env.FAKE_STATE, 'state.json');
 const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
 const args = process.argv.slice(2);
 let url, out, format = '', config = '', data, fail = false;
-const headers = [];
 for (let i = 0; i < args.length; i++) {
   const a = args[i];
   if (a === '-w') format = args[++i];
   else if (a === '-o') out = args[++i];
   else if (a === '-K') config = fs.readFileSync(args[++i], 'utf8');
-  else if (a === '-H') headers.push(args[++i]);
-  else if (a === '--data-binary') { args[++i]; data = fs.readFileSync(0, 'utf8'); }
+  else if (a === '-H') i++;
+  else if (a === '--data-binary') { i++; data = fs.readFileSync(0, 'utf8'); }
   else if (a === '--connect-timeout' || a === '--max-time' || a === '--proto') i++;
   else if (a === '--fail') fail = true;
   else if (a === '-sS') {}
@@ -163,19 +182,23 @@ if (url.host === 'oidc.test') {
   const name = url.pathname.slice('/api/v4/secrets/'.length);
   const req = JSON.parse(data);
   const k = key(req.environment, req.secretPath, name);
+  const outcome = state.createOutcome?.[k];
   entry.target = k;
   entry.valueFrom = sourceOf(req.secretValue);
   entry.type = req.type;
-  if (state.failCreate?.[k]) {
-    status = state.failCreate[k];
+  if (typeof outcome === 'number') {
+    status = outcome;
     body = { message: 'denied' };
   } else if (state.store[k]) {
     status = 400;
     body = { message: "Secret '" + name + "' already exists in path '" + req.secretPath + "' of environment '" + req.environment + "'" };
   } else {
     state.store[k] = { version: 1 };
-    status = 200;
-    body = { secret: { secretKey: name, version: 1, environment: req.environment, type: 'shared', secretValue: req.secretValue } };
+    status = outcome === 'store_502' ? 502 : 200;
+    const echoed = outcome === 'echo_differs' ? req.secretValue + 'x' : req.secretValue;
+    body = status === 200
+      ? { secret: { secretKey: name, version: 1, environment: req.environment, type: 'shared', secretValue: echoed } }
+      : { message: 'bad gateway' };
   }
 } else if (method === 'GET' && url.pathname.startsWith('/api/v4/secrets/')) {
   const name = url.pathname.slice('/api/v4/secrets/'.length);
@@ -186,6 +209,8 @@ if (url.host === 'oidc.test') {
   if (s) {
     status = 200;
     body = { secret: { secretKey: name, secretPath: q.get('secretPath'), environment: q.get('environment'), type: 'shared', version: s.version, secretValue: '<hidden-by-infisical>', secretValueHidden: true } };
+  } else {
+    body = { message: "Secret with name '" + name + "' not found" };
   }
 } else if (method === 'GET' && url.pathname === '/api/v4/secrets') {
   status = 200;
@@ -204,22 +229,30 @@ const VALUES = Object.fromEntries(SOURCES.map(name => [`V_${name}`, `fake-${name
 // A multi-line value with characters a workflow command escapes.
 VALUES.V_DOC_WEBHOOK_URL = 'https://hook.example/fake%path\nsecond-line-of-fake\r\nthird';
 
+// Runs the step script once. With `dir`, the stand-in's store persists across calls (the caller
+// removes the directory); every call starts a fresh request log and an unrevoked token.
 function runScript({
   values = VALUES,
   identityId = '0000000a-0000-4000-8000-000000000000',
+  reconciled = '',
   existing = {},
-  failCreate = {},
+  createOutcome = {},
   loginStatus,
+  dir: kept,
 } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'copy-ci-oidc-'));
+  const dir = kept ?? mkdtempSync(join(tmpdir(), 'copy-ci-oidc-'));
   try {
     writeFileSync(join(dir, 'curl'), FAKE_CURL);
     writeFileSync(join(dir, 'sleep'), '#!/bin/sh\nexit 0\n');
     chmodSync(join(dir, 'curl'), 0o755);
     chmodSync(join(dir, 'sleep'), 0o755);
+    const statePath = join(dir, 'state.json');
+    const store = existsSync(statePath)
+      ? JSON.parse(readFileSync(statePath, 'utf8')).store
+      : existing;
     writeFileSync(
-      join(dir, 'state.json'),
-      JSON.stringify({ store: existing, failCreate, loginStatus, revoked: false, requests: [] })
+      statePath,
+      JSON.stringify({ store, createOutcome, loginStatus, revoked: false, requests: [] })
     );
     const summaryFile = join(dir, 'summary.md');
     writeFileSync(summaryFile, '');
@@ -235,10 +268,11 @@ function runScript({
         ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'request-token',
         ACTIONS_ID_TOKEN_REQUEST_URL: 'https://oidc.test/token?api-version=2.0',
         IDENTITY_ID: identityId,
+        RECONCILED: reconciled,
         ...values,
       },
     });
-    const state = JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8'));
+    const state = JSON.parse(readFileSync(statePath, 'utf8'));
     return {
       ...result,
       state,
@@ -246,11 +280,12 @@ function runScript({
       output: `${result.stdout}${result.stderr}`,
     };
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    if (!kept) rmSync(dir, { recursive: true, force: true });
   }
 }
 
-const TARGETS = COPY_LIST.map(row => row.split(' ').slice(1).join(' '));
+const isCreate = q => q.method === 'POST' && q.path.startsWith('/api/v4/secrets/');
+const isDescribe = q => q.method === 'GET' && q.path.startsWith('/api/v4/secrets/');
 
 // Every value line appears only inside its own ::add-mask:: command.
 function assertNoValueOutsideMasks(text, values = VALUES) {
@@ -263,7 +298,12 @@ function assertNoValueOutsideMasks(text, values = VALUES) {
   }
 }
 
-test('script: a fresh run creates all 13, verifies each, reads each back and revokes', () => {
+function summaryRow(row, result, readback) {
+  const [source, env, path, name] = row.split(' ');
+  return `| ${env} | \`${path}\` | \`${name}\` | \`${source}\` | ${result} | ${readback} |`;
+}
+
+test('script: a fresh run checks, creates and verifies all 13, reads each back and revokes', () => {
   const r = runScript();
   assert.equal(r.status, 0, r.output);
   // Masks come first, one per value line, escaped for the workflow command.
@@ -275,6 +315,11 @@ test('script: a fresh run creates all 13, verifies each, reads each back and rev
   for (const name of SOURCES.filter(n => n !== 'DOC_WEBHOOK_URL')) {
     assert.ok(masks.includes(`::add-mask::fake-${name}-value`), name);
   }
+  // Both tokens are masked as soon as they are obtained.
+  const at = line => r.stdout.split('\n').indexOf(line);
+  assert.ok(at('::add-mask::github-jwt') > 0);
+  assert.ok(at('::add-mask::access-token') > at('::add-mask::github-jwt'));
+  assert.ok(at('::add-mask::access-token') < at('Infisical login: HTTP 200, expiresIn=300'));
   assertNoValueOutsideMasks(r.output);
   assertNoValueOutsideMasks(r.summary);
 
@@ -289,23 +334,30 @@ test('script: a fresh run creates all 13, verifies each, reads each back and rev
       path: '/api/v1/auth/oidc-auth/login',
     }
   );
-  const creates = reqs.filter(q => q.method === 'POST' && q.path.startsWith('/api/v4/secrets/'));
+  // 13 preflight describes, 13 creates, 13 readback describes, in that order.
+  const api = reqs.filter(q => isCreate(q) || isDescribe(q));
   assert.deepEqual(
-    creates.map(q => q.target),
+    api.map(q => q.method),
+    [...Array(13).fill('GET'), ...Array(13).fill('POST'), ...Array(13).fill('GET')]
+  );
+  assert.deepEqual(
+    api.slice(0, 13).map(q => q.target),
     TARGETS
   );
-  for (const [i, q] of creates.entries()) {
+  assert.deepEqual(
+    api.slice(13, 26).map(q => q.target),
+    TARGETS
+  );
+  assert.deepEqual(
+    api.slice(26).map(q => q.target),
+    TARGETS
+  );
+  for (const [i, q] of api.slice(13, 26).entries()) {
     const source = COPY_LIST[i].split(' ')[0];
     assert.ok(q.valueFrom.includes(`V_${source}`), `${q.target} sends ${source}`);
     assert.equal(q.type, 'shared');
-    assert.equal(q.bearer, true);
   }
-  const reads = reqs.filter(q => q.method === 'GET' && q.path.startsWith('/api/v4/secrets/'));
-  assert.deepEqual(
-    reads.map(q => q.target),
-    TARGETS
-  );
-  for (const q of reads) {
+  for (const q of api.filter(isDescribe)) {
     assert.equal(q.query.viewSecretValue, 'false');
     assert.equal(q.query.includeImports, 'false');
     assert.equal(q.query.expandSecretReferences, 'false');
@@ -313,71 +365,188 @@ test('script: a fresh run creates all 13, verifies each, reads each back and rev
   }
   assert.equal(reqs.at(-2).path, '/api/v1/auth/token/revoke');
   assert.equal(reqs.at(-1).status, 401);
-  // 13 creates + 13 readbacks + the check after the revoke: the identity's uses limit.
-  assert.equal(reqs.filter(q => q.bearer).length, 27);
+  // 13 preflight + 13 creates + 13 readbacks + the check after the revoke: the uses limit.
+  assert.equal(reqs.filter(q => q.bearer).length, 40);
 
   for (const target of TARGETS) {
     const [env, path, name] = target.split(' ');
+    assert.match(r.stdout, new RegExp(`^preflight ${env} ${path} ${name} exists=false$`, 'm'));
     assert.match(r.stdout, new RegExp(`^COPY_VERIFY ${env} ${path} ${name} match=true$`, 'm'));
     assert.match(
       r.stdout,
       new RegExp(
-        `^READBACK ${env} ${path} ${name} http=200 present=true version=1 value_hidden=true$`,
+        `^READBACK ${env} ${path} ${name} http=200 present=true version=1 version_ok=true value_hidden=true$`,
         'm'
       )
     );
   }
-  assert.match(r.stdout, /^all 13 targets present at version 1: created=13 skipped=0$/m);
+  assert.match(r.stdout, /^all 13 targets present at version 1: ok=13 exists_unverified=0 /m);
   assert.match(
     r.stdout,
     /^access token: revoke=HTTP 200, request after revoke=HTTP 401, revoked=true category=revoked$/m
   );
-
-  // The summary: one row per target with its source secret, create result and readback.
   for (const row of COPY_LIST) {
-    const [source, env, path, name] = row.split(' ');
-    assert.ok(
-      r.summary.includes(
-        `| ${env} | \`${path}\` | \`${name}\` | \`${source}\` | created | http=200 present=true version=1 |`
-      ),
-      row
-    );
+    assert.ok(r.summary.includes(summaryRow(row, 'ok', 'http=200 present=true version=1')), row);
   }
   assert.match(r.summary, /operator's `gh secret list` record/);
   assert.match(r.summary, /revoked=true/);
 });
 
-test('script: a name that exists is skipped, not overwritten, and still read back', () => {
+test('script: an existing target blocks a plain dispatch before any write', () => {
+  const r = runScript({
+    existing: { 'production /ci/ci-vercel-promote VERCEL_TOKEN': { version: 1 } },
+  });
+  assert.equal(r.status, 1);
+  assert.match(
+    r.stdout,
+    /::error::targets exist that this run cannot verify: \/ci\/ci-vercel-promote:VERCEL_TOKEN; reconcile each in the console, then list it in input reconciled; nothing was written/
+  );
+  assert.equal(r.state.requests.filter(isCreate).length, 0);
+  assert.match(r.stdout, /revoked=true/);
+  assert.ok(r.summary.includes('| `VERCEL_TOKEN` | exists_unverified | not_checked |'));
+});
+
+test('script: a reconciled existing target is skipped and reported exists_unverified, never ok', () => {
   const r = runScript({
     existing: {
       'production /ci/ci-vercel-promote VERCEL_TOKEN': { version: 1 },
       'staging /ci/ci-kiloclaw-dev-push FLY_DEV_API_TOKEN': { version: 1 },
     },
+    reconciled: '/ci/ci-vercel-promote:VERCEL_TOKEN,/ci/ci-kiloclaw-dev-push:FLY_DEV_API_TOKEN',
   });
   assert.equal(r.status, 0, r.output);
   assert.match(
     r.stdout,
-    /^production \/ci\/ci-vercel-promote VERCEL_TOKEN created=no reason=already_exists \(skipped, not overwritten\)$/m
+    /^preflight production \/ci\/ci-vercel-promote VERCEL_TOKEN exists=true reconciled=true \(skipped, not written\)$/m
   );
-  assert.match(r.stdout, /^all 13 targets present at version 1: created=11 skipped=2$/m);
+  assert.deepEqual(
+    r.state.requests
+      .filter(isCreate)
+      .map(q => q.target)
+      .filter(t => /VERCEL_TOKEN$|FLY_DEV/.test(t)),
+    []
+  );
+  assert.equal(r.state.requests.filter(isCreate).length, 11);
+  assert.match(r.stdout, /^all 13 targets present at version 1: ok=11 exists_unverified=2 /m);
+  const promote = COPY_LIST.find(row => row.startsWith('VERCEL_TOKEN production'));
   assert.ok(
-    r.summary.includes('| `VERCEL_TOKEN` | skipped_exists | http=200 present=true version=1 |')
+    r.summary.includes(summaryRow(promote, 'exists_unverified', 'http=200 present=true version=1'))
   );
-  assert.equal(r.state.store['production /ci/ci-vercel-promote VERCEL_TOKEN'].version, 1);
+  assert.doesNotMatch(r.stdout, /COPY_VERIFY production \/ci\/ci-vercel-promote VERCEL_TOKEN/);
   assertNoValueOutsideMasks(r.output);
 });
 
-test('script: an existing name at another version fails the readback after the writes', () => {
-  const r = runScript({
-    existing: { 'production /ci/ci-auto-docs DOC_WEBHOOK_SECRET': { version: 3 } },
-  });
-  assert.equal(r.status, 1);
-  assert.match(
-    r.stdout,
-    /READBACK production \/ci\/ci-auto-docs DOC_WEBHOOK_SECRET http=200 present=true version=3/
-  );
-  assert.match(r.stdout, /::error::readback: a target is not present at version 1/);
-  assert.match(r.stdout, /revoked=true/);
+test('script: an ambiguous create blocks a plain re-dispatch until it is reconciled (persisted state)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'copy-ci-oidc-runs-'));
+  try {
+    const third = TARGETS[2];
+    // Run 1: the third create is stored but answered 502.
+    const first = runScript({ dir, createOutcome: { [third]: 'store_502' } });
+    assert.equal(first.status, 1);
+    assert.match(
+      first.stdout,
+      /VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY created=unknown reason=http_502/
+    );
+    assert.ok(
+      first.summary.includes('| `VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY` | unknown | not_checked |')
+    );
+    assert.equal(first.state.requests.filter(isCreate).length, 3);
+
+    // Run 2, a plain re-dispatch: blocked at preflight, nothing written.
+    const second = runScript({ dir });
+    assert.equal(second.status, 1);
+    assert.equal(second.state.requests.filter(isCreate).length, 0);
+    assert.ok(
+      second.stdout.includes(
+        `targets exist that this run cannot verify: ${TARGETS.slice(0, 3).map(pathName).join(' ')}; reconcile each in the console`
+      ),
+      second.output
+    );
+    assert.equal((second.summary.match(/\| exists_unverified \|/g) ?? []).length, 3);
+    assert.doesNotMatch(second.summary, /\| ok \|/);
+
+    // Run 3, after reconciliation: the three are skipped as exists_unverified, the rest created.
+    const third3 = runScript({ dir, reconciled: TARGETS.slice(0, 3).map(pathName).join(',') });
+    assert.equal(third3.status, 0, third3.output);
+    assert.deepEqual(
+      third3.state.requests.filter(isCreate).map(q => q.target),
+      TARGETS.slice(3)
+    );
+    assert.match(
+      third3.stdout,
+      /^all 13 targets present at version 1: ok=10 exists_unverified=3 /m
+    );
+    for (const row of COPY_LIST.slice(0, 3)) {
+      assert.ok(
+        third3.summary.includes(
+          summaryRow(row, 'exists_unverified', 'http=200 present=true version=1')
+        ),
+        row
+      );
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('script: an unconfirmed create echo fails the run and blocks the next plain dispatch', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'copy-ci-oidc-runs-'));
+  try {
+    const first = runScript({ dir, createOutcome: { [TARGETS[0]]: 'echo_differs' } });
+    assert.equal(first.status, 1);
+    assert.match(
+      first.stdout,
+      /COPY_VERIFY production \/ci\/ci-vercel-stage-production-app VERCEL_TOKEN_APP match=false echo=differs/
+    );
+    assert.ok(first.summary.includes('| `VERCEL_TOKEN_APP` | created_unconfirmed | not_checked |'));
+    const second = runScript({ dir });
+    assert.equal(second.status, 1);
+    assert.equal(second.state.requests.filter(isCreate).length, 0);
+    assert.match(
+      second.stdout,
+      /cannot verify: \/ci\/ci-vercel-stage-production-app:VERCEL_TOKEN_APP;/
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('script: a readback version that is not the number 1 fails the run', () => {
+  for (const version of [3, -1, '1', 'v1']) {
+    const target = 'production /ci/ci-auto-docs DOC_WEBHOOK_SECRET';
+    const r = runScript({
+      existing: { [target]: { version } },
+      reconciled: '/ci/ci-auto-docs:DOC_WEBHOOK_SECRET',
+    });
+    assert.equal(r.status, 1, `version ${JSON.stringify(version)}`);
+    assert.match(
+      r.stdout,
+      new RegExp(
+        `READBACK ${target} http=200 present=true version=${JSON.stringify(version).replace(/[^0-9A-Za-z."-]/g, '')} version_ok=false`
+      )
+    );
+    assert.match(r.stdout, /::error::readback: a target is not present at version 1/);
+    assert.match(r.stdout, /revoked=true/);
+  }
+});
+
+test('script: a malformed reconciled input stops the run before any request', () => {
+  for (const [reconciled, message] of [
+    [
+      '/ci/ci-vercel-promote:NOT_A_TARGET',
+      'reconciled: /ci/ci-vercel-promote:NOT_A_TARGET is not one of the 13 targets',
+    ],
+    [
+      '/ci/ci-auto-docs:DOC_WEBHOOK_URL,/ci/ci-auto-docs:DOC_WEBHOOK_URL',
+      'reconciled: /ci/ci-auto-docs:DOC_WEBHOOK_URL is listed twice',
+    ],
+    ['/ci/ci-auto-docs:DOC_WEBHOOK_URL;x', 'reconciled must be a comma list of <path>:<name>'],
+  ]) {
+    const r = runScript({ reconciled });
+    assert.equal(r.status, 1, reconciled);
+    assert.ok(r.stdout.includes(`::error::${message}`), r.output);
+    assert.deepEqual(r.state.requests, []);
+  }
 });
 
 test('script: an empty source stops the run before any request and names it', () => {
@@ -427,21 +596,11 @@ test('script: a refused login writes nothing', () => {
 });
 
 test('script: any other create failure stops the run, leaves the rest unattempted and revokes', () => {
-  const r = runScript({
-    failCreate: {
-      'production /ci/ci-vercel-stage-production-ai-gateway-secure-proxy VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY': 403,
-    },
-  });
+  const r = runScript({ createOutcome: { [TARGETS[2]]: 403 } });
   assert.equal(r.status, 1);
-  const creates = r.state.requests.filter(
-    q => q.method === 'POST' && q.path.startsWith('/api/v4/secrets/')
-  );
-  assert.equal(creates.length, 3);
-  assert.equal(
-    r.state.requests.filter(q => q.method === 'GET' && q.path.startsWith('/api/v4/secrets/'))
-      .length,
-    0
-  );
+  assert.equal(r.state.requests.filter(isCreate).length, 3);
+  // Only the 13 preflight describes ran; no readback.
+  assert.equal(r.state.requests.filter(isDescribe).length, 13);
   assert.match(r.stdout, /created=no reason=http_403/);
   assert.match(r.stdout, /revoked=true/);
   assert.ok(

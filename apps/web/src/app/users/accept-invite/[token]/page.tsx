@@ -1,5 +1,9 @@
+import type { User } from '@kilocode/db/schema';
 import { authOptions } from '@/lib/user/next-auth-options';
-import { getUserFromAuth, getUserFromAuthOrRedirect } from '@kilocode/web-shared/lib/user/server';
+import {
+  getBrowserSignInOrRedirect,
+  getUserFromAuthOrRedirect,
+} from '@kilocode/web-shared/lib/user/server';
 import { utsBrowserSessionEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { getServerSession } from 'next-auth';
 import { redirect } from 'next/navigation';
@@ -16,41 +20,38 @@ type AcceptInvitePageProps = {
 };
 
 /**
- * How the request's browser session signed in. A UTS session answers with its own SSO provenance,
- * so a NextAuth cookie the browser still holds (perhaps another account's) never speaks for it; a
- * session the server did not admit on this read, or admitted for another account than `userId`,
- * gives none.
+ * The account accepting the invitation and how its browser session signed in. Where UTS browser
+ * sessions are on, one read of the browser session answers both, so a bearer credential, another
+ * cookie of the browser or a later read never speaks for the account; a session that read could
+ * not check is the retry page, never an acceptance without provenance.
  */
-async function invitationAuthentication(userId: string): Promise<InvitationAuthenticationContext> {
+async function invitationSignIn(
+  signInUrl: string
+): Promise<{ user: User; authentication: InvitationAuthenticationContext }> {
   if (utsBrowserSessionEnvironment() !== null) {
-    const auth = await getUserFromAuth({ adminOnly: false, DANGEROUS_allowBlockedUsers: true });
-    if (auth.user?.id !== userId) return {};
-    if (auth.browserSessionFamily === 'uts') {
-      const { ssoSourceOrganizationId } = auth;
-      return ssoSourceOrganizationId === undefined
-        ? {}
-        : { provider: 'workos', ssoSourceOrganizationId };
-    }
+    const { user, authProvider, ssoSourceOrganizationId } =
+      await getBrowserSignInOrRedirect(signInUrl);
+    return { user, authentication: { provider: authProvider, ssoSourceOrganizationId } };
   }
+  const user = await getUserFromAuthOrRedirect(signInUrl);
   const session = await getServerSession(authOptions);
   return {
-    provider: session?.authProvider,
-    ssoSourceOrganizationId: session?.ssoSourceOrganizationId,
+    user,
+    authentication: {
+      provider: session?.authProvider,
+      ssoSourceOrganizationId: session?.ssoSourceOrganizationId,
+    },
   };
 }
 
 export default async function AcceptInvitePage({ params }: AcceptInvitePageProps) {
   const { token } = await params;
   const callbackPath = `/users/accept-invite/${encodeURIComponent(token)}`;
-  const user = await getUserFromAuthOrRedirect(
+  const { user, authentication } = await invitationSignIn(
     `/users/sign_in?callbackPath=${encodeURIComponent(callbackPath)}`
   );
 
-  const result = await acceptOrganizationInvite(
-    user.id,
-    token,
-    await invitationAuthentication(user.id)
-  );
+  const result = await acceptOrganizationInvite(user.id, token, authentication);
 
   if (result.success) {
     // we need to set user to be styched if they're not so they don't get styched since they were invited to an org

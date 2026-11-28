@@ -18,10 +18,7 @@ const ROUTE = '/api/auth/uts/callback';
 export async function GET(request: NextRequest): Promise<Response> {
   const setup = browserSessionSetup();
   if (setup === null) return browserSessionResponse({ status: 404 });
-  const outcome = await completeBrowserSignIn(setup, {
-    requestUrl: request.url,
-    cookieHeader: request.headers.get('cookie'),
-  });
+  const outcome = await completeBrowserSignIn(setup, request);
   const audit = authAuditRequestFromHeaders(request.headers, ROUTE);
 
   switch (outcome.kind) {

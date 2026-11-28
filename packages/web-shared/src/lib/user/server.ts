@@ -854,6 +854,48 @@ export async function getUserFromSessionForCredentialIssuanceOrRedirect(
   );
 }
 
+/** A browser session's account and how that same session signed in. */
+export type BrowserSignIn = {
+  user: User;
+  authProvider?: string;
+  ssoSourceOrganizationId?: string;
+};
+
+/**
+ * The request's browser session and its sign-in provenance, both from one read, so the account a
+ * page acts for and the provenance it presents never come from different credentials. A request
+ * that presents a bearer credential is sent to sign-in, never admitted by its bearer or downgraded
+ * to a cookie; an unchecked UTS session throws `SessionCheckUnavailableError`. A UTS session names
+ * only the SSO organization its admission verified, and no NextAuth cookie of the browser speaks
+ * for it; a NextAuth session names its own provider and organization.
+ */
+export async function getBrowserSignInOrRedirect(
+  loggedOutRedirectUrl: string
+): Promise<BrowserSignIn> {
+  if (authViaTokenFromHeaders(await headers())) {
+    redirect(await appendCallbackPath(loggedOutRedirectUrl));
+  }
+  const opts = { adminOnly: false, DANGEROUS_allowBlockedUsers: true };
+  const uts = await resolveUtsBrowserSession(opts, db);
+  if (uts !== null) {
+    const user = await userOrRedirect(uts.auth, loggedOutRedirectUrl);
+    const { ssoSourceOrganizationId } = uts.auth;
+    return ssoSourceOrganizationId === undefined
+      ? { user }
+      : { user, authProvider: 'workos', ssoSourceOrganizationId };
+  }
+  const session = await readSession();
+  const user = await userOrRedirect(
+    await resolveNextAuthSession(session, opts, db),
+    loggedOutRedirectUrl
+  );
+  return {
+    user,
+    authProvider: session?.authProvider,
+    ssoSourceOrganizationId: session?.ssoSourceOrganizationId,
+  };
+}
+
 async function verifyKiloApiBearer(requestHeaders: Headers) {
   const token = extractBearerToken(requestHeaders.get('authorization'));
   if (!token) return null;

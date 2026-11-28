@@ -93,6 +93,17 @@ Do not repeat the account-database lookup for every upload packet.
 empty configuration returns `auth_unavailable` (503) and logs a configuration error;
 a credential from another environment is rejected before account SQL.
 
+`USER_BEARER_ACCEPT` (`disabled`, `legacy-only` by default, `legacy-and-uts`, `uts-only`) decides
+whether the exchange also accepts a UTS access token (`@kilocode/worker-uts-auth`). A UTS token
+must carry scope `session-sync:grants.exchange`, audience `session-sync`, a session (`sid`) and
+no `act`, from this environment's UTS issuer. For a personal target it must carry no `org`; for an
+organization target its `org` must equal `organizationID`, so a personal token never reaches an
+organization and an organization-bound token never reaches a personal target or another
+organization. The revocation feed, read through the `UTS_FEED` binding (`FeedReader`), replaces
+the pepper and device-session reads. The IP and account limits, the account, block and
+membership checks, the grant lifetime and the grant secret stay the same. No environment binds
+`UTS_FEED` yet; it joins with the activation change.
+
 Registration supplies `{version, sourceID}`.
 The creator identity comes from the grant, not the registration body.
 

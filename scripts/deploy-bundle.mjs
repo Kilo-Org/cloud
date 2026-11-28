@@ -348,8 +348,10 @@ export function assetFiles(workerDir, config) {
 export function expectedSurface(config) {
   const domains = [];
   const routes = new Map();
-  const entries = routeEntries(config);
-  for (const entry of entries) {
+  const entries = effectiveRoutes(config);
+  for (const value of entries) {
+    // A route is a pattern string or an object; both name the same connection.
+    const entry = typeof value === 'string' ? { pattern: value } : value;
     const pattern = String(entry?.pattern ?? '').trim();
     if (!pattern) continue;
     if (entry.custom_domain === true) {
@@ -405,11 +407,15 @@ export function expectedSurface(config) {
 }
 
 // What wrangler deploys beside the script that this gate cannot verify live.
+// Presence, not length: an explicit empty list is still a state wrangler sends
+// (`tail_consumers: []` clears the consumers) and the gate cannot verify it.
+// `unstable_readConfig` materializes `workflows: []` for every Worker, so an
+// explicit empty workflow list is indistinguishable from an omitted one — and an
+// empty list deploys nothing — so workflows are unmodeled only when non-empty.
 function unmodeledSurfaces(config) {
   const found = [];
-  if (Array.isArray(config?.tail_consumers) && config.tail_consumers.length > 0) {
-    found.push('tail_consumers');
-  }
+  if (config?.tail_consumers !== undefined) found.push('tail_consumers');
+  if (config?.streaming_tail_consumers !== undefined) found.push('streaming_tail_consumers');
   if (Array.isArray(config?.workflows) && config.workflows.length > 0) found.push('workflows');
   for (const key of Object.keys(config?.triggers ?? {})) {
     if (key !== 'crons') found.push(`triggers.${key}`);
@@ -417,17 +423,17 @@ function unmodeledSurfaces(config) {
   return found.sort();
 }
 
-// `routes` is a list of patterns or objects, and the legacy `route` is one of
-// either; both name a connection the deploy applies.
-function routeEntries(config) {
-  const entries = [];
-  const add = value => {
-    if (typeof value === 'string') entries.push({ pattern: value, custom_domain: false });
-    else if (value && typeof value === 'object') entries.push(value);
-  };
-  if (Array.isArray(config?.routes)) for (const value of config.routes) add(value);
-  if (config?.route !== undefined) add(config.route);
-  return entries;
+/**
+ * The routes a deploy applies, with wrangler's own precedence: `routes` when
+ * the config has it, else the legacy `route` as a one-element list. No CLI
+ * `--routes` is passed, so `resolveRoutes` (cli.js 180007) is
+ * `config.routes ?? (config.route ? [config.route] : [])`: an environment's
+ * `routes: []` wins over an inherited top-level `route`, and `workers_dev`
+ * defaults from this list.
+ */
+export function effectiveRoutes(config) {
+  if (Array.isArray(config?.routes)) return config.routes;
+  return config?.route === undefined ? [] : [config.route];
 }
 
 /**
@@ -463,26 +469,28 @@ export function consumerPlan(consumers, script) {
   return plan;
 }
 
-// A leaf comparable across the config and the API: arrays become a sorted,
-// order-independent JSON string, so the two sides are normalised the same way
-// exactly once.
-function canonicalLeaf(value) {
-  if (!Array.isArray(value)) return value;
-  const keyed = value.map(item => ({ item, key: JSON.stringify(item) }));
-  keyed.sort((left, right) => (left.key < right.key ? -1 : left.key > right.key ? 1 : 0));
-  return JSON.stringify(keyed.map(entry => entry.item));
-}
-
-// `[path, value]` for every leaf, so the comparison follows the config's shape.
+// `[path, value]` for every leaf, keeping the value's type: an array stays an
+// array, so a JSON string that looks like one never equals it.
 function leaves(value, prefix = '', out = []) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    out.push([prefix, canonicalLeaf(value)]);
+    out.push([prefix, value]);
     return out;
   }
   for (const key of Object.keys(value).sort()) {
     leaves(value[key], prefix ? `${prefix}.${key}` : key, out);
   }
   return out;
+}
+
+// Arrays compare as multisets of their items' JSON; every other value by
+// identity. A string is never an array.
+function sameLeaf(declared, actual) {
+  if (!Array.isArray(declared) && !Array.isArray(actual)) return declared === actual;
+  if (!Array.isArray(declared) || !Array.isArray(actual)) return false;
+  const items = value => value.map(item => JSON.stringify(item)).sort();
+  const one = items(declared);
+  const two = items(actual);
+  return one.length === two.length && one.every((item, index) => item === two[index]);
 }
 
 function readPath(value, path) {
@@ -560,7 +568,7 @@ export function surfaceMismatch(expected, live) {
     return 'logpush-mismatch';
   }
   for (const [path, value] of settings.observability ?? []) {
-    if (canonicalLeaf(readPath(live.settings?.observability, path)) !== value) {
+    if (!sameLeaf(value, readPath(live.settings?.observability, path))) {
       return 'observability-mismatch';
     }
   }
@@ -948,7 +956,10 @@ async function readSurface({ script, account, token, expected }) {
           `/accounts/${encodeURIComponent(account)}/workers/scripts/${encodeURIComponent(script)}/schedules`
         )
       ),
-      shape => isObject(shape) && isArray(shape.schedules)
+      shape =>
+        isObject(shape) &&
+        isArray(shape.schedules) &&
+        shape.schedules.every(schedule => isObject(schedule) && typeof schedule.cron === 'string')
     );
     live.crons = uniqueSorted(
       result.schedules.map(schedule => String(schedule?.cron ?? '').trim()).filter(Boolean)

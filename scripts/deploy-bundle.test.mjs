@@ -15,6 +15,7 @@ import {
   consumerPlan,
   decide,
   decisionLine,
+  effectiveRoutes,
   expectedSurface,
   isBuildOnlyPredeploy,
   liveReason,
@@ -1004,8 +1005,12 @@ test('an explicitly empty cron list is desired state and is read', async () => {
 });
 
 test('a surface the deploy applies but the gate cannot model always deploys', async () => {
+  // Presence, not length: an explicit empty list is still sent by wrangler
+  // (`tail_consumers: []` clears them) and the gate cannot verify it.
   for (const config of [
+    { tail_consumers: [] },
     { tail_consumers: [{ service: 'o11y' }] },
+    { streaming_tail_consumers: [] },
     { workflows: [{ name: 'nightly', class_name: 'Flow' }] },
     { triggers: { crons: [], events: [] } },
   ]) {
@@ -1026,6 +1031,10 @@ test('a surface the deploy applies but the gate cannot model always deploys', as
   }
   assert.equal(surfaceMismatch(expectedSurface({ tail_consumers: [{}] }), {}), 'unmodeled-surface');
   assert.deepEqual(expectedSurface({}).unmodeled, []);
+  // `unstable_readConfig` materializes `workflows: []` for every Worker, so an
+  // explicit empty workflow list cannot be told from an omitted one — and it
+  // deploys nothing.
+  assert.deepEqual(expectedSurface({ workflows: [] }).unmodeled, []);
 });
 
 test('a surface the token cannot read deploys with the surface named', async () => {
@@ -1245,7 +1254,6 @@ test('the surface is what the config declares, and an omitted item is not compar
       domains: ['sts.kiloapps.io'],
       routes: [
         { zone_id: '', zone_name: 'kiloapps.io', pattern: 'kiloapps.io/*' },
-        { zone_id: '', zone_name: '', pattern: 'legacy.kiloapps.io/*' },
         { zone_id: '', zone_name: '', pattern: 'zeta.kiloapps.io/*' },
       ],
       crons: ['*/5 * * * *'],
@@ -1302,7 +1310,7 @@ test('the surface is what the config declares, and an omitted item is not compar
   );
 });
 
-test('an observability array is compared order-independently and in one normalisation', () => {
+test('an observability array compares order-independently and keeps its type', () => {
   const surface = expectedSurface({
     observability: { enabled: true, logs: { destinations: ['b', 'a'] } },
   });
@@ -1330,10 +1338,52 @@ test('an observability array is compared order-independently and in one normalis
     }),
     'observability-mismatch'
   );
+  // A JSON string never equals an array, whatever its text.
+  assert.equal(
+    surfaceMismatch(planned, {
+      settings: {
+        observability: { enabled: true, logs: { destinations: JSON.stringify(['a', 'b']) } },
+      },
+    }),
+    'observability-mismatch'
+  );
   assert.deepEqual(
     surface.settings.observability.find(([path]) => path === 'logs.destinations')[1],
-    JSON.stringify(['a', 'b'])
+    ['b', 'a']
   );
+});
+
+test('the effective route list follows wrangler’s precedence, and workers_dev with it', () => {
+  // `resolveRoutes` (cli.js 180007): config.routes ?? (config.route ? [route] : []).
+  // An environment's `routes: []` wins over an inherited top-level `route`.
+  const merged = { routes: [], route: 'legacy.kiloapps.io/*' };
+  assert.deepEqual(effectiveRoutes(merged), []);
+  const surface = expectedSurface(merged);
+  assert.equal(surface.routes, null);
+  assert.deepEqual(surface.domains, []);
+  assert.equal(
+    surface.settings.workers_dev,
+    true,
+    'no effective route means workers_dev defaults on'
+  );
+
+  // Only the legacy `route`: a one-element list, so workers_dev defaults off.
+  const legacy = { route: { pattern: 'x.kiloapps.io/*', zone_name: 'kiloapps.io' } };
+  assert.deepEqual(effectiveRoutes(legacy), [legacy.route]);
+  assert.deepEqual(expectedSurface(legacy).routes, [
+    { zone_id: '', zone_name: 'kiloapps.io', pattern: 'x.kiloapps.io/*' },
+  ]);
+  assert.equal(expectedSurface(legacy).settings.workers_dev, false);
+
+  // Neither: no routes, workers_dev on.
+  assert.deepEqual(effectiveRoutes({}), []);
+  assert.equal(expectedSurface({}).settings.workers_dev, true);
+
+  // A bare string is a route like any other.
+  assert.deepEqual(expectedSurface({ routes: ['z.kiloapps.io/*'] }).routes, [
+    { zone_id: '', zone_name: '', pattern: 'z.kiloapps.io/*' },
+  ]);
+  assert.equal(expectedSurface({ routes: ['z.kiloapps.io/*'] }).settings.workers_dev, false);
 });
 
 test('a consumer plan maps wrangler settings onto the Queues API shape', () => {
@@ -1420,6 +1470,15 @@ test('a response whose shape is not the documented one deploys', async () => {
 
   assert.equal(
     await run([[`${S}/schedules`, body({ schedules: 'nope' })]], STS_SURFACE),
+    'crons-unreadable'
+  );
+  // Each entry must carry a string `cron`.
+  assert.equal(
+    await run([[`${S}/schedules`, body({ schedules: [{ cron: 5 }] })]], STS_SURFACE),
+    'crons-unreadable'
+  );
+  assert.equal(
+    await run([[`${S}/schedules`, body({ schedules: [{}] })]], STS_SURFACE),
     'crons-unreadable'
   );
   assert.equal(

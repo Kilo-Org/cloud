@@ -330,6 +330,105 @@ export const STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE = {
 } as const;
 
 /**
+ * The web app deletes one owned leaf session for an account deletion at Session Ingest's
+ * service-only `DELETE /internal/user-deletion/sessions/:sessionId`, naming the user in the JSON
+ * body (`kiloUserId`). Only the `web` workload may send it.
+ */
+export const STS_SESSION_INGEST_USER_DELETION_SESSION_DELETE = {
+  audience: 'session-ingest',
+  scope: 'session-ingest:user-deletion.session-delete',
+} as const;
+
+/**
+ * The web app's calls to the Git Token Service's `POST /internal/*` routes (D71 row 37), one scope
+ * per action. Each request names its subject in the JSON body (`owner: { userId, orgId? }`), and
+ * only the `web` workload may send them. They are distinct from UTS's user scopes under the same
+ * audience (`git-token-service:github-user-authorizations.disconnect`,
+ * `git-token-service:bitbucket.repositories.read`), which never verify as STS tokens.
+ */
+export const STS_GIT_TOKEN_SERVICE_GITHUB_USER_AUTHORIZATION_DISCONNECT = {
+  audience: 'git-token-service',
+  scope: 'git-token-service:github-user-authorization.disconnect',
+} as const;
+
+/** `POST /internal/github-user-authorizations/token` with `op: 'fetch'`. */
+export const STS_GIT_TOKEN_SERVICE_GITHUB_USER_ACCESS_TOKEN_FETCH = {
+  audience: 'git-token-service',
+  scope: 'git-token-service:github-user-access-token.fetch',
+} as const;
+
+/** `POST /internal/github-user-authorizations/token` with `op: 'rotate'`. */
+export const STS_GIT_TOKEN_SERVICE_GITHUB_USER_ACCESS_TOKEN_ROTATE = {
+  audience: 'git-token-service',
+  scope: 'git-token-service:github-user-access-token.rotate',
+} as const;
+
+/** `POST /internal/github-user-authorizations/token` with `op: 'reportRejected'`. */
+export const STS_GIT_TOKEN_SERVICE_GITHUB_USER_ACCESS_TOKEN_REPORT_REJECTED = {
+  audience: 'git-token-service',
+  scope: 'git-token-service:github-user-access-token.report-rejected',
+} as const;
+
+/** `POST /internal/bitbucket/repositories`. */
+export const STS_GIT_TOKEN_SERVICE_BITBUCKET_REPOSITORIES_LIST = {
+  audience: 'git-token-service',
+  scope: 'git-token-service:bitbucket-repositories.list',
+} as const;
+
+/** `POST /internal/bitbucket/workspace-access-token`. */
+export const STS_GIT_TOKEN_SERVICE_BITBUCKET_WORKSPACE_ACCESS_TOKEN_RELEASE = {
+  audience: 'git-token-service',
+  scope: 'git-token-service:bitbucket-workspace-access-token.release',
+} as const;
+
+/** `POST /internal/bitbucket/code-review/pull-request`. */
+export const STS_GIT_TOKEN_SERVICE_BITBUCKET_CODE_REVIEW_PULL_REQUEST_READ = {
+  audience: 'git-token-service',
+  scope: 'git-token-service:bitbucket-code-review.pull-request-read',
+} as const;
+
+/** `POST /internal/bitbucket/code-review/webhooks/ensure`. */
+export const STS_GIT_TOKEN_SERVICE_BITBUCKET_CODE_REVIEW_WEBHOOK_ENSURE = {
+  audience: 'git-token-service',
+  scope: 'git-token-service:bitbucket-code-review.webhook-ensure',
+} as const;
+
+/** `POST /internal/bitbucket/code-review/webhooks/delete`. */
+export const STS_GIT_TOKEN_SERVICE_BITBUCKET_CODE_REVIEW_WEBHOOK_DELETE = {
+  audience: 'git-token-service',
+  scope: 'git-token-service:bitbucket-code-review.webhook-delete',
+} as const;
+
+/** `POST /internal/gitlab/credentials` with `credential: 'integration'`. */
+export const STS_GIT_TOKEN_SERVICE_GITLAB_INTEGRATION_CREDENTIAL_RELEASE = {
+  audience: 'git-token-service',
+  scope: 'git-token-service:gitlab-integration-credential.release',
+} as const;
+
+/** `POST /internal/gitlab/credentials` with `credential: 'project-exact'`. */
+export const STS_GIT_TOKEN_SERVICE_GITLAB_PROJECT_CREDENTIAL_RELEASE = {
+  audience: 'git-token-service',
+  scope: 'git-token-service:gitlab-project-credential.release',
+} as const;
+
+/**
+ * The web app starts one export generation at User Data Export's `POST /internal/exports/dispatch`,
+ * naming the user in the JSON body (`kiloUserId`). Only the `web` workload may send it. UTS's user
+ * scopes under the same audience (`user-data-export:exports.dispatch|download`) are a separate
+ * registry and never verify as STS tokens.
+ */
+export const STS_USER_DATA_EXPORT_EXPORT_START = {
+  audience: 'user-data-export',
+  scope: 'user-data-export:export.start',
+} as const;
+
+/** The web app asks for one signed download URL at `POST /internal/exports/download`. */
+export const STS_USER_DATA_EXPORT_EXPORT_DOWNLOAD_ISSUE = {
+  audience: 'user-data-export',
+  scope: 'user-data-export:export-download.issue',
+} as const;
+
+/**
  * The web app calls Security Auto Analysis's web-called `/internal/*` routes, except the Cloud
  * Agent callbacks (`/internal/security-analysis-callback/*` and
  * `/internal/security-remediation-callback/*`), which accept only their own callback scopes. Only
@@ -653,7 +752,10 @@ export const STS_COMMUNITY_CONTRIBUTIONS_DASHBOARD_OPENCODE_SYNC = {
  * (`STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH`) and the web app's post-as-user call to Kilo Chat
  * (`STS_KILO_CHAT_MESSAGES_POST_AS_USER`).
  * The Cloud Agent scopes (`STS_CLOUD_AGENT_NEXT_*`) are the web app's and the Code Review
- * Worker's calls to Cloud Agent's internal routes and procedures, one scope per action.
+ * Worker's calls to Cloud Agent's internal routes and procedures, one scope per action. The D71
+ * row 37 scopes are the web app's user-subject calls to the Git Token Service
+ * (`STS_GIT_TOKEN_SERVICE_*`), User Data Export (`STS_USER_DATA_EXPORT_*`) and Session Ingest's
+ * account-deletion leaf delete (`STS_SESSION_INGEST_USER_DELETION_SESSION_DELETE`), one per action.
  * STS mints each one only where a policy grants it (default deny).
  */
 export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
@@ -736,7 +838,31 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
     ],
   },
   'session-ingest': {
-    scopes: [STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE.scope],
+    scopes: [
+      STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE.scope,
+      STS_SESSION_INGEST_USER_DELETION_SESSION_DELETE.scope,
+    ],
+  },
+  'git-token-service': {
+    scopes: [
+      STS_GIT_TOKEN_SERVICE_GITHUB_USER_AUTHORIZATION_DISCONNECT.scope,
+      STS_GIT_TOKEN_SERVICE_GITHUB_USER_ACCESS_TOKEN_FETCH.scope,
+      STS_GIT_TOKEN_SERVICE_GITHUB_USER_ACCESS_TOKEN_ROTATE.scope,
+      STS_GIT_TOKEN_SERVICE_GITHUB_USER_ACCESS_TOKEN_REPORT_REJECTED.scope,
+      STS_GIT_TOKEN_SERVICE_BITBUCKET_REPOSITORIES_LIST.scope,
+      STS_GIT_TOKEN_SERVICE_BITBUCKET_WORKSPACE_ACCESS_TOKEN_RELEASE.scope,
+      STS_GIT_TOKEN_SERVICE_BITBUCKET_CODE_REVIEW_PULL_REQUEST_READ.scope,
+      STS_GIT_TOKEN_SERVICE_BITBUCKET_CODE_REVIEW_WEBHOOK_ENSURE.scope,
+      STS_GIT_TOKEN_SERVICE_BITBUCKET_CODE_REVIEW_WEBHOOK_DELETE.scope,
+      STS_GIT_TOKEN_SERVICE_GITLAB_INTEGRATION_CREDENTIAL_RELEASE.scope,
+      STS_GIT_TOKEN_SERVICE_GITLAB_PROJECT_CREDENTIAL_RELEASE.scope,
+    ],
+  },
+  'user-data-export': {
+    scopes: [
+      STS_USER_DATA_EXPORT_EXPORT_START.scope,
+      STS_USER_DATA_EXPORT_EXPORT_DOWNLOAD_ISSUE.scope,
+    ],
   },
   'model-eval-ingest': {
     scopes: [STS_MODEL_EVAL_INGEST_INTERNAL_CALL.scope],

@@ -27,6 +27,17 @@ import {
   STS_CODE_REVIEW_RETRY_FRESH,
   STS_CODE_REVIEW_STATUS_READ,
   STS_COMMUNITY_CONTRIBUTIONS_DASHBOARD_OPENCODE_SYNC,
+  STS_GIT_TOKEN_SERVICE_BITBUCKET_CODE_REVIEW_PULL_REQUEST_READ,
+  STS_GIT_TOKEN_SERVICE_BITBUCKET_CODE_REVIEW_WEBHOOK_DELETE,
+  STS_GIT_TOKEN_SERVICE_BITBUCKET_CODE_REVIEW_WEBHOOK_ENSURE,
+  STS_GIT_TOKEN_SERVICE_BITBUCKET_REPOSITORIES_LIST,
+  STS_GIT_TOKEN_SERVICE_BITBUCKET_WORKSPACE_ACCESS_TOKEN_RELEASE,
+  STS_GIT_TOKEN_SERVICE_GITHUB_USER_ACCESS_TOKEN_FETCH,
+  STS_GIT_TOKEN_SERVICE_GITHUB_USER_ACCESS_TOKEN_REPORT_REJECTED,
+  STS_GIT_TOKEN_SERVICE_GITHUB_USER_ACCESS_TOKEN_ROTATE,
+  STS_GIT_TOKEN_SERVICE_GITHUB_USER_AUTHORIZATION_DISCONNECT,
+  STS_GIT_TOKEN_SERVICE_GITLAB_INTEGRATION_CREDENTIAL_RELEASE,
+  STS_GIT_TOKEN_SERVICE_GITLAB_PROJECT_CREDENTIAL_RELEASE,
   STS_KILO_CHAT_MESSAGES_POST_AS_USER,
   STS_MODEL_EVAL_INGEST_INTERNAL_CALL,
   STS_NOTIFICATIONS_INTERNAL_CALL,
@@ -43,9 +54,12 @@ import {
   STS_SECURITY_SYNC_DISMISS_FINDING,
   STS_SECURITY_SYNC_MANUAL_SYNC,
   STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
+  STS_SESSION_INGEST_USER_DELETION_SESSION_DELETE,
   STS_SESSION_SYNC_INTERNAL_CALL,
   STS_USAGE_PUBLISH,
   STS_USAGE_RECORD,
+  STS_USER_DATA_EXPORT_EXPORT_DOWNLOAD_ISSUE,
+  STS_USER_DATA_EXPORT_EXPORT_START,
   STS_WEBHOOK_AGENT_INGEST_EXECUTION_CALLBACK,
   STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL,
   STS_WEB_AUTO_ROUTING_POOL_PINS_WRITE,
@@ -289,7 +303,30 @@ describe('STS scope registry', () => {
           'code-review:review.retry-fresh',
         ],
       },
-      'session-ingest': { scopes: ['session-ingest:session-access.invalidate'] },
+      'session-ingest': {
+        scopes: [
+          'session-ingest:session-access.invalidate',
+          'session-ingest:user-deletion.session-delete',
+        ],
+      },
+      'git-token-service': {
+        scopes: [
+          'git-token-service:github-user-authorization.disconnect',
+          'git-token-service:github-user-access-token.fetch',
+          'git-token-service:github-user-access-token.rotate',
+          'git-token-service:github-user-access-token.report-rejected',
+          'git-token-service:bitbucket-repositories.list',
+          'git-token-service:bitbucket-workspace-access-token.release',
+          'git-token-service:bitbucket-code-review.pull-request-read',
+          'git-token-service:bitbucket-code-review.webhook-ensure',
+          'git-token-service:bitbucket-code-review.webhook-delete',
+          'git-token-service:gitlab-integration-credential.release',
+          'git-token-service:gitlab-project-credential.release',
+        ],
+      },
+      'user-data-export': {
+        scopes: ['user-data-export:export.start', 'user-data-export:export-download.issue'],
+      },
       'model-eval-ingest': { scopes: ['model-eval-ingest:internal.call'] },
       'session-sync': { scopes: ['session-sync:internal.call'] },
       notifications: {
@@ -344,6 +381,22 @@ describe('STS scope registry', () => {
     expect(isRegisteredStsScope('code-review', 'web:code-review.status-callback')).toBe(false);
     // UTS's user scopes under the session-ingest audience are not STS scopes.
     expect(isRegisteredStsScope('session-ingest', 'session-ingest:sessions.read')).toBe(false);
+    // UTS's user scopes under the row 37 audiences are not STS scopes either.
+    expect(
+      isRegisteredStsScope('git-token-service', 'git-token-service:bitbucket.repositories.read')
+    ).toBe(false);
+    expect(
+      isRegisteredStsScope(
+        'git-token-service',
+        'git-token-service:github-user-authorizations.disconnect'
+      )
+    ).toBe(false);
+    expect(isRegisteredStsScope('user-data-export', 'user-data-export:exports.dispatch')).toBe(
+      false
+    );
+    expect(isRegisteredStsScope('web', 'git-token-service:bitbucket-repositories.list')).toBe(
+      false
+    );
     expect(isRegisteredStsScope('web', 'community-contributions-dashboard:opencode.sync')).toBe(
       false
     );
@@ -512,6 +565,72 @@ describe('STS scope registry', () => {
       'cloud-agent-next:widget-approval-key.read',
       'cloud-agent-next',
       STS_CLOUD_AGENT_NEXT_WIDGET_APPROVAL_KEY_READ,
+    ],
+    [
+      'session-ingest:user-deletion.session-delete',
+      'session-ingest',
+      STS_SESSION_INGEST_USER_DELETION_SESSION_DELETE,
+    ],
+    [
+      'git-token-service:github-user-authorization.disconnect',
+      'git-token-service',
+      STS_GIT_TOKEN_SERVICE_GITHUB_USER_AUTHORIZATION_DISCONNECT,
+    ],
+    [
+      'git-token-service:github-user-access-token.fetch',
+      'git-token-service',
+      STS_GIT_TOKEN_SERVICE_GITHUB_USER_ACCESS_TOKEN_FETCH,
+    ],
+    [
+      'git-token-service:github-user-access-token.rotate',
+      'git-token-service',
+      STS_GIT_TOKEN_SERVICE_GITHUB_USER_ACCESS_TOKEN_ROTATE,
+    ],
+    [
+      'git-token-service:github-user-access-token.report-rejected',
+      'git-token-service',
+      STS_GIT_TOKEN_SERVICE_GITHUB_USER_ACCESS_TOKEN_REPORT_REJECTED,
+    ],
+    [
+      'git-token-service:bitbucket-repositories.list',
+      'git-token-service',
+      STS_GIT_TOKEN_SERVICE_BITBUCKET_REPOSITORIES_LIST,
+    ],
+    [
+      'git-token-service:bitbucket-workspace-access-token.release',
+      'git-token-service',
+      STS_GIT_TOKEN_SERVICE_BITBUCKET_WORKSPACE_ACCESS_TOKEN_RELEASE,
+    ],
+    [
+      'git-token-service:bitbucket-code-review.pull-request-read',
+      'git-token-service',
+      STS_GIT_TOKEN_SERVICE_BITBUCKET_CODE_REVIEW_PULL_REQUEST_READ,
+    ],
+    [
+      'git-token-service:bitbucket-code-review.webhook-ensure',
+      'git-token-service',
+      STS_GIT_TOKEN_SERVICE_BITBUCKET_CODE_REVIEW_WEBHOOK_ENSURE,
+    ],
+    [
+      'git-token-service:bitbucket-code-review.webhook-delete',
+      'git-token-service',
+      STS_GIT_TOKEN_SERVICE_BITBUCKET_CODE_REVIEW_WEBHOOK_DELETE,
+    ],
+    [
+      'git-token-service:gitlab-integration-credential.release',
+      'git-token-service',
+      STS_GIT_TOKEN_SERVICE_GITLAB_INTEGRATION_CREDENTIAL_RELEASE,
+    ],
+    [
+      'git-token-service:gitlab-project-credential.release',
+      'git-token-service',
+      STS_GIT_TOKEN_SERVICE_GITLAB_PROJECT_CREDENTIAL_RELEASE,
+    ],
+    ['user-data-export:export.start', 'user-data-export', STS_USER_DATA_EXPORT_EXPORT_START],
+    [
+      'user-data-export:export-download.issue',
+      'user-data-export',
+      STS_USER_DATA_EXPORT_EXPORT_DOWNLOAD_ISSUE,
     ],
   ])('registers %s under its own audience %s', (scope, audience, pair) => {
     expect(pair).toEqual({ audience, scope });

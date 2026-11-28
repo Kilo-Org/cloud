@@ -1113,6 +1113,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
   /** Registered C1 scopes that no policy grants yet, each with the reason and what grants it. */
   const CLOUD_AGENT_NEXT_UNGRANTED =
     'registered for C1 rows 36/47; the web and kilo-code-review-worker grants land with the cloud-agent-next receiver (p4) and senders (p2); binding callers stay under held row 34';
+  const ROW_37_UNGRANTED =
+    'registered for D71 row 37 (web senders, p2); the web production grant lands only with the matching verified git-token-service, user-data-export or session-ingest receiver (p4)';
   const UNGRANTED: Readonly<Record<string, string>> = {
     'web:security-notifications.dispatch':
       'cloudflare-security-sync stays a registration until its STS binding lands (#12999)',
@@ -1128,6 +1130,20 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'cloud-agent-next:byoc-snapshot-build.cleanup': CLOUD_AGENT_NEXT_UNGRANTED,
     'cloud-agent-next:streams.close': CLOUD_AGENT_NEXT_UNGRANTED,
     'cloud-agent-next:widget-approval-key.read': CLOUD_AGENT_NEXT_UNGRANTED,
+    'session-ingest:user-deletion.session-delete': ROW_37_UNGRANTED,
+    'git-token-service:github-user-authorization.disconnect': ROW_37_UNGRANTED,
+    'git-token-service:github-user-access-token.fetch': ROW_37_UNGRANTED,
+    'git-token-service:github-user-access-token.rotate': ROW_37_UNGRANTED,
+    'git-token-service:github-user-access-token.report-rejected': ROW_37_UNGRANTED,
+    'git-token-service:bitbucket-repositories.list': ROW_37_UNGRANTED,
+    'git-token-service:bitbucket-workspace-access-token.release': ROW_37_UNGRANTED,
+    'git-token-service:bitbucket-code-review.pull-request-read': ROW_37_UNGRANTED,
+    'git-token-service:bitbucket-code-review.webhook-ensure': ROW_37_UNGRANTED,
+    'git-token-service:bitbucket-code-review.webhook-delete': ROW_37_UNGRANTED,
+    'git-token-service:gitlab-integration-credential.release': ROW_37_UNGRANTED,
+    'git-token-service:gitlab-project-credential.release': ROW_37_UNGRANTED,
+    'user-data-export:export.start': ROW_37_UNGRANTED,
+    'user-data-export:export-download.issue': ROW_37_UNGRANTED,
   };
 
   it('classifies every registered scope: a C1 grant, an ungranted C1 scope with a reason, or not C1', () => {

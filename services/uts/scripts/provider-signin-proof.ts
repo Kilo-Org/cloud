@@ -3,16 +3,17 @@
  * (README, "Production sign-in providers"). It reads `/signin/passkeys` and checks that the page
  * offers exactly the expected providers, then calls each provider's start without following the
  * redirect. An expected provider's start must redirect as `scripts/provider-start.ts` checks; every
- * other provider's start must answer 404 (off), because the page also offers no provider that is
- * misconfigured (500) or whose secret STS cannot deliver (503). It never completes a sign-in, so it
+ * other provider's start must answer 404 (off), because the page also hides a provider whose start
+ * answers 500 (server error) or 503 (temporarily unavailable). It never completes a sign-in, so it
  * shows only what UTS sends, the authorization URL it builds from the client id, not what the
  * provider accepts; a completed sign-in per provider after the deploy (README, "Production sign-in
  * providers") proves the provider side.
  *
  * Each start of an expected provider stores one sign-in flow row, which expires unused after 10
- * minutes, and takes one anonymous sign-in write slot of the caller's address; the start of a
- * provider that is not offered stores nothing. It prints the public client ids, endpoints and
- * statuses, never a state, challenge, nonce or cookie value, and exits with status 1 on any
+ * minutes, and takes one anonymous sign-in write slot of the caller's address; the start of any
+ * other provider stores nothing when the provider is off, and an unexpectedly offered provider
+ * stores one short-lived flow row and fails the check. It prints the public client ids, endpoints
+ * and statuses, never a state, challenge, nonce or cookie value, and exits with status 1 on any
  * failure. A failure the issuer may not repeat (a network error, 429 or 5xx) is marked retryable.
  *
  *   UTS_PROOF_ISSUER     https://uts-staging.kiloapps.io or https://uts.kiloapps.io

@@ -1153,9 +1153,10 @@ that no audit row names a token, a code or an address.
 `/signin/oauth/<provider>/start` answers 303 to the provider's authorization endpoint of
 `src/signin/providers/specs.ts` with the expected `client_id`, the issuer's callback as
 `redirect_uri`, the provider's scope, a `state`, PKCE S256 where the provider offers it, a `nonce`
-for OpenID Connect, and the flow's binder cookie for that state (`Secure`, `HttpOnly`, `Path=/`, no
-`Domain`); and every other provider's start answers 404, because the page offers neither a
-misconfigured provider (500) nor one whose secret STS cannot deliver (503). It prints public values
+for OpenID Connect, and the flow's binder cookie for that state (`Secure`, `HttpOnly`,
+`SameSite=None`, `Path=/`, no `Domain`, a positive `Max-Age` if any, attributes read as browsers
+read them); and every other provider's start answers 404, because the page also hides a provider
+whose start answers 500 (server error) or 503 (temporarily unavailable). It prints public values
 and statuses only and exits 1 on any failure (a network error, 429 or 5xx is marked retryable):
 
 ```sh

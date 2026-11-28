@@ -128,9 +128,22 @@ describe('a provider start', () => {
     expect(problems.join('\n')).not.toContain('short');
   });
 
+  it('passes a binder cookie whose attribute names and values carry spaces or other cases', async () => {
+    const spaced = `${binderName('state-value')}=binder ; path = / ; max-age = 600 ; SECURE ; httponly ; samesite = none`;
+    expect(
+      await startProblems(
+        ISSUER,
+        'github',
+        'github-client',
+        answer(githubLocation(), { setCookies: [spaced] })
+      )
+    ).toEqual([]);
+  });
+
   it('fails a binder cookie a browser would refuse, script could read or the callback would not find', async () => {
     const location = githubLocation();
-    const problem = 'sets no Secure, HttpOnly, Path=/, host-only binder cookie named for the state';
+    const problem =
+      'sets no unexpired Secure, HttpOnly, SameSite=None, Path=/, host-only binder cookie named for the state';
     const refused = [
       [],
       [BINDER.replace('; HttpOnly', '')],
@@ -138,6 +151,14 @@ describe('a provider start', () => {
       [BINDER.replace('; Path=/', '')],
       [BINDER.replace('Path=/', 'Path=/signin')],
       [`${BINDER}; Domain=kiloapps.io`],
+      [`${BINDER}; Domain =kiloapps.io`],
+      [`${BINDER}; domain=`],
+      [BINDER.replace('Path=/', 'Path=/; Path =/signin')],
+      [BINDER.replace('Secure', 'Secure=1')],
+      [BINDER.replace('HttpOnly', 'HttpOnly=1')],
+      [BINDER.replace('; SameSite=None', '')],
+      [BINDER.replace('SameSite=None', 'SameSite=Lax')],
+      [BINDER.replace('Max-Age=600', 'Max-Age=0')],
       [BINDER.replace(binderName('state-value'), binderName('other-state'))],
       [BINDER.replace('=binder;', '=;')],
     ];
@@ -176,10 +197,12 @@ describe('the start of a provider the issuer must not offer', () => {
     expect(offStartProblems(404)).toEqual([]);
   });
 
-  it('fails a misconfigured, unavailable or offered provider, which the page shows the same as off', () => {
-    expect(offStartProblems(500)).toEqual(['answers 500 (misconfigured); expected 404 (off)']);
+  it('fails a server error, an unavailable or an offered provider, which the page shows the same as off', () => {
+    expect(offStartProblems(500)).toEqual([
+      'answers 500 (server error, for example a provider configured but its secret missing); expected 404 (off)',
+    ]);
     expect(offStartProblems(503)).toEqual([
-      'answers 503 (unavailable: client id set, secret not delivered); expected 404 (off)',
+      'answers 503 (temporarily unavailable, for example the secret bundle or the database); expected 404 (off)',
     ]);
     expect(offStartProblems(303)).toEqual(['answers 303 (offered); expected 404 (off)']);
     expect(offStartProblems(429)).toEqual(['answers 429; expected 404 (off)']);

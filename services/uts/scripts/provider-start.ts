@@ -73,25 +73,44 @@ const S256_CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
 
 /**
  * The flow's binder cookie (`src/signin/flows.ts`): named after the hash of the start's `state`, as
- * the callback looks it up, and never readable by script, sent in clear or sent to another host.
- * Browsers refuse a `__Host-` cookie without `Path=/` or with a `Domain`.
+ * the callback looks it up, never readable by script, sent in clear or sent to another host, sent
+ * with Apple's cross-site `form_post` callback (`SameSite=None`) and not already expired. The
+ * attributes are read as browsers read them: the name before the first `=` trimmed and compared
+ * without case, the value trimmed. Browsers refuse a `__Host-` cookie without `Path=/` or with a
+ * `Domain`; every `Path` must be `/`, because a browser keeps the last one.
  */
 function isBinderCookie(cookie: string, name: string): boolean {
-  const [pair = '', ...parts] = cookie.split(';').map(part => part.trim());
+  const [rawPair = '', ...parts] = cookie.split(';');
+  const pair = rawPair.trim();
   const attributes = parts.map(part => {
-    const [key = '', ...value] = part.split('=');
-    return { key: key.toLowerCase(), value: value.join('=') };
+    const separator = part.indexOf('=');
+    return separator === -1
+      ? { key: part.trim().toLowerCase(), value: null }
+      : {
+          key: part.slice(0, separator).trim().toLowerCase(),
+          value: part.slice(separator + 1).trim(),
+        };
   });
-  const has = (key: string) => attributes.some(attribute => attribute.key === key);
-  const paths = attributes.filter(attribute => attribute.key === 'path');
+  const values = (key: string) =>
+    attributes.filter(attribute => attribute.key === key).map(attribute => attribute.value);
+  const isFlag = (key: string) => {
+    const found = values(key);
+    return found.length > 0 && found.every(value => value === null);
+  };
+  const allEqual = (key: string, accepts: (value: string) => boolean) => {
+    const found = values(key);
+    return found.length > 0 && found.every(value => value !== null && accepts(value));
+  };
+  const maxAges = values('max-age');
   return (
     pair.startsWith(`${name}=`) &&
     pair.length > name.length + 1 &&
-    has('secure') &&
-    has('httponly') &&
-    !has('domain') &&
-    paths.length === 1 &&
-    paths[0]?.value === '/'
+    isFlag('secure') &&
+    isFlag('httponly') &&
+    values('domain').length === 0 &&
+    allEqual('path', value => value === '/') &&
+    allEqual('samesite', value => value.toLowerCase() === 'none') &&
+    maxAges.every(value => value !== null && /^[1-9][0-9]*$/.test(value))
   );
 }
 
@@ -152,22 +171,24 @@ export async function startProblems(
   const binder =
     cookieName !== null && answer.setCookies.some(cookie => isBinderCookie(cookie, cookieName));
   if (!binder) {
-    problems.push('sets no Secure, HttpOnly, Path=/, host-only binder cookie named for the state');
+    problems.push(
+      'sets no unexpired Secure, HttpOnly, SameSite=None, Path=/, host-only binder cookie named for the state'
+    );
   }
   return problems;
 }
 
 /**
  * The start of a provider the issuer must not offer answers 404: the provider is off, with no
- * client id set. A 500 is a misconfigured provider and a 503 one whose client id is set while STS
- * cannot deliver its secret; the sign-in page offers neither, so only the start tells them apart.
+ * client id set. The sign-in page also hides a provider whose start answers 500 or 503, so only the
+ * start tells those apart from off; a problem names such a status by its HTTP meaning only.
  */
 export function offStartProblems(status: number): string[] {
   if (status === 404) return [];
   const known = new Map([
     [303, 'offered'],
-    [500, 'misconfigured'],
-    [503, 'unavailable: client id set, secret not delivered'],
+    [500, 'server error, for example a provider configured but its secret missing'],
+    [503, 'temporarily unavailable, for example the secret bundle or the database'],
   ]).get(status);
   return [`answers ${status}${known === undefined ? '' : ` (${known})`}; expected 404 (off)`];
 }

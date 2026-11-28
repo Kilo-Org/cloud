@@ -533,7 +533,13 @@ async function postWithResult(
     ? parseInternalServiceEndpoint(BOUNCER_URL, path)
     : null;
   if (!endpoint) return { ok: false, kind: 'unconfigured' };
-  const payload = JSON.stringify(body);
+  let payload: string;
+  try {
+    payload = JSON.stringify(body);
+  } catch (error) {
+    // A body that cannot be serialized (a bigint, a cycle) is a failed call, never a rejection.
+    return failedWithoutResponse(error);
+  }
   // `sts` sends no legacy key, so the secret is neither read nor required there.
   let internalApiSecret: string | null = null;
   const legacyKey = bouncerSendsLegacyKey();
@@ -546,7 +552,8 @@ async function postWithResult(
     if (!internalApiSecret) return { ok: false, kind: 'unconfigured' };
   }
   const timeout = AbortSignal.timeout(timeoutMs);
-  const startedAt = Date.now();
+  // Monotonic, so a wall-clock step cannot move the resend budget or `elapsed_ms`.
+  const startedAt = performance.now();
   const deadline = signal ? AbortSignal.any([timeout, signal]) : timeout;
   const { scope } = BOUNCER_ROUTES[path];
   const auth = await bouncerAuthHeaders({
@@ -574,10 +581,10 @@ async function postWithResult(
     let response = await send(auth);
     const carriedToken = auth.authorization !== undefined;
     if (carriedToken && (await isStsUnavailable(response))) {
-      const elapsedMs = Date.now() - startedAt;
+      const elapsedMs = performance.now() - startedAt;
       response = await retryStsUnavailable(path, {
         refused: response,
-        elapsedMs,
+        elapsedMs: Math.round(elapsedMs),
         remainingMs: timeoutMs - elapsedMs,
         send: async () => await send(auth),
       });

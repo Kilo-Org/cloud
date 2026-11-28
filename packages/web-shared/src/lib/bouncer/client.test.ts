@@ -1280,6 +1280,30 @@ describe("one resend after Bouncer's pre-handler STS refusal", () => {
     });
   });
 
+  it.each([
+    ['a bigint', () => ({ requestId: 'r', costMicrodollars: BigInt(1) })],
+    [
+      'a cycle',
+      () => {
+        const body: Record<string, unknown> = { requestId: 'r' };
+        body.self = body;
+        return body;
+      },
+    ],
+  ] as const)(
+    'returns a failed delivery for a body with %s, never a rejection, and sends nothing',
+    async (_name, body) => {
+      await expect(deliverUsageEventWireBody(body())).resolves.toEqual({
+        delivered: false,
+        permanent: false,
+        status: null,
+        error: 'TypeError',
+      });
+      expect(mockFetch).not.toHaveBeenCalled();
+      expect(headersOf).not.toHaveBeenCalled();
+    }
+  );
+
   it('never retries the refusal of a call that carried no token', async () => {
     headersOf.mockResolvedValue({ 'x-kilo-caller': 'kilocode-ai-gateway' });
     mockFetch.mockImplementation(async () => preHandlerStsRefusal());
@@ -1361,6 +1385,28 @@ describe("one resend after Bouncer's pre-handler STS refusal", () => {
     it("resends a cold refusal that arrives at 500 ms of decide's 1,000 ms budget", async () => {
       mockFetch
         .mockImplementationOnce(refusalAfter(500))
+        .mockResolvedValueOnce(Response.json(verdict));
+      const call = anonymousDecide();
+      await jest.advanceTimersByTimeAsync(500);
+      await expect(call).resolves.toEqual(verdict);
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+      expect(warn).toHaveBeenCalledWith('[bouncer] sts_retry', {
+        route: '/api/v1/decide',
+        outcome: 'ok',
+        elapsed_ms: 500,
+      });
+    });
+
+    it('measures the resend budget on a monotonic clock, so a wall-clock jump mid-call changes nothing', async () => {
+      mockFetch
+        .mockImplementationOnce(async () => {
+          const arrived = Promise.withResolvers<void>();
+          setTimeout(arrived.resolve, 500);
+          await arrived.promise;
+          // NTP steps the wall clock a minute forward while the refusal is in flight.
+          jest.setSystemTime(Date.now() + 60_000);
+          return preHandlerStsRefusal();
+        })
         .mockResolvedValueOnce(Response.json(verdict));
       const call = anonymousDecide();
       await jest.advanceTimersByTimeAsync(500);

@@ -4,6 +4,7 @@ import { z } from 'zod';
 import type { HonoContext } from '../types';
 import { validateOidcToken } from '../auth/oidc';
 import { readGmailPushSecret } from '../secrets';
+import { secretsComparison } from '../secrets-compare';
 
 const PubSubMessageIdSchema = z.looseObject({
   message: z.looseObject({
@@ -70,6 +71,14 @@ pushRoute.post('/user/:userId', async c => {
     console.warn(`[gmail-push] OIDC validation failed for user ${userId}: ${oidcResult.error}`);
     return c.json({ ok: true }, 200);
   }
+
+  // Background STS copy check (src/secrets-compare.ts): KiloClaw accepted this key for the lookup
+  // above and the push's OIDC token verified. Off unless SECRETS_COMPARE_ENABLED, at most once per
+  // isolate, never changes this response.
+  secretsComparison.accepted(c.env, () => c.executionCtx, {
+    route: 'push',
+    selected: internalSecret,
+  });
 
   const pubSubBody = await c.req.text();
   if (pubSubBody.length > 65_536) {

@@ -71,6 +71,7 @@ test('a Worker config change in any workspace selects the STS and UTS repository
     selectAffected({ items: workers, changedFiles, dependencyDirs: [], references: [] });
   for (const file of [
     'services/o11y/wrangler.jsonc',
+    'services/o11y/worker/wrangler.jsonc',
     'services/o11y/wrangler.test.jsonc',
     'services/leaf/wrangler.json',
     'services/agent/wrapper/wrangler.toml',

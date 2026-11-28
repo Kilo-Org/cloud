@@ -1,6 +1,12 @@
 import { abortAllDurableObjects, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { GAP_PAGE_AFTER_MS, GAP_PAGE_ATTEMPTS, getStreamDOStub } from '../src/dos/StreamDO';
+import {
+  GAP_PAGE_AFTER_MS,
+  GAP_PAGE_ATTEMPTS,
+  HOT_COPY_DRAIN_BUDGET_MS,
+  getStreamDOStub,
+} from '../src/dos/StreamDO';
+import { AXIOM_INGEST_TIMEOUT_MS } from '../src/relay/axiom';
 import type { StreamOutcome } from '../src/dos/StreamDO';
 import { archiveObjectKey, writeArchivedBatch } from '../src/relay/archive';
 import { GENESIS_HASH, chainHash } from '../src/relay/chain';
@@ -28,6 +34,7 @@ function accepted(outcome: StreamOutcome): Extract<StreamOutcome, { kind: 'accep
 describe('StreamDO', () => {
   afterEach(async () => {
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
     await abortAllDurableObjects();
   });
 
@@ -504,5 +511,155 @@ describe('StreamDO', () => {
     expect(axiomRequests(http.requests).map(eventIds)).toEqual([low.events.map(e => e.id)]);
     expect(http.requests[0].url).toBe('https://api.axiom.co/v1/datasets/kilo-audit-test/ingest');
     expect(await hotRows(stub)).toEqual([]);
+  });
+
+  it(
+    'treats an Axiom ingest that times out as unavailable and skips the next inline post',
+    async () => {
+      const stream = uniqueStream('axiom-timeout');
+      const http = recordingFetch(request => {
+        if (request.url === SLACK_WEBHOOK) return axiomOk();
+        // Never answers: only the ingest's own timeout ends the call.
+        return Promise.withResolvers<Response>().promise;
+      });
+      vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) => {
+        const { promise, reject } = Promise.withResolvers<Response>();
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+        return Promise.race([http.impl(input, init), promise]);
+      });
+      const stub = getStreamDOStub(env, stream);
+
+      const started = Date.now();
+      expect(await stub.acceptBatch(auditBatch(1, 2, stream))).toMatchObject({
+        kind: 'accepted',
+        archive: 'written',
+        hotCopy: 'owed',
+      });
+      expect(Date.now() - started).toBeGreaterThanOrEqual(AXIOM_INGEST_TIMEOUT_MS);
+      // The stream is failing now, so the next batch is archived without its own Axiom call.
+      expect(await stub.acceptBatch(auditBatch(3, 3, stream))).toMatchObject({ hotCopy: 'owed' });
+      expect(axiomRequests(http.requests)).toHaveLength(1);
+      expect((await hotRows(stub)).map(row => [row.fromSeq, row.reason])).toEqual([
+        [1, 'axiom_unavailable'],
+        [3, 'pending'],
+      ]);
+    },
+    AXIOM_INGEST_TIMEOUT_MS + 10_000
+  );
+
+  /**
+   * A fake clock that each Axiom ingest advances by `postMs`, so a catch-up's duration is exact.
+   * Every ingest fails while `failing` is set.
+   */
+  function slowAxiom(postMs: number) {
+    let clock = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    const control = { failing: true, now: () => clock };
+    const http = recordingFetch(request => {
+      if (!request.url.startsWith('https://api.axiom.co/')) return axiomOk();
+      clock += postMs;
+      return control.failing ? new Response('unavailable', { status: 503 }) : axiomOk();
+    });
+    vi.stubGlobal('fetch', http.impl);
+    return control;
+  }
+
+  it('stops starting new rows after about 5 s and re-arms at once', async () => {
+    const stream = uniqueStream('drain-budget');
+    const postMs = 2_000;
+    const axiom = slowAxiom(postMs);
+    const stub = getStreamDOStub(env, stream);
+    // The first inline ingest fails, so the stream is failing and the later batches skip theirs.
+    for (let seq = 1; seq <= 10; seq += 1) {
+      expect(await stub.acceptBatch(auditBatch(seq, seq, stream))).toMatchObject({
+        hotCopy: 'owed',
+      });
+    }
+    axiom.failing = false;
+
+    // A run starts rows until about 5 s have passed: 0 s, 2 s and 4 s in, then it stops.
+    const perRun = Math.ceil(HOT_COPY_DRAIN_BUDGET_MS / postMs);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await hotRows(stub)).toHaveLength(10 - perRun);
+    const alarm = await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm());
+    expect(alarm).not.toBeNull();
+    expect(alarm).toBeLessThanOrEqual(axiom.now());
+
+    let runs = 1;
+    while ((await hotRows(stub)).length > 0) {
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      runs += 1;
+    }
+    expect(runs).toBe(Math.ceil(10 / perRun));
+  });
+
+  it('stops starting new rows after about 5 s, so a waiting batch goes first', async () => {
+    const stream = uniqueStream('drain-budget-batch');
+    const postMs = 2_000;
+    const axiom = slowAxiom(postMs);
+    const stub = getStreamDOStub(env, stream);
+    for (let seq = 1; seq <= 20; seq += 1) {
+      expect(await stub.acceptBatch(auditBatch(seq, seq, stream))).toMatchObject({
+        hotCopy: 'owed',
+      });
+    }
+    axiom.failing = false;
+
+    // The alarm run reaches the object first and holds the stream; the batch queues behind it.
+    const sentAt = axiom.now();
+    let answeredAt: number | null = null;
+    const run = runDurableObjectAlarm(stub);
+    const batch = stub.acceptBatch(auditBatch(21, 21, stream)).then(outcome => {
+      answeredAt = axiom.now();
+      return outcome;
+    });
+
+    expect(await run).toBe(true);
+    expect(await batch).toMatchObject({ kind: 'accepted', fromSeq: 21, toSeq: 21 });
+    // It waited behind the rows the run started in its first 5 s, not behind all 20 (40 s).
+    const waited = (answeredAt ?? Number.NaN) - sentAt;
+    expect(waited).toBeGreaterThanOrEqual(postMs);
+    expect(waited).toBeLessThanOrEqual(HOT_COPY_DRAIN_BUDGET_MS + postMs);
+    expect(await hotRows(stub)).toHaveLength(21 - Math.ceil(HOT_COPY_DRAIN_BUDGET_MS / postMs));
+  });
+
+  it('probes the next row after a slow rejection past 5 s, and parks the reject', async () => {
+    const stream = uniqueStream('drain-budget-reject');
+    let clock = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    const bad = auditBatch(1, 1, stream);
+    const healthy = auditBatch(2, 2, stream);
+    let failing = true;
+    const http = recordingFetch(request => {
+      if (!request.url.startsWith('https://api.axiom.co/')) return axiomOk();
+      if (failing) return new Response('unavailable', { status: 503 });
+      if (eventIds(request).includes(bad.events[0].id)) {
+        // The oldest row takes past 5 s, then Axiom refuses its payload.
+        clock += HOT_COPY_DRAIN_BUDGET_MS + 1_000;
+        return new Response('too large', { status: 413 });
+      }
+      clock += 100;
+      return axiomOk();
+    });
+    vi.stubGlobal('fetch', http.impl);
+    const stub = getStreamDOStub(env, stream);
+    expect(await stub.acceptBatch(bad)).toMatchObject({ hotCopy: 'owed' });
+    expect(await stub.acceptBatch(healthy)).toMatchObject({ hotCopy: 'owed' });
+    failing = false;
+
+    // One run: the reject is probed with the next row, which is delivered, so only the reject
+    // is parked; the healthy row is never held behind it.
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(axiomRequests(http.requests).map(eventIds).at(-1)).toEqual(
+      healthy.events.map(event => event.id)
+    );
+    expect((await hotRows(stub)).map(row => [row.fromSeq, row.reason])).toEqual([
+      [1, 'axiom_rejected'],
+    ]);
+    // Not a stream-wide failure: no "hot copy is failing" page, and the next batch posts inline.
+    expect(pageTexts(http.requests).some(text => text.includes('hot copy is failing'))).toBe(false);
+    expect(await stub.acceptBatch(auditBatch(3, 3, stream))).toMatchObject({
+      hotCopy: 'delivered',
+    });
   });
 });

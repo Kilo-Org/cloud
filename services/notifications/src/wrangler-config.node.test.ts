@@ -58,7 +58,7 @@ function boundKinds(effective: Effective): string[] {
 }
 
 describe('notifications wrangler.jsonc', () => {
-  it('keeps the production render as it was', () => {
+  it('reads production secrets from STS with comparison on and keeps every binding', () => {
     const production = unstable_readConfig({ config });
 
     expect(production.name).toBe('notifications');
@@ -78,7 +78,7 @@ describe('notifications wrangler.jsonc', () => {
       APNS_TOPIC: 'com.kilocode.kiloapp',
       APNS_TEAM_ID: 'X96D76J65Z',
       APNS_KEY_ID: 'KRYMZL626P',
-      SECRETS_SOURCE: 'secrets-store',
+      SECRETS_SOURCE: 'sts',
       SECRETS_COMPARE_ENABLED: 'true',
     });
     expect(boundKinds(production)).toEqual([
@@ -164,7 +164,7 @@ describe('notifications wrangler.jsonc', () => {
     expect(staging.route).toBeUndefined();
     expect(staging.triggers).toEqual({ crons: [] });
     expect(staging.observability).toEqual({ enabled: true, traces: { enabled: false } });
-    expect(staging.logpush).toBeUndefined();
+    expect(staging.logpush).toBe(true);
 
     expect(boundKinds(staging)).toEqual(['durable_objects', 'hyperdrive']);
     expect(staging.analytics_engine_datasets).toEqual([]);

@@ -1,0 +1,6 @@
+# Production reads INTERNAL_API_SECRET through STS, which local dev does not run.
+# wrangler.jsonc is single-config production and selects `sts`; keep local reads
+# on the Secrets Store binding `pnpm dev:env` seeds. `@override` also keeps a
+# SECRETS_SOURCE set in .env.local for other apps out of this Worker.
+# @override
+SECRETS_SOURCE=secrets-store

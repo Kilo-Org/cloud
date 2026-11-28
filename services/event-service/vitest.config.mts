@@ -11,10 +11,11 @@ export default defineConfig({
       wrangler: { configPath: './wrangler.jsonc' },
       remoteBindings: false,
       miniflare: {
-        // The pool runs the production wrangler vars, which turn the background source
-        // comparison on. Pin it off so a route test never starts a bundle read against the stub
-        // below; src/secrets-compare.test.ts turns it on with its own env and context.
-        bindings: { SECRETS_COMPARE_ENABLED: '' },
+        // The pool runs the production wrangler vars, which select the `sts` source and turn
+        // the background source comparison on. Pin both back so a route test reads the
+        // Secrets Store binding it stubs and never starts a bundle read against the stub below;
+        // src/secrets.test.ts and src/secrets-compare.test.ts pass their own env instead.
+        bindings: { SECRETS_SOURCE: 'secrets-store', SECRETS_COMPARE_ENABLED: '' },
         serviceBindings: {
           EVENT_SERVICE_SELF: kCurrentWorker,
           // The wrangler config binds the deployed `sts`; tests resolve that name to the stub.

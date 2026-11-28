@@ -33,6 +33,7 @@
     "@kilocode/notifications": "workspace:*",
     "@kilocode/secrets-client": "workspace:*",
     "@kilocode/worker-utils": "workspace:*",
+    "@kilocode/worker-uts-auth": "workspace:*",
     "aws4fetch": "catalog:",
     "content-disposition": "0.5.4",
     "drizzle-orm": "catalog:",

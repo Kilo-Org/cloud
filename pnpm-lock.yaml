@@ -3084,6 +3084,9 @@ importers:
       '@kilocode/worker-utils':
         specifier: workspace:*
         version: link:../../packages/worker-utils
+      '@kilocode/worker-uts-auth':
+        specifier: workspace:*
+        version: link:../../packages/worker-uts-auth
       aws4fetch:
         specifier: 'catalog:'
         version: 1.0.20

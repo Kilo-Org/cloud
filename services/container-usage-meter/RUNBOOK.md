@@ -147,6 +147,11 @@ The meter uses `KILOCODE_BACKEND_BASE_URL` and the `INTERNAL_API_SECRET_PROD` Se
 After commit, a minimum-balance crossing sends one best-effort authenticated request with a three-second HTTP timeout.
 The endpoint uses existing configured email and push recipients. Segment replay sends no additional request.
 Monitor `organization_compute_balance_alert_failed`; delivery has no durable outbox or automatic retry.
+While `SECRETS_COMPARE_ENABLED` is `true`, the first balance alert Web accepts in an isolate also starts one background
+comparison of the `INTERNAL_API_SECRET` it sent with the other source (the STS bundle while `SECRETS_SOURCE` is
+`secrets-store`). It logs one `container_usage_meter_secrets_compare` line with `secret`, `source` and `match`,
+`mismatch` or `unproven`, never a value. It does not change the request, the source or the alert outcome.
+Removing the variable turns it off.
 
 Before organization enrollment, stop old native bot sessions and create newly registered sessions with acting-member attribution.
 Restarting only their containers or sending a new message does not upgrade their persisted billing selection.

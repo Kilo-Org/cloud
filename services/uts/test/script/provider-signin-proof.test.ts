@@ -9,6 +9,7 @@ import {
   startSummary,
   type StartAnswer,
 } from '../../scripts/provider-start';
+import { cookieHeaderBinder, flowBinder } from '../../src/signin/flows';
 
 /** The checks of the provider sign-in proof (scripts/provider-signin-proof.ts), on synthetic answers. */
 
@@ -151,6 +152,40 @@ describe('a provider start', () => {
         answer(githubLocation(), { setCookies: [BINDER.replace('Max-Age=600', 'Max-Age=0600')] })
       )
     ).toEqual([]);
+  });
+
+  it('accepts a binder value exactly when the callback reads a binder from the Cookie a browser sends back', async () => {
+    const name = binderName('state-value');
+    const callbackReads = (value: string) => {
+      const header = `${name}=${value}`;
+      const binder = cookieHeaderBinder(header, name);
+      expect(flowBinder(new Request(ISSUER, { headers: { Cookie: header } }), name)).toBe(binder);
+      return binder;
+    };
+    const proofAccepts = async (value: string) => {
+      const setCookies = [BINDER.replace(`=${BINDER_VALUE};`, `=${value};`)];
+      const problems = await startProblems(
+        ISSUER,
+        'github',
+        'github-client',
+        answer(githubLocation(), { setCookies })
+      );
+      return problems.length === 0;
+    };
+    const cases: [value: string, binder: string | null][] = [
+      [BINDER_VALUE, BINDER_VALUE],
+      [`${BINDER_VALUE}\u00A0`, BINDER_VALUE],
+      ['\u00A0', null],
+      [`\u00A0${BINDER_VALUE}`, null],
+      ['binder', null],
+      [BINDER_VALUE.slice(1), null],
+      [`${BINDER_VALUE}b`, null],
+      [BINDER_VALUE.replace('-', '+'), null],
+    ];
+    for (const [value, binder] of cases) {
+      expect(callbackReads(value)).toBe(binder);
+      expect(await proofAccepts(value)).toBe(binder !== null);
+    }
   });
 
   it('fails a binder cookie a browser would refuse, script could read or the callback would not find or accept', async () => {

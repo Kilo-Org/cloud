@@ -5,9 +5,9 @@ import {
   type UtsOAuthProvider,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
-import { flowCookieName } from '../src/signin/flows';
+import { cookieHeaderBinder, flowCookieName } from '../src/signin/flows';
 import { PROVIDER_SPECS, usesPkce } from '../src/signin/providers/specs';
-import { isRandomCredential, sha256 } from '../src/token/credentials';
+import { sha256 } from '../src/token/credentials';
 
 /**
  * The checks of `scripts/provider-signin-proof.ts`, on what a deployed issuer answers without
@@ -75,18 +75,24 @@ const S256_CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
 const trimCookieSpace = (text: string) => text.replace(/^[ \t]+|[ \t]+$/g, '');
 
 /**
- * The flow's binder cookie (`src/signin/flows.ts`): named after the hash of the start's `state`, as
- * the callback looks it up, never readable by script, sent in clear or sent to another host, sent
- * with Apple's cross-site `form_post` callback (`SameSite=None`) and not already expired. The
- * attributes are read as browsers read them: the name before the first `=` trimmed of spaces and
- * tabs and compared without case, the value trimmed the same way, and `Max-Age` as a decimal
- * number that may carry leading zeros. The value must have the shape the callback accepts
- * (`isRandomCredential`, as `flowBinder` reads it). Browsers refuse a `__Host-` cookie without
- * `Path=/` or with a `Domain`; every `Path` must be `/`, because a browser keeps the last one.
+ * The flow's binder cookie (`src/signin/flows.ts`): the cookie the callback reads as its binder,
+ * never readable by script, sent in clear or sent to another host, sent with Apple's cross-site
+ * `form_post` callback (`SameSite=None`) and not already expired. The pair is read as browsers
+ * read it: the name before the first `=` and the value after it, each trimmed of spaces and tabs
+ * (a pair without `=` is a value with an empty name). The `Cookie` header a browser sends back,
+ * `name=value`, goes through the callback's own reader (`cookieHeaderBinder`), which must return a
+ * binder. The attributes are read as browsers read them: names trimmed the same way and compared
+ * without case, values trimmed the same way, and `Max-Age` as a decimal number that may carry
+ * leading zeros. Browsers refuse a `__Host-` cookie without `Path=/` or with a `Domain`; every
+ * `Path` must be `/`, because a browser keeps the last one.
  */
 function isBinderCookie(cookie: string, name: string): boolean {
-  const [rawPair = '', ...parts] = cookie.split(';');
-  const pair = trimCookieSpace(rawPair);
+  const [pair = '', ...parts] = cookie.split(';');
+  const pairSeparator = pair.indexOf('=');
+  const sentBack =
+    pairSeparator === -1
+      ? trimCookieSpace(pair)
+      : `${trimCookieSpace(pair.slice(0, pairSeparator))}=${trimCookieSpace(pair.slice(pairSeparator + 1))}`;
   const attributes = parts.map(part => {
     const separator = part.indexOf('=');
     return separator === -1
@@ -108,8 +114,7 @@ function isBinderCookie(cookie: string, name: string): boolean {
   };
   const maxAges = values('max-age');
   return (
-    pair.startsWith(`${name}=`) &&
-    isRandomCredential(trimCookieSpace(pair.slice(name.length + 1))) &&
+    cookieHeaderBinder(sentBack, name) !== null &&
     isFlag('secure') &&
     isFlag('httponly') &&
     values('domain').length === 0 &&

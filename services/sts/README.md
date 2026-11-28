@@ -184,45 +184,90 @@ Each change appends one `ai.kilo.sts.token_key.rotated` event (`change`: `create
 `activated`, `removed`). `GET /.well-known/jwks.json` serves the next, current and retired keys
 with `Cache-Control: no-store`: removing a kid from this set is the only recall of an STS token
 (design 6.1), so no HTTP cache may hold it or serve it stale while STS answers 503; a verifier
-keeps its own copy for 5 minutes and never serves it longer. Each isolate serves it from memory
-for 5 minutes, together with the `TOKEN_SIGNING_KIDS_REVOKED` list it was built under; a request
-that finds no fresh copy, or a copy built under another list, calls the four shards itself, in
-parallel (each bounded at 5 s and retried like the manager key set), and stores the plain result
-only when all four answered; otherwise it answers 503 with `Retry-After: 30`. Requests that find the
-copy stale at the same moment each load it, because no promise is shared across requests: a few
-extra shard calls per isolate per 5 minutes, accepted. So a scheduled removal (a retired key
-leaving its ring) reaches verifiers up to 10 minutes later: up to 5 minutes in an isolate copy,
-then up to 5 in the verifier's. An emergency removal is filtered from every answer, so it reaches
-them within 5 minutes (see the runbook below for the rollout of the list itself).
+keeps its own copy for 5 minutes and never serves it longer.
+
+The set is one document per `TOKEN_SIGNING_KIDS_REVOKED` list, held by the environment's
+`TokenKeySetDO` (`eu` jurisdiction in production and staging), so a cold isolate reads it with one
+object call instead of one per shard. The object builds a document by reading the four shards in
+parallel (each bounded at 5 s and retried like the manager key set; each shard first applies its
+due ring changes), copies only the six public JWK fields of each key, stores it under a key derived
+from its list (`token-key-set:<SHA-256 of the list>`), and answers from it while all of these hold:
+
+- it was built under the list the reading isolate passes; the documents of the two most recently
+  stored lists are kept (older ones are deleted), so the first read under a new list builds its
+  own document, and a rollout that mixes the old and new list rebuilds neither;
+- it is younger than 5 minutes, counted from the shard reads that built it;
+- no shard changed its ring since it answered: after every change (publication, activation,
+  removal, emergency removal) a shard tells the object (`invalidate`, bounded at 2 s) in the
+  background, so a mint never waits for it; the shard's `getJwks` answers only after that call,
+  which marks every document stale and rebuilds them in the object's alarm at once.
+
+A read that finds no such document rebuilds it and waits; when that rebuild fails, a stale
+document still inside its 5 minutes answers, and otherwise STS answers 503 with `Retry-After: 30`.
+An answer marked stale (that fallback, or a build during which a shard changed after it answered)
+serves that request only: no isolate keeps it. While reads arrive, the object's alarm rebuilds
+the document 1 minute before it expires, so reads do not wait for the shards; an idle document is
+left to expire; a failed background rebuild retries every 5 s until the document it was meant to
+replace expires. Concurrent reads share one rebuild. Each isolate keeps the answer in memory,
+together with the list it was read under, until 5 minutes after the shard reads that built the
+document, not after its own call, so the object's document and the isolate copy together are
+never older than 5 minutes. Requests of one isolate that find the copy stale at the same moment
+each make the object call, because no promise is shared across requests. So a scheduled removal
+(a retired key leaving its ring) reaches verifiers up to 10 minutes later: up to 5 minutes from the
+shard read in the object's document and an isolate copy, then up to 5 in the verifier's. An
+emergency removal is filtered from every answer, so it reaches them within 5 minutes (see the
+runbook below for the rollout of the list itself).
 
 ### Cost per request
 
 - **Mint call:** one Worker request (or RPC call), one signer call when a token passed the policy
   (none when all are denied), one SQL row written for the audit row, at most one KV row written per
-  key per minute (the latest `exp`), at most one `setAlarm` per 5-second relay window (the object
+  key per minute (the latest `exp`), at most one `setAlarm` per 30-second relay window (the object
   keeps its alarm time in memory, so a mint reads no alarm), and one denial-object call per
   distinct denial per isolate per minute. No row is read on the mint path (the ring is held in
   memory).
-- **Relay and pruning:** each shard sends its unsent rows every 5 seconds, 500 rows per queue
-  message, then writes one watermark row. The audit queue is the record once a row is relayed, so a
-  token signer deletes relayed rows 1 hour after they were written (other objects keep 7 days),
-  checked every 5 minutes; an unrelayed row is never deleted. A delete counts as a row written.
+- **Relay and pruning:** each shard sends its unsent rows every 30 seconds (`RELAY_DELAY_MS`, as
+  every other audit-writing object; 5 seconds until the audit relay's retry spiral of 2026-11-28),
+  at most 20 reads of 500 rows per alarm (a split batch adds sends), then writes one watermark
+  row. The audit queue is the record once a row is relayed, so a token signer deletes relayed rows
+  1 hour after they were written (other objects keep 7 days), checked every 5 minutes; an
+  unrelayed row is never deleted. A delete counts as a row written.
 - **Per minute** (one mint call per caller instance per 4 minutes, plus about 2,200 Vercel
   instances; shards share calls evenly because the shard is random per call):
 
-  | Caller instances | Calls (= audit rows) per second, total / per shard | Rows per shard per 5 s | Queue messages per minute, per shard / total | Rows kept per shard (1 h + 5 min) | Table size per shard (0.6–1 KB a row) |
+  | Caller instances | Calls (= audit rows) per second, total / per shard | Rows per shard per 30 s | Queue messages per minute, per shard / total | Rows kept per shard (1 h + 5 min) | Table size per shard (0.6–1 KB a row) |
   |---|---|---|---|---|---|
-  | 10,000 | 51 / 13 | 64 | 12 / 48 | about 50,000 | about 30–50 MB |
-  | 50,000 | 218 / 54 | 272 | 12 / 48 | about 212,000 | about 130–210 MB |
-  | 200,000 | 843 / 211 | 1,053 | 36 / 144 | about 821,000 | about 0.5–0.8 GB |
+  | 10,000 | 51 / 13 | 384 | 2 / 8 | about 50,000 | about 30–50 MB |
+  | 50,000 | 218 / 54 | 1,632 | 8 / 32 | about 212,000 | about 130–210 MB |
+  | 200,000 | 843 / 211 | 6,318 | 26 / 104 | about 821,000 | about 0.5–0.8 GB |
 
-  A Durable Object holds 10 GB, so the busiest case uses under a tenth of it. Queue writes stay
-  under 2.5 messages a second in total. A batch of 500 rows is about 300–500 KB of JSON before
-  compression; the relay refuses to send a message over `AUDIT_BATCH_MAX_COMPRESSED_BYTES` (60 KB,
-  under the 128 KB queue message limit) or 1 MB decompressed and splits that batch in two, so at
-  worst the message counts above double (288 a minute in total at 200,000).
-- **Key set:** one request per isolate per 5 minutes reaches the four shards (four object calls,
-  no row written); every other request is served from isolate memory.
+  A Durable Object holds 10 GB, so the busiest case uses under a tenth of it. The table counts
+  unsplit messages of 500 rows and is the baseline: queue writes stay under 2 messages a second in
+  total. The relay splits a batch that compresses past `AUDIT_BATCH_MAX_COMPRESSED_BYTES` (60 KB,
+  under the 128 KB queue message limit) or inflates past 1 MB, recursively, and each split adds
+  sends. At today's event sizes (about 0.8–1 KB of JSON an event, about 28–30 KB gzipped per 500
+  events) the 500-event cap binds before 60 KB, so splits are not expected. Move more workloads to
+  STS only after checking the observed split rate and the audit relay's service time per message.
+  One alarm reads at most 20 batches of 500 rows (10,000 rows), so a shard relays at most about
+  330 rows a second; the busiest case is 211. A row reaches the queue within about 30 seconds of
+  its append (about 90 seconds when that relay fails), plus however long the audit relay takes to
+  archive and ingest it.
+
+  The audit relay's main consumer runs one active delivery at a time (`max_concurrency: 1`) and
+  handles a delivery's messages in series. Modelled at about 0.88 s per message (an R2 write, a
+  registry call, a storage commit and the inline Axiom post), it archives about 68 messages a
+  minute in total, for every STS stream together. The largest modelled case above (104 a minute
+  from the token signers alone) exceeds that, so the relay's per-stream concurrency follow-up
+  (apply the streams of one delivery in parallel, each still in sequence order) must land before
+  more Workers or the Vercel apps move to STS.
+- **Key set:** a cold isolate, or one whose copy expired, makes one call to the key-set object
+  (no row written, except one KV row on the first read after each build, which records that the
+  document is read so the refresh survives an eviction); every other request is served from
+  isolate memory. The object reads the four shards when it rebuilds a document: about once per 4
+  minutes per kept list while reads of that list arrive, plus once per kept list after each ring
+  change (about 4 times per shard per 30 days), plus once per new revoked-kid list (at most two
+  lists are kept, so a mixed rollout costs no extra rebuilds). Each rebuild writes the document
+  (one KV row) and at most one `setAlarm`.
 - **Rotation alarm:** each shard wakes for the next ring change (about 4 times per 30 days:
   publish, activate, remove) and for relays and prunes it already runs for its audit rows; each
   change writes the ring (one KV row), one audit row and one `setAlarm`.
@@ -239,8 +284,9 @@ key out of service:
    again and leaves it out of the key set. If it was the current key, the shard's `next` key goes
    too, because a leak of the shard's storage exposes both: a freshly generated key becomes current
    at once and a fresh next key is published. If it was a next key, a fresh next key is published.
-   The Worker also filters the listed kids out of every key-set answer and rebuilds its isolate
-   copy when the list changes. One `ai.kilo.sts.token_key.revoked` event per dropped key records
+   The Worker also filters the listed kids out of every key-set answer, and both its isolate copy
+   and the key-set object's document are rebuilt for the new list. One
+   `ai.kilo.sts.token_key.revoked` event per dropped key records
    the kid, its state, the cause (`listed`, or `same_ring` for the next key dropped with its
    current key) and the replacement kid.
 4. Remove the policy grant too if the workload itself is the problem (design 6.1).
@@ -306,16 +352,16 @@ revalidates each folder with its ETag, so an unchanged folder costs a 304.
 
 ### Internal Durable Objects
 
-`BundleDO`, `RefresherDO`, `SignerDO`, `DenialDO`, `TokenSignerDO`, `LeaseDO` and `DeployTokenDO`
-are internal. Their methods skip the policy check and the audit row that `SecretsBroker` performs
+`BundleDO`, `RefresherDO`, `SignerDO`, `DenialDO`, `TokenSignerDO`, `TokenKeySetDO`, `LeaseDO` and
+`DeployTokenDO` are internal. Their methods skip the policy check and the audit row that `SecretsBroker` performs
 (the token signer signs what STS's policy check allowed, the lease and deploy-token objects lease
 and mint what it allowed), so no other Worker may reach them: a
 `durable_objects.bindings[].script_name`, workflow `script_name`, migration `from_script` or export
 `transfer_from` naming `sts`, `sts-staging` or `sts-local`, an `unsafe` binding, or an STS service
 binding at any entrypoint other than `SecretsBroker` fails `test/repo/worker-configs.test.ts`. A
 config outside `services/sts/` that binds a class named `BundleDO`, `RefresherDO`, `DenialDO`,
-`TokenSignerDO`, `LeaseDO` or `DeployTokenDO` fails too (`SignerDO` is also the audit relay's own
-class name).
+`TokenSignerDO`, `TokenKeySetDO`, `LeaseDO` or `DeployTokenDO` fails too (`SignerDO` is also the
+audit relay's own class name).
 
 ## Configuration
 
@@ -343,14 +389,31 @@ uses and that its `STS_ISSUER` equals `STS_ISSUERS` in `@kilocode/sts-contracts`
 
 Bindings: `AUDIT_QUEUE` (queue producer), the Hyperdrive bindings `LEASE_REPLICA_SWEEP_BINDINGS` names, `STS_BUNDLE_DO`, `STS_REFRESHER_DO`, `STS_SIGNER_DO`,
 `STS_DENIAL_DO`, `STS_TOKEN_SIGNER_DO` (migration `v3`), `STS_LEASE_DO` (migration `v4`),
-`STS_DEPLOY_TOKEN_DO` (migration `v5`). Trigger: cron `*/5 * * * *` in production and staging, `[]`
-in the local block.
+`STS_DEPLOY_TOKEN_DO` (migration `v5`), `STS_TOKEN_KEY_SET_DO` (migration `v6`). Trigger: cron
+`*/5 * * * *` in production and staging, `[]` in the local block.
+
+**Rolling back the key-set object.** Once migration `v6` has run, a plain revert of the change
+that added `TokenKeySetDO` fails to deploy: the class is gone but its migration is applied. Roll
+back by keeping the class exported (and bound) but unused, which is preferred: it needs no
+migration and the change can be re-applied without one. If the class must go, add a `v7`
+migration with `deleted_classes: ["TokenKeySetDO"]`, which deletes only the stored public key-set
+documents, and remove the `STS_TOKEN_KEY_SET_DO` binding from all three environment blocks of
+`wrangler.jsonc` (top level, `staging`, `local`) in the same change.
+
+A shard's change note to the key-set object runs under `ctx.waitUntil`, which does not keep a
+Durable Object alive: a note lost to an eviction leaves the documents to expire on their own, so
+the change reaches verifiers within 5 + 5 minutes, as without the note.
 
 ## Policy
 
 One file per workload in `policy/`, named `<workload>.yaml`. The schema is strict: an unknown field,
 a non-canonical secret name, or a duplicate identity binding fails the load, and a workload with no
-policy is denied. Example:
+policy is denied. The Worker loads the policies on first use, once per isolate (a key-set read
+never parses them), so a bad file would not fail the Worker's startup; instead every deploy runs
+`predeploy` (`package.json`), which runs `test/repo/policy-files.test.ts` (the same `loadPolicies`
+over the shipped files) before `wrangler deploy`, and a failure stops the deploy. The guard runs
+only in the CI deploy jobs: a hand-run `wrangler deploy` skips it (the deploy tokens are CI-only).
+Example:
 
 ```yaml
 workload: o11y

@@ -30,6 +30,7 @@ import {
   readLive,
   scriptName,
   surfaceMismatch,
+  uploadDigest,
   uploadedFiles,
   versionTag,
 } from './deploy-bundle.mjs';
@@ -37,9 +38,11 @@ import {
 // A canonical tag: `sha256-`, 51 base32 characters, then `a` or `q`.
 const hash = seed => `sha256-${seed.repeat(51).slice(0, 51)}a`;
 
-// wrangler's note at the root of every dry-run output directory.
+// wrangler's note at the root of every dry-run output directory, in the exact
+// form it writes (a different moment each run).
 const NOTE =
-  'This folder contains the built output assets for the worker "stub" generated at 12:00.';
+  'This folder contains the built output assets for the worker "stub" generated at 2026-11-28T12:00:00.000Z.';
+const LATER_NOTE = NOTE.replace('12:00:00.000Z', '12:05:00.000Z');
 
 const scratch = () => {
   return mkdtempSync(join(tmpdir(), 'deploy-bundle-test-'));
@@ -414,6 +417,76 @@ test('only the dry-run output drops the files a deploy never uploads', () => {
     ),
     ['README.md']
   );
+  // Only the note's exact form is the note: the prefix alone is hashed.
+  assert.deepEqual(
+    uploadedFiles([
+      {
+        path: 'README.md',
+        bytes: Buffer.from('This folder contains the built output assets for the worker, and more'),
+      },
+    ]).map(file => file.path),
+    ['README.md']
+  );
+});
+
+test('the root README.md is dropped only when it is provably wrangler’s note', () => {
+  const moduleRoot = scratch();
+  const source = join(moduleRoot, 'README.md');
+  const kept = bytes =>
+    uploadedFiles([{ path: 'README.md', bytes: Buffer.from(bytes) }], {
+      noBundle: true,
+      moduleRoot,
+    }).map(file => file.path);
+  try {
+    // No README.md in the module root: no module can have the name.
+    assert.deepEqual(kept(NOTE), []);
+    // The module root has one, and wrangler did not attach it: the note stays.
+    write(source, '# notes');
+    assert.deepEqual(kept(NOTE), []);
+    // A rule attached it, so it overwrote the note: its bytes are hashed.
+    assert.deepEqual(kept('# notes'), ['README.md']);
+    // A module that reads exactly like the note is still the module.
+    write(source, NOTE);
+    assert.deepEqual(kept(NOTE), ['README.md']);
+    // The note of a later run beside a note-like module cannot be attributed.
+    assert.throws(() => kept(LATER_NOTE), /cannot be told apart/);
+    // Bytes that are neither the module nor the note cannot be attributed.
+    write(source, '# notes');
+    assert.throws(() => kept('# other'), /cannot be told apart/);
+  } finally {
+    rmSync(moduleRoot, { recursive: true, force: true });
+  }
+});
+
+test('a module and an asset with the same path and bytes digest apart', () => {
+  const bytes = Buffer.from('same');
+  assert.notEqual(
+    uploadDigest({ modules: [{ path: 'assets/x.txt', bytes }], assets: [] }),
+    uploadDigest({ modules: [], assets: [{ path: 'x.txt', bytes }] })
+  );
+  assert.notEqual(
+    uploadDigest({ modules: [{ path: 'x.txt', bytes }], assets: [] }),
+    uploadDigest({ modules: [], assets: [{ path: 'x.txt', bytes }] })
+  );
+
+  // The same bytes moved from an asset to a module `assets/x.txt`, with the
+  // config, entry and every other file unchanged, is a different upload.
+  const config = {
+    name: 'pages',
+    main: 'dist/worker/index.js',
+    no_bundle: true,
+    assets: { directory: 'dist/public', binding: 'ASSETS' },
+  };
+  const dir = stubWorker({ config });
+  write(join(dir, 'dist/worker/index.js'), 'entry');
+  write(join(dir, 'dist/public/index.html'), 'page');
+  process.env.STUB_MODULES = JSON.stringify({ 'assets/x.txt': 'same' });
+  const asModule = computeBundleHash({ workerDir: dir, args: 'deploy', root: dir }).hash;
+  process.env.STUB_MODULES = '{}';
+  write(join(dir, 'dist/public/x.txt'), 'same');
+  const asAsset = computeBundleHash({ workerDir: dir, args: 'deploy', root: dir }).hash;
+  assert.notEqual(asModule, asAsset);
+  rmSync(dir, { recursive: true, force: true });
 });
 
 test('a generated map in the dry-run output is ignored and an asset named one is not', () => {
@@ -721,6 +794,10 @@ test('the real wrangler no-bundle dry-run hashes every uploaded module', () => {
     const marked = Buffer.concat([empty, Buffer.from([0x00, 0x04, 0x03, 0x6e, 0x65, 0x77])]);
     write(wasm, empty);
     write(chunk, "export const label = 'one';\n");
+    // No rule attaches a README.md in the module root, so the dry-run's root
+    // README.md is wrangler's note, with a new moment each run: it is dropped,
+    // and an unchanged build still hashes alike.
+    write(join(dir, 'dist/worker/README.md'), '# notes beside the entry\n');
     const args = 'deploy';
     const base = computeBundleHash({ workerDir: dir, args, root: dir });
     assert.equal(base.mode, 'no-bundle');

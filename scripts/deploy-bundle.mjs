@@ -22,7 +22,7 @@
 //   sends, and the gate checks the entry it wrote against the file before it
 //   hashes anything. Static assets (`assets.directory`, the legacy
 //   `site.bucket`) are walked whole. Files are digested by sorted path, then
-//   content.
+//   content, with modules and assets under separate prefixes.
 // * the resolved config: the document wrangler uploads beside the script
 //   (name, compatibility date and flags, bindings, vars, services, durable
 //   objects, queues, crons, migrations, containers, assets), read through
@@ -178,18 +178,44 @@ export function configDigest(config, root) {
 // static asset called `x.js.map` or `README.md` is uploaded like any other
 // asset, so the exclusion applies to the dry-run files alone. A `--no-bundle`
 // dry-run writes no source map (wrangler collects its modules without one), so
-// a `.map` there is a module a rule selected, and it is hashed; the root
-// `README.md` is dropped only while it holds wrangler's note, so a module of
-// that name is hashed too.
-const WRANGLER_NOTE = 'This folder contains the built output assets for the worker';
+// a `.map` there is a module a rule selected, and it is hashed.
+//
+// wrangler writes its note first and the modules after it, so a module named
+// `README.md` (the file of that name at the module root, attached by a rule)
+// overwrites the note. The root `README.md` is therefore the module when the
+// module root has that file with the same bytes, and the note when it holds
+// the note's exact text and no module of that name was written over it. Any
+// other combination (a module root `README.md` that itself reads like the note,
+// or bytes that are neither) cannot be attributed, and the gate keeps the
+// upload.
+const WRANGLER_NOTE =
+  /^This folder contains the built output assets for the worker "[^"\n]*" generated at \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\.$/;
 
-/** The dry-run output minus the files a deploy never uploads. */
-export function uploadedFiles(files, { noBundle = false } = {}) {
+function isWranglerNote(file, moduleRoot) {
+  const note = WRANGLER_NOTE.test(file.bytes.toString('utf8'));
+  const source = moduleRoot ? join(moduleRoot, 'README.md') : '';
+  if (!source || !existsSync(source) || !statSync(source).isFile()) {
+    // No module can carry the name: the file is the note, or bytes this gate
+    // does not recognise, which are hashed (a deploy, never a skip).
+    return note;
+  }
+  const sourceBytes = readFileSync(source);
+  if (file.bytes.equals(sourceBytes)) return false;
+  if (note && !WRANGLER_NOTE.test(sourceBytes.toString('utf8'))) return true;
+  throw new Error(
+    'the dry-run README.md cannot be told apart from a module of that name; the gate keeps the upload'
+  );
+}
+
+/**
+ * The dry-run output minus the files a deploy never uploads. `moduleRoot` is
+ * the directory wrangler names additional modules from (`base_dir`, else the
+ * entry's directory).
+ */
+export function uploadedFiles(files, { noBundle = false, moduleRoot = '' } = {}) {
   return files.filter(file => {
     const path = file.path.split(sep).join('/');
-    if (path === 'README.md') {
-      return !Buffer.from(file.bytes).toString('utf8').startsWith(WRANGLER_NOTE);
-    }
+    if (path === 'README.md') return !isWranglerNote(file, moduleRoot);
     return noBundle || !path.endsWith('.map');
   });
 }
@@ -204,6 +230,19 @@ export function bundleDigest(files) {
     .sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0));
   const document = entries.map(entry => `${entry.path}\u0000${entry.sha}`).join('\n');
   return digestText(document);
+}
+
+/**
+ * Digest of what the upload sends: the modules and the static assets, each
+ * under its own prefix. A module and an asset are different parts of the
+ * version, so a module `assets/x` and an asset `x` with the same bytes must not
+ * digest alike.
+ */
+export function uploadDigest({ modules, assets }) {
+  return bundleDigest([
+    ...modules.map(file => ({ ...file, path: `module:${file.path.split(sep).join('/')}` })),
+    ...assets.map(file => ({ ...file, path: `asset:${file.path.split(sep).join('/')}` })),
+  ]);
 }
 
 /** The tag the upload carries: the full sha256 of both halves and the shape. */
@@ -389,18 +428,16 @@ function filesUnder(dir) {
 // is the only resolvable entry: resolve it, then read the binary it names.
 /**
  * The static files a Worker uploads as assets (`assets.directory`, or the
- * legacy `site.bucket`). They are part of the deployed version and are not in
- * the dry-run output, so a change to one must change the hash.
+ * legacy `site.bucket`), named relative to that directory. They are part of
+ * the deployed version and are not in the dry-run output, so a change to one
+ * must change the hash.
  */
 export function assetFiles(workerDir, config) {
   const directory = config?.assets?.directory ?? config?.site?.bucket ?? '';
   if (typeof directory !== 'string' || directory === '') return { files: [], directory: '' };
   const root = resolve(workerDir, directory);
   if (!existsSync(root) || !statSync(root).isDirectory()) return { files: [], directory: root };
-  return {
-    files: filesUnder(root).map(file => ({ ...file, path: `assets/${file.path}` })),
-    directory: root,
-  };
+  return { files: filesUnder(root), directory: root };
 }
 
 /**
@@ -737,7 +774,7 @@ export function checkNoBundleEntry(files, entryPath) {
   const written = files.find(file => file.path.split(sep).join('/') === name);
   if (!written) throw new Error(`the no-bundle dry-run did not write the entry ${name}`);
   const uploaded = Buffer.from(readFileSync(entryPath, 'utf8'), 'utf8');
-  if (!Buffer.from(written.bytes).equals(uploaded)) {
+  if (!written.bytes.equals(uploaded)) {
     throw new Error(`the no-bundle dry-run wrote an entry ${name} that is not the built one`);
   }
 }
@@ -846,10 +883,16 @@ export function computeBundleHash({ workerDir, args, root }) {
     const files = filesUnder(outdir);
     if (files.length === 0) throw new Error('wrangler deploy --dry-run wrote no bundle');
     if (noBundle) checkNoBundleEntry(files, resolve(workerDir, entry));
-    const bundle = bundleDigest([
-      ...uploadedFiles(files, { noBundle }),
-      ...assetFiles(workerDir, config).files,
-    ]);
+    // wrangler names additional modules from `base_dir`, else the entry's directory.
+    const moduleRoot = config.base_dir
+      ? resolve(workerDir, String(config.base_dir))
+      : entry
+        ? dirname(resolve(workerDir, entry))
+        : '';
+    const bundle = uploadDigest({
+      modules: uploadedFiles(files, { noBundle, moduleRoot }),
+      assets: assetFiles(workerDir, config).files,
+    });
     return {
       bundle,
       config: configHash,

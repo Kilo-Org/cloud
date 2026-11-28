@@ -269,15 +269,19 @@ const SCRIPT = `'use strict';
     const code = new URLSearchParams(window.location.hash.slice(1)).get('user_code');
     if (code === null) return false;
     keepDeviceCode(code);
-    window.history.replaceState(null, '', DEVICE);
+    window.history.replaceState(null, '', DEVICE + window.location.search);
     return true;
   };
   if (window.location.pathname === DEVICE) {
     takeDeviceFragment();
     const handoff = document.getElementById('device-code-handoff');
-    if (handoff) keepDeviceCode(handoff.dataset.code);
-    // A continuation's id (\`?flow=\`) is no secret, but a reload must not ask for it again.
-    if (window.location.search !== '') window.history.replaceState(null, '', DEVICE);
+    if (handoff) {
+      keepDeviceCode(handoff.dataset.code);
+      // The code is kept, so the continuation's id (\`?flow=\`, no secret) leaves the address bar.
+      // A page without the handoff keeps it: after a store failure the server kept the cookie,
+      // and a reload of the same URL hands the code over then.
+      window.history.replaceState(null, '', DEVICE);
+    }
     // A device link pasted into a tab already on this path changes only the fragment; the page
     // then loads again, filled with the new code.
     window.addEventListener('hashchange', () => {

@@ -6,9 +6,9 @@ import { handleDevicePage } from '../../src/signin/device/verification';
 import type { EmailSignIn } from '../../src/signin/email/delivery';
 import type { SignInEmail } from '../../src/signin/email/mailer';
 import { handleEmailRequest } from '../../src/signin/email/routes';
-import { type SignInMethods, flowCookieName } from '../../src/signin/flows';
+import { type SignInMethods, finishFlow, flowCookieName } from '../../src/signin/flows';
 import { signInPage } from '../../src/signin/pages';
-import type { EmailLinkInput } from '../../src/signin/providers/store';
+import type { CompleteFlowResult, EmailLinkInput } from '../../src/signin/providers/store';
 import { readSignInConfig } from '../../src/signin/providers/config';
 import { SIGNIN_SCRIPT_URL } from '../../src/signin/script';
 import { signInInput } from '../secrets-support';
@@ -141,6 +141,10 @@ function cookiePair(setCookie: string): string {
   return setCookie.split(';')[0];
 }
 
+/** The cookie of a continuation of the code BCDFGHJK (src/signin/device/continuation.ts). */
+const CONTINUATION_COOKIE =
+  /^__Host-uts_device_([0-9a-f]{32})=BCDFGHJK; Path=\/; Max-Age=600; Secure; HttpOnly; SameSite=Lax$/;
+
 afterEach(() => vi.restoreAllMocks());
 
 describe('provider routes', () => {
@@ -254,6 +258,71 @@ describe('provider routes', () => {
     );
     expect(response?.status).toBe(401);
     expect(calls).toEqual([]);
+  });
+
+  it('turns a stored query-form device return path into a continuation at the callback', async () => {
+    // A flow started before return paths to the device page lost their query stored the code.
+    const state = 'S'.repeat(43);
+    const flowCookie = flowCookieName(await sha256(state));
+    const callback = () =>
+      new Request(`${ISSUER}/signin/oauth/google/callback?code=c&state=${state}`, {
+        headers: { Cookie: `${flowCookie}=${'B'.repeat(43)}` },
+      });
+    const identity = async () => ({
+      status: 'ok' as const,
+      identity: {
+        subject: 'g-1',
+        email: null,
+        emailProven: false,
+        workosConnectionId: null,
+        workosOrganizationId: null,
+      },
+    });
+    const finish = async (result: CompleteFlowResult) =>
+      await finishFlow(
+        callback(),
+        methodsWith({ completeFlow: async () => result }).methods,
+        'google',
+        state,
+        identity
+      );
+    const stored = '/device?user_code=bcdf-ghjk';
+    const signedIn = {
+      sessionId: crypto.randomUUID(),
+      accountId: 'a',
+      accountCreated: false,
+      methodLinked: false,
+    };
+    for (const result of [
+      { outcome: 'signed_in', returnTo: stored, signedIn },
+      { outcome: 'linked', returnTo: stored },
+    ] as const) {
+      const response = await finish(result);
+      expect(response.status).toBe(303);
+      const location = response.headers.get('Location') ?? '';
+      expect(location).toMatch(/^\/device\?flow=[0-9a-f]{32}$/);
+      const cookies = setCookies(response);
+      const continuation = cookies.find(cookie => CONTINUATION_COOKIE.test(cookie)) ?? '';
+      expect(CONTINUATION_COOKIE.exec(continuation)?.[1]).toBe(
+        new URL(location, ISSUER).searchParams.get('flow')
+      );
+      expect(cookies.some(cookie => cookie.startsWith(`${flowCookie}=;`))).toBe(true);
+    }
+    // A malformed stored code returns to the bare page; a refusal's way back holds no code.
+    const malformed = await finish({
+      outcome: 'signed_in',
+      returnTo: '/device?user_code=AAAA-1111',
+      signedIn,
+    });
+    expect(malformed.headers.get('Location')).toBe('/device');
+    expect(setCookies(malformed).some(cookie => cookie.startsWith('__Host-uts_device_'))).toBe(
+      false
+    );
+    const refused = await finish({ outcome: 'no_session', returnTo: stored });
+    const html = await refused.text();
+    expect(html).toContain('<a href="/device">Back</a>');
+    expect(html).not.toContain('user_code');
+    expect(html).not.toContain('BCDF');
   });
 });
 
@@ -632,8 +701,6 @@ describe('email routes', () => {
     accountCreated: false,
     methodLinked: false,
   });
-  const CONTINUATION_COOKIE =
-    /^__Host-uts_device_([0-9a-f]{32})=BCDFGHJK; Path=\/; Max-Age=600; Secure; HttpOnly; SameSite=Lax$/;
 
   it('carries the tab device code through a link confirmed in another browser, in no URL', async () => {
     const row: { returnTo: string | null } = { returnTo: null };
@@ -763,14 +830,33 @@ describe('email routes', () => {
       expect(response?.headers.get('Location')).toBe('/device');
       expect(setCookies(response ?? new Response())).toHaveLength(1);
     }
+
+    // An email row stored with a query-form return path opens into a continuation too.
+    const queryForm = methodsWith({
+      verifyEmailCode: async () => ({
+        outcome: 'signed_in',
+        returnTo: '/device?user_code=BCDF-GHJK',
+        signedIn: signedIn(),
+      }),
+    });
+    const fromQuery = await handleEmailRequest(
+      post('/signin/email/code', 'email=a%40example.com&code=123456'),
+      '/signin/email/code',
+      queryForm.methods
+    );
+    expect(fromQuery?.headers.get('Location')).toMatch(/^\/device\?flow=[0-9a-f]{32}$/);
+    expect(setCookies(fromQuery ?? new Response())[1]).toMatch(CONTINUATION_COOKIE);
   });
 
-  it('stores no device code for another return path or a malformed code', async () => {
+  it('stores no device code for another return path or a malformed code, nor a requested query', async () => {
     for (const [returnTo, deviceCode, stored] of [
-      ['/signin/done', 'BCDF-GHJK', '/signin/done'],
-      ['/device', 'AAAA-1111', '/device'],
-      ['/device', '', '/device'],
-    ]) {
+      ['/signin/done', 'BCDF-GHJK', /^\/signin\/done$/],
+      ['/device', 'AAAA-1111', /^\/device$/],
+      ['/device', '', /^\/device$/],
+      // A requested return path to the device page keeps no query: no code, no sealed value.
+      ['/device?user_code=BCDF-GHJK', '', /^\/device$/],
+      ['/device?continuation=AAAA', 'BCDF-GHJK', /^\/device\?continuation=[A-Za-z0-9_-]{48}$/],
+    ] as const) {
       const { methods, calls } = methodsWith({
         startEmail: async () => ({
           outcome: 'stored',
@@ -792,7 +878,7 @@ describe('email routes', () => {
         '/signin/email/start',
         methods
       );
-      expect(calls[0].input).toMatchObject({ returnTo: stored });
+      expect(calls[0].input).toMatchObject({ returnTo: expect.stringMatching(stored) });
     }
   });
 

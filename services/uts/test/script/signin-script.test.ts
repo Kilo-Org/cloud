@@ -8,6 +8,7 @@ import {
   messagePage,
   passkeysPage,
   signInPage,
+  unavailablePage,
 } from '../../src/signin/pages';
 import { SIGNIN_SCRIPT_URL, signInScript } from '../../src/signin/script';
 import type { PendingDevice, UserCodeSource } from '../../src/signin/store';
@@ -610,6 +611,20 @@ describe('device code kept per tab', () => {
     expect(keptCode(tab)).toBe('ZXWV-TSRQ');
   });
 
+  it('keeps the continuation id after a store failure, so a refresh still hands the code over', async () => {
+    const tab = new Map<string, string>();
+    // GET /device?flow=… answered 503: the server kept the cookie, and the page holds no handoff.
+    const failed = await inTab(unavailablePage(true), tab, { search: '?flow=0123' });
+    expect(failed.replacements).toEqual([]);
+    expect(tab.has(KEY)).toBe(false);
+    // The refresh asks for the same URL, and this time the page hands the code over.
+    const refreshed = await inTab(deviceCodeEntryPage(null, 'BCDF-GHJK'), tab, {
+      search: '?flow=0123',
+    });
+    expect(refreshed.element('user-code').value).toBe('BCDF-GHJK');
+    expect(refreshed.replacements).toEqual([DEVICE]);
+  });
+
   it('keeps two tabs apart: a lookup in one ends only its own code', async () => {
     const first = new Map<string, string>();
     const second = new Map<string, string>();
@@ -670,6 +685,6 @@ describe('device code kept per tab', () => {
       hash: '#user_code=BCDF-GHJK',
     });
     expect(page.element('user-code').value).toBe('');
-    expect(page.replacements).toEqual([DEVICE]);
+    expect(page.replacements).toEqual([DEVICE, DEVICE]);
   });
 });

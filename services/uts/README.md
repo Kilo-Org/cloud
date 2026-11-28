@@ -959,7 +959,7 @@ for the related-origin check.
 | `GET /signin/email/link` | The emailed link's landing page; the token is in the fragment (`#t=`), which the browser never sends. Its script posts the token with `step=review`, or says the link is incomplete when the fragment is missing. A link pasted into a tab already on this path changes only the fragment and loads nothing, so the script does the same on `hashchange`. A link with `?token=` (the form before the fragment) is answered "This link has expired. Request a new link." without the token. A mail scanner changes nothing | none |
 | `POST /signin/email/link` `step=review` | The confirmation page (the masked address; another browser must confirm); reads only | one `SELECT` of `uts.email_codes` by link hash |
 | `POST /signin/email/link` `step=confirm` | Signs in with the link, once | `uts.complete_email_link` |
-| `GET /device` | `verification_uri_complete` is `/device#user_code=XXXX-XXXX`: the script keeps the code in the tab's `sessionStorage` (10 minutes) and fills the entry field from it, before and after a sign-in, so each tab keeps its own code. `?flow=<32 hex>` names a continuation: a `__Host-uts_device_<id>` cookie (10 minutes, `HttpOnly`, `Secure`, `SameSite=Lax`) whose code this response hands to the tab, and ends. A link of the query form (`?user_code=`, issued before the fragment form) gets a 303 that starts a continuation only when `Sec-Fetch-Site` is `none` or `same-origin`, else a 303 to the empty `/device` | `uts.read_browser_session` |
+| `GET /device` | `verification_uri_complete` is `/device#user_code=XXXX-XXXX`: the script keeps the code in the tab's `sessionStorage` (10 minutes) and fills the entry field from it, before and after a sign-in, so each tab keeps its own code. `?flow=<32 hex>` names a continuation: a `__Host-uts_device_<id>` cookie (10 minutes, `HttpOnly`, `Secure`, `SameSite=Lax`) whose code this response hands to the tab, and ends; the script drops the id from the address bar only once the code is handed over, so a reload after a 503 still finds it. A link of the query form (`?user_code=`, issued before the fragment form) gets a 303 that starts a continuation only when `Sec-Fetch-Site` is `none` or `same-origin`, else a 303 to the empty `/device`. A provider, SSO or email sign-in whose stored return path is of that query form finishes with a continuation instead | `uts.read_browser_session` |
 | `POST /device` | Looks the posted code up (and counts a wrong one); the page it answers ends the tab's code | `uts.read_device_code` |
 | `GET /signin/assets/signin.js` | The pages' one script. Pages load it as `?v=<hash of the script>`; that version is cached as immutable for a year, any other `v` is answered with `no-store` | none |
 
@@ -989,7 +989,15 @@ arrive in a URL:
   before the fragment form, in the first request of that link only, which reaches Logpush once.
   RFC 8628 section 3.3.1 puts the code in the URI, so this is the residual of links already
   issued; they live 10 minutes. The 303 stops the code from spreading: the next URL, every return
-  path and every `Referer` hold no code.
+  path and every `Referer` hold no code. A sign-in page rendered from such a link before the
+  fragment form named `/device?user_code=` as its return path; its provider link's first request
+  carries it once, and a return path accepted now keeps a query only for `/authorize`. A flow or
+  email row that stored that path finishes with a continuation (`/device?flow=`), never with the
+  stored path.
+* The token of an emailed link in the query form (`/signin/email/link?token=`, issued before the
+  fragment form), in that link's first request only. UTS answers it as expired and reads nothing,
+  but the token stays redeemable by POST (`step=confirm`) for the rest of its 10-minute life. No
+  such link exists in production or staging.
 
 ### Protocols
 

@@ -15,16 +15,21 @@ import { formatUserCode, normalizeUserCode } from './user-code';
  *   which keeps it in the tab's `sessionStorage`, and the response ends the cookie. The id is not
  *   a secret: it only names a cookie that the browser holds, so a log reader who copies the URL
  *   gets nothing. Each continuation has its own cookie, so two never overwrite each other.
- * * Two things start a continuation. A link of the query form (`/device?user_code=`, issued
+ * * Three things start a continuation. A link of the query form (`/device?user_code=`, issued
  *   before the fragment form) does, only when the navigation came from no site or from this
  *   origin (`Sec-Fetch-Site`), so another site cannot put its code into a browser. A finished
  *   email sign-in does when its stored return path holds a sealed code: the sign-in page's email
  *   form posts the tab's code (`device_code`, in the body), the start seals it with AES-256-GCM
  *   under a key derived from `SIGNIN_EMAIL_HASH_KEY` into the email row's return path, and the
  *   code or link completion opens it in the browser that finished the sign-in. So a link opened in
- *   another tab or browser lands on a filled page. The sealed value never reaches a URL: every
- *   stored return path is opened (`openReturnPath`) or stripped (`plainReturnPath`) first, and no
- *   GET route opens one.
+ *   another tab or browser lands on a filled page. And a finished sign-in whose stored return path
+ *   is still of the query form (`/device?user_code=`, a flow or email stored before `returnPathOf`
+ *   dropped every query but an authorization request's) does, so its redirect holds no code; the
+ *   sign-in's own state and binder, not `Sec-Fetch-Site`, tie that redirect to the browser that
+ *   started it.
+ * * No stored return path reaches a URL as stored when it names the device page: every one is
+ *   opened (`openReturnPath`, `continuedReturnPath`) or stripped (`plainReturnPath`) first, so the
+ *   sealed value and a query code never leave the server, and no GET route opens a sealed value.
  */
 
 const FLOW_PARAM = 'flow';
@@ -98,15 +103,51 @@ export async function sealedReturnPath(hashKey: Uint8Array, normalized: string):
   return `${UTS_DEVICE_VERIFICATION_PATH}?${query}`;
 }
 
-/** The sealed value of a stored return path, or null when it holds none. */
-function sealedOf(stored: string): string | null {
-  const url = new URL(stored, 'https://issuer.invalid');
-  return url.pathname === UTS_DEVICE_VERIFICATION_PATH ? url.searchParams.get(SEALED_PARAM) : null;
+/**
+ * A return path to the device page: its sealed code and its query-form code (null when absent or
+ * malformed). Null for a return path to any other page.
+ */
+function deviceReturnOf(path: string): { sealed: string | null; queryCode: string | null } | null {
+  const url = new URL(path, 'https://issuer.invalid');
+  if (url.pathname !== UTS_DEVICE_VERIFICATION_PATH) return null;
+  const queryCode = url.searchParams.get('user_code');
+  return {
+    sealed: url.searchParams.get(SEALED_PARAM),
+    queryCode: queryCode === null ? null : normalizeUserCode(queryCode),
+  };
 }
 
-/** A stored return path without its sealed code, for a page's way back. */
-export function plainReturnPath(stored: string): string {
-  return sealedOf(stored) === null ? stored : UTS_DEVICE_VERIFICATION_PATH;
+/** A return path without any code, for a page's way back: the device page's is the bare `/device`. */
+export function plainReturnPath(path: string): string {
+  return deviceReturnOf(path) === null ? path : UTS_DEVICE_VERIFICATION_PATH;
+}
+
+/**
+ * The return path an email sign-in stores for `returnTo`, a path `returnPathOf` accepted: the
+ * device page's seals the tab's code (`posted`) when there is a well-formed one; any other is
+ * stored as it is.
+ */
+export async function emailReturnPath(
+  hashKey: Uint8Array,
+  returnTo: string,
+  posted: string | null
+): Promise<string> {
+  const code =
+    returnTo === UTS_DEVICE_VERIFICATION_PATH && posted !== null ? normalizeUserCode(posted) : null;
+  return code === null ? returnTo : await sealedReturnPath(hashKey, code);
+}
+
+/**
+ * Where a finished sign-in returns when it cannot open a sealed value (a provider or SSO flow): a
+ * query-form code becomes a new continuation in this browser, any other device return path the
+ * bare `/device`, and any other page returns as stored.
+ */
+export function continuedReturnPath(stored: string): { returnTo: string; cookies: string[] } {
+  const device = deviceReturnOf(stored);
+  if (device === null) return { returnTo: stored, cookies: [] };
+  if (device.queryCode === null) return { returnTo: UTS_DEVICE_VERIFICATION_PATH, cookies: [] };
+  const continuation = newContinuation(device.queryCode);
+  return { returnTo: continuation.location, cookies: [continuation.cookie] };
 }
 
 async function opened(hashKey: Uint8Array, sealed: string): Promise<string | null> {
@@ -131,15 +172,15 @@ async function opened(hashKey: Uint8Array, sealed: string): Promise<string | nul
 }
 
 /**
- * Where a finished email sign-in returns: a stored return path with a sealed code becomes a new
- * continuation in this browser; any other returns as stored.
+ * Where a finished email sign-in returns: a sealed code opens into a new continuation in this
+ * browser; any other return path goes as `continuedReturnPath` sends it.
  */
 export async function openReturnPath(
   hashKey: Uint8Array,
   stored: string
 ): Promise<{ returnTo: string; cookies: string[] }> {
-  const sealed = sealedOf(stored);
-  if (sealed === null) return { returnTo: stored, cookies: [] };
+  const sealed = deviceReturnOf(stored)?.sealed ?? null;
+  if (sealed === null) return continuedReturnPath(stored);
   const normalized = await opened(hashKey, sealed);
   if (normalized === null) return { returnTo: UTS_DEVICE_VERIFICATION_PATH, cookies: [] };
   const continuation = newContinuation(normalized);

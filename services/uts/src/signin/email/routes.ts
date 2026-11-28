@@ -1,5 +1,4 @@
 import {
-  UTS_DEVICE_VERIFICATION_PATH,
   UTS_EMAIL_CODE_PATH,
   UTS_EMAIL_LINK_PATH,
   UTS_EMAIL_START_PATH,
@@ -26,8 +25,7 @@ import { requestNetwork } from '../network';
 import { isSameOriginPost } from '../requests';
 import { anonymousWriteRetryAfter } from '../limits';
 import { clientReturnOrigin } from '../form-action';
-import { openReturnPath, plainReturnPath, sealedReturnPath } from '../device/continuation';
-import { normalizeUserCode } from '../device/user-code';
+import { emailReturnPath, openReturnPath, plainReturnPath } from '../device/continuation';
 import { mailAddress } from './address';
 import { TURNSTILE_RESPONSE_FIELD } from './turnstile';
 
@@ -269,13 +267,8 @@ export async function handleEmailRequest(
     const code = newCode();
     const { emailHash, codeHash } = await emailHashes(hashKey, email, code);
     let stored;
-    // Only the device page's own sign-in returns with its tab's code.
-    const deviceCode =
-      returnTo === UTS_DEVICE_VERIFICATION_PATH
-        ? normalizeUserCode(form.get('device_code') ?? '')
-        : null;
-    const storedReturnTo =
-      deviceCode === null ? returnTo : await sealedReturnPath(hashKey, deviceCode);
+    // Only the device page's sign-in returns with the tab's code.
+    const storedReturnTo = await emailReturnPath(hashKey, returnTo, form.get('device_code'));
     try {
       stored = await methods.store(async store =>
         store.startEmail({

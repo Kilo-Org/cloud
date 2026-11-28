@@ -78,13 +78,13 @@ most 240 s), `axiom_rejected` (400, 413 or 422, the statuses about the payload),
 
 The StreamDO alarm owns every owed row. It delivers up to 50 rows per run, oldest first, reading
 each row's events from its **archive object**, never from a queue message, so a forged redelivery
-can never put events into Axiom. A run that listed a full page, or that ran past 5 s
-(`HOT_COPY_DRAIN_BUDGET_MS`; it then starts no further row), re-arms at once: the run holds the
-stream, so a batch that arrives during a catch-up waits at most about 5 s plus one ingest. A
-stream-wide failure stops the run and re-arms with backoff: 30 s doubling per failed run, capped
-at 15 minutes, with jitter in [0.5, 1). While it is recorded, a new batch skips its own ingest
-and leaves the row to the alarm, so an outage costs one Axiom call per stream per backoff step
-instead of one per batch.
+can never put events into Axiom. A run that listed a full page re-arms at once, and so does a
+run that stops starting new rows after about 5 s (`HOT_COPY_DRAIN_BUDGET_MS`), so a long catch-up
+yields the stream to waiting batches between rows. The row in progress finishes, and a rejected
+row is always probed with the next row before the run stops. A stream-wide failure stops the run
+and re-arms with backoff: 30 s doubling per failed run, capped at 15 minutes, with jitter in
+[0.5, 1). While it is recorded, a new batch skips its own ingest and leaves the row to the alarm,
+so an outage costs one Axiom call per stream per backoff step instead of one per batch.
 
 Only two failures can belong to one row, and the row is then **parked**: moved to
 `hot_copy_parked:<toSeq>`, which the alarm never lists, so any number of them cannot block or
@@ -311,14 +311,19 @@ fewer, larger messages. Concurrency 1 is safe only once STS relays every 30 s: `
 (`services/sts/src/constants.ts`) must not return to 5 s while `max_concurrency` is 1. With one
 active delivery, Axiom's latency sets the archive's, so each inline ingest gives up after 3 s
 (`AXIOM_INGEST_TIMEOUT_MS`, which marks the stream failing and leaves its rows to the alarm), and
-an alarm's hot-copy catch-up stops starting rows after 5 s (`HOT_COPY_DRAIN_BUDGET_MS`) and
-re-arms. The UTS and migration-proxy queues keep `max_concurrency: 6`.
+an alarm's hot-copy catch-up stops starting new rows after about 5 s (`HOT_COPY_DRAIN_BUDGET_MS`)
+and re-arms. A page, also sent inside the stream's lock, gives up after 3 s
+(`SLACK_PAGE_TIMEOUT_MS`) and is logged as undelivered. The UTS and migration-proxy queues keep
+`max_concurrency: 6`.
 
 **Rollout.** The deploy workflow deploys this Worker and STS in parallel in one run, so the
 overlap with STS still relaying every 5 s lasts only until the STS deploy job finishes. That is
 acceptable: for those minutes one consumer can fall behind, but one active delivery at a time
 does not feed the overtaking spiral, and the backlog drains once STS relays every 30 s, where at
-6 consumers the spiral kept growing until batches dead-lettered.
+6 consumers the spiral kept growing until batches dead-lettered. The deploy matrix does not fail
+fast and does not undo a successful audit-relay deploy: if the STS deploy fails after audit-relay
+deployed, recover at once: re-run the STS deploy job, or restore `max_concurrency: 6` (apply and
+verify the queue consumer setting) until STS deploys at 30 s.
 
 **Rollback.** Revert audit-relay's concurrency first, and confirm that the queue consumer
 setting changed (a Worker version rollback does not change queue consumer settings; a
@@ -444,8 +449,10 @@ The suite covers in-order delivery, duplicates (matching, a matching suffix, for
 unaligned range), gap-then-fill, a stalled gap that pages once, partial overlap, an Axiom outage
 that acks every archived batch and delivers it from the alarm (paging the start after two failed
 runs, the recovery once, and nothing for a second failure inside the hour), an ingest that times
-out after 3 s counted as unavailable, a hot-copy catch-up stopped at its 5 s budget and re-armed,
-with a batch that arrives during it waiting at most about one budget, sporadic failures
+out after 3 s counted as unavailable, a hot-copy catch-up that stops starting new rows after
+about 5 s and re-arms, a batch that arrives during it answered before the rest of the backlog, a
+slow rejected row still probed with the next row and parked with no stream-wide failure,
+a hung paging webhook given up after 3 s and logged, sporadic failures
 that page nothing, a rejected row parked once a later row is delivered, a missing dataset and a
 payload every row fails that keep all rows owed and deliver them once fixed, 60 unreadable rows
 parked without starving the row behind them and paged at once and then once a summary is due, a

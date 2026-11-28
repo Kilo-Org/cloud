@@ -35,9 +35,10 @@ export const GAP_PAGE_AFTER_MS = 5 * 60 * 1000;
 /** Owed hot-copy rows one alarm delivers before it re-arms; each is one R2 GET and one POST. */
 export const HOT_COPY_ROWS_PER_ALARM = 50;
 /**
- * One alarm run stops starting new rows after this long and re-arms at once. The run holds the
- * stream's lock, and the relay runs one active delivery at a time, so a batch that arrives during
- * a catch-up waits at most about this long plus one ingest (`AXIOM_INGEST_TIMEOUT_MS`).
+ * One alarm run stops starting new rows after about this long and re-arms at once, so a long
+ * catch-up yields the stream's lock to waiting batches between rows. The row in progress still
+ * finishes (archive read, secret, Axiom ingest up to `AXIOM_INGEST_TIMEOUT_MS`, paging), and a
+ * rejected row's probe (the next row) runs after it.
  */
 export const HOT_COPY_DRAIN_BUDGET_MS = 5_000;
 /** Alarm backoff after a failed delivery: 30 s doubling, with jitter, capped at 15 minutes. */
@@ -497,8 +498,9 @@ export class StreamDO extends DurableObject<Env> {
     let outOfTime = false;
 
     for (const [index, row] of rows.entries()) {
-      // Every run tries its first row; after that, a long catch-up yields the lock to batches.
-      if (index > 0 && Date.now() >= deadline) {
+      // Every run tries its first row; after that, a long catch-up yields the lock to batches,
+      // but never between a rejected row and the next row that tells whether it alone is bad.
+      if (index > 0 && suspect === null && Date.now() >= deadline) {
         outOfTime = true;
         break;
       }

@@ -1,5 +1,6 @@
 import type { AuditEvent } from '@kilocode/sts-contracts';
 import { errorName } from './error-name';
+import { timedFetch } from './timed-fetch';
 
 export type AxiomIngestConfig = { url: string; dataset: string; token: string };
 
@@ -40,7 +41,8 @@ export async function ingestAuditEvents(
   const body = events.map(event => ({ ...event, _time: event.time }));
   let response: Response;
   try {
-    response = await http(
+    response = await timedFetch(
+      http,
       `${config.url}/v1/datasets/${encodeURIComponent(config.dataset)}/ingest`,
       {
         method: 'POST',
@@ -49,8 +51,9 @@ export async function ingestAuditEvents(
           'content-type': 'application/json',
         },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(AXIOM_INGEST_TIMEOUT_MS),
-      }
+      },
+      AXIOM_INGEST_TIMEOUT_MS,
+      'Axiom ingest'
     );
   } catch (error) {
     return { kind: 'unavailable', detail: errorName(error) };

@@ -564,7 +564,7 @@ describe('StreamDO', () => {
     return control;
   }
 
-  it('stops a hot-copy catch-up at its time budget and re-arms at once', async () => {
+  it('stops starting new rows after about 5 s and re-arms at once', async () => {
     const stream = uniqueStream('drain-budget');
     const postMs = 2_000;
     const axiom = slowAxiom(postMs);
@@ -577,7 +577,7 @@ describe('StreamDO', () => {
     }
     axiom.failing = false;
 
-    // A run tries rows until the budget is spent: 2 s, 4 s and 6 s in, then it stops.
+    // A run starts rows until about 5 s have passed: 0 s, 2 s and 4 s in, then it stops.
     const perRun = Math.ceil(HOT_COPY_DRAIN_BUDGET_MS / postMs);
     expect(await runDurableObjectAlarm(stub)).toBe(true);
     expect(await hotRows(stub)).toHaveLength(10 - perRun);
@@ -593,7 +593,7 @@ describe('StreamDO', () => {
     expect(runs).toBe(Math.ceil(10 / perRun));
   });
 
-  it('lets a batch that arrives during a catch-up wait at most about one budget', async () => {
+  it('stops starting new rows after about 5 s, so a waiting batch goes first', async () => {
     const stream = uniqueStream('drain-budget-batch');
     const postMs = 2_000;
     const axiom = slowAxiom(postMs);
@@ -616,11 +616,50 @@ describe('StreamDO', () => {
 
     expect(await run).toBe(true);
     expect(await batch).toMatchObject({ kind: 'accepted', fromSeq: 21, toSeq: 21 });
-    // It waited behind at least one ingest of the run, and at most about one budget: without
-    // the budget the run would deliver all 20 rows (40 s) first.
+    // It waited behind the rows the run started in its first 5 s, not behind all 20 (40 s).
     const waited = (answeredAt ?? Number.NaN) - sentAt;
     expect(waited).toBeGreaterThanOrEqual(postMs);
     expect(waited).toBeLessThanOrEqual(HOT_COPY_DRAIN_BUDGET_MS + postMs);
     expect(await hotRows(stub)).toHaveLength(21 - Math.ceil(HOT_COPY_DRAIN_BUDGET_MS / postMs));
+  });
+
+  it('probes the next row after a slow rejection past 5 s, and parks the reject', async () => {
+    const stream = uniqueStream('drain-budget-reject');
+    let clock = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+    const bad = auditBatch(1, 1, stream);
+    const healthy = auditBatch(2, 2, stream);
+    let failing = true;
+    const http = recordingFetch(request => {
+      if (!request.url.startsWith('https://api.axiom.co/')) return axiomOk();
+      if (failing) return new Response('unavailable', { status: 503 });
+      if (eventIds(request).includes(bad.events[0].id)) {
+        // The oldest row takes past 5 s, then Axiom refuses its payload.
+        clock += HOT_COPY_DRAIN_BUDGET_MS + 1_000;
+        return new Response('too large', { status: 413 });
+      }
+      clock += 100;
+      return axiomOk();
+    });
+    vi.stubGlobal('fetch', http.impl);
+    const stub = getStreamDOStub(env, stream);
+    expect(await stub.acceptBatch(bad)).toMatchObject({ hotCopy: 'owed' });
+    expect(await stub.acceptBatch(healthy)).toMatchObject({ hotCopy: 'owed' });
+    failing = false;
+
+    // One run: the reject is probed with the next row, which is delivered, so only the reject
+    // is parked; the healthy row is never held behind it.
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(axiomRequests(http.requests).map(eventIds).at(-1)).toEqual(
+      healthy.events.map(event => event.id)
+    );
+    expect((await hotRows(stub)).map(row => [row.fromSeq, row.reason])).toEqual([
+      [1, 'axiom_rejected'],
+    ]);
+    // Not a stream-wide failure: no "hot copy is failing" page, and the next batch posts inline.
+    expect(pageTexts(http.requests).some(text => text.includes('hot copy is failing'))).toBe(false);
+    expect(await stub.acceptBatch(auditBatch(3, 3, stream))).toMatchObject({
+      hotCopy: 'delivered',
+    });
   });
 });

@@ -45,7 +45,10 @@ export function archiveRetryDelaySeconds(attempts: number): number {
   );
 }
 
-/** Applies the streams in one delivery concurrently, preserving sequence order within each. */
+/**
+ * Applies the streams in one delivery concurrently. Each stream's messages keep their delivery
+ * order and go to its StreamDO one at a time, exactly as a serial handler would offer them.
+ */
 export async function handleQueue(batch: MessageBatch<unknown>, env: Env): Promise<void> {
   if (batch.queue.endsWith(DLQ_SUFFIX)) {
     await keepDeadLetters(batch.messages, batch.queue, env);
@@ -64,7 +67,6 @@ export async function handleQueue(batch: MessageBatch<unknown>, env: Env): Promi
   }
 
   const work = Array.from(streams.values(), async group => {
-    group.sort((left, right) => left.auditBatch.fromSeq - right.auditBatch.fromSeq);
     for (const { message, auditBatch } of group) await handleBatch(auditBatch, message, env);
   });
   // Undecodable and refused messages are kept like dead letters and never offered to a stream.

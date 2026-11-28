@@ -12,7 +12,8 @@ import worker from '../src';
 import type { Env } from '../src/env';
 import { archiveRetryDelaySeconds, deadLetterRetrySeconds } from '../src/queue';
 import { GAP_PAGE_AFTER_MS, GAP_PAGE_ATTEMPTS, getStreamDOStub } from '../src/dos/StreamDO';
-import { archiveObjectKey, deadLetterKey } from '../src/relay/archive';
+import { archiveObjectKey, deadLetterKey, writeArchivedBatch } from '../src/relay/archive';
+import { GENESIS_HASH, chainHash } from '../src/relay/chain';
 import {
   SLACK_WEBHOOK,
   auditBatch,
@@ -22,7 +23,7 @@ import {
   listObjectKeys,
   pageTexts,
   recordingFetch,
-  requestBodyOf,
+  readArchived,
   uniqueStream,
 } from './helpers';
 
@@ -116,33 +117,74 @@ describe('queue handler', () => {
     expect(await listObjectKeys(`streams/${second}/`)).toEqual([archiveObjectKey(second, 2)]);
   });
 
-  it("applies a stream's batches in sequence order whatever their order in the delivery", async () => {
-    const stream = uniqueStream('queue-sorted');
-    const http = recordingFetch(axiomOk);
-    vi.stubGlobal('fetch', http.impl);
-    const bodies = await Promise.all(
-      [5, 1, 3].map(
-        async from => (await encodeAuditBatch(auditBatch(from, from + 1, stream))).buffer
-      )
-    );
+  it("recovers a stream's archive object the stale head missed, in delivery order", async () => {
+    const stream = uniqueStream('queue-existing-object');
+    vi.stubGlobal('fetch', recordingFetch(axiomOk).impl);
+    // An earlier attempt stored 1..2 but never committed the head (head still 0).
+    const first = auditBatch(1, 2, stream);
+    const firstHash = await chainHash(GENESIS_HASH, first);
+    await writeArchivedBatch(env.AUDIT_ARCHIVE, {
+      batch: first,
+      prevHash: GENESIS_HASH,
+      hash: firstHash,
+    });
+    const existing = await env.AUDIT_ARCHIVE.head(archiveObjectKey(stream, 2));
 
-    const { result } = await runQueue('kilo-audit', bodies);
+    const { result } = await runQueue('kilo-audit', [
+      (await encodeAuditBatch(first)).buffer,
+      (await encodeAuditBatch(auditBatch(3, 4, stream))).buffer,
+    ]);
 
-    expect(result.explicitAcks).toHaveLength(3);
+    expect(result.explicitAcks).toHaveLength(2);
     expect(result.retryMessages).toEqual([]);
-    expect(await listObjectKeys(`streams/${stream}/`)).toEqual(
-      [2, 4, 6].map(toSeq => archiveObjectKey(stream, toSeq))
-    );
-    expect(axiomRequests(http.requests).map(requestBodyOf)).toMatchObject(
-      [
-        [1, 2],
-        [3, 4],
-        [5, 6],
-      ].map(seqs => seqs.map(seq => ({ data: { attributes: { seq } } })))
-    );
-    // No batch was turned away behind a gap.
+    expect(await listObjectKeys(`streams/${stream}/`)).toEqual([
+      archiveObjectKey(stream, 2),
+      archiveObjectKey(stream, 4),
+    ]);
+    // The stored object is kept as it was, and the next batch chains onto it.
+    expect((await env.AUDIT_ARCHIVE.head(archiveObjectKey(stream, 2)))?.etag).toBe(existing?.etag);
+    expect((await readArchived(stream, 4)).prevHash).toBe(firstHash);
     await runInDurableObject(getStreamDOStub(env, stream), async (_instance, state) => {
-      expect(await state.storage.get('gap')).toBeUndefined();
+      expect(await state.storage.get('head')).toMatchObject({ seq: 4 });
+    });
+  });
+
+  it('settles a mixed delivery per message, keeping each stream in delivery order', async () => {
+    const healthy = uniqueStream('queue-mixed-healthy');
+    const reversed = uniqueStream('queue-mixed-reversed');
+    vi.stubGlobal('fetch', recordingFetch(axiomOk).impl);
+    const body = async (stream: string, from: number) =>
+      (await encodeAuditBatch(auditBatch(from, from + 1, stream))).buffer;
+    // The undecodable body pages through the shared unknown-stream budget (once an hour);
+    // restore it afterwards so later tests still see their own page.
+    const unknownPages = getStreamDOStub(env, '~unknown');
+    const pagedAt = await runInDurableObject(unknownPages, (_instance, state) =>
+      state.storage.get<number>('dead_letter_paged_at')
+    );
+
+    // The reversed stream's later batch comes first and is offered first, so it gap-retries
+    // as it would one message at a time; the earlier batch behind it still archives.
+    const { batch, result } = await runQueue('kilo-audit', [
+      await body(reversed, 3),
+      await body(healthy, 1),
+      new TextEncoder().encode('not a gzip frame').buffer,
+      await body(reversed, 1),
+    ]);
+
+    expect(result.explicitAcks.toSorted()).toEqual(
+      [batch.messages[1].id, batch.messages[2].id, batch.messages[3].id].toSorted()
+    );
+    expect(result.retryMessages).toEqual([
+      expect.objectContaining({ msgId: batch.messages[0].id }),
+    ]);
+    expect(await listObjectKeys(`streams/${healthy}/`)).toEqual([archiveObjectKey(healthy, 2)]);
+    expect(await listObjectKeys(`streams/${reversed}/`)).toEqual([archiveObjectKey(reversed, 2)]);
+    expect(await listObjectKeys('dead-letter/unknown/')).toContain(
+      deadLetterKey(null, batch.messages[2].timestamp, batch.messages[2].id)
+    );
+    await runInDurableObject(unknownPages, async (_instance, state) => {
+      if (pagedAt === undefined) await state.storage.delete('dead_letter_paged_at');
+      else await state.storage.put('dead_letter_paged_at', pagedAt);
     });
   });
 

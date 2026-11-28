@@ -770,15 +770,17 @@ describe('parseBouncerCreditEventBody ja4', () => {
 describe('STS headers from the installed Bouncer auth', () => {
   const headersOf = jest.fn<BouncerAuth['headers']>();
   const refused = jest.fn<BouncerAuth['refused']>();
-  const mode = { value: 'dual' as ReturnType<BouncerAuth['mode']> };
 
   beforeEach(() => {
-    mode.value = 'dual';
+    // No legacy secret anywhere: a read of it would fail the call.
+    globalThis.__kilocodeInternalApiSecretRead = jest.fn(async () => {
+      throw new Error('the legacy secret was read');
+    });
     headersOf.mockImplementation(async ({ scope }) => ({
       'x-kilo-caller': 'kilocode-app',
       authorization: `Bearer token-for-${scope}`,
     }));
-    globalThis.__kilocodeBouncerAuth = { mode: () => mode.value, headers: headersOf, refused };
+    globalThis.__kilocodeBouncerAuth = { headers: headersOf, refused };
     mockFetch.mockResolvedValue(Response.json({ enforced: false, spendWatch: false, flags: [] }));
   });
 
@@ -862,7 +864,7 @@ describe('STS headers from the installed Bouncer auth', () => {
       BOUNCER_SIGNUP_WAIT,
     ],
   ] as const)(
-    '%s asks for its scope with its route token wait and sends it with the legacy key',
+    '%s asks for its scope with its route token wait and sends it as the only credential',
     async (_name, call, path, scope, wait) => {
       await call();
       expect(headersOf).toHaveBeenCalledWith({
@@ -875,18 +877,18 @@ describe('STS headers from the installed Bouncer auth', () => {
       expect(sentPath).toBe(path);
       expect(headers.get('authorization')).toBe(`Bearer token-for-${scope}`);
       expect(headers.get('x-kilo-caller')).toBe('kilocode-app');
-      expect(headers.get('x-internal-api-key')).toBe('test-internal-secret');
+      expect(headers.get('x-internal-api-key')).toBeNull();
       expect(headers.get('content-type')).toBe('application/json');
     }
   );
 
-  it('sends neither the caller nor a bearer when nothing is installed', async () => {
+  it('sends neither the caller nor any credential when nothing is installed', async () => {
     globalThis.__kilocodeBouncerAuth = undefined;
     await decide({ requestId: 'r', tier: 'anonymous', ip: '203.0.113.7' }, { timeoutMs: 1000 });
     const { headers } = sent();
     expect(headers.get('authorization')).toBeNull();
     expect(headers.get('x-kilo-caller')).toBeNull();
-    expect(headers.get('x-internal-api-key')).toBe('test-internal-secret');
+    expect(headers.get('x-internal-api-key')).toBeNull();
   });
 
   function authorizationOf(index: number): string | null {
@@ -901,47 +903,7 @@ describe('STS headers from the installed Bouncer auth', () => {
       },
     });
 
-  it('reports a 401 invalid_token to a decide and sends it once more without the token', async () => {
-    const verdict = { enforced: false, spendWatch: false, flags: [] };
-    mockFetch.mockResolvedValueOnce(invalidToken()).mockResolvedValueOnce(Response.json(verdict));
-    await expect(
-      decide({ requestId: 'r', tier: 'anonymous', ip: '203.0.113.7' }, { timeoutMs: 1000 })
-    ).resolves.toEqual(verdict);
-    expect(refused).toHaveBeenCalledWith('bouncer:decide', {
-      status: 401,
-      reason: 'invalid_token',
-    });
-    expect(mockFetch).toHaveBeenCalledTimes(2);
-    expect(authorizationOf(0)).toBe('Bearer token-for-bouncer:decide');
-    expect(authorizationOf(1)).toBeNull();
-    const retried = new Headers(mockFetch.mock.calls[1]?.[1]?.headers);
-    expect(retried.get('x-internal-api-key')).toBe('test-internal-secret');
-    expect(retried.get('x-kilo-caller')).toBe('kilocode-app');
-    // Both sends share the call's one deadline.
-    expect(mockFetch.mock.calls[1]?.[1]?.signal).toBe(mockFetch.mock.calls[0]?.[1]?.signal);
-  });
-
-  it('resends a decide refused with 403 insufficient_scope once without the token', async () => {
-    mockFetch
-      .mockResolvedValueOnce(
-        new Response(null, {
-          status: 403,
-          headers: {
-            'www-authenticate': 'Bearer error="insufficient_scope", scope="bouncer:decide"',
-          },
-        })
-      )
-      .mockResolvedValueOnce(Response.json({ enforced: false, spendWatch: false, flags: [] }));
-    await decide({ requestId: 'r', tier: 'anonymous', ip: '203.0.113.7' }, { timeoutMs: 1000 });
-    expect(refused).toHaveBeenCalledWith('bouncer:decide', {
-      status: 403,
-      reason: 'insufficient_scope',
-    });
-    expect(mockFetch).toHaveBeenCalledTimes(2);
-    expect(authorizationOf(1)).toBeNull();
-  });
-
-  it('reports a 401 invalid_token to a release but never resends it, and a decide at most once', async () => {
+  it('reports a 401 invalid_token to a release or a decide and resends neither', async () => {
     mockFetch.mockImplementation(async () => invalidToken());
     await releaseDecideLease({ requestId: 'r', accountId: 'user:u' });
     expect(refused).toHaveBeenCalledWith('bouncer:decide', {
@@ -954,15 +916,15 @@ describe('STS headers from the installed Bouncer auth', () => {
     await expect(
       decide({ requestId: 'r', tier: 'anonymous', ip: '203.0.113.7' }, { timeoutMs: 1000 })
     ).resolves.toBeNull();
-    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
-  it('counts a plain 401 as the legacy key failing and never resends it', async () => {
+  it('counts a plain 401 as http_401 and never resends it', async () => {
     mockFetch.mockImplementation(async () => new Response(null, { status: 401 }));
     await expect(
       decide({ requestId: 'r', tier: 'anonymous', ip: '203.0.113.7' }, { timeoutMs: 1000 })
     ).resolves.toBeNull();
-    expect(refused).toHaveBeenCalledWith('bouncer:decide', { status: 401, reason: 'legacy_key' });
+    expect(refused).toHaveBeenCalledWith('bouncer:decide', { status: 401, reason: 'http_401' });
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
@@ -981,78 +943,60 @@ describe('STS headers from the installed Bouncer auth', () => {
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
-  describe('in sts', () => {
-    beforeEach(() => {
-      mode.value = 'sts';
-      // No legacy secret anywhere: a read of it would fail the call.
-      globalThis.__kilocodeInternalApiSecretRead = jest.fn(async () => {
-        throw new Error('the legacy secret was read');
-      });
-    });
+  it('sends the token without x-internal-api-key and never reads INTERNAL_API_SECRET', async () => {
+    const verdict = { enforced: false, spendWatch: false, flags: [] };
+    mockFetch.mockResolvedValue(Response.json(verdict));
+    await expect(
+      decide({ requestId: 'r', tier: 'anonymous', ip: '203.0.113.7' }, { timeoutMs: 1000 })
+    ).resolves.toEqual(verdict);
+    expect(globalThis.__kilocodeInternalApiSecretRead).not.toHaveBeenCalled();
+    const { headers } = sent();
+    expect(headers.get('authorization')).toBe('Bearer token-for-bouncer:decide');
+    expect(headers.get('x-internal-api-key')).toBeNull();
+    expect(headers.get('x-kilo-caller')).toBe('kilocode-app');
+  });
 
-    it('sends the token without x-internal-api-key and needs no INTERNAL_API_SECRET', async () => {
-      const verdict = { enforced: false, spendWatch: false, flags: [] };
-      mockFetch.mockResolvedValue(Response.json(verdict));
+  it('sends no credential after a token miss', async () => {
+    headersOf.mockResolvedValue({ 'x-kilo-caller': 'kilocode-app' });
+    await deliverCreditEvent({
+      type: 'charge.failed',
+      eventId: 'evt-sts-miss',
+      userId: 'user-1',
+    });
+    const { headers } = sent();
+    expect(headers.get('authorization')).toBeNull();
+    expect(headers.get('x-internal-api-key')).toBeNull();
+    expect(headers.get('x-kilo-caller')).toBe('kilocode-app');
+  });
+
+  it.each([
+    [401, 'invalid_token', 'Bearer error="invalid_token", resource_metadata="https://x"'],
+    [403, 'insufficient_scope', 'Bearer error="insufficient_scope", scope="bouncer:decide"'],
+  ] as const)(
+    'counts a %s %s refusal and never retries without the token',
+    async (status, reason, challenge) => {
+      mockFetch.mockImplementation(
+        async () => new Response(null, { status, headers: { 'www-authenticate': challenge } })
+      );
       await expect(
         decide({ requestId: 'r', tier: 'anonymous', ip: '203.0.113.7' }, { timeoutMs: 1000 })
-      ).resolves.toEqual(verdict);
-      expect(globalThis.__kilocodeInternalApiSecretRead).not.toHaveBeenCalled();
-      const { headers } = sent();
-      expect(headers.get('authorization')).toBe('Bearer token-for-bouncer:decide');
-      expect(headers.get('x-internal-api-key')).toBeNull();
-      expect(headers.get('x-kilo-caller')).toBe('kilocode-app');
-    });
+      ).resolves.toBeNull();
+      expect(refused).toHaveBeenCalledWith('bouncer:decide', { status, reason });
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      await expect(
+        signupDecide({ operationId: 'signup:operation-1', ip: '203.0.113.7' })
+      ).resolves.toBeNull();
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+      expect(authorizationOf(1)).toBe('Bearer token-for-bouncer:signup.decide');
+    }
+  );
 
-    it('sends neither credential after a token miss', async () => {
-      headersOf.mockResolvedValue({ 'x-kilo-caller': 'kilocode-app' });
-      await deliverCreditEvent({
-        type: 'charge.failed',
-        eventId: 'evt-sts-miss',
-        userId: 'user-1',
-      });
-      const { headers } = sent();
-      expect(headers.get('authorization')).toBeNull();
-      expect(headers.get('x-internal-api-key')).toBeNull();
-      expect(headers.get('x-kilo-caller')).toBe('kilocode-app');
-    });
-
-    it.each([
-      [401, 'invalid_token', 'Bearer error="invalid_token", resource_metadata="https://x"'],
-      [403, 'insufficient_scope', 'Bearer error="insufficient_scope", scope="bouncer:decide"'],
-    ] as const)(
-      'counts a %s %s refusal, holds nothing back and never retries without the token',
-      async (status, reason, challenge) => {
-        mockFetch.mockImplementation(
-          async () => new Response(null, { status, headers: { 'www-authenticate': challenge } })
-        );
-        await expect(
-          decide({ requestId: 'r', tier: 'anonymous', ip: '203.0.113.7' }, { timeoutMs: 1000 })
-        ).resolves.toBeNull();
-        expect(refused).toHaveBeenCalledWith('bouncer:decide', { status, reason });
-        expect(mockFetch).toHaveBeenCalledTimes(1);
-        await expect(
-          signupDecide({ operationId: 'signup:operation-1', ip: '203.0.113.7' })
-        ).resolves.toBeNull();
-        expect(mockFetch).toHaveBeenCalledTimes(2);
-        expect(authorizationOf(1)).toBe('Bearer token-for-bouncer:signup.decide');
-      }
-    );
-  });
-
-  it('never resends after a refusal in sts, even a plain 401', async () => {
-    mode.value = 'sts';
-    mockFetch.mockImplementation(async () => new Response(null, { status: 401 }));
-    await decide({ requestId: 'r', tier: 'anonymous', ip: '203.0.113.7' }, { timeoutMs: 1000 });
-    expect(refused).toHaveBeenCalledWith('bouncer:decide', { status: 401, reason: 'legacy_key' });
-    expect(mockFetch).toHaveBeenCalledTimes(1);
-  });
-
-  it('sends the legacy key alone when the token headers cannot be read', async () => {
+  it('sends no credential when the token headers cannot be read', async () => {
     headersOf.mockRejectedValue(new Error('auth failed'));
     await deliverCreditEvent({ type: 'charge.failed', eventId: 'evt-auth', userId: 'user-1' });
     const { headers } = sent();
     expect(headers.get('authorization')).toBeNull();
-    expect(headers.get('x-internal-api-key')).toBe('test-internal-secret');
+    expect(headers.get('x-internal-api-key')).toBeNull();
   });
 
   it('asks for no token when the endpoint is unconfigured', async () => {
@@ -1066,7 +1010,6 @@ describe('STS headers from the installed Bouncer auth', () => {
 describe("one resend after Bouncer's pre-handler STS refusal", () => {
   const headersOf = jest.fn<BouncerAuth['headers']>();
   const refused = jest.fn<BouncerAuth['refused']>();
-  const mode = { value: 'dual' as ReturnType<BouncerAuth['mode']> };
   const verdict = { enforced: false, spendWatch: false, flags: [] };
   const anonymousDecide = () =>
     decide({ requestId: 'r', tier: 'anonymous', ip: '203.0.113.7' }, { timeoutMs: 1000 });
@@ -1084,12 +1027,15 @@ describe("one resend after Bouncer's pre-handler STS refusal", () => {
   let warn: jest.SpiedFunction<typeof console.warn>;
 
   beforeEach(() => {
-    mode.value = 'dual';
+    // No legacy secret anywhere: a read of it would fail the call.
+    globalThis.__kilocodeInternalApiSecretRead = jest.fn(async () => {
+      throw new Error('the legacy secret was read');
+    });
     headersOf.mockImplementation(async ({ scope }) => ({
       'x-kilo-caller': 'kilocode-ai-gateway',
       authorization: `Bearer token-for-${scope}`,
     }));
-    globalThis.__kilocodeBouncerAuth = { mode: () => mode.value, headers: headersOf, refused };
+    globalThis.__kilocodeBouncerAuth = { headers: headersOf, refused };
     warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     jest.spyOn(console, 'error').mockImplementation(() => undefined);
   });
@@ -1115,7 +1061,7 @@ describe("one resend after Bouncer's pre-handler STS refusal", () => {
     const [first, second] = [sentAt(0), sentAt(1)];
     expect(second.headers.get('authorization')).toBe('Bearer token-for-bouncer:decide');
     expect(second.headers.get('authorization')).toBe(first.headers.get('authorization'));
-    expect(second.headers.get('x-internal-api-key')).toBe('test-internal-secret');
+    expect(second.headers.get('x-internal-api-key')).toBeNull();
     expect(second.body).toBe(first.body);
     expect(second.signal).toBe(first.signal);
     expect(headersOf).toHaveBeenCalledTimes(1);
@@ -1312,21 +1258,7 @@ describe("one resend after Bouncer's pre-handler STS refusal", () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
-  it('in sts, retries once with the same token and still no legacy key', async () => {
-    mode.value = 'sts';
-    globalThis.__kilocodeInternalApiSecretRead = jest.fn(async () => {
-      throw new Error('the legacy secret was read');
-    });
-    mockFetch
-      .mockResolvedValueOnce(preHandlerStsRefusal())
-      .mockResolvedValueOnce(Response.json(verdict));
-    await expect(anonymousDecide()).resolves.toEqual(verdict);
-    expect(mockFetch).toHaveBeenCalledTimes(2);
-    expect(sentAt(1).headers.get('authorization')).toBe('Bearer token-for-bouncer:decide');
-    expect(sentAt(1).headers.get('x-internal-api-key')).toBeNull();
-  });
-
-  it("after its one STS retry, a dual decide's token refusal still gets only its own resend without the token", async () => {
+  it('after its one STS retry, a token refusal ends the call: it is never sent without the token', async () => {
     mockFetch
       .mockResolvedValueOnce(preHandlerStsRefusal())
       .mockResolvedValueOnce(
@@ -1336,11 +1268,13 @@ describe("one resend after Bouncer's pre-handler STS refusal", () => {
         })
       )
       .mockResolvedValueOnce(Response.json(verdict));
-    await expect(anonymousDecide()).resolves.toEqual(verdict);
-    expect(mockFetch).toHaveBeenCalledTimes(3);
+    await expect(anonymousDecide()).resolves.toBeNull();
+    expect(mockFetch).toHaveBeenCalledTimes(2);
     expect(sentAt(1).headers.get('authorization')).toBe('Bearer token-for-bouncer:decide');
-    expect(sentAt(2).headers.get('authorization')).toBeNull();
-    expect(sentAt(2).body).toBe(sentAt(0).body);
+    expect(refused).toHaveBeenCalledWith('bouncer:decide', {
+      status: 401,
+      reason: 'invalid_token',
+    });
     expect(warn).toHaveBeenCalledWith('[bouncer] sts_retry', {
       route: '/api/v1/decide',
       outcome: 'http_401',
@@ -1478,7 +1412,6 @@ describe('a decide whose STS mint hangs', () => {
     globalThis.__kilocodeBouncerAuth = createBouncerAuth({
       caller: 'kilocode-ai-gateway',
       scopes: ['bouncer:decide', 'bouncer:usage.write'],
-      flag: () => 'dual',
       // The exchanged Vercel token is held, but the mint never answers.
       loadTransport: async () => ({
         read: async () => await Promise.withResolvers<string>().promise,
@@ -1503,11 +1436,11 @@ describe('a decide whose STS mint hangs', () => {
     jest.useRealTimers();
   });
 
-  function legacyOnly(): void {
+  function withoutCredential(): void {
     expect(mockFetch).toHaveBeenCalledTimes(1);
     const headers = new Headers(mockFetch.mock.calls[0]?.[1]?.headers);
     expect(headers.get('authorization')).toBeNull();
-    expect(headers.get('x-internal-api-key')).toBe('test-internal-secret');
+    expect(headers.get('x-internal-api-key')).toBeNull();
     expect(headers.get('x-kilo-caller')).toBe('kilocode-ai-gateway');
   }
 
@@ -1521,7 +1454,7 @@ describe('a decide whose STS mint hangs', () => {
       return verdict;
     });
     await jest.advanceTimersByTimeAsync(BOUNCER_TOKEN_WAIT_MS);
-    legacyOnly();
+    withoutCredential();
     await jest.advanceTimersByTimeAsync(1000 - BOUNCER_TOKEN_WAIT_MS - 1);
     expect(settled).toBe(false);
     await jest.advanceTimersByTimeAsync(1);
@@ -1542,7 +1475,7 @@ describe('a decide whose STS mint hangs', () => {
     expect(mockFetch).not.toHaveBeenCalled();
     await jest.advanceTimersByTimeAsync(1);
     await expect(call).resolves.toBeNull();
-    legacyOnly();
+    withoutCredential();
   });
 });
 

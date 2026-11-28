@@ -30,7 +30,7 @@ import { dispatchSpendAlertPush } from './notifications-worker-client';
 
 // Each shared sender keeps its own header and failure contract: an app (web or AI gateway)
 // installs its read; a process with nothing installed keeps its configured value whatever
-// SECRETS_SOURCE says.
+// SECRETS_SOURCE says. Bouncer is not one of them: it authenticates with an STS token alone.
 
 const DELIVERED = 'sts-delivered-secret';
 const installedRead = jest.fn<Promise<string>, []>();
@@ -84,11 +84,12 @@ describe.each([
     else process.env.SECRETS_SOURCE = 'sts';
   });
 
-  it('bouncer sends x-internal-api-key', async () => {
+  it('bouncer neither reads the secret nor sends x-internal-api-key', async () => {
     await expect(deliverCreditEventWireBody({ eventId: 'e-1' })).resolves.toMatchObject({
       delivered: true,
     });
-    expect(sentHeader('x-internal-api-key')).toBe(expected);
+    expect(sentHeader('x-internal-api-key')).toBeNull();
+    expect(installedRead).not.toHaveBeenCalled();
   });
 
   it('notifications sends X-Internal-Secret', async () => {
@@ -113,14 +114,12 @@ describe('when STS cannot deliver the secret', () => {
     installedRead.mockRejectedValue(denial());
   });
 
-  it('bouncer sends nothing and reports a retryable failure, not a missing configuration', async () => {
-    await expect(deliverCreditEventWireBody({ eventId: 'e-1' })).resolves.toEqual({
-      delivered: false,
-      permanent: false,
-      status: null,
-      error: 'SecretUnavailableError',
+  it('bouncer still sends, without reading the secret', async () => {
+    await expect(deliverCreditEventWireBody({ eventId: 'e-1' })).resolves.toMatchObject({
+      delivered: true,
     });
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(installedRead).not.toHaveBeenCalled();
+    expect(sentHeader('x-internal-api-key')).toBeNull();
   });
 
   it('notifications sends nothing, never rejects, and captures the failure', async () => {
@@ -174,16 +173,4 @@ describe('when STS cannot deliver the secret', () => {
     });
     expect(fetchMock).not.toHaveBeenCalled();
   });
-});
-
-it('an empty delivered secret keeps the missing-configuration answer', async () => {
-  installInternalApiSecretRead(installedRead);
-  installedRead.mockResolvedValue('');
-  await expect(deliverCreditEventWireBody({ eventId: 'e-1' })).resolves.toEqual({
-    delivered: false,
-    permanent: true,
-    status: null,
-    error: 'bouncer_not_configured',
-  });
-  expect(fetchMock).not.toHaveBeenCalled();
 });

@@ -14,8 +14,8 @@ import {
   createBouncerTransportFor,
 } from './sts-token-transport';
 
-// The shipped wiring end to end in one process: `installBouncerAuth` loads the real transport on
-// the first call with the flag on, which mints through the real `createHttpServiceTokens` against
+// The shipped wiring end to end in one process: `installBouncerAuth` loads the real transport,
+// which mints through the real `createHttpServiceTokens` on the first request against
 // a faked fetch, and the real Bouncer client sends the token.
 
 let mockStsUrl: string = STS_ISSUERS.production;
@@ -54,12 +54,7 @@ jest.mock('@vercel/oidc', () => ({
 
 const mockFetch = jest.fn<Promise<Response>, Parameters<typeof fetch>>();
 const realFetch = global.fetch;
-const runtimeNames = [
-  'VERCEL_ENV',
-  'VERCEL_TARGET_ENV',
-  'BOUNCER_CLIENT_AUTH',
-  'VERCEL_OIDC_TOKEN',
-] as const;
+const runtimeNames = ['VERCEL_ENV', 'VERCEL_TARGET_ENV', 'VERCEL_OIDC_TOKEN'] as const;
 const savedRuntime = Object.fromEntries(runtimeNames.map(name => [name, process.env[name]]));
 
 function setRuntime(values: Partial<Record<(typeof runtimeNames)[number], string>>): void {
@@ -92,7 +87,6 @@ beforeEach(() => {
   setRuntime({
     VERCEL_ENV: 'production',
     VERCEL_TARGET_ENV: 'production',
-    BOUNCER_CLIENT_AUTH: 'dual',
   });
   global.fetch = mockFetch as unknown as typeof fetch;
   mockFetch.mockImplementation(async (input, init) => {
@@ -126,7 +120,7 @@ afterEach(async () => {
 });
 
 describe('the installed Bouncer auth with the real transport', () => {
-  it("mints the decide token and the gateway's other scope with the Vercel identity, and sends decide beside the legacy key", async () => {
+  it("mints the decide token and the gateway's other scope with the Vercel identity, and authenticates with the decide token alone", async () => {
     await expect(
       decide({ requestId: 'r-1', tier: 'anonymous', ip: '203.0.113.7' }, { timeoutMs: 1_000 })
     ).resolves.toEqual({ enforced: false, spendWatch: false, flags: [] });
@@ -147,7 +141,7 @@ describe('the installed Bouncer auth with the real transport', () => {
 
     const [headers] = bouncerCalls();
     expect(headers.get('authorization')).toBe('Bearer sts-decide-token');
-    expect(headers.get('x-internal-api-key')).toBe('env-only-secret');
+    expect(headers.get('x-internal-api-key')).toBeNull();
     expect(headers.get('x-kilo-caller')).toBe('kilocode-ai-gateway');
 
     // Later calls read the held tokens: no second mint, and usage.write is held already.
@@ -161,73 +155,26 @@ describe('the installed Bouncer auth with the real transport', () => {
     );
   });
 
-  it('does not wait for a decide token while the exchanged Vercel token is not held', async () => {
+  it('on a cold instance without a startup read, skips the first-mint jitter and sends the decide token alone', async () => {
     mockExchangeHeld = false;
-    // No first-exchange jitter here; `connectBouncerSts` below tests it with fake timers.
-    const random = jest.spyOn(Math, 'random').mockReturnValue(0);
+    // A 1 s first-mint jitter, four times the 250 ms token wait.
+    const random = jest.spyOn(Math, 'random').mockReturnValue(0.5);
     try {
       await decide(
-        { requestId: 'r-7', tier: 'anonymous', ip: '203.0.113.7' },
+        { requestId: 'r-10', tier: 'anonymous', ip: '203.0.113.7' },
         { timeoutMs: 1_000 }
       );
       const [headers] = bouncerCalls();
-      expect(headers.get('authorization')).toBeNull();
-      expect(headers.get('x-internal-api-key')).toBe('env-only-secret');
-      // The mint still runs in the background, so the next call finds its token.
-      await Promise.allSettled(jest.mocked(waitUntil).mock.calls.map(([promise]) => promise));
-      await decide(
-        { requestId: 'r-8', tier: 'anonymous', ip: '203.0.113.7' },
-        { timeoutMs: 1_000 }
-      );
-      expect(bouncerCalls()[1].get('authorization')).toBe('Bearer sts-decide-token');
+      expect(headers.get('authorization')).toBe('Bearer sts-decide-token');
+      expect(headers.get('x-internal-api-key')).toBeNull();
     } finally {
       random.mockRestore();
     }
   });
 
-  it.each([
-    ['sts', 'sends its token without the legacy key', true],
-    ['dual', 'sends the legacy key alone and leaves the mint in its jitter', false],
-  ] as const)(
-    'on a cold instance without a startup read, a %s decide %s',
-    async (mode, _outcome, minted) => {
-      setRuntime({
-        VERCEL_ENV: 'production',
-        VERCEL_TARGET_ENV: 'production',
-        BOUNCER_CLIENT_AUTH: mode,
-      });
-      installBouncerAuth('kilocode-ai-gateway');
-      mockExchangeHeld = false;
-      // A 1 s first-mint jitter, four times the 250 ms token wait.
-      const random = jest.spyOn(Math, 'random').mockReturnValue(0.5);
-      try {
-        await decide(
-          { requestId: 'r-10', tier: 'anonymous', ip: '203.0.113.7' },
-          { timeoutMs: 1_000 }
-        );
-        const [headers] = bouncerCalls();
-        if (minted) {
-          expect(headers.get('authorization')).toBe('Bearer sts-decide-token');
-          expect(headers.get('x-internal-api-key')).toBeNull();
-        } else {
-          expect(headers.get('authorization')).toBeNull();
-          expect(headers.get('x-internal-api-key')).toBe('env-only-secret');
-          expect(stsCalls()).toEqual([]);
-        }
-      } finally {
-        random.mockRestore();
-      }
-    }
-  );
-
   it.each([600, 1_200])(
-    'gets an sts signup its token inside 1,500 ms behind a %i ms exchange, with no jitter',
+    'gets a signup its token inside 1,500 ms behind a %i ms exchange, with no jitter',
     async exchangeMs => {
-      setRuntime({
-        VERCEL_ENV: 'production',
-        VERCEL_TARGET_ENV: 'production',
-        BOUNCER_CLIENT_AUTH: 'sts',
-      });
       installBouncerAuth('kilocode-app');
       mockExchangeHeld = false;
       mockIdentity.mockImplementationOnce(async () => {
@@ -251,11 +198,10 @@ describe('the installed Bouncer auth with the real transport', () => {
     }
   );
 
-  it('reads no token at install in sts, even with an OIDC token in the environment', async () => {
+  it('reads no token at install, even with an OIDC token in the environment', async () => {
     setRuntime({
       VERCEL_ENV: 'production',
       VERCEL_TARGET_ENV: 'production',
-      BOUNCER_CLIENT_AUTH: 'sts',
       VERCEL_OIDC_TOKEN: 'startup-oidc-token',
     });
     installBouncerAuth('kilocode-ai-gateway');
@@ -264,13 +210,7 @@ describe('the installed Bouncer auth with the real transport', () => {
     expect(mockIdentity).not.toHaveBeenCalled();
   });
 
-  it('adds no per-row token wait to an outbox drain in sts while the token is being minted', async () => {
-    setRuntime({
-      VERCEL_ENV: 'production',
-      VERCEL_TARGET_ENV: 'production',
-      BOUNCER_CLIENT_AUTH: 'sts',
-    });
-    installBouncerAuth('kilocode-ai-gateway');
+  it('adds no per-row token wait to an outbox drain while the token is being minted', async () => {
     const stsAnswers = mockFetch.getMockImplementation();
     if (stsAnswers === undefined) throw new Error('no fetch stand-in');
     // STS answers only after 400 ms, longer than any token wait.
@@ -290,13 +230,24 @@ describe('the installed Bouncer auth with the real transport', () => {
     for (const headers of bouncerCalls()) expect(headers.get('authorization')).toBeNull();
   });
 
-  it('delivers a usage event with the legacy key alone while its token is not held yet', async () => {
-    await expect(deliverUsageEventWireBody({ requestId: 'r-3' })).resolves.toMatchObject({
-      delivered: true,
+  it('sends an outbox delivery without a credential while its token is not held yet', async () => {
+    const fetchWithSts = mockFetch.getMockImplementation();
+    if (!fetchWithSts) throw new Error('no fetch stand-in');
+    mockFetch.mockImplementation(async (input, init) =>
+      urlOf(input).startsWith('https://bouncer.kiloapps.io/') &&
+      !new Headers(init?.headers).has('authorization')
+        ? new Response(null, { status: 401 })
+        : await fetchWithSts(input, init)
+    );
+    await expect(deliverUsageEventWireBody({ requestId: 'r-3' })).resolves.toEqual({
+      delivered: false,
+      permanent: false,
+      status: 401,
+      error: 'http_401',
     });
     const [headers] = bouncerCalls();
     expect(headers.get('authorization')).toBeNull();
-    expect(headers.get('x-internal-api-key')).toBe('env-only-secret');
+    expect(headers.get('x-internal-api-key')).toBeNull();
     expect(headers.get('x-kilo-caller')).toBe('kilocode-ai-gateway');
   });
 
@@ -309,7 +260,7 @@ describe('the installed Bouncer auth with the real transport', () => {
     expect(mockIdentity).not.toHaveBeenCalled();
     const [headers] = bouncerCalls();
     expect(headers.get('authorization')).toBeNull();
-    expect(headers.get('x-internal-api-key')).toBe('env-only-secret');
+    expect(headers.get('x-internal-api-key')).toBeNull();
   });
 
   it.each([
@@ -318,7 +269,7 @@ describe('the installed Bouncer auth with the real transport', () => {
   ])(
     'makes no STS or Bouncer call from %s deployment, even with its own STS_URL',
     async (_name, runtime, issuer) => {
-      setRuntime({ ...runtime, BOUNCER_CLIENT_AUTH: 'dual' });
+      setRuntime(runtime);
       mockStsUrl = issuer;
       installBouncerAuth('kilocode-ai-gateway');
       await expect(
@@ -329,15 +280,6 @@ describe('the installed Bouncer auth with the real transport', () => {
       expect(mockIdentity).not.toHaveBeenCalled();
     }
   );
-
-  it('sends no token with the flag off', async () => {
-    setRuntime({ VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' });
-    await decide({ requestId: 'r-5', tier: 'anonymous', ip: '203.0.113.7' }, { timeoutMs: 1_000 });
-    expect(stsCalls()).toEqual([]);
-    const [headers] = bouncerCalls();
-    expect(headers.get('authorization')).toBeNull();
-    expect(headers.get('x-kilo-caller')).toBe('kilocode-ai-gateway');
-  });
 });
 
 describe('createBouncerTransportFor', () => {

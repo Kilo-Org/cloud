@@ -1,13 +1,15 @@
 /**
  * Operator script that imports completed signup history into Bouncer's signup-history route.
  *
- * It authenticates with the shared `INTERNAL_API_SECRET` (`x-internal-api-key`), and that
- * legacy-key path stops working once Bouncer runs `STS_AUTH=sts`. From then on the only route will
- * be the planned `ci-bouncer-signup-import` GitHub OIDC workflow (owner: kc-ci-sts; it does not
- * exist yet), which calls Bouncer with an STS token for `bouncer:signup.history`. Until then an
- * operator must pass `--bouncer-legacy-auth`, confirming Bouncer still runs `STS_AUTH` `legacy`,
- * `shadow` or `dual`; without it
- * the script refuses before reading the database or sending any request.
+ * It authenticates with the shared `INTERNAL_API_SECRET` (`x-internal-api-key`) on its own request,
+ * not through the shared Bouncer client (which sends an STS token alone), and that legacy-key path
+ * stops working once Bouncer runs `STS_AUTH=sts`: against an `sts` Bouncer the first page is
+ * refused and the script exits nonzero having imported nothing, flag or not. From then on the only
+ * route will be the planned `ci-bouncer-signup-import` GitHub OIDC workflow (owner: kc-ci-sts; it
+ * does not exist yet), which calls Bouncer with an STS token for `bouncer:signup.history`. Until
+ * then an operator must pass `--bouncer-legacy-auth`, confirming Bouncer still runs `STS_AUTH`
+ * `legacy`, `shadow` or `dual`; without it the script refuses before reading the database or
+ * sending any request.
  *
  * Usage: `pnpm --filter web script:run db import-signup-history --bouncer-legacy-auth [since]`.
  */

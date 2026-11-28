@@ -30,6 +30,7 @@ import type {
 import type { SecretBinding } from './auth.js';
 import type { MintBinding } from '@kilocode/service-token-client';
 import type { BundleBinding, SecretsExecutionContext } from '@kilocode/secrets-client';
+import type { SecurityCallbackBinding } from '@kilocode/worker-utils/security-callback-binding';
 import * as z from 'zod';
 import { Limits } from './schema.js';
 import { SESSION_ID_RE } from './shared/protocol.js';
@@ -547,6 +548,7 @@ export type Env = {
   SESSION_INGEST: SessionIngestBinding;
   SESSION_SYNC?: Fetcher;
   WEBHOOK_AGENT_INGEST?: Fetcher;
+  SECURITY_AUTO_ANALYSIS?: SecurityCallbackBinding;
   CONTAINER_USAGE_METER: ContainerUsageRpcMethods & ContainerBillingStatusRpcMethods;
   /** Outbound internal-auth secret; read through readCloudAgentNextStoreSecret (secrets.ts). */
   INTERNAL_API_SECRET_PROD: SecretsStoreSecret;

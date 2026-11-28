@@ -37,6 +37,9 @@ import {
   cancelRemediation,
   startManualRemediation,
 } from './remediation.js';
+import { legacyCallbackRefusal } from './callback-credential.js';
+
+export { SecurityCallbackEntrypoint } from './callback-binding.js';
 
 /**
  * Compares the internal API secret for one route family and reports each acceptance for the
@@ -247,6 +250,8 @@ async function handleFetch(
     if (!attemptToken) {
       return Response.json({ error: 'Missing callback attempt token' }, { status: 400 });
     }
+    const refusal = legacyCallbackRefusal(env);
+    if (refusal !== null) return refusal;
     const callbackTokenSecret = await readSecurityAutoAnalysisSecret(
       env,
       'CALLBACK_TOKEN_SECRET',
@@ -311,6 +316,8 @@ async function handleFetch(
     if (!attemptToken) {
       return Response.json({ error: 'Missing callback attempt token' }, { status: 400 });
     }
+    const refusal = legacyCallbackRefusal(env);
+    if (refusal !== null) return refusal;
     const callbackTokenSecret = await readSecurityAutoAnalysisSecret(
       env,
       'CALLBACK_TOKEN_SECRET',

@@ -143,6 +143,12 @@
       "entrypoint": "GitTokenRPCEntrypoint",
     },
     {
+      "binding": "SECURITY_AUTO_ANALYSIS",
+      "service": "security-auto-analysis",
+      "entrypoint": "SecurityCallbackEntrypoint",
+      "props": { "caller": "cloud-agent-next" },
+    },
+    {
       "binding": "NOTIFICATIONS",
       "service": "notifications",
       "entrypoint": "NotificationsService",

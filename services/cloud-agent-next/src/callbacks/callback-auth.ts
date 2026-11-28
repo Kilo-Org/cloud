@@ -8,6 +8,7 @@ import {
   senderAuth,
   type StsTokenUnavailableReason,
 } from '@kilocode/worker-utils/sts-sender';
+import type { SecurityCallbackBinding } from '@kilocode/worker-utils/security-callback-binding';
 import type { CallbackTarget } from './types.js';
 
 /**
@@ -20,11 +21,11 @@ export type CallbackSenderAuthEnv = {
   CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST?: string;
   CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS?: string;
   WEBHOOK_AGENT_INGEST?: Pick<Fetcher, 'fetch'>;
-  SECURITY_AUTO_ANALYSIS?: Pick<Fetcher, 'fetch'>;
+  SECURITY_AUTO_ANALYSIS?: SecurityCallbackBinding;
 };
 
 type CallbackSwitch = Extract<keyof CallbackSenderAuthEnv, `CALLBACK_SENDER_AUTH_${string}`>;
-type CallbackBinding = 'WEBHOOK_AGENT_INGEST' | 'SECURITY_AUTO_ANALYSIS';
+type CallbackBinding = 'WEBHOOK_AGENT_INGEST';
 
 /**
  * A Kilo service route that receives this Worker's execution callbacks. `legacyHeaders` name the
@@ -151,8 +152,8 @@ export async function callbackAuth(
   const stored = { 'Content-Type': 'application/json', ...target.headers };
   const route = callbackRouteOf(target.url);
   if (route === null) return { kind: 'headers', headers: stored };
-  const mode = senderAuth(env[route.switch]);
-  if (env[route.switch] === 'binding' && route.binding !== undefined) {
+  const configured = env[route.switch];
+  if (configured === 'binding' && route.binding !== undefined) {
     const fetcher = env[route.binding];
     if (fetcher === undefined) return { kind: 'unavailable', reason: 'callback_binding_missing' };
     const headers: Record<string, string> = {};
@@ -161,6 +162,11 @@ export async function callbackAuth(
     }
     return { kind: 'binding', headers, fetcher };
   }
+  const mode = senderAuth(
+    configured === 'binding' && route.switch === 'CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS'
+      ? 'legacy'
+      : configured
+  );
   if (mode === null) return { kind: 'unavailable', reason: 'invalid_auth' };
   if (mode === 'legacy') return { kind: 'headers', headers: stored };
 

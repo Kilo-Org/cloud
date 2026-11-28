@@ -53,6 +53,8 @@ import {
 } from '@kilocode/worker-utils/web-internal-credential';
 import { and, asc, desc, eq, inArray, isNull, isNotNull, lte, sql } from 'drizzle-orm';
 import { z } from 'zod';
+import { hashToken, remediationAttemptState } from './callback-attempt.js';
+import { securityBindingTarget } from './callback-credential.js';
 import {
   getAnalysisActorById,
   getSecurityFindingById,
@@ -174,6 +176,7 @@ export const SecurityRemediationCallbackMessageSchema = z.object({
   attemptId: z.string().uuid(),
   attemptToken: z.string().min(1),
   payload: SecurityRemediationCallbackPayloadSchema,
+  requireRunning: z.literal(true).optional(),
 });
 
 export type SecurityRemediationCallbackMessage = z.infer<
@@ -582,12 +585,6 @@ export function buildRemediationPrepareSessionBody(params: {
     autoCommit: false,
     callbackTarget: params.callbackTarget,
   };
-}
-
-async function hashToken(token: string): Promise<string> {
-  const encoded = new TextEncoder().encode(token);
-  const digest = await crypto.subtle.digest('SHA-256', encoded);
-  return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
 async function enqueueRemediationAttempt(
@@ -1368,17 +1365,18 @@ async function launchAttempt(params: {
     params.owner.type === 'org' ? params.owner.id : undefined
   );
   const attemptToken = randomUUID();
-  const callbackToken = await deriveCallbackToken({
-    secret: callbackTokenSecret,
-    scope: 'security-remediation-callback',
-    resourceParts: [params.attempt.id, attemptToken],
-  });
-  const callbackTarget = buildRemediationCallbackTarget(
-    params.env,
-    params.attempt.id,
-    callbackToken,
-    attemptToken
-  );
+  const callbackTarget =
+    securityBindingTarget(params.env, 'remediation', params.attempt.id, attemptToken) ??
+    buildRemediationCallbackTarget(
+      params.env,
+      params.attempt.id,
+      await deriveCallbackToken({
+        secret: callbackTokenSecret,
+        scope: 'security-remediation-callback',
+        resourceParts: [params.attempt.id, attemptToken],
+      }),
+      attemptToken
+    );
   const prompt = buildRemediationPrompt({
     finding: params.finding,
     branchName: params.attempt.branch_name,
@@ -2964,6 +2962,21 @@ export async function consumeRemediationCallbackBatch(
       continue;
     }
     try {
+      if (parsed.data.requireRunning) {
+        const state = await remediationAttemptState(
+          env,
+          parsed.data.attemptId,
+          parsed.data.attemptToken
+        );
+        if (state !== 'running') {
+          logger.warn('Security remediation binding callback dropped', {
+            attempt_id: parsed.data.attemptId,
+            state,
+          });
+          message.ack();
+          continue;
+        }
+      }
       await finalizeRemediationCallbackFromEnv({
         env,
         attemptId: parsed.data.attemptId,
@@ -2975,7 +2988,9 @@ export async function consumeRemediationCallbackBatch(
     } catch (error) {
       logger.error('Security remediation callback failed', {
         attempt_id: parsed.data.attemptId,
-        error: error instanceof Error ? error.message : String(error),
+        error: parsed.data.requireRunning
+          ? 'binding_callback_failed'
+          : error instanceof Error ? error.message : String(error),
       });
       message.retry();
     }

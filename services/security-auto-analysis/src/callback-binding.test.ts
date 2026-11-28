@@ -1,0 +1,143 @@
+import { getWorkerDb } from '@kilocode/db/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { hashToken } from './callback-attempt.js';
+import { SecurityCallbackEntrypoint } from './callback-binding.js';
+import { securityBindingTarget } from './callback-credential.js';
+import { consumeAnalysisCallbackBatch } from './callbacks.js';
+import { consumeRemediationCallbackBatch } from './remediation.js';
+import { logger } from './logger.js';
+
+vi.mock('cloudflare:workers', () => ({
+  WorkerEntrypoint: class {
+    constructor(protected ctx: ExecutionContext, protected env: CloudflareEnv) {}
+  },
+}));
+vi.mock('@kilocode/db/client', () => ({ getWorkerDb: vi.fn() }));
+
+const ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+const PROOF = '0b7e4c1a-2d3f-4a5b-8c6d-7e8f9a0b1c2d';
+const OTHER_PROOF = '1b7e4c1a-2d3f-4a5b-8c6d-7e8f9a0b1c2d';
+const CALLER = { caller: 'cloud-agent-next' };
+const payload = {
+  sessionId: 'session-1',
+  cloudAgentSessionId: 'cloud-agent-1',
+  executionId: 'execution-1',
+  status: 'completed',
+};
+
+function setup(mode?: string, ingress = 'true') {
+  const sendBatch = vi.fn(async (_messages: Array<{ body: unknown }>) => undefined);
+  const limit = vi.fn<() => Promise<unknown[]>>();
+  const query = { from: () => query, innerJoin: () => query, where: () => query, limit };
+  vi.mocked(getWorkerDb).mockReturnValue({ select: () => query } as never);
+  const env = {
+    SECURITY_CALLBACK_CREDENTIAL_ACCEPT: mode,
+    SECURITY_CALLBACK_TARGET_AUTH: 'binding',
+    SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE: 'worker',
+    SECURITY_ANALYSIS_CALLBACK_WORKER_INGRESS_ENABLED: ingress,
+    HYPERDRIVE: { connectionString: 'postgres://unused' },
+    CALLBACK_QUEUE: { sendBatch },
+    REMEDIATION_CALLBACK_QUEUE: { sendBatch },
+  } as unknown as CloudflareEnv;
+  const rpc = (props: unknown) => new SecurityCallbackEntrypoint({ props } as ExecutionContext, env);
+  return { env, limit, rpc, sendBatch };
+}
+
+beforeEach(() => vi.clearAllMocks());
+afterEach(() => vi.restoreAllMocks());
+
+describe.each(['analysis', 'remediation'] as const)('%s binding callback', kind => {
+  const target = { kind, resourceId: ID, attemptProof: PROOF };
+  const running = async () =>
+    kind === 'analysis'
+      ? { queueStatus: 'running', findingStatus: 'running', claimToken: PROOF }
+      : { status: 'running', tokenHash: await hashToken(PROOF) };
+
+  it.each(['legacy-and-binding', 'binding-only'])('enqueues a running attempt with the proof under %s', async mode => {
+    const { env, limit, rpc, sendBatch } = setup(mode);
+    limit.mockResolvedValue([await running()]);
+    const prepared = securityBindingTarget(env, kind, ID, PROOF);
+    expect(prepared?.url).toBe('security-callback:binding');
+    expect(prepared?.url).not.toContain(PROOF);
+    expect(prepared?.securityCallback).toEqual(target);
+    await expect(rpc(CALLER).deliver({ target, payload })).resolves.toBe(202);
+    expect(sendBatch).toHaveBeenCalledWith([
+      {
+        body: {
+          [kind === 'analysis' ? 'findingId' : 'attemptId']: ID,
+          payload,
+          attemptToken: PROOF,
+          requireRunning: true,
+        },
+        contentType: 'json',
+      },
+    ]);
+  });
+
+  it.each([undefined, {}, { caller: 'web' }, { ...CALLER, extra: true }])(
+    'refuses malformed caller props before touching state: %j',
+    async props => {
+      const { rpc, sendBatch } = setup('binding-only');
+      await expect(rpc(props).deliver({ target, payload })).resolves.toBe(401);
+      expect(getWorkerDb).not.toHaveBeenCalled();
+      expect(sendBatch).not.toHaveBeenCalled();
+    }
+  );
+
+  it('is dormant by default and respects the ingress pause', async () => {
+    await expect(setup().rpc(CALLER).deliver({ target, payload })).resolves.toBe(401);
+    await expect(
+      setup('binding-only', 'false').rpc(CALLER).deliver({ target, payload })
+    ).resolves.toBe(503);
+    expect(getWorkerDb).not.toHaveBeenCalled();
+  });
+
+  it.each(['', `manual-restart:${ID}`])('refuses a missing or deterministic proof', async attemptProof => {
+    const { rpc, sendBatch } = setup('binding-only');
+    await expect(rpc(CALLER).deliver({ target: { ...target, attemptProof }, payload })).resolves.toBe(400);
+    expect(getWorkerDb).not.toHaveBeenCalled();
+    expect(sendBatch).not.toHaveBeenCalled();
+  });
+
+  it('permanently refuses a wrong proof or a settled attempt', async () => {
+    const { limit, rpc, sendBatch } = setup('binding-only');
+    limit.mockResolvedValueOnce([await running()]).mockResolvedValueOnce([]);
+    await expect(
+      rpc(CALLER).deliver({ target: { ...target, attemptProof: OTHER_PROOF }, payload })
+    ).resolves.toBe(409);
+    await expect(rpc(CALLER).deliver({ target, payload })).resolves.toBe(409);
+    expect(sendBatch).not.toHaveBeenCalled();
+  });
+
+  it.each(['settled', 'read failure'])('rechecks at consume time: %s', async outcome => {
+    const { env, limit, rpc, sendBatch } = setup('binding-only');
+    limit.mockResolvedValueOnce([await running()]);
+    await expect(rpc(CALLER).deliver({ target, payload })).resolves.toBe(202);
+    const [{ body }] = sendBatch.mock.calls[0]![0];
+    if (outcome === 'settled') limit.mockResolvedValueOnce([]);
+    else limit.mockRejectedValueOnce(new Error(`synthetic DB error ${PROOF}`));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const workerWarn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    const workerError = vi.spyOn(logger, 'error').mockImplementation(() => {});
+    const message = { body, ack: vi.fn(), retry: vi.fn() };
+    const batch = { messages: [message] } as unknown as MessageBatch<unknown>;
+    const finalize = vi.fn();
+    if (kind === 'analysis') await consumeAnalysisCallbackBatch(batch, env, finalize);
+    else await consumeRemediationCallbackBatch(batch, env);
+    expect(limit).toHaveBeenCalledTimes(2);
+    expect(finalize).not.toHaveBeenCalled();
+    expect(message.ack).toHaveBeenCalledTimes(outcome === 'settled' ? 1 : 0);
+    expect(message.retry).toHaveBeenCalledTimes(outcome === 'read failure' ? 1 : 0);
+    expect(JSON.stringify([warn.mock.calls, error.mock.calls, workerWarn.mock.calls, workerError.mock.calls])).not.toContain(PROOF);
+  });
+});
+
+it('asks the sender to retry a matching analysis claim whose start is not yet recorded', async () => {
+  const { limit, rpc, sendBatch } = setup('binding-only');
+  limit.mockResolvedValue([{ queueStatus: 'pending', findingStatus: 'pending', claimToken: PROOF }]);
+  await expect(
+    rpc(CALLER).deliver({ target: { kind: 'analysis', resourceId: ID, attemptProof: PROOF }, payload })
+  ).resolves.toBe(503);
+  expect(sendBatch).not.toHaveBeenCalled();
+});

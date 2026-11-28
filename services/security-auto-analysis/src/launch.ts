@@ -19,6 +19,7 @@ import { logger } from './logger.js';
 import { generateControlToken, generateTriageToken } from './token.js';
 import { triageSecurityFinding } from './triage.js';
 import { readAnalysisCreditAdmission } from './credit-admission.js';
+import { securityBindingTarget } from './callback-credential.js';
 import {
   SESSION_CLEANUP_TIMEOUT_MS,
   interruptAnalysisCloudAgentSession,
@@ -330,17 +331,19 @@ export async function startSecurityAnalysis(
 
     await setFindingPending(params.db, params.findingId, partialAnalysis);
 
-    const callbackToken = await deriveCallbackToken({
-      secret: params.callbackTokenSecret,
-      scope: 'security-analysis-callback',
-      resourceParts: [params.findingId, params.lifecycleClaim.claimToken],
-    });
-    const callbackTarget = buildSecurityAnalysisCallbackTarget(
-      params.env,
-      params.findingId,
-      callbackToken,
-      params.lifecycleClaim.claimToken
-    );
+    const attemptToken = params.lifecycleClaim.claimToken;
+    const callbackTarget =
+      securityBindingTarget(params.env, 'analysis', params.findingId, attemptToken) ??
+      buildSecurityAnalysisCallbackTarget(
+        params.env,
+        params.findingId,
+        await deriveCallbackToken({
+          secret: params.callbackTokenSecret,
+          scope: 'security-analysis-callback',
+          resourceParts: [params.findingId, attemptToken],
+        }),
+        attemptToken
+      );
 
     const prepareInput = {
       prompt: buildAnalysisPrompt(finding),

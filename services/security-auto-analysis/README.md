@@ -207,6 +207,29 @@ Do not clear the block until credits are restored. After top-up, clear the block
 - `SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE=worker` is the default and targets `${SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL}/internal/security-analysis-callback/:findingId`; base URL must be reachable from `cloud-agent-next`. Worker ingress validates, enqueues callback finalization, then returns `202`.
 - `SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE=web` targets `${SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL}/api/internal/security-analysis-callback/:findingId`; this is compatibility-only rollback routing while legacy callback traffic drains, not the durable default.
 
+**Callback service binding:**
+
+`SECURITY_CALLBACK_CREDENTIAL_ACCEPT` is unset by default (`legacy-only`). Use
+`legacy-and-binding` to accept legacy HTTP HMACs alongside the binding, or `binding-only` to
+refuse HTTP callback authentication. `SecurityCallbackEntrypoint` requires exactly
+`props: { caller: 'cloud-agent-next' }`, the current random attempt proof, and a running attempt.
+The consumer rechecks the proof and running state before applying binding callbacks. A callback
+refused by the binding is never sent over HTTP.
+
+Keep the switches unset until the compatible restart reader is serving as the rollback floor,
+the random restart writer is serving, and older deterministic or potentially logged proofs have
+settled over HTTP. Then enable `legacy-and-binding`, set
+`CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS=binding` on Cloud Agent Next, and finally set
+`SECURITY_CALLBACK_TARGET_AUTH=binding` here. Only the last switch creates typed targets; the
+proof is never in their URL, and previously prepared targets still carry their original HMAC.
+Exclude public compatibility ingress before `binding-only`, and prove a full legacy drain.
+
+For rollback, restore `legacy-and-binding` first if necessary, then unset
+`SECURITY_CALLBACK_TARGET_AUTH` so new targets use the existing Worker HTTP/HMAC path. Keep the
+sender and receiver binding paths serving until previously prepared binding targets and retries
+settle. Do not switch to web routing as rollback: the web callback sender can omit the legacy
+token that the compatibility relay needs.
+
 **Owner-scoped stop** (surgical):
 
 ```sql

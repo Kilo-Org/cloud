@@ -54,8 +54,12 @@ declare module 'cloudflare:workers' {
 
 declare type CloudflareEnv = {
   INTERNAL_API_SECRET: SecretBinding;
-  /** Production only; `env.dev` binds no STS. */
-  STS?: import('@kilocode/secrets-client').BundleBinding;
+  /**
+   * Production only; `env.dev` binds no STS. One `SecretsBroker` binding serves the bundle reads
+   * (`SECRETS_SOURCE`) and the web service-token mints (`WEB_INTERNAL_AUTH`).
+   */
+  STS?: import('@kilocode/secrets-client').BundleBinding &
+    NonNullable<import('@kilocode/worker-utils/web-internal-credential').WebInternalAuthEnv['STS']>;
   SYNC_QUEUE: Queue<import('./src/index').SecuritySyncQueueMessage>;
   DISMISS_QUEUE: Queue<import('./src/index').SecurityDismissMessage>;
   HYPERDRIVE: Hyperdrive;

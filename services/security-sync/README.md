@@ -34,7 +34,7 @@ The dismiss consumer is isolated from scheduled sync occupancy. The sync consume
 
 ## Secrets source
 
-The two internal routes check `x-internal-api-key` against `INTERNAL_API_SECRET`. The hourly notification sweep (`15 * * * *`) sends the same secret as `X-Internal-Secret` when dispatch is enabled. `SECRETS_SOURCE` selects where both read it (`src/secrets.ts`):
+The two internal routes check `x-internal-api-key` against `INTERNAL_API_SECRET`. The hourly notification sweep (`15 * * * *`) sends the same secret as `X-Internal-Secret` when dispatch is enabled and `WEB_INTERNAL_AUTH` is unset or `legacy`; under `sts` it sends a `web:security-notifications.dispatch` service token instead and reads no secret. `SECRETS_SOURCE` selects where both secret reads go (`src/secrets.ts`):
 
 - `secrets-store` (default, also when unset): the `INTERNAL_API_SECRET` Secrets Store binding, as before.
 - `sts`: the production STS bundle over the `STS` binding (`props.caller` `cloudflare-security-sync`). It never falls back to the Secrets Store. A keyless request reads no bundle. A failed read answers a route with a generic `503` (`Retry-After: 30`, body `{"success":false,"error":"Internal key unavailable"}`) before the body is read, and skips that tick's dispatch in the sweep. Both log a fixed event with a fixed reason only.

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } fr
 import type { BundleBinding, SecretsExecutionContext } from '@kilocode/secrets-client';
 import type { WebInternalAuthEnv } from '@kilocode/worker-utils/web-internal-credential';
 import type { notifyOrganizationBalanceAlert } from './balance-alert';
+import { STS_SOURCE_READ_EVENT } from './secrets';
 import { SECRETS_COMPARE_EVENT } from './secrets-compare';
 
 type AlertEnv = Parameters<typeof notifyOrganizationBalanceAlert>[0];
@@ -38,7 +39,11 @@ type Fixture = {
  * The bundle answers only when the test releases it, so a test can observe the alert finishing
  * while the comparison is still waiting.
  */
-function fixture(vars: { SECRETS_COMPARE_ENABLED?: string; WEB_INTERNAL_AUTH?: string }): Fixture {
+function fixture(vars: {
+  SECRETS_SOURCE?: string;
+  SECRETS_COMPARE_ENABLED?: string;
+  WEB_INTERNAL_AUTH?: string;
+}): Fixture {
   const store = vi.fn(async () => LEGACY);
   const held = Promise.withResolvers<void>();
   const getBundle = vi.fn<BundleBinding['getBundle']>(async () => {
@@ -189,5 +194,61 @@ describe('balance alert source comparison', () => {
     expect(f.store).not.toHaveBeenCalled();
     expect(f.getBundle).not.toHaveBeenCalled();
     expect(compareLines(log)).toEqual([]);
+  });
+});
+
+describe('balance alert under the production sts source', () => {
+  it('sends the bundle value as the legacy header, marks the source once and compares nothing', async () => {
+    // The production vars: `sts` source, comparison off, WEB_INTERNAL_AUTH unset.
+    const f = fixture({ SECRETS_SOURCE: 'sts', SECRETS_COMPARE_ENABLED: 'false' });
+    f.release();
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async () => Response.json({ ok: true }));
+
+    await notify(f);
+    // A second alert from the same module (isolate) reuses the bundle and logs no second marker.
+    const alert = await import('./balance-alert');
+    await alert.notifyOrganizationBalanceAlert(f.env, 'org-2', f.ctx);
+    await f.settle();
+
+    // Checked here, not inside the mock: the alert's catch would swallow a failed assertion there.
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    for (const [url, init] of fetchMock.mock.calls) {
+      expect(url instanceof URL ? url.href : url).toBe(ALERT_URL);
+      expect(new Headers(init?.headers).get('X-Internal-Secret')).toBe(LEGACY);
+      expect(new Headers(init?.headers).has('authorization')).toBe(false);
+    }
+    expect(f.store).not.toHaveBeenCalled();
+    expect(f.getBundle).toHaveBeenCalledOnce();
+    expect(log.mock.calls.filter(([event]) => event === STS_SOURCE_READ_EVENT)).toEqual([
+      [STS_SOURCE_READ_EVENT, { source: 'sts' }],
+    ]);
+    expect(compareLines(log)).toEqual([]);
+    expect(logged(error, 'organization_compute_balance_alert_failed')).toEqual([]);
+    expect(JSON.stringify(log.mock.calls)).not.toContain(LEGACY);
+  });
+
+  it('sends nothing and never reads the legacy binding when the bundle refuses the secret', async () => {
+    const f = fixture({ SECRETS_SOURCE: 'sts', SECRETS_COMPARE_ENABLED: 'false' });
+    f.getBundle.mockResolvedValue({
+      ...okBundle(LEGACY),
+      secrets: {},
+      missing: ['INTERNAL_API_SECRET'],
+    });
+    // Stubbed so a regression that sends anyway never reaches the real URL.
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async () => Response.json({ ok: true }));
+
+    await notify(f);
+    await f.settle();
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(f.store).not.toHaveBeenCalled();
+    expect(log.mock.calls.filter(([event]) => event === STS_SOURCE_READ_EVENT)).toEqual([]);
+    expect(logged(error, 'organization_compute_balance_alert_failed')).toEqual([
+      { event: 'organization_compute_balance_alert_failed', organizationId: 'org-1' },
+    ]);
   });
 });

@@ -101,19 +101,13 @@ jobs:
       # so the CLI uploads the whole tree. That tree passed Vercel's 15,000-file
       # per-deployment limit, and Vercel documents --archive=tgz as the remedy
       # for deployments that include thousands of files.
-      # Every deployment carries the commit it built. The app gate reads that
-      # meta back from the live deployment, and promoting a deployment moves the
-      # aliases to it rather than creating another, so the live meta is what this
-      # step recorded.
       - name: Stage Vercel deployment
         id: deploy
-        env:
-          SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
         run: |
           if [ "$TARGET_ENVIRONMENT" = "production" ]; then
-            deployment_output=$(vercel deploy --prod --skip-domain --archive=tgz -m "kiloCommitSha=$SOURCE_SHA" --token=${{ secrets.VERCEL_PROJECT_TOKEN }})
+            deployment_output=$(vercel deploy --prod --skip-domain --archive=tgz --token=${{ secrets.VERCEL_PROJECT_TOKEN }})
           else
-            deployment_output=$(vercel deploy --target="$TARGET_ENVIRONMENT" --archive=tgz -m "kiloCommitSha=$SOURCE_SHA" --token=${{ secrets.VERCEL_PROJECT_TOKEN }})
+            deployment_output=$(vercel deploy --target="$TARGET_ENVIRONMENT" --archive=tgz --token=${{ secrets.VERCEL_PROJECT_TOKEN }})
           fi
 
           deployment_url=$(printf '%s\n' "$deployment_output" | tail -n 1)

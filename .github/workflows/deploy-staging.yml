@@ -35,12 +35,6 @@ jobs:
     uses: ./.github/workflows/check-deployment-changes.yml
     with:
       workflow_file: deploy-staging.yml
-      target_environment: staging
-    # Read-only use: the gate reads what the two apps serve to decide whether
-    # their inputs changed, with the same project tokens the stage jobs deploy with.
-    secrets:
-      VERCEL_APP_TOKEN: ${{ secrets.VERCEL_TOKEN_APP }}
-      VERCEL_AI_GATEWAY_TOKEN: ${{ secrets.VERCEL_TOKEN_AI_GATEWAY }}
 
   # One checkout and one install gate both database checks: the startup probe
   # runs first, so an unreachable database fails here before the migrations try
@@ -100,17 +94,10 @@ jobs:
   # exists only while a migration outlasts the deploy, bounded by the gate's
   # timeout. A failed migration still fails db-gate, which stops the Worker
   # deploy and the release record below.
-  # Each app deploys only when its own build inputs changed (the `deploy_app` /
-  # `deploy_ai_gateway` outputs of check-deployment-changes.yml), so a merge that
-  # touches neither app leaves the staging deployment in place. record-deployment
-  # below still records the SHA.
   deploy-app:
     needs: check-changes
     # Guard: privileged workflow — only the canonical repo may run it.
-    if: >-
-      github.repository == 'Kilo-Org/cloud' &&
-      needs.check-changes.outputs.should_deploy == 'true' &&
-      needs.check-changes.outputs.deploy_app == 'true'
+    if: github.repository == 'Kilo-Org/cloud' && needs.check-changes.outputs.should_deploy == 'true'
     uses: ./.github/workflows/stage-vercel-deployment.yml
     with:
       target_environment: staging
@@ -122,10 +109,7 @@ jobs:
   deploy-ai-gateway:
     needs: check-changes
     # Guard: privileged workflow — only the canonical repo may run it.
-    if: >-
-      github.repository == 'Kilo-Org/cloud' &&
-      needs.check-changes.outputs.should_deploy == 'true' &&
-      needs.check-changes.outputs.deploy_ai_gateway == 'true'
+    if: github.repository == 'Kilo-Org/cloud' && needs.check-changes.outputs.should_deploy == 'true'
     uses: ./.github/workflows/stage-vercel-deployment.yml
     with:
       target_environment: staging
@@ -186,9 +170,9 @@ jobs:
         !cancelled() &&
         needs.check-changes.outputs.should_deploy == 'true' &&
         needs.db-gate.result == 'success' &&
-        needs.deploy-workers.result == 'success' &&
-        (needs.deploy-app.result == 'success' || needs.deploy-app.result == 'skipped') &&
-        (needs.deploy-ai-gateway.result == 'success' || needs.deploy-ai-gateway.result == 'skipped')
+        needs.deploy-app.result == 'success' &&
+        needs.deploy-ai-gateway.result == 'success' &&
+        needs.deploy-workers.result == 'success'
       }}
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 5

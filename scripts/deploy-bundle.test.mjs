@@ -14,10 +14,15 @@ import {
   configDigest,
   decide,
   decisionLine,
+  expectedSurface,
   isBuildOnlyPredeploy,
+  liveReason,
   liveVersion,
   parseDeployArgs,
+  readLive,
   scriptName,
+  surfaceMismatch,
+  uploadedFiles,
   versionTag,
 } from './deploy-bundle.mjs';
 
@@ -224,7 +229,7 @@ test('a config digest changes when a binding, a var or the compatibility date ch
   );
 });
 
-test('a bundle digest is path-sorted, content-addressed and ignores source maps', () => {
+test('a bundle digest is path-sorted and content-addressed', () => {
   const files = [
     { path: 'a.js', bytes: Buffer.from('one') },
     { path: 'dir/b.wasm', bytes: Buffer.from('two') },
@@ -238,15 +243,56 @@ test('a bundle digest is path-sorted, content-addressed and ignores source maps'
     bundleDigest(files),
     bundleDigest([files[0], { path: 'dir/c.wasm', bytes: files[1].bytes }])
   );
-  assert.equal(
+  // The digest hashes what it is given: the dry-run filter is a separate step,
+  // so an asset named like a generated file is still addressed.
+  assert.notEqual(
     bundleDigest(files),
-    bundleDigest([...files, { path: 'a.js.map', bytes: Buffer.from('first') }])
+    bundleDigest([...files, { path: 'a.js.map', bytes: Buffer.from('{}') }])
   );
-  // wrangler's own note in the output directory carries the time it ran.
-  assert.equal(
-    bundleDigest(files),
-    bundleDigest([...files, { path: 'README.md', bytes: Buffer.from('generated at 12:00') }])
+});
+
+test('only the dry-run output drops the files a deploy never uploads', () => {
+  // The filter runs on the dry-run output alone: there every `.map` is the
+  // generated source map, and the root `README.md` is wrangler's own note.
+  const files = [
+    { path: 'index.js', bytes: Buffer.from('one') },
+    { path: 'index.js.map', bytes: Buffer.from('{"version":3}') },
+    { path: 'chunks/a.js.map', bytes: Buffer.from('{"version":3}') },
+    { path: 'README.md', bytes: Buffer.from('generated at 12:00') },
+    { path: 'docs/README.md', bytes: Buffer.from('a bundle input') },
+  ];
+  assert.deepEqual(
+    uploadedFiles(files).map(file => file.path),
+    ['index.js', 'docs/README.md']
   );
+});
+
+test('a generated map in the dry-run output is ignored and an asset named one is not', () => {
+  const dir = stubWorker({ config: { name: 'stub', main: 'src/index.ts' } });
+  const base = computeBundleHash({ workerDir: dir, args: 'deploy', root: dir }).hash;
+  // wrangler writes the source map and its own note beside the bundle; neither
+  // is uploaded, and both carry the checkout path or the time it ran.
+  process.env.STUB_BUNDLE = JSON.stringify({
+    'index.js': 'export default {};',
+    'index.js.map': '{"version":3,"sources":["/checkout/src/index.ts"]}',
+    'README.md': 'generated at 12:00',
+  });
+  assert.equal(computeBundleHash({ workerDir: dir, args: 'deploy', root: dir }).hash, base);
+
+  // The same names under assets.directory are uploaded files.
+  process.env.STUB_CONFIG = JSON.stringify({
+    name: 'stub',
+    main: 'src/index.ts',
+    assets: { directory: 'public' },
+  });
+  const assets = computeBundleHash({ workerDir: dir, args: 'deploy', root: dir }).hash;
+  write(join(dir, 'public/index.js.map'), '{}');
+  const withMap = computeBundleHash({ workerDir: dir, args: 'deploy', root: dir }).hash;
+  write(join(dir, 'public/README.md'), 'static readme');
+  const withReadme = computeBundleHash({ workerDir: dir, args: 'deploy', root: dir }).hash;
+  assert.notEqual(withMap, assets, 'an asset named like a map changes the hash');
+  assert.notEqual(withReadme, withMap, 'an asset named README.md changes the hash');
+  rmSync(dir, { recursive: true, force: true });
 });
 
 test('the combined hash covers the bundle, the config and the upload shape', () => {
@@ -385,6 +431,8 @@ test('a no-bundle Worker hashes its entry file and refuses an unbuilt one', () =
   const args = 'deploy dist/worker/index.js --no-bundle';
   const base = computeBundleHash({ workerDir: dir, args, root: dir });
   assert.equal(base.mode, 'no-bundle');
+  // This step built nothing, so the deploy still runs its predeploy.
+  assert.equal(base.prebuilt, undefined);
   // A source map beside the entry is not part of the deployed script.
   write(`${entry}.map`, '{}');
   assert.equal(computeBundleHash({ workerDir: dir, args, root: dir }).hash, base.hash);
@@ -411,6 +459,7 @@ test('a no-bundle Worker with a build-only predeploy gets its entry built', () =
   );
   const result = computeBundleHash({ workerDir: dir, args: 'deploy --no-bundle', root: dir });
   assert.equal(result.mode, 'no-bundle');
+  assert.equal(result.prebuilt, true, 'the deploy skips the build this step ran');
   assert.equal(readFileSync(join(dir, 'dist/worker.js'), 'utf8'), 'built');
   rmSync(dir, { recursive: true, force: true });
 });
@@ -492,4 +541,313 @@ test('the hash covers every setting wrangler uploads, logpush included', () => {
       '/checkout'
     )
   );
+});
+
+const CLIENT = 'https://api.cloudflare.com/client/v4';
+const ACCOUNT = 'a1';
+const TAG = hash('a');
+
+// A Cloudflare API stand-in: `handlers` are [path prefix, reply] pairs in
+// precedence order, a reply is `{status, body}`. Returns the paths the gate
+// requested, in order.
+async function withCloudflare(handlers, run) {
+  const calls = [];
+  const original = globalThis.fetch;
+  globalThis.fetch = async url => {
+    const path = String(url).slice(CLIENT.length);
+    calls.push(path);
+    const [, reply] = handlers.find(([prefix]) => path.startsWith(prefix)) ?? [];
+    if (!reply) {
+      return new Response(JSON.stringify({ success: false, errors: [{ message: 'unmatched' }] }), {
+        status: 404,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    const { status = 200, body } = reply;
+    return new Response(JSON.stringify(body), {
+      status,
+      headers: { 'content-type': 'application/json' },
+    });
+  };
+  try {
+    return await run(calls);
+  } finally {
+    globalThis.fetch = original;
+  }
+}
+
+// The responses a deployed `sts` reads: the serving deployment, its tagged
+// version, the account's attached domains (which also names kiloapps.io), the
+// zone's routes and the script's schedules.
+function cloudflareLive({
+  tag = TAG,
+  domains = [
+    { service: 'sts', hostname: 'sts.kiloapps.io', zone_id: 'z1', zone_name: 'kiloapps.io' },
+    { service: 'kilo-chat', hostname: 'chat.kiloapps.io', zone_id: 'z1', zone_name: 'kiloapps.io' },
+  ],
+  routes = [{ pattern: 'kiloapps.io/*', script: 'sts' }],
+  schedules = [{ cron: '*/5 * * * *' }],
+  overrides = [],
+} = {}) {
+  return [
+    ...overrides,
+    [
+      `/accounts/${ACCOUNT}/workers/scripts/sts/deployments`,
+      {
+        body: {
+          success: true,
+          result: { deployments: [{ versions: [{ version_id: 'v1', percentage: 100 }] }] },
+        },
+      },
+    ],
+    [
+      `/accounts/${ACCOUNT}/workers/scripts/sts/versions/v1`,
+      { body: { success: true, result: { annotations: { 'workers/tag': tag } } } },
+    ],
+    [`/accounts/${ACCOUNT}/workers/domains`, { body: { success: true, result: domains } }],
+    ['/zones/z1/workers/routes', { body: { success: true, result: routes } }],
+    [
+      `/accounts/${ACCOUNT}/workers/scripts/sts/schedules`,
+      { body: { success: true, result: { schedules } } },
+    ],
+  ];
+}
+
+const STS_SURFACE = {
+  domains: ['sts.kiloapps.io'],
+  routes: [{ zone_id: '', zone_name: 'kiloapps.io', pattern: 'kiloapps.io/*' }],
+  crons: ['*/5 * * * *'],
+};
+
+test('a matching tag with the declared surface applied skips', async () => {
+  await withCloudflare(cloudflareLive(), async calls => {
+    const read = await readLive({
+      script: 'sts',
+      account: ACCOUNT,
+      token: 'token',
+      expected: STS_SURFACE,
+      hash: TAG,
+    });
+    assert.deepEqual(read, { tag: TAG, reason: 'live-tag', versionId: 'v1' });
+    assert.deepEqual(calls, [
+      `/accounts/${ACCOUNT}/workers/scripts/sts/deployments`,
+      `/accounts/${ACCOUNT}/workers/scripts/sts/versions/v1`,
+      `/accounts/${ACCOUNT}/workers/domains?per_page=100`,
+      '/zones/z1/workers/routes',
+      `/accounts/${ACCOUNT}/workers/scripts/sts/schedules`,
+    ]);
+  });
+});
+
+test('a tag match with a different applied surface deploys and names the surface', async () => {
+  const cases = [
+    // Another Worker now holds the domain, so this deployment is not serving it.
+    [
+      {
+        domains: [
+          {
+            service: 'kilo-chat',
+            hostname: 'sts.kiloapps.io',
+            zone_id: 'z1',
+            zone_name: 'kiloapps.io',
+          },
+        ],
+      },
+      'domains-mismatch',
+    ],
+    [{ routes: [] }, 'routes-mismatch'],
+    [{ routes: [{ pattern: 'kiloapps.io/*', script: 'kilo-chat' }] }, 'routes-mismatch'],
+    [{ schedules: [] }, 'crons-mismatch'],
+    [{ schedules: [{ cron: '*/10 * * * *' }] }, 'crons-mismatch'],
+  ];
+  for (const [live, reason] of cases) {
+    await withCloudflare(cloudflareLive(live), async () => {
+      const read = await readLive({
+        script: 'sts',
+        account: ACCOUNT,
+        token: 'token',
+        expected: STS_SURFACE,
+        hash: TAG,
+      });
+      assert.equal(read.reason, reason, JSON.stringify(live));
+      assert.equal(read.tag, TAG);
+    });
+  }
+});
+
+test('a surface the token cannot read deploys with the surface named', async () => {
+  for (const [prefix, reason] of [
+    ['/zones/', 'routes-unreadable'],
+    [`/accounts/${ACCOUNT}/workers/domains`, 'domains-unreadable'],
+    [`/accounts/${ACCOUNT}/workers/scripts/sts/schedules`, 'crons-unreadable'],
+  ]) {
+    await withCloudflare(
+      cloudflareLive({
+        overrides: [
+          [prefix, { status: 403, body: { success: false, errors: [{ message: 'forbidden' }] } }],
+        ],
+      }),
+      async () => {
+        const error = await readLive({
+          script: 'sts',
+          account: ACCOUNT,
+          token: 'token',
+          expected: STS_SURFACE,
+          hash: TAG,
+        }).catch(caught => caught);
+        assert.equal(liveReason(error), reason, prefix);
+      }
+    );
+  }
+});
+
+test('a tag that does not match reads no surface', async () => {
+  await withCloudflare(cloudflareLive({ tag: hash('b') }), async calls => {
+    const read = await readLive({
+      script: 'sts',
+      account: ACCOUNT,
+      token: 'token',
+      expected: STS_SURFACE,
+      hash: TAG,
+    });
+    assert.equal(read.reason, 'live-tag');
+    assert.equal(read.tag, hash('b'));
+    assert.deepEqual(calls, [
+      `/accounts/${ACCOUNT}/workers/scripts/sts/deployments`,
+      `/accounts/${ACCOUNT}/workers/scripts/sts/versions/v1`,
+    ]);
+  });
+});
+
+test('a Worker that declares no surface reads no surface', async () => {
+  await withCloudflare(cloudflareLive(), async calls => {
+    const read = await readLive({
+      script: 'sts',
+      account: ACCOUNT,
+      token: 'token',
+      expected: { domains: [], routes: [], crons: [] },
+      hash: TAG,
+    });
+    assert.equal(read.reason, 'live-tag');
+    assert.equal(calls.length, 2, calls.join(' | '));
+  });
+});
+
+test('the account is the config account, then CLOUDFLARE_ACCOUNT_ID, then the only account', async () => {
+  const deployments = prefix => [
+    `${prefix}/workers/scripts/sts/deployments`,
+    {
+      body: {
+        success: true,
+        result: { deployments: [{ versions: [{ version_id: 'v1', percentage: 100 }] }] },
+      },
+    },
+  ];
+  const version = prefix => [
+    `${prefix}/workers/scripts/sts/versions/v1`,
+    { body: { success: true, result: { annotations: { 'workers/tag': TAG } } } },
+  ];
+
+  // The config names it: no account list, no guess.
+  await withCloudflare([deployments('/accounts/a1'), version('/accounts/a1')], async calls => {
+    await readLive({ script: 'sts', account: 'a1', token: 'token' });
+    assert.equal(
+      calls.some(path => path.startsWith('/accounts?')),
+      false
+    );
+    assert.ok(calls[0].startsWith('/accounts/a1/'));
+  });
+  // No config, but the environment names it.
+  delete process.env.CLOUDFLARE_ACCOUNT_ID;
+  process.env.CLOUDFLARE_ACCOUNT_ID = 'a2';
+  try {
+    await withCloudflare([deployments('/accounts/a2'), version('/accounts/a2')], async calls => {
+      await readLive({ script: 'sts', account: '', token: 'token' });
+      assert.equal(
+        calls.some(path => path.startsWith('/accounts?')),
+        false
+      );
+      assert.ok(calls[0].startsWith('/accounts/a2/'));
+    });
+  } finally {
+    delete process.env.CLOUDFLARE_ACCOUNT_ID;
+  }
+  // Neither names it, and the token sees exactly one: that one.
+  await withCloudflare(
+    [
+      ['/accounts?per_page=50', { body: { success: true, result: [{ id: 'solo' }] } }],
+      deployments('/accounts/solo'),
+      version('/accounts/solo'),
+    ],
+    async calls => {
+      const read = await readLive({ script: 'sts', account: '', token: 'token' });
+      assert.equal(read.tag, TAG);
+      assert.deepEqual(calls.slice(0, 2), [
+        '/accounts?per_page=50',
+        '/accounts/solo/workers/scripts/sts/deployments',
+      ]);
+    }
+  );
+  // Several accounts and no name: deploy, never the first one.
+  await withCloudflare(
+    [['/accounts?per_page=50', { body: { success: true, result: [{ id: 'a' }, { id: 'b' }] } }]],
+    async calls => {
+      const error = await readLive({ script: 'sts', account: '', token: 'token' }).catch(
+        caught => caught
+      );
+      assert.equal(liveReason(error), 'ambiguous-account');
+      assert.equal(calls.includes('/accounts/a/workers/scripts/sts/deployments'), false);
+    }
+  );
+});
+
+test('the surface is what the config declares', () => {
+  assert.deepEqual(expectedSurface({}), { domains: [], routes: [], crons: [] });
+  const config = {
+    routes: [
+      { pattern: 'sts.kiloapps.io', zone_name: 'kiloapps.io', custom_domain: true },
+      { pattern: 'kiloapps.io/*', zone_name: 'kiloapps.io' },
+      'zeta.kiloapps.io/*',
+      { pattern: 'kiloapps.io/*', zone_name: 'kiloapps.io' },
+    ],
+    route: 'legacy.kiloapps.io/*',
+    triggers: { crons: ['*/5 * * * *', '*/5 * * * *', ''] },
+  };
+  assert.deepEqual(expectedSurface(config), {
+    domains: ['sts.kiloapps.io'],
+    routes: [
+      { zone_id: '', zone_name: 'kiloapps.io', pattern: 'kiloapps.io/*' },
+      { zone_id: '', zone_name: '', pattern: 'legacy.kiloapps.io/*' },
+      { zone_id: '', zone_name: '', pattern: 'zeta.kiloapps.io/*' },
+    ],
+    crons: ['*/5 * * * *'],
+  });
+  // A declared zone id needs no lookup.
+  assert.deepEqual(
+    expectedSurface({ routes: [{ pattern: 'x.kiloapps.io/*', zone_id: 'z1' }] }).routes,
+    [{ zone_id: 'z1', zone_name: '', pattern: 'x.kiloapps.io/*' }]
+  );
+});
+
+test('only a declared surface is compared', () => {
+  const expected = {
+    domains: ['sts.kiloapps.io'],
+    routes: [{ zone_id: 'z1', pattern: 'kiloapps.io/*' }],
+    crons: ['*/5 * * * *'],
+  };
+  const live = structuredClone(expected);
+  assert.equal(surfaceMismatch(expected, live), '');
+  assert.equal(surfaceMismatch(expected, { ...live, crons: [] }), 'crons-mismatch');
+  assert.equal(surfaceMismatch(expected, { ...live, domains: [] }), 'domains-mismatch');
+  assert.equal(surfaceMismatch(expected, { ...live, routes: [] }), 'routes-mismatch');
+  // A route in another zone is not this Worker's route.
+  assert.equal(
+    surfaceMismatch(expected, {
+      ...live,
+      routes: [{ zone_id: 'z2', pattern: 'kiloapps.io/*' }],
+    }),
+    'routes-mismatch'
+  );
+  // State for a surface the config does not declare is not the deploy's to own.
+  assert.equal(surfaceMismatch({ domains: [], routes: [], crons: [] }, live), '');
 });

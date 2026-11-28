@@ -18,7 +18,6 @@ import { runInNewContext } from 'node:vm';
 import { load } from 'js-yaml';
 
 import { jsoncToJson } from './jsonc.mjs';
-import { liveCommit } from './vercel-live-commit.mjs';
 
 function workflow(name) {
   return load(readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), 'utf8'));
@@ -30,6 +29,12 @@ const gate = workflow('check-deployment-changes');
 const workers = workflow('deploy-workers');
 const ci = workflow('ci');
 const extensionCi = workflow('extension-ci');
+
+// The upload's predeploy, skipped when the bundle gate already built the entry
+// (a Pages Worker's `predeploy` is its `build`, so a repeat would double it).
+const PREDEPLOY =
+  'if [ "$(jq -r \'.scripts.predeploy // empty\' package.json)" != "" ] && ' +
+  '[ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi';
 
 test('Cloud Agent source-map uploads are best-effort without masking build or deploy failures', () => {
   for (const [job, selector] of [
@@ -54,10 +59,7 @@ test('Cloud Agent source-map uploads are best-effort without masking build or de
     assert.equal(retry.with.command, deploy.with.command);
     for (const upload of [deploy, retry]) {
       assert.equal(upload.env.CLOUD_AGENT_DEPLOY_ENVIRONMENT, '${{ inputs.target_environment }}');
-      assert.equal(
-        upload.with.preCommands.trim(),
-        'if [ "$(jq -r \'.scripts.predeploy // empty\' package.json)" != "" ]; then pnpm run predeploy; fi'
-      );
+      assert.equal(upload.with.preCommands.trim(), PREDEPLOY);
     }
   }
 });
@@ -1513,8 +1515,7 @@ test('production deploys cloud-agent-next after the session-ingest job', () => {
   assert.ok(prepare >= 0 && prepare < deploy);
 
   // A source SHA may not define `predeploy`; an unguarded call fails the deploy.
-  const guardedPredeploy =
-    'if [ "$(jq -r \'.scripts.predeploy // empty\' package.json)" != "" ]; then pnpm run predeploy; fi\n';
+  const guardedPredeploy = `${PREDEPLOY}\n`;
   assert.equal(ordered.steps[deploy].with.preCommands, guardedPredeploy);
   assert.equal(ordered.steps[deploy + 1].with.preCommands, guardedPredeploy);
 });
@@ -1848,10 +1849,7 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
     assert.ok(promoted.argv.includes('--scope=kilocode'), 'the scope stays on the command');
 
     const stage = workflow('stage-vercel-deployment');
-    const stageValues = {
-      'secrets.VERCEL_PROJECT_TOKEN': 'probe-token',
-      'inputs.source_sha || github.sha': 'a'.repeat(40),
-    };
+    const stageValues = { 'secrets.VERCEL_PROJECT_TOKEN': 'probe-token' };
 
     const staged = runStep({
       document: stage,
@@ -1861,11 +1859,6 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
     });
     assert.equal(staged.status, 0, staged.stderr);
     assert.equal(staged.output, 'deployment_url=https://probe-deployment.vercel.app\n');
-    // The gate reads this meta back from whatever deployment is live, so every
-    // staged deployment records the commit it built.
-    const meta = staged.argv.indexOf('-m');
-    assert.ok(meta >= 0, `the stage step stamps the commit: ${staged.argv.join(' | ')}`);
-    assert.equal(staged.argv[meta + 1], `kiloCommitSha=${'a'.repeat(40)}`);
 
     const rejected = runStep({
       document: stage,
@@ -2310,6 +2303,18 @@ test('every Worker deploy path gates its upload on the built bundle hash', () =>
       );
     }
 
+    // A build the gate ran must not run again: the gate reports `prebuilt` and
+    // the upload's preCommands skip the same script. (Pages Workers build their
+    // entry in `predeploy`, so a repeat would double the job's build.)
+    for (const [step] of uploads) {
+      if (!step.with?.preCommands) continue;
+      assert.match(
+        String(step.with.preCommands),
+        /\$\{\{ steps\.bundle\.outputs\.prebuilt \}\}/,
+        `${id}: ${step.name} skips a build the gate ran`
+      );
+    }
+
     // The live tag is the only previous state: no step writes one.
     assert.equal(
       steps.some(step => String(step.run ?? '').includes('deploy-bundle.mjs record')),
@@ -2332,321 +2337,4 @@ test('every Worker deploy path gates its upload on the built bundle hash', () =>
     workers.jobs['detect-changes'].steps.some(step => step.id === 'bundle'),
     false
   );
-});
-
-test('a Vercel app stages only when its own build inputs changed', () => {
-  assert.equal(
-    gate.on.workflow_call.outputs.deploy_app.value,
-    '${{ jobs.check.outputs.deploy_app }}'
-  );
-  assert.equal(
-    gate.on.workflow_call.outputs.deploy_ai_gateway.value,
-    '${{ jobs.check.outputs.deploy_ai_gateway }}'
-  );
-  assert.equal(gate.jobs.check.outputs.deploy_app, '${{ steps.vercel.outputs.app }}');
-  assert.equal(gate.jobs.check.outputs.deploy_ai_gateway, '${{ steps.vercel.outputs.ai_gateway }}');
-
-  const step = gate.jobs.check.steps.find(candidate => candidate.id === 'vercel');
-  assert.equal(step.if, "steps.changes.outputs.should_deploy == 'true'");
-  // The previous state is each app's live deployment, read with the project
-  // token the stage job holds; the detector runs from that commit to the target.
-  assert.match(step.run, /scripts\/vercel-live-commit\.mjs/);
-  assert.match(step.run, /node scripts\/affected-workspaces\.mjs "\$live"/);
-  assert.match(step.run, /\.base_valid/);
-  assert.match(step.run, /\.full/);
-  assert.match(step.run, /grep -Fxq "\$workspace"/);
-  assert.match(step.run, /apps\/web/);
-  assert.match(step.run, /apps\/ai-gateway/);
-  assert.equal(step.env.APP_TOKEN, '${{ secrets.VERCEL_APP_TOKEN }}');
-  assert.equal(step.env.AI_GATEWAY_TOKEN, '${{ secrets.VERCEL_AI_GATEWAY_TOKEN }}');
-  assert.equal(step.env.TARGET_ENVIRONMENT, '${{ inputs.target_environment }}');
-  // Fail open: both apps stage unless the detector names neither.
-  assert.match(step.run, /^\s*app=true$/m);
-  assert.match(step.run, /^\s*ai_gateway=true$/m);
-  // The gate receives the environment and both project tokens, and the callers
-  // pass the stage job's own token for each app.
-  assert.equal(gate.on.workflow_call.inputs.target_environment.default, 'production');
-  assert.equal(gate.on.workflow_call.secrets.VERCEL_APP_TOKEN.required, false);
-  assert.equal(gate.on.workflow_call.secrets.VERCEL_AI_GATEWAY_TOKEN.required, false);
-  for (const [deployment, environment] of [
-    [production, 'production'],
-    [staging, 'staging'],
-  ]) {
-    const call = deployment.jobs['check-changes'];
-    assert.equal(call.with.target_environment, environment);
-    assert.equal(call.secrets.VERCEL_APP_TOKEN, '${{ secrets.VERCEL_TOKEN_APP }}');
-    assert.equal(call.secrets.VERCEL_AI_GATEWAY_TOKEN, '${{ secrets.VERCEL_TOKEN_AI_GATEWAY }}');
-  }
-  // The detector parses a dependency input with the root dependencies.
-  const install = gate.jobs.check.steps.find(
-    candidate => candidate.name === 'Install root dependencies'
-  );
-  assert.equal(
-    install.run,
-    'pnpm --filter kilocode-monorepo install --frozen-lockfile --ignore-scripts'
-  );
-  assert.ok(
-    gate.jobs.check.steps.indexOf(install) < gate.jobs.check.steps.indexOf(step),
-    'the detector runs after its install'
-  );
-  // The install is off the release's critical path: the SHAs resolve first, and
-  // a failed install leaves the app decision on its fail-open default.
-  const changes = gate.jobs.check.steps.find(candidate => candidate.id === 'changes');
-  assert.ok(
-    gate.jobs.check.steps.indexOf(changes) < gate.jobs.check.steps.indexOf(install),
-    'the change check runs before any install'
-  );
-  assert.equal(install['continue-on-error'], true);
-  assert.equal(install.if, "steps.changes.outputs.should_deploy == 'true'");
-  for (const name of ['Setup pnpm', 'Setup Node.js']) {
-    const setup = gate.jobs.check.steps.find(candidate => candidate.name === name);
-    assert.equal(setup.if, "steps.changes.outputs.should_deploy == 'true'", name);
-  }
-
-  for (const [deployment, legs] of [
-    [
-      production,
-      [
-        ['stage-app', 'deploy_app'],
-        ['stage-ai-gateway', 'deploy_ai_gateway'],
-      ],
-    ],
-    [
-      staging,
-      [
-        ['deploy-app', 'deploy_app'],
-        ['deploy-ai-gateway', 'deploy_ai_gateway'],
-      ],
-    ],
-  ]) {
-    for (const [id, output] of legs) {
-      const job = deployment.jobs[id];
-      assert.equal(job.needs, 'check-changes');
-      assert.ok(job.if.includes(`${output} == 'true'`), `${id} gates on ${output}`);
-      assert.ok(job.if.includes("should_deploy == 'true'"), `${id} still gates on the release`);
-      const condition = job.if.replace(/needs\.([\w-]+)\./g, 'needs["$1"].');
-      const evaluate = (shouldDeploy, app) =>
-        runInNewContext(condition, {
-          github: { repository: 'Kilo-Org/cloud' },
-          needs: { 'check-changes': { outputs: { should_deploy: shouldDeploy, [output]: app } } },
-        });
-      assert.equal(evaluate('true', 'true'), true, id);
-      assert.equal(evaluate('true', 'false'), false, `${id} skips an unchanged app`);
-      assert.equal(evaluate('false', 'true'), false, id);
-      assert.equal(evaluate('true', ''), false, `${id}: an absent output skips nothing else`);
-    }
-    // The gateway promotion needs its own stage: a skipped stage skips it.
-    if (deployment === production) {
-      assert.ok(
-        production.jobs['promote-ai-gateway'].if.includes(
-          "needs.stage-ai-gateway.result == 'success'"
-        )
-      );
-    }
-  }
-});
-
-test('a skipped Vercel leg still records the release and a failed one does not', () => {
-  const run = (job, results, cancelled = false) => {
-    const condition = job.if
-      .replace(/^\$\{\{|\}\}$/g, '')
-      .replace(/needs\.([\w-]+)\./g, 'needs["$1"].');
-    const expression = /\b(always|cancelled|failure|success)\(/.test(condition)
-      ? condition
-      : `success() && (${condition})`;
-    const needs = Object.fromEntries(
-      job.needs.map(id => [
-        id,
-        {
-          result: results[id] ?? 'success',
-          outputs: { should_deploy: results.should_deploy ?? 'true' },
-        },
-      ])
-    );
-    return runInNewContext(expression, {
-      needs,
-      github: { repository: 'Kilo-Org/cloud' },
-      cancelled: () => cancelled,
-      success: () => Object.values(needs).every(dependency => dependency.result === 'success'),
-    });
-  };
-
-  const productionRecord = run(production.jobs['record-deployment'], {});
-  assert.equal(productionRecord, true, 'a fully deployed release records');
-  for (const skipped of [
-    { 'stage-app': 'skipped', 'promote-app': 'skipped' },
-    { 'stage-ai-gateway': 'skipped', 'promote-ai-gateway': 'skipped' },
-    {
-      'stage-app': 'skipped',
-      'promote-app': 'skipped',
-      'stage-ai-gateway': 'skipped',
-      'promote-ai-gateway': 'skipped',
-    },
-  ]) {
-    assert.equal(
-      run(production.jobs['record-deployment'], skipped),
-      true,
-      `an unchanged app must not hold the release record: ${JSON.stringify(skipped)}`
-    );
-  }
-  for (const failure of [
-    { 'stage-app': 'failure' },
-    { 'promote-app': 'failure' },
-    { 'stage-ai-gateway': 'failure' },
-    { 'promote-ai-gateway': 'failure' },
-    { 'deploy-workers': 'failure' },
-    { 'db-gate': 'failure' },
-    { should_deploy: 'false' },
-  ]) {
-    assert.equal(
-      run(production.jobs['record-deployment'], failure),
-      false,
-      `a failed leg must not record the release: ${JSON.stringify(failure)}`
-    );
-  }
-  assert.equal(run(production.jobs['record-deployment'], {}, true), false, 'a cancelled run');
-  assert.equal(
-    run(staging.jobs['record-deployment'], { 'deploy-app': 'skipped' }),
-    true,
-    'staging records a release whose app did not change'
-  );
-  assert.equal(run(staging.jobs['record-deployment'], { 'deploy-workers': 'failure' }), false);
-});
-
-test('the app decision reads each live deployment, and stages what it cannot', () => {
-  // The step reads the commit each app actually serves, then runs the selection
-  // CI already trusts from that commit to the candidate. A document that names
-  // an app keeps its stage; anything else (an unreadable live deployment, an
-  // unreadable detector, a widened one) stages the app.
-  const step = gate.jobs.check.steps.find(candidate => candidate.id === 'vercel');
-  const dir = mkdtempSync(join(tmpdir(), 'vercel-inputs-'));
-  const bin = join(dir, 'bin');
-  mkdirSync(bin);
-  writeFileSync(
-    join(bin, 'git'),
-    '#!/usr/bin/env bash\necho "git $*" >> "$CALLS"\n[ -z "$GIT_FAIL" ] || exit 1\nexit 0\n',
-    { mode: 0o755 }
-  );
-  // The stub stands in for scripts/vercel-live-commit.mjs (its `--project` names
-  // the LIVE_<project> variable) and for scripts/affected-workspaces.mjs.
-  writeFileSync(
-    join(bin, 'node'),
-    [
-      '#!/usr/bin/env bash',
-      'echo "node $*" >> "$CALLS"',
-      'case "$1" in',
-      '  *vercel-live-commit.mjs*)',
-      '    project=""',
-      '    while [ $# -gt 0 ]; do',
-      '      if [ "$1" = "--project" ]; then project="$2"; fi',
-      '      shift',
-      '    done',
-      '    eval "sha=\\${LIVE_$project:-}"',
-      '    [ -n "$sha" ] || exit 3',
-      '    printf \'%s\' "$sha"',
-      '    ;;',
-      '  *)',
-      '    [ -n "$AFFECTED" ] || exit 3',
-      '    printf \'%s\' "$AFFECTED"',
-      '    ;;',
-      'esac',
-      '',
-    ].join('\n'),
-    { mode: 0o755 }
-  );
-  const LIVE = 'c'.repeat(40);
-  try {
-    const run = (affected, { liveApp = LIVE, liveGateway = LIVE, gitFail = false } = {}) => {
-      const output = join(dir, 'output');
-      const calls = join(dir, 'calls');
-      writeFileSync(output, '');
-      writeFileSync(calls, '');
-      const result = spawnSync('bash', ['-e', '-c', step.run], {
-        cwd: dir,
-        encoding: 'utf8',
-        env: {
-          ...process.env,
-          PATH: `${bin}:${process.env.PATH}`,
-          GITHUB_WORKSPACE: dir,
-          GITHUB_OUTPUT: output,
-          GITHUB_STEP_SUMMARY: join(dir, 'summary'),
-          TARGET_SHA: 'b'.repeat(40),
-          TARGET_ENVIRONMENT: 'production',
-          APP_PROJECT_ID: 'app',
-          AI_GATEWAY_PROJECT_ID: 'ai_gateway',
-          APP_TOKEN: 'app-token',
-          AI_GATEWAY_TOKEN: 'gateway-token',
-          LIVE_app: liveApp,
-          LIVE_ai_gateway: liveGateway,
-          AFFECTED: affected,
-          GIT_FAIL: gitFail ? '1' : '',
-          CALLS: calls,
-        },
-      });
-      assert.equal(result.status, 0, result.stderr);
-      return {
-        outputs: Object.fromEntries(
-          readFileSync(output, 'utf8')
-            .trim()
-            .split('\n')
-            .map(line => line.split('='))
-        ),
-        calls: readFileSync(calls, 'utf8').trim().split('\n'),
-      };
-    };
-    const document = (dirs, extra = {}) =>
-      JSON.stringify({ base_valid: true, full: false, dirs, ...extra });
-
-    const both = run(document(['apps/web', 'apps/ai-gateway', 'services/sts']));
-    assert.deepEqual(both.outputs, { app: 'true', ai_gateway: 'true' });
-    // The diff starts at what is live, not at a release record.
-    assert.ok(
-      both.calls.some(call => call === `node scripts/affected-workspaces.mjs ${LIVE}`),
-      both.calls.join(' | ')
-    );
-    assert.ok(both.calls.some(call => call.startsWith(`git checkout --detach `)));
-    assert.ok(
-      both.calls.some(
-        call => call.includes('vercel-live-commit.mjs') && call.includes('--project app')
-      )
-    );
-    assert.ok(
-      both.calls.some(
-        call => call.includes('vercel-live-commit.mjs') && call.includes('--project ai_gateway')
-      )
-    );
-
-    assert.deepEqual(run(document(['apps/web'])).outputs, { app: 'true', ai_gateway: 'false' });
-    assert.deepEqual(run(document(['services/sts', 'packages/db'])).outputs, {
-      app: 'false',
-      ai_gateway: 'false',
-    });
-    // An app whose live commit is unknown stages, and only it does.
-    assert.deepEqual(run(document(['apps/web']), { liveGateway: '' }).outputs, {
-      app: 'true',
-      ai_gateway: 'true',
-    });
-    assert.deepEqual(run(document([]), { liveGateway: '' }).outputs, {
-      app: 'false',
-      ai_gateway: 'true',
-    });
-    // Fail open: a widened detector, an unreadable base or a broken detector
-    // stages both.
-    assert.deepEqual(run(document([], { full: true })).outputs, {
-      app: 'true',
-      ai_gateway: 'true',
-    });
-    assert.deepEqual(run(document(['apps/web'], { base_valid: false })).outputs, {
-      app: 'true',
-      ai_gateway: 'true',
-    });
-    assert.deepEqual(run('').outputs, { app: 'true', ai_gateway: 'true' });
-    // Without a candidate checkout there is no diff to attribute.
-    assert.deepEqual(run(document(['services/sts']), { gitFail: true }).outputs, {
-      app: 'true',
-      ai_gateway: 'true',
-    });
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
 });

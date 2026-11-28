@@ -40,12 +40,6 @@ jobs:
     uses: ./.github/workflows/check-deployment-changes.yml
     with:
       workflow_file: deploy-production.yml
-      target_environment: production
-    # Read-only use: the gate reads what the two apps serve to decide whether
-    # their inputs changed, with the same project tokens the stage jobs deploy with.
-    secrets:
-      VERCEL_APP_TOKEN: ${{ secrets.VERCEL_TOKEN_APP }}
-      VERCEL_AI_GATEWAY_TOKEN: ${{ secrets.VERCEL_TOKEN_AI_GATEWAY }}
 
   # One checkout and one install gate both database checks: the startup probe
   # runs first, so an unreachable database fails here before the migrations try
@@ -92,18 +86,10 @@ jobs:
       - name: Run Drizzle migrations
         run: NODE_ENV=production pnpm run drizzle migrate
 
-  # Each app stages only when its own build inputs changed (the `deploy_app` /
-  # `deploy_ai_gateway` outputs of check-deployment-changes.yml): a Worker-only or
-  # other-app merge leaves the live deployment in place instead of rebuilding an
-  # identical one. A skip is not a missing release — record-deployment below
-  # still records this SHA as fully deployed.
   stage-app:
     needs: check-changes
     # Guard: privileged workflow — only the canonical repo may run it.
-    if: >-
-      github.repository == 'Kilo-Org/cloud' &&
-      needs.check-changes.outputs.should_deploy == 'true' &&
-      needs.check-changes.outputs.deploy_app == 'true'
+    if: github.repository == 'Kilo-Org/cloud' && needs.check-changes.outputs.should_deploy == 'true'
     uses: ./.github/workflows/stage-vercel-deployment.yml
     with:
       target_environment: production
@@ -115,10 +101,7 @@ jobs:
   stage-ai-gateway:
     needs: check-changes
     # Guard: privileged workflow — only the canonical repo may run it.
-    if: >-
-      github.repository == 'Kilo-Org/cloud' &&
-      needs.check-changes.outputs.should_deploy == 'true' &&
-      needs.check-changes.outputs.deploy_ai_gateway == 'true'
+    if: github.repository == 'Kilo-Org/cloud' && needs.check-changes.outputs.should_deploy == 'true'
     uses: ./.github/workflows/stage-vercel-deployment.yml
     with:
       target_environment: production
@@ -151,12 +134,9 @@ jobs:
 
   promote-ai-gateway:
     needs: [stage-ai-gateway, db-gate]
-    # stage-ai-gateway skips when its build inputs did not change, which skips
-    # this job too; a skip here leaves the live gateway deployment alone.
+    # stage-ai-gateway skips when there is nothing to deploy, which skips this job too.
     # Guard: privileged workflow — only the canonical repo may run it.
-    if: >-
-      github.repository == 'Kilo-Org/cloud' &&
-      needs.stage-ai-gateway.result == 'success'
+    if: github.repository == 'Kilo-Org/cloud'
     uses: ./.github/workflows/promote-vercel-deployment.yml
     with:
       deployment_url: ${{ needs.stage-ai-gateway.outputs.deployment_url }}
@@ -253,11 +233,11 @@ jobs:
         !cancelled() &&
         needs.check-changes.outputs.should_deploy == 'true' &&
         needs.db-gate.result == 'success' &&
-        needs.deploy-workers.result == 'success' &&
-        (needs.stage-app.result == 'success' || needs.stage-app.result == 'skipped') &&
-        (needs.promote-app.result == 'success' || needs.promote-app.result == 'skipped') &&
-        (needs.stage-ai-gateway.result == 'success' || needs.stage-ai-gateway.result == 'skipped') &&
-        (needs.promote-ai-gateway.result == 'success' || needs.promote-ai-gateway.result == 'skipped')
+        needs.stage-app.result == 'success' &&
+        needs.stage-ai-gateway.result == 'success' &&
+        needs.promote-app.result == 'success' &&
+        needs.promote-ai-gateway.result == 'success' &&
+        needs.deploy-workers.result == 'success'
       }}
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 5

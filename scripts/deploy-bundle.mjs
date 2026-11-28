@@ -14,9 +14,11 @@
 // * the bundle: for a Worker that bundles from source, every file
 //   `wrangler deploy --dry-run --outdir` writes except the two it never uploads
 //   (the source map, which does not change the uploaded script and embeds the
-//   checkout path, and wrangler's note with the time it ran); for a Worker that
-//   deploys a prebuilt entry (`--no-bundle`), that entry file. Files are
-//   digested by sorted path, then content.
+//   checkout path, and wrangler's note with the time it ran) — an asset named
+//   `x.js.map` or `README.md` is uploaded, so only the dry-run output is
+//   filtered; for a Worker that deploys a prebuilt entry (`--no-bundle`), that
+//   entry file. Static assets (`assets.directory`, the legacy `site.bucket`)
+//   are walked whole. Files are digested by sorted path, then content.
 // * the resolved config: the document wrangler uploads beside the script
 //   (name, compatibility date and flags, bindings, vars, services, durable
 //   objects, queues, crons, migrations, containers, assets), read through
@@ -32,6 +34,17 @@
 // deployer changes that state: it is the version Cloudflare actually serves,
 // not a side record of what a pipeline meant to do.
 //
+// A matching tag proves the upload, not the connections a deploy applies beside
+// it. When the config declares routes, custom domains or cron triggers, the gate
+// reads what Cloudflare has applied — the account's attached domains (which also
+// names the zone of a `zone_name` route, because the deploy token has no
+// account-wide zone read), each such zone's routes for this script, and the
+// script's schedules — with the same token, and deploys on a difference or a
+// failed read. A Worker that declares none needs no extra read. The account is
+// the config's `account_id`, else `CLOUDFLARE_ACCOUNT_ID`, else the one account
+// the token sees: a token that sees several and a config that names none
+// deploys rather than reading another account's Worker.
+//
 // A dashboard rollback moves the live deployment to an older version, whose tag
 // differs from the bundle of the next merge that changes anything, so that
 // merge redeploys main's bundle. main is the desired state: reverting a bad
@@ -40,8 +53,9 @@
 //
 // Safety: every failure produces a deploy, never a skip. A hash that cannot be
 // computed, a missing tag, a deployment split across versions, an HTTP error
-// (403, 404) and a malformed response all deploy. Only a computed hash that
-// equals the live version's tag skips.
+// (403, 404), a malformed response and a surface that differs or cannot be read
+// all deploy. Only a computed hash that equals the live version's tag, with the
+// declared surface applied, skips.
 //
 // Usage:
 //   node scripts/deploy-bundle.mjs hash   --worker <dir> [--args "<wrangler deploy arguments>"]
@@ -49,9 +63,9 @@
 //
 // `hash` prints the digests as JSON. `decide` also prints one decision line for
 // the Worker (the live tag, the computed hash, the decision) and appends the row
-// to the job summary, and it writes `deploy`, `hash`, `previous` and `reason` to
-// GITHUB_OUTPUT. A caller treats an absent `deploy` output as a deploy, so a
-// crash in this script can only add an upload.
+// to the job summary, and it writes `deploy`, `hash`, `previous`, `reason` and
+// `prebuilt` to GITHUB_OUTPUT. A caller treats an absent `deploy` output as a
+// deploy, so a crash in this script can only add an upload.
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
@@ -115,17 +129,23 @@ export function configDigest(config, root) {
 // Files `wrangler deploy --dry-run --outdir` writes that the deploy never
 // uploads: the source map beside the script (it does not change the uploaded
 // code, and it embeds the checkout path) and wrangler's own note, which carries
-// the moment it ran.
+// the moment it ran. Only the dry-run output has them: a static asset called
+// `x.js.map` or `README.md` is uploaded like any other asset, so the exclusion
+// applies to the dry-run files alone.
 const NOT_UPLOADED = path => path.endsWith('.map') || path === 'README.md';
 
-/** Digest of the uploadable files: sorted by path, then path and content. */
+/** The dry-run output minus the files a deploy never uploads. */
+export function uploadedFiles(files) {
+  return files.filter(file => !NOT_UPLOADED(file.path.split(sep).join('/')));
+}
+
+/** Digest of the uploaded files: sorted by path, then path and content. */
 export function bundleDigest(files) {
   const entries = files
     .map(file => ({
       path: file.path.split(sep).join('/'),
       sha: createHash('sha256').update(file.bytes).digest('hex'),
     }))
-    .filter(entry => !NOT_UPLOADED(entry.path))
     .sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0));
   const document = entries.map(entry => `${entry.path}\u0000${entry.sha}`).join('\n');
   return digestText(document);
@@ -288,6 +308,82 @@ export function assetFiles(workerDir, config) {
   };
 }
 
+/**
+ * The routes, custom domains and cron triggers the config declares. A deploy
+ * applies all three beside the script, so a version that carries this bundle
+ * but not this surface is not the desired state: a matching tag alone would
+ * skip it. Workers that declare none need no extra read.
+ */
+export function expectedSurface(config) {
+  const domains = [];
+  const routes = new Map();
+  for (const entry of routeEntries(config)) {
+    const pattern = String(entry?.pattern ?? '').trim();
+    if (!pattern) continue;
+    if (entry.custom_domain === true) {
+      domains.push(pattern);
+      continue;
+    }
+    const zone_id = typeof entry.zone_id === 'string' ? entry.zone_id : '';
+    const zone_name = typeof entry.zone_name === 'string' ? entry.zone_name : '';
+    routes.set(`${zone_id}|${zone_name}|${pattern}`, { zone_id, zone_name, pattern });
+  }
+  const crons = Array.isArray(config?.triggers?.crons) ? config.triggers.crons : [];
+  return {
+    domains: uniqueSorted(domains),
+    // `zone_id` is resolved from the route's own `zone_id` or, for a
+    // `zone_name`, from the zones Cloudflare lists custom domains on.
+    routes: [...routes.keys()].sort().map(key => routes.get(key)),
+    crons: uniqueSorted(crons.map(cron => String(cron).trim()).filter(Boolean)),
+  };
+}
+
+// `routes` is a list of patterns or objects, and the legacy `route` is one of
+// either; both name a connection the deploy applies.
+function routeEntries(config) {
+  const entries = [];
+  const add = value => {
+    if (typeof value === 'string') entries.push({ pattern: value, custom_domain: false });
+    else if (value && typeof value === 'object') entries.push(value);
+  };
+  if (Array.isArray(config?.routes)) for (const value of config.routes) add(value);
+  if (config?.route !== undefined) add(config.route);
+  return entries;
+}
+
+function uniqueSorted(values) {
+  return [...new Set(values)].sort();
+}
+
+function sameSet(left, right) {
+  const one = uniqueSorted(left.map(String));
+  const two = uniqueSorted(right.map(String));
+  return one.length === two.length && one.every((value, index) => value === two[index]);
+}
+
+/**
+ * The difference between the surface the config declares and the surface
+ * Cloudflare has applied, or '' when they match. `expected.routes` must already
+ * name the zone each route belongs to. Only a surface the config declares is
+ * compared: a Worker with no custom domain has no domain to read.
+ */
+export function surfaceMismatch(expected, live) {
+  if (expected.crons.length > 0 && !sameSet(expected.crons, live.crons)) return 'crons-mismatch';
+  if (expected.domains.length > 0 && !sameSet(expected.domains, live.domains)) {
+    return 'domains-mismatch';
+  }
+  if (
+    expected.routes.length > 0 &&
+    !sameSet(
+      expected.routes.map(route => `${route.zone_id}|${route.pattern}`),
+      live.routes.map(route => `${route.zone_id}|${route.pattern}`)
+    )
+  ) {
+    return 'routes-mismatch';
+  }
+  return '';
+}
+
 function resolveWrangler(workerDir) {
   const require = createRequire(join(workerDir, 'package.json'));
   let manifest;
@@ -383,11 +479,13 @@ export function computeBundleHash({ workerDir, args, root }) {
     const entryPath = resolve(workerDir, entry);
     const assetsBefore = assetFiles(workerDir, config);
     const assetsMissing = assetsBefore.directory !== '' && assetsBefore.files.length === 0;
+    let prebuilt = false;
     if (!existsSync(entryPath) || assetsMissing) {
       // A Worker that uploads a prebuilt entry (cloud-agent-next, pages) has
       // its bundle built by `predeploy`; the deploy job runs the same script,
-      // and only a build-only one may run here.
-      runPredeploy(workerDir);
+      // and only a build-only one may run here. The deploy skips it when this
+      // built the entry, so the build happens once.
+      prebuilt = runPredeploy(workerDir);
       if (!existsSync(entryPath)) throw new Error(`the no-bundle entry ${entry} is not built`);
     }
     const assets = assetFiles(workerDir, config);
@@ -399,6 +497,8 @@ export function computeBundleHash({ workerDir, args, root }) {
       mode: 'no-bundle',
       script: scriptName(config),
       account: String(config?.account_id ?? ''),
+      surface: expectedSurface(config),
+      ...(prebuilt ? { prebuilt: true } : {}),
     };
   }
 
@@ -427,7 +527,7 @@ export function computeBundleHash({ workerDir, args, root }) {
     }
     const files = filesUnder(outdir);
     if (files.length === 0) throw new Error('wrangler deploy --dry-run wrote no bundle');
-    const bundle = bundleDigest([...files, ...assetFiles(workerDir, config).files]);
+    const bundle = bundleDigest([...uploadedFiles(files), ...assetFiles(workerDir, config).files]);
     return {
       bundle,
       config: configHash,
@@ -435,6 +535,7 @@ export function computeBundleHash({ workerDir, args, root }) {
       mode: 'bundled',
       script: scriptName(config),
       account: String(config?.account_id ?? ''),
+      surface: expectedSurface(config),
     };
   } finally {
     rmSync(outdir, { recursive: true, force: true });
@@ -465,9 +566,10 @@ function summary(lines) {
 const API = 'https://api.cloudflare.com/client/v4';
 
 class LiveReadError extends Error {
-  constructor(message, status = 0) {
+  constructor(message, status = 0, reason = '') {
     super(message);
     this.status = status;
+    this.reason = reason;
   }
 }
 
@@ -497,22 +599,128 @@ async function api(token, path) {
   return body.result;
 }
 
+/**
+ * The account the reads run against: the config's `account_id`, else
+ * `CLOUDFLARE_ACCOUNT_ID`, else the one account the token can see. A token that
+ * sees several and a config that names none deploys rather than guessing the
+ * first: another account's Worker is not this deploy's state.
+ */
 async function accountId(token, configured) {
-  if (configured) return configured;
-  const accounts = await api(token, '/accounts?per_page=1');
-  const id = Array.isArray(accounts) ? accounts[0]?.id : '';
-  if (!id) throw new LiveReadError('the token names no account');
-  return String(id);
+  if (configured) return String(configured);
+  const named = String(process.env.CLOUDFLARE_ACCOUNT_ID ?? '').trim();
+  if (named) return named;
+  const accounts = await api(token, '/accounts?per_page=50');
+  const ids = (Array.isArray(accounts) ? accounts : [])
+    .map(account => account?.id)
+    .filter(Boolean)
+    .map(String);
+  if (ids.length === 1) return ids[0];
+  if (ids.length === 0) throw new LiveReadError('the token sees no account', 0, 'no-account');
+  throw new LiveReadError(
+    `the token sees ${ids.length} accounts and neither the config nor CLOUDFLARE_ACCOUNT_ID names one`,
+    0,
+    'ambiguous-account'
+  );
+}
+
+// A surface read that fails names itself, so the decision line says which one
+// could not be confirmed.
+async function surfaceRead(surface, run) {
+  try {
+    return await run();
+  } catch (error) {
+    if (error instanceof LiveReadError) {
+      throw new LiveReadError(
+        `${surface}: ${error.message}`,
+        error.status,
+        `${surface}-unreadable`
+      );
+    }
+    throw error;
+  }
 }
 
 /**
- * The tag of the version that serves traffic, read from Cloudflare with the
- * token the deploy job already holds (`Workers Scripts Write` covers both the
- * deployment list and the version read). A transport or HTTP failure throws; a
- * readable state without a tag returns the reason instead, and both deploy.
+ * Compare the surface the config declares with the one Cloudflare has applied,
+ * read with the deploy token. Custom domains need `Workers Scripts Write`;
+ * routes need the zone's `Workers Routes Write` (the deploy token holds it on
+ * the zones it deploys routes to); schedules need `Workers Scripts Write`.
+ * Returns '' when every declared surface matches, else the mismatched one.
  */
-export async function readLiveTag({ script, account, token }) {
-  if (!token) throw new LiveReadError('no api token');
+async function readSurface({ script, account, token, expected }) {
+  const live = { domains: [], routes: [], crons: [] };
+  let planned = expected;
+  if (expected.domains.length > 0 || expected.routes.length > 0) {
+    // One read serves both: the account's attached domains, and the zone ids
+    // of the `zone_name` routes beside them (the deploy token has no
+    // account-wide zone read).
+    const domains = await surfaceRead('domains', () =>
+      api(token, `/accounts/${account}/workers/domains?per_page=100`)
+    );
+    const attached = Array.isArray(domains) ? domains : [];
+    live.domains = uniqueSorted(
+      attached
+        .filter(domain => String(domain?.service ?? '') === script)
+        .map(domain => String(domain?.hostname ?? '').trim())
+        .filter(Boolean)
+    );
+    const zoneIds = new Map();
+    for (const domain of attached) {
+      if (domain?.zone_name && domain?.zone_id) {
+        zoneIds.set(String(domain.zone_name), String(domain.zone_id));
+      }
+    }
+    const routes = [];
+    for (const route of expected.routes) {
+      const zone = route.zone_id || zoneIds.get(route.zone_name) || '';
+      if (!zone) {
+        throw new LiveReadError(
+          `routes: no zone id for ${route.zone_name || route.pattern}`,
+          0,
+          'routes-unreadable'
+        );
+      }
+      routes.push({ zone_id: zone, pattern: route.pattern });
+    }
+    planned = { ...expected, routes };
+    const listed = new Map();
+    for (const zone of new Set(routes.map(route => route.zone_id))) {
+      listed.set(
+        zone,
+        await surfaceRead('routes', () => api(token, `/zones/${zone}/workers/routes`))
+      );
+    }
+    for (const [zone, entries] of listed) {
+      for (const entry of Array.isArray(entries) ? entries : []) {
+        if (String(entry?.script ?? '') !== script) continue;
+        live.routes.push({ zone_id: zone, pattern: String(entry?.pattern ?? '') });
+      }
+    }
+  }
+  if (expected.crons.length > 0) {
+    const result = await surfaceRead('crons', () =>
+      api(token, `/accounts/${account}/workers/scripts/${encodeURIComponent(script)}/schedules`)
+    );
+    live.crons = uniqueSorted(
+      (Array.isArray(result?.schedules) ? result.schedules : [])
+        .map(schedule => String(schedule?.cron ?? '').trim())
+        .filter(Boolean)
+    );
+  }
+  return surfaceMismatch(planned, live);
+}
+
+/**
+ * The live state the decision compares: the tag of the version that serves
+ * traffic, and — when the tag matches the computed hash — the routes, custom
+ * domains and cron triggers the deploy applied beside it. A matching tag alone
+ * proves the upload, not that the config's connections were applied, so a
+ * declared surface that differs, or cannot be read, deploys. A transport or
+ * HTTP failure throws; a readable state that is not comparable returns its
+ * reason instead, and both deploy.
+ */
+export async function readLive({ script, account, token, expected = null, hash = '' }) {
+  if (!token) throw new LiveReadError('no api token', 0, 'no-api-token');
   if (!script) return { tag: '', reason: 'no-script-name', versionId: '' };
   const id = await accountId(token, account);
   const deployments = await api(
@@ -525,7 +733,23 @@ export async function readLiveTag({ script, account, token }) {
     token,
     `/accounts/${id}/workers/scripts/${encodeURIComponent(script)}/versions/${live.versionId}`
   );
-  return { ...versionTag(version), versionId: live.versionId };
+  const tagged = versionTag(version);
+  if (tagged.reason !== 'live-tag') return { ...tagged, versionId: live.versionId };
+  if (expected && hash && tagged.tag === hash) {
+    const reason = await readSurface({ script, account: id, token, expected });
+    if (reason) return { tag: tagged.tag, reason, versionId: live.versionId };
+  }
+  return { ...tagged, versionId: live.versionId };
+}
+
+// The reason a failed live read prints: the surface it could not read, the
+// HTTP status it got, or that the request itself failed. Every one deploys.
+export function liveReason(error) {
+  if (error instanceof LiveReadError) {
+    if (error.reason) return error.reason;
+    if (error.status) return `live-read-${error.status}`;
+  }
+  return 'live-read-error';
 }
 
 function parseArgv(argv) {
@@ -565,7 +789,7 @@ async function main(argv) {
       root: process.cwd(),
     });
     console.log(JSON.stringify({ worker, ...result }));
-    writeOutputs({ hash: result.hash });
+    writeOutputs({ hash: result.hash, prebuilt: result.prebuilt ? 'true' : '' });
     return 0;
   }
 
@@ -583,24 +807,24 @@ async function main(argv) {
       console.log(`::warning::${worker}: no bundle hash (${error.message}); deploying`);
       computed = { error: error.message };
     }
-    // The live tag is the only previous state: the version Cloudflare serves.
-    // Every way of not reading it leaves `reason` set, so the Worker deploys.
+    // The live state is the only previous state: the version Cloudflare serves
+    // and, on a matching tag, the surface the deploy applied. Every way of not
+    // reading it leaves `reason` set, so the Worker deploys.
     let previous = '';
     let readReason = '';
     if (HASH.test(next)) {
       try {
-        const read = await readLiveTag({
+        const read = await readLive({
           script: computed.script ?? '',
           account: computed.account ?? '',
           token: process.env.CLOUDFLARE_API_TOKEN ?? '',
+          expected: computed.surface ?? null,
+          hash: next,
         });
         previous = read.tag;
         readReason = read.reason === 'live-tag' ? '' : read.reason;
       } catch (error) {
-        readReason =
-          error instanceof LiveReadError && error.status
-            ? `live-read-${error.status}`
-            : 'live-read-error';
+        readReason = liveReason(error);
       }
     }
     // A manual dispatch always deploys: the operator asked for this Worker.
@@ -625,6 +849,9 @@ async function main(argv) {
       hash: next,
       previous,
       reason: verdict.reason,
+      // Set when this step built the no-bundle entry itself: the deploy then
+      // skips the same build instead of repeating it.
+      prebuilt: computed.prebuilt ? 'true' : '',
     });
     return 0;
   }

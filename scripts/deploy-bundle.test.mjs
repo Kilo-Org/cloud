@@ -638,14 +638,15 @@ function cloudflareLive({
   ];
 }
 
-// What `services/sts` declares: a custom domain, a zone route, one cron,
+// What `services/sts` declares: a custom domain (no zone route), one cron,
 // logpush on, the workers.dev subdomain and preview URLs off, and the four
 // observability leaves.
 const STS_SURFACE = {
-  routes: [{ zone_id: '', zone_name: 'kiloapps.io', pattern: 'kiloapps.io/*' }],
+  routes: null,
   domains: ['sts.kiloapps.io'],
   crons: ['*/5 * * * *'],
   consumers: null,
+  unmodeled: [],
   settings: {
     logpush: true,
     workers_dev: false,
@@ -659,13 +660,32 @@ const STS_SURFACE = {
   },
 };
 
-// The surface of a Worker with nothing to check.
-const NO_SURFACE = {
+// The surface of a Worker with nothing to compare: every item null (which
+// `expectedSurface` only produces for an item wrangler leaves alone, or that it
+// cannot repair).
+const NOTHING = {
   routes: null,
   domains: [],
   crons: null,
   consumers: null,
+  unmodeled: [],
   settings: { logpush: null, workers_dev: null, preview_urls: null, observability: [] },
+};
+
+// What a config with no routes and no settings declares: wrangler applies its
+// own defaults, so those are compared.
+const DEFAULT_SURFACE = {
+  routes: null,
+  domains: [],
+  crons: null,
+  consumers: null,
+  unmodeled: [],
+  settings: {
+    logpush: null,
+    workers_dev: true,
+    preview_urls: null,
+    observability: [['enabled', false]],
+  },
 };
 
 const CONSUMER_SURFACE = {
@@ -715,7 +735,6 @@ test('a matching tag with every declared surface applied skips', async () => {
       `/accounts/${ACCOUNT}/workers/scripts/sts/versions/v1`,
       `/accounts/${ACCOUNT}/workers/scripts/sts/schedules`,
       `/accounts/${ACCOUNT}/workers/domains?per_page=100`,
-      '/zones/z1/workers/routes',
       `/accounts/${ACCOUNT}/workers/scripts/sts/script-settings`,
       `/accounts/${ACCOUNT}/workers/scripts/sts/subdomain`,
     ]);
@@ -738,8 +757,6 @@ test('a tag match with a different applied surface deploys and names the surface
       },
       'domains-mismatch',
     ],
-    [{ routes: [] }, 'routes-mismatch'],
-    [{ routes: [{ pattern: 'kiloapps.io/*', script: 'kilo-chat' }] }, 'routes-mismatch'],
     [{ schedules: [] }, 'crons-mismatch'],
     [{ schedules: [{ cron: '*/10 * * * *' }] }, 'crons-mismatch'],
     [{ settings: { logpush: false, observability: { enabled: true } } }, 'logpush-mismatch'],
@@ -768,6 +785,33 @@ test('a tag match with a different applied surface deploys and names the surface
       assert.equal(read.tag, TAG);
     });
   }
+});
+
+test('a declared zone route is compared zone by zone', async () => {
+  const surface = {
+    ...STS_SURFACE,
+    routes: [{ zone_id: '', zone_name: 'kiloapps.io', pattern: 'kiloapps.io/*' }],
+  };
+  const read = live =>
+    withCloudflare(cloudflareLive(live), async calls => ({
+      ...(await readLive({
+        script: 'sts',
+        account: ACCOUNT,
+        token: 'token',
+        expected: surface,
+        hash: TAG,
+      })),
+      calls,
+    }));
+  const matched = await read({});
+  assert.equal(matched.reason, 'live-tag');
+  assert.ok(matched.calls.includes('/zones/z1/workers/routes'), matched.calls.join(' | '));
+  // The route lives in another zone, is gone, or belongs to another script.
+  assert.equal((await read({ routes: [] })).reason, 'routes-mismatch');
+  assert.equal(
+    (await read({ routes: [{ pattern: 'kiloapps.io/*', script: 'kilo-chat' }] })).reason,
+    'routes-mismatch'
+  );
 });
 
 test('a declared consumer must exist with the settings the config states', async () => {
@@ -890,10 +934,11 @@ test('a consumer read that fails names the read and deploys', async () => {
   }
 });
 
-test('an explicitly empty surface is desired state and is read', async () => {
-  // `triggers.crons: []` and `routes: []`: the deploy clears them, so a live
-  // cron or custom domain is a mismatch.
-  const empty = { ...NO_SURFACE, routes: [], crons: [] };
+test('an explicitly empty cron list is desired state and is read', async () => {
+  // `triggers.crons: []`: wrangler PUTs the empty array, so it clears the live
+  // schedules and a live cron is a mismatch. An empty `routes` list is NOT
+  // compared: wrangler never detaches a custom domain for it.
+  const empty = { ...NOTHING, crons: [] };
   await withCloudflare(cloudflareLive(), async calls => {
     const read = await readLive({
       script: 'sts',
@@ -902,13 +947,11 @@ test('an explicitly empty surface is desired state and is read', async () => {
       expected: empty,
       hash: TAG,
     });
-    // The cron is compared first and is live while the config says none.
     assert.equal(read.reason, 'crons-mismatch');
     assert.ok(calls.includes(`/accounts/${ACCOUNT}/workers/scripts/sts/schedules`));
-    assert.ok(calls.includes(`/accounts/${ACCOUNT}/workers/domains?per_page=100`));
-    // No zone route is declared, so no zone is read.
+    // No routes are declared, so the domains list is not read either.
     assert.equal(
-      calls.some(call => call.startsWith('/zones/')),
+      calls.some(call => call.includes('/workers/domains')),
       false
     );
   });
@@ -920,21 +963,10 @@ test('an explicitly empty surface is desired state and is read', async () => {
       expected: empty,
       hash: TAG,
     });
-    assert.equal(read.reason, 'domains-mismatch');
-  });
-  // The same surface with nothing live: a skip.
-  await withCloudflare(cloudflareLive({ schedules: [], domains: [] }), async () => {
-    const read = await readLive({
-      script: 'sts',
-      account: ACCOUNT,
-      token: 'token',
-      expected: empty,
-      hash: TAG,
-    });
     assert.equal(read.reason, 'live-tag');
   });
   // A non-empty cron list with an empty live one deploys.
-  await withCloudflare(cloudflareLive({ schedules: [], domains: [] }), async () => {
+  await withCloudflare(cloudflareLive({ schedules: [] }), async () => {
     const read = await readLive({
       script: 'sts',
       account: ACCOUNT,
@@ -944,15 +976,74 @@ test('an explicitly empty surface is desired state and is read', async () => {
     });
     assert.equal(read.reason, 'crons-mismatch');
   });
+  // A declared-but-empty routes list does not check custom domains: a deploy
+  // would not detach one, so a comparison could never converge.
+  assert.equal(expectedSurface({ routes: [] }).routes, null);
+  await withCloudflare(
+    cloudflareLive({ settings: { observability: { enabled: false } } }),
+    async calls => {
+      const read = await readLive({
+        script: 'sts',
+        account: ACCOUNT,
+        token: 'token',
+        // `expectedSurface({ routes: [] })` leaves routes null for the same
+        // reason; the settings it does compare are stubbed to match.
+        expected: {
+          ...DEFAULT_SURFACE,
+          settings: { ...DEFAULT_SURFACE.settings, workers_dev: false },
+        },
+        hash: TAG,
+      });
+      assert.equal(read.reason, 'live-tag', 'a leftover domain is not this deploy’s to remove');
+      assert.equal(
+        calls.some(call => call.includes('/workers/domains')),
+        false
+      );
+    }
+  );
+});
+
+test('a surface the deploy applies but the gate cannot model always deploys', async () => {
+  for (const config of [
+    { tail_consumers: [{ service: 'o11y' }] },
+    { workflows: [{ name: 'nightly', class_name: 'Flow' }] },
+    { triggers: { crons: [], events: [] } },
+  ]) {
+    const surface = expectedSurface({ name: 'sts', ...config });
+    assert.ok(surface.unmodeled.length > 0, JSON.stringify(config));
+    await withCloudflare(cloudflareLive(), async calls => {
+      const read = await readLive({
+        script: 'sts',
+        account: ACCOUNT,
+        token: 'token',
+        expected: surface,
+        hash: TAG,
+      });
+      assert.equal(read.reason, 'unmodeled-surface', JSON.stringify(config));
+      // Nothing else is read: no surface can prove it.
+      assert.equal(calls.length, 2, calls.join(' | '));
+    });
+  }
+  assert.equal(surfaceMismatch(expectedSurface({ tail_consumers: [{}] }), {}), 'unmodeled-surface');
+  assert.deepEqual(expectedSurface({}).unmodeled, []);
 });
 
 test('a surface the token cannot read deploys with the surface named', async () => {
-  for (const [prefix, reason] of [
-    ['/zones/', 'routes-unreadable'],
-    [`/accounts/${ACCOUNT}/workers/domains`, 'domains-unreadable'],
-    [`/accounts/${ACCOUNT}/workers/scripts/sts/schedules`, 'crons-unreadable'],
-    [`/accounts/${ACCOUNT}/workers/scripts/sts/script-settings`, 'settings-unreadable'],
-    [`/accounts/${ACCOUNT}/workers/scripts/sts/subdomain`, 'subdomain-unreadable'],
+  const routed = {
+    ...STS_SURFACE,
+    domains: [],
+    routes: [{ zone_id: '', zone_name: 'kiloapps.io', pattern: 'kiloapps.io/*' }],
+  };
+  for (const [prefix, reason, surface] of [
+    ['/zones/', 'routes-unreadable', routed],
+    [`/accounts/${ACCOUNT}/workers/domains`, 'domains-unreadable', STS_SURFACE],
+    [`/accounts/${ACCOUNT}/workers/scripts/sts/schedules`, 'crons-unreadable', STS_SURFACE],
+    [
+      `/accounts/${ACCOUNT}/workers/scripts/sts/script-settings`,
+      'settings-unreadable',
+      STS_SURFACE,
+    ],
+    [`/accounts/${ACCOUNT}/workers/scripts/sts/subdomain`, 'subdomain-unreadable', STS_SURFACE],
   ]) {
     await withCloudflare(
       cloudflareLive({
@@ -965,7 +1056,7 @@ test('a surface the token cannot read deploys with the surface named', async () 
           script: 'sts',
           account: ACCOUNT,
           token: 'token',
-          expected: STS_SURFACE,
+          expected: surface,
           hash: TAG,
         }).catch(caught => caught);
         assert.equal(liveReason(error), reason, prefix);
@@ -992,18 +1083,61 @@ test('a tag that does not match reads no surface', async () => {
   });
 });
 
-test('a Worker that declares no surface reads no surface', async () => {
+test('a Worker with nothing to compare reads only the version', async () => {
   await withCloudflare(cloudflareLive(), async calls => {
     const read = await readLive({
       script: 'sts',
       account: ACCOUNT,
       token: 'token',
-      expected: NO_SURFACE,
+      expected: NOTHING,
       hash: TAG,
     });
     assert.equal(read.reason, 'live-tag');
     assert.equal(calls.length, 2, calls.join(' | '));
   });
+});
+
+test('a config with no surface still compares the settings wrangler applies', async () => {
+  // No routes, no declared settings: `workers_dev` defaults to true and
+  // observability to `{enabled: false}`, both of which wrangler applies.
+  assert.deepEqual(expectedSurface({}), DEFAULT_SURFACE);
+  await withCloudflare(
+    cloudflareLive({
+      settings: { observability: { enabled: false } },
+      subdomain: { enabled: true, previews_enabled: false },
+    }),
+    async calls => {
+      const read = await readLive({
+        script: 'sts',
+        account: ACCOUNT,
+        token: 'token',
+        expected: DEFAULT_SURFACE,
+        hash: TAG,
+      });
+      assert.equal(read.reason, 'live-tag');
+      assert.deepEqual(calls, [
+        `/accounts/${ACCOUNT}/workers/scripts/sts/deployments`,
+        `/accounts/${ACCOUNT}/workers/scripts/sts/versions/v1`,
+        `/accounts/${ACCOUNT}/workers/scripts/sts/script-settings`,
+        `/accounts/${ACCOUNT}/workers/scripts/sts/subdomain`,
+      ]);
+    }
+  );
+  // The default is the desired state: a Worker with no routes whose workers.dev
+  // subdomain is disabled deploys.
+  await withCloudflare(
+    cloudflareLive({ settings: { observability: { enabled: false } } }),
+    async () => {
+      const read = await readLive({
+        script: 'sts',
+        account: ACCOUNT,
+        token: 'token',
+        expected: DEFAULT_SURFACE,
+        hash: TAG,
+      });
+      assert.equal(read.reason, 'subdomain-mismatch');
+    }
+  );
 });
 
 test('the account is the config account, then CLOUDFLARE_ACCOUNT_ID, then the only account', async () => {
@@ -1076,7 +1210,7 @@ test('the account is the config account, then CLOUDFLARE_ACCOUNT_ID, then the on
 });
 
 test('the surface is what the config declares, and an omitted item is not compared', () => {
-  assert.deepEqual(expectedSurface({}), NO_SURFACE);
+  assert.deepEqual(expectedSurface({}), DEFAULT_SURFACE);
   assert.deepEqual(
     expectedSurface({
       name: 'sts',
@@ -1129,6 +1263,7 @@ test('the surface is what the config declares, and an omitted item is not compar
           dead_letter_queue: 'session-ingest-dlq',
         },
       ],
+      unmodeled: [],
       settings: {
         logpush: true,
         workers_dev: false,
@@ -1140,15 +1275,64 @@ test('the surface is what the config declares, and an omitted item is not compar
       },
     }
   );
-  // An explicit empty list is declared; an omitted one is not.
+  // An explicit empty cron list is declared; an omitted one is not. An empty
+  // routes list is not compared at all (a deploy cannot detach a domain).
   assert.deepEqual(expectedSurface({ routes: [], triggers: { crons: [] } }).crons, []);
   assert.equal(expectedSurface({}).crons, null);
-  assert.deepEqual(expectedSurface({ routes: [] }).routes, []);
+  assert.equal(expectedSurface({ routes: [] }).routes, null);
   assert.equal(expectedSurface({}).routes, null);
+  // The effective `workers_dev` is wrangler's default: true without routes,
+  // else false.
+  assert.equal(expectedSurface({}).settings.workers_dev, true);
+  assert.equal(
+    expectedSurface({ routes: [{ pattern: 'x.kiloapps.io/*', zone_name: 'kiloapps.io' }] }).settings
+      .workers_dev,
+    false
+  );
+  assert.equal(expectedSurface({ workers_dev: true }).settings.workers_dev, true);
+  // An omitted observability is `{enabled: false}` (what wrangler's versions
+  // path PATCHes); an omitted logpush and preview_urls are sent as nothing.
+  assert.deepEqual(expectedSurface({}).settings.observability, [['enabled', false]]);
+  assert.equal(expectedSurface({}).settings.logpush, null);
+  assert.equal(expectedSurface({}).settings.preview_urls, null);
   // A declared zone id needs no lookup.
   assert.deepEqual(
     expectedSurface({ routes: [{ pattern: 'x.kiloapps.io/*', zone_id: 'z1' }] }).routes,
     [{ zone_id: 'z1', zone_name: '', pattern: 'x.kiloapps.io/*' }]
+  );
+});
+
+test('an observability array is compared order-independently and in one normalisation', () => {
+  const surface = expectedSurface({
+    observability: { enabled: true, logs: { destinations: ['b', 'a'] } },
+  });
+  // Only the observability leaves are compared here, so the rest is NOTHING.
+  const planned = {
+    ...NOTHING,
+    settings: {
+      ...NOTHING.settings,
+      ...surface.settings,
+      logpush: null,
+      workers_dev: null,
+      preview_urls: null,
+    },
+  };
+  assert.equal(
+    surfaceMismatch(planned, {
+      settings: { observability: { enabled: true, logs: { destinations: ['a', 'b'] } } },
+    }),
+    ''
+  );
+  // A different membership is a mismatch, not a shape error.
+  assert.equal(
+    surfaceMismatch(planned, {
+      settings: { observability: { enabled: true, logs: { destinations: ['a'] } } },
+    }),
+    'observability-mismatch'
+  );
+  assert.deepEqual(
+    surface.settings.observability.find(([path]) => path === 'logs.destinations')[1],
+    JSON.stringify(['a', 'b'])
   );
 });
 
@@ -1209,8 +1393,80 @@ test('only a declared surface is compared', () => {
     surfaceMismatch(expected, { ...live, routes: [{ zone_id: 'z2', pattern: 'kiloapps.io/*' }] }),
     'routes-mismatch'
   );
+  // A custom-domain list is compared even without a zone route.
+  assert.equal(
+    surfaceMismatch({ ...expected, routes: null }, { ...live, domains: [] }),
+    'domains-mismatch'
+  );
   // An undeclared surface is not compared, even when live state exists.
-  assert.equal(surfaceMismatch(NO_SURFACE, live), '');
+  assert.equal(surfaceMismatch(NOTHING, live), '');
+});
+
+test('a response whose shape is not the documented one deploys', async () => {
+  const S = `/accounts/${ACCOUNT}/workers/scripts/sts`;
+  const run = (overrides, surface) =>
+    withCloudflare(cloudflareLive({ overrides }), async () => {
+      const error = await readLive({
+        script: 'sts',
+        account: ACCOUNT,
+        token: 'token',
+        expected: surface,
+        hash: TAG,
+      }).catch(caught => caught);
+      return liveReason(error);
+    });
+  const body = result => ({ body: { success: true, result } });
+  const queue = { queue_id: 'q1', queue_name: 'session-ingest-processing' };
+
+  assert.equal(
+    await run([[`${S}/schedules`, body({ schedules: 'nope' })]], STS_SURFACE),
+    'crons-unreadable'
+  );
+  assert.equal(
+    await run([[`/accounts/${ACCOUNT}/workers/domains`, body({ result: [] })]], STS_SURFACE),
+    'domains-unreadable'
+  );
+  assert.equal(
+    await run([['/zones/z1/workers/routes', body('nope')]], {
+      ...STS_SURFACE,
+      routes: [{ zone_id: '', zone_name: 'kiloapps.io', pattern: 'kiloapps.io/*' }],
+    }),
+    'routes-unreadable'
+  );
+  assert.equal(
+    await run([[`${S}/script-settings`, body('nope')]], STS_SURFACE),
+    'settings-unreadable'
+  );
+  // The flag this comparison needs is missing, or not the documented type.
+  assert.equal(
+    await run([[`${S}/script-settings`, body({ observability: { enabled: true } })]], STS_SURFACE),
+    'settings-unreadable'
+  );
+  assert.equal(
+    await run(
+      [[`${S}/script-settings`, body({ logpush: true, observability: 'nope' })]],
+      STS_SURFACE
+    ),
+    'settings-unreadable'
+  );
+  assert.equal(
+    await run([[`${S}/subdomain`, body({ enabled: 'no', previews_enabled: false })]], STS_SURFACE),
+    'subdomain-unreadable'
+  );
+  assert.equal(
+    await run([[`/accounts/${ACCOUNT}/queues?`, body({ result: [] })]], CONSUMER_SURFACE),
+    'queues-unreadable'
+  );
+  assert.equal(
+    await run(
+      [
+        [`/accounts/${ACCOUNT}/queues?`, body([queue])],
+        [`/accounts/${ACCOUNT}/queues/q1/consumers`, body({ result: [] })],
+      ],
+      CONSUMER_SURFACE
+    ),
+    'consumers-unreadable'
+  );
 });
 
 test('the dry-run child does not see the deploy token', () => {

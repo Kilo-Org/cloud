@@ -41,12 +41,21 @@
 // * routes and custom domains: the account's attached domains (which also names
 //   the zone of a `zone_name` route, because the deploy token has no
 //   account-wide zone read) and each such zone's routes for this script;
-// * cron triggers: the script's schedules, including an explicitly empty list;
+// * cron triggers: the script's schedules, including an explicitly empty list
+//   (wrangler PUTs `[]`, but sends nothing when the list is omitted);
 // * queue consumers: each declared queue's consumers for this script, with the
 //   batch size, timeout, retries, concurrency, retry delay and dead-letter queue
 //   the config states;
-// * script settings: logpush, the observability fields the config states, and
-//   the workers.dev subdomain and preview URLs.
+// * script settings: logpush and preview URLs when the config declares them
+//   (omitted, wrangler drops them from the request), the workers.dev subdomain
+//   with wrangler's own default (true without routes, else false), and
+//   observability, which the versions path PATCHes as `{enabled: false}` when
+//   the config omits it.
+//
+// An empty `routes` list is not compared: wrangler publishes custom domains only
+// when the list has entries, so it cannot detach a leftover one. A config that
+// declares something this gate cannot verify live (tail consumers, workflows,
+// event triggers) always deploys.
 //
 // The account is the config's `account_id`, else `CLOUDFLARE_ACCOUNT_ID`, else
 // the one account the token sees: a token that sees several and a config that
@@ -328,18 +337,19 @@ export function assetFiles(workerDir, config) {
  * The state a deploy applies beside the version: the routes and custom domains,
  * the cron triggers, the queue consumers, and the script settings (logpush,
  * observability, the workers.dev subdomain and preview URLs). A skip needs all
- * of it verified live, so the gate compares every item the config declares,
- * including one it declares empty (`crons: []`, `routes: []`).
+ * of it verified live, so the gate compares every item the config declares or
+ * that wrangler fills with a default it applies.
  *
- * `null` means the config does not declare the surface, and nothing is
- * compared: `unstable_readConfig` leaves `routes`, `triggers`, `logpush`,
- * `workers_dev` and `preview_urls` undefined when they are absent, so omitted
- * and empty stay distinct.
+ * `null` means there is nothing to compare, because wrangler either sends no
+ * value (an omitted `triggers.crons` sends nothing; an omitted `preview_urls`
+ * or `logpush` is dropped from the request) or cannot repair the state it would
+ * describe (an empty `routes` list never detaches a custom domain).
  */
 export function expectedSurface(config) {
   const domains = [];
   const routes = new Map();
-  for (const entry of routeEntries(config)) {
+  const entries = routeEntries(config);
+  for (const entry of entries) {
     const pattern = String(entry?.pattern ?? '').trim();
     if (!pattern) continue;
     if (entry.custom_domain === true) {
@@ -359,23 +369,52 @@ export function expectedSurface(config) {
     : null;
   return {
     // `zone_id` is resolved from the route's own `zone_id` or, for a
-    // `zone_name`, from the zones Cloudflare lists custom domains on.
-    routes: declaredRoutes ? [...routes.keys()].sort().map(key => routes.get(key)) : null,
+    // `zone_name`, from the zones Cloudflare lists custom domains on. An empty
+    // list is not compared: wrangler only publishes domains when the list has
+    // entries, so a deploy cannot detach a leftover one.
+    routes:
+      declaredRoutes && routes.size > 0
+        ? [...routes.keys()].sort().map(key => routes.get(key))
+        : null,
     domains: uniqueSorted(domains),
     crons,
     consumers,
+    // Surfaces a deploy applies that this gate does not model: a Worker with
+    // one always deploys rather than skipping on the rest.
+    unmodeled: unmodeledSurfaces(config),
     settings: {
+      // Sent as-is when declared; dropped from the request when not, which
+      // leaves the live value alone.
       logpush: typeof config?.logpush === 'boolean' ? config.logpush : null,
-      workers_dev: typeof config?.workers_dev === 'boolean' ? config.workers_dev : null,
+      // Wrangler's own default (`getSubdomainValues`): true when the Worker has
+      // no routes, else false. The subdomain POST always sends it.
+      workers_dev:
+        typeof config?.workers_dev === 'boolean' ? config.workers_dev : entries.length === 0,
+      // No default: an omitted value is dropped from the subdomain POST.
       preview_urls: typeof config?.preview_urls === 'boolean' ? config.preview_urls : null,
-      // Only the leaves the config states: wrangler fills the rest with
-      // defaults the config does not name, so those cannot be compared.
-      observability:
+      // Wrangler's versions path PATCHes `observability: config ?? {enabled:
+      // false}`; a declared object is sent as-is, so only its leaves are
+      // compared.
+      observability: leaves(
         config?.observability && typeof config.observability === 'object'
-          ? leaves(config.observability)
-          : [],
+          ? config.observability
+          : { enabled: false }
+      ),
     },
   };
+}
+
+// What wrangler deploys beside the script that this gate cannot verify live.
+function unmodeledSurfaces(config) {
+  const found = [];
+  if (Array.isArray(config?.tail_consumers) && config.tail_consumers.length > 0) {
+    found.push('tail_consumers');
+  }
+  if (Array.isArray(config?.workflows) && config.workflows.length > 0) found.push('workflows');
+  for (const key of Object.keys(config?.triggers ?? {})) {
+    if (key !== 'crons') found.push(`triggers.${key}`);
+  }
+  return found.sort();
 }
 
 // `routes` is a list of patterns or objects, and the legacy `route` is one of
@@ -424,11 +463,20 @@ export function consumerPlan(consumers, script) {
   return plan;
 }
 
-// `[path, value]` for every leaf (arrays compared as sorted JSON), so the
-// comparison follows the config's own shape.
+// A leaf comparable across the config and the API: arrays become a sorted,
+// order-independent JSON string, so the two sides are normalised the same way
+// exactly once.
+function canonicalLeaf(value) {
+  if (!Array.isArray(value)) return value;
+  const keyed = value.map(item => ({ item, key: JSON.stringify(item) }));
+  keyed.sort((left, right) => (left.key < right.key ? -1 : left.key > right.key ? 1 : 0));
+  return JSON.stringify(keyed.map(entry => entry.item));
+}
+
+// `[path, value]` for every leaf, so the comparison follows the config's shape.
 function leaves(value, prefix = '', out = []) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    out.push([prefix, Array.isArray(value) ? JSON.stringify([...value].sort()) : value]);
+    out.push([prefix, canonicalLeaf(value)]);
     return out;
   }
   for (const key of Object.keys(value).sort()) {
@@ -481,10 +529,16 @@ function sameConsumers(plan, live) {
  * closed.
  */
 export function surfaceMismatch(expected, live) {
+  // A surface the deploy applies that the gate does not model: never skip.
+  if ((expected.unmodeled ?? []).length > 0) return 'unmodeled-surface';
   if (expected.crons !== null && !sameSet(expected.crons, live.crons ?? []))
     return 'crons-mismatch';
+  // A custom-domain list is compared when it declares one; an empty one is not
+  // (wrangler never detaches a domain for it).
+  if ((expected.domains ?? []).length > 0 && !sameSet(expected.domains, live.domains ?? [])) {
+    return 'domains-mismatch';
+  }
   if (expected.routes !== null) {
-    if (!sameSet(expected.domains, live.domains ?? [])) return 'domains-mismatch';
     if (
       !sameSet(
         expected.routes.map(route => `${route.zone_id}|${route.pattern}`),
@@ -506,7 +560,7 @@ export function surfaceMismatch(expected, live) {
     return 'logpush-mismatch';
   }
   for (const [path, value] of settings.observability ?? []) {
-    if (JSON.stringify(readPath(live.settings?.observability, path)) !== JSON.stringify(value)) {
+    if (canonicalLeaf(readPath(live.settings?.observability, path)) !== value) {
       return 'observability-mismatch';
     }
   }
@@ -782,6 +836,18 @@ async function surfaceRead(surface, run) {
   }
 }
 
+// A response whose shape is not the documented one is not evidence: the
+// surface reads as unreadable and the Worker deploys.
+function expectShape(surface, value, check) {
+  if (!check(value)) {
+    throw new LiveReadError(`${surface}: unexpected response shape`, 0, `${surface}-unreadable`);
+  }
+  return value;
+}
+
+const isArray = value => Array.isArray(value);
+const isObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
 // A declared setting or subdomain has something to read.
 function declaredSettings(settings) {
   return Boolean(
@@ -814,11 +880,15 @@ function liveConsumer(consumer, queue) {
 // the account does not have is a state the deploy would have to create, so it
 // deploys (`queue-missing`) instead of reading nothing.
 async function readConsumers({ script, account, token, expected }) {
-  const listed = await surfaceRead('queues', () =>
-    api(token, `/accounts/${encodeURIComponent(account)}/queues?per_page=100`)
+  const listed = expectShape(
+    'queues',
+    await surfaceRead('queues', () =>
+      api(token, `/accounts/${encodeURIComponent(account)}/queues?per_page=100`)
+    ),
+    isArray
   );
   const ids = new Map();
-  for (const queue of Array.isArray(listed) ? listed : []) {
+  for (const queue of listed) {
     if (queue?.queue_name && queue?.queue_id) {
       ids.set(String(queue.queue_name), String(queue.queue_id));
     }
@@ -827,13 +897,17 @@ async function readConsumers({ script, account, token, expected }) {
   for (const queue of new Set(expected.consumers.map(entry => entry.queue))) {
     const id = ids.get(queue);
     if (!id) throw new LiveReadError(`no queue ${queue}`, 0, 'queue-missing');
-    const entries = await surfaceRead('consumers', () =>
-      api(
-        token,
-        `/accounts/${encodeURIComponent(account)}/queues/${encodeURIComponent(id)}/consumers`
-      )
+    const entries = expectShape(
+      'consumers',
+      await surfaceRead('consumers', () =>
+        api(
+          token,
+          `/accounts/${encodeURIComponent(account)}/queues/${encodeURIComponent(id)}/consumers`
+        )
+      ),
+      isArray
     );
-    for (const consumer of Array.isArray(entries) ? entries : []) {
+    for (const consumer of entries) {
       if (String(consumer?.script_name ?? '') !== script) continue;
       consumers.push(liveConsumer(consumer, queue));
     }
@@ -851,6 +925,9 @@ async function readConsumers({ script, account, token, expected }) {
  * matches, else the mismatched or unreadable item.
  */
 async function readSurface({ script, account, token, expected }) {
+  // A surface the deploy applies that this gate cannot verify: nothing read can
+  // prove the state, so the Worker deploys.
+  if ((expected.unmodeled ?? []).length > 0) return 'unmodeled-surface';
   const live = {
     domains: [],
     routes: [],
@@ -861,65 +938,77 @@ async function readSurface({ script, account, token, expected }) {
   };
   let planned = expected;
   if (expected.crons !== null) {
-    // Also an explicitly empty list: `triggers.crons: []` is desired state.
-    const result = await surfaceRead('crons', () =>
-      api(
-        token,
-        `/accounts/${encodeURIComponent(account)}/workers/scripts/${encodeURIComponent(script)}/schedules`
-      )
+    // Also an explicitly empty list: `triggers.crons: []` is desired state
+    // (wrangler PUTs the empty array; an omitted list sends nothing).
+    const result = expectShape(
+      'crons',
+      await surfaceRead('crons', () =>
+        api(
+          token,
+          `/accounts/${encodeURIComponent(account)}/workers/scripts/${encodeURIComponent(script)}/schedules`
+        )
+      ),
+      shape => isObject(shape) && isArray(shape.schedules)
     );
     live.crons = uniqueSorted(
-      (Array.isArray(result?.schedules) ? result.schedules : [])
-        .map(schedule => String(schedule?.cron ?? '').trim())
-        .filter(Boolean)
+      result.schedules.map(schedule => String(schedule?.cron ?? '').trim()).filter(Boolean)
     );
   }
-  if (expected.routes !== null) {
-    // One read serves both: the account's attached domains, and the zone ids
+  if ((expected.domains ?? []).length > 0 || expected.routes !== null) {
+    // One read serves both: the script's attached domains, and the zone ids
     // of the `zone_name` routes beside them (the deploy token has no
     // account-wide zone read).
-    const domains = await surfaceRead('domains', () =>
-      api(token, `/accounts/${encodeURIComponent(account)}/workers/domains?per_page=100`)
+    const attached = expectShape(
+      'domains',
+      await surfaceRead('domains', () =>
+        api(token, `/accounts/${encodeURIComponent(account)}/workers/domains?per_page=100`)
+      ),
+      isArray
     );
-    const attached = Array.isArray(domains) ? domains : [];
     live.domains = uniqueSorted(
       attached
         .filter(domain => String(domain?.service ?? '') === script)
         .map(domain => String(domain?.hostname ?? '').trim())
         .filter(Boolean)
     );
-    const zoneIds = new Map();
-    for (const domain of attached) {
-      if (domain?.zone_name && domain?.zone_id) {
-        zoneIds.set(String(domain.zone_name), String(domain.zone_id));
+    if (expected.routes !== null) {
+      const zoneIds = new Map();
+      for (const domain of attached) {
+        if (domain?.zone_name && domain?.zone_id) {
+          zoneIds.set(String(domain.zone_name), String(domain.zone_id));
+        }
       }
-    }
-    const routes = [];
-    for (const route of expected.routes) {
-      const zone = route.zone_id || zoneIds.get(route.zone_name) || '';
-      if (!zone) {
-        throw new LiveReadError(
-          `routes: no zone id for ${route.zone_name || route.pattern}`,
-          0,
-          'routes-unreadable'
+      const routes = [];
+      for (const route of expected.routes) {
+        const zone = route.zone_id || zoneIds.get(route.zone_name) || '';
+        if (!zone) {
+          throw new LiveReadError(
+            `routes: no zone id for ${route.zone_name || route.pattern}`,
+            0,
+            'routes-unreadable'
+          );
+        }
+        routes.push({ zone_id: zone, pattern: route.pattern });
+      }
+      planned = { ...expected, routes };
+      const listed = new Map();
+      for (const zone of new Set(routes.map(route => route.zone_id))) {
+        listed.set(
+          zone,
+          expectShape(
+            'routes',
+            await surfaceRead('routes', () =>
+              api(token, `/zones/${encodeURIComponent(zone)}/workers/routes`)
+            ),
+            isArray
+          )
         );
       }
-      routes.push({ zone_id: zone, pattern: route.pattern });
-    }
-    planned = { ...expected, routes };
-    const listed = new Map();
-    for (const zone of new Set(routes.map(route => route.zone_id))) {
-      listed.set(
-        zone,
-        await surfaceRead('routes', () =>
-          api(token, `/zones/${encodeURIComponent(zone)}/workers/routes`)
-        )
-      );
-    }
-    for (const [zone, entries] of listed) {
-      for (const entry of Array.isArray(entries) ? entries : []) {
-        if (String(entry?.script ?? '') !== script) continue;
-        live.routes.push({ zone_id: zone, pattern: String(entry?.pattern ?? '') });
+      for (const [zone, entries] of listed) {
+        for (const entry of entries) {
+          if (String(entry?.script ?? '') !== script) continue;
+          live.routes.push({ zone_id: zone, pattern: String(entry?.pattern ?? '') });
+        }
       }
     }
   }
@@ -927,19 +1016,38 @@ async function readSurface({ script, account, token, expected }) {
     live.consumers = await readConsumers({ script, account, token, expected });
   }
   if (declaredSettings(expected.settings)) {
-    live.settings = await surfaceRead('settings', () =>
-      api(
-        token,
-        `/accounts/${encodeURIComponent(account)}/workers/scripts/${encodeURIComponent(script)}/script-settings`
-      )
+    const settings = expectShape(
+      'settings',
+      await surfaceRead('settings', () =>
+        api(
+          token,
+          `/accounts/${encodeURIComponent(account)}/workers/scripts/${encodeURIComponent(script)}/script-settings`
+        )
+      ),
+      isObject
     );
+    // The fields this comparison needs must be there as the API documents them.
+    if (expected.settings.logpush !== null && typeof settings.logpush !== 'boolean') {
+      throw new LiveReadError('settings: no logpush flag', 0, 'settings-unreadable');
+    }
+    if (expected.settings.observability.length > 0 && !isObject(settings.observability)) {
+      throw new LiveReadError('settings: no observability object', 0, 'settings-unreadable');
+    }
+    live.settings = settings;
   }
   if (declaredSubdomain(expected.settings)) {
-    live.subdomain = await surfaceRead('subdomain', () =>
-      api(
-        token,
-        `/accounts/${encodeURIComponent(account)}/workers/scripts/${encodeURIComponent(script)}/subdomain`
-      )
+    live.subdomain = expectShape(
+      'subdomain',
+      await surfaceRead('subdomain', () =>
+        api(
+          token,
+          `/accounts/${encodeURIComponent(account)}/workers/scripts/${encodeURIComponent(script)}/subdomain`
+        )
+      ),
+      shape =>
+        isObject(shape) &&
+        typeof shape.enabled === 'boolean' &&
+        typeof shape.previews_enabled === 'boolean'
     );
   }
   return surfaceMismatch(planned, live);

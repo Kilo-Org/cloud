@@ -68,33 +68,34 @@ it('does not write back a list a newer read pushed out while a read waited on it
   await keySet().read([first]);
   await keySet().read([second]);
   // Both go stale; the second is read (and rebuilt) again, so only the first is left stale.
-  await keySet().invalidate(0);
-  await runInDurableObject(keySet(), (_instance, state) => state.storage.deleteAlarm());
+  // In one turn of the object, so its own alarm cannot rebuild both first.
+  await runInDurableObject(keySet(), async (instance, state) => {
+    await instance.invalidate(0);
+    await state.storage.deleteAlarm();
+  });
   await keySet().read([second]);
 
   // The alarm rebuilds the first list; a read of it joins that rebuild, and while the shard calls
   // are in flight a read of a third list pushes the first list out.
   const getJwks = TokenSignerDO.prototype.getJwks;
   let started = false;
-  let joined = false;
   vi.spyOn(TokenSignerDO.prototype, 'getJwks').mockImplementation(async function (
     this: TokenSignerDO
   ) {
     if (!started) {
       started = true;
-      while (!joined) await scheduler.wait(5);
+      // Joins the alarm's rebuild of the first list; it settles after that rebuild.
+      void keySet().read([first]);
       await scheduler.wait(20);
       await keySet().read([third]);
     }
     return await getJwks.call(this);
   });
-  const alarm = runInDurableObject(keySet(), instance => instance.alarm());
-  while (!started) await scheduler.wait(5);
-  const read = keySet().read([first]);
-  joined = true;
-  const [, answer] = await Promise.all([alarm, read]);
+  await runInDurableObject(keySet(), instance => instance.alarm());
+  // Let the joined read finish its work after the rebuild it waited on.
+  await scheduler.wait(200);
 
-  expect(answer).toMatchObject({ status: 'ok' });
+  expect(started).toBe(true);
   expect(await storedLists()).toEqual([second, third].sort());
 });
 

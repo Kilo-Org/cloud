@@ -353,7 +353,7 @@ export class TokenKeySetDO extends DurableObject<Env> {
     const older = [...this.#documents.values()].slice(0, -KEPT_LISTS);
     for (const document of older) {
       this.#documents.delete(document.revokedKids);
-      this.#retryUntil.delete(document.revokedKids);
+      this.#retries.delete(document.revokedKids);
       await this.ctx.storage.delete(await documentName(document.revokedKids));
     }
   }

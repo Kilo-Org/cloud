@@ -1158,25 +1158,28 @@ describe('phase 2 C1 grants under the shipped policies', () => {
     expect(await flushedDenials()).toEqual([]);
   });
 
-  it.each(SENDERS)('refuses %o to its sender %s outside its granted environments', async (entry, workload) => {
-    const environments =
-      workload === 'ai-gateway' && entry.audience === 'web'
-        ? (['development'] as const)
-        : (['development', 'staging'] as const);
-    for (const environment of environments) {
-      expect(await mintAsShipped(environment, workload, entry)).toEqual({
-        status: 'ok',
-        tokens: [
-          {
-            status: 'denied',
-            ...entry,
-            reason: refusalReason(environment, workload, entry.audience),
-          },
-        ],
-      });
+  it.each(SENDERS)(
+    'refuses %o to its sender %s outside its granted environments',
+    async (entry, workload) => {
+      const environments =
+        workload === 'ai-gateway' && entry.audience === 'web'
+          ? (['development'] as const)
+          : (['development', 'staging'] as const);
+      for (const environment of environments) {
+        expect(await mintAsShipped(environment, workload, entry)).toEqual({
+          status: 'ok',
+          tokens: [
+            {
+              status: 'denied',
+              ...entry,
+              reason: refusalReason(environment, workload, entry.audience),
+            },
+          ],
+        });
+      }
+      expect(await issuedRows()).toEqual([]);
     }
-    expect(await issuedRows()).toEqual([]);
-  });
+  );
 
   it.each([STS_WEB_USAGE_RECORD_REGION_HANDOFF, STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ])(
     'lets only ai-gateway mint %o in staging',

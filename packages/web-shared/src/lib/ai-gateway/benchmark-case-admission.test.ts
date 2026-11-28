@@ -219,20 +219,23 @@ describe('requestBenchmarkAdmission', () => {
     jest.restoreAllMocks();
   });
 
-  it.each([undefined, '', 'legacy'])('keeps the legacy wire request when the switch is %j', async auth => {
-    mockAuth = auth;
-    const value = assignment();
-    mockFetch.mockResolvedValue(Response.json({ decision: 'admit' }));
-    expect(await requestBenchmarkAdmission(value, { fetchImpl: mockFetch })).toBeNull();
-    expect(mockReadSecret).toHaveBeenCalledTimes(1);
-    expect(mockReadToken).not.toHaveBeenCalled();
-    expect(mockFetch).toHaveBeenCalledWith('https://benchmark.internal/internal/case-admit', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${SECRET}` },
-      body: JSON.stringify({ phase: 'admit', assignment: value, usageId: value.usageId }),
-      signal: expect.any(AbortSignal),
-    });
-  });
+  it.each([undefined, '', 'legacy'])(
+    'keeps the legacy wire request when the switch is %j',
+    async auth => {
+      mockAuth = auth;
+      const value = assignment();
+      mockFetch.mockResolvedValue(Response.json({ decision: 'admit' }));
+      expect(await requestBenchmarkAdmission(value, { fetchImpl: mockFetch })).toBeNull();
+      expect(mockReadSecret).toHaveBeenCalledTimes(1);
+      expect(mockReadToken).not.toHaveBeenCalled();
+      expect(mockFetch).toHaveBeenCalledWith('https://benchmark.internal/internal/case-admit', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${SECRET}` },
+        body: JSON.stringify({ phase: 'admit', assignment: value, usageId: value.usageId }),
+        signal: expect.any(AbortSignal),
+      });
+    }
+  );
 
   it('admits an HMAC-verified assignment with an STS Bearer and no shared secret', async () => {
     mockAuth = 'sts';
@@ -243,7 +246,9 @@ describe('requestBenchmarkAdmission', () => {
     if (!verified.ok) throw new Error('Expected a verified assignment');
 
     mockFetch.mockResolvedValue(Response.json({ decision: 'admit' }));
-    expect(await requestBenchmarkAdmission(verified.assignment, { fetchImpl: mockFetch })).toBeNull();
+    expect(
+      await requestBenchmarkAdmission(verified.assignment, { fetchImpl: mockFetch })
+    ).toBeNull();
     expect(mockReadToken).toHaveBeenCalledExactlyOnceWith('production', {
       audience: 'auto-routing-benchmark',
       scope: 'auto-routing-benchmark:case-inference',
@@ -263,11 +268,16 @@ describe('requestBenchmarkAdmission', () => {
     ['different origin', 'sts', 'https://other.example', PRODUCTION_GATEWAY],
     ['plaintext origin', 'sts', 'http://localhost', PRODUCTION_GATEWAY],
     ['web workload', 'sts', PRODUCTION_ORIGIN, { ...PRODUCTION_GATEWAY, KILO_STS_WORKLOAD: 'web' }],
-    ['staging', 'sts', PRODUCTION_ORIGIN, {
-      ...PRODUCTION_GATEWAY,
-      VERCEL_ENV: 'preview',
-      VERCEL_TARGET_ENV: 'staging',
-    }],
+    [
+      'staging',
+      'sts',
+      PRODUCTION_ORIGIN,
+      {
+        ...PRODUCTION_GATEWAY,
+        VERCEL_ENV: 'preview',
+        VERCEL_TARGET_ENV: 'staging',
+      },
+    ],
   ])('refuses %s before reading either credential', async (_name, auth, url, runtime) => {
     mockAuth = auth;
     mockWorkerUrl = url;

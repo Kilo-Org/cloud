@@ -499,7 +499,8 @@ export const AUTO_ROUTING_DECISION_SECRET = getEnvVariable('AUTO_ROUTING_DECISIO
 export const AUTO_ROUTING_BENCHMARK_CASE_INFERENCE_SENDER_AUTH = getEnvVariable(
   'AUTO_ROUTING_BENCHMARK_CASE_INFERENCE_SENDER_AUTH'
 );
-export const AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN = 'https://auto-routing-benchmark.kiloapps.io';
+export const AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN =
+  'https://auto-routing-benchmark.kiloapps.io';
 export const AUTO_ROUTING_BENCHMARK_WORKER_URL = resolveProductionDefaultedUrl(
   getEnvVariable('AUTO_ROUTING_BENCHMARK_WORKER_URL'),
   AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN,

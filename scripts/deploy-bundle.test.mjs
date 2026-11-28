@@ -676,9 +676,11 @@ test('the no-bundle shape names the entry relative to the Worker', () => {
 
 // The pinned wrangler the ci-wiring job installs (the usage-ingest closure, the
 // version services/pages deploys with) running the real no-bundle dry-run on a
-// Pages-shaped Worker: an entry that imports a WebAssembly module and a second
-// JavaScript module. Only those secondary modules change, and each change must
-// change the hash; the unchanged build must hash alike so it stays skippable.
+// Pages-shaped Worker: an entry that imports a WebAssembly module (attached by
+// wrangler's default rules) and a second JavaScript module (attached only
+// through a rule; without one wrangler uploads no `.js` beside the entry). Only
+// those secondary modules change, and each change must change the hash; the
+// unchanged build must hash alike so it stays skippable.
 test('the real wrangler no-bundle dry-run hashes every uploaded module', () => {
   const dir = scratch();
   const metrics = process.env.WRANGLER_SEND_METRICS;
@@ -696,6 +698,7 @@ test('the real wrangler no-bundle dry-run hashes every uploaded module', () => {
         main: 'dist/worker/index.js',
         no_bundle: true,
         compatibility_date: '2026-10-01',
+        rules: [{ type: 'ESModule', globs: ['**/*.js'] }],
       })
     );
     write(

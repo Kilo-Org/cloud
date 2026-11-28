@@ -125,20 +125,16 @@ function verdictCacheStore(signal: AbortSignal, stop: AbortSignal): EnkryptVerdi
   let acquiredClient: RedisClient | undefined;
   return {
     async mget(keys) {
-      const result = await acquire(async () => {
-        const client = await getRedisClient();
-        stop.throwIfAborted();
-        acquiredClient = client;
-        return client.mget(keys);
-      }, stop);
-      if (result.kind === 'ready') return result.value;
-      throw new Error(
-        result.kind === 'failed'
-          ? 'cache_lookup_failed'
-          : signal.aborted
-            ? 'client_aborted'
-            : 'timeout'
-      );
+      const result = await acquire(getRedisClient, stop);
+      if (stop.aborted) throw new Error(signal.aborted ? 'client_aborted' : 'timeout');
+      if (result.kind !== 'ready') throw new Error('cache_lookup_failed');
+      acquiredClient = result.value;
+      try {
+        // An in-flight lookup can still find a cached block. Let Redis's timeout bound it.
+        return await result.value.mget(keys);
+      } catch {
+        throw new Error('cache_lookup_failed');
+      }
     },
     async set(key, value, options) {
       if (signal.aborted) throw new Error('client_aborted');
@@ -214,14 +210,15 @@ export function startEnkryptInputGuardrail(
       config.status === 'ready' &&
       (parts.conversation.length > 0 || parts.system.length > 0 || parts.tools.length > 0)
     ) {
-      const fields = { error: signal.aborted ? 'client_aborted' : 'timeout' };
+      const fields = { error: signal.aborted ? 'client_aborted' : 'key_read_timeout' };
       if (signal.aborted) console.debug('[enkrypt-guardrail] input key read interrupted', fields);
       else warnExceptInTest('[enkrypt-guardrail] input key read interrupted', fields);
       return [
         {
-          verdict: signal.aborted
-            ? { action: 'unavailable', reason: 'failed' }
-            : { action: 'fail_open' },
+          verdict:
+            config.blockingDetectors.length === 0
+              ? { action: 'allow' }
+              : { action: 'unavailable', reason: 'failed' },
           usageRecords: [],
           report: null,
           cacheEntries: [],

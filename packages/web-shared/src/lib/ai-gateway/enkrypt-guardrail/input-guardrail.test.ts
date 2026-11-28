@@ -27,7 +27,10 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/verdict-cache';
 import { scanUnits } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/scan-chunks';
 import { getRedisClient, type RedisClient } from '@kilocode/web-shared/lib/redis';
-import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import {
+  installServerSecretRead,
+  type ServerSecretRead,
+} from '@kilocode/web-shared/lib/server-secret';
 import type {
   EnkryptScanPart,
   EnkryptScanReport,
@@ -321,14 +324,14 @@ describe('startEnkryptInputGuardrail', () => {
   });
 
   it.each(['deadline', 'client'] as const)(
-    'settles a stalled key read on %s abort without scanning or leaking a late rejection',
+    'fails closed when the required key read is interrupted by %s, with no send or late rejection',
     async stop => {
       const deadline = new AbortController();
       const client = new AbortController();
       jest.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
       const started = Promise.withResolvers<void>();
       const read = Promise.withResolvers<string>();
-      const readKey = jest.fn(() => {
+      const readKey = jest.fn<ReturnType<ServerSecretRead>, Parameters<ServerSecretRead>>(() => {
         if (stop === 'client') client.abort();
         started.resolve();
         return read.promise;
@@ -339,9 +342,12 @@ describe('startEnkryptInputGuardrail', () => {
       await started.promise;
       if (stop === 'deadline') deadline.abort();
 
-      expect(await guardrail.awaitVerdict()).toEqual(
-        stop === 'client' ? { action: 'unavailable', reason: 'failed' } : { action: 'fail_open' }
-      );
+      expect(await guardrail.awaitVerdict()).toEqual({ action: 'unavailable', reason: 'failed' });
+      expect(await guardrail.report()).toMatchObject({
+        verdict: 'unavailable',
+        unavailable_reason: 'failed',
+        scans: [],
+      });
       await runAfterTasks();
       read.reject(new Error('late synthetic reader rejection'));
       await immediate();
@@ -1447,6 +1453,37 @@ describe('startEnkryptInputGuardrail with many tool definitions', () => {
     expect(mockedRecordUsage).not.toHaveBeenCalled();
   });
 
+  it('honors a cached block from a lookup dispatched before the scan deadline', async () => {
+    const deadline = new AbortController();
+    jest.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+    const cached = Promise.withResolvers<string[]>();
+    mockedRedisMget.mockReturnValueOnce(cached.promise);
+    const fetchSpy = jest
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async () => detectResponse());
+
+    const guardrail = startEnkryptInputGuardrail(Promise.resolve(scan), signal);
+    const verdict = guardrail.awaitVerdict();
+    await immediate();
+    expect(mockedRedisMget).toHaveBeenCalledTimes(1);
+    deadline.abort();
+    await immediate();
+    cached.resolve([JSON.stringify({ action: 'block', detectors: ['injection_attack'] })]);
+
+    expect(await verdict).toMatchObject({ action: 'block' });
+    expect((await guardrail.report())?.scans[0]).toMatchObject({
+      verdict_cache: 'hit',
+      verdict_cache_write: 'skipped',
+      decision: 'blocked',
+      attempts: 0,
+    });
+    await runAfterTasks();
+    expect(mockedRedisMget).toHaveBeenCalledTimes(1);
+    expect(mockedRedisSet).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(mockedRecordUsage).not.toHaveBeenCalled();
+  });
+
   it('scans in full if cache acquisition fails before the deadline', async () => {
     mockedRedisClient.mockRejectedValueOnce(new Error('synthetic reader detail'));
     const fetchSpy = jest
@@ -1468,7 +1505,7 @@ describe('startEnkryptInputGuardrail with many tool definitions', () => {
     expect(mockedRecordUsage).toHaveBeenCalledTimes(1);
   });
 
-  it('fails open every call the shared deadline left no time to start, blocking and log-only alike', async () => {
+  it('fails open when a dispatched scan uses the deadline, including calls with no time left', async () => {
     const deadline = new AbortController();
     const timeout = jest.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
     const readKey = jest.fn(async () => 'test-enkrypt-key');

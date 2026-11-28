@@ -14,7 +14,9 @@ import {
   markStsTransportLoadFailure,
   reportStsSecretReadFailure,
   StsSecretReadConfigError,
+  StsSecretReadError,
   stsSecretReadFailureReason,
+  type StsSecretReadFailureReason,
 } from '@kilocode/web-shared/lib/sts-secret-read-failure';
 import type { StsSecretReader } from '@kilocode/web-shared/lib/sts-secret-transport';
 
@@ -33,10 +35,17 @@ import type { StsSecretReader } from '@kilocode/web-shared/lib/sts-secret-transp
  */
 export type SecretsSource = 'env' | 'sts';
 
-export function secretsSource(value: string | undefined): SecretsSource {
+const INVALID_SECRETS_SOURCE = 'SECRETS_SOURCE must be either "env" or "sts"';
+
+function parseSecretsSource(value: string | undefined): SecretsSource | undefined {
   const source = value ?? 'env';
-  if (source === 'env' || source === 'sts') return source;
-  throw new Error('SECRETS_SOURCE must be either "env" or "sts"');
+  return source === 'env' || source === 'sts' ? source : undefined;
+}
+
+export function secretsSource(value: string | undefined): SecretsSource {
+  const source = parseSecretsSource(value);
+  if (source === undefined) throw new StsSecretReadConfigError(INVALID_SECRETS_SOURCE);
+  return source;
 }
 
 /**
@@ -89,12 +98,16 @@ async function withinTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise
   }
 }
 
+function failSelectedStsRead(reason: StsSecretReadFailureReason): never {
+  reportStsSecretReadFailure(reason);
+  throw new StsSecretReadError(reason);
+}
+
 /**
  * The complete read: the selected source on every call, failures included. On `sts` a name outside
  * the project's own list is refused before any STS request, and an STS `missing` answers `''` only
  * to an optional read. Only a read that is not on `env` can report: a failed selector or STS read
- * emits the bounded failure signal (`sts-secret-read-failure.ts`) and rethrows the same error, so
- * each caller keeps its answer.
+ * emits the bounded failure signal and rejects without carrying transport diagnostics to callers.
  */
 export function createSelectedSecretRead(options: {
   project: ServerSecretProject;
@@ -103,34 +116,34 @@ export function createSelectedSecretRead(options: {
   readSts: StsSecretReader;
 }): ServerSecretRead {
   return async (name, optional) => {
-    let source: SecretsSource;
+    let source: SecretsSource | undefined;
     try {
-      source = secretsSource(options.source());
-      if (source === 'sts' && !projectReadsSecret(options.project, name)) {
-        throw new StsSecretReadConfigError('This project does not read that secret from STS');
-      }
-    } catch (error) {
+      source = parseSecretsSource(options.source());
+    } catch {
+      failSelectedStsRead('config');
+    }
+    if (source === undefined) {
       reportStsSecretReadFailure('config');
-      throw error;
+      throw new StsSecretReadConfigError(INVALID_SECRETS_SOURCE);
     }
     if (source === 'env') return options.env(name);
+    if (!projectReadsSecret(options.project, name)) failSelectedStsRead('config');
     try {
       const value = await options.readSts(name);
-      // These webhook verifiers must not construct an HMAC with a blank bundle value.
+      // Required webhook verifiers must not construct an HMAC with a blank bundle value.
       if (
-        !optional &&
-        (name === 'SLACK_SIGNING_SECRET' || name === 'LINEAR_WEBHOOK_SECRET') &&
-        value.trim() === ''
+        optional ||
+        (name !== 'SLACK_SIGNING_SECRET' && name !== 'LINEAR_WEBHOOK_SECRET') ||
+        value.trim() !== ''
       ) {
-        throw new StsSecretReadConfigError('A required webhook signing key is blank');
+        return value;
       }
-      return value;
     } catch (error) {
       const reason = stsSecretReadFailureReason(error);
       if (optional && reason === 'missing') return '';
-      reportStsSecretReadFailure(reason);
-      throw error;
+      failSelectedStsRead(reason);
     }
+    failSelectedStsRead('config');
   };
 }
 

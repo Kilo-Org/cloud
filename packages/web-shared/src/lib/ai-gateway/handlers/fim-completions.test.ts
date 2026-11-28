@@ -21,6 +21,8 @@ import {
   releaseDecideLease,
   type DecideResponse,
 } from '@kilocode/web-shared/lib/bouncer/client';
+import { BOUNCER_DECIDE_TIMEOUT_MS } from '@kilocode/web-shared/lib/bouncer/inference';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { after, NextResponse } from 'next/server';
 import { INVALID_TOKEN_CODE } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
 import {
@@ -697,6 +699,76 @@ describe('POST /api/fim/completions', () => {
 
     expect(response).toBe(authFailedResponse);
     expect(mockedFetch).not.toHaveBeenCalled();
+  });
+
+  describe('managed key admission', () => {
+    afterEach(() => {
+      globalThis.__kilocodeServerSecretRead = undefined;
+    });
+
+    it('does not read the key or start admission for an already-aborted request', async () => {
+      setOrganizationAuth();
+      const read = jest.fn(async () => 'selected-fim-key');
+      installServerSecretRead(read);
+      const { handleFimCompletionsRequest } = await import('./fim-completions');
+      const response = await handleFimCompletionsRequest(
+        new Request(makeRequest(undefined, false, { 'x-vercel-id': 'sfo1::fim-cancel' }), {
+          signal: AbortSignal.abort(),
+        }) as never
+      );
+
+      expect(response.status).toBe(499);
+      await expect(response.json()).resolves.toMatchObject({
+        error_type: ProxyErrorType.client_disconnect,
+        vercel_request_id: 'sfo1::fim-cancel',
+      });
+      await flushAfter();
+      expect(read).not.toHaveBeenCalled();
+      expect(mockedDecide).not.toHaveBeenCalled();
+      expect(mockedFetch).not.toHaveBeenCalled();
+      expect(mockedLogMicrodollarUsage).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['client', 499, ProxyErrorType.client_disconnect],
+      ['deadline', 503, ProxyErrorType.temporarily_unavailable],
+    ] as const)(
+      'stops before admission when %s aborts a stalled key read',
+      async (cause, status, errorType) => {
+        setOrganizationAuth();
+        const client = new AbortController();
+        const keyDeadline = new AbortController();
+        const timeout = jest.spyOn(AbortSignal, 'timeout').mockReturnValue(keyDeadline.signal);
+        const key = Promise.withResolvers<string>();
+        const readStarted = Promise.withResolvers<void>();
+        const read = jest.fn(async () => {
+          readStarted.resolve();
+          return key.promise;
+        });
+        installServerSecretRead(read);
+        const { handleFimCompletionsRequest } = await import('./fim-completions');
+        const responsePromise = handleFimCompletionsRequest(
+          new Request(makeRequest(), { signal: client.signal }) as never
+        );
+
+        await readStarted.promise;
+        if (cause === 'client') client.abort();
+        else keyDeadline.abort(new DOMException('Key read deadline', 'TimeoutError'));
+
+        const response = await responsePromise;
+        expect(response.status).toBe(status);
+        await expect(response.json()).resolves.toMatchObject({ error_type: errorType });
+
+        if (cause === 'client') key.reject(new Error('selected read rejected after disconnect'));
+        else key.resolve('key delivered after expiry');
+        await flushAfter();
+        expect(read.mock.calls).toEqual([['MISTRAL_API_KEY', true]]);
+        expect(timeout.mock.calls).toEqual([[BOUNCER_DECIDE_TIMEOUT_MS]]);
+        expect(mockedDecide).not.toHaveBeenCalled();
+        expect(mockedFetch).not.toHaveBeenCalled();
+        expect(mockedLogMicrodollarUsage).not.toHaveBeenCalled();
+      }
+    );
   });
 
   describe('bouncer wiring', () => {

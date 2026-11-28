@@ -21,8 +21,21 @@ function isClientReason(value: unknown): value is ClientReason {
   return typeof value === 'string' && Object.hasOwn(CLIENT_REASONS, value);
 }
 
+/** The only error released for a failed selected STS read. It never wraps the source error. */
+export class StsSecretReadError extends Error {
+  readonly reason: StsSecretReadFailureReason;
+
+  constructor(reason: StsSecretReadFailureReason) {
+    super('STS secret read failed');
+    this.name = 'StsSecretReadError';
+    this.reason = reason;
+  }
+}
+
 /** A deployment that cannot read from STS as configured: no STS environment, or a wrong issuer. */
 export class StsSecretReadConfigError extends Error {
+  readonly reason = 'config';
+
   constructor(message: string) {
     super(message);
     this.name = 'StsSecretReadConfigError';
@@ -37,15 +50,22 @@ export function markStsTransportLoadFailure(error: unknown): void {
 }
 
 /**
- * The emitted reason of a failed STS read. The client's reason is matched by value, without
- * importing the client, so the light reader keeps its no-transport import graph; anything that
- * is not one of those values is `transport`. Nothing of the error is copied out.
+ * Classifies a failed STS read before or after redaction. The client's reason is matched by value
+ * without importing the transport or copying diagnostics from its errors.
  */
 export function stsSecretReadFailureReason(error: unknown): StsSecretReadFailureReason {
   if (typeof error === 'object' && error !== null && loadFailures.has(error)) return 'load';
-  if (error instanceof StsSecretReadConfigError) return 'config';
-  if (error instanceof Error && 'reason' in error && isClientReason(error.reason)) {
-    return error.reason;
+  try {
+    if (error instanceof StsSecretReadConfigError) return 'config';
+    if (error instanceof Error && 'reason' in error) {
+      const reason = error.reason;
+      if (isClientReason(reason)) return reason;
+      if (error instanceof StsSecretReadError && (reason === 'config' || reason === 'load')) {
+        return reason;
+      }
+    }
+  } catch {
+    // An unreadable rejection still has to fail without exposing its diagnostics.
   }
   return 'transport';
 }
@@ -54,7 +74,7 @@ export function stsSecretReadFailureReason(error: unknown): StsSecretReadFailure
  * The one failure signal of selected STS reads in `apps/web` and `apps/ai-gateway`: a fixed event
  * and reason, reported once per reason per report window in a process, best effort: the window's
  * shared key store can forget a key early, which reports it again. It carries no error text,
- * secret name or value, so callers keep their own generic answers and never log the failure.
+ * secret name or value.
  */
 export function reportStsSecretReadFailure(reason: StsSecretReadFailureReason): void {
   if (!claimReportWindow(`sts-secret-read:${reason}`, Date.now())) return;

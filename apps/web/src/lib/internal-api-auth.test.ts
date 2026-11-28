@@ -92,10 +92,22 @@ describe('authorizeInternalApiRequest', () => {
 
   it('fails the request instead of accepting the environment value when STS denies', async () => {
     process.env.SECRETS_SOURCE = 'sts';
-    readSts.mockRejectedValue(new Error('STS denied the bundle request for this workload'));
-    await expect(
-      authorizeInternalApiRequest(request({ 'x-internal-api-key': 'env-only-secret' }), 'x')
-    ).rejects.toThrow('STS denied');
+    const failure = Object.assign(
+      new Error('STS denied the bundle request for this workload', {
+        cause: new Error('synthetic transport detail'),
+      }),
+      { reason: 'denied' as const }
+    );
+    readSts.mockRejectedValue(failure);
+    const read = authorizeInternalApiRequest(
+      request({ 'x-internal-api-key': 'env-only-secret' }),
+      'x'
+    );
+    await expect(read).rejects.toMatchObject({
+      message: 'STS secret read failed',
+      reason: 'denied',
+    });
+    await expect(read).rejects.not.toHaveProperty('cause');
     expect(observed).not.toHaveBeenCalled();
   });
 

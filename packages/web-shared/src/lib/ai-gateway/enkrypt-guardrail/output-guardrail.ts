@@ -329,13 +329,17 @@ export async function guardEnkryptOutput({
     if (key.kind === 'failed') throw new Error('key_read_failed');
     const coverage = wholeResponseCoverage(text);
     if (key.kind === 'aborted' && text.length > 0) {
-      const error = signal.aborted ? 'client_aborted' : 'timeout';
+      const error = signal.aborted ? 'client_aborted' : 'key_read_timeout';
       const fields = coverageReport(config, coverage);
       const logOnly = fields.scan === 'log_only';
       const outcome: EnkryptOutputScanReport = {
         ...fields,
         part: 'response',
-        decision: signal.aborted ? 'client_aborted' : logOnly ? 'error_logged' : 'error_fail_open',
+        decision: signal.aborted
+          ? 'client_aborted'
+          : logOnly
+            ? 'error_logged'
+            : 'error_fail_closed',
         error,
         scanned_characters: 0,
         detectors_fired: [],
@@ -348,11 +352,7 @@ export async function guardEnkryptOutput({
         console.debug('[enkrypt-guardrail] decision', { ...logFields, ...outcome });
       else warnExceptInTest('[enkrypt-guardrail] decision', { ...logFields, ...outcome });
       return {
-        verdict: logOnly
-          ? { action: 'allow' }
-          : signal.aborted
-            ? { action: 'unavailable', reason: 'failed' }
-            : { action: 'fail_open' },
+        verdict: logOnly ? { action: 'allow' } : { action: 'unavailable', reason: 'failed' },
         usageRecords: [],
       };
     }

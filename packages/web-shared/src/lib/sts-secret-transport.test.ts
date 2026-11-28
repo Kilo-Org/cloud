@@ -1,9 +1,12 @@
-import { SecretUnavailableError, type Secrets } from '@kilocode/secrets-client';
+import { inspect } from 'node:util';
+import type { Secrets } from '@kilocode/secrets-client';
 import { STS_ISSUERS, type BundleResult } from '@kilocode/sts-contracts';
 import { getCache } from '@vercel/functions';
 import { vercelIdentity } from '@kilocode/service-token-client/vercel';
+import { resetReportWindowsForTest } from '@kilocode/web-shared/lib/ai-gateway/report-window';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import { readOptionalServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { StsSecretReadError } from '@kilocode/web-shared/lib/sts-secret-read-failure';
 import { installSelectedSecretRead, serverSecretsFromSts } from './sts-secret-reader';
 import { createStsSecretReader, stsEnvironmentOfDeployment } from './sts-secret-transport';
 
@@ -240,9 +243,7 @@ describe('installSelectedSecretRead', () => {
 
   it('refuses a staging deployment whose STS_URL is production without any request', async () => {
     setRuntime({ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging', SECRETS_SOURCE: 'sts' });
-    await expect(readInternalApiSecret()).rejects.toThrow(
-      'STS_URL is not the STS issuer of this deployment environment'
-    );
+    await expect(readInternalApiSecret()).rejects.toMatchObject({ reason: 'config' });
     expect(vercelIdentity).not.toHaveBeenCalled();
     expect(mockFetch).not.toHaveBeenCalled();
   });
@@ -272,10 +273,39 @@ describe('installSelectedSecretRead', () => {
       });
       answer(result, status);
       const read = readInternalApiSecret();
-      await expect(read).rejects.toBeInstanceOf(SecretUnavailableError);
+      await expect(read).rejects.toBeInstanceOf(StsSecretReadError);
       await expect(read).rejects.toMatchObject({ reason });
     }
   );
+
+  it('does not expose malformed bundle contents in a selected rejection or log', async () => {
+    const sentinel = 'synthetic-sts-value';
+    const response = new Response(sentinel, { status: 200 });
+    await expect(response.clone().json()).rejects.toThrow(sentinel);
+    mockFetch.mockResolvedValueOnce(response);
+    setRuntime({
+      VERCEL_ENV: 'production',
+      VERCEL_TARGET_ENV: 'production',
+      SECRETS_SOURCE: 'sts',
+    });
+    resetReportWindowsForTest();
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const failure: unknown = await readInternalApiSecret().catch((error: unknown) => error);
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      expect(failure).toBeInstanceOf(StsSecretReadError);
+      expect(failure).toMatchObject({ message: 'STS secret read failed', reason: 'unavailable' });
+      expect(failure).not.toHaveProperty('cause');
+      const diagnostic = inspect(failure);
+      expect(diagnostic).not.toContain(sentinel);
+      expect(diagnostic).not.toContain('INTERNAL_API_SECRET');
+      expect(warn.mock.calls).toEqual([
+        [JSON.stringify({ event: 'sts_secret_read_failed', reason: 'unavailable' })],
+      ]);
+    } finally {
+      warn.mockRestore();
+    }
+  });
 
   it('answers an optional read of a granted name the manager lacks with an empty value', async () => {
     setRuntime({

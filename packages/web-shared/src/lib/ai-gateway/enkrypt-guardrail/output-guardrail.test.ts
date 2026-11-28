@@ -848,7 +848,7 @@ describe('guardEnkryptOutput', () => {
       expect(release).toHaveBeenCalledTimes(1);
     });
 
-    it('releases the response unscanned when the scan times out', async () => {
+    it('releases the response unscanned when a dispatched Enkrypt scan times out', async () => {
       const fetchSpy = mockEnkrypt(
         (_request, init) =>
           new Promise<Response>((_resolve, reject) => {
@@ -856,12 +856,14 @@ describe('guardEnkryptOutput', () => {
           })
       );
       const body = UPSTREAM_BODIES.responses.json;
+      const captureReport = reportCapture();
 
       const { client, release, onReject } = await guard(
         upstreamResponse(body, 'json'),
         outputScan(blockingPii, 'responses'),
         'responses',
-        false
+        false,
+        captureReport
       );
 
       expect(fetchSpy).toHaveBeenCalledTimes(1);
@@ -869,11 +871,17 @@ describe('guardEnkryptOutput', () => {
       expect(release).toHaveBeenCalledTimes(1);
       expect(client.status).toBe(200);
       expect(await client.text()).toBe(body);
+      expect(await capturedReport(captureReport)).toMatchObject({
+        verdict: 'fail_open',
+        unavailable_reason: null,
+        scans: [{ decision: 'error_fail_open', error: 'timeout', attempts: 1 }],
+      });
     });
 
-    it.each(['deadline', 'client'] as const)(
-      'settles a stalled key read on %s abort without a send or unhandled late rejection',
+    it.each(['deadline', 'client', 'log-only deadline'] as const)(
+      'settles a required key read interrupted by %s without a send or unhandled late rejection',
       async stop => {
+        const logOnly = stop === 'log-only deadline';
         const deadline = new AbortController();
         const clientSignal = new AbortController();
         jest.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
@@ -888,7 +896,7 @@ describe('guardEnkryptOutput', () => {
         const body = UPSTREAM_BODIES.chat_completions.json;
         const guarded = guard(
           upstreamResponse(body, 'json'),
-          outputScan(blockingPii),
+          outputScan(logOnly ? logOnlyPii : blockingPii),
           'chat_completions',
           false,
           captureReport,
@@ -898,20 +906,26 @@ describe('guardEnkryptOutput', () => {
         (stop === 'client' ? clientSignal : deadline).abort();
 
         const { client, release, onReject } = await guarded;
-        if (stop === 'client') {
+        if (logOnly) {
+          expect(onReject).not.toHaveBeenCalled();
+          expect(await client.text()).toBe(body);
+        } else {
           expect(release).not.toHaveBeenCalled();
           expect(rejection(onReject).verdict).toEqual({ action: 'unavailable', reason: 'failed' });
           expect(client.status).toBe(503);
-        } else {
-          expect(onReject).not.toHaveBeenCalled();
-          expect(await client.text()).toBe(body);
         }
         expect(await capturedReport(captureReport)).toMatchObject({
-          verdict: stop === 'client' ? 'unavailable' : 'fail_open',
+          verdict: logOnly ? 'skip' : 'unavailable',
+          unavailable_reason: logOnly ? null : 'failed',
           scans: [
             {
-              decision: stop === 'client' ? 'client_aborted' : 'error_fail_open',
-              error: stop === 'client' ? 'client_aborted' : 'timeout',
+              decision:
+                stop === 'client'
+                  ? 'client_aborted'
+                  : logOnly
+                    ? 'error_logged'
+                    : 'error_fail_closed',
+              error: stop === 'client' ? 'client_aborted' : 'key_read_timeout',
               attempts: 0,
               scanned_characters: 0,
             },

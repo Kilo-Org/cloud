@@ -13,7 +13,12 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/report-window';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import { readOptionalServerSecret, readServerSecret } from '@kilocode/web-shared/lib/server-secret';
-import { StsSecretReadConfigError } from '@kilocode/web-shared/lib/sts-secret-read-failure';
+import {
+  StsSecretReadConfigError,
+  StsSecretReadError,
+  stsSecretReadFailureReason,
+  type StsSecretReadFailureReason,
+} from '@kilocode/web-shared/lib/sts-secret-read-failure';
 import {
   createSelectedSecretRead,
   installSelectedSecretRead,
@@ -110,9 +115,8 @@ it('loads the STS transport only on the first STS read, and once', async () => {
 it('fails an STS read without the environment value when the transport read rejects', async () => {
   installSelectedSecretRead('web');
   process.env.SECRETS_SOURCE = 'sts';
-  const error = new Error('STS denied the bundle request for this workload');
-  mockReadSts.mockRejectedValue(error);
-  await expect(readInternalApiSecret()).rejects.toBe(error);
+  mockReadSts.mockRejectedValue(clientError('denied'));
+  await expect(readInternalApiSecret()).rejects.toMatchObject({ reason: 'denied' });
 });
 
 describe('createSelectedSecretRead', () => {
@@ -134,6 +138,15 @@ describe('createSelectedSecretRead', () => {
     expect(mockReadSts).not.toHaveBeenCalled();
   });
 
+  it('preserves environment exceptions without consulting STS', async () => {
+    const failure = new Error('environment failure');
+    env.mockImplementationOnce(() => {
+      throw failure;
+    });
+    await expect(selected('env')('INTERNAL_API_SECRET', false)).rejects.toBe(failure);
+    expect(mockReadSts).not.toHaveBeenCalled();
+  });
+
   it('reads the requested name from STS only, on sts', async () => {
     await expect(selected('sts')('INTERNAL_API_SECRET', false)).resolves.toBe(DELIVERED);
     expect(mockReadSts.mock.calls).toEqual([['INTERNAL_API_SECRET']]);
@@ -150,7 +163,7 @@ describe('createSelectedSecretRead', () => {
 
       for (const blank of ['', '   ']) {
         mockReadSts.mockResolvedValueOnce(blank);
-        await expect(selected('sts')(name, false)).rejects.toBeInstanceOf(StsSecretReadConfigError);
+        await expect(selected('sts')(name, false)).rejects.toMatchObject({ reason: 'config' });
       }
       expect(env).not.toHaveBeenCalled();
       await expect(selected('sts')(name, false)).resolves.toBe(DELIVERED);
@@ -159,9 +172,9 @@ describe('createSelectedSecretRead', () => {
 
   it('refuses a name outside the project list on sts, before any STS request', async () => {
     // CRON_SECRET is a web secret; the AI gateway never reads it.
-    await expect(selected('sts', 'ai-gateway')('CRON_SECRET', true)).rejects.toBeInstanceOf(
-      StsSecretReadConfigError
-    );
+    await expect(selected('sts', 'ai-gateway')('CRON_SECRET', true)).rejects.toMatchObject({
+      reason: 'config',
+    });
     expect(mockReadSts).not.toHaveBeenCalled();
     expect(env).not.toHaveBeenCalled();
   });
@@ -175,16 +188,19 @@ describe('createSelectedSecretRead', () => {
   it('answers an STS missing with an empty value to an optional read only', async () => {
     mockReadSts.mockRejectedValue(clientError('missing'));
     await expect(selected('sts')('NEVERBOUNCE_API_KEY', true)).resolves.toBe('');
-    await expect(selected('sts')('NEVERBOUNCE_API_KEY', false)).rejects.toThrow();
+    await expect(selected('sts')('NEVERBOUNCE_API_KEY', false)).rejects.toMatchObject({
+      reason: 'missing',
+    });
     expect(env).not.toHaveBeenCalled();
   });
 
   it.each(['not_granted', 'denied', 'unavailable'])(
     'rejects an optional read when STS answers %s',
     async reason => {
-      const error = clientError(reason);
-      mockReadSts.mockRejectedValue(error);
-      await expect(selected('sts')('NEVERBOUNCE_API_KEY', true)).rejects.toBe(error);
+      mockReadSts.mockRejectedValue(clientError(reason));
+      await expect(selected('sts')('NEVERBOUNCE_API_KEY', true)).rejects.toMatchObject({
+        reason,
+      });
       expect(env).not.toHaveBeenCalled();
     }
   );
@@ -203,7 +219,9 @@ describe('readServerSecret and readOptionalServerSecret', () => {
     process.env.SECRETS_SOURCE = 'sts';
     mockReadSts.mockRejectedValue(clientError('missing'));
     await expect(readOptionalServerSecret('NEVERBOUNCE_API_KEY')).resolves.toBe('');
-    await expect(readServerSecret('NEVERBOUNCE_API_KEY')).rejects.toThrow();
+    await expect(readServerSecret('NEVERBOUNCE_API_KEY')).rejects.toMatchObject({
+      reason: 'missing',
+    });
   });
 });
 
@@ -247,7 +265,7 @@ describe('lazyStsSecretReader', () => {
 });
 
 describe('the STS read failure signal', () => {
-  // Error text, cause, name and the secret's name and values must never reach the signal.
+  // Neither the rejection nor the signal should expose the source error or secret details.
   const DETAIL = 'sentinel-error-detail';
   let warn: jest.SpyInstance;
   let now: jest.SpyInstance;
@@ -260,6 +278,17 @@ describe('the STS read failure signal', () => {
     for (const forbidden of FORBIDDEN) {
       expect(emitted).not.toContain(forbidden);
     }
+  }
+
+  async function expectRedacted(
+    read: Promise<string>,
+    reason: StsSecretReadFailureReason
+  ): Promise<void> {
+    const failure: unknown = await read.catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(StsSecretReadError);
+    expect(failure).toMatchObject({ message: 'STS secret read failed', reason });
+    expect(failure).not.toHaveProperty('cause');
+    expect(stsSecretReadFailureReason(failure)).toBe(reason);
   }
 
   beforeEach(() => {
@@ -285,13 +314,12 @@ describe('the STS read failure signal', () => {
     }
   );
 
-  it.each(['missing', 'not_granted', 'denied', 'unavailable'])(
-    'emits the client reason %s once and rethrows the same error',
+  it.each(['missing', 'not_granted', 'denied', 'unavailable'] as const)(
+    'preserves client reason %s in the rejection and signal',
     async reason => {
       process.env.SECRETS_SOURCE = 'sts';
-      const error = clientError(reason, DETAIL);
-      mockReadSts.mockRejectedValue(error);
-      await expect(readInternalApiSecret()).rejects.toBe(error);
+      mockReadSts.mockRejectedValue(clientError(reason, DETAIL));
+      await expectRedacted(readInternalApiSecret(), reason);
       expect(warn.mock.calls).toEqual([signal(reason)]);
       expectNoDetail();
     }
@@ -306,9 +334,8 @@ describe('the STS read failure signal', () => {
 
   it('emits config for a deployment, selector or project mismatch', async () => {
     process.env.SECRETS_SOURCE = 'sts';
-    const error = new StsSecretReadConfigError(DETAIL);
-    mockReadSts.mockRejectedValue(error);
-    await expect(readInternalApiSecret()).rejects.toBe(error);
+    mockReadSts.mockRejectedValue(new StsSecretReadConfigError(DETAIL));
+    await expectRedacted(readInternalApiSecret(), 'config');
 
     resetReportWindowsForTest();
     process.env.SECRETS_SOURCE = 'secrets-store';
@@ -318,19 +345,42 @@ describe('the STS read failure signal', () => {
     globalThis.__kilocodeServerSecretRead = undefined;
     installSelectedSecretRead('ai-gateway');
     process.env.SECRETS_SOURCE = 'sts';
-    await expect(readServerSecret('CRON_SECRET')).rejects.toBeInstanceOf(StsSecretReadConfigError);
+    await expectRedacted(readServerSecret('CRON_SECRET'), 'config');
     expect(warn.mock.calls).toEqual([signal('config'), signal('config'), signal('config')]);
+    expectNoDetail();
+  });
+
+  it('does not expose an exception while reading the source selector', async () => {
+    const read = createSelectedSecretRead({
+      project: 'web',
+      source: () => {
+        throw new Error(DETAIL);
+      },
+      env: () => ENV_VALUE,
+      readSts: mockReadSts,
+    });
+    await expectRedacted(read('INTERNAL_API_SECRET', false), 'config');
+    expect(mockReadSts).not.toHaveBeenCalled();
+    expect(warn.mock.calls).toEqual([signal('config')]);
     expectNoDetail();
   });
 
   it.each([
     ['an error without a client reason', new TypeError(DETAIL)],
     ['an error whose reason is not allowlisted', clientError(DETAIL, DETAIL)],
+    [
+      'an error whose reason throws',
+      Object.defineProperty(new Error(DETAIL), 'reason', {
+        get() {
+          throw new Error(DETAIL);
+        },
+      }),
+    ],
     ['a thrown non-error', DETAIL],
   ])('emits transport for %s', async (_case, error) => {
     process.env.SECRETS_SOURCE = 'sts';
     mockReadSts.mockRejectedValue(error);
-    await expect(readInternalApiSecret()).rejects.toBe(error);
+    await expectRedacted(readInternalApiSecret(), 'transport');
     expect(warn.mock.calls).toEqual([signal('transport')]);
     expectNoDetail();
   });
@@ -343,7 +393,7 @@ describe('the STS read failure signal', () => {
       env: () => ENV_VALUE,
       readSts: lazyStsSecretReader(() => Promise.reject(failure), 1_000),
     });
-    await expect(read('INTERNAL_API_SECRET', false)).rejects.toBe(failure);
+    await expectRedacted(read('INTERNAL_API_SECRET', false), 'load');
     expect(warn.mock.calls).toEqual([signal('load')]);
     expectNoDetail();
   });

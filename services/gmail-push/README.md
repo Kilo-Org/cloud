@@ -123,6 +123,7 @@ Deploys to: `cloudflare-gmail-push`
 | Variable | Description |
 |---|---|
 | `OIDC_AUDIENCE_BASE` | Base URL for per-user OIDC audience claim validation |
+| `SECRETS_COMPARE_ENABLED` | `true` turns on the background check that the STS bundle and the Secrets Store hold the same `INTERNAL_API_SECRET` (`src/secrets-compare.ts`); it logs fixed fields only and never changes a response or queue message |
 
 ## Service Bindings
 

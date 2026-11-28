@@ -17,6 +17,7 @@ export type AppEnv = Env & {
   // (packages/secrets-client `BundleBinding`). Absent until the binding deploys.
   STS?: BundleBinding;
   SECRETS_SOURCE?: string;
+  SECRETS_COMPARE_ENABLED?: string;
 };
 
 export type HonoContext = {

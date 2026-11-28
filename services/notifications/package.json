@@ -30,6 +30,7 @@
     "@kilocode/secrets-client": "workspace:*",
     "@kilocode/service-token-client": "workspace:*",
     "@kilocode/worker-utils": "workspace:*",
+    "@kilocode/worker-uts-auth": "workspace:*",
     "drizzle-orm": "catalog:",
     "expo-server-sdk": "6.1.0",
     "hono": "catalog:",

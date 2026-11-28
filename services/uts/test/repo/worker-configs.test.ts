@@ -312,6 +312,26 @@ describe('the UTS configs themselves', () => {
   ];
   const mintWith = (edit: (raw: Record<string, unknown>) => Record<string, unknown>) =>
     configWith(MINT_CONFIG, edit);
+  /**
+   * Synthetic production client ids: the client id rules are tested on these, so the real config
+   * passes with its client ids and without them, the rollback state.
+   */
+  const CLIENT_IDS = {
+    SIGNIN_DISCORD_CLIENT_ID: 'discord-client',
+    SIGNIN_GITHUB_CLIENT_ID: 'github-client',
+    SIGNIN_GOOGLE_CLIENT_ID: 'google-client',
+    SIGNIN_GITLAB_CLIENT_ID: 'gitlab-client',
+    SIGNIN_LINKEDIN_CLIENT_ID: 'linkedin-client',
+  };
+  const withoutClientIds = (vars: unknown) =>
+    Object.fromEntries(
+      Object.entries(z.record(z.string(), z.unknown()).parse(vars)).filter(
+        ([name]) => !name.endsWith('_CLIENT_ID')
+      )
+    );
+  /** The repository's configs with `vars` over production's vars, minus its real client ids. */
+  const productionWith = (vars: Record<string, unknown>) =>
+    mintWith(raw => ({ ...raw, vars: { ...withoutClientIds(raw.vars), ...vars } }));
 
   it('fail traces enabled in any block', () => {
     const problems = utsConfigProblems(
@@ -438,6 +458,25 @@ describe('the UTS configs themselves', () => {
     expect(staging).toEqual([
       `${MINT_CONFIG} (env.staging): sets SECRETS_SOURCE; runtime secrets come only from STS`,
     ]);
+  });
+
+  describe('production sign-in client ids', () => {
+    it('keep a production Discord client id, when set, on the production registration', () => {
+      // Unset is the rollback state; a set id must not be the staging registration's.
+      const vars = z.record(z.string(), z.unknown()).parse(configAt(MINT_CONFIG).config.vars);
+      expect([undefined, '1576007028156006440']).toContain(vars.SIGNIN_DISCORD_CLIENT_ID);
+    });
+
+    it('accept production client ids, since STS, which holds their client secrets, is the only source', () => {
+      expect(utsConfigProblems(productionWith(CLIENT_IDS))).toEqual([]);
+      expect(
+        utsConfigProblems(productionWith({ ...CLIENT_IDS, SIGNIN_WORKOS_CLIENT_ID: 'client' }))
+      ).toEqual([]);
+    });
+
+    it('accept production without client ids, the rollback state', () => {
+      expect(utsConfigProblems(productionWith({}))).toEqual([]);
+    });
   });
 
   it('fail the development entry in any config but the development config', () => {

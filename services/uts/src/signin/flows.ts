@@ -167,7 +167,16 @@ export function clearedFlowCookie(name: string): string {
 
 /** The binder the request carries for this flow, or null. A repeated cookie is refused. */
 export function flowBinder(request: Request, name: string): string | null {
-  const values = (request.headers.get('Cookie') ?? '')
+  return cookieHeaderBinder(request.headers.get('Cookie') ?? '', name);
+}
+
+/**
+ * The binder a `Cookie` request header carries for the flow cookie `name`, or null. The callback
+ * reads its request through this; `scripts/provider-start.ts` reads the header a browser would
+ * send back from the start's `Set-Cookie` through it too.
+ */
+export function cookieHeaderBinder(header: string, name: string): string | null {
+  const values = header
     .split(';')
     .map(part => part.trim())
     .filter(part => part.startsWith(`${name}=`))

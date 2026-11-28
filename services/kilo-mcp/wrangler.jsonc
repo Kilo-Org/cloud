@@ -91,6 +91,7 @@
   "env": {
     "dev": {
       "name": "kilo-mcp-dev",
+      "logpush": true,
       // Fence: named envs inherit top-level routes; never publish dev to the
       // production custom domain, workers.dev, or a preview URL.
       "routes": [],

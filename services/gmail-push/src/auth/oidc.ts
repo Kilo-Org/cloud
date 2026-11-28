@@ -46,7 +46,7 @@ export async function validateOidcToken(
       return { valid: false, error: 'Email not verified' };
     }
     if (email !== allowedEmail) {
-      return { valid: false, error: `Unexpected email: ${email}` };
+      return { valid: false, error: 'Unexpected email' };
     }
 
     return { valid: true, email };

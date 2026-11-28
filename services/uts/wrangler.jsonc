@@ -46,6 +46,14 @@
     // belongs to the later rotation phase, after STS delivers UTS_HYPERDRIVE_SWITCH_TOKEN, the login
     // seeds sit in /db-switch/uts and the origins are pinned (README, "Login rotation").
     "LOGIN_ROTATION": "off",
+    // GitHub, Google, GitLab, Discord and LinkedIn sign-in. Their SIGNIN_<PROVIDER>_CLIENT_SECRET
+    // values sit in production's /workloads/uts bundle, the only source of runtime secrets; a
+    // rollback removes a provider's client id (README, "Production sign-in providers").
+    "SIGNIN_GITHUB_CLIENT_ID": "Ov23lie6u5czgxYlcfcO",
+    "SIGNIN_GOOGLE_CLIENT_ID": "1000529458754-3qjv67tvqek9r5q1u8ico35mng699t96.apps.googleusercontent.com",
+    "SIGNIN_GITLAB_CLIENT_ID": "1d7b8acf64d4298f8438f0d7019e91c17c205832c19151f73460fc224e1d3f56",
+    "SIGNIN_DISCORD_CLIENT_ID": "1576007028156006440",
+    "SIGNIN_LINKEDIN_CLIENT_ID": "78ip501sirfk5q",
     // Email sign-in and the notice email stay off until UTS_MAILGUN_DOMAIN, UTS_MAIL_FROM and
     // UTS_TURNSTILE_SITE_KEY are added here, after the secrets SIGNIN_EMAIL_HASH_KEY,
     // UTS_MAILGUN_SENDING_KEY and UTS_TURNSTILE_SECRET_KEY are set in the environment's
@@ -103,6 +111,7 @@
   "env": {
     "staging": {
       "name": "uts-staging",
+      "logpush": true,
       "workers_dev": false,
       "placement": { "region": "aws:eu-central-1" },
       "routes": [
@@ -124,7 +133,7 @@
         "LOGIN_ROTATION": "off",
         // GitHub, Google, GitLab, Discord and LinkedIn sign-in. Each client id is the switch: its
         // SIGNIN_<PROVIDER>_CLIENT_SECRET is set first, in the staging /workloads/uts bundle
-        // (README, "Configuration"). Production offers none of them yet.
+        // (README, "Configuration"). Production offers all five too, with its own registrations.
         "SIGNIN_GITHUB_CLIENT_ID": "Ov23liHukmJusfuEp36F",
         "SIGNIN_GOOGLE_CLIENT_ID": "798264175281-uqim60mc4mnbbecouob37hacetigcaoe.apps.googleusercontent.com",
         "SIGNIN_GITLAB_CLIENT_ID": "60f8aae12a39406cbd5501701e5cf61caef6e9888d9ad71394d1c6c40717694a",

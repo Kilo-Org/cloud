@@ -1158,6 +1158,31 @@ GitHub-style, WorkOS-style): sign-in
 -> code -> token for each, Apple's `form_post`, the email lock, the linking refusals, and a check
 that no audit row names a token, a code or an address.
 
+`scripts/provider-signin-proof.ts` checks a deployed issuer without credentials: its
+`/signin/passkeys` page offers exactly the expected providers; each expected provider's
+`/signin/oauth/<provider>/start` answers 303 to the provider's authorization endpoint of
+`src/signin/providers/specs.ts` with the expected `client_id`, the issuer's callback as
+`redirect_uri`, the provider's scope, a `state`, PKCE S256 where the provider offers it, a `nonce`
+for OpenID Connect, and the flow's binder cookie for that state (`Secure`, `HttpOnly`,
+`SameSite=None`, `Path=/`, no `Domain`, a positive `Max-Age` if any, attributes read as browsers
+read them); and every other provider's start answers 404, because the page also hides a provider
+whose start answers 500 (server error) or 503 (temporarily unavailable). It prints public values
+and statuses only and exits 1 on any failure (a network error, 429 or 5xx is marked retryable):
+
+```sh
+UTS_PROOF_ISSUER=https://uts-staging.kiloapps.io \
+UTS_PROOF_PROVIDERS=github=Ov23liHukmJusfuEp36F,google=798264175281-uqim60mc4mnbbecouob37hacetigcaoe.apps.googleusercontent.com,gitlab=60f8aae12a39406cbd5501701e5cf61caef6e9888d9ad71394d1c6c40717694a,discord=1575877341895196733,linkedin=78mnagua76hqnx \
+pnpm exec tsx scripts/provider-signin-proof.ts
+```
+
+`UTS_PROOF_PROVIDERS` lists every provider the issuer must offer, with the client id from that
+environment's block in `wrangler.jsonc` (above: the five of the staging block); leave it empty for
+an issuer that offers none. Each start of an expected provider stores one flow row, which expires
+unused after 10 minutes, and takes one anonymous sign-in write slot; a start that answers 404 stores
+nothing. The proof never completes a sign-in, so it shows only what UTS sends, the authorization URL
+it builds from the client id, not what the provider accepts; the completed sign-ins per provider
+after the deploy ("Production sign-in providers") prove the provider side.
+
 ## Security notices
 
 Design 5.13 and 8.4; migration `0010_notices.sql`, code in `src/notices/`.
@@ -1412,7 +1437,8 @@ feed object answers, terminal deletion, the user-created event and the audit row
 - `pnpm test:repo`: the repository config check and the scope registry check (`test/repo`), with
   no database.
 - `pnpm test:script`: the sign-in pages' browser script (`test/script`), run against the rendered
-  pages in a fresh `node:vm` context with stand-ins for the DOM, `fetch` and WebAuthn.
+  pages in a fresh `node:vm` context with stand-ins for the DOM, `fetch` and WebAuthn, and the
+  checks of the provider sign-in proof on synthetic answers.
 - `pnpm test` runs all three; none needs Postgres. `pnpm test:postgres` runs the identity store
   tests (`test/db`, see "Local database and tests"), the OAuth grant functions, the DPoP `jti`
   check and the account functions (gates, PATs, bot keys, member removal) included.
@@ -1575,6 +1601,8 @@ keeps refusing until it is replaced. After fixing a denial (`uts.secrets.unavail
 `SECRETS_SOURCE` switch set to `sts`; the legacy Worker secrets serve again only after a further
 deploy with `SECRETS_SOURCE` `worker`, and only after every value changed in the bundle since the
 flip (a rotated provider secret) has reached its Worker secret, or that deploy serves the old one.
+In production that deploy also removes the five sign-in client ids first, since their client
+secrets have no Worker secret (Production sign-in providers).
 
 ### Provisioning per environment
 
@@ -1586,9 +1614,122 @@ flip (a rotated provider secret) has reached its Worker secret, or that deploy s
 | `WEBAUTHN_RP_ID` | var | The relying-party id: the app host whose passkeys users hold in production (`app.kilo.ai`); the issuer host in staging (`uts-staging.kiloapps.io`), which keeps its own passkeys |
 | `WEBAUTHN_ORIGINS` | var | The issuer origin; in production the app host must list it in `/.well-known/webauthn` (WebAuthn related origins, design 5.14) before its passkeys work here |
 | `DEVICE_USER_CODE_KEY` | runtime secret | 32 random bytes in base64url, the HMAC key of RFC 8628 user codes; unset or malformed, the device grant is not served and every other route works (a malformed value logs `uts.signin.misconfigured` with the name on each device page request). Generate it once and put it in the environment's `/workloads/uts` folder |
-| `SIGNIN_GITHUB_CLIENT_ID`, `SIGNIN_GOOGLE_CLIENT_ID`, `SIGNIN_GITLAB_CLIENT_ID`, `SIGNIN_DISCORD_CLIENT_ID`, `SIGNIN_LINKEDIN_CLIENT_ID` | var | The OAuth client ids of the GitHub, Google, GitLab, Discord and LinkedIn sign-in registrations; staging sets all five, production sets none, so production offers none of these providers (Sign-in providers, "Configuration") |
+| `SIGNIN_GITHUB_CLIENT_ID`, `SIGNIN_GOOGLE_CLIENT_ID`, `SIGNIN_GITLAB_CLIENT_ID`, `SIGNIN_DISCORD_CLIENT_ID`, `SIGNIN_LINKEDIN_CLIENT_ID` | var | The OAuth client ids of the GitHub, Google, GitLab, Discord and LinkedIn sign-in registrations of the environment. Both environments set all five (Production sign-in providers) |
 | `SIGNIN_GITHUB_CLIENT_SECRET`, `SIGNIN_GOOGLE_CLIENT_SECRET`, `SIGNIN_GITLAB_CLIENT_SECRET`, `SIGNIN_DISCORD_CLIENT_SECRET`, `SIGNIN_LINKEDIN_CLIENT_SECRET` | runtime secret | The client secrets of those registrations, set only where the matching client id is set: in the environment's `/workloads/uts` folder in the secrets manager, before the deploy that adds the client id |
 | `STS` | service binding | `sts` (`sts-staging` in staging), entrypoint `SecretsBroker`, props `{ "caller": "uts" }` |
+
+### Production sign-in providers (runbook)
+
+Production offers GitHub, Google, GitLab, Discord and LinkedIn sign-in through the five client id
+vars in the top level of `wrangler.jsonc`. Their client secrets exist only in production's
+`/workloads/uts` folder, never as Worker secrets; STS is the only source of runtime secrets
+(Runtime secrets), so a client id needs no other switch.
+
+The changes land in this order, each only after the one before it passed:
+
+1. #13133 sets production `SECRETS_SOURCE` to `sts`; it deploys and passes its check (step 2).
+2. #13070 adds the GitHub, Google, GitLab and LinkedIn client ids; it deploys and passes its
+   proof (step 5).
+3. The readiness gate for the new Discord secret passes (step 3).
+4. The Discord client id change merges and deploys (step 4).
+5. A real Discord sign-in against production succeeds (end of step 5).
+
+In this order:
+
+1. **Prerequisites merged and deployed:** the `uts` STS policy (`services/sts/policy/uts.yaml`,
+   which grants `SIGNIN_GITHUB_CLIENT_SECRET`, `SIGNIN_GOOGLE_CLIENT_SECRET`,
+   `SIGNIN_GITLAB_CLIENT_SECRET`, `SIGNIN_DISCORD_CLIENT_SECRET` and `SIGNIN_LINKEDIN_CLIENT_SECRET`
+   in production) and the STS secrets reader (`src/secrets.ts`).
+2. **Production flipped to `sts`** in its own change, with a parity check, a deploy and a one-hour
+   watch; STS has since become the only source (Runtime secrets). Parity compared only the names
+   that had a Worker secret, so the five sign-in client secrets were not part of it. The watch
+   required production's `uts.secrets.read` lines with `source` `sts` to name none of the five
+   client secrets under `absent` or `empty`, so the bundle held a value for each before any client
+   id needed it.
+3. **Readiness gate: the new Discord secret served** before the Discord client id merges.
+   Production's `SIGNIN_DISCORD_CLIENT_SECRET` is version 3 in `/workloads/uts`, written at
+   2026-11-28T13:32:16Z; an earlier version is the legacy registration's secret, which Discord
+   refuses for the new client id. Run all three checks at gate time, against production:
+   - **Version 3 is still the latest:** the secrets manager's metadata for
+     `SIGNIN_DISCORD_CLIENT_SECRET` in production's `/workloads/uts` shows version 3 as the
+     current version. Read the metadata only, never the value.
+   - **The most recent delivery names it:** the most recent STS `ai.kilo.sts.bundle.delivered`
+     audit row with `attributes.environment` `production` and `attributes.workload` `uts`, not
+     just any row after the write, has `attributes.stale` false and
+     `SIGNIN_DISCORD_CLIENT_SECRET:3` in `attributes.secrets`. STS records each delivered secret
+     as `<name>:<manager version>` (`services/sts/src/audit/events.ts`, `bundleDeliveredEvent`),
+     so the row names the version UTS received. A later delivery that names another version of
+     `SIGNIN_DISCORD_CLIENT_SECRET`, or does not name it, voids the gate: fix the folder and run
+     all three checks again.
+   - **UTS holds a bundle read after the write:** a `uts.secrets.read` line from production with
+     `source` `sts` and `stale` false, logged after a delivery row that qualifies as above
+     (production, `uts`, `stale` false, `SIGNIN_DISCORD_CLIENT_SECRET:3`), with `fetched_at`
+     later than the write, which names `SIGNIN_DISCORD_CLIENT_SECRET` under neither `absent` nor
+     `empty`. That delivery need not be the most recent one: STS audits a delivery that its bundle
+     object commits after the call's deadline although UTS never received it
+     (`services/sts/src/broker.ts`, `serveBundle`), so no line may ever follow the most recent row.
+     `fetched_at` is when STS last read the manager folders the bundle comes from
+     (`services/sts/src/dos/RefresherDO.ts`), and each isolate logs a line for each new bundle
+     (`src/secrets.ts`). A line with `stale` true or an earlier `fetched_at` is a held copy, and a
+     line logged before every qualifying delivery may predate version 3; neither proves anything.
+
+   The `uts.secrets.read` line carries no `etag`, so it cannot be matched to a delivery row by
+   bundle: the bundle ETag is an HMAC over the secret values (`services/sts/src/bundle/etag.ts`),
+   and logging it would put a fingerprint of the values in the Worker logs. The three checks tie
+   them by time instead: the bundle UTS holds was read from the folder after the write, and no
+   version later than 3 exists, so it holds version 3. STS reads the folder every 4 minutes, and
+   sooner after a `secrets.modified` webhook, and UTS revalidates its bundle after 4 minutes, so
+   the delivery and the line appear within minutes of the write while STS reaches the manager. The
+   gate does not prove that Discord accepts the secret; the real Discord sign-in in step 5 is the
+   final proof.
+4. **The client id change merged** after the flip was on the base branch; the deploy workflow
+   deploys it on merge.
+5. **Prove it** against production with the client ids from `wrangler.jsonc`. After #13070
+   deploys, production offers four providers, so that proof leaves Discord out:
+
+   ```sh
+   UTS_PROOF_ISSUER=https://uts.kiloapps.io \
+   UTS_PROOF_PROVIDERS=github=Ov23lie6u5czgxYlcfcO,google=1000529458754-3qjv67tvqek9r5q1u8ico35mng699t96.apps.googleusercontent.com,gitlab=1d7b8acf64d4298f8438f0d7019e91c17c205832c19151f73460fc224e1d3f56,linkedin=78ip501sirfk5q \
+   pnpm exec tsx scripts/provider-signin-proof.ts
+   ```
+
+   After the Discord client id change deploys, run it again with all five providers:
+
+   ```sh
+   UTS_PROOF_ISSUER=https://uts.kiloapps.io \
+   UTS_PROOF_PROVIDERS=github=Ov23lie6u5czgxYlcfcO,google=1000529458754-3qjv67tvqek9r5q1u8ico35mng699t96.apps.googleusercontent.com,gitlab=1d7b8acf64d4298f8438f0d7019e91c17c205832c19151f73460fc224e1d3f56,discord=1576007028156006440,linkedin=78ip501sirfk5q \
+   pnpm exec tsx scripts/provider-signin-proof.ts
+   ```
+
+   Every check must pass. The proof does not use a client secret, so then complete one sign-in
+   per provider with a team member's own account, and one Google sign-in with an account outside
+   the organization, which proves the Google consent screen is published for external users.
+   Check the hour after the deploy for no new `uts.signin.misconfigured` or
+   `uts.secrets.unavailable` line and no provider failure in the callback logs, and count that
+   hour's LinkedIn refusals and new accounts: `uts.signin.outcome` lines with `provider` `linkedin`
+   and `outcome` `link_required`, `email_unverified` or `email_required` (LinkedIn gave no email
+   address), and `ai.kilo.uts.account.created` audit rows whose `attributes` name `provider`
+   `linkedin`. The new production LinkedIn app gives imported users a new member id, so they link
+   only through a proven email, and a different LinkedIn email creates a separate account (design
+   decision M161): these counts bound how many sign-in attempts were refused (attempts, not users)
+   and how many may have got a separate account (new LinkedIn accounts, which also include
+   first-time users).
+
+   The real Discord sign-in after the deploy is the final proof of step 3: it is the first call
+   that sends the client secret to Discord. If Discord refuses the client (`invalid_client`, which
+   UTS logs as `uts.signin.provider_failed` with `provider` `discord`, `kind` `refused` and
+   `reason` `token_401` or `token_400`, the status of the token call), roll back
+   `SIGNIN_DISCORD_CLIENT_ID` at once: remove that var alone, as below; the other four providers
+   stay.
+
+**Rollback:** remove the five `SIGNIN_<PROVIDER>_CLIENT_ID` vars (or only the failing provider's)
+from the top level of `wrangler.jsonc` and let that deploy, so production offers none of the
+removed providers (the proof with those providers left out of `UTS_PROOF_PROVIDERS` passes: the
+page does not offer them and their start answers 404, not the 503 of a client id still set without
+its secret; reverting the change instead would also delete the proof script and this runbook).
+Accounts created through these providers keep their other methods only: production has no email
+sign-in, so an account whose only other method is a passkey signs in with the passkey alone until
+the providers return, and an account with no passkey cannot sign in until then.
 
 ## Identity store
 

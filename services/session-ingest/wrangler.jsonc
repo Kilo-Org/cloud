@@ -4,7 +4,10 @@
   "account_id": "e115e769bcdd4c3d66af59d3332cb394",
   "main": "src/index.ts",
   "compatibility_date": "2026-01-27",
-  "compatibility_flags": ["nodejs_compat"],
+  // The invalidation route verifies STS tokens with jose (@kilocode/verify); before 2026-03-03 this
+  // flag keeps a caught verification failure from surfacing as an unhandled rejection
+  // (panva/jose#892). The staging block inherits it.
+  "compatibility_flags": ["nodejs_compat", "unhandled_rejection_after_microtask_checkpoint"],
   "dev": {
     "port": 8800,
     "local_protocol": "http",
@@ -29,6 +32,12 @@
     // value refuses every read. The `sts` source never falls back to the Secrets Store.
     "SECRETS_SOURCE": "secrets-store",
     "KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED": "true",
+    // SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT is unset, which means `legacy-only`:
+    // POST /internal/session-access/invalidate accepts only X-Internal-Secret, exactly as before
+    // (src/session-access-invalidate-auth.ts). Accepting STS tokens needs the
+    // `session-ingest:session-access.invalidate` scope registered and granted to `web`, then a
+    // separate change that sets it and STS_ENVIRONMENT `production`. Rollback is a redeploy with
+    // it unset or `legacy-only` (README, "Session access invalidation credentials").
   },
   "observability": {
     "enabled": true,
@@ -167,9 +176,10 @@
   // on purpose. Those Durable Objects and their alarms can still run against
   // their own storage, but no request, RPC or alarm can reach a database,
   // bucket, queue, service or secret: there is no binding for one.
-  // It has no route, no workers.dev or preview URL, no schedule, no Logpush and
-  // no Workers Logs, so the old objects' alarm logs (which carry identifiers
-  // from the production data they once saw) are not kept while it is closed.
+  // It has no route, no workers.dev or preview URL, no schedule and no Workers
+  // Logs. Logpush is on, as in every block (services/sts/test/repo/worker-configs.test.ts),
+  // so alarms that still run in former staging objects reach Axiom while it is
+  // closed; their exported diagnostic fields are redacted, not old user or session IDs.
   // The migrations are the live staging lineage, v1-v2, so a deploy applies no
   // Durable Object class change. `ConnectionTicketDO` (v3) is left out: its
   // class is exported but has no namespace or binding here, and the ticket
@@ -181,7 +191,7 @@
       "preview_urls": false,
       "routes": [],
       "triggers": { "crons": [] },
-      "logpush": false,
+      "logpush": true,
       "observability": { "enabled": false, "traces": { "enabled": false } },
       "vars": {
         "DIRECT_INGEST_PERCENT": "100",

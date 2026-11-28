@@ -32,7 +32,9 @@
   // redeploy with it unset or `legacy-only`.
   // `CASE_ADMIT_CREDENTIAL_ACCEPT` is also unset (`legacy-only`) and independent of admin auth.
   // It governs only POST /internal/case-admit. The same accept modes apply; STS requires the
-  // `production` environment and the gateway's case-inference scope. Unset the switch to roll back.
+  // production environment and the gateway's case-inference scope. To roll back from strict,
+  // restore legacy-and-sts first, deploy and confirm the legacy gateway sender, then restore
+  // this receiver to legacy-only.
   "vars": {
     "BENCHMARK_SCHEDULER_CONFIG": "{}",
     // Base URL for reaching apps/web's /api/internal/* routes. Other workers

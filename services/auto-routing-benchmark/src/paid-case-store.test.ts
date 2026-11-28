@@ -229,10 +229,14 @@ async function admitModelRequest(
     assignmentId: string;
   }
 ) {
+  const caseKey = input.key ?? key();
+  const run = await caseRun(db, caseKey);
+  if (run.executor_run_id === null) throw new Error('expected an executor run');
   const results = await db.batch(
     admitPaidModelRequestStatements(db, {
-      key: input.key ?? key(),
+      key: caseKey,
       generation: input.generation,
+      runId: run.executor_run_id,
       modelRequestId: input.modelRequestId,
       assignmentId: input.assignmentId,
     })
@@ -485,6 +489,71 @@ describe('per-model request payer selection', () => {
     await claim(db, { runId: 'run-1', token: 'token-1' });
   });
 
+  it('admits and books only the exact stored case, generation, executor and assignment', async () => {
+    const run = await caseRun(db);
+    const otherKey = key({ caseId: 'case-2' });
+    await seedRequest(db, 'request-b', bob);
+    await stage(db, 'request-b', otherKey);
+    await db.batch(activatePaidBenchmarkRequestStatements(db, { requestId: 'request-b' }));
+    seedChunk(sqlite, {
+      chunkId: 'chunk-2',
+      runId: 'run-1',
+      token: 'token-2',
+      slot: 2,
+      caseId: otherKey.caseId,
+    });
+    const other = await claim(db, { key: otherKey, runId: 'run-1', token: 'token-2' });
+    expect(other.outcome).toBe('started');
+    expect((await caseRun(db, otherKey)).generation).toBe(run.generation);
+    const exact = {
+      key: key(),
+      generation: run.generation,
+      runId: 'run-1',
+      modelRequestId: UUID_1,
+      assignmentId: ASSIGNMENT_1,
+    };
+    await selectModelRequest(db, exact);
+    const snapshot = () => ({
+      model: sqlite.prepare('SELECT * FROM paid_model_requests').all(),
+      attempts: sqlite.prepare('SELECT * FROM paid_model_request_attempts').all(),
+      payers: sqlite.prepare('SELECT * FROM benchmark_case_payers').all(),
+    });
+    const before = snapshot();
+    expect(before.model[0]).toMatchObject({ state: 'selecting' });
+    expect(before.attempts[0]).toMatchObject({ status: 'selected' });
+    expect(before.payers).toEqual([]);
+
+    for (const mismatch of [
+      { key: otherKey },
+      { generation: run.generation + 1 },
+      { runId: 'another-run' },
+      { assignmentId: ASSIGNMENT_2 },
+    ]) {
+      const results = await db.batch(
+        admitPaidModelRequestStatements(db, { ...exact, ...mismatch })
+      );
+      expect(paidModelRequestAdmission(results)).toEqual({ changed: false, row: null });
+      expect(snapshot()).toEqual(before);
+    }
+
+    const results = await db.batch(admitPaidModelRequestStatements(db, exact));
+    expect(paidModelRequestAdmission(results)).toMatchObject({
+      changed: true,
+      row: { state: 'admitted', case_id: CASE, owner_id: 'alice' },
+    });
+    const after = snapshot();
+    expect(after.attempts).toMatchObject([{ assignment_id: ASSIGNMENT_1, status: 'accepted' }]);
+    expect(after.payers).toMatchObject([
+      { case_id: CASE, request_id: 'request-a', owner_id: 'alice', status: 'accepted' },
+    ]);
+
+    const duplicate = await db.batch(
+      admitPaidModelRequestStatements(db, { ...exact, now: Date.now() + 1000 })
+    );
+    expect(paidModelRequestAdmission(duplicate).changed).toBe(false);
+    expect(snapshot()).toEqual(after);
+  });
+
   it('alternates A/B/A across three model requests of one case', async () => {
     await seedRequest(db, 'request-b', bob);
     await stage(db, 'request-b');
@@ -573,6 +642,7 @@ describe('per-model request payer selection', () => {
       admitPaidModelRequestStatements(db, {
         key: key(),
         generation: run.generation,
+        runId: 'run-1',
         modelRequestId: UUID_1,
         assignmentId: ASSIGNMENT_1,
       })
@@ -611,6 +681,7 @@ describe('per-model request payer selection', () => {
       admitPaidModelRequestStatements(db, {
         key: key(),
         generation: run.generation,
+        runId: 'run-1',
         modelRequestId: UUID_1,
         assignmentId: ASSIGNMENT_1,
       })
@@ -1187,6 +1258,7 @@ describe('payer rotation stress', () => {
       admitPaidModelRequestStatements(db, {
         key: key(),
         generation: run.generation,
+        runId: 'run-1',
         modelRequestId: UUID_1,
         assignmentId: ASSIGNMENT_1,
       })
@@ -1210,6 +1282,7 @@ describe('payer rotation stress', () => {
       admitPaidModelRequestStatements(db, {
         key: key(),
         generation: run.generation,
+        runId: 'run-1',
         modelRequestId: UUID_1,
         assignmentId: ASSIGNMENT_1,
       })
@@ -1223,6 +1296,7 @@ describe('payer rotation stress', () => {
       admitPaidModelRequestStatements(db, {
         key: key(),
         generation: run.generation,
+        runId: 'run-1',
         modelRequestId: UUID_1,
         assignmentId: ASSIGNMENT_1,
       })
@@ -1372,6 +1446,7 @@ describe('payer rotation stress', () => {
       admitPaidModelRequestStatements(db, {
         key: key(),
         generation: run.generation,
+        runId: 'run-1',
         modelRequestId: UUID_1,
         assignmentId: ASSIGNMENT_1,
       })
@@ -1401,6 +1476,7 @@ describe('payer rotation stress', () => {
       admitPaidModelRequestStatements(db, {
         key: key(),
         generation: run.generation,
+        runId: 'run-1',
         modelRequestId: UUID_1,
         assignmentId: ASSIGNMENT_1,
       })
@@ -2137,6 +2213,7 @@ describe('approved Kilo-covered slots', () => {
       admitPaidModelRequestStatements(db, {
         key: key(),
         generation: run.generation,
+        runId: 'run-1',
         modelRequestId: UUID_1,
         assignmentId: ASSIGNMENT_1,
       })

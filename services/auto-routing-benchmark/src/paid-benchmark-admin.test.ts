@@ -884,6 +884,7 @@ async function seedAdmittingCase() {
     admitPaidModelRequestStatements(db, {
       key: caseKey(),
       generation: 1,
+      runId: 'exec-1',
       modelRequestId: MODEL_REQUEST,
       assignmentId: ASSIGNMENT,
     })

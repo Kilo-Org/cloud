@@ -283,6 +283,7 @@ describe('paid reuse permutations (production migrations)', () => {
       admitPaidModelRequestStatements(db, {
         key: caseKey,
         generation: input.generation,
+        runId: input.runId,
         modelRequestId: input.modelRequestId,
         assignmentId: input.assignmentId,
         now,
@@ -827,7 +828,7 @@ describe('paid reuse permutations (production migrations)', () => {
     expect((await readPaidModelRequest(db, MODEL_REQUEST_1))?.state).toBe('selecting');
 
     sqlite.exec(`
-      CREATE TRIGGER fail_payer_acceptance BEFORE UPDATE ON benchmark_case_payers
+      CREATE TRIGGER fail_payer_acceptance BEFORE INSERT ON benchmark_case_payers
       WHEN NEW.status = 'accepted'
       BEGIN SELECT RAISE(ABORT, 'D1 fault while admitting'); END;
     `);
@@ -836,6 +837,7 @@ describe('paid reuse permutations (production migrations)', () => {
         admitPaidModelRequestStatements(db, {
           key: key(),
           generation,
+          runId: 'run-a',
           modelRequestId: MODEL_REQUEST_1,
           assignmentId: ASSIGNMENT_1,
           now,

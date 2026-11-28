@@ -1,9 +1,13 @@
-import React from 'react';
+import { createRequire } from 'node:module';
+import React, { act } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import type { Root } from 'react-dom/client';
 
 const mockUseQuery = jest.fn();
 const mockQueryOptions = jest.fn((_input, options) => options);
 const mockPush = jest.fn();
+const mockSignOut = jest.fn();
+const mockToastError = jest.fn();
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
@@ -14,16 +18,30 @@ jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({ userExports: { uiAccess: { queryOptions: mockQueryOptions } } }),
 }));
 jest.mock('next/navigation', () => ({ useRouter: () => ({ push: mockPush }) }));
-jest.mock('next-auth/react', () => ({ signOut: jest.fn() }));
+jest.mock('next-auth/react', () => ({
+  signOut: (...args: unknown[]) => mockSignOut(...args),
+}));
+jest.mock('sonner', () => ({
+  toast: { error: (...args: unknown[]) => mockToastError(...args) },
+}));
 jest.mock('@/components/ui/sidebar', () => ({
   SidebarFooter: ({ children }: { children: React.ReactNode }) => children,
 }));
 jest.mock('@/components/ui/dropdown-menu', () => {
   const Content = ({ children }: { children: React.ReactNode }) => children;
+  function Item({
+    children,
+    onClick,
+  }: {
+    children: React.ReactNode;
+    onClick: React.MouseEventHandler<HTMLButtonElement>;
+  }) {
+    return React.createElement('button', { type: 'button', onClick }, children);
+  }
   return {
     DropdownMenu: Content,
     DropdownMenuContent: Content,
-    DropdownMenuItem: Content,
+    DropdownMenuItem: Item,
     DropdownMenuTrigger: Content,
     DropdownMenuSeparator: () => null,
   };
@@ -102,4 +120,97 @@ describe('SidebarUserFooter export entry shared by personal and organization sid
       expect.objectContaining({ enabled: false })
     );
   });
+});
+
+it('keeps the footer Sign out usable when UTS ends the handle but cannot publish yet', async () => {
+  const requireFromHere = createRequire(__filename);
+  const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
+  const { parseHTML } = requireFromNext('linkedom') as {
+    parseHTML: (html: string) => { window: typeof globalThis; document: Document };
+  };
+  const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
+  const container = document.getElementById('root');
+  if (!container) throw new Error('Missing test root');
+  document.oninput = null;
+  const assign = jest.fn();
+  const globals = {
+    window,
+    document,
+    HTMLElement: window.HTMLElement,
+    Element: window.Element,
+    Node: window.Node,
+    Event: window.Event,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  };
+  const saved = Object.keys(globals).map(
+    name => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const
+  );
+  Object.assign(globalThis, globals);
+  Object.defineProperty(window, 'location', { configurable: true, value: { assign } });
+  mockSignOut.mockClear();
+  mockToastError.mockClear();
+  const revoke = '/api/auth/revoke-web-session';
+  const end = '/api/auth/uts/end';
+  const post = { method: 'POST' };
+  const fetchSpy = jest
+    .spyOn(globalThis, 'fetch')
+    .mockRejectedValue(new Error('Unexpected fetch after the sign-out retry'))
+    .mockResolvedValueOnce(new Response(null, { status: 200 }))
+    // The route gives this answer when the end committed but publication did not.
+    .mockResolvedValueOnce(new Response(null, { status: 503, headers: { 'Retry-After': '7' } }))
+    .mockResolvedValueOnce(new Response(null, { status: 200 }))
+    .mockResolvedValueOnce(new Response(null, { status: 200 }));
+  let root: Root | undefined;
+
+  const signOutControl = () => {
+    const button = [...container.querySelectorAll('button')].find(
+      item => item.textContent?.trim() === 'Sign out'
+    );
+    if (!button || button.hasAttribute('disabled')) throw new Error('Sign out is not usable');
+    return button;
+  };
+
+  try {
+    // Load React DOM after installing linkedom's globals.
+    const { createRoot } = await import('react-dom/client');
+    // Defer the component and hook so their UI/NextAuth collaborators are already mocked.
+    const { BrowserSessionModeContext } = await import('@/lib/auth/browser-sign-out');
+    const { SidebarUserFooterView } = await import('./SidebarUserFooter');
+    const mountedRoot = createRoot(container);
+    root = mountedRoot;
+    await act(async () => {
+      mountedRoot.render(
+        React.createElement(
+          BrowserSessionModeContext.Provider,
+          { value: 'uts' },
+          React.createElement(SidebarUserFooterView, { user, isLoading: false })
+        )
+      );
+    });
+
+    await act(async () => signOutControl().click());
+    expect(fetchSpy.mock.calls).toEqual([[revoke, post], [end, post]]);
+    expect(assign).not.toHaveBeenCalled();
+    expect(mockToastError).toHaveBeenCalledWith(
+      "Sign-out isn't confirmed yet. Try again.",
+      expect.objectContaining({ action: expect.objectContaining({ label: 'Try again' }) })
+    );
+    expect(container.textContent).toContain(user.google_user_email);
+
+    await act(async () => signOutControl().click());
+    expect(fetchSpy.mock.calls).toEqual([[revoke, post], [end, post], [revoke, post], [end, post]]);
+    expect(assign).toHaveBeenCalledTimes(1);
+    expect(assign).toHaveBeenCalledWith('/');
+    expect(mockSignOut).not.toHaveBeenCalled();
+  } finally {
+    try {
+      await act(async () => root?.unmount());
+    } finally {
+      fetchSpy.mockRestore();
+      for (const [name, descriptor] of saved) {
+        if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+        else Reflect.deleteProperty(globalThis, name);
+      }
+    }
+  }
 });

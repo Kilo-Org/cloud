@@ -2,19 +2,25 @@ import {
   BUNDLE_CACHE_SECONDS,
   BUNDLE_MAX_STALE_SECONDS,
   BUNDLE_REVALIDATE_AFTER_SECONDS,
+  BUNDLE_SETTINGS_REVALIDATE_AFTER_SECONDS,
   BundleResultSchema,
+  isSettingValue,
   type BundleRequest,
   type BundleResult,
+  type BundleSetting,
   type OkBundle,
+  type SettingName,
+  type SettingRead,
 } from '@kilocode/sts-contracts';
 import { SecretUnavailableError } from './errors';
-import type { Secrets, SecretsExecutionContext, SecretsSnapshot } from './types';
+import type { Secrets, SecretsExecutionContext, SecretsOptions, SecretsSnapshot } from './types';
 
 /** Sends one bundle request and returns the validated result; a transport error rejects. */
 export type BundleTransport = (request: BundleRequest) => Promise<BundleResult>;
 
 const CACHE_TTL_MS = BUNDLE_CACHE_SECONDS * 1000;
 const REVALIDATE_AFTER_MS = BUNDLE_REVALIDATE_AFTER_SECONDS * 1000;
+const SETTINGS_REVALIDATE_AFTER_MS = BUNDLE_SETTINGS_REVALIDATE_AFTER_SECONDS * 1000;
 const MAX_STALE_MS = BUNDLE_MAX_STALE_SECONDS * 1000;
 /**
  * An attempt that has not settled this long after it started counts as a failure, and the
@@ -64,6 +70,8 @@ type CachedBundle = {
   fetchedAt: string;
   values: Record<string, string>;
   missing: ReadonlySet<string>;
+  /** Null when STS sent no `settings` (the client did not ask, or the policy lists none). */
+  settings: Readonly<Record<string, BundleSetting>> | null;
 };
 
 /**
@@ -111,7 +119,14 @@ type Cache =
  */
 const POLL_MS = 25;
 
-export function createSecrets(transport: BundleTransport): Secrets {
+/**
+ * `options.settings` asks STS for the workload's settings on every request (`setting()`), and
+ * revalidates every 90 seconds instead of 240. The client never drops the request field: an STS
+ * build that refuses it answers no bundle, which reads as unavailable and keeps the held one.
+ */
+export function createSecrets(transport: BundleTransport, options: SecretsOptions = {}): Secrets {
+  const settingsRequested = options.settings === true;
+  const revalidateAfterMs = settingsRequested ? SETTINGS_REVALIDATE_AFTER_MS : REVALIDATE_AFTER_MS;
   let nextAttemptId = 1;
   /** Id of the attempt whose success the cache holds; an older success never replaces it. */
   let appliedSuccessId = 0;
@@ -218,7 +233,7 @@ export function createSecrets(transport: BundleTransport): Secrets {
     inFlight++;
     const own: Owned = {
       attempt,
-      settled: requestBundle(transport, attempt.base?.etag).then(outcome => {
+      settled: requestBundle(transport, attempt.base?.etag, settingsRequested).then(outcome => {
         inFlight--;
         own.pending = false;
         apply(attempt, outcome);
@@ -329,7 +344,7 @@ export function createSecrets(transport: BundleTransport): Secrets {
         case 'ready': {
           const bundle = cache.bundle;
           const age = at - bundle.receivedAt;
-          if (age < REVALIDATE_AFTER_MS) return bundle;
+          if (age < revalidateAfterMs) return bundle;
           const fetch = cache.fetch;
           switch (fetch.state) {
             case 'idle':
@@ -371,6 +386,31 @@ export function createSecrets(transport: BundleTransport): Secrets {
     });
   }
 
+  /**
+   * One setting from the held bundle (design section 6): `unavailable` when no bundle is usable
+   * (none after the first-load window, past the 24-hour stale limit, or denied), or when the
+   * delivered value is not one this build's registry knows for the name.
+   */
+  async function setting<N extends SettingName>(
+    name: N,
+    ctx?: SecretsExecutionContext
+  ): Promise<SettingRead<N>> {
+    if (!settingsRequested) {
+      throw new Error('This secrets client was created without settings: true');
+    }
+    let bundle: CachedBundle;
+    try {
+      bundle = await currentBundle(ctx);
+    } catch (error) {
+      if (error instanceof SecretUnavailableError) return { state: 'unavailable' };
+      throw error;
+    }
+    const delivered = bundle.settings?.[name];
+    if (delivered === undefined) return { state: 'absent' };
+    if (!isSettingValue(name, delivered.value)) return { state: 'unavailable' };
+    return { state: 'delivered', value: delivered.value, version: delivered.version };
+  }
+
   return {
     async get(name, ctx) {
       return value(await currentBundle(ctx), name);
@@ -383,6 +423,7 @@ export function createSecrets(transport: BundleTransport): Secrets {
         etag: bundle.etag,
       };
     },
+    setting,
   };
 }
 
@@ -396,14 +437,18 @@ function toCachedBundle(result: OkBundle, receivedAt: number): CachedBundle {
       Object.entries(result.secrets).map(([name, secret]) => [name, secret.value])
     ),
     missing: new Set(result.missing),
+    settings: result.settings ?? null,
   };
 }
 
 async function requestBundle(
   transport: BundleTransport,
-  ifNoneMatch: string | undefined
+  ifNoneMatch: string | undefined,
+  settings: boolean
 ): Promise<Outcome> {
-  const request: BundleRequest = ifNoneMatch === undefined ? {} : { ifNoneMatch };
+  const request: BundleRequest = {};
+  if (ifNoneMatch !== undefined) request.ifNoneMatch = ifNoneMatch;
+  if (settings) request.settings = true;
   let result: BundleResult;
   try {
     result = BundleResultSchema.parse(await transport(request));

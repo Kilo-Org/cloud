@@ -9,7 +9,7 @@ import {
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import { FIRST_LOAD_DEADLINE_MS, createSecrets } from './client';
-import type { Secrets } from './types';
+import type { Secrets, SecretsOptions } from './types';
 
 /**
  * One HTTP request may outlive the attempt that sent it: a fill of an empty bundle object can
@@ -26,7 +26,7 @@ export type HttpSecretsOptions = {
   /** Returns the caller's identity token for one request, for example a GitHub OIDC token. */
   getIdentityToken: () => string | Promise<string>;
   fetch?: typeof fetch;
-};
+} & SecretsOptions;
 
 /**
  * Reads the bundle over `POST /v1/bundle` for runtimes outside the Cloudflare account. A token
@@ -54,7 +54,7 @@ export function createHttpSecrets(options: HttpSecretsOptions): Secrets {
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
     return bundleResultFor(response, request);
-  });
+  }, options);
 }
 
 async function bundleResultFor(response: Response, request: BundleRequest): Promise<BundleResult> {

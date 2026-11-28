@@ -1,7 +1,12 @@
 import 'server-only';
 import { createHttpSecrets, type Secrets } from '@kilocode/secrets-client';
 import { vercelIdentity } from '@kilocode/service-token-client/vercel';
-import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
+import {
+  STS_ISSUERS,
+  type SettingName,
+  type SettingRead,
+  type StsEnvironment,
+} from '@kilocode/sts-contracts';
 import { STS_URL } from '@kilocode/web-shared/lib/config.server';
 import { StsSecretReadConfigError } from '@kilocode/web-shared/lib/sts-secret-read-failure';
 import { getCache, waitUntil } from '@vercel/functions';
@@ -41,11 +46,21 @@ export function stsEnvironmentOfDeployment(runtime: VercelRuntime): StsEnvironme
 }
 
 /**
- * One bundle client per process, built on the first read. Before building it, the read checks that
- * `STS_URL` is the issuer of this deployment's own STS environment, so a staging deployment
+ * The STS issuer this deployment reads from. It must equal `STS_URL`, so a staging deployment
  * configured with production STS (or the reverse) refuses every read instead of presenting its
  * identity there.
  */
+function deploymentStsIssuer(runtime: VercelRuntime, stsUrl: string): string {
+  const issuer = STS_ISSUERS[stsEnvironmentOfDeployment(runtime)];
+  if (stsUrl !== issuer) {
+    throw new StsSecretReadConfigError(
+      'STS_URL is not the STS issuer of this deployment environment'
+    );
+  }
+  return issuer;
+}
+
+/** One bundle client per process, built on the first read after the issuer check. */
 export function createStsSecretReader(options: {
   runtime: VercelRuntime;
   stsUrl: string;
@@ -54,39 +69,68 @@ export function createStsSecretReader(options: {
 }): StsSecretReader {
   let secrets: Secrets | null = null;
   return async name => {
-    if (secrets === null) {
-      const issuer = STS_ISSUERS[stsEnvironmentOfDeployment(options.runtime)];
-      if (options.stsUrl !== issuer) {
-        throw new StsSecretReadConfigError(
-          'STS_URL is not the STS issuer of this deployment environment'
-        );
-      }
-      secrets = options.createSecrets(issuer);
-    }
+    secrets ??= options.createSecrets(deploymentStsIssuer(options.runtime, options.stsUrl));
     return secrets.get(name, { waitUntil: options.waitUntil });
   };
 }
 
+/** Reads one setting from the deployment's STS bundle (`readSwitch` in `sts-switch.ts`). */
+export type StsSettingReader = <N extends SettingName>(name: N) => Promise<SettingRead<N>>;
+
 /**
- * The shipped reader: the bundle request presents the function's Vercel identity exchanged for the
+ * The settings source of `readSwitch`: its own bundle client, created with `settings: true` on the
+ * first switch read after the same issuer check, so the secret reader's client and its 240-second
+ * revalidation stay as they are until a reader moves both onto one client.
+ */
+export function createStsSettingReader(options: {
+  runtime: VercelRuntime;
+  stsUrl: string;
+  createSecrets: (stsIssuer: string) => Secrets;
+  waitUntil: (promise: Promise<unknown>) => void;
+}): StsSettingReader {
+  let secrets: Secrets | null = null;
+  return async <N extends SettingName>(name: N) => {
+    secrets ??= options.createSecrets(deploymentStsIssuer(options.runtime, options.stsUrl));
+    return await secrets.setting(name, { waitUntil: options.waitUntil });
+  };
+}
+
+/**
+ * The shipped client: the bundle request presents the function's Vercel identity exchanged for the
  * STS audience, so STS selects the workload of the calling project (`web` or `ai-gateway`), and
  * shares the exchanged token through the project's Runtime Cache, as the STS canary route does.
- * `waitUntil` keeps a background revalidation alive past the response, and is a no-op outside a
- * Vercel request.
+ */
+function vercelHttpSecrets(stsIssuer: string, settings: boolean): Secrets {
+  return createHttpSecrets({
+    stsUrl: stsIssuer,
+    getIdentityToken: vercelIdentity({
+      stsAudience: stsIssuer,
+      // The keys are SHA-256 already; the default 32-bit key hash could let two share an entry.
+      cache: getCache({ namespace: 'sts-exchange', keyHashFunction: key => key }),
+    }),
+    settings,
+  });
+}
+
+/**
+ * The shipped secret reader. `waitUntil` keeps a background revalidation alive past the response,
+ * and is a no-op outside a Vercel request.
  */
 export function createVercelStsSecretReader(): StsSecretReader {
   return createStsSecretReader({
     runtime: process.env,
     stsUrl: STS_URL,
-    createSecrets: stsIssuer =>
-      createHttpSecrets({
-        stsUrl: stsIssuer,
-        getIdentityToken: vercelIdentity({
-          stsAudience: stsIssuer,
-          // The keys are SHA-256 already; the default 32-bit key hash could let two share an entry.
-          cache: getCache({ namespace: 'sts-exchange', keyHashFunction: key => key }),
-        }),
-      }),
+    createSecrets: stsIssuer => vercelHttpSecrets(stsIssuer, false),
+    waitUntil,
+  });
+}
+
+/** The shipped setting reader of `readSwitch`. */
+export function createVercelStsSettingReader(): StsSettingReader {
+  return createStsSettingReader({
+    runtime: process.env,
+    stsUrl: STS_URL,
+    createSecrets: stsIssuer => vercelHttpSecrets(stsIssuer, true),
     waitUntil,
   });
 }

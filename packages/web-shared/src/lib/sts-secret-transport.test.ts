@@ -117,6 +117,7 @@ describe('createStsSecretReader', () => {
     return {
       get: jest.fn(async () => DELIVERED),
       snapshot: jest.fn(),
+      setting: jest.fn(),
     };
   }
 

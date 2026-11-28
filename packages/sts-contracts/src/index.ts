@@ -7,3 +7,4 @@ export * from './lease';
 export * from './deploy-token';
 export * from './canary';
 export * from './migration';
+export * from './settings';

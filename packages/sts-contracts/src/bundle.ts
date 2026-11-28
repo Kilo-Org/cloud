@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { BundleSettingSchema, SettingKeySchema } from './settings';
 
 export const STS_ENVIRONMENTS = ['development', 'staging', 'production'] as const;
 export const StsEnvironmentSchema = z.enum(STS_ENVIRONMENTS);
@@ -38,6 +39,13 @@ export type BundleSecret = z.infer<typeof BundleSecretSchema>;
 
 export const BundleRequestSchema = z.strictObject({
   ifNoneMatch: BundleEtagSchema.optional(),
+  /**
+   * Asks for the workload's settings (`settings.ts`). STS adds `settings` to an `ok` answer only
+   * when the request sends this and the workload's policy lists at least one setting, so a client
+   * that never sends it never sees the field. An STS build older than this field refuses a request
+   * that sends it, so once a reader sends it, that build is the floor for STS rollbacks.
+   */
+  settings: z.literal(true).optional(),
 });
 export type BundleRequest = z.infer<typeof BundleRequestSchema>;
 
@@ -52,6 +60,11 @@ const OkBundleSchema = z.strictObject({
   secrets: z.record(SecretNameSchema, BundleSecretSchema),
   /** Names the policy grants that the manager does not hold. */
   missing: z.array(SecretNameSchema),
+  /**
+   * The settings the policy lists that the manager holds with a valid value, present only for a
+   * request with `settings: true` to a workload whose policy lists at least one setting.
+   */
+  settings: z.record(SettingKeySchema, BundleSettingSchema).optional(),
 });
 
 const NotModifiedBundleSchema = z.strictObject({

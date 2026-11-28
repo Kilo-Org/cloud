@@ -5,4 +5,4 @@ export type { BundleBinding } from './worker';
 export { createHttpSecrets } from './http';
 export type { HttpSecretsOptions } from './http';
 export type { BundleTransport } from './client';
-export type { Secrets, SecretsExecutionContext, SecretsSnapshot } from './types';
+export type { Secrets, SecretsExecutionContext, SecretsOptions, SecretsSnapshot } from './types';

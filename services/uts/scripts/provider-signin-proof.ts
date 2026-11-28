@@ -2,23 +2,27 @@
  * Proof that a deployed issuer offers its sign-in providers as configured, with no credentials
  * (README, "Production sign-in providers"). It reads `/signin/passkeys` and checks that the page
  * offers exactly the expected providers, then calls each provider's start without following the
- * redirect and checks it (`scripts/provider-start.ts`). It never completes a sign-in, so it shows
- * only what UTS sends, the authorization URL it builds from the client id, not what the provider
- * accepts; a completed sign-in per provider after the deploy (README, "Production sign-in
+ * redirect. An expected provider's start must redirect as `scripts/provider-start.ts` checks; every
+ * other provider's start must answer 404 (off), because the page also offers no provider that is
+ * misconfigured (500) or whose secret STS cannot deliver (503). It never completes a sign-in, so it
+ * shows only what UTS sends, the authorization URL it builds from the client id, not what the
+ * provider accepts; a completed sign-in per provider after the deploy (README, "Production sign-in
  * providers") proves the provider side.
  *
- * Each start stores one sign-in flow row, which expires unused after 10 minutes, and takes one
- * anonymous sign-in write slot of the caller's address. It prints the public client ids and
- * endpoints, never a state, challenge, nonce or cookie value, and exits with status 1 on any
+ * Each start of an expected provider stores one sign-in flow row, which expires unused after 10
+ * minutes, and takes one anonymous sign-in write slot of the caller's address; the start of a
+ * provider that is not offered stores nothing. It prints the public client ids, endpoints and
+ * statuses, never a state, challenge, nonce or cookie value, and exits with status 1 on any
  * failure. A failure the issuer may not repeat (a network error, 429 or 5xx) is marked retryable.
  *
  *   UTS_PROOF_ISSUER     https://uts-staging.kiloapps.io or https://uts.kiloapps.io
  *   UTS_PROOF_PROVIDERS  <provider>=<client id>,... : every provider the issuer must offer
  */
-import { utsProviderStartPath } from '@kilocode/uts-contracts';
+import { UTS_OAUTH_PROVIDERS, utsProviderStartPath } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import {
   PROOF_ISSUERS,
+  offStartProblems,
   pageProblems,
   parseExpectedProviders,
   providersOnPage,
@@ -83,9 +87,10 @@ if (page !== null) {
   }
 }
 
+const START_QUERY = new URLSearchParams({ return_to: RETURN_TO }).toString();
+
 for (const [provider, clientId] of expected) {
-  const query = new URLSearchParams({ return_to: RETURN_TO }).toString();
-  const response = await get(provider, `${utsProviderStartPath(provider)}?${query}`);
+  const response = await get(provider, `${utsProviderStartPath(provider)}?${START_QUERY}`);
   if (response === null) continue;
   const answer: StartAnswer = {
     status: response.status,
@@ -96,7 +101,7 @@ for (const [provider, clientId] of expected) {
       .filter(([name]) => name === 'set-cookie')
       .map(([, value]) => value),
   };
-  const problems = startProblems(issuer, provider, clientId, answer);
+  const problems = await startProblems(issuer, provider, clientId, answer);
   const retryable = isRetryable(answer.status) ? ['retryable'] : [];
   report(
     provider,
@@ -105,9 +110,21 @@ for (const [provider, clientId] of expected) {
   );
 }
 
+for (const provider of UTS_OAUTH_PROVIDERS.filter(name => !expected.has(name))) {
+  const response = await get(provider, `${utsProviderStartPath(provider)}?${START_QUERY}`);
+  if (response === null) continue;
+  const problems = offStartProblems(response.status);
+  const retryable = isRetryable(response.status) ? ['retryable'] : [];
+  report(
+    provider,
+    problems.length === 0 ? [] : [...problems, ...retryable],
+    'start answers 404 (off)'
+  );
+}
+
 if (failed > 0) {
   console.log(`${failed} check(s) failed`);
   process.exitCode = 1;
 } else {
-  console.log(`all ${expected.size + 1} checks passed`);
+  console.log(`all ${UTS_OAUTH_PROVIDERS.length + 1} checks passed`);
 }

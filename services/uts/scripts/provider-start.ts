@@ -5,7 +5,9 @@ import {
   type UtsOAuthProvider,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
+import { flowCookieName } from '../src/signin/flows';
 import { PROVIDER_SPECS, usesPkce } from '../src/signin/providers/specs';
+import { sha256 } from '../src/token/credentials';
 
 /**
  * The checks of `scripts/provider-signin-proof.ts`, on what a deployed issuer answers without
@@ -69,22 +71,43 @@ export type StartAnswer = {
 /** An RFC 7636 S256 challenge: a SHA-256 digest in base64url without padding. */
 const S256_CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
 
-/** The flow's binder cookie (`src/signin/flows.ts`), never readable by script or sent in clear. */
-const BINDER_COOKIE = /^__Host-uts_flow_[0-9a-f]{16}=[^;]+;/;
+/**
+ * The flow's binder cookie (`src/signin/flows.ts`): named after the hash of the start's `state`, as
+ * the callback looks it up, and never readable by script, sent in clear or sent to another host.
+ * Browsers refuse a `__Host-` cookie without `Path=/` or with a `Domain`.
+ */
+function isBinderCookie(cookie: string, name: string): boolean {
+  const [pair = '', ...parts] = cookie.split(';').map(part => part.trim());
+  const attributes = parts.map(part => {
+    const [key = '', ...value] = part.split('=');
+    return { key: key.toLowerCase(), value: value.join('=') };
+  });
+  const has = (key: string) => attributes.some(attribute => attribute.key === key);
+  const paths = attributes.filter(attribute => attribute.key === 'path');
+  return (
+    pair.startsWith(`${name}=`) &&
+    pair.length > name.length + 1 &&
+    has('secure') &&
+    has('httponly') &&
+    !has('domain') &&
+    paths.length === 1 &&
+    paths[0]?.value === '/'
+  );
+}
 
 /**
  * The start answers 303 to the provider's fixed authorization endpoint (`src/signin/providers/
  * specs.ts`) with the expected client id, the issuer's callback as `redirect_uri`, the provider's
  * scope, a `state`, PKCE S256 where the provider offers it and a `nonce` for OpenID Connect, and
- * sets the flow's binder cookie. Problems name values only for public parameters; a state,
- * challenge, nonce or cookie value is never part of one.
+ * sets the flow's binder cookie for that state. Problems name values only for public parameters; a
+ * state, challenge, nonce or cookie value is never part of one.
  */
-export function startProblems(
+export async function startProblems(
   issuer: string,
   provider: UtsOAuthProvider,
   clientId: string,
   answer: StartAnswer
-): string[] {
+): Promise<string[]> {
   if (answer.status !== 303) return [`answers ${answer.status}; expected 303`];
   const target = z.url().safeParse(answer.location);
   if (!target.success) return ['answers 303 without a valid Location'];
@@ -123,14 +146,30 @@ export function startProblems(
     expectSecretValue('nonce', /^\S+$/);
     if (spec.resource !== null) expectValue('resource', spec.resource);
   }
-  const binder = answer.setCookies.some(
-    cookie =>
-      BINDER_COOKIE.test(cookie) &&
-      /;\s*Secure(;|$)/i.test(cookie) &&
-      /;\s*HttpOnly(;|$)/i.test(cookie)
-  );
-  if (!binder) problems.push('sets no Secure, HttpOnly __Host-uts_flow_ binder cookie');
+  const [state, ...repeated] = params.getAll('state');
+  const cookieName =
+    state !== undefined && repeated.length === 0 ? flowCookieName(await sha256(state)) : null;
+  const binder =
+    cookieName !== null && answer.setCookies.some(cookie => isBinderCookie(cookie, cookieName));
+  if (!binder) {
+    problems.push('sets no Secure, HttpOnly, Path=/, host-only binder cookie named for the state');
+  }
   return problems;
+}
+
+/**
+ * The start of a provider the issuer must not offer answers 404: the provider is off, with no
+ * client id set. A 500 is a misconfigured provider and a 503 one whose client id is set while STS
+ * cannot deliver its secret; the sign-in page offers neither, so only the start tells them apart.
+ */
+export function offStartProblems(status: number): string[] {
+  if (status === 404) return [];
+  const known = new Map([
+    [303, 'offered'],
+    [500, 'misconfigured'],
+    [503, 'unavailable: client id set, secret not delivered'],
+  ]).get(status);
+  return [`answers ${status}${known === undefined ? '' : ` (${known})`}; expected 404 (off)`];
 }
 
 /** The public facts of a start that passed, for the proof's output. */

@@ -312,6 +312,25 @@ describe('the UTS configs themselves', () => {
   ];
   const mintWith = (edit: (raw: Record<string, unknown>) => Record<string, unknown>) =>
     configWith(MINT_CONFIG, edit);
+  /**
+   * Synthetic production client ids: the client id rule is tested on these, so the real config
+   * passes with its client ids under `sts` and without them, the rollback state.
+   */
+  const CLIENT_IDS = {
+    SIGNIN_GITHUB_CLIENT_ID: 'github-client',
+    SIGNIN_GOOGLE_CLIENT_ID: 'google-client',
+    SIGNIN_GITLAB_CLIENT_ID: 'gitlab-client',
+    SIGNIN_LINKEDIN_CLIENT_ID: 'linkedin-client',
+  };
+  const withoutClientIds = (vars: unknown) =>
+    Object.fromEntries(
+      Object.entries(z.record(z.string(), z.unknown()).parse(vars)).filter(
+        ([name]) => !name.endsWith('_CLIENT_ID')
+      )
+    );
+  /** The repository's configs with `vars` over production's vars, minus its real client ids. */
+  const productionWith = (vars: Record<string, unknown>) =>
+    mintWith(raw => ({ ...raw, vars: { ...withoutClientIds(raw.vars), ...vars } }));
 
   it('fail traces enabled in any block', () => {
     const problems = utsConfigProblems(
@@ -396,12 +415,10 @@ describe('the UTS configs themselves', () => {
   it('fail a deployed mint block without a secrets source or with another STS binding', () => {
     const problems = utsConfigProblems(
       mintWith(raw => {
-        const { SECRETS_SOURCE: _source, ...vars } = z
-          .record(z.string(), z.unknown())
-          .parse(raw.vars);
+        const { SECRETS_SOURCE: _source, ...vars } = withoutClientIds(raw.vars);
         return {
           ...raw,
-          vars,
+          vars: { ...vars, ...CLIENT_IDS },
           services: [
             {
               binding: 'STS',
@@ -423,42 +440,30 @@ describe('the UTS configs themselves', () => {
   });
 
   describe('production sign-in client ids', () => {
-    const productionVars = (edit: (vars: Record<string, unknown>) => Record<string, unknown>) =>
-      mintWith(raw => ({ ...raw, vars: edit(z.record(z.string(), z.unknown()).parse(raw.vars)) }));
-    const CLIENT_IDS =
+    const NAMES =
       'SIGNIN_GITHUB_CLIENT_ID, SIGNIN_GITLAB_CLIENT_ID, SIGNIN_GOOGLE_CLIENT_ID, SIGNIN_LINKEDIN_CLIENT_ID';
 
-    it('set GitHub, Google, GitLab and LinkedIn in production, accepted once SECRETS_SOURCE reads sts', () => {
-      const vars = z.record(z.string(), z.unknown()).parse(configAt(MINT_CONFIG).config.vars);
-      expect(vars).toMatchObject({
-        SIGNIN_GITHUB_CLIENT_ID: expect.any(String),
-        SIGNIN_GOOGLE_CLIENT_ID: expect.any(String),
-        SIGNIN_GITLAB_CLIENT_ID: expect.any(String),
-        SIGNIN_LINKEDIN_CLIENT_ID: expect.any(String),
-      });
-      expect(vars).not.toHaveProperty('SIGNIN_DISCORD_CLIENT_ID');
-      expect(
-        utsConfigProblems(productionVars(current => ({ ...current, SECRETS_SOURCE: 'sts' })))
-      ).toEqual([]);
+    it('leave Discord out of the real production block, whose registration has no secret there', () => {
+      expect(configAt(MINT_CONFIG).config.vars).not.toHaveProperty('SIGNIN_DISCORD_CLIENT_ID');
+    });
+
+    it('accept production client ids under the sts source, which holds their client secrets', () => {
+      expect(utsConfigProblems(productionWith({ ...CLIENT_IDS, SECRETS_SOURCE: 'sts' }))).toEqual(
+        []
+      );
     });
 
     it('fail a production client id under the worker source, which holds no client secret there', () => {
       for (const source of ['worker', 'secrets-store']) {
         expect(
-          utsConfigProblems(productionVars(vars => ({ ...vars, SECRETS_SOURCE: source })))
+          utsConfigProblems(productionWith({ ...CLIENT_IDS, SECRETS_SOURCE: source }))
         ).toEqual([
-          `${MINT_CONFIG} (top level): sets ${CLIENT_IDS} with SECRETS_SOURCE ${source}; production holds the client secrets only in its STS bundle, so it sets a sign-in client id only under sts`,
+          `${MINT_CONFIG} (top level): sets ${NAMES} with SECRETS_SOURCE ${source}; production holds the client secrets only in its STS bundle, so it sets a sign-in client id only under sts`,
         ]);
       }
       expect(
         utsConfigProblems(
-          productionVars(vars => ({
-            UTS_ENVIRONMENT: vars.UTS_ENVIRONMENT,
-            DO_JURISDICTION: vars.DO_JURISDICTION,
-            PAT_LOOKUP_CONNECTIONS: vars.PAT_LOOKUP_CONNECTIONS,
-            SECRETS_SOURCE: 'worker',
-            SIGNIN_WORKOS_CLIENT_ID: 'client',
-          }))
+          productionWith({ SECRETS_SOURCE: 'worker', SIGNIN_WORKOS_CLIENT_ID: 'client' })
         )
       ).toEqual([
         expect.stringContaining(
@@ -468,13 +473,7 @@ describe('the UTS configs themselves', () => {
     });
 
     it('accept the worker source in production once the client ids are gone, the rollback order', () => {
-      const withoutClientIds = productionVars(vars => ({
-        ...Object.fromEntries(
-          Object.entries(vars).filter(([name]) => !name.endsWith('_CLIENT_ID'))
-        ),
-        SECRETS_SOURCE: 'worker',
-      }));
-      expect(utsConfigProblems(withoutClientIds)).toEqual([]);
+      expect(utsConfigProblems(productionWith({ SECRETS_SOURCE: 'worker' }))).toEqual([]);
     });
 
     it('leave staging client ids on the worker source, where the Worker secrets are set', () => {
@@ -501,19 +500,7 @@ describe('the UTS configs themselves', () => {
   it('accept secrets-store, the shared rollback value, and fail an unknown source', () => {
     // Production sets no sign-in client id here, so the source is the only thing the rule reads.
     const withSource = (source: string) =>
-      utsConfigProblems(
-        mintWith(raw => ({
-          ...raw,
-          vars: {
-            ...Object.fromEntries(
-              Object.entries(z.record(z.string(), z.unknown()).parse(raw.vars)).filter(
-                ([name]) => !name.endsWith('_CLIENT_ID')
-              )
-            ),
-            SECRETS_SOURCE: source,
-          },
-        }))
-      );
+      utsConfigProblems(productionWith({ SECRETS_SOURCE: source }));
     expect(withSource('secrets-store')).toEqual([]);
     expect(withSource('foo')).toEqual([
       expect.stringContaining(

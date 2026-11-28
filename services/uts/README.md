@@ -1149,12 +1149,14 @@ GitHub-style, WorkOS-style): sign-in
 that no audit row names a token, a code or an address.
 
 `scripts/provider-signin-proof.ts` checks a deployed issuer without credentials: its
-`/signin/passkeys` page offers exactly the expected providers, and each
+`/signin/passkeys` page offers exactly the expected providers; each expected provider's
 `/signin/oauth/<provider>/start` answers 303 to the provider's authorization endpoint of
 `src/signin/providers/specs.ts` with the expected `client_id`, the issuer's callback as
 `redirect_uri`, the provider's scope, a `state`, PKCE S256 where the provider offers it, a `nonce`
-for OpenID Connect, and the flow's binder cookie. It prints public values only and exits 1 on any
-failure (a network error, 429 or 5xx is marked retryable):
+for OpenID Connect, and the flow's binder cookie for that state (`Secure`, `HttpOnly`, `Path=/`, no
+`Domain`); and every other provider's start answers 404, because the page offers neither a
+misconfigured provider (500) nor one whose secret STS cannot deliver (503). It prints public values
+and statuses only and exits 1 on any failure (a network error, 429 or 5xx is marked retryable):
 
 ```sh
 UTS_PROOF_ISSUER=https://uts-staging.kiloapps.io \
@@ -1164,11 +1166,11 @@ pnpm exec tsx scripts/provider-signin-proof.ts
 
 `UTS_PROOF_PROVIDERS` lists every provider the issuer must offer, with the client id from that
 environment's block in `wrangler.jsonc` (above: the five of the staging block); leave it empty for
-an issuer that offers none. Each start stores one flow row, which expires unused after 10 minutes,
-and takes one anonymous sign-in write slot. The proof never completes a sign-in, so it shows only
-what UTS sends, the authorization URL it builds from the client id, not what the provider accepts;
-the completed sign-ins per provider after the deploy ("Production sign-in providers") prove the
-provider side.
+an issuer that offers none. Each start of an expected provider stores one flow row, which expires
+unused after 10 minutes, and takes one anonymous sign-in write slot; a start that answers 404 stores
+nothing. The proof never completes a sign-in, so it shows only what UTS sends, the authorization URL
+it builds from the client id, not what the provider accepts; the completed sign-ins per provider
+after the deploy ("Production sign-in providers") prove the provider side.
 
 ## Security notices
 
@@ -1668,19 +1670,21 @@ In this order:
    Check the hour after the deploy for no new `uts.signin.misconfigured` or
    `uts.secrets.unavailable` line and no provider failure in the callback logs, and count that
    hour's LinkedIn refusals and new accounts: `uts.signin.outcome` lines with `provider` `linkedin`
-   and `outcome` `link_required` or `email_unverified`, and `ai.kilo.uts.account.created` audit
-   rows whose `attributes` name `provider` `linkedin`. The new production LinkedIn app gives
-   imported users a new member id, so they link only through a proven email, and a different
-   LinkedIn email creates a separate account (design decision M161): these counts bound how many
-   link attempts were refused (attempts, not users) and how many may have got a separate account
-   (new LinkedIn accounts, which also include first-time users).
+   and `outcome` `link_required`, `email_unverified` or `email_required` (LinkedIn gave no email
+   address), and `ai.kilo.uts.account.created` audit rows whose `attributes` name `provider`
+   `linkedin`. The new production LinkedIn app gives imported users a new member id, so they link
+   only through a proven email, and a different LinkedIn email creates a separate account (design
+   decision M161): these counts bound how many sign-in attempts were refused (attempts, not users)
+   and how many may have got a separate account (new LinkedIn accounts, which also include
+   first-time users).
 
 **Rollback**, in this order: remove the four `SIGNIN_<PROVIDER>_CLIENT_ID` vars from the top level
 of `wrangler.jsonc` and let that deploy, so production offers none of the four providers (the proof
-with `UTS_PROOF_PROVIDERS` empty passes; reverting the change instead would also delete the proof
-script, the `test/repo` rule and this runbook); then, only if the source itself must go back,
-deploy `SECRETS_SOURCE` `worker` as in step 4 of "Runtime secrets". `test/repo` refuses the reverse
-order, because under `worker` production holds no client secret.
+with `UTS_PROOF_PROVIDERS` empty passes: the page offers no provider and every provider's start
+answers 404, not the 503 of a client id still set without its secret; reverting the change instead
+would also delete the proof script, the `test/repo` rule and this runbook); then, only if the source
+itself must go back, deploy `SECRETS_SOURCE` `worker` as in step 4 of "Runtime secrets".
+`test/repo` refuses the reverse order, because under `worker` production holds no client secret.
 Accounts created through these providers keep their other methods only: production has no email
 sign-in, so an account whose only other method is a passkey signs in with the passkey alone until
 the providers return, and an account with no passkey cannot sign in until then.

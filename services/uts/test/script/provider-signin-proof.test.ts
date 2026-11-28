@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
+  offStartProblems,
   pageProblems,
   parseExpectedProviders,
   providersOnPage,
@@ -12,8 +14,10 @@ import {
 
 const ISSUER = 'https://uts-staging.kiloapps.io';
 const CHALLENGE = 'A'.repeat(43);
-const BINDER =
-  '__Host-uts_flow_0123456789abcdef=binder; Path=/; Max-Age=600; Secure; HttpOnly; SameSite=None';
+/** The binder cookie's name for `state`: 16 hexadecimal digits of its SHA-256 (src/signin/flows.ts). */
+const binderName = (state: string) =>
+  `__Host-uts_flow_${createHash('sha256').update(state).digest('hex').slice(0, 16)}`;
+const BINDER = `${binderName('state-value')}=binder; Path=/; Max-Age=600; Secure; HttpOnly; SameSite=None`;
 
 function answer(location: string, edit: Partial<StartAnswer> = {}): StartAnswer {
   return { status: 303, location, setCookies: [BINDER], ...edit };
@@ -77,9 +81,9 @@ describe('the sign-in page', () => {
 });
 
 describe('a provider start', () => {
-  it('passes the redirect the issuer sends, and summarizes only public values', () => {
+  it('passes the redirect the issuer sends, and summarizes only public values', async () => {
     const start = answer(githubLocation());
-    expect(startProblems(ISSUER, 'github', 'github-client', start)).toEqual([]);
+    expect(await startProblems(ISSUER, 'github', 'github-client', start)).toEqual([]);
     const summary = startSummary(start);
     expect(summary).toBe(
       `303 to https://github.com/login/oauth/authorize, client_id github-client, redirect_uri ${ISSUER}/signin/oauth/github/callback, PKCE S256, binder cookie`
@@ -88,7 +92,7 @@ describe('a provider start', () => {
     expect(summary).not.toContain(CHALLENGE);
   });
 
-  it('requires the nonce of an OpenID Connect provider', () => {
+  it('requires the nonce of an OpenID Connect provider', async () => {
     const url = new URL('https://gitlab.com/oauth/authorize');
     url.searchParams.set('response_type', 'code');
     url.searchParams.set('client_id', 'gitlab-client');
@@ -97,21 +101,23 @@ describe('a provider start', () => {
     url.searchParams.set('state', 'state-value');
     url.searchParams.set('code_challenge', CHALLENGE);
     url.searchParams.set('code_challenge_method', 'S256');
-    expect(startProblems(ISSUER, 'gitlab', 'gitlab-client', answer(url.toString()))).toEqual([
+    expect(await startProblems(ISSUER, 'gitlab', 'gitlab-client', answer(url.toString()))).toEqual([
       'nonce is absent, repeated or malformed',
     ]);
     url.searchParams.set('nonce', 'nonce-value');
-    expect(startProblems(ISSUER, 'gitlab', 'gitlab-client', answer(url.toString()))).toEqual([]);
+    expect(await startProblems(ISSUER, 'gitlab', 'gitlab-client', answer(url.toString()))).toEqual(
+      []
+    );
   });
 
-  it('fails another host, client id, redirect URI or PKCE method without naming a secret value', () => {
+  it('fails another host, client id, redirect URI or PKCE method without naming a secret value', async () => {
     const location = githubLocation({
       client_id: 'other-client',
       redirect_uri: 'https://uts.kiloapps.io/signin/oauth/github/callback',
       code_challenge_method: 'plain',
       code_challenge: 'short',
     }).replace('https://github.com/', 'https://github.example/');
-    const problems = startProblems(ISSUER, 'github', 'github-client', answer(location));
+    const problems = await startProblems(ISSUER, 'github', 'github-client', answer(location));
     expect(problems).toEqual([
       'redirects to https://github.example/login/oauth/authorize; expected https://github.com/login/oauth/authorize',
       'client_id is other-client; expected github-client',
@@ -122,27 +128,60 @@ describe('a provider start', () => {
     expect(problems.join('\n')).not.toContain('short');
   });
 
-  it('fails a start without the binder cookie or with a cookie script can read', () => {
+  it('fails a binder cookie a browser would refuse, script could read or the callback would not find', async () => {
     const location = githubLocation();
-    const problem = 'sets no Secure, HttpOnly __Host-uts_flow_ binder cookie';
-    expect(
-      startProblems(ISSUER, 'github', 'github-client', answer(location, { setCookies: [] }))
-    ).toEqual([problem]);
-    const readable = BINDER.replace('; HttpOnly', '');
-    expect(
-      startProblems(ISSUER, 'github', 'github-client', answer(location, { setCookies: [readable] }))
-    ).toEqual([problem]);
+    const problem = 'sets no Secure, HttpOnly, Path=/, host-only binder cookie named for the state';
+    const refused = [
+      [],
+      [BINDER.replace('; HttpOnly', '')],
+      [BINDER.replace('; Secure', '')],
+      [BINDER.replace('; Path=/', '')],
+      [BINDER.replace('Path=/', 'Path=/signin')],
+      [`${BINDER}; Domain=kiloapps.io`],
+      [BINDER.replace(binderName('state-value'), binderName('other-state'))],
+      [BINDER.replace('=binder;', '=;')],
+    ];
+    for (const setCookies of refused) {
+      const problems = await startProblems(
+        ISSUER,
+        'github',
+        'github-client',
+        answer(location, { setCookies })
+      );
+      expect(problems).toEqual([problem]);
+      expect(problems.join('\n')).not.toContain('state-value');
+    }
+    const repeatedState = `${location}&state=state-value`;
+    expect(await startProblems(ISSUER, 'github', 'github-client', answer(repeatedState))).toEqual([
+      'state is absent, repeated or malformed',
+      problem,
+    ]);
   });
 
-  it('fails a start that does not redirect, such as a misconfigured or unavailable provider', () => {
-    expect(startProblems(ISSUER, 'github', 'github-client', answer('', { status: 500 }))).toEqual([
-      'answers 500; expected 303',
-    ]);
-    expect(startProblems(ISSUER, 'github', 'github-client', answer('', { status: 503 }))).toEqual([
-      'answers 503; expected 303',
-    ]);
+  it('fails a start that does not redirect, such as a misconfigured or unavailable provider', async () => {
     expect(
-      startProblems(ISSUER, 'github', 'github-client', answer('', { location: null }))
+      await startProblems(ISSUER, 'github', 'github-client', answer('', { status: 500 }))
+    ).toEqual(['answers 500; expected 303']);
+    expect(
+      await startProblems(ISSUER, 'github', 'github-client', answer('', { status: 503 }))
+    ).toEqual(['answers 503; expected 303']);
+    expect(
+      await startProblems(ISSUER, 'github', 'github-client', answer('', { location: null }))
     ).toEqual(['answers 303 without a valid Location']);
+  });
+});
+
+describe('the start of a provider the issuer must not offer', () => {
+  it('passes 404, a provider with no client id set', () => {
+    expect(offStartProblems(404)).toEqual([]);
+  });
+
+  it('fails a misconfigured, unavailable or offered provider, which the page shows the same as off', () => {
+    expect(offStartProblems(500)).toEqual(['answers 500 (misconfigured); expected 404 (off)']);
+    expect(offStartProblems(503)).toEqual([
+      'answers 503 (unavailable: client id set, secret not delivered); expected 404 (off)',
+    ]);
+    expect(offStartProblems(303)).toEqual(['answers 303 (offered); expected 404 (off)']);
+    expect(offStartProblems(429)).toEqual(['answers 429; expected 404 (off)']);
   });
 });

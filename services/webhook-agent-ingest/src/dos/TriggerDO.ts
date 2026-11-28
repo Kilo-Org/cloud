@@ -16,8 +16,9 @@ import {
 import { DurableObject } from 'cloudflare:workers';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
-import { and, eq, inArray, ne, notInArray, sql, desc } from 'drizzle-orm';
+import { and, eq, inArray, ne, notInArray, or, sql, desc } from 'drizzle-orm';
 import { z } from 'zod';
+import { timingSafeEqual } from '@kilocode/encryption';
 import migrations from '../../drizzle/migrations';
 import {
   requests as requestsTable,
@@ -104,6 +105,21 @@ export type CapturedRequest = {
   errorMessage: string | null;
   triggerSource: string;
 };
+
+/** One dispatch's claim on a captured request (`TriggerDO.claimDispatch`). */
+export type DispatchClaim = {
+  cloudAgentSessionId: string;
+  /** SHA-256 hex of the capability in this dispatch's callback target; never the value. */
+  capabilityHash: string;
+  /** Unix milliseconds. */
+  capabilityExpiresAt: number;
+  startedAt: string;
+};
+
+export type DispatchClaimResult =
+  | { outcome: 'claimed' }
+  | { outcome: 'lost'; processStatus: ProcessStatus; cloudAgentSessionId: string | null }
+  | { outcome: 'missing' };
 
 export type ScheduledInvocationResult =
   | { success: true; requestId: string }
@@ -836,6 +852,123 @@ export class TriggerDO extends DurableObject<Env> {
     });
 
     return { success: true };
+  }
+
+  /**
+   * Fails a request for a delivery whose own claim (`claimDispatch`) did not confirm, in one
+   * statement: only while the row is still `captured`, or is claimed by exactly `dispatch` (its
+   * claim committed but the answer was lost). A row another delivery claimed is left alone, so this
+   * failure never ends that dispatch. `dispatch` is null when no session was prepared. `failed` is
+   * false when nothing was changed.
+   */
+  async failUnclaimedRequest(
+    requestId: string,
+    failure: { process_status: 'failed'; completed_at: string; error_message: string },
+    dispatch: { cloudAgentSessionId: string; capabilityHash: string } | null
+  ): Promise<{ failed: boolean }> {
+    const captured = eq(requestsTable.process_status, 'captured');
+    const owned =
+      dispatch === null
+        ? captured
+        : or(
+            captured,
+            and(
+              eq(requestsTable.process_status, 'inprogress'),
+              eq(requestsTable.cloud_agent_session_id, dispatch.cloudAgentSessionId),
+              eq(requestsTable.callback_capability_hash, dispatch.capabilityHash)
+            )
+          );
+    const updated = this.db
+      .update(requestsTable)
+      .set(failure)
+      .where(and(eq(requestsTable.id, requestId), owned))
+      .returning({ id: requestsTable.id })
+      .all();
+    const failed = updated.length === 1;
+    logger.info(failed ? 'Request updated' : 'Request claimed elsewhere; failure not recorded', {
+      requestId,
+      updates: failure,
+    });
+    return { failed };
+  }
+
+  /**
+   * Claims a captured request for one Cloud Agent dispatch, in one statement: it moves the row
+   * from `captured` to `inprogress` and stores that dispatch's session id with the hash and expiry
+   * of the capability its callback target carries. A duplicate delivery of the same request that
+   * prepared its own session finds the row no longer `captured` and gets `lost`, so the persisted
+   * session id and capability always belong to one dispatch. A retried call whose earlier attempt
+   * committed (the same session id and hash are stored) gets `claimed` again. Kept out of
+   * `updateRequest`; it logs the same `Request updated` line without the capability, whose hash is
+   * never returned or logged.
+   */
+  async claimDispatch(requestId: string, claim: DispatchClaim): Promise<DispatchClaimResult> {
+    const claimed = this.db
+      .update(requestsTable)
+      .set({
+        process_status: 'inprogress',
+        started_at: claim.startedAt,
+        cloud_agent_session_id: claim.cloudAgentSessionId,
+        callback_capability_hash: claim.capabilityHash,
+        callback_capability_expires_at: claim.capabilityExpiresAt,
+      })
+      .where(and(eq(requestsTable.id, requestId), eq(requestsTable.process_status, 'captured')))
+      .returning({ id: requestsTable.id })
+      .all();
+    if (claimed.length === 1) {
+      logger.info('Request updated', {
+        requestId,
+        updates: {
+          process_status: 'inprogress',
+          started_at: claim.startedAt,
+          cloud_agent_session_id: claim.cloudAgentSessionId,
+        },
+      });
+      return { outcome: 'claimed' };
+    }
+
+    const [row] = this.db
+      .select({
+        processStatus: requestsTable.process_status,
+        cloudAgentSessionId: requestsTable.cloud_agent_session_id,
+        capabilityHash: requestsTable.callback_capability_hash,
+      })
+      .from(requestsTable)
+      .where(eq(requestsTable.id, requestId))
+      .all();
+    if (!row) return { outcome: 'missing' };
+    if (
+      row.processStatus === 'inprogress' &&
+      row.cloudAgentSessionId === claim.cloudAgentSessionId &&
+      row.capabilityHash === claim.capabilityHash
+    ) {
+      return { outcome: 'claimed' };
+    }
+    return {
+      outcome: 'lost',
+      processStatus: row.processStatus,
+      cloudAgentSessionId: row.cloudAgentSessionId,
+    };
+  }
+
+  /**
+   * Whether `presentedHash` is the live callback capability of this request. False for an unknown
+   * request, a request without a capability, an expired one or any other hash. Returns no stored
+   * value.
+   */
+  async hasLiveCallbackCapability(requestId: string, presentedHash: string): Promise<boolean> {
+    const [row] = this.db
+      .select({
+        hash: requestsTable.callback_capability_hash,
+        expiresAt: requestsTable.callback_capability_expires_at,
+      })
+      .from(requestsTable)
+      .where(eq(requestsTable.id, requestId))
+      .all();
+    if (!row || row.hash === null || row.expiresAt === null || row.expiresAt <= Date.now()) {
+      return false;
+    }
+    return timingSafeEqual(presentedHash, row.hash);
   }
 
   async alarm(): Promise<void> {

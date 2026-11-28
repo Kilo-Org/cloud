@@ -6,6 +6,9 @@ import {
   STS_ISSUERS,
   STS_USAGE_PUBLISH,
   STS_USAGE_RECORD,
+  STS_WEB_USAGE_RECORD_BENCHMARK_GRADER,
+  STS_WEB_USAGE_RECORD_CLASSIFIER,
+  STS_WEB_USAGE_RECORD_REGION_HANDOFF,
 } from '@kilocode/sts-contracts';
 import { ENKRYPT_USAGE_WRITE_PATH, EXA_USAGE_WRITE_PATH } from '@kilocode/usage-contracts';
 import { INTERNAL_API_SECRET, STS_URL } from '@kilocode/web-shared/lib/config.server';
@@ -303,19 +306,62 @@ describe.each(ROUTES)('%s with USAGE_RECORD_AUTH=dual', (path, post) => {
     expect(malformed.response.headers.get('www-authenticate')).toContain(challenge);
   });
 
-  it('refuses the other writers scopes while STS_SCOPE_REGISTRY does not list them', async () => {
-    for (const [workload, scope] of [
-      ['auto-routing', 'web:usage.classifier.record'],
-      ['auto-routing-benchmark', 'web:usage.benchmark-grader.record'],
-      ['ai-gateway', 'web:usage.region-handoff.record'],
-    ]) {
-      const result = await send(path, post, await bearer({ workload, scope }));
+  it('admits each registered writer only on its own route, source and workload', async () => {
+    const writers = [
+      ['auto-routing', STS_WEB_USAGE_RECORD_CLASSIFIER.scope],
+      ['auto-routing-benchmark', STS_WEB_USAGE_RECORD_BENCHMARK_GRADER.scope],
+      ['ai-gateway', STS_WEB_USAGE_RECORD_REGION_HANDOFF.scope],
+    ] as const;
+    // The source each writer's grant requires on this route; absent: the route refuses the writer.
+    const granted: Record<string, Record<string, string | null>> = {
+      '/api/internal/usage/record': {
+        'auto-routing': null,
+        'auto-routing-benchmark': null,
+        'ai-gateway': 'region_handoff',
+      },
+      [ENKRYPT_USAGE_WRITE_PATH]: { 'ai-gateway': null },
+      [EXA_USAGE_WRITE_PATH]: {},
+    };
+    const withSource = (source: string | null): Record<string, string> =>
+      source === null ? {} : { 'x-usage-write-source': source };
+    const expectInsufficientScope = async (result: Sent) => {
       expectRefusedEarly(result, 403);
       expect((await result.response.json()) as unknown).toMatchObject({
         error: 'insufficient_scope',
       });
-      expect(mockSecretChecks).toEqual([]);
+    };
+    for (const [workload, scope] of writers) {
+      const sources = [null, 'queue', 'region_handoff', 'queue_vercel'];
+      if (workload in granted[path]) {
+        const source = granted[path][workload];
+        await expectAdmitted(
+          await send(path, post, { ...(await bearer({ workload, scope })), ...withSource(source) })
+        );
+        for (const other of sources.filter(candidate => candidate !== source)) {
+          await expectInsufficientScope(
+            await send(path, post, { ...(await bearer({ workload, scope })), ...withSource(other) })
+          );
+        }
+        for (const [otherWorkload] of writers.filter(([candidate]) => candidate !== workload)) {
+          await expectInsufficientScope(
+            await send(path, post, {
+              ...(await bearer({ workload: otherWorkload, scope })),
+              ...withSource(source),
+            })
+          );
+        }
+      } else {
+        for (const source of sources) {
+          await expectInsufficientScope(
+            await send(path, post, {
+              ...(await bearer({ workload, scope })),
+              ...withSource(source),
+            })
+          );
+        }
+      }
     }
+    expect(mockSecretChecks).toEqual([]);
   });
 
   it('refuses both credential families on one request', async () => {

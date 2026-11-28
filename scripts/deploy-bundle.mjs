@@ -193,11 +193,38 @@ export function scriptName(config) {
  * `reason` names a failed live read (empty when the read succeeded).
  */
 export function decide({ next, previous, reason = '' }) {
-  if (!HASH.test(next ?? '')) return { deploy: true, reason: 'no-computed-hash' };
+  // A reason names a decision the gate could not make (a live read it could not
+  // complete, or arguments that do not match the environment): it deploys, and
+  // it outranks a missing hash.
   if (reason) return { deploy: true, reason };
+  if (!HASH.test(next ?? '')) return { deploy: true, reason: 'no-computed-hash' };
   if (!HASH.test(previous ?? '')) return { deploy: true, reason: 'no-live-tag' };
   if (next === previous) return { deploy: false, reason: 'bundle-unchanged' };
   return { deploy: true, reason: 'bundle-changed' };
+}
+
+/**
+ * Whether the `wrangler deploy` arguments name the environment this decision is
+ * for. An empty list, or one whose `--env` is missing (or different) from the
+ * environment, would resolve another environment's config and could skip an
+ * upload the deploy still makes, so the caller deploys (`args-mismatch`).
+ */
+export function argsMismatch(args, environment) {
+  const tokens = String(args ?? '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (tokens.length === 0) return true;
+  const declared = [];
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    if (token === '--env') declared.push(String(tokens[index + 1] ?? ''));
+    else if (token.startsWith('--env=')) declared.push(token.slice('--env='.length));
+  }
+  const wanted = String(environment || 'production');
+  if (declared.some(value => value !== wanted)) return true;
+  // Production is what a deploy without `--env` addresses.
+  return declared.length === 0 && wanted !== 'production';
 }
 
 /**
@@ -1136,6 +1163,12 @@ async function main(argv) {
   }
 
   if (command === 'hash') {
+    if (argsMismatch(options.args ?? 'deploy', environment)) {
+      console.error(
+        `the deploy arguments do not name ${environment}; refusing to hash another environment's config`
+      );
+      return 2;
+    }
     const result = computeBundleHash({
       workerDir,
       args: options.args ?? 'deploy',
@@ -1147,24 +1180,34 @@ async function main(argv) {
   }
 
   if (command === 'decide') {
+    const args = options.args ?? 'deploy';
     let next = '';
     let computed = {};
-    try {
-      computed = computeBundleHash({
-        workerDir,
-        args: options.args ?? 'deploy',
-        root: process.cwd(),
-      });
-      next = computed.hash;
-    } catch (error) {
-      console.log(`::warning::${worker}: no bundle hash (${error.message}); deploying`);
-      computed = { error: error.message };
+    // An empty argument list, or one that does not name this environment, would
+    // resolve another environment's config: deploy without hashing anything.
+    if (argsMismatch(args, environment)) {
+      console.log(
+        `::warning::${worker}: the deploy arguments do not name ${environment}; deploying`
+      );
+      computed = { error: 'args-mismatch' };
+    } else {
+      try {
+        computed = computeBundleHash({
+          workerDir,
+          args,
+          root: process.cwd(),
+        });
+        next = computed.hash;
+      } catch (error) {
+        console.log(`::warning::${worker}: no bundle hash (${error.message}); deploying`);
+        computed = { error: error.message };
+      }
     }
     // The live state is the only previous state: the version Cloudflare serves
     // and, on a matching tag, the surface the deploy applied. Every way of not
     // reading it leaves `reason` set, so the Worker deploys.
     let previous = '';
-    let readReason = '';
+    let readReason = computed.error === 'args-mismatch' ? 'args-mismatch' : '';
     if (HASH.test(next)) {
       try {
         const read = await readLive({

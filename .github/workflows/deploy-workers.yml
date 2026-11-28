@@ -194,10 +194,13 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           DEPLOY_WORKER: ${{ inputs.worker }}
         run: |
+          # A missing or failing helper fails this step; the upload then runs.
+          args="$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")" || exit 1
+          [ -n "$args" ] || exit 1
           node scripts/deploy-bundle.mjs decide \
             --worker "$DEPLOY_WORKER" \
             --environment "$DEPLOY_ENVIRONMENT" \
-            --args "$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")" \
+            --args "$args" \
             --manual true
 
       - name: Drain and deploy benchmark
@@ -560,10 +563,13 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           DEPLOY_WORKER: ${{ matrix.worker }}
         run: |
+          # A missing or failing helper fails this step; the upload then runs.
+          args="$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")" || exit 1
+          [ -n "$args" ] || exit 1
           node scripts/deploy-bundle.mjs decide \
             --worker "$DEPLOY_WORKER" \
             --environment "$DEPLOY_ENVIRONMENT" \
-            --args "$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")"
+            --args "$args"
 
       - name: Drain and deploy benchmark
         if: steps.bundle.outputs.deploy != 'false' && (matrix.worker == 'services/auto-routing-benchmark' && inputs.target_environment == 'production')
@@ -711,10 +717,13 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           DEPLOY_WORKER: services/session-ingest
         run: |
+          # A missing or failing helper fails this step; the upload then runs.
+          args="$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")" || exit 1
+          [ -n "$args" ] || exit 1
           node scripts/deploy-bundle.mjs decide \
             --worker "$DEPLOY_WORKER" \
             --environment "$DEPLOY_ENVIRONMENT" \
-            --args "$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")"
+            --args "$args"
 
       - name: Deploy to Cloudflare Workers
         id: deploy
@@ -832,10 +841,13 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           DEPLOY_WORKER: services/cloud-agent-next
         run: |
+          # A missing or failing helper fails this step; the upload then runs.
+          args="$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")" || exit 1
+          [ -n "$args" ] || exit 1
           node scripts/deploy-bundle.mjs decide \
             --worker "$DEPLOY_WORKER" \
             --environment "$DEPLOY_ENVIRONMENT" \
-            --args "$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")"
+            --args "$args"
 
       - name: Deploy cloud-agent-next
         id: deploy-cloud-agent
@@ -937,10 +949,13 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           DEPLOY_WORKER: services/uts
         run: |
+          # A missing or failing helper fails this step; the upload then runs.
+          args="$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")" || exit 1
+          [ -n "$args" ] || exit 1
           node scripts/deploy-bundle.mjs decide \
             --worker "$DEPLOY_WORKER" \
             --environment "$DEPLOY_ENVIRONMENT" \
-            --args "$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")"
+            --args "$args"
 
       - name: Deploy uts
         id: deploy
@@ -1033,10 +1048,13 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           DEPLOY_WORKER: services/uts-feed
         run: |
+          # A missing or failing helper fails this step; the upload then runs.
+          args="$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")" || exit 1
+          [ -n "$args" ] || exit 1
           node scripts/deploy-bundle.mjs decide \
             --worker "$DEPLOY_WORKER" \
             --environment "$DEPLOY_ENVIRONMENT" \
-            --args "$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")"
+            --args "$args"
 
       - name: Deploy uts-feed
         id: deploy
@@ -1222,10 +1240,13 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
           DEPLOY_WORKER: ${{ inputs.worker }}
         run: |
+          # A missing or failing helper fails this step; the upload then runs.
+          args="$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")" || exit 1
+          [ -n "$args" ] || exit 1
           node scripts/deploy-bundle.mjs decide \
             --worker "$DEPLOY_WORKER" \
             --environment "$DEPLOY_ENVIRONMENT" \
-            --args "$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")" \
+            --args "$args" \
             --manual true
 
       # The deploy token holds no Secrets Store permission: each Secrets Store binding deploys as
@@ -1468,10 +1489,13 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
           DEPLOY_WORKER: ${{ matrix.worker }}
         run: |
+          # A missing or failing helper fails this step; the upload then runs.
+          args="$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")" || exit 1
+          [ -n "$args" ] || exit 1
           node scripts/deploy-bundle.mjs decide \
             --worker "$DEPLOY_WORKER" \
             --environment "$DEPLOY_ENVIRONMENT" \
-            --args "$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")"
+            --args "$args"
 
       # The deploy token holds no Secrets Store permission: each Secrets Store binding deploys as
       # an inherited binding, after a check that the Worker's latest version carries it unchanged.
@@ -1658,10 +1682,13 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
           DEPLOY_WORKER: services/session-ingest
         run: |
+          # A missing or failing helper fails this step; the upload then runs.
+          args="$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")" || exit 1
+          [ -n "$args" ] || exit 1
           node scripts/deploy-bundle.mjs decide \
             --worker "$DEPLOY_WORKER" \
             --environment "$DEPLOY_ENVIRONMENT" \
-            --args "$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")"
+            --args "$args"
 
       # The deploy token holds no Secrets Store permission: each Secrets Store binding deploys as
       # an inherited binding, after a check that the Worker's latest version carries it unchanged.
@@ -1846,10 +1873,13 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
           DEPLOY_WORKER: services/cloud-agent-next
         run: |
+          # A missing or failing helper fails this step; the upload then runs.
+          args="$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")" || exit 1
+          [ -n "$args" ] || exit 1
           node scripts/deploy-bundle.mjs decide \
             --worker "$DEPLOY_WORKER" \
             --environment "$DEPLOY_ENVIRONMENT" \
-            --args "$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")"
+            --args "$args"
 
       # The deploy token holds no Secrets Store permission: each Secrets Store binding deploys as
       # an inherited binding, after a check that the Worker's latest version carries it unchanged.
@@ -1990,10 +2020,13 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
           DEPLOY_WORKER: services/uts
         run: |
+          # A missing or failing helper fails this step; the upload then runs.
+          args="$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")" || exit 1
+          [ -n "$args" ] || exit 1
           node scripts/deploy-bundle.mjs decide \
             --worker "$DEPLOY_WORKER" \
             --environment "$DEPLOY_ENVIRONMENT" \
-            --args "$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")"
+            --args "$args"
 
       # The deploy token holds no Secrets Store permission: each Secrets Store binding deploys as
       # an inherited binding, after a check that the Worker's latest version carries it unchanged.
@@ -2125,10 +2158,13 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
           DEPLOY_WORKER: services/uts-feed
         run: |
+          # A missing or failing helper fails this step; the upload then runs.
+          args="$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")" || exit 1
+          [ -n "$args" ] || exit 1
           node scripts/deploy-bundle.mjs decide \
             --worker "$DEPLOY_WORKER" \
             --environment "$DEPLOY_ENVIRONMENT" \
-            --args "$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")"
+            --args "$args"
 
       # The deploy token holds no Secrets Store permission: each Secrets Store binding deploys as
       # an inherited binding, after a check that the Worker's latest version carries it unchanged.

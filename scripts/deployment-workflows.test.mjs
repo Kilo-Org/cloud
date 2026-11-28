@@ -2234,12 +2234,20 @@ test('every Worker deploy path gates its upload on the built bundle hash', () =>
     assert.match(gate.run, /--worker "\$DEPLOY_WORKER"/, id);
     assert.match(gate.run, /--environment "\$DEPLOY_ENVIRONMENT"/, id);
     // The upload's wrangler arguments have one definition, shared by every gate
-    // and kept beside the deploy step's own command.
+    // and kept beside the deploy step's own command. A missing or failing helper
+    // must fail this step (its silence is a deploy), never pass `--args ""`.
     assert.match(
       gate.run,
-      /--args "\$\(bash "\$GITHUB_WORKSPACE\/scripts\/ci\/deploy-bundle-args\.sh" "\$DEPLOY_WORKER" "\$DEPLOY_ENVIRONMENT"\)"/,
+      /args="\$\(bash "\$GITHUB_WORKSPACE\/scripts\/ci\/deploy-bundle-args\.sh" "\$DEPLOY_WORKER" "\$DEPLOY_ENVIRONMENT"\)" \|\| exit 1/,
       id
     );
+    assert.match(gate.run, /\[ -n "\$args" \] \|\| exit 1/, id);
+    assert.ok(
+      gate.run.indexOf('[ -n "$args" ]') <
+        gate.run.indexOf('node scripts/deploy-bundle.mjs decide'),
+      `${id} checks the arguments before deciding`
+    );
+    assert.match(gate.run, /--args "\$args"/, id);
     assert.doesNotMatch(gate.run, /--sha/, `${id} needs no commit to read the live tag`);
     assert.equal(gate.env.DEPLOY_ENVIRONMENT, '${{ inputs.target_environment }}', id);
     assert.ok(String(gate.env.DEPLOY_WORKER).length > 0, `${id} names the Worker it hashes`);

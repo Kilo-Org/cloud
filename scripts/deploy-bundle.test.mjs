@@ -1,12 +1,14 @@
 // The bundle-hash gate: a Worker whose upload would be identical to the deployed
 // version skips its deploy, and every way of not knowing deploys.
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 
 import {
+  argsMismatch,
   assetFiles,
   bundleDigest,
   bundleHash,
@@ -104,6 +106,65 @@ test('a missing or unusable live tag deploys', () => {
   for (const previous of ['', undefined, null, 'main', 'sha256:abc']) {
     assert.equal(decide({ next: hash('a'), previous }).deploy, true);
     assert.equal(decide({ next: hash('a'), previous }).reason, 'no-live-tag');
+  }
+});
+
+test('the deploy arguments must name the decision environment', () => {
+  // Empty, or an `--env` that does not match, would resolve another
+  // environment's config; both deploy with `args-mismatch`.
+  assert.equal(argsMismatch('', 'production'), true);
+  assert.equal(argsMismatch('   ', 'staging'), true);
+  assert.equal(argsMismatch(undefined, 'production'), true);
+  assert.equal(argsMismatch('deploy', 'production'), false);
+  assert.equal(argsMismatch('deploy', 'staging'), true, 'no --env resolves production');
+  assert.equal(argsMismatch('deploy --env staging', 'staging'), false);
+  assert.equal(argsMismatch('deploy --env=staging', 'staging'), false);
+  assert.equal(
+    argsMismatch('deploy --env staging --config wrangler.runtime-generated.json', 'staging'),
+    false
+  );
+  assert.equal(argsMismatch('deploy --env production', 'staging'), true);
+  assert.equal(argsMismatch('deploy --env production', 'production'), false);
+  // A refused input outranks a missing hash.
+  assert.deepEqual(decide({ next: '', previous: '', reason: 'args-mismatch' }), {
+    deploy: true,
+    reason: 'args-mismatch',
+  });
+});
+
+test('an empty or wrong-environment --args deploys without hashing', () => {
+  const dir = scratch();
+  const output = join(dir, 'output');
+  const summary = join(dir, 'summary');
+  const script = new URL('./deploy-bundle.mjs', import.meta.url).pathname;
+  const decideWith = (environment, args) => {
+    writeFileSync(output, '');
+    const result = spawnSync(
+      process.execPath,
+      [script, 'decide', '--worker', 'stub', '--environment', environment, '--args', args],
+      {
+        cwd: dir,
+        encoding: 'utf8',
+        env: { ...process.env, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary },
+      }
+    );
+    return { ...result, outputs: readFileSync(output, 'utf8') };
+  };
+  try {
+    for (const [environment, args] of [
+      ['staging', ''],
+      ['staging', '   '],
+      ['staging', 'deploy'],
+      ['staging', 'deploy --env production'],
+      ['production', 'deploy --env staging'],
+    ]) {
+      const result = decideWith(environment, args);
+      assert.equal(result.status, 0, result.stderr);
+      assert.match(result.stdout, /-> deploy \(args-mismatch\)/, `${environment}: ${args}`);
+      assert.match(result.outputs, /^deploy=true$/m, `${environment}: ${args}`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 

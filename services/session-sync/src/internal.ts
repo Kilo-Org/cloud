@@ -30,10 +30,15 @@ const USER_ERASE_ROUTE: InternalRouteContract = {
   legacyHeader: 'X-Internal-Secret',
 };
 
+/**
+ * The internal routes are their own protected resource, `<origin>/internal`: the origin root's
+ * metadata names the UTS user resource (src/auth.ts).
+ */
 export const internalReceiver = createInternalServiceReceiver({
   receiver: 'session-sync',
   audience: STS_SESSION_SYNC_INTERNAL_CALL.audience,
   routes: [USER_ERASE_ROUTE],
+  resourcePath: '/internal',
 });
 
 /** The legacy check, unchanged: the shared secret in `X-Internal-Secret`. */

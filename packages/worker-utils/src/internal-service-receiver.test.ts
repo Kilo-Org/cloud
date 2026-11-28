@@ -287,4 +287,44 @@ describe('protected-resource metadata', () => {
       scopes_supported: [ROUTE.scope],
     });
   });
+
+  it('serves at the root path and names it in every challenge by default', async () => {
+    const r = receiver();
+    expect(r.metadataPath).toBe('/.well-known/oauth-protected-resource');
+    const req = request({ authorization: 'Bearer not-a-jwt' });
+    const refused = await r.admit(req, env('sts-only'), ROUTE, legacyFor(req), options);
+    expect(refused?.headers.get('www-authenticate')).toContain(
+      `resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource"`
+    );
+  });
+
+  it('moves a path resource to its RFC 9728 path-specific URL, challenges included', async () => {
+    const r = createInternalServiceReceiver({
+      receiver: 'notifications',
+      audience: STS_NOTIFICATIONS_INTERNAL_CALL.audience,
+      routes: [ROUTE],
+      resourcePath: '/internal',
+    });
+    const pathMetadata = `${ORIGIN}/.well-known/oauth-protected-resource/internal`;
+    expect(r.metadataPath).toBe('/.well-known/oauth-protected-resource/internal');
+    expect(await r.protectedResourceMetadata(env('legacy-and-sts'))?.json()).toEqual({
+      resource: `${ORIGIN}/internal`,
+      authorization_servers: [ISSUER],
+      bearer_methods_supported: ['header'],
+      scopes_supported: [ROUTE.scope],
+    });
+    expect(r.protectedResourceMetadata(env('legacy-only'))).toBeNull();
+
+    const malformed = request({ authorization: 'Bearer not-a-jwt' });
+    const refused = await r.admit(malformed, env('sts-only'), ROUTE, legacyFor(malformed), options);
+    expect(refused?.status).toBe(401);
+    expect(refused?.headers.get('www-authenticate')).toContain(
+      `resource_metadata="${pathMetadata}"`
+    );
+
+    const mixed = request({ authorization: 'Bearer x', [ROUTE.legacyHeader]: SECRET });
+    const twice = await r.admit(mixed, env('legacy-and-sts'), ROUTE, legacyFor(mixed), options);
+    expect(twice?.status).toBe(400);
+    expect(twice?.headers.get('www-authenticate')).toContain(`resource_metadata="${pathMetadata}"`);
+  });
 });

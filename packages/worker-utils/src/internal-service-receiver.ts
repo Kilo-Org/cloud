@@ -40,16 +40,19 @@ export function internalCredentialAcceptance(mode: string | undefined): Acceptan
   return Object.hasOwn(ACCEPTANCE, mode) ? ACCEPTANCE[mode as InternalCredentialAcceptMode] : null;
 }
 
-/** RFC 9728 protected-resource metadata path; every STS 401 challenge names it. */
+/**
+ * RFC 9728 protected-resource metadata path of a resource at the origin root; a receiver with a
+ * `resourcePath` appends it. Every STS 401 challenge names the receiver's own metadata URL.
+ */
 export const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
 
 /**
  * The receiver's deployment settings, read only from the Worker's own configuration:
  * - `INTERNAL_CREDENTIAL_ACCEPT` (default `legacy-only`);
  * - `STS_ENVIRONMENT`, the one `env` claim and issuer STS tokens must carry;
- * - `STS_RESOURCE_ORIGIN`, this Worker's canonical origin: the RFC 9728 `resource` and the base of
- *   the challenge's metadata URL. Exactly an `https:` origin, or a loopback `http:` origin in
- *   `development`. Never the request's Host.
+ * - `STS_RESOURCE_ORIGIN`, this Worker's canonical origin: with the receiver's `resourcePath`, the
+ *   RFC 9728 `resource` and the base of the challenge's metadata URL. Exactly an `https:` origin,
+ *   or a loopback `http:` origin in `development`. Never the request's Host.
  * The two STS settings are read only in an STS mode; missing or invalid, an STS request gets 500.
  */
 export type InternalReceiverEnv = {
@@ -76,6 +79,13 @@ export type InternalServiceReceiverConfig = {
   audience: string;
   /** Every route family of this Worker, for the metadata document. */
   routes: readonly InternalRouteContract[];
+  /**
+   * The path of this resource under the Worker's origin, such as `/internal`, for a Worker whose
+   * origin root already names another protected resource (UTS). The resource becomes
+   * `STS_RESOURCE_ORIGIN` plus this path, and its metadata moves to the RFC 9728 section 3.1
+   * path-specific URL. Absent: the origin itself, with the metadata at the root path.
+   */
+  resourcePath?: `/${string}`;
 };
 
 /** Runs the Worker's legacy check, unchanged: null admits, a response refuses. */
@@ -130,10 +140,12 @@ export type InternalServiceReceiver = {
     options: AdmitOptions
   ) => Promise<Response | null>;
   /**
-   * `GET /.well-known/oauth-protected-resource`: the metadata the STS challenge names, only while
-   * the receiver admits STS and its STS settings are valid; otherwise null (the Worker's 404).
+   * `GET` of `metadataPath`: the metadata the STS challenge names, only while the receiver admits
+   * STS and its STS settings are valid; otherwise null (the Worker's 404).
    */
   protectedResourceMetadata: (env: InternalReceiverEnv) => Response | null;
+  /** The metadata route's path: `RESOURCE_METADATA_PATH`, plus `resourcePath` when set. */
+  metadataPath: string;
 };
 
 /**
@@ -145,6 +157,8 @@ export function createInternalServiceReceiver(
   config: InternalServiceReceiverConfig
 ): InternalServiceReceiver {
   const verifiers = new Map<string, Verifier<false>>();
+  const resourcePath = config.resourcePath ?? '';
+  const metadataPath = `${RESOURCE_METADATA_PATH}${resourcePath}`;
 
   function misconfigured(reason: string): Response {
     console.error(
@@ -180,7 +194,7 @@ export function createInternalServiceReceiver(
     const verifier = createVerifier({
       audience: config.audience,
       environment,
-      resourceMetadataUrl: `${origin}${RESOURCE_METADATA_PATH}`,
+      resourceMetadataUrl: `${origin}${metadataPath}`,
       // The registry is the default `STS_SCOPE_REGISTRY`, where every receiver scope lives.
       sts: { issuer, jwks: httpJwksSource(issuer) },
     });
@@ -194,7 +208,7 @@ export function createInternalServiceReceiver(
     sts: StsRouteConfig,
     options: AdmitOptions
   ): Promise<Response | null> {
-    const metadata = `resource_metadata="${sts.origin}${RESOURCE_METADATA_PATH}"`;
+    const metadata = `resource_metadata="${sts.origin}${metadataPath}"`;
     if (request.headers.has('authorization') && request.headers.has(route.legacyHeader)) {
       // Two credentials: answer neither, so no request is decided by the weaker one.
       refused(route, 400, 'mixed_credentials');
@@ -237,6 +251,8 @@ export function createInternalServiceReceiver(
   }
 
   return {
+    metadataPath,
+
     async admit(request, env, route, legacy, options) {
       const acceptance = internalCredentialAcceptance(env.INTERNAL_CREDENTIAL_ACCEPT);
       if (acceptance === null) return misconfigured('accept_mode');
@@ -258,7 +274,7 @@ export function createInternalServiceReceiver(
       if ('error' in sts) return null;
       return Response.json(
         {
-          resource: sts.origin,
+          resource: `${sts.origin}${resourcePath}`,
           authorization_servers: [STS_ISSUERS[sts.environment]],
           bearer_methods_supported: ['header'],
           scopes_supported: [...new Set(config.routes.map(route => route.scope))],

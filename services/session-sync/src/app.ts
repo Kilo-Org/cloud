@@ -193,7 +193,9 @@ app.use('/v1/*', (c: C, next: Next) =>
   c.req.header('Upgrade')?.toLowerCase() === 'websocket' ? next() : browserCors(c, next)
 );
 
-app.get('/.well-known/oauth-protected-resource', c => {
+// The internal routes' STS resource metadata, at its path-specific URL (src/internal.ts); 404 while
+// the internal routes accept no STS token.
+app.get(internalReceiver.metadataPath, c => {
   const env: Env & InternalReceiverEnv = c.env;
   return internalReceiver.protectedResourceMetadata(env) ?? c.notFound();
 });

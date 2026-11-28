@@ -100,14 +100,17 @@ async function signInThroughUts(user: User, signIn?: FakeSignIn): Promise<string
     createHash('sha256').update(verifier).digest('base64url'),
     signIn
   );
-  const outcome = await completeBrowserSignIn(setup, {
-    requestUrl: `${REDIRECT_URI}?${new URLSearchParams({
-      code,
-      state: new URL(location).searchParams.get('state') ?? '',
-      iss: uts.issuer,
-    })}`,
-    cookieHeader: transaction,
-  });
+  const outcome = await completeBrowserSignIn(
+    setup,
+    new Request(
+      `${REDIRECT_URI}?${new URLSearchParams({
+        code,
+        state: new URL(location).searchParams.get('state') ?? '',
+        iss: uts.issuer,
+      })}`,
+      { headers: { cookie: transaction } }
+    )
+  );
   if (outcome.kind !== 'signed_in') throw new Error(`expected signed_in, got ${outcome.kind}`);
   return outcome.setCookies[0].split(';')[0];
 }

@@ -210,12 +210,10 @@ export function nextAuthSessionCookieWrite(setCookie: string): 'issue' | 'expire
 }
 
 /**
- * Expires every session cookie of either family the request carries: the UTS cookie when it sent
- * one, and each NextAuth session cookie it sent. For a browser whose sessions are over (UTS
- * confirmed the end, or the server found no session behind its cookies), so no older or other
- * account's session can answer for it afterwards.
+ * Expires the session cookies that the request carried after UTS confirms sign-out.
+ * An older NextAuth session must not answer after the UTS session ends.
  */
-export function endedSessionCookies(
+function endedSessionCookies(
   setup: BrowserSessionSetup,
   cookieHeader: string | null
 ): string[] {

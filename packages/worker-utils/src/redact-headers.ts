@@ -1,7 +1,7 @@
 import {
   BALANCE_BYPASS_AUTHORIZATION_HEADER,
   INTERNAL_SERVICE_AUTHORIZATION_HEADER,
-} from './internal-auth-observation.js';
+} from './internal-auth-observation';
 
 const SENSITIVE_HEADERS = new Set([
   'authorization',

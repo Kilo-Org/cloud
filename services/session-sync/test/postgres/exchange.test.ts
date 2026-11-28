@@ -13,6 +13,13 @@ import { eq, inArray } from 'drizzle-orm';
 import { SignJWT } from 'jose';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { createUtsUserGate } from '@kilocode/worker-uts-auth';
+import {
+  FIXTURE_CLIENT,
+  createUtsFixture,
+  fixtureScopeRegistry,
+} from '@kilocode/worker-uts-auth/testing';
+
 import { authorize, exchange, type AuthEnv } from '../../src/auth';
 import { exchangeResponseSchema } from '../../src/protocol';
 
@@ -248,6 +255,106 @@ describe('credential exchange against the account database', () => {
     expect(await code(await exchange(request(token, org), env))).toEqual({
       status: 403,
       code: 'organization_access_denied',
+    });
+  });
+});
+
+describe('UTS token exchange against the account database', () => {
+  const SCOPE = 'session-sync:grants.exchange';
+  const gate = createUtsUserGate({
+    audience: 'session-sync',
+    resourceOriginOf: () => 'https://session-sync.kiloapps.io',
+    routes: {
+      exchange: { scope: SCOPE, requiresSession: true, org: 'forbidden' },
+      organizationExchange: { scope: SCOPE, requiresSession: true, org: 'required' },
+    },
+    scopeRegistry: fixtureScopeRegistry({ [SCOPE]: { allowedClients: [FIXTURE_CLIENT] } }),
+  });
+  const fixture = createUtsFixture();
+
+  /** `tokenOrg` is the token's `org` claim: the organization the body names unless null. */
+  async function utsExchange(
+    subject: string,
+    organizationID?: string,
+    lifetime = 600,
+    tokenOrg: string | null = organizationID ?? null
+  ) {
+    const { feed, mint } = await fixture;
+    const now = Math.floor(Date.now() / 1000);
+    const token = await mint({
+      aud: 'session-sync',
+      scope: SCOPE,
+      sub: subject,
+      org: tokenOrg ?? undefined,
+      iat: now,
+      exp: now + lifetime,
+    });
+    return exchange(
+      request(token, organizationID),
+      { ...env, USER_BEARER_ACCEPT: 'legacy-and-uts', UTS_FEED: feed },
+      undefined,
+      gate
+    );
+  }
+
+  it('issues a personal grant that never outlives the token or 300 seconds', async () => {
+    const user = await account();
+    for (const lifetime of [600, 120]) {
+      const response = await utsExchange(user.id, undefined, lifetime);
+      expect(response.status).toBe(200);
+      const body = exchangeResponseSchema.parse(await response.json());
+      expect(body).toMatchObject({ userID: user.id, tenant: { type: 'user', id: user.id } });
+      const remaining = Date.parse(body.expiresAt) - Date.now();
+      expect(remaining).toBeGreaterThan(0);
+      expect(remaining).toBeLessThanOrEqual(Math.min(300, lifetime) * 1000);
+      const data = new Request('https://session-sync.test/v1/sessions/ses_synthetic', {
+        headers: { Authorization: `Bearer ${body.token}` },
+      });
+      await expect(authorize(data, env)).resolves.toEqual({
+        userID: user.id,
+        tenant: { type: 'user', id: user.id },
+      });
+    }
+  });
+
+  it('needs no pepper or device session row: the feed covers both', async () => {
+    const user = await account({ api_token_pepper: null });
+    expect((await utsExchange(user.id)).status).toBe(200);
+  });
+
+  it('binds an organization tenant only for a member, with a token bound to it', async () => {
+    const member = await account();
+    const org = await organization(member.id);
+    const response = await utsExchange(member.id, org);
+    expect(response.status).toBe(200);
+    expect(exchangeResponseSchema.parse(await response.json()).tenant).toEqual({
+      type: 'organization',
+      id: org,
+    });
+    const outsider = await account();
+    expect(await code(await utsExchange(outsider.id, org))).toEqual({
+      status: 403,
+      code: 'organization_access_denied',
+    });
+    // A personal token never reaches an organization tenant, even the member's own.
+    const personal = await utsExchange(member.id, org, 600, null);
+    expect(personal.status).toBe(403);
+    await expect(personal.json()).resolves.toEqual({ error: 'org_mismatch' });
+    // An organization-bound token never reaches a personal tenant.
+    const unnamed = await utsExchange(member.id, undefined, 600, org);
+    expect(unnamed.status).toBe(403);
+    await expect(unnamed.json()).resolves.toEqual({ error: 'org_mismatch' });
+  });
+
+  it('refuses a blocked or missing account', async () => {
+    const blocked = await account({ blocked_reason: 'synthetic block' });
+    expect(await code(await utsExchange(blocked.id))).toEqual({
+      status: 403,
+      code: 'account_blocked',
+    });
+    expect(await code(await utsExchange(`oauth/session-sync-missing-${randomUUID()}`))).toEqual({
+      status: 401,
+      code: 'invalid_credential',
     });
   });
 });

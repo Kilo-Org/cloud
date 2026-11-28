@@ -58,7 +58,7 @@ function boundKinds(effective: Effective): string[] {
 }
 
 describe('notifications wrangler.jsonc', () => {
-  it('keeps the production render as it was', () => {
+  it('reads production secrets from STS with comparison on and keeps every binding', () => {
     const production = unstable_readConfig({ config });
 
     expect(production.name).toBe('notifications');
@@ -78,7 +78,7 @@ describe('notifications wrangler.jsonc', () => {
       APNS_TOPIC: 'com.kilocode.kiloapp',
       APNS_TEAM_ID: 'X96D76J65Z',
       APNS_KEY_ID: 'KRYMZL626P',
-      SECRETS_SOURCE: 'secrets-store',
+      SECRETS_SOURCE: 'sts',
       SECRETS_COMPARE_ENABLED: 'true',
     });
     expect(boundKinds(production)).toEqual([

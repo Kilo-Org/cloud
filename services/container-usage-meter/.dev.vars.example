@@ -10,3 +10,9 @@ KILOCODE_BACKEND_BASE_URL=http://localhost:3000
 # after the sync, and again after the next one.
 # @override
 CONTAINER_BILLING_CLOUD_AGENT_USER_IDS=""
+
+# The STS source comparison (src/secrets-compare.ts) is a production check;
+# wrangler.jsonc turns it on. `@override` keeps it off in every local .dev.vars,
+# on every env sync, so local development never reads the STS bundle.
+# @override
+SECRETS_COMPARE_ENABLED=false

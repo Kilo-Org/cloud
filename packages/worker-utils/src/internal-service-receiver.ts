@@ -80,11 +80,16 @@ export type InternalRouteContract = InternalScopeGrant & {
   narrowGrants?: readonly InternalScopeGrant[];
 };
 
-/** Who `admitCaller` let in: the legacy credential, or the STS scope and workload it verified. */
+/**
+ * Who `admitCaller` let in: the legacy credential, or the STS scope and workload it verified. An
+ * `sts` admission of the route's own scope is counted at once, as `admit` counts it; one of a
+ * narrow grant is counted only when the route calls `confirm`, after its body check passed, so a
+ * request the route then refuses with `refuseGrant` never counts as accepted.
+ */
 export type InternalAdmission =
   | { kind: 'refused'; response: Response }
   | { kind: 'legacy' }
-  | { kind: 'sts'; scope: string; workload: string };
+  | { kind: 'sts'; scope: string; workload: string; confirm: () => void };
 
 export type InternalServiceReceiverConfig = {
   /** The counter's receiver label, such as `notifications`. */
@@ -149,7 +154,8 @@ export type InternalServiceReceiver = {
   ) => Promise<Response | null>;
   /**
    * `admit` that also admits the route's `narrowGrants` and says which credential let the request
-   * in, so the route can hold a narrow scope to what it allows once the body is parsed.
+   * in, so the route can hold a narrow scope to what it allows once the body is parsed. A narrow
+   * admission counts as accepted only after the route calls its `confirm`.
    */
   admitCaller: (
     request: Request,
@@ -276,8 +282,23 @@ export function createInternalServiceReceiver(
       refused(route, 403, 'workload_not_allowed');
       return { kind: 'refused', response: insufficientScope(route, metadata) };
     }
-    observeInternalAuth(config.receiver, route.label, 'sts', workload, options.sink);
-    return { kind: 'sts', scope: grant.scope, workload };
+    const observe = () =>
+      observeInternalAuth(config.receiver, route.label, 'sts', workload, options.sink);
+    if (grant === route) {
+      observe();
+      return { kind: 'sts', scope: grant.scope, workload, confirm: () => {} };
+    }
+    let confirmed = false;
+    return {
+      kind: 'sts',
+      scope: grant.scope,
+      workload,
+      confirm: () => {
+        if (confirmed) return;
+        confirmed = true;
+        observe();
+      },
+    };
   }
 
   function resourceMetadata(sts: StsRouteConfig): string {

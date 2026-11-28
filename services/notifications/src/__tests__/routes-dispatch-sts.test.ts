@@ -4,6 +4,8 @@ import {
   STS_NOTIFICATIONS_INTERNAL_CALL,
   STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH,
 } from '@kilocode/sts-contracts';
+import type { InternalDispatchRequest } from '@kilocode/notifications';
+import { resetInternalAuthObservation } from '@kilocode/worker-utils/internal-auth-observation';
 import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 
@@ -39,7 +41,10 @@ const lowBalanceBody = {
   minimumBalanceUsd: 10,
 };
 
-/** One valid body of each other kind: the route parses it, then the kind check refuses it. */
+/**
+ * One valid body of EVERY other kind (the type fails when a kind is added): the route parses it,
+ * then the kind check refuses it.
+ */
 const otherKindBodies = {
   spend_alert: {
     kind: 'spend_alert',
@@ -69,6 +74,25 @@ const otherKindBodies = {
     repoFullName: 'acme/repo',
     title: 'Prototype pollution',
   },
+  security_lifecycle: {
+    kind: 'security_lifecycle',
+    event: 'analysis_completed',
+    findingId: 'finding-1',
+    scope: 'org-1',
+    recipientUserIds: ['user-a'],
+  },
+  account_security: {
+    kind: 'account_security',
+    recipientUserId: 'user-a',
+    event: 'device_sign_in_approved',
+    idempotencyKey: 'device_sign_in_approved:digest',
+    origin: { actor: 'owner', device: 'Firefox on Linux', location: 'Lisbon, PT' },
+  },
+} satisfies {
+  [K in Exclude<InternalDispatchRequest['kind'], 'low_balance'>]: Extract<
+    InternalDispatchRequest,
+    { kind: K }
+  >;
 };
 
 let privateKey: CryptoKey;
@@ -86,6 +110,7 @@ beforeAll(async () => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  resetInternalAuthObservation();
   fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input instanceof Request ? input.url : input);
     if (url === `${ISSUER}/.well-known/jwks.json`) return Response.json(jwks);
@@ -118,6 +143,7 @@ async function token(overrides: Record<string, unknown>): Promise<string> {
 
 function setup(mode: string | undefined) {
   const getStub = vi.fn();
+  const writeDataPoint = vi.fn();
   const serviceEnv = {
     INTERNAL_API_SECRET: { get: async () => SECRET },
     INTERNAL_CREDENTIAL_ACCEPT: mode,
@@ -125,6 +151,8 @@ function setup(mode: string | undefined) {
     STS_RESOURCE_ORIGIN: ORIGIN,
     // The closed stage: the route opens no database client.
     WORKER_ENV: 'staging',
+    // The accepted-auth counter: one data point per accepted request bucket.
+    INTERNAL_AUTH_COUNTER: { writeDataPoint },
     NOTIFICATION_CHANNEL_DO: {
       idFromName: (userId: string) => userId,
       get: getStub,
@@ -146,6 +174,7 @@ function setup(mode: string | undefined) {
       post('/internal/v1/glanceable-refresh', headers, { userId: 'user-a', organizationId: null }),
     metadata: () => service.fetch(new Request(`${ORIGIN}/.well-known/oauth-protected-resource`)),
     getStub,
+    writeDataPoint,
   };
 }
 
@@ -166,11 +195,15 @@ describe('POST /internal/v1/dispatch, low-balance scope', () => {
       expect(res.status).toBe(200);
       expect(mockDispatchInternalPushCore).toHaveBeenCalledOnce();
       expect(mockDispatchInternalPushCore.mock.calls[0]?.[0]).toEqual(lowBalanceBody);
+      expect(route.writeDataPoint).toHaveBeenCalledOnce();
+      expect(route.writeDataPoint.mock.calls[0]?.[0]).toMatchObject({
+        blobs: ['notifications', 'dispatch', 'sts', 'ai-gateway'],
+      });
     }
   );
 
   it.each(Object.entries(otherKindBodies))(
-    'refuses kind %s with 403 before any side effect',
+    'refuses kind %s with 403 before any side effect, writing no accepted data point',
     async (_kind, body) => {
       const route = setup('sts-only');
       const res = await route.dispatch(await bearer({ ...GATEWAY, scope: LOW_BALANCE }), body);
@@ -180,6 +213,7 @@ describe('POST /internal/v1/dispatch, low-balance scope', () => {
       expect(res.headers.get('www-authenticate')).toContain(`scope="${INTERNAL_CALL}"`);
       expect(mockDispatchInternalPushCore).not.toHaveBeenCalled();
       expect(route.getStub).not.toHaveBeenCalled();
+      expect(route.writeDataPoint).not.toHaveBeenCalled();
     }
   );
 

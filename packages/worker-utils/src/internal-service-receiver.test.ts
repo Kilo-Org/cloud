@@ -309,26 +309,52 @@ describe('narrow grants', () => {
     });
   }
 
-  it('admits the narrow scope from its workload and names it', async () => {
+  it('admits the narrow scope from its workload, names it, and counts it only on confirm', async () => {
     const req = request({
       authorization: `Bearer ${await token({ ...gateway, scope: LOW_BALANCE })}`,
     });
     const legacy = legacyFor(req);
+    const sink = vi.fn();
     const admission = await narrowReceiver().admitCaller(
       req,
       env('sts-only'),
       NARROW_ROUTE,
       legacy,
-      options
+      { ...options, sink }
     );
-    expect(admission).toEqual({ kind: 'sts', scope: LOW_BALANCE, workload: 'ai-gateway' });
+    expect(admission).toMatchObject({ kind: 'sts', scope: LOW_BALANCE, workload: 'ai-gateway' });
     expect(legacy).not.toHaveBeenCalled();
+    // Not yet: the route has not checked its body.
+    expect(stsLines()).toEqual([]);
+    expect(sink).not.toHaveBeenCalled();
+
+    if (admission.kind !== 'sts') throw new Error('not admitted');
+    admission.confirm();
+    admission.confirm();
     expect(stsLines()).toEqual([
-      expect.objectContaining({ route: 'dispatch', auth: 'sts', caller: 'ai-gateway' }),
+      expect.objectContaining({ route: 'dispatch', auth: 'sts', caller: 'ai-gateway', count: 1 }),
     ]);
+    expect(sink).toHaveBeenCalledOnce();
   });
 
-  it("admits the route's own scope from web as before and names it", async () => {
+  it('a narrow admission the route refuses writes no accepted line or data point', async () => {
+    const req = request({
+      authorization: `Bearer ${await token({ ...gateway, scope: LOW_BALANCE })}`,
+    });
+    const sink = vi.fn();
+    const r = narrowReceiver();
+    const admission = await r.admitCaller(req, env('sts-only'), NARROW_ROUTE, legacyFor(req), {
+      ...options,
+      sink,
+    });
+    expect(admission.kind).toBe('sts');
+    expect(r.refuseGrant(env('sts-only'), NARROW_ROUTE, 'kind_not_allowed').status).toBe(403);
+
+    expect(stsLines()).toEqual([]);
+    expect(sink).not.toHaveBeenCalled();
+  });
+
+  it("admits the route's own scope from web as before: named and counted at once", async () => {
     const req = request({ authorization: `Bearer ${await token()}` });
     const admission = await narrowReceiver().admitCaller(
       req,
@@ -337,7 +363,10 @@ describe('narrow grants', () => {
       legacyFor(req),
       options
     );
-    expect(admission).toEqual({ kind: 'sts', scope: ROUTE.scope, workload: 'web' });
+    expect(admission).toMatchObject({ kind: 'sts', scope: ROUTE.scope, workload: 'web' });
+    expect(stsLines()).toEqual([
+      expect.objectContaining({ route: 'dispatch', auth: 'sts', caller: 'web', count: 1 }),
+    ]);
   });
 
   it.each([

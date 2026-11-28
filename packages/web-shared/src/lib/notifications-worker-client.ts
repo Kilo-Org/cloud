@@ -107,14 +107,10 @@ const internalCallCredential: NotificationsCredential = {
 };
 
 /**
- * The Notifications Worker's origin in each STS environment a sender mints from
- * (`services/notifications/wrangler.jsonc`: its production custom domain and its `wrangler dev`
- * port): the only places a low-balance token is sent.
+ * The Notifications Worker's production origin (`services/notifications/wrangler.jsonc`, its
+ * custom domain): the only place a low-balance token is sent.
  */
-export const NOTIFICATIONS_STS_ORIGINS = {
-  production: 'https://notifications.kiloapps.io',
-  development: 'http://localhost:8804',
-} as const;
+export const NOTIFICATIONS_PRODUCTION_ORIGIN = 'https://notifications.kiloapps.io';
 
 /**
  * `NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH`, read only by the ai-gateway build (`KILO_STS_WORKLOAD`
@@ -122,10 +118,11 @@ export const NOTIFICATIONS_STS_ORIGINS = {
  * that build's one Notifications call:
  * - absent, empty or `legacy`: `NOTIFICATIONS_SENDER_AUTH`, exactly as before this switch existed
  *   (the internal API secret);
- * - `sts`: only a `notifications:low-balance.dispatch` token, which STS grants to `ai-gateway`
- *   alone, minted from the deployment's STS environment (Vercel production, or development outside
- *   Vercel) and sent only to that environment's `NOTIFICATIONS_STS_ORIGINS` origin, never following
- *   a redirect. No token means no push; the secret is never read.
+ * - `sts`, Vercel production only: only a `notifications:low-balance.dispatch` token, which STS
+ *   grants to `ai-gateway` alone and in production alone (`services/sts/policy/ai-gateway.yaml`),
+ *   sent only to `NOTIFICATIONS_PRODUCTION_ORIGIN`, never following a redirect. Anywhere else,
+ *   local development included, `sts` is refused (`sts_production_only`): STS would deny the mint.
+ *   No token means no push; the secret is never read.
  * Any other value sends nothing. Every other build keeps `NOTIFICATIONS_SENDER_AUTH` for its
  * low-balance pushes, and every other call of the ai-gateway build keeps refusing `sts`.
  */
@@ -137,12 +134,15 @@ const lowBalanceCredential: NotificationsCredential = (() => {
     runtime: process.env,
   });
   if (resolved.kind === 'legacy') return internalCallCredential;
-  const sender: ServiceSenderAuth =
+  let sender: ServiceSenderAuth = resolved;
+  if (resolved.kind === 'sts' && resolved.environment !== 'production') {
+    sender = { kind: 'refused', reason: 'sts_production_only' };
+  } else if (
     resolved.kind === 'sts' &&
-    (!URL.canParse(NOTIFICATIONS_WORKER_URL) ||
-      new URL(NOTIFICATIONS_WORKER_URL).origin !== NOTIFICATIONS_STS_ORIGINS[resolved.environment])
-      ? { kind: 'refused', reason: 'origin_mismatch' }
-      : resolved;
+    new URL(NOTIFICATIONS_WORKER_URL).origin !== NOTIFICATIONS_PRODUCTION_ORIGIN
+  ) {
+    sender = { kind: 'refused', reason: 'origin_mismatch' };
+  }
   return {
     sender,
     variable: 'NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH',

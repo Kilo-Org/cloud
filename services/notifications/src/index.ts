@@ -260,10 +260,12 @@ app.post('/internal/v1/dispatch', async c => {
     return c.json({ error: 'Invalid body' }, 400);
   }
   // The narrow scope's kind check runs on the parsed body, before any database client, recipient
-  // object or push: a low-balance token asking for any other kind is refused here.
+  // object or push: a low-balance token asking for any other kind is refused here, and only a
+  // dispatch that passes it counts as an accepted STS request.
   if (!dispatchKindAllowed(admission, parsed.data.kind)) {
     return internalReceiver.refuseGrant(receiverEnv, WEB_ROUTES.dispatch, 'kind_not_allowed');
   }
+  if (admission.kind === 'sts') admission.confirm();
 
   // Staging push gate (`lib/push-gate.ts`): no database client and no
   // preference read. Each recipient still takes the shared dedupe and result

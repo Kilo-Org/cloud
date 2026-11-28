@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
 import type * as ServiceTokenClient from '@kilocode/service-token-client';
+import type * as ServiceSenderSts from '@kilocode/web-shared/lib/service-sender-sts';
 import type { UserDeletionRequest, UserDeletionStep } from '@kilocode/db/schema';
 import type { InternalDispatchSpendAlertRequest } from '@kilocode/notifications/schemas';
 import { SECURITY_SERVICE_NOT_CONFIGURED_MESSAGE } from '@kilocode/app-shared/security-agent';
@@ -601,7 +602,8 @@ describe('ai-gateway low-balance push', () => {
 
   /**
    * Loads the client with both notifications switches, in the runtime the test set. Dynamic on
-   * purpose, as `load` above: the client resolves its switches at module load.
+   * purpose, as `load` above: the client resolves its switches at module load. `tokenReads`
+   * records every STS credential read the client makes (`serviceSenderToken`), real or held.
    */
   async function loadClient(config: {
     lowBalanceAuth?: string;
@@ -617,11 +619,30 @@ describe('ai-gateway low-balance push', () => {
       NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH: config.lowBalanceAuth,
       INTERNAL_API_SECRET: SECRET,
     }));
+    const tokenReads = jest.fn<void, Parameters<typeof ServiceSenderSts.serviceSenderToken>>();
+    jest.doMock('@kilocode/web-shared/lib/service-sender-sts', () => {
+      const actual: typeof ServiceSenderSts = jest.requireActual(
+        '@kilocode/web-shared/lib/service-sender-sts'
+      );
+      return {
+        ...actual,
+        serviceSenderToken: (...args: Parameters<typeof actual.serviceSenderToken>) => {
+          tokenReads(...args);
+          return actual.serviceSenderToken(...args);
+        },
+      };
+    });
     const client = await import('@kilocode/web-shared/lib/notifications-worker-client');
     const { captureException } = await import('@sentry/nextjs');
     jest.dontMock('@kilocode/web-shared/lib/config.server');
-    return { client, captureException: jest.mocked(captureException) };
+    // The client imports `service-sender-sts` lazily, at its first STS send: the wrapper stays
+    // registered until `afterEach` below.
+    return { client, captureException: jest.mocked(captureException), tokenReads };
   }
+
+  afterEach(() => {
+    jest.dontMock('@kilocode/web-shared/lib/service-sender-sts');
+  });
 
   function sent(index = 0) {
     const [url, init] = mockFetch.mock.calls[index] ?? [];
@@ -636,7 +657,7 @@ describe('ai-gateway low-balance push', () => {
   test.each([undefined, '', 'legacy'])(
     'legacy (%j) sends the internal secret as before and mints nothing',
     async lowBalanceAuth => {
-      const { client } = await loadClient({ lowBalanceAuth });
+      const { client, tokenReads } = await loadClient({ lowBalanceAuth });
       await client.dispatchLowBalancePush(lowBalance);
 
       expect(mockFetch).toHaveBeenCalledTimes(1);
@@ -646,6 +667,7 @@ describe('ai-gateway low-balance push', () => {
       expect(headers.has('authorization')).toBe(false);
       expect(init?.redirect).toBeUndefined();
       expect(mockMint).not.toHaveBeenCalled();
+      expect(tokenReads).not.toHaveBeenCalled();
     }
   );
 
@@ -665,12 +687,13 @@ describe('ai-gateway low-balance push', () => {
     expect(JSON.parse(String(init?.body))).toEqual({ kind: 'low_balance', ...lowBalance });
   });
 
-  test('sts: two pushes cause one mint', async () => {
-    const { client } = await loadClient({ lowBalanceAuth: 'sts' });
+  test('sts: two pushes cause one mint (one held-token read each)', async () => {
+    const { client, tokenReads } = await loadClient({ lowBalanceAuth: 'sts' });
     await client.dispatchLowBalancePush(lowBalance);
     await client.dispatchLowBalancePush(lowBalance);
 
     expect(mockMint).toHaveBeenCalledTimes(1);
+    expect(tokenReads).toHaveBeenCalledTimes(2);
     expect(mockFetch).toHaveBeenCalledTimes(2);
     for (const index of [0, 1]) {
       expect(sent(index).headers.get('authorization')).toBe(
@@ -679,7 +702,7 @@ describe('ai-gateway low-balance push', () => {
     }
   });
 
-  test('sts: a retried push reuses its token, with no second mint', async () => {
+  test('sts: a retried push reads its credential once and resends the same token', async () => {
     mockFetch
       .mockImplementationOnce(async () =>
         Response.json({ perRecipient: [{ userId: 'user-1', outcome: 'failed' }] })
@@ -688,12 +711,18 @@ describe('ai-gateway low-balance push', () => {
         Response.json({ perRecipient: [{ userId: 'user-1', outcome: 'duplicate' }] })
       );
     // The retry waits its real 1 s backoff: the mint's lazy imports are not timer-driven.
-    const { client } = await loadClient({ lowBalanceAuth: 'sts' });
+    const { client, tokenReads } = await loadClient({ lowBalanceAuth: 'sts' });
     await client.dispatchLowBalancePush({ ...lowBalance, recipientUserIds: ['user-1'] });
 
-    expect(mockMint).toHaveBeenCalledTimes(1);
     expect(mockFetch).toHaveBeenCalledTimes(2);
-    expect(sent(1).headers.get('authorization')).toBe(`Bearer token:${LOW_BALANCE_TARGET.scope}`);
+    expect(tokenReads).toHaveBeenCalledTimes(1);
+    expect(tokenReads).toHaveBeenCalledWith('production', LOW_BALANCE_TARGET);
+    expect(mockMint).toHaveBeenCalledTimes(1);
+    for (const index of [0, 1]) {
+      expect(sent(index).headers.get('authorization')).toBe(
+        `Bearer token:${LOW_BALANCE_TARGET.scope}`
+      );
+    }
   });
 
   test.each(['STS', 'bearer', 'none'])(
@@ -727,17 +756,19 @@ describe('ai-gateway low-balance push', () => {
     );
   });
 
-  test('sts outside Vercel production sends nothing', async () => {
-    setRuntime({
-      VERCEL_ENV: 'preview',
-      VERCEL_TARGET_ENV: 'staging',
-      KILO_STS_WORKLOAD: 'ai-gateway',
-    });
-    const { client } = await loadClient({ lowBalanceAuth: 'sts' });
+  test.each([
+    ['staging', { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' }, NOTIFICATIONS_ORIGIN],
+    ['a preview', { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' }, NOTIFICATIONS_ORIGIN],
+    // STS grants the scope in production only, so even the local Worker gets no token.
+    ['local development', {}, 'http://localhost:8804'],
+  ])('sts on %s sends nothing (production only)', async (_name, runtime, url) => {
+    setRuntime({ ...runtime, KILO_STS_WORKLOAD: 'ai-gateway' });
+    const { client, tokenReads } = await loadClient({ lowBalanceAuth: 'sts', url });
     await client.dispatchLowBalancePush(lowBalance);
 
     expect(mockFetch).not.toHaveBeenCalled();
     expect(mockMint).not.toHaveBeenCalled();
+    expect(tokenReads).not.toHaveBeenCalled();
     expect(consoleError).toHaveBeenCalledWith(
       expect.stringContaining('invalid sender configuration; request refused'),
       { reason: 'sts_production_only' }

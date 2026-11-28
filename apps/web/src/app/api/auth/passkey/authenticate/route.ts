@@ -8,6 +8,7 @@ import { checkFirewallRateLimit, firewallRateLimitRefusal } from '@/lib/auth/fir
 import {
   createAuthenticationOptions,
   verifyAuthentication,
+  verifyAuthenticationOwner,
   PasskeyVerificationError,
 } from '@/lib/auth/passkey';
 import { authenticationResponseSchema } from '@/lib/auth/passkey-response';
@@ -65,10 +66,9 @@ const requestSchema = z.discriminatedUnion('action', [
 ]);
 
 export async function POST(request: NextRequest) {
-  // One attempt per call. A verified assertion only mints a ticket, and the
-  // sign-in that redeems it records the success, so a success writes no row
-  // here. A refusal records the response's stable code, attributed to the
-  // credential's account once the assertion names a stored credential.
+  // Ticket redemption records a successful sign-in; a ticketless check only
+  // inspects the existing session. A refusal records the response's stable code,
+  // attributed to the credential's account once the assertion names one.
   const attempt: AuthAuditAttempt = {
     action: 'auth.sign_in',
     method: 'passkey',
@@ -83,7 +83,7 @@ export async function POST(request: NextRequest) {
 
 async function verifyBrowserSession(
   request: NextRequest,
-  verifiedUserId: string
+  verifyOwner: (appOrigin: string) => Promise<string>
 ): Promise<Response | null> {
   const environment = utsBrowserSessionEnvironment();
   if (environment === null) return null;
@@ -111,10 +111,12 @@ async function verifyBrowserSession(
     ) {
       return NextResponse.json({ error: 'INVALID_REQUEST' }, { status: 403 });
     }
+    const verifiedUserId = await verifyOwner(setup.appOrigin);
     const current = await bff.readBoundBrowserSubject(setup, cookieHeader);
     if (current.status === 'unavailable') {
       return refuse('browser_session_unavailable', current.retryAfterSeconds);
     }
+    if (current.status === 'ended') return refuse('browser_session_ended');
     if (current.status === 'refused') return refuse('browser_session_refused');
     if (current.userId === verifiedUserId) {
       return bff.browserSessionResponse({
@@ -126,6 +128,7 @@ async function verifyBrowserSession(
     if (!(await findUserById(verifiedUserId))) return refuse('browser_session_refused');
     return refuse('different_browser_account');
   } catch (error) {
+    if (error instanceof PasskeyVerificationError) throw error;
     captureException(error, { tags: { operation: 'passkey_browser_session_check' } });
     return refuse('browser_session_unavailable');
   }
@@ -161,18 +164,18 @@ async function authenticate(request: NextRequest, attempt: AuthAuditAttempt): Pr
     const refusal = firewallRateLimitRefusal(limit);
     if (refusal) return refusal;
 
-    const { ticket, verifiedUserId } = await verifyAuthentication(
-      parsed.data.challengeId,
-      parsed.data.response,
-      kiloUserId => {
-        attempt.userId = kiloUserId;
-      }
-    );
+    const { challengeId, response } = parsed.data;
+    const onOwner = (kiloUserId: string) => {
+      attempt.userId = kiloUserId;
+    };
     // An opt-in to the normal Web sign-in response, not proof of origin or subject.
     if (request.headers.get(PASSKEY_WEB_SIGN_IN_HEADER) === '1') {
-      const refusal = await verifyBrowserSession(request, verifiedUserId);
-      if (refusal !== null) return refusal;
+      const browserReply = await verifyBrowserSession(request, appOrigin =>
+        verifyAuthenticationOwner(challengeId, response, appOrigin, onOwner)
+      );
+      if (browserReply !== null) return browserReply;
     }
+    const { ticket } = await verifyAuthentication(challengeId, response, onOwner);
     return NextResponse.json({ ticket });
   } catch (error) {
     if (error instanceof PasskeyVerificationError) {

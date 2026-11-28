@@ -128,6 +128,7 @@ export async function runPasskeySignIn(
       if (
         checkBrowserSession &&
         (failure === 'different_browser_account' ||
+          failure === 'browser_session_ended' ||
           failure === 'browser_session_refused' ||
           failure === 'browser_session_unavailable') &&
         verifyResponse.status === PASSKEY_BROWSER_SESSION_STATUS[failure]

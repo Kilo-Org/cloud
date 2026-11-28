@@ -4,6 +4,7 @@ import React, { act, createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { Root } from 'react-dom/client';
 import { BrowserSessionModeContext } from '@/lib/auth/browser-sign-out';
+import type { SignInHint } from '@/hooks/useSignInHint';
 import SignInPage from '@/app/users/sign_in/page';
 import { AuthErrorNotification } from './AuthErrorNotification';
 
@@ -31,9 +32,18 @@ jest.mock('@/components/auth/sign-in/AuthProviderButtons.module.css', () => ({
 }));
 jest.mock('react-turnstile', () => () => null);
 
-const mockHint = { lastAuthMethod: 'google', lastLogin: '2026-01-01T00:00:00.000Z' };
+const googleHint = {
+  lastAuthMethod: 'google',
+  lastLogin: '2026-01-01T00:00:00.000Z',
+} satisfies SignInHint;
+const mockHint = jest.fn<() => SignInHint>(() => googleHint);
 jest.mock('@/hooks/useSignInHint', () => ({
-  useSignInHint: () => ({ hint: mockHint, isLoaded: true, clearHint: jest.fn(), saveHint: jest.fn() }),
+  useSignInHint: () => ({
+    hint: mockHint(),
+    isLoaded: true,
+    clearHint: jest.fn(),
+    saveHint: jest.fn(),
+  }),
 }));
 jest.mock('@simplewebauthn/browser', () => ({
   browserSupportsWebAuthn: () => true,
@@ -121,7 +131,20 @@ describe('AuthErrorNotification', () => {
   });
 });
 
-test.each([
+type SignInScenario = {
+  name: string;
+  query: Record<string, string>;
+  status: number;
+  reply: { error: string } | { outcome: string } | { ticket: string };
+  outcome: string;
+  enabled: boolean;
+  optIn: boolean;
+  workosHint?: boolean;
+  recoveryControl?: 'Sign out' | 'Reset sign-in';
+  nextAuthCallback?: string;
+};
+
+const signInScenarios: SignInScenario[] = [
   {
     name: 'typed conflict in the current ceremony',
     query: { error: 'SIGN-OUT-REQUIRED' },
@@ -130,6 +153,7 @@ test.each([
     outcome: 'Signed In to Another Account',
     enabled: true,
     optIn: true,
+    recoveryControl: 'Sign out',
   },
   {
     name: 'typed already-current outcome',
@@ -141,8 +165,19 @@ test.each([
     optIn: true,
   },
   {
+    name: 'stale browser while the normal form uses a WorkOS hint',
+    query: {},
+    status: 409,
+    reply: { error: 'browser_session_ended' },
+    outcome: 'Reset Your Browser Sign-in',
+    enabled: true,
+    optIn: true,
+    workosHint: true,
+    recoveryControl: 'Reset sign-in',
+  },
+  {
     name: 'unrecognized refusal',
-    query: { error: 'different_browser_account' },
+    query: { error: 'browser_session_ended' },
     status: 409,
     reply: { error: 'SIGN-OUT-REQUIRED' },
     outcome: 'That sign-in attempt expired.',
@@ -179,30 +214,39 @@ test.each([
   {
     name: 'linking continuation',
     query: { callbackPath: '/api/auth/pending-link/complete', error: 'LINKING-FAILED' },
-    status: 409,
-    reply: { error: 'different_browser_account' },
-    outcome: 'That sign-in attempt expired.',
+    status: 200,
+    reply: { ticket: 'test-ticket' },
+    outcome: 'Waiting for your passkey…',
     enabled: true,
     optIn: false,
+    nextAuthCallback: '/users/after-sign-in?callbackPath=%2Fapi%2Fauth%2Fpending-link%2Fcomplete',
+  },
+  {
+    name: 'editor continuation',
+    query: { source: 'code-oss' },
+    status: 200,
+    reply: { ticket: 'test-ticket' },
+    outcome: 'Waiting for your passkey…',
+    enabled: true,
+    optIn: false,
+    workosHint: true,
+    nextAuthCallback: '/users/after-sign-in?source=code-oss',
   },
   {
     name: 'flag off',
     query: { error: 'SIGN-OUT-REQUIRED' },
-    status: 409,
-    reply: { error: 'different_browser_account' },
-    outcome: 'That sign-in attempt expired.',
+    status: 200,
+    reply: { ticket: 'test-ticket' },
+    outcome: 'Waiting for your passkey…',
     enabled: false,
     optIn: false,
+    nextAuthCallback: '/users/after-sign-in',
   },
-] satisfies Array<{
-  name: string;
-  query: Record<string, string>;
-  status: number;
-  reply: { error: string } | { outcome: string };
-  outcome: string;
-  enabled: boolean;
-  optIn: boolean;
-}>)('normal sign-in form: $name', async ({ query, status, reply, outcome, enabled, optIn }) => {
+];
+
+test.each(signInScenarios)('normal sign-in form: $name', async scenario => {
+  const { query, status, reply, outcome, enabled, optIn } = scenario;
+  const { workosHint, recoveryControl, nextAuthCallback } = scenario;
   const requireFromHere = createRequire(__filename);
   const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
   const { parseHTML } = requireFromNext('linkedom') as {
@@ -214,6 +258,7 @@ test.each([
   const assign = jest.fn();
   const globals = {
     window,
+    self: window,
     document,
     HTMLElement: window.HTMLElement,
     Element: window.Element,
@@ -243,6 +288,13 @@ test.each([
     mockSignOut.mockClear();
     mockSignIn.mockClear();
     mockBrowserSessions.mockReturnValue(enabled ? 'development' : null);
+    if (workosHint) {
+      mockHint.mockReturnValue({
+        lastAuthMethod: 'workos',
+        lastLogin: '2026-01-01T00:00:00.000Z',
+        orgId: 'test-organization',
+      });
+    }
     mockToastError.mockClear();
     const fetchSpy = jest.spyOn(globalThis, 'fetch');
     restoreFetch = () => fetchSpy.mockRestore();
@@ -270,10 +322,12 @@ test.each([
 
     expect(container.textContent).not.toContain('Signed In to Another Account');
     expect(button('Sign out')).toBeUndefined();
+    expect(button('Reset sign-in')).toBeUndefined();
     expect(container.querySelector('a[href="/users/after-sign-in"]')).toBeNull();
     expect(fetchSpy).not.toHaveBeenCalled();
 
     await act(async () => click('← Back to sign in options'));
+    if (workosHint) expect(button('Sign in with Enterprise SSO')).toBeDefined();
     await act(async () => click('Sign in with a passkey'));
 
     expect(fetchSpy).toHaveBeenCalledTimes(2);
@@ -286,7 +340,13 @@ test.each([
           : { 'Content-Type': 'application/json' },
       })
     );
-    expect(mockSignIn).not.toHaveBeenCalled();
+    if (nextAuthCallback) {
+      expect(mockSignIn.mock.calls).toEqual([
+        ['passkey', { ticket: 'test-ticket', callbackUrl: nextAuthCallback }],
+      ]);
+    } else {
+      expect(mockSignIn).not.toHaveBeenCalled();
+    }
     expect(mockSignOut).not.toHaveBeenCalled();
     expect(assign).not.toHaveBeenCalled();
     expect(container.textContent).toContain(outcome);
@@ -298,14 +358,18 @@ test.each([
       expect(continueLink).toBeNull();
     }
     if (outcome !== 'Signed In to Another Account') {
+      expect(container.textContent).not.toContain('Signed In to Another Account');
       expect(button('Sign out')).toBeUndefined();
+    }
+    if (recoveryControl !== 'Reset sign-in') expect(button('Reset sign-in')).toBeUndefined();
+    if (!recoveryControl) {
       return;
     }
 
     fetchSpy.mockClear();
 
     // An end UTS has not confirmed keeps the browser here, with the control to try again.
-    await act(async () => click('Sign out'));
+    await act(async () => click(recoveryControl));
     expect(fetchSpy.mock.calls).toEqual([end]);
     expect(assign).not.toHaveBeenCalled();
     expect(mockToastError).toHaveBeenCalledWith(
@@ -313,7 +377,7 @@ test.each([
       expect.objectContaining({ action: expect.objectContaining({ label: 'Try again' }) })
     );
 
-    await act(async () => click('Sign out'));
+    await act(async () => click(recoveryControl));
     expect(fetchSpy.mock.calls).toEqual([end, end]);
     expect(assign).toHaveBeenCalledTimes(1);
     expect(assign).toHaveBeenCalledWith('/users/sign_in');
@@ -323,6 +387,7 @@ test.each([
       await act(async () => root?.unmount());
     } finally {
       restoreFetch?.();
+      mockHint.mockReturnValue(googleHint);
       for (const [name, descriptor] of saved) {
         if (descriptor) Object.defineProperty(globalThis, name, descriptor);
         else Reflect.deleteProperty(globalThis, name);

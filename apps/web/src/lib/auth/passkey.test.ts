@@ -474,12 +474,12 @@ describe('passkey', () => {
   });
 
   describe('verifyAuthentication', () => {
-    it('returns a ticket and verified owner and advances the stored counter', async () => {
+    it('returns a ticket and advances the stored counter', async () => {
       const authenticator = createTestAuthenticator();
       await insertCredential(authenticator, { signCount: 1 });
 
       const { challengeId, options } = await createAuthenticationOptions();
-      const { ticket, verifiedUserId } = await verifyAuthentication(
+      const { ticket } = await verifyAuthentication(
         challengeId,
         buildAuthenticationResponse(authenticator, {
           challenge: options.challenge,
@@ -489,7 +489,6 @@ describe('passkey', () => {
       );
 
       expect(ticket).toHaveLength(64);
-      expect(verifiedUserId).toBe(userId);
 
       const [credential] = await db
         .select()
@@ -591,7 +590,6 @@ describe('passkey', () => {
 
       await expect(verifyAuthentication(challengeId, response)).resolves.toEqual({
         ticket: expect.any(String),
-        verifiedUserId: userId,
       });
 
       await expectRefusal(verifyAuthentication(challengeId, response), 'CHALLENGE_ALREADY_USED');

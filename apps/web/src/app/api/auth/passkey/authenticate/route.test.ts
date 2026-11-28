@@ -1,4 +1,5 @@
 import { NextRequest } from 'next/server';
+import type * as Passkey from '@/lib/auth/passkey';
 import type * as FindUserById from '@kilocode/web-shared/lib/user/find-user-by-id';
 import type * as BrowserSession from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import type * as BrowserSessionConfig from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
@@ -9,6 +10,7 @@ jest.mock('@/lib/auth/passkey', () => ({
   ...jest.requireActual('@/lib/auth/passkey'),
   createAuthenticationOptions: jest.fn(),
   verifyAuthentication: jest.fn(),
+  verifyAuthenticationOwner: jest.fn(),
 }));
 jest.mock('@vercel/firewall');
 jest.mock('@sentry/nextjs');
@@ -35,13 +37,14 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => {
 import {
   createAuthenticationOptions,
   verifyAuthentication,
+  verifyAuthenticationOwner,
   PasskeyVerificationError,
 } from '@/lib/auth/passkey';
 import { checkRateLimit } from '@vercel/firewall';
 import { captureMessage } from '@sentry/nextjs';
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
-import { auth_audit_logs } from '@kilocode/db/schema';
+import { auth_audit_logs, passkey_credentials, passkey_sign_in_tickets } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   authAuditEmailHash,
@@ -60,11 +63,16 @@ import {
   generateKiloWebTestKey,
 } from '@kilocode/web-shared/tests/helpers/uts-kilo-web.helper';
 import { PASSKEY_WEB_SIGN_IN_HEADER } from '@/lib/auth/passkey-browser-session';
+import {
+  buildAuthenticationResponse,
+  createTestAuthenticator,
+} from '@/tests/helpers/webauthn-test-authenticator';
 import { POST } from './route';
 import { __test__ as rateLimitTest } from '@/lib/auth/firewall-rate-limit';
 
 const mockCreateAuthenticationOptions = jest.mocked(createAuthenticationOptions);
 const mockVerifyAuthentication = jest.mocked(verifyAuthentication);
+const mockVerifyAuthenticationOwner = jest.mocked(verifyAuthenticationOwner);
 const mockCheckRateLimit = jest.mocked(checkRateLimit);
 const mockFindUserById = jest.mocked(findUserById);
 const mockCaptureMessage = jest.mocked(captureMessage);
@@ -216,10 +224,7 @@ describe('POST /api/auth/passkey/authenticate', () => {
   });
 
   it('returns a sign-in ticket for a verified assertion', async () => {
-    mockVerifyAuthentication.mockResolvedValue({
-      ticket: 'one-time-ticket',
-      verifiedUserId: 'passkey-owner',
-    });
+    mockVerifyAuthentication.mockResolvedValue({ ticket: 'one-time-ticket' });
 
     const response = await POST(
       createRequest({ action: 'verify', challengeId, response: assertion })
@@ -271,10 +276,7 @@ describe('POST /api/auth/passkey/authenticate', () => {
   });
 
   it('accepts an assertion from a native authenticator that omits client extension results', async () => {
-    mockVerifyAuthentication.mockResolvedValue({
-      ticket: 'one-time-ticket',
-      verifiedUserId: 'passkey-owner',
-    });
+    mockVerifyAuthentication.mockResolvedValue({ ticket: 'one-time-ticket' });
     const { clientExtensionResults: _omitted, ...nativeAssertion } = assertion;
 
     const response = await POST(
@@ -282,6 +284,8 @@ describe('POST /api/auth/passkey/authenticate', () => {
     );
 
     expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ticket: 'one-time-ticket' });
+    expect(mockVerifyAuthenticationOwner).not.toHaveBeenCalled();
     // The verifier never reads extension outputs, so absence is normalized to
     // the empty set rather than handed on as undefined.
     expect(mockVerifyAuthentication).toHaveBeenCalledWith(
@@ -315,10 +319,8 @@ describe('Web passkey browser-session check', () => {
     jest.clearAllMocks();
     mockCheckRateLimit.mockResolvedValue({ rateLimited: false });
     environment.mockReturnValue('development');
-    mockVerifyAuthentication.mockResolvedValue({
-      ticket: 'one-time-ticket',
-      verifiedUserId: 'missing-passkey-owner',
-    });
+    mockVerifyAuthentication.mockResolvedValue({ ticket: 'one-time-ticket' });
+    mockVerifyAuthenticationOwner.mockResolvedValue('missing-passkey-owner');
   });
 
   afterEach(() => {
@@ -367,6 +369,8 @@ describe('Web passkey browser-session check', () => {
         })
       );
       expect(configured).not.toHaveBeenCalled();
+      expect(mockVerifyAuthenticationOwner).not.toHaveBeenCalled();
+      expect(mockVerifyAuthentication).toHaveBeenCalledTimes(1);
       expect(response.status).toBe(200);
       expect(await response.json()).toEqual({ ticket: 'one-time-ticket' });
     }
@@ -377,58 +381,116 @@ describe('Web passkey browser-session check', () => {
     ['foreign origin', { origin: 'https://wrong.example' }, origin],
     ['null origin', { origin: 'null' }, origin],
     ['contradictory Fetch Metadata', { origin, 'sec-fetch-site': 'same-site' }, origin],
-    ['noncanonical target', { origin, 'x-forwarded-host': 'localhost:3000' }, 'http://wrong.example'],
+    [
+      'noncanonical target',
+      { origin, 'x-forwarded-host': 'localhost:3000' },
+      'http://wrong.example',
+    ],
   ] as const)('never reads UTS from %s', async (_reason, headers, target) => {
     const { issuer, cookie } = await installIssuer();
-    const response = await POST(createRequest(verifyBody, { ...optIn, ...headers, cookie }, target));
+    const response = await POST(
+      createRequest(verifyBody, { ...optIn, ...headers, cookie }, target)
+    );
     await checkReply(response, 403, 'INVALID_REQUEST');
+    expect(mockVerifyAuthenticationOwner).not.toHaveBeenCalled();
+    expect(mockVerifyAuthentication).not.toHaveBeenCalled();
     expect(issuer.calls).toEqual([]);
   });
 
   it('does not count an audited owner before the assertion is verified', async () => {
-    mockVerifyAuthentication.mockImplementationOnce(async (_challengeId, _answer, onOwner) => {
+    const { issuer, cookie } = await installIssuer();
+    mockVerifyAuthenticationOwner.mockImplementationOnce(async (_id, _answer, _origin, onOwner) => {
       onOwner?.('reported-owner');
       throw new PasskeyVerificationError('VERIFICATION_FAILED');
     });
     const response = await POST(createRequest(verifyBody, { ...optIn, cookie, origin }));
     await checkReply(response, 401, 'VERIFICATION_FAILED');
-    expect(configured).not.toHaveBeenCalled();
+    expect(issuer.calls).toEqual([]);
+    expect(mockVerifyAuthentication).not.toHaveBeenCalled();
   });
 
   it('uses the verified result and the bound existing UTS subject, with only one read', async () => {
     const current = await insertTestUser({ google_user_email: `uts-${randomUUID()}@gmail.com` });
-    const incoming = await insertTestUser({ google_user_email: `passkey-${randomUUID()}@gmail.com` });
+    const incoming = await insertTestUser({
+      google_user_email: `passkey-${randomUUID()}@gmail.com`,
+    });
     const { issuer, cookie } = await installIssuer(current.id);
-    mockVerifyAuthentication.mockImplementationOnce(async (_challengeId, _answer, onOwner) => {
+    mockVerifyAuthenticationOwner.mockImplementationOnce(async (_id, _answer, _origin, onOwner) => {
       // The audit field is deliberately different: it must never be used as identity proof.
       onOwner?.(current.id);
-      return { ticket: 'one-time-ticket', verifiedUserId: incoming.id };
+      return incoming.id;
     });
     const response = await POST(createRequest(verifyBody, { ...optIn, cookie, origin }));
     await checkReply(response, 409, 'different_browser_account');
     expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(mockVerifyAuthentication).not.toHaveBeenCalled();
     expect(issuer.calls).toEqual([{ path: '/account/browser-sessions/read', status: 200 }]);
   });
 
-  it('returns the already-current outcome without a ticket or any session mutation', async () => {
-    const current = await insertTestUser({ google_user_email: `uts-${randomUUID()}@gmail.com` });
-    const { issuer, cookie } = await installIssuer(current.id);
-    mockVerifyAuthentication.mockResolvedValue({
-      ticket: 'one-time-ticket',
-      verifiedUserId: current.id,
-    });
+  it.each([
+    ['canonical Web origin', origin, 200, 2],
+    [
+      'Android assertion origin',
+      'android:apk-key-hash:OYcNOQ5FiE-4sC2lDOSXm-xnss9fadmohHleZf24hec',
+      401,
+      1,
+    ],
+  ] as const)(
+    'does not mint a ticket for a signed assertion from %s',
+    async (_reason, assertionOrigin, status, counter) => {
+      const current = await insertTestUser({ google_user_email: `uts-${randomUUID()}@gmail.com` });
+      const { issuer, cookie } = await installIssuer(current.id);
+      const actual = jest.requireActual<typeof Passkey>('@/lib/auth/passkey');
+      const authenticator = createTestAuthenticator();
+      await db.insert(passkey_credentials).values({
+        kilo_user_id: current.id,
+        credential_id: authenticator.credentialId,
+        public_key: Buffer.from(authenticator.cosePublicKey).toString('base64url'),
+        sign_count: 1,
+      });
+      const { challengeId, options } = await actual.createAuthenticationOptions();
+      const assertion = buildAuthenticationResponse(authenticator, {
+        challenge: options.challenge,
+        counter: 2,
+        origin: assertionOrigin,
+      });
+      mockVerifyAuthenticationOwner.mockImplementationOnce(actual.verifyAuthenticationOwner);
 
-    const response = await POST(createRequest(verifyBody, { ...optIn, cookie, origin }));
+      const response = await POST(
+        createRequest(
+          { action: 'verify', challengeId, response: assertion },
+          { ...optIn, cookie, origin }
+        )
+      );
 
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ outcome: 'browser_session_current' });
-    expect(response.headers.get('cache-control')).toBe('no-store');
-    expect(response.headers.get('set-cookie')).toBeNull();
-    expect(response.headers.get('location')).toBeNull();
-    expect(issuer.calls).toEqual([{ path: '/account/browser-sessions/read', status: 200 }]);
-  });
+      if (status === 200) {
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ outcome: 'browser_session_current' });
+        expect(response.headers.get('cache-control')).toBe('no-store');
+        expect(response.headers.get('set-cookie')).toBeNull();
+        expect(response.headers.get('location')).toBeNull();
+        expect(issuer.calls).toEqual([{ path: '/account/browser-sessions/read', status: 200 }]);
+      } else {
+        await checkReply(response, 401, 'VERIFICATION_FAILED');
+        expect(issuer.calls).toEqual([]);
+      }
+      expect(mockVerifyAuthentication).not.toHaveBeenCalled();
+      expect(
+        await db
+          .select({ signCount: passkey_credentials.sign_count })
+          .from(passkey_credentials)
+          .where(eq(passkey_credentials.credential_id, authenticator.credentialId))
+      ).toEqual([{ signCount: counter }]);
+      expect(
+        await db
+          .select({ id: passkey_sign_in_tickets.id })
+          .from(passkey_sign_in_tickets)
+          .where(eq(passkey_sign_in_tickets.kilo_user_id, current.id))
+      ).toEqual([]);
+    }
+  );
 
-  it.each(['missing incoming', 'missing current', 'wrong pepper', 'blocked current'])(
+  it.each(['missing incoming', 'missing current', 'blocked current'])(
     'does not claim a difference when the subject proof is %s',
     async arm => {
       const user = await insertTestUser({
@@ -436,18 +498,42 @@ describe('Web passkey browser-session check', () => {
         ...(arm === 'blocked current' ? { blocked_reason: 'test refusal' } : {}),
       });
       const { issuer, cookie } = await installIssuer(
-        arm === 'missing current' ? 'missing-browser-user' : user.id,
-        arm === 'wrong pepper' ? 'rotated-pepper' : null
+        arm === 'missing current' ? 'missing-browser-user' : user.id
       );
       if (arm !== 'missing incoming') {
-        mockVerifyAuthentication.mockResolvedValue({
-          ticket: 'one-time-ticket',
-          verifiedUserId: user.id,
-        });
+        mockVerifyAuthenticationOwner.mockResolvedValue(user.id);
       }
       const response = await POST(createRequest(verifyBody, { ...optIn, cookie, origin }));
       await checkReply(response, 403, 'browser_session_refused');
       expect(issuer.calls).toEqual([{ path: '/account/browser-sessions/read', status: 200 }]);
+    }
+  );
+
+  it.each(['malformed', 'issuer-ended', 'old pepper'])(
+    'offers a neutral reset for a %s session without issuing a ticket',
+    async arm => {
+      const user = await insertTestUser({ google_user_email: `uts-${randomUUID()}@gmail.com` });
+      const { issuer, cookie: boundCookie } = await installIssuer(
+        user.id,
+        arm === 'old pepper' ? 'rotated-pepper' : null
+      );
+      if (arm === 'issuer-ended') {
+        issuer.failNext('/account/browser-sessions/read', 401, { error: 'invalid_session' });
+      }
+      const response = await POST(
+        createRequest(verifyBody, {
+          ...optIn,
+          cookie: arm === 'malformed' ? cookie : boundCookie,
+          origin,
+        })
+      );
+      await checkReply(response, 409, 'browser_session_ended');
+      expect(mockVerifyAuthentication).not.toHaveBeenCalled();
+      expect(issuer.calls).toEqual(
+        arm === 'malformed'
+          ? []
+          : [{ path: '/account/browser-sessions/read', status: arm === 'issuer-ended' ? 401 : 200 }]
+      );
     }
   );
 
@@ -568,7 +654,7 @@ describe('POST /api/auth/passkey/authenticate audit', () => {
   it('records nothing for a verified assertion, whose ticket redemption records the sign-in', async () => {
     mockVerifyAuthentication.mockImplementation(async (_challengeId, _response, onOwner) => {
       onOwner?.(randomUUID());
-      return { ticket: 'one-time-ticket', verifiedUserId: 'passkey-owner' };
+      return { ticket: 'one-time-ticket' };
     });
 
     expect((await verify()).status).toBe(200);

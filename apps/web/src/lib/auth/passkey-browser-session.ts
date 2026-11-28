@@ -3,6 +3,7 @@ export const PASSKEY_BROWSER_SESSION_CURRENT = 'browser_session_current';
 
 export const PASSKEY_BROWSER_SESSION_STATUS = {
   different_browser_account: 409,
+  browser_session_ended: 409,
   browser_session_refused: 403,
   browser_session_unavailable: 503,
 } as const;

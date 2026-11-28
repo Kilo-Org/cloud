@@ -1,6 +1,7 @@
 'use client';
 
 import { KeyRound } from 'lucide-react';
+import Link from 'next/link';
 import React from 'react';
 
 import { SignInButton } from '@/components/auth/SigninButton';
@@ -14,13 +15,16 @@ import { useBrowserSignOut } from '@/lib/auth/browser-sign-out';
  * (the other sign-in methods, which stay on screen) and is never given a retry
  * control of its own.
  */
-const FAILURE_MESSAGES: Record<Exclude<PasskeySignInFailure, 'different_browser_account'>, string> = {
+const FAILURE_MESSAGES: Record<
+  Exclude<PasskeySignInFailure, 'different_browser_account' | 'browser_session_ended'>,
+  string
+> = {
   cancelled: 'Sign-in was cancelled or could not start. Try again.',
   expired: 'That sign-in attempt expired. Try again.',
   no_passkey:
     'No passkey was found on this device. Sign in another way, then add one from Connected Accounts.',
   failed: 'That passkey could not sign you in. Use another sign-in method.',
-  browser_session_refused: 'Passkey sign-in could not finish. Reload the page before trying again.',
+  browser_session_refused: 'Passkey sign-in could not finish.',
   browser_session_unavailable: 'We could not check your current sign-in. Try again in a moment.',
 };
 
@@ -54,7 +58,10 @@ type PasskeySignInButtonProps = {
  * its message (without the button) once the device has no usable passkey, so
  * neither case leaves a control that can only ever fail.
  */
-export function PasskeySignInButton({ callbackUrl, checkBrowserSession }: PasskeySignInButtonProps) {
+export function PasskeySignInButton({
+  callbackUrl,
+  checkBrowserSession,
+}: PasskeySignInButtonProps) {
   const { isSupported, isPending, failure, alreadyCurrent, signInWithPasskey } = usePasskeySignIn({
     callbackUrl,
     checkBrowserSession,
@@ -74,29 +81,34 @@ export function PasskeySignInButton({ callbackUrl, checkBrowserSession }: Passke
         <p role="status" className="text-muted-foreground text-sm leading-relaxed">
           This browser is already signed in to this Kilo account.
         </p>
-        <a
+        <Link
           href="/users/after-sign-in"
+          prefetch={false}
           className={`text-brand-primary font-medium underline underline-offset-4 ${INLINE_LINK_TOUCH_TARGET}`}
         >
           Continue
-        </a>
+        </Link>
       </div>
     );
   }
 
-  if (failure === 'different_browser_account') {
+  if (failure === 'different_browser_account' || failure === 'browser_session_ended') {
     if (!checkBrowserSession) return null;
+    const differentAccount = failure === 'different_browser_account';
     return (
       <div className="space-y-2">
         <div role="alert" aria-atomic="true">
-          <p className="font-medium">Signed In to Another Account</p>
+          <p className="font-medium">
+            {differentAccount ? 'Signed In to Another Account' : 'Reset Your Browser Sign-in'}
+          </p>
           <p className="text-muted-foreground text-sm leading-relaxed">
-            This browser is still signed in to another Kilo account. To use this passkey, sign out
-            first, then sign in again.
+            {differentAccount
+              ? 'This browser is still signed in to another Kilo account. To use this passkey, sign out first, then sign in again.'
+              : 'This browser has an old sign-in. Reset it before signing in again.'}
           </p>
         </div>
         <SignInButton onClick={() => void signOutBrowser({ callbackUrl: '/users/sign_in' })}>
-          Sign out
+          {differentAccount ? 'Sign out' : 'Reset sign-in'}
         </SignInButton>
       </div>
     );

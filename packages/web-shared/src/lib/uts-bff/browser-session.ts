@@ -625,17 +625,15 @@ export async function readBoundBrowserSubject(
 ): Promise<
   | { status: 'admitted'; userId: string }
   | { status: 'refused' }
-  | Extract<BrowserSessionRead, { status: 'unavailable' }>
+  | Extract<BrowserSessionRead, { status: 'ended' | 'unavailable' }>
 > {
   const read = await readBrowserSession(setup, cookieHeader);
-  if (read.status === 'unavailable') return read;
+  if (read.status === 'ended' || read.status === 'unavailable') return read;
   if (read.status !== 'active') return { status: 'refused' };
   const admission = await admitSubject(read.session);
-  if (
-    admission.decision !== 'admit' ||
-    !isBrowserSessionBindingCurrent(read.binding, admission.pepper)
-  ) {
-    return { status: 'refused' };
+  if (admission.decision !== 'admit') return { status: 'refused' };
+  if (!isBrowserSessionBindingCurrent(read.binding, admission.pepper)) {
+    return { status: 'ended', wellFormedHandle: true };
   }
   return { status: 'admitted', userId: admission.userId };
 }

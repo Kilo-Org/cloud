@@ -17,6 +17,7 @@ export default async function SignInPage({
     !ssoMode &&
     !isSignUp &&
     params['callbackPath'] === undefined &&
+    params['source'] === undefined &&
     utsBrowserSessionEnvironment() !== null;
 
   return (

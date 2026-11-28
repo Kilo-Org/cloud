@@ -81,6 +81,9 @@ describe('runPasskeySignIn', () => {
 
   it.each([
     [true, 409, 'different_browser_account', 'different_browser_account'],
+    [true, 409, 'browser_session_ended', 'browser_session_ended'],
+    [true, 403, 'browser_session_ended', 'expired'],
+    [false, 409, 'browser_session_ended', 'expired'],
     [true, 403, 'browser_session_refused', 'browser_session_refused'],
     [true, 503, 'browser_session_unavailable', 'browser_session_unavailable'],
     [true, 401, 'different_browser_account', 'expired'],
@@ -135,7 +138,9 @@ describe('runPasskeySignIn', () => {
         );
       mockStartAuthentication.mockResolvedValue(ASSERTION);
 
-      await expect(runPasskeySignIn('/next', optedIn)).rejects.toMatchObject({ failure: 'expired' });
+      await expect(runPasskeySignIn('/next', optedIn)).rejects.toMatchObject({
+        failure: 'expired',
+      });
       expect(mockSignIn).not.toHaveBeenCalled();
     }
   );

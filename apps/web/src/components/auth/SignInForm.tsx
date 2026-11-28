@@ -223,7 +223,10 @@ export function SignInForm({
                       <SignInButton onClick={() => flow.handleSSOContinue(orgId)}>
                         Sign in with Enterprise SSO
                       </SignInButton>
-                      <PasskeySignInButton callbackUrl={passkeyCallbackUrl} />
+                      <PasskeySignInButton
+                        callbackUrl={passkeyCallbackUrl}
+                        checkBrowserSession={checkPasskeyBrowserSession}
+                      />
                     </div>
                   );
                 }

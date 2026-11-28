@@ -110,9 +110,12 @@ public.
 - **Switch.** `FEED_HTTPS_ENABLED` must be exactly `true` and `STS_URL` must be the STS issuer of
   this Worker's environment (`STS_ISSUERS`; development also takes a bare loopback origin, for the
   local runs). Otherwise the three paths answer `503 temporarily_unavailable` with
-  `Retry-After: 60` before any token check or feed read, never 500. Production and staging set
-  neither (`services/uts/test/repo` checks both blocks and refuses any value but `true` or another
-  environment's issuer); the local block sets both.
+  `Retry-After: 60` before any token check or feed read, never 500. Production sets neither;
+  staging sets both, with `STS_URL` the staging STS issuer; the local block sets both
+  (`services/uts/test/repo` checks every block and refuses any value but `true` or another
+  environment's issuer). While the staging STS policy grants `uts-feed:revocation.read` to no
+  workload, no staging caller holds such a token, so a staging read answers 401 or 403 (503 only
+  while the STS key set is unreachable).
 - **Caller check.** `@kilocode/verify` checks `Authorization: Bearer <STS token>` against the STS
   key set (`httpJwksSource(STS_URL)`, one verifier per isolate): audience `uts-feed`, scope
   `uts-feed:revocation.read`, environment, expiry, signature. Then the token's workload must be in

@@ -15,7 +15,9 @@ import { cors } from 'hono/cors';
 import {
   INTERNAL_CALLER_HEADER,
   callerLabel,
+  internalAuthAnalyticsSink,
   observeInternalAuth,
+  type InternalAuthAnalyticsBinding,
 } from '@kilocode/worker-utils/internal-auth-observation';
 import { useWorkersLogger } from 'workers-tagged-logger';
 
@@ -42,7 +44,7 @@ import {
   type MarkBadgeReadResponse,
 } from '@kilocode/notifications';
 
-import { authMiddleware, type AuthContext } from './auth';
+import { authMiddleware, notificationsUserGate, userBearerEnv, type AuthContext } from './auth';
 import {
   dispatchAgentSessionNotificationPush,
   type DispatchAgentSessionNotificationPushDeps,
@@ -53,6 +55,7 @@ import {
   type DispatchCloudAgentSessionPushDeps,
   type UserNotificationPreferences,
 } from './lib/cloud-agent-session-push';
+import { diagnosticMessageAcrossRpc, withDiagnosticStage } from './lib/diagnostic-error';
 import { dispatchInternalPushCore } from './lib/internal-dispatch-push';
 import {
   NOTIFICATION_HISTORY_PRUNE_CRON,
@@ -60,7 +63,17 @@ import {
 } from './lib/notification-history-prune';
 import { skipProviderPush } from './lib/push-gate';
 import { queue } from './queue-consumer';
-import { readNotificationsSecret, secretsSource } from './secrets';
+import {
+  logCredentialRefused,
+  logSecretUnavailable,
+  readNotificationsSecret,
+  secretRefusal,
+  secretsSource,
+  secretsSourceLabel,
+  type GuardRoute,
+  type NotificationsSecretsSource,
+} from './secrets';
+import { secretsComparison } from './secrets-compare';
 
 export { NotificationChannelDO } from './dos/NotificationChannelDO';
 
@@ -76,6 +89,11 @@ app.use('*', useWorkersLogger('notifications') as unknown as MiddlewareHandler);
 
 app.get('/', c => c.json({ ok: true }));
 
+// RFC 9728 metadata that every UTS 401 challenge names; 404 while the Worker accepts no UTS token.
+app.get('/.well-known/oauth-protected-resource', c =>
+  notificationsUserGate.metadata(userBearerEnv(c.env))
+);
+
 app.use(
   '/v1/*',
   cors({
@@ -88,6 +106,14 @@ app.use('/v1/*', authMiddleware);
 
 app.get('/v1/badges', async c => {
   const userId = c.get('callerId');
+  // Background STS copy check (src/secrets-compare.ts): off unless enabled in production, at most
+  // once per isolate across the admitting routes, and it never changes this answer. A UTS caller
+  // is admitted without the legacy signer, so an invalid SECRETS_SOURCE skips the check here
+  // instead of failing the request.
+  const source = secretsSourceLabel(c.env);
+  if (source !== 'invalid') {
+    secretsComparison.admitted(c.env, () => c.executionCtx, { route: 'badges', source });
+  }
   const stub = c.env.NOTIFICATION_CHANNEL_DO.get(c.env.NOTIFICATION_CHANNEL_DO.idFromName(userId));
   const buckets = await stub.listNonZeroBuckets();
   const response = { buckets } satisfies ListBadgesResponse;
@@ -101,6 +127,10 @@ app.post('/v1/badges/mark-read', async c => {
   if (!parsedBody.success) {
     return c.json({ error: 'badgeBucket required' }, 400);
   }
+  const source = secretsSourceLabel(c.env);
+  if (source !== 'invalid') {
+    secretsComparison.admitted(c.env, () => c.executionCtx, { route: 'badges_mark_read', source });
+  }
   const stub = c.env.NOTIFICATION_CHANNEL_DO.get(c.env.NOTIFICATION_CHANNEL_DO.idFromName(userId));
   const badgeCount = await stub.markBucketRead(parsedBody.data.badgeBucket);
   const response = { badgeCount } satisfies MarkBadgeReadResponse;
@@ -110,24 +140,64 @@ app.post('/v1/badges/mark-read', async c => {
 async function hasValidInternalSecret(
   c: {
     req: { header(name: string): string | undefined };
-    env: Env;
+    /** The counter dataset is optional: a deployment without it writes no data points. */
+    env: Env & { INTERNAL_AUTH_COUNTER?: InternalAuthAnalyticsBinding };
     executionCtx: SecretsExecutionContext;
   },
-  route: string
+  route: Extract<GuardRoute, 'dispatch' | 'glanceable_refresh'>
 ): Promise<boolean> {
   const provided = c.req.header('X-Internal-Secret');
+  const labels = {
+    route,
+    secret: 'INTERNAL_API_SECRET',
+    source: secretsSourceLabel(c.env),
+  } as const;
   // A deployment that binds no internal secret (the closed staging environment)
   // has no caller to authorize: refuse it as unauthorized, not as a failed read.
-  if (secretsSource(c.env) === 'secrets-store' && c.env.INTERNAL_API_SECRET === undefined) {
+  if (labels.source === 'secrets-store' && c.env.INTERNAL_API_SECRET === undefined) {
+    logSecretUnavailable({ ...labels, reason: 'binding_missing' });
     return false;
   }
-  const expected = await readNotificationsSecret(c.env, 'INTERNAL_API_SECRET', c.executionCtx);
-  if (!provided || !expected || !timingSafeEqual(provided, expected)) return false;
+  let source: NotificationsSecretsSource;
+  let expected: string;
+  try {
+    source = secretsSource(c.env);
+    expected = await readNotificationsSecret(c.env, 'INTERNAL_API_SECRET', c.executionCtx);
+  } catch (error) {
+    // Fixed labels only, then the same failure as before reaches the route.
+    logSecretUnavailable({ ...labels, reason: secretRefusal(c.env, 'INTERNAL_API_SECRET', error) });
+    throw error;
+  }
+  if (!expected) {
+    logSecretUnavailable({ ...labels, reason: 'empty' });
+    return false;
+  }
+  if (!provided) {
+    logCredentialRefused({ ...labels, reason: 'missing' });
+    return false;
+  }
+  if (!timingSafeEqual(provided, expected)) {
+    logCredentialRefused({ ...labels, reason: 'invalid' });
+    // At most one background check of this name per isolate and route when enabled, against the
+    // value just read, never the presented one (src/secrets-compare.ts).
+    secretsComparison.refused(c.env, () => c.executionCtx, {
+      route,
+      source,
+      secret: 'INTERNAL_API_SECRET',
+      selected: expected,
+    });
+    return false;
+  }
+  // Each counter line also becomes one Analytics Engine data point that o11y relays into Axiom
+  // (design section 9.4, item 9). This receiver's totals use only the relay lines, not this
+  // Worker's own Logpush copies (services/o11y/src/internal-auth-counter.ts).
+  const counter = c.env.INTERNAL_AUTH_COUNTER;
   observeInternalAuth(
     'notifications',
     route,
     'legacy_shared_secret',
-    callerLabel(c.req.header(INTERNAL_CALLER_HEADER) ?? null)
+    callerLabel(c.req.header(INTERNAL_CALLER_HEADER) ?? null),
+    internalAuthAnalyticsSink(counter)
   );
   return true;
 }
@@ -149,6 +219,13 @@ app.post('/internal/v1/dispatch', async c => {
   if (!parsed.success) {
     return c.json({ error: 'Invalid body' }, 400);
   }
+
+  // Only a request that passed both checks above reaches the comparison, and the latch keeps it to
+  // one comparison per isolate whichever admitting route runs first.
+  secretsComparison.admitted(c.env, () => c.executionCtx, {
+    route: 'dispatch',
+    source: secretsSource(c.env),
+  });
 
   // Staging push gate (`lib/push-gate.ts`): no database client and no
   // preference read. Each recipient still takes the shared dedupe and result
@@ -194,6 +271,10 @@ app.post('/internal/v1/glanceable-refresh', async c => {
   if (!parsed.success) {
     return c.json({ error: 'Invalid body' }, 400);
   }
+  secretsComparison.admitted(c.env, () => c.executionCtx, {
+    route: 'glanceable_refresh',
+    source: secretsSource(c.env),
+  });
 
   const { userId, organizationId } = parsed.data;
   const stub = c.env.NOTIFICATION_CHANNEL_DO.get(c.env.NOTIFICATION_CHANNEL_DO.idFromName(userId));
@@ -266,30 +347,39 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
     // them is followed; when none is, the whole build and device wake is
     // pointless, so skip this call. The notifications refresh stays rate
     // limited per scope, which coalesces the callers that do pass the gate.
+    // Both reads bind the user and session ids: a failure leaves this RPC with a
+    // fixed label, never the database message with its params.
     if (cardFollowSessionIds !== undefined && cardFollowSessionIds.length > 0) {
-      const followed = await db
-        .select({ sessionId: user_activity_tokens.session_id })
-        .from(user_activity_tokens)
-        .where(
-          and(
-            eq(user_activity_tokens.user_id, userId),
-            inArray(user_activity_tokens.session_id, cardFollowSessionIds),
-            isNull(user_activity_tokens.superseded_at),
-            inArray(user_activity_tokens.kind, ['ios_session_activity', 'android_session_ongoing'])
+      const followed = await withDiagnosticStage('session_follow_lookup', () =>
+        db
+          .select({ sessionId: user_activity_tokens.session_id })
+          .from(user_activity_tokens)
+          .where(
+            and(
+              eq(user_activity_tokens.user_id, userId),
+              inArray(user_activity_tokens.session_id, cardFollowSessionIds),
+              isNull(user_activity_tokens.superseded_at),
+              inArray(user_activity_tokens.kind, [
+                'ios_session_activity',
+                'android_session_ongoing',
+              ])
+            )
           )
-        )
-        .limit(1);
+          .limit(1)
+      );
       if (followed.length === 0) return;
     }
     // Read ownership too: an absent row is personal, but a foreign row is not authorized.
-    const rows = await db
-      .select({
-        sessionId: cli_sessions_v2.session_id,
-        userId: cli_sessions_v2.kilo_user_id,
-        organizationId: cli_sessions_v2.organization_id,
-      })
-      .from(cli_sessions_v2)
-      .where(inArray(cli_sessions_v2.session_id, cliSessionIds));
+    const rows = await withDiagnosticStage('session_ownership_lookup', () =>
+      db
+        .select({
+          sessionId: cli_sessions_v2.session_id,
+          userId: cli_sessions_v2.kilo_user_id,
+          organizationId: cli_sessions_v2.organization_id,
+        })
+        .from(cli_sessions_v2)
+        .where(inArray(cli_sessions_v2.session_id, cliSessionIds))
+    );
     const byId = new Map(rows.map(row => [row.sessionId, row]));
     const scopesOf = (sessionIds: readonly string[]): Set<string | null> => {
       const scopes = new Set<string | null>();
@@ -323,7 +413,7 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
     for (const result of results) {
       if (result.status === 'rejected') {
         console.warn('Glanceable aggregate delivery failed', {
-          error: result.reason instanceof Error ? result.reason.message : String(result.reason),
+          error: diagnosticMessageAcrossRpc('glanceable_refresh', result.reason),
         });
       }
     }
@@ -368,35 +458,43 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
     const getDbForCall = () => (db ??= getWorkerDb(this.env.HYPERDRIVE.connectionString));
 
     return {
+      // Each read binds the user, session or organization id: a failure leaves
+      // the RPC with a fixed label, never the database message with its params.
       getSession: async (userId, cliSessionId) => {
-        const [session] = await getDbForCall()
-          .select({
-            title: cli_sessions_v2.title,
-            organizationId: cli_sessions_v2.organization_id,
-            status: cli_sessions_v2.status,
-            statusUpdatedAt: cli_sessions_v2.status_updated_at,
-          })
-          .from(cli_sessions_v2)
-          .where(
-            and(
-              eq(cli_sessions_v2.session_id, cliSessionId),
-              eq(cli_sessions_v2.kilo_user_id, userId)
+        const db = getDbForCall();
+        const [session] = await withDiagnosticStage('session_lookup', () =>
+          db
+            .select({
+              title: cli_sessions_v2.title,
+              organizationId: cli_sessions_v2.organization_id,
+              status: cli_sessions_v2.status,
+              statusUpdatedAt: cli_sessions_v2.status_updated_at,
+            })
+            .from(cli_sessions_v2)
+            .where(
+              and(
+                eq(cli_sessions_v2.session_id, cliSessionId),
+                eq(cli_sessions_v2.kilo_user_id, userId)
+              )
             )
-          )
-          .limit(1);
+            .limit(1)
+        );
         return session ?? null;
       },
       hasOrganizationAccess: async (userId, organizationId) => {
-        const [membership] = await getDbForCall()
-          .select({ id: organization_memberships.id })
-          .from(organization_memberships)
-          .where(
-            and(
-              eq(organization_memberships.organization_id, organizationId),
-              eq(organization_memberships.kilo_user_id, userId)
+        const db = getDbForCall();
+        const [membership] = await withDiagnosticStage('organization_access_lookup', () =>
+          db
+            .select({ id: organization_memberships.id })
+            .from(organization_memberships)
+            .where(
+              and(
+                eq(organization_memberships.organization_id, organizationId),
+                eq(organization_memberships.kilo_user_id, userId)
+              )
             )
-          )
-          .limit(1);
+            .limit(1)
+        );
         return membership !== undefined;
       },
       readPreferences: async userId => readPreferencesRow(getDbForCall(), userId),
@@ -423,36 +521,44 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
     const getDbForCall = () => (db ??= getWorkerDb(this.env.HYPERDRIVE.connectionString));
 
     return {
+      // Each read binds the user, session or organization id: a failure leaves
+      // the RPC with a fixed label, never the database message with its params.
       getSession: async (userId, cliSessionId) => {
-        const [session] = await getDbForCall()
-          .select({
-            title: cli_sessions_v2.title,
-            organizationId: cli_sessions_v2.organization_id,
-            prUrl: cli_sessions_v2.pr_url,
-            status: cli_sessions_v2.status,
-            statusUpdatedAt: cli_sessions_v2.status_updated_at,
-          })
-          .from(cli_sessions_v2)
-          .where(
-            and(
-              eq(cli_sessions_v2.session_id, cliSessionId),
-              eq(cli_sessions_v2.kilo_user_id, userId)
+        const db = getDbForCall();
+        const [session] = await withDiagnosticStage('session_lookup', () =>
+          db
+            .select({
+              title: cli_sessions_v2.title,
+              organizationId: cli_sessions_v2.organization_id,
+              prUrl: cli_sessions_v2.pr_url,
+              status: cli_sessions_v2.status,
+              statusUpdatedAt: cli_sessions_v2.status_updated_at,
+            })
+            .from(cli_sessions_v2)
+            .where(
+              and(
+                eq(cli_sessions_v2.session_id, cliSessionId),
+                eq(cli_sessions_v2.kilo_user_id, userId)
+              )
             )
-          )
-          .limit(1);
+            .limit(1)
+        );
         return session ?? null;
       },
       hasOrganizationAccess: async (userId, organizationId) => {
-        const [membership] = await getDbForCall()
-          .select({ id: organization_memberships.id })
-          .from(organization_memberships)
-          .where(
-            and(
-              eq(organization_memberships.organization_id, organizationId),
-              eq(organization_memberships.kilo_user_id, userId)
+        const db = getDbForCall();
+        const [membership] = await withDiagnosticStage('organization_access_lookup', () =>
+          db
+            .select({ id: organization_memberships.id })
+            .from(organization_memberships)
+            .where(
+              and(
+                eq(organization_memberships.organization_id, organizationId),
+                eq(organization_memberships.kilo_user_id, userId)
+              )
             )
-          )
-          .limit(1);
+            .limit(1)
+        );
         return membership !== undefined;
       },
       readPreferences: async userId => readPreferencesRow(getDbForCall(), userId),

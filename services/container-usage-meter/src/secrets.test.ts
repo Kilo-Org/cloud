@@ -1,8 +1,11 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
 import {
+  readBundleSecret,
   readContainerUsageMeterSecret,
+  resetStsReadMarkerForTest,
   secretsSource,
+  STS_SOURCE_READ_EVENT,
   type ContainerUsageMeterSecretName,
 } from './secrets';
 
@@ -125,5 +128,61 @@ describe('readContainerUsageMeterSecret', () => {
     expect(await readContainerUsageMeterSecret(env, 'INTERNAL_API_SECRET')).toBe('bundle-internal');
     expect(await readContainerUsageMeterSecret(env, 'INTERNAL_API_SECRET')).toBe('bundle-internal');
     expect(sts.getBundle).toHaveBeenCalledOnce();
+  });
+});
+
+describe('the selected STS read marker', () => {
+  beforeEach(() => {
+    resetStsReadMarkerForTest();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function markerLines(log: { mock: { calls: unknown[][] } }) {
+    return log.mock.calls.filter(call => call[0] === STS_SOURCE_READ_EVENT);
+  }
+
+  it('logs once, on the first non-empty value the sts source serves', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const empty = stsBinding(okBundle({ INTERNAL_API_SECRET: '' }));
+    const refused = stsBinding(okBundle({}, ['INTERNAL_API_SECRET']));
+    const served = stsBinding(okBundle({ INTERNAL_API_SECRET: 'bundle-internal' }));
+
+    await readContainerUsageMeterSecret(
+      { STS: empty.binding, SECRETS_SOURCE: 'sts' },
+      'INTERNAL_API_SECRET'
+    );
+    await expect(
+      readContainerUsageMeterSecret(
+        { STS: refused.binding, SECRETS_SOURCE: 'sts' },
+        'INTERNAL_API_SECRET'
+      )
+    ).rejects.toBeInstanceOf(SecretUnavailableError);
+    expect(markerLines(log)).toEqual([]);
+
+    const env = { STS: served.binding, SECRETS_SOURCE: 'sts' };
+    await readContainerUsageMeterSecret(env, 'INTERNAL_API_SECRET');
+    await readContainerUsageMeterSecret(env, 'INTERNAL_API_SECRET');
+
+    expect(markerLines(log)).toEqual([[STS_SOURCE_READ_EVENT, { source: 'sts' }]]);
+    expect(JSON.stringify(log.mock.calls)).not.toContain('bundle-internal');
+  });
+
+  it('is never logged by the legacy source or a raw bundle read', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const store = storeSecret('legacy-value');
+    const sts = stsBinding(okBundle({ INTERNAL_API_SECRET: 'bundle-internal' }));
+
+    expect(
+      await readContainerUsageMeterSecret(
+        { INTERNAL_API_SECRET_PROD: store.secret, STS: sts.binding },
+        'INTERNAL_API_SECRET'
+      )
+    ).toBe('legacy-value');
+    expect(await readBundleSecret(sts.binding, 'INTERNAL_API_SECRET')).toBe('bundle-internal');
+
+    expect(markerLines(log)).toEqual([]);
   });
 });

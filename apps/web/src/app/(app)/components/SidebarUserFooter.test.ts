@@ -31,12 +31,14 @@ jest.mock('@/components/ui/dropdown-menu', () => {
   const Content = ({ children }: { children: React.ReactNode }) => children;
   function Item({
     children,
+    disabled,
     onClick,
   }: {
     children: React.ReactNode;
+    disabled?: boolean;
     onClick: React.MouseEventHandler<HTMLButtonElement>;
   }) {
-    return React.createElement('button', { type: 'button', onClick }, children);
+    return React.createElement('button', { type: 'button', disabled, onClick }, children);
   }
   return {
     DropdownMenu: Content,
@@ -131,7 +133,6 @@ it('keeps the footer Sign out usable when UTS ends the handle but cannot publish
   const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
   const container = document.getElementById('root');
   if (!container) throw new Error('Missing test root');
-  document.oninput = null;
   const assign = jest.fn();
   const globals = {
     window,
@@ -142,25 +143,14 @@ it('keeps the footer Sign out usable when UTS ends the handle but cannot publish
     Event: window.Event,
     IS_REACT_ACT_ENVIRONMENT: true,
   };
-  const saved = Object.keys(globals).map(
+  const saved = [...Object.keys(globals), 'location'].map(
     name => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const
   );
-  Object.assign(globalThis, globals);
-  Object.defineProperty(window, 'location', { configurable: true, value: { assign } });
-  mockSignOut.mockClear();
-  mockToastError.mockClear();
   const revoke = '/api/auth/revoke-web-session';
   const end = '/api/auth/uts/end';
   const post = { method: 'POST' };
-  const fetchSpy = jest
-    .spyOn(globalThis, 'fetch')
-    .mockRejectedValue(new Error('Unexpected fetch after the sign-out retry'))
-    .mockResolvedValueOnce(new Response(null, { status: 200 }))
-    // The route gives this answer when the end committed but publication did not.
-    .mockResolvedValueOnce(new Response(null, { status: 503, headers: { 'Retry-After': '7' } }))
-    .mockResolvedValueOnce(new Response(null, { status: 200 }))
-    .mockResolvedValueOnce(new Response(null, { status: 200 }));
   let root: Root | undefined;
+  let restoreFetch: (() => void) | undefined;
 
   const signOutControl = () => {
     const button = [...container.querySelectorAll('button')].find(
@@ -171,6 +161,21 @@ it('keeps the footer Sign out usable when UTS ends the handle but cannot publish
   };
 
   try {
+    document.oninput = null;
+    Object.assign(globalThis, globals);
+    Object.defineProperty(window, 'location', { configurable: true, value: { assign } });
+    mockSignOut.mockClear();
+    mockToastError.mockClear();
+    const fetchSpy = jest.spyOn(globalThis, 'fetch');
+    restoreFetch = () => fetchSpy.mockRestore();
+    fetchSpy
+      .mockRejectedValue(new Error('Unexpected fetch after the sign-out retry'))
+      .mockResolvedValueOnce(new Response(null, { status: 200 }))
+      // The route gives this answer when the end committed but publication did not.
+      .mockResolvedValueOnce(new Response(null, { status: 503, headers: { 'Retry-After': '7' } }))
+      .mockResolvedValueOnce(new Response(null, { status: 200 }))
+      .mockResolvedValueOnce(new Response(null, { status: 200 }));
+
     // Load React DOM after installing linkedom's globals.
     const { createRoot } = await import('react-dom/client');
     // Defer the component and hook so their UI/NextAuth collaborators are already mocked.
@@ -206,7 +211,7 @@ it('keeps the footer Sign out usable when UTS ends the handle but cannot publish
     try {
       await act(async () => root?.unmount());
     } finally {
-      fetchSpy.mockRestore();
+      restoreFetch?.();
       for (const [name, descriptor] of saved) {
         if (descriptor) Object.defineProperty(globalThis, name, descriptor);
         else Reflect.deleteProperty(globalThis, name);

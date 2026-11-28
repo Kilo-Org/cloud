@@ -24,7 +24,10 @@ import type {
 import { InternalStatusResponseSchema } from './types';
 import { doNameForAttempt } from './do-name';
 import { readCodeReviewInfraSecret } from './secrets';
-import { createCloudAgentNextCaller, type CloudAgentNextCaller } from './cloud-agent-next-caller-auth';
+import {
+  createCloudAgentNextCaller,
+  type CloudAgentNextCaller,
+} from './cloud-agent-next-caller-auth';
 import { derivedCallbackHeaders, statusCallbackCredential } from './status-callback-auth';
 import {
   buildGitHubCloudReviewSkillCue,

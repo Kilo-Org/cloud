@@ -31,7 +31,9 @@ export async function internalCallerAdmission(
   const mode = bindingCallerAcceptance(env.INTERNAL_API_CALLER_ACCEPT);
   if (mode === null) return { kind: 'misconfigured' };
   if (mode !== 'legacy-only') {
-    const props = InternalBindingCallerSchema.safeParse(ctx && 'props' in ctx ? ctx.props : undefined);
+    const props = InternalBindingCallerSchema.safeParse(
+      ctx && 'props' in ctx ? ctx.props : undefined
+    );
     if (props.success) return { kind: 'binding', caller: props.data.caller };
     if (mode === 'binding-only') return { kind: 'unauthorized' };
   }

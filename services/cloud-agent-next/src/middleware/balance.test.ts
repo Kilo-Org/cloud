@@ -333,14 +333,19 @@ describe('balanceMiddleware', () => {
     { mode: undefined, props: { caller: 'kilo-code-review-worker' }, status: 400 },
   ])('requires a binding-enabled mode and trusted caller for balance bypass: %j', async test => {
     const { app, calls } = createTrpcApp();
-    const response = await postTrpcApp(app, '/trpc/start', {}, {
-      headers: { 'x-skip-balance-check': 'true' },
-      requestEnv: {
-        INTERNAL_API_SECRET,
-        INTERNAL_API_CALLER_ACCEPT: test.mode,
-      } as Env,
-      props: test.props,
-    });
+    const response = await postTrpcApp(
+      app,
+      '/trpc/start',
+      {},
+      {
+        headers: { 'x-skip-balance-check': 'true' },
+        requestEnv: {
+          INTERNAL_API_SECRET,
+          INTERNAL_API_CALLER_ACCEPT: test.mode,
+        } as Env,
+        props: test.props,
+      }
+    );
     expect(response.status).toBe(test.status);
     expect(calls).toEqual(test.status === 200 ? ['start'] : []);
     expect(validateBalanceOnly).not.toHaveBeenCalled();

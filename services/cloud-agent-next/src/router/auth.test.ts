@@ -179,10 +179,11 @@ describe('scoped Cloud Agent Worker authorization', () => {
     'refuses invalid binding props %j even when the legacy key is supplied',
     async props => {
       const legacyCtx = context('internal-fixture');
+      const executionCtx = { props, waitUntil: vi.fn() };
       const denied = scopedRouter.createCaller({
         ...legacyCtx,
         env: { ...legacyCtx.env, INTERNAL_API_CALLER_ACCEPT: 'binding-only' },
-        executionCtx: { props, waitUntil: vi.fn() } as ExecutionContext,
+        executionCtx,
       });
       await expect(denied.prepareSession(input)).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
     }
@@ -190,10 +191,14 @@ describe('scoped Cloud Agent Worker authorization', () => {
 
   it('keeps web legacy preparation available in the dual accept mode', async () => {
     const legacyCtx = context('internal-fixture');
-    await expect(scopedRouter.createCaller({
-      ...legacyCtx,
-      env: { ...legacyCtx.env, INTERNAL_API_CALLER_ACCEPT: 'legacy-and-binding' },
-    }).prepareSession(input)).resolves.toEqual({ owner: 'owner' });
+    await expect(
+      scopedRouter
+        .createCaller({
+          ...legacyCtx,
+          env: { ...legacyCtx.env, INTERNAL_API_CALLER_ACCEPT: 'legacy-and-binding' },
+        })
+        .prepareSession(input)
+    ).resolves.toEqual({ owner: 'owner' });
   });
 
   it('refuses every other procedure, including public and internal endpoints', async () => {

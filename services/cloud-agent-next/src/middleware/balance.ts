@@ -1,6 +1,9 @@
 import { createMiddleware } from 'hono/factory';
 import type { Context, Next } from 'hono';
-import { internalCallerAdmission, observeInternalCallerAdmission } from '../internal-caller-auth.js';
+import {
+  internalCallerAdmission,
+  observeInternalCallerAdmission,
+} from '../internal-caller-auth.js';
 import type { HonoContext } from '../hono-context.js';
 import type { ValidatedSessionAccess } from '../types.js';
 import { logger } from '../logger.js';

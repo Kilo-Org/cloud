@@ -1,5 +1,8 @@
 import { initTRPC, TRPCError } from '@trpc/server';
-import { internalCallerAdmission, observeInternalCallerAdmission } from '../internal-caller-auth.js';
+import {
+  internalCallerAdmission,
+  observeInternalCallerAdmission,
+} from '../internal-caller-auth.js';
 import type { TRPCContext } from '../types.js';
 import { projectTrpcErrorData } from '../trpc-error.js';
 import { validateScopedWorkerPreparation } from '../cloud-agent-authority.js';

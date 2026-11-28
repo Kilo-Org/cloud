@@ -231,9 +231,10 @@ describe('session creation preflight', () => {
     };
     await preflightSessionCreation(creation, bindingContext, 'prepareSession');
     expect(balanceMock).not.toHaveBeenCalled();
+    const wrongCaller = { ...bindingContext.executionCtx, props: { caller: 'web' } };
     await preflightSessionCreation(
       creation,
-      { ...bindingContext, executionCtx: { ...bindingContext.executionCtx, props: { caller: 'web' } } },
+      { ...bindingContext, executionCtx: wrongCaller },
       'prepareSession'
     );
     expect(balanceMock).toHaveBeenCalledOnce();

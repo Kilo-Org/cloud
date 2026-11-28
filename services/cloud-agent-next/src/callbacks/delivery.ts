@@ -69,7 +69,8 @@ function redirectOrigin(response: Response, targetUrl: string): string | undefin
 async function deliverToTarget(
   target: CallbackTarget,
   payload: ExecutionCallbackPayload,
-  headers: Record<string, string>
+  headers: Record<string, string>,
+  fetcher?: Pick<Fetcher, 'fetch'>
 ): Promise<TargetResult> {
   try {
     const requestInit: RequestInit = {
@@ -83,7 +84,9 @@ async function deliverToTarget(
       // is registered.
       redirect: 'manual',
     };
-    const response = await fetch(target.url, requestInit);
+    const response = fetcher
+      ? await fetcher.fetch(new Request(target.url, requestInit))
+      : await fetch(target.url, requestInit);
     const movedTo = redirectOrigin(response, target.url);
 
     logger
@@ -150,7 +153,12 @@ export async function deliverCallbackJob(
       attempts
     );
   }
-  const result = await deliverToTarget(target, payload, auth.headers);
+  const result = await deliverToTarget(
+    target,
+    payload,
+    auth.headers,
+    auth.kind === 'binding' ? auth.fetcher : undefined
+  );
 
   return classifyCallbackDelivery(result, payload, attempts);
 }

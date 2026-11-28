@@ -9,6 +9,7 @@ import {
 } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import worker from '../src';
+import type { Env } from '../src/env';
 import { archiveRetryDelaySeconds, deadLetterRetrySeconds } from '../src/queue';
 import { GAP_PAGE_AFTER_MS, GAP_PAGE_ATTEMPTS, getStreamDOStub } from '../src/dos/StreamDO';
 import { archiveObjectKey, deadLetterKey } from '../src/relay/archive';
@@ -21,6 +22,7 @@ import {
   listObjectKeys,
   pageTexts,
   recordingFetch,
+  requestBodyOf,
   uniqueStream,
 } from './helpers';
 
@@ -83,6 +85,123 @@ describe('queue handler', () => {
     expect(result.retryBatch.retry).toBe(false);
     expect(result.retryMessages).toEqual([{ msgId: batch.messages[0].id }]);
     expect(await listObjectKeys(`streams/${stream}/`)).toEqual([]);
+  });
+
+  it('applies the streams of one delivery concurrently', async () => {
+    const first = uniqueStream('queue-parallel-a');
+    const second = uniqueStream('queue-parallel-b');
+    // Each ingest waits until both streams have started one, or 1 s at most. Run one after the
+    // other, the first would wait out the 1 s alone and two would never be open at once.
+    let started = 0;
+    let open = 0;
+    let mostOpen = 0;
+    const http = recordingFetch(async request => {
+      if (!request.url.startsWith('https://api.axiom.co/')) return axiomOk();
+      started += 1;
+      open += 1;
+      mostOpen = Math.max(mostOpen, open);
+      const deadline = Date.now() + 1_000;
+      while (started < 2 && Date.now() < deadline) await scheduler.wait(10);
+      open -= 1;
+      return axiomOk();
+    });
+    vi.stubGlobal('fetch', http.impl);
+
+    const { result } = await runQueue('kilo-audit', [await encoded(first), await encoded(second)]);
+
+    expect(mostOpen).toBe(2);
+    expect(result.explicitAcks).toHaveLength(2);
+    expect(result.retryMessages).toEqual([]);
+    expect(await listObjectKeys(`streams/${first}/`)).toEqual([archiveObjectKey(first, 2)]);
+    expect(await listObjectKeys(`streams/${second}/`)).toEqual([archiveObjectKey(second, 2)]);
+  });
+
+  it("applies a stream's batches in sequence order whatever their order in the delivery", async () => {
+    const stream = uniqueStream('queue-sorted');
+    const http = recordingFetch(axiomOk);
+    vi.stubGlobal('fetch', http.impl);
+    const bodies = await Promise.all(
+      [5, 1, 3].map(
+        async from => (await encodeAuditBatch(auditBatch(from, from + 1, stream))).buffer
+      )
+    );
+
+    const { result } = await runQueue('kilo-audit', bodies);
+
+    expect(result.explicitAcks).toHaveLength(3);
+    expect(result.retryMessages).toEqual([]);
+    expect(await listObjectKeys(`streams/${stream}/`)).toEqual(
+      [2, 4, 6].map(toSeq => archiveObjectKey(stream, toSeq))
+    );
+    expect(axiomRequests(http.requests).map(requestBodyOf)).toMatchObject(
+      [
+        [1, 2],
+        [3, 4],
+        [5, 6],
+      ].map(seqs => seqs.map(seq => ({ data: { attributes: { seq } } })))
+    );
+    // No batch was turned away behind a gap.
+    await runInDurableObject(getStreamDOStub(env, stream), async (_instance, state) => {
+      expect(await state.storage.get('gap')).toBeUndefined();
+    });
+  });
+
+  it("settles every other stream's messages when one stream's StreamDO call throws", async () => {
+    const broken = uniqueStream('queue-broken');
+    const healthy = uniqueStream('queue-healthy');
+    vi.stubGlobal('fetch', recordingFetch(axiomOk).impl);
+    const brokenId = env.AUDIT_STREAM.idFromName(broken);
+    let brokenCalls = 0;
+    const failingEnv = {
+      ...env,
+      AUDIT_STREAM: {
+        idFromName: (name: string) => env.AUDIT_STREAM.idFromName(name),
+        get: (id: DurableObjectId) =>
+          id.equals(brokenId)
+            ? {
+                acceptBatch: () => {
+                  brokenCalls += 1;
+                  return Promise.reject(new Error('stream object unavailable'));
+                },
+              }
+            : env.AUDIT_STREAM.get(id),
+      },
+    } as unknown as Env;
+    const body = async (stream: string, from: number) =>
+      (await encodeAuditBatch(auditBatch(from, from + 1, stream))).buffer;
+    const batch = createMessageBatch(
+      'kilo-audit',
+      [
+        await body(broken, 1),
+        await body(healthy, 1),
+        await body(broken, 3),
+        await body(healthy, 3),
+      ].map(payload => ({
+        id: crypto.randomUUID(),
+        timestamp: new Date(),
+        attempts: 1,
+        body: payload,
+      }))
+    );
+    const ctx = createExecutionContext();
+
+    await expect(worker.queue?.(batch, failingEnv)).rejects.toThrow('stream object unavailable');
+    await waitOnExecutionContext(ctx);
+    const result = await getQueueResult(batch, ctx);
+
+    // The healthy stream archived both batches and acked them, so the failed handler cannot
+    // retry them; only the broken stream's two messages are left for Queues to retry.
+    expect(result.explicitAcks.toSorted()).toEqual(
+      [batch.messages[1].id, batch.messages[3].id].toSorted()
+    );
+    expect(result.retryMessages).toEqual([]);
+    expect(await listObjectKeys(`streams/${healthy}/`)).toEqual([
+      archiveObjectKey(healthy, 2),
+      archiveObjectKey(healthy, 4),
+    ]);
+    // The broken stream stopped at its first batch.
+    expect(brokenCalls).toBe(1);
+    expect(await listObjectKeys(`streams/${broken}/`)).toEqual([]);
   });
 
   it('keeps a body that cannot be decoded under dead-letter/unknown instead of dropping it', async () => {

@@ -239,6 +239,7 @@ import { agenticEligibilityView, pairsMissingProbeResults } from './probe/eligib
 import { pauseUnfundedPaidRequests } from './paid-benchmark';
 import { PaidBenchmarkPlanSchema } from './paid-benchmark-plan';
 import { readAutoRoutingBenchmarkSecret } from './secrets';
+import { secretsComparison } from './secrets-compare';
 
 /** One exact Pool entry identity used throughout a decider/classifier run. */
 export type RunModelEntry = {
@@ -3010,6 +3011,9 @@ export async function processJob(
             benchCase.input,
             message.model
           );
+          // A resolved classification means OpenRouter answered 2xx with a valid one for
+          // `client.apiKey`, the exact key it was sent with.
+          secretsComparison.accepted(env, ctx, client.apiKey);
           await upsertCaseResult(env.BENCH_DB, {
             run_id: message.runId,
             model: message.model,

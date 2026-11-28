@@ -93,13 +93,34 @@ export async function readAutoRoutingSecret(
     if (binding === undefined) {
       throw new Error('SECRETS_SOURCE is "sts" but the STS service binding is missing');
     }
-    let client = stsClients.get(binding);
-    if (client === undefined) {
-      client = createWorkerSecrets(binding);
-      stsClients.set(binding, client);
-    }
-    return client.get(name, ctx);
+    return readBundleSecret(binding, name, ctx);
   }
+  return readSecretsStoreSecret(env, name);
+}
+
+/**
+ * Reads one secret from the STS bundle over `binding`, whatever `SECRETS_SOURCE` selects, through
+ * the isolate's one client for that binding. The serving read above and the source comparison
+ * (src/secrets-compare.ts) share that client and its bundle.
+ */
+export async function readBundleSecret(
+  binding: BundleBinding,
+  name: AutoRoutingSecretName,
+  ctx?: SecretsExecutionContext
+): Promise<string> {
+  let client = stsClients.get(binding);
+  if (client === undefined) {
+    client = createWorkerSecrets(binding);
+    stsClients.set(binding, client);
+  }
+  return client.get(name, ctx);
+}
+
+/** Reads one secret from its legacy binding, whatever `SECRETS_SOURCE` selects. */
+export async function readSecretsStoreSecret(
+  env: AutoRoutingSecretsEnv,
+  name: AutoRoutingSecretName
+): Promise<string> {
   const bindingName = BINDINGS[name];
   const value = env[bindingName];
   if (value === undefined) {

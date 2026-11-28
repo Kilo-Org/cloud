@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getWorkerDb } from '@kilocode/db/client';
+import type { BundleBinding } from '@kilocode/secrets-client';
 import { transitionAnalysisStartLifecycle } from './analysis-start-lifecycle.js';
 import {
   claimRowsForOwner,
@@ -78,7 +79,7 @@ beforeEach(() => {
 });
 
 describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
-  it('passes the claimed queue row into launch and leaves running settlement to the lifecycle module', async () => {
+  it.each([false, true])('keeps the launch handoff unchanged (compare=%s)', async compare => {
     const getTokenForRepo = vi.fn(async () => ({ success: true, token: 'github-token' }));
     const message = {
       body: {
@@ -91,22 +92,44 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
       ack: vi.fn(),
       retry: vi.fn(),
     };
+    const getBundle = vi.fn<BundleBinding['getBundle']>(async () => ({
+      status: 'ok',
+      workload: 'security-auto-analysis',
+      environment: 'production',
+      etag: 'example',
+      stale: false,
+      fetchedAt: '2026-11-28T00:00:00Z',
+      secrets: {
+        NEXTAUTH_SECRET: { value: 'next-auth-secret', version: 1 },
+        INTERNAL_API_SECRET: { value: 'internal-api-secret', version: 1 },
+        CALLBACK_TOKEN_SECRET: { value: 'callback-token-secret', version: 1 },
+      },
+      missing: [],
+    }));
+    const waitUntil = vi.fn<(work: Promise<unknown>) => void>();
 
     await consumeOwnerBatch(
       { queue: 'security-auto-analysis-owner', messages: [message] } as never,
       {
         HYPERDRIVE: { connectionString: 'postgres://example' },
+        ENVIRONMENT: 'production',
+        SECRETS_SOURCE: 'secrets-store',
+        SECRETS_COMPARE_ENABLED: String(compare),
+        STS: { getBundle },
         NEXTAUTH_SECRET: { get: async () => 'next-auth-secret' },
         INTERNAL_API_SECRET: { get: async () => 'internal-api-secret' },
         CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
         GIT_TOKEN_SERVICE: {
           getTokenForRepo,
         },
-      } as unknown as CloudflareEnv
+      } as unknown as CloudflareEnv,
+      { waitUntil, passThroughOnException: vi.fn() }
     );
 
     expect(startSecurityAnalysis).toHaveBeenCalledWith(
       expect.objectContaining({
+        nextAuthSecret: 'next-auth-secret',
+        internalApiSecret: 'internal-api-secret',
         callbackTokenSecret: 'callback-token-secret',
         lifecycleClaim: {
           source: 'scheduled',
@@ -122,6 +145,14 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
     expect(updateQueueFromPending).not.toHaveBeenCalled();
     expect(message.ack).toHaveBeenCalledTimes(1);
     expect(message.retry).not.toHaveBeenCalled();
+    if (compare) {
+      expect(waitUntil).toHaveBeenCalledOnce();
+      await waitUntil.mock.calls[0]?.[0];
+      expect(getBundle).toHaveBeenCalledOnce();
+    } else {
+      expect(waitUntil).not.toHaveBeenCalled();
+      expect(getBundle).not.toHaveBeenCalled();
+    }
   });
 
   it('settles retryable scheduled start failures through lifecycle instead of queue-only updates', async () => {

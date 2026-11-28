@@ -462,6 +462,7 @@ Token and secret grants (secrets of the Worker-binding workloads are in their fi
 | `web` | `code-review`: `code-review:review.dispatch`, `code-review:review.status-read`, `code-review:review.cancel`, `code-review:review.retry-fresh`; `session-ingest`: `session-ingest:session-access.invalidate` | | production only (`environmentGrants`) |
 | `web` | `security-sync`: `security-sync:manual-sync.enqueue`, `security-sync:dismiss-finding.enqueue`; `security-auto-analysis`: `security-auto-analysis:internal.call`; `model-eval-ingest`: `model-eval-ingest:internal.call`; `webhook-agent-ingest`: `webhook-agent-ingest:internal.call`; `session-sync`: `session-sync:internal.call`; `notifications`: `notifications:internal.call` | | production only (`environmentGrants`) |
 | `web` | `auto-routing`: `auto-routing:admin.read`, `auto-routing:admin.write`; `auto-routing-benchmark`: `auto-routing-benchmark:admin.read`, `auto-routing-benchmark:admin.write`, `auto-routing-benchmark:routing-tables.read` | | production only (`environmentGrants`) |
+| `web` | `kilo-chat`: `kilo-chat:messages.post-as-user` | | production only (`environmentGrants`) |
 | `kilo-mcp` | `uts`: `uts:token-exchange` (registered, reserved) | none | only those its own policy lists, once its Worker config binds STS (below); until then STS refuses it |
 | `ai-gateway` | `usage-ingest`: `usage-ingest:usage.publish`; `o11y`: `o11y:api-metrics.write`; `ai-gateway-secure-proxy`: `ai-gateway-secure-proxy:request.forward` | none | development, staging, production |
 | `ai-gateway` | `uts-feed`: `uts-feed:revocation.read` | none | development only (`environmentGrants`) |
@@ -469,6 +470,7 @@ Token and secret grants (secrets of the Worker-binding workloads are in their fi
 | `ai-gateway` | `bouncer`: `bouncer:decide`, `bouncer:usage.write` | none | production only (`environmentGrants`) |
 | `ai-gateway` | `web`: `web:usage.region-handoff.record`, `web:claude-billing.payer-state.read` | none | production only (`environmentGrants`) |
 | `ai-gateway` | `auto-routing`: `auto-routing:decide`; `auto-routing-benchmark`: `auto-routing-benchmark:routing-tables.read` | none | production only (`environmentGrants`) |
+| `ai-gateway` | `notifications`: `notifications:low-balance.dispatch` | none | production only (`environmentGrants`) |
 | `notifications` | `web`: `web:glanceable-snapshot.read` | in its file | production |
 | `container-usage-meter` | `web`: `web:compute-balance-alert.send` | in its file | production |
 | `cloudflare-scim-sync` | `web`: `web:scim.sync` | in its file | production |
@@ -494,13 +496,18 @@ alone: only the gateway runs in the US region (the web app runs in Frankfurt onl
 refuses the `web` workload its own audience. `session-ingest:session-access.invalidate` is an STS
 scope; UTS's user scopes under the same audience are a separate registry.
 
-Cutover prerequisite: the AI gateway also calls the Notifications Worker's `/internal/*` routes,
-for organization low-balance pushes (`dispatchLowBalancePush`, imported at
-`packages/web-shared/src/lib/organizations/organization-usage.ts:30` and reached from
-`packages/web-shared/src/lib/ai-gateway/processUsage.ts:853`). `ai-gateway` holds no
-`notifications:internal.call` grant, and that is deliberate: the receiver admits only `web` for
-that scope. Until this edge gets its own scope and grant, those pushes keep the legacy secret, and
-they stop if the Notifications receiver goes STS-only first.
+The AI gateway also calls the Notifications Worker's `/internal/*` routes, for organization
+low-balance pushes (`POST /internal/v1/dispatch` with kind `low_balance`: `dispatchLowBalancePush`,
+imported at `packages/web-shared/src/lib/organizations/organization-usage.ts:30` and reached from
+`packages/web-shared/src/lib/ai-gateway/processUsage.ts:853`). That edge has its own scope,
+`notifications:low-balance.dispatch`, granted to `ai-gateway` alone in production. `ai-gateway`
+holds no `notifications:internal.call` grant, and that is deliberate: the receiver admits only
+`web` for that scope. Cutover prerequisite: until the gateway sends the new token and the receiver
+accepts it for that kind, those pushes keep the legacy secret, and they stop if the Notifications
+receiver goes STS-only first. `kilo-chat:messages.post-as-user` is the web app's one call to Kilo
+Chat's `/internal/*` routes (`POST /internal/v1/post-message-as-user`, from
+`apps/web/src/lib/kiloclaw/kilo-chat-internal-client.ts`); Webhook Agent Ingest posts the same way
+over Kilo Chat's RPC binding, which needs no token.
 
 The `kilo-mcp` grant
 is reserved: its registration file becomes its policy (`worker-binding`, `props.caller`

@@ -44,8 +44,9 @@ scopes:
 # finding dismissal enqueues at Security Sync (security-sync), its calls to the web-called
 # /internal/* routes of Security Auto Analysis, Model Eval Ingest, Webhook Agent Ingest, Session
 # Sync and the Notifications Worker (one internal.call scope each), its Auto Routing admin reads
-# and writes (auto-routing), and its Auto Routing Benchmark admin reads, writes and routing-table
-# reads (auto-routing-benchmark) are a production grant, like every phase 2 C1 grant; another
+# and writes (auto-routing), its Auto Routing Benchmark admin reads, writes and routing-table reads
+# (auto-routing-benchmark), and its posts into a user's bot conversation at Kilo Chat
+# (kilo-chat:messages.post-as-user) are a production grant, like every phase 2 C1 grant; another
 # environment gets them by adding its key.
 # INTERNAL_API_SECRET, staging and production only: the internal API secret read under
 # SECRETS_SOURCE=sts (packages/web-shared/src/lib/sts-secret-reader.ts); previews keep `env`.
@@ -78,6 +79,7 @@ environmentGrants:
       - notifications
       - auto-routing
       - auto-routing-benchmark
+      - kilo-chat
     scopes:
       - bouncer:decide
       - bouncer:usage.write
@@ -99,5 +101,6 @@ environmentGrants:
       - auto-routing-benchmark:admin.read
       - auto-routing-benchmark:admin.write
       - auto-routing-benchmark:routing-tables.read
+      - kilo-chat:messages.post-as-user
     secrets:
       - INTERNAL_API_SECRET

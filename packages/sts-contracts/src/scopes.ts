@@ -376,6 +376,37 @@ export const STS_NOTIFICATIONS_INTERNAL_CALL = {
   scope: 'notifications:internal.call',
 } as const;
 
+/**
+ * The AI gateway asks the Notifications Worker to push an organization's low-balance alert
+ * (`POST /internal/v1/dispatch` with kind `low_balance`, services/notifications/src/index.ts). Only
+ * the `ai-gateway` workload may send it, from `dispatchLowBalancePush`
+ * (`packages/web-shared/src/lib/notifications-worker-client.ts`). The gateway's usage accounting
+ * (`packages/web-shared/src/lib/ai-gateway/processUsage.ts` and
+ * `packages/web-shared/src/lib/ai-gateway/enkrypt-guardrail/usage.ts`) calls it through
+ * `sendOrganizationLowBalanceAlert` in
+ * `packages/web-shared/src/lib/organizations/organization-usage.ts` when an organization crosses its
+ * minimum balance. The receiver admits it for that kind only; the web app's own low-balance
+ * dispatches stay under `notifications:internal.call`.
+ */
+export const STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH = {
+  audience: 'notifications',
+  scope: 'notifications:low-balance.dispatch',
+} as const;
+
+/**
+ * The web app posts a message into a user's bot conversation on the user's behalf
+ * (`POST /internal/v1/post-message-as-user`, services/kilo-chat/src/routes/internal.ts). Only the
+ * `web` workload may send it, from `postMessageAsUser` in
+ * `apps/web/src/lib/kiloclaw/kilo-chat-internal-client.ts`, which the kiloclaw router's
+ * `installFromSource` reaches through `apps/web/src/lib/kiloclaw/install-dispatch.ts`. Webhook
+ * Agent Ingest posts the same way over Kilo Chat's `postMessageAsUser` RPC binding, which needs no
+ * token.
+ */
+export const STS_KILO_CHAT_MESSAGES_POST_AS_USER = {
+  audience: 'kilo-chat',
+  scope: 'kilo-chat:messages.post-as-user',
+} as const;
+
 /** The web app reads Auto Routing's admin routes. Only the `web` workload may send it. */
 export const STS_AUTO_ROUTING_ADMIN_READ = {
   audience: 'auto-routing',
@@ -614,7 +645,10 @@ export const STS_COMMUNITY_CONTRIBUTIONS_DASHBOARD_OPENCODE_SYNC = {
  * The phase 2 C1 scopes are each one sender's call to the web app (the other `STS_WEB_*` pairs),
  * Cloud Agent's callbacks to Webhook Agent Ingest and Security Auto Analysis, the web app's calls
  * to the Code Review Worker (`STS_CODE_REVIEW_*`), its session access invalidation at Session
- * Ingest, and its calls to other Workers' web-called `/internal/*` routes (`STS_*_INTERNAL_CALL`).
+ * Ingest, and its calls to other Workers' web-called `/internal/*` routes (`STS_*_INTERNAL_CALL`),
+ * the AI gateway's low-balance dispatch to the Notifications Worker
+ * (`STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH`) and the web app's post-as-user call to Kilo Chat
+ * (`STS_KILO_CHAT_MESSAGES_POST_AS_USER`).
  * The Cloud Agent scopes (`STS_CLOUD_AGENT_NEXT_*`) are the web app's and the Code Review
  * Worker's calls to Cloud Agent's internal routes and procedures, one scope per action.
  * STS mints each one only where a policy grants it (default deny).
@@ -705,7 +739,10 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
     scopes: [STS_MODEL_EVAL_INGEST_INTERNAL_CALL.scope],
   },
   'session-sync': { scopes: [STS_SESSION_SYNC_INTERNAL_CALL.scope] },
-  notifications: { scopes: [STS_NOTIFICATIONS_INTERNAL_CALL.scope] },
+  notifications: {
+    scopes: [STS_NOTIFICATIONS_INTERNAL_CALL.scope, STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH.scope],
+  },
+  'kilo-chat': { scopes: [STS_KILO_CHAT_MESSAGES_POST_AS_USER.scope] },
   'auto-routing': {
     scopes: [
       STS_AUTO_ROUTING_ADMIN_READ.scope,

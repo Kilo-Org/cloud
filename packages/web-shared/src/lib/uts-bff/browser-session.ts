@@ -127,6 +127,45 @@ export function browserSessionSetup(
   };
 }
 
+/** The address `next dev` binds in local development (`scripts/dev.sh`), which its URLs carry. */
+const DEVELOPMENT_BIND_HOSTNAME = '0.0.0.0';
+
+/**
+ * Whether the request addressed `setup.appOrigin`. Its URL must name that origin exactly, and
+ * every `Host`, `X-Forwarded-Host` and `X-Forwarded-Proto` it carries must agree with it: a
+ * conflicting signal is refused, never substituted. One exception, in development only: `next dev`
+ * builds the URL from its bind address, so a URL on `0.0.0.0` with the registered scheme and port
+ * counts when a host signal names the registered loopback host.
+ */
+function isAppOriginRequest(setup: BrowserSessionSetup, request: Request, url: URL): boolean {
+  const app = new URL(setup.appOrigin);
+  const exact = url.origin === setup.appOrigin;
+  const developmentBind =
+    setup.environment === 'development' &&
+    url.protocol === app.protocol &&
+    url.hostname === DEVELOPMENT_BIND_HOSTNAME &&
+    url.port === app.port;
+  if (!exact && !developmentBind) return false;
+  const proto = request.headers.get('x-forwarded-proto');
+  if (proto !== null && `${proto}:` !== app.protocol) return false;
+  const hosts = [request.headers.get('x-forwarded-host'), request.headers.get('host')];
+  if (hosts.some(host => host !== null && host !== app.host)) return false;
+  return exact || hosts.includes(app.host);
+}
+
+/**
+ * Whether a state-changing request is a submission from the app origin to the app origin: the
+ * request addressed `setup.appOrigin` (`isAppOriginRequest`), and its `Origin` is exactly that
+ * origin, scheme and port included. Without `Origin`, `Sec-Fetch-Site: same-origin` stands in for
+ * it. Any other origin, `Origin: null` and a request with neither signal are refused.
+ */
+export function isAppOriginSubmission(setup: BrowserSessionSetup, request: Request): boolean {
+  if (!isAppOriginRequest(setup, request, new URL(request.url))) return false;
+  const origin = request.headers.get('origin');
+  if (origin !== null) return origin === setup.appOrigin;
+  return request.headers.get('sec-fetch-site') === 'same-origin';
+}
+
 /** `Lax` keeps the cookies on the top-level GET back from UTS, and off cross-site posts. */
 function cookie(setup: BrowserSessionSetup, name: string, value: string, maxAge: number): string {
   const secure = setup.environment === 'development' ? '' : '; Secure';
@@ -410,7 +449,7 @@ function failureCode(failure: Failure): string {
 
 export async function completeBrowserSignIn(
   setup: BrowserSessionSetup,
-  input: { requestUrl: string; cookieHeader: string | null },
+  request: Request,
   admit: (session: BrowserSession) => Promise<BrowserSessionAdmission> = admitSubject
 ): Promise<BrowserCallbackOutcome> {
   const clearTransaction = clearedCookie(setup, setup.cookies.transaction);
@@ -425,7 +464,19 @@ export async function completeBrowserSignIn(
     setCookies: [],
   });
 
-  const stored = cookieValues(input.cookieHeader, setup.cookies.transaction);
+  // Only the registered redirect URI on the app origin completes a sign-in: checked before the
+  // transaction cookie is read or cleared and before UTS sees the code.
+  const url = new URL(request.url);
+  if (
+    !isAppOriginRequest(setup, request, url) ||
+    `${setup.appOrigin}${url.pathname}` !== setup.redirectUri
+  ) {
+    return restart('malformed_callback');
+  }
+  const params = url.searchParams;
+  const cookieHeader = request.headers.get('cookie');
+
+  const stored = cookieValues(cookieHeader, setup.cookies.transaction);
   if (stored.length === 0) return restart('no_transaction');
   const transaction = stored.length === 1 ? decodeTransaction(stored[0]) : null;
   if (transaction === null) return restart('no_transaction', [clearTransaction]);
@@ -433,16 +484,6 @@ export async function completeBrowserSignIn(
     return restart('transaction_expired', [clearTransaction]);
   }
 
-  let params: URLSearchParams;
-  try {
-    const url = new URL(input.requestUrl);
-    if (`${setup.appOrigin}${url.pathname}` !== setup.redirectUri) {
-      return restart('malformed_callback');
-    }
-    params = url.searchParams;
-  } catch {
-    return restart('malformed_callback');
-  }
   const state = single(params, 'state');
   if (state === null || !sameValue(state, transaction.state)) return restart('state_mismatch');
   // RFC 9207: the response names its issuer; any other issuer is a mix-up.
@@ -502,7 +543,7 @@ export async function completeBrowserSignIn(
 
   // One session cookie per browser: every session it held before ends, unless it is this one (a
   // repeated callback). A handle UTS already replaced answers `invalid_session`, which is fine.
-  const prior = requestSessionCookies(setup, input.cookieHeader);
+  const prior = requestSessionCookies(setup, cookieHeader);
   const priorHandles =
     prior.status === 'one'
       ? [prior.cookie.handle]
@@ -533,7 +574,7 @@ export async function completeBrowserSignIn(
         maxAge
       ),
       clearTransaction,
-      ...retiredNextAuthSessionCookies(input.cookieHeader),
+      ...retiredNextAuthSessionCookies(cookieHeader),
     ],
   };
 }

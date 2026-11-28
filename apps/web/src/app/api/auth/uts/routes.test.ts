@@ -23,6 +23,7 @@ import {
   readWebSessionPepper,
   revokeWebSessions,
 } from '@kilocode/web-shared/lib/web-session-revocation';
+import { setAuthActionSinkForTest, type AuthActionEvent } from '@/lib/auth/auth-audit';
 import { GET as start } from './start/route';
 import { GET as callback } from './callback/route';
 import { GET as session } from './session/route';
@@ -238,6 +239,63 @@ describe('UTS browser session routes', () => {
     expect(after.status).toBe(401);
     expect(await after.json()).toEqual({ status: 'ended' });
     expect(after.headers.getSetCookie()).toEqual([]);
+  });
+
+  test('end refuses another scheme or origin with no end, cookie or audit event', async () => {
+    const user = await insertTestUser();
+    const { completed } = await signIn(user.id);
+    const cookie = firstPair(completed.headers.getSetCookie()[0]);
+    const events: AuthActionEvent[] = [];
+    setAuthActionSinkForTest(event => events.push(event));
+    try {
+      const post = (url: string, headers: Record<string, string>) =>
+        end(new Request(url, { method: 'POST', headers: { cookie, ...headers } }));
+      const endUrl = `${APP}/api/auth/uts/end`;
+      const refused: Array<[string, Record<string, string>]> = [
+        // Same host, other scheme: the browser posted from, or to, HTTPS.
+        [endUrl, { host: 'localhost:3000', origin: 'https://localhost:3000' }],
+        [endUrl, { host: 'localhost:3000', 'x-forwarded-proto': 'https', origin: APP }],
+        [endUrl, { host: 'localhost:3000', origin: 'http://localhost:3001' }],
+        [endUrl, { host: 'localhost:3000', origin: 'null' }],
+        [endUrl, { host: 'localhost:3000', 'sec-fetch-site': 'same-site' }],
+        // A matching Origin on a host other than the registered app origin.
+        [
+          'http://127.0.0.1:3000/api/auth/uts/end',
+          { host: '127.0.0.1:3000', origin: 'http://127.0.0.1:3000' },
+        ],
+        [endUrl, { 'x-forwarded-host': 'evil.example', origin: 'http://evil.example' }],
+        // The development bind address counts only with the registered loopback host.
+        ['http://0.0.0.0:3000/api/auth/uts/end', { origin: APP }],
+        [
+          'http://127.0.0.1:3000/api/auth/uts/end',
+          { host: 'localhost:3000', 'x-forwarded-host': 'localhost:3000', origin: APP },
+        ],
+      ];
+      for (const [url, headers] of refused) {
+        const response = await post(url, headers);
+        expect(response.status).toBe(403);
+        expect(response.headers.getSetCookie()).toEqual([]);
+      }
+      expect(uts.calls.filter(call => call.path === '/account/browser-sessions/end')).toEqual([]);
+      expect([...uts.sessions.values()].some(value => value.ended)).toBe(false);
+      expect(events).toEqual([]);
+
+      // Next forwards the origin the browser addressed from a server bound to `0.0.0.0`.
+      const ended = await post('http://0.0.0.0:3000/api/auth/uts/end', {
+        host: 'localhost:3000',
+        'x-forwarded-host': 'localhost:3000',
+        'x-forwarded-proto': 'http',
+        'sec-fetch-site': 'same-origin',
+      });
+      expect(ended.status).toBe(200);
+      expect(ended.headers.getSetCookie().map(firstPair)).toEqual(['kilo-web-session=']);
+      expect([...uts.sessions.values()].every(value => value.ended)).toBe(true);
+      expect(events.map(event => [event.action, event.outcome])).toEqual([
+        ['auth.sign_out', 'success'],
+      ]);
+    } finally {
+      setAuthActionSinkForTest(null);
+    }
   });
 
   test('a status read of a session the app refuses ends nothing and keeps every cookie', async () => {

@@ -94,14 +94,17 @@ async function callbackThroughUts(
     createHash('sha256').update(verifier).digest('base64url'),
     signIn
   );
-  return await completeBrowserSignIn(setup, {
-    requestUrl: `${REDIRECT_URI}?${new URLSearchParams({
-      code,
-      state: new URL(location).searchParams.get('state') ?? '',
-      iss: uts.issuer,
-    })}`,
-    cookieHeader: transaction,
-  });
+  return await completeBrowserSignIn(
+    setup,
+    new Request(
+      `${REDIRECT_URI}?${new URLSearchParams({
+        code,
+        state: new URL(location).searchParams.get('state') ?? '',
+        iss: uts.issuer,
+      })}`,
+      { headers: { cookie: transaction } }
+    )
+  );
 }
 
 /** The session cookie of an accepted sign-in. */

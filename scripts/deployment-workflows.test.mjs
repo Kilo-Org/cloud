@@ -1908,19 +1908,18 @@ test('only the Worker deploy calls may hold an OIDC token in a deploy workflow',
       ].sort(),
       `${name} jobs with id-token`
     );
-    assert.deepEqual(deployment.jobs['detect-workers'].permissions, {
-      contents: 'read',
-      actions: 'read',
-      'id-token': 'write',
-    });
-    // The deploy call also writes one deployment record per Worker: the hash of
-    // the bundle it uploaded (scripts/deploy-bundle.mjs).
-    assert.deepEqual(deployment.jobs['deploy-workers'].permissions, {
-      contents: 'read',
-      actions: 'read',
-      'id-token': 'write',
-      deployments: 'write',
-    });
+    // Both calls must grant what every job of the called workflow requests, even
+    // the jobs a detection-only call skips: GitHub validates the whole workflow.
+    for (const id of ['detect-workers', 'deploy-workers']) {
+      assert.deepEqual(deployment.jobs[id].permissions, {
+        contents: 'read',
+        actions: 'read',
+        'id-token': 'write',
+        // The deploy jobs write one record per Worker: the hash of the bundle
+        // they uploaded (scripts/deploy-bundle.mjs).
+        deployments: 'write',
+      });
+    }
   }
 });
 
@@ -2344,6 +2343,19 @@ test('a Vercel app stages only when its own build inputs changed', () => {
     gate.jobs.check.steps.indexOf(install) < gate.jobs.check.steps.indexOf(step),
     'the detector runs after its install'
   );
+  // The install is off the release's critical path: the SHAs resolve first, and
+  // a failed install leaves the app decision on its fail-open default.
+  const changes = gate.jobs.check.steps.find(candidate => candidate.id === 'changes');
+  assert.ok(
+    gate.jobs.check.steps.indexOf(changes) < gate.jobs.check.steps.indexOf(install),
+    'the change check runs before any install'
+  );
+  assert.equal(install['continue-on-error'], true);
+  assert.equal(install.if, "steps.changes.outputs.should_deploy == 'true'");
+  for (const name of ['Setup pnpm', 'Setup Node.js']) {
+    const setup = gate.jobs.check.steps.find(candidate => candidate.name === name);
+    assert.equal(setup.if, "steps.changes.outputs.should_deploy == 'true'", name);
+  }
 
   for (const [deployment, legs] of [
     [production, [['stage-app', 'deploy_app'], ['stage-ai-gateway', 'deploy_ai_gateway']]],

@@ -251,6 +251,19 @@ function filesUnder(dir) {
 // The CLI path from the installed package's own `bin` field. wrangler's
 // `exports` map refuses `wrangler/bin/wrangler.js` as a subpath, so the manifest
 // is the only resolvable entry: resolve it, then read the binary it names.
+/**
+ * The static files a Worker uploads as assets (`assets.directory`, or the
+ * legacy `site.bucket`). They are part of the deployed version and are not in
+ * the dry-run output, so a change to one must change the hash.
+ */
+export function assetFiles(workerDir, config) {
+  const directory = config?.assets?.directory ?? config?.site?.bucket ?? '';
+  if (typeof directory !== 'string' || directory === '') return { files: [], directory: '' };
+  const root = resolve(workerDir, directory);
+  if (!existsSync(root) || !statSync(root).isDirectory()) return { files: [], directory: root };
+  return { files: filesUnder(root).map(file => ({ ...file, path: `assets/${file.path}` })), directory: root };
+}
+
 function resolveWrangler(workerDir) {
   const require = createRequire(join(workerDir, 'package.json'));
   let manifest;
@@ -343,14 +356,20 @@ export function computeBundleHash({ workerDir, args, root }) {
   if (noBundle) {
     if (!entry) throw new Error('the deploy command names no entry for a no-bundle upload');
     const entryPath = resolve(workerDir, entry);
-    if (!existsSync(entryPath)) {
+    const assetsBefore = assetFiles(workerDir, config);
+    const assetsMissing = assetsBefore.directory !== '' && assetsBefore.files.length === 0;
+    if (!existsSync(entryPath) || assetsMissing) {
       // A Worker that uploads a prebuilt entry (cloud-agent-next, pages) has
       // its bundle built by `predeploy`; the deploy job runs the same script,
       // and only a build-only one may run here.
       runPredeploy(workerDir);
       if (!existsSync(entryPath)) throw new Error(`the no-bundle entry ${entry} is not built`);
     }
-    const bundle = bundleDigest([{ path: entry, bytes: readFileSync(entryPath) }]);
+    const assets = assetFiles(workerDir, config);
+    const bundle = bundleDigest([
+      { path: entry, bytes: readFileSync(entryPath) },
+      ...assets.files,
+    ]);
     return { bundle, config: configHash, hash: bundleHash({ bundle, config: configHash, shape }), mode: 'no-bundle' };
   }
 
@@ -379,7 +398,7 @@ export function computeBundleHash({ workerDir, args, root }) {
     }
     const files = filesUnder(outdir);
     if (files.length === 0) throw new Error('wrangler deploy --dry-run wrote no bundle');
-    const bundle = bundleDigest(files);
+    const bundle = bundleDigest([...files, ...assetFiles(workerDir, config).files]);
     return { bundle, config: configHash, hash: bundleHash({ bundle, config: configHash, shape }), mode: 'bundled' };
   } finally {
     rmSync(outdir, { recursive: true, force: true });
@@ -417,7 +436,62 @@ function gh(...args) {
   );
 }
 
-function readRecord(worker, environment) {
+// A record is only evidence of what this pipeline deployed when the pipeline
+// itself wrote it: the deployment and its status must come from the Actions bot,
+// the deployment must be a commit this checkout has (an ancestor of the target),
+// and the run that wrote it must be one of the release workflows on main. A
+// record that fails any of these is treated as missing, so the Worker deploys.
+const TRUSTED_CREATOR = 'github-actions[bot]';
+const TRUSTED_RUN_PATHS = new Set([
+  '.github/workflows/deploy-workers.yml',
+  '.github/workflows/deploy-production.yml',
+  '.github/workflows/deploy-staging.yml',
+]);
+
+function isAncestor(commit, of) {
+  if (!/^[0-9a-f]{40}$/u.test(commit ?? '') || !/^[0-9a-f]{40}$/u.test(of ?? '')) return false;
+  try {
+    execFileSync('git', ['merge-base', '--is-ancestor', commit, of], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function trustedRun(repository, runId) {
+  if (!runId) return true;
+  try {
+    const run = gh(`repos/${repository}/actions/runs/${runId}`);
+    return run?.head_branch === 'main' && TRUSTED_RUN_PATHS.has(run?.path ?? '');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether a deployment record may be read as evidence of the live version:
+ * written by the Actions bot (deployment and status), a commit the target
+ * contains, and a run of one of the release workflows on main. `trace` carries
+ * the identity into the decision line for the reader of a run's log.
+ */
+export function recordTrust({ deployment, status, targetSha, isAncestorOf, run }) {
+  if (!deployment) return { trusted: false, reason: 'no-record' };
+  if (deployment.creator?.login !== TRUSTED_CREATOR) {
+    return { trusted: false, reason: 'record-untrusted-creator', id: deployment.id };
+  }
+  if (!isAncestorOf(deployment.ref, targetSha)) {
+    return { trusted: false, reason: 'record-not-an-ancestor', id: deployment.id };
+  }
+  if (!run(deployment.payload?.run_id)) {
+    return { trusted: false, reason: 'record-untrusted-run', id: deployment.id };
+  }
+  if (status && status.creator?.login !== TRUSTED_CREATOR) {
+    return { trusted: false, reason: 'record-untrusted-status', id: deployment.id };
+  }
+  return { trusted: true, id: deployment.id, creator: deployment.creator?.login };
+}
+
+function readRecord(worker, environment, targetSha) {
   const repository = process.env.GITHUB_REPOSITORY;
   if (!repository) return { hash: '', reason: 'no-repository' };
   const name = recordEnvironment(worker, environment);
@@ -426,8 +500,21 @@ function readRecord(worker, environment) {
   );
   const deployment = Array.isArray(deployments) ? deployments[0] : undefined;
   if (!deployment) return { hash: '', reason: 'no-record' };
-  const statuses = gh(`repos/${repository}/deployments/${deployment.id}/statuses?per_page=1`);
-  return parseRecord({ deployments, statuses });
+  const statuses =
+    deployment === undefined
+      ? []
+      : gh(`repos/${repository}/deployments/${deployment.id}/statuses?per_page=1`);
+  const status = Array.isArray(statuses) ? statuses[0] : undefined;
+  const trust = recordTrust({
+    deployment,
+    status,
+    targetSha,
+    isAncestorOf: isAncestor,
+    run: runId => trustedRun(repository, runId),
+  });
+  if (!trust.trusted) return { hash: '', reason: trust.reason, id: trust.id };
+  const parsed = parseRecord({ deployments, statuses });
+  return { ...parsed, id: trust.id, creator: trust.creator };
 }
 
 function record(worker, environment, hash, sha) {
@@ -436,10 +523,15 @@ function record(worker, environment, hash, sha) {
   const ref = sha || process.env.GITHUB_SHA || '';
   if (!ref) throw new Error('no ref to record against');
   const name = recordEnvironment(worker, environment);
+  const runId = Number.parseInt(process.env.GITHUB_RUN_ID ?? '', 10);
+  // The run that wrote the record lets the reader refuse a deployment that no
+  // release workflow produced (`trustedRun`).
+  const payload = Number.isFinite(runId) ? { run_id: runId } : {};
   const body = JSON.stringify({
     ref,
     environment: name,
     description: hash,
+    payload,
     auto_merge: false,
     required_contexts: [],
     production_environment: false,
@@ -517,10 +609,12 @@ function main(argv) {
       computed = { error: error.message };
     }
     let previous = '';
+    let recordId = '';
     let recordReason = 'unreadable';
     try {
-      const read = readRecord(worker, environment);
+      const read = readRecord(worker, environment, options.sha ?? '');
       previous = read.hash;
+      recordId = read.id ? String(read.id) : '';
       recordReason = read.reason;
     } catch (error) {
       recordReason = `unreadable: ${error.message}`;
@@ -528,7 +622,9 @@ function main(argv) {
     // A manual dispatch always deploys: the operator asked for this Worker.
     const verdict =
       options.manual === 'true' ? { deploy: true, reason: 'manual-dispatch' } : decide({ next, previous });
-    const line = decisionLine({ worker, environment, previous, next, deploy: verdict.deploy, reason: verdict.reason });
+    const line =
+      decisionLine({ worker, environment, previous, next, deploy: verdict.deploy, reason: verdict.reason }) +
+      (recordId ? ` [record=${recordId} by=${TRUSTED_CREATOR}]` : '');
     console.log(line);
     console.log(`::notice title=${verdict.deploy ? 'Deploy' : 'Skip'}=${worker}::${line}`);
     summary([`- ${line}`]);
@@ -552,15 +648,26 @@ function main(argv) {
       console.log(`::notice::${worker}: no bundle hash to record; the next run deploys this Worker`);
       return 0;
     }
-    try {
-      const written = record(worker, environment, hash, options.sha ?? '');
-      console.log(`${worker} (${environment}): recorded ${hash} (deployment ${written.id})`);
-      summary([`- \`${worker}\` (${environment}): recorded ${hash}`]);
-    } catch (error) {
-      // A record that cannot be written only costs one extra deploy next time.
-      console.log(`::warning::${worker}: could not record the bundle hash (${error.message})`);
+    let lastError;
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      try {
+        const written = record(worker, environment, hash, options.sha ?? '');
+        console.log(`${worker} (${environment}): recorded ${hash} (deployment ${written.id})`);
+        summary([`- \`${worker}\` (${environment}): recorded ${hash}`]);
+        return 0;
+      } catch (error) {
+        lastError = error;
+        console.log(`::warning::${worker}: recording attempt ${attempt} of 3 failed (${error.message})`);
+      }
     }
-    return 0;
+    // A version whose hash is not recorded leaves the previous record as the
+    // live one, and a later merge whose bundle matches that stale record would
+    // skip while this version is live. Fail the job so the release stays
+    // visible and unrecorded, and the next run deploys again.
+    console.error(
+      `::error::${worker}: uploaded but its bundle hash could not be recorded (${lastError?.message}); the release is not recorded`
+    );
+    return 1;
   }
 
   console.error(`unknown command ${command}`);

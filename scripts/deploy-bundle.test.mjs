@@ -7,6 +7,7 @@ import { dirname, join } from 'node:path';
 import test from 'node:test';
 
 import {
+  assetFiles,
   bundleDigest,
   bundleHash,
   computeBundleHash,
@@ -16,6 +17,7 @@ import {
   isBuildOnlyPredeploy,
   parseDeployArgs,
   parseRecord,
+  recordTrust,
   recordEnvironment,
 } from './deploy-bundle.mjs';
 
@@ -359,4 +361,59 @@ test('the decision line names the Worker, both hashes and the decision', () => {
     decisionLine({ worker: 'services/sts', environment: 'production', previous: '', next: '', deploy: true, reason: 'no-computed-hash' }),
     /previous=none next=none -> deploy \(no-computed-hash\)$/
   );
+});
+
+test('a change under the assets directory changes the hash', () => {
+  // services/pages ships dist/public as assets beside its prebuilt entry: a
+  // static file or a _headers change is part of the deployed version.
+  const dir = stubWorker({ config: { name: 'pages', main: 'dist/worker/index.js', no_bundle: true } });
+  write(join(dir, 'dist/worker/index.js'), 'entry');
+  write(join(dir, 'dist/public/index.html'), 'one');
+  write(join(dir, 'dist/public/_headers'), '/* cache');
+  const config = {
+    name: 'pages',
+    main: 'dist/worker/index.js',
+    no_bundle: true,
+    assets: { directory: 'dist/public', binding: 'ASSETS' },
+  };
+  process.env.STUB_CONFIG = JSON.stringify(config);
+  const args = 'deploy --no-bundle';
+  const base = computeBundleHash({ workerDir: dir, args, root: dir }).hash;
+  assert.equal(assetFiles(dir, config).files.length, 2);
+  write(join(dir, 'dist/public/index.html'), 'two');
+  assert.notEqual(computeBundleHash({ workerDir: dir, args, root: dir }).hash, base);
+  write(join(dir, 'dist/public/index.html'), 'one');
+  assert.equal(computeBundleHash({ workerDir: dir, args, root: dir }).hash, base);
+  write(join(dir, 'dist/public/_headers'), '/* no-store');
+  assert.notEqual(computeBundleHash({ workerDir: dir, args, root: dir }).hash, base);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('a record is trusted only from the pipeline, on an ancestor, from a release run', () => {
+  const hash = `sha256:${'a'.repeat(64)}`;
+  const deployment = {
+    id: 7,
+    ref: 'a'.repeat(40),
+    description: hash,
+    creator: { login: 'github-actions[bot]' },
+    payload: { run_id: 42 },
+  };
+  const status = { state: 'success', creator: { login: 'github-actions[bot]' } };
+  const trusted = (overrides = {}) =>
+    recordTrust({
+      deployment: 'deployment' in overrides ? overrides.deployment : deployment,
+      status: overrides.status ?? status,
+      targetSha: 'b'.repeat(40),
+      isAncestorOf: () => overrides.ancestor ?? true,
+      run: () => overrides.run ?? true,
+    });
+
+  assert.deepEqual(trusted(), { trusted: true, id: 7, creator: 'github-actions[bot]' });
+  assert.equal(trusted({ deployment: { ...deployment, creator: { login: 'octocat' } } }).reason,
+    'record-untrusted-creator');
+  assert.equal(trusted({ status: { ...status, creator: { login: 'octocat' } } }).reason,
+    'record-untrusted-status');
+  assert.equal(trusted({ ancestor: false }).reason, 'record-not-an-ancestor');
+  assert.equal(trusted({ run: false }).reason, 'record-untrusted-run');
+  assert.equal(trusted({ deployment: undefined }).reason, 'no-record');
 });

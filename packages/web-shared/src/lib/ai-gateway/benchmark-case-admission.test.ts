@@ -10,12 +10,13 @@ import {
   type BenchmarkGatewayAssignment,
 } from '@kilocode/auto-routing-contracts';
 import { deriveCallbackToken } from '@kilocode/worker-utils/callback-token';
+import type { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 
 const mockFetch = jest.fn<typeof fetch>();
 let mockWorkerUrl = 'https://benchmark.internal';
 let mockAuth: string | undefined;
 const mockReadSecret = jest.fn<() => Promise<string>>();
-const mockReadToken = jest.fn<() => Promise<string>>();
+const mockReadToken = jest.fn<typeof stsServiceToken>();
 const mockWaitUntil = jest.fn();
 const PRODUCTION_ORIGIN = 'https://benchmark.example';
 const STS_TOKEN = 'case-admit-sts-token';

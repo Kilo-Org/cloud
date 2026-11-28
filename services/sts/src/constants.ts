@@ -64,8 +64,16 @@ export const POLICY_CHANGE_REFRESH_DELAY_MS = 5_000;
 /** A bundle object asks the refresher to confirm its alarm at most this often. */
 export const REFRESHER_CHECK_INTERVAL_MS = 60 * 1000;
 
-/** A delivery's audit row is relayed this long after the append. */
-export const RELAY_DELAY_MS = 5_000;
+/**
+ * An audit row is relayed this long after the append, and an object with unsent rows relays
+ * again this often; every audit-writing object (bundle, token signer, denial, refresher, lease,
+ * deploy token) uses it. 30 s, not 5 s: each object sends fewer, larger queue messages (still
+ * at most 500 events and 60 KB each, split by `relayAudit`), so the audit relay's single
+ * in-order consumer keeps up. A row reaches the queue within about 30 s of its append (60 s
+ * after a failed relay), then the archive and Axiom once the consumer takes it. One alarm sends
+ * at most 20 messages (10,000 rows), so one object relays at most about 330 rows a second.
+ */
+export const RELAY_DELAY_MS = 30_000;
 
 /** Retry delay after a failed relay. */
 export const RELAY_RETRY_MS = 60 * 1000;

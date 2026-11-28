@@ -157,8 +157,9 @@ message. A duplicate costs one R2 read, plus one list and one read when no objec
 The StreamDO keeps one record per stream of the sequence it waits for (`head.seq + 1`), when it
 first turned a batch away for it, and how many batches it turned away. When the same gap has
 turned away **10** batches **and** is **5 minutes** old, the next batch is retried as usual and also
-pages, once per gap. Both thresholds must hold: queue concurrency routinely delivers a burst of
-later batches first, which reaches the count in seconds, while one stuck batch retried every
+pages, once per gap. Both thresholds must hold: out-of-order delivery (several consumers, or a
+retried batch) routinely delivers a burst of later batches first, which reaches the count in
+seconds, while one stuck batch retried every
 30 s reaches both together after about 5 minutes, well before its `max_retries: 24` (about 12
 minutes) send it to the DLQ. Closing the
 gap (the head advances) starts the next gap's count from zero.
@@ -294,6 +295,15 @@ includes a URL it fetched. Keep traces off while the Worker fetches a secret URL
 Retries are bounded: `max_retries: 24` with `retry_delay: 60`; a gap retry waits 30 s and an
 archive failure 60 s doubling to 15 minutes, each consuming one retry. A message that exhausts
 them lands in the DLQ (above), whose consumer has `max_retries: 100` with `retry_delay: 900`.
+
+The STS queue's consumer (`kilo-audit`, and `kilo-audit-staging`) runs with
+`max_concurrency: 1`. Queues does not keep order, and with several consumers later batches of a
+stream overtake an earlier one that is still archiving: each gap-retries every 30 s, the retries
+keep the consumers scaled out, and the stream falls further behind until batches reach the DLQ
+(the retry spiral of 2026-11-28, at `max_concurrency: 6`). One consumer handles a delivery's
+messages in series, so each stream's batches arrive about in order; STS relays each object's rows
+every 30 s rather than every 5 s, so it sends fewer, larger messages. The UTS and migration-proxy
+queues keep `max_concurrency: 6`.
 
 ### Internal Durable Objects
 

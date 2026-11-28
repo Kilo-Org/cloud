@@ -17,7 +17,9 @@ const CHALLENGE = 'A'.repeat(43);
 /** The binder cookie's name for `state`: 16 hexadecimal digits of its SHA-256 (src/signin/flows.ts). */
 const binderName = (state: string) =>
   `__Host-uts_flow_${createHash('sha256').update(state).digest('hex').slice(0, 16)}`;
-const BINDER = `${binderName('state-value')}=binder; Path=/; Max-Age=600; Secure; HttpOnly; SameSite=None`;
+/** A binder value of the shape `randomCredential()` gives: 43 base64url characters (synthetic). */
+const BINDER_VALUE = `${'b'.repeat(41)}-_`;
+const BINDER = `${binderName('state-value')}=${BINDER_VALUE}; Path=/; Max-Age=600; Secure; HttpOnly; SameSite=None`;
 
 function answer(location: string, edit: Partial<StartAnswer> = {}): StartAnswer {
   return { status: 303, location, setCookies: [BINDER], ...edit };
@@ -129,7 +131,7 @@ describe('a provider start', () => {
   });
 
   it('passes a binder cookie whose attribute names and values carry spaces or other cases', async () => {
-    const spaced = `${binderName('state-value')}=binder ; path = / ; max-age = 600 ; SECURE ; httponly ; samesite = none`;
+    const spaced = `${binderName('state-value')}=${BINDER_VALUE} ; path = / ; max-age = 600 ; SECURE ; httponly ; samesite = none`;
     expect(
       await startProblems(
         ISSUER,
@@ -151,7 +153,7 @@ describe('a provider start', () => {
     ).toEqual([]);
   });
 
-  it('fails a binder cookie a browser would refuse, script could read or the callback would not find', async () => {
+  it('fails a binder cookie a browser would refuse, script could read or the callback would not find or accept', async () => {
     const location = githubLocation();
     const problem =
       'sets no unexpired Secure, HttpOnly, SameSite=None, Path=/, host-only binder cookie named for the state';
@@ -173,7 +175,12 @@ describe('a provider start', () => {
       [BINDER.replace('Max-Age=600', 'Max-Age=0')],
       [BINDER.replace('Max-Age=600', 'Max-Age=000')],
       [BINDER.replace(binderName('state-value'), binderName('other-state'))],
-      [BINDER.replace('=binder;', '=;')],
+      [BINDER.replace(`=${BINDER_VALUE};`, '=;')],
+      [BINDER.replace(`=${BINDER_VALUE};`, '=\u00A0;')],
+      [BINDER.replace(`=${BINDER_VALUE};`, `=\u00A0${BINDER_VALUE};`)],
+      [BINDER.replace(`=${BINDER_VALUE};`, '=binder;')],
+      [BINDER.replace(`=${BINDER_VALUE};`, `=${BINDER_VALUE.slice(1)};`)],
+      [BINDER.replace(`=${BINDER_VALUE};`, `=${BINDER_VALUE.replace('-', '+')};`)],
     ];
     for (const setCookies of refused) {
       const problems = await startProblems(

@@ -7,7 +7,7 @@ import {
 import { z } from 'zod';
 import { flowCookieName } from '../src/signin/flows';
 import { PROVIDER_SPECS, usesPkce } from '../src/signin/providers/specs';
-import { sha256 } from '../src/token/credentials';
+import { isRandomCredential, sha256 } from '../src/token/credentials';
 
 /**
  * The checks of `scripts/provider-signin-proof.ts`, on what a deployed issuer answers without
@@ -80,8 +80,9 @@ const trimCookieSpace = (text: string) => text.replace(/^[ \t]+|[ \t]+$/g, '');
  * with Apple's cross-site `form_post` callback (`SameSite=None`) and not already expired. The
  * attributes are read as browsers read them: the name before the first `=` trimmed of spaces and
  * tabs and compared without case, the value trimmed the same way, and `Max-Age` as a decimal
- * number that may carry leading zeros. Browsers refuse a `__Host-` cookie without `Path=/` or with
- * a `Domain`; every `Path` must be `/`, because a browser keeps the last one.
+ * number that may carry leading zeros. The value must have the shape the callback accepts
+ * (`isRandomCredential`, as `flowBinder` reads it). Browsers refuse a `__Host-` cookie without
+ * `Path=/` or with a `Domain`; every `Path` must be `/`, because a browser keeps the last one.
  */
 function isBinderCookie(cookie: string, name: string): boolean {
   const [rawPair = '', ...parts] = cookie.split(';');
@@ -108,7 +109,7 @@ function isBinderCookie(cookie: string, name: string): boolean {
   const maxAges = values('max-age');
   return (
     pair.startsWith(`${name}=`) &&
-    pair.length > name.length + 1 &&
+    isRandomCredential(trimCookieSpace(pair.slice(name.length + 1))) &&
     isFlag('secure') &&
     isFlag('httponly') &&
     values('domain').length === 0 &&

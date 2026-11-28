@@ -26,6 +26,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { TRPCError } from '@trpc/server';
 import { eq } from 'drizzle-orm';
+import type { Session } from 'next-auth';
 import { kilocode_users, organizations, type User } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -51,11 +52,17 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { contextAuthRefusal, createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { SESSION_CHECK_UNAVAILABLE_DIGEST } from '@kilocode/web-shared/lib/uts-bff/session-check';
-import { getBrowserSessionState, getUserFromAuth, getUserFromAuthOrRedirect } from './server';
+import {
+  getBrowserSessionState,
+  getUserFromAuth,
+  getUserFromAuthOrRedirect,
+  sessionAuthOptions,
+} from './server';
 
 const REDIRECT_URI = 'http://localhost:3000/api/auth/uts/callback';
 const SWITCH_VARIABLES = ['UTS_BROWSER_SESSIONS', 'UTS_KILO_WEB_CLIENT_KEY'] as const;
 const READ_PATH = '/account/browser-sessions/read';
+const DAY_SECONDS = 24 * 60 * 60;
 
 let uts: FakeUts;
 let fetchSpy: jest.SpyInstance;
@@ -115,14 +122,42 @@ function requestWith(cookie: string) {
   mockHeaders.mockResolvedValue(new Headers({ cookie }));
 }
 
-function legacySession(user: User) {
-  mockGetServerSession.mockResolvedValue({
-    user: { id: user.id },
-    kiloUserId: user.id,
-    webSessionPepper: user.web_session_pepper,
-    webSessionId: 'legacy-session',
-    authenticatedAt: 1,
-  });
+type SessionCallback = (params: { session: object; token: object }) => Promise<Session>;
+
+/**
+ * A NextAuth session cookie of `user`, read as installed next-auth 4.24.15 reads it for a
+ * one-argument `getServerSession`: `core/routes/session.js` gives the session callback the token
+ * it decrypted and verified with a rolling `expires`, then `next/index.js` deletes `expires` and
+ * sends no cookie.
+ */
+function legacySession(user: User, token: { exp?: number; isAdmin?: boolean } = {}) {
+  const now = Math.floor(Date.now() / 1000);
+  mockGetServerSession.mockImplementation(
+    async (options: { callbacks: { session: SessionCallback } }) => {
+      const verified = {
+        name: user.google_user_name,
+        email: user.google_user_email,
+        picture: user.google_user_image_url,
+        sub: user.id,
+        kiloUserId: user.id,
+        webSessionPepper: user.web_session_pepper,
+        webSessionId: 'legacy-session',
+        authenticatedAt: 1,
+        iat: now - DAY_SECONDS,
+        exp: now + 29 * DAY_SECONDS,
+        ...token,
+      };
+      const session = await options.callbacks.session({
+        session: {
+          user: { name: verified.name, email: verified.email, image: verified.picture },
+          expires: new Date((now + 30 * DAY_SECONDS) * 1000).toISOString(),
+        },
+        token: verified,
+      });
+      Reflect.deleteProperty(session, 'expires');
+      return session;
+    }
+  );
 }
 
 describe('switch off and NextAuth-only browsers', () => {
@@ -138,6 +173,9 @@ describe('switch off and NextAuth-only browsers', () => {
     const result = await getUserFromAuth({ adminOnly: false });
     expect(result.user?.id).toBe(legacyUser.id);
     expect(result.credential).toBe('session');
+    // The flag-off read passes the shared options unchanged.
+    expect(mockGetServerSession.mock.calls).toEqual([[sessionAuthOptions]]);
+    expect(mockGetServerSession.mock.calls[0][0]).toBe(sessionAuthOptions);
     expect(await getBrowserSessionState()).toMatchObject({
       status: 'signed_in',
       family: 'nextauth',
@@ -172,6 +210,45 @@ describe('switch off and NextAuth-only browsers', () => {
     await revokeWebSessions(user.id);
     expect(await getBrowserSessionState()).toEqual({ status: 'signed_out' });
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('NextAuth session expiry', () => {
+  test('the browser state carries the verified token expiry and staff hint, not the dropped renewal, and re-signs nothing', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const exp = Math.floor(Date.now() / 1000) + 3 * DAY_SECONDS;
+    requestWith('next-auth.session-token=x');
+    legacySession(admin, { exp, isAdmin: true });
+    fetchSpy.mockClear();
+
+    expect(await getBrowserSessionState()).toEqual({
+      status: 'signed_in',
+      family: 'nextauth',
+      session: {
+        user: {
+          id: admin.id,
+          name: admin.google_user_name,
+          email: admin.google_user_email,
+          image: admin.google_user_image_url,
+        },
+        expires: new Date(exp * 1000).toISOString(),
+        kiloUserId: admin.id,
+        isAdmin: true,
+        isNewUser: false,
+      },
+    });
+    // One read, through the Server Component adapter, which has no response to set a cookie on.
+    expect(mockGetServerSession).toHaveBeenCalledTimes(1);
+    expect(mockGetServerSession.mock.calls[0]).toHaveLength(1);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  test('a session read without a verified expiry never signs the browser in', async () => {
+    const user = await insertTestUser();
+    requestWith('next-auth.session-token=x');
+    legacySession(user, { exp: undefined });
+
+    await expect(getBrowserSessionState()).rejects.toThrow('without a verified expiry');
   });
 });
 

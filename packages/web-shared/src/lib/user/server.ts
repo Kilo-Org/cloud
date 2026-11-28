@@ -159,10 +159,10 @@ function acceptsBrowserSessions(): boolean {
  * cookie name that `cookie.serialize` rejects while NextAuth clears an invalid
  * session token. Any other failure is rethrown so it stays visible.
  */
-async function readSession(): Promise<Session | null> {
+async function readSession(options = sessionAuthOptions): Promise<Session | null> {
   if (!acceptsBrowserSessions()) return null;
   try {
-    return await getServerSession(sessionAuthOptions);
+    return await getServerSession(options);
   } catch (error) {
     if (!isCookieValidationError(error)) throw error;
     warnExceptInTest(
@@ -176,6 +176,35 @@ const COOKIE_VALIDATION_ERROR_MESSAGE = /^(argument|option) \w+ (is invalid|must
 
 function isCookieValidationError(error: unknown): boolean {
   return error instanceof TypeError && COOKIE_VALIDATION_ERROR_MESSAGE.test(error.message);
+}
+
+/**
+ * `readSession` with the presented session's own expiry. The Server Component `getServerSession`
+ * drops `expires`, which in any case is the renewal NextAuth would sign, not the cookie's expiry.
+ * Its session callback receives the token NextAuth just decrypted and verified, so that token's
+ * `exp` is when the presented session ends. It is captured for this read only; NextAuth still
+ * encodes its rolling token internally, but this read sends no renewed cookie.
+ */
+async function readSessionWithVerifiedExpiry(): Promise<{
+  session: Session;
+  expires: string;
+} | null> {
+  let verifiedExp: unknown;
+  const session = await readSession({
+    ...sessionAuthOptions,
+    callbacks: {
+      ...sessionAuthOptions.callbacks,
+      async session(params) {
+        verifiedExp = params.token.exp;
+        return await sessionAuthOptions.callbacks.session(params);
+      },
+    },
+  });
+  if (session === null) return null;
+  if (typeof verifiedExp !== 'number' || !Number.isFinite(verifiedExp)) {
+    throw new Error('NextAuth session read returned a session without a verified expiry');
+  }
+  return { session, expires: new Date(verifiedExp * 1000).toISOString() };
 }
 
 /**
@@ -337,9 +366,10 @@ export async function getBrowserSessionState(): Promise<BrowserSessionState> {
     if (uts.ended !== null) return { status: 'ended', retirement: uts.ended };
     return refusedOrUnavailable(uts.auth);
   }
-  const session = await readSession();
-  const auth = await resolveNextAuthSession(session, opts, db);
-  if (auth.user && session !== null) {
+  const legacy = await readSessionWithVerifiedExpiry();
+  const auth = await resolveNextAuthSession(legacy?.session ?? null, opts, db);
+  if (auth.user && legacy !== null) {
+    const { session } = legacy;
     return {
       status: 'signed_in',
       family: 'nextauth',
@@ -350,7 +380,7 @@ export async function getBrowserSessionState(): Promise<BrowserSessionState> {
           email: session.user.email,
           image: session.user.image ?? null,
         },
-        expires: session.expires,
+        expires: legacy.expires,
         kiloUserId: auth.user.id,
         isAdmin: session.isAdmin,
         isNewUser: session.isNewUser,

@@ -15,6 +15,12 @@ export const bundle = sqliteTable('bundle', {
   missing: text('missing', { mode: 'json' }).$type<SecretName[]>().notNull(),
   iv: text('iv').notNull(),
   ciphertext: text('ciphertext').notNull(),
+  /**
+   * The bundle's settings, not secret, so in plain text beside the sealed secrets: JSON
+   * `{ etag, values }`, served only while `etag` equals the row's own, so a row a release before
+   * settings rewrote (it leaves this column alone) serves no stale settings. Null without settings.
+   */
+  settings: text('settings'),
 });
 
 /** Revalidations that returned 304, counted per UTC minute (`YYYY-MM-DDTHH:MM`). */

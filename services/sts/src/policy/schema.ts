@@ -10,6 +10,7 @@ import {
   STS_SCOPE_REGISTRY,
   ScopeSchema,
   SecretNameSchema,
+  SettingNameSchema,
   StsEnvironmentSchema,
   WorkloadNameSchema,
   type LeaseGrant,
@@ -460,6 +461,7 @@ const EnvironmentGrantsSchema = z.strictObject({
   audiences: z.array(AudienceSchema.max(63)).max(64).default([]),
   scopes: z.array(ScopeSchema.max(127)).max(256).default([]),
   secrets: z.array(SecretNameSchema).max(256).default([]),
+  settings: z.array(SettingNameSchema).max(SettingNameSchema.options.length).default([]),
 });
 
 export const PolicySchema = z.strictObject({
@@ -467,6 +469,12 @@ export const PolicySchema = z.strictObject({
   environments: z.array(StsEnvironmentSchema).min(1).max(3),
   identity: PolicyIdentitySchema,
   secrets: z.array(SecretNameSchema).max(256),
+  /**
+   * Settings delivered in its bundle to a client that asks (`@kilocode/sts-contracts` settings
+   * registry), each read from `/workloads/<workload>/settings/<NAME>`; empty delivers none. Loading
+   * refuses a name outside the registry.
+   */
+  settings: z.array(SettingNameSchema).max(SettingNameSchema.options.length).default([]),
   /** Services this workload may mint a token for; empty mints nothing (default deny). */
   audiences: z.array(AudienceSchema.max(63)).max(64).default([]),
   /** Scopes it may hold, each from `STS_SCOPE_REGISTRY` and under one of `audiences`. */
@@ -502,6 +510,7 @@ export const RegistrationSchema = z.strictObject({
   workload: WorkloadNameSchema,
   registered: z.literal(true),
   secrets: z.tuple([]),
+  settings: z.tuple([]).optional(),
 });
 
 /** A file that sets `registered` at all is read as a registration, never as a policy. */
@@ -521,6 +530,7 @@ export function effectivePolicy(policy: Policy, environment: StsEnvironment): Po
     audiences: [...policy.audiences, ...(extra?.audiences ?? [])],
     scopes: [...policy.scopes, ...(extra?.scopes ?? [])],
     secrets: [...policy.secrets, ...(extra?.secrets ?? [])],
+    settings: [...policy.settings, ...(extra?.settings ?? [])],
     environmentGrants: {},
   };
 }
@@ -535,6 +545,8 @@ export const PolicySnapshotEntrySchema = z.strictObject({
   scopes: z.array(z.string()).default([]),
   // Written only for a policy with lease grants, so a reader from before leases parses the rest.
   dynamic: z.array(z.string()).optional(),
+  // Written only for a policy with settings, so a reader from before settings parses the rest.
+  settings: z.array(z.string()).optional(),
 });
 
 export const PolicySnapshotSchema = z.array(PolicySnapshotEntrySchema);
@@ -896,7 +908,13 @@ export function policyFileProblems(
         `environmentGrants.${environment} names an environment the policy does not list`
       );
     }
-    if (grants.audiences.length + grants.scopes.length + grants.secrets.length === 0) {
+    if (
+      grants.audiences.length +
+        grants.scopes.length +
+        grants.secrets.length +
+        grants.settings.length ===
+      0
+    ) {
       problems.push(`environmentGrants.${environment} grants nothing`);
     }
   }
@@ -924,6 +942,11 @@ function appliedPolicyProblems(
   const problems: string[] = [...grantProblems(policy, registry), ...dynamicProblems(policy, pins)];
   if (hasDuplicates(policy.environments)) problems.push('environments contains a duplicate');
   if (hasDuplicates(policy.secrets)) problems.push('secrets contains a duplicate');
+  if (hasDuplicates(policy.settings)) problems.push('settings contains a duplicate');
+  if (policy.settings.length > 0 && bundleFolder(policy).root !== '/workloads') {
+    // Settings are runtime switches read from `/workloads/<workload>/settings`; a CI bundle has none.
+    problems.push('settings are for /workloads bundles only; a github-oidc policy lists none');
+  }
   for (const name of policy.secrets) {
     if (ENVIRONMENT_SUFFIX.test(name)) {
       problems.push(

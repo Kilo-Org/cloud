@@ -6,14 +6,22 @@ import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlit
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { z } from 'zod';
 import migrations from '../../drizzle.refresher/migrations';
-import { managerReferenceRefusedEvent, policyChangedEvent } from '../audit/events';
+import {
+  managerReferenceRefusedEvent,
+  policyChangedEvent,
+  settingChangedEvent,
+  settingRefusedEvent,
+} from '../audit/events';
 import { AuditLog } from '../audit/log';
 import {
   acceptFolderRead,
   FolderCopySchema,
   resolveWorkloadSecrets,
+  resolveWorkloadSettings,
+  settingChanges,
   type FolderCopy,
   type RefusedReference,
+  type SettingChange,
 } from '../bundle/resolve';
 import {
   BACKOFF_BASE_MS,
@@ -321,6 +329,17 @@ export class RefresherDO extends DurableObject<Env> {
         });
       }
       await this.#reportRefused(outcome.newlyRefused);
+      if (folder === '/workloads') {
+        await this.#reportSettingChanges(
+          settingChanges(
+            this.#policies
+              .forEnvironment(this.#config.environment)
+              .filter(policy => bundleFolder(policy).root === '/workloads'),
+            stored.get(folder)?.copy ?? null,
+            outcome.copy
+          )
+        );
+      }
     }
     this.#recordSuccess(startedAt);
 
@@ -413,6 +432,48 @@ export class RefresherDO extends DurableObject<Env> {
     }
   }
 
+  /**
+   * One event per settings change or refused entry version, at the folder read that first sees it
+   * (design 8.3); a bundle read never emits one.
+   */
+  async #reportSettingChanges(changes: SettingChange[]): Promise<void> {
+    const environment = this.#config.environment;
+    for (const change of changes) {
+      if (change.kind === 'refused') {
+        console.error('sts: manager setting refused', {
+          environment,
+          workload: change.workload,
+          name: change.name,
+          version: change.version,
+          reason: change.reason,
+        });
+      }
+      try {
+        await this.#audit.append(
+          this.#stream,
+          change.kind === 'changed'
+            ? settingChangedEvent({
+                environment,
+                workload: change.workload,
+                name: change.name,
+                old: change.old,
+                new: change.new,
+                version: change.version,
+              })
+            : settingRefusedEvent({
+                environment,
+                workload: change.workload,
+                name: change.name,
+                version: change.version,
+                reason: change.reason,
+              })
+        );
+      } catch (error) {
+        console.error('sts: setting audit append failed', { reason: errorName(error) });
+      }
+    }
+  }
+
   #recordFailure(startedAt: number, detail: string, retryAfterMs: number | null): void {
     const failures = this.#state(startedAt).failures + 1;
     const delay = backoffDelayMs(failures, retryAfterMs);
@@ -499,6 +560,10 @@ export class RefresherDO extends DurableObject<Env> {
       own.copy,
       view.shared
     );
+    const settings =
+      policy.settings.length > 0
+        ? resolveWorkloadSettings(policy.workload, policy.settings, own.copy)
+        : null;
     return {
       workload: policy.workload,
       secrets,
@@ -506,6 +571,9 @@ export class RefresherDO extends DurableObject<Env> {
       fetchedAt: new Date(own.fetchedAt).toISOString(),
       policyHash: await this.#policies.workloadHash(this.#config.environment, policy.workload),
       stale: stale || own.stale,
+      // Absent for a policy without settings, so a bundle object of the release before settings
+      // accepts the push.
+      ...(settings === null ? {} : { settings }),
     };
   }
 

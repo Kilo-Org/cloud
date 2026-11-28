@@ -46,6 +46,7 @@ describe('the uts policy', () => {
         environments: ['staging', 'production'],
         identity: { kind: 'worker-binding' },
         secrets: UTS_SECRETS,
+        settings: [],
         audiences: [],
         scopes: [],
         dynamic: [],

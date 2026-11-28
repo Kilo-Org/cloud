@@ -4,6 +4,7 @@ import {
   type BundleRequest,
   type BundleResult,
   type BundleSecret,
+  type BundleSetting,
 } from '@kilocode/sts-contracts';
 import { DurableObject } from 'cloudflare:workers';
 import { eq, lt, sql } from 'drizzle-orm';
@@ -33,9 +34,11 @@ import type { PolicyIndex } from '../policy/load';
 import type { Policy } from '../policy/schema';
 import {
   BundleSecretsSchema,
+  BundleSettingsSchema,
   BundleTargetSchema,
   WorkloadBundleSchema,
   type BundleSecrets,
+  type BundleSettings,
   type PutBundleResult,
   type WorkloadBundle,
 } from '../types';
@@ -53,13 +56,23 @@ const BundleKeysSchema = z.strictObject({
   etagKey: z.string().min(1),
 });
 
+/** The settings column: the settings of the bundle whose ETag is `etag`. */
+const StoredSettingsSchema = z.strictObject({ etag: z.string(), values: BundleSettingsSchema });
+
 /**
  * What a read serves: the stored bundle, or, when the stored copy was built under another policy,
  * that copy cut down to the current grants with its ETag and missing list recomputed.
  */
 type ServedBundle =
   | { kind: 'stored'; row: BundleRow }
-  | { kind: 'narrowed'; row: BundleRow; etag: string; secrets: BundleSecrets; missing: string[] };
+  | {
+      kind: 'narrowed';
+      row: BundleRow;
+      etag: string;
+      secrets: BundleSecrets;
+      missing: string[];
+      settings: BundleSettings;
+    };
 
 function errorName(error: unknown): string {
   return error instanceof Error ? error.name : 'unknown';
@@ -106,7 +119,8 @@ export class BundleDO extends DurableObject<Env> {
     run: GithubRun | null = null
   ): Promise<BundleResult> {
     const target = BundleTargetSchema.parse({ workload, environment });
-    const ifNoneMatch = BundleRequestSchema.parse(request).ifNoneMatch;
+    const parsedRequest = BundleRequestSchema.parse(request);
+    const ifNoneMatch = parsedRequest.ifNoneMatch;
     // RPC hands over whatever the caller sent; the broker sends a verified token's run, so
     // anything else is a bug, refused before it can reach the delivery row.
     const parsedRun = GithubRunSchema.nullable().safeParse(run);
@@ -175,6 +189,14 @@ export class BundleDO extends DurableObject<Env> {
       };
     }
     const missing = served.kind === 'stored' ? row.missing : served.missing;
+    // Settings ride only on a response to a client that asked, for a workload whose policy lists
+    // one, so a client on the strict schema of the release before settings never sees the field.
+    const settings =
+      parsedRequest.settings === true && policy.settings.length > 0
+        ? served.kind === 'stored'
+          ? this.#storedSettings(row)
+          : served.settings
+        : null;
     try {
       await this.#audit.append(
         this.#stream(target.workload),
@@ -188,6 +210,13 @@ export class BundleDO extends DurableObject<Env> {
             version: secret.version,
           })),
           missing,
+          ...(settings === null
+            ? {}
+            : {
+                settings: Object.entries(settings).flatMap(([name, setting]) =>
+                  setting === undefined ? [] : [{ name, version: setting.version }]
+                ),
+              }),
           run: parsedRun.data,
         })
       );
@@ -208,6 +237,12 @@ export class BundleDO extends DurableObject<Env> {
     for (const [name, secret] of Object.entries(secrets)) {
       delivered[name] = { value: secret.value, version: secret.version };
     }
+    const deliveredSettings: Record<string, BundleSetting> = {};
+    for (const [name, setting] of Object.entries(settings ?? {})) {
+      if (setting !== undefined) {
+        deliveredSettings[name] = { value: setting.value, version: setting.version };
+      }
+    }
     return {
       status: 'ok',
       workload: target.workload,
@@ -217,6 +252,7 @@ export class BundleDO extends DurableObject<Env> {
       fetchedAt: row.fetchedAt,
       secrets: delivered,
       missing,
+      ...(settings === null ? {} : { settings: deliveredSettings }),
     };
   }
 
@@ -317,13 +353,40 @@ export class BundleDO extends DurableObject<Env> {
       if (secret === undefined) missing.push(name);
       else secrets[name] = secret;
     }
+    const storedSettings = this.#storedSettings(row);
+    const settings: BundleSettings = {};
+    for (const name of policy.settings) {
+      const setting = storedSettings[name];
+      if (setting !== undefined) settings[name] = setting;
+    }
     const etag = await computeBundleEtag(
       (await this.#bundleKeys()).etagKey,
       policyHash,
       secrets,
-      missing
+      missing,
+      settings
     );
-    return { kind: 'narrowed', row, etag, secrets, missing };
+    return { kind: 'narrowed', row, etag, secrets, missing, settings };
+  }
+
+  /**
+   * The settings of the stored bundle, or none when the column belongs to another ETag (a release
+   * before settings rewrote the row) or cannot be read.
+   */
+  #storedSettings(row: BundleRow): BundleSettings {
+    if (row.settings === null) return {};
+    let document: unknown = null;
+    try {
+      document = JSON.parse(row.settings);
+    } catch {
+      // Reported below.
+    }
+    const parsed = StoredSettingsSchema.safeParse(document);
+    if (!parsed.success) {
+      console.error('sts: stored bundle settings could not be read', { workload: row.workload });
+      return {};
+    }
+    return parsed.data.etag === row.etag ? parsed.data.values : {};
   }
 
   #readBundle(): BundleRow | null {
@@ -332,11 +395,13 @@ export class BundleDO extends DurableObject<Env> {
 
   async #writeBundle(bundle: WorkloadBundle): Promise<{ row: BundleRow; changed: boolean }> {
     const keys = await this.#bundleKeys();
+    const settings = bundle.settings ?? {};
     const etag = await computeBundleEtag(
       keys.etagKey,
       bundle.policyHash,
       bundle.secrets,
-      bundle.missing
+      bundle.missing,
+      settings
     );
     const existing = this.#readBundle();
     if (existing !== null && existing.etag === etag) {
@@ -363,6 +428,8 @@ export class BundleDO extends DurableObject<Env> {
       missing: bundle.missing,
       iv: sealed.iv,
       ciphertext: sealed.ciphertext,
+      settings:
+        Object.keys(settings).length === 0 ? null : JSON.stringify({ etag, values: settings }),
     };
     this.#db
       .insert(schema.bundle)
@@ -379,6 +446,7 @@ export class BundleDO extends DurableObject<Env> {
           missing: values.missing,
           iv: values.iv,
           ciphertext: values.ciphertext,
+          settings: values.settings,
         },
       })
       .run();

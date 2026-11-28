@@ -42,6 +42,8 @@ export type PolicySnapshotEntry = {
    * snapshot).
    */
   dynamic?: string[];
+  /** The settings the policy lists; absent when it lists none, as for `dynamic`. */
+  settings?: string[];
 };
 
 function dynamicKey(entry: DynamicGrant): string {
@@ -73,7 +75,10 @@ export type PolicyIndex = {
   get(environment: StsEnvironment, workload: string): Policy | null;
   snapshot(environment: StsEnvironment): PolicySnapshotEntry[];
   hash(environment: StsEnvironment): Promise<string>;
-  /** Hash of one workload's secret grants; a bundle built under another hash is out of date. */
+  /**
+   * Hash of one workload's secret and setting grants; a bundle built under another hash is out of
+   * date. A workload that lists no setting hashes as before settings existed.
+   */
   workloadHash(environment: StsEnvironment, workload: string): Promise<string>;
   registered(): readonly string[];
 };
@@ -252,6 +257,7 @@ export function loadPolicies(
     ...(policy.audiences.length > 0 ? { audiences: [...policy.audiences].sort() } : {}),
     ...(policy.scopes.length > 0 ? { scopes: [...policy.scopes].sort() } : {}),
     ...(policy.dynamic.length > 0 ? { dynamic: policy.dynamic.map(dynamicKey).sort() } : {}),
+    ...(policy.settings.length > 0 ? { settings: [...policy.settings].sort() } : {}),
   });
   const byWorkload = new Map(policies.map(policy => [policy.workload, policy]));
 
@@ -300,8 +306,12 @@ export function loadPolicies(
       const cached = workloadHashes.get(key);
       if (cached !== undefined) return cached;
       const policy = byWorkload.get(workload);
-      const secrets = [...(policy ? effectivePolicy(policy, environment).secrets : [])].sort();
-      const hash = await sha256Base64Url(JSON.stringify({ workload, secrets }));
+      const applied = policy ? effectivePolicy(policy, environment) : null;
+      const secrets = [...(applied?.secrets ?? [])].sort();
+      const settings = [...(applied?.settings ?? [])].sort();
+      const hash = await sha256Base64Url(
+        JSON.stringify({ workload, secrets, ...(settings.length > 0 ? { settings } : {}) })
+      );
       workloadHashes.set(key, hash);
       return hash;
     },

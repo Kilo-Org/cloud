@@ -1,6 +1,12 @@
+import {
+  isSettingName,
+  isSettingValue,
+  type SettingName,
+  type SettingRefusalReason,
+} from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import type { ManagerEntry } from '../infisical/client';
-import type { BundleSecrets } from '../types';
+import type { BundleSecrets, BundleSettings } from '../types';
 
 export type RefusedReference = { path: string; name: string; version: number };
 
@@ -88,4 +94,129 @@ export function resolveWorkloadSecrets(
     else secrets[name] = { value: entry.value, version: entry.version, id: entry.id };
   }
   return { secrets, missing };
+}
+
+/** The folder of one workload's settings (`/workloads/<workload>/settings/<NAME>`). */
+export function settingsPath(workload: string): string {
+  return `/workloads/${workload}/settings`;
+}
+
+type SettingVerdict =
+  | { kind: 'valid'; name: SettingName }
+  | { kind: 'refused'; reason: SettingRefusalReason };
+
+/** Whether STS delivers one settings entry to a workload whose policy lists `listed`. */
+function settingVerdict(entry: ManagerEntry, listed: readonly SettingName[]): SettingVerdict {
+  const name = entry.name;
+  if (!isSettingName(name)) return { kind: 'refused', reason: 'unknown_name' };
+  if (!listed.includes(name)) return { kind: 'refused', reason: 'not_in_policy' };
+  if (!isSettingValue(name, entry.value)) return { kind: 'refused', reason: 'invalid_value' };
+  return { kind: 'valid', name };
+}
+
+/**
+ * The settings a workload's policy lists that its settings folder holds with a value of that name.
+ * Every other entry is dropped; `settingChanges` reports it. Settings never come from `/shared`,
+ * and no settings entry is ever a secret: `resolveWorkloadSecrets` reads the workload folder only.
+ */
+export function resolveWorkloadSettings(
+  workload: string,
+  listed: readonly SettingName[],
+  own: FolderCopy
+): BundleSettings {
+  const settings: BundleSettings = {};
+  if (listed.length === 0) return settings;
+  const path = settingsPath(workload);
+  for (const entry of own.entries) {
+    if (entry.path !== path) continue;
+    const verdict = settingVerdict(entry, listed);
+    if (verdict.kind === 'valid') {
+      settings[verdict.name] = { value: entry.value, version: entry.version, id: entry.id };
+    }
+  }
+  return settings;
+}
+
+/** `absent` stands for a setting the workload is not delivered. */
+export const ABSENT_SETTING = 'absent';
+
+export type SettingChange =
+  | { kind: 'changed'; workload: string; name: string; old: string; new: string; version: number }
+  | {
+      kind: 'refused';
+      workload: string;
+      name: string;
+      version: number;
+      reason: SettingRefusalReason;
+    };
+
+function settingsEntries(copy: FolderCopy | null, path: string): Map<string, ManagerEntry> {
+  const entries = new Map<string, ManagerEntry>();
+  for (const entry of copy?.entries ?? []) {
+    if (entry.path === path) entries.set(entry.name, entry);
+  }
+  return entries;
+}
+
+/**
+ * What changed in each workload's settings folder between two copies of `/workloads`: a delivered
+ * value that is new, different or gone (`changed`), and an entry STS drops (`refused`). An entry
+ * whose id, version and value are unchanged reports nothing, so each change or refused version is
+ * reported once, by the read that first sees it, and never by a bundle read.
+ */
+export function settingChanges(
+  workloads: ReadonlyArray<{ workload: string; settings: readonly SettingName[] }>,
+  previous: FolderCopy | null,
+  current: FolderCopy
+): SettingChange[] {
+  const changes: SettingChange[] = [];
+  for (const { workload, settings: listed } of workloads) {
+    const path = settingsPath(workload);
+    const before = settingsEntries(previous, path);
+    const after = settingsEntries(current, path);
+    const delivered = (entry: ManagerEntry | undefined) =>
+      entry !== undefined && settingVerdict(entry, listed).kind === 'valid';
+    for (const [name, entry] of after) {
+      const prior = before.get(name);
+      if (
+        prior !== undefined &&
+        prior.id === entry.id &&
+        prior.version === entry.version &&
+        prior.value === entry.value
+      ) {
+        continue;
+      }
+      const verdict = settingVerdict(entry, listed);
+      if (verdict.kind === 'refused') {
+        changes.push({
+          kind: 'refused',
+          workload,
+          name,
+          version: entry.version,
+          reason: verdict.reason,
+        });
+        continue;
+      }
+      changes.push({
+        kind: 'changed',
+        workload,
+        name,
+        old: prior !== undefined && delivered(prior) ? prior.value : ABSENT_SETTING,
+        new: entry.value,
+        version: entry.version,
+      });
+    }
+    for (const [name, prior] of before) {
+      if (after.has(name) || !delivered(prior)) continue;
+      changes.push({
+        kind: 'changed',
+        workload,
+        name,
+        old: prior.value,
+        new: ABSENT_SETTING,
+        version: prior.version,
+      });
+    }
+  }
+  return changes;
 }

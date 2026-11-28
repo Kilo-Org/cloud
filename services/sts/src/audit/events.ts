@@ -2,9 +2,12 @@ import {
   AuditEventSchema,
   OCSF_API_ACTIVITY,
   OCSF_CLASS,
+  STS_SETTING_CHANGED_EVENT,
+  STS_SETTING_REFUSED_EVENT,
   type AuditEvent,
   type LeaseGrant,
   type SecretName,
+  type SettingRefusalReason,
   type StsEnvironment,
   type WorkloadName,
 } from '@kilocode/sts-contracts';
@@ -45,6 +48,8 @@ export function bundleDeliveredEvent(input: {
   stale: boolean;
   secrets: { name: SecretName; version: number }[];
   missing: SecretName[];
+  /** `NAME:version` of each delivered setting; only for a response that carries settings. */
+  settings?: { name: string; version: number }[];
   /** The GitHub run a CI caller's verified token names; per-run claims appear on no refusal row. */
   run: GithubRun | null;
 }): AuditEvent {
@@ -68,6 +73,9 @@ export function bundleDeliveredEvent(input: {
         secretCount: input.secrets.length,
         secrets: input.secrets.map(secret => `${secret.name}:${secret.version}`),
         missing: [...input.missing],
+        ...(input.settings === undefined
+          ? {}
+          : { settings: input.settings.map(setting => `${setting.name}:${setting.version}`) }),
         ...runAttributes(input.run),
       },
     },
@@ -154,12 +162,86 @@ export function managerReferenceRefusedEvent(input: {
 }
 
 /**
+ * The value of one setting STS delivers changed: a new value or version in the manager, or the
+ * setting appeared or went away (`absent`). One event per change at the refresher's folder read,
+ * never per bundle read. The manager's API names no actor, so the actor is STS itself; the person
+ * who wrote it is in the manager's own audit log.
+ */
+export function settingChangedEvent(input: {
+  environment: StsEnvironment;
+  workload: string;
+  name: string;
+  old: string;
+  new: string;
+  version: number;
+}): AuditEvent {
+  return AuditEventSchema.parse({
+    specversion: '1.0',
+    id: crypto.randomUUID(),
+    source: stsSource(input.environment),
+    type: STS_SETTING_CHANGED_EVENT,
+    time: new Date().toISOString(),
+    datacontenttype: 'application/json',
+    data: {
+      classUid: OCSF_CLASS.apiActivity,
+      activityId: OCSF_API_ACTIVITY.update,
+      outcome: 'success',
+      actor: { kind: 'system', id: `sts:${input.environment}` },
+      attributes: {
+        environment: input.environment,
+        workload: input.workload,
+        name: input.name,
+        old: input.old,
+        new: input.new,
+        version: input.version,
+      },
+    },
+  });
+}
+
+/**
+ * STS dropped one manager settings entry from every delivery: its name is not registered, the
+ * workload's policy does not list it, or its value is not one the name takes. Once per entry
+ * version. The value is never recorded: an entry refused as invalid may hold anything.
+ */
+export function settingRefusedEvent(input: {
+  environment: StsEnvironment;
+  workload: string;
+  name: string;
+  version: number;
+  reason: SettingRefusalReason;
+}): AuditEvent {
+  return AuditEventSchema.parse({
+    specversion: '1.0',
+    id: crypto.randomUUID(),
+    source: stsSource(input.environment),
+    type: STS_SETTING_REFUSED_EVENT,
+    time: new Date().toISOString(),
+    datacontenttype: 'application/json',
+    data: {
+      classUid: OCSF_CLASS.apiActivity,
+      activityId: OCSF_API_ACTIVITY.read,
+      outcome: 'failure',
+      outcomeDetail: input.reason,
+      actor: { kind: 'system', id: `sts:${input.environment}` },
+      attributes: {
+        environment: input.environment,
+        workload: input.workload,
+        name: input.name.slice(0, 512),
+        version: input.version,
+        reason: input.reason,
+      },
+    },
+  });
+}
+
+/**
  * `workload:<value>` for every value of one grant list, such as `o11y:O11Y_CF_AE_API_TOKEN`; a lease
  * grant carries its limits, `bouncer-watch:replica-read:9000:3600:2`, so a changed limit shows.
  */
 function grantKeys(
   snapshot: PolicySnapshotEntry[],
-  grant: 'secrets' | 'audiences' | 'scopes' | 'dynamic'
+  grant: 'secrets' | 'audiences' | 'scopes' | 'dynamic' | 'settings'
 ): Set<string> {
   return new Set(
     snapshot.flatMap(entry => (entry[grant] ?? []).map(value => `${entry.workload}:${value}`))
@@ -198,6 +280,10 @@ export function policyChangedEvent(input: {
   );
   const scopes = diff(grantKeys(input.previous, 'scopes'), grantKeys(input.current, 'scopes'));
   const dynamic = diff(grantKeys(input.previous, 'dynamic'), grantKeys(input.current, 'dynamic'));
+  const settings = diff(
+    grantKeys(input.previous, 'settings'),
+    grantKeys(input.current, 'settings')
+  );
 
   return AuditEventSchema.parse({
     specversion: '1.0',
@@ -226,11 +312,14 @@ export function policyChangedEvent(input: {
         removedScopes: scopes.removed,
         addedDynamic: dynamic.added,
         removedDynamic: dynamic.removed,
+        addedSettings: settings.added,
+        removedSettings: settings.removed,
         workloadsTruncated: workloads.truncated,
         secretsTruncated: secrets.truncated,
         audiencesTruncated: audiences.truncated,
         scopesTruncated: scopes.truncated,
         dynamicTruncated: dynamic.truncated,
+        settingsTruncated: settings.truncated,
       },
     },
   });

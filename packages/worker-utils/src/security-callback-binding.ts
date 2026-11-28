@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 export const SECURITY_CALLBACK_BINDING_TARGET = 'security-callback:binding';
+export const SECURITY_CALLBACK_BINDING_PATH = '/_binding/security-callback';
 
 export const SecurityCallbackAttemptSchema = z.strictObject({
   kind: z.enum(['analysis', 'remediation']),
@@ -15,9 +16,7 @@ export type SecurityCallbackTarget = {
   securityCallback: SecurityCallbackAttempt;
 };
 
-export type SecurityCallbackBinding = {
-  deliver(input: {
-    target: SecurityCallbackAttempt;
-    payload: unknown;
-  }): Promise<202 | 400 | 401 | 409 | 500 | 503>;
+export type SecurityCallbackDelivery = {
+  target: SecurityCallbackAttempt;
+  payload: unknown;
 };

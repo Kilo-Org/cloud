@@ -616,7 +616,9 @@ export async function consumeAnalysisCallbackBatch(
         findingId: parsed.data.findingId,
         error: parsed.data.requireRunning
           ? 'binding_callback_failed'
-          : error instanceof Error ? error.message : String(error),
+          : error instanceof Error
+            ? error.message
+            : String(error),
       });
       message.retry();
     }

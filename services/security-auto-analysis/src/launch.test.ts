@@ -24,6 +24,7 @@ import {
   interruptAnalysisCloudAgentSession,
 } from './session-interrupt.js';
 import { triageSecurityFinding } from './triage.js';
+import { logger } from './logger.js';
 
 vi.mock('./db/queries.js', () => ({
   clearSupersededAnalysisStatus: vi.fn(),
@@ -315,6 +316,45 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
       callbackTarget: { headers: { 'X-Internal-Secret': expect.any(String) } },
     });
   });
+
+  it.each([false, true])(
+    'keeps a new binding proof out of URLs and launch errors (%s)',
+    async fail => {
+      vi.mocked(getSecurityFindingById).mockResolvedValue(finding as never);
+      vi.mocked(triageSecurityFinding).mockResolvedValue(existingTriage);
+      const proof = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      const cloudAgentFetch = vi.fn(async (request: Request) => {
+        if (request.url.endsWith('/prepareSession')) {
+          if (fail) throw new Error(`Fixture error echoed ${proof}`);
+          return prepareSessionResponse();
+        }
+        return Response.json({ result: { data: { executionId: 'exec-123', status: 'running' } } });
+      });
+      const error = vi.spyOn(logger, 'error').mockImplementation(() => {});
+      const params = createParams(false, cloudAgentFetch as never);
+      try {
+        const result = await startSecurityAnalysis({
+          ...params,
+          env: { ...params.env, SECURITY_CALLBACK_TARGET_AUTH: 'binding' } as CloudflareEnv,
+          lifecycleClaim: { ...params.lifecycleClaim, claimToken: proof },
+        });
+        expect(result.started).toBe(!fail);
+        const urls = cloudAgentFetch.mock.calls.map(([request]) => request.url);
+        expect(urls.length).toBe(fail ? 1 : 2);
+        expect(JSON.stringify([result, urls, error.mock.calls])).not.toContain(proof);
+        const body: unknown = await cloudAgentFetch.mock.calls[0]?.[0].json();
+        expect(body).toMatchObject({
+          callbackTarget: {
+            url: 'security-callback:binding',
+            securityCallback: { kind: 'analysis', resourceId: finding.id, attemptProof: proof },
+          },
+        });
+        expect(body).not.toMatchObject({ callbackTarget: { headers: expect.anything() } });
+      } finally {
+        error.mockRestore();
+      }
+    }
+  );
 
   it('passes the prepareSession organization to the modern control token', async () => {
     vi.mocked(getSecurityFindingById).mockResolvedValue(finding as never);

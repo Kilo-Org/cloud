@@ -145,7 +145,6 @@
     {
       "binding": "SECURITY_AUTO_ANALYSIS",
       "service": "security-auto-analysis",
-      "entrypoint": "SecurityCallbackEntrypoint",
       "props": { "caller": "cloud-agent-next" },
     },
     {

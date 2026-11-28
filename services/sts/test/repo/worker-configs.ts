@@ -706,7 +706,6 @@ const BINDING_EDGES: readonly BindingEdge[] = [
     caller: 'cloud-agent-next',
     binding: 'SECURITY_AUTO_ANALYSIS',
     service: 'security-auto-analysis',
-    entrypoint: 'SecurityCallbackEntrypoint',
     envs: [null],
   },
   {
@@ -726,10 +725,7 @@ const BINDING_EDGES: readonly BindingEdge[] = [
 
 const BindingPropsSchema = z.strictObject({ caller: z.string() });
 
-function serviceBindingCallerProblems(
-  worker: WorkerConfig,
-  blocks: readonly Block[]
-): string[] {
+function serviceBindingCallerProblems(worker: WorkerConfig, blocks: readonly Block[]): string[] {
   if (!/^services\/[^/]+\/wrangler\.jsonc$/.test(worker.path)) return [];
   const caller = worker.config.name;
   const problems: string[] = [];

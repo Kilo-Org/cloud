@@ -369,7 +369,7 @@ export async function startSecurityAnalysis(
     );
 
     if (!prepareResponse.ok) {
-      const errorText = await prepareResponse.text();
+      const errorText = (await prepareResponse.text()).replaceAll(attemptToken, '[redacted]');
       return {
         started: false,
         error: errorText,
@@ -441,7 +441,9 @@ export async function startSecurityAnalysis(
       throw error;
     }
 
-    const errorMessage = error instanceof Error ? error.message : String(error);
+    const message = error instanceof Error ? error.message : String(error);
+    const proof = params.lifecycleClaim.claimToken;
+    const errorMessage = proof ? message.replaceAll(proof, '[redacted]') : message;
     logger.error('startSecurityAnalysis failed', {
       finding_id: params.findingId,
       correlation_id: correlationId,

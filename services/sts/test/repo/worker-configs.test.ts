@@ -316,7 +316,6 @@ describe('Worker-to-Worker caller props', () => {
   const security = {
     binding: 'SECURITY_AUTO_ANALYSIS',
     service: 'security-auto-analysis',
-    entrypoint: 'SecurityCallbackEntrypoint',
     props: { caller: 'cloud-agent-next' },
   };
   const session = {
@@ -348,11 +347,14 @@ describe('Worker-to-Worker caller props', () => {
     ).toEqual([]);
   });
 
-  it.each([webhook, security, session, codeReview])('rejects a forged caller for $binding', binding => {
-    expect(problemsOf(consumer({ services: [binding] }))).toContain(
-      `${PATH} (top level): ${binding.binding}: props.caller must match its top-level name consumer`
-    );
-  });
+  it.each([webhook, security, session, codeReview])(
+    'rejects a forged caller for $binding',
+    binding => {
+      expect(problemsOf(consumer({ services: [binding] }))).toContain(
+        `${PATH} (top level): ${binding.binding}: props.caller must match its top-level name consumer`
+      );
+    }
+  );
 
   it('requires the exact props shape and logical name, including in dev', () => {
     expect(
@@ -362,26 +364,32 @@ describe('Worker-to-Worker caller props', () => {
           [{ ...session, props: { caller: 'cloud-agent-next-dev' } }]
         )
       )
-    ).toEqual(expect.arrayContaining([
-      'services/cloud-agent-next/wrangler.jsonc (top level): SECURITY_AUTO_ANALYSIS: props must contain exactly caller',
-      'services/cloud-agent-next/wrangler.jsonc (env.dev): SESSION_INGEST: props.caller must match its top-level name cloud-agent-next',
-    ]));
+    ).toEqual(
+      expect.arrayContaining([
+        'services/cloud-agent-next/wrangler.jsonc (top level): SECURITY_AUTO_ANALYSIS: props must contain exactly caller',
+        'services/cloud-agent-next/wrangler.jsonc (env.dev): SESSION_INGEST: props.caller must match its top-level name cloud-agent-next',
+      ])
+    );
   });
 
   it('rejects a missing edge, wrong entrypoint, or callback binding in dev', () => {
     expect(
       problemsOf(agent([{ ...security, entrypoint: 'Unexpected' }, session], [session, webhook]))
-    ).toEqual(expect.arrayContaining([
-      'services/cloud-agent-next/wrangler.jsonc (top level): WEBHOOK_AGENT_INGEST must bind cloudflare-webhook-agent-ingest as cloud-agent-next',
-      'services/cloud-agent-next/wrangler.jsonc (top level): SECURITY_AUTO_ANALYSIS must bind security-auto-analysis as cloud-agent-next',
-      'services/cloud-agent-next/wrangler.jsonc (env.dev): WEBHOOK_AGENT_INGEST is not required or permitted in this block',
-    ]));
+    ).toEqual(
+      expect.arrayContaining([
+        'services/cloud-agent-next/wrangler.jsonc (top level): WEBHOOK_AGENT_INGEST must bind cloudflare-webhook-agent-ingest as cloud-agent-next',
+        'services/cloud-agent-next/wrangler.jsonc (top level): SECURITY_AUTO_ANALYSIS must bind security-auto-analysis as cloud-agent-next',
+        'services/cloud-agent-next/wrangler.jsonc (env.dev): WEBHOOK_AGENT_INGEST is not required or permitted in this block',
+      ])
+    );
   });
 
   it('refuses a non-allowlisted honest caller, but leaves legacy bindings without props alone', () => {
     expect(
       problemsOf(consumer({ services: [{ ...codeReview, props: { caller: 'consumer' } }] }))
-    ).toContain(`${PATH} (top level): CLOUD_AGENT_NEXT: caller consumer is not allowed by cloud-agent-next`);
+    ).toContain(
+      `${PATH} (top level): CLOUD_AGENT_NEXT: caller consumer is not allowed by cloud-agent-next`
+    );
     expect(
       problemsOf(consumer({ services: [{ binding: 'LEGACY', service: 'cloud-agent-next' }] }))
     ).toEqual([]);

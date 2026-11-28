@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  SECURITY_CALLBACK_BINDING_PATH,
   SECURITY_CALLBACK_BINDING_TARGET,
-  type SecurityCallbackBinding,
 } from '@kilocode/worker-utils/security-callback-binding';
 import { CallbackTargetSchema } from '../persistence/schemas.js';
 import { logger } from '../logger.js';
@@ -32,49 +32,78 @@ describe.each(['analysis', 'remediation'] as const)('%s callback transport', kin
     headers: { 'X-Callback-Token': 'legacy-fixture' },
   };
 
-  it.each([undefined, '', 'legacy', 'binding'])('drains legacy targets via the original HTTP request under %j', async mode => {
-    const deliver = vi.fn<SecurityCallbackBinding['deliver']>().mockResolvedValue(202);
-    const fetch = vi.fn(async () => new Response(null, { status: 202 }));
-    vi.stubGlobal('fetch', fetch);
-    await expect(
-      deliverCallbackJob(legacy, payload, 1, {
-        env: { CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS: mode, SECURITY_AUTO_ANALYSIS: { deliver } },
-      })
-    ).resolves.toEqual({ type: 'success' });
-    expect(deliver).not.toHaveBeenCalled();
-    expect(fetch).toHaveBeenCalledWith(legacy.url, expect.objectContaining({
-      headers: { 'Content-Type': 'application/json', ...legacy.headers },
-      redirect: 'manual',
-    }));
-  });
+  it.each([undefined, '', 'legacy', 'binding'])(
+    'drains legacy targets via the original HTTP request under %j',
+    async mode => {
+      const bindingFetch = vi.fn();
+      const fetch = vi.fn(async () => new Response(null, { status: 202 }));
+      vi.stubGlobal('fetch', fetch);
+      await expect(
+        deliverCallbackJob(legacy, payload, 1, {
+          env: {
+            CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS: mode,
+            SECURITY_AUTO_ANALYSIS: { fetch: bindingFetch },
+          },
+        })
+      ).resolves.toEqual({ type: 'success' });
+      expect(bindingFetch).not.toHaveBeenCalled();
+      expect(fetch).toHaveBeenCalledWith(
+        legacy.url,
+        expect.objectContaining({
+          headers: { 'Content-Type': 'application/json', ...legacy.headers },
+          redirect: 'manual',
+        })
+      );
+    }
+  );
 
-  it.each([202, 409, 503, 'exception'] as const)('handles RPC outcome %s without leaking the proof or falling back', async outcome => {
-    const fetch = vi.fn();
-    vi.stubGlobal('fetch', fetch);
-    const log = vi.spyOn(logger, 'withFields');
-    const deliver = vi.fn<SecurityCallbackBinding['deliver']>(async () => {
-      if (outcome === 'exception') throw new Error(`synthetic transport error ${PROOF}`);
-      return outcome;
-    });
-    const prepared = CallbackTargetSchema.parse(JSON.parse(JSON.stringify(target)));
-    expect(prepared.url).not.toContain(PROOF);
-    expect(prepared.headers).toBeUndefined();
-    const result = await deliverCallbackJob(prepared, payload, 1, {
-      env: { CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS: 'binding', SECURITY_AUTO_ANALYSIS: { deliver } },
-    });
-    expect(result.type).toBe(outcome === 202 ? 'success' : outcome === 409 ? 'failed' : 'retry');
-    expect(deliver).toHaveBeenCalledExactlyOnceWith({ target: target.securityCallback, payload });
-    expect(fetch).not.toHaveBeenCalled();
-    expect(JSON.stringify([log.mock.calls, result])).not.toContain(PROOF);
-  });
+  it.each([202, 302, 401, 409, 503, 'exception'] as const)(
+    'handles binding outcome %s without leaking the proof or falling back',
+    async outcome => {
+      const fetch = vi.fn();
+      vi.stubGlobal('fetch', fetch);
+      const log = vi.spyOn(logger, 'withFields');
+      const bindingFetch = vi.fn(async (_request: Request) => {
+        if (outcome === 'exception') throw new Error(`synthetic transport error ${PROOF}`);
+        return new Response(null, { status: outcome });
+      });
+      const prepared = CallbackTargetSchema.parse(JSON.parse(JSON.stringify(target)));
+      expect(prepared.url).not.toContain(PROOF);
+      expect(prepared.headers).toBeUndefined();
+      const result = await deliverCallbackJob(prepared, payload, 1, {
+        env: {
+          CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS: 'binding',
+          SECURITY_AUTO_ANALYSIS: { fetch: bindingFetch },
+        },
+      });
+      expect(result.type).toBe(
+        outcome === 202
+          ? 'success'
+          : outcome === 503 || outcome === 'exception'
+            ? 'retry'
+            : 'failed'
+      );
+      expect(bindingFetch).toHaveBeenCalledOnce();
+      const request = bindingFetch.mock.calls[0]![0];
+      expect(request.url).toBe(`https://security-auto-analysis${SECURITY_CALLBACK_BINDING_PATH}`);
+      expect(request.redirect).toBe('manual');
+      expect(JSON.stringify([...request.headers])).not.toContain(PROOF);
+      await expect(request.json()).resolves.toEqual({ target: target.securityCallback, payload });
+      expect(fetch).not.toHaveBeenCalled();
+      expect(JSON.stringify([log.mock.calls, result])).not.toContain(PROOF);
+    }
+  );
 
   it('does not send a typed target while the sender is dormant', async () => {
     const fetch = vi.fn();
     vi.stubGlobal('fetch', fetch);
-    const deliver = vi.fn<SecurityCallbackBinding['deliver']>();
-    await expect(deliverCallbackJob(target, payload, 1, { env: { SECURITY_AUTO_ANALYSIS: { deliver } } }))
-      .resolves.toEqual({ type: 'retry', delaySeconds: 60 });
-    expect(deliver).not.toHaveBeenCalled();
+    const bindingFetch = vi.fn();
+    await expect(
+      deliverCallbackJob(target, payload, 1, {
+        env: { SECURITY_AUTO_ANALYSIS: { fetch: bindingFetch } },
+      })
+    ).resolves.toEqual({ type: 'retry', delaySeconds: 60 });
+    expect(bindingFetch).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
   });
 
@@ -83,7 +112,9 @@ describe.each(['analysis', 'remediation'] as const)('%s callback transport', kin
     vi.stubGlobal('fetch', fetch);
     const invalid = { ...target, url: legacy.url };
     expect(CallbackTargetSchema.safeParse(invalid).success).toBe(false);
-    await expect(deliverCallbackJob(invalid, payload, 1, { env: {} })).resolves.toMatchObject({ type: 'failed' });
+    await expect(deliverCallbackJob(invalid, payload, 1, { env: {} })).resolves.toMatchObject({
+      type: 'failed',
+    });
     expect(fetch).not.toHaveBeenCalled();
   });
 });

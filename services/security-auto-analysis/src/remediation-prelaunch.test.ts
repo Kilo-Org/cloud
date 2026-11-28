@@ -2,6 +2,7 @@ import { createHash } from 'crypto';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import { getWorkerDb } from '@kilocode/db/client';
 import { settleOperation } from '@kilocode/db/operation-ledger';
 import {
@@ -14,6 +15,7 @@ import {
 } from '@kilocode/db/schema';
 import type * as SecurityFindingAuditModule from '@kilocode/worker-utils/security-finding-audit';
 import { insertSecurityFindingAuditEvent } from '@kilocode/worker-utils/security-finding-audit';
+import { SecurityCallbackAttemptSchema } from '@kilocode/worker-utils/security-callback-binding';
 import type * as QueriesModule from './db/queries.js';
 import { getAnalysisActorById, getSecurityFindingById } from './db/queries.js';
 import {
@@ -650,41 +652,72 @@ describe('remediation prelaunch claim recovery', () => {
     expect(state.remediation()).toMatchObject({ status: 'queued' });
   });
 
-  it('keeps retry handoff working when prior launch markers remain', async () => {
-    const state = createRecordingDb({
-      attempts: [
-        launchAttemptRow({
-          cloud_agent_session_id: 'old-session',
-          kilo_session_id: 'old-kilo-session',
-          launched_at: OLD,
-          execution_id: 'old-execution',
-          callback_attempt_token_hash: hashToken('old-attempt'),
-        }),
-      ],
-      remediations: [{ id: REMEDIATION_ID, status: 'running' }],
-    });
-    vi.mocked(getWorkerDb).mockReturnValue(state.db as never);
-    vi.mocked(getSecurityFindingById).mockResolvedValue(eligibleFinding() as never);
-    const cloudFetch = cloudAgentFetch();
+  it.each([undefined, 'binding'])(
+    'keeps retry handoff with prior launch markers under %j',
+    async mode => {
+      const state = createRecordingDb({
+        attempts: [
+          launchAttemptRow({
+            cloud_agent_session_id: 'old-session',
+            kilo_session_id: 'old-kilo-session',
+            launched_at: OLD,
+            execution_id: 'old-execution',
+            callback_attempt_token_hash: hashToken('old-attempt'),
+          }),
+        ],
+        remediations: [{ id: REMEDIATION_ID, status: 'running' }],
+      });
+      vi.mocked(getWorkerDb).mockReturnValue(state.db as never);
+      vi.mocked(getSecurityFindingById).mockResolvedValue(eligibleFinding() as never);
+      const cloudFetch = cloudAgentFetch();
 
-    await expect(
-      processRemediationAttempt({
-        env: processEnv(cloudFetch),
-        attemptId: ATTEMPT_ID,
-        dispatchId: 'dispatch-1',
-      })
-    ).resolves.toBe('launched');
+      await expect(
+        processRemediationAttempt({
+          env:
+            mode === 'binding'
+              ? ({
+                  ...processEnv(cloudFetch),
+                  SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE: 'worker',
+                  SECURITY_CALLBACK_TARGET_AUTH: mode,
+                } as CloudflareEnv)
+              : processEnv(cloudFetch),
+          attemptId: ATTEMPT_ID,
+          dispatchId: 'dispatch-1',
+        })
+      ).resolves.toBe('launched');
 
-    expect(cloudFetch).toHaveBeenCalledTimes(2);
-    expect(String(cloudFetch.mock.calls[1]?.[0]?.url)).toContain('/initiateFromKilocodeSessionV2');
-    expect(state.attempt()).toMatchObject({
-      status: 'running',
-      cloud_agent_session_id: 'prepared-session',
-      kilo_session_id: 'kilo-session',
-      execution_id: 'execution-1',
-    });
-    expect(state.remediation()).toMatchObject({ status: 'running' });
-  });
+      expect(cloudFetch).toHaveBeenCalledTimes(2);
+      expect(String(cloudFetch.mock.calls[1]?.[0]?.url)).toContain(
+        '/initiateFromKilocodeSessionV2'
+      );
+      expect(state.attempt()).toMatchObject({
+        status: 'running',
+        cloud_agent_session_id: 'prepared-session',
+        kilo_session_id: 'kilo-session',
+        execution_id: 'execution-1',
+      });
+      expect(state.remediation()).toMatchObject({ status: 'running' });
+      if (mode === 'binding') {
+        const body = (await cloudFetch.mock.calls[0]?.[0].json()) as { callbackTarget: unknown };
+        const target = z
+          .object({
+            url: z.literal('security-callback:binding'),
+            securityCallback: SecurityCallbackAttemptSchema,
+          })
+          .strict()
+          .parse(body.callbackTarget);
+        const proof = target.securityCallback.attemptProof;
+        expect(target.securityCallback).toMatchObject({
+          kind: 'remediation',
+          resourceId: ATTEMPT_ID,
+        });
+        expect(state.attempt()?.callback_attempt_token_hash).toBe(hashToken(proof));
+        expect(cloudFetch.mock.calls.map(([request]) => request.url).join(' ')).not.toContain(
+          proof
+        );
+      }
+    }
+  );
 
   it('can requeue an owned running attempt after initiation fails', async () => {
     const state = createRecordingDb({

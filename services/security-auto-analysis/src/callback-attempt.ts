@@ -61,7 +61,9 @@ export async function remediationAttemptState(
     .from(security_remediation_attempts)
     .where(eq(security_remediation_attempts.id, attemptId))
     .limit(1);
-  return row?.status === 'running' && row.tokenHash && timingSafeEqual(row.tokenHash, await hashToken(proof))
+  return row?.status === 'running' &&
+    row.tokenHash &&
+    timingSafeEqual(row.tokenHash, await hashToken(proof))
     ? 'running'
     : 'inactive';
 }

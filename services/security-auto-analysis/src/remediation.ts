@@ -53,6 +53,7 @@ import {
 } from '@kilocode/worker-utils/web-internal-credential';
 import { and, asc, desc, eq, inArray, isNull, isNotNull, lte, sql } from 'drizzle-orm';
 import { z } from 'zod';
+import type { SecurityCallbackTarget } from '@kilocode/worker-utils/security-callback-binding';
 import { hashToken, remediationAttemptState } from './callback-attempt.js';
 import { securityBindingTarget } from './callback-credential.js';
 import {
@@ -572,7 +573,7 @@ export function buildRemediationPrepareSessionBody(params: {
   repoFullName: string;
   organizationId: string | undefined;
   githubIntegrationId: string;
-  callbackTarget: { url: string; headers: Record<string, string> };
+  callbackTarget: SecurityCallbackTarget | { url: string; headers: Record<string, string> };
 }) {
   return {
     prompt: params.prompt,
@@ -1383,7 +1384,7 @@ async function launchAttempt(params: {
     findingUrl: buildFindingUrl(params.env, params.finding.id),
   });
 
-  const prepareResponse = await params.env.CLOUD_AGENT_NEXT.fetch(
+  const prepare = params.env.CLOUD_AGENT_NEXT.fetch(
     new Request('https://cloud-agent-next/trpc/prepareSession', {
       method: 'POST',
       headers: {
@@ -1404,13 +1405,20 @@ async function launchAttempt(params: {
       ),
     })
   );
+  const prepareResponse =
+    'securityCallback' in callbackTarget
+      ? await prepare.catch((error: unknown) => {
+          const message = error instanceof Error ? error.message : String(error);
+          throw new Error(message.replaceAll(attemptToken, '[redacted]'));
+        })
+      : await prepare;
   if (!prepareResponse.ok) {
-    const text = await prepareResponse.text();
+    const text = (await prepareResponse.text()).replaceAll(attemptToken, '[redacted]');
     throw new Error(text || `prepareSession failed with ${prepareResponse.status}`);
   }
-  const prepare = PrepareSessionResponseSchema.safeParse(await prepareResponse.json());
-  if (!prepare.success) throw new Error('Invalid prepareSession response shape');
-  const { cloudAgentSessionId, kiloSessionId } = prepare.data.result.data;
+  const parsedPrepare = PrepareSessionResponseSchema.safeParse(await prepareResponse.json());
+  if (!parsedPrepare.success) throw new Error('Invalid prepareSession response shape');
+  const { cloudAgentSessionId, kiloSessionId } = parsedPrepare.data.result.data;
   if (await getAttemptCancellationRequestedAt(params.db, params.attempt.id)) {
     const cancelled = await finalizeAttemptCancellation({
       db: params.db,
@@ -2990,7 +2998,9 @@ export async function consumeRemediationCallbackBatch(
         attempt_id: parsed.data.attemptId,
         error: parsed.data.requireRunning
           ? 'binding_callback_failed'
-          : error instanceof Error ? error.message : String(error),
+          : error instanceof Error
+            ? error.message
+            : String(error),
       });
       message.retry();
     }

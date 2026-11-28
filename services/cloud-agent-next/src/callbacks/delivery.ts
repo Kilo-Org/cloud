@@ -1,8 +1,10 @@
 import type { ServiceTokensExecutionContext } from '@kilocode/service-token-client';
 import { TRPCError } from '@trpc/server';
 import {
+  SECURITY_CALLBACK_BINDING_PATH,
   SECURITY_CALLBACK_BINDING_TARGET,
   SecurityCallbackAttemptSchema,
+  type SecurityCallbackDelivery,
 } from '@kilocode/worker-utils/security-callback-binding';
 import { CLOUD_AGENT_PARENT_AUTHORITY_DENIED } from '../cloud-agent-authority.js';
 import type {
@@ -141,11 +143,24 @@ async function deliverSecurityCallback(
   if (!attempt.success) {
     return { ok: false, status: 400, error: 'Invalid security callback binding target' };
   }
-  if (env.CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS !== 'binding' || !env.SECURITY_AUTO_ANALYSIS) {
+  if (
+    env.CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS !== 'binding' ||
+    !env.SECURITY_AUTO_ANALYSIS
+  ) {
     return { ok: false, error: 'Security callback binding unavailable' };
   }
   try {
-    const status = await env.SECURITY_AUTO_ANALYSIS.deliver({ target: attempt.data, payload });
+    const body: SecurityCallbackDelivery = { target: attempt.data, payload };
+    const response = await env.SECURITY_AUTO_ANALYSIS.fetch(
+      new Request(`https://security-auto-analysis${SECURITY_CALLBACK_BINDING_PATH}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        redirect: 'manual',
+        signal: AbortSignal.timeout(DELIVERY_TIMEOUT_MS),
+      })
+    );
+    const { status } = response;
     logger
       .withFields({ messageId: payload.messageId, status, callbackKind: attempt.data.kind })
       .info('Security callback binding response received');

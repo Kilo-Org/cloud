@@ -8,7 +8,6 @@ import {
   senderAuth,
   type StsTokenUnavailableReason,
 } from '@kilocode/worker-utils/sts-sender';
-import type { SecurityCallbackBinding } from '@kilocode/worker-utils/security-callback-binding';
 import type { CallbackTarget } from './types.js';
 
 /**
@@ -21,7 +20,7 @@ export type CallbackSenderAuthEnv = {
   CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST?: string;
   CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS?: string;
   WEBHOOK_AGENT_INGEST?: Pick<Fetcher, 'fetch'>;
-  SECURITY_AUTO_ANALYSIS?: SecurityCallbackBinding;
+  SECURITY_AUTO_ANALYSIS?: Pick<Fetcher, 'fetch'>;
 };
 
 type CallbackSwitch = Extract<keyof CallbackSenderAuthEnv, `CALLBACK_SENDER_AUTH_${string}`>;

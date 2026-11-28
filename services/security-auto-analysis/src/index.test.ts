@@ -10,7 +10,6 @@ import { startManualRemediation } from './remediation.js';
 import { dispatchDueOwners } from './dispatcher.js';
 import worker from './index.js';
 
-vi.mock('cloudflare:workers', () => ({ WorkerEntrypoint: class {} }));
 vi.mock('@kilocode/db', () => ({
   createSecurityAgentCommand: vi.fn(),
   markSecurityAgentCommandQueueAdmissionFailed: vi.fn(),
@@ -244,8 +243,11 @@ describe('security analysis callback ingress', () => {
     const get = vi.fn(async () => CALLBACK_SECRET);
     const response = await worker.fetch(
       callbackRequest({ 'X-Callback-Token': await callbackTokenFor() }),
-      { CALLBACK_TOKEN_SECRET: { get }, SECURITY_CALLBACK_CREDENTIAL_ACCEPT: 'binding-only' } as CloudflareEnv,
-      { props: { caller: 'cloud-agent-next' } } as ExecutionContext
+      {
+        CALLBACK_TOKEN_SECRET: { get },
+        SECURITY_CALLBACK_CREDENTIAL_ACCEPT: 'binding-only',
+      } as unknown as CloudflareEnv,
+      { props: { caller: 'cloud-agent-next' } } as unknown as ExecutionContext
     );
     expect(response.status).toBe(401);
     expect(get).not.toHaveBeenCalled();

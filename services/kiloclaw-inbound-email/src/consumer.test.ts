@@ -1,5 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { deliverInboundEmail } from './consumer';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
+import { deliverInboundEmail, handleQueue } from './consumer';
+import { resetStsReadMarkerForTest, STS_SOURCE_READ_EVENT } from './secrets';
 import type { AppEnv, InboundEmailQueueMessage } from './types';
 
 const message: InboundEmailQueueMessage = {
@@ -51,5 +53,98 @@ describe('deliverInboundEmail', () => {
     await expect(deliverInboundEmail(message, env)).rejects.toThrow(
       'Inbound email delivery failed with status 503'
     );
+  });
+});
+
+describe('handleQueue under the sts source', () => {
+  function bundle(secrets: Record<string, string>, missing: string[] = []) {
+    return {
+      status: 'ok' as const,
+      workload: 'kiloclaw-inbound-email',
+      environment: 'production' as const,
+      etag: '"0123456789abcdef"',
+      stale: false,
+      fetchedAt: '2026-11-28T00:00:00.000Z',
+      secrets: Object.fromEntries(
+        Object.entries(secrets).map(([name, value]) => [name, { value, version: 1 }])
+      ),
+      missing,
+    };
+  }
+
+  /** A fresh binding per env: the client keeps one bundle per binding for the isolate. */
+  function stsEnv(response: Response, served = bundle({ INTERNAL_API_SECRET: 'bundle-key' })) {
+    const getBundle = vi.fn<BundleBinding['getBundle']>(async () => served);
+    const legacyGet = vi.fn(async () => 'legacy-key');
+    const fetchMock = vi.fn(async (_request: Request) => response);
+    const env = {
+      SECRETS_SOURCE: 'sts',
+      STS: { getBundle },
+      INTERNAL_API_SECRET: { get: legacyGet },
+      KILOCLAW: { fetch: fetchMock },
+    } as unknown as AppEnv;
+    return { env, getBundle, legacyGet, fetchMock };
+  }
+
+  function batchOf(body: InboundEmailQueueMessage) {
+    return { messages: [{ body }] } as unknown as MessageBatch<InboundEmailQueueMessage>;
+  }
+
+  beforeEach(() => {
+    resetStsReadMarkerForTest();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('delivers with the bundle key and marks the selected read once', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const { env, getBundle, legacyGet, fetchMock } = stsEnv(new Response('ok', { status: 202 }));
+
+    await handleQueue(batchOf(message), env);
+    await handleQueue(batchOf(message), env);
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    for (const [request] of fetchMock.mock.calls) {
+      expect(request.headers.get('x-internal-api-key')).toBe('bundle-key');
+    }
+    expect(getBundle).toHaveBeenCalledOnce();
+    expect(legacyGet).not.toHaveBeenCalled();
+    expect(log.mock.calls.filter(call => call[0] === STS_SOURCE_READ_EVENT)).toEqual([
+      [STS_SOURCE_READ_EVENT, { source: 'sts' }],
+    ]);
+    expect(JSON.stringify(log.mock.calls)).not.toContain('bundle-key');
+  });
+
+  it.each([
+    [202, 'acks'],
+    [404, 'acks'],
+    [403, 'retries'],
+    [503, 'retries'],
+  ] as const)('keeps the queue outcome for a %i delivery: %s', async (status, outcome) => {
+    const { env } = stsEnv(new Response(null, { status }));
+
+    const settled = handleQueue(batchOf(message), env);
+
+    if (outcome === 'acks') {
+      await expect(settled).resolves.toBeUndefined();
+    } else {
+      await expect(settled).rejects.toThrow(`Inbound email delivery failed with status ${status}`);
+    }
+  });
+
+  it('retries, without delivering or a legacy read, when the bundle refuses the key', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const { env, legacyGet, fetchMock } = stsEnv(
+      new Response('ok', { status: 202 }),
+      bundle({}, ['INTERNAL_API_SECRET'])
+    );
+
+    await expect(handleQueue(batchOf(message), env)).rejects.toBeInstanceOf(SecretUnavailableError);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(legacyGet).not.toHaveBeenCalled();
+    expect(log.mock.calls.filter(call => call[0] === STS_SOURCE_READ_EVENT)).toEqual([]);
   });
 });

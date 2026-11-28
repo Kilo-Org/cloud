@@ -3,6 +3,11 @@ import { user_push_tokens } from '@kilocode/db/schema';
 import { inArray } from 'drizzle-orm';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 
+import {
+  expoReceiptErrorLabel,
+  toDiagnosticError,
+  withDiagnosticStage,
+} from './lib/diagnostic-error';
 import type { TicketTokenPair } from './lib/expo-push';
 import { checkPushReceipts } from './lib/expo-push';
 import { skipProviderPush } from './lib/push-gate';
@@ -31,7 +36,7 @@ export async function queue(
     } catch (err) {
       console.error('Receipt check failed, will retry', {
         ticketCount: msg.body.ticketTokenPairs.length,
-        error: err instanceof Error ? err.message : String(err),
+        error: toDiagnosticError('receipt_check', err).message,
       });
       msg.retry();
     }
@@ -51,17 +56,19 @@ async function processReceiptCheck(
 
   if (staleTokens.length > 0) {
     const db = getWorkerDb(env.HYPERDRIVE.connectionString);
-    await db.delete(user_push_tokens).where(inArray(user_push_tokens.token, staleTokens));
+    await withDiagnosticStage('stale_push_token_cleanup', () =>
+      db.delete(user_push_tokens).where(inArray(user_push_tokens.token, staleTokens))
+    );
     console.log(`Receipt check: cleaned up ${staleTokens.length} stale push token(s)`);
   }
 
   if (receiptErrors.length > 0) {
+    // The documented Expo code only: the receipt's provider text is never logged.
     console.warn('Receipt check returned non-stale Expo receipt error(s)', {
       errorCount: receiptErrors.length,
       errors: receiptErrors.map(error => ({
         ticketId: error.ticketId,
-        errorCode: error.errorCode,
-        message: error.message,
+        errorCode: expoReceiptErrorLabel(error.errorCode),
       })),
     });
   }

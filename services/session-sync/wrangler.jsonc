@@ -150,6 +150,7 @@
     // NEXTAUTH_SECRET and SESSION_SYNC_SECRET come from .dev.vars.
     "local": {
       "name": "session-sync-local",
+      "logpush": true,
       "workers_dev": false,
       "routes": [],
       "services": [

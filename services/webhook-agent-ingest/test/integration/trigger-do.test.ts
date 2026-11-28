@@ -938,6 +938,136 @@ describe('TriggerDO', () => {
     });
   });
 
+  describe('callback capability', () => {
+    async function capturedRequest(triggerId: string) {
+      const stub = env.TRIGGER_DO.get(
+        env.TRIGGER_DO.idFromName(`${testUserNamespace}/${triggerId}`)
+      );
+      await stub.configure(testUserNamespace, triggerId, {
+        githubRepo: 'owner/repo',
+        mode: 'code',
+        model: 'openai/gpt-4.1',
+        promptTemplate: 'Process this webhook:\n\n{{body}}',
+      });
+      const result = await stub.captureRequest({
+        method: 'POST',
+        path: '/webhook',
+        queryString: null,
+        headers: { 'content-type': 'application/json' },
+        body: '{"test": true}',
+        contentType: 'application/json',
+        sourceIp: '127.0.0.1',
+      });
+      if (!result.success) throw new Error('Expected captureRequest to succeed');
+      return { stub, requestId: result.requestId };
+    }
+
+    const HASH = 'a'.repeat(64);
+    const OTHER_HASH = 'b'.repeat(64);
+    const claimOf = (cloudAgentSessionId: string, capabilityHash: string, ttlMs = 60_000) => ({
+      cloudAgentSessionId,
+      capabilityHash,
+      capabilityExpiresAt: Date.now() + ttlMs,
+      startedAt: new Date().toISOString(),
+    });
+
+    it('claims a captured request with its session and admits only that live hash', async () => {
+      const { stub, requestId } = await capturedRequest('capability-live');
+      expect(await stub.hasLiveCallbackCapability(requestId, HASH)).toBe(false);
+
+      expect(await stub.claimDispatch(requestId, claimOf('session-a', HASH))).toEqual({
+        outcome: 'claimed',
+      });
+      expect(await stub.getRequest(requestId)).toMatchObject({
+        processStatus: 'inprogress',
+        cloudAgentSessionId: 'session-a',
+      });
+      expect(await stub.hasLiveCallbackCapability(requestId, HASH)).toBe(true);
+      expect(await stub.hasLiveCallbackCapability(requestId, OTHER_HASH)).toBe(false);
+      expect(await stub.hasLiveCallbackCapability('another-request', HASH)).toBe(false);
+      // The stored hash never leaves the object through the request read.
+      expect(JSON.stringify(await stub.getRequest(requestId))).not.toContain(HASH);
+    });
+
+    it('lets exactly one of two concurrent claims win and keeps its session and hash', async () => {
+      const { stub, requestId } = await capturedRequest('capability-race');
+      const results = await Promise.all([
+        stub.claimDispatch(requestId, claimOf('session-a', HASH)),
+        stub.claimDispatch(requestId, claimOf('session-b', OTHER_HASH)),
+      ]);
+      const winner = results[0]?.outcome === 'claimed' ? 0 : 1;
+      const [winningSession, winningHash, losingHash] =
+        winner === 0 ? ['session-a', HASH, OTHER_HASH] : ['session-b', OTHER_HASH, HASH];
+      expect(results[winner]).toEqual({ outcome: 'claimed' });
+      expect(results[1 - winner]).toEqual({
+        outcome: 'lost',
+        processStatus: 'inprogress',
+        cloudAgentSessionId: winningSession,
+      });
+      expect((await stub.getRequest(requestId))?.cloudAgentSessionId).toBe(winningSession);
+      expect(await stub.hasLiveCallbackCapability(requestId, winningHash)).toBe(true);
+      expect(await stub.hasLiveCallbackCapability(requestId, losingHash)).toBe(false);
+    });
+
+    it('reports a repeated claim of the same dispatch as claimed and changes nothing', async () => {
+      const { stub, requestId } = await capturedRequest('capability-replay');
+      const claim = claimOf('session-a', HASH);
+      expect(await stub.claimDispatch(requestId, claim)).toEqual({ outcome: 'claimed' });
+      expect(await stub.claimDispatch(requestId, claim)).toEqual({ outcome: 'claimed' });
+      expect(await stub.claimDispatch(requestId, claimOf('session-a', OTHER_HASH))).toMatchObject({
+        outcome: 'lost',
+      });
+      expect(await stub.hasLiveCallbackCapability(requestId, HASH)).toBe(true);
+      expect(await stub.hasLiveCallbackCapability(requestId, OTHER_HASH)).toBe(false);
+    });
+
+    it('refuses an expired capability', async () => {
+      const { stub, requestId } = await capturedRequest('capability-expired');
+      await stub.claimDispatch(requestId, claimOf('session-a', HASH, -1));
+      expect(await stub.hasLiveCallbackCapability(requestId, HASH)).toBe(false);
+    });
+
+    it('claims nothing for an unknown request', async () => {
+      const { stub } = await capturedRequest('capability-unknown');
+      expect(await stub.claimDispatch('missing-request', claimOf('session-a', HASH))).toEqual({
+        outcome: 'missing',
+      });
+    });
+
+    it('fails a request through failUnclaimedRequest only when captured or claimed by that dispatch', async () => {
+      const failure = {
+        process_status: 'failed',
+        completed_at: new Date().toISOString(),
+        error_message: 'prepare refused',
+      } as const;
+      const claimed = await capturedRequest('capability-fail-claimed');
+      await claimed.stub.claimDispatch(claimed.requestId, claimOf('session-a', HASH));
+      for (const dispatch of [
+        null,
+        { cloudAgentSessionId: 'session-b', capabilityHash: OTHER_HASH },
+        { cloudAgentSessionId: 'session-a', capabilityHash: OTHER_HASH },
+      ]) {
+        expect(
+          await claimed.stub.failUnclaimedRequest(claimed.requestId, failure, dispatch)
+        ).toEqual({ failed: false });
+      }
+      expect((await claimed.stub.getRequest(claimed.requestId))?.processStatus).toBe('inprogress');
+      expect(
+        await claimed.stub.failUnclaimedRequest(claimed.requestId, failure, {
+          cloudAgentSessionId: 'session-a',
+          capabilityHash: HASH,
+        })
+      ).toEqual({ failed: true });
+      expect((await claimed.stub.getRequest(claimed.requestId))?.processStatus).toBe('failed');
+
+      const captured = await capturedRequest('capability-fail-captured');
+      expect(await captured.stub.failUnclaimedRequest(captured.requestId, failure, null)).toEqual({
+        failed: true,
+      });
+      expect((await captured.stub.getRequest(captured.requestId))?.processStatus).toBe('failed');
+    });
+  });
+
   describe('invokeScheduled', () => {
     it.each([
       ['cloud_agent', { githubRepo: 'owner/repo', mode: 'code', model: 'openai/gpt-4.1' }],

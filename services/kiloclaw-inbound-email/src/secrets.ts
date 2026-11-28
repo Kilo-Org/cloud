@@ -50,6 +50,26 @@ export function secretsSource(
 const stsClients = new WeakMap<BundleBinding, Secrets>();
 
 /**
+ * The fixed event the first non-empty value the `sts` source serves in an isolate logs, once. The
+ * queue delivery is the only reader, so the line marks a delivery whose key came from the
+ * selected bundle. It never carries the value.
+ */
+export const STS_SOURCE_READ_EVENT = 'kiloclaw_inbound_email_secret_source_read';
+
+let stsReadLogged = false;
+
+function logStsReadOnce(value: string): void {
+  if (stsReadLogged || value === '') return;
+  stsReadLogged = true;
+  console.log(STS_SOURCE_READ_EVENT, { source: 'sts' });
+}
+
+/** Test-only: re-arm the once-per-isolate marker. */
+export function resetStsReadMarkerForTest(): void {
+  stsReadLogged = false;
+}
+
+/**
  * Reads one secret from the selected source and returns it as stored, empty included, so every
  * caller keeps its own empty-value handling. `ctx` belongs to the invocation doing the read (the
  * queue batch): a bundle revalidation it starts runs under that invocation's `waitUntil`.
@@ -69,7 +89,9 @@ export async function readKiloclawInboundEmailSecret(
       client = createWorkerSecrets(binding);
       stsClients.set(binding, client);
     }
-    return client.get(name, ctx);
+    const value = await client.get(name, ctx);
+    logStsReadOnce(value);
+    return value;
   }
   const bindingName = BINDINGS[name];
   const value = env[bindingName];

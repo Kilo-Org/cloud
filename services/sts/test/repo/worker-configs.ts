@@ -561,6 +561,45 @@ export function deployConfigEntries(root: string): DeployConfigEntry[] {
   return entries.sort((a, b) => a.path.localeCompare(b.path));
 }
 
+/** An entry the deploy job's `find` lists: a `wrangler.jsonc` file outside `test/fixtures`. */
+export function isDeployedWorkerConfig({ path, directory }: DeployConfigEntry): boolean {
+  return !directory && /(^|\/)wrangler\.jsonc$/.test(path) && !/(^|\/)test\/fixtures\//.test(path);
+}
+
+export function deployedWorkerConfigPaths(root: string): string[] {
+  return deployConfigEntries(root)
+    .filter(isDeployedWorkerConfig)
+    .map(entry => entry.path);
+}
+
+/** Deploy configs whose top level may leave Logpush off, by exact path, with date and item. */
+export const LOGPUSH_EXCEPTIONS: ReadonlyMap<string, string> = new Map([
+  [
+    'services/pages/wrangler.jsonc',
+    '2026-11-28, M309: Pages Kilo handoff code/state POST-body hold',
+  ],
+]);
+
+/**
+ * Wrangler inherits a top-level `logpush` into a named environment that leaves it out, so each raw
+ * block sets `true` itself. An exception waives only its top level.
+ */
+export function logpushProblems({ path, config }: WorkerConfig): string[] {
+  const blocks = Object.entries(config.env ?? {}).map(([env, block]) => ({
+    where: `env.${env}`,
+    logpush: block.logpush,
+  }));
+  if (!LOGPUSH_EXCEPTIONS.has(path)) {
+    blocks.unshift({ where: 'top level', logpush: config.logpush });
+  }
+  return blocks
+    .filter(({ logpush }) => logpush !== true)
+    .map(({ where, logpush }) => {
+      const value = logpush === undefined ? 'missing' : JSON.stringify(logpush);
+      return `${path} ${where} logpush: ${value}, must be true`;
+    });
+}
+
 /** Every path the index tracks: a symlink is one entry, whatever it points at. */
 export function trackedPaths(root: string): string[] {
   const listed = execFileSync('git', ['ls-files', '-z', '--cached'], {

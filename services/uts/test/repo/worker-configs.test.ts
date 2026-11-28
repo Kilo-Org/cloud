@@ -317,6 +317,7 @@ describe('the UTS configs themselves', () => {
    * passes with its client ids under `sts` and without them, the rollback state.
    */
   const CLIENT_IDS = {
+    SIGNIN_DISCORD_CLIENT_ID: 'discord-client',
     SIGNIN_GITHUB_CLIENT_ID: 'github-client',
     SIGNIN_GOOGLE_CLIENT_ID: 'google-client',
     SIGNIN_GITLAB_CLIENT_ID: 'gitlab-client',
@@ -435,16 +436,23 @@ describe('the UTS configs themselves', () => {
       expect.stringContaining(
         '(top level): binds STS as sts-staging/SecretsBroker/uts; expected sts/SecretsBroker/uts'
       ),
-      expect.stringContaining('(top level): sets SIGNIN_GITHUB_CLIENT_ID'),
+      expect.stringContaining('(top level): sets SIGNIN_DISCORD_CLIENT_ID'),
     ]);
   });
 
   describe('production sign-in client ids', () => {
     const NAMES =
-      'SIGNIN_GITHUB_CLIENT_ID, SIGNIN_GITLAB_CLIENT_ID, SIGNIN_GOOGLE_CLIENT_ID, SIGNIN_LINKEDIN_CLIENT_ID';
+      'SIGNIN_DISCORD_CLIENT_ID, SIGNIN_GITHUB_CLIENT_ID, SIGNIN_GITLAB_CLIENT_ID, SIGNIN_GOOGLE_CLIENT_ID, SIGNIN_LINKEDIN_CLIENT_ID';
 
-    it('leave Discord out of the real production block, whose registration has no secret there', () => {
-      expect(configAt(MINT_CONFIG).config.vars).not.toHaveProperty('SIGNIN_DISCORD_CLIENT_ID');
+    it('set the five provider client ids in the real production block, under the sts source', () => {
+      const vars = z.record(z.string(), z.unknown()).parse(configAt(MINT_CONFIG).config.vars);
+      expect(
+        Object.keys(vars)
+          .filter(name => name.endsWith('_CLIENT_ID'))
+          .sort()
+          .join(', ')
+      ).toBe(NAMES);
+      expect(vars.SECRETS_SOURCE).toBe('sts');
     });
 
     it('accept production client ids under the sts source, which holds their client secrets', () => {

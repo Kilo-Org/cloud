@@ -1605,7 +1605,7 @@ the environment's `uts` policy live in STS:
 
 1. **Parity.** Every name in the environment's `/workloads/uts` that is set as a Worker secret
    holds the Worker secret's value, compared by fingerprint, never printed; a name without a Worker
-   secret (in production, the four sign-in client secrets) is not compared. The environment's
+   secret (in production, the five sign-in client secrets) is not compared. The environment's
    read lines list no name under `empty` that is set as a Worker secret. `DEVICE_USER_CODE_KEY`
    and `SIGNIN_EMAIL_HASH_KEY` key hashes that the identity store holds (pending user codes, email
    codes and links), so a different value breaks those flows.
@@ -1631,15 +1631,15 @@ the environment's `uts` policy live in STS:
 | `WEBAUTHN_RP_ID` | var | The relying-party id: the app host whose passkeys users hold in production (`app.kilo.ai`); the issuer host in staging (`uts-staging.kiloapps.io`), which keeps its own passkeys |
 | `WEBAUTHN_ORIGINS` | var | The issuer origin; in production the app host must list it in `/.well-known/webauthn` (WebAuthn related origins, design 5.14) before its passkeys work here |
 | `DEVICE_USER_CODE_KEY` | runtime secret | 32 random bytes in base64url, the HMAC key of RFC 8628 user codes; unset or malformed, the device grant is not served and every other route works (a malformed value logs `uts.signin.misconfigured` with the name on each device page request). Generate it once, put it in the environment's `/workloads/uts` folder, and set the Worker secret to the same value with `wrangler secret put DEVICE_USER_CODE_KEY --env <env>` reading standard input |
-| `SIGNIN_GITHUB_CLIENT_ID`, `SIGNIN_GOOGLE_CLIENT_ID`, `SIGNIN_GITLAB_CLIENT_ID`, `SIGNIN_DISCORD_CLIENT_ID`, `SIGNIN_LINKEDIN_CLIENT_ID` | var | The OAuth client ids of the GitHub, Google, GitLab, Discord and LinkedIn sign-in registrations of the environment. Staging sets all five; production sets GitHub, Google, GitLab and LinkedIn, and only under `SECRETS_SOURCE` `sts`, which `test/repo` holds (Production sign-in providers); it sets no Discord client id until that registration and its secret exist |
-| `SIGNIN_GITHUB_CLIENT_SECRET`, `SIGNIN_GOOGLE_CLIENT_SECRET`, `SIGNIN_GITLAB_CLIENT_SECRET`, `SIGNIN_DISCORD_CLIENT_SECRET`, `SIGNIN_LINKEDIN_CLIENT_SECRET` | runtime secret | The client secrets of those registrations, set only where the matching client id is set, in the environment's `/workloads/uts` folder in the secrets manager, before the deploy that adds the client id. Staging also copies each to the Worker secret with `wrangler secret put <name> --env staging` reading standard input; production keeps its four only in the folder, so it reads them only under `sts` |
+| `SIGNIN_GITHUB_CLIENT_ID`, `SIGNIN_GOOGLE_CLIENT_ID`, `SIGNIN_GITLAB_CLIENT_ID`, `SIGNIN_DISCORD_CLIENT_ID`, `SIGNIN_LINKEDIN_CLIENT_ID` | var | The OAuth client ids of the GitHub, Google, GitLab, Discord and LinkedIn sign-in registrations of the environment. Both environments set all five; production only under `SECRETS_SOURCE` `sts`, which `test/repo` holds (Production sign-in providers) |
+| `SIGNIN_GITHUB_CLIENT_SECRET`, `SIGNIN_GOOGLE_CLIENT_SECRET`, `SIGNIN_GITLAB_CLIENT_SECRET`, `SIGNIN_DISCORD_CLIENT_SECRET`, `SIGNIN_LINKEDIN_CLIENT_SECRET` | runtime secret | The client secrets of those registrations, set only where the matching client id is set, in the environment's `/workloads/uts` folder in the secrets manager, before the deploy that adds the client id. Staging also copies each to the Worker secret with `wrangler secret put <name> --env staging` reading standard input; production keeps its five only in the folder, so it reads them only under `sts` |
 | `SECRETS_SOURCE` | var | `sts` or `worker` (`secrets-store` is read as `worker`; Deploys, "Runtime secrets"); both environments `sts`, and a rollback is this one var back to `worker`, in production only after its client ids are removed (Production sign-in providers) |
 | `STS` | service binding | `sts` (`sts-staging` in staging), entrypoint `SecretsBroker`, props `{ "caller": "uts" }` |
 
 ### Production sign-in providers (runbook)
 
-Production offers GitHub, Google, GitLab and LinkedIn sign-in through the four client id vars in
-the top level of `wrangler.jsonc`. Their client secrets exist only in production's
+Production offers GitHub, Google, GitLab, Discord and LinkedIn sign-in through the five client id
+vars in the top level of `wrangler.jsonc`. Their client secrets exist only in production's
 `/workloads/uts` folder, never as Worker secrets, so the providers work only under
 `SECRETS_SOURCE` `sts`. `test/repo` refuses a production block that sets any
 `SIGNIN_<PROVIDER>_CLIENT_ID` under another source, which keeps a future re-add of a client id
@@ -1648,12 +1648,12 @@ In this order:
 
 1. **Prerequisites merged and deployed:** the `uts` STS policy (`services/sts/policy/uts.yaml`,
    which grants `SIGNIN_GITHUB_CLIENT_SECRET`, `SIGNIN_GOOGLE_CLIENT_SECRET`,
-   `SIGNIN_GITLAB_CLIENT_SECRET` and `SIGNIN_LINKEDIN_CLIENT_SECRET` in production) and the
-   `SECRETS_SOURCE` reader (`src/secrets.ts`).
+   `SIGNIN_GITLAB_CLIENT_SECRET`, `SIGNIN_DISCORD_CLIENT_SECRET` and `SIGNIN_LINKEDIN_CLIENT_SECRET`
+   in production) and the `SECRETS_SOURCE` reader (`src/secrets.ts`).
 2. **Production flipped to `sts`** in its own change, with the parity check, deploy and one-hour
    watch of "Runtime secrets" above. Parity compares only the names that have a Worker secret, so
-   the four sign-in client secrets are not part of it. The watch required production's
-   `uts.secrets.read` lines with `source` `sts` to name none of the four client secrets under
+   the five sign-in client secrets are not part of it. The watch required production's
+   `uts.secrets.read` lines with `source` `sts` to name none of the five client secrets under
    `absent` or `empty`, so the bundle held a value for each before any client id needed it.
 3. **The client id change merged** after the flip was on the base branch, so its `test/repo` check
    passed in CI; the deploy workflow deploys it on merge.
@@ -1661,7 +1661,7 @@ In this order:
 
    ```sh
    UTS_PROOF_ISSUER=https://uts.kiloapps.io \
-   UTS_PROOF_PROVIDERS=github=<client id>,google=<client id>,gitlab=<client id>,linkedin=<client id> \
+   UTS_PROOF_PROVIDERS=github=<client id>,google=<client id>,gitlab=<client id>,discord=1576007028156006440,linkedin=<client id> \
    pnpm exec tsx scripts/provider-signin-proof.ts
    ```
 
@@ -1679,8 +1679,8 @@ In this order:
    and how many may have got a separate account (new LinkedIn accounts, which also include
    first-time users).
 
-**Rollback**, in this order: remove the four `SIGNIN_<PROVIDER>_CLIENT_ID` vars from the top level
-of `wrangler.jsonc` and let that deploy, so production offers none of the four providers (the proof
+**Rollback**, in this order: remove the five `SIGNIN_<PROVIDER>_CLIENT_ID` vars from the top level
+of `wrangler.jsonc` and let that deploy, so production offers none of the five providers (the proof
 with `UTS_PROOF_PROVIDERS` empty passes: the page offers no provider and every provider's start
 answers 404, not the 503 of a client id still set without its secret; reverting the change instead
 would also delete the proof script, the `test/repo` rule and this runbook); then, only if the source

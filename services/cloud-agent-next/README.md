@@ -72,15 +72,13 @@ project root answers reads only.
 The scoped session proxy and the child history export call Session Ingest over
 the `SESSION_INGEST` binding (`src/session-ingest-caller-auth.ts`). Unset, empty
 or `legacy` sends the internal API secret in `X-Internal-Secret`, as before.
-`binding` sends no credential: the binding declares `props.caller` (`cloud-agent-next`
-at the top level, `cloud-agent-next-dev` in `env.dev`) and the secret is never
-read. Any other value fails every call. Production leaves it unset.
+`binding` sends no credential header and never reads the secret. The binding declares the
+logical caller `cloud-agent-next` in both environments. Any other switch value fails closed.
+Production leaves the switch unset.
 
-Set `binding` only once Session Ingest's `SessionIngestRPC` entrypoint authorizes
-the caller (design §6.4). That receiver must accept only the exact deployed caller
-name of its own environment (`cloud-agent-next` in production) and refuse every
-other name, including the development caller; that change is p4's. Rollback is
-`legacy`.
+Set `binding` only after Session Ingest's HTTP receiver accepts binding callers. Its separate
+RPC setting does not change how HTTP is authenticated. Rollback is `legacy`, with the receiver
+in `legacy-and-binding` if it has already stopped accepting the internal secret.
 
 ## API Documentation
 

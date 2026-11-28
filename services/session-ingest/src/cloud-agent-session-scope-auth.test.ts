@@ -88,17 +88,20 @@ describe('Cloud Agent session scope internal authentication', () => {
     expect(response.status).toBe(204);
   });
 
-  it.each(['legacy-and-binding', 'binding-only'])('admits the binding and JWT in %s', async mode => {
-    const get = vi.fn();
-    const response = await app.request(
-      '/internal/cloud-agent/v1/session',
-      { method: 'POST', headers: { Authorization: 'Bearer valid-user-token' } },
-      { SESSION_INGEST_CALLER_ACCEPT: mode, INTERNAL_API_SECRET_PROD: { get } } as never,
-      { props: { caller: 'cloud-agent-next' } } as never
-    );
-    expect(response.status).toBe(204);
-    expect(get).not.toHaveBeenCalled();
-  });
+  it.each(['legacy-and-binding', 'binding-only'])(
+    'admits the binding and JWT in %s',
+    async mode => {
+      const get = vi.fn();
+      const response = await app.request(
+        '/internal/cloud-agent/v1/session',
+        { method: 'POST', headers: { Authorization: 'Bearer valid-user-token' } },
+        { SESSION_INGEST_CALLER_ACCEPT: mode, INTERNAL_API_SECRET_PROD: { get } } as never,
+        { props: { caller: 'cloud-agent-next' } } as never
+      );
+      expect(response.status).toBe(204);
+      expect(get).not.toHaveBeenCalled();
+    }
+  );
 
   it('still refuses the right binding without a user JWT', async () => {
     const response = await app.request(

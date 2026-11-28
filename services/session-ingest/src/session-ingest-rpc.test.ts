@@ -81,6 +81,7 @@ import {
   validateCloudAgentWorkspacesCursor,
   validateKiloSdkMessagesCursor,
   type CanGenerateTitleForCloudAgentParams,
+  type SessionIngestRpcMethods,
   type SetGeneratedTitleForCloudAgentParams,
 } from '@kilocode/session-ingest-contracts';
 import { desc, gte, isNotNull, lt, or, sql, SQL } from 'drizzle-orm';
@@ -106,31 +107,31 @@ describe('publishCloudAgentSessionStatus', () => {
   it.each([undefined, 'open', 'binding-only'])(
     'forwards the validated status projection with the runtime-owner fence under %j',
     async mode => {
-    const runtimeCtx =
-      mode === 'binding-only' ? { ...ctx, props: { caller: 'cloud-agent-next' } } : ctx;
-    const runtimeEnv = { ...env, SESSION_INGEST_RPC_CALLER_ACCEPT: mode };
-    const rpc = new SessionIngestRPC(runtimeCtx, runtimeEnv as never);
-    const rename = { title: 'Renamed by the agent', transitionId: input.transitionId };
-    const liveSummary = {
-      step: { verb: 'editing', target: 'index.ts' },
-      plan: null,
-      changes: null,
-      failure: null,
-    } as const;
-    await rpc.publishCloudAgentSessionStatus({ ...input, rename, liveSummary });
-    expect(applyMetadataChanges).toHaveBeenCalledWith(
-      runtimeEnv,
-      input.kiloUserId,
-      input.sessionId,
-      new Map([
-        ['status', 'busy'],
-        ['statusOccurredAt', input.occurredAt],
-        ['statusTransitionId', input.transitionId],
-      ]),
-      runtimeCtx,
-      input.cloudAgentSessionId,
-      { rename, liveSummary }
-    );
+      const runtimeCtx =
+        mode === 'binding-only' ? { ...ctx, props: { caller: 'cloud-agent-next' } } : ctx;
+      const runtimeEnv = { ...env, SESSION_INGEST_RPC_CALLER_ACCEPT: mode };
+      const rpc = new SessionIngestRPC(runtimeCtx, runtimeEnv as never);
+      const rename = { title: 'Renamed by the agent', transitionId: input.transitionId };
+      const liveSummary = {
+        step: { verb: 'editing', target: 'index.ts' },
+        plan: null,
+        changes: null,
+        failure: null,
+      } as const;
+      await rpc.publishCloudAgentSessionStatus({ ...input, rename, liveSummary });
+      expect(applyMetadataChanges).toHaveBeenCalledWith(
+        runtimeEnv,
+        input.kiloUserId,
+        input.sessionId,
+        new Map([
+          ['status', 'busy'],
+          ['statusOccurredAt', input.occurredAt],
+          ['statusTransitionId', input.transitionId],
+        ]),
+        runtimeCtx,
+        input.cloudAgentSessionId,
+        { rename, liveSummary }
+      );
     }
   );
 
@@ -159,8 +160,7 @@ describe('publishCloudAgentSessionStatus', () => {
 
 describe('SessionIngestRPC caller authorization', () => {
   const methods = Object.getOwnPropertyNames(SessionIngestRPC.prototype).filter(
-    (name): name is Exclude<keyof SessionIngestRPC, 'fetch'> =>
-      name !== 'constructor' && name !== 'fetch'
+    (name): name is keyof SessionIngestRpcMethods => name !== 'constructor' && name !== 'fetch'
   );
 
   it.each([undefined, {}, { caller: 'web' }, { caller: 'cloud-agent-next', extra: true }])(

@@ -547,12 +547,13 @@ export async function advancePasskeyCounter(
  *
  * `onCredentialOwner` learns the account of a stored credential as soon as the
  * assertion names one, so a refusal after that point can be attributed to it.
+ * Only the successful result identifies a verified owner.
  */
 export async function verifyAuthentication(
   challengeId: string,
   response: AuthenticationResponseJSON,
   onCredentialOwner?: (kiloUserId: string) => void
-): Promise<{ ticket: string }> {
+): Promise<{ ticket: string; verifiedUserId: string }> {
   // The route hands the assertion over straight from an untrusted body, and the
   // credential id below is used as a query parameter before the WebAuthn
   // library ever validates the response. A non-string id is not a credential
@@ -618,7 +619,7 @@ export async function verifyAuthentication(
     }
     return createSignInTicket(credential.kilo_user_id, tx);
   });
-  return { ticket };
+  return { ticket, verifiedUserId: credential.kilo_user_id };
 }
 
 /**

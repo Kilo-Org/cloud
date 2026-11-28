@@ -4,13 +4,45 @@ import React, { act, createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { Root } from 'react-dom/client';
 import { BrowserSessionModeContext } from '@/lib/auth/browser-sign-out';
+import SignInPage from '@/app/users/sign_in/page';
 import { AuthErrorNotification } from './AuthErrorNotification';
 
 const mockSignOut = jest.fn();
 const mockToastError = jest.fn();
+const mockSignIn = jest.fn();
+const mockBrowserSessions = jest.fn((): 'development' | null => 'development');
+
+jest.mock('@kilocode/web-shared/lib/user/server', () => ({
+  getUserFromAuth: async () => ({ user: null }),
+}));
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session-config', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session-config'),
+  utsBrowserSessionEnvironment: () => mockBrowserSessions(),
+}));
+jest.mock('@/components/auth/AuthPageLayout', () => ({
+  AuthPageLayout: ({ children }: { children: React.ReactNode }) => children,
+}));
+jest.mock('@/components/AnimatedLogoMark', () => ({ AnimatedLogoMark: () => null }));
+jest.mock('@/lib/auth/claude/use-claude-sign-in-configured', () => ({
+  useClaudeSignInConfigured: () => false,
+}));
+jest.mock('@/components/auth/sign-in/AuthProviderButtons.module.css', () => ({
+  anacondaButton: 'anacondaButton',
+}));
+jest.mock('react-turnstile', () => () => null);
+
+const mockHint = { lastAuthMethod: 'google', lastLogin: '2026-01-01T00:00:00.000Z' };
+jest.mock('@/hooks/useSignInHint', () => ({
+  useSignInHint: () => ({ hint: mockHint, isLoaded: true, clearHint: jest.fn(), saveHint: jest.fn() }),
+}));
+jest.mock('@simplewebauthn/browser', () => ({
+  browserSupportsWebAuthn: () => true,
+  startAuthentication: async () => ({ id: 'fixture-passkey' }),
+}));
 
 jest.mock('next-auth/react', () => ({
   signOut: (...args: unknown[]) => mockSignOut(...args),
+  signIn: (...args: unknown[]) => mockSignIn(...args),
 }));
 jest.mock('sonner', () => ({
   toast: { error: (...args: unknown[]) => mockToastError(...args) },
@@ -76,27 +108,101 @@ describe('AuthErrorNotification', () => {
     expect(html).not.toContain('>Sign in again</button>');
   });
 
-  test('tells a browser held by another account to sign out first, with the sign-out control', () => {
-    const html = renderToStaticMarkup(
-      createElement(AuthErrorNotification, { error: 'SIGN-OUT-REQUIRED' })
-    );
+  test.each([
+    ['SIGN-OUT-REQUIRED', 'Error'],
+    ['different_browser_account', 'Error'],
+    ['LINKING-FAILED', 'Account Linking Failed'],
+  ])('does not turn the raw %s error into a sign-out action', (error, expectedTitle) => {
+    const html = renderToStaticMarkup(createElement(AuthErrorNotification, { error }));
 
-    expect(html).toContain('Signed In to Another Account');
-    expect(html).toContain('sign out first, then sign in again.');
-    expect(html).toContain('>Sign out</button>');
-  });
-
-  test('names the sign-out without an action inside the app shell', () => {
-    const html = renderToStaticMarkup(
-      createElement(AuthErrorNotification, { error: 'SIGN-OUT-REQUIRED', shell: true })
-    );
-
-    expect(html).toContain('sign out first, then sign in again.');
+    expect(html).toContain(expectedTitle);
+    expect(html).not.toContain('Signed In to Another Account');
     expect(html).not.toContain('>Sign out</button>');
   });
 });
 
-test('signs the browser out only when the visitor clicks Sign out, keeping a retry', async () => {
+test.each([
+  {
+    name: 'typed conflict in the current ceremony',
+    query: { error: 'SIGN-OUT-REQUIRED' },
+    status: 409,
+    reply: { error: 'different_browser_account' },
+    outcome: 'Signed In to Another Account',
+    enabled: true,
+    optIn: true,
+  },
+  {
+    name: 'typed already-current outcome',
+    query: { error: 'browser_session_current' },
+    status: 200,
+    reply: { outcome: 'browser_session_current' },
+    outcome: 'This browser is already signed in to this Kilo account.',
+    enabled: true,
+    optIn: true,
+  },
+  {
+    name: 'unrecognized refusal',
+    query: { error: 'different_browser_account' },
+    status: 409,
+    reply: { error: 'SIGN-OUT-REQUIRED' },
+    outcome: 'That sign-in attempt expired.',
+    enabled: true,
+    optIn: true,
+  },
+  {
+    name: 'unverified assertion',
+    query: {},
+    status: 401,
+    reply: { error: 'VERIFICATION_FAILED' },
+    outcome: 'That passkey could not sign you in.',
+    enabled: true,
+    optIn: true,
+  },
+  {
+    name: 'subjectless refusal',
+    query: {},
+    status: 403,
+    reply: { error: 'browser_session_refused' },
+    outcome: 'Passkey sign-in could not finish.',
+    enabled: true,
+    optIn: true,
+  },
+  {
+    name: 'unavailable session check',
+    query: {},
+    status: 503,
+    reply: { error: 'browser_session_unavailable' },
+    outcome: 'We could not check your current sign-in.',
+    enabled: true,
+    optIn: true,
+  },
+  {
+    name: 'linking continuation',
+    query: { callbackPath: '/api/auth/pending-link/complete', error: 'LINKING-FAILED' },
+    status: 409,
+    reply: { error: 'different_browser_account' },
+    outcome: 'That sign-in attempt expired.',
+    enabled: true,
+    optIn: false,
+  },
+  {
+    name: 'flag off',
+    query: { error: 'SIGN-OUT-REQUIRED' },
+    status: 409,
+    reply: { error: 'different_browser_account' },
+    outcome: 'That sign-in attempt expired.',
+    enabled: false,
+    optIn: false,
+  },
+] satisfies Array<{
+  name: string;
+  query: Record<string, string>;
+  status: number;
+  reply: { error: string } | { outcome: string };
+  outcome: string;
+  enabled: boolean;
+  optIn: boolean;
+}>)('normal sign-in form: $name', async ({ query, status, reply, outcome, enabled, optIn }) => {
   const requireFromHere = createRequire(__filename);
   const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
   const { parseHTML } = requireFromNext('linkedom') as {
@@ -122,12 +228,12 @@ test('signs the browser out only when the visitor clicks Sign out, keeping a ret
   let root: Root | undefined;
   let restoreFetch: (() => void) | undefined;
 
-  const signOutControl = () => {
-    const button = [...container.querySelectorAll('button')].find(
-      item => item.textContent?.trim() === 'Sign out'
-    );
-    if (!button) throw new Error('Sign out is not shown');
-    return button;
+  const button = (label: string) =>
+    [...container.querySelectorAll('button')].find(item => item.textContent?.trim() === label);
+  const click = (label: string) => {
+    const control = button(label);
+    if (!control) throw new Error(`Expected button: ${label}`);
+    control.click();
   };
 
   try {
@@ -135,11 +241,15 @@ test('signs the browser out only when the visitor clicks Sign out, keeping a ret
     Object.assign(globalThis, globals);
     Object.defineProperty(window, 'location', { configurable: true, value: { assign } });
     mockSignOut.mockClear();
+    mockSignIn.mockClear();
+    mockBrowserSessions.mockReturnValue(enabled ? 'development' : null);
     mockToastError.mockClear();
     const fetchSpy = jest.spyOn(globalThis, 'fetch');
     restoreFetch = () => fetchSpy.mockRestore();
     fetchSpy
       .mockRejectedValue(new Error('Unexpected fetch'))
+      .mockResolvedValueOnce(Response.json({ challengeId: 'challenge', options: {} }))
+      .mockResolvedValueOnce(Response.json(reply, { status }))
       .mockResolvedValueOnce(new Response(null, { status: 503, headers: { 'Retry-After': '7' } }))
       .mockResolvedValueOnce(new Response(null, { status: 200 }));
 
@@ -147,25 +257,55 @@ test('signs the browser out only when the visitor clicks Sign out, keeping a ret
     const { createRoot } = await import('react-dom/client');
     const mountedRoot = createRoot(container);
     root = mountedRoot;
+    const page = await SignInPage({ searchParams: Promise.resolve(query) });
     await act(async () => {
       mountedRoot.render(
         createElement(
           BrowserSessionModeContext.Provider,
-          { value: 'uts' },
-          createElement(AuthErrorNotification, { error: 'SIGN-OUT-REQUIRED' })
+          { value: enabled ? 'uts' : 'nextauth' },
+          page
         )
       );
     });
 
-    // The notice explains itself and ends nothing on its own.
-    expect(container.textContent).toContain('Signed In to Another Account');
-    expect(container.textContent).toContain(
-      'This browser is still signed in to another Kilo account'
-    );
+    expect(container.textContent).not.toContain('Signed In to Another Account');
+    expect(button('Sign out')).toBeUndefined();
+    expect(container.querySelector('a[href="/users/after-sign-in"]')).toBeNull();
     expect(fetchSpy).not.toHaveBeenCalled();
 
+    await act(async () => click('← Back to sign in options'));
+    await act(async () => click('Sign in with a passkey'));
+
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(fetchSpy).toHaveBeenNthCalledWith(
+      2,
+      '/api/auth/passkey/authenticate',
+      expect.objectContaining({
+        headers: optIn
+          ? { 'Content-Type': 'application/json', 'x-kilo-web-passkey-sign-in': '1' }
+          : { 'Content-Type': 'application/json' },
+      })
+    );
+    expect(mockSignIn).not.toHaveBeenCalled();
+    expect(mockSignOut).not.toHaveBeenCalled();
+    expect(assign).not.toHaveBeenCalled();
+    expect(container.textContent).toContain(outcome);
+    const continueLink = container.querySelector('a[href="/users/after-sign-in"]');
+    if ('outcome' in reply) {
+      expect(continueLink?.textContent?.trim()).toBe('Continue');
+      expect(container.textContent).not.toContain('Signed In to Another Account');
+    } else {
+      expect(continueLink).toBeNull();
+    }
+    if (outcome !== 'Signed In to Another Account') {
+      expect(button('Sign out')).toBeUndefined();
+      return;
+    }
+
+    fetchSpy.mockClear();
+
     // An end UTS has not confirmed keeps the browser here, with the control to try again.
-    await act(async () => signOutControl().click());
+    await act(async () => click('Sign out'));
     expect(fetchSpy.mock.calls).toEqual([end]);
     expect(assign).not.toHaveBeenCalled();
     expect(mockToastError).toHaveBeenCalledWith(
@@ -173,7 +313,7 @@ test('signs the browser out only when the visitor clicks Sign out, keeping a ret
       expect.objectContaining({ action: expect.objectContaining({ label: 'Try again' }) })
     );
 
-    await act(async () => signOutControl().click());
+    await act(async () => click('Sign out'));
     expect(fetchSpy.mock.calls).toEqual([end, end]);
     expect(assign).toHaveBeenCalledTimes(1);
     expect(assign).toHaveBeenCalledWith('/users/sign_in');

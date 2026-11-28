@@ -122,7 +122,7 @@ describe('getAuthPageProps SSO account mismatch', () => {
   });
 });
 
-describe('getAuthPageProps after a sign-in that must sign out first', () => {
+describe('getAuthPageProps ignores the retired query-driven notice', () => {
   beforeEach(() => {
     jest.clearAllMocks();
   });
@@ -134,13 +134,12 @@ describe('getAuthPageProps after a sign-in that must sign out first', () => {
     } as unknown as AuthResponse);
   }
 
-  it('keeps a browser a UTS session holds on the page with the notice', async () => {
+  it('does not bypass a UTS session redirect for the retired error query', async () => {
     heldByUts('b@example.com');
 
-    const result = await getAuthPageProps(Promise.resolve({ error: 'SIGN-OUT-REQUIRED' }));
+    await getAuthPageProps(Promise.resolve({ error: 'SIGN-OUT-REQUIRED' }));
 
-    expect(mockedRedirect).not.toHaveBeenCalled();
-    expect(result).toEqual({ params: { error: 'SIGN-OUT-REQUIRED' }, error: 'SIGN-OUT-REQUIRED' });
+    expect(mockedRedirect).toHaveBeenCalledWith('/users/after-sign-in?error=SIGN-OUT-REQUIRED');
   });
 
   it('still redirects a browser a UTS session holds for any other visit', async () => {

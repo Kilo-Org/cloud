@@ -21,6 +21,7 @@ import {
   browserSessionCookieNames,
   browserSessionPepperBinding,
   cookieValues,
+  isBrowserSessionBindingCurrent,
   utsBrowserSessionEnvironment,
   type BrowserSessionCookieNames,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
@@ -615,6 +616,28 @@ export async function readBrowserSession(
     reason: failureCode(read),
     retryAfterSeconds: read.kind === 'retryable' ? read.retryAfterSeconds : null,
   };
+}
+
+/** The current admitted subject, without touching the idle clock or retiring any cookie. */
+export async function readBoundBrowserSubject(
+  setup: BrowserSessionSetup,
+  cookieHeader: string | null
+): Promise<
+  | { status: 'admitted'; userId: string }
+  | { status: 'refused' }
+  | Extract<BrowserSessionRead, { status: 'unavailable' }>
+> {
+  const read = await readBrowserSession(setup, cookieHeader);
+  if (read.status === 'unavailable') return read;
+  if (read.status !== 'active') return { status: 'refused' };
+  const admission = await admitSubject(read.session);
+  if (
+    admission.decision !== 'admit' ||
+    !isBrowserSessionBindingCurrent(read.binding, admission.pepper)
+  ) {
+    return { status: 'refused' };
+  }
+  return { status: 'admitted', userId: admission.userId };
 }
 
 /**

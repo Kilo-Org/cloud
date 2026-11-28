@@ -94,17 +94,15 @@ describe('SignInPage titles', () => {
     );
   });
 
-  it('renders the sign-out notice for a browser a UTS session holds, without a redirect', async () => {
+  it('cannot render a notice from the error query when the browser has a UTS session', async () => {
     mockGetUserFromAuth.mockResolvedValue({
       user: { google_user_email: 'b@example.com' },
       browserSessionFamily: 'uts',
     });
-    const html = renderToStaticMarkup(
-      await SignInPage({ searchParams: Promise.resolve({ error: 'SIGN-OUT-REQUIRED' }) })
-    );
-
-    expect(html).toContain('data-error="SIGN-OUT-REQUIRED"');
-    expect(mockRedirect).not.toHaveBeenCalled();
+    await expect(
+      SignInPage({ searchParams: Promise.resolve({ error: 'SIGN-OUT-REQUIRED' }) })
+    ).rejects.toThrow('Unexpected redirect');
+    expect(mockRedirect).toHaveBeenCalledWith('/users/after-sign-in?error=SIGN-OUT-REQUIRED');
   });
 });
 

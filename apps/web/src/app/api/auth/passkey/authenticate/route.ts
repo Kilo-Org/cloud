@@ -17,6 +17,17 @@ import {
   type AuthAuditAttempt,
 } from '@/lib/auth/auth-audit';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import {
+  browserSessionCookieNames,
+  cookieValues,
+  utsBrowserSessionEnvironment,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
+  PASSKEY_BROWSER_SESSION_CURRENT,
+  PASSKEY_BROWSER_SESSION_STATUS,
+  PASSKEY_WEB_SIGN_IN_HEADER,
+  type PasskeyBrowserSessionError,
+} from '@/lib/auth/passkey-browser-session';
 
 /**
  * Vercel Firewall rate-limit rules applied by this route.
@@ -36,6 +47,8 @@ const VERIFY_RATE_LIMIT_ID = 'passkey-authentication-verify';
  * `{ action: 'verify', challengeId, response }` verifies the assertion against
  * that stored challenge and returns a one-time `{ ticket }` the sign-in
  * provider exchanges for a session. The route is unauthenticated by design.
+ * The enabled normal Web form can opt into an already-current result or a
+ * refusal instead of receiving a ticket while a UTS cookie holds the browser.
  *
  * Error contract: 400 invalid request, 401 `{ error }` with a stable
  * `PasskeyVerificationError` code on refusal, 429 when the client exceeds the
@@ -68,6 +81,56 @@ export async function POST(request: NextRequest) {
   );
 }
 
+async function verifyBrowserSession(
+  request: NextRequest,
+  verifiedUserId: string
+): Promise<Response | null> {
+  const environment = utsBrowserSessionEnvironment();
+  if (environment === null) return null;
+  const cookieHeader = request.headers.get('cookie');
+  if (cookieValues(cookieHeader, browserSessionCookieNames(environment).session).length === 0) {
+    return null;
+  }
+
+  // Keep the UTS client and signing-key reader out of flag-off and native submissions.
+  const bff = await import('@kilocode/web-shared/lib/uts-bff/browser-session');
+  const refuse = (error: PasskeyBrowserSessionError, retryAfterSeconds?: number | null) =>
+    bff.browserSessionResponse({
+      status: PASSKEY_BROWSER_SESSION_STATUS[error],
+      json: { error },
+      retryAfterSeconds,
+    });
+
+  try {
+    const setup = bff.browserSessionSetup();
+    if (setup === null) return refuse('browser_session_unavailable');
+    const fetchSite = request.headers.get('sec-fetch-site');
+    if (
+      (fetchSite !== null && fetchSite !== 'same-origin') ||
+      !bff.isAppOriginSubmission(setup, request)
+    ) {
+      return NextResponse.json({ error: 'INVALID_REQUEST' }, { status: 403 });
+    }
+    const current = await bff.readBoundBrowserSubject(setup, cookieHeader);
+    if (current.status === 'unavailable') {
+      return refuse('browser_session_unavailable', current.retryAfterSeconds);
+    }
+    if (current.status === 'refused') return refuse('browser_session_refused');
+    if (current.userId === verifiedUserId) {
+      return bff.browserSessionResponse({
+        status: 200,
+        json: { outcome: PASSKEY_BROWSER_SESSION_CURRENT },
+      });
+    }
+    // The passkey attests its owner, not that the owner still has an account.
+    if (!(await findUserById(verifiedUserId))) return refuse('browser_session_refused');
+    return refuse('different_browser_account');
+  } catch (error) {
+    captureException(error, { tags: { operation: 'passkey_browser_session_check' } });
+    return refuse('browser_session_unavailable');
+  }
+}
+
 async function authenticate(request: NextRequest, attempt: AuthAuditAttempt): Promise<Response> {
   const body = await request.json().catch(() => undefined);
   const parsed = requestSchema.safeParse(body);
@@ -98,13 +161,18 @@ async function authenticate(request: NextRequest, attempt: AuthAuditAttempt): Pr
     const refusal = firewallRateLimitRefusal(limit);
     if (refusal) return refusal;
 
-    const { ticket } = await verifyAuthentication(
+    const { ticket, verifiedUserId } = await verifyAuthentication(
       parsed.data.challengeId,
       parsed.data.response,
       kiloUserId => {
         attempt.userId = kiloUserId;
       }
     );
+    // An opt-in to the normal Web sign-in response, not proof of origin or subject.
+    if (request.headers.get(PASSKEY_WEB_SIGN_IN_HEADER) === '1') {
+      const refusal = await verifyBrowserSession(request, verifiedUserId);
+      if (refusal !== null) return refusal;
+    }
     return NextResponse.json({ ticket });
   } catch (error) {
     if (error instanceof PasskeyVerificationError) {

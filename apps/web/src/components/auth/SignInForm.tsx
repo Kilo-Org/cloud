@@ -35,6 +35,7 @@ type SignInFormProps = {
   emailOnly?: boolean; // If true, only show email input (for SSO page)
   ssoMode?: boolean; // If true, triggers SSO-specific messaging and email input view
   accountMismatch?: SsoAccountMismatch; // SSO request for a different account than the session
+  checkPasskeyBrowserSession?: boolean;
   storybookInitialState?: SignInFormInitialState;
   /**
    * True inside the app shell, which may not link to any page outside it: the
@@ -53,6 +54,7 @@ export function SignInForm({
   emailOnly = false,
   ssoMode = false,
   accountMismatch,
+  checkPasskeyBrowserSession,
   storybookInitialState,
   shell = false,
 }: SignInFormProps) {
@@ -241,7 +243,10 @@ export function SignInForm({
                 return (
                   <div className="mx-auto max-w-md space-y-4">
                     {/* A passkey sits beside the remembered provider, never replacing it */}
-                    <PasskeySignInButton callbackUrl={passkeyCallbackUrl} />
+                    <PasskeySignInButton
+                      callbackUrl={passkeyCallbackUrl}
+                      checkBrowserSession={checkPasskeyBrowserSession}
+                    />
 
                     {/* Preferred provider button only */}
                     <AuthProviderButtons

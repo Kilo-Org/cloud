@@ -154,6 +154,29 @@ describe('a provider start', () => {
     ).toEqual([]);
   });
 
+  it('checks the binder cookie a browser keeps: the last one of its name', async () => {
+    const problem =
+      'sets no unexpired Secure, HttpOnly, SameSite=None, Path=/, host-only binder cookie named for the state';
+    const expired = BINDER.replace('Max-Age=600', 'Max-Age=0');
+    const unrelated = `other=${BINDER_VALUE}; Path=/; Max-Age=0`;
+    const cases: [setCookies: string[], problems: string[]][] = [
+      [[BINDER, expired], [problem]],
+      [[BINDER, ` ${expired}`], [problem]],
+      [[expired, BINDER], []],
+      [[BINDER, unrelated], []],
+    ];
+    for (const [setCookies, problems] of cases) {
+      expect(
+        await startProblems(
+          ISSUER,
+          'github',
+          'github-client',
+          answer(githubLocation(), { setCookies })
+        )
+      ).toEqual(problems);
+    }
+  });
+
   it('accepts a binder value exactly when the callback reads a binder from the Cookie a browser sends back', async () => {
     const name = binderName('state-value');
     const callbackReads = (value: string) => {
@@ -185,6 +208,15 @@ describe('a provider start', () => {
     for (const [value, binder] of cases) {
       expect(callbackReads(value)).toBe(binder);
       expect(await proofAccepts(value)).toBe(binder !== null);
+    }
+    // Browsers refuse a value that still holds a control character after the trim of spaces and
+    // tabs, such as a tab that a no-break space keeps from the trim, or a tab inside the value.
+    const refused = [
+      `${BINDER_VALUE}\t\u00A0`,
+      `${BINDER_VALUE.slice(0, 20)}\t${BINDER_VALUE.slice(20)}`,
+    ];
+    for (const value of refused) {
+      expect(await proofAccepts(value)).toBe(false);
     }
   });
 

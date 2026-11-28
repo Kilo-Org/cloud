@@ -74,25 +74,47 @@ const S256_CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
 /** Strips the cookie whitespace browsers strip: ASCII space and horizontal tab, no other spaces. */
 const trimCookieSpace = (text: string) => text.replace(/^[ \t]+|[ \t]+$/g, '');
 
+/** Whether `text` holds a control character (U+0000 to U+001F or U+007F); browsers refuse such a cookie. */
+const hasControlCharacter = (text: string) =>
+  Array.from(text).some(character => {
+    const code = character.codePointAt(0) ?? 0;
+    return code <= 0x1f || code === 0x7f;
+  });
+
+/**
+ * The name-value pair of a `Set-Cookie` header as browsers read it: the name before the first `=`
+ * and the value after it, each trimmed of spaces and tabs. A pair without `=` has no name (`null`):
+ * browsers store it as a value with an empty name.
+ */
+function cookiePair(cookie: string): { name: string | null; value: string } {
+  const [pair = ''] = cookie.split(';', 1);
+  const separator = pair.indexOf('=');
+  return separator === -1
+    ? { name: null, value: trimCookieSpace(pair) }
+    : {
+        name: trimCookieSpace(pair.slice(0, separator)),
+        value: trimCookieSpace(pair.slice(separator + 1)),
+      };
+}
+
 /**
  * The flow's binder cookie (`src/signin/flows.ts`): the cookie the callback reads as its binder,
  * never readable by script, sent in clear or sent to another host, sent with Apple's cross-site
  * `form_post` callback (`SameSite=None`) and not already expired. The pair is read as browsers
- * read it: the name before the first `=` and the value after it, each trimmed of spaces and tabs
- * (a pair without `=` is a value with an empty name). The `Cookie` header a browser sends back,
- * `name=value`, goes through the callback's own reader (`cookieHeaderBinder`), which must return a
- * binder. The attributes are read as browsers read them: names trimmed the same way and compared
- * without case, values trimmed the same way, and `Max-Age` as a decimal number that may carry
- * leading zeros. Browsers refuse a `__Host-` cookie without `Path=/` or with a `Domain`; every
- * `Path` must be `/`, because a browser keeps the last one.
+ * read it (`cookiePair`), and browsers refuse it when its trimmed name or value still holds a
+ * control character, such as a tab that a no-break space keeps from the trim. The `Cookie` header
+ * a browser sends back, `name=value` (the value alone for a pair without a name), goes through the
+ * callback's own reader (`cookieHeaderBinder`), which must return a binder. The attributes are
+ * read as browsers read them: names trimmed the same way and compared without case, values
+ * trimmed the same way, and `Max-Age` as a decimal number that may carry leading zeros. Browsers
+ * refuse a `__Host-` cookie without `Path=/` or with a `Domain`; every `Path` must be `/`, because
+ * a browser keeps the last one.
  */
 function isBinderCookie(cookie: string, name: string): boolean {
-  const [pair = '', ...parts] = cookie.split(';');
-  const pairSeparator = pair.indexOf('=');
-  const sentBack =
-    pairSeparator === -1
-      ? trimCookieSpace(pair)
-      : `${trimCookieSpace(pair.slice(0, pairSeparator))}=${trimCookieSpace(pair.slice(pairSeparator + 1))}`;
+  const [, ...parts] = cookie.split(';');
+  const pair = cookiePair(cookie);
+  if (hasControlCharacter(pair.name ?? '') || hasControlCharacter(pair.value)) return false;
+  const sentBack = pair.name === null ? pair.value : `${pair.name}=${pair.value}`;
   const attributes = parts.map(part => {
     const separator = part.indexOf('=');
     return separator === -1
@@ -128,8 +150,9 @@ function isBinderCookie(cookie: string, name: string): boolean {
  * The start answers 303 to the provider's fixed authorization endpoint (`src/signin/providers/
  * specs.ts`) with the expected client id, the issuer's callback as `redirect_uri`, the provider's
  * scope, a `state`, PKCE S256 where the provider offers it and a `nonce` for OpenID Connect, and
- * sets the flow's binder cookie for that state. Problems name values only for public parameters; a
- * state, challenge, nonce or cookie value is never part of one.
+ * sets the flow's binder cookie for that state: the last `Set-Cookie` of the binder's name, the one
+ * a browser keeps, must be the binder. Problems name values only for public parameters; a state,
+ * challenge, nonce or cookie value is never part of one.
  */
 export async function startProblems(
   issuer: string,
@@ -178,8 +201,12 @@ export async function startProblems(
   const [state, ...repeated] = params.getAll('state');
   const cookieName =
     state !== undefined && repeated.length === 0 ? flowCookieName(await sha256(state)) : null;
-  const binder =
-    cookieName !== null && answer.setCookies.some(cookie => isBinderCookie(cookie, cookieName));
+  // A browser keeps only the last cookie of a name, so that one must be the binder.
+  const kept =
+    cookieName === null
+      ? undefined
+      : answer.setCookies.findLast(cookie => cookiePair(cookie).name === cookieName);
+  const binder = cookieName !== null && kept !== undefined && isBinderCookie(kept, cookieName);
   if (!binder) {
     problems.push(
       'sets no unexpired Secure, HttpOnly, SameSite=None, Path=/, host-only binder cookie named for the state'

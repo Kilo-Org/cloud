@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import test from 'node:test';
 
@@ -1478,7 +1478,10 @@ test('GitHub client: a missing rollout workflow is unreadable, never zero; run l
     return new Response(JSON.stringify({ total_count: 0, workflow_runs: [] }), { status: 200 });
   };
   const gh = github({ token: 'synthetic', fetchImpl });
-  await assert.rejects(activeRollouts(gh), e => e.reason === 'rollout_workflow_unreadable');
+  await assert.rejects(
+    activeRollouts(gh),
+    e => e.reason === 'rollout_workflow_unreadable: deploy-staging.yml: http_404'
+  );
   assert.deepEqual(await gh.runsCreated('deploy-production.yml', 'A', 'B'), {
     total: 1,
     runs: [
@@ -1495,6 +1498,53 @@ test('GitHub client: a missing rollout workflow is unreadable, never zero; run l
   assert.equal(listed.searchParams.get('created'), 'A..B');
   assert.equal(listed.searchParams.get('per_page'), '20');
   assert.equal(await rolloutRunsDuring(gh, T0, T0 + 60_000), 'unreadable');
+});
+
+test('rollout guard: every listed workflow exists, and a non-200 answer refuses naming the workflow', async () => {
+  for (const workflow of ROLLOUT_WORKFLOWS) {
+    assert.ok(
+      existsSync(new URL(`../../../.github/workflows/${workflow}`, import.meta.url)),
+      `${workflow} is not in .github/workflows`
+    );
+  }
+  const answer = (status, text = JSON.stringify({ total_count: 0, workflow_runs: [] })) =>
+    github({
+      token: 'synthetic',
+      fetchImpl: async url =>
+        new URL(url).pathname.endsWith(`/${ROLLOUT_WORKFLOWS[1]}/runs`)
+          ? new Response(text, { status })
+          : new Response(JSON.stringify({ total_count: 0, workflow_runs: [] }), { status: 200 }),
+    });
+  for (const [gh, detail] of [
+    [answer(403), 'http_403'],
+    [answer(500), 'http_500'],
+    [answer(301), 'http_301'],
+    [answer(200, 'not json'), 'body'],
+    [answer(200, '{}'), 'body'],
+  ]) {
+    await assert.rejects(
+      gh.activeRuns(ROLLOUT_WORKFLOWS[1]),
+      e => e.reason === `rollout_workflow_unreadable: ${ROLLOUT_WORKFLOWS[1]}: ${detail}`
+    );
+  }
+  const offline = github({
+    token: 'synthetic',
+    fetchImpl: async () => {
+      throw new TypeError('synthetic transport failure');
+    },
+  });
+  await assert.rejects(
+    offline.activeRuns(ROLLOUT_WORKFLOWS[0]),
+    e => e.reason === `rollout_workflow_unreadable: ${ROLLOUT_WORKFLOWS[0]}: transport`
+  );
+
+  // In the driver: a 403 for one workflow stops the entry by that name before any Cloudflare call.
+  const world = makeWorld();
+  const report = await run({ ...ioOf(world), gh: answer(403), log: () => {} });
+  const expected = `rollout_workflow_unreadable: ${ROLLOUT_WORKFLOWS[1]}: http_403`;
+  assert.equal(report.stopReason, expected);
+  assert.equal(world.calls.filter(c => c[0] === 'cf' || c[0] === 'wrangler').length, 0);
+  assert.equal(report.cleanup.note, 'not_created');
 });
 
 test('a child that ignores its stop signal is killed within the bound', async () => {

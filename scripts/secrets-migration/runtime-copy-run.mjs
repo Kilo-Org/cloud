@@ -117,14 +117,19 @@ export const OPERATOR_SCHEMA = 'runtime-copy-preflight/1';
 export const CF_API = 'https://api.cloudflare.com/client/v4';
 /** The protected GitHub environment of one source Worker's matrix entry. */
 export const environmentName = worker => `runtime-copy-${worker}`;
-/** Workflows that deploy Workers into this account; none may be queued or running beside the copy. */
+/**
+ * Workflows that deploy Workers into this account; none may be queued or running beside the copy.
+ * Each must exist in .github/workflows (tested). Every other Worker deploy runs through
+ * deploy-workers.yml; kiloclaw has no CI deploy.
+ */
 export const ROLLOUT_WORKFLOWS = Object.freeze([
   'deploy-production.yml',
   'deploy-staging.yml',
   // Counts only its direct workflow_dispatch runs: its workflow_call runs are listed under the
   // calling deploy-production/deploy-staging run, which is already guarded above.
   'deploy-workers.yml',
-  'cloud-agent-e2e-deploy.yml',
+  // Deploys the closed cloud-agent e2e stack from main.
+  'cloud-agent-e2e.yml',
 ]);
 const ACTIVE_RUN_STATUSES = Object.freeze([
   'queued',
@@ -570,16 +575,22 @@ export function cloudflare({
   };
 }
 
+/** Names the rollout workflow that could not be read, and what failed. */
+const rolloutUnreadable = (workflow, detail) =>
+  new StopError(`rollout_workflow_unreadable: ${workflow}: ${detail}`);
+
 /**
  * Read-only GitHub client for the rollout guard: workflow runs only (`actions: read`). It never
  * reads an environment; the job token cannot.
  */
 export function github({ token, repository = REPOSITORY, apiUrl, fetchImpl = fetch }) {
   apiUrl ||= 'https://api.github.com';
-  async function get(path) {
+  /** A named rollout workflow that is missing or unreadable is never counted as zero runs. */
+  async function workflowRuns(workflow, query) {
+    const url = `${apiUrl}/repos/${repository}/actions/workflows/${workflow}/runs?${query}`;
     let res;
     try {
-      res = await fetchImpl(`${apiUrl}/repos/${repository}${path}`, {
+      res = await fetchImpl(url, {
         headers: {
           authorization: `Bearer ${token}`,
           accept: 'application/vnd.github+json',
@@ -589,21 +600,17 @@ export function github({ token, repository = REPOSITORY, apiUrl, fetchImpl = fet
         signal: AbortSignal.timeout(TIMING.cfTimeoutMs),
       });
     } catch {
-      throw new StopError('github_transport');
+      throw rolloutUnreadable(workflow, 'transport');
     }
-    if (res.status === 404) return null;
-    if (res.status !== 200) throw new StopError('github_unreadable');
+    if (res.status !== 200) throw rolloutUnreadable(workflow, `http_${res.status}`);
+    let body;
     try {
-      return await res.json();
+      body = await res.json();
     } catch {
-      throw new StopError('github_unreadable');
+      throw rolloutUnreadable(workflow, 'body');
     }
-  }
-  /** A named rollout workflow that is missing or unreadable is never counted as zero runs. */
-  async function workflowRuns(workflow, query) {
-    const body = await get(`/actions/workflows/${workflow}/runs?${query}`);
     if (!isRecord(body) || !Number.isInteger(body.total_count)) {
-      throw new StopError('rollout_workflow_unreadable');
+      throw rolloutUnreadable(workflow, 'body');
     }
     return body;
   }
@@ -623,7 +630,7 @@ export function github({ token, repository = REPOSITORY, apiUrl, fetchImpl = fet
         `created=${created}&per_page=${TIMING.rolloutRunsPerWorkflow}`
       );
       if (!Array.isArray(body.workflow_runs) || !body.workflow_runs.every(isRecord)) {
-        throw new StopError('rollout_workflow_unreadable');
+        throw rolloutUnreadable(workflow, 'body');
       }
       return {
         total: body.total_count,

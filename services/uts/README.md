@@ -1644,6 +1644,16 @@ vars in the top level of `wrangler.jsonc`. Their client secrets exist only in pr
 `SECRETS_SOURCE` `sts`. `test/repo` refuses a production block that sets any
 `SIGNIN_<PROVIDER>_CLIENT_ID` under another source, which keeps a future re-add of a client id
 from merging while production reads `worker`. The client id change never changes `SECRETS_SOURCE`.
+
+The changes land in this order, each only after the one before it passed:
+
+1. #13133 sets production `SECRETS_SOURCE` to `sts`; it deploys and passes its check (step 2).
+2. #13070 adds the GitHub, Google, GitLab and LinkedIn client ids; it deploys and passes its
+   proof (step 5).
+3. The readiness gate for the new Discord secret passes (step 3).
+4. The Discord client id change merges and deploys (step 4).
+5. A real Discord sign-in against production succeeds (end of step 5).
+
 In this order:
 
 1. **Prerequisites merged and deployed:** the `uts` STS policy (`services/sts/policy/uts.yaml`,
@@ -1655,24 +1665,38 @@ In this order:
    the five sign-in client secrets are not part of it. The watch required production's
    `uts.secrets.read` lines with `source` `sts` to name none of the five client secrets under
    `absent` or `empty`, so the bundle held a value for each before any client id needed it.
-3. **The new Discord secret served** before the Discord client id merges. Production's
-   `SIGNIN_DISCORD_CLIENT_SECRET` is version 3 in `/workloads/uts`, written at
+3. **Readiness gate: the new Discord secret served** before the Discord client id merges.
+   Production's `SIGNIN_DISCORD_CLIENT_SECRET` is version 3 in `/workloads/uts`, written at
    2026-11-28T13:32:16Z; an earlier version is the legacy registration's secret, which Discord
-   refuses for the new client id. Both of these must exist in production:
-   - an STS `ai.kilo.sts.bundle.delivered` audit row for workload `uts`, later than that write,
-     with `stale` false and `SIGNIN_DISCORD_CLIENT_SECRET:3` in `attributes.secrets`. STS records
-     each delivered secret as `<name>:<manager version>` (`services/sts/src/audit/events.ts`,
-     `bundleDeliveredEvent`), so this row names the version UTS received.
-   - a `uts.secrets.read` line with `source` `sts`, `stale` false and `fetched_at` later than that
-     write, which names `SIGNIN_DISCORD_CLIENT_SECRET` under neither `absent` nor `empty`.
+   refuses for the new client id. Run all three checks at gate time, against production:
+   - **Version 3 is still the latest:** the secrets manager's metadata for
+     `SIGNIN_DISCORD_CLIENT_SECRET` in production's `/workloads/uts` shows version 3 as the
+     current version. Read the metadata only, never the value.
+   - **The most recent delivery names it:** the most recent STS `ai.kilo.sts.bundle.delivered`
+     audit row with `attributes.environment` `production` and `attributes.workload` `uts`, not
+     just any row after the write, has `attributes.stale` false and
+     `SIGNIN_DISCORD_CLIENT_SECRET:3` in `attributes.secrets`. STS records each delivered secret
+     as `<name>:<manager version>` (`services/sts/src/audit/events.ts`, `bundleDeliveredEvent`),
+     so the row names the version UTS received. A later delivery that names another version of
+     `SIGNIN_DISCORD_CLIENT_SECRET`, or does not name it, voids the gate: fix the folder and run
+     all three checks again.
+   - **UTS holds a bundle read after the write:** a `uts.secrets.read` line from production with
+     `source` `sts` and `stale` false, logged after that delivery, with `fetched_at` later than
+     the write, which names `SIGNIN_DISCORD_CLIENT_SECRET` under neither `absent` nor `empty`.
      `fetched_at` is when STS last read the manager folders the bundle comes from
      (`services/sts/src/dos/RefresherDO.ts`), and each isolate logs a line for each new bundle
-     (`src/secrets.ts`), so the line shows UTS holds a bundle read after the write. A line with
-     `stale` true or an earlier `fetched_at` is a held copy and proves nothing.
+     (`src/secrets.ts`). A line with `stale` true or an earlier `fetched_at` is a held copy, and a
+     line logged before that delivery may predate it; neither proves anything.
 
-   STS reads the folder every 4 minutes, and sooner after a `secrets.modified` webhook, and UTS
-   revalidates its bundle after 4 minutes, so both appear within minutes of the write while STS
-   reaches the manager.
+   The `uts.secrets.read` line carries no `etag`, so it cannot be matched to a delivery row by
+   bundle: the bundle ETag is an HMAC over the secret values (`services/sts/src/bundle/etag.ts`),
+   and logging it would put a fingerprint of the values in the Worker logs. The three checks tie
+   them by time instead: the bundle UTS holds was read from the folder after the write, and no
+   version later than 3 exists, so it holds version 3. STS reads the folder every 4 minutes, and
+   sooner after a `secrets.modified` webhook, and UTS revalidates its bundle after 4 minutes, so
+   the delivery and the line appear within minutes of the write while STS reaches the manager. The
+   gate does not prove that Discord accepts the secret; the real Discord sign-in in step 5 is the
+   final proof.
 4. **The client id change merged** after the flip was on the base branch, so its `test/repo` check
    passed in CI; the deploy workflow deploys it on merge.
 5. **Prove it** against production with the client ids from `wrangler.jsonc`:

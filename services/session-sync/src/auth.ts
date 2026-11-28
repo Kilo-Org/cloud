@@ -20,6 +20,8 @@ import { jwtVerify, SignJWT } from 'jose';
 import { z } from 'zod';
 import {
   createUtsUserGate,
+  RESOURCE_METADATA_PATH,
+  type UserBearerEnv,
   type UtsFeedBinding,
   type UtsUserGate,
 } from '@kilocode/worker-uts-auth';
@@ -192,6 +194,34 @@ function unavailable(operation: 'exchange' | 'authorize', error: unknown): Respo
   return failure(503, 'auth_unavailable', 'Authentication is temporarily unavailable');
 }
 
+/**
+ * The answer to an exchange without a bearer; it reads no body, secret or feed. The legacy answer
+ * is unchanged. A mode that admits UTS adds a `WWW-Authenticate` challenge naming the resource
+ * metadata exactly when this deployment serves it, so a UTS client can discover the issuer. The
+ * gate's own refusals stand: `disabled` answers its challenge and an unknown mode answers 500.
+ */
+async function missingCredential(
+  bearerEnv: UserBearerEnv,
+  gate: UtsUserGate<SessionSyncUserRoute>,
+  waitUntil: (promise: Promise<unknown>) => void
+): Promise<Response> {
+  // A missing bearer reaches no verifier: `legacy-only` and `legacy-and-uts` answer `legacy`,
+  // `uts-only` answers `no_bearer` (or 500 while UTS is unconfigured), from configuration alone.
+  const decision = await gate.decide(null, bearerEnv, 'exchange', waitUntil);
+  if (decision.kind === 'refused' && decision.reason !== 'no_bearer') return decision.response;
+  const response = failure(401, 'unauthenticated', 'A Kilo bearer credential is required');
+  // `metadata` reads configuration only: 200 with the resource while it is served, else 404.
+  const metadata = gate.metadata(bearerEnv);
+  if (metadata.ok) {
+    const { resource } = (await metadata.json()) as { resource: string };
+    response.headers.set(
+      'WWW-Authenticate',
+      `Bearer resource_metadata="${resource}${RESOURCE_METADATA_PATH}"`
+    );
+  }
+  return response;
+}
+
 async function readExchangeBody(request: Request): Promise<ExchangeBody | Response> {
   let text: string;
   try {
@@ -355,8 +385,14 @@ export async function exchange(
     request.headers.get('CF-Connecting-IP') ?? 'local'
   );
   if (ipDenied) return ipDenied;
+  const bearerEnv: UserBearerEnv = {
+    mode: env.USER_BEARER_ACCEPT,
+    environment,
+    feed: env.UTS_FEED,
+  };
+  const waitUntil = (promise: Promise<unknown>) => ctx?.waitUntil(promise);
   const token = extractBearerToken(request.headers.get('Authorization'));
-  if (!token) return failure(401, 'unauthenticated', 'A Kilo bearer credential is required');
+  if (!token) return missingCredential(bearerEnv, gate, waitUntil);
   const body = await readExchangeBody(request);
   if (body instanceof Response) return body;
   const hosted = await exchangeCloudAgentUpload(token, body.organizationID, env);
@@ -375,9 +411,9 @@ export async function exchange(
     // tenant and an organization-bound token cannot reach a personal one or another organization.
     const decision = await gate.decide(
       token,
-      { mode: env.USER_BEARER_ACCEPT, environment, feed: env.UTS_FEED },
+      bearerEnv,
       body.organizationID === undefined ? 'exchange' : 'organizationExchange',
-      promise => ctx?.waitUntil(promise),
+      waitUntil,
       body.organizationID
     );
     if (decision.kind === 'refused') return decision.response;

@@ -546,4 +546,100 @@ describe('exchange with a UTS access token', () => {
     expect(response.status).toBe(429);
     expect(limit).toHaveBeenCalledWith({ key: USER });
   });
+
+  describe('without a bearer', () => {
+    const METADATA = 'https://session-sync.kiloapps.io/.well-known/oauth-protected-resource';
+    const UNAUTHENTICATED = {
+      error: { code: 'unauthenticated', message: 'A Kilo bearer credential is required' },
+    };
+
+    /**
+     * An exchange with no bearer. It must pass the IP limiter and then read no body, no secret
+     * (both fail the test if read) and nothing from the feed.
+     */
+    async function bareExchange(overrides: Partial<AuthEnv>, admitted = true) {
+      const { calls } = await fixture;
+      const feedCallsBefore = { ...calls };
+      const secret = {
+        get: vi.fn(async (): Promise<string> => {
+          throw new Error('a missing bearer read a secret');
+        }),
+      };
+      const limit = vi.fn(async () => ({ success: admitted }));
+      const request = exchangeRequest(undefined);
+      const response = await exchange(
+        request,
+        env({
+          NEXTAUTH_SECRET: secret,
+          SESSION_SYNC_SECRET: secret,
+          EXCHANGE_IP_LIMITER: { limit },
+          ...overrides,
+        }),
+        undefined,
+        gate
+      );
+      expect(limit).toHaveBeenCalledWith({ key: 'local' });
+      expect(request.bodyUsed).toBe(false);
+      expect(secret.get).not.toHaveBeenCalled();
+      expect(calls).toEqual(feedCallsBefore);
+      return response;
+    }
+
+    it.each([undefined, 'legacy-only'])(
+      'keeps the legacy answer exactly in mode %s',
+      async mode => {
+        const { feed } = await fixture;
+        const response = await bareExchange({ USER_BEARER_ACCEPT: mode, UTS_FEED: feed });
+        expect(response.status).toBe(401);
+        expect(response.headers.get('cache-control')).toBe('no-store');
+        expect(response.headers.get('www-authenticate')).toBeNull();
+        expect(await response.json()).toEqual(UNAUTHENTICATED);
+      }
+    );
+
+    it.each(['legacy-and-uts', 'uts-only'])(
+      'names the served resource metadata in mode %s',
+      async mode => {
+        const { feed } = await fixture;
+        const response = await bareExchange({ USER_BEARER_ACCEPT: mode, UTS_FEED: feed });
+        expect(response.status).toBe(401);
+        expect(response.headers.get('cache-control')).toBe('no-store');
+        expect(response.headers.get('www-authenticate')).toBe(
+          `Bearer resource_metadata="${METADATA}"`
+        );
+        expect(await response.json()).toEqual(UNAUTHENTICATED);
+      }
+    );
+
+    it('names no metadata in legacy-and-uts while the deployment does not serve it', async () => {
+      const response = await bareExchange({ USER_BEARER_ACCEPT: 'legacy-and-uts' });
+      expect(response.status).toBe(401);
+      expect(response.headers.get('www-authenticate')).toBeNull();
+      expect(await response.json()).toEqual(UNAUTHENTICATED);
+    });
+
+    it('answers 500 naming no metadata in uts-only while UTS is unconfigured', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const response = await bareExchange({ USER_BEARER_ACCEPT: 'uts-only' });
+      expect(response.status).toBe(500);
+      expect(response.headers.get('www-authenticate')).toBeNull();
+    });
+
+    it('keeps the disabled challenge, which names no metadata', async () => {
+      const { feed } = await fixture;
+      const response = await bareExchange({ USER_BEARER_ACCEPT: 'disabled', UTS_FEED: feed });
+      expect(response.status).toBe(401);
+      expect(response.headers.get('www-authenticate')).toBe('Bearer error="invalid_token"');
+    });
+
+    it('answers the IP limit before any challenge', async () => {
+      const { feed } = await fixture;
+      const response = await bareExchange(
+        { USER_BEARER_ACCEPT: 'uts-only', UTS_FEED: feed },
+        false
+      );
+      expect(response.status).toBe(429);
+      expect(response.headers.get('www-authenticate')).toBeNull();
+    });
+  });
 });

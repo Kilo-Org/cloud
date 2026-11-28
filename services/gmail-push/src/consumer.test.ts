@@ -97,6 +97,7 @@ describe('handleQueue', () => {
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+    vi.restoreAllMocks();
   });
 
   it('re-enqueues with backoff when machine is not running', async () => {
@@ -331,7 +332,8 @@ describe('handleQueue', () => {
       'gw-token-xyz'
     );
     const { env, queueSend } = createMockEnv(kiloclawFetch);
-    globalThis.fetch = vi.fn().mockRejectedValue(new Error('network error'));
+    globalThis.fetch = vi.fn().mockRejectedValue(new Error('network error for user@gmail.com'));
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
     const msg = createMockMessage({
       userId: TEST_USER,
       pubSubBody: TEST_PUBSUB_BODY,
@@ -344,6 +346,9 @@ describe('handleQueue', () => {
     expect(msg.ack).toHaveBeenCalledOnce();
     expect(msg.retry).not.toHaveBeenCalled();
     expect(queueSend).toHaveBeenCalledOnce();
+    expect(consoleError.mock.calls).toEqual([
+      [`[gmail-push] Error delivering to user ${TEST_USER}`],
+    ]);
   });
 
   it('updates gmail history id on DO after successful delivery', async () => {
@@ -455,6 +460,34 @@ describe('handleQueue', () => {
 
     expect(msg.ack).toHaveBeenCalledOnce();
     expect(msg.retry).not.toHaveBeenCalled();
+  });
+
+  it('logs a fixed label when decoded pubsub data is not JSON', async () => {
+    const nonJsonBody = JSON.stringify({ message: { data: btoa('user@gmail.com is not JSON') } });
+    const kiloclawFetch = mockKiloclawResponses(
+      {
+        flyAppName: 'test-app',
+        flyMachineId: 'machine-abc',
+        status: 'running',
+        gmailNotificationsEnabled: true,
+      },
+      'gw-token-xyz'
+    );
+    const { env } = createMockEnv(kiloclawFetch);
+    globalThis.fetch = vi.fn().mockResolvedValue(new Response('ok', { status: 200 }));
+    const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const msg = createMockMessage({
+      userId: TEST_USER,
+      pubSubBody: nonJsonBody,
+      messageId: TEST_MESSAGE_ID,
+    });
+
+    await handleQueue(createBatch([msg]), env);
+
+    expect(msg.ack).toHaveBeenCalledOnce();
+    expect(consoleWarn.mock.calls).toEqual([
+      [`[gmail-push] Failed to report historyId for user ${TEST_USER}`],
+    ]);
   });
 
   it('handles multiple messages independently', async () => {
@@ -622,10 +655,6 @@ describe('handleQueue', () => {
   });
 
   describe('source comparison cue', () => {
-    afterEach(() => {
-      vi.restoreAllMocks();
-    });
-
     it('hands over the key the status lookup sent only after KiloClaw accepts it', async () => {
       const accepted = vi.spyOn(secretsComparison, 'accepted');
       const kiloclawFetch = mockKiloclawResponses(

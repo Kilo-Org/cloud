@@ -75,6 +75,7 @@
   "env": {
     "dev": {
       "name": "model-eval-ingest-dev",
+      "logpush": true,
       "routes": [],
       "workers_dev": false,
       "preview_urls": false,

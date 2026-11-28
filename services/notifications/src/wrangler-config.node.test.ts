@@ -164,7 +164,7 @@ describe('notifications wrangler.jsonc', () => {
     expect(staging.route).toBeUndefined();
     expect(staging.triggers).toEqual({ crons: [] });
     expect(staging.observability).toEqual({ enabled: true, traces: { enabled: false } });
-    expect(staging.logpush).toBeUndefined();
+    expect(staging.logpush).toBe(true);
 
     expect(boundKinds(staging)).toEqual(['durable_objects', 'hyperdrive']);
     expect(staging.analytics_engine_datasets).toEqual([]);

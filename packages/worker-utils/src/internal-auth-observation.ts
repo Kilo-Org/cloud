@@ -39,7 +39,10 @@ export type InternalAuthMethod = 'legacy_shared_secret' | 'sts';
 /** Receives each line this module would log; see `observeInternalAuth`. */
 export type InternalAuthSink = (line: InternalAuthLine) => void;
 
-/** The AE dataset the two Workers without Logpush write, and `o11y` reads back. */
+/**
+ * The AE dataset `notifications` and `usage-ingest` write and `o11y` relays to Axiom. Their
+ * per-receiver totals come only from that relay (`services/o11y/src/internal-auth-counter.ts`).
+ */
 export const INTERNAL_AUTH_COUNTER_DATASET = 'kilo_internal_auth';
 
 /** The part of a Workers Analytics Engine binding this module uses. */
@@ -48,8 +51,8 @@ export type InternalAuthAnalyticsBinding = {
 };
 
 /**
- * A sink that writes the same line as one Analytics Engine data point, for a Worker with no
- * Logpush. Column order is fixed and shared with `o11y`'s reader:
+ * A sink that writes the same line as one Analytics Engine data point, for a Worker whose totals
+ * come from `o11y`'s relay. Column order is fixed and shared with `o11y`'s reader:
  * `blob1` receiver, `blob2` route, `blob3` auth, `blob4` caller, `double1` count, `index1` minute.
  * Undefined without the binding, so a local or test run writes no data points.
  */
@@ -162,7 +165,7 @@ type Bucket = {
   route: string;
   auth: InternalAuthMethod;
   caller: string;
-  /** The last sink of this bucket; a Worker without Logpush ships rows through it. */
+  /** The last sink of this bucket; a relayed Worker ships rows to `o11y` through it. */
   sink: InternalAuthSink | undefined;
 };
 

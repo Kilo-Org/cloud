@@ -5,16 +5,18 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-02-01",
   "compatibility_flags": ["nodejs_compat", "unhandled_rejection_after_microtask_checkpoint"],
+  "logpush": true,
   "dev": { "port": 8804 },
   "placement": { "mode": "smart" },
   // Traces stay off: a trace records outbound URLs and Durable Object SQL
   // bindings, and a Worker that binds STS records none
   // (services/sts/test/repo/worker-configs.ts).
   "observability": { "enabled": true, "traces": { "enabled": false } },
-  // Item 9 internal-auth counter (design section 9.4): no Logpush here, so each
-  // `kilo_internal_auth` line also becomes one Analytics Engine data point. `o11y` reads this
-  // dataset once a minute and emits the same line to Axiom. At most two writes per bucket per
-  // isolate per minute, and never more writes than accepted requests in total.
+  // Item 9 internal-auth counter (design section 9.4): each `kilo_internal_auth` line also
+  // becomes one Analytics Engine data point, which `o11y` reads once a minute and relays to
+  // Axiom. Logpush ships this Worker's own copy too; per-receiver totals use only the relay
+  // (services/o11y/src/internal-auth-counter.ts). At most two writes per bucket per isolate per
+  // minute, and never more writes than accepted requests in total.
   "analytics_engine_datasets": [
     { "binding": "INTERNAL_AUTH_COUNTER", "dataset": "kilo_internal_auth" },
   ],
@@ -157,6 +159,7 @@
   "env": {
     "staging": {
       "name": "notifications-staging",
+      "logpush": true,
       "workers_dev": true,
       "preview_urls": true,
       "routes": [],

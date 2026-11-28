@@ -89,6 +89,7 @@
   "env": {
     "staging": {
       "name": "sts-staging",
+      "logpush": true,
       "triggers": { "crons": ["*/5 * * * *"] },
       "workers_dev": false,
       "routes": [
@@ -130,6 +131,7 @@
     // Local development only; no deploy workflow targets this name.
     "local": {
       "name": "sts-local",
+      "logpush": true,
       "triggers": { "crons": [] },
       "workers_dev": false,
       "routes": [],

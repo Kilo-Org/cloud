@@ -1327,8 +1327,8 @@ export function selectPaidModelRequestPayerStatements(
 }
 
 /**
- * The single `selecting → admitted` transition for the exact stored case, executor
- * generation and assignment:
+ * The single `selecting → admitted` transition for the verified case, executor run,
+ * generation, assignment and funding selection:
  * - platform rows admit on the latch (the platform pays, no pool request);
  * - pool rows additionally require the chosen request still active, its payer not
  *   detached, and no other admitted call of that account awaiting its native receipt.
@@ -1348,6 +1348,18 @@ export function admitPaidModelRequestStatements(
     runId: string;
     modelRequestId: string;
     assignmentId: string;
+    verified: Pick<
+      PaidModelRequestRow,
+      | 'api'
+      | 'usage_id'
+      | 'executor_user_id'
+      | 'pool_request_id'
+      | 'owner_type'
+      | 'owner_id'
+      | 'project_id'
+      | 'platform_covered'
+      | 'platform_organization_id'
+    >;
     now?: number;
   }
 ): D1PreparedStatement[] {
@@ -1428,6 +1440,9 @@ export function admitPaidModelRequestStatements(
         `UPDATE paid_model_requests
         SET state = 'admitted', updated_at = ?
         WHERE ${selection('paid_model_requests')} AND state = 'selecting'
+          AND api IS ? AND usage_id IS ? AND executor_user_id IS ?
+          AND pool_request_id IS ? AND owner_type IS ? AND owner_id IS ?
+          AND project_id IS ? AND platform_covered = ? AND platform_organization_id IS ?
           AND EXISTS (
             SELECT 1 FROM paid_model_request_attempts AS attempt
             WHERE attempt.model_request_id = paid_model_requests.id
@@ -1464,7 +1479,20 @@ export function admitPaidModelRequestStatements(
             )
           )`
       )
-      .bind(at, ...assignmentParams, input.runId),
+      .bind(
+        at,
+        ...assignmentParams,
+        input.verified.api,
+        input.verified.usage_id,
+        input.verified.executor_user_id,
+        input.verified.pool_request_id,
+        input.verified.owner_type,
+        input.verified.owner_id,
+        input.verified.project_id,
+        input.verified.platform_covered,
+        input.verified.platform_organization_id,
+        input.runId
+      ),
     db
       .prepare(
         `UPDATE paid_model_request_attempts SET status = 'accepted', updated_at = ?

@@ -217,7 +217,9 @@ async function selectModelRequest(
       platformOrganizationId: input.platformOrganizationId,
     })
   );
-  return paidModelRequestOutcome(results as never) as unknown as Record<string, unknown> | null;
+  const selected = paidModelRequestOutcome(results);
+  if (!selected) throw new Error('expected a stored selection');
+  return selected;
 }
 
 async function admitModelRequest(
@@ -232,6 +234,8 @@ async function admitModelRequest(
   const caseKey = input.key ?? key();
   const run = await caseRun(db, caseKey);
   if (run.executor_run_id === null) throw new Error('expected an executor run');
+  const verified = await readPaidModelRequest(db, input.modelRequestId);
+  if (!verified) throw new Error('expected a stored selection');
   const results = await db.batch(
     admitPaidModelRequestStatements(db, {
       key: caseKey,
@@ -239,6 +243,7 @@ async function admitModelRequest(
       runId: run.executor_run_id,
       modelRequestId: input.modelRequestId,
       assignmentId: input.assignmentId,
+      verified,
     })
   );
   return lastRow<Record<string, unknown>>(results);
@@ -505,14 +510,14 @@ describe('per-model request payer selection', () => {
     const other = await claim(db, { key: otherKey, runId: 'run-1', token: 'token-2' });
     expect(other.outcome).toBe('started');
     expect((await caseRun(db, otherKey)).generation).toBe(run.generation);
-    const exact = {
+    const target = {
       key: key(),
       generation: run.generation,
       runId: 'run-1',
       modelRequestId: UUID_1,
       assignmentId: ASSIGNMENT_1,
     };
-    await selectModelRequest(db, exact);
+    const exact = { ...target, verified: await selectModelRequest(db, target) };
     const snapshot = () => ({
       model: sqlite.prepare('SELECT * FROM paid_model_requests').all(),
       attempts: sqlite.prepare('SELECT * FROM paid_model_request_attempts').all(),
@@ -553,6 +558,62 @@ describe('per-model request payer selection', () => {
     expect(paidModelRequestAdmission(duplicate).changed).toBe(false);
     expect(snapshot()).toEqual(after);
   });
+
+  it.each(['pool', 'platform'] as const)(
+    'refuses a changed %s funding selection without touching the attempt or payer',
+    async funding => {
+      const run = await caseRun(db);
+      if (funding === 'platform') await db.batch(platformCoverageStatements(db, { key: key() }));
+      const input = {
+        key: key(),
+        generation: run.generation,
+        runId: 'run-1',
+        modelRequestId: UUID_1,
+        assignmentId: ASSIGNMENT_1,
+      };
+      const verified = await selectModelRequest(db, {
+        ...input,
+        platformOrganizationId: funding === 'platform' ? 'org-benchmark' : null,
+      });
+      const snapshot = () => ({
+        model: sqlite.prepare('SELECT * FROM paid_model_requests').get(),
+        attempts: sqlite.prepare('SELECT * FROM paid_model_request_attempts').all(),
+        payers: sqlite.prepare('SELECT * FROM benchmark_case_payers').all(),
+      });
+      // Keep the case, run, generation and assignment unchanged while the funding row changes.
+      if (funding === 'platform') {
+        sqlite
+          .prepare('UPDATE paid_model_requests SET platform_organization_id = ? WHERE id = ?')
+          .run('other-org', UUID_1);
+      } else {
+        sqlite
+          .prepare('UPDATE paid_model_requests SET project_id = ? WHERE id = ?')
+          .run('other-project', UUID_1);
+      }
+      const changed = snapshot();
+      expect(changed.model).toMatchObject({ state: 'selecting', assignment_id: ASSIGNMENT_1 });
+      expect(changed.attempts).toMatchObject([{ status: 'selected' }]);
+      expect(changed.payers).toEqual([]);
+      const statements = admitPaidModelRequestStatements(db, { ...input, verified });
+      expect(paidModelRequestAdmission(await db.batch(statements))).toEqual({
+        changed: false,
+        row: null,
+      });
+      expect(snapshot()).toEqual(changed);
+
+      sqlite
+        .prepare(
+          'UPDATE paid_model_requests SET project_id = ?, platform_organization_id = ? WHERE id = ?'
+        )
+        .run(verified.project_id, verified.platform_organization_id, UUID_1);
+      expect(paidModelRequestAdmission(await db.batch(statements)).changed).toBe(true);
+      expect(snapshot()).toMatchObject({
+        model: { state: 'admitted' },
+        attempts: [{ status: 'accepted' }],
+        payers: funding === 'pool' ? [{ status: 'accepted', request_id: 'request-a' }] : [],
+      });
+    }
+  );
 
   it('alternates A/B/A across three model requests of one case', async () => {
     await seedRequest(db, 'request-b', bob);
@@ -645,6 +706,7 @@ describe('per-model request payer selection', () => {
         runId: 'run-1',
         modelRequestId: UUID_1,
         assignmentId: ASSIGNMENT_1,
+        verified: selected,
       })
     );
     expect(paidModelRequestAdmission(admitted).changed).toBe(false);
@@ -684,6 +746,7 @@ describe('per-model request payer selection', () => {
         runId: 'run-1',
         modelRequestId: UUID_1,
         assignmentId: ASSIGNMENT_1,
+        verified: selected,
       })
     );
     expect(paidModelRequestAdmission(admitted).changed).toBe(false);
@@ -1261,6 +1324,7 @@ describe('payer rotation stress', () => {
         runId: 'run-1',
         modelRequestId: UUID_1,
         assignmentId: ASSIGNMENT_1,
+        verified: selected,
       })
     );
     expect(paidModelRequestAdmission(refused).changed).toBe(false);
@@ -1285,6 +1349,7 @@ describe('payer rotation stress', () => {
         runId: 'run-1',
         modelRequestId: UUID_1,
         assignmentId: ASSIGNMENT_1,
+        verified: reselected,
       })
     );
     expect(paidModelRequestAdmission(admitted)).toMatchObject({
@@ -1299,6 +1364,7 @@ describe('payer rotation stress', () => {
         runId: 'run-1',
         modelRequestId: UUID_1,
         assignmentId: ASSIGNMENT_1,
+        verified: reselected,
       })
     );
     expect(paidModelRequestAdmission(duplicate).changed).toBe(false);
@@ -1449,6 +1515,7 @@ describe('payer rotation stress', () => {
         runId: 'run-1',
         modelRequestId: UUID_1,
         assignmentId: ASSIGNMENT_1,
+        verified: selected,
       })
     );
     expect(paidModelRequestAdmission(refused).changed).toBe(false);
@@ -1457,7 +1524,7 @@ describe('payer rotation stress', () => {
 
   it('does not let another router or older engine permanently block this pair', async () => {
     const run = await caseRun(db);
-    await selectModelRequest(db, {
+    const selected = await selectModelRequest(db, {
       generation: run.generation,
       modelRequestId: UUID_1,
       assignmentId: ASSIGNMENT_1,
@@ -1479,6 +1546,7 @@ describe('payer rotation stress', () => {
         runId: 'run-1',
         modelRequestId: UUID_1,
         assignmentId: ASSIGNMENT_1,
+        verified: selected,
       })
     );
     expect(paidModelRequestAdmission(admitted).changed).toBe(true);
@@ -2209,6 +2277,8 @@ describe('approved Kilo-covered slots', () => {
         new Date().toISOString(),
         new Date().toISOString()
       );
+    const verified = await readPaidModelRequest(db, UUID_1);
+    if (!verified) throw new Error('expected a stored selection');
     const admitted = await db.batch(
       admitPaidModelRequestStatements(db, {
         key: key(),
@@ -2216,6 +2286,7 @@ describe('approved Kilo-covered slots', () => {
         runId: 'run-1',
         modelRequestId: UUID_1,
         assignmentId: ASSIGNMENT_1,
+        verified,
       })
     );
     expect(paidModelRequestAdmission(admitted).changed).toBe(false);

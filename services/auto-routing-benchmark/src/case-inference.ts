@@ -1380,6 +1380,7 @@ async function handleCaseAdmit(env: CaseInferenceBindings, body: unknown): Promi
       runId: run.executor_run_id,
       modelRequestId: assignment.modelRequestId,
       assignmentId: assignment.assignmentId,
+      verified: stored,
     })
   );
   // Only the one-time `selecting → admitted` transition may admit a call. The store's typed

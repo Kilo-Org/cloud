@@ -86,6 +86,7 @@ export const CALLBACK_ROUTES: readonly CallbackRoute[] = [
     path: /^\/api\/callbacks\/execution$/,
     legacyHeaders: ['x-callback-token'],
     switch: 'CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST',
+    binding: 'WEBHOOK_AGENT_INGEST',
   },
   {
     audience: 'security-auto-analysis',

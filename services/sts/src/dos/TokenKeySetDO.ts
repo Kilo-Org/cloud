@@ -180,6 +180,8 @@ export class TokenKeySetDO extends DurableObject<Env> {
 
   /** The alarm's work for one document: refresh ahead, rebuild a stale one, retry for a while. */
   async #refresh(document: KeySetDocument): Promise<void> {
+    // An earlier step of this alarm replaced or deleted the list: leave it alone.
+    if (this.#documents.get(document.revokedKids) !== document) return;
     const now = Date.now();
     // Nothing a read may still use: the next read rebuilds.
     if (now >= document.builtAt + TOKEN_JWKS_CACHE_MS) return;
@@ -192,7 +194,7 @@ export class TokenKeySetDO extends DurableObject<Env> {
       }
     }
     const { revokedKids } = document;
-    const rebuilt = await this.#rebuildOnce(revokedKids);
+    const rebuilt = await this.#rebuildOnce(revokedKids, true);
     if (rebuilt !== null && !rebuilt.stale) return;
     const until = this.#retryUntil.get(revokedKids) ?? document.builtAt + TOKEN_JWKS_CACHE_MS;
     const retryAt = Date.now() + TOKEN_KEY_SET_RETRY_MS;
@@ -221,11 +223,14 @@ export class TokenKeySetDO extends DurableObject<Env> {
     );
   }
 
-  /** One rebuild per list at a time; concurrent reads of that list wait for the same one. */
-  async #rebuildOnce(revokedKids: string): Promise<KeySetDocument | null> {
+  /**
+   * One rebuild per list at a time; concurrent reads of that list wait for the same one. With
+   * `keptOnly` (the alarm's rebuilds), a list deleted meanwhile is not stored again.
+   */
+  async #rebuildOnce(revokedKids: string, keptOnly = false): Promise<KeySetDocument | null> {
     const pending = this.#rebuilds.get(revokedKids);
     if (pending !== undefined) return await pending;
-    const promise = this.#build(revokedKids);
+    const promise = this.#build(revokedKids, keptOnly);
     this.#rebuilds.set(revokedKids, promise);
     try {
       return await promise;
@@ -240,7 +245,7 @@ export class TokenKeySetDO extends DurableObject<Env> {
    * the document stale; it still answers the reads waiting on it, marked so, and the next read
    * (or the alarm that shard's `invalidate` set) rebuilds it.
    */
-  async #build(revokedKids: string): Promise<KeySetDocument | null> {
+  async #build(revokedKids: string, keptOnly: boolean): Promise<KeySetDocument | null> {
     const builtAt = Date.now();
     const answers = await Promise.all(
       Array.from({ length: TOKEN_SIGNER_SHARDS }, async (_, shard) => {
@@ -291,6 +296,8 @@ export class TokenKeySetDO extends DurableObject<Env> {
     const document: KeySetDocument = { keys, revokedKids, builtAt, stale, read: false };
     // A concurrent build of this list may have stored a newer document meanwhile; keep that one.
     const held = this.#documents.get(revokedKids);
+    // Kept lists only: a list the read of a newer one pushed out must not push that one out.
+    if (keptOnly && held === undefined) return document;
     if (held === undefined || held.builtAt <= builtAt) {
       if (!stale) this.#retryUntil.delete(revokedKids);
       await this.#store(document);

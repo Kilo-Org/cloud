@@ -381,7 +381,12 @@ that added `TokenKeySetDO` fails to deploy: the class is gone but its migration 
 back by keeping the class exported (and bound) but unused, which is preferred: it needs no
 migration and the change can be re-applied without one. If the class must go, add a `v7`
 migration with `deleted_classes: ["TokenKeySetDO"]`, which deletes only the stored public key-set
-documents.
+documents, and remove the `STS_TOKEN_KEY_SET_DO` binding from all three environment blocks of
+`wrangler.jsonc` (top level, `staging`, `local`) in the same change.
+
+A shard's change note to the key-set object runs under `ctx.waitUntil`, which does not keep a
+Durable Object alive: a note lost to an eviction leaves the documents to expire on their own, so
+the change reaches verifiers within 5 + 5 minutes, as without the note.
 
 ## Policy
 
@@ -390,7 +395,9 @@ a non-canonical secret name, or a duplicate identity binding fails the load, and
 policy is denied. The Worker loads the policies on first use, once per isolate (a key-set read
 never parses them), so a bad file would not fail the Worker's startup; instead every deploy runs
 `predeploy` (`package.json`), which runs `test/repo/policy-files.test.ts` (the same `loadPolicies`
-over the shipped files) before `wrangler deploy`, and a failure stops the deploy. Example:
+over the shipped files) before `wrangler deploy`, and a failure stops the deploy. The guard runs
+only in the CI deploy jobs: a hand-run `wrangler deploy` skips it (the deploy tokens are CI-only).
+Example:
 
 ```yaml
 workload: o11y

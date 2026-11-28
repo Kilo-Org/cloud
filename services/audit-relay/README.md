@@ -63,24 +63,27 @@ For an accepted batch the Durable Object, in order:
 4. Ingests the events into Axiom once (`POST {AXIOM_URL}/v1/datasets/{AXIOM_DATASET}/ingest`)
    with `_time` set from the CloudEvents `time`; the event `id` stays in the body as the dedupe
    key. Success deletes the row. A failure leaves the row to the alarm and the message is acked.
+   The ingest gives up after 3 s (`AXIOM_INGEST_TIMEOUT_MS`), a failure like any other.
 
 ### Hot copy
 
 Axiom is the hot copy and cannot hold the stream hostage. Each owed row is
 `{ stream, fromSeq, toSeq, reason, recordedAt }`, stored under its own key (`hot_copy:<toSeq>`);
 rows are the archived ranges, so they never overlap, and `recordedAt` stays the archive time. A
-failure stamps the row with `axiom_unavailable` (network error, 401, 403, 408, 429 or 5xx; a 401
-or 403 follows a token rotation until the secrets client revalidates, at most 240 s),
-`axiom_rejected` (400, 413 or 422, the statuses about the payload), `axiom_refused` (any other
-4xx, such as a missing or renamed dataset), `secrets_unavailable`, `secrets_denied`,
+failure stamps the row with `axiom_unavailable` (network error, no answer within 3 s, 401, 403,
+408, 429 or 5xx; a 401 or 403 follows a token rotation until the secrets client revalidates, at
+most 240 s), `axiom_rejected` (400, 413 or 422, the statuses about the payload), `axiom_refused`
+(any other 4xx, such as a missing or renamed dataset), `secrets_unavailable`, `secrets_denied`,
 `archive_unavailable` or `archive_unreadable`.
 
 The StreamDO alarm owns every owed row. It delivers up to 50 rows per run, oldest first, reading
 each row's events from its **archive object**, never from a queue message, so a forged redelivery
-can never put events into Axiom. A run that listed a full page re-arms at once. A stream-wide
-failure stops the run and re-arms with backoff: 30 s doubling per failed run, capped at 15
-minutes, with jitter in [0.5, 1). While it is recorded, a new batch skips its own ingest and
-leaves the row to the alarm, so an outage costs one Axiom call per stream per backoff step
+can never put events into Axiom. A run that listed a full page, or that ran past 5 s
+(`HOT_COPY_DRAIN_BUDGET_MS`; it then starts no further row), re-arms at once: the run holds the
+stream, so a batch that arrives during a catch-up waits at most about 5 s plus one ingest. A
+stream-wide failure stops the run and re-arms with backoff: 30 s doubling per failed run, capped
+at 15 minutes, with jitter in [0.5, 1). While it is recorded, a new batch skips its own ingest
+and leaves the row to the alarm, so an outage costs one Axiom call per stream per backoff step
 instead of one per batch.
 
 Only two failures can belong to one row, and the row is then **parked**: moved to
@@ -297,13 +300,32 @@ archive failure 60 s doubling to 15 minutes, each consuming one retry. A message
 them lands in the DLQ (above), whose consumer has `max_retries: 100` with `retry_delay: 900`.
 
 The STS queue's consumer (`kilo-audit`, and `kilo-audit-staging`) runs with
-`max_concurrency: 1`. Queues does not keep order, and with several consumers later batches of a
-stream overtake an earlier one that is still archiving: each gap-retries every 30 s, the retries
-keep the consumers scaled out, and the stream falls further behind until batches reach the DLQ
-(the retry spiral of 2026-11-28, at `max_concurrency: 6`). One consumer handles a delivery's
-messages in series, so each stream's batches arrive about in order; STS relays each object's rows
-every 30 s rather than every 5 s, so it sends fewer, larger messages. The UTS and migration-proxy
-queues keep `max_concurrency: 6`.
+`max_concurrency: 1`: one active delivery at a time. This reduces overtaking but does not prevent
+gap retries or DLQ traffic: Cloudflare Queues does not guarantee publish order, and the handler
+takes a delivery's messages in the order they come (`src/queue.ts`), without sorting. With
+several consumers, later batches of a stream overtook an earlier one that was still archiving:
+each gap-retried every 30 s, the retries kept the consumers scaled out, and the stream fell
+further behind until batches reached the DLQ (the retry spiral of 2026-11-28, at
+`max_concurrency: 6`). STS relays each object's rows every 30 s rather than every 5 s, so it sends
+fewer, larger messages. Concurrency 1 is safe only once STS relays every 30 s: `RELAY_DELAY_MS`
+(`services/sts/src/constants.ts`) must not return to 5 s while `max_concurrency` is 1. With one
+active delivery, Axiom's latency sets the archive's, so each inline ingest gives up after 3 s
+(`AXIOM_INGEST_TIMEOUT_MS`, which marks the stream failing and leaves its rows to the alarm), and
+an alarm's hot-copy catch-up stops starting rows after 5 s (`HOT_COPY_DRAIN_BUDGET_MS`) and
+re-arms. The UTS and migration-proxy queues keep `max_concurrency: 6`.
+
+**Rollout.** The deploy workflow deploys this Worker and STS in parallel in one run, so the
+overlap with STS still relaying every 5 s lasts only until the STS deploy job finishes. That is
+acceptable: for those minutes one consumer can fall behind, but one active delivery at a time
+does not feed the overtaking spiral, and the backlog drains once STS relays every 30 s, where at
+6 consumers the spiral kept growing until batches dead-lettered.
+
+**Rollback.** Revert audit-relay's concurrency first, and confirm that the queue consumer
+setting changed (a Worker version rollback does not change queue consumer settings; a
+`wrangler deploy` of the reverted config does), then STS's delay. Neither change goes back by
+itself: STS's 5 s relay with one consumer is the saturated pairing, and going back to 5 s at all
+needs verified consumer headroom (service time per message against the arrival rate) or lower
+producer load first.
 
 ### Internal Durable Objects
 
@@ -421,7 +443,9 @@ pnpm lint
 The suite covers in-order delivery, duplicates (matching, a matching suffix, forged content, an
 unaligned range), gap-then-fill, a stalled gap that pages once, partial overlap, an Axiom outage
 that acks every archived batch and delivers it from the alarm (paging the start after two failed
-runs, the recovery once, and nothing for a second failure inside the hour), sporadic failures
+runs, the recovery once, and nothing for a second failure inside the hour), an ingest that times
+out after 3 s counted as unavailable, a hot-copy catch-up stopped at its 5 s budget and re-armed,
+with a batch that arrives during it waiting at most about one budget, sporadic failures
 that page nothing, a rejected row parked once a later row is delivered, a missing dataset and a
 payload every row fails that keep all rows owed and deliver them once fixed, 60 unreadable rows
 parked without starving the row behind them and paged at once and then once a summary is due, a

@@ -52,10 +52,15 @@
         // 24 retries: an archive failure backs off to 15 minutes and spans about 5.25 hours.
         "max_retries": 24,
         "retry_delay": 60,
-        // One consumer, so one stream's batches arrive about in order. With several, later
-        // batches of a stream overtake an earlier one, each gap-retries every 30 s (StreamDO),
-        // and the retries keep the consumers busy until batches reach the DLQ (the retry spiral
-        // of 2026-11-28, at 6). STS relays every 30 s (RELAY_DELAY_MS) to keep messages few.
+        // One consumer: one active delivery at a time. This reduces overtaking but does not
+        // prevent gap retries or DLQ traffic (Queues does not guarantee publish order). At 6,
+        // later batches of a stream overtook an earlier one, each gap-retried every 30 s
+        // (StreamDO), and the retries kept the consumers busy until batches reached the DLQ (the
+        // retry spiral of 2026-11-28). Concurrency 1 is safe only once STS relays every 30 s:
+        // RELAY_DELAY_MS must not return to 5 s while this is 1. Both Workers deploy in parallel
+        // in one run, so the overlap with STS at 5 s lasts only until the STS deploy job
+        // finishes. Rollback: revert this first and confirm the queue consumer setting changed
+        // (a Worker version rollback does not change it), then STS's delay (README "Rollback").
         "max_concurrency": 1,
         "dead_letter_queue": "kilo-audit-dlq",
       },
@@ -179,7 +184,7 @@
             "max_batch_timeout": 5,
             "max_retries": 24,
             "retry_delay": 60,
-            // One consumer, as in production (in-order delivery; see the comment there).
+            // One consumer, as in production (one active delivery at a time; see there).
             "max_concurrency": 1,
             "dead_letter_queue": "kilo-audit-staging-dlq",
           },

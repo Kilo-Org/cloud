@@ -67,11 +67,14 @@ export const REFRESHER_CHECK_INTERVAL_MS = 60 * 1000;
 /**
  * An audit row is relayed this long after the append, and an object with unsent rows relays
  * again this often; every audit-writing object (bundle, token signer, denial, refresher, lease,
- * deploy token) uses it. 30 s, not 5 s: each object sends fewer, larger queue messages (still
- * at most 500 events and 60 KB each, split by `relayAudit`), so the audit relay's single
- * in-order consumer keeps up. A row reaches the queue within about 30 s of its append (60 s
- * after a failed relay), then the archive and Axiom once the consumer takes it. One alarm sends
- * at most 20 messages (10,000 rows), so one object relays at most about 330 rows a second.
+ * deploy token) uses it. 30 s, not 5 s: each object sends fewer, larger queue messages, so the
+ * audit relay's main consumer, one active delivery at a time, keeps up. Each message still holds
+ * at most 500 events and 60 KB: `relayAudit` reads at most 20 batches of 500 rows per alarm
+ * (10,000 rows, about 330 rows a second per object) and splits a batch over 60 KB into more
+ * sends. A row reaches the queue within about 30 s of its append (about 90 s when that relay
+ * fails), then the archive and Axiom once the consumer takes it. Must not return to 5 s while the
+ * relay's `max_concurrency` is 1: roll back the relay's concurrency first
+ * (services/audit-relay/README.md, "Rollback").
  */
 export const RELAY_DELAY_MS = 30_000;
 

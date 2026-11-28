@@ -205,10 +205,10 @@ them within 5 minutes (see the runbook below for the rollout of the list itself)
   memory).
 - **Relay and pruning:** each shard sends its unsent rows every 30 seconds (`RELAY_DELAY_MS`, as
   every other audit-writing object; 5 seconds until the audit relay's retry spiral of 2026-11-28),
-  500 rows per queue message and at most 20 messages per alarm, then writes one watermark row. The
-  audit queue is the record once a row is relayed, so a token signer deletes relayed rows 1 hour
-  after they were written (other objects keep 7 days), checked every 5 minutes; an unrelayed row
-  is never deleted. A delete counts as a row written.
+  at most 20 reads of 500 rows per alarm (a split batch adds sends), then writes one watermark
+  row. The audit queue is the record once a row is relayed, so a token signer deletes relayed rows
+  1 hour after they were written (other objects keep 7 days), checked every 5 minutes; an
+  unrelayed row is never deleted. A delete counts as a row written.
 - **Per minute** (one mint call per caller instance per 4 minutes, plus about 2,200 Vercel
   instances; shards share calls evenly because the shard is random per call):
 
@@ -218,14 +218,25 @@ them within 5 minutes (see the runbook below for the rollout of the list itself)
   | 50,000 | 218 / 54 | 1,632 | 8 / 32 | about 212,000 | about 130–210 MB |
   | 200,000 | 843 / 211 | 6,318 | 26 / 104 | about 821,000 | about 0.5–0.8 GB |
 
-  A Durable Object holds 10 GB, so the busiest case uses under a tenth of it. Queue writes stay
-  under 2 messages a second in total. A batch of 500 rows is about 300–500 KB of JSON before
-  compression; the relay refuses to send a message over `AUDIT_BATCH_MAX_COMPRESSED_BYTES` (60 KB,
-  under the 128 KB queue message limit) or 1 MB decompressed and splits that batch in two, so at
-  worst the message counts above double (208 a minute in total at 200,000). One alarm's 20
-  messages carry up to 10,000 rows, so a shard relays at most about 330 rows a second; the busiest
-  case is 211. A row reaches the queue about 30 seconds after its append (60 seconds after a failed
-  relay), plus however long the audit relay takes to archive and ingest it.
+  A Durable Object holds 10 GB, so the busiest case uses under a tenth of it. The table counts
+  unsplit messages of 500 rows and is the baseline: queue writes stay under 2 messages a second in
+  total. The relay splits a batch that compresses past `AUDIT_BATCH_MAX_COMPRESSED_BYTES` (60 KB,
+  under the 128 KB queue message limit) or inflates past 1 MB, recursively, and each split adds
+  sends. At today's event sizes (about 0.8–1 KB of JSON an event, about 28–30 KB gzipped per 500
+  events) the 500-event cap binds before 60 KB, so splits are not expected. Move more workloads to
+  STS only after checking the observed split rate and the audit relay's service time per message.
+  One alarm reads at most 20 batches of 500 rows (10,000 rows), so a shard relays at most about
+  330 rows a second; the busiest case is 211. A row reaches the queue within about 30 seconds of
+  its append (about 90 seconds when that relay fails), plus however long the audit relay takes to
+  archive and ingest it.
+
+  The audit relay's main consumer runs one active delivery at a time (`max_concurrency: 1`) and
+  handles a delivery's messages in series. Modelled at about 0.88 s per message (an R2 write, a
+  registry call, a storage commit and the inline Axiom post), it archives about 68 messages a
+  minute in total, for every STS stream together. The largest modelled case above (104 a minute
+  from the token signers alone) exceeds that, so the relay's per-stream concurrency follow-up
+  (apply the streams of one delivery in parallel, each still in sequence order) must land before
+  more Workers or the Vercel apps move to STS.
 - **Key set:** one request per isolate per 5 minutes reaches the four shards (four object calls,
   no row written); every other request is served from isolate memory.
 - **Rotation alarm:** each shard wakes for the next ring change (about 4 times per 30 days:

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ingestAuditEvents } from '../src/relay/axiom';
+import { AXIOM_INGEST_TIMEOUT_MS, ingestAuditEvents } from '../src/relay/axiom';
 import { auditBatch, recordingFetch } from './helpers';
 
 const CONFIG = { url: 'https://api.axiom.co', dataset: 'kilo-audit-test', token: 'token' };
@@ -31,4 +31,22 @@ describe('ingestAuditEvents', () => {
     });
     expect(result).toEqual({ kind: 'unavailable', detail: 'TypeError' });
   });
+
+  it(
+    'gives up on an ingest that does not answer in time and reports it as transient',
+    async () => {
+      let signal: AbortSignal | null | undefined;
+      const started = Date.now();
+      const result = await ingestAuditEvents(CONFIG, auditBatch(1, 1).events, (_input, init) => {
+        signal = init?.signal;
+        const { promise, reject } = Promise.withResolvers<Response>();
+        signal?.addEventListener('abort', () => reject(signal?.reason));
+        return promise;
+      });
+      expect(signal).toBeInstanceOf(AbortSignal);
+      expect(result).toEqual({ kind: 'unavailable', detail: 'TimeoutError' });
+      expect(Date.now() - started).toBeGreaterThanOrEqual(AXIOM_INGEST_TIMEOUT_MS);
+    },
+    AXIOM_INGEST_TIMEOUT_MS + 5_000
+  );
 });

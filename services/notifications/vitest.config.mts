@@ -13,8 +13,10 @@ export default defineConfig({
         // replace the real Expo send and make the dispatch tests observe
         // `delivered` instead of the ticket outcomes they assert. Pin the
         // production default-off value here; the sink tests opt in explicitly
-        // through `setPushSinkModeForTesting`.
-        bindings: { PUSH_SINK_MODE: '' },
+        // through `setPushSinkModeForTesting`. They also read the Secrets Store
+        // bindings they spy on, not the production `sts` source wrangler.jsonc
+        // selects; a test of the `sts` source passes its own env and binding.
+        bindings: { PUSH_SINK_MODE: '', SECRETS_SOURCE: 'secrets-store' },
         // Worker unit tests resolve the STS binding to a local stub, never the
         // deployed broker. The binding mirrors wrangler.jsonc: the named
         // `SecretsBroker` entrypoint with `props.caller`. The stub refuses every

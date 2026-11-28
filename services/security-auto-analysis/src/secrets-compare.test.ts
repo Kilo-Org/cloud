@@ -17,9 +17,9 @@ function fixture() {
     status: 'ok',
     workload: 'security-auto-analysis',
     environment: 'production',
-    etag: 'example',
+    etag: '"0123456789abcdef"',
     stale: false,
-    fetchedAt: '2026-11-28T00:00:00Z',
+    fetchedAt: '2026-11-28T00:00:00.000Z',
     secrets: {
       INTERNAL_API_SECRET: { value: selected.INTERNAL_API_SECRET, version: 1 },
       CALLBACK_TOKEN_SECRET: { value: `${selected.CALLBACK_TOKEN_SECRET}\n`, version: 1 },
@@ -97,7 +97,7 @@ describe('scheduled analysis secrets comparison', () => {
     expect(f.log).toHaveBeenCalledOnce();
   });
 
-  it('settles a hung bundle read on the comparison deadline without changing the source', async () => {
+  it('settles a stalled bundle on the deadline under its one registration', async () => {
     vi.useFakeTimers();
     const f = fixture();
     f.getBundle.mockImplementation(() => new Promise(() => {}));
@@ -105,6 +105,8 @@ describe('scheduled analysis secrets comparison', () => {
     await vi.advanceTimersByTimeAsync(SECRETS_COMPARE_DEADLINE_MS);
     await f.waitUntil.mock.calls[0]?.[0];
 
+    // The bundle reads get no execution context, so a stalled attempt adds no keep-alive.
+    expect(f.waitUntil).toHaveBeenCalledOnce();
     expect(f.log).toHaveBeenCalledOnce();
     expect(f.log).toHaveBeenCalledWith(SECRETS_COMPARE_EVENT, {
       route: 'scheduled_analysis_launch',

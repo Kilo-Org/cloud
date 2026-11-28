@@ -54,9 +54,10 @@
     "SECRETS_SOURCE": "secrets-store",
     // Background check that the STS bundle and the Secrets Store hold the same bytes for
     // OPENROUTER_API_KEY, O11Y_CF_AE_API_TOKEN and AUTO_ROUTING_DECISION_SECRET, under either
-    // source (src/secrets-compare.ts): after the handler runs for the first authenticated
-    // `/admin/*` or `POST /decide` request in an isolate, never on `/health`. This does not change
-    // the source or the answer. `pnpm dev` passes `false`; redeploy with `false` to roll back.
+    // source (src/secrets-compare.ts): after the handler runs for the first authenticated request
+    // to a governed `/admin/*` or `POST /decide` route in an isolate, never on `/health`. This
+    // does not change the source or the answer. `pnpm dev` passes `false`; redeploy with `false`
+    // to roll back.
     "SECRETS_COMPARE_ENABLED": "true",
     "KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED": "true",
   },

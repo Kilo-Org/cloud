@@ -557,8 +557,12 @@ describe('session share tokens with the source comparison', () => {
   });
 
   it.each([
-    ['a wrong signature', () => signPayload(validPayload(), { secret: WRONG_SIGNER }), '0'],
-    ['a malformed token', async () => 'not-a-jwt', '0'],
+    [
+      'a wrong signature',
+      (): Promise<string> => signPayload(validPayload(), { secret: WRONG_SIGNER }),
+      '0',
+    ],
+    ['a malformed token', async (): Promise<string> => 'not-a-jwt', '0'],
     [
       'a token issued before the minimum iat',
       () => signPayload(validPayload()),

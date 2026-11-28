@@ -191,11 +191,11 @@ describe('auto-routing secrets comparison', () => {
       { bundle: async () => okBundle({ ...ALL_VALUE, O11Y_CF_AE_API_TOKEN: '' }) },
       { O11Y_CF_AE_API_TOKEN: 'unproven' },
     ],
-    ['the legacy value is empty', { store: async () => '' }, 'unproven'],
+    ['the legacy value is empty', { store: async (): Promise<string> => '' }, 'unproven'],
     [
       'the legacy read throws',
       {
-        store: async () => {
+        store: async (): Promise<string> => {
           throw new Error(`store failed near ${OTHER}`);
         },
       },
@@ -236,6 +236,7 @@ describe('auto-routing secrets comparison', () => {
     await vi.advanceTimersByTimeAsync(SECRETS_COMPARE_DEADLINE_MS);
     await f.settled();
 
+    expect(f.waitUntil).toHaveBeenCalledOnce();
     expect(log.mock.calls).toEqual(lines('unproven'));
     expect(JSON.stringify(log.mock.calls)).not.toContain(OTHER);
   });

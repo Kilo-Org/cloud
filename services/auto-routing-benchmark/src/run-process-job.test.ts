@@ -4119,6 +4119,28 @@ describe('processJob — classifier secrets comparison', () => {
     );
   });
 
+  it('times the classification before the comparison hook runs', async () => {
+    stubSystemOne(acceptedClassification);
+    let clock = 1_000;
+    const now = vi.spyOn(performance, 'now').mockImplementation(() => clock);
+    // Any time the hook takes would land in the stored latency if it were measured afterwards.
+    vi.mocked(secretsComparison.accepted).mockImplementationOnce(() => {
+      clock += 5_000;
+    });
+
+    try {
+      await processJob(env, classifierMessage, { waitUntil: vi.fn() });
+    } finally {
+      now.mockRestore();
+    }
+
+    expect(secretsComparison.accepted).toHaveBeenCalledOnce();
+    expect(upsertCaseResult).toHaveBeenCalledWith(
+      env.BENCH_DB,
+      expect.objectContaining({ case_id: classifierCase.id, error: null, latency_ms: 0 })
+    );
+  });
+
   it.each([
     ['OpenRouter refuses the key', () => new Response('{"error":"unauthorized"}', { status: 401 })],
     ['the 2xx answer is not a classification', () => Response.json({ id: 'gen-1' })],

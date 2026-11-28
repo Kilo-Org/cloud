@@ -43,7 +43,7 @@ export function createSecretsComparison() {
         return;
       }
       started = true;
-      registered.resolve(compare(env.STS, ctx, selected));
+      registered.resolve(compare(env.STS, selected));
     },
   };
 }
@@ -52,16 +52,15 @@ export const secretsComparison = createSecretsComparison();
 
 async function compare(
   binding: BundleBinding | undefined,
-  ctx: SecretsExecutionContext,
   selected: SelectedSecrets
 ): Promise<void> {
   const deadline = Promise.withResolvers<Comparison>();
   const timer = setTimeout(() => deadline.resolve('unproven'), SECRETS_COMPARE_DEADLINE_MS);
   try {
     const [internal, callback, nextAuth] = await Promise.all([
-      Promise.race([compareOne(binding, ctx, selected, 'INTERNAL_API_SECRET'), deadline.promise]),
-      Promise.race([compareOne(binding, ctx, selected, 'CALLBACK_TOKEN_SECRET'), deadline.promise]),
-      Promise.race([compareOne(binding, ctx, selected, 'NEXTAUTH_SECRET'), deadline.promise]),
+      Promise.race([compareOne(binding, selected, 'INTERNAL_API_SECRET'), deadline.promise]),
+      Promise.race([compareOne(binding, selected, 'CALLBACK_TOKEN_SECRET'), deadline.promise]),
+      Promise.race([compareOne(binding, selected, 'NEXTAUTH_SECRET'), deadline.promise]),
     ]);
     console.log(SECRETS_COMPARE_EVENT, {
       route: 'scheduled_analysis_launch',
@@ -77,13 +76,14 @@ async function compare(
 
 async function compareOne(
   binding: BundleBinding | undefined,
-  ctx: SecretsExecutionContext,
   selected: SelectedSecrets,
   name: SecurityAutoAnalysisSecretName
 ): Promise<Comparison> {
   if (binding === undefined || !selected[name]) return 'unproven';
   try {
-    const bundled = await readBundleSecret(binding, name, ctx);
+    // No execution context: the comparison is already the one registered `waitUntil`, so an
+    // unanswered bundle attempt must not add another keep-alive.
+    const bundled = await readBundleSecret(binding, name);
     if (!bundled) return 'unproven';
     return selected[name] === bundled ? 'match' : 'mismatch';
   } catch {

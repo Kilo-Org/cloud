@@ -392,6 +392,29 @@ describe('secrets comparison hook', () => {
     expect(admitted).not.toHaveBeenCalled();
   });
 
+  it.each([{}, DUAL])(
+    'keeps admission and the response for unregistered routes without sampling under %o',
+    async vars => {
+      const admitted = vi.spyOn(secretsComparison, 'admitted').mockImplementation(() => {});
+      const { env, secretReads } = makeEnv({ ...vars, SECRETS_COMPARE_ENABLED: 'true' });
+      const hono = testApp();
+      const unregistered = [
+        { method: 'GET', path: '/admin/unregistered' },
+        { method: 'GET', path: '/decide' },
+      ];
+      for (const route of unregistered) {
+        expect((await call(hono, route, env)).status).toBe(401);
+        expect((await call(hono, route, env, bearer(LEGACY_SECRET))).status).toBe(404);
+      }
+      expect(secretReads()).toBe(2 * unregistered.length);
+      expect(admitted).not.toHaveBeenCalled();
+
+      // The same credential on a registered route is sampled.
+      expect((await call(hono, 'decide', env, bearer(LEGACY_SECRET))).status).toBe(200);
+      expect(admitted).toHaveBeenCalledExactlyOnceWith(env, expect.any(Function));
+    }
+  );
+
   it.each([DUAL, STS_ONLY])('samples only accepted STS tokens under %o', async vars => {
     const admitted = vi.spyOn(secretsComparison, 'admitted').mockImplementation(() => {});
     const { env } = makeEnv({ ...vars, SECRETS_COMPARE_ENABLED: 'true' });

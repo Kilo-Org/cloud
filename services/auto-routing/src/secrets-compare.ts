@@ -1,4 +1,4 @@
-import type { BundleBinding, SecretsExecutionContext } from '@kilocode/secrets-client';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   readBundleSecret,
   readSecretsStoreSecret,
@@ -49,12 +49,12 @@ type Lifetime = () => SecretsExecutionContext | undefined;
 
 /**
  * Returns the isolate's hook. The internal-route guard (auth.ts) calls it only after it admitted a
- * request to `/admin/*` or `POST /decide` and the route answered; it starts at most one comparison
- * per isolate. The comparison runs under the request's `waitUntil`, never throws, never delays the
- * caller and logs one line of fixed fields per compared name. A disabled hook reads nothing, the
- * execution context included; a context that is missing or cannot be read, an unrecognised
- * `SECRETS_SOURCE`, or a `waitUntil` that refuses the registration skips the call before any read
- * starts and leaves the hook armed.
+ * request to a governed `/admin/*` or `POST /decide` route and the route answered; it starts at
+ * most one comparison per isolate. The comparison runs under the request's `waitUntil`, never
+ * throws, never delays the caller and logs one line of fixed fields per compared name. A disabled
+ * hook reads nothing, the execution context included; a context that is missing or cannot be read,
+ * an unrecognised `SECRETS_SOURCE`, or a `waitUntil` that refuses the registration skips the call
+ * before any read starts and leaves the hook armed.
  */
 export function createSecretsComparison() {
   let started = false;
@@ -112,8 +112,7 @@ async function compareAll(env: SecretsCompareEnv, source: SecretsSource) {
  */
 async function compareName(env: SecretsCompareEnv, name: ComparedName): Promise<Comparison> {
   try {
-    // The one `STS` binding serves the bundle whichever of its two declared shapes types it.
-    const binding = env.STS as BundleBinding | undefined;
+    const binding = env.STS;
     if (binding === undefined) return 'unproven';
     const [stored, bundled] = await Promise.all([
       readSecretsStoreSecret(env, name),

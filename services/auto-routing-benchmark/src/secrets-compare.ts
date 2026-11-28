@@ -63,7 +63,7 @@ export function createSecretsComparison() {
         return;
       }
       started = true;
-      registered.resolve(compare(env, ctx, source, selected));
+      registered.resolve(compare(env, source, selected));
     },
   };
 }
@@ -73,11 +73,10 @@ export const secretsComparison = createSecretsComparison();
 
 async function compare(
   env: SecretsCompareEnv,
-  ctx: SecretsExecutionContext,
   source: SecretsSource,
   selected: string
 ): Promise<void> {
-  const result = await withinDeadline(compareWithOther(env, ctx, source, selected), 'unproven');
+  const result = await withinDeadline(compareWithOther(env, source, selected), 'unproven');
   console.log(SECRETS_COMPARE_EVENT, {
     route: 'classifier',
     secret: COMPARED_SECRET,
@@ -94,11 +93,10 @@ async function compare(
  */
 async function compareWithOther(
   env: SecretsCompareEnv,
-  ctx: SecretsExecutionContext,
   source: SecretsSource,
   selected: string
 ): Promise<Comparison> {
-  const other = await readOther(env, ctx, source);
+  const other = await readOther(env, source);
   if (!selected || !other) return 'unproven';
   return selected === other ? 'match' : 'mismatch';
 }
@@ -106,13 +104,14 @@ async function compareWithOther(
 /** The source that is not serving. Without the STS binding the bundle side is not read. */
 async function readOther(
   env: SecretsCompareEnv,
-  ctx: SecretsExecutionContext,
   source: SecretsSource
 ): Promise<string | undefined> {
   try {
     if (source === 'sts') return await readSecretsStoreSecret(env, COMPARED_SECRET);
     if (env.STS === undefined) return undefined;
-    return await readBundleSecret(env.STS, COMPARED_SECRET, ctx);
+    // No execution context: the comparison is already the one registered `waitUntil`, so an
+    // unanswered bundle attempt must not add another keep-alive.
+    return await readBundleSecret(env.STS, COMPARED_SECRET);
   } catch {
     return undefined;
   }

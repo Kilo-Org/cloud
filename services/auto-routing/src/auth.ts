@@ -189,10 +189,12 @@ export function createAuthMiddleware(): MiddlewareHandler<HonoEnv> {
     { receiver: RECEIVER, route: c => counterRoute(c.req.path) }
   );
 
-  // Only an admitted internal request can trigger the comparison. Start it after the handler
-  // produces the response, and don't wait for it. The /health path uses the unwrapped guard.
+  // Only an admitted request to a registered route family can trigger the comparison. Start it
+  // after the handler produces the response, and don't wait for it. The /health path uses the
+  // unwrapped guard; an unregistered path keeps its admission and response and starts nothing.
   async function admitted(c: Context<HonoEnv>, next: Next): Promise<void> {
     await next();
+    if (routeFamily(c.req.method, c.req.path) === null) return;
     secretsComparison.admitted(c.env, () => requestContext(c));
   }
 

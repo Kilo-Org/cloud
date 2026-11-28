@@ -189,13 +189,15 @@ describe('secrets comparison', () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     const sts = stsBinding(answer);
     const { env } = enabledEnv({ STS: sts.binding });
-    const { ctx, settle } = invocation();
+    const { ctx, waitUntil, settle } = invocation();
 
     createSecretsComparison().accepted(env, ctx, SELECTED);
     const settled = settle();
     await vi.advanceTimersByTimeAsync(SECRETS_COMPARE_DEADLINE_MS);
     await settled;
 
+    // The bundle read gets no execution context, so a stalled attempt adds no keep-alive.
+    expect(waitUntil).toHaveBeenCalledOnce();
     expect(compareLines(log)).toEqual([expect.objectContaining({ result: 'unproven' })]);
   });
 

@@ -89,7 +89,7 @@ export async function readAutoRoutingSecret(
   ctx?: SecretsExecutionContext
 ): Promise<string> {
   if (secretsSource(env) === 'sts') {
-    const binding = env.STS as BundleBinding | undefined;
+    const binding = env.STS;
     if (binding === undefined) {
       throw new Error('SECRETS_SOURCE is "sts" but the STS service binding is missing');
     }
@@ -104,14 +104,16 @@ export async function readAutoRoutingSecret(
  * (src/secrets-compare.ts) share that client and its bundle.
  */
 export async function readBundleSecret(
-  binding: BundleBinding,
+  binding: NonNullable<AutoRoutingSecretsEnv['STS']>,
   name: AutoRoutingSecretName,
   ctx?: SecretsExecutionContext
 ): Promise<string> {
-  let client = stsClients.get(binding);
+  // Both shapes name the one `SecretsBroker` binding; the bundle surface is the one read here.
+  const bundleBinding = binding as BundleBinding;
+  let client = stsClients.get(bundleBinding);
   if (client === undefined) {
-    client = createWorkerSecrets(binding);
-    stsClients.set(binding, client);
+    client = createWorkerSecrets(bundleBinding);
+    stsClients.set(bundleBinding, client);
   }
   return client.get(name, ctx);
 }

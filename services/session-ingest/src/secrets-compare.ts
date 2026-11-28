@@ -72,7 +72,7 @@ export function createSecretsComparison() {
       const gate = Promise.withResolvers<boolean>();
       const work = gate.promise.then(async registered => {
         if (!registered) return;
-        const result = await compareWithDeadline(env, ctx, source, check.selected);
+        const result = await compareWithDeadline(env, source, check.selected);
         console.log(SECRETS_COMPARE_EVENT, {
           route: check.route,
           secret: COMPARED_NAME,
@@ -97,14 +97,13 @@ export const secretsComparison = createSecretsComparison();
 
 async function compareWithDeadline(
   env: SecretsCompareEnv,
-  ctx: SecretsExecutionContext,
   source: SecretsSource,
   selected: string
 ): Promise<Comparison> {
   const deadline = Promise.withResolvers<Comparison>();
   const handle = setTimeout(() => deadline.resolve('unproven'), SECRETS_COMPARE_DEADLINE_MS);
   try {
-    return await Promise.race([compareName(env, ctx, source, selected), deadline.promise]);
+    return await Promise.race([compareName(env, source, selected), deadline.promise]);
   } catch {
     // Never pass error text (including an upstream binding's message) through to the log.
     return 'unproven';
@@ -119,16 +118,17 @@ async function compareWithDeadline(
  */
 async function compareName(
   env: SecretsCompareEnv,
-  ctx: SecretsExecutionContext,
   source: SecretsSource,
   selected: string
 ): Promise<Comparison> {
   const binding = env.STS;
   if (binding === undefined || !selected) return 'unproven';
+  // No execution context for the bundle read: the comparison is already the one registered
+  // `waitUntil`, so an unanswered bundle attempt must not add another keep-alive.
   const other =
     source === 'sts'
       ? await readLegacySecret(env, COMPARED_NAME)
-      : await readBundleSecret(binding, COMPARED_NAME, ctx);
+      : await readBundleSecret(binding, COMPARED_NAME);
   if (!other) return 'unproven';
   return timingSafeEqual(selected, other) ? 'match' : 'mismatch';
 }

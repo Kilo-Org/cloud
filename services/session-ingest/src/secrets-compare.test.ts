@@ -60,14 +60,14 @@ describe('session share token source comparison', () => {
     ['same-length difference', DIFFERENT, 'mismatch'],
     ['different length', 'fixture-share-signer-of-different-length', 'mismatch'],
     ['empty', '', 'unproven'],
-  ])('compares only the bundle when it is %s under legacy serving', async (_case, value, result) => {
+  ])('compares only the bundle when it is %s under legacy serving', async (_case, value, res) => {
     const { env, get, getBundle, ctx, settle } = fixture(value);
     createSecretsComparison().admitted(env, ctx, CHECK);
     await settle();
 
     expect(get).not.toHaveBeenCalled();
     expect(getBundle).toHaveBeenCalledOnce();
-    expectResult(result);
+    expectResult(res);
   });
 
   it('reads only the legacy binding when STS is serving', async () => {
@@ -124,6 +124,21 @@ describe('session share token source comparison', () => {
     await settle();
 
     expectResult('unproven', 'sts');
+  });
+
+  it('settles a stalled bundle at the deadline under its one registration', async () => {
+    vi.useFakeTimers();
+    const { env, getBundle, ctx, settle } = fixture();
+    getBundle.mockImplementation(() => new Promise(() => {}));
+
+    createSecretsComparison().admitted(env, ctx, CHECK);
+    await vi.advanceTimersByTimeAsync(SECRETS_COMPARE_DEADLINE_MS);
+    // The bundle read gets no execution context, so a stalled attempt adds no keep-alive.
+    expect(ctx.waitUntil).toHaveBeenCalledOnce();
+    await settle();
+
+    expect(getBundle).toHaveBeenCalled();
+    expectResult('unproven');
   });
 
   it.each([undefined, '', 'false', 'TRUE'])('does not touch the context with flag %s', flag => {

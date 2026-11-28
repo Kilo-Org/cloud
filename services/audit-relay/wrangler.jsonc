@@ -165,6 +165,7 @@
     // not inherited by a named environment, so this block restates each one in full.
     "staging": {
       "name": "audit-relay-staging",
+      "logpush": true,
       "workers_dev": false,
       "routes": [
         {
@@ -265,6 +266,7 @@
     // Local development only (`wrangler dev --env local`); no deploy workflow targets this name.
     "local": {
       "name": "audit-relay-local",
+      "logpush": true,
       // Fence: this name is local-only, but a stray `wrangler deploy --env local` would publish it.
       // Named environments inherit the top-level routes, so clear them (the production custom
       // domain must never attach here), and keep workers.dev and preview URLs off.

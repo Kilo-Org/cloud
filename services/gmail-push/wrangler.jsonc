@@ -5,6 +5,7 @@
   "main": "src/index.ts",
   "compatibility_date": "2025-03-10",
   "compatibility_flags": ["nodejs_compat"],
+  "logpush": true,
   "dev": { "port": 8806 },
   // Traces stay off: a trace records outbound URLs, and a Worker that binds STS records none
   // (services/sts/test/repo/worker-configs.ts).

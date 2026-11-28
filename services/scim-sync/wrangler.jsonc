@@ -142,6 +142,7 @@
   "env": {
     "staging": {
       "name": "cloudflare-scim-sync-staging",
+      "logpush": true,
       "workers_dev": false,
       // A config that binds STS names its schedule in every block
       // (services/sts/test/repo/worker-configs.ts); staging keeps the same watchdog cron as

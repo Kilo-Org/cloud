@@ -168,7 +168,7 @@ describe('session-ingest wrangler.jsonc', () => {
     ]);
   });
 
-  it('closes staging: its live v2 Durable Objects only, no ingress, schedule, Logpush or logs', () => {
+  it('closes staging: its live v2 Durable Objects only, no ingress, schedule or Workers Logs', () => {
     const staging = unstable_readConfig({ config, env: 'staging' });
 
     expect(staging.name).toBe('session-ingest-staging');
@@ -178,7 +178,7 @@ describe('session-ingest wrangler.jsonc', () => {
     expect(staging.routes ?? []).toEqual([]);
     expect(staging.route).toBeUndefined();
     expect(staging.triggers).toEqual({ crons: [] });
-    expect(staging.logpush).toBe(false);
+    expect(staging.logpush).toBe(true);
     expect(staging.observability).toEqual({ enabled: false, traces: { enabled: false } });
     expect(staging.vars).toEqual(VARS);
 

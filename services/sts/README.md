@@ -184,16 +184,39 @@ Each change appends one `ai.kilo.sts.token_key.rotated` event (`change`: `create
 `activated`, `removed`). `GET /.well-known/jwks.json` serves the next, current and retired keys
 with `Cache-Control: no-store`: removing a kid from this set is the only recall of an STS token
 (design 6.1), so no HTTP cache may hold it or serve it stale while STS answers 503; a verifier
-keeps its own copy for 5 minutes and never serves it longer. Each isolate serves it from memory
-for 5 minutes, together with the `TOKEN_SIGNING_KIDS_REVOKED` list it was built under; a request
-that finds no fresh copy, or a copy built under another list, calls the four shards itself, in
-parallel (each bounded at 5 s and retried like the manager key set), and stores the plain result
-only when all four answered; otherwise it answers 503 with `Retry-After: 30`. Requests that find the
-copy stale at the same moment each load it, because no promise is shared across requests: a few
-extra shard calls per isolate per 5 minutes, accepted. So a scheduled removal (a retired key
-leaving its ring) reaches verifiers up to 10 minutes later: up to 5 minutes in an isolate copy,
-then up to 5 in the verifier's. An emergency removal is filtered from every answer, so it reaches
-them within 5 minutes (see the runbook below for the rollout of the list itself).
+keeps its own copy for 5 minutes and never serves it longer.
+
+The set is one document per `TOKEN_SIGNING_KIDS_REVOKED` list, held by the environment's
+`TokenKeySetDO` (`eu` jurisdiction in production and staging), so a cold isolate reads it with one
+object call instead of one per shard. The object builds a document by reading the four shards in
+parallel (each bounded at 5 s and retried like the manager key set; each shard first applies its
+due ring changes), copies only the six public JWK fields of each key, stores it under a key derived
+from its list (`token-key-set:<SHA-256 of the list>`), and answers from it while all of these hold:
+
+- it was built under the list the reading isolate passes; the documents of the two most recently
+  stored lists are kept (older ones are deleted), so the first read under a new list builds its
+  own document, and a rollout that mixes the old and new list rebuilds neither;
+- it is younger than 5 minutes, counted from the shard reads that built it;
+- no shard changed its ring since it answered: after every change (publication, activation,
+  removal, emergency removal) a shard tells the object (`invalidate`, bounded at 2 s) in the
+  background, so a mint never waits for it; the shard's `getJwks` answers only after that call,
+  which marks every document stale and rebuilds them in the object's alarm at once.
+
+A read that finds no such document rebuilds it and waits; when that rebuild fails, a stale
+document still inside its 5 minutes answers, and otherwise STS answers 503 with `Retry-After: 30`.
+An answer marked stale (that fallback, or a build during which a shard changed after it answered)
+serves that request only: no isolate keeps it. While reads arrive, the object's alarm rebuilds
+the document 1 minute before it expires, so reads do not wait for the shards; an idle document is
+left to expire; a failed background rebuild retries every 5 s until the document it was meant to
+replace expires. Concurrent reads share one rebuild. Each isolate keeps the answer in memory,
+together with the list it was read under, until 5 minutes after the shard reads that built the
+document, not after its own call, so the object's document and the isolate copy together are
+never older than 5 minutes. Requests of one isolate that find the copy stale at the same moment
+each make the object call, because no promise is shared across requests. So a scheduled removal
+(a retired key leaving its ring) reaches verifiers up to 10 minutes later: up to 5 minutes from the
+shard read in the object's document and an isolate copy, then up to 5 in the verifier's. An
+emergency removal is filtered from every answer, so it reaches them within 5 minutes (see the
+runbook below for the rollout of the list itself).
 
 ### Cost per request
 
@@ -237,8 +260,14 @@ them within 5 minutes (see the runbook below for the rollout of the list itself)
   from the token signers alone) exceeds that, so the relay's per-stream concurrency follow-up
   (apply the streams of one delivery in parallel, each still in sequence order) must land before
   more Workers or the Vercel apps move to STS.
-- **Key set:** one request per isolate per 5 minutes reaches the four shards (four object calls,
-  no row written); every other request is served from isolate memory.
+- **Key set:** a cold isolate, or one whose copy expired, makes one call to the key-set object
+  (no row written, except one KV row on the first read after each build, which records that the
+  document is read so the refresh survives an eviction); every other request is served from
+  isolate memory. The object reads the four shards when it rebuilds a document: about once per 4
+  minutes per kept list while reads of that list arrive, plus once per kept list after each ring
+  change (about 4 times per shard per 30 days), plus once per new revoked-kid list (at most two
+  lists are kept, so a mixed rollout costs no extra rebuilds). Each rebuild writes the document
+  (one KV row) and at most one `setAlarm`.
 - **Rotation alarm:** each shard wakes for the next ring change (about 4 times per 30 days:
   publish, activate, remove) and for relays and prunes it already runs for its audit rows; each
   change writes the ring (one KV row), one audit row and one `setAlarm`.
@@ -255,8 +284,9 @@ key out of service:
    again and leaves it out of the key set. If it was the current key, the shard's `next` key goes
    too, because a leak of the shard's storage exposes both: a freshly generated key becomes current
    at once and a fresh next key is published. If it was a next key, a fresh next key is published.
-   The Worker also filters the listed kids out of every key-set answer and rebuilds its isolate
-   copy when the list changes. One `ai.kilo.sts.token_key.revoked` event per dropped key records
+   The Worker also filters the listed kids out of every key-set answer, and both its isolate copy
+   and the key-set object's document are rebuilt for the new list. One
+   `ai.kilo.sts.token_key.revoked` event per dropped key records
    the kid, its state, the cause (`listed`, or `same_ring` for the next key dropped with its
    current key) and the replacement kid.
 4. Remove the policy grant too if the workload itself is the problem (design 6.1).
@@ -322,16 +352,16 @@ revalidates each folder with its ETag, so an unchanged folder costs a 304.
 
 ### Internal Durable Objects
 
-`BundleDO`, `RefresherDO`, `SignerDO`, `DenialDO`, `TokenSignerDO`, `LeaseDO` and `DeployTokenDO`
-are internal. Their methods skip the policy check and the audit row that `SecretsBroker` performs
+`BundleDO`, `RefresherDO`, `SignerDO`, `DenialDO`, `TokenSignerDO`, `TokenKeySetDO`, `LeaseDO` and
+`DeployTokenDO` are internal. Their methods skip the policy check and the audit row that `SecretsBroker` performs
 (the token signer signs what STS's policy check allowed, the lease and deploy-token objects lease
 and mint what it allowed), so no other Worker may reach them: a
 `durable_objects.bindings[].script_name`, workflow `script_name`, migration `from_script` or export
 `transfer_from` naming `sts`, `sts-staging` or `sts-local`, an `unsafe` binding, or an STS service
 binding at any entrypoint other than `SecretsBroker` fails `test/repo/worker-configs.test.ts`. A
 config outside `services/sts/` that binds a class named `BundleDO`, `RefresherDO`, `DenialDO`,
-`TokenSignerDO`, `LeaseDO` or `DeployTokenDO` fails too (`SignerDO` is also the audit relay's own
-class name).
+`TokenSignerDO`, `TokenKeySetDO`, `LeaseDO` or `DeployTokenDO` fails too (`SignerDO` is also the
+audit relay's own class name).
 
 ## Configuration
 
@@ -359,14 +389,31 @@ uses and that its `STS_ISSUER` equals `STS_ISSUERS` in `@kilocode/sts-contracts`
 
 Bindings: `AUDIT_QUEUE` (queue producer), the Hyperdrive bindings `LEASE_REPLICA_SWEEP_BINDINGS` names, `STS_BUNDLE_DO`, `STS_REFRESHER_DO`, `STS_SIGNER_DO`,
 `STS_DENIAL_DO`, `STS_TOKEN_SIGNER_DO` (migration `v3`), `STS_LEASE_DO` (migration `v4`),
-`STS_DEPLOY_TOKEN_DO` (migration `v5`). Trigger: cron `*/5 * * * *` in production and staging, `[]`
-in the local block.
+`STS_DEPLOY_TOKEN_DO` (migration `v5`), `STS_TOKEN_KEY_SET_DO` (migration `v6`). Trigger: cron
+`*/5 * * * *` in production and staging, `[]` in the local block.
+
+**Rolling back the key-set object.** Once migration `v6` has run, a plain revert of the change
+that added `TokenKeySetDO` fails to deploy: the class is gone but its migration is applied. Roll
+back by keeping the class exported (and bound) but unused, which is preferred: it needs no
+migration and the change can be re-applied without one. If the class must go, add a `v7`
+migration with `deleted_classes: ["TokenKeySetDO"]`, which deletes only the stored public key-set
+documents, and remove the `STS_TOKEN_KEY_SET_DO` binding from all three environment blocks of
+`wrangler.jsonc` (top level, `staging`, `local`) in the same change.
+
+A shard's change note to the key-set object runs under `ctx.waitUntil`, which does not keep a
+Durable Object alive: a note lost to an eviction leaves the documents to expire on their own, so
+the change reaches verifiers within 5 + 5 minutes, as without the note.
 
 ## Policy
 
 One file per workload in `policy/`, named `<workload>.yaml`. The schema is strict: an unknown field,
 a non-canonical secret name, or a duplicate identity binding fails the load, and a workload with no
-policy is denied. Example:
+policy is denied. The Worker loads the policies on first use, once per isolate (a key-set read
+never parses them), so a bad file would not fail the Worker's startup; instead every deploy runs
+`predeploy` (`package.json`), which runs `test/repo/policy-files.test.ts` (the same `loadPolicies`
+over the shipped files) before `wrangler deploy`, and a failure stops the deploy. The guard runs
+only in the CI deploy jobs: a hand-run `wrangler deploy` skips it (the deploy tokens are CI-only).
+Example:
 
 ```yaml
 workload: o11y
@@ -478,6 +525,7 @@ Token and secret grants (secrets of the Worker-binding workloads are in their fi
 | `web` | `code-review`: `code-review:review.dispatch`, `code-review:review.status-read`, `code-review:review.cancel`, `code-review:review.retry-fresh`; `session-ingest`: `session-ingest:session-access.invalidate` | | production only (`environmentGrants`) |
 | `web` | `security-sync`: `security-sync:manual-sync.enqueue`, `security-sync:dismiss-finding.enqueue`; `security-auto-analysis`: `security-auto-analysis:internal.call`; `model-eval-ingest`: `model-eval-ingest:internal.call`; `webhook-agent-ingest`: `webhook-agent-ingest:internal.call`; `session-sync`: `session-sync:internal.call`; `notifications`: `notifications:internal.call` | | production only (`environmentGrants`) |
 | `web` | `auto-routing`: `auto-routing:admin.read`, `auto-routing:admin.write`; `auto-routing-benchmark`: `auto-routing-benchmark:admin.read`, `auto-routing-benchmark:admin.write`, `auto-routing-benchmark:routing-tables.read` | | production only (`environmentGrants`) |
+| `web` | `kilo-chat`: `kilo-chat:messages.post-as-user` | | production only (`environmentGrants`) |
 | `kilo-mcp` | `uts`: `uts:token-exchange` (registered, reserved) | none | only those its own policy lists, once its Worker config binds STS (below); until then STS refuses it |
 | `ai-gateway` | `usage-ingest`: `usage-ingest:usage.publish`; `o11y`: `o11y:api-metrics.write`; `ai-gateway-secure-proxy`: `ai-gateway-secure-proxy:request.forward` | none | development, staging, production |
 | `ai-gateway` | `uts-feed`: `uts-feed:revocation.read` | none | development only (`environmentGrants`) |
@@ -485,6 +533,7 @@ Token and secret grants (secrets of the Worker-binding workloads are in their fi
 | `ai-gateway` | `bouncer`: `bouncer:decide`, `bouncer:usage.write` | none | production only (`environmentGrants`) |
 | `ai-gateway` | `web`: `web:usage.region-handoff.record`, `web:claude-billing.payer-state.read` | none | production only (`environmentGrants`) |
 | `ai-gateway` | `auto-routing`: `auto-routing:decide`; `auto-routing-benchmark`: `auto-routing-benchmark:routing-tables.read` | none | production only (`environmentGrants`) |
+| `ai-gateway` | `notifications`: `notifications:low-balance.dispatch` | none | production only (`environmentGrants`) |
 | `notifications` | `web`: `web:glanceable-snapshot.read` | in its file | production |
 | `container-usage-meter` | `web`: `web:compute-balance-alert.send` | in its file | production |
 | `cloudflare-scim-sync` | `web`: `web:scim.sync` | in its file | production |
@@ -510,13 +559,22 @@ alone: only the gateway runs in the US region (the web app runs in Frankfurt onl
 refuses the `web` workload its own audience. `session-ingest:session-access.invalidate` is an STS
 scope; UTS's user scopes under the same audience are a separate registry.
 
-Cutover prerequisite: the AI gateway also calls the Notifications Worker's `/internal/*` routes,
-for organization low-balance pushes (`dispatchLowBalancePush`, imported at
-`packages/web-shared/src/lib/organizations/organization-usage.ts:30` and reached from
-`packages/web-shared/src/lib/ai-gateway/processUsage.ts:853`). `ai-gateway` holds no
-`notifications:internal.call` grant, and that is deliberate: the receiver admits only `web` for
-that scope. Until this edge gets its own scope and grant, those pushes keep the legacy secret, and
-they stop if the Notifications receiver goes STS-only first.
+The AI gateway also calls the Notifications Worker's `/internal/*` routes, for organization
+low-balance pushes (`POST /internal/v1/dispatch` with kind `low_balance`: `dispatchLowBalancePush`,
+imported at `packages/web-shared/src/lib/organizations/organization-usage.ts:30` and reached from
+`packages/web-shared/src/lib/ai-gateway/processUsage.ts:853`). That edge has its own scope,
+`notifications:low-balance.dispatch`, granted to `ai-gateway` alone in production. `ai-gateway`
+holds no `notifications:internal.call` grant, and that is deliberate: that scope names only `web`.
+Cutover prerequisite: today the dispatch route checks only
+`X-Internal-Secret`; at cutover the receiver must accept `notifications:low-balance.dispatch` for
+kind `low_balance` only. Until the gateway sends the new token and the receiver accepts it, those
+pushes keep the legacy secret, and they stop if the Notifications receiver goes STS-only first.
+`kilo-chat:messages.post-as-user` is the web app's one call to Kilo Chat's `/internal/*` routes
+(`POST /internal/v1/post-message-as-user`, from
+`apps/web/src/lib/kiloclaw/kilo-chat-internal-client.ts`). Two Workers reach Kilo Chat over RPC
+service bindings to its `KiloChatService` entrypoint instead, outside STS and with no token:
+Webhook Agent Ingest posts the same way (`postMessageAsUser`), and KiloClaw calls
+`destroySandboxData` through its `KILO_CHAT` binding (`services/kiloclaw/wrangler.jsonc:118`).
 
 The `kilo-mcp` grant
 is reserved: its registration file becomes its policy (`worker-binding`, `props.caller`

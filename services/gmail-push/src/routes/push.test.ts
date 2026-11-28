@@ -120,10 +120,7 @@ describe('POST /push/user/:userId', () => {
   });
 
   it('acks when OIDC email does not match stored email', async () => {
-    mockValidateOidc.mockResolvedValue({
-      valid: false,
-      error: 'Unexpected email: attacker-sa@evil-project.iam.gserviceaccount.com',
-    });
+    mockValidateOidc.mockResolvedValue({ valid: false, error: 'Unexpected email' });
     const { app, mockQueue } = createApp();
 
     const res = await app.request(`/push/user/${TEST_USER}`, {

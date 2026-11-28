@@ -24,6 +24,11 @@
     // `sts` (the bundle over the `STS` binding). An absent value means `secrets-store`; any other
     // value refuses every read. The `sts` source never falls back to the Secrets Store.
     "SECRETS_SOURCE": "secrets-store",
+    // Background check that the STS bundle and the Secrets Store hold the same INTERNAL_API_SECRET
+    // bytes, under either source (src/secrets-compare.ts): once per isolate, only after KiloClaw
+    // accepted the key (and, on the push route, the push's OIDC token verified). Only `true` turns
+    // it on; it never changes the source, a response or a queue message.
+    "SECRETS_COMPARE_ENABLED": "true",
   },
   "services": [
     {
@@ -32,8 +37,9 @@
     },
     // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
     // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
-    // cloudflare-gmail-push.yaml grants INTERNAL_API_SECRET. Nothing reads it while
-    // SECRETS_SOURCE is `secrets-store`.
+    // cloudflare-gmail-push.yaml grants INTERNAL_API_SECRET. While SECRETS_SOURCE is
+    // `secrets-store`, its only reader is the background comparison that
+    // SECRETS_COMPARE_ENABLED turns on.
     {
       "binding": "STS",
       "service": "sts",

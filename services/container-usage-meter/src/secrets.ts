@@ -64,13 +64,33 @@ export async function readContainerUsageMeterSecret(
     if (binding === undefined) {
       throw new Error('SECRETS_SOURCE is "sts" but the STS service binding is missing');
     }
-    let client = stsClients.get(binding);
-    if (client === undefined) {
-      client = createWorkerSecrets(binding);
-      stsClients.set(binding, client);
-    }
-    return client.get(name, ctx);
+    return readBundleSecret(binding, name, ctx);
   }
+  return readSecretsStoreSecret(env, name);
+}
+
+/**
+ * Reads `name` from the bundle over `binding`, whatever `SECRETS_SOURCE` says. The `sts` source and
+ * the source comparison (secrets-compare.ts) share the isolate's one client and bundle.
+ */
+export async function readBundleSecret(
+  binding: BundleBinding,
+  name: ContainerUsageMeterSecretName,
+  ctx?: SecretsExecutionContext
+): Promise<string> {
+  let client = stsClients.get(binding);
+  if (client === undefined) {
+    client = createWorkerSecrets(binding);
+    stsClients.set(binding, client);
+  }
+  return client.get(name, ctx);
+}
+
+/** Reads `name`'s legacy binding as stored, whatever `SECRETS_SOURCE` says. */
+export async function readSecretsStoreSecret(
+  env: ContainerUsageMeterSecretsEnv,
+  name: ContainerUsageMeterSecretName
+): Promise<string> {
   const bindingName = BINDINGS[name];
   const value = env[bindingName];
   if (value === undefined) {

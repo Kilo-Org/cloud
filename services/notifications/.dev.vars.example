@@ -17,3 +17,11 @@ PUSH_SINK_MODE=
 # INTERNAL_API_SECRET instead of a cross-environment 401.
 # @url nextjs
 KILO_WEB_API_BASE_URL=https://app.kilo.ai
+
+# Local `wrangler dev` reads the Secrets Store bindings `pnpm dev:env` seeds,
+# never an STS bundle. wrangler.jsonc is single-config production and selects
+# `sts`, which would send every secret read to whatever `sts` Worker the local
+# dev registry offers, or fail it. The override keeps a SECRETS_SOURCE in
+# .env.local (the web app's own `env` or `sts` flag) from being copied here.
+# @override
+SECRETS_SOURCE=secrets-store

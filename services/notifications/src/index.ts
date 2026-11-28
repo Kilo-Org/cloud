@@ -221,29 +221,39 @@ const internalReceiver = createInternalServiceReceiver({
   routes: Object.values(WEB_ROUTES),
 });
 
-/** `INTERNAL_CREDENTIAL_ACCEPT` selects the shared secret, an STS token or either. */
-function webInternalRefusal(
+/**
+ * `INTERNAL_CREDENTIAL_ACCEPT` selects the shared secret, an STS token or either. Answers the
+ * refusal, or the credential that admitted the request: only a shared-secret admission may start
+ * the source comparison, which reads that secret's stores (src/secrets-compare.ts).
+ */
+async function webInternalAdmission(
   c: {
     req: { raw: Request; header(name: string): string | undefined };
     env: Env & { INTERNAL_AUTH_COUNTER?: InternalAuthAnalyticsBinding };
     executionCtx: SecretsExecutionContext;
   },
   route: (typeof WEB_ROUTES)[keyof typeof WEB_ROUTES]
-): Promise<Response | null> {
+): Promise<Response | 'legacy' | 'sts'> {
   const receiverEnv: Env & InternalReceiverEnv = c.env;
-  return internalReceiver.admit(
+  let legacyAdmitted = false;
+  const refusal = await internalReceiver.admit(
     c.req.raw,
     receiverEnv,
     route,
-    async () =>
-      (await hasValidInternalSecret(c, route.label))
-        ? null
-        : Response.json({ error: 'Unauthorized' }, { status: 401 }),
+    async () => {
+      if (!(await hasValidInternalSecret(c, route.label))) {
+        return Response.json({ error: 'Unauthorized' }, { status: 401 });
+      }
+      legacyAdmitted = true;
+      return null;
+    },
     {
       waitUntil: promise => c.executionCtx.waitUntil(promise),
       sink: internalAuthAnalyticsSink(c.env.INTERNAL_AUTH_COUNTER),
     }
   );
+  if (refusal !== null) return refusal;
+  return legacyAdmitted ? 'legacy' : 'sts';
 }
 
 app.get('/.well-known/oauth-protected-resource', c => {
@@ -255,8 +265,8 @@ app.get('/.well-known/oauth-protected-resource', c => {
 // security-finding). Intentionally outside `/v1/*` so user-JWT auth
 // middleware does not apply.
 app.post('/internal/v1/dispatch', async c => {
-  const refusal = await webInternalRefusal(c, WEB_ROUTES.dispatch);
-  if (refusal !== null) return refusal;
+  const admission = await webInternalAdmission(c, WEB_ROUTES.dispatch);
+  if (admission instanceof Response) return admission;
 
   const body: unknown = await c.req.json().catch(() => null);
   if (body === null) {
@@ -268,12 +278,14 @@ app.post('/internal/v1/dispatch', async c => {
     return c.json({ error: 'Invalid body' }, 400);
   }
 
-  // Only a request that passed both checks above reaches the comparison, and the latch keeps it to
-  // one comparison per isolate whichever admitting route runs first.
-  secretsComparison.admitted(c.env, () => c.executionCtx, {
-    route: 'dispatch',
-    source: secretsSource(c.env),
-  });
+  // Only a shared-secret request that passed both checks above reaches the comparison, and the
+  // latch keeps it to one comparison per isolate whichever admitting route runs first.
+  if (admission === 'legacy') {
+    secretsComparison.admitted(c.env, () => c.executionCtx, {
+      route: 'dispatch',
+      source: secretsSource(c.env),
+    });
+  }
 
   // Staging push gate (`lib/push-gate.ts`): no database client and no
   // preference read. Each recipient still takes the shared dedupe and result
@@ -310,18 +322,20 @@ app.post('/internal/v1/dispatch', async c => {
 // internal-secret auth as the dispatch route; the DO owns the rate limit, so a
 // refresh inside the delivery window is deferred rather than dropped.
 app.post('/internal/v1/glanceable-refresh', async c => {
-  const refusal = await webInternalRefusal(c, WEB_ROUTES.glanceableRefresh);
-  if (refusal !== null) return refusal;
+  const admission = await webInternalAdmission(c, WEB_ROUTES.glanceableRefresh);
+  if (admission instanceof Response) return admission;
 
   const body: unknown = await c.req.json().catch(() => null);
   const parsed = glanceableScopeRefreshRequestSchema.safeParse(body);
   if (!parsed.success) {
     return c.json({ error: 'Invalid body' }, 400);
   }
-  secretsComparison.admitted(c.env, () => c.executionCtx, {
-    route: 'glanceable_refresh',
-    source: secretsSource(c.env),
-  });
+  if (admission === 'legacy') {
+    secretsComparison.admitted(c.env, () => c.executionCtx, {
+      route: 'glanceable_refresh',
+      source: secretsSource(c.env),
+    });
+  }
 
   const { userId, organizationId } = parsed.data;
   const stub = c.env.NOTIFICATION_CHANNEL_DO.get(c.env.NOTIFICATION_CHANNEL_DO.idFromName(userId));

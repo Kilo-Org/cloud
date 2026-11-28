@@ -1,8 +1,9 @@
 import { createExecutionContext, env, waitOnExecutionContext } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BundleBinding } from '@kilocode/secrets-client';
+import { JWKS_PATH, STS_ISSUERS, STS_NOTIFICATIONS_INTERNAL_CALL } from '@kilocode/sts-contracts';
 import { clearSecretCacheForTest, signKiloToken } from '@kilocode/worker-utils';
-import { base64urlToBytes } from '@kilocode/worker-utils/base64url';
+import { base64urlToBytes, bytesToBase64url } from '@kilocode/worker-utils/base64url';
 import { NOTIFICATIONS_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 
 import type { NotificationsService } from '../index';
@@ -868,7 +869,10 @@ describe('route guards with the comparison', () => {
     vi.clearAllMocks();
     clearSecretCacheForTest();
   });
-  afterEach(() => clearSecretCacheForTest());
+  afterEach(() => {
+    clearSecretCacheForTest();
+    vi.unstubAllGlobals();
+  });
 
   // The comparison and the marker latch per module graph, and one graph per spec is what lets each
   // route show its own trigger. A static import is evaluated once at file load and cannot yield
@@ -1159,5 +1163,115 @@ describe('route guards with the comparison', () => {
     expect(await send(Service, stagingEnv, wrong)).toEqual(UNAUTHORIZED);
     expect(getBundle).not.toHaveBeenCalled();
     expect(logs.lines(EVENT.refused)).toEqual([]);
+  });
+
+  /**
+   * A synthetic production STS token for the web workload's notifications scope, and a stubbed
+   * key set that verifies it. No STS is reached.
+   */
+  async function stsCall() {
+    const keys = (await crypto.subtle.generateKey({ name: 'Ed25519' }, true, [
+      'sign',
+      'verify',
+    ])) as CryptoKeyPair;
+    const publicJwk = (await crypto.subtle.exportKey('jwk', keys.publicKey)) as JsonWebKey;
+    const kid = 'notifications-compare-fixture';
+    const issuer = STS_ISSUERS.production;
+    const now = Math.floor(Date.now() / 1000);
+    const encode = (value: object) =>
+      bytesToBase64url(new TextEncoder().encode(JSON.stringify(value)));
+    const signingInput = `${encode({ typ: 'at+jwt', kid, alg: 'EdDSA' })}.${encode({
+      iss: issuer,
+      exp: now + 300,
+      aud: STS_NOTIFICATIONS_INTERNAL_CALL.audience,
+      sub: 'service:web',
+      client_id: 'web',
+      iat: now,
+      jti: crypto.randomUUID(),
+      scope: STS_NOTIFICATIONS_INTERNAL_CALL.scope,
+      req: 'web',
+      env: 'production',
+    })}`;
+    const signature = await crypto.subtle.sign(
+      { name: 'Ed25519' },
+      keys.privateKey,
+      new TextEncoder().encode(signingInput)
+    );
+    const keySet = {
+      keys: [{ kty: 'OKP', crv: 'Ed25519', x: publicJwk.x, kid, alg: 'EdDSA', use: 'sig' }],
+    };
+    // The verifier's key-set fetch passes its URL as a string.
+    const fetchMock = vi.fn(async (url: string) =>
+      url === `${issuer}${JWKS_PATH}` ? Response.json(keySet) : new Response(null, { status: 404 })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    return { token: `${signingInput}.${bytesToBase64url(new Uint8Array(signature))}`, fetchMock };
+  }
+
+  it('compares nothing after an STS admission; the shared secret still compares', async () => {
+    const { Service, dispatchCore } = await freshWorker();
+    dispatchCore.mockResolvedValue(DISPATCH_RESULT);
+    const { compareEnv, getBundle, storeReads } = fixture();
+    const refreshes: unknown[] = [];
+    const serviceEnv = {
+      ...env,
+      ...compareEnv,
+      INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+      STS_ENVIRONMENT: 'production',
+      STS_RESOURCE_ORIGIN: 'https://notifications.test',
+      NOTIFICATION_CHANNEL_DO: {
+        idFromName: (userId: string) => userId,
+        get: () => ({
+          refreshGlanceableSnapshot: async (scope: unknown) => {
+            refreshes.push(scope);
+          },
+        }),
+      },
+    };
+    const logs = captureLogs();
+    const { token, fetchMock } = await stsCall();
+    const stsRequest = (path: string, body: unknown) =>
+      new Request(`https://example.com${path}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+        body: JSON.stringify(body),
+      });
+    const refreshBody = { userId: 'user-compare-sts-admission', organizationId: null };
+
+    expect(await send(Service, serviceEnv, stsRequest(DISPATCH_PATH, DISPATCH_BODY))).toEqual({
+      status: 200,
+      body: DISPATCH_RESULT,
+    });
+    expect(await send(Service, serviceEnv, stsRequest(REFRESH_PATH, refreshBody))).toEqual({
+      status: 200,
+      body: { ok: true },
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      `${STS_ISSUERS.production}${JWKS_PATH}`,
+      expect.anything()
+    );
+    expect(dispatchCore).toHaveBeenCalledOnce();
+    expect(refreshes).toEqual([refreshBody]);
+    // Neither STS admission opens the bundle, reads a store value or logs a comparison.
+    expect(getBundle).not.toHaveBeenCalled();
+    expect(storeReads()).toBe(0);
+    expect(logs.lines(EVENT.compare)).toEqual([]);
+
+    // The serving source is the shared-secret guard's to read; an STS admission never reads it.
+    const unknownSourceEnv = { ...serviceEnv, SECRETS_SOURCE: 'not-a-source' };
+    expect(await send(Service, unknownSourceEnv, stsRequest(DISPATCH_PATH, DISPATCH_BODY))).toEqual(
+      { status: 200, body: DISPATCH_RESULT }
+    );
+    expect(getBundle).not.toHaveBeenCalled();
+
+    // The same mode still compares once after a shared-secret admission, on the untouched latch.
+    expect(await send(Service, serviceEnv, internalRequest(DISPATCH_PATH))).toEqual({
+      status: 200,
+      body: DISPATCH_RESULT,
+    });
+    expect(logs.lines(EVENT.compare)).toEqual([compareLine(STORE_DISPATCH, ALL_MATCH)]);
+    expect(logs.lines(EVENT.expo)).toEqual([expoLine(STORE_DISPATCH, 'match')]);
+    expect(getBundle).toHaveBeenCalledOnce();
+    for (const value of [...FIXTURE_VALUES, token]) expect(logs.raw()).not.toContain(value);
   });
 });

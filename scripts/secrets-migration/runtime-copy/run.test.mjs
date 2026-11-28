@@ -514,7 +514,14 @@ test('happy path: unarmed preflight, then arm, one copy, cleanup; Cloudflare hal
   assert.equal(world.infisical.logins, 1);
   assert.deepEqual(report.driverRevoke, { revoke: 200, status: 401, revoked: true });
   assert.deepEqual(report.rowResults, [
-    { target: BATCH_TARGETS[0], created: 'yes', bytesParity: true, serializationParity: true, echo: 'equal', reason: null },
+    {
+      target: BATCH_TARGETS[0],
+      created: 'yes',
+      bytesParity: true,
+      serializationParity: true,
+      echo: 'equal',
+      reason: null,
+    },
   ]);
   assert.equal(world.infisical.creates, 1);
   assert.deepEqual([...world.infisical.store.keys()], [...BATCH_TARGETS]);
@@ -595,16 +602,21 @@ test('the confirmed Session Ingest table reaches the real copy core with one Cre
   assert.equal(exitCode(report), 0, JSON.stringify(report));
   assert.deepEqual(report.monitoredWorkers, ['session-ingest']);
   assert.deepEqual(world.readLog, ['SESSION_SHARE_JWT_SECRET_PROD']);
-  assert.deepEqual(report.rowResults, [{
-    target: '/workloads/session-ingest/SESSION_SHARE_JWT_SECRET',
-    created: 'yes',
-    bytesParity: true,
-    serializationParity: true,
-    echo: 'equal',
-    reason: null,
-  }]);
+  assert.deepEqual(report.rowResults, [
+    {
+      target: '/workloads/session-ingest/SESSION_SHARE_JWT_SECRET',
+      created: 'yes',
+      bytesParity: true,
+      serializationParity: true,
+      echo: 'equal',
+      reason: null,
+    },
+  ]);
   assert.deepEqual([...world.infisical.store.keys()], target.targets);
-  assert.equal(world.infisical.store.get(target.targets[0]), world.values.SESSION_SHARE_JWT_SECRET_PROD);
+  assert.equal(
+    world.infisical.store.get(target.targets[0]),
+    world.values.SESSION_SHARE_JWT_SECRET_PROD
+  );
   assert.deepEqual(leaked, []);
 });
 
@@ -614,9 +626,19 @@ test('a declined or parity-failed Create is reported by target, without retry or
     [{ normalize: v => v.toUpperCase() }, 'yes', 'differs', 'stored_echo_mismatch'],
   ]) {
     const { world, report, leaked } = await drive({ infisical });
-    assert.deepEqual([report.status, exitCode(report), world.infisical.creates], ['incomplete', 1, 1]);
+    assert.deepEqual(
+      [report.status, exitCode(report), world.infisical.creates],
+      ['incomplete', 1, 1]
+    );
     assert.deepEqual(report.rowResults, [
-      { target: BATCH_TARGETS[0], created, bytesParity: true, serializationParity: true, echo, reason },
+      {
+        target: BATCH_TARGETS[0],
+        created,
+        bytesParity: true,
+        serializationParity: true,
+        echo,
+        reason,
+      },
     ]);
     assert.deepEqual(report.driverRevoke, { revoke: 200, status: 401, revoked: true });
     if (created === 'no')
@@ -634,7 +656,9 @@ test('whole run with the real GitHub client never requests environment settings'
       {
         onSnapshot: (w, n) => {
           if (n === 2)
-            w.scripts.get('notifications').versions = [{ version_id: randomUUID(), percentage: 100 }];
+            w.scripts.get('notifications').versions = [
+              { version_id: randomUUID(), percentage: 100 },
+            ];
         },
       },
       null,
@@ -1189,7 +1213,10 @@ test('a stop signal ends the readiness wait, refuses arming, and cleans up befor
   assert.deepEqual(report.unresolved, ['copier_not_proved_deleted', 'stopped_by_signal']);
   assert.equal(report.operatorAction, 'read_back_copier_then_reconcile');
   assert.equal(report.driverRevoke.revoked, true);
-  assert.ok(callIndex(world, 'provider', '/api/v1/auth/token/revoke') < callIndex(world, 'cf', 'deleteScript'));
+  assert.ok(
+    callIndex(world, 'provider', '/api/v1/auth/token/revoke') <
+      callIndex(world, 'cf', 'deleteScript')
+  );
   assert.equal(exitCode(report), 1);
 });
 
@@ -1800,7 +1827,10 @@ test('workflow: dispatch-only plan, serial independent copy jobs, and credential
     run: 'node scripts/secrets-migration/runtime-copy-run.mjs',
   });
   assert.equal(job['timeout-minutes'], 80);
-  assert.deepEqual(job.steps.filter(s => JSON.stringify(s).includes('secrets.')), [driver]);
+  assert.deepEqual(
+    job.steps.filter(s => JSON.stringify(s).includes('secrets.')),
+    [driver]
+  );
   assert.ok(!/DEPLOY_TOKEN_SOURCE|sts-deploy-token|INFISICAL_CLIENT_/.test(JSON.stringify(job)));
   assert.ok(!/deploy-workers-|deploy-production/.test(JSON.stringify(wf.concurrency)));
   assert.ok(!text.includes('upload-artifact'));
@@ -1905,7 +1935,15 @@ test('operator writer policy refuses mismatched or non-scalar claims before requ
 
 test('refused or unreadable OIDC requests never reach Cloudflare', async () => {
   for (const [opts, env, problem, loginCalls] of [
-    [{}, { ACTIONS_ID_TOKEN_REQUEST_URL: 'https://pipelines.actions.githubusercontent.com.bad.invalid/' }, 'oidc_request', 0],
+    [
+      {},
+      {
+        ACTIONS_ID_TOKEN_REQUEST_URL:
+          'https://pipelines.actions.githubusercontent.com.bad.invalid/',
+      },
+      'oidc_request',
+      0,
+    ],
     [{ oidcStatus: 403 }, {}, 'oidc_jwt_http_403', 0],
     [{ oidcStatus: 307 }, {}, 'oidc_jwt_http_307', 0],
     [{ jwt: 'synthetic.invalid.signature' }, {}, 'oidc_jwt_unreadable', 0],
@@ -1922,7 +1960,12 @@ test('refused or unreadable OIDC requests never reach Cloudflare', async () => {
 test('every bound JWT claim, the commit, and the run ID are mandatory and exact', async () => {
   const claims = [
     ...Object.keys(OIDC_CLAIMS),
-    'iss', 'sub', 'aud', 'sha', 'workflow_sha', 'run_id',
+    'iss',
+    'sub',
+    'aud',
+    'sha',
+    'workflow_sha',
+    'run_id',
   ];
   for (const key of claims) {
     for (const value of [undefined, '*', ['1']]) {

@@ -430,10 +430,7 @@ test('ambiguous gate refuses with no read', async () => {
     },
   };
   const { receipt, fake, readLog } = await tick({ gate: broken });
-  assert.deepEqual(
-    [receipt.reason, readLog.length, fake.calls.length],
-    ['gate_ambiguous', 0, 0]
-  );
+  assert.deepEqual([receipt.reason, readLog.length, fake.calls.length], ['gate_ambiguous', 0, 0]);
 });
 
 test('restart with a fresh gate after a consumed run: the revoked token stops it at the create', async () => {

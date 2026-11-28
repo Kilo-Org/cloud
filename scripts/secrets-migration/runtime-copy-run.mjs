@@ -205,7 +205,10 @@ export class StopError extends Error {
 /** Dispatch identity: repository, ref, event, the exact approved commit and the checkout. */
 export function dispatchProblems(env, headSha) {
   const p = [];
-  if (env.GITHUB_REPOSITORY !== REPOSITORY || env.GITHUB_REPOSITORY_ID !== OIDC_CLAIMS.repository_id)
+  if (
+    env.GITHUB_REPOSITORY !== REPOSITORY ||
+    env.GITHUB_REPOSITORY_ID !== OIDC_CLAIMS.repository_id
+  )
     p.push('repository');
   if (env.GITHUB_REF !== REF) p.push('ref');
   if (env.GITHUB_EVENT_NAME !== 'workflow_dispatch') p.push('event');
@@ -371,7 +374,10 @@ export async function oidcMint(
   if (
     requestUrl.protocol !== 'https:' ||
     !requestUrl.hostname.endsWith('.actions.githubusercontent.com') ||
-    requestUrl.username || requestUrl.password || requestUrl.port || requestUrl.hash ||
+    requestUrl.username ||
+    requestUrl.password ||
+    requestUrl.port ||
+    requestUrl.hash ||
     !requestToken
   ) {
     return { problem: 'oidc_request' };
@@ -410,7 +416,10 @@ export async function oidcMint(
     workflow_sha: env.GITHUB_SHA,
     run_id: env.GITHUB_RUN_ID,
   };
-  if (!isRecord(claims) || !Object.entries(expected).every(([key, value]) => claims[key] === value)) {
+  if (
+    !isRecord(claims) ||
+    !Object.entries(expected).every(([key, value]) => claims[key] === value)
+  ) {
     return { problem: 'oidc_jwt_claims_mismatch' };
   }
   const loginAt = nowMs;

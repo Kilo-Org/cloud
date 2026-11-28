@@ -113,7 +113,10 @@ test('the checked-in table: the one session-ingest row (M348), no Expo row', () 
   );
   // One target, in the Worker's own folder; no /shared row; no Notifications row.
   assert.equal(new Set(TABLE.rows.map(r => r.target)).size, TABLE.rows.length);
-  assert.deepEqual(TABLE.rows.filter(r => r.target.startsWith('/shared')), []);
+  assert.deepEqual(
+    TABLE.rows.filter(r => r.target.startsWith('/shared')),
+    []
+  );
   for (const r of TABLE.rows) {
     assert.ok(!SHARED_KEYS.includes(r.target.slice(r.target.lastIndexOf('/') + 1)), r.target);
   }
@@ -183,7 +186,9 @@ test('a target may equal its own store name, never another row’s store name', 
   const table = tableOf(
     scim.names
       .filter(n => n.secretPath === scim.folder)
-      .map(n => row('cloudflare-scim-sync', n.binding, n.secretName, `${n.secretPath}/${n.secretKey}`))
+      .map(n =>
+        row('cloudflare-scim-sync', n.binding, n.secretName, `${n.secretPath}/${n.secretKey}`)
+      )
   );
   assert.deepEqual(table.problems, []);
   const scimBatch = table.batches['cloudflare-scim-sync'];
@@ -441,9 +446,10 @@ test('a refused first row does not stop later rows or overwrite the existing val
   const tick = () =>
     runTick({ env, cron: CRON, scheduledTime: T0, now: () => T0, fetchImpl: fake.fetch, batch });
   const result = await tick();
-  assert.deepEqual([result.outcome, result.reason, result.reads, result.posts], [
-    'partial', 'create_http_400', 3, 3,
-  ]);
+  assert.deepEqual(
+    [result.outcome, result.reason, result.reads, result.posts],
+    ['partial', 'create_http_400', 3, 3]
+  );
   assert.deepEqual(
     result.rows.map(r => [r.created, r.reason, r.bytesParity, r.serializationParity, r.echo]),
     [
@@ -633,15 +639,15 @@ test('per-Worker writer scope: exactly that Worker targets, Create-only, rows + 
     { oidc: { ...oidc, claims: { ...oidc.claims, extra: 'exact' } } },
     { oidc: { ...oidc, claims: { repository: 'Kilo-Org/cloud' } } },
   ]) {
-    assert.ok(
-      failures(withWriter(w)).includes('writer_identity_not_bound'),
-      JSON.stringify(w)
-    );
+    assert.ok(failures(withWriter(w)).includes('writer_identity_not_bound'), JSON.stringify(w));
   }
   // The token pin must outlive the window.
   assert.ok(
     evaluatePreflight(
-      { ...input, pins: { ...pins, M65_TOKEN_EXPIRES_AT: String(Date.parse(pins.M65_NOT_AFTER) - 1) } },
+      {
+        ...input,
+        pins: { ...pins, M65_TOKEN_EXPIRES_AT: String(Date.parse(pins.M65_NOT_AFTER) - 1) },
+      },
       batch,
       sources
     ).failures.includes('writer_auth_not_bounded')
@@ -735,9 +741,7 @@ test('M142: a /shared target off the list is refused by the table and the batch 
     '/shared/OPENROUTER_API_KEY'
   );
   assert.ok(
-    validateTable([...M142.rows, openrouter]).includes(
-      `row_${M142.rows.length}_target_shared`
-    )
+    validateTable([...M142.rows, openrouter]).includes(`row_${M142.rows.length}_target_shared`)
   );
   const batch = M142.batches['auto-routing'];
   assert.equal(validateBatch(batch), null);

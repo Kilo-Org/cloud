@@ -35,12 +35,7 @@ export const WRITER_SECRET = 'M65_INFISICAL_ACCESS_TOKEN';
 export const FIXED_ENV = Object.freeze(['M65_GATE', 'CF_VERSION_METADATA', ...RUN_VARS]);
 // `partial`: some rows copied and at least one was refused or unreadable; each row in the receipt
 // carries its own result and reason, and the entry reports the batch as incomplete.
-export const OUTCOMES = Object.freeze([
-  'complete',
-  'copied_revoke_unproven',
-  'partial',
-  'stopped',
-]);
+export const OUTCOMES = Object.freeze(['complete', 'copied_revoke_unproven', 'partial', 'stopped']);
 export const MIN_WINDOW_MS = 5 * 60_000;
 export const MAX_WINDOW_MS = 30 * 60_000;
 // The OIDC identity's access token TTL and max TTL, in seconds: 45 minutes from the login. The

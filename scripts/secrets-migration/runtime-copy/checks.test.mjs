@@ -1129,11 +1129,15 @@ test('post-run and cleanup gates', () => {
   );
   for (const state of [true, undefined]) {
     expect(
-      evaluateCleanupInfisical({ meta: { ...clean, infisical: { ...clean.infisical, oidcAuthPresent: state } } }).failures,
+      evaluateCleanupInfisical({
+        meta: { ...clean, infisical: { ...clean.infisical, oidcAuthPresent: state } },
+      }).failures,
       'infisical_oidc_auth_not_proved_absent'
     );
     expect(
-      evaluateCleanupInfisical({ meta: { ...clean, infisical: { ...clean.infisical, projectMembershipPresent: state } } }).failures,
+      evaluateCleanupInfisical({
+        meta: { ...clean, infisical: { ...clean.infisical, projectMembershipPresent: state } },
+      }).failures,
       'infisical_writer_still_member'
     );
   }

@@ -38,16 +38,18 @@ export const OIDC_REQUEST_TOKEN = 'synthetic-oidc-request-token';
 export const DISPATCH_SHA = 'c'.repeat(40);
 export const DISPATCH_RUN_ID = '4242';
 export const fakeJwt = (overrides = {}) =>
-  `synthetic.${Buffer.from(JSON.stringify({
-    ...OIDC_CLAIMS,
-    iss: OIDC_ISSUER,
-    sub: OIDC_SUBJECT,
-    aud: OIDC_AUDIENCE,
-    sha: DISPATCH_SHA,
-    workflow_sha: DISPATCH_SHA,
-    run_id: DISPATCH_RUN_ID,
-    ...overrides,
-  })).toString('base64url')}.signature`;
+  `synthetic.${Buffer.from(
+    JSON.stringify({
+      ...OIDC_CLAIMS,
+      iss: OIDC_ISSUER,
+      sub: OIDC_SUBJECT,
+      aud: OIDC_AUDIENCE,
+      sha: DISPATCH_SHA,
+      workflow_sha: DISPATCH_SHA,
+      run_id: DISPATCH_RUN_ID,
+      ...overrides,
+    })
+  ).toString('base64url')}.signature`;
 export const JWT = fakeJwt();
 export const VERSION_ID = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
 export const RUN_ID = 'm65-synthetic-run-0001';

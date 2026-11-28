@@ -501,13 +501,17 @@ low-balance pushes (`POST /internal/v1/dispatch` with kind `low_balance`: `dispa
 imported at `packages/web-shared/src/lib/organizations/organization-usage.ts:30` and reached from
 `packages/web-shared/src/lib/ai-gateway/processUsage.ts:853`). That edge has its own scope,
 `notifications:low-balance.dispatch`, granted to `ai-gateway` alone in production. `ai-gateway`
-holds no `notifications:internal.call` grant, and that is deliberate: the receiver admits only
-`web` for that scope. Cutover prerequisite: until the gateway sends the new token and the receiver
-accepts it for that kind, those pushes keep the legacy secret, and they stop if the Notifications
-receiver goes STS-only first. `kilo-chat:messages.post-as-user` is the web app's one call to Kilo
-Chat's `/internal/*` routes (`POST /internal/v1/post-message-as-user`, from
-`apps/web/src/lib/kiloclaw/kilo-chat-internal-client.ts`); Webhook Agent Ingest posts the same way
-over Kilo Chat's RPC binding, which needs no token.
+holds no `notifications:internal.call` grant, and that is deliberate: that scope names only `web`.
+Cutover prerequisite: today the dispatch route checks only
+`X-Internal-Secret`; at cutover the receiver must accept `notifications:low-balance.dispatch` for
+kind `low_balance` only. Until the gateway sends the new token and the receiver accepts it, those
+pushes keep the legacy secret, and they stop if the Notifications receiver goes STS-only first.
+`kilo-chat:messages.post-as-user` is the web app's one call to Kilo Chat's `/internal/*` routes
+(`POST /internal/v1/post-message-as-user`, from
+`apps/web/src/lib/kiloclaw/kilo-chat-internal-client.ts`). Two Workers reach Kilo Chat over RPC
+service bindings to its `KiloChatService` entrypoint instead, outside STS and with no token:
+Webhook Agent Ingest posts the same way (`postMessageAsUser`), and KiloClaw calls
+`destroySandboxData` through its `KILO_CHAT` binding (`services/kiloclaw/wrangler.jsonc:118`).
 
 The `kilo-mcp` grant
 is reserved: its registration file becomes its policy (`worker-binding`, `props.caller`

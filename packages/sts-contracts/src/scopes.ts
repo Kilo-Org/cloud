@@ -385,8 +385,9 @@ export const STS_NOTIFICATIONS_INTERNAL_CALL = {
  * `packages/web-shared/src/lib/ai-gateway/enkrypt-guardrail/usage.ts`) calls it through
  * `sendOrganizationLowBalanceAlert` in
  * `packages/web-shared/src/lib/organizations/organization-usage.ts` when an organization crosses its
- * minimum balance. The receiver admits it for that kind only; the web app's own low-balance
- * dispatches stay under `notifications:internal.call`.
+ * minimum balance. At cutover the receiver must accept it for kind `low_balance` only; today the
+ * route checks only `X-Internal-Secret`. The web app's own low-balance dispatches stay under
+ * `notifications:internal.call`.
  */
 export const STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH = {
   audience: 'notifications',
@@ -398,9 +399,11 @@ export const STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH = {
  * (`POST /internal/v1/post-message-as-user`, services/kilo-chat/src/routes/internal.ts). Only the
  * `web` workload may send it, from `postMessageAsUser` in
  * `apps/web/src/lib/kiloclaw/kilo-chat-internal-client.ts`, which the kiloclaw router's
- * `installFromSource` reaches through `apps/web/src/lib/kiloclaw/install-dispatch.ts`. Webhook
- * Agent Ingest posts the same way over Kilo Chat's `postMessageAsUser` RPC binding, which needs no
- * token.
+ * `installFromSource` reaches through `apps/web/src/lib/kiloclaw/install-dispatch.ts`. Two Workers
+ * reach Kilo Chat over RPC service bindings to its `KiloChatService` entrypoint instead, outside
+ * STS and with no token: Webhook Agent Ingest posts the same way through `postMessageAsUser`, and
+ * KiloClaw calls `destroySandboxData` through its `KILO_CHAT` binding
+ * (`services/kiloclaw/wrangler.jsonc`).
  */
 export const STS_KILO_CHAT_MESSAGES_POST_AS_USER = {
   audience: 'kilo-chat',

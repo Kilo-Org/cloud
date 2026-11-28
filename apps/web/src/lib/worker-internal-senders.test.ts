@@ -763,7 +763,10 @@ describe('ai-gateway low-balance push', () => {
     ['local development', {}, 'http://localhost:8804'],
   ])('sts on %s sends nothing (production only)', async (_name, runtime, url) => {
     setRuntime({ ...runtime, KILO_STS_WORKLOAD: 'ai-gateway' });
-    const { client, tokenReads } = await loadClient({ lowBalanceAuth: 'sts', url });
+    const { client, tokenReads, captureException } = await loadClient({
+      lowBalanceAuth: 'sts',
+      url,
+    });
     await client.dispatchLowBalancePush(lowBalance);
 
     expect(mockFetch).not.toHaveBeenCalled();
@@ -773,6 +776,14 @@ describe('ai-gateway low-balance push', () => {
       expect.stringContaining('invalid sender configuration; request refused'),
       { reason: 'sts_production_only' }
     );
+    // This switch's own message: never the shared one, which allows local development.
+    expect(captureException).toHaveBeenCalledTimes(1);
+    const reported = captureException.mock.calls[0]?.[0];
+    expect(reported).toBeInstanceOf(Error);
+    expect((reported as Error).message).toBe(
+      'NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH=sts is for Vercel production only; STS grants its scope only there'
+    );
+    expect((reported as Error).message).not.toContain('local development');
   });
 
   test('a failed mint drops the push: reported once, no retry, no request, no secret', async () => {

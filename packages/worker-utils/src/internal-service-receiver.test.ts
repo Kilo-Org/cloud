@@ -5,7 +5,7 @@ import {
 } from '@kilocode/sts-contracts';
 import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
-import { resetInternalAuthObservation } from './internal-auth-observation';
+import { observeInternalAuth, resetInternalAuthObservation } from './internal-auth-observation';
 import {
   createInternalServiceReceiver,
   type InternalReceiverEnv,
@@ -309,32 +309,47 @@ describe('narrow grants', () => {
     });
   }
 
-  it('admits the narrow scope from its workload, names it, and counts it only on confirm', async () => {
-    const req = request({
-      authorization: `Bearer ${await token({ ...gateway, scope: LOW_BALANCE })}`,
-    });
-    const legacy = legacyFor(req);
-    const sink = vi.fn();
-    const admission = await narrowReceiver().admitCaller(
-      req,
-      env('sts-only'),
-      NARROW_ROUTE,
-      legacy,
-      { ...options, sink }
-    );
-    expect(admission).toMatchObject({ kind: 'sts', scope: LOW_BALANCE, workload: 'ai-gateway' });
-    expect(legacy).not.toHaveBeenCalled();
-    // Not yet: the route has not checked its body.
-    expect(stsLines()).toEqual([]);
-    expect(sink).not.toHaveBeenCalled();
+  it('admits the narrow scope from its workload, names it, and counts it once on confirm', async () => {
+    // Only `Date` is faked, so the minute can turn: a second count inside one minute is held in
+    // its bucket and written only when a later minute flushes it.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const start = Date.now();
+      vi.setSystemTime(start);
+      const req = request({
+        authorization: `Bearer ${await token({ ...gateway, scope: LOW_BALANCE })}`,
+      });
+      const legacy = legacyFor(req);
+      const sink = vi.fn();
+      const admission = await narrowReceiver().admitCaller(
+        req,
+        env('sts-only'),
+        NARROW_ROUTE,
+        legacy,
+        { ...options, sink }
+      );
+      expect(admission).toMatchObject({ kind: 'sts', scope: LOW_BALANCE, workload: 'ai-gateway' });
+      expect(legacy).not.toHaveBeenCalled();
+      // Not yet: the route has not checked its body.
+      expect(stsLines()).toEqual([]);
+      expect(sink).not.toHaveBeenCalled();
 
-    if (admission.kind !== 'sts') throw new Error('not admitted');
-    admission.confirm();
-    admission.confirm();
-    expect(stsLines()).toEqual([
-      expect.objectContaining({ route: 'dispatch', auth: 'sts', caller: 'ai-gateway', count: 1 }),
-    ]);
-    expect(sink).toHaveBeenCalledOnce();
+      if (admission.kind !== 'sts') throw new Error('not admitted');
+      admission.confirm();
+      admission.confirm();
+      // The next minute's first observation flushes every bucket of the earlier one.
+      vi.setSystemTime(start + 60_000);
+      observeInternalAuth('flush-trigger', 'flush', 'sts', 'web');
+
+      const gatewayLines = stsLines().filter(line => line.caller === 'ai-gateway');
+      expect(gatewayLines).toEqual([
+        expect.objectContaining({ route: 'dispatch', auth: 'sts', caller: 'ai-gateway' }),
+      ]);
+      expect(gatewayLines.reduce((total, line) => total + Number(line.count), 0)).toBe(1);
+      expect(sink).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('a narrow admission the route refuses writes no accepted line or data point', async () => {

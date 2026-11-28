@@ -504,9 +504,12 @@ imported at `packages/web-shared/src/lib/organizations/organization-usage.ts:30`
 holds no `notifications:internal.call` grant, and that is deliberate: that scope names only `web`.
 The dispatch route admits `notifications:low-balance.dispatch` from `ai-gateway` for kind
 `low_balance` only, checked on the parsed body before any side effect (any other kind is 403), and
-the gateway sends it only under `NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH=sts`. Until that switch is set
-and the receiver accepts STS, those pushes keep the legacy secret, and they stop if the
-Notifications receiver goes STS-only first.
+the gateway sends it only under `NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH=sts`. The rollout follows
+decision D59, in this order: (1) the Notifications Worker accepts both credentials
+(`INTERNAL_CREDENTIAL_ACCEPT=legacy-and-sts`); (2) the gateway's switch moves to `sts`; (3) the
+Worker goes `sts-only`. Out of order, pushes are dropped, never kept on the legacy secret: a
+gateway on `sts` while the Worker is still `legacy-only` sends a token the Worker refuses, and a
+Worker on `sts-only` refuses a gateway still on `legacy`. Rollback runs the same steps backwards.
 `kilo-chat:messages.post-as-user` is the web app's one call to Kilo Chat's `/internal/*` routes
 (`POST /internal/v1/post-message-as-user`, from
 `apps/web/src/lib/kiloclaw/kilo-chat-internal-client.ts`). Two Workers reach Kilo Chat over RPC

@@ -135,8 +135,18 @@ const lowBalanceCredential: NotificationsCredential = (() => {
   });
   if (resolved.kind === 'legacy') return internalCallCredential;
   let sender: ServiceSenderAuth = resolved;
-  if (resolved.kind === 'sts' && resolved.environment !== 'production') {
-    sender = { kind: 'refused', reason: 'sts_production_only' };
+  if (
+    (resolved.kind === 'refused' && resolved.reason === 'sts_production_only') ||
+    (resolved.kind === 'sts' && resolved.environment !== 'production')
+  ) {
+    sender = {
+      kind: 'refused',
+      reason: 'sts_production_only',
+      // Not the shared message: this scope has no development grant, so local development is
+      // refused too.
+      message:
+        'NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH=sts is for Vercel production only; STS grants its scope only there',
+    };
   } else if (
     resolved.kind === 'sts' &&
     new URL(NOTIFICATIONS_WORKER_URL).origin !== NOTIFICATIONS_PRODUCTION_ORIGIN

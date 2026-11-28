@@ -52,7 +52,8 @@ export type ServiceSenderRefusal =
 export type ServiceSenderAuth =
   | { kind: 'legacy' }
   | { kind: 'sts'; environment: ServiceSenderStsEnvironment }
-  | { kind: 'refused'; reason: ServiceSenderRefusal };
+  /** `message` replaces the shared `serviceSenderRefusalMessage` for a sender whose rule differs. */
+  | { kind: 'refused'; reason: ServiceSenderRefusal; message?: string };
 
 const LOOPBACK_HOSTS: readonly string[] = ['localhost', '127.0.0.1', '[::1]'];
 
@@ -124,7 +125,9 @@ export async function serviceSenderHeaders(config: {
       console.error(`${config.label}: invalid sender configuration; request refused`, {
         reason: sender.reason,
       });
-      throw new Error(serviceSenderRefusalMessage(config.variable, sender.reason));
+      throw new Error(
+        sender.message ?? serviceSenderRefusalMessage(config.variable, sender.reason)
+      );
     case 'sts': {
       // A dynamic import on purpose (as in o11y-client.ts): a `legacy` deployment never evaluates
       // the token client or the Vercel OIDC exchange, which a static import would load.

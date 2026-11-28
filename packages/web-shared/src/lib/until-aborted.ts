@@ -4,7 +4,10 @@
  * it started (an STS revalidation, a DNS query) is not cut short for its other waiters.
  */
 export function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) return Promise.reject(signal.reason);
+  if (signal.aborted) {
+    void promise.catch(() => {});
+    return Promise.reject(signal.reason);
+  }
   const settled = Promise.withResolvers<T>();
   const onAbort = () => settled.reject(signal.reason);
   signal.addEventListener('abort', onAbort, { once: true });

@@ -115,7 +115,16 @@ export function createSelectedSecretRead(options: {
     }
     if (source === 'env') return options.env(name);
     try {
-      return await options.readSts(name);
+      const value = await options.readSts(name);
+      // These webhook verifiers must not construct an HMAC with a blank bundle value.
+      if (
+        !optional &&
+        (name === 'SLACK_SIGNING_SECRET' || name === 'LINEAR_WEBHOOK_SECRET') &&
+        value.trim() === ''
+      ) {
+        throw new StsSecretReadConfigError('A required webhook signing key is blank');
+      }
+      return value;
     } catch (error) {
       const reason = stsSecretReadFailureReason(error);
       if (optional && reason === 'missing') return '';

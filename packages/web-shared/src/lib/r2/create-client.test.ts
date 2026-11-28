@@ -4,9 +4,8 @@ import {
   CapturedR2Request,
   captureSignedR2Requests,
 } from '@kilocode/web-shared/tests/helpers/r2-signed-requests.helper';
-import { createR2Client } from './create-client';
-
-type R2Credentials = { accessKeyId: string; secretAccessKey: string };
+import { createR2Client, type R2Credentials } from './create-client';
+import { createR2ClientReader } from './create-client-reader';
 
 const put = () => new PutObjectCommand({ Bucket: 'test-bucket', Key: 'test-key', Body: '{}' });
 
@@ -18,21 +17,29 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
-// These run the real SDK client, which keeps a credential pair without an expiry forever.
 describe('createR2Client', () => {
   it('signs each request with the pair the reader holds now, not the first one it read', async () => {
     let current: R2Credentials = { accessKeyId: 'FIRSTKEYID', secretAccessKey: 'first-secret' };
     const read = jest.fn(async () => current);
-    const client = createR2Client(read);
-    const signedWith = captureSignedR2Requests(client);
-
-    await expect(client.send(put())).rejects.toBeInstanceOf(CapturedR2Request);
+    const getClient = createR2ClientReader(read);
+    const first = await getClient();
+    const firstSignatures = captureSignedR2Requests(first);
     current = { accessKeyId: 'ROTATEDKEYID', secretAccessKey: 'rotated-secret' };
-    await expect(client.send(put())).rejects.toBeInstanceOf(CapturedR2Request);
-    await expect(client.send(put())).rejects.toBeInstanceOf(CapturedR2Request);
+    const rotated = await getClient();
+    const rotatedSignatures = captureSignedR2Requests(rotated);
+    const unchanged = await getClient();
 
-    expect(signedWith).toEqual(['FIRSTKEYID', 'ROTATEDKEYID', 'ROTATEDKEYID']);
-    // One read per signed request: no extra read on the first one.
+    expect(rotated).not.toBe(first);
+    expect(unchanged).toBe(rotated);
+    await expect(first.send(put())).rejects.toBeInstanceOf(CapturedR2Request);
+    await expect(rotated.send(put())).rejects.toBeInstanceOf(CapturedR2Request);
+    await expect(unchanged.send(put())).rejects.toBeInstanceOf(CapturedR2Request);
+
+    expect([...firstSignatures, ...rotatedSignatures]).toEqual([
+      'FIRSTKEYID',
+      'ROTATEDKEYID',
+      'ROTATEDKEYID',
+    ]);
     expect(read).toHaveBeenCalledTimes(3);
   });
 
@@ -41,10 +48,11 @@ describe('createR2Client', () => {
       .fn<() => Promise<R2Credentials>>()
       .mockRejectedValueOnce(new Error('STS unavailable'))
       .mockResolvedValue({ accessKeyId: 'RECOVEREDKEYID', secretAccessKey: 'recovered-secret' });
-    const client = createR2Client(read);
-    const signedWith = captureSignedR2Requests(client);
+    const getClient = createR2ClientReader(read);
 
-    await expect(client.send(put())).rejects.toThrow('STS unavailable');
+    await expect(getClient()).rejects.toThrow('STS unavailable');
+    const client = await getClient();
+    const signedWith = captureSignedR2Requests(client);
     await expect(client.send(put())).rejects.toBeInstanceOf(CapturedR2Request);
 
     expect(signedWith).toEqual(['RECOVEREDKEYID']);

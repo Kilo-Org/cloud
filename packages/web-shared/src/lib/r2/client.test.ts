@@ -4,11 +4,11 @@ import {
 } from '@kilocode/web-shared/lib/server-secret';
 import type * as R2ClientModule from '@kilocode/web-shared/lib/r2/client';
 
-type CredentialProvider = () => Promise<{ accessKeyId: string; secretAccessKey: string }>;
+type R2Credentials = { accessKeyId: string; secretAccessKey: string };
 
-const mockCreateR2Client = jest.fn((credentials: CredentialProvider) => ({ credentials }));
+const mockCreateR2Client = jest.fn((credentials: R2Credentials) => ({ credentials }));
 jest.mock('@kilocode/web-shared/lib/r2/create-client', () => ({
-  createR2Client: (credentials: CredentialProvider) => mockCreateR2Client(credentials),
+  createR2Client: (credentials: R2Credentials) => mockCreateR2Client(credentials),
 }));
 
 /** Loads client.ts fresh with its settings that are not secrets present. */
@@ -27,31 +27,27 @@ function loadClientModule(): typeof R2ClientModule {
   return loaded;
 }
 
-function credentialProvider(): CredentialProvider {
-  const provider = mockCreateR2Client.mock.calls.at(-1)?.[0];
-  if (!provider) throw new Error('createR2Client was not called');
-  return provider;
-}
-
 afterEach(() => {
   globalThis.__kilocodeServerSecretRead = undefined;
   mockCreateR2Client.mockClear();
   jest.restoreAllMocks();
 });
 
-describe('r2Client', () => {
+describe('getR2Client', () => {
   it('reads no access key at import and both keys as required secrets on first use', async () => {
     const read = jest.fn<ReturnType<ServerSecretRead>, Parameters<ServerSecretRead>>(
       async name => `${name}-value`
     );
     installServerSecretRead(read);
 
-    loadClientModule();
+    const { getR2Client } = loadClientModule();
     expect(read).not.toHaveBeenCalled();
 
-    await expect(credentialProvider()()).resolves.toEqual({
-      accessKeyId: 'R2_ACCESS_KEY_ID-value',
-      secretAccessKey: 'R2_SECRET_ACCESS_KEY-value',
+    await expect(getR2Client()).resolves.toEqual({
+      credentials: {
+        accessKeyId: 'R2_ACCESS_KEY_ID-value',
+        secretAccessKey: 'R2_SECRET_ACCESS_KEY-value',
+      },
     });
     expect(read.mock.calls).toEqual([
       ['R2_ACCESS_KEY_ID', false],
@@ -62,8 +58,9 @@ describe('r2Client', () => {
   it('loads without the access keys and fails the first request instead', async () => {
     installServerSecretRead(async name => (name === 'R2_ACCESS_KEY_ID' ? '' : 'secret'));
 
-    expect(() => loadClientModule()).not.toThrow();
-    await expect(credentialProvider()()).rejects.toThrow('R2_ACCESS_KEY_ID is required');
+    const { getR2Client } = loadClientModule();
+    await expect(getR2Client()).rejects.toThrow('R2_ACCESS_KEY_ID is required');
+    expect(mockCreateR2Client).not.toHaveBeenCalled();
   });
 
   it('rejects when a key read fails', async () => {
@@ -71,7 +68,8 @@ describe('r2Client', () => {
       throw new Error('STS unavailable');
     });
 
-    loadClientModule();
-    await expect(credentialProvider()()).rejects.toThrow('STS unavailable');
+    const { getR2Client } = loadClientModule();
+    await expect(getR2Client()).rejects.toThrow('STS unavailable');
+    expect(mockCreateR2Client).not.toHaveBeenCalled();
   });
 });

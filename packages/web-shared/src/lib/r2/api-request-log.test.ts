@@ -54,7 +54,9 @@ describe('uploadApiRequestLogBlob', () => {
       'R2 request captured after signing'
     );
 
-    // One client for the process; its key follows the source.
-    expect(mockSignedWith).toEqual([['FIRSTLOGKEYID', 'ROTATEDLOGKEYID']]);
+    expect(await uploadApiRequestLogBlob('third.json', blob)).toContain(
+      'R2 request captured after signing'
+    );
+    expect(mockSignedWith).toEqual([['FIRSTLOGKEYID'], ['ROTATEDLOGKEYID', 'ROTATEDLOGKEYID']]);
   });
 });

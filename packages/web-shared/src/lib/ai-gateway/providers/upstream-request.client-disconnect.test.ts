@@ -197,6 +197,22 @@ describe('upstreamRequest provider key read', () => {
     jest.restoreAllMocks();
   });
 
+  it('does not start a key read or fetch when the client is already gone', async () => {
+    const read = jest.fn(async () => 'test-gateway-key');
+    installServerSecretRead(read);
+    const client = new AbortController();
+    client.abort(new ResponseAborted());
+
+    const result = await request(client.signal);
+
+    if (result.type !== 'error') throw new Error('expected an error result');
+    expect(result.response.status).toBe(499);
+    expect(result.notInvoked).toBe(true);
+    expect(result.fetchFailure).toBeUndefined();
+    expect(read).not.toHaveBeenCalled();
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
   it('answers 499 without dialling when the client leaves during the key read', async () => {
     const client = new AbortController();
 

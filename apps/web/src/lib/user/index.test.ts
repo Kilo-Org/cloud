@@ -166,6 +166,7 @@ import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { eq, count, inArray, and, isNull, sql } from 'drizzle-orm';
 import { lockGitHubIdentity } from '@kilocode/db/github-identity';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
   softDeleteUser,
   anonymizeCloudUserData,
@@ -173,6 +174,7 @@ import {
   SoftDeletePreconditionError,
   findUsersByIds,
   createOrUpdateUser,
+  linkAccountToExistingUser,
   getAllUserProviders,
   getCrossAccountEmailConflicts,
   getUserAuthProviders,
@@ -288,7 +290,7 @@ const mockR2Send = jest.fn(async (_command: { input: { Key?: string } }) => ({})
 jest.mock('@kilocode/web-shared/lib/r2/client', () => ({
   // Read through a wrapper: the factory runs while the module graph loads,
   // before the const below is initialized.
-  r2Client: { send: (command: { input: { Key?: string } }) => mockR2Send(command) },
+  getR2Client: async () => ({ send: mockR2Send }),
   r2CliSessionsBucketName: 'cli-sessions-bucket',
   r2CloudAgentAttachmentsBucketName: 'attachment-bucket',
 }));
@@ -960,6 +962,79 @@ describe('User', () => {
 
     afterEach(() => {
       jest.restoreAllMocks();
+    });
+
+    it('does not create a user or auth provider when the deletion fence credential fails', async () => {
+      const email = 'deletion-fence-signup@example.com';
+      const providerAccountId = 'google-deletion-fence-signup';
+      const readFenceKey = jest.fn(async () => {
+        throw new Error('synthetic selected read unavailable');
+      });
+      installServerSecretRead(async name =>
+        name === 'USER_DELETION_AUDIT_HMAC_KEY' ? readFenceKey() : (process.env[name] ?? '')
+      );
+      try {
+        await expect(
+          createOrUpdateUser(
+            {
+              google_user_email: email,
+              google_user_name: 'Fence fixture',
+              google_user_image_url: '',
+              hosted_domain: null,
+              provider: 'google',
+              provider_account_id: providerAccountId,
+            },
+            undefined,
+            false,
+            new Headers({ 'x-forwarded-for': '203.0.113.68' })
+          )
+        ).resolves.toEqual({ success: false, error: 'SYSTEM_ERROR' });
+        expect(readFenceKey).toHaveBeenCalledTimes(1);
+        expect(deleteStripeCustomer).toHaveBeenCalledTimes(1);
+      } finally {
+        globalThis.__kilocodeServerSecretRead = undefined;
+      }
+      expect(
+        await db.query.kilocode_users.findFirst({
+          where: eq(kilocode_users.google_user_email, email),
+        })
+      ).toBeUndefined();
+      expect(
+        await db.query.user_auth_provider.findFirst({
+          where: eq(user_auth_provider.provider_account_id, providerAccountId),
+        })
+      ).toBeUndefined();
+    });
+
+    it('does not link an auth provider when the deletion fence credential fails', async () => {
+      const user = await insertTestUserAndGoogleAuth();
+      const readFenceKey = jest.fn(async () => {
+        throw new Error('synthetic selected read unavailable');
+      });
+      installServerSecretRead(async name =>
+        name === 'USER_DELETION_AUDIT_HMAC_KEY' ? readFenceKey() : (process.env[name] ?? '')
+      );
+      const providerAccountId = 'github-deletion-fence-link';
+      try {
+        await expect(
+          linkAccountToExistingUser(user.id, {
+            google_user_email: 'deletion-fence-link@example.com',
+            google_user_name: 'Fence fixture',
+            google_user_image_url: '',
+            hosted_domain: hosted_domain_specials.github,
+            provider: 'github',
+            provider_account_id: providerAccountId,
+          })
+        ).resolves.toEqual({ success: false, error: 'SYSTEM_ERROR' });
+        expect(readFenceKey).toHaveBeenCalledTimes(1);
+      } finally {
+        globalThis.__kilocodeServerSecretRead = undefined;
+      }
+      expect(
+        await db.query.user_auth_provider.findFirst({
+          where: eq(user_auth_provider.provider_account_id, providerAccountId),
+        })
+      ).toBeUndefined();
     });
 
     it('refuses a native signup without verified admission before creating a Stripe customer or user', async () => {

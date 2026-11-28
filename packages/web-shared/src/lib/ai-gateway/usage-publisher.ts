@@ -64,14 +64,17 @@ export const USAGE_ENQUEUE_STS_FIRST_SEND_RESERVE_MS = 1_000;
  * `USAGE_PUBLISHER_AUTH` or its STS destination is invalid. It is an operator error rather than a
  * transport failure.
  *
- * `not_sent` means the publisher could not read its legacy secret in time or obtain its first STS
- * token, and no request was launched: a direct write cannot duplicate the event. Once a request was
- * launched, a later token failure ends `unavailable` (like any other failure after a send).
+ * `not_sent` means a credential was unavailable or the budget expired before any request was
+ * launched, so a direct write cannot duplicate the event. Once a request was launched, a later
+ * token failure ends `unavailable` (like any other failure after a send).
  */
 export type UsageEnqueueOutcome =
   | { kind: 'accepted' }
   | { kind: 'unavailable'; reason: string }
-  | { kind: 'not_sent'; reason: StsTokenFailure | 'publisher_credential_unavailable' };
+  | {
+      kind: 'not_sent';
+      reason: StsTokenFailure | 'publisher_credential_unavailable' | 'publication_budget_exhausted';
+    };
 
 type StsTokenFailure = 'sts_token_denied' | 'sts_token_unavailable';
 
@@ -232,16 +235,14 @@ export async function enqueueEnkryptUsage(
 }
 
 /**
- * True when the Exa queue fallback would attempt a publication: under `legacy` the ingest URL
- * maps to the sibling `/exa-usage` path and the publish secret is set; under `sts` the STS
- * destination is valid. Callers use this to avoid reserving invocation time for a publication
- * that cannot happen, so a secret read that fails or takes longer than the 2 s first-token window
- * answers false; it decides only whether to reserve time, never whether a send happened.
+ * Whether the Exa direct write should leave time for queue fallback. Skip the reserve only when
+ * the publisher is known unconfigured. A failed or pending secret read can recover before the
+ * direct write ends, so it still needs the reserve.
  */
 export async function isExaUsagePublicationConfigured(): Promise<boolean> {
   const target = publisherTarget(EXA_USAGE_INGEST_PATH);
   if (target?.kind !== 'secret') return target !== null;
-  return Boolean(await readPublishSecret(USAGE_ENQUEUE_STS_FIRST_TOKEN_MS));
+  return (await readPublishSecret(USAGE_ENQUEUE_STS_FIRST_TOKEN_MS)) !== '';
 }
 
 /**
@@ -340,11 +341,9 @@ async function publishToUsageIngest(
   // Started before the first credential is read, so a slow secret read or token spends these
   // deadlines rather than adding to them.
   const publicationStartedAt = performance.now();
-  // An STS single attempt fits its token (at most 1 s) and its send (at least 1 s) into one 2 s
-  // window.
   const deadline = retryTransientFailures
     ? publicationStartedAt + USAGE_ENQUEUE_RETRY_BUDGET_MS
-    : target.kind === 'sts'
+    : target.kind === 'sts' || serverSecretReadInstalled()
       ? publicationStartedAt + USAGE_ENQUEUE_TIMEOUT_MS
       : Number.POSITIVE_INFINITY;
   // Under STS the first token must be in hand by here, which leaves the first request its reserve.
@@ -355,12 +354,11 @@ async function publishToUsageIngest(
         : USAGE_ENQUEUE_STS_SINGLE_FIRST_TOKEN_MS),
     deadline - USAGE_ENQUEUE_STS_FIRST_SEND_RESERVE_MS
   );
-  // Under `legacy` a selected read of the publish secret may use the publication's whole budget
-  // except the first request's reserve. A single attempt has no overall budget, so its read gets
-  // the attempt's own window instead.
-  const secretDeadline = Number.isFinite(deadline)
+  // Retry publications keep a send reserve. A single selected read and its POST instead share
+  // the same 2 s budget without an independent read window.
+  const secretDeadline = retryTransientFailures
     ? deadline - USAGE_ENQUEUE_STS_FIRST_SEND_RESERVE_MS
-    : publicationStartedAt + USAGE_ENQUEUE_TIMEOUT_MS;
+    : deadline;
 
   let publishSecret = '';
   if (target.kind === 'secret') {
@@ -421,7 +419,15 @@ async function publishToUsageIngest(
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     let remainingAttemptBudgetMs = Math.floor(deadline - performance.now());
-    if (remainingAttemptBudgetMs <= 0) break;
+    if (remainingAttemptBudgetMs <= 0) {
+      if (!launched) {
+        return reportUnpublished(identity, {
+          kind: 'not_sent',
+          reason: 'publication_budget_exhausted',
+        });
+      }
+      break;
+    }
     // Only the first retry-mode attempt gets the longer window; later attempts keep the per-retry
     // timeout, and every attempt is still clipped to what is left of the total budget.
     const attemptTimeoutMs =

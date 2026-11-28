@@ -84,6 +84,7 @@ jest.mock('@sentry/nextjs', () => ({
   captureException: (...args: unknown[]) => mockCaptureException(...args),
 }));
 
+import { setImmediate } from 'node:timers/promises';
 import type { SQL } from 'drizzle-orm';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { PgDialect } from 'drizzle-orm/pg-core';
@@ -562,6 +563,27 @@ describe('discord-service previous guild release', () => {
     });
   });
 
+  it('reports a failed token read without capturing its details', async () => {
+    installServerSecretRead(async () => {
+      throw new Error('internal reader details');
+    });
+    const fetchSpy = jest
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValue(new Error('unexpected fetch'));
+
+    await expect(releasePreviousDiscordGuild(owner, guildId)).resolves.toBeUndefined();
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(mockCaptureException).toHaveBeenCalledTimes(1);
+    expect(mockCaptureException).toHaveBeenCalledWith(
+      new Error('Previous Discord server release ended as temporary_failure'),
+      {
+        tags: { source: 'discord_oauth', op: 'release_previous_guild' },
+        extra: { guildId, status: 'temporary_failure', reason: 'network' },
+      }
+    );
+  });
+
   it('reports a failed lookup without rejecting', async () => {
     const lookupError = new Error('connection terminated');
     mockLimit.mockRejectedValueOnce(lookupError);
@@ -739,6 +761,40 @@ describe('discord-service uninstall', () => {
       message: DISCORD_DISCONNECT_UNCONFIRMED_MESSAGE,
     });
     expect(mockDeleteWhere).not.toHaveBeenCalled();
+  });
+
+  it('releases the disconnect locks when the token wait times out, without removing anything', async () => {
+    mockLimit.mockResolvedValue([buildDiscordIntegration()]);
+    mockTxReadLimit.mockResolvedValue([buildDiscordIntegration()]);
+    const token = Promise.withResolvers<string>();
+    const readStarted = Promise.withResolvers<void>();
+    installServerSecretRead(() => {
+      readStarted.resolve();
+      return token.promise;
+    });
+    const timeout = new AbortController();
+    const timeoutSpy = jest.spyOn(AbortSignal, 'timeout').mockReturnValue(timeout.signal);
+    const fetchSpy = jest
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValue(new Error('unexpected fetch'));
+
+    const disconnect = uninstallApp(owner);
+    await readStarted.promise;
+    expect(lockState.depth).toBe(1);
+    expect(timeoutSpy).toHaveBeenCalledWith(DISCORD_DISCONNECT_REMOVAL_TIMEOUT_MS);
+    timeout.abort();
+    await expect(disconnect).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: DISCORD_DISCONNECT_UNCONFIRMED_MESSAGE,
+    });
+    expect(lockState.depth).toBe(0);
+
+    token.resolve('late-bot-token');
+    await setImmediate();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(mockDeleteWhere).not.toHaveBeenCalled();
+    expect(mockTransaction).toHaveBeenCalledTimes(1);
+    expect(mockCaptureException).not.toHaveBeenCalled();
   });
 
   it('keeps the association and records the removal reason on a 401 answer', async () => {
@@ -1010,6 +1066,31 @@ describe('discord-service guild membership probe', () => {
     expect(timeoutSpy).toHaveBeenCalledWith(1_234);
     expect(fetchSpy.mock.calls[0]?.[1]?.signal).toBe(timeoutSpy.mock.results[0]?.value);
   });
+
+  it('does not send a probe when the token arrives after the deadline but before the abort event', async () => {
+    jest.useFakeTimers();
+    try {
+      const timeoutMs = 1_234;
+      const signal = new AbortController().signal;
+      jest.spyOn(AbortSignal, 'timeout').mockReturnValue(signal);
+      const fetchSpy = jest
+        .spyOn(globalThis, 'fetch')
+        .mockRejectedValue(new Error('unexpected fetch'));
+      installServerSecretRead(async () => {
+        jest.advanceTimersByTime(timeoutMs);
+        return 'late-bot-token';
+      });
+
+      await expect(probeBotInGuild(guildId, timeoutMs)).resolves.toEqual({
+        status: 'unreachable',
+        reason: 'network',
+      });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      jest.restoreAllMocks();
+      jest.useRealTimers();
+    }
+  });
 });
 
 describe('discord-service guild row discard', () => {
@@ -1109,7 +1190,7 @@ describe('discord-service guild row discard', () => {
 describe('discord-service guild membership probe without a token', () => {
   const guildId = '123456789012345678';
 
-  it('reports an unconfigured bot token as unreachable without a request', async () => {
+  it('reports an unconfigured bot token without a request', async () => {
     installDiscordSecretReads('');
     const fetchSpy = jest.spyOn(globalThis, 'fetch');
 
@@ -1118,21 +1199,31 @@ describe('discord-service guild membership probe without a token', () => {
         status: 'unreachable',
         reason: 'not_configured',
       });
+      await expect(removeBotFromGuild(guildId)).resolves.toEqual({
+        status: 'unavailable',
+        reason: 'not_configured',
+      });
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
       fetchSpy.mockRestore();
     }
   });
 
-  it('rejects instead of reporting not configured when the token read fails', async () => {
+  it('reports a token read failure as a network failure rather than missing configuration', async () => {
     installServerSecretRead(async () => {
       throw new Error('STS unavailable');
     });
     const fetchSpy = jest.spyOn(globalThis, 'fetch');
 
     try {
-      await expect(probeBotInGuild(guildId)).rejects.toThrow('STS unavailable');
-      await expect(removeBotFromGuild(guildId)).rejects.toThrow('STS unavailable');
+      await expect(probeBotInGuild(guildId)).resolves.toEqual({
+        status: 'unreachable',
+        reason: 'network',
+      });
+      await expect(removeBotFromGuild(guildId)).resolves.toEqual({
+        status: 'temporary_failure',
+        reason: 'network',
+      });
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
       fetchSpy.mockRestore();

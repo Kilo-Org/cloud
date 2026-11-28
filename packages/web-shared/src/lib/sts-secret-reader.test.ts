@@ -140,6 +140,23 @@ describe('createSelectedSecretRead', () => {
     expect(env).not.toHaveBeenCalled();
   });
 
+  it.each(['SLACK_SIGNING_SECRET', 'LINEAR_WEBHOOK_SECRET'] as const)(
+    'rejects blank %s from STS without changing env behavior',
+    async name => {
+      env.mockReturnValueOnce('');
+      await expect(selected('env')(name, false)).resolves.toBe('');
+      expect(mockReadSts).not.toHaveBeenCalled();
+      env.mockClear();
+
+      for (const blank of ['', '   ']) {
+        mockReadSts.mockResolvedValueOnce(blank);
+        await expect(selected('sts')(name, false)).rejects.toBeInstanceOf(StsSecretReadConfigError);
+      }
+      expect(env).not.toHaveBeenCalled();
+      await expect(selected('sts')(name, false)).resolves.toBe(DELIVERED);
+    }
+  );
+
   it('refuses a name outside the project list on sts, before any STS request', async () => {
     // CRON_SECRET is a web secret; the AI gateway never reads it.
     await expect(selected('sts', 'ai-gateway')('CRON_SECRET', true)).rejects.toBeInstanceOf(

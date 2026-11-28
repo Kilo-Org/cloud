@@ -459,6 +459,9 @@ async function sendUpstreamFetch({
   if (isMultipartBody && (provider.secureProxy || provider.awsBedrock)) {
     throw new Error(`Provider ${provider.type} cannot send a multipart upstream body`);
   }
+  if (signal?.aborted) {
+    return { type: 'error', response: clientDisconnectResponse(vercelRequestId), notInvoked: true };
+  }
 
   // The budget starts before the provider key is read, so a stalled read spends this attempt's
   // budget rather than escaping it, and a client that goes away ends the wait.
@@ -540,9 +543,10 @@ async function sendUpstreamFetch({
         if (combinedSignal.aborted) {
           return {
             type: 'error',
-            response: signal?.aborted
-              ? clientDisconnectResponse(vercelRequestId)
-              : upstreamFetchFailureResponse('request_timeout', vercelRequestId, reasoningEffort),
+            response:
+              signal?.aborted && combinedSignal.reason === signal.reason
+                ? clientDisconnectResponse(vercelRequestId)
+                : upstreamFetchFailureResponse('request_timeout', vercelRequestId, reasoningEffort),
             notInvoked: true,
           };
         }
@@ -627,9 +631,10 @@ async function sendUpstreamFetch({
       budgetSignal.removeEventListener('abort', onBudgetExceeded);
       return {
         type: 'error',
-        response: signal?.aborted
-          ? clientDisconnectResponse(vercelRequestId)
-          : upstreamFetchFailureResponse('request_timeout', vercelRequestId, reasoningEffort),
+        response:
+          signal?.aborted && combinedSignal.reason === signal.reason
+            ? clientDisconnectResponse(vercelRequestId)
+            : upstreamFetchFailureResponse('request_timeout', vercelRequestId, reasoningEffort),
         notInvoked: true,
       };
     }

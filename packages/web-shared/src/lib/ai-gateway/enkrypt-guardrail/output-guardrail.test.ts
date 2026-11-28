@@ -1,3 +1,4 @@
+import { setImmediate as immediate } from 'node:timers/promises';
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { after, NextResponse } from 'next/server';
 import type { EnkryptOutputDetectors, OrganizationSettings } from '@kilocode/db/schema-types';
@@ -14,6 +15,7 @@ import {
 import { resolveEnkryptOutputGuardrail } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/settings';
 import { recordEnkryptUsage } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/usage';
 import type { GatewayChatApiKind } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { readJsonBody, requestUrlOf } from '@kilocode/web-shared/tests/helpers/request-body.helper';
 import {
   guardEnkryptOutput,
@@ -276,7 +278,8 @@ async function guard(
   scan: EnkryptOutputScan | null,
   kind: GatewayChatApiKind = 'chat_completions',
   stream = true,
-  captureReport?: (report: () => Promise<EnkryptOutputGuardrailReport>) => void
+  captureReport?: (report: () => Promise<EnkryptOutputGuardrailReport>) => void,
+  signal = new AbortController().signal
 ) {
   const release = jest.fn(
     async (released: Response) =>
@@ -294,7 +297,7 @@ async function guard(
     scan,
     kind,
     stream,
-    signal: new AbortController().signal,
+    signal,
     release,
     onReject,
     captureReport,
@@ -392,6 +395,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  globalThis.__kilocodeServerSecretRead = undefined;
   jest.restoreAllMocks();
 });
 
@@ -867,8 +871,101 @@ describe('guardEnkryptOutput', () => {
       expect(await client.text()).toBe(body);
     });
 
+    it.each(['deadline', 'client'] as const)(
+      'settles a stalled key read on %s abort without a send or unhandled late rejection',
+      async stop => {
+        const deadline = new AbortController();
+        const clientSignal = new AbortController();
+        jest.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+        const started = Promise.withResolvers<void>();
+        const key = Promise.withResolvers<string>();
+        installServerSecretRead(() => {
+          started.resolve();
+          return key.promise;
+        });
+        const fetchSpy = mockEnkrypt(allowAll);
+        const captureReport = reportCapture();
+        const body = UPSTREAM_BODIES.chat_completions.json;
+        const guarded = guard(
+          upstreamResponse(body, 'json'),
+          outputScan(blockingPii),
+          'chat_completions',
+          false,
+          captureReport,
+          clientSignal.signal
+        );
+        await started.promise;
+        (stop === 'client' ? clientSignal : deadline).abort();
+
+        const { client, release, onReject } = await guarded;
+        if (stop === 'client') {
+          expect(release).not.toHaveBeenCalled();
+          expect(rejection(onReject).verdict).toEqual({ action: 'unavailable', reason: 'failed' });
+          expect(client.status).toBe(503);
+        } else {
+          expect(onReject).not.toHaveBeenCalled();
+          expect(await client.text()).toBe(body);
+        }
+        expect(await capturedReport(captureReport)).toMatchObject({
+          verdict: stop === 'client' ? 'unavailable' : 'fail_open',
+          scans: [
+            {
+              decision: stop === 'client' ? 'client_aborted' : 'error_fail_open',
+              error: stop === 'client' ? 'client_aborted' : 'timeout',
+              attempts: 0,
+              scanned_characters: 0,
+            },
+          ],
+        });
+        await runAfterTasks();
+        key.reject(new Error('late synthetic reader rejection'));
+        await immediate();
+        expect(fetchSpy).not.toHaveBeenCalled();
+        expect(mockedRecordUsage).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each([blockingPii, logOnlyPii])(
+      'does not send output or expose a rejected key read in logs or the response',
+      async saved => {
+        const errors = jest.spyOn(console, 'error').mockImplementation(() => {});
+        installServerSecretRead(async () => {
+          throw new Error('synthetic reader detail');
+        });
+        const fetchSpy = mockEnkrypt(allowAll);
+        const body = UPSTREAM_BODIES.chat_completions.json;
+        const { client, release, onReject } = await guard(
+          upstreamResponse(body, 'json'),
+          outputScan(saved),
+          'chat_completions',
+          false
+        );
+        await runAfterTasks();
+
+        if (saved === blockingPii) {
+          expect(release).not.toHaveBeenCalled();
+          expect(rejection(onReject).verdict).toEqual({ action: 'unavailable', reason: 'failed' });
+          expect(client.status).toBe(503);
+          expect(await client.text()).not.toContain('synthetic reader detail');
+        } else {
+          expect(onReject).not.toHaveBeenCalled();
+          expect(await client.text()).toBe(body);
+        }
+        expect(errors.mock.calls).toEqual([
+          [
+            expect.stringContaining('[enkrypt-guardrail]'),
+            expect.objectContaining({ error: 'key_read_failed' }),
+          ],
+        ]);
+        expect(fetchSpy).not.toHaveBeenCalled();
+        expect(mockedRecordUsage).not.toHaveBeenCalled();
+      }
+    );
+
     it('withholds output too large to scan without calling Enkrypt', async () => {
       const fetchSpy = mockEnkrypt(allowAll);
+      const readKey = jest.fn(async () => 'test-enkrypt-key');
+      installServerSecretRead(readKey);
       const body = JSON.stringify({
         choices: [{ index: 0, message: { content: 'x'.repeat(ENKRYPT_MAX_SCAN_CHARACTERS + 1) } }],
       });
@@ -882,6 +979,7 @@ describe('guardEnkryptOutput', () => {
       await runAfterTasks();
 
       expect(fetchSpy).not.toHaveBeenCalled();
+      expect(readKey).not.toHaveBeenCalled();
       expect(release).not.toHaveBeenCalled();
       expect(rejection(onReject).verdict).toMatchObject({ action: 'block' });
       expect(client.status).toBe(400);
@@ -923,6 +1021,8 @@ describe('guardEnkryptOutput', () => {
 
     it('withholds the response without reading it when the saved output detectors are invalid', async () => {
       const fetchSpy = mockEnkrypt(allowAll);
+      const readKey = jest.fn(async () => 'test-enkrypt-key');
+      installServerSecretRead(readKey);
       const scan = outputScan({ pii: 'bad' });
       const cancel = jest.fn();
       const neverEnding = new ReadableStream<Uint8Array>({
@@ -942,6 +1042,7 @@ describe('guardEnkryptOutput', () => {
       expect(scan.config).toEqual({ status: 'invalid' });
       expect(cancel).toHaveBeenCalledTimes(1);
       expect(fetchSpy).not.toHaveBeenCalled();
+      expect(readKey).not.toHaveBeenCalled();
       expect(release).not.toHaveBeenCalled();
       expect(rejection(onReject).verdict).toEqual({ action: 'unavailable', reason: 'failed' });
       expect(client.status).toBe(503);

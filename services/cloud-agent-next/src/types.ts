@@ -621,6 +621,7 @@ export type Env = {
    * readCloudAgentNextSecret (secrets.ts). Distinct from the outbound store copy above.
    */
   INTERNAL_API_SECRET?: string;
+  INTERNAL_API_CALLER_ACCEPT?: string;
   /** Worker base URL for building WebSocket ingest endpoint */
   WORKER_URL?: string;
   /** Sandbox control transport; local dev uses RPC for streaming backup restores */

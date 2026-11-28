@@ -15,11 +15,7 @@ import { requestContext } from './request-context.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { consumeStreamTicketNonce } from './persistence/StreamTicketNonceDO.js';
 import { createNotFoundHandler } from '@kilocode/worker-utils';
-import {
-  INTERNAL_CALLER_HEADER,
-  callerLabel,
-  observeInternalAuth,
-} from '@kilocode/worker-utils/internal-auth-observation';
+import { internalCallerAdmission, observeInternalCallerAdmission } from './internal-caller-auth.js';
 import { createWorkerErrorHandler } from './error-handler.js';
 import { createCallbackQueueConsumer } from './callbacks/index.js';
 import type { CallbackQueueJob } from './callbacks/types.js';
@@ -34,7 +30,6 @@ import { authMiddleware } from './middleware/auth.js';
 import { balanceMiddleware } from './middleware/balance.js';
 import { requestMethodAllowsBody } from './shared/http-proxy.js';
 import { projectSessionAccessHttpError, requireCurrentSessionAccess } from './session-access.js';
-import { timingSafeEqual } from '@kilocode/encryption';
 import { and, eq, isNotNull } from 'drizzle-orm';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
 import { getPgDb } from './db/pg.js';
@@ -332,24 +327,17 @@ const INTERNAL_ROUTE_FAMILIES: Readonly<Record<string, true>> = {
 };
 
 async function requireInternalApi(c: Context<HonoContext>): Promise<Response | null> {
-  const expected = await readCloudAgentNextSecret(
-    c.env,
-    'INTERNAL_API_SECRET',
-    requestContext(c)
-  ).catch(() => undefined);
-  if (!expected) {
+  const admission = await internalCallerAdmission(c.env, c.req.raw, requestContext(c));
+  if (admission.kind === 'misconfigured') {
     return c.text('Internal API secret not configured', 500);
   }
-  const internalApiKey = c.req.header('x-internal-api-key');
-  if (!internalApiKey || !timingSafeEqual(internalApiKey, expected)) {
+  if (admission.kind === 'unauthorized') {
     return c.text('Invalid or missing internal API key', 401);
   }
   const family = c.req.path.split('/')[2] ?? '';
-  observeInternalAuth(
-    'cloud-agent-next',
+  observeInternalCallerAdmission(
     INTERNAL_ROUTE_FAMILIES[family] === true ? family : 'other',
-    'legacy_shared_secret',
-    callerLabel(c.req.header(INTERNAL_CALLER_HEADER) ?? null)
+    admission
   );
   return null;
 }

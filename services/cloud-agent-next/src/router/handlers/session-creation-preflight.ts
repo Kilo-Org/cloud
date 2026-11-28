@@ -57,11 +57,10 @@ import {
 } from '../../cloud-agent-authority.js';
 import { withDORetry } from '../../utils/do-retry.js';
 import { validateBalanceOnly } from '../../balance-validation.js';
-import { timingSafeEqual } from '@kilocode/encryption';
 import { isRepositoryAgentOrigin } from '../../shared/agent-modes.js';
 import { logger } from '../../logger.js';
 import { NETWORK_SECRET_LIMITS } from '@kilocode/worker-utils/network-secrets';
-import { readCloudAgentNextSecret } from '../../secrets.js';
+import { internalCallerAdmission } from '../../internal-caller-auth.js';
 
 const WEB_ORIGIN = 'cloud-agent-web';
 
@@ -696,19 +695,10 @@ export async function preflightSessionCreation(
       ...request.options,
       createdOnPlatform: parentCreatedOnPlatform,
     };
-    const internalApiKey = ctx.request?.headers.get('x-internal-api-key');
-    const expectedInternalApiSecret = await readCloudAgentNextSecret(
-      ctx.env,
-      'INTERNAL_API_SECRET',
-      ctx.executionCtx
-    ).catch(() => undefined);
+    const admission = await internalCallerAdmission(ctx.env, ctx.request, ctx.executionCtx);
     const skipBalance =
       ctx.request?.headers.get('x-skip-balance-check') === 'true' &&
-      typeof expectedInternalApiSecret === 'string' &&
-      expectedInternalApiSecret.length > 0 &&
-      internalApiKey !== undefined &&
-      internalApiKey !== null &&
-      timingSafeEqual(internalApiKey, expectedInternalApiSecret);
+      (admission.kind === 'legacy' || admission.kind === 'binding');
     if (!skipBalance) {
       const balance = await validateBalanceOnly(
         token,

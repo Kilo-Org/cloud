@@ -157,7 +157,7 @@ describe('balanceMiddleware', () => {
     app: Hono<HonoContext>,
     pathAndQuery: string,
     body: unknown,
-    options: { headers?: Record<string, string>; requestEnv?: Env } = {}
+    options: { headers?: Record<string, string>; requestEnv?: Env; props?: unknown } = {}
   ) {
     return app.fetch(
       new Request(`https://worker.test${pathAndQuery}`, {
@@ -165,7 +165,8 @@ describe('balanceMiddleware', () => {
         body: typeof body === 'string' ? body : JSON.stringify(body),
         headers: { 'Content-Type': 'application/json', ...options.headers },
       }),
-      options.requestEnv ?? env
+      options.requestEnv ?? env,
+      options.props === undefined ? undefined : ({ props: options.props } as ExecutionContext)
     );
   }
 
@@ -323,6 +324,26 @@ describe('balanceMiddleware', () => {
     expect(response.status).toBe(200);
     expect(validateBalanceOnly).not.toHaveBeenCalled();
     expect(calls).toEqual(['start']);
+  });
+
+  it.each([
+    { mode: 'legacy-and-binding', props: { caller: 'kilo-code-review-worker' }, status: 200 },
+    { mode: 'legacy-and-binding', props: { caller: 'web' }, status: 400 },
+    { mode: 'legacy-and-binding', props: undefined, status: 400 },
+    { mode: undefined, props: { caller: 'kilo-code-review-worker' }, status: 400 },
+  ])('requires a binding-enabled mode and trusted caller for balance bypass: %j', async test => {
+    const { app, calls } = createTrpcApp();
+    const response = await postTrpcApp(app, '/trpc/start', {}, {
+      headers: { 'x-skip-balance-check': 'true' },
+      requestEnv: {
+        INTERNAL_API_SECRET,
+        INTERNAL_API_CALLER_ACCEPT: test.mode,
+      } as Env,
+      props: test.props,
+    });
+    expect(response.status).toBe(test.status);
+    expect(calls).toEqual(test.status === 200 ? ['start'] : []);
+    expect(validateBalanceOnly).not.toHaveBeenCalled();
   });
 
   it('rejects the skip header when the internal API key is invalid', async () => {

@@ -26,6 +26,16 @@ Production secrets are set with `wrangler secret put`; public URLs are configure
 (the bundle over the `STS` SecretsBroker binding). An unrecognised value refuses every read, and the
 `sts` source never falls back to the legacy binding.
 
+### Cloud Agent Next caller credential
+
+Unset, empty or `legacy` for `CLOUD_AGENT_NEXT_CALLER_AUTH` preserves the URL transport and
+shared-key header. `binding` uses `CLOUD_AGENT_NEXT` with this Worker's logical caller name
+and omits only the shared key; the customer bearer and balance-bypass flag stay unchanged.
+
+Set `INTERNAL_API_CALLER_ACCEPT=legacy-and-binding` on Cloud Agent Next before enabling the
+sender switch. Keep that receiver mode while web still uses its internal key. Unset the sender
+switch to roll back.
+
 ### Status writes (`CODE_REVIEW_STATUS_CALLBACK_AUTH`)
 
 The review Durable Object writes `running` and failure status to the web app's

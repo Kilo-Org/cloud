@@ -170,6 +170,8 @@ export interface Env {
   // Environment variables
   API_URL: string;
   CLOUD_AGENT_NEXT_URL: string;
+  CLOUD_AGENT_NEXT_CALLER_AUTH?: string;
+  CLOUD_AGENT_NEXT?: Fetcher;
 
   // Runtime secrets, read only through `src/secrets.ts`, which selects the source with
   // `SECRETS_SOURCE`. They are optional so a direct `this.env.<secret>` read fails type-checking

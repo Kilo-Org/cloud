@@ -2619,6 +2619,21 @@ describe('server /internal/widgets/approval-key', () => {
   });
 
   it.each([
+    { props: { caller: 'kilo-code-review-worker' }, status: 200 },
+    { props: { caller: 'web' }, status: 401 },
+    { props: {}, status: 401 },
+  ])('checks binding caller props on the internal Hono routes: %j', async ({ props, status }) => {
+    const { env, getPendingInteractions } = envWithPending([{ id: 'per_widget_1' }]);
+    const response = await worker.fetch(
+      approvalKeyRequest(body, null),
+      { ...env, INTERNAL_API_CALLER_ACCEPT: 'legacy-and-binding' } as unknown as Env,
+      { props } as ExecutionContext
+    );
+    expect(response.status).toBe(status);
+    expect(getPendingInteractions).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+  });
+
+  it.each([
     { ...body, organizationId: undefined },
     { ...body, kiloSessionId: 'not-a-kilo-session' },
     { ...body, extra: 'mutation-authority' },

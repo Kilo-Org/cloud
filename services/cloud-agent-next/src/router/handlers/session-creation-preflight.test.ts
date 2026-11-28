@@ -220,6 +220,23 @@ describe('session creation preflight', () => {
       'prepareSession'
     );
     expect(balanceMock).toHaveBeenCalledOnce();
+    balanceMock.mockClear();
+    const bindingContext = {
+      ...scopedContext,
+      env: { ...context.env, INTERNAL_API_CALLER_ACCEPT: 'legacy-and-binding' },
+      request: new Request('https://fixture.invalid/trpc/prepareSession', {
+        headers: { 'x-skip-balance-check': 'true' },
+      }),
+      executionCtx: { props: { caller: 'kilo-code-review-worker' }, waitUntil: vi.fn() },
+    };
+    await preflightSessionCreation(creation, bindingContext, 'prepareSession');
+    expect(balanceMock).not.toHaveBeenCalled();
+    await preflightSessionCreation(
+      creation,
+      { ...bindingContext, executionCtx: { ...bindingContext.executionCtx, props: { caller: 'web' } } },
+      'prepareSession'
+    );
+    expect(balanceMock).toHaveBeenCalledOnce();
     parentSpawnContextMock.mockRejectedValueOnce(new Error('parent revoked'));
     assertRepositoryAccessMock.mockClear();
     await expect(

@@ -1,15 +1,9 @@
 import { initTRPC, TRPCError } from '@trpc/server';
-import { timingSafeEqual } from '@kilocode/encryption';
-import {
-  INTERNAL_CALLER_HEADER,
-  callerLabel,
-  observeInternalAuth,
-} from '@kilocode/worker-utils/internal-auth-observation';
+import { internalCallerAdmission, observeInternalCallerAdmission } from '../internal-caller-auth.js';
 import type { TRPCContext } from '../types.js';
 import { projectTrpcErrorData } from '../trpc-error.js';
 import { validateScopedWorkerPreparation } from '../cloud-agent-authority.js';
 import { assertCloudAgentManagementRequest } from '../cloud-agent-child-management.js';
-import { readCloudAgentNextSecret } from '../secrets.js';
 
 export const t = initTRPC.context<TRPCContext>().create({
   errorFormatter({ shape, error }) {
@@ -98,22 +92,17 @@ export const cloudAgentAuthorityProcedure = t.procedure.use(
   }
 );
 
-// Internal API secret + customer token middleware (for prepareSession/updateSession)
+// Internal caller credential + customer token middleware (for prepareSession/updateSession)
 export const internalApiProtectedProcedure = t.procedure.use(
   async ({ ctx, next, path, getRawInput }) => {
-    const internalApiKey = ctx.request.headers.get('x-internal-api-key');
-    const expected = await readCloudAgentNextSecret(
-      ctx.env,
-      'INTERNAL_API_SECRET',
-      ctx.executionCtx
-    ).catch(() => undefined);
-    if (!expected) {
+    const admission = await internalCallerAdmission(ctx.env, ctx.request, ctx.executionCtx);
+    if (admission.kind === 'misconfigured') {
       throw new TRPCError({
         code: 'INTERNAL_SERVER_ERROR',
         message: 'Internal API secret not configured',
       });
     }
-    if (!internalApiKey || !timingSafeEqual(internalApiKey, expected)) {
+    if (admission.kind === 'unauthorized') {
       throw new TRPCError({
         code: 'UNAUTHORIZED',
         message: 'Invalid or missing internal API key',
@@ -139,14 +128,7 @@ export const internalApiProtectedProcedure = t.procedure.use(
       }
     }
 
-    // Every credential passed. The procedure name is a registered literal; `caller` is the
-    // unauthenticated header label.
-    observeInternalAuth(
-      'cloud-agent-next',
-      path,
-      'legacy_shared_secret',
-      callerLabel(ctx.request.headers.get(INTERNAL_CALLER_HEADER) ?? null)
-    );
+    observeInternalCallerAdmission(path, admission);
     return next({ ctx });
   }
 );

@@ -158,6 +158,44 @@ describe('scoped Cloud Agent Worker authorization', () => {
     ).resolves.toEqual({ owner: 'owner' });
   });
 
+  it.each(['kilo-code-review-worker', 'cloudflare-webhook-agent-ingest', 'security-auto-analysis'])(
+    'admits a scoped preparation from binding caller %s without an internal key',
+    async caller => {
+      const bindingContext = {
+        ...context(),
+        env: { INTERNAL_API_CALLER_ACCEPT: 'legacy-and-binding' } as TRPCContext['env'],
+        executionCtx: { props: { caller }, waitUntil: vi.fn() },
+      };
+      const scoped = scopedRouter.createCaller(bindingContext);
+      await expect(scoped.prepareSession(input)).resolves.toEqual({ owner: 'owner' });
+      await expect(scoped.updateSession(input)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      await expect(
+        scopedRouter.createCaller({ ...bindingContext, authToken: '' }).prepareSession(input)
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED', message: 'Invalid customer token' });
+    }
+  );
+
+  it.each([undefined, {}, { caller: 'web' }, { caller: 'kilo-code-review-worker', extra: true }])(
+    'refuses invalid binding props %j even when the legacy key is supplied',
+    async props => {
+      const legacyCtx = context('internal-fixture');
+      const denied = scopedRouter.createCaller({
+        ...legacyCtx,
+        env: { ...legacyCtx.env, INTERNAL_API_CALLER_ACCEPT: 'binding-only' },
+        executionCtx: { props, waitUntil: vi.fn() } as ExecutionContext,
+      });
+      await expect(denied.prepareSession(input)).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    }
+  );
+
+  it('keeps web legacy preparation available in the dual accept mode', async () => {
+    const legacyCtx = context('internal-fixture');
+    await expect(scopedRouter.createCaller({
+      ...legacyCtx,
+      env: { ...legacyCtx.env, INTERNAL_API_CALLER_ACCEPT: 'legacy-and-binding' },
+    }).prepareSession(input)).resolves.toEqual({ owner: 'owner' });
+  });
+
   it('refuses every other procedure, including public and internal endpoints', async () => {
     const caller = scopedRouter.createCaller(context('internal-fixture'));
     await expect(caller.updateSession(input)).rejects.toMatchObject({ code: 'FORBIDDEN' });

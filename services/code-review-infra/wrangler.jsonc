@@ -49,6 +49,11 @@
       "entrypoint": "SecretsBroker",
       "props": { "caller": "kilo-code-review-worker" },
     },
+    {
+      "binding": "CLOUD_AGENT_NEXT",
+      "service": "cloud-agent-next",
+      "props": { "caller": "kilo-code-review-worker" },
+    },
   ],
   // Durable Objects configuration
   "durable_objects": {

@@ -104,11 +104,11 @@ export function PasskeySignInButton({
           <p className="text-muted-foreground text-sm leading-relaxed">
             {differentAccount
               ? 'This browser is still signed in to another Kilo account. To use this passkey, sign out first, then sign in again.'
-              : 'This browser has an old sign-in. Reset it before signing in again.'}
+              : 'The previous sign-in is no longer valid. This action signs out whichever account is currently signed in to this browser, even if it changed in another tab.'}
           </p>
         </div>
         <SignInButton onClick={() => void signOutBrowser({ callbackUrl: '/users/sign_in' })}>
-          {differentAccount ? 'Sign out' : 'Reset sign-in'}
+          {differentAccount ? 'Sign out' : 'Sign out of this browser'}
         </SignInButton>
       </div>
     );

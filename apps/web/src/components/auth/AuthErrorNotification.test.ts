@@ -140,7 +140,7 @@ type SignInScenario = {
   enabled: boolean;
   optIn: boolean;
   workosHint?: boolean;
-  recoveryControl?: 'Sign out' | 'Reset sign-in';
+  recoveryControl?: 'Sign out' | 'Sign out of this browser';
   nextAuthCallback?: string;
 };
 
@@ -173,7 +173,7 @@ const signInScenarios: SignInScenario[] = [
     enabled: true,
     optIn: true,
     workosHint: true,
-    recoveryControl: 'Reset sign-in',
+    recoveryControl: 'Sign out of this browser',
   },
   {
     name: 'unrecognized refusal',
@@ -322,7 +322,7 @@ test.each(signInScenarios)('normal sign-in form: $name', async scenario => {
 
     expect(container.textContent).not.toContain('Signed In to Another Account');
     expect(button('Sign out')).toBeUndefined();
-    expect(button('Reset sign-in')).toBeUndefined();
+    expect(button('Sign out of this browser')).toBeUndefined();
     expect(container.querySelector('a[href="/users/after-sign-in"]')).toBeNull();
     expect(fetchSpy).not.toHaveBeenCalled();
 
@@ -361,7 +361,14 @@ test.each(signInScenarios)('normal sign-in form: $name', async scenario => {
       expect(container.textContent).not.toContain('Signed In to Another Account');
       expect(button('Sign out')).toBeUndefined();
     }
-    if (recoveryControl !== 'Reset sign-in') expect(button('Reset sign-in')).toBeUndefined();
+    if (recoveryControl === 'Sign out of this browser') {
+      expect(fetchSpy.mock.calls[1]?.[1]).toMatchObject({ mode: 'same-origin', redirect: 'error' });
+      expect(container.textContent).toContain(
+        'This action signs out whichever account is currently signed in to this browser, even if it changed in another tab.'
+      );
+    } else {
+      expect(button('Sign out of this browser')).toBeUndefined();
+    }
     if (!recoveryControl) {
       return;
     }

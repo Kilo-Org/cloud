@@ -1,5 +1,6 @@
 import type { BundleBinding } from '@kilocode/secrets-client';
 import type { MintBinding } from '@kilocode/service-token-client';
+import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
 import type {} from './worker-configuration.d.ts';
 
 // Augment the wrangler-generated Env with RPC method signatures for service
@@ -38,6 +39,11 @@ declare global {
     APNS_KEY_ID?: string;
     APNS_PRIVATE_KEY?: SecretsStoreSecret;
     APNS_TOPIC?: string;
+    // Which user bearer families `/v1/*` accepts (`@kilocode/worker-uts-auth`); unset is
+    // `legacy-only`. The feed binding (entrypoint `FeedReader`, `props.caller` "notifications")
+    // joins wrangler.jsonc with the activation change, once the UTS feed Worker is deployed.
+    USER_BEARER_ACCEPT?: string;
+    UTS_FEED?: UtsFeedBinding;
   }
 }
 

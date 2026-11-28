@@ -1963,10 +1963,13 @@ test('rollout guard: every listed workflow exists, and a non-200 answer refuses 
   const answer = (status, text = JSON.stringify({ total_count: 0, workflow_runs: [] })) =>
     github({
       token: 'synthetic',
-      fetchImpl: async url =>
-        new URL(url).pathname.endsWith(`/${ROLLOUT_WORKFLOWS[1]}/runs`)
+      fetchImpl: async url => {
+        const path = new URL(url).pathname;
+        if (path === APPROVAL_PATH) return Response.json([approval()]);
+        return path.endsWith(`/${ROLLOUT_WORKFLOWS[1]}/runs`)
           ? new Response(text, { status })
-          : new Response(JSON.stringify({ total_count: 0, workflow_runs: [] }), { status: 200 }),
+          : Response.json({ total_count: 0, workflow_runs: [] });
+      },
     });
   for (const [gh, detail] of [
     [answer(403), 'http_403'],

@@ -2203,7 +2203,7 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
 
   // Runs a step the way the runner does: bash -e, a stub vercel first on PATH,
   // the substituted env, and a temporary GITHUB_OUTPUT.
-  const runStep = ({ document, name, values, deployOutput }) => {
+  const runStep = ({ document, name, values, deployOutput, githubSha }) => {
     const step = namedStep(document, name);
     const directory = mkdtempSync(join(tmpdir(), 'vercel-step-'));
     try {
@@ -2232,6 +2232,11 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
         GITHUB_OUTPUT: githubOutput,
         RUNNER_TEMP: runnerTemp,
       };
+      // A runner sets GITHUB_SHA, and the stage step falls back to it when a
+      // caller names no commit: clear it so that path is tested deliberately,
+      // not from whatever environment the suite happens to run in.
+      delete env.GITHUB_SHA;
+      if (githubSha) env.GITHUB_SHA = githubSha;
       for (const [key, value] of Object.entries(step.env)) {
         env[key] = substituteExpressions(value, substitutions);
       }
@@ -2357,6 +2362,20 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
       assert.notEqual(unstamped.status, 0, `a stage with source sha "${bad}" must fail`);
       assert.match(unstamped.stderr, /Not a commit SHA/);
     }
+
+    // A caller that names no commit deploys the commit the run checks out, and
+    // fails only when there is neither. The suite clears GITHUB_SHA by default so
+    // this does not depend on the environment it runs in.
+    const runnerSha = 'b'.repeat(40);
+    const fallback = runStep({
+      document: stage,
+      name: 'Stage Vercel deployment',
+      values: { ...stageValues, 'inputs.source_sha': '' },
+      githubSha: runnerSha,
+      deployOutput: 'https://probe-fallback.vercel.app',
+    });
+    assert.equal(fallback.status, 0, fallback.stderr);
+    assert.equal(fallback.argv[fallback.argv.indexOf('--meta') + 1], `kiloCommitSha=${runnerSha}`);
 
     const rejected = runStep({
       document: stage,

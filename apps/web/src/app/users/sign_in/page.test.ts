@@ -86,7 +86,9 @@ describe('SignInPage titles', () => {
     await expect(
       SignInPage({ searchParams: Promise.resolve({ sso: 'true', email: 'b@example.com' }) })
     ).rejects.toThrow('Unexpected redirect');
-    expect(mockRedirect).toHaveBeenCalledWith('/users/after-sign-in?sso=true&email=b%40example.com');
+    expect(mockRedirect).toHaveBeenCalledWith(
+      '/users/after-sign-in?sso=true&email=b%40example.com'
+    );
   });
 });
 

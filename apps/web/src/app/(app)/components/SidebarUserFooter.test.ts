@@ -194,7 +194,10 @@ it('keeps the footer Sign out usable when UTS ends the handle but cannot publish
     });
 
     await act(async () => signOutControl().click());
-    expect(fetchSpy.mock.calls).toEqual([[revoke, post], [end, post]]);
+    expect(fetchSpy.mock.calls).toEqual([
+      [revoke, post],
+      [end, post],
+    ]);
     expect(assign).not.toHaveBeenCalled();
     expect(mockToastError).toHaveBeenCalledWith(
       "Sign-out isn't confirmed yet. Try again.",
@@ -203,7 +206,12 @@ it('keeps the footer Sign out usable when UTS ends the handle but cannot publish
     expect(container.textContent).toContain(user.google_user_email);
 
     await act(async () => signOutControl().click());
-    expect(fetchSpy.mock.calls).toEqual([[revoke, post], [end, post], [revoke, post], [end, post]]);
+    expect(fetchSpy.mock.calls).toEqual([
+      [revoke, post],
+      [end, post],
+      [revoke, post],
+      [end, post],
+    ]);
     expect(assign).toHaveBeenCalledTimes(1);
     expect(assign).toHaveBeenCalledWith('/');
     expect(mockSignOut).not.toHaveBeenCalled();

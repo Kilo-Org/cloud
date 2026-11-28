@@ -22,9 +22,9 @@ describe('container usage meter deployment configuration', () => {
     expect(config.hyperdrive).toContainEqual(expect.objectContaining({ binding: 'HYPERDRIVE' }));
   });
 
-  it('serves the legacy secret and the legacy header while comparing against STS', () => {
-    expect(config.vars?.SECRETS_SOURCE).toBe('secrets-store');
-    expect(config.vars?.SECRETS_COMPARE_ENABLED).toBe('true');
+  it('serves the secret from STS with the legacy header and no comparison', () => {
+    expect(config.vars?.SECRETS_SOURCE).toBe('sts');
+    expect(config.vars?.SECRETS_COMPARE_ENABLED).toBe('false');
     expect(config.vars).not.toHaveProperty('WEB_INTERNAL_AUTH');
     expect(config.secrets_store_secrets).toContainEqual(
       expect.objectContaining({ binding: 'INTERNAL_API_SECRET_PROD' })
@@ -38,15 +38,18 @@ describe('container usage meter deployment configuration', () => {
     );
   });
 
-  it('keeps the comparison off in local development', () => {
-    const lines = fs
-      .readFileSync(path.join(process.cwd(), '.dev.vars.example'), 'utf8')
-      .split('\n')
-      .map(line => line.trim());
-    const flag = lines.indexOf('SECRETS_COMPARE_ENABLED=false');
+  it.each(['SECRETS_COMPARE_ENABLED=false', 'SECRETS_SOURCE=secrets-store'])(
+    'pins %s in local development',
+    setting => {
+      const lines = fs
+        .readFileSync(path.join(process.cwd(), '.dev.vars.example'), 'utf8')
+        .split('\n')
+        .map(line => line.trim());
+      const flag = lines.indexOf(setting);
 
-    expect(flag).toBeGreaterThan(0);
-    // `@override` makes env sync write the value into an existing .dev.vars on every sync.
-    expect(lines[flag - 1]).toBe('# @override');
-  });
+      expect(flag).toBeGreaterThan(0);
+      // `@override` makes env sync write the value into an existing .dev.vars on every sync.
+      expect(lines[flag - 1]).toBe('# @override');
+    }
+  );
 });

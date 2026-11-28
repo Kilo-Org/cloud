@@ -48,6 +48,25 @@ export function secretsSource(env: Pick<GmailPushSecretsEnv, 'SECRETS_SOURCE'>):
 const stsClients = new WeakMap<BundleBinding, Secrets>();
 
 /**
+ * The fixed event the first non-empty value the `sts` source serves in an isolate logs, once. Only
+ * `readGmailPushSecret` logs it; the source comparison's own bundle reads never do.
+ */
+export const STS_SOURCE_READ_EVENT = 'gmail_push_secret_source_read';
+
+let stsReadLogged = false;
+
+function logStsReadOnce(value: string): void {
+  if (stsReadLogged || value === '') return;
+  stsReadLogged = true;
+  console.log(STS_SOURCE_READ_EVENT, { source: 'sts' });
+}
+
+/** Test-only: re-arm the once-per-isolate marker. */
+export function resetStsReadMarkerForTest(): void {
+  stsReadLogged = false;
+}
+
+/**
  * Reads one secret from the selected source and returns it as stored, empty included, so every
  * caller keeps its own empty-value handling. `ctx` belongs to the invocation doing the read (the
  * Worker request or queue batch): a bundle revalidation it starts runs under that invocation's
@@ -63,7 +82,9 @@ export async function readGmailPushSecret(
     if (binding === undefined) {
       throw new Error('SECRETS_SOURCE is "sts" but the STS service binding is missing');
     }
-    return readBundleSecret(binding, name, ctx);
+    const value = await readBundleSecret(binding, name, ctx);
+    logStsReadOnce(value);
+    return value;
   }
   return readSecretsStoreSecret(env, name);
 }

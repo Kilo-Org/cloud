@@ -5,6 +5,7 @@
   "main": "src/worker.ts",
   "compatibility_date": "2026-02-24",
   "compatibility_flags": ["nodejs_compat"],
+  "logpush": true,
   "placement": { "mode": "smart" },
   "observability": {
     "enabled": true,
@@ -95,6 +96,7 @@
   },
   "env": {
     "dev": {
+      "logpush": true,
       "routes": [],
       "workers_dev": false,
       "preview_urls": false,

@@ -182,6 +182,7 @@
   "env": {
     "dev": {
       "name": "security-auto-analysis-dev",
+      "logpush": true,
       "routes": [],
       "workers_dev": false,
       "preview_urls": false,

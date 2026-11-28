@@ -392,6 +392,7 @@
   "env": {
     "dev": {
       "name": "cloud-agent-next-dev",
+      "logpush": true,
       // Do not inherit the top-level custom-domain route. `wrangler dev` takes its
       // origin host from the first route, which would hide the preview Host.
       "routes": [],

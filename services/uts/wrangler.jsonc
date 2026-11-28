@@ -119,6 +119,7 @@
   "env": {
     "staging": {
       "name": "uts-staging",
+      "logpush": true,
       "workers_dev": false,
       "placement": { "region": "aws:eu-central-1" },
       "routes": [

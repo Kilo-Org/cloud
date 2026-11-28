@@ -41,6 +41,7 @@ import {
 } from '../util/compaction';
 import { isItemWithinMessageCut } from '../util/message-cut';
 import { cloneSourceRowBytes } from '../util/clone-window';
+import { errorClass } from '../util/error-class';
 import {
   extractNormalizedGitBranchFromItem,
   extractNormalizedGitUrlFromItem,
@@ -1396,8 +1397,7 @@ export class SessionIngestDO extends DurableObject<Env> {
         title,
       }).catch((error: unknown) => {
         console.error('Failed to send session-ready push (non-fatal)', {
-          sessionId,
-          error: error instanceof Error ? error.message : String(error),
+          errorClass: errorClass(error),
         });
       })
     );
@@ -1925,8 +1925,6 @@ export class SessionIngestDO extends DurableObject<Env> {
         Math.abs(storedRunningCostUsd - computed.totalCost) > COST_DIVERGENCE_TOLERANCE_USD
       ) {
         console.warn('SessionIngestDO session cost total diverges from its stored rows', {
-          sessionId,
-          kiloUserId,
           storedUsd: storedRunningCostUsd,
           recomputedUsd: computed.totalCost,
         });
@@ -1973,10 +1971,7 @@ export class SessionIngestDO extends DurableObject<Env> {
       }
     } catch (error) {
       console.error('SessionIngestDO failed to persist session total cost', {
-        sessionId,
-        kiloUserId,
-        error: error instanceof Error ? error.message : String(error),
-        stack: error instanceof Error ? error.stack : undefined,
+        errorClass: errorClass(error),
       });
     }
 
@@ -2048,20 +2043,21 @@ export class SessionIngestDO extends DurableObject<Env> {
     const ingestVersion = Number(meta['ingestVersion'] ?? '0') || 0;
 
     // DO alarm exceptions don't populate the Exceptions array in logpush traces,
-    // so without this catch we get outcome=exception with zero diagnostics.
+    // so without this catch we get outcome=exception with zero diagnostics. The
+    // log and the rethrown error carry fixed labels only: a database or RPC error
+    // message can quote the stored session and user ids. Rethrowing keeps the
+    // runtime's alarm retry.
     try {
       await this.emitSessionMetrics(kiloUserId, sessionId, closeReason, ingestVersion);
     } catch (error) {
+      const failedClass = errorClass(error);
       console.error('SessionIngestDO alarm failed', {
-        sessionId,
-        kiloUserId,
         closeReason,
         ingestVersion,
-        error: error instanceof Error ? error.message : String(error),
-        stack: error instanceof Error ? error.stack : undefined,
+        errorClass: failedClass,
       });
 
-      throw error;
+      throw new Error(`SessionIngestDO alarm failed (${failedClass})`);
     }
 
     if (this.isDeleted()) return;

@@ -55,6 +55,7 @@ import {
   type DispatchCloudAgentSessionPushDeps,
   type UserNotificationPreferences,
 } from './lib/cloud-agent-session-push';
+import { diagnosticMessageAcrossRpc, withDiagnosticStage } from './lib/diagnostic-error';
 import { dispatchInternalPushCore } from './lib/internal-dispatch-push';
 import {
   NOTIFICATION_HISTORY_PRUNE_CRON,
@@ -187,8 +188,9 @@ async function hasValidInternalSecret(
     });
     return false;
   }
-  // No Logpush here, so each counter line also becomes one Analytics Engine data point that o11y
-  // reads back into Axiom (design section 9.4, item 9).
+  // Each counter line also becomes one Analytics Engine data point that o11y relays into Axiom
+  // (design section 9.4, item 9). This receiver's totals use only the relay lines, not this
+  // Worker's own Logpush copies (services/o11y/src/internal-auth-counter.ts).
   const counter = c.env.INTERNAL_AUTH_COUNTER;
   observeInternalAuth(
     'notifications',
@@ -345,30 +347,39 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
     // them is followed; when none is, the whole build and device wake is
     // pointless, so skip this call. The notifications refresh stays rate
     // limited per scope, which coalesces the callers that do pass the gate.
+    // Both reads bind the user and session ids: a failure leaves this RPC with a
+    // fixed label, never the database message with its params.
     if (cardFollowSessionIds !== undefined && cardFollowSessionIds.length > 0) {
-      const followed = await db
-        .select({ sessionId: user_activity_tokens.session_id })
-        .from(user_activity_tokens)
-        .where(
-          and(
-            eq(user_activity_tokens.user_id, userId),
-            inArray(user_activity_tokens.session_id, cardFollowSessionIds),
-            isNull(user_activity_tokens.superseded_at),
-            inArray(user_activity_tokens.kind, ['ios_session_activity', 'android_session_ongoing'])
+      const followed = await withDiagnosticStage('session_follow_lookup', () =>
+        db
+          .select({ sessionId: user_activity_tokens.session_id })
+          .from(user_activity_tokens)
+          .where(
+            and(
+              eq(user_activity_tokens.user_id, userId),
+              inArray(user_activity_tokens.session_id, cardFollowSessionIds),
+              isNull(user_activity_tokens.superseded_at),
+              inArray(user_activity_tokens.kind, [
+                'ios_session_activity',
+                'android_session_ongoing',
+              ])
+            )
           )
-        )
-        .limit(1);
+          .limit(1)
+      );
       if (followed.length === 0) return;
     }
     // Read ownership too: an absent row is personal, but a foreign row is not authorized.
-    const rows = await db
-      .select({
-        sessionId: cli_sessions_v2.session_id,
-        userId: cli_sessions_v2.kilo_user_id,
-        organizationId: cli_sessions_v2.organization_id,
-      })
-      .from(cli_sessions_v2)
-      .where(inArray(cli_sessions_v2.session_id, cliSessionIds));
+    const rows = await withDiagnosticStage('session_ownership_lookup', () =>
+      db
+        .select({
+          sessionId: cli_sessions_v2.session_id,
+          userId: cli_sessions_v2.kilo_user_id,
+          organizationId: cli_sessions_v2.organization_id,
+        })
+        .from(cli_sessions_v2)
+        .where(inArray(cli_sessions_v2.session_id, cliSessionIds))
+    );
     const byId = new Map(rows.map(row => [row.sessionId, row]));
     const scopesOf = (sessionIds: readonly string[]): Set<string | null> => {
       const scopes = new Set<string | null>();
@@ -402,7 +413,7 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
     for (const result of results) {
       if (result.status === 'rejected') {
         console.warn('Glanceable aggregate delivery failed', {
-          error: result.reason instanceof Error ? result.reason.message : String(result.reason),
+          error: diagnosticMessageAcrossRpc('glanceable_refresh', result.reason),
         });
       }
     }
@@ -447,35 +458,43 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
     const getDbForCall = () => (db ??= getWorkerDb(this.env.HYPERDRIVE.connectionString));
 
     return {
+      // Each read binds the user, session or organization id: a failure leaves
+      // the RPC with a fixed label, never the database message with its params.
       getSession: async (userId, cliSessionId) => {
-        const [session] = await getDbForCall()
-          .select({
-            title: cli_sessions_v2.title,
-            organizationId: cli_sessions_v2.organization_id,
-            status: cli_sessions_v2.status,
-            statusUpdatedAt: cli_sessions_v2.status_updated_at,
-          })
-          .from(cli_sessions_v2)
-          .where(
-            and(
-              eq(cli_sessions_v2.session_id, cliSessionId),
-              eq(cli_sessions_v2.kilo_user_id, userId)
+        const db = getDbForCall();
+        const [session] = await withDiagnosticStage('session_lookup', () =>
+          db
+            .select({
+              title: cli_sessions_v2.title,
+              organizationId: cli_sessions_v2.organization_id,
+              status: cli_sessions_v2.status,
+              statusUpdatedAt: cli_sessions_v2.status_updated_at,
+            })
+            .from(cli_sessions_v2)
+            .where(
+              and(
+                eq(cli_sessions_v2.session_id, cliSessionId),
+                eq(cli_sessions_v2.kilo_user_id, userId)
+              )
             )
-          )
-          .limit(1);
+            .limit(1)
+        );
         return session ?? null;
       },
       hasOrganizationAccess: async (userId, organizationId) => {
-        const [membership] = await getDbForCall()
-          .select({ id: organization_memberships.id })
-          .from(organization_memberships)
-          .where(
-            and(
-              eq(organization_memberships.organization_id, organizationId),
-              eq(organization_memberships.kilo_user_id, userId)
+        const db = getDbForCall();
+        const [membership] = await withDiagnosticStage('organization_access_lookup', () =>
+          db
+            .select({ id: organization_memberships.id })
+            .from(organization_memberships)
+            .where(
+              and(
+                eq(organization_memberships.organization_id, organizationId),
+                eq(organization_memberships.kilo_user_id, userId)
+              )
             )
-          )
-          .limit(1);
+            .limit(1)
+        );
         return membership !== undefined;
       },
       readPreferences: async userId => readPreferencesRow(getDbForCall(), userId),
@@ -502,36 +521,44 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
     const getDbForCall = () => (db ??= getWorkerDb(this.env.HYPERDRIVE.connectionString));
 
     return {
+      // Each read binds the user, session or organization id: a failure leaves
+      // the RPC with a fixed label, never the database message with its params.
       getSession: async (userId, cliSessionId) => {
-        const [session] = await getDbForCall()
-          .select({
-            title: cli_sessions_v2.title,
-            organizationId: cli_sessions_v2.organization_id,
-            prUrl: cli_sessions_v2.pr_url,
-            status: cli_sessions_v2.status,
-            statusUpdatedAt: cli_sessions_v2.status_updated_at,
-          })
-          .from(cli_sessions_v2)
-          .where(
-            and(
-              eq(cli_sessions_v2.session_id, cliSessionId),
-              eq(cli_sessions_v2.kilo_user_id, userId)
+        const db = getDbForCall();
+        const [session] = await withDiagnosticStage('session_lookup', () =>
+          db
+            .select({
+              title: cli_sessions_v2.title,
+              organizationId: cli_sessions_v2.organization_id,
+              prUrl: cli_sessions_v2.pr_url,
+              status: cli_sessions_v2.status,
+              statusUpdatedAt: cli_sessions_v2.status_updated_at,
+            })
+            .from(cli_sessions_v2)
+            .where(
+              and(
+                eq(cli_sessions_v2.session_id, cliSessionId),
+                eq(cli_sessions_v2.kilo_user_id, userId)
+              )
             )
-          )
-          .limit(1);
+            .limit(1)
+        );
         return session ?? null;
       },
       hasOrganizationAccess: async (userId, organizationId) => {
-        const [membership] = await getDbForCall()
-          .select({ id: organization_memberships.id })
-          .from(organization_memberships)
-          .where(
-            and(
-              eq(organization_memberships.organization_id, organizationId),
-              eq(organization_memberships.kilo_user_id, userId)
+        const db = getDbForCall();
+        const [membership] = await withDiagnosticStage('organization_access_lookup', () =>
+          db
+            .select({ id: organization_memberships.id })
+            .from(organization_memberships)
+            .where(
+              and(
+                eq(organization_memberships.organization_id, organizationId),
+                eq(organization_memberships.kilo_user_id, userId)
+              )
             )
-          )
-          .limit(1);
+            .limit(1)
+        );
         return membership !== undefined;
       },
       readPreferences: async userId => readPreferencesRow(getDbForCall(), userId),

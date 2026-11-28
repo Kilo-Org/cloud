@@ -44,7 +44,7 @@ import {
   type MarkBadgeReadResponse,
 } from '@kilocode/notifications';
 
-import { authMiddleware, notificationsUserGate, type AuthContext } from './auth';
+import { authMiddleware, notificationsUserGate, userBearerEnv, type AuthContext } from './auth';
 import {
   dispatchAgentSessionNotificationPush,
   type DispatchAgentSessionNotificationPushDeps,
@@ -90,11 +90,7 @@ app.get('/', c => c.json({ ok: true }));
 
 // RFC 9728 metadata that every UTS 401 challenge names; 404 while the Worker accepts no UTS token.
 app.get('/.well-known/oauth-protected-resource', c =>
-  notificationsUserGate.metadata({
-    mode: c.env.USER_BEARER_ACCEPT,
-    environment: c.env.WORKER_ENV,
-    feed: c.env.UTS_FEED,
-  })
+  notificationsUserGate.metadata(userBearerEnv(c.env))
 );
 
 app.use(

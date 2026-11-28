@@ -13,6 +13,7 @@ import {
   createUtsUserGate,
   userBearerAcceptance,
   type UserBearerEnv,
+  type UtsFeedBinding,
   type UtsUserGate,
 } from '@kilocode/worker-uts-auth';
 import {
@@ -70,6 +71,23 @@ function logUtsRefused(route: GuardRoute, reason: string): void {
 }
 
 /**
+ * The bindings the user routes read for UTS. `USER_BEARER_ACCEPT` unset is `legacy-only`. The feed
+ * binding (entrypoint `FeedReader`, `props.caller` "notifications") joins wrangler.jsonc with the
+ * activation change, once the UTS feed Worker is deployed. Declared here rather than on the global
+ * `Env`, so a program that compiles this module against its own `Env` (session-ingest's tests)
+ * needs no copy of them.
+ */
+export type UserBearerBindings = Pick<Env, 'WORKER_ENV'> & {
+  USER_BEARER_ACCEPT?: string;
+  UTS_FEED?: UtsFeedBinding;
+};
+
+/** The deployment's user-bearer configuration, from its own bindings only, never the request. */
+export function userBearerEnv(env: UserBearerBindings): UserBearerEnv {
+  return { mode: env.USER_BEARER_ACCEPT, environment: env.WORKER_ENV, feed: env.UTS_FEED };
+}
+
+/**
  * Public HTTP auth for the notifications worker — humans only. Which bearer families it takes is
  * `USER_BEARER_ACCEPT` (default `legacy-only`, which runs only the legacy path below): a legacy
  * Kilo JWT verified with NEXTAUTH_SECRET from the selected secrets source, or a UTS access token
@@ -87,18 +105,14 @@ export function createAuthMiddleware(
     const route = V1_ROUTES[c.req.path] ?? 'v1_other';
     const token = extractBearerToken(c.req.header('authorization'));
     const utsRoute = utsRouteOf(c.req.method, c.req.path);
+    const bearerEnv = userBearerEnv(c.env);
     if (utsRoute === null) {
-      if (userBearerAcceptance(c.env.USER_BEARER_ACCEPT)?.legacy !== true) {
+      if (userBearerAcceptance(bearerEnv.mode)?.legacy !== true) {
         logUtsRefused(route, 'no_uts_route');
         return c.json({ error: 'Unauthorized' }, 401);
       }
       return legacyAuth(c, next, route, token);
     }
-    const bearerEnv: UserBearerEnv = {
-      mode: c.env.USER_BEARER_ACCEPT,
-      environment: c.env.WORKER_ENV,
-      feed: c.env.UTS_FEED,
-    };
     // A missing bearer reaches no verifier, feed or database: the modes that accept legacy answer
     // `legacy` from configuration alone, `uts-only` answers `no_bearer` (500 while unconfigured).
     const decision = await gate.decide(token, bearerEnv, utsRoute, promise =>

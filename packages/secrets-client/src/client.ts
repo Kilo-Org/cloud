@@ -386,11 +386,7 @@ export function createSecrets(transport: BundleTransport, options: SecretsOption
     });
   }
 
-  /**
-   * One setting from the held bundle (design section 6): `unavailable` when no bundle is usable
-   * (none after the first-load window, past the 24-hour stale limit, or denied), or when the
-   * delivered value is not one this build's registry knows for the name.
-   */
+  // A stale 304 keeps the legacy secrets cache alive, but cannot renew a switch or confirm absence.
   async function setting<N extends SettingName>(
     name: N,
     ctx?: SecretsExecutionContext
@@ -405,10 +401,16 @@ export function createSecrets(transport: BundleTransport, options: SecretsOption
       if (error instanceof SecretUnavailableError) return { state: 'unavailable' };
       throw error;
     }
-    const delivered = bundle.settings?.[name];
-    if (delivered === undefined) return { state: 'absent' };
-    if (!isSettingValue(name, delivered.value)) return { state: 'unavailable' };
-    return { state: 'delivered', value: delivered.value, version: delivered.version };
+    const fetchedAt = Date.parse(bundle.fetchedAt);
+    if (!Number.isFinite(fetchedAt) || Date.now() - fetchedAt >= MAX_STALE_MS) {
+      return { state: 'unavailable' };
+    }
+    const entry = bundle.settings?.[name];
+    if (entry === undefined) return { state: 'absent' };
+    if (entry.state !== 'delivered' || !isSettingValue(name, entry.value)) {
+      return { state: 'unavailable' };
+    }
+    return { state: 'delivered', value: entry.value, version: entry.version };
   }
 
   return {

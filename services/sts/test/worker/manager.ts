@@ -1,6 +1,13 @@
 import { vi } from 'vitest';
 
-export type MockSecret = { path: string; name: string; value: string; version: number; id: string };
+export type MockSecret = {
+  path: string;
+  name: string;
+  value: string;
+  version: number;
+  id: string;
+  hidden?: boolean;
+};
 
 export function secret(
   path: string,
@@ -135,7 +142,7 @@ export function installManager(options: {
           secretValue: entry.value,
           secretComment: '',
           secretPath: entry.path,
-          secretValueHidden: false,
+          secretValueHidden: entry.hidden ?? false,
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
         }));

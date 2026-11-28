@@ -61,8 +61,8 @@ const OkBundleSchema = z.strictObject({
   /** Names the policy grants that the manager does not hold. */
   missing: z.array(SecretNameSchema),
   /**
-   * The settings the policy lists that the manager holds with a valid value, present only for a
-   * request with `settings: true` to a workload whose policy lists at least one setting.
+   * Each setting the policy lists that STS holds an entry for, delivered or unavailable, present
+   * only for a request with `settings: true` to a workload whose policy lists at least one setting.
    */
   settings: z.record(SettingKeySchema, BundleSettingSchema).optional(),
 });

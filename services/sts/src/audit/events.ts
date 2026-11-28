@@ -48,8 +48,11 @@ export function bundleDeliveredEvent(input: {
   stale: boolean;
   secrets: { name: SecretName; version: number }[];
   missing: SecretName[];
-  /** `NAME:version` of each delivered setting; only for a response that carries settings. */
-  settings?: { name: string; version: number }[];
+  /**
+   * `NAME:version` of each delivered setting and `NAME:unavailable` of each withheld one; only for
+   * a response that carries settings.
+   */
+  settings?: string[];
   /** The GitHub run a CI caller's verified token names; per-run claims appear on no refusal row. */
   run: GithubRun | null;
 }): AuditEvent {
@@ -73,9 +76,7 @@ export function bundleDeliveredEvent(input: {
         secretCount: input.secrets.length,
         secrets: input.secrets.map(secret => `${secret.name}:${secret.version}`),
         missing: [...input.missing],
-        ...(input.settings === undefined
-          ? {}
-          : { settings: input.settings.map(setting => `${setting.name}:${setting.version}`) }),
+        ...(input.settings === undefined ? {} : { settings: [...input.settings] }),
         ...runAttributes(input.run),
       },
     },

@@ -109,20 +109,21 @@ describe('bundle contract', () => {
     expect(
       BundleResultSchema.safeParse({
         ...ok,
-        settings: { ADMIN_CREDENTIAL_ACCEPT: { value: 'sts-only', version: 2 } },
+        settings: {
+          ADMIN_CREDENTIAL_ACCEPT: { state: 'delivered', value: 'sts-only', version: 2 },
+          WEB_INTERNAL_AUTH: { state: 'unavailable' },
+        },
       }).success
     ).toBe(true);
     expect(BundleResultSchema.safeParse({ ...ok, extra: true }).success).toBe(false);
-    expect(
-      BundleResultSchema.safeParse({ ...ok, settings: { lower: { value: 'x', version: 1 } } })
-        .success
-    ).toBe(false);
-    expect(
-      BundleResultSchema.safeParse({
-        ...ok,
-        settings: { SECRETS_SOURCE: { value: 'x'.repeat(65), version: 1 } },
-      }).success
-    ).toBe(false);
+    for (const settings of [
+      { lower: { state: 'delivered', value: 'x', version: 1 } },
+      { SECRETS_SOURCE: { state: 'delivered', value: 'x'.repeat(65), version: 1 } },
+      { SECRETS_SOURCE: { value: 'sts', version: 1 } },
+      { SECRETS_SOURCE: { state: 'unavailable', value: 'sts' } },
+    ]) {
+      expect(BundleResultSchema.safeParse({ ...ok, settings }).success).toBe(false);
+    }
   });
 });
 

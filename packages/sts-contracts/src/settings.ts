@@ -275,10 +275,20 @@ export function settingValueSchema<N extends SettingName>(name: N) {
  */
 export const SettingKeySchema = z.string().regex(/^[A-Z][A-Z0-9_]{0,63}$/);
 
-export const BundleSettingSchema = z.strictObject({
-  value: z.string().min(1).max(SETTING_VALUE_MAX_LENGTH),
-  version: z.number().int().nonnegative(),
-});
+/**
+ * One setting the workload's policy lists. `unavailable`: STS holds an entry for it but no value it
+ * may deliver (refused in the manager, unreadable in storage, or not confirmed for the stored
+ * bundle), so a sender or receiver must refuse rather than fall back. A listed setting the manager
+ * does not hold is left out of the map (`absent`).
+ */
+export const BundleSettingSchema = z.discriminatedUnion('state', [
+  z.strictObject({
+    state: z.literal('delivered'),
+    value: z.string().min(1).max(SETTING_VALUE_MAX_LENGTH),
+    version: z.number().int().nonnegative(),
+  }),
+  z.strictObject({ state: z.literal('unavailable') }),
+]);
 export type BundleSetting = z.infer<typeof BundleSettingSchema>;
 
 /** What a client's `setting()` answers (design section 6). */

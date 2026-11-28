@@ -1,4 +1,4 @@
-import type { BundleRequest, BundleResult } from '@kilocode/sts-contracts';
+import type { BundleRequest, BundleResult, BundleSetting } from '@kilocode/sts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSecrets } from '../src/client';
 import { createHttpSecrets } from '../src/http';
@@ -10,8 +10,9 @@ const SECRET = 'O11Y_CF_AE_API_TOKEN';
 type Transport = (request: BundleRequest) => Promise<BundleResult>;
 
 function ok(
-  settings?: Record<string, { value: string; version: number }>,
-  etag = ETAG_1
+  settings?: Record<string, BundleSetting>,
+  etag = ETAG_1,
+  fetchedAt = '2026-11-28T00:00:00.000Z'
 ): BundleResult {
   return {
     status: 'ok',
@@ -19,14 +20,16 @@ function ok(
     environment: 'production',
     etag,
     stale: false,
-    fetchedAt: '2026-11-28T00:00:00.000Z',
+    fetchedAt,
     secrets: { [SECRET]: { value: 'ae-token', version: 3 } },
     missing: [],
     ...(settings === undefined ? {} : { settings }),
   };
 }
 
-const ADMIN = { ADMIN_CREDENTIAL_ACCEPT: { value: 'legacy-and-sts', version: 2 } };
+const ADMIN: Record<string, BundleSetting> = {
+  ADMIN_CREDENTIAL_ACCEPT: { state: 'delivered', value: 'legacy-and-sts', version: 2 },
+};
 
 async function advance(seconds: number): Promise<void> {
   await vi.advanceTimersByTimeAsync(seconds * 1000);
@@ -123,12 +126,73 @@ describe('settings', () => {
     });
   });
 
-  it('reads a delivered value this build does not know as unavailable', async () => {
+  it('reads a delivered value this build does not know, or a withheld one, as unavailable', async () => {
     const secrets = createSecrets(
-      async () => ok({ ADMIN_CREDENTIAL_ACCEPT: { value: 'some-later-mode', version: 9 } }),
+      async () =>
+        ok({
+          ADMIN_CREDENTIAL_ACCEPT: { state: 'delivered', value: 'some-later-mode', version: 9 },
+          WEB_INTERNAL_AUTH: { state: 'unavailable' },
+        }),
       { settings: true }
     );
     expect(await secrets.setting('ADMIN_CREDENTIAL_ACCEPT')).toEqual({ state: 'unavailable' });
+    expect(await secrets.setting('WEB_INTERNAL_AUTH')).toEqual({ state: 'unavailable' });
+    expect(await secrets.setting('SECRETS_SOURCE')).toEqual({ state: 'absent' });
+  });
+
+  it('reads settings unavailable once the manager copy is 24 hours old, through stale 304s, and keeps secrets', async () => {
+    const fetchedAt = new Date(Date.now()).toISOString();
+    const transport = vi.fn<Transport>(async request =>
+      request.ifNoneMatch === ETAG_1
+        ? { status: 'not_modified', etag: ETAG_1, stale: true, fetchedAt }
+        : ok(ADMIN, ETAG_1, fetchedAt)
+    );
+    const secrets = createSecrets(transport, { settings: true });
+    expect(await secrets.setting('ADMIN_CREDENTIAL_ACCEPT')).toMatchObject({ state: 'delivered' });
+    // STS keeps answering 304 with the old manager time; each answer renews the secrets cache.
+    for (let hour = 0; hour < 23; hour += 1) {
+      await advance(3600);
+      await within(secrets.get(SECRET), 1);
+    }
+    expect(await within(secrets.setting('ADMIN_CREDENTIAL_ACCEPT'), 1)).toMatchObject({
+      state: 'delivered',
+    });
+    await advance(3600);
+    expect(await within(secrets.setting('ADMIN_CREDENTIAL_ACCEPT'), 1)).toEqual({
+      state: 'unavailable',
+    });
+    expect(await within(secrets.get(SECRET), 1)).toBe('ae-token');
+    expect(transport.mock.calls.length).toBeGreaterThan(20);
+  });
+
+  it('does not confirm absence from a manager copy past the cutoff', async () => {
+    const fetchedAt = new Date(Date.now() - 48 * 3600 * 1000).toISOString();
+    const secrets = createSecrets(async () => ok(undefined, ETAG_1, fetchedAt), { settings: true });
+    expect(await secrets.setting('ADMIN_CREDENTIAL_ACCEPT')).toEqual({ state: 'unavailable' });
+    expect(await secrets.get(SECRET)).toBe('ae-token');
+  });
+
+  it('does not infer a fresh manager timestamp from a bare HTTP 304 after opting in', async () => {
+    const fetchedAt = new Date(Date.now() - (24 * 3600 - 91) * 1000).toISOString();
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    fetch
+      .mockResolvedValueOnce(Response.json(ok(ADMIN, ETAG_1, fetchedAt)))
+      .mockImplementation(
+        async () => new Response(null, { status: 304, headers: { ETag: ETAG_1 } })
+      );
+    const secrets = createHttpSecrets({
+      stsUrl: 'https://sts.test.invalid',
+      getIdentityToken: () => 'fixture-identity',
+      fetch,
+      settings: true,
+    });
+    expect(await secrets.setting('ADMIN_CREDENTIAL_ACCEPT')).toMatchObject({ state: 'delivered' });
+    await advance(92);
+    expect(await within(secrets.setting('ADMIN_CREDENTIAL_ACCEPT'), 1)).toEqual({
+      state: 'unavailable',
+    });
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect((await secrets.snapshot()).fetchedAt).toBe(fetchedAt);
   });
 
   it('revalidates every 90 seconds with the opt-in, and others keep 240', async () => {

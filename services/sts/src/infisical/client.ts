@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isSettingsPath } from '../bundle/resolve';
 import { MANAGER_FETCH_TIMEOUT_MS, MINTING_FOLDER } from '../constants';
 import type { ManagerConfig } from '../env';
 
@@ -278,6 +279,16 @@ export class InfisicalClient {
       if (secret.type !== 'shared') continue;
       if (secret.secretValueHidden) {
         hidden += 1;
+        if (isSettingsPath(path)) {
+          // Preserve presence without retaining a withheld value; empty is outside every enum.
+          entries.push({
+            path,
+            name: secret.secretKey,
+            id: secret.id,
+            version: secret.version,
+            value: '',
+          });
+        }
         continue;
       }
       entries.push({

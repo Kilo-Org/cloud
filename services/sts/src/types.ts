@@ -20,27 +20,28 @@ export const BundleSecretsSchema: z.ZodType<BundleSecrets> = z.record(
   })
 );
 
-/**
- * A bundle's settings (`@kilocode/sts-contracts` settings registry), each a registered name with a
- * value of that name; the manager id rides along for the ETag. Not secret: stored in plain text.
- */
-export type BundleSettings = Partial<
-  Record<SettingName, { value: string; version: number; id: string }>
->;
+export const StoredSettingSchema = z.discriminatedUnion('state', [
+  z.strictObject({
+    state: z.literal('delivered'),
+    value: z.string(),
+    version: z.number().int().nonnegative(),
+    id: z.string().min(1),
+  }),
+  z.strictObject({
+    state: z.literal('refused'),
+    version: z.number().int().nonnegative(),
+    id: z.string().min(1),
+  }),
+]);
+
+export type BundleSettings = Partial<Record<SettingName, z.infer<typeof StoredSettingSchema>>>;
 
 export const BundleSettingsSchema: z.ZodType<BundleSettings> = z
-  .partialRecord(
-    SettingNameSchema,
-    z.strictObject({
-      value: z.string(),
-      version: z.number().int().nonnegative(),
-      id: z.string().min(1),
-    })
-  )
+  .partialRecord(SettingNameSchema, StoredSettingSchema)
   .superRefine((settings, context) => {
     for (const name of SettingNameSchema.options) {
       const setting = settings[name];
-      if (setting !== undefined && !isSettingValue(name, setting.value)) {
+      if (setting?.state === 'delivered' && !isSettingValue(name, setting.value)) {
         context.addIssue({ code: 'custom', message: `not a value of ${name}`, path: [name] });
       }
     }

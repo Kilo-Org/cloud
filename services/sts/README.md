@@ -277,25 +277,42 @@ is `packages/sts-contracts/src/settings.ts`: one name means one meaning in every
   settings folders. A settings entry is never a secret: secrets resolve from `/workloads/<workload>`
   and `/shared` only.
 - **Validation.** A setting is delivered only when its name is registered, the workload's policy
-  lists it, and its value is one of the name's values. Anything else is dropped from every
-  delivery (the rest of the bundle is served) and audited once per entry version as
-  `ai.kilo.sts.setting.refused` (`reason` `unknown_name`, `not_in_policy` or `invalid_value`; the
-  value is never recorded).
-- **Wire order.** A client asks with `settings: true` in the bundle request. STS adds `settings`
-  (`{ NAME: { value, version } }`) to an `ok` answer only when the request asks and the workload's
-  policy lists at least one setting; otherwise the field is absent, never an empty map. A client on
-  the strict schema of the release before settings never asks, so it never sees the field.
+  lists it, and its value is one of the name's values. Settings entries are validated raw: the
+  secret-reference rule (keep the last good value) applies to secrets only, so a reference-shaped
+  setting is refused like any other invalid value. Every refused entry is audited once per entry
+  version as `ai.kilo.sts.setting.refused` (`reason` `unknown_name`, `not_in_policy` or
+  `invalid_value`); the value is never recorded or logged. A listed setting with an invalid value
+  is answered `unavailable`, never left out, so its readers refuse rather than fall back; an
+  unregistered or unlisted name is left out. The rest of the bundle is served.
+- **Wire order.** A client asks with `settings: true` in the bundle request. STS adds `settings` to
+  an `ok` answer only when the request asks and the workload's policy lists at least one setting;
+  otherwise the field is absent, never an empty map. Each listed setting STS holds an entry for is
+  `{ state: 'delivered', value, version }` or `{ state: 'unavailable' }`; a listed setting the
+  manager does not hold is left out (absent). A client on the strict schema of the release before
+  settings never asks, so it never sees the field.
 - **Storage.** The bundle object keeps settings in their own plain column (`bundle.settings`,
-  JSON `{ etag, values }`) beside the unchanged sealed row. It serves them only while that `etag`
-  is the row's own, so a row that a release before settings rewrote (it leaves the column alone)
-  serves none. A push carries `settings` only for a policy that lists one, so a bundle object of
-  the release before settings accepts every push of a release that lists none.
+  JSON `{ etag, values }`, a refused entry stored without its value) beside the unchanged sealed
+  row, written whenever the policy lists settings, even none held. Each listed entry is read on its
+  own, so an entry a newer registry wrote (after a rollback) never hides the others; a known entry
+  this build cannot read or accept is `unavailable`. Without a column for the row's own `etag` (a
+  release before settings rewrote the row, or the column is unreadable), every listed setting is
+  `unavailable`: the row's settings were never confirmed. A push carries `settings` only for a
+  policy that lists one, so a bundle object of the release before settings accepts every push of a
+  release that lists none.
 - **Audit.** The refresher appends one `ai.kilo.sts.setting.changed` event (`workload`, `name`,
-  `old`, `new`, `version`; `absent` for a setting that appears or goes away) per change, at the
-  folder read that first sees it, on its `sts:<environment>:refresher` stream. Infisical's API names
-  no actor, so the actor is `sts:<environment>`; Infisical's own audit log holds the person.
-  `bundle.delivered` lists `settings: ['NAME:version', ...]` for an answer that carries settings. A
-  bundle read never emits a setting event, and a `304` writes no audit row.
+  `old`, `new`, `version`) per effective change, at the folder read that first sees it, on its
+  `sts:<environment>:refresher` stream: `old` and `new` are each a delivered value, `refused` (the
+  readers now refuse; never the invalid value) or `absent` (the manager holds no entry, or the
+  policy does not list it). A new version of a delivered setting is a change too. Infisical's API
+  names no actor, so the actor is `sts:<environment>`; Infisical's own audit log holds the person.
+  The folder snapshot and ETag are stored in the same storage transaction as that read's setting
+  events: if the events cannot be stored, neither is, the read fails (bundles keep their copies,
+  marked stale, so no newer setting is pushed), and the next read finds and audits the change. A
+  `304` or an unchanged entry never audits again. `bundle.delivered` lists `settings:
+  ['NAME:version' | 'NAME:unavailable', ...]` for an answer that carries settings. A bundle read
+  never emits a setting event, and a `304` writes no audit row. A policy change that starts or
+  stops delivering a setting already in Infisical changes no folder, so it is recorded by
+  `policy.changed` (`addedSettings`, `removedSettings`), not by a setting event.
 - **Speed.** A client that asks for settings revalidates every 90 seconds (others keep 240). With
   the Infisical webhook (at most one refresh per 30 seconds per environment), a change reaches a
   workload in about 2.5 minutes; without it, the 4-minute refresh cadence plus 90 seconds.
@@ -307,9 +324,11 @@ is `packages/sts-contracts/src/settings.ts`: one name means one meaning in every
     its parser read it before settings existed (an invalid value: the parser's fixed answer, or
     `SwitchUnavailableError` with reason `invalid_env` where the parser sent or admitted nothing),
     else the registry default;
-  - unavailable (no bundle after the first-load window, a bundle older than 24 hours, a denial, or a
-    value this build's registry does not know): the variable for a source; for a sender or
-    receiver, `SwitchUnavailableError` with reason `unavailable`, which the caller answers as a
+  - unavailable (no bundle after the first-load window, a bundle older than 24 hours, a denial, a
+    setting STS withholds, a value this build's registry does not know, or, for a bundle that
+    carries settings, a manager copy (`fetchedAt`) 24 hours old or more, however many stale `304`
+    answers renewed the secrets cache): the variable for a source; for a sender or receiver,
+    `SwitchUnavailableError` with reason `unavailable`, which the caller answers as a
     retryable failure (a 503, or a failed outbound call), so a delivered `sts` or `sts-only` never
     silently returns to a shared secret.
   - Each fallback logs one `switch_fallback` line per isolate, setting and state.

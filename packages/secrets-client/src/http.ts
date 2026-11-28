@@ -65,7 +65,7 @@ async function bundleResultFor(response: Response, request: BundleRequest): Prom
       status: 'not_modified',
       etag,
       stale: staleHeader(response.headers.get(STS_STALE_HEADER)),
-      fetchedAt: fetchedAtHeader(response.headers.get(STS_FETCHED_AT_HEADER)),
+      fetchedAt: fetchedAtHeader(response.headers.get(STS_FETCHED_AT_HEADER), request.settings),
     };
   }
 
@@ -90,9 +90,12 @@ function staleHeader(value: string | null): boolean {
   }
 }
 
-/** Without the header the 304 is labelled with the time this client received it. */
-function fetchedAtHeader(value: string | null): string {
-  if (value === null) return new Date().toISOString();
+/** Only clients of the pre-settings protocol can infer freshness from a bare 304. */
+function fetchedAtHeader(value: string | null, settingsRequested?: true): string {
+  if (value === null) {
+    if (settingsRequested) throw new Error(`STS answered 304 without ${STS_FETCHED_AT_HEADER}`);
+    return new Date().toISOString();
+  }
   const parsed = FetchedAtSchema.safeParse(value);
   if (!parsed.success) {
     throw new Error(`STS answered 304 with an invalid ${STS_FETCHED_AT_HEADER} header`);

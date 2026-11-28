@@ -36,6 +36,11 @@
     // `sts` (the bundle over the `STS` binding). An absent value means `secrets-store`; any other
     // value refuses every read. The `sts` source never falls back to the Secrets Store.
     "SECRETS_SOURCE": "secrets-store",
+    // Background check that the STS bundle holds the bytes of the INTERNAL_API_SECRET the serving
+    // source gave (src/secrets-compare.ts): once per isolate, after Web accepts a balance alert's
+    // legacy header. Only `true` turns it on; it never changes the source or the request. Local
+    // development turns it off (.dev.vars.example).
+    "SECRETS_COMPARE_ENABLED": "true",
   },
   // CONTAINER_BILLING_CLOUD_AGENT_USER_IDS (personal Cloud Agent payers) is a
   // Worker secret, not a checked-in var. Both Cloud Agent payer lists are
@@ -55,8 +60,8 @@
   ],
   // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
   // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
-  // container-usage-meter.yaml grants INTERNAL_API_SECRET. Nothing reads it while SECRETS_SOURCE
-  // is `secrets-store`.
+  // container-usage-meter.yaml grants INTERNAL_API_SECRET. While SECRETS_SOURCE is
+  // `secrets-store`, the only reader is the background comparison SECRETS_COMPARE_ENABLED turns on.
   "services": [
     {
       "binding": "STS",

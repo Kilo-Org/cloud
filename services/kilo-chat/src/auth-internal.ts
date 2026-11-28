@@ -66,8 +66,7 @@ export function postAsUserAcceptance(mode: string | undefined): Acceptance | nul
     : null;
 }
 
-export const POST_AS_USER_RESOURCE_METADATA_PATH =
-  `/.well-known/oauth-protected-resource${POST_AS_USER_PATH}`;
+export const POST_AS_USER_RESOURCE_METADATA_PATH = `/.well-known/oauth-protected-resource${POST_AS_USER_PATH}`;
 
 type StsResource = { environment: StsEnvironment; origin: string };
 
@@ -102,7 +101,7 @@ type InternalContext = Context<InternalEnv>;
 const NO_STORE = { 'cache-control': 'no-store' };
 
 /** The RFC 9728 document for the internal STS route, separate from the user resource. */
-export function postAsUserResourceMetadata(c: InternalContext): Response {
+export function postAsUserResourceMetadata(c: InternalContext): Response | Promise<Response> {
   const env: Env & PostAsUserCredentialEnv = c.env;
   if (!postAsUserAcceptance(env.INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT)?.sts) return c.notFound();
   const resource = resolveStsResource(env.STS_ENVIRONMENT);

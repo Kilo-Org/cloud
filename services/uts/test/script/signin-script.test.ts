@@ -611,18 +611,38 @@ describe('device code kept per tab', () => {
     expect(keptCode(tab)).toBe('ZXWV-TSRQ');
   });
 
+  const FLOW = '0123456789abcdef0123456789abcdef';
+
   it('keeps the continuation id after a store failure, so a refresh still hands the code over', async () => {
     const tab = new Map<string, string>();
     // GET /device?flow=… answered 503: the server kept the cookie, and the page holds no handoff.
-    const failed = await inTab(unavailablePage(true), tab, { search: '?flow=0123' });
+    const failed = await inTab(unavailablePage(true), tab, { search: `?flow=${FLOW}` });
     expect(failed.replacements).toEqual([]);
     expect(tab.has(KEY)).toBe(false);
     // The refresh asks for the same URL, and this time the page hands the code over.
     const refreshed = await inTab(deviceCodeEntryPage(null, 'BCDF-GHJK'), tab, {
-      search: '?flow=0123',
+      search: `?flow=${FLOW}`,
     });
     expect(refreshed.element('user-code').value).toBe('BCDF-GHJK');
     expect(refreshed.replacements).toEqual([DEVICE]);
+  });
+
+  it('drops every other query from a page without a handoff, so a refresh resends no code', async () => {
+    // A 503 before the query link's 303 ran (no secrets yet), or any page reached with extra
+    // parameters: only one well-formed continuation id may stay.
+    for (const [search, replacements] of [
+      ['?user_code=BCDF-GHJK', [DEVICE]],
+      [`?flow=${FLOW}&user_code=BCDF-GHJK`, [`${DEVICE}?flow=${FLOW}`]],
+      [`?user_code=BCDF-GHJK&flow=${FLOW}`, [`${DEVICE}?flow=${FLOW}`]],
+      [`?flow=${FLOW}&flow=${FLOW}`, [DEVICE]],
+      ['?flow=0123', [DEVICE]],
+      [`?flow=${FLOW.toUpperCase()}`, [DEVICE]],
+    ] as const) {
+      const tab = new Map<string, string>();
+      const page = await inTab(unavailablePage(true), tab, { search });
+      expect(page.replacements).toEqual(replacements);
+      expect(tab.has(KEY)).toBe(false);
+    }
   });
 
   it('keeps two tabs apart: a lookup in one ends only its own code', async () => {

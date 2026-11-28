@@ -278,9 +278,14 @@ const SCRIPT = `'use strict';
     if (handoff) {
       keepDeviceCode(handoff.dataset.code);
       // The code is kept, so the continuation's id (\`?flow=\`, no secret) leaves the address bar.
-      // A page without the handoff keeps it: after a store failure the server kept the cookie,
-      // and a reload of the same URL hands the code over then.
       window.history.replaceState(null, '', DEVICE);
+    } else if (window.location.search !== '') {
+      // Without a handoff only one well-formed continuation id stays: after a store failure the
+      // server kept its cookie, and a reload of the same URL hands the code over then. Anything
+      // else, such as a query-form \`user_code\` the page could not answer, leaves the address bar.
+      const flows = new URLSearchParams(window.location.search).getAll('flow');
+      const kept = flows.length === 1 && /^[0-9a-f]{32}$/.test(flows[0]) ? '?flow=' + flows[0] : '';
+      if (window.location.search !== kept) window.history.replaceState(null, '', DEVICE + kept);
     }
     // A device link pasted into a tab already on this path changes only the fragment; the page
     // then loads again, filled with the new code.

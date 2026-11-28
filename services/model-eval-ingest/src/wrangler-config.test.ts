@@ -9,15 +9,15 @@ const config = fileURLToPath(new URL('../wrangler.jsonc', import.meta.url).href)
 const STORE = '342a86d9e3a94da698e82d0c6e2a36f0';
 
 describe('model-eval-ingest wrangler.jsonc secrets', () => {
-  it('serves production from the Secrets Store with the source comparison on', () => {
+  it('serves production from STS with the source comparison off and keeps every binding', () => {
     const production = unstable_readConfig({ config });
 
     expect(production.name).toBe('model-eval-ingest');
     expect(production.targetEnvironment).toBeUndefined();
     expect(production.vars).toEqual({
       ENVIRONMENT: 'production',
-      SECRETS_SOURCE: 'secrets-store',
-      SECRETS_COMPARE_ENABLED: 'true',
+      SECRETS_SOURCE: 'sts',
+      SECRETS_COMPARE_ENABLED: 'false',
     });
     expect(production.services).toEqual([
       { binding: 'BENCH_DASHBOARD', service: 'kilo-bench-dashboard', entrypoint: 'Dashboard' },
@@ -31,6 +31,7 @@ describe('model-eval-ingest wrangler.jsonc secrets', () => {
     expect(production.secrets_store_secrets).toEqual([
       { binding: 'INTERNAL_API_SECRET', store_id: STORE, secret_name: 'INTERNAL_API_SECRET_PROD' },
     ]);
+    expect(production.triggers).toEqual({ crons: ['*/15 * * * *'] });
   });
 
   it('keeps env.dev on its own binding, with no STS binding, source or comparison', () => {
@@ -45,5 +46,7 @@ describe('model-eval-ingest wrangler.jsonc secrets', () => {
     expect(dev.secrets_store_secrets).toEqual([
       { binding: 'INTERNAL_API_SECRET', store_id: STORE, secret_name: 'INTERNAL_API_SECRET_DEV' },
     ]);
+    expect(dev.triggers).toEqual({ crons: [] });
+    expect(dev.logpush).toBe(true);
   });
 });

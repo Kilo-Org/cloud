@@ -24,7 +24,6 @@ import type { HonoContext } from '../index';
 import { logger } from './logger';
 import { resError } from '@kilocode/worker-utils';
 import { expectedSecret, secretUnavailableResponse } from '../secrets';
-import { compareSecretsOnce } from '../secrets-compare';
 
 /** Header name for internal API key */
 export const INTERNAL_API_KEY_HEADER = 'X-Internal-API-Key';
@@ -51,7 +50,7 @@ export function validateInternalApiKey(
 /**
  * Hono middleware for authenticating internal API requests.
  * Validates X-Internal-API-Key header against INTERNAL_API_SECRET from the source that
- * `SECRETS_SOURCE` selects (src/secrets.ts).
+ * `ENVIRONMENT` fixes (src/secrets.ts).
  * Does NOT set user context - routes extract userId/orgId from URL path.
  */
 export const internalApiMiddleware = createMiddleware<HonoContext>(async (c, next) => {
@@ -107,15 +106,20 @@ async function legacyRefusal(c: Context<HonoContext>): Promise<Response | null> 
     return c.json(resError('Internal server error'), 500);
   }
 
-  // A keyless request under `sts` read no secret; validation refuses it as missing before any
-  // comparison.
+  // A keyless request in production read no secret; validation refuses it as missing.
   const result = validateInternalApiKey(
     apiKeyHeader,
     expected.status === 'read' ? expected.secret : ''
   );
 
   if (!result.success) {
-    logger.warn('Internal API authentication failed', { error: result.error });
+    logger.warn('Internal API authentication failed', {
+      error: result.error,
+      route: 'internal-api',
+      secret: 'INTERNAL_API_SECRET',
+      source: expected.source,
+      reason: apiKeyHeader ? 'invalid' : 'missing',
+    });
     return c.json(resError('Unauthorized'), 401);
   }
 
@@ -126,8 +130,5 @@ async function legacyRefusal(c: Context<HonoContext>): Promise<Response | null> 
     'legacy_shared_secret',
     callerLabel(c.req.header(INTERNAL_CALLER_HEADER) ?? null)
   );
-  // Pre-flip STS copy check, off unless enabled (src/secrets-compare.ts). It runs in the
-  // background and never changes this answer.
-  compareSecretsOnce(c.env, () => c.executionCtx);
   return null;
 }

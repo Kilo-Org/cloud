@@ -1486,7 +1486,7 @@ test('production deploys cloud-agent-next after the session-ingest job', () => {
   assert.equal(ingest.needs, undefined);
   assert.equal(
     ingest.if,
-    "github.repository == 'Kilo-Org/cloud' && inputs.deploy_cloud_agent_after_session_ingest == 'true' && vars.DEPLOY_TOKEN_SOURCE != 'sts'"
+    `github.repository == 'Kilo-Org/cloud' && inputs.deploy_cloud_agent_after_session_ingest == 'true' && (${WORKERS_TOKEN_SOURCE}) != 'sts'`
   );
   assert.equal(ingest.environment, '${{ inputs.target_environment }}');
   assert.equal(ingest['timeout-minutes'], 25);
@@ -1607,7 +1607,7 @@ test('the UTS feed Worker deploys after the UTS mint Worker job when both change
   assert.equal(mint.needs, undefined);
   assert.equal(
     mint.if,
-    "github.repository == 'Kilo-Org/cloud' && inputs.deploy_uts_feed_after_uts == 'true' && vars.DEPLOY_TOKEN_SOURCE != 'sts'"
+    `github.repository == 'Kilo-Org/cloud' && inputs.deploy_uts_feed_after_uts == 'true' && (${WORKERS_TOKEN_SOURCE}) != 'sts'`
   );
   assert.equal(mint.environment, '${{ inputs.target_environment }}');
 
@@ -1885,8 +1885,10 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
   }
 });
 
-// The STS deploy-token twins (services/sts/README.md, "Cloudflare deploy tokens"): the repository
-// variable DEPLOY_TOKEN_SOURCE runs each deploy job (unset or `secret`) or its `-sts` twin (`sts`).
+// The STS deploy-token twins (services/sts/README.md, "Cloudflare deploy tokens"): each target
+// environment's switch (DEPLOY_TOKEN_SOURCE_STAGING for `staging`, DEPLOY_TOKEN_SOURCE_PRODUCTION
+// for every other target, each falling back to the repo-wide DEPLOY_TOKEN_SOURCE while it is
+// unset) picks the deploy job (unset or `secret`) or its `-sts` twin (exactly `sts`).
 test('only the Worker deploy calls may hold an OIDC token in a deploy workflow', () => {
   // Each deploy-workers call carries id-token as the ceiling of its called jobs, of which only the
   // `-sts` twins request it (see the STS twin tests below); their tokens name deploy-workers.yml.
@@ -1929,6 +1931,13 @@ const STS_TWINS = [
   [workers, 'deploy-uts-feed-after-uts'],
   [runtimePublish, 'publish'],
 ];
+// The switch each file compares against 'sts', exactly as the workflow text writes it (a condition
+// wraps it in parentheses). deploy-workers reads the target environment's variable; runtime-publish
+// and kilo-mcp-catalog publish production only, so they read the production variable alone. A test
+// below evaluates these to pin behaviour.
+const WORKERS_TOKEN_SOURCE =
+  "vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE";
+const PRODUCTION_TOKEN_SOURCE = 'vars.DEPLOY_TOKEN_SOURCE_PRODUCTION || vars.DEPLOY_TOKEN_SOURCE';
 const STS_ONLY_STEPS = new Set([
   'Check DEPLOY_TOKEN_SOURCE',
   'Get a runtime token from STS',
@@ -1971,6 +1980,9 @@ function asSecretJob(job) {
   return copy;
 }
 
+/** The switch a file's twins compare against 'sts'. */
+const tokenSource = file => (file === workers ? WORKERS_TOKEN_SOURCE : PRODUCTION_TOKEN_SOURCE);
+
 test('each STS twin is its deploy job plus only the token steps', () => {
   for (const [file, id] of STS_TWINS) {
     const job = file.jobs[id];
@@ -1980,13 +1992,226 @@ test('each STS twin is its deploy job plus only the token steps', () => {
     delete legacy.if;
     assert.deepEqual(asSecretJob(twin), legacy, `${id}-sts must stay in step with ${id}`);
     // The same condition, with the switch flipped and the ordered predecessor's twin.
-    assert.match(job.if, / && \s*vars\.DEPLOY_TOKEN_SOURCE != 'sts'$/, `${id} condition`);
+    assert.ok(job.if.endsWith(` (${tokenSource(file)}) != 'sts'`), `${id} condition: ${job.if}`);
     assert.equal(
-      twin.if.replace("vars.DEPLOY_TOKEN_SOURCE == 'sts'", "vars.DEPLOY_TOKEN_SOURCE != 'sts'"),
+      twin.if.replace(/ == 'sts'$/, " != 'sts'"),
       job.if.replace(/(deploy-session-ingest|deploy-uts)\.result/, '$1-sts.result'),
       `${id}-sts condition`
     );
   }
+});
+
+/**
+ * Evaluates the GitHub expression subset these `if` conditions use: property paths, `vars[...]`
+ * indexing, string literals, `!`, `==`, `!=`, `&&`, `||` and parentheses. Anything else throws, so
+ * a condition of a new shape fails the test instead of passing unread. `==`/`!=` compare without
+ * case, as GitHub does.
+ */
+function evaluateExpression(expression, context) {
+  const tokens =
+    expression.match(
+      /'[^']*'|[A-Za-z_][\w-]*(?:\.[A-Za-z_][\w-]*)*|\(|\)|\[|\]|==|!=|&&|\|\||!|\S/g
+    ) ?? [];
+  let index = 0;
+  const peek = () => tokens[index];
+  const take = expected => {
+    if (peek() !== expected) {
+      throw new Error(`expected ${expected} at token ${index} in ${expression}`);
+    }
+    index += 1;
+  };
+  const truthy = value => value !== '' && value !== false && value !== undefined && value !== null;
+  const text = value => (value === undefined || value === null ? '' : String(value));
+  const property = (path, key) => {
+    const [root, ...rest] = path.split('.');
+    if (!(root in context)) throw new Error(`${root} is outside the evaluated context`);
+    let value = key === undefined ? context[root] : context[root][key];
+    for (const part of rest) {
+      if (value === undefined || value === null) return '';
+      value = value[part];
+    }
+    return value;
+  };
+  const primary = () => {
+    const token = peek();
+    if (token === '!') {
+      index += 1;
+      return !truthy(primary());
+    }
+    if (token === '(') {
+      index += 1;
+      const value = disjunction();
+      take(')');
+      return value;
+    }
+    if (token !== undefined && token.startsWith("'")) {
+      index += 1;
+      return token.slice(1, -1);
+    }
+    if (token !== undefined && /^[A-Za-z_]/.test(token)) {
+      index += 1;
+      if (peek() === '[') {
+        index += 1;
+        const key = disjunction();
+        take(']');
+        return property(token, text(key));
+      }
+      return property(token);
+    }
+    throw new Error(`unexpected ${token} at token ${index} in ${expression}`);
+  };
+  const comparison = () => {
+    const left = primary();
+    if (peek() !== '==' && peek() !== '!=') return left;
+    const operator = tokens[index];
+    index += 1;
+    const equal = text(left).toLowerCase() === text(primary()).toLowerCase();
+    return operator === '==' ? equal : !equal;
+  };
+  const conjunction = () => {
+    let value = comparison();
+    while (peek() === '&&') {
+      index += 1;
+      const right = comparison();
+      value = truthy(value) ? right : value;
+    }
+    return value;
+  };
+  const disjunction = () => {
+    let value = conjunction();
+    while (peek() === '||') {
+      index += 1;
+      const right = conjunction();
+      value = truthy(value) ? value : right;
+    }
+    return value;
+  };
+  const value = disjunction();
+  if (index !== tokens.length) {
+    throw new Error(`trailing tokens at token ${index} in ${expression}`);
+  }
+  return value;
+}
+
+/** Everything the deploy conditions gate on besides the switch, satisfied, so it decides alone. */
+const satisfiedConditions = {
+  github: {
+    repository: 'Kilo-Org/cloud',
+    ref: 'refs/heads/main',
+    event_name: 'workflow_dispatch',
+  },
+  inputs: {
+    worker: 'services/session-ingest',
+    worker_matrix: '["services/session-ingest"]',
+    deploy_cloud_agent_after_session_ingest: 'true',
+    deploy_uts_feed_after_uts: 'true',
+    target_environment: 'production',
+  },
+  needs: {
+    'deploy-session-ingest': { result: 'success' },
+    'deploy-uts': { result: 'success' },
+    'deploy-session-ingest-sts': { result: 'success' },
+    'deploy-uts-sts': { result: 'success' },
+    admit: { outputs: { needed: 'true' } },
+    'catalog-merge': { outputs: { catalog: 'true' } },
+  },
+};
+
+function jobRuns(job, { vars, target_environment }) {
+  const value = evaluateExpression(job.if, {
+    ...satisfiedConditions,
+    inputs: { ...satisfiedConditions.inputs, target_environment },
+    vars,
+  });
+  return value !== '' && value !== false && value !== undefined && value !== null;
+}
+
+test('the deploy-token switch is per target environment and falls back to the repo-wide variable', () => {
+  // The rule, written without the workflow text: the target environment's variable when set,
+  // otherwise the repo-wide DEPLOY_TOKEN_SOURCE; only exactly `sts`, in any case, takes the twin.
+  const selected = (vars, target_environment) =>
+    (target_environment === 'staging'
+      ? vars.DEPLOY_TOKEN_SOURCE_STAGING
+      : vars.DEPLOY_TOKEN_SOURCE_PRODUCTION) ??
+    vars.DEPLOY_TOKEN_SOURCE ??
+    '';
+  const VAR_SETS = [
+    // Both per-environment variables unset: the repo-wide variable decides, as it did before.
+    ['nothing set', {}],
+    ['repo-wide secret', { DEPLOY_TOKEN_SOURCE: 'secret' }],
+    ['repo-wide sts', { DEPLOY_TOKEN_SOURCE: 'sts' }],
+    // One environment moves alone, which is the point of the change.
+    ['staging sts', { DEPLOY_TOKEN_SOURCE_STAGING: 'sts' }],
+    ['production sts', { DEPLOY_TOKEN_SOURCE_PRODUCTION: 'sts' }],
+    ['both sts', { DEPLOY_TOKEN_SOURCE_STAGING: 'sts', DEPLOY_TOKEN_SOURCE_PRODUCTION: 'sts' }],
+    // A set per-environment variable overrides the repo-wide fallback.
+    [
+      'repo-wide sts, staging secret',
+      { DEPLOY_TOKEN_SOURCE: 'sts', DEPLOY_TOKEN_SOURCE_STAGING: 'secret' },
+    ],
+    [
+      'repo-wide sts, production secret',
+      { DEPLOY_TOKEN_SOURCE: 'sts', DEPLOY_TOKEN_SOURCE_PRODUCTION: 'secret' },
+    ],
+    ['uppercase', { DEPLOY_TOKEN_SOURCE_STAGING: 'STS' }],
+  ];
+  const pairs = [...STS_TWINS, [mcpCatalog, 'catalog-index']];
+  for (const [file, id] of pairs) {
+    // runtime-publish and kilo-mcp-catalog are production only: no target environment reaches them.
+    const targets = file === workers ? ['production', 'staging'] : ['production'];
+    for (const target_environment of targets) {
+      for (const [name, vars] of VAR_SETS) {
+        const where = `${id} with ${name} for ${target_environment}`;
+        const wantSts = selected(vars, target_environment).toLowerCase() === 'sts';
+        assert.equal(
+          jobRuns(file.jobs[`${id}-sts`], { vars, target_environment }),
+          wantSts,
+          `${where}: the -sts twin`
+        );
+        assert.equal(
+          jobRuns(file.jobs[id], { vars, target_environment }),
+          !wantSts,
+          `${where}: the stored-secret job`
+        );
+      }
+    }
+  }
+});
+
+test('the STS twins check the switch their environment reads, and only exactly `sts`', () => {
+  const check = workers.jobs['deploy-manual-sts'].steps[0];
+  assert.equal(check.name, 'Check DEPLOY_TOKEN_SOURCE');
+  const status = value =>
+    spawnSync('bash', ['-c', check.run], {
+      encoding: 'utf8',
+      env: { ...process.env, DEPLOY_TOKEN_SOURCE: value },
+    }).status;
+  // `STS` reaches the twin (the condition compares without case) and stops at the check.
+  for (const [value, expected] of [
+    ['', 1],
+    ['secret', 1],
+    ['STS', 1],
+    [' sts', 1],
+    ['sts', 0],
+  ]) {
+    assert.equal(status(value), expected, `DEPLOY_TOKEN_SOURCE ${JSON.stringify(value)}`);
+  }
+  // The step reads the effective value, not the raw variable: the environment's variable, else
+  // the repo-wide one.
+  assert.equal(check.env.DEPLOY_TOKEN_SOURCE, `\${{ ${WORKERS_TOKEN_SOURCE} }}`);
+  const inner = value => value.replace(/^\$\{\{\s*/, '').replace(/\s*\}\}$/, '');
+  const effective = (vars, target_environment) =>
+    evaluateExpression(inner(check.env.DEPLOY_TOKEN_SOURCE), {
+      ...satisfiedConditions,
+      inputs: { ...satisfiedConditions.inputs, target_environment },
+      vars,
+    });
+  // A variable that is not set renders as the empty string, as GitHub writes it into env.
+  const effectiveText = (vars, target_environment) => effective(vars, target_environment) ?? '';
+  assert.equal(effectiveText({ DEPLOY_TOKEN_SOURCE_STAGING: 'sts' }, 'staging'), 'sts');
+  assert.equal(effectiveText({ DEPLOY_TOKEN_SOURCE_STAGING: 'sts' }, 'production'), '');
+  assert.equal(effectiveText({ DEPLOY_TOKEN_SOURCE: 'secret' }, 'production'), 'secret');
+  assert.equal(effectiveText({ DEPLOY_TOKEN_SOURCE_PRODUCTION: 'sts' }, 'production'), 'sts');
 });
 
 test('only the STS twins hold an OIDC token, and none reads the stored deploy secrets', () => {
@@ -2002,10 +2227,10 @@ test('only the STS twins hold an OIDC token, and none reads the stored deploy se
       const text = JSON.stringify(job);
       if (sts) {
         assert.doesNotMatch(text, STORED_DEPLOY_SECRET, `${id} reads no stored deploy secret`);
-        assert.match(job.if, /vars\.DEPLOY_TOKEN_SOURCE == 'sts'$/, `${id} runs only on sts`);
+        assert.ok(job.if.endsWith(` (${tokenSource(file)}) == 'sts'`), `${id} runs only on sts`);
       } else if (STORED_DEPLOY_SECRET.test(text)) {
         // P2-9: a stored deploy secret sits only in a job that `sts` skips.
-        assert.match(job.if, /vars\.DEPLOY_TOKEN_SOURCE != 'sts'$/, `${id} is skipped on sts`);
+        assert.ok(job.if.endsWith(` (${tokenSource(file)}) != 'sts'`), `${id} is skipped on sts`);
       }
     }
   }
@@ -2013,6 +2238,13 @@ test('only the STS twins hold an OIDC token, and none reads the stored deploy se
     const steps = file.jobs[id].steps;
     const names = steps.map(step => step.name);
     assert.equal(names[0], 'Check DEPLOY_TOKEN_SOURCE', `${id} checks the exact value first`);
+    // The step validates the value the condition compared: the environment's variable, else the
+    // repo-wide one.
+    assert.equal(
+      steps[0].env.DEPLOY_TOKEN_SOURCE,
+      `\${{ ${tokenSource(file)} }}`,
+      `${id} checks the switch it ran on`
+    );
     assert.match(steps[0].run, /\[\[ \$DEPLOY_TOKEN_SOURCE != sts \]\]/);
     const mint = steps.findIndex(step => step.id === 'sts');
     assert.equal(steps[mint].run, 'bash scripts/ci/sts-deploy-token.sh mint', id);

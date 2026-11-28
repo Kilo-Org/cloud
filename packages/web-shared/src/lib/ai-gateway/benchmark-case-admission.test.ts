@@ -249,7 +249,8 @@ describe('requestBenchmarkAdmission', () => {
     expect(
       await requestBenchmarkAdmission(verified.assignment, { fetchImpl: mockFetch })
     ).toBeNull();
-    expect(mockReadToken).toHaveBeenCalledExactlyOnceWith('production', {
+    expect(mockReadToken).toHaveBeenCalledTimes(1);
+    expect(mockReadToken).toHaveBeenCalledWith('production', {
       audience: 'auto-routing-benchmark',
       scope: 'auto-routing-benchmark:case-inference',
     });

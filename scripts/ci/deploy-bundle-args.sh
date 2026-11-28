@@ -4,7 +4,8 @@
 # hashes exactly what the upload sends: the environment flag, the
 # runtime-generated config when the preparation step wrote one, and
 # cloud-agent-next's prebuilt entry. `--upload-source-maps` is left out: it
-# changes only the generated map, and the no-bundle upload hashes the entry.
+# adds only source maps, which do not change the deployed modules and which
+# the gate does not hash.
 set -euo pipefail
 
 worker="${1:?usage: deploy-bundle-args.sh <worker> <environment>}"

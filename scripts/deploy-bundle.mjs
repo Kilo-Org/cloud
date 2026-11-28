@@ -11,14 +11,18 @@
 //
 // The hash has two halves, because both decide the deployed version:
 //
-// * the bundle: for a Worker that bundles from source, every file
-//   `wrangler deploy --dry-run --outdir` writes except the two it never uploads
-//   (the source map, which does not change the uploaded script and embeds the
-//   checkout path, and wrangler's note with the time it ran) — an asset named
-//   `x.js.map` or `README.md` is uploaded, so only the dry-run output is
-//   filtered; for a Worker that deploys a prebuilt entry (`--no-bundle`), that
-//   entry file. Static assets (`assets.directory`, the legacy `site.bucket`)
-//   are walked whole. Files are digested by sorted path, then content.
+// * the bundle: every file `wrangler deploy --dry-run --outdir` writes except
+//   the two it never uploads (the source map of a bundled script, which does
+//   not change the uploaded code and embeds the checkout path, and wrangler's
+//   note with the time it ran) — an asset named `x.js.map` or `README.md` is
+//   uploaded, so only the dry-run output is filtered. A Worker that deploys a
+//   prebuilt entry (`--no-bundle`) runs the same dry-run: wrangler writes the
+//   entry and every additional module its rules select (a mapped
+//   `automerge.wasm`, a second chunk) from the one module list the upload
+//   sends, and the gate checks the entry it wrote against the file before it
+//   hashes anything. Static assets (`assets.directory`, the legacy
+//   `site.bucket`) are walked whole. Files are digested by sorted path, then
+//   content.
 // * the resolved config: the document wrangler uploads beside the script
 //   (name, compatibility date and flags, bindings, vars, services, durable
 //   objects, queues, crons, migrations, containers, assets), read through
@@ -26,7 +30,7 @@
 //   key order cannot change it.
 //
 // Where the hash of the live version is read: the tag every upload writes onto
-// the Cloudflare version itself (`wrangler deploy --tag sha256:<hash>`). The
+// the Cloudflare version itself (`wrangler deploy --tag sha256-<hash>`). The
 // gate asks Cloudflare what serves traffic — the first deployment of
 // `GET /accounts/{account_id}/workers/scripts/{script}/deployments` is the one
 // actively serving, its 100% entry is the live version — and reads
@@ -95,14 +99,39 @@ import {
 } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 
-// The hash the script tags a deploy with and compares with the live tag: a full
-// sha256 in a tagged form, so a version annotation that holds something else (a
-// commit sha, an empty string) is recognisable as not a bundle hash.
-const HASH = /^sha256:[0-9a-f]{64}$/;
+// The hash the script tags a deploy with and compares with the live tag. A
+// Worker version tag holds at most 64 characters, so the full sha256 is written
+// as 52 lower-case base32 characters (RFC 4648 alphabet, no padding) behind
+// `sha256-`: 59 characters carrying all 256 bits. The last character holds the
+// final bit and four zero pad bits, so a canonical tag ends in `a` or `q`. A
+// version annotation that holds anything else (a commit sha, an empty string,
+// the 71-character `sha256:<hex>` form no upload could write) is not a bundle
+// hash, and the Worker deploys.
+const HASH = /^sha256-[a-z2-7]{51}[aq]$/;
 
 export const HASH_PATTERN = HASH;
+
+const BASE32 = 'abcdefghijklmnopqrstuvwxyz234567';
+
+/** RFC 4648 base32, lower case, unpadded. */
+export function base32(bytes) {
+  let output = '';
+  let buffer = 0;
+  let bits = 0;
+  for (const byte of bytes) {
+    buffer = (buffer << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      output += BASE32[(buffer >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+    buffer &= (1 << bits) - 1;
+  }
+  if (bits > 0) output += BASE32[(buffer << (5 - bits)) & 31];
+  return output;
+}
 
 /** Canonical JSON: sorted keys, checkout prefix replaced, empty containers kept. */
 export function canonical(value, root, path = '') {
@@ -143,16 +172,26 @@ export function configDigest(config, root) {
 }
 
 // Files `wrangler deploy --dry-run --outdir` writes that the deploy never
-// uploads: the source map beside the script (it does not change the uploaded
-// code, and it embeds the checkout path) and wrangler's own note, which carries
-// the moment it ran. Only the dry-run output has them: a static asset called
-// `x.js.map` or `README.md` is uploaded like any other asset, so the exclusion
-// applies to the dry-run files alone.
-const NOT_UPLOADED = path => path.endsWith('.map') || path === 'README.md';
+// uploads: the source map beside a bundled script (it does not change the
+// uploaded code, and it embeds the checkout path) and wrangler's own note at the
+// root, which carries the moment it ran. Only the dry-run output has them: a
+// static asset called `x.js.map` or `README.md` is uploaded like any other
+// asset, so the exclusion applies to the dry-run files alone. A `--no-bundle`
+// dry-run writes no source map (wrangler collects its modules without one), so
+// a `.map` there is a module a rule selected, and it is hashed; the root
+// `README.md` is dropped only while it holds wrangler's note, so a module of
+// that name is hashed too.
+const WRANGLER_NOTE = 'This folder contains the built output assets for the worker';
 
 /** The dry-run output minus the files a deploy never uploads. */
-export function uploadedFiles(files) {
-  return files.filter(file => !NOT_UPLOADED(file.path.split(sep).join('/')));
+export function uploadedFiles(files, { noBundle = false } = {}) {
+  return files.filter(file => {
+    const path = file.path.split(sep).join('/');
+    if (path === 'README.md') {
+      return !Buffer.from(file.bytes).toString('utf8').startsWith(WRANGLER_NOTE);
+    }
+    return noBundle || !path.endsWith('.map');
+  });
 }
 
 /** Digest of the uploaded files: sorted by path, then path and content. */
@@ -167,10 +206,14 @@ export function bundleDigest(files) {
   return digestText(document);
 }
 
+/** The tag the upload carries: the full sha256 of both halves and the shape. */
 export function bundleHash({ bundle, config, shape }) {
-  return digestText(
-    [`bundle=${bundle}`, `config=${config}`, `shape=${JSON.stringify(shape ?? {})}`].join('\n')
-  );
+  const text = [
+    `bundle=${bundle}`,
+    `config=${config}`,
+    `shape=${JSON.stringify(shape ?? {})}`,
+  ].join('\n');
+  return `sha256-${base32(createHash('sha256').update(text).digest())}`;
 }
 
 function digestText(text) {
@@ -677,6 +720,42 @@ function runPredeploy(workerDir) {
   return true;
 }
 
+// Upload parts a config names beside the bundle that the dry-run never writes:
+// a service-worker Worker's WebAssembly, text and data bindings are read from
+// their own files at upload time. Without their bytes the gate keeps the upload.
+const UNWRITTEN_PARTS = ['wasm_modules', 'text_blobs', 'data_blobs'];
+
+/**
+ * The entry a `--no-bundle` dry-run wrote. wrangler copies the entry under its
+ * base name, read as UTF-8 exactly as the upload reads it, and writes every
+ * additional module beside it from the module list the upload sends. A dry-run
+ * that did not write this entry, or wrote other bytes, did not produce the
+ * upload this deploy makes, so the gate keeps the upload.
+ */
+export function checkNoBundleEntry(files, entryPath) {
+  const name = basename(entryPath);
+  const written = files.find(file => file.path.split(sep).join('/') === name);
+  if (!written) throw new Error(`the no-bundle dry-run did not write the entry ${name}`);
+  const uploaded = Buffer.from(readFileSync(entryPath, 'utf8'), 'utf8');
+  if (!Buffer.from(written.bytes).equals(uploaded)) {
+    throw new Error(`the no-bundle dry-run wrote an entry ${name} that is not the built one`);
+  }
+}
+
+// The deploy flags for the dry-run, without an `--outdir` and its value: the
+// gate supplies its own output directory.
+function dryRunFlags(flags) {
+  const kept = [];
+  for (let index = 0; index < flags.length; index += 1) {
+    if (flags[index] === '--outdir') {
+      index += 1;
+      continue;
+    }
+    if (!flags[index].startsWith('--outdir=')) kept.push(flags[index]);
+  }
+  return kept;
+}
+
 /**
  * Compute the hash of what this Worker's deploy would upload. Throws when any
  * part cannot be computed; the caller turns that into a deploy.
@@ -697,20 +776,35 @@ export function computeBundleHash({ workerDir, args, root }) {
       'the config builds a container image, which the deploy builds; the gate keeps the upload'
     );
   }
+  const unwritten = UNWRITTEN_PARTS.filter(
+    key => config[key] && typeof config[key] === 'object' && Object.keys(config[key]).length > 0
+  );
+  if (unwritten.length > 0) {
+    throw new Error(
+      `the config uploads ${unwritten.join(', ')}, which the dry-run does not write; the gate keeps the upload`
+    );
+  }
 
   const entry = parsed.entry || String(config.main ?? '');
   const noBundle = parsed.noBundle || config.no_bundle === true;
+  // wrangler resolves the config's `main` to an absolute path; the shape names
+  // the entry relative to the Worker, so the checkout path cannot change it.
   const shape = {
-    entry: noBundle ? entry.split(sep).join('/') : '',
+    entry:
+      noBundle && entry ? relative(workerDir, resolve(workerDir, entry)).split(sep).join('/') : '',
     no_bundle: noBundle,
   };
 
+  let prebuilt = false;
   if (noBundle) {
     if (!entry) throw new Error('the deploy command names no entry for a no-bundle upload');
+    // A Python Worker uploads vendored packages the dry-run does not write.
+    if (entry.endsWith('.py')) {
+      throw new Error('a Python Worker uploads modules the dry-run does not write');
+    }
     const entryPath = resolve(workerDir, entry);
     const assetsBefore = assetFiles(workerDir, config);
     const assetsMissing = assetsBefore.directory !== '' && assetsBefore.files.length === 0;
-    let prebuilt = false;
     if (!existsSync(entryPath) || assetsMissing) {
       // A Worker that uploads a prebuilt entry (cloud-agent-next, pages) has
       // its bundle built by `predeploy`; the deploy job runs the same script,
@@ -719,20 +813,12 @@ export function computeBundleHash({ workerDir, args, root }) {
       prebuilt = runPredeploy(workerDir);
       if (!existsSync(entryPath)) throw new Error(`the no-bundle entry ${entry} is not built`);
     }
-    const assets = assetFiles(workerDir, config);
-    const bundle = bundleDigest([{ path: entry, bytes: readFileSync(entryPath) }, ...assets.files]);
-    return {
-      bundle,
-      config: configHash,
-      hash: bundleHash({ bundle, config: configHash, shape }),
-      mode: 'no-bundle',
-      script: scriptName(config),
-      account: String(config?.account_id ?? ''),
-      surface: expectedSurface(config),
-      ...(prebuilt ? { prebuilt: true } : {}),
-    };
   }
 
+  // Both shapes hash wrangler's own dry-run output. For `--no-bundle` that is
+  // the entry plus every additional module the upload attaches (wrangler's
+  // `noBundleWorker` writes the same module list the deploy uploads), so a
+  // change to a secondary module alone changes the hash.
   const outdir = mkdtempSync(join(tmpdir(), 'deploy-bundle-'));
   try {
     const run = spawnSync(
@@ -743,7 +829,8 @@ export function computeBundleHash({ workerDir, args, root }) {
         '--dry-run',
         '--outdir',
         outdir,
-        ...parsed.flags.filter(flag => flag !== '--outdir'),
+        ...dryRunFlags(parsed.flags),
+        ...(parsed.entry ? [parsed.entry] : []),
       ],
       { cwd: workerDir, encoding: 'utf8', env: childEnv() }
     );
@@ -758,15 +845,20 @@ export function computeBundleHash({ workerDir, args, root }) {
     }
     const files = filesUnder(outdir);
     if (files.length === 0) throw new Error('wrangler deploy --dry-run wrote no bundle');
-    const bundle = bundleDigest([...uploadedFiles(files), ...assetFiles(workerDir, config).files]);
+    if (noBundle) checkNoBundleEntry(files, resolve(workerDir, entry));
+    const bundle = bundleDigest([
+      ...uploadedFiles(files, { noBundle }),
+      ...assetFiles(workerDir, config).files,
+    ]);
     return {
       bundle,
       config: configHash,
       hash: bundleHash({ bundle, config: configHash, shape }),
-      mode: 'bundled',
+      mode: noBundle ? 'no-bundle' : 'bundled',
       script: scriptName(config),
       account: String(config?.account_id ?? ''),
       surface: expectedSurface(config),
+      ...(prebuilt ? { prebuilt: true } : {}),
     };
   } finally {
     rmSync(outdir, { recursive: true, force: true });

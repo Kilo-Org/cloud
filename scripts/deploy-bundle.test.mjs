@@ -2,14 +2,18 @@
 // version skips its deploy, and every way of not knowing deploys.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import {
+  HASH_PATTERN,
   argsMismatch,
   assetFiles,
+  base32,
   bundleDigest,
   bundleHash,
   computeBundleHash,
@@ -30,7 +34,12 @@ import {
   versionTag,
 } from './deploy-bundle.mjs';
 
-const hash = seed => `sha256:${seed.repeat(64).slice(0, 64)}`;
+// A canonical tag: `sha256-`, 51 base32 characters, then `a` or `q`.
+const hash = seed => `sha256-${seed.repeat(51).slice(0, 51)}a`;
+
+// wrangler's note at the root of every dry-run output directory.
+const NOTE =
+  'This folder contains the built output assets for the worker "stub" generated at 12:00.';
 
 const scratch = () => {
   return mkdtempSync(join(tmpdir(), 'deploy-bundle-test-'));
@@ -42,7 +51,10 @@ const write = (path, content) => {
 };
 
 // A Worker directory whose `wrangler` is a stub: `unstable_readConfig` returns
-// STUB_CONFIG, and `bin/wrangler.js` writes STUB_BUNDLE or exits STUB_EXIT. The
+// STUB_CONFIG, and `bin/wrangler.js` exits STUB_EXIT or writes the dry-run
+// output: STUB_BUNDLE for a bundled deploy; for `--no-bundle`, as wrangler does,
+// the entry under its base name and the additional modules in STUB_MODULES
+// (STUB_SKIP_ENTRY leaves the entry out, STUB_ENTRY replaces its bytes). The
 // gate reads both through the same lookups the real Worker install provides.
 function stubWorker({ config = {}, bundle = { 'index.js': 'export default {};' }, exit = 0 } = {}) {
   const dir = scratch();
@@ -63,22 +75,40 @@ function stubWorker({ config = {}, bundle = { 'index.js': 'export default {};' }
   write(
     join(dir, 'node_modules/wrangler/bin/wrangler.js'),
     [
-      "const { mkdirSync, writeFileSync } = require('node:fs');",
-      "const { dirname, join } = require('node:path');",
-      'const outdir = process.argv[process.argv.indexOf("--outdir") + 1];',
+      "const { mkdirSync, readFileSync, writeFileSync } = require('node:fs');",
+      "const { basename, dirname, join } = require('node:path');",
+      'const args = process.argv.slice(2);',
+      'const outdir = args[args.indexOf("--outdir") + 1];',
       'if (process.env.CLOUDFLARE_API_TOKEN) { console.error("deploy token visible"); process.exit(1); }',
       'if (process.env.STUB_EXIT) { console.error("stub failure"); process.exit(1); }',
-      'const files = JSON.parse(process.env.STUB_BUNDLE || "{}");',
-      'for (const [name, content] of Object.entries(files)) {',
+      'const config = JSON.parse(process.env.STUB_CONFIG || "{}");',
+      'const positional = [];',
+      'for (let index = 1; index < args.length; index += 1) {',
+      '  if (["--outdir", "--env", "--config"].includes(args[index])) { index += 1; continue; }',
+      '  if (!args[index].startsWith("--")) positional.push(args[index]);',
+      '}',
+      'const noBundle = args.includes("--no-bundle") || config.no_bundle === true;',
+      'const output = (name, content) => {',
       '  const path = join(outdir, name);',
       '  mkdirSync(dirname(path), { recursive: true });',
       '  writeFileSync(path, content);',
+      '};',
+      'if (noBundle) {',
+      '  const entry = positional.at(-1) || config.main;',
+      '  if (!process.env.STUB_SKIP_ENTRY) {',
+      '    output(basename(entry), process.env.STUB_ENTRY || readFileSync(entry, "utf8"));',
+      '  }',
       '}',
+      'const files = JSON.parse((noBundle ? process.env.STUB_MODULES : process.env.STUB_BUNDLE) || "{}");',
+      'for (const [name, content] of Object.entries(files)) output(name, content);',
       '',
     ].join('\n')
   );
   process.env.STUB_CONFIG = JSON.stringify(config);
   process.env.STUB_BUNDLE = JSON.stringify(bundle);
+  process.env.STUB_MODULES = '{}';
+  process.env.STUB_SKIP_ENTRY = '';
+  process.env.STUB_ENTRY = '';
   process.env.STUB_EXIT = exit ? '1' : '';
   return dir;
 }
@@ -96,17 +126,59 @@ test('an equal hash skips the deploy and a different hash deploys', () => {
 });
 
 test('a hash that cannot be computed deploys', () => {
-  for (const next of ['', undefined, null, 'not-a-hash', 'sha256:xyz']) {
+  for (const next of [
+    '',
+    undefined,
+    null,
+    'not-a-hash',
+    'sha256:xyz',
+    `sha256:${'a'.repeat(64)}`,
+  ]) {
     assert.equal(decide({ next, previous: hash('a') }).deploy, true);
     assert.equal(decide({ next, previous: hash('a') }).reason, 'no-computed-hash');
   }
 });
 
 test('a missing or unusable live tag deploys', () => {
-  for (const previous of ['', undefined, null, 'main', 'sha256:abc']) {
+  // The 71-character `sha256:<hex>` form is no tag an upload could write.
+  for (const previous of ['', undefined, null, 'main', 'sha256:abc', `sha256:${'a'.repeat(64)}`]) {
     assert.equal(decide({ next: hash('a'), previous }).deploy, true);
     assert.equal(decide({ next: hash('a'), previous }).reason, 'no-live-tag');
   }
+});
+
+test('the tag is the full sha256 in base32 and fits a version tag', () => {
+  // RFC 4648 test vectors, lower case and unpadded.
+  for (const [text, encoded] of [
+    ['', ''],
+    ['f', 'my'],
+    ['fo', 'mzxq'],
+    ['foo', 'mzxw6'],
+    ['foob', 'mzxw6yq'],
+    ['fooba', 'mzxw6ytb'],
+    ['foobar', 'mzxw6ytboi'],
+  ]) {
+    assert.equal(base32(Buffer.from(text)), encoded);
+  }
+  const parts = { bundle: 'b', config: 'c', shape: { entry: '', no_bundle: false } };
+  const tag = bundleHash(parts);
+  const digest = createHash('sha256')
+    .update(['bundle=b', 'config=c', `shape=${JSON.stringify(parts.shape)}`].join('\n'))
+    .digest();
+  assert.equal(tag, `sha256-${base32(digest)}`);
+  assert.equal(tag.length, 59);
+  assert.ok(tag.length <= 64, 'a Worker version tag holds at most 64 characters');
+  assert.match(tag, HASH_PATTERN);
+  assert.equal(decide({ next: tag, previous: tag }).deploy, false);
+  // Every bit is kept: digests that differ only in the last bit give two tags.
+  const flipped = Buffer.from(digest);
+  flipped[31] ^= 1;
+  assert.notEqual(`sha256-${base32(flipped)}`, tag);
+  assert.match(`sha256-${base32(flipped)}`, HASH_PATTERN);
+  // Upper case, padding, and a final character that carries pad bits are not tags.
+  assert.doesNotMatch(tag.toUpperCase(), HASH_PATTERN);
+  assert.doesNotMatch(`${tag}====`, HASH_PATTERN);
+  assert.doesNotMatch(`${tag.slice(0, -1)}b`, HASH_PATTERN);
 });
 
 test('the deploy arguments must name the decision environment', () => {
@@ -316,18 +388,31 @@ test('a bundle digest is path-sorted and content-addressed', () => {
 });
 
 test('only the dry-run output drops the files a deploy never uploads', () => {
-  // The filter runs on the dry-run output alone: there every `.map` is the
-  // generated source map, and the root `README.md` is wrangler's own note.
+  // The filter runs on the dry-run output alone: there every `.map` of a
+  // bundled script is the generated source map, and a root `README.md` holding
+  // wrangler's note is that note.
   const files = [
     { path: 'index.js', bytes: Buffer.from('one') },
     { path: 'index.js.map', bytes: Buffer.from('{"version":3}') },
     { path: 'chunks/a.js.map', bytes: Buffer.from('{"version":3}') },
-    { path: 'README.md', bytes: Buffer.from('generated at 12:00') },
+    { path: 'README.md', bytes: Buffer.from(NOTE) },
     { path: 'docs/README.md', bytes: Buffer.from('a bundle input') },
   ];
   assert.deepEqual(
     uploadedFiles(files).map(file => file.path),
     ['index.js', 'docs/README.md']
+  );
+  // A `--no-bundle` dry-run writes no source map: a `.map` there is a module a
+  // rule selected. A root README.md that is not the note is a module too.
+  assert.deepEqual(
+    uploadedFiles(files, { noBundle: true }).map(file => file.path),
+    ['index.js', 'index.js.map', 'chunks/a.js.map', 'docs/README.md']
+  );
+  assert.deepEqual(
+    uploadedFiles([{ path: 'README.md', bytes: Buffer.from('# a Text module') }]).map(
+      file => file.path
+    ),
+    ['README.md']
   );
 });
 
@@ -339,7 +424,7 @@ test('a generated map in the dry-run output is ignored and an asset named one is
   process.env.STUB_BUNDLE = JSON.stringify({
     'index.js': 'export default {};',
     'index.js.map': '{"version":3,"sources":["/checkout/src/index.ts"]}',
-    'README.md': 'generated at 12:00',
+    'README.md': NOTE,
   });
   assert.equal(computeBundleHash({ workerDir: dir, args: 'deploy', root: dir }).hash, base);
 
@@ -411,7 +496,7 @@ test('a bundled Worker hashes the dry-run output identically across runs', () =>
   const second = computeBundleHash({ workerDir: dir, args: 'deploy', root: dir });
   assert.equal(first.mode, 'bundled');
   assert.equal(first.hash, second.hash);
-  assert.match(first.hash, /^sha256:[0-9a-f]{64}$/);
+  assert.match(first.hash, HASH_PATTERN);
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -457,7 +542,7 @@ test('the wrangler CLI is found through the manifest, past its exports map', () 
   );
   const result = computeBundleHash({ workerDir: dir, args: 'deploy', root: dir });
   assert.equal(result.mode, 'bundled');
-  assert.match(result.hash, /^sha256:[0-9a-f]{64}$/);
+  assert.match(result.hash, HASH_PATTERN);
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -495,6 +580,7 @@ test('a no-bundle Worker hashes its entry file and refuses an unbuilt one', () =
   const args = 'deploy dist/worker/index.js --no-bundle';
   const base = computeBundleHash({ workerDir: dir, args, root: dir });
   assert.equal(base.mode, 'no-bundle');
+  assert.match(base.hash, HASH_PATTERN);
   // This step built nothing, so the deploy still runs its predeploy.
   assert.equal(base.prebuilt, undefined);
   // A source map beside the entry is not part of the deployed script.
@@ -505,6 +591,159 @@ test('a no-bundle Worker hashes its entry file and refuses an unbuilt one', () =
   rmSync(entry);
   assert.throws(() => computeBundleHash({ workerDir: dir, args, root: dir }), /is not built/);
   rmSync(dir, { recursive: true, force: true });
+});
+
+test('a no-bundle hash covers every additional module the dry-run writes', () => {
+  // Pages uploads dist/worker/automerge.wasm beside its entry: a release that
+  // changes only that module must not reuse the live tag.
+  const dir = stubWorker({
+    config: { name: 'pages', main: 'dist/worker/index.js', no_bundle: true },
+  });
+  write(join(dir, 'dist/worker/index.js'), 'entry');
+  const modules = { 'automerge.wasm': 'wasm one', 'chunks/a.js': 'chunk one' };
+  process.env.STUB_MODULES = JSON.stringify(modules);
+  const args = 'deploy';
+  const base = computeBundleHash({ workerDir: dir, args, root: dir });
+  assert.equal(base.mode, 'no-bundle');
+  assert.equal(computeBundleHash({ workerDir: dir, args, root: dir }).hash, base.hash);
+  process.env.STUB_MODULES = JSON.stringify({ ...modules, 'automerge.wasm': 'wasm two' });
+  assert.notEqual(computeBundleHash({ workerDir: dir, args, root: dir }).hash, base.hash);
+  process.env.STUB_MODULES = JSON.stringify({ ...modules, 'chunks/a.js': 'chunk two' });
+  assert.notEqual(computeBundleHash({ workerDir: dir, args, root: dir }).hash, base.hash);
+  process.env.STUB_MODULES = JSON.stringify(modules);
+  assert.equal(computeBundleHash({ workerDir: dir, args, root: dir }).hash, base.hash);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('a no-bundle dry-run that did not write the built entry keeps the upload', () => {
+  const dir = stubWorker({
+    config: { name: 'pages', main: 'dist/worker/index.js', no_bundle: true },
+  });
+  write(join(dir, 'dist/worker/index.js'), 'entry');
+  process.env.STUB_MODULES = JSON.stringify({ 'automerge.wasm': 'wasm' });
+  process.env.STUB_SKIP_ENTRY = '1';
+  assert.throws(
+    () => computeBundleHash({ workerDir: dir, args: 'deploy', root: dir }),
+    /did not write the entry index\.js/
+  );
+  process.env.STUB_SKIP_ENTRY = '';
+  process.env.STUB_ENTRY = 'another entry';
+  assert.throws(
+    () => computeBundleHash({ workerDir: dir, args: 'deploy', root: dir }),
+    /not the built one/
+  );
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('upload parts the dry-run does not write keep the upload', () => {
+  for (const [key, value] of [
+    ['wasm_modules', { MODULE: 'module.wasm' }],
+    ['text_blobs', { TEXT: 'notes.txt' }],
+    ['data_blobs', { DATA: 'data.bin' }],
+  ]) {
+    const dir = stubWorker({ config: { name: 'legacy', main: 'src/index.js', [key]: value } });
+    assert.throws(
+      () => computeBundleHash({ workerDir: dir, args: 'deploy', root: dir }),
+      new RegExp(`uploads ${key}`)
+    );
+    rmSync(dir, { recursive: true, force: true });
+  }
+  const dir = stubWorker({ config: { name: 'python', main: 'src/entry.py', no_bundle: true } });
+  write(join(dir, 'src/entry.py'), 'print(1)');
+  assert.throws(
+    () => computeBundleHash({ workerDir: dir, args: 'deploy', root: dir }),
+    /Python Worker/
+  );
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('the no-bundle shape names the entry relative to the Worker', () => {
+  // wrangler resolves `main` to an absolute path; two checkouts hash alike.
+  const checkout = () => {
+    const dir = stubWorker({ config: { name: 'pages', no_bundle: true } });
+    write(join(dir, 'dist/worker/index.js'), 'entry');
+    process.env.STUB_CONFIG = JSON.stringify({
+      name: 'pages',
+      no_bundle: true,
+      main: join(dir, 'dist/worker/index.js'),
+    });
+    const result = computeBundleHash({ workerDir: dir, args: 'deploy', root: dir }).hash;
+    rmSync(dir, { recursive: true, force: true });
+    return result;
+  };
+  assert.equal(checkout(), checkout());
+});
+
+// The pinned wrangler the ci-wiring job installs (the usage-ingest closure, the
+// version services/pages deploys with) running the real no-bundle dry-run on a
+// Pages-shaped Worker: an entry that imports a WebAssembly module and a second
+// JavaScript module. Only those secondary modules change, and each change must
+// change the hash; the unchanged build must hash alike so it stays skippable.
+test('the real wrangler no-bundle dry-run hashes every uploaded module', () => {
+  const dir = scratch();
+  const metrics = process.env.WRANGLER_SEND_METRICS;
+  process.env.WRANGLER_SEND_METRICS = 'false';
+  try {
+    symlinkSync(
+      fileURLToPath(new URL('../services/usage-ingest/node_modules', import.meta.url)),
+      join(dir, 'node_modules')
+    );
+    write(join(dir, 'package.json'), JSON.stringify({ name: 'no-bundle-fixture', private: true }));
+    write(
+      join(dir, 'wrangler.jsonc'),
+      JSON.stringify({
+        name: 'no-bundle-fixture',
+        main: 'dist/worker/index.js',
+        no_bundle: true,
+        compatibility_date: '2026-10-01',
+      })
+    );
+    write(
+      join(dir, 'dist/worker/index.js'),
+      [
+        "import automerge from './automerge.wasm';",
+        "import { label } from './chunk.js';",
+        'export default {',
+        '  fetch() {',
+        '    return new Response(`${label} ${automerge instanceof WebAssembly.Module}`);',
+        '  },',
+        '};',
+        '',
+      ].join('\n')
+    );
+    const wasm = join(dir, 'dist/worker/automerge.wasm');
+    const chunk = join(dir, 'dist/worker/chunk.js');
+    // The smallest module, then the same with one custom section.
+    const empty = Buffer.from([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
+    const marked = Buffer.concat([empty, Buffer.from([0x00, 0x04, 0x03, 0x6e, 0x65, 0x77])]);
+    write(wasm, empty);
+    write(chunk, "export const label = 'one';\n");
+    const args = 'deploy';
+    const base = computeBundleHash({ workerDir: dir, args, root: dir });
+    assert.equal(base.mode, 'no-bundle');
+    assert.match(base.hash, HASH_PATTERN);
+    assert.equal(computeBundleHash({ workerDir: dir, args, root: dir }).hash, base.hash);
+
+    write(wasm, marked);
+    assert.notEqual(
+      computeBundleHash({ workerDir: dir, args, root: dir }).hash,
+      base.hash,
+      'a WebAssembly module alone changes the hash'
+    );
+    write(wasm, empty);
+    write(chunk, "export const label = 'two';\n");
+    assert.notEqual(
+      computeBundleHash({ workerDir: dir, args, root: dir }).hash,
+      base.hash,
+      'a second JavaScript module alone changes the hash'
+    );
+    write(chunk, "export const label = 'one';\n");
+    assert.equal(computeBundleHash({ workerDir: dir, args, root: dir }).hash, base.hash);
+  } finally {
+    if (metrics === undefined) delete process.env.WRANGLER_SEND_METRICS;
+    else process.env.WRANGLER_SEND_METRICS = metrics;
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('a no-bundle Worker with a build-only predeploy gets its entry built', () => {
@@ -539,7 +778,7 @@ test('the decision line names the Worker, both hashes and the decision', () => {
   });
   assert.match(
     line,
-    /^services\/sts \(production\): previous=live:sha256:a+ next=sha256:a+ -> skip \(bundle-unchanged\)$/
+    /^services\/sts \(production\): previous=live:sha256-a+ next=sha256-a+ -> skip \(bundle-unchanged\)$/
   );
   assert.match(
     decisionLine({
@@ -1594,7 +1833,7 @@ test('the dry-run child does not see the deploy token', () => {
   process.env.CLOUDFLARE_API_TOKEN = 'deploy-token';
   try {
     const result = computeBundleHash({ workerDir: dir, args: 'deploy', root: dir });
-    assert.match(result.hash, /^sha256:[0-9a-f]{64}$/);
+    assert.match(result.hash, HASH_PATTERN);
   } finally {
     delete process.env.CLOUDFLARE_API_TOKEN;
     rmSync(dir, { recursive: true, force: true });

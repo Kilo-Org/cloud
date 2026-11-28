@@ -69,13 +69,16 @@ describe('webhook execution callback transport', () => {
     await expect(request.json()).resolves.toEqual(payload);
   });
 
-  it.each(['binding', 'unknown'])('never falls back to HTTP without a configured %s transport', async mode => {
-    const { external } = transport();
-    await expect(
-      deliverCallbackJob(target, payload, 1, {
-        env: { CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST: mode },
-      })
-    ).resolves.toEqual({ type: 'retry', delaySeconds: 60 });
-    expect(external).not.toHaveBeenCalled();
-  });
+  it.each(['binding', 'unknown'])(
+    'never falls back to HTTP without a configured %s transport',
+    async mode => {
+      const { external } = transport();
+      await expect(
+        deliverCallbackJob(target, payload, 1, {
+          env: { CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST: mode },
+        })
+      ).resolves.toEqual({ type: 'retry', delaySeconds: 60 });
+      expect(external).not.toHaveBeenCalled();
+    }
+  );
 });

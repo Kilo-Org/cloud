@@ -448,17 +448,20 @@ describe('legacy acceptance beside STS', () => {
 describe('execution callback through the service binding', () => {
   const caller = { caller: 'cloud-agent-next' };
 
-  it.each(['legacy-and-binding', 'binding-only'])('settles the right request under %s', async mode => {
-    const h = await harness({ EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: mode });
-    const res = await post(h.env, { capability: h.capability }, { props: caller });
-    expect(res.status).toBe(200);
-    expect(h.updateRequest).toHaveBeenCalledWith(
-      REQUEST_ID,
-      expect.objectContaining({ process_status: 'success' })
-    );
-    expect(h.secretGet).not.toHaveBeenCalled();
-    expect(executionCallbackStsCheck).not.toHaveBeenCalled();
-  });
+  it.each(['legacy-and-binding', 'binding-only'])(
+    'settles the right request under %s',
+    async mode => {
+      const h = await harness({ EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: mode });
+      const res = await post(h.env, { capability: h.capability }, { props: caller });
+      expect(res.status).toBe(200);
+      expect(h.updateRequest).toHaveBeenCalledWith(
+        REQUEST_ID,
+        expect.objectContaining({ process_status: 'success' })
+      );
+      expect(h.secretGet).not.toHaveBeenCalled();
+      expect(executionCallbackStsCheck).not.toHaveBeenCalled();
+    }
+  );
 
   it.each([undefined, {}, { caller: 'web' }, { ...caller, extra: true }])(
     'refuses caller props %j before checking the capability',

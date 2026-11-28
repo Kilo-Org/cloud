@@ -726,6 +726,9 @@ jobs:
           scripts/changes-filter-retry.test.mjs
           scripts/typecheck-ci.test.mjs
           scripts/deployment-workflows.test.mjs
+          scripts/vercel-live-commit.test.mjs
+          scripts/vercel-app-decision.test.mjs
+          scripts/workflow-fingerprint.test.mjs
           scripts/main-workflow-failure.test.mjs
           scripts/production-deploy-failure.test.mjs
           scripts/copy-secrets-to-infisical.test.mjs

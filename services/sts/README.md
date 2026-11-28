@@ -222,28 +222,44 @@ runbook below for the rollout of the list itself).
 
 - **Mint call:** one Worker request (or RPC call), one signer call when a token passed the policy
   (none when all are denied), one SQL row written for the audit row, at most one KV row written per
-  key per minute (the latest `exp`), at most one `setAlarm` per 5-second relay window (the object
+  key per minute (the latest `exp`), at most one `setAlarm` per 30-second relay window (the object
   keeps its alarm time in memory, so a mint reads no alarm), and one denial-object call per
   distinct denial per isolate per minute. No row is read on the mint path (the ring is held in
   memory).
-- **Relay and pruning:** each shard sends its unsent rows every 5 seconds, 500 rows per queue
-  message, then writes one watermark row. The audit queue is the record once a row is relayed, so a
-  token signer deletes relayed rows 1 hour after they were written (other objects keep 7 days),
-  checked every 5 minutes; an unrelayed row is never deleted. A delete counts as a row written.
+- **Relay and pruning:** each shard sends its unsent rows every 30 seconds (`RELAY_DELAY_MS`, as
+  every other audit-writing object; 5 seconds until the audit relay's retry spiral of 2026-11-28),
+  at most 20 reads of 500 rows per alarm (a split batch adds sends), then writes one watermark
+  row. The audit queue is the record once a row is relayed, so a token signer deletes relayed rows
+  1 hour after they were written (other objects keep 7 days), checked every 5 minutes; an
+  unrelayed row is never deleted. A delete counts as a row written.
 - **Per minute** (one mint call per caller instance per 4 minutes, plus about 2,200 Vercel
   instances; shards share calls evenly because the shard is random per call):
 
-  | Caller instances | Calls (= audit rows) per second, total / per shard | Rows per shard per 5 s | Queue messages per minute, per shard / total | Rows kept per shard (1 h + 5 min) | Table size per shard (0.6–1 KB a row) |
+  | Caller instances | Calls (= audit rows) per second, total / per shard | Rows per shard per 30 s | Queue messages per minute, per shard / total | Rows kept per shard (1 h + 5 min) | Table size per shard (0.6–1 KB a row) |
   |---|---|---|---|---|---|
-  | 10,000 | 51 / 13 | 64 | 12 / 48 | about 50,000 | about 30–50 MB |
-  | 50,000 | 218 / 54 | 272 | 12 / 48 | about 212,000 | about 130–210 MB |
-  | 200,000 | 843 / 211 | 1,053 | 36 / 144 | about 821,000 | about 0.5–0.8 GB |
+  | 10,000 | 51 / 13 | 384 | 2 / 8 | about 50,000 | about 30–50 MB |
+  | 50,000 | 218 / 54 | 1,632 | 8 / 32 | about 212,000 | about 130–210 MB |
+  | 200,000 | 843 / 211 | 6,318 | 26 / 104 | about 821,000 | about 0.5–0.8 GB |
 
-  A Durable Object holds 10 GB, so the busiest case uses under a tenth of it. Queue writes stay
-  under 2.5 messages a second in total. A batch of 500 rows is about 300–500 KB of JSON before
-  compression; the relay refuses to send a message over `AUDIT_BATCH_MAX_COMPRESSED_BYTES` (60 KB,
-  under the 128 KB queue message limit) or 1 MB decompressed and splits that batch in two, so at
-  worst the message counts above double (288 a minute in total at 200,000).
+  A Durable Object holds 10 GB, so the busiest case uses under a tenth of it. The table counts
+  unsplit messages of 500 rows and is the baseline: queue writes stay under 2 messages a second in
+  total. The relay splits a batch that compresses past `AUDIT_BATCH_MAX_COMPRESSED_BYTES` (60 KB,
+  under the 128 KB queue message limit) or inflates past 1 MB, recursively, and each split adds
+  sends. At today's event sizes (about 0.8–1 KB of JSON an event, about 28–30 KB gzipped per 500
+  events) the 500-event cap binds before 60 KB, so splits are not expected. Move more workloads to
+  STS only after checking the observed split rate and the audit relay's service time per message.
+  One alarm reads at most 20 batches of 500 rows (10,000 rows), so a shard relays at most about
+  330 rows a second; the busiest case is 211. A row reaches the queue within about 30 seconds of
+  its append (about 90 seconds when that relay fails), plus however long the audit relay takes to
+  archive and ingest it.
+
+  The audit relay's main consumer runs one active delivery at a time (`max_concurrency: 1`) and
+  handles a delivery's messages in series. Modelled at about 0.88 s per message (an R2 write, a
+  registry call, a storage commit and the inline Axiom post), it archives about 68 messages a
+  minute in total, for every STS stream together. The largest modelled case above (104 a minute
+  from the token signers alone) exceeds that, so the relay's per-stream concurrency follow-up
+  (apply the streams of one delivery in parallel, each still in sequence order) must land before
+  more Workers or the Vercel apps move to STS.
 - **Key set:** a cold isolate, or one whose copy expired, makes one call to the key-set object
   (no row written, except one KV row on the first read after each build, which records that the
   document is read so the refresh survives an eviction); every other request is served from

@@ -40,6 +40,12 @@ jobs:
     uses: ./.github/workflows/check-deployment-changes.yml
     with:
       workflow_file: deploy-production.yml
+      target_environment: production
+    # Read-only use: the gate reads what the two apps serve to decide whether
+    # their inputs changed, with the same project tokens the stage jobs deploy with.
+    secrets:
+      VERCEL_APP_TOKEN: ${{ secrets.VERCEL_TOKEN_APP }}
+      VERCEL_AI_GATEWAY_TOKEN: ${{ secrets.VERCEL_TOKEN_AI_GATEWAY }}
 
   # One checkout and one install gate both database checks: the startup probe
   # runs first, so an unreachable database fails here before the migrations try
@@ -172,13 +178,11 @@ jobs:
     if: github.repository == 'Kilo-Org/cloud' && needs.check-changes.outputs.should_deploy == 'true'
     # Ceiling of the called workflow: GitHub validates every job in it, including the
     # ones this call skips (only detect-changes runs). Its `-sts` deploy jobs request
-    # id-token and its deploy jobs write the per-Worker bundle record
-    # (scripts/deploy-bundle.mjs), so both must be granted here too.
+    # id-token, so it must be granted here too.
     permissions:
       contents: read
       actions: read
       id-token: write
-      deployments: write
     uses: ./.github/workflows/deploy-workers.yml
     with:
       base_sha: ${{ needs.check-changes.outputs.base_sha }}
@@ -203,13 +207,11 @@ jobs:
       }}
     # The ceiling of the called jobs: only its `-sts` deploy jobs request id-token, and their
     # tokens name deploy-workers.yml, so they match the ci-deploy-cloud policy and never this
-    # workflow's trigger-only ci-db-migrate. `deployments: write` is the record of each
-    # Worker's deployed bundle hash (scripts/deploy-bundle.mjs).
+    # workflow's trigger-only ci-db-migrate.
     permissions:
       contents: read
       actions: read
       id-token: write
-      deployments: write
     uses: ./.github/workflows/deploy-workers.yml
     with:
       worker_matrix: ${{ needs.detect-workers.outputs.matrix }}

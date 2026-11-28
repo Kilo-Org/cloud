@@ -18,6 +18,7 @@ import { runInNewContext } from 'node:vm';
 import { load } from 'js-yaml';
 
 import { jsoncToJson } from './jsonc.mjs';
+import { liveCommit } from './vercel-live-commit.mjs';
 
 function workflow(name) {
   return load(readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), 'utf8'));
@@ -112,6 +113,7 @@ test('both Worker deployment paths prepare usage queues before direct consumer d
     assert.equal(
       steps[consumerIndex].with.command,
       `\${{ ${selector} == 'services/cloud-agent-next' && format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) || (steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) }} ` +
+        "${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }} " +
         "${{ steps.usage_queues.outputs.queues_required == 'true' && '--experimental-provision=false' || '' }}"
     );
   }
@@ -1627,7 +1629,7 @@ test('the UTS feed Worker deploys after the UTS mint Worker job when both change
       assert.equal(step.with.workingDirectory, dir);
       assert.equal(
         step.with.command,
-        "${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }}"
+        "${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }} ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}"
       );
     }
   }
@@ -1846,7 +1848,10 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
     assert.ok(promoted.argv.includes('--scope=kilocode'), 'the scope stays on the command');
 
     const stage = workflow('stage-vercel-deployment');
-    const stageValues = { 'secrets.VERCEL_PROJECT_TOKEN': 'probe-token' };
+    const stageValues = {
+      'secrets.VERCEL_PROJECT_TOKEN': 'probe-token',
+      'inputs.source_sha || github.sha': 'a'.repeat(40),
+    };
 
     const staged = runStep({
       document: stage,
@@ -1856,6 +1861,11 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
     });
     assert.equal(staged.status, 0, staged.stderr);
     assert.equal(staged.output, 'deployment_url=https://probe-deployment.vercel.app\n');
+    // The gate reads this meta back from whatever deployment is live, so every
+    // staged deployment records the commit it built.
+    const meta = staged.argv.indexOf('-m');
+    assert.ok(meta >= 0, `the stage step stamps the commit: ${staged.argv.join(' | ')}`);
+    assert.equal(staged.argv[meta + 1], `kiloCommitSha=${'a'.repeat(40)}`);
 
     const rejected = runStep({
       document: stage,
@@ -1915,9 +1925,6 @@ test('only the Worker deploy calls may hold an OIDC token in a deploy workflow',
         contents: 'read',
         actions: 'read',
         'id-token': 'write',
-        // The deploy jobs write one record per Worker: the hash of the bundle
-        // they uploaded (scripts/deploy-bundle.mjs).
-        deployments: 'write',
       });
     }
   }
@@ -1983,13 +1990,7 @@ test('each STS twin is its deploy job plus only the token steps', () => {
     assert.ok(twin, `${id} has an STS twin`);
     const legacy = structuredClone(job);
     delete legacy.if;
-    // Both twins record the bundle hash; only the twin also needs the OIDC token,
-    // which `asSecretJob` drops with the block.
     delete legacy.permissions;
-    if (file === workers) {
-      assert.equal(job.permissions.deployments, 'write', `${id} records the bundle hash`);
-      assert.equal(twin.permissions.deployments, 'write', `${id}-sts records the bundle hash`);
-    }
     assert.deepEqual(asSecretJob(twin), legacy, `${id}-sts must stay in step with ${id}`);
     // The same condition, with the switch flipped and the ordered predecessor's twin.
     assert.match(job.if, / && \s*vars\.DEPLOY_TOKEN_SOURCE != 'sts'$/, `${id} condition`);
@@ -2223,10 +2224,10 @@ const WORKER_DEPLOY_JOBS = [
 test('every Worker deploy path gates its upload on the built bundle hash', () => {
   // The matrix selects candidates by source change; most of them would upload a
   // byte-identical bundle and restart the Worker's containers for nothing. The
-  // gate compares the hash of what this job would upload with the hash recorded
-  // for the live version (scripts/deploy-bundle.mjs), and the upload runs unless
-  // the gate printed an explicit `deploy=false`, so a crash in the gate can only
-  // add an upload.
+  // gate compares the hash of what this job would upload with the tag of the
+  // version Cloudflare serves (scripts/deploy-bundle.mjs), and the upload runs
+  // unless the gate printed an explicit `deploy=false`, so a crash in the gate
+  // can only add an upload.
   for (const id of WORKER_DEPLOY_JOBS) {
     const job = workers.jobs[id];
     const steps = job.steps;
@@ -2240,10 +2241,17 @@ test('every Worker deploy path gates its upload on the built bundle hash', () =>
     assert.match(gate.run, /--worker "/, id);
     assert.match(gate.run, /--environment "\$DEPLOY_ENVIRONMENT"/, id);
     assert.match(gate.run, /--args "\$WRANGLER_DEPLOY_ARGS"/, id);
-    assert.match(gate.run, /--sha "\$SOURCE_SHA"/, id);
+    assert.doesNotMatch(gate.run, /--sha/, `${id} needs no commit to read the live tag`);
     assert.equal(gate.env.DEPLOY_ENVIRONMENT, '${{ inputs.target_environment }}', id);
-    assert.equal(gate.env.SOURCE_SHA, '${{ inputs.source_sha || github.sha }}', id);
-    assert.equal(gate.env.GH_TOKEN, '${{ github.token }}', `${id} reads the record`);
+    assert.equal(gate.env.GH_TOKEN, undefined, `${id} reads no GitHub state`);
+    // The live read uses the token that deploys, so no new grant is needed.
+    assert.equal(
+      gate.env.CLOUDFLARE_API_TOKEN,
+      id.endsWith('-sts')
+        ? '${{ steps.sts.outputs.token }}'
+        : '${{ secrets.CLOUDFLARE_API_TOKEN }}',
+      `${id} reads the live version with the deploy token`
+    );
     assert.ok(
       gate.env.WRANGLER_DEPLOY_ARGS.includes('inputs.target_environment'),
       `${id} hashes the environment's config`
@@ -2264,6 +2272,22 @@ test('every Worker deploy path gates its upload on the built bundle hash', () =>
     assert.ok(uploads.length > 0, `${id} uploads`);
     for (const [step, index] of uploads) {
       assert.ok(index > gateIndex, `${id}: ${step.name} runs after the gate`);
+      // Every upload stamps the version it creates, so the next gate reads back
+      // the hash of exactly this bundle. The benchmark's own script reads the
+      // same value from WRANGLER_DEPLOY_TAG.
+      if (step.uses) {
+        assert.match(
+          String(step.with?.command),
+          /steps\.bundle\.outputs\.hash != '' && format\('--tag \{0\}', steps\.bundle\.outputs\.hash\)/,
+          `${id}: ${step.name} tags the version it uploads`
+        );
+      } else {
+        assert.equal(
+          step.env?.WRANGLER_DEPLOY_TAG,
+          '${{ steps.bundle.outputs.hash }}',
+          `${id}: ${step.name} passes the hash to its deploy script`
+        );
+      }
       // A retry follows its own failed attempt, so it carries no second gate;
       // its first attempt is checked below.
       if (/^steps\.[\w-]+\.outcome == 'failure'$/.test(String(step.if))) continue;
@@ -2286,19 +2310,21 @@ test('every Worker deploy path gates its upload on the built bundle hash', () =>
       );
     }
 
-    const recordIndex = at(step => step.name === 'Record the deployed bundle hash');
-    assert.ok(recordIndex > 0, `${id} records the hash it deployed`);
-    const record = steps[recordIndex];
-    assert.ok(recordIndex > Math.max(...uploads.map(([, index]) => index)), `${id}: after the upload`);
-    assert.equal(record.if, "steps.bundle.outputs.deploy != 'false'", `${id} records on every deploy`);
-    assert.match(record.run, /node scripts\/deploy-bundle\.mjs record/, id);
-    assert.match(record.run, /--hash "\$\{\{ steps\.bundle\.outputs\.hash \}\}"/, id);
-    assert.equal(record.env.GH_TOKEN, '${{ github.token }}', id);
+    // The live tag is the only previous state: no step writes one.
+    assert.equal(
+      steps.some(step => String(step.run ?? '').includes('deploy-bundle.mjs record')),
+      false,
+      `${id} writes no record`
+    );
+    assert.equal(job.permissions?.deployments, undefined, `${id} needs no deployments grant`);
 
     if (id.endsWith('-sts')) {
-      // A skip mints no deploy token: the gate runs before the mint.
+      // The gate reads Cloudflare with the job's own token, so the mint comes
+      // first; a skip still revokes it, because that step is `always()`.
       const mint = at(step => step.id === 'sts');
-      assert.ok(mint >= 0 && gateIndex < mint, `${id} hashes before minting a deploy token`);
+      assert.ok(mint >= 0 && mint < gateIndex, `${id} mints before reading the live tag`);
+      const revoke = steps.find(step => step.name === 'Revoke the deploy token');
+      assert.match(String(revoke?.if), /^always\(\)/, `${id} revokes even when the gate skips`);
     }
   }
   // Detection deploys nothing, so it never hashes a bundle.
@@ -2322,15 +2348,35 @@ test('a Vercel app stages only when its own build inputs changed', () => {
 
   const step = gate.jobs.check.steps.find(candidate => candidate.id === 'vercel');
   assert.equal(step.if, "steps.changes.outputs.should_deploy == 'true'");
-  // One detector answers for both pipelines: the selection CI already trusts.
-  assert.match(step.run, /node scripts\/affected-workspaces\.mjs "\$BASE_SHA"/);
+  // The previous state is each app's live deployment, read with the project
+  // token the stage job holds; the detector runs from that commit to the target.
+  assert.match(step.run, /scripts\/vercel-live-commit\.mjs/);
+  assert.match(step.run, /node scripts\/affected-workspaces\.mjs "\$live"/);
   assert.match(step.run, /\.base_valid/);
   assert.match(step.run, /\.full/);
-  assert.match(step.run, /grep -Fxq apps\/web/);
-  assert.match(step.run, /grep -Fxq apps\/ai-gateway/);
+  assert.match(step.run, /grep -Fxq "\$workspace"/);
+  assert.match(step.run, /apps\/web/);
+  assert.match(step.run, /apps\/ai-gateway/);
+  assert.equal(step.env.APP_TOKEN, '${{ secrets.VERCEL_APP_TOKEN }}');
+  assert.equal(step.env.AI_GATEWAY_TOKEN, '${{ secrets.VERCEL_AI_GATEWAY_TOKEN }}');
+  assert.equal(step.env.TARGET_ENVIRONMENT, '${{ inputs.target_environment }}');
   // Fail open: both apps stage unless the detector names neither.
   assert.match(step.run, /^\s*app=true$/m);
   assert.match(step.run, /^\s*ai_gateway=true$/m);
+  // The gate receives the environment and both project tokens, and the callers
+  // pass the stage job's own token for each app.
+  assert.equal(gate.on.workflow_call.inputs.target_environment.default, 'production');
+  assert.equal(gate.on.workflow_call.secrets.VERCEL_APP_TOKEN.required, false);
+  assert.equal(gate.on.workflow_call.secrets.VERCEL_AI_GATEWAY_TOKEN.required, false);
+  for (const [deployment, environment] of [
+    [production, 'production'],
+    [staging, 'staging'],
+  ]) {
+    const call = deployment.jobs['check-changes'];
+    assert.equal(call.with.target_environment, environment);
+    assert.equal(call.secrets.VERCEL_APP_TOKEN, '${{ secrets.VERCEL_TOKEN_APP }}');
+    assert.equal(call.secrets.VERCEL_AI_GATEWAY_TOKEN, '${{ secrets.VERCEL_TOKEN_AI_GATEWAY }}');
+  }
   // The detector parses a dependency input with the root dependencies.
   const install = gate.jobs.check.steps.find(
     candidate => candidate.name === 'Install root dependencies'
@@ -2358,8 +2404,20 @@ test('a Vercel app stages only when its own build inputs changed', () => {
   }
 
   for (const [deployment, legs] of [
-    [production, [['stage-app', 'deploy_app'], ['stage-ai-gateway', 'deploy_ai_gateway']]],
-    [staging, [['deploy-app', 'deploy_app'], ['deploy-ai-gateway', 'deploy_ai_gateway']]],
+    [
+      production,
+      [
+        ['stage-app', 'deploy_app'],
+        ['stage-ai-gateway', 'deploy_ai_gateway'],
+      ],
+    ],
+    [
+      staging,
+      [
+        ['deploy-app', 'deploy_app'],
+        ['deploy-ai-gateway', 'deploy_ai_gateway'],
+      ],
+    ],
   ]) {
     for (const [id, output] of legs) {
       const job = deployment.jobs[id];
@@ -2452,33 +2510,53 @@ test('a skipped Vercel leg still records the release and a failed one does not',
     true,
     'staging records a release whose app did not change'
   );
-  assert.equal(
-    run(staging.jobs['record-deployment'], { 'deploy-workers': 'failure' }),
-    false
-  );
+  assert.equal(run(staging.jobs['record-deployment'], { 'deploy-workers': 'failure' }), false);
 });
 
-test('the app decision reads the detector, and stages both apps when it cannot', () => {
-  // The step runs the selection CI already trusts; a document that names an app
-  // stages it, and anything else (an unreadable detector, a widened one, an
-  // empty document) stages both.
+test('the app decision reads each live deployment, and stages what it cannot', () => {
+  // The step reads the commit each app actually serves, then runs the selection
+  // CI already trusts from that commit to the candidate. A document that names
+  // an app keeps its stage; anything else (an unreadable live deployment, an
+  // unreadable detector, a widened one) stages the app.
   const step = gate.jobs.check.steps.find(candidate => candidate.id === 'vercel');
   const dir = mkdtempSync(join(tmpdir(), 'vercel-inputs-'));
   const bin = join(dir, 'bin');
   mkdirSync(bin);
   writeFileSync(
     join(bin, 'git'),
-    '#!/usr/bin/env bash\necho "git $*" >> "$CALLS"\nexit 0\n',
+    '#!/usr/bin/env bash\necho "git $*" >> "$CALLS"\n[ -z "$GIT_FAIL" ] || exit 1\nexit 0\n',
     { mode: 0o755 }
   );
-  // The stub stands in for `node scripts/affected-workspaces.mjs`.
+  // The stub stands in for scripts/vercel-live-commit.mjs (its `--project` names
+  // the LIVE_<project> variable) and for scripts/affected-workspaces.mjs.
   writeFileSync(
     join(bin, 'node'),
-    '#!/usr/bin/env bash\necho "node $*" >> "$CALLS"\n[ -n "$AFFECTED" ] || exit 3\nprintf %s "$AFFECTED"\n',
+    [
+      '#!/usr/bin/env bash',
+      'echo "node $*" >> "$CALLS"',
+      'case "$1" in',
+      '  *vercel-live-commit.mjs*)',
+      '    project=""',
+      '    while [ $# -gt 0 ]; do',
+      '      if [ "$1" = "--project" ]; then project="$2"; fi',
+      '      shift',
+      '    done',
+      '    eval "sha=\\${LIVE_$project:-}"',
+      '    [ -n "$sha" ] || exit 3',
+      '    printf \'%s\' "$sha"',
+      '    ;;',
+      '  *)',
+      '    [ -n "$AFFECTED" ] || exit 3',
+      '    printf \'%s\' "$AFFECTED"',
+      '    ;;',
+      'esac',
+      '',
+    ].join('\n'),
     { mode: 0o755 }
   );
+  const LIVE = 'c'.repeat(40);
   try {
-    const run = affected => {
+    const run = (affected, { liveApp = LIVE, liveGateway = LIVE, gitFail = false } = {}) => {
       const output = join(dir, 'output');
       const calls = join(dir, 'calls');
       writeFileSync(output, '');
@@ -2489,18 +2567,29 @@ test('the app decision reads the detector, and stages both apps when it cannot',
         env: {
           ...process.env,
           PATH: `${bin}:${process.env.PATH}`,
+          GITHUB_WORKSPACE: dir,
           GITHUB_OUTPUT: output,
           GITHUB_STEP_SUMMARY: join(dir, 'summary'),
-          BASE_SHA: 'a'.repeat(40),
           TARGET_SHA: 'b'.repeat(40),
+          TARGET_ENVIRONMENT: 'production',
+          APP_PROJECT_ID: 'app',
+          AI_GATEWAY_PROJECT_ID: 'ai_gateway',
+          APP_TOKEN: 'app-token',
+          AI_GATEWAY_TOKEN: 'gateway-token',
+          LIVE_app: liveApp,
+          LIVE_ai_gateway: liveGateway,
           AFFECTED: affected,
+          GIT_FAIL: gitFail ? '1' : '',
           CALLS: calls,
         },
       });
       assert.equal(result.status, 0, result.stderr);
       return {
         outputs: Object.fromEntries(
-          readFileSync(output, 'utf8').trim().split('\n').map(line => line.split('='))
+          readFileSync(output, 'utf8')
+            .trim()
+            .split('\n')
+            .map(line => line.split('='))
         ),
         calls: readFileSync(calls, 'utf8').trim().split('\n'),
       };
@@ -2510,14 +2599,39 @@ test('the app decision reads the detector, and stages both apps when it cannot',
 
     const both = run(document(['apps/web', 'apps/ai-gateway', 'services/sts']));
     assert.deepEqual(both.outputs, { app: 'true', ai_gateway: 'true' });
-    assert.ok(both.calls.some(call => call.startsWith(`node scripts/affected-workspaces.mjs`)));
+    // The diff starts at what is live, not at a release record.
+    assert.ok(
+      both.calls.some(call => call === `node scripts/affected-workspaces.mjs ${LIVE}`),
+      both.calls.join(' | ')
+    );
     assert.ok(both.calls.some(call => call.startsWith(`git checkout --detach `)));
+    assert.ok(
+      both.calls.some(
+        call => call.includes('vercel-live-commit.mjs') && call.includes('--project app')
+      )
+    );
+    assert.ok(
+      both.calls.some(
+        call => call.includes('vercel-live-commit.mjs') && call.includes('--project ai_gateway')
+      )
+    );
 
     assert.deepEqual(run(document(['apps/web'])).outputs, { app: 'true', ai_gateway: 'false' });
     assert.deepEqual(run(document(['services/sts', 'packages/db'])).outputs, {
       app: 'false',
       ai_gateway: 'false',
     });
+    // An app whose live commit is unknown stages, and only it does.
+    assert.deepEqual(run(document(['apps/web']), { liveGateway: '' }).outputs, {
+      app: 'true',
+      ai_gateway: 'true',
+    });
+    assert.deepEqual(run(document([]), { liveGateway: '' }).outputs, {
+      app: 'false',
+      ai_gateway: 'true',
+    });
+    // Fail open: a widened detector, an unreadable base or a broken detector
+    // stages both.
     assert.deepEqual(run(document([], { full: true })).outputs, {
       app: 'true',
       ai_gateway: 'true',
@@ -2526,8 +2640,12 @@ test('the app decision reads the detector, and stages both apps when it cannot',
       app: 'true',
       ai_gateway: 'true',
     });
-    // A detector that cannot read the base or crashes: stage both.
     assert.deepEqual(run('').outputs, { app: 'true', ai_gateway: 'true' });
+    // Without a candidate checkout there is no diff to attribute.
+    assert.deepEqual(run(document(['services/sts']), { gitFail: true }).outputs, {
+      app: 'true',
+      ai_gateway: 'true',
+    });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

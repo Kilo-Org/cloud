@@ -15,10 +15,10 @@ import {
   decide,
   decisionLine,
   isBuildOnlyPredeploy,
+  liveVersion,
   parseDeployArgs,
-  parseRecord,
-  recordTrust,
-  recordEnvironment,
+  scriptName,
+  versionTag,
 } from './deploy-bundle.mjs';
 
 const hash = seed => `sha256:${seed.repeat(64).slice(0, 64)}`;
@@ -40,7 +40,12 @@ function stubWorker({ config = {}, bundle = { 'index.js': 'export default {};' }
   write(join(dir, 'package.json'), JSON.stringify({ name: 'stub-worker', main: 'src/index.ts' }));
   write(
     join(dir, 'node_modules/wrangler/package.json'),
-    JSON.stringify({ name: 'wrangler', version: '4.135.0', main: 'index.js', bin: { wrangler: 'bin/wrangler.js' } })
+    JSON.stringify({
+      name: 'wrangler',
+      version: '4.135.0',
+      main: 'index.js',
+      bin: { wrangler: 'bin/wrangler.js' },
+    })
   );
   write(
     join(dir, 'node_modules/wrangler/index.js'),
@@ -87,60 +92,97 @@ test('a hash that cannot be computed deploys', () => {
   }
 });
 
-test('a missing or unusable record deploys', () => {
+test('a missing or unusable live tag deploys', () => {
   for (const previous of ['', undefined, null, 'main', 'sha256:abc']) {
     assert.equal(decide({ next: hash('a'), previous }).deploy, true);
-    assert.equal(decide({ next: hash('a'), previous }).reason, 'no-usable-record');
+    assert.equal(decide({ next: hash('a'), previous }).reason, 'no-live-tag');
   }
 });
 
-test('the record reader trusts only a successful deployment that carries a hash', () => {
-  assert.deepEqual(parseRecord({ deployments: [], statuses: [] }), {
-    hash: '',
-    reason: 'no-record',
+test('a live read that fails deploys and names the failure', () => {
+  // Every way of not reading the live tag: an HTTP error, a transport error, a
+  // deployment state the gate cannot compare, and an annotation that is not a
+  // bundle hash. None may skip.
+  for (const reason of [
+    'live-read-403',
+    'live-read-404',
+    'live-read-error',
+    'no-script-name',
+    'no-live-deployment',
+    'deployment-without-version',
+    'deployment-split',
+    'no-live-tag',
+    'tag-not-a-bundle-hash',
+  ]) {
+    assert.deepEqual(decide({ next: hash('a'), previous: '', reason }), { deploy: true, reason });
+    // A reason outranks a matching tag: a partial read is not evidence.
+    assert.deepEqual(decide({ next: hash('a'), previous: hash('a'), reason }), {
+      deploy: true,
+      reason,
+    });
+  }
+});
+
+test('the live version is the single 100% entry of the serving deployment', () => {
+  assert.deepEqual(liveVersion([]), { versionId: '', reason: 'no-live-deployment' });
+  assert.deepEqual(liveVersion(undefined), { versionId: '', reason: 'no-live-deployment' });
+  assert.deepEqual(liveVersion([{ id: 'd1' }]), {
+    versionId: '',
+    reason: 'deployment-without-version',
   });
-  assert.equal(
-    parseRecord({ deployments: [{ id: 1, description: hash('a') }], statuses: [] }).reason,
-    'record-without-status'
-  );
-  for (const state of ['failure', 'inactive', 'queued', 'in_progress']) {
-    const parsed = parseRecord({
-      deployments: [{ id: 1, description: hash('a') }],
-      statuses: [{ state }],
-    });
-    assert.equal(parsed.hash, '');
-    assert.equal(parsed.reason, `record-${state}`);
-  }
-  for (const description of ['', 'main', 'sha256:short', undefined]) {
-    const parsed = parseRecord({
-      deployments: [{ id: 1, description }],
-      statuses: [{ state: 'success' }],
-    });
-    assert.equal(parsed.hash, '');
-    assert.equal(parsed.reason, 'record-without-hash');
-  }
   assert.deepEqual(
-    parseRecord({
-      deployments: [{ id: 1, description: hash('a') }],
-      statuses: [{ state: 'success' }],
-    }),
-    { hash: hash('a'), reason: 'record' }
+    liveVersion([
+      {
+        versions: [
+          { version_id: 'v1', percentage: 90 },
+          { version_id: 'v2', percentage: 10 },
+        ],
+      },
+    ]),
+    { versionId: '', reason: 'deployment-split' }
+  );
+  // Cloudflare returns the serving deployment first; a later entry is history.
+  assert.deepEqual(
+    liveVersion([
+      { versions: [{ version_id: 'v2', percentage: 100 }] },
+      { versions: [{ version_id: 'old', percentage: 100 }] },
+    ]),
+    { versionId: 'v2', reason: 'live' }
   );
 });
 
-test('the record environment separates the Worker and the target environment', () => {
-  assert.equal(
-    recordEnvironment('services/cloud-agent-next', 'production'),
-    'worker-bundle-production-services-cloud-agent-next'
-  );
-  assert.equal(
-    recordEnvironment('services/session-ingest', 'staging'),
-    'worker-bundle-staging-services-session-ingest'
-  );
-  assert.notEqual(
-    recordEnvironment('services/sts', 'production'),
-    recordEnvironment('services/sts', 'staging')
-  );
+test('only a version workers/tag annotation is a bundle hash', () => {
+  assert.deepEqual(versionTag({ annotations: { 'workers/tag': hash('a') } }), {
+    tag: hash('a'),
+    reason: 'live-tag',
+  });
+  assert.deepEqual(versionTag({ annotations: { 'workers/tag': ` ${hash('a')} ` } }), {
+    tag: hash('a'),
+    reason: 'live-tag',
+  });
+  assert.deepEqual(versionTag({}), { tag: '', reason: 'no-live-tag' });
+  assert.deepEqual(versionTag({ annotations: {} }), { tag: '', reason: 'no-live-tag' });
+  assert.deepEqual(versionTag({ annotations: { 'workers/tag': '' } }), {
+    tag: '',
+    reason: 'no-live-tag',
+  });
+  assert.deepEqual(versionTag({ annotations: { 'workers/tag': 'main' } }), {
+    tag: '',
+    reason: 'tag-not-a-bundle-hash',
+  });
+  assert.deepEqual(versionTag({ annotations: { 'workers/message': hash('a') } }), {
+    tag: '',
+    reason: 'no-live-tag',
+  });
+});
+
+test('the script name is the config name read for the environment', () => {
+  // `unstable_readConfig` appends the environment to an inherited name, so the
+  // merged name is the script Cloudflare serves for that environment.
+  assert.equal(scriptName({ name: 'session-ingest' }), 'session-ingest');
+  assert.equal(scriptName({ name: 'audit-relay-staging' }), 'audit-relay-staging');
+  assert.equal(scriptName({}), '');
+  assert.equal(scriptName(undefined), '');
 });
 
 test('a config digest ignores key order, checkout path and local-only keys', () => {
@@ -188,8 +230,14 @@ test('a bundle digest is path-sorted, content-addressed and ignores source maps'
     { path: 'dir/b.wasm', bytes: Buffer.from('two') },
   ];
   assert.equal(bundleDigest(files), bundleDigest([...files].reverse()));
-  assert.notEqual(bundleDigest(files), bundleDigest([files[0], { ...files[1], bytes: Buffer.from('x') }]));
-  assert.notEqual(bundleDigest(files), bundleDigest([files[0], { path: 'dir/c.wasm', bytes: files[1].bytes }]));
+  assert.notEqual(
+    bundleDigest(files),
+    bundleDigest([files[0], { ...files[1], bytes: Buffer.from('x') }])
+  );
+  assert.notEqual(
+    bundleDigest(files),
+    bundleDigest([files[0], { path: 'dir/c.wasm', bytes: files[1].bytes }])
+  );
   assert.equal(
     bundleDigest(files),
     bundleDigest([...files, { path: 'a.js.map', bytes: Buffer.from('first') }])
@@ -264,7 +312,11 @@ test('a changed bundle or a changed config changes the bundled hash', () => {
   const bundleChanged = computeBundleHash({ workerDir: dir, args: 'deploy', root: dir }).hash;
   assert.notEqual(base, bundleChanged);
   process.env.STUB_BUNDLE = JSON.stringify({ 'index.js': 'export default {};' });
-  process.env.STUB_CONFIG = JSON.stringify({ name: 'stub', main: 'src/index.ts', vars: { A: '1' } });
+  process.env.STUB_CONFIG = JSON.stringify({
+    name: 'stub',
+    main: 'src/index.ts',
+    vars: { A: '1' },
+  });
   const configChanged = computeBundleHash({ workerDir: dir, args: 'deploy', root: dir }).hash;
   assert.notEqual(base, configChanged);
   rmSync(dir, { recursive: true, force: true });
@@ -272,7 +324,10 @@ test('a changed bundle or a changed config changes the bundled hash', () => {
 
 test('a failed dry-run throws, so the caller deploys', () => {
   const dir = stubWorker({ exit: 1 });
-  assert.throws(() => computeBundleHash({ workerDir: dir, args: 'deploy', root: dir }), /dry-run failed/);
+  assert.throws(
+    () => computeBundleHash({ workerDir: dir, args: 'deploy', root: dir }),
+    /dry-run failed/
+  );
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -300,16 +355,26 @@ test('a Worker that builds a container image keeps its upload', () => {
   // The deploy builds the image; the gate has no deterministic hash for it, so
   // it must not skip and must not run the build.
   const dir = stubWorker({
-    config: { name: 'runner', main: 'src/index.ts', containers: [{ class_name: 'Runner', image: './container/Dockerfile' }] },
+    config: {
+      name: 'runner',
+      main: 'src/index.ts',
+      containers: [{ class_name: 'Runner', image: './container/Dockerfile' }],
+    },
   });
-  assert.throws(() => computeBundleHash({ workerDir: dir, args: 'deploy', root: dir }), /container image/);
+  assert.throws(
+    () => computeBundleHash({ workerDir: dir, args: 'deploy', root: dir }),
+    /container image/
+  );
   rmSync(dir, { recursive: true, force: true });
 });
 
 test('a Worker without wrangler throws, so the caller deploys', () => {
   const dir = scratch();
   write(join(dir, 'package.json'), JSON.stringify({ name: 'no-wrangler' }));
-  assert.throws(() => computeBundleHash({ workerDir: dir, args: 'deploy', root: dir }), /wrangler is not installed/);
+  assert.throws(
+    () => computeBundleHash({ workerDir: dir, args: 'deploy', root: dir }),
+    /wrangler is not installed/
+  );
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -340,7 +405,10 @@ test('a no-bundle Worker with a build-only predeploy gets its entry built', () =
       scripts: { predeploy: 'node build.js' },
     })
   );
-  write(join(dir, 'build.js'), "require('node:fs').mkdirSync('dist', { recursive: true }); require('node:fs').writeFileSync('dist/worker.js', 'built');");
+  write(
+    join(dir, 'build.js'),
+    "require('node:fs').mkdirSync('dist', { recursive: true }); require('node:fs').writeFileSync('dist/worker.js', 'built');"
+  );
   const result = computeBundleHash({ workerDir: dir, args: 'deploy --no-bundle', root: dir });
   assert.equal(result.mode, 'no-bundle');
   assert.equal(readFileSync(join(dir, 'dist/worker.js'), 'utf8'), 'built');
@@ -356,17 +424,29 @@ test('the decision line names the Worker, both hashes and the decision', () => {
     deploy: false,
     reason: 'bundle-unchanged',
   });
-  assert.match(line, /^services\/sts \(production\): previous=sha256:a+ next=sha256:a+ -> skip \(bundle-unchanged\)$/);
   assert.match(
-    decisionLine({ worker: 'services/sts', environment: 'production', previous: '', next: '', deploy: true, reason: 'no-computed-hash' }),
-    /previous=none next=none -> deploy \(no-computed-hash\)$/
+    line,
+    /^services\/sts \(production\): previous=live:sha256:a+ next=sha256:a+ -> skip \(bundle-unchanged\)$/
+  );
+  assert.match(
+    decisionLine({
+      worker: 'services/sts',
+      environment: 'production',
+      previous: '',
+      next: '',
+      deploy: true,
+      reason: 'no-computed-hash',
+    }),
+    /previous=live:none next=none -> deploy \(no-computed-hash\)$/
   );
 });
 
 test('a change under the assets directory changes the hash', () => {
   // services/pages ships dist/public as assets beside its prebuilt entry: a
   // static file or a _headers change is part of the deployed version.
-  const dir = stubWorker({ config: { name: 'pages', main: 'dist/worker/index.js', no_bundle: true } });
+  const dir = stubWorker({
+    config: { name: 'pages', main: 'dist/worker/index.js', no_bundle: true },
+  });
   write(join(dir, 'dist/worker/index.js'), 'entry');
   write(join(dir, 'dist/public/index.html'), 'one');
   write(join(dir, 'dist/public/_headers'), '/* cache');
@@ -389,35 +469,6 @@ test('a change under the assets directory changes the hash', () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-test('a record is trusted only from the pipeline, on an ancestor, from a release run', () => {
-  const hash = `sha256:${'a'.repeat(64)}`;
-  const deployment = {
-    id: 7,
-    ref: 'a'.repeat(40),
-    description: hash,
-    creator: { login: 'github-actions[bot]' },
-    payload: { run_id: 42 },
-  };
-  const status = { state: 'success', creator: { login: 'github-actions[bot]' } };
-  const trusted = (overrides = {}) =>
-    recordTrust({
-      deployment: 'deployment' in overrides ? overrides.deployment : deployment,
-      status: overrides.status ?? status,
-      targetSha: 'b'.repeat(40),
-      isAncestorOf: () => overrides.ancestor ?? true,
-      run: () => overrides.run ?? true,
-    });
-
-  assert.deepEqual(trusted(), { trusted: true, id: 7, creator: 'github-actions[bot]' });
-  assert.equal(trusted({ deployment: { ...deployment, creator: { login: 'octocat' } } }).reason,
-    'record-untrusted-creator');
-  assert.equal(trusted({ status: { ...status, creator: { login: 'octocat' } } }).reason,
-    'record-untrusted-status');
-  assert.equal(trusted({ ancestor: false }).reason, 'record-not-an-ancestor');
-  assert.equal(trusted({ run: false }).reason, 'record-untrusted-run');
-  assert.equal(trusted({ deployment: undefined }).reason, 'no-record');
-});
-
 test('the hash covers every setting wrangler uploads, logpush included', () => {
   // The config half is the whole resolved document, so a setting with no code
   // path of its own (logpush, observability, limits, placement, routes) still
@@ -427,12 +478,18 @@ test('the hash covers every setting wrangler uploads, logpush included', () => {
   assert.notEqual(digest, configDigest({ ...base, logpush: true }, '/checkout'));
   assert.notEqual(
     digest,
-    configDigest({ ...base, observability: { enabled: true, head_sampling_rate: 0.1 } }, '/checkout')
+    configDigest(
+      { ...base, observability: { enabled: true, head_sampling_rate: 0.1 } },
+      '/checkout'
+    )
   );
   assert.notEqual(digest, configDigest({ ...base, limits: { cpu_ms: 30000 } }, '/checkout'));
   assert.notEqual(digest, configDigest({ ...base, placement: { mode: 'smart' } }, '/checkout'));
   assert.notEqual(
     digest,
-    configDigest({ ...base, routes: [{ pattern: 'x.kiloapps.io/*', zone_name: 'kiloapps.io' }] }, '/checkout')
+    configDigest(
+      { ...base, routes: [{ pattern: 'x.kiloapps.io/*', zone_name: 'kiloapps.io' }] },
+      '/checkout'
+    )
   );
 });

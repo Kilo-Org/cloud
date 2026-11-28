@@ -6,9 +6,8 @@
 // cannot attribute). Most of those candidates would upload a bundle that is
 // byte-identical to the one already deployed, and every upload creates a new
 // version and restarts the Worker's containers. This script hashes what
-// `wrangler deploy` would upload and compares it with the hash recorded for the
-// version the Worker's last successful deploy left live: a match skips the
-// upload, anything else deploys.
+// `wrangler deploy` would upload and compares it with the tag of the version
+// Cloudflare serves: a match skips the upload, anything else deploys.
 //
 // The hash has two halves, because both decide the deployed version:
 //
@@ -24,28 +23,33 @@
 //   wrangler's own `unstable_readConfig`, canonicalized so a checkout path and
 //   key order cannot change it.
 //
-// Where the hash of the live version is recorded: a GitHub deployment per
-// Worker and target environment (`worker-bundle-<environment>-<worker>`), whose
-// description is the hash and whose latest status is `success`. That record is
-// written by the deploy job after the upload succeeded, so it describes what the
-// pipeline itself deployed; a dashboard rollback keeps the record of the rolled
-// back version, so a later merge that does not change the bundle does not undo
-// the rollback. The Cloudflare version tag would instead follow a manual
-// rollback, and re-upload the bad bundle on the next merge.
+// Where the hash of the live version is read: the tag every upload writes onto
+// the Cloudflare version itself (`wrangler deploy --tag sha256:<hash>`). The
+// gate asks Cloudflare what serves traffic — the first deployment of
+// `GET /accounts/{account_id}/workers/scripts/{script}/deployments` is the one
+// actively serving, its 100% entry is the live version — and reads
+// `annotations["workers/tag"]` from `GET .../versions/{version_id}`. Only a
+// deployer changes that state: it is the version Cloudflare actually serves,
+// not a side record of what a pipeline meant to do.
+//
+// A dashboard rollback moves the live deployment to an older version, whose tag
+// differs from the bundle of the next merge that changes anything, so that
+// merge redeploys main's bundle. main is the desired state: reverting a bad
+// release means reverting it on main (as #13112 did), not rolling back in the
+// dashboard.
 //
 // Safety: every failure produces a deploy, never a skip. A hash that cannot be
-// computed, a missing or unreadable record, a record that is not `success`, or a
-// deployment record that is missing its hash all deploy. Only a computed hash
-// that equals a successfully recorded hash skips.
+// computed, a missing tag, a deployment split across versions, an HTTP error
+// (403, 404) and a malformed response all deploy. Only a computed hash that
+// equals the live version's tag skips.
 //
 // Usage:
 //   node scripts/deploy-bundle.mjs hash   --worker <dir> [--args "<wrangler deploy arguments>"]
-//   node scripts/deploy-bundle.mjs decide --worker <dir> --environment <env> [--args <...>] [--sha <sha>]
-//   node scripts/deploy-bundle.mjs record --worker <dir> --environment <env> --hash <hash> [--sha <sha>]
+//   node scripts/deploy-bundle.mjs decide --worker <dir> --environment <env> [--args <...>] [--manual true]
 //
 // `hash` prints the digests as JSON. `decide` also prints one decision line for
-// the Worker (previous hash, computed hash, decision) and appends the row to the
-// job summary, and it writes `deploy`, `hash`, `previous` and `reason` to
+// the Worker (the live tag, the computed hash, the decision) and appends the row
+// to the job summary, and it writes `deploy`, `hash`, `previous` and `reason` to
 // GITHUB_OUTPUT. A caller treats an absent `deploy` output as a deploy, so a
 // crash in this script can only add an upload.
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -63,9 +67,9 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 
-// The hash the script compares and records: a full sha256 in a tagged form, so
-// a record that holds something else (a commit sha, an empty string) is
-// recognisable as not a bundle hash.
+// The hash the script tags a deploy with and compares with the live tag: a full
+// sha256 in a tagged form, so a version annotation that holds something else (a
+// commit sha, an empty string) is recognisable as not a bundle hash.
 const HASH = /^sha256:[0-9a-f]{64}$/;
 
 export const HASH_PATTERN = HASH;
@@ -137,42 +141,59 @@ function digestText(text) {
   return `sha256:${createHash('sha256').update(text).digest('hex')}`;
 }
 
-/** The GitHub deployment environment that records one Worker's live hash. */
-export function recordEnvironment(worker, environment) {
-  const slug = worker
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-  return `worker-bundle-${environment}-${slug}`;
+/**
+ * The script a deploy targets. `unstable_readConfig` merges `env.<environment>`
+ * over the top-level document and appends the environment to an inherited
+ * `name` (wrangler's `legacy_env` behavior), so the merged name is the script
+ * name in every environment.
+ */
+export function scriptName(config) {
+  return typeof config?.name === 'string' ? config.name.trim() : '';
 }
 
 /**
  * The decision. `next` is the computed hash (empty when it could not be
- * computed) and `previous` is the recorded hash of the live version (empty when
- * there is no usable record).
+ * computed), `previous` is the live version's tag (empty when it has none) and
+ * `reason` names a failed live read (empty when the read succeeded).
  */
-export function decide({ next, previous }) {
+export function decide({ next, previous, reason = '' }) {
   if (!HASH.test(next ?? '')) return { deploy: true, reason: 'no-computed-hash' };
-  if (!HASH.test(previous ?? '')) return { deploy: true, reason: 'no-usable-record' };
+  if (reason) return { deploy: true, reason };
+  if (!HASH.test(previous ?? '')) return { deploy: true, reason: 'no-live-tag' };
   if (next === previous) return { deploy: false, reason: 'bundle-unchanged' };
   return { deploy: true, reason: 'bundle-changed' };
 }
 
 /**
- * The hash from the latest deployment and its latest status. The reader trusts
- * only a `success` status that carries a bundle hash in the description.
+ * The version that serves traffic. Cloudflare returns the active deployment
+ * first; a deployment that splits traffic across versions, or one without a
+ * single 100% entry, is not a state this gate can compare.
  */
-export function parseRecord({ deployments, statuses }) {
-  const deployment = Array.isArray(deployments) ? deployments[0] : undefined;
-  if (!deployment) return { hash: '', reason: 'no-record' };
-  const status = Array.isArray(statuses) ? statuses[0] : undefined;
-  if (!status) return { hash: '', reason: 'record-without-status' };
-  if (status.state !== 'success') {
-    return { hash: '', reason: `record-${status.state ?? 'unreadable'}` };
+export function liveVersion(deployments) {
+  const latest = Array.isArray(deployments) ? deployments[0] : undefined;
+  if (!latest) return { versionId: '', reason: 'no-live-deployment' };
+  const versions = Array.isArray(latest.versions) ? latest.versions : [];
+  const serving = versions.filter(version => Number(version?.percentage) === 100);
+  const versionId = String(serving.length === 1 ? (serving[0].version_id ?? '') : '');
+  if (!versionId) {
+    return {
+      versionId: '',
+      reason: versions.length > 0 ? 'deployment-split' : 'deployment-without-version',
+    };
   }
-  const hash = String(deployment.description ?? '').trim();
-  if (!HASH.test(hash)) return { hash: '', reason: 'record-without-hash' };
-  return { hash, reason: 'record' };
+  return { versionId, reason: 'live' };
+}
+
+/**
+ * The bundle hash a version carries. `wrangler deploy --tag` (and
+ * `wrangler versions upload --tag`) write it to `workers/tag`, the annotation
+ * wrangler's own `versions view` reads. Anything else is not a bundle hash.
+ */
+export function versionTag(version) {
+  const value = version?.annotations?.['workers/tag'];
+  const tag = typeof value === 'string' ? value.trim() : '';
+  if (HASH.test(tag)) return { tag, reason: 'live-tag' };
+  return { tag: '', reason: tag ? 'tag-not-a-bundle-hash' : 'no-live-tag' };
 }
 
 /**
@@ -261,7 +282,10 @@ export function assetFiles(workerDir, config) {
   if (typeof directory !== 'string' || directory === '') return { files: [], directory: '' };
   const root = resolve(workerDir, directory);
   if (!existsSync(root) || !statSync(root).isDirectory()) return { files: [], directory: root };
-  return { files: filesUnder(root).map(file => ({ ...file, path: `assets/${file.path}` })), directory: root };
+  return {
+    files: filesUnder(root).map(file => ({ ...file, path: `assets/${file.path}` })),
+    directory: root,
+  };
 }
 
 function resolveWrangler(workerDir) {
@@ -316,7 +340,8 @@ export function isBuildOnlyPredeploy(script) {
 function runPredeploy(workerDir) {
   let script = '';
   try {
-    script = JSON.parse(readFileSync(join(workerDir, 'package.json'), 'utf8')).scripts?.predeploy ?? '';
+    script =
+      JSON.parse(readFileSync(join(workerDir, 'package.json'), 'utf8')).scripts?.predeploy ?? '';
   } catch {
     return false;
   }
@@ -366,11 +391,15 @@ export function computeBundleHash({ workerDir, args, root }) {
       if (!existsSync(entryPath)) throw new Error(`the no-bundle entry ${entry} is not built`);
     }
     const assets = assetFiles(workerDir, config);
-    const bundle = bundleDigest([
-      { path: entry, bytes: readFileSync(entryPath) },
-      ...assets.files,
-    ]);
-    return { bundle, config: configHash, hash: bundleHash({ bundle, config: configHash, shape }), mode: 'no-bundle' };
+    const bundle = bundleDigest([{ path: entry, bytes: readFileSync(entryPath) }, ...assets.files]);
+    return {
+      bundle,
+      config: configHash,
+      hash: bundleHash({ bundle, config: configHash, shape }),
+      mode: 'no-bundle',
+      script: scriptName(config),
+      account: String(config?.account_id ?? ''),
+    };
   }
 
   const outdir = mkdtempSync(join(tmpdir(), 'deploy-bundle-'));
@@ -399,7 +428,14 @@ export function computeBundleHash({ workerDir, args, root }) {
     const files = filesUnder(outdir);
     if (files.length === 0) throw new Error('wrangler deploy --dry-run wrote no bundle');
     const bundle = bundleDigest([...files, ...assetFiles(workerDir, config).files]);
-    return { bundle, config: configHash, hash: bundleHash({ bundle, config: configHash, shape }), mode: 'bundled' };
+    return {
+      bundle,
+      config: configHash,
+      hash: bundleHash({ bundle, config: configHash, shape }),
+      mode: 'bundled',
+      script: scriptName(config),
+      account: String(config?.account_id ?? ''),
+    };
   } finally {
     rmSync(outdir, { recursive: true, force: true });
   }
@@ -413,10 +449,10 @@ export function writeOutputs(outputs) {
   appendFileSync(file, `${lines.join('\n')}\n`);
 }
 
-/** One line per Worker: name, recorded hash, computed hash, decision. */
+/** One line per Worker: name, live tag, computed hash, decision. */
 export function decisionLine({ worker, environment, previous, next, deploy, reason }) {
   return (
-    `${worker} (${environment}): previous=${previous || 'none'} next=${next || 'none'} ` +
+    `${worker} (${environment}): previous=live:${previous || 'none'} next=${next || 'none'} ` +
     `-> ${deploy ? 'deploy' : 'skip'} (${reason})`
   );
 }
@@ -426,139 +462,70 @@ function summary(lines) {
   appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${lines.join('\n')}\n`);
 }
 
-function gh(...args) {
-  return JSON.parse(
-    execFileSync('gh', ['api', ...args], {
-      encoding: 'utf8',
-      env: process.env,
-      maxBuffer: 8 * 1024 * 1024,
-    })
-  );
-}
+const API = 'https://api.cloudflare.com/client/v4';
 
-// A record is only evidence of what this pipeline deployed when the pipeline
-// itself wrote it: the deployment and its status must come from the Actions bot,
-// the deployment must be a commit this checkout has (an ancestor of the target),
-// and the run that wrote it must be one of the release workflows on main. A
-// record that fails any of these is treated as missing, so the Worker deploys.
-const TRUSTED_CREATOR = 'github-actions[bot]';
-const TRUSTED_RUN_PATHS = new Set([
-  '.github/workflows/deploy-workers.yml',
-  '.github/workflows/deploy-production.yml',
-  '.github/workflows/deploy-staging.yml',
-]);
-
-function isAncestor(commit, of) {
-  if (!/^[0-9a-f]{40}$/u.test(commit ?? '') || !/^[0-9a-f]{40}$/u.test(of ?? '')) return false;
-  try {
-    execFileSync('git', ['merge-base', '--is-ancestor', commit, of], { stdio: 'ignore' });
-    return true;
-  } catch {
-    return false;
+class LiveReadError extends Error {
+  constructor(message, status = 0) {
+    super(message);
+    this.status = status;
   }
 }
 
-function trustedRun(repository, runId) {
-  if (!runId) return true;
+async function api(token, path) {
+  let response;
   try {
-    const run = gh(`repos/${repository}/actions/runs/${runId}`);
-    return run?.head_branch === 'main' && TRUSTED_RUN_PATHS.has(run?.path ?? '');
-  } catch {
-    return false;
+    response = await fetch(`${API}${path}`, {
+      headers: { authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(15000),
+    });
+  } catch (error) {
+    throw new LiveReadError(`request failed: ${error.message}`);
   }
+  const text = await response.text();
+  let body;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    throw new LiveReadError('malformed response', response.status);
+  }
+  if (!response.ok || body?.success === false) {
+    throw new LiveReadError(
+      body?.errors?.[0]?.message || `http ${response.status}`,
+      response.status
+    );
+  }
+  return body.result;
+}
+
+async function accountId(token, configured) {
+  if (configured) return configured;
+  const accounts = await api(token, '/accounts?per_page=1');
+  const id = Array.isArray(accounts) ? accounts[0]?.id : '';
+  if (!id) throw new LiveReadError('the token names no account');
+  return String(id);
 }
 
 /**
- * Whether a deployment record may be read as evidence of the live version:
- * written by the Actions bot (deployment and status), a commit the target
- * contains, and a run of one of the release workflows on main. `trace` carries
- * the identity into the decision line for the reader of a run's log.
+ * The tag of the version that serves traffic, read from Cloudflare with the
+ * token the deploy job already holds (`Workers Scripts Write` covers both the
+ * deployment list and the version read). A transport or HTTP failure throws; a
+ * readable state without a tag returns the reason instead, and both deploy.
  */
-export function recordTrust({ deployment, status, targetSha, isAncestorOf, run }) {
-  if (!deployment) return { trusted: false, reason: 'no-record' };
-  if (deployment.creator?.login !== TRUSTED_CREATOR) {
-    return { trusted: false, reason: 'record-untrusted-creator', id: deployment.id };
-  }
-  if (!isAncestorOf(deployment.ref, targetSha)) {
-    return { trusted: false, reason: 'record-not-an-ancestor', id: deployment.id };
-  }
-  if (!run(deployment.payload?.run_id)) {
-    return { trusted: false, reason: 'record-untrusted-run', id: deployment.id };
-  }
-  if (status && status.creator?.login !== TRUSTED_CREATOR) {
-    return { trusted: false, reason: 'record-untrusted-status', id: deployment.id };
-  }
-  return { trusted: true, id: deployment.id, creator: deployment.creator?.login };
-}
-
-function readRecord(worker, environment, targetSha) {
-  const repository = process.env.GITHUB_REPOSITORY;
-  if (!repository) return { hash: '', reason: 'no-repository' };
-  const name = recordEnvironment(worker, environment);
-  const deployments = gh(
-    `repos/${repository}/deployments?environment=${encodeURIComponent(name)}&per_page=1`
+export async function readLiveTag({ script, account, token }) {
+  if (!token) throw new LiveReadError('no api token');
+  if (!script) return { tag: '', reason: 'no-script-name', versionId: '' };
+  const id = await accountId(token, account);
+  const deployments = await api(
+    token,
+    `/accounts/${id}/workers/scripts/${encodeURIComponent(script)}/deployments`
   );
-  const deployment = Array.isArray(deployments) ? deployments[0] : undefined;
-  if (!deployment) return { hash: '', reason: 'no-record' };
-  const statuses =
-    deployment === undefined
-      ? []
-      : gh(`repos/${repository}/deployments/${deployment.id}/statuses?per_page=1`);
-  const status = Array.isArray(statuses) ? statuses[0] : undefined;
-  const trust = recordTrust({
-    deployment,
-    status,
-    targetSha,
-    isAncestorOf: isAncestor,
-    run: runId => trustedRun(repository, runId),
-  });
-  if (!trust.trusted) return { hash: '', reason: trust.reason, id: trust.id };
-  const parsed = parseRecord({ deployments, statuses });
-  return { ...parsed, id: trust.id, creator: trust.creator };
-}
-
-function record(worker, environment, hash, sha) {
-  const repository = process.env.GITHUB_REPOSITORY;
-  if (!repository) throw new Error('GITHUB_REPOSITORY is not set');
-  const ref = sha || process.env.GITHUB_SHA || '';
-  if (!ref) throw new Error('no ref to record against');
-  const name = recordEnvironment(worker, environment);
-  const runId = Number.parseInt(process.env.GITHUB_RUN_ID ?? '', 10);
-  // The run that wrote the record lets the reader refuse a deployment that no
-  // release workflow produced (`trustedRun`).
-  const payload = Number.isFinite(runId) ? { run_id: runId } : {};
-  const body = JSON.stringify({
-    ref,
-    environment: name,
-    description: hash,
-    payload,
-    auto_merge: false,
-    required_contexts: [],
-    production_environment: false,
-    transient_environment: true,
-  });
-  const deployment = JSON.parse(
-    execFileSync('gh', ['api', '--method', 'POST', `repos/${repository}/deployments`, '--input', '-'], {
-      input: body,
-      encoding: 'utf8',
-      env: process.env,
-    })
+  const live = liveVersion(deployments?.deployments ?? deployments);
+  if (!live.versionId) return { tag: '', reason: live.reason, versionId: '' };
+  const version = await api(
+    token,
+    `/accounts/${id}/workers/scripts/${encodeURIComponent(script)}/versions/${live.versionId}`
   );
-  execFileSync(
-    'gh',
-    [
-      'api',
-      '--method',
-      'POST',
-      `repos/${repository}/deployments/${deployment.id}/statuses`,
-      '-f',
-      'state=success',
-      '-f',
-      `description=${hash}`,
-    ],
-    { encoding: 'utf8', env: process.env }
-  );
-  return { id: deployment.id, environment: name };
+  return { ...versionTag(version), versionId: live.versionId };
 }
 
 function parseArgv(argv) {
@@ -579,7 +546,7 @@ function parseArgv(argv) {
   return options;
 }
 
-function main(argv) {
+async function main(argv) {
   const [command, ...rest] = argv;
   const options = parseArgv(rest);
   const worker = options.worker ?? '';
@@ -587,12 +554,16 @@ function main(argv) {
   const workerDir = resolve(process.env.GITHUB_WORKSPACE || process.cwd(), worker);
 
   if (!worker) {
-    console.error('usage: deploy-bundle.mjs <hash|decide|record> --worker <dir> ...');
+    console.error('usage: deploy-bundle.mjs <hash|decide> --worker <dir> ...');
     return 2;
   }
 
   if (command === 'hash') {
-    const result = computeBundleHash({ workerDir, args: options.args ?? 'deploy', root: process.cwd() });
+    const result = computeBundleHash({
+      workerDir,
+      args: options.args ?? 'deploy',
+      root: process.cwd(),
+    });
     console.log(JSON.stringify({ worker, ...result }));
     writeOutputs({ hash: result.hash });
     return 0;
@@ -602,36 +573,52 @@ function main(argv) {
     let next = '';
     let computed = {};
     try {
-      computed = computeBundleHash({ workerDir, args: options.args ?? 'deploy', root: process.cwd() });
+      computed = computeBundleHash({
+        workerDir,
+        args: options.args ?? 'deploy',
+        root: process.cwd(),
+      });
       next = computed.hash;
     } catch (error) {
       console.log(`::warning::${worker}: no bundle hash (${error.message}); deploying`);
       computed = { error: error.message };
     }
+    // The live tag is the only previous state: the version Cloudflare serves.
+    // Every way of not reading it leaves `reason` set, so the Worker deploys.
     let previous = '';
-    let recordId = '';
-    let recordReason = 'unreadable';
-    try {
-      const read = readRecord(worker, environment, options.sha ?? '');
-      previous = read.hash;
-      recordId = read.id ? String(read.id) : '';
-      recordReason = read.reason;
-    } catch (error) {
-      recordReason = `unreadable: ${error.message}`;
+    let readReason = '';
+    if (HASH.test(next)) {
+      try {
+        const read = await readLiveTag({
+          script: computed.script ?? '',
+          account: computed.account ?? '',
+          token: process.env.CLOUDFLARE_API_TOKEN ?? '',
+        });
+        previous = read.tag;
+        readReason = read.reason === 'live-tag' ? '' : read.reason;
+      } catch (error) {
+        readReason =
+          error instanceof LiveReadError && error.status
+            ? `live-read-${error.status}`
+            : 'live-read-error';
+      }
     }
     // A manual dispatch always deploys: the operator asked for this Worker.
     const verdict =
-      options.manual === 'true' ? { deploy: true, reason: 'manual-dispatch' } : decide({ next, previous });
-    const line =
-      decisionLine({ worker, environment, previous, next, deploy: verdict.deploy, reason: verdict.reason }) +
-      (recordId ? ` [record=${recordId} by=${TRUSTED_CREATOR}]` : '');
+      options.manual === 'true'
+        ? { deploy: true, reason: 'manual-dispatch' }
+        : decide({ next, previous, reason: readReason });
+    const line = decisionLine({
+      worker,
+      environment,
+      previous,
+      next,
+      deploy: verdict.deploy,
+      reason: verdict.reason,
+    });
     console.log(line);
     console.log(`::notice title=${verdict.deploy ? 'Deploy' : 'Skip'}=${worker}::${line}`);
     summary([`- ${line}`]);
-    // The record reason is diagnostic only; the decision follows the hashes.
-    if (recordReason !== 'record' && recordReason !== 'no-record') {
-      console.log(`${worker}: record ${recordReason}`);
-    }
     console.log(JSON.stringify({ worker, environment, ...computed, previous, next, ...verdict }));
     writeOutputs({
       deploy: String(verdict.deploy),
@@ -642,38 +629,10 @@ function main(argv) {
     return 0;
   }
 
-  if (command === 'record') {
-    const hash = options.hash ?? '';
-    if (!HASH.test(hash)) {
-      console.log(`::notice::${worker}: no bundle hash to record; the next run deploys this Worker`);
-      return 0;
-    }
-    let lastError;
-    for (let attempt = 1; attempt <= 3; attempt += 1) {
-      try {
-        const written = record(worker, environment, hash, options.sha ?? '');
-        console.log(`${worker} (${environment}): recorded ${hash} (deployment ${written.id})`);
-        summary([`- \`${worker}\` (${environment}): recorded ${hash}`]);
-        return 0;
-      } catch (error) {
-        lastError = error;
-        console.log(`::warning::${worker}: recording attempt ${attempt} of 3 failed (${error.message})`);
-      }
-    }
-    // A version whose hash is not recorded leaves the previous record as the
-    // live one, and a later merge whose bundle matches that stale record would
-    // skip while this version is live. Fail the job so the release stays
-    // visible and unrecorded, and the next run deploys again.
-    console.error(
-      `::error::${worker}: uploaded but its bundle hash could not be recorded (${lastError?.message}); the release is not recorded`
-    );
-    return 1;
-  }
-
   console.error(`unknown command ${command}`);
   return 2;
 }
 
 if (import.meta.main) {
-  process.exitCode = main(process.argv.slice(2));
+  process.exitCode = await main(process.argv.slice(2));
 }

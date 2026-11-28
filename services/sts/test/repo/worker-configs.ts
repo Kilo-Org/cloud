@@ -676,6 +676,112 @@ function blocksOf({ path, config }: WorkerConfig): Block[] {
   ];
 }
 
+const BINDING_PROP_RECEIVERS: Readonly<Record<string, readonly string[]>> = {
+  'cloudflare-webhook-agent-ingest': ['cloud-agent-next'],
+  'security-auto-analysis': ['cloud-agent-next'],
+  'session-ingest': ['cloud-agent-next'],
+  'cloud-agent-next': [
+    'kilo-code-review-worker',
+    'cloudflare-webhook-agent-ingest',
+    'security-auto-analysis',
+  ],
+};
+
+type BindingEdge = {
+  caller: string;
+  binding: string;
+  service: string;
+  entrypoint?: string;
+  envs: readonly (string | null)[];
+};
+
+const BINDING_EDGES: readonly BindingEdge[] = [
+  {
+    caller: 'cloud-agent-next',
+    binding: 'WEBHOOK_AGENT_INGEST',
+    service: 'cloudflare-webhook-agent-ingest',
+    envs: [null],
+  },
+  {
+    caller: 'cloud-agent-next',
+    binding: 'SECURITY_AUTO_ANALYSIS',
+    service: 'security-auto-analysis',
+    entrypoint: 'SecurityCallbackEntrypoint',
+    envs: [null],
+  },
+  {
+    caller: 'cloud-agent-next',
+    binding: 'SESSION_INGEST',
+    service: 'session-ingest',
+    entrypoint: 'SessionIngestRPC',
+    envs: [null, 'dev'],
+  },
+  {
+    caller: 'kilo-code-review-worker',
+    binding: 'CLOUD_AGENT_NEXT',
+    service: 'cloud-agent-next',
+    envs: [null],
+  },
+];
+
+const BindingPropsSchema = z.strictObject({ caller: z.string() });
+
+function serviceBindingCallerProblems(
+  worker: WorkerConfig,
+  blocks: readonly Block[]
+): string[] {
+  if (!/^services\/[^/]+\/wrangler\.jsonc$/.test(worker.path)) return [];
+  const caller = worker.config.name;
+  const problems: string[] = [];
+  for (const block of blocks) {
+    for (const binding of block.bindings.services ?? []) {
+      if (!Object.hasOwn(BINDING_PROP_RECEIVERS, binding.service) || binding.props === undefined) {
+        continue;
+      }
+      const allowed = BINDING_PROP_RECEIVERS[binding.service];
+      const where = `${block.where}: ${binding.binding}`;
+      const props = BindingPropsSchema.safeParse(binding.props);
+      if (block.preview) {
+        problems.push(`${where}: a preview may not set service binding caller props`);
+      } else if (!props.success) {
+        problems.push(`${where}: props must contain exactly caller`);
+      } else if (props.data.caller !== caller) {
+        problems.push(`${where}: props.caller must match its top-level name ${caller}`);
+      } else if (!allowed.includes(props.data.caller)) {
+        problems.push(`${where}: caller ${props.data.caller} is not allowed by ${binding.service}`);
+      }
+    }
+  }
+
+  for (const edge of BINDING_EDGES) {
+    if (edge.caller !== caller) continue;
+    for (const env of edge.envs) {
+      const block = blocks.find(candidate => !candidate.preview && candidate.env === env);
+      const matching = block?.bindings.services?.find(binding => binding.binding === edge.binding);
+      if (
+        matching?.service !== edge.service ||
+        matching?.entrypoint !== edge.entrypoint ||
+        matching?.environment !== undefined ||
+        matching?.props?.caller !== caller
+      ) {
+        const where = block?.where ?? `${worker.path} (env.${env})`;
+        problems.push(`${where}: ${edge.binding} must bind ${edge.service} as ${caller}`);
+      }
+    }
+    for (const block of blocks) {
+      if (!block.preview && edge.envs.includes(block.env)) continue;
+      if (
+        block.bindings.services?.some(
+          binding => binding.binding === edge.binding && binding.service === edge.service
+        )
+      ) {
+        problems.push(`${block.where}: ${edge.binding} is not required or permitted in this block`);
+      }
+    }
+  }
+  return problems;
+}
+
 function stsBindingProblems(
   caller: string | undefined,
   block: Block,
@@ -969,6 +1075,7 @@ export function workerConfigProblems(
   for (const worker of configs) {
     const caller = worker.config.name;
     const blocks = blocksOf(worker);
+    problems.push(...serviceBindingCallerProblems(worker, blocks));
     const bindsSts = bindsStsAnywhere(blocks);
     for (const block of blocks) {
       for (const key of block.unknownKeys) {

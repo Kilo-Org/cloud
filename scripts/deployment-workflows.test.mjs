@@ -2231,11 +2231,18 @@ test('every Worker deploy path gates its upload on the built bundle hash', () =>
     assert.equal(gate['continue-on-error'], true, `${id} never fails on the gate`);
     assert.equal(gate.if, undefined, `${id} computes the hash unconditionally`);
     assert.match(gate.run, /node scripts\/deploy-bundle\.mjs decide/, id);
-    assert.match(gate.run, /--worker "/, id);
+    assert.match(gate.run, /--worker "\$DEPLOY_WORKER"/, id);
     assert.match(gate.run, /--environment "\$DEPLOY_ENVIRONMENT"/, id);
-    assert.match(gate.run, /--args "\$WRANGLER_DEPLOY_ARGS"/, id);
+    // The upload's wrangler arguments have one definition, shared by every gate
+    // and kept beside the deploy step's own command.
+    assert.match(
+      gate.run,
+      /--args "\$\(bash "\$GITHUB_WORKSPACE\/scripts\/ci\/deploy-bundle-args\.sh" "\$DEPLOY_WORKER" "\$DEPLOY_ENVIRONMENT"\)"/,
+      id
+    );
     assert.doesNotMatch(gate.run, /--sha/, `${id} needs no commit to read the live tag`);
     assert.equal(gate.env.DEPLOY_ENVIRONMENT, '${{ inputs.target_environment }}', id);
+    assert.ok(String(gate.env.DEPLOY_WORKER).length > 0, `${id} names the Worker it hashes`);
     assert.equal(gate.env.GH_TOKEN, undefined, `${id} reads no GitHub state`);
     // The live read uses the token that deploys, so no new grant is needed.
     assert.equal(
@@ -2244,10 +2251,6 @@ test('every Worker deploy path gates its upload on the built bundle hash', () =>
         ? '${{ steps.sts.outputs.token }}'
         : '${{ secrets.CLOUDFLARE_API_TOKEN }}',
       `${id} reads the live version with the deploy token`
-    );
-    assert.ok(
-      gate.env.WRANGLER_DEPLOY_ARGS.includes('inputs.target_environment'),
-      `${id} hashes the environment's config`
     );
     // The bundle it hashes is the installed one: the gate follows the install.
     const install = at(step => (step.run ?? '').includes('pnpm install'));
@@ -2355,4 +2358,31 @@ test('every Worker deploy path gates its upload on the built bundle hash', () =>
     workers.jobs['detect-changes'].steps.some(step => step.id === 'bundle'),
     false
   );
+});
+
+test('the gate and the upload receive one definition of the deploy arguments', () => {
+  const script = fileURLToPath(new URL('../scripts/ci/deploy-bundle-args.sh', import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), 'deploy-bundle-args-'));
+  const run = (worker, environment) =>
+    spawnSync('bash', [script, worker, environment], { cwd: dir, encoding: 'utf8' }).stdout;
+  try {
+    mkdirSync(join(dir, 'worker'));
+    assert.equal(run('worker', 'production'), 'deploy');
+    assert.equal(run('worker', 'staging'), 'deploy --env staging');
+    // The runtime preparation writes this config; the upload deploys with it.
+    writeFileSync(join(dir, 'worker/wrangler.runtime-generated.json'), '{}');
+    assert.equal(run('worker', 'production'), 'deploy --config wrangler.runtime-generated.json');
+    assert.equal(
+      run('worker', 'staging'),
+      'deploy --env staging --config wrangler.runtime-generated.json'
+    );
+    // cloud-agent-next uploads its prebuilt entry, not the config's source main.
+    mkdirSync(join(dir, 'services/cloud-agent-next'), { recursive: true });
+    assert.equal(
+      run('services/cloud-agent-next', 'production'),
+      'deploy dist/worker/index.js --no-bundle'
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

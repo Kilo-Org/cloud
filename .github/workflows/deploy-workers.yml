@@ -192,12 +192,12 @@ jobs:
         env:
           DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          WRANGLER_DEPLOY_ARGS: ${{ format('{0}{1}', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment)), inputs.worker == 'services/cloud-agent-next' && ' dist/worker/index.js --no-bundle --upload-source-maps' || '') }}
+          DEPLOY_WORKER: ${{ inputs.worker }}
         run: |
           node scripts/deploy-bundle.mjs decide \
-            --worker "${{ inputs.worker }}" \
+            --worker "$DEPLOY_WORKER" \
             --environment "$DEPLOY_ENVIRONMENT" \
-            --args "$WRANGLER_DEPLOY_ARGS" \
+            --args "$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")" \
             --manual true
 
       - name: Drain and deploy benchmark
@@ -558,12 +558,12 @@ jobs:
         env:
           DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          WRANGLER_DEPLOY_ARGS: ${{ format('{0}{1}', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment)), matrix.worker == 'services/cloud-agent-next' && ' dist/worker/index.js --no-bundle --upload-source-maps' || '') }}
+          DEPLOY_WORKER: ${{ matrix.worker }}
         run: |
           node scripts/deploy-bundle.mjs decide \
-            --worker "${{ matrix.worker }}" \
+            --worker "$DEPLOY_WORKER" \
             --environment "$DEPLOY_ENVIRONMENT" \
-            --args "$WRANGLER_DEPLOY_ARGS"
+            --args "$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")"
 
       - name: Drain and deploy benchmark
         if: steps.bundle.outputs.deploy != 'false' && (matrix.worker == 'services/auto-routing-benchmark' && inputs.target_environment == 'production')
@@ -709,12 +709,12 @@ jobs:
         env:
           DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          WRANGLER_DEPLOY_ARGS: ${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }}
+          DEPLOY_WORKER: services/session-ingest
         run: |
           node scripts/deploy-bundle.mjs decide \
-            --worker "services/session-ingest" \
+            --worker "$DEPLOY_WORKER" \
             --environment "$DEPLOY_ENVIRONMENT" \
-            --args "$WRANGLER_DEPLOY_ARGS"
+            --args "$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")"
 
       - name: Deploy to Cloudflare Workers
         id: deploy
@@ -830,12 +830,12 @@ jobs:
         env:
           DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          WRANGLER_DEPLOY_ARGS: ${{ format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) }}
+          DEPLOY_WORKER: services/cloud-agent-next
         run: |
           node scripts/deploy-bundle.mjs decide \
-            --worker "services/cloud-agent-next" \
+            --worker "$DEPLOY_WORKER" \
             --environment "$DEPLOY_ENVIRONMENT" \
-            --args "$WRANGLER_DEPLOY_ARGS"
+            --args "$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")"
 
       - name: Deploy cloud-agent-next
         id: deploy-cloud-agent
@@ -935,12 +935,12 @@ jobs:
         env:
           DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          WRANGLER_DEPLOY_ARGS: ${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }}
+          DEPLOY_WORKER: services/uts
         run: |
           node scripts/deploy-bundle.mjs decide \
-            --worker "services/uts" \
+            --worker "$DEPLOY_WORKER" \
             --environment "$DEPLOY_ENVIRONMENT" \
-            --args "$WRANGLER_DEPLOY_ARGS"
+            --args "$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")"
 
       - name: Deploy uts
         id: deploy
@@ -1031,12 +1031,12 @@ jobs:
         env:
           DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          WRANGLER_DEPLOY_ARGS: ${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }}
+          DEPLOY_WORKER: services/uts-feed
         run: |
           node scripts/deploy-bundle.mjs decide \
-            --worker "services/uts-feed" \
+            --worker "$DEPLOY_WORKER" \
             --environment "$DEPLOY_ENVIRONMENT" \
-            --args "$WRANGLER_DEPLOY_ARGS"
+            --args "$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")"
 
       - name: Deploy uts-feed
         id: deploy
@@ -1220,12 +1220,12 @@ jobs:
         env:
           DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
-          WRANGLER_DEPLOY_ARGS: ${{ format('{0}{1}', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment)), inputs.worker == 'services/cloud-agent-next' && ' dist/worker/index.js --no-bundle --upload-source-maps' || '') }}
+          DEPLOY_WORKER: ${{ inputs.worker }}
         run: |
           node scripts/deploy-bundle.mjs decide \
-            --worker "${{ inputs.worker }}" \
+            --worker "$DEPLOY_WORKER" \
             --environment "$DEPLOY_ENVIRONMENT" \
-            --args "$WRANGLER_DEPLOY_ARGS" \
+            --args "$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")" \
             --manual true
 
       # The deploy token holds no Secrets Store permission: each Secrets Store binding deploys as
@@ -1466,12 +1466,12 @@ jobs:
         env:
           DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
-          WRANGLER_DEPLOY_ARGS: ${{ format('{0}{1}', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment)), matrix.worker == 'services/cloud-agent-next' && ' dist/worker/index.js --no-bundle --upload-source-maps' || '') }}
+          DEPLOY_WORKER: ${{ matrix.worker }}
         run: |
           node scripts/deploy-bundle.mjs decide \
-            --worker "${{ matrix.worker }}" \
+            --worker "$DEPLOY_WORKER" \
             --environment "$DEPLOY_ENVIRONMENT" \
-            --args "$WRANGLER_DEPLOY_ARGS"
+            --args "$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")"
 
       # The deploy token holds no Secrets Store permission: each Secrets Store binding deploys as
       # an inherited binding, after a check that the Worker's latest version carries it unchanged.
@@ -1656,12 +1656,12 @@ jobs:
         env:
           DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
-          WRANGLER_DEPLOY_ARGS: ${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }}
+          DEPLOY_WORKER: services/session-ingest
         run: |
           node scripts/deploy-bundle.mjs decide \
-            --worker "services/session-ingest" \
+            --worker "$DEPLOY_WORKER" \
             --environment "$DEPLOY_ENVIRONMENT" \
-            --args "$WRANGLER_DEPLOY_ARGS"
+            --args "$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")"
 
       # The deploy token holds no Secrets Store permission: each Secrets Store binding deploys as
       # an inherited binding, after a check that the Worker's latest version carries it unchanged.
@@ -1844,12 +1844,12 @@ jobs:
         env:
           DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
-          WRANGLER_DEPLOY_ARGS: ${{ format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) }}
+          DEPLOY_WORKER: services/cloud-agent-next
         run: |
           node scripts/deploy-bundle.mjs decide \
-            --worker "services/cloud-agent-next" \
+            --worker "$DEPLOY_WORKER" \
             --environment "$DEPLOY_ENVIRONMENT" \
-            --args "$WRANGLER_DEPLOY_ARGS"
+            --args "$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")"
 
       # The deploy token holds no Secrets Store permission: each Secrets Store binding deploys as
       # an inherited binding, after a check that the Worker's latest version carries it unchanged.
@@ -1988,12 +1988,12 @@ jobs:
         env:
           DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
-          WRANGLER_DEPLOY_ARGS: ${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }}
+          DEPLOY_WORKER: services/uts
         run: |
           node scripts/deploy-bundle.mjs decide \
-            --worker "services/uts" \
+            --worker "$DEPLOY_WORKER" \
             --environment "$DEPLOY_ENVIRONMENT" \
-            --args "$WRANGLER_DEPLOY_ARGS"
+            --args "$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")"
 
       # The deploy token holds no Secrets Store permission: each Secrets Store binding deploys as
       # an inherited binding, after a check that the Worker's latest version carries it unchanged.
@@ -2123,12 +2123,12 @@ jobs:
         env:
           DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
-          WRANGLER_DEPLOY_ARGS: ${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }}
+          DEPLOY_WORKER: services/uts-feed
         run: |
           node scripts/deploy-bundle.mjs decide \
-            --worker "services/uts-feed" \
+            --worker "$DEPLOY_WORKER" \
             --environment "$DEPLOY_ENVIRONMENT" \
-            --args "$WRANGLER_DEPLOY_ARGS"
+            --args "$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")"
 
       # The deploy token holds no Secrets Store permission: each Secrets Store binding deploys as
       # an inherited binding, after a check that the Worker's latest version carries it unchanged.

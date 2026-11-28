@@ -442,7 +442,7 @@
           "binding": "SESSION_INGEST",
           "service": "session-ingest",
           "entrypoint": "SessionIngestRPC",
-          "props": { "caller": "cloud-agent-next-dev" },
+          "props": { "caller": "cloud-agent-next" },
         },
         {
           "binding": "GIT_TOKEN_SERVICE",

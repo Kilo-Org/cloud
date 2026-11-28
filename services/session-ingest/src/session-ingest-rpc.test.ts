@@ -103,8 +103,13 @@ describe('publishCloudAgentSessionStatus', () => {
   const ctx = { waitUntil: vi.fn() } as unknown as ExecutionContext;
   const env = { HYPERDRIVE: { connectionString: 'postgres://unused' } };
 
-  it('forwards only the validated status projection, rename and live summary with an immutable runtime-owner fence', async () => {
-    const rpc = new SessionIngestRPC(ctx, env as never);
+  it.each([undefined, 'open', 'binding-only'])(
+    'forwards the validated status projection with the runtime-owner fence under %j',
+    async mode => {
+    const runtimeCtx =
+      mode === 'binding-only' ? { ...ctx, props: { caller: 'cloud-agent-next' } } : ctx;
+    const runtimeEnv = { ...env, SESSION_INGEST_RPC_CALLER_ACCEPT: mode };
+    const rpc = new SessionIngestRPC(runtimeCtx, runtimeEnv as never);
     const rename = { title: 'Renamed by the agent', transitionId: input.transitionId };
     const liveSummary = {
       step: { verb: 'editing', target: 'index.ts' },
@@ -114,7 +119,7 @@ describe('publishCloudAgentSessionStatus', () => {
     } as const;
     await rpc.publishCloudAgentSessionStatus({ ...input, rename, liveSummary });
     expect(applyMetadataChanges).toHaveBeenCalledWith(
-      env,
+      runtimeEnv,
       input.kiloUserId,
       input.sessionId,
       new Map([
@@ -122,11 +127,12 @@ describe('publishCloudAgentSessionStatus', () => {
         ['statusOccurredAt', input.occurredAt],
         ['statusTransitionId', input.transitionId],
       ]),
-      ctx,
+      runtimeCtx,
       input.cloudAgentSessionId,
       { rename, liveSummary }
     );
-  });
+    }
+  );
 
   it.each([
     { status: 'invented' },
@@ -149,6 +155,27 @@ describe('publishCloudAgentSessionStatus', () => {
       rpc.publishCloudAgentSessionStatus({ ...input, ...invalid } as never)
     ).rejects.toThrow();
   });
+});
+
+describe('SessionIngestRPC caller authorization', () => {
+  const methods = Object.getOwnPropertyNames(SessionIngestRPC.prototype).filter(
+    (name): name is Exclude<keyof SessionIngestRPC, 'fetch'> =>
+      name !== 'constructor' && name !== 'fetch'
+  );
+
+  it.each([undefined, {}, { caller: 'web' }, { caller: 'cloud-agent-next', extra: true }])(
+    'refuses %j on every RPC method before processing input',
+    async props => {
+      const rpc = new SessionIngestRPC(
+        { props } as ExecutionContext,
+        { SESSION_INGEST_RPC_CALLER_ACCEPT: 'binding-only' } as never
+      );
+      expect(methods).toHaveLength(22);
+      for (const method of methods) {
+        await expect(rpc[method]({} as never)).rejects.toThrow('Session Ingest RPC caller refused');
+      }
+    }
+  );
 });
 
 const sdkSessionInfoFixture = {

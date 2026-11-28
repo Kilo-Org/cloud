@@ -87,4 +87,50 @@ describe('Cloud Agent session scope internal authentication', () => {
 
     expect(response.status).toBe(204);
   });
+
+  it.each(['legacy-and-binding', 'binding-only'])('admits the binding and JWT in %s', async mode => {
+    const get = vi.fn();
+    const response = await app.request(
+      '/internal/cloud-agent/v1/session',
+      { method: 'POST', headers: { Authorization: 'Bearer valid-user-token' } },
+      { SESSION_INGEST_CALLER_ACCEPT: mode, INTERNAL_API_SECRET_PROD: { get } } as never,
+      { props: { caller: 'cloud-agent-next' } } as never
+    );
+    expect(response.status).toBe(204);
+    expect(get).not.toHaveBeenCalled();
+  });
+
+  it('still refuses the right binding without a user JWT', async () => {
+    const response = await app.request(
+      '/internal/cloud-agent/v1/session',
+      { method: 'POST' },
+      { SESSION_INGEST_CALLER_ACCEPT: 'binding-only' } as never,
+      { props: { caller: 'cloud-agent-next' } } as never
+    );
+    expect(response.status).toBe(401);
+  });
+
+  it.each([undefined, {}, { caller: 'web' }, { caller: 'cloud-agent-next', extra: true }])(
+    'refuses export credentials %+ in binding-only mode',
+    async props => {
+      const response = await app.request(
+        '/internal/session/ses_12345678901234567890123456/export',
+        { headers: { 'X-Internal-Secret': 'valid-internal-secret' } },
+        { SESSION_INGEST_CALLER_ACCEPT: 'binding-only' } as never,
+        { props } as never
+      );
+      expect(response.status).toBe(401);
+    }
+  );
+
+  it('checks the export user header after admitting the binding', async () => {
+    const response = await app.request(
+      '/internal/session/ses_12345678901234567890123456/export',
+      {},
+      { SESSION_INGEST_CALLER_ACCEPT: 'binding-only' } as never,
+      { props: { caller: 'cloud-agent-next' } } as never
+    );
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({ error: 'Missing X-Kilo-User-Id' });
+  });
 });

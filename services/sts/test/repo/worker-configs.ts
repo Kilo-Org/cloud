@@ -753,12 +753,17 @@ function serviceBindingCallerProblems(worker: WorkerConfig, blocks: readonly Blo
     if (edge.caller !== caller) continue;
     for (const env of edge.envs) {
       const block = blocks.find(candidate => !candidate.preview && candidate.env === env);
-      const matching = block?.bindings.services?.find(binding => binding.binding === edge.binding);
+      const matching = block?.bindings.services?.filter(
+        binding => binding.service === edge.service || binding.binding === edge.binding
+      );
+      const binding = matching?.[0];
       if (
-        matching?.service !== edge.service ||
-        matching?.entrypoint !== edge.entrypoint ||
-        matching?.environment !== undefined ||
-        matching?.props?.caller !== caller
+        matching?.length !== 1 ||
+        binding?.binding !== edge.binding ||
+        binding.service !== edge.service ||
+        binding.entrypoint !== edge.entrypoint ||
+        binding.environment !== undefined ||
+        binding.props?.caller !== caller
       ) {
         const where = block?.where ?? `${worker.path} (env.${env})`;
         problems.push(`${where}: ${edge.binding} must bind ${edge.service} as ${caller}`);
@@ -766,11 +771,7 @@ function serviceBindingCallerProblems(worker: WorkerConfig, blocks: readonly Blo
     }
     for (const block of blocks) {
       if (!block.preview && edge.envs.includes(block.env)) continue;
-      if (
-        block.bindings.services?.some(
-          binding => binding.binding === edge.binding && binding.service === edge.service
-        )
-      ) {
+      if (block.bindings.services?.some(binding => binding.service === edge.service)) {
         problems.push(`${block.where}: ${edge.binding} is not required or permitted in this block`);
       }
     }

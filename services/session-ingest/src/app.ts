@@ -112,8 +112,23 @@ app.route('/api', api);
 
 // Scoped session routes are internet-reachable. The caller credential authenticates the
 // proxy; the JWT identifies the owning user.
+app.use(
+  '/internal/cloud-agent/v1/*',
+  createMiddleware<AppEnv>((c, next) =>
+    bindingCallerAcceptance(c.env.SESSION_INGEST_CALLER_ACCEPT) === 'legacy-only'
+      ? next()
+      : requireCloudAgentCaller(c, next)
+  )
+);
 app.use('/internal/cloud-agent/v1/*', kiloJwtAuthMiddleware);
-app.use('/internal/cloud-agent/v1/*', requireCloudAgentCaller);
+app.use(
+  '/internal/cloud-agent/v1/*',
+  createMiddleware<AppEnv>((c, next) =>
+    bindingCallerAcceptance(c.env.SESSION_INGEST_CALLER_ACCEPT) === 'legacy-only'
+      ? requireValidInternalSecret(c, next)
+      : next()
+  )
+);
 app.route('/internal/cloud-agent/v1', cloudAgentSessionScopeApi);
 
 // Public session endpoint: resolve the purpose-bound share token, then return

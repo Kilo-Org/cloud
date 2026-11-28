@@ -572,7 +572,7 @@ export type SessionCreationPolicyOptions = {
 
 type SessionCreationContext = Pick<
   TRPCContext,
-  'env' | 'userId' | 'authToken' | 'cloudAgentAuthority' | 'executionCtx'
+  'env' | 'userId' | 'authToken' | 'cloudAgentAuthority' | 'executionCtx' | 'internalCaller'
 > &
   Partial<Pick<TRPCContext, 'request'>>;
 type EndpointValidator = (request: SessionCreateRequest) => void | Promise<void>;
@@ -695,7 +695,8 @@ export async function preflightSessionCreation(
       ...request.options,
       createdOnPlatform: parentCreatedOnPlatform,
     };
-    const admission = await internalCallerAdmission(ctx.env, ctx.request, ctx.executionCtx);
+    const admission =
+      ctx.internalCaller ?? (await internalCallerAdmission(ctx.env, ctx.request, ctx.executionCtx));
     const skipBalance =
       ctx.request?.headers.get('x-skip-balance-check') === 'true' &&
       (admission.kind === 'legacy' || admission.kind === 'binding');

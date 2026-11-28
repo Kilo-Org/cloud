@@ -384,6 +384,17 @@ describe('Worker-to-Worker caller props', () => {
     );
   });
 
+  it('rejects aliases that duplicate a receiver, replace its binding, or appear in dev', () => {
+    const alias = { ...webhook, binding: 'WEBHOOK_ALIAS' };
+    const expected =
+      'services/cloud-agent-next/wrangler.jsonc (top level): WEBHOOK_AGENT_INGEST must bind cloudflare-webhook-agent-ingest as cloud-agent-next';
+    expect(problemsOf(agent([alias, security, session]))).toContain(expected);
+    expect(problemsOf(agent([webhook, security, session, alias]))).toContain(expected);
+    expect(problemsOf(agent(undefined, [session, alias]))).toContain(
+      'services/cloud-agent-next/wrangler.jsonc (env.dev): WEBHOOK_AGENT_INGEST is not required or permitted in this block'
+    );
+  });
+
   it('refuses a non-allowlisted honest caller, but leaves legacy bindings without props alone', () => {
     expect(
       problemsOf(consumer({ services: [{ ...codeReview, props: { caller: 'consumer' } }] }))

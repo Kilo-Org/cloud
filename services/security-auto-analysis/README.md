@@ -214,8 +214,9 @@ Do not clear the block until credits are restored. After top-up, clear the block
 refuse HTTP callback authentication on the legacy routes. The dedicated binding route requires
 exactly `props: { caller: 'cloud-agent-next' }`, the current random attempt proof in the typed
 request body, and a running attempt. Its URL is routing only and carries no authorization.
-The consumer rechecks running state and the proof before applying a binding callback. A callback
-refused by the binding is never retried via the public URL or with an HMAC.
+The consumer rechecks attempt state. Remediation settlement also conditions the final write on the
+running attempt, its proof hash and its session. A callback refused by the binding is never retried
+via the public URL or with an HMAC.
 
 Keep the switches unset until the compatible restart reader is serving as the rollback floor,
 the random restart writer is serving, and older deterministic or potentially logged proofs have

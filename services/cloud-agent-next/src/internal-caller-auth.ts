@@ -19,7 +19,7 @@ const InternalBindingCallerSchema = serviceBindingCallerSchema([
   'security-auto-analysis',
 ]);
 
-type Admission =
+export type InternalCallerAdmission =
   | { kind: 'misconfigured' | 'unauthorized' }
   | { kind: 'legacy' | 'binding'; caller: string };
 
@@ -27,7 +27,7 @@ export async function internalCallerAdmission(
   env: Env,
   request: Request | undefined,
   ctx?: SecretsExecutionContext
-): Promise<Admission> {
+): Promise<InternalCallerAdmission> {
   const mode = bindingCallerAcceptance(env.INTERNAL_API_CALLER_ACCEPT);
   if (mode === null) return { kind: 'misconfigured' };
   if (mode !== 'legacy-only') {
@@ -46,7 +46,10 @@ export async function internalCallerAdmission(
   return { kind: 'legacy', caller: callerLabel(request?.headers.get(INTERNAL_CALLER_HEADER)) };
 }
 
-export function observeInternalCallerAdmission(route: string, admission: Admission): void {
+export function observeInternalCallerAdmission(
+  route: string,
+  admission: InternalCallerAdmission
+): void {
   if (admission.kind === 'legacy') {
     observeInternalAuth('cloud-agent-next', route, 'legacy_shared_secret', admission.caller);
   } else if (admission.kind === 'binding') {

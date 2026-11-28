@@ -27,7 +27,7 @@ import {
 import { runCloudAgentOutcomeCollection } from './telemetry/outcome-aggregate.js';
 import { runCloudAgentOpenStockCollection } from './telemetry/open-stock.js';
 import { authMiddleware } from './middleware/auth.js';
-import { balanceMiddleware } from './middleware/balance.js';
+import { balanceMiddleware, internalCallerMiddleware } from './middleware/balance.js';
 import { requestMethodAllowsBody } from './shared/http-proxy.js';
 import { projectSessionAccessHttpError, requireCurrentSessionAccess } from './session-access.js';
 import { and, eq, isNotNull } from 'drizzle-orm';
@@ -1038,6 +1038,7 @@ app.post('/internal/widgets/approval-key', async (c: Context<HonoContext>) => {
   return c.json({ approvalKey: approval.approvalKey, command: approval.command });
 });
 
+app.use('/trpc/*', internalCallerMiddleware);
 app.use('/trpc/*', authMiddleware);
 app.use('/trpc/*', balanceMiddleware);
 
@@ -1049,6 +1050,7 @@ app.use(
     createContext: (_opts: unknown, c: Context<HonoContext>) => ({
       env: c.env,
       executionCtx: requestContext(c),
+      internalCaller: c.get('internalCaller'),
       userId: c.get('userId'),
       authToken: c.get('authToken'),
       cloudAgentAuthority: c.get('cloudAgentAuthority'),

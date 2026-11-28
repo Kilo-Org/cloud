@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import jwt from 'jsonwebtoken';
 import { TRPCError } from '@trpc/server';
 import type { Env } from './types.js';
+import { authMiddleware } from './middleware/auth.js';
+import type * as BalanceMiddlewareModule from './middleware/balance.js';
 import {
   mintControlLogUploadGrant,
   mintSandboxTransferGrant,
@@ -109,7 +111,8 @@ vi.mock('./middleware/auth.js', () => ({
   authMiddleware: vi.fn(),
 }));
 
-vi.mock('./middleware/balance.js', () => ({
+vi.mock('./middleware/balance.js', async importOriginal => ({
+  ...(await importOriginal<typeof BalanceMiddlewareModule>()),
   balanceMiddleware: vi.fn(),
 }));
 
@@ -2573,6 +2576,37 @@ describe('server /internal/streams/close', () => {
     expect(response.status).toBe(204);
     expect(env.SANDBOX_SESSION.idFromName).not.toHaveBeenCalled();
     expect(closeOrgStreams).not.toHaveBeenCalled();
+  });
+});
+
+describe('early tRPC internal caller admission', () => {
+  it.each([
+    { path: 'prepareSession', bypass: false, status: 401 },
+    { path: 'updat%65Session', bypass: false, status: 401 },
+    { path: 'cleanupSession', bypass: false, status: 401 },
+    { path: 'start', bypass: true, status: 400 },
+  ])('refuses $path before JWT or body work', async ({ path, bypass, status }) => {
+    vi.mocked(authMiddleware).mockClear();
+    const request = new Request(`https://worker.test/trpc/${path}`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${signKiloToken()}`,
+        'content-type': 'application/json',
+        ...(bypass ? { 'x-skip-balance-check': 'true' } : {}),
+      },
+      body: 'not JSON',
+    });
+    const clone = vi.spyOn(request, 'clone');
+    const response = await worker.fetch(
+      request,
+      { ...createEnv(), INTERNAL_API_CALLER_ACCEPT: 'binding-only' } as unknown as Env,
+      { props: { caller: 'web' } } as ExecutionContext
+    );
+
+    expect(response.status).toBe(status);
+    expect(authMiddleware).not.toHaveBeenCalled();
+    expect(clone).not.toHaveBeenCalled();
+    expect(request.bodyUsed).toBe(false);
   });
 });
 

@@ -719,13 +719,13 @@ export async function consumeOwnerBatch(
       });
 
       message.ack();
-    } catch (error) {
+    } catch {
       logger.error('Failed processing owner queue message', {
         queue: batch.queue,
         owner_type: owner.type,
         owner_id: owner.id,
         attempts: message.attempts,
-        error: error instanceof Error ? error.message : String(error),
+        error: 'owner_processing_failed',
       });
 
       message.retry();

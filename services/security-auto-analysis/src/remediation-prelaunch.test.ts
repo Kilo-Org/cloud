@@ -993,6 +993,58 @@ describe('remediation prelaunch claim recovery', () => {
     });
     expect(state.remediation()).toMatchObject({ status: 'running' });
   });
+
+  it.each([
+    { status: 'completed', settled: 'no_changes_needed', requeue: false },
+    { status: 'completed', settled: 'no_changes_needed', requeue: true },
+    { status: 'failed', settled: 'failed', requeue: false },
+    { status: 'failed', settled: 'failed', requeue: true },
+  ] as const)('fences $status settlement at the write (requeued=$requeue)', async variant => {
+    const proof = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const attempt = launchAttemptRow({
+      status: 'running',
+      cloud_agent_session_id: 'prepared-session',
+      callback_attempt_token_hash: hashToken(proof),
+    });
+    const state = createRecordingDb({
+      attempts: [attempt],
+      remediations: [{ id: REMEDIATION_ID, status: 'running' }],
+      ledgerRow: { id: 'ledger-1' },
+      beforeAttemptUpdate: rows => {
+        if (variant.requeue && rows[0]) rows[0].status = 'queued';
+      },
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(state.db as never);
+    vi.mocked(getSecurityFindingById).mockResolvedValue(eligibleFinding() as never);
+    const notify = vi.fn(async () => new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', notify);
+
+    await expect(
+      finalizeRemediationCallbackFromEnv({
+        env: processEnv(cloudAgentFetch()),
+        attemptId: ATTEMPT_ID,
+        attemptToken: proof,
+        requireRunning: true,
+        payload: {
+          sessionId: 'kilo-session',
+          cloudAgentSessionId: 'prepared-session',
+          executionId: 'execution-1',
+          status: variant.status,
+          lastAssistantMessageText:
+            'SECURITY_REMEDIATION_RESULT {"status":"no_changes_needed","summary":"No change required","validation":[]} END_SECURITY_REMEDIATION_RESULT',
+        },
+      })
+    ).resolves.toEqual({
+      status: variant.requeue ? 'stale-attempt' : `${variant.settled}-finalized`,
+    });
+
+    expect(state.attempt()?.status).toBe(variant.requeue ? 'queued' : variant.settled);
+    expect(state.attempt()?.callback_attempt_token_hash).toBe(hashToken(proof));
+    expect(state.remediation()?.status).toBe(variant.requeue ? 'running' : variant.settled);
+    expect(insertSecurityFindingAuditEvent).toHaveBeenCalledTimes(variant.requeue ? 0 : 1);
+    expect(settleOperation).toHaveBeenCalledTimes(variant.requeue ? 0 : 1);
+    expect(notify).toHaveBeenCalledTimes(variant.requeue ? 0 : 1);
+  });
 });
 
 describe('remediation launch claim contention', () => {

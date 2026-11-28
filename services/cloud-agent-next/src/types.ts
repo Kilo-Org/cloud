@@ -30,6 +30,7 @@ import type {
 import type { SecretBinding } from './auth.js';
 import type { MintBinding } from '@kilocode/service-token-client';
 import type { BundleBinding, SecretsExecutionContext } from '@kilocode/secrets-client';
+import type { InternalCallerAdmission } from './internal-caller-auth.js';
 import * as z from 'zod';
 import { Limits } from './schema.js';
 import { SESSION_ID_RE } from './shared/protocol.js';
@@ -696,6 +697,7 @@ export type TRPCContext = {
    * (see secrets.ts). Absent only where a test calls the router outside a Worker invocation.
    */
   executionCtx?: SecretsExecutionContext;
+  internalCaller?: InternalCallerAdmission;
   userId: string;
   request: Request;
   authToken: string;

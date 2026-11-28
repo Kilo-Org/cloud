@@ -98,7 +98,8 @@ export const cloudAgentAuthorityProcedure = t.procedure.use(
 // Internal caller credential + customer token middleware (for prepareSession/updateSession)
 export const internalApiProtectedProcedure = t.procedure.use(
   async ({ ctx, next, path, getRawInput }) => {
-    const admission = await internalCallerAdmission(ctx.env, ctx.request, ctx.executionCtx);
+    const admission =
+      ctx.internalCaller ?? (await internalCallerAdmission(ctx.env, ctx.request, ctx.executionCtx));
     if (admission.kind === 'misconfigured') {
       throw new TRPCError({
         code: 'INTERNAL_SERVER_ERROR',

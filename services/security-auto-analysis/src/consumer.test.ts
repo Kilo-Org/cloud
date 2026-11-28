@@ -10,6 +10,7 @@ import {
 } from './db/queries.js';
 import { InsufficientCreditsError, startSecurityAnalysis } from './launch.js';
 import { consumeOwnerBatch } from './consumer.js';
+import { logger } from './logger.js';
 
 vi.mock('@kilocode/db/client', () => ({
   getWorkerDb: vi.fn(),
@@ -177,6 +178,54 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
     expect(updateQueueFromPending).not.toHaveBeenCalled();
     expect(message.ack).toHaveBeenCalledTimes(1);
     expect(message.retry).not.toHaveBeenCalled();
+  });
+
+  it('retries a failed recovery write without logging the database diagnostic', async () => {
+    const diagnostic = new Error('database write failed; fixture parameter: scheduled-claim-token');
+    vi.mocked(startSecurityAnalysis).mockResolvedValue({
+      started: false,
+      error: 'prepareSession timed out',
+      failureNeedsLifecycleTransition: true,
+    });
+    vi.mocked(transitionAnalysisStartLifecycle).mockRejectedValue(diagnostic);
+    vi.mocked(updateQueueFromPending).mockRejectedValue(diagnostic);
+    const log = vi.spyOn(logger, 'error').mockImplementation(() => {});
+    const message = {
+      body: {
+        ownerType: 'user',
+        ownerId: userId,
+        dispatchId: 'dispatch-failed-recovery',
+        enqueuedAt: '2026-05-19T08:00:00.000Z',
+      },
+      attempts: 1,
+      ack: vi.fn(),
+      retry: vi.fn(),
+    };
+
+    try {
+      await consumeOwnerBatch(
+        { queue: 'security-auto-analysis-owner', messages: [message] } as never,
+        {
+          HYPERDRIVE: { connectionString: 'postgres://example' },
+          NEXTAUTH_SECRET: { get: async () => 'next-auth-secret' },
+          INTERNAL_API_SECRET: { get: async () => 'internal-api-secret' },
+          CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
+          GIT_TOKEN_SERVICE: {
+            getTokenForRepo: async () => ({ success: true, token: 'github-token' }),
+          },
+        } as unknown as CloudflareEnv
+      );
+      expect(updateQueueFromPending).toHaveBeenCalledOnce();
+      expect(message.ack).not.toHaveBeenCalled();
+      expect(message.retry).toHaveBeenCalledOnce();
+      expect(log).toHaveBeenCalledWith(
+        'Failed processing owner queue message',
+        expect.objectContaining({ error: 'owner_processing_failed' })
+      );
+      expect(JSON.stringify(log.mock.calls)).not.toContain('scheduled-claim-token');
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it('requeues a declared temporary precondition start failure', async () => {

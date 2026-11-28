@@ -1,5 +1,6 @@
 import { createMiddleware } from 'hono/factory';
 import type { Context, Next } from 'hono';
+import { bindingCallerAcceptance } from '@kilocode/worker-utils/service-binding-caller';
 import {
   internalCallerAdmission,
   observeInternalCallerAdmission,
@@ -27,6 +28,38 @@ import {
 } from '../cloud-agent-authority.js';
 
 const SKIP_BALANCE_CHECK_HEADER = 'x-skip-balance-check';
+const INTERNAL_API_PROCEDURES = new Set(['prepareSession', 'updateSession', 'cleanupSession']);
+
+export const internalCallerMiddleware = createMiddleware<HonoContext>(async (c, next) => {
+  if (bindingCallerAcceptance(c.env.INTERNAL_API_CALLER_ACCEPT) === 'legacy-only') {
+    return next();
+  }
+  const url = new URL(c.req.url);
+  const procedures = extractProcedureNames(url.pathname, url.searchParams.get('batch') === '1');
+  if (procedures === null) return buildTrpcErrorResponse(400, 'Invalid request path');
+
+  const internalProcedure = procedures.find(procedure => INTERNAL_API_PROCEDURES.has(procedure));
+  const bypassProcedure =
+    c.req.header(SKIP_BALANCE_CHECK_HEADER) === 'true'
+      ? procedures.find(procedure => BALANCE_REQUIRED_MUTATIONS.has(procedure))
+      : undefined;
+  if (internalProcedure === undefined && bypassProcedure === undefined) return next();
+
+  const admission = await internalCallerAdmission(c.env, c.req.raw, requestContext(c));
+  if (admission.kind === 'legacy' || admission.kind === 'binding') {
+    c.set('internalCaller', admission);
+    return next();
+  }
+  if (bypassProcedure !== undefined) {
+    logger
+      .withFields({ procedure: bypassProcedure })
+      .warn('Rejected client-supplied balance bypass header');
+    return buildTrpcErrorResponse(400, 'Balance bypass is not supported', bypassProcedure);
+  }
+  return admission.kind === 'misconfigured'
+    ? buildTrpcErrorResponse(500, 'Internal API secret not configured', internalProcedure)
+    : buildTrpcErrorResponse(401, 'Invalid or missing internal API key', internalProcedure);
+});
 
 const SESSION_SCOPED_MUTATIONS = new Set([
   'sendMessageV2',
@@ -99,7 +132,9 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
     const skipBalanceCheck = c.req.header(SKIP_BALANCE_CHECK_HEADER) === 'true';
 
     if (skipBalanceCheck) {
-      const admission = await internalCallerAdmission(c.env, c.req.raw, requestContext(c));
+      const admission =
+        c.get('internalCaller') ??
+        (await internalCallerAdmission(c.env, c.req.raw, requestContext(c)));
       if (admission.kind !== 'legacy' && admission.kind !== 'binding') {
         logger
           .withFields({ procedure: procedureLabel })

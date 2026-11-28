@@ -57,7 +57,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   isResourceTokenIssuanceEnabled: () => false,
 }));
 jest.mock('@/lib/web-config.server', () => ({
-  CALLBACK_TOKEN_SECRET: 'test-callback-token-secret',
+  readCallbackTokenSecret: async () => 'test-callback-token-secret',
 }));
 
 jest.mock('./triage-service', () => ({

@@ -6,14 +6,15 @@ import {
   createScheduledJobRun,
   emitScheduledJobEvent,
 } from '@kilocode/worker-utils/scheduled-job-observability';
-import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { isCronAuthorizationValid } from '@/lib/cron-auth';
 import { refreshMetadataCache } from '@/lib/providers/metadata-cache/refresh-metadata-cache';
 
 export const maxDuration = 240;
 
 export async function GET(request: NextRequest) {
-  if (!isCronAuthorizationValid(request.headers.get('authorization'), CRON_SECRET)) {
+  const cronSecret = await readServerSecret('CRON_SECRET');
+  if (!isCronAuthorizationValid(request.headers.get('authorization'), cronSecret)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 

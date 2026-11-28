@@ -7,6 +7,7 @@ import {
 import * as z from 'zod';
 
 import { getEnvVariable, requireEnv } from '@kilocode/web-shared/lib/dotenvx';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 
 export const APPLE_STORE_BUNDLE_ID = 'com.kilocode.kiloapp';
 
@@ -96,12 +97,14 @@ export function createAppleStoreSignedDataVerifier(): SignedDataVerifier {
   return verifier;
 }
 
-export function createAppleStoreServerApiClient(): AppStoreServerAPIClient {
-  const privateKey = requireEnv(
-    'APPLE_IAP_PRIVATE_KEY',
-    getEnvVariable('APPLE_IAP_PRIVATE_KEY')
-  ).replace(/\\n/g, '\n');
-  const keyId = requireEnv('APPLE_IAP_KEY_ID', getEnvVariable('APPLE_IAP_KEY_ID'));
+/** The App Store Server API client for this request; the key pair is read from one source. */
+export async function createAppleStoreServerApiClient(): Promise<AppStoreServerAPIClient> {
+  const [rawPrivateKey, rawKeyId] = await Promise.all([
+    readServerSecret('APPLE_IAP_PRIVATE_KEY'),
+    readServerSecret('APPLE_IAP_KEY_ID'),
+  ]);
+  const privateKey = requireEnv('APPLE_IAP_PRIVATE_KEY', rawPrivateKey).replace(/\\n/g, '\n');
+  const keyId = requireEnv('APPLE_IAP_KEY_ID', rawKeyId);
   const issuerId = requireEnv('APPLE_IAP_ISSUER_ID', getEnvVariable('APPLE_IAP_ISSUER_ID'));
   const environment = getAppleEnvironment();
   const key = JSON.stringify([privateKey, keyId, issuerId, environment]);

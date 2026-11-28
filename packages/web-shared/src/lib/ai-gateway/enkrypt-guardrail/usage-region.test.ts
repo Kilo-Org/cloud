@@ -8,10 +8,10 @@ jest.mock('next/server', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
-  INTERNAL_API_SECRET: 'test-internal-secret',
   USAGE_INGEST_URL: undefined,
-  USAGE_INGEST_PUBLISH_SECRET: undefined,
 }));
+// The publisher reads the secret from the environment per request; unset means not configured.
+delete process.env.USAGE_INGEST_PUBLISH_SECRET;
 jest.mock('@kilocode/web-shared/lib/constants', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/constants'),
   APP_URL: 'https://app.example.com',
@@ -69,6 +69,7 @@ const nativeFetch = globalThis.fetch;
 const mockFetch = jest.fn() as jest.MockedFunction<typeof fetch>;
 
 beforeEach(() => {
+  process.env.INTERNAL_API_SECRET = 'test-internal-secret';
   mockFetch.mockReset();
   globalThis.fetch = mockFetch;
 });

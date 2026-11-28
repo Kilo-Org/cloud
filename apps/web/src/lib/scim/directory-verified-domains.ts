@@ -1,5 +1,5 @@
-import { WORKOS_API_KEY } from '@kilocode/web-shared/lib/config.server';
-import { WorkOS, type Organization } from '@workos-inc/node';
+import type { Organization } from '@workos-inc/node';
+import { getWorkOS } from '@/lib/workos-client';
 import 'server-only';
 
 /**
@@ -27,8 +27,6 @@ import 'server-only';
  * domain from one pending verification. The Organizations API is the only
  * source that can.
  */
-
-const workos = new WorkOS(WORKOS_API_KEY);
 
 /**
  * Raised when WorkOS could not be asked: a 5xx, a timeout, a transport error,
@@ -61,6 +59,9 @@ export class VerifiedDomainOwnerMissingError extends Error {}
 export async function listDnsVerifiedDomains(workOSOrganizationId: string): Promise<string[]> {
   let organization: Organization;
   try {
+    // The key is read inside the try: a failed read says nothing about the
+    // address, so it is an outage like any other.
+    const workos = await getWorkOS();
     organization = await workos.organizations.getOrganization(workOSOrganizationId);
   } catch (error) {
     // A 404 is a completed answer, not an outage. The organization is gone, or
@@ -76,7 +77,7 @@ export async function listDnsVerifiedDomains(workOSOrganizationId: string): Prom
     }
 
     // Everything else is outage-shaped: a 5xx, a timeout, a transport error,
-    // or a rejected key. Whether this address is allowed is still unknown, so
+    // a rejected key or a failed key read. Whether this address is allowed is still unknown, so
     // the caller holds its cursor rather than refusing a bind that may be
     // valid.
     throw new VerifiedDomainLookupError(

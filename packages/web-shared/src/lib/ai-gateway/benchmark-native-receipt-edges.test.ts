@@ -18,7 +18,6 @@ import { eq } from 'drizzle-orm';
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<typeof ServerConfig>('@kilocode/web-shared/lib/config.server'),
   AUTO_ROUTING_BENCHMARK_WORKER_URL: 'http://127.0.0.1:9',
-  INTERNAL_API_SECRET: 'benchmark-receipts-edge-secret',
 }));
 
 import type * as UsageWriter from '@kilocode/web-shared/lib/ai-gateway/processUsage';
@@ -38,6 +37,7 @@ let readGatewayBalance: typeof Admission.readGatewayBalance;
 let canSpendPaidUsage: typeof AccountAccess.canSpendPaidUsage;
 
 beforeAll(async () => {
+  process.env.INTERNAL_API_SECRET = SECRET;
   jest.resetModules();
   const receipts = await import('./handlers/benchmark-usage-receipts');
   handleBenchmarkUsageReceipts = request =>

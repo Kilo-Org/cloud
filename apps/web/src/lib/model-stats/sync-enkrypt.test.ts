@@ -18,18 +18,27 @@ import {
 import type * as EnkryptIdentity from './enkrypt-identity';
 import { getEnkryptSyncHealth } from './enkrypt-status';
 import { syncEnkryptBenchmarks } from './sync-enkrypt';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
 let mockApiKey: string | undefined = 'test-key';
 let mockEnabled = true;
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  get ENKRYPT_API_KEY() {
-    return mockApiKey;
-  },
   get ENKRYPT_SYNC_ENABLED() {
     return mockEnabled;
   },
 }));
+
+// Every other name keeps its environment value, as the default `env` source does.
+beforeEach(() => {
+  installServerSecretRead(async name =>
+    name === 'ENKRYPT_API_KEY' ? (mockApiKey ?? '') : (process.env[name] ?? '')
+  );
+});
+
+afterEach(() => {
+  globalThis.__kilocodeServerSecretRead = undefined;
+});
 
 jest.mock('node:timers/promises', () => ({ setTimeout: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/model-stats/model-stats-cache', () => ({

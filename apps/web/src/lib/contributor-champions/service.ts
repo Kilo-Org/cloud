@@ -2,10 +2,8 @@ import 'server-only';
 
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { fetchWithBackoff } from '@kilocode/web-shared/lib/fetchWithBackoff';
-import {
-  CONTRIBUTOR_CHAMPION_TEAM_EMAILS,
-  GITHUB_ADMIN_STATS_TOKEN,
-} from '@kilocode/web-shared/lib/config.server';
+import { CONTRIBUTOR_CHAMPION_TEAM_EMAILS } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import teamLoginsJson from '@/data/contributor-champion-kilo-team.json';
 import {
   contributor_champion_contributors,
@@ -324,17 +322,18 @@ function parseContributorTier(value: string | null): ContributorTier | null {
   return result.success ? result.data : null;
 }
 
-function getGithubTokenOrThrow(): string {
-  if (!GITHUB_ADMIN_STATS_TOKEN) {
+async function getGithubTokenOrThrow(): Promise<string> {
+  const token = await readServerSecret('GITHUB_ADMIN_STATS_TOKEN');
+  if (!token) {
     throw new Error(
       'Missing env var GITHUB_ADMIN_STATS_TOKEN; required for contributor champions sync.'
     );
   }
-  return GITHUB_ADMIN_STATS_TOKEN;
+  return token;
 }
 
 async function githubRequest(url: string): Promise<Response> {
-  const token = getGithubTokenOrThrow();
+  const token = await getGithubTokenOrThrow();
   return fetchWithBackoff(
     url,
     {

@@ -1,9 +1,6 @@
 import { z } from 'zod';
-import {
-  O11Y_ALERTING_SENDER_AUTH,
-  O11Y_KILO_GATEWAY_CLIENT_SECRET,
-  O11Y_SERVICE_URL,
-} from '@kilocode/web-shared/lib/config.server';
+import { O11Y_ALERTING_SENDER_AUTH, O11Y_SERVICE_URL } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
   O11Y_STS_ORIGINS,
   o11yStsEnvironmentOf,
@@ -25,7 +22,8 @@ export class O11yRequestError extends Error {
 
 /**
  * `O11Y_ALERTING_SENDER_AUTH`, the credential switch of this client, set on `kilocode-app`:
- * - unset, empty or `legacy`: `O11Y_KILO_GATEWAY_CLIENT_SECRET` in `X-O11Y-ADMIN-TOKEN`, as before;
+ * - unset, empty or `legacy`: `O11Y_KILO_GATEWAY_CLIENT_SECRET`, read per request, in
+ *   `X-O11Y-ADMIN-TOKEN`, as before;
  * - `sts`, Vercel production only: only an STS service token in `Authorization: Bearer`, scoped to
  *   the method (`o11y-alerting-sts.ts`), only to o11y's production origin; never the secret. A
  *   process outside Vercel (local development) uses development STS and o11y's local origin.
@@ -41,19 +39,18 @@ const O11yAlertingSenderAuthSchema = z.preprocess(
 type O11yAlertingRefusal = 'invalid_auth' | 'sts_production_only' | 'origin_mismatch';
 
 export type O11yAlertingSender =
-  | { kind: 'legacy'; secret: string }
+  | { kind: 'legacy' }
   | { kind: 'sts'; environment: O11yStsEnvironment }
   | { kind: 'refused'; reason: O11yAlertingRefusal };
 
 export function resolveO11yAlertingSender(config: {
   auth: string | undefined;
   serviceUrl: string;
-  secret: string | undefined;
   runtime: VercelRuntime;
 }): O11yAlertingSender {
   const auth = O11yAlertingSenderAuthSchema.safeParse(config.auth);
   if (!auth.success) return { kind: 'refused', reason: 'invalid_auth' };
-  if (auth.data === 'legacy') return { kind: 'legacy', secret: config.secret || '' };
+  if (auth.data === 'legacy') return { kind: 'legacy' };
   const environment = o11yStsEnvironmentOf(config.runtime);
   if (environment === null) return { kind: 'refused', reason: 'sts_production_only' };
   const origin = URL.canParse(config.serviceUrl) ? new URL(config.serviceUrl).origin : null;
@@ -72,7 +69,6 @@ const REFUSAL_MESSAGES: Readonly<Record<O11yAlertingRefusal, string>> = {
 const sender = resolveO11yAlertingSender({
   auth: O11Y_ALERTING_SENDER_AUTH,
   serviceUrl: O11Y_SERVICE_URL,
-  secret: O11Y_KILO_GATEWAY_CLIENT_SECRET,
   runtime: process.env,
 });
 
@@ -80,7 +76,9 @@ const sender = resolveO11yAlertingSender({
 async function credentialHeaders(method: O11yAlertingMethod): Promise<Record<string, string>> {
   switch (sender.kind) {
     case 'legacy':
-      return { 'X-O11Y-ADMIN-TOKEN': sender.secret };
+      return {
+        'X-O11Y-ADMIN-TOKEN': await readServerSecret('O11Y_KILO_GATEWAY_CLIENT_SECRET'),
+      };
     case 'refused':
       console.error('o11y alerting: invalid sender configuration; request refused', {
         reason: sender.reason,

@@ -26,9 +26,10 @@ jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
 }));
 
+process.env.INTERNAL_API_SECRET = 'internal-secret';
+
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   SESSION_INGEST_WORKER_URL: 'https://ingest.test.example.com',
-  INTERNAL_API_SECRET: 'internal-secret',
 }));
 
 jest.mock('@/lib/auth/kilo-token-signing', () => ({

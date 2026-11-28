@@ -1,6 +1,4 @@
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  DISCORD_BOT_TOKEN: 'bot-token',
-}));
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
 jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
@@ -11,6 +9,17 @@ import {
   getDiscordConversationContext,
   type DiscordConversationContext,
 } from './discord-channel-context';
+
+beforeEach(() => {
+  installServerSecretRead(async name => {
+    if (name !== 'DISCORD_BOT_TOKEN') throw new Error(`unexpected secret read: ${name}`);
+    return 'bot-token';
+  });
+});
+
+afterEach(() => {
+  globalThis.__kilocodeServerSecretRead = undefined;
+});
 
 describe('getDiscordConversationContext', () => {
   beforeEach(() => {

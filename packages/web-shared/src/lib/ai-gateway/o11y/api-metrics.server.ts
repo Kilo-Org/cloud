@@ -1,9 +1,9 @@
 import { after } from 'next/server';
 import {
   O11Y_API_METRICS_SENDER_AUTH,
-  O11Y_KILO_GATEWAY_CLIENT_SECRET,
   O11Y_SERVICE_URL,
 } from '@kilocode/web-shared/lib/config.server';
+import { readOptionalServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import type { MicrodollarUsageStats } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import { parseInternalServiceUrl } from '@kilocode/web-shared/lib/internal-service-url';
@@ -148,7 +148,6 @@ const apiMetricsSender = (() => {
   return resolveApiMetricsSender({
     auth: O11Y_API_METRICS_SENDER_AUTH,
     url: baseUrl ? new URL('/ingest/api-metrics', baseUrl) : null,
-    secret: O11Y_KILO_GATEWAY_CLIENT_SECRET,
     runtime: process.env,
   });
 })();
@@ -245,11 +244,15 @@ async function stsAuthorization(
 async function sendApiMetrics(params: ApiMetricsParams): Promise<void> {
   const sender = apiMetricsSender;
   if (sender.kind !== 'legacy' && sender.kind !== 'sts') return;
-  const credential =
-    sender.kind === 'legacy'
-      ? { 'X-O11Y-ADMIN-TOKEN': sender.secret }
-      : await stsAuthorization(sender.environment);
-  if (credential === null) return;
+  let credential;
+  if (sender.kind === 'legacy') {
+    const secret = await readOptionalServerSecret('O11Y_KILO_GATEWAY_CLIENT_SECRET').catch(() => '');
+    if (!secret) return;
+    credential = { 'X-O11Y-ADMIN-TOKEN': secret };
+  } else {
+    credential = await stsAuthorization(sender.environment);
+    if (credential === null) return;
+  }
 
   await fetch(sender.url, {
     method: 'POST',
@@ -274,10 +277,6 @@ export function emitApiMetrics(params: ApiMetricsParams) {
   after(async () => {
     await sendApiMetrics(params);
   });
-}
-
-export function emitGatewayApiMetrics(params: ApiMetricsParams) {
-  emitApiMetrics(params);
 }
 
 export function emitApiMetricsForResponse(

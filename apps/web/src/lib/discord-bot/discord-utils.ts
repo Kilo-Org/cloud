@@ -1,5 +1,5 @@
 import 'server-only';
-import { DISCORD_BOT_TOKEN } from '@kilocode/web-shared/lib/config.server';
+import { readOptionalServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { buildDiscordApiUrl, isDiscordSnowflake, parseDiscordSnowflake } from './discord-id';
 
 /**
@@ -20,8 +20,6 @@ export async function replaceDiscordUserMentionsWithNames(
   text: string,
   guildId: string
 ): Promise<string> {
-  if (!DISCORD_BOT_TOKEN) return text;
-
   let validatedGuildId: string;
   try {
     validatedGuildId = parseDiscordSnowflake(guildId, 'guild ID');
@@ -32,6 +30,10 @@ export async function replaceDiscordUserMentionsWithNames(
   const mentionRegex = /<@!?(\d+)>/g;
   const mentions = [...text.matchAll(mentionRegex)];
   if (mentions.length === 0) return text;
+
+  // Read only when a mention needs resolving; unset leaves the text unchanged.
+  const botToken = await readOptionalServerSecret('DISCORD_BOT_TOKEN');
+  if (!botToken) return text;
 
   // Deduplicate user IDs
   const uniqueUserIds = [...new Set(mentions.map(m => m[1]).filter(isDiscordSnowflake))];
@@ -44,7 +46,7 @@ export async function replaceDiscordUserMentionsWithNames(
         const response = await fetch(
           buildDiscordApiUrl(['guilds', validatedGuildId, 'members', userId]),
           {
-            headers: { Authorization: `Bot ${DISCORD_BOT_TOKEN}` },
+            headers: { Authorization: `Bot ${botToken}` },
           }
         );
         if (response.ok) {

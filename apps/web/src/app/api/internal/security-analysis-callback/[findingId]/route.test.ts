@@ -8,7 +8,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   SECURITY_AUTO_ANALYSIS_WORKER_URL: 'https://security-auto-analysis.test',
 }));
 jest.mock('@/lib/web-config.server', () => ({
-  CALLBACK_TOKEN_SECRET: 'test-callback-token-secret',
+  readCallbackTokenSecret: async () => 'test-callback-token-secret',
 }));
 
 let POST: typeof routeModule.POST;

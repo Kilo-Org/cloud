@@ -12,11 +12,11 @@ import {
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   AUTO_ROUTING_BENCHMARK_WORKER_URL: 'https://benchmark-worker.example.com',
-  INTERNAL_API_SECRET: 'test-internal-secret',
 }));
 
 const mockFetch = jest.fn();
 global.fetch = mockFetch;
+process.env.INTERNAL_API_SECRET = 'test-internal-secret';
 
 const configResponse = {
   config: {
@@ -375,7 +375,6 @@ describe('auto routing benchmark admin client', () => {
     jest.resetModules();
     jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
       AUTO_ROUTING_BENCHMARK_WORKER_URL: 'https://benchmark-worker.example.com/',
-      INTERNAL_API_SECRET: 'test-internal-secret',
     }));
     const clientWithTrailingSlash = await import('./auto-routing-benchmark-admin-client');
     jest.dontMock('@kilocode/web-shared/lib/config.server');
@@ -398,7 +397,6 @@ describe('auto routing benchmark admin client', () => {
     jest.resetModules();
     jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
       AUTO_ROUTING_BENCHMARK_WORKER_URL: 'http://benchmark-worker.example.com',
-      INTERNAL_API_SECRET: 'test-internal-secret',
     }));
     // The worker URL is read when the module loads, so the check needs a second module instance.
     const clientWithRejectedEndpoint = await import('./auto-routing-benchmark-admin-client');
@@ -424,7 +422,6 @@ describe('auto routing benchmark admin client', () => {
     // config.server resolves '' outside production when the URL is unset or production.
     jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
       AUTO_ROUTING_BENCHMARK_WORKER_URL: '',
-      INTERNAL_API_SECRET: 'test-internal-secret',
     }));
     // The worker URL is read when the module loads, so this needs a second module instance.
     const unconfigured = await import('./auto-routing-benchmark-admin-client');

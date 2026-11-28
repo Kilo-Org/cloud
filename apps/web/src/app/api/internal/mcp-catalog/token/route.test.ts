@@ -5,9 +5,7 @@ import {
   DEFAULT_BENCHMARK_USER_ID,
 } from '@kilocode/auto-routing-contracts';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  MCP_CATALOG_TOKEN_SECRET: 'catalog-secret',
-}));
+process.env.MCP_CATALOG_TOKEN_SECRET = 'catalog-secret';
 
 const mockRows: unknown[] = [];
 const mockMembershipRows: unknown[] = [];

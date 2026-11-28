@@ -149,7 +149,7 @@ function getLinearRequesterInfo(message: Message, displayName: string): Requeste
   return { displayName, messageLink, platform: PLATFORM.LINEAR };
 }
 
-export function createLinearBotPlatform(linearAdapter: LinearAdapter): BotPlatform {
+export function createLinearBotPlatform(getAdapter: () => Promise<LinearAdapter>): BotPlatform {
   return {
     platform: PLATFORM.LINEAR,
     // TODO: point at a dedicated Linear docs page once it's published.
@@ -207,7 +207,7 @@ export function createLinearBotPlatform(linearAdapter: LinearAdapter): BotPlatfo
           `No Linear organization id for platform integration ${platformIntegration.id}`
         );
       }
-      return await linearAdapter.withInstallation(organizationId, fn);
+      return await (await getAdapter()).withInstallation(organizationId, fn);
     },
 
     async getConversationContext({ thread, triggerMessage, platformIntegration }) {
@@ -215,7 +215,7 @@ export function createLinearBotPlatform(linearAdapter: LinearAdapter): BotPlatfo
         thread,
         triggerMessage,
         platformIntegration,
-        linearAdapter
+        await getAdapter()
       );
     },
 

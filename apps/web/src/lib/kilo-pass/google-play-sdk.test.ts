@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import type * as GooglePlaySdk from './google-play-sdk';
 
 const mockGoogleAuth = jest.fn().mockImplementation((...args: unknown[]) => ({
@@ -46,20 +47,37 @@ describe('google-play-sdk', () => {
     jest.clearAllMocks();
   });
 
-  it('reuses the Android Publisher client for unchanged JSON', () => {
+  it('reuses the Android Publisher client for unchanged JSON', async () => {
     const { createGooglePlayAndroidPublisherClient } = loadGooglePlaySdk();
 
-    const first = createGooglePlayAndroidPublisherClient();
-    const second = createGooglePlayAndroidPublisherClient();
+    const first = await createGooglePlayAndroidPublisherClient();
+    const second = await createGooglePlayAndroidPublisherClient();
 
     expect(second).toBe(first);
     expect(mockAndroidPublisher).toHaveBeenCalledTimes(1);
   });
 
-  it('constructs GoogleAuth with the androidpublisher scope', () => {
+  it('reads the service account per request and fails closed when the read rejects', async () => {
+    const read = jest.fn(async (_name: string, _optional: boolean) => {
+      throw new Error('STS unavailable');
+    });
+    installServerSecretRead(read);
+    try {
+      const { getGooglePlayOrder } = loadGooglePlaySdk();
+      expect(read).not.toHaveBeenCalled();
+
+      await expect(getGooglePlayOrder('paid-order')).rejects.toThrow('STS unavailable');
+      expect(read).toHaveBeenCalledWith('GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON', false);
+      expect(mockOrdersGet).not.toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = undefined;
+    }
+  });
+
+  it('constructs GoogleAuth with the androidpublisher scope', async () => {
     const { createGooglePlayAndroidPublisherClient } = loadGooglePlaySdk();
 
-    createGooglePlayAndroidPublisherClient();
+    await createGooglePlayAndroidPublisherClient();
 
     expect(mockGoogleAuth).toHaveBeenCalledWith({
       credentials: expect.objectContaining({
@@ -128,39 +146,39 @@ describe('google-play-sdk', () => {
     ).rejects.toThrow('provider unavailable');
   });
 
-  it('throws when the service account JSON is not set', () => {
+  it('throws when the service account JSON is not set', async () => {
     delete process.env.GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON;
 
     const { createGooglePlayAndroidPublisherClient } = loadGooglePlaySdk();
 
-    expect(() => createGooglePlayAndroidPublisherClient()).toThrow(
+    await expect(createGooglePlayAndroidPublisherClient()).rejects.toThrow(
       'Missing required environment variable GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON'
     );
   });
 
-  it('throws when the service account JSON is invalid', () => {
+  it('throws when the service account JSON is invalid', async () => {
     process.env.GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON = JSON.stringify({
       client_email: 'publisher@example.com',
     });
 
     const { createGooglePlayAndroidPublisherClient } = loadGooglePlaySdk();
 
-    expect(() => createGooglePlayAndroidPublisherClient()).toThrow(
+    await expect(createGooglePlayAndroidPublisherClient()).rejects.toThrow(
       'GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON is invalid'
     );
   });
 
-  it('throws when the service account JSON is not an object', () => {
+  it('throws when the service account JSON is not an object', async () => {
     process.env.GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON = '[]';
 
     const { createGooglePlayAndroidPublisherClient } = loadGooglePlaySdk();
 
-    expect(() => createGooglePlayAndroidPublisherClient()).toThrow(
+    await expect(createGooglePlayAndroidPublisherClient()).rejects.toThrow(
       'GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON is invalid'
     );
   });
 
-  it('throws when a service account field is not a non-empty string', () => {
+  it('throws when a service account field is not a non-empty string', async () => {
     process.env.GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON = JSON.stringify({
       client_email: 'publisher@example.com',
       private_key: 12345,
@@ -168,12 +186,12 @@ describe('google-play-sdk', () => {
 
     const { createGooglePlayAndroidPublisherClient } = loadGooglePlaySdk();
 
-    expect(() => createGooglePlayAndroidPublisherClient()).toThrow(
+    await expect(createGooglePlayAndroidPublisherClient()).rejects.toThrow(
       'GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON is invalid'
     );
   });
 
-  it('passes unknown service account fields through to the auth client', () => {
+  it('passes unknown service account fields through to the auth client', async () => {
     process.env.GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON = JSON.stringify({
       client_email: 'publisher@example.com',
       private_key: 'private-key',
@@ -182,7 +200,7 @@ describe('google-play-sdk', () => {
 
     const { createGooglePlayAndroidPublisherClient } = loadGooglePlaySdk();
 
-    createGooglePlayAndroidPublisherClient();
+    await createGooglePlayAndroidPublisherClient();
 
     expect(mockGoogleAuth).toHaveBeenCalledWith({
       credentials: expect.objectContaining({
@@ -194,12 +212,12 @@ describe('google-play-sdk', () => {
     });
   });
 
-  it('throws when the service account value is not JSON', () => {
+  it('throws when the service account value is not JSON', async () => {
     process.env.GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON = 'not-json';
 
     const { createGooglePlayAndroidPublisherClient } = loadGooglePlaySdk();
 
-    expect(() => createGooglePlayAndroidPublisherClient()).toThrow(
+    await expect(createGooglePlayAndroidPublisherClient()).rejects.toThrow(
       'GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON is invalid'
     );
   });

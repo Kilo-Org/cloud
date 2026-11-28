@@ -4,7 +4,6 @@ const mockedWarnExceptInTest = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   AUTO_ROUTING_WORKER_URL: '',
-  INTERNAL_API_SECRET: '',
 }));
 
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
@@ -25,6 +24,7 @@ import {
 
 const originalFetch = globalThis.fetch;
 const mockedFetch = jest.fn() as jest.MockedFunction<typeof globalThis.fetch>;
+delete process.env.INTERNAL_API_SECRET;
 
 function makeParams(): EfficientDecisionParams {
   return {

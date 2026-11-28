@@ -60,6 +60,7 @@ import { createGateway, generateText } from 'ai';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
+import { resolveProviderApiKey } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/gateway-provider';
 import { ATTRIBUTION_HEADERS } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/attribution-headers';
 import { getVercelInferenceProviderConfigForUserByok } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
 import {
@@ -1017,7 +1018,7 @@ export const byokRouter = createTRPCRouter({
         return {
           finalProvider,
           model: createGateway({
-            apiKey: VERCEL_AI_GATEWAY.apiKey,
+            apiKey: await resolveProviderApiKey(VERCEL_AI_GATEWAY.apiKey),
           })(model),
           providerOptions: {
             gateway: {

@@ -8,9 +8,7 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => {
   return { db, readDb: db };
 });
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  BYOK_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
-}));
+jest.mock('@kilocode/web-shared/lib/config.server', () => ({}));
 
 import { CredentialKmsError } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-credential';
 import { db } from '@kilocode/web-shared/lib/drizzle';

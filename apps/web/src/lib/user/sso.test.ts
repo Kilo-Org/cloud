@@ -11,10 +11,6 @@ jest.mock('@workos-inc/node', () => {
   };
 });
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  WORKOS_API_KEY: 'workos-test-key',
-}));
-
 jest.mock('@/lib/user', () => ({
   createOrUpdateUser: jest.fn(),
 }));

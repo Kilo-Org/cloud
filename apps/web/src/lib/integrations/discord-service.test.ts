@@ -1,7 +1,5 @@
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  DISCORD_BOT_TOKEN: 'bot-token',
   DISCORD_CLIENT_ID: 'client-id',
-  DISCORD_CLIENT_SECRET: 'client-secret',
 }));
 
 const mockLimit = jest.fn();
@@ -87,6 +85,7 @@ jest.mock('@sentry/nextjs', () => ({
 }));
 
 import type { SQL } from 'drizzle-orm';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { Owner } from '@/lib/integrations/core/types';
 import {
@@ -110,6 +109,22 @@ import {
   uninstallApp,
   upsertDiscordInstallation,
 } from './discord-service';
+
+function installDiscordSecretReads(botToken: string) {
+  installServerSecretRead(async name => {
+    if (name === 'DISCORD_BOT_TOKEN') return botToken;
+    if (name === 'DISCORD_CLIENT_SECRET') return 'client-secret';
+    throw new Error(`unexpected secret read: ${name}`);
+  });
+}
+
+beforeEach(() => {
+  installDiscordSecretReads('bot-token');
+});
+
+afterEach(() => {
+  globalThis.__kilocodeServerSecretRead = undefined;
+});
 
 const owner = { type: 'user', id: 'user-1' } satisfies Owner;
 
@@ -1095,25 +1110,31 @@ describe('discord-service guild membership probe without a token', () => {
   const guildId = '123456789012345678';
 
   it('reports an unconfigured bot token as unreachable without a request', async () => {
-    jest.resetModules();
-    jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
-      DISCORD_BOT_TOKEN: '',
-      DISCORD_CLIENT_ID: 'client-id',
-      DISCORD_CLIENT_SECRET: 'client-secret',
-    }));
+    installDiscordSecretReads('');
     const fetchSpy = jest.spyOn(globalThis, 'fetch');
 
     try {
-      const { probeBotInGuild: probeWithoutToken } = await import('./discord-service');
-
-      await expect(probeWithoutToken(guildId)).resolves.toEqual({
+      await expect(probeBotInGuild(guildId)).resolves.toEqual({
         status: 'unreachable',
         reason: 'not_configured',
       });
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
-      jest.dontMock('@kilocode/web-shared/lib/config.server');
-      jest.resetModules();
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('rejects instead of reporting not configured when the token read fails', async () => {
+    installServerSecretRead(async () => {
+      throw new Error('STS unavailable');
+    });
+    const fetchSpy = jest.spyOn(globalThis, 'fetch');
+
+    try {
+      await expect(probeBotInGuild(guildId)).rejects.toThrow('STS unavailable');
+      await expect(removeBotFromGuild(guildId)).rejects.toThrow('STS unavailable');
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
       fetchSpy.mockRestore();
     }
   });

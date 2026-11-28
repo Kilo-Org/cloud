@@ -1,10 +1,11 @@
+process.env.INTERNAL_API_SECRET = 'session-sync-test-secret';
+
 jest.mock('@kilocode/web-shared/lib/config.server', () => {
   const actual: Record<string, unknown> = jest.requireActual(
     '@kilocode/web-shared/lib/config.server'
   );
   return {
     ...actual,
-    INTERNAL_API_SECRET: 'session-sync-test-secret',
     SESSION_INGEST_WORKER_URL: 'https://test-ingest.example.com',
   };
 });

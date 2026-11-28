@@ -2,7 +2,7 @@ import 'server-only';
 
 import * as z from 'zod';
 import { fetchWithBackoff } from '@kilocode/web-shared/lib/fetchWithBackoff';
-import { GITHUB_ADMIN_STATS_TOKEN } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 
 type OpenPullRequestCounts = {
   totalOpenPullRequests: number;
@@ -350,17 +350,18 @@ function isBotGithubUser(user: GithubUserLite): boolean {
   return user.type === 'Bot';
 }
 
-function getGithubTokenOrThrow(): string {
-  if (!GITHUB_ADMIN_STATS_TOKEN) {
+async function getGithubTokenOrThrow(): Promise<string> {
+  const token = await readServerSecret('GITHUB_ADMIN_STATS_TOKEN');
+  if (!token) {
     throw new Error(
       'Missing env var GITHUB_ADMIN_STATS_TOKEN; required for admin GitHub PR counts.'
     );
   }
-  return GITHUB_ADMIN_STATS_TOKEN;
+  return token;
 }
 
 async function githubRequest(url: string, init?: RequestInit): Promise<Response> {
-  const token = getGithubTokenOrThrow();
+  const token = await getGithubTokenOrThrow();
   return fetchWithBackoff(
     url,
     {

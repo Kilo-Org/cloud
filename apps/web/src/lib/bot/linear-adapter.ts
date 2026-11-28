@@ -1,9 +1,6 @@
-import { createLinearAdapter } from '@chat-adapter/linear';
-import {
-  LINEAR_CLIENT_ID,
-  LINEAR_CLIENT_SECRET,
-  LINEAR_WEBHOOK_SECRET,
-} from '@kilocode/web-shared/lib/config.server';
+import { createLinearAdapter, type LinearAdapter } from '@chat-adapter/linear';
+import { LINEAR_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
+import { memoizeLatest, readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 
 /**
  * Linear chat adapter configured for multi-tenant OAuth installs.
@@ -17,11 +14,25 @@ import {
  * and in non-prod we use "kilo-dev" so local/dev installations don't
  * collide with the production app when the same Linear workspace is
  * connected to both.
+ *
+ * The secrets are passed as strings, never `undefined`: the adapter reads
+ * `process.env.LINEAR_*` only for a nullish option.
  */
-export const linearAdapter = createLinearAdapter({
-  clientId: LINEAR_CLIENT_ID,
-  clientSecret: LINEAR_CLIENT_SECRET,
-  webhookSecret: LINEAR_WEBHOOK_SECRET,
-  mode: 'agent-sessions',
-  userName: process.env.NODE_ENV === 'production' ? 'kilo' : 'kilo-dev',
-});
+const linearAdapterFor = memoizeLatest((clientSecret: string, webhookSecret: string) =>
+  createLinearAdapter({
+    clientId: LINEAR_CLIENT_ID,
+    clientSecret,
+    webhookSecret,
+    mode: 'agent-sessions',
+    userName: process.env.NODE_ENV === 'production' ? 'kilo' : 'kilo-dev',
+  })
+);
+
+/** The process's Linear adapter for the secrets this request read; rebuilt only when one changes. */
+export async function getLinearAdapter(): Promise<LinearAdapter> {
+  const [clientSecret, webhookSecret] = await Promise.all([
+    readServerSecret('LINEAR_CLIENT_SECRET'),
+    readServerSecret('LINEAR_WEBHOOK_SECRET'),
+  ]);
+  return linearAdapterFor(clientSecret, webhookSecret);
+}

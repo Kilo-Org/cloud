@@ -2,8 +2,22 @@ import { getEnvVariable, requireEnv } from '@kilocode/web-shared/lib/dotenvx';
 import {
   KNOWN_READ_REPLICA_NAMES,
   readReplicaInventory,
+  readReplicaSlots,
+  type ReadReplicaSlot,
 } from '@kilocode/web-shared/lib/read-replicas';
-import { createDrizzleClient, pg } from '@kilocode/db/client';
+import {
+  readOptionalServerSecret,
+  readServerSecret,
+  serverSecretReadInstalled,
+} from '@kilocode/web-shared/lib/server-secret';
+import { serverSecretsFromSts } from '@kilocode/web-shared/lib/sts-secret-reader';
+import {
+  createDatabasePool,
+  createDrizzleClient,
+  drizzleForPool,
+  pg,
+  type DrizzleClient,
+} from '@kilocode/db/client';
 import {
   computeDatabaseUrl,
   getDatabaseClientConfig,
@@ -40,16 +54,25 @@ export function requireIntegerEnv(name: string, value: string | undefined): numb
   return Number(trimmed);
 }
 
-// Base url + test worker suffix (shared). It selects POSTGRES_URL_PRODUCTION or
-// POSTGRES_URL for the current mode and throws when that variable is unset, so
-// it owns the connection-URL contract; no pool below is built before it runs.
-let postgresUrl = computeDatabaseUrl();
-
 const IS_SCRIPT = process.env.IS_SCRIPT === 'true';
 
-if (IS_SCRIPT) {
+/**
+ * Where the pools get their connection URLs, chosen once at load. Under `SECRETS_SOURCE=sts`
+ * (`serverSecretsFromSts`, only in an app whose `instrumentation.ts` installed the selected read)
+ * nothing secret is read here: each pool reads its URL from STS on first use (`secretDatabases`).
+ * Otherwise, in scripts, tests and apps on `env`, the pools are built from the environment at
+ * load, exactly as before (`environmentDatabases`).
+ */
+const environmentUrl = serverSecretsFromSts() ? null : environmentPostgresUrl();
+
+function environmentPostgresUrl(): string {
+  // Base url + test worker suffix (shared). It selects POSTGRES_URL_PRODUCTION or
+  // POSTGRES_URL for the current mode and throws when that variable is unset, so
+  // it owns the connection-URL contract; no pool below is built before it runs.
+  const postgresUrl = computeDatabaseUrl();
+  if (!IS_SCRIPT) return postgresUrl;
   // For scripts, we use a different connection string to avoid conflicts with the main app
-  postgresUrl = requireEnv('POSTGRES_SCRIPT_URL', getEnvVariable('POSTGRES_SCRIPT_URL'));
+  return requireEnv('POSTGRES_SCRIPT_URL', getEnvVariable('POSTGRES_SCRIPT_URL'));
 }
 
 const appName = IS_SCRIPT ? 'kilocode-script' : 'kilocode-web';
@@ -59,9 +82,16 @@ const appName = IS_SCRIPT ? 'kilocode-script' : 'kilocode-web';
  * the app's host otherwise. This is the same parse the pool uses, so the host is lowercase, and a
  * caller that names the target without handling the URL or its credentials cannot disagree with
  * the connection that is actually used.
+ *
+ * Only scripts and local tools call this, and they always build their pools from the environment.
+ * Under `sts` the URL is read on first use, so there is no host to name synchronously and this
+ * throws instead.
  */
 export function primaryDatabaseHost(): string {
-  return postgresConnectionTarget(postgresUrl).host;
+  if (environmentUrl === null) {
+    throw new Error('primaryDatabaseHost() is unavailable when database URLs come from STS');
+  }
+  return postgresConnectionTarget(environmentUrl).host;
 }
 
 /**
@@ -75,26 +105,27 @@ export function isUSRegion(region = VERCEL_REGION): boolean {
 }
 
 /**
- * The replica URLs `readDb` may read from, never empty. `readDb` picks one per request with
+ * The replicas `readDb` may read from, never empty: connection URLs on the environment path,
+ * replica slots whose URL is read on first use under `sts`. `readDb` picks one per request with
  * `selectReplicaIndex`; a single entry needs no choice.
  */
-export function selectReplicaUrls({
-  primaryUrl,
+export function selectReplicas<T>({
+  primary,
   nodeEnv,
   vercelRegion,
-  usReplicaUrl,
-  euReplicaUrls,
+  usReplica,
+  euReplicas,
 }: {
-  primaryUrl: string;
+  primary: T;
   nodeEnv: string | undefined;
   vercelRegion: string | undefined;
-  usReplicaUrl: string | undefined;
-  euReplicaUrls: string[];
-}): string[] {
-  if (nodeEnv === 'development') return [primaryUrl];
-  if (isUSRegion(vercelRegion)) return [usReplicaUrl || primaryUrl];
-  if (euReplicaUrls.length === 0) return [primaryUrl];
-  return euReplicaUrls;
+  usReplica: T | undefined;
+  euReplicas: T[];
+}): T[] {
+  if (nodeEnv === 'development') return [primary];
+  if (isUSRegion(vercelRegion)) return [usReplica || primary];
+  if (euReplicas.length === 0) return [primary];
+  return euReplicas;
 }
 
 /**
@@ -179,8 +210,16 @@ function requestIp(headers: Record<string, string>): string | null {
   );
 }
 
+function warnUnknownDisabledReplicas(unknownDisabled: string[]): void {
+  if (unknownDisabled.length === 0) return;
+  console.warn(
+    `POSTGRES_REPLICAS_DISABLED names unknown replicas: ${JSON.stringify(unknownDisabled)}; ` +
+      `valid names: ${KNOWN_READ_REPLICA_NAMES.join(', ')}`
+  );
+}
+
 /**
- * Get the read replica URLs based on deployment region.
+ * Get the read replica URLs based on deployment region, on the environment path.
  * - US deployments use the US replica (POSTGRES_REPLICA_US_URL) for lower latency
  * - EU deployments use every enabled EU replica to split read traffic, picking one per request
  *   by client address
@@ -189,14 +228,9 @@ function requestIp(headers: Record<string, string>): string | null {
  *   module from loading now that every EU replica gets a pool
  * - Falls back to primary if no enabled replica is configured for the region
  */
-function getReplicaUrls(): string[] {
+function getReplicaUrls(primaryUrl: string): string[] {
   const inventory = readReplicaInventory();
-  if (inventory.unknownDisabled.length > 0) {
-    console.warn(
-      `POSTGRES_REPLICAS_DISABLED names unknown replicas: ${JSON.stringify(inventory.unknownDisabled)}; ` +
-        `valid names: ${KNOWN_READ_REPLICA_NAMES.join(', ')}`
-    );
-  }
+  warnUnknownDisabledReplicas(inventory.unknownDisabled);
   const enabled = inventory.enabled.filter(replica => {
     try {
       getDatabaseClientConfig(replica.url);
@@ -207,12 +241,12 @@ function getReplicaUrls(): string[] {
       return false;
     }
   });
-  return selectReplicaUrls({
-    primaryUrl: postgresUrl,
+  return selectReplicas({
+    primary: primaryUrl,
     nodeEnv: NODE_ENV,
     vercelRegion: VERCEL_REGION,
-    usReplicaUrl: enabled.find(replica => replica.side === 'us')?.url,
-    euReplicaUrls: enabled.filter(replica => replica.side === 'eu').map(replica => replica.url),
+    usReplica: enabled.find(replica => replica.side === 'us')?.url,
+    euReplicas: enabled.filter(replica => replica.side === 'eu').map(replica => replica.url),
   });
 }
 
@@ -230,6 +264,25 @@ const sharedPoolConfig: Partial<pg.PoolConfig> = {
   idleTimeoutMillis,
 };
 
+// Primary pool - writes go here; script runs (IS_SCRIPT) connect to POSTGRES_SCRIPT_URL
+const primaryPoolConfig = { ...sharedPoolConfig, application_name: appName };
+
+// pg pools open connections on demand. Queued Enkrypt and Exa share two dedicated
+// connections per runtime, preserving their existing combined two-write ceiling.
+// Co-location raises the primary connection envelope from 10 to 12 (plus replicas);
+// N runtimes may add up to 2N connections. This does not isolate PostgreSQL row locks.
+const taggedWriterPoolConfig = {
+  ...sharedPoolConfig,
+  max: 2,
+  application_name: `${appName}-tagged-writer`,
+};
+
+// Replica pools - US replica in US regions; in EU regions one pool per configured
+// EU replica, with the primary only as fallback. Each pool keeps the full `max`,
+// because a request reads from one replica only and needs the capacity it had
+// before.
+const replicaPoolConfig = { ...sharedPoolConfig, application_name: `${appName}-replica` };
+
 type PoolKind = 'primary' | 'replica' | 'tagged-writer';
 
 // A total table over every pool kind, so adding a fourth kind fails to compile
@@ -240,63 +293,9 @@ const EXIT_ON_POOL_ERROR: Record<PoolKind, boolean> = {
   'tagged-writer': false,
 };
 
-// Primary pool - writes go here; script runs (IS_SCRIPT) connect to POSTGRES_SCRIPT_URL
-const primary = createDrizzleClient({
-  connectionString: postgresUrl,
-  poolConfig: { ...sharedPoolConfig, application_name: appName },
-  logger: DEBUG_QUERY_LOGGING,
-});
-export const pool = primary.pool;
-
-// pg pools open connections on demand. Queued Enkrypt and Exa share two dedicated
-// connections per runtime, preserving their existing combined two-write ceiling.
-// Co-location raises the primary connection envelope from 10 to 12 (plus replicas);
-// N runtimes may add up to 2N connections. This does not isolate PostgreSQL row locks.
-const taggedWriter = createDrizzleClient({
-  connectionString: postgresUrl,
-  poolConfig: { ...sharedPoolConfig, max: 2, application_name: `${appName}-tagged-writer` },
-  logger: DEBUG_QUERY_LOGGING,
-});
-export const taggedWriterPool = taggedWriter.pool;
-export const taggedWriterDb = taggedWriter.db;
-taggedWriterPool.on('error', (error: Error) => {
-  console.error('Unexpected error on idle client (tagged writer)', { error_name: error.name });
-  if (shouldExitOnPoolError('tagged-writer')) {
-    process.exit(-1);
-  }
-});
-
-// Replica pools - US replica in US regions; in EU regions one pool per configured
-// EU replica, with the primary only as fallback. Each pool keeps the full `max`,
-// because a request reads from one replica only and needs the capacity it had
-// before.
-const replicaUrls = getReplicaUrls();
-export const usesSeparateReplica = replicaUrls[0] !== postgresUrl;
-
-const replicas = usesSeparateReplica
-  ? replicaUrls.map(connectionString =>
-      createDrizzleClient({
-        connectionString,
-        poolConfig: { ...sharedPoolConfig, application_name: `${appName}-replica` },
-        logger: DEBUG_QUERY_LOGGING,
-      })
-    )
-  : [primary];
-const replicaPools = usesSeparateReplica ? replicas.map(replica => replica.pool) : [];
-
-// Attach pools to ensure idle connections close before suspension
-// Skip in test environment as it interferes with Jest's cleanup
-if (process.env.NODE_ENV !== 'test') {
-  attachDatabasePool(pool);
-  attachDatabasePool(taggedWriterPool);
-  for (const replicaPool of replicaPools) {
-    attachDatabasePool(replicaPool);
-  }
-}
-
 /**
  * Whether an idle-client pool error should terminate the process. Pure and
- * exported so it can be unit-tested without a database, like `selectReplicaUrls`
+ * exported so it can be unit-tested without a database, like `selectReplicas`
  * above and `classifyReplicaRow` in replication-health.ts.
  *
  * A dead *primary* pool means the process cannot serve traffic, so it exits and
@@ -304,7 +303,7 @@ if (process.env.NODE_ENV !== 'test') {
  *
  * A dead *replica* pool does not, so its listener only logs and then calls this
  * predicate, which answers false. The replica is a read-path optimisation and
- * `selectReplicaUrls` already treats a missing replica as "use the primary".
+ * `selectReplicas` already treats a missing replica as "use the primary".
  * Exiting here escalated a replica-only outage into whole-instance
  * termination: when both EU replicas refused connections on 2026-08-12 this
  * handler fired 107 times in under an hour, killing instances whose primary was
@@ -327,25 +326,408 @@ export function shouldExitOnPoolError(poolKind: PoolKind, nodeEnv = process.env.
   return EXIT_ON_POOL_ERROR[poolKind];
 }
 
-pool.on('error', (err: Error) => {
-  console.error('Unexpected error on idle client (primary)', err);
-  if (shouldExitOnPoolError('primary')) {
-    process.exit(-1);
-  }
-});
-
-for (const replicaPool of replicaPools) {
-  replicaPool.on('error', (err: Error) => {
+// The idle-client error listener of each pool kind, attached to every pool once it exists.
+const POOL_ERROR_LISTENERS: Record<PoolKind, (error: Error) => void> = {
+  primary: err => {
+    console.error('Unexpected error on idle client (primary)', err);
+    if (shouldExitOnPoolError('primary')) {
+      process.exit(-1);
+    }
+  },
+  replica: err => {
     console.error('Unexpected error on idle client (replica)', err);
     if (shouldExitOnPoolError('replica')) {
       process.exit(-1);
     }
-  });
-}
+  },
+  'tagged-writer': error => {
+    console.error('Unexpected error on idle client (tagged writer)', { error_name: error.name });
+    if (shouldExitOnPoolError('tagged-writer')) {
+      process.exit(-1);
+    }
+  },
+};
 
 // Pool observability is handled centrally by /api/cron/db-pool-metrics,
 // which scrapes PgBouncer metrics from the Supabase Prometheus endpoint
 // for all databases (primary + replicas) every minute.
+
+/** The connections this module exports, built from the environment or from STS. */
+type Databases = {
+  pool: pg.Pool;
+  taggedWriterPool: pg.Pool;
+  db: DrizzleDatabase;
+  taggedWriterDb: DrizzleDatabase;
+  readDb: DrizzleDatabase;
+  /** The pools that exist now, each once, for `closeAllDrizzleConnections`. */
+  openPools: () => pg.Pool[];
+};
+
+type ConnectCallback = (
+  err: Error | undefined,
+  client: pg.PoolClient | undefined,
+  done: (release?: unknown) => void
+) => void;
+
+/**
+ * Refuses every connection of a pool built from the environment once this process reads its
+ * secrets from STS, so an environment URL is never used under `sts`. That can only happen if this
+ * module loaded before `instrumentation.ts` installed the selected read, so the guard goes only on
+ * pools built while nothing was installed: an app that loaded this module after installing chose
+ * `env` from a selector that a deployment cannot change, and its pools carry no per-connection
+ * check. pg-pool's own `query` checks a connection out through `connect`, as drizzle's
+ * transactions do, so this covers every query.
+ */
+function refuseConnectionsUnderSts(pool: pg.Pool): void {
+  const connect = pool.connect.bind(pool);
+  function guardedConnect(): Promise<pg.PoolClient>;
+  function guardedConnect(callback: ConnectCallback): void;
+  function guardedConnect(callback?: ConnectCallback): Promise<pg.PoolClient> | void {
+    if (serverSecretsFromSts()) {
+      const error = new Error(
+        'This database pool was built from the environment, but this process reads its secrets from STS'
+      );
+      if (!callback) return Promise.reject(error);
+      callback(error, undefined, () => undefined);
+      return;
+    }
+    return callback ? connect(callback) : connect();
+  }
+  pool.connect = guardedConnect;
+}
+
+/**
+ * The eager pools, from the environment at module load: a missing POSTGRES_URL has already failed
+ * in `computeDatabaseUrl`.
+ */
+function environmentDatabases(postgresUrl: string): Databases {
+  const primary = createDrizzleClient({
+    connectionString: postgresUrl,
+    poolConfig: primaryPoolConfig,
+    logger: DEBUG_QUERY_LOGGING,
+  });
+  const taggedWriter = createDrizzleClient({
+    connectionString: postgresUrl,
+    poolConfig: taggedWriterPoolConfig,
+    logger: DEBUG_QUERY_LOGGING,
+  });
+  taggedWriter.pool.on('error', POOL_ERROR_LISTENERS['tagged-writer']);
+
+  const replicaUrls = getReplicaUrls(postgresUrl);
+  const usesSeparateReplica = replicaUrls[0] !== postgresUrl;
+  const replicas = usesSeparateReplica
+    ? replicaUrls.map(connectionString =>
+        createDrizzleClient({
+          connectionString,
+          poolConfig: replicaPoolConfig,
+          logger: DEBUG_QUERY_LOGGING,
+        })
+      )
+    : [primary];
+  const replicaPools = usesSeparateReplica ? replicas.map(replica => replica.pool) : [];
+  const pools = [primary.pool, taggedWriter.pool, ...replicaPools];
+
+  // Attach pools to ensure idle connections close before suspension
+  // Skip in test environment as it interferes with Jest's cleanup
+  if (process.env.NODE_ENV !== 'test') {
+    for (const databasePool of pools) {
+      attachDatabasePool(databasePool);
+    }
+  }
+  primary.pool.on('error', POOL_ERROR_LISTENERS.primary);
+  for (const replicaPool of replicaPools) {
+    replicaPool.on('error', POOL_ERROR_LISTENERS.replica);
+  }
+  if (!serverSecretReadInstalled()) {
+    for (const databasePool of pools) {
+      refuseConnectionsUnderSts(databasePool);
+    }
+  }
+
+  return {
+    pool: primary.pool,
+    taggedWriterPool: taggedWriter.pool,
+    db: primary.db,
+    taggedWriterDb: taggedWriter.db,
+    readDb: createReadDb(replicas.map(replica => replica.db)),
+    openPools: () => pools,
+  };
+}
+
+/** A pool that exists once its connection URL has been read, and the database over it. */
+type LazyDatabase = {
+  pool: pg.Pool;
+  db: DrizzleDatabase;
+  /** The real pool, built on the first call. */
+  ready: () => Promise<pg.Pool>;
+  /** The real pool, or null before it is built. */
+  built: () => pg.Pool | null;
+};
+
+/**
+ * A `pg.Pool` stand-in whose real pool `build` creates on first use. drizzle-orm 0.45.4's
+ * node-postgres session calls only `query` and `connect` (promise forms) on its client and
+ * detects a pool, which a transaction checks one connection out of, with `instanceof Pool`. The
+ * stand-in is a proxy of an idle pool that is never used to connect, so it passes that check, and
+ * that idle pool answers the synchronous reads (`options.max`, the gauges) until the real pool
+ * exists; from then on every read goes to the real pool. The first use assigns the shared build
+ * before any read starts, so concurrent cold requests share it; a failed build is forgotten so the
+ * next use retries, and the built pool serves the process from then on with no further secret read.
+ */
+function lazyDatabase(
+  poolConfig: Partial<pg.PoolConfig>,
+  build: () => Promise<pg.Pool>
+): LazyDatabase {
+  const idle = new pg.Pool(poolConfig);
+  let built: pg.Pool | null = null;
+  let building: Promise<pg.Pool> | null = null;
+  const ready = (): Promise<pg.Pool> => {
+    if (built) return Promise.resolve(built);
+    // `Promise.resolve().then` keeps `build` behind the `building` assignment: no read starts
+    // before the guard every concurrent caller shares exists.
+    building ??= Promise.resolve()
+      .then(build)
+      .then(
+        opened => {
+          built = opened;
+          building = null;
+          return opened;
+        },
+        (error: unknown) => {
+          building = null;
+          throw error;
+        }
+      );
+    return building;
+  };
+  const query = async (...args: unknown[]): Promise<unknown> => {
+    const target = await ready();
+    return Reflect.apply(Reflect.get(target, 'query'), target, args);
+  };
+  const connect = async (): Promise<pg.PoolClient> => (await ready()).connect();
+  const end = async (): Promise<void> => {
+    await built?.end();
+  };
+  const pool = new Proxy(idle, {
+    get(target, property) {
+      if (property === 'query') return query;
+      if (property === 'connect') return connect;
+      if (property === 'end') return end;
+      const source = built ?? target;
+      const value: unknown = Reflect.get(source, property, source);
+      if (typeof value !== 'function') return value;
+      const method = value as (...args: unknown[]) => unknown;
+      return method.bind(source);
+    },
+  });
+  return { pool, db: drizzleForPool(pool, DEBUG_QUERY_LOGGING), ready, built: () => built };
+}
+
+/** A real pool for `url`, with the listeners the environment pools get. */
+function openPool(kind: PoolKind, url: string, poolConfig: Partial<pg.PoolConfig>): pg.Pool {
+  let pool: pg.Pool;
+  try {
+    pool = createDatabasePool({ connectionString: url, poolConfig });
+  } catch {
+    // The parse error can carry the URL, which holds the password, so only the pool kind is named.
+    throw new Error(`The ${kind} database URL is invalid`);
+  }
+  pool.on('error', POOL_ERROR_LISTENERS[kind]);
+  if (process.env.NODE_ENV !== 'test') {
+    attachDatabasePool(pool);
+  }
+  return pool;
+}
+
+async function primaryUrlFromSecrets(): Promise<string> {
+  const url = await readServerSecret('POSTGRES_URL');
+  if (!url) throw new Error('POSTGRES_URL not configured');
+  return url;
+}
+
+async function replicaPoolFromSecrets(
+  slot: ReadReplicaSlot,
+  primary: LazyDatabase
+): Promise<pg.Pool> {
+  // An unset replica URL has always meant "read from the primary" (`readReplicaInventory` drops
+  // it, then `selectReplicas` falls back), so a URL STS reports missing does the same.
+  const url = await readOptionalServerSecret(slot.urlVariable);
+  if (!url) return primary.ready();
+  try {
+    getDatabaseClientConfig(url);
+  } catch {
+    // The URL and the parse error can both contain credentials, so only the name is logged.
+    console.warn(`Skipping read replica ${slot.name}: its URL is invalid`);
+    return primary.ready();
+  }
+  return openPool('replica', url, replicaPoolConfig);
+}
+
+/**
+ * One EU slot's resolution. `failed` keeps the read error so a selected missing slot reports it
+ * rather than reaching the primary; a later use retries a failed slot.
+ */
+type EuReplicaSlotState =
+  | { status: 'unresolved' }
+  | { status: 'replica'; pool: pg.Pool }
+  | { status: 'unconfigured' }
+  | { status: 'failed'; error: unknown };
+
+/**
+ * The EU replica slots, resolved together on first use so every slot's share of the per-request
+ * affinity lands on a usable EU replica: a slot whose URL is unset, disabled or invalid reuses
+ * another usable slot's pool. The primary serves only when the whole eligible set is genuinely
+ * unconfigured; if any eligible slot's read failed, that error is returned instead. One admission
+ * per process creates each pool once, and the first read assigns the guard before any read starts,
+ * so concurrent cold requests share it.
+ *
+ * A read that fails is not an unconfigured slot: the STS client has already served its last-good
+ * bundle, so the failure is kept for that slot and its queries reject instead of reaching the
+ * primary. The failure is forgotten so the slot's next use tries again.
+ */
+function euReplicaGroup(
+  slots: readonly ReadReplicaSlot[],
+  primary: LazyDatabase
+): { poolFor: (index: number) => Promise<pg.Pool> } {
+  const states: EuReplicaSlotState[] = slots.map(() => ({ status: 'unresolved' }));
+  let pending: Promise<void> | null = null;
+
+  const settle = async (index: number): Promise<void> => {
+    const slot = slots[index];
+    if (!slot) return;
+    try {
+      // Only `missing` answers '' here; a denied or unavailable read rejects below.
+      const url = await readOptionalServerSecret(slot.urlVariable);
+      if (!url) {
+        states[index] = { status: 'unconfigured' };
+        return;
+      }
+      try {
+        getDatabaseClientConfig(url);
+      } catch {
+        // The URL and the parse error can both contain credentials, so only the name is logged.
+        console.warn(`Skipping read replica ${slot.name}: its URL is invalid`);
+        states[index] = { status: 'unconfigured' };
+        return;
+      }
+      states[index] = { status: 'replica', pool: openPool('replica', url, replicaPoolConfig) };
+    } catch (error) {
+      states[index] = { status: 'failed', error };
+    }
+  };
+
+  const ready = (): Promise<void> => {
+    const pendingSlots = slots
+      .map((_slot, index) => index)
+      .filter(index => {
+        const state = states[index];
+        return state?.status === 'unresolved' || state?.status === 'failed';
+      });
+    if (pendingSlots.length === 0) return Promise.resolve();
+    // `Promise.resolve().then` keeps the reads behind the `pending` assignment: no read starts
+    // before the guard every concurrent caller shares exists.
+    pending ??= Promise.resolve()
+      .then(() => Promise.all(pendingSlots.map(index => settle(index))))
+      .then(
+        () => {
+          pending = null;
+        },
+        (error: unknown) => {
+          pending = null;
+          throw error;
+        }
+      );
+    return pending;
+  };
+
+  return {
+    poolFor: async (index: number): Promise<pg.Pool> => {
+      await ready();
+      const state = states[index];
+      if (state?.status === 'replica') return state.pool;
+      if (state?.status === 'failed') throw state.error;
+
+      // A selected slot with no URL of its own reuses a usable sibling.
+      const usable = states.find(
+        (candidate): candidate is { status: 'replica'; pool: pg.Pool } =>
+          candidate.status === 'replica'
+      );
+      if (usable) return usable.pool;
+      // No usable sibling: a failed read is never "unconfigured", so report it, not the primary.
+      const failure = states.find(
+        (candidate): candidate is { status: 'failed'; error: unknown } =>
+          candidate.status === 'failed'
+      );
+      if (failure) throw failure.error;
+      // Every eligible slot is genuinely unconfigured: read from the primary, as before.
+      return primary.ready();
+    },
+  };
+}
+
+/**
+ * The pools under `SECRETS_SOURCE=sts`. Nothing secret is read at load: each pool reads its URL on
+ * the first query that needs it, inside a request. The region, NODE_ENV and
+ * POSTGRES_REPLICAS_DISABLED are not secrets, so the replica slots are chosen here as the
+ * environment path chooses its replica URLs. EU slots resolve together (`euReplicaGroup`): an
+ * unset or invalid one reuses a usable sibling instead of sending its share to the primary, while
+ * a failed read rejects its own share.
+ */
+function secretDatabases(): Databases {
+  const primary = lazyDatabase(primaryPoolConfig, async () =>
+    openPool('primary', await primaryUrlFromSecrets(), primaryPoolConfig)
+  );
+  const taggedWriter = lazyDatabase(taggedWriterPoolConfig, async () =>
+    openPool('tagged-writer', await primaryUrlFromSecrets(), taggedWriterPoolConfig)
+  );
+
+  const slots = readReplicaSlots();
+  warnUnknownDisabledReplicas(slots.unknownDisabled);
+  const euSlots = slots.enabled.filter(slot => slot.side === 'eu');
+  const euGroup = euReplicaGroup(euSlots, primary);
+  const replicas = selectReplicas<ReadReplicaSlot | null>({
+    primary: null,
+    nodeEnv: NODE_ENV,
+    vercelRegion: VERCEL_REGION,
+    usReplica: slots.enabled.find(slot => slot.side === 'us'),
+    euReplicas: euSlots,
+  }).map(slot => {
+    if (slot === null) return primary;
+    if (slot.side === 'us') {
+      return lazyDatabase(replicaPoolConfig, () => replicaPoolFromSecrets(slot, primary));
+    }
+    const index = euSlots.indexOf(slot);
+    return lazyDatabase(replicaPoolConfig, () => euGroup.poolFor(index));
+  });
+  const lazyDatabases = [primary, taggedWriter, ...replicas];
+
+  return {
+    pool: primary.pool,
+    taggedWriterPool: taggedWriter.pool,
+    db: primary.db,
+    taggedWriterDb: taggedWriter.db,
+    readDb: createReadDb(replicas.map(replica => replica.db)),
+    // A replica slot that fell back shares the primary's pool, so each pool is listed once.
+    openPools: () => [
+      ...new Set(
+        lazyDatabases
+          .map(database => database.built())
+          .filter((pool): pool is pg.Pool => pool !== null)
+      ),
+    ],
+  };
+}
+
+const databases =
+  environmentUrl === null ? secretDatabases() : environmentDatabases(environmentUrl);
+
+/**
+ * The primary pool. Under `sts` this is a stand-in until the first query builds the real pool:
+ * its gauges read 0 and its `options` are the pool settings until then.
+ */
+export const pool = databases.pool;
+export const taggedWriterPool = databases.taggedWriterPool;
+export const taggedWriterDb = databases.taggedWriterDb;
 
 /**
  * Primary database instance - use for all writes (INSERT, UPDATE, DELETE)
@@ -353,7 +735,7 @@ for (const replicaPool of replicaPools) {
  *
  * Connects to the primary connection string, or POSTGRES_SCRIPT_URL for script runs.
  */
-const primaryDb = primary.db;
+const primaryDb = databases.db;
 
 /**
  * Read replica database instance - use for read-only queries that can
@@ -365,7 +747,7 @@ const primaryDb = primary.db;
  * `selectReplicaIndex` picks for the current request.
  * Falls back to the primary if no replica URL is configured for the region.
  */
-export const readDb = createReadDb(replicas.map(replica => replica.db));
+export const readDb = databases.readDb;
 
 export function createReadDb(dbs: DrizzleDatabase[]): DrizzleDatabase {
   const [first] = dbs;
@@ -406,7 +788,7 @@ export const db = primaryDb;
  * the same client factory, so they share one type, and `DrizzleTransaction` is the narrower
  * connection a transaction hands to its callback.
  */
-export type DrizzleDatabase = typeof db;
+export type DrizzleDatabase = DrizzleClient['db'];
 
 /**
  * The connection a helper accepts: the primary database, or a transaction when
@@ -431,10 +813,8 @@ export const auto_deleted_at = { deleted_at: drizzleSql`now()` };
  * the listener does not block process exit.
  */
 export async function closeAllDrizzleConnections(): Promise<void> {
-  await pool.end();
-  await taggedWriterPool.end();
-  for (const replicaPool of replicaPools) {
-    await replicaPool.end();
+  for (const databasePool of databases.openPools()) {
+    await databasePool.end();
   }
 }
 

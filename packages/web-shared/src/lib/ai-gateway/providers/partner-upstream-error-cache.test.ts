@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from '@jest/globals';
 import { after } from 'next/server';
-import { redisClient } from '@kilocode/web-shared/lib/redis';
+import type { RedisClient } from '@kilocode/web-shared/lib/redis';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import {
   getPartnerSession,
@@ -10,10 +10,14 @@ import {
 } from './partner-upstream-error-cache';
 
 jest.mock('next/server', () => ({ after: jest.fn() }));
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: { exists: jest.fn(), set: jest.fn() },
-}));
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const redisClient = { exists: jest.fn(), set: jest.fn() };
+  return { redisClient, getRedisClient: async () => redisClient };
+});
 
+const { redisClient } = jest.requireMock<{ redisClient: RedisClient }>(
+  '@kilocode/web-shared/lib/redis'
+);
 const mockedAfter = jest.mocked(after);
 const mockedExists = jest.mocked(redisClient.exists);
 const mockedSet = jest.mocked(redisClient.set);

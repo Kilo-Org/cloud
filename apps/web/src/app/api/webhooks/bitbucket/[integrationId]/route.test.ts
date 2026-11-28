@@ -11,18 +11,7 @@ const mockBitbucketSigningKeys = JSON.stringify({
   previous: Buffer.alloc(32, 47).toString('base64'),
 });
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => {
-  const actual: Record<string, unknown> = jest.requireActual(
-    '@kilocode/web-shared/lib/config.server'
-  );
-  return {
-    ...actual,
-    BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS: JSON.stringify({
-      active: Buffer.alloc(32, 31).toString('base64'),
-      previous: Buffer.alloc(32, 47).toString('base64'),
-    }),
-  };
-});
+process.env.BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS = mockBitbucketSigningKeys;
 
 jest.mock('@/lib/integrations/platforms/bitbucket/token-service-client', () => ({
   fetchBitbucketPullRequestFromTokenService: (...args: unknown[]) =>

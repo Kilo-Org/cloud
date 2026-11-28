@@ -37,7 +37,7 @@ import { extractSandboxAnalysis } from './extraction-service';
 import { maybeAutoDismissAnalysis } from './auto-dismiss-service';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
-import { CALLBACK_TOKEN_SECRET } from '@/lib/web-config.server';
+import { readCallbackTokenSecret } from '@/lib/web-config.server';
 import { extractLastAssistantText } from '@/lib/cloud-agent-next/session-result';
 
 import {
@@ -469,7 +469,7 @@ export async function startSecurityAnalysis(params: {
 
     const callbackUrl = `${APP_URL}/api/internal/security-analysis-callback/${findingId}`;
     const callbackToken = await deriveCallbackToken({
-      secret: CALLBACK_TOKEN_SECRET,
+      secret: await readCallbackTokenSecret(),
       scope: 'security-analysis-callback',
       resourceParts: [findingId],
     });

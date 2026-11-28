@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import type { ServiceTokenError as ServiceTokenErrorClass } from '@kilocode/service-token-client';
 import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import type { CodeReviewPayload } from '../triggers/prepare-review-payload';
 import type * as WorkerClientModule from './code-review-worker-client';
 
@@ -36,7 +37,12 @@ const TOKEN = 'sts-service-token';
 const REVIEW_ID = 'rev-1';
 
 type Runtime = Partial<Record<'VERCEL_ENV' | 'VERCEL_TARGET_ENV', string>>;
-const runtimeNames = ['VERCEL_ENV', 'VERCEL_TARGET_ENV', 'CODE_REVIEW_WORKER_URL'] as const;
+const runtimeNames = [
+  'VERCEL_ENV',
+  'VERCEL_TARGET_ENV',
+  'CODE_REVIEW_WORKER_URL',
+  'CODE_REVIEW_WORKER_AUTH_TOKEN',
+] as const;
 const savedRuntime = Object.fromEntries(runtimeNames.map(name => [name, process.env[name]]));
 let mockFetch: jest.SpiedFunction<typeof fetch>;
 
@@ -59,9 +65,9 @@ async function loadClient(config: {
   setEnv('VERCEL_ENV', runtime.VERCEL_ENV);
   setEnv('VERCEL_TARGET_ENV', runtime.VERCEL_TARGET_ENV);
   setEnv('CODE_REVIEW_WORKER_URL', config.url ?? WORKER_URL);
+  setEnv('CODE_REVIEW_WORKER_AUTH_TOKEN', config.secret ?? SECRET);
   jest.resetModules();
   jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
-    CODE_REVIEW_WORKER_AUTH_TOKEN: config.secret ?? SECRET,
     CODE_REVIEW_WORKER_SENDER_AUTH: config.auth ?? '',
   }));
   const client = await import('./code-review-worker-client');
@@ -120,6 +126,7 @@ beforeEach(() => {
 
 afterEach(() => {
   for (const name of runtimeNames) setEnv(name, savedRuntime[name]);
+  globalThis.__kilocodeServerSecretRead = undefined;
   jest.restoreAllMocks();
 });
 
@@ -154,10 +161,21 @@ describe('code review worker client, legacy', () => {
     expect(mockCreateHttpServiceTokens).not.toHaveBeenCalled();
   });
 
-  test('legacy without the worker token refuses to load, as before', async () => {
-    await expect(loadClient({ auth: 'legacy', secret: '' })).rejects.toThrow(
+  test('legacy without the worker token refuses the call before sending', async () => {
+    const { client } = await loadClient({ auth: 'legacy', secret: '' });
+    await expect(ACTIONS.statusRead.call(client)).rejects.toThrow(
       'CODE_REVIEW_WORKER_AUTH_TOKEN not configured'
     );
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  test('legacy fails before sending when the selected reader refuses the token', async () => {
+    installServerSecretRead(async () => {
+      throw new Error('sts_secret_read_failed');
+    });
+    const { client } = await loadClient({ auth: 'legacy' });
+    await expect(ACTIONS.statusRead.call(client)).rejects.toThrow('sts_secret_read_failed');
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 
   test('a missing worker URL names only the URL', async () => {
@@ -200,11 +218,14 @@ describe('code review worker client, sts', () => {
     });
   });
 
-  test('sts needs no worker token', async () => {
+  test('sts never reads the legacy worker token', async () => {
     answer('statusRead');
     mockTokenGet.mockResolvedValue(TOKEN);
+    const read = jest.fn(async () => SECRET);
+    installServerSecretRead(read);
     const { client } = await loadClient({ auth: 'sts', secret: '' });
     await expect(client.codeReviewWorkerClient.getReviewStatus(REVIEW_ID)).resolves.toBeTruthy();
+    expect(read).not.toHaveBeenCalled();
   });
 
   test('a process outside Vercel mints from development STS for a loopback worker', async () => {

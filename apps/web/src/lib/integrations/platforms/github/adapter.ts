@@ -6,7 +6,13 @@ import { logExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/util
 import crypto from 'crypto';
 import type { InstallationToken } from '@/lib/integrations/core/types';
 import { MAX_INLINE_COMMENT_BODY_CHARS } from '@/lib/code-reviews/core/constants';
-import { type GitHubAppType, getGitHubAppCredentials } from './app-selector';
+import {
+  type GitHubAppType,
+  getGitHubAppCredentials,
+  readGitHubAppClientSecret,
+  readGitHubAppPrivateKey,
+  readGitHubAppWebhookSecret,
+} from './app-selector';
 import { isGitHubOwnerName, isGitHubRepositoryName } from './repository-coordinates';
 import { lastLinkedPage } from './link-header';
 import {
@@ -33,8 +39,8 @@ export type GitHubInstallationRequest = {
 export async function fetchGitHubInstallationRequests(
   appType: GitHubAppType = 'standard'
 ): Promise<GitHubInstallationRequest[]> {
-  const credentials = getGitHubAppCredentials(appType);
-  const auth = createAppAuth({ appId: credentials.appId, privateKey: credentials.privateKey });
+  const { appId } = getGitHubAppCredentials(appType);
+  const auth = createAppAuth({ appId, privateKey: await readGitHubAppPrivateKey(appType) });
   const { token } = await auth({ type: 'app' });
   const octokit = new Octokit({ auth: token });
 
@@ -87,17 +93,17 @@ export async function fetchGitHubInstallationRequests(
  */
 export type GitHubWebhookSignatureStatus = 'valid' | 'invalid' | 'unconfigured';
 
-export function verifyGitHubWebhookSignature(
+export async function verifyGitHubWebhookSignature(
   payload: string,
   signature: string,
   appType: GitHubAppType = 'standard'
-): GitHubWebhookSignatureStatus {
-  const credentials = getGitHubAppCredentials(appType);
-  if (!credentials.webhookSecret) {
+): Promise<GitHubWebhookSignatureStatus> {
+  const webhookSecret = await readGitHubAppWebhookSecret(appType);
+  if (!webhookSecret) {
     return 'unconfigured';
   }
 
-  const hmac = crypto.createHmac('sha256', credentials.webhookSecret);
+  const hmac = crypto.createHmac('sha256', webhookSecret);
   const digest = 'sha256=' + hmac.update(payload).digest('hex');
 
   try {
@@ -133,15 +139,16 @@ export async function generateGitHubInstallationTokenForMaintenance(
   signal?: AbortSignal
 ): Promise<InstallationToken> {
   signal?.throwIfAborted();
-  const credentials = getGitHubAppCredentials(appType);
+  const { appId } = getGitHubAppCredentials(appType);
+  const privateKey = await readGitHubAppPrivateKey(appType);
 
-  if (!credentials.appId || !credentials.privateKey) {
+  if (!appId || !privateKey) {
     throw new Error(`GitHub ${appType} App credentials not configured`);
   }
 
   const auth = createAppAuth({
-    appId: credentials.appId,
-    privateKey: credentials.privateKey,
+    appId,
+    privateKey,
     installationId,
     ...(signal ? { request: new Octokit({ request: { signal } }).request } : {}),
   });
@@ -161,15 +168,16 @@ export async function deleteGitHubInstallation(
   // A local stack runs on the fixture app, and deleting its installation takes every forge fixture
   // offline. The guard runs before the credentials are read, so no request leaves Kilo.
   assertGitHubInstallationDeletable(installationId);
-  const credentials = getGitHubAppCredentials(appType);
+  const { appId } = getGitHubAppCredentials(appType);
+  const privateKey = await readGitHubAppPrivateKey(appType);
 
-  if (!credentials.appId || !credentials.privateKey) {
+  if (!appId || !privateKey) {
     throw new Error(`GitHub ${appType} App credentials not configured`);
   }
 
   const auth = createAppAuth({
-    appId: credentials.appId,
-    privateKey: credentials.privateKey,
+    appId,
+    privateKey,
   });
 
   const { token } = await auth({ type: 'app' });
@@ -187,8 +195,8 @@ export async function verifyAndDeleteGitHubOrganizationInstallation(params: {
 }): Promise<void> {
   assertGitHubInstallationDeletable(params.installationId);
   const credentials = getGitHubAppCredentials(params.appType);
-  if (!credentials.appId || !credentials.privateKey)
-    throw new Error('GitHub App credentials unavailable');
+  const privateKey = await readGitHubAppPrivateKey(params.appType);
+  if (!credentials.appId || !privateKey) throw new Error('GitHub App credentials unavailable');
   const installationId = Number(params.installationId);
   const accountId = Number(params.accountId);
   if (!Number.isSafeInteger(installationId) || !Number.isSafeInteger(accountId)) {
@@ -197,7 +205,7 @@ export async function verifyAndDeleteGitHubOrganizationInstallation(params: {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 8_000);
   try {
-    const auth = createAppAuth({ appId: credentials.appId, privateKey: credentials.privateKey });
+    const auth = createAppAuth({ appId: credentials.appId, privateKey });
     const { token } = await auth({ type: 'app' });
     const octokit = new Octokit({
       auth: token,
@@ -393,15 +401,16 @@ export async function fetchGitHubInstallationDetails(
   events: string[];
   created_at: string;
 }> {
-  const credentials = getGitHubAppCredentials(appType);
+  const { appId } = getGitHubAppCredentials(appType);
+  const privateKey = await readGitHubAppPrivateKey(appType);
 
-  if (!credentials.appId || !credentials.privateKey) {
+  if (!appId || !privateKey) {
     throw new Error(`GitHub ${appType} App credentials not configured`);
   }
 
   const auth = createAppAuth({
-    appId: credentials.appId,
-    privateKey: credentials.privateKey,
+    appId,
+    privateKey,
   });
 
   const { token } = await auth({ type: 'app' });
@@ -677,9 +686,10 @@ export async function exchangeGitHubOAuthCode(
   login: string;
   accessToken: string;
 }> {
-  const credentials = getGitHubAppCredentials(appType);
+  const { clientId } = getGitHubAppCredentials(appType);
+  const clientSecret = await readGitHubAppClientSecret(appType);
 
-  if (!credentials.clientId || !credentials.clientSecret) {
+  if (!clientId || !clientSecret) {
     throw new Error(`Missing GitHub ${appType} App credentials`);
   }
 
@@ -691,8 +701,8 @@ export async function exchangeGitHubOAuthCode(
       redirect: 'error',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        client_id: credentials.clientId,
-        client_secret: credentials.clientSecret,
+        client_id: clientId,
+        client_secret: clientSecret,
         code,
         ...(codeVerifier ? { code_verifier: codeVerifier } : {}),
       }),
@@ -2066,15 +2076,16 @@ export async function getInstallationSettingsUrl(
   installationId: string,
   appType: GitHubAppType = 'standard'
 ): Promise<string> {
-  const credentials = getGitHubAppCredentials(appType);
+  const { appId } = getGitHubAppCredentials(appType);
+  const privateKey = await readGitHubAppPrivateKey(appType);
 
-  if (!credentials.appId || !credentials.privateKey) {
+  if (!appId || !privateKey) {
     throw new Error(`GitHub ${appType} App credentials not configured`);
   }
 
   const auth = createAppAuth({
-    appId: credentials.appId,
-    privateKey: credentials.privateKey,
+    appId,
+    privateKey,
   });
 
   const { token } = await auth({ type: 'app' });

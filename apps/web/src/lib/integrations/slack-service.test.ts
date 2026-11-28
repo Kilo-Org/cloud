@@ -127,7 +127,7 @@ describe('slack-service uninstallApp', () => {
     mockDecryptSlackBotToken.mockReset();
     mockAuthRevoke.mockResolvedValue({ ok: true });
     mockGetSlackCredentialByIntegrationId.mockResolvedValue({ id: 'credential-1' });
-    mockDecryptSlackBotToken.mockReturnValue('xoxb-token');
+    mockDecryptSlackBotToken.mockResolvedValue('xoxb-token');
     mockUpdateSet.mockReturnValue({ where: mockUpdateWhere });
     mockUpdateWhere.mockReturnValue({ returning: mockUpdateReturning });
     mockUpdateReturning.mockResolvedValue([buildSlackIntegration()]);
@@ -304,9 +304,7 @@ describe('slack-service uninstallApp', () => {
 
   it('keeps the platform integration row when the stored credential cannot be decrypted', async () => {
     mockLimit.mockResolvedValue([buildSlackIntegration()]);
-    mockDecryptSlackBotToken.mockImplementation(() => {
-      throw new SlackCredentialDecryptionError('access');
-    });
+    mockDecryptSlackBotToken.mockRejectedValue(new SlackCredentialDecryptionError('access'));
     const deleteChatSdkInstallation = jest.fn(async (_teamId: string): Promise<void> => {});
     const deleteChatSdkIdentityCache = jest.fn(async (_teamId: string): Promise<void> => {});
 
@@ -315,6 +313,25 @@ describe('slack-service uninstallApp', () => {
     ).rejects.toMatchObject({
       code: 'SERVICE_UNAVAILABLE',
       message: SLACK_DISCONNECT_NEEDS_SUPPORT_MESSAGE,
+    });
+
+    expect(mockAuthRevoke).not.toHaveBeenCalled();
+    expect(mockDeleteWhere).not.toHaveBeenCalled();
+    expect(deleteChatSdkInstallation).not.toHaveBeenCalled();
+    expect(deleteChatSdkIdentityCache).not.toHaveBeenCalled();
+  });
+
+  it('keeps the platform integration row and offers a retry when the keyset secret read fails', async () => {
+    mockLimit.mockResolvedValue([buildSlackIntegration()]);
+    mockDecryptSlackBotToken.mockRejectedValue(new Error('STS unavailable'));
+    const deleteChatSdkInstallation = jest.fn(async (_teamId: string): Promise<void> => {});
+    const deleteChatSdkIdentityCache = jest.fn(async (_teamId: string): Promise<void> => {});
+
+    await expect(
+      uninstallApp(owner, { deleteChatSdkInstallation, deleteChatSdkIdentityCache })
+    ).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: SLACK_DISCONNECT_UNCONFIRMED_MESSAGE,
     });
 
     expect(mockAuthRevoke).not.toHaveBeenCalled();
@@ -360,7 +377,7 @@ describe('slack-service readSlackBotToken', () => {
     mockGetSlackCredentialByIntegrationId.mockReset();
     mockDecryptSlackBotToken.mockReset();
     mockGetSlackCredentialByIntegrationId.mockResolvedValue({ id: 'credential-1' });
-    mockDecryptSlackBotToken.mockReturnValue('xoxb-token');
+    mockDecryptSlackBotToken.mockResolvedValue('xoxb-token');
   });
 
   it('returns the token when the stored credential decrypts', async () => {
@@ -382,7 +399,7 @@ describe('slack-service readSlackBotToken', () => {
   });
 
   it('reports absent when the stored credential row is already revoked', async () => {
-    mockDecryptSlackBotToken.mockReturnValue(null);
+    mockDecryptSlackBotToken.mockResolvedValue(null);
 
     const read = await readSlackBotToken(buildSlackIntegration() as PlatformIntegration);
 
@@ -402,13 +419,21 @@ describe('slack-service readSlackBotToken', () => {
 
   it('reports a decrypt failure when the stored credential cannot be decrypted', async () => {
     const failure = new SlackCredentialDecryptionError('access');
-    mockDecryptSlackBotToken.mockImplementation(() => {
-      throw failure;
-    });
+    mockDecryptSlackBotToken.mockRejectedValue(failure);
 
     const read = await readSlackBotToken(buildSlackIntegration() as PlatformIntegration);
 
     expect(read).toEqual({ status: 'unavailable', reason: 'decrypt_failed' });
+    expect(mockCaptureException).toHaveBeenCalledWith(failure, expect.anything());
+  });
+
+  it('reports a retryable read failure when the keyset secret read fails', async () => {
+    const failure = new Error('STS unavailable');
+    mockDecryptSlackBotToken.mockRejectedValue(failure);
+
+    const read = await readSlackBotToken(buildSlackIntegration() as PlatformIntegration);
+
+    expect(read).toEqual({ status: 'unavailable', reason: 'read_failed' });
     expect(mockCaptureException).toHaveBeenCalledWith(failure, expect.anything());
   });
 
@@ -586,7 +611,7 @@ describe('slack-service testConnection', () => {
     mockGetSlackCredentialByIntegrationId.mockReset();
     mockDecryptSlackBotToken.mockReset();
     mockGetSlackCredentialByIntegrationId.mockResolvedValue({ id: 'credential-1' });
-    mockDecryptSlackBotToken.mockReturnValue('xoxb-token');
+    mockDecryptSlackBotToken.mockResolvedValue('xoxb-token');
   });
 
   it('returns success when auth.test succeeds', async () => {
@@ -629,9 +654,7 @@ describe('slack-service testConnection', () => {
 
   it('returns failure when the credential cannot be decrypted', async () => {
     mockLimit.mockResolvedValue([buildSlackIntegration({ metadata: {} })]);
-    mockDecryptSlackBotToken.mockImplementation(() => {
-      throw new SlackCredentialDecryptionError('access');
-    });
+    mockDecryptSlackBotToken.mockRejectedValue(new SlackCredentialDecryptionError('access'));
 
     await expect(testConnection(owner)).resolves.toEqual({
       success: false,

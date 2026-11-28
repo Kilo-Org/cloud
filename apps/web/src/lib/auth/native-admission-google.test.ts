@@ -23,7 +23,7 @@ import {
   resetAdmissionCountersForTests,
 } from './native-admission-counters';
 
-// Values are read lazily (via getters) so tests can vary the configuration.
+// Values are read lazily (via getters and the secret read) so tests can vary the configuration.
 const mockConfig = {
   GOOGLE_PLAY_INTEGRITY_PACKAGE_NAME: 'com.kilocode.kiloapp',
   GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY: '',
@@ -34,12 +34,17 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   get GOOGLE_PLAY_INTEGRITY_PACKAGE_NAME() {
     return mockConfig.GOOGLE_PLAY_INTEGRITY_PACKAGE_NAME;
   },
-  get GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY() {
-    return mockConfig.GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY;
-  },
   get GOOGLE_PLAY_INTEGRITY_CERT_DIGESTS() {
     return mockConfig.GOOGLE_PLAY_INTEGRITY_CERT_DIGESTS;
   },
+}));
+const mockReadServerSecret = jest.fn(async (name: string) =>
+  name === 'GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY'
+    ? mockConfig.GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY
+    : ''
+);
+jest.mock('@kilocode/web-shared/lib/server-secret', () => ({
+  readServerSecret: (name: string) => mockReadServerSecret(name),
 }));
 jest.mock('@sentry/nextjs', () => ({
   captureMessage: jest.fn(),
@@ -137,6 +142,18 @@ describe('verifyPlayIntegrity without credentials', () => {
     expect(mockCaptureMessage).not.toHaveBeenCalledWith(
       'play_integrity_cert_digest_allowlist_missing'
     );
+  });
+
+  test('fails closed, without reporting an auth failure, when the key read rejects', async () => {
+    Object.assign(mockConfig, configured);
+    mockCaptureMessage.mockClear();
+    mockReadServerSecret.mockRejectedValueOnce(new Error('STS unavailable'));
+
+    await expect(verifyPlayIntegrity('fake-token', 'fake-challenge')).rejects.toThrow(
+      'STS unavailable'
+    );
+    expect(mockReadServerSecret).toHaveBeenCalledWith('GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY');
+    expect(mockCaptureMessage).not.toHaveBeenCalledWith('google_play_integrity_auth_failure');
   });
 });
 

@@ -34,7 +34,7 @@ import type { GatewayChatApiKind } from '@kilocode/web-shared/lib/ai-gateway/pro
 import { getOutputHeaders } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
 import { KEEP_ALIVE_COMMENT } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.shared';
 import { countEnkryptCalls } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/call-counter';
-import { ENKRYPT_API_KEY } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { EnkryptRequestLog } from '@kilocode/web-shared/lib/r2/api-request-log';
 
@@ -291,7 +291,6 @@ export async function guardEnkryptOutput({
   const captureResponse = Promise.withResolvers<boolean>();
   const calls = countEnkryptCalls();
   const deps = {
-    apiKey: ENKRYPT_API_KEY,
     fetch: calls.fetch,
     timeoutMs: ENKRYPT_GUARDRAIL_TIMEOUT_MS,
     signal,
@@ -321,9 +320,11 @@ export async function guardEnkryptOutput({
     config: EnkryptOutputScan['config'],
     text: string
   ): Promise<OutputScanResult> => {
+    // Read per scan, so an unscanned response reads nothing; a failed read fails the scan.
+    const apiKey = await readServerSecret('ENKRYPT_API_KEY');
     const result = await scanRequest(
       { ...scan, config, text, coverage: wholeResponseCoverage(text) },
-      deps
+      { ...deps, apiKey }
     );
     report.scans.push({ ...result.report, part: 'response' });
     return result;

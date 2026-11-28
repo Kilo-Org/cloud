@@ -15,22 +15,20 @@ import { cleanupExpiredSessionStepUpRows } from '@kilocode/web-shared/lib/admin/
 import { cleanupExpiredInstallStates } from '@/lib/integrations/github/install-state';
 import { cleanupExpiredAppShellHandoffTokens } from '@/lib/app-shell/handoff-token';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
-
-const CRON_SECRET = process.env['CRON_SECRET'];
-if (!CRON_SECRET) {
-  throw new Error('CRON_SECRET is not configured in environment variables');
-}
+import { readConfiguredCronSecret } from '@/lib/cron-auth';
 
 /**
  * Cron job endpoint to cleanup expired device authorization requests
  */
 export async function GET(request: Request) {
+  const cronSecret = await readConfiguredCronSecret();
+
   // Verify authorization
   const authHeader = request.headers.get('authorization');
 
   // Check if authorization header matches the secret
   // Vercel sends: Authorization: Bearer <CRON_SECRET>
-  const expectedAuth = `Bearer ${CRON_SECRET}`;
+  const expectedAuth = `Bearer ${cronSecret}`;
   if (authHeader !== expectedAuth) {
     sentryLogger(
       'cron',

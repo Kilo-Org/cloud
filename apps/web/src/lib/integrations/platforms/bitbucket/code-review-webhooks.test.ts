@@ -13,10 +13,6 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   get BITBUCKET_CODE_REVIEW_WEBHOOK_BASE_URL() {
     return mockWebhookBaseUrl;
   },
-  BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS: JSON.stringify({
-    active: Buffer.alloc(32, 7).toString('base64'),
-    previous: Buffer.alloc(32, 8).toString('base64'),
-  }),
 }));
 
 jest.mock('./token-service-client', () => ({
@@ -33,6 +29,7 @@ jest.mock('@/lib/bot-users/bot-user-service', () => ({
   })),
 }));
 
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
   BitbucketCodeReviewWebhookConfigurationError,
   buildBitbucketCodeReviewWebhookUrl,
@@ -79,6 +76,15 @@ async function withNodeEnv<T>(nodeEnv: string, callback: () => Promise<T>): Prom
 describe('stateless Bitbucket Code Reviewer workspace webhook caller', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    installServerSecretRead(async name => {
+      if (name !== 'BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS') {
+        throw new Error(`unexpected secret read: ${name}`);
+      }
+      return JSON.stringify({
+        active: Buffer.alloc(32, 7).toString('base64'),
+        previous: Buffer.alloc(32, 8).toString('base64'),
+      });
+    });
     mockAppUrl = 'https://app.kilo.ai';
     mockWebhookBaseUrl = '';
     mockEnsureBitbucketWorkspaceWebhookFromTokenService.mockResolvedValue({
@@ -92,6 +98,10 @@ describe('stateless Bitbucket Code Reviewer workspace webhook caller', () => {
       },
     });
     mockDeleteBitbucketWorkspaceWebhooksFromTokenService.mockResolvedValue({ success: true });
+  });
+
+  afterEach(() => {
+    globalThis.__kilocodeServerSecretRead = undefined;
   });
 
   it('ensures one integration callback using typed workspace identity and the organization bot user', async () => {
@@ -122,6 +132,22 @@ describe('stateless Bitbucket Code Reviewer workspace webhook caller', () => {
     expect(
       JSON.stringify(mockEnsureBitbucketWorkspaceWebhookFromTokenService.mock.calls)
     ).not.toContain('repository');
+  });
+
+  it('fails closed with the read error, not a configuration error, when the keyring read fails', async () => {
+    const readFailure = new Error('STS unavailable');
+    installServerSecretRead(async () => {
+      throw readFailure;
+    });
+
+    const error = await ensureBitbucketCodeReviewWorkspaceWebhook({
+      organizationId,
+      workspace,
+    }).catch((caught: unknown) => caught);
+
+    expect(error).toBe(readFailure);
+    expect(error).not.toBeInstanceOf(BitbucketCodeReviewWebhookConfigurationError);
+    expect(mockEnsureBitbucketWorkspaceWebhookFromTokenService).not.toHaveBeenCalled();
   });
 
   it('rejects local callback origins outside tests before calling the token service', async () => {

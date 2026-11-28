@@ -8,15 +8,28 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   GOOGLE_WORKSPACE_OAUTH_CLIENT_ID: 'test-client-id',
-  GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY: Buffer.alloc(32, 9).toString('base64'),
 }));
 
 jest.mock('@kilocode/web-shared/lib/encryption', () => ({
   encryptWithSymmetricKey: jest.fn((value: string) => `enc:${value}`),
 }));
 
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { upsertKiloClawGoogleOAuthConnection } from './google-oauth-connections';
+
+beforeEach(() => {
+  installServerSecretRead(async name => {
+    if (name !== 'GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY') {
+      throw new Error(`unexpected secret read: ${name}`);
+    }
+    return Buffer.alloc(32, 9).toString('base64');
+  });
+});
+
+afterEach(() => {
+  globalThis.__kilocodeServerSecretRead = undefined;
+});
 
 type MockDb = {
   select: jest.Mock;

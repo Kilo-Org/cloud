@@ -81,7 +81,7 @@ export function enkryptCreditsToMicrodollars(creditsCost: number | null): number
  * queue may already hold it.
  *
  * When nothing was sent — a missing/unparseable publisher configuration, a failed request-
- * lifetime registration, or `not_sent` (no STS token before any request) — the write takes the
+ * lifetime registration, or `not_sent` (no credential before any request) — the write takes the
  * direct path: in a US region it is handed to Frankfurt, next to the primary, so its transaction
  * neither pays cross-region round trips nor holds a primary pool connection for them. A failed
  * handoff falls back to a local write; the usage id makes a repeated delivery a no-op. Gateway

@@ -1,9 +1,9 @@
 import { NextRequest } from 'next/server';
 import { send as sendEmail, RawHtml } from '@kilocode/web-shared/lib/email';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'kc-internal-secret',
-}));
+process.env.INTERNAL_API_SECRET = 'kc-internal-secret';
+
+jest.mock('@kilocode/web-shared/lib/config.server', () => ({}));
 
 jest.mock('@kilocode/web-shared/lib/email', () => ({
   send: jest.fn(),

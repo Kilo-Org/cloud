@@ -1,7 +1,7 @@
 import 'server-only';
 import { createHmac, timingSafeEqual } from 'crypto';
 import { deriveCallbackToken, verifyCallbackToken } from '@kilocode/worker-utils/callback-token';
-import { CALLBACK_TOKEN_SECRET } from '@/lib/web-config.server';
+import { readCallbackTokenSecret } from '@/lib/web-config.server';
 
 export const BOT_CALLBACK_TOKEN_SCOPE = 'bot-session-callback';
 
@@ -23,14 +23,18 @@ export type BotCallbackTokenMatch = 'scoped' | 'legacy';
 
 export async function deriveBotCallbackToken(botRequestId: string): Promise<string> {
   return deriveCallbackToken({
-    secret: CALLBACK_TOKEN_SECRET,
+    secret: await readCallbackTokenSecret(),
     scope: BOT_CALLBACK_TOKEN_SCOPE,
     resourceParts: [botRequestId],
   });
 }
 
-function matchesLegacyBotCallbackToken(botRequestId: string, token: string): boolean {
-  const expectedToken = createHmac('sha256', CALLBACK_TOKEN_SECRET)
+function matchesLegacyBotCallbackToken(
+  botRequestId: string,
+  token: string,
+  secret: string
+): boolean {
+  const expectedToken = createHmac('sha256', secret)
     .update(`bot-callback:${botRequestId}`)
     .digest('hex');
   const expectedBuf = Buffer.from(expectedToken);
@@ -52,9 +56,10 @@ export async function matchBotCallbackToken(params: {
     return null;
   }
 
+  const secret = await readCallbackTokenSecret();
   const scopedTokenValid = await verifyCallbackToken({
     token,
-    secret: CALLBACK_TOKEN_SECRET,
+    secret,
     scope: BOT_CALLBACK_TOKEN_SCOPE,
     resourceParts: [botRequestId],
     observation: { receiver: 'web' },
@@ -63,7 +68,7 @@ export async function matchBotCallbackToken(params: {
     return 'scoped';
   }
 
-  return matchesLegacyBotCallbackToken(botRequestId, token) ? 'legacy' : null;
+  return matchesLegacyBotCallbackToken(botRequestId, token, secret) ? 'legacy' : null;
 }
 
 /** Whether a bot request created at this instant may still use the legacy token. */

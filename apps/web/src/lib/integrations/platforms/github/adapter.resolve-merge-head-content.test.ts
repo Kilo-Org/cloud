@@ -22,10 +22,11 @@ jest.mock('../../github/runtime-authorization', () => ({
 jest.mock('./app-selector', () => ({
   getGitHubAppCredentials: () => ({
     clientId: 'github-client-id',
-    clientSecret: 'github-client-secret',
     appId: '123',
-    privateKey: 'private-key',
+    appName: 'KiloConnect',
   }),
+  readGitHubAppClientSecret: async () => 'github-client-secret',
+  readGitHubAppPrivateKey: async () => 'private-key',
 }));
 
 import { resolveMergeHeadContent } from './adapter';

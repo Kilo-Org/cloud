@@ -7,7 +7,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   NEXTAUTH_URL: 'http://localhost:3000',
 }));
 jest.mock('@/lib/web-config.server', () => ({
-  TURNSTILE_SECRET_KEY: 'test-turnstile-secret',
+  readTurnstileSecretKey: async () => 'test-turnstile-secret',
 }));
 
 const originalFetch = global.fetch;

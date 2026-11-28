@@ -45,13 +45,14 @@ jest.mock('@/lib/integrations/oauth/workspace-installation-lock', () => ({
     ) => operation({})
   ),
 }));
-jest.mock('@/lib/bot', () => ({
-  bot: {
+jest.mock('@/lib/bot', () => {
+  const bot = {
     initialize: jest.fn(async () => undefined),
     getAdapter: jest.fn(() => ({ getInstallation: jest.fn(async () => null) })),
     getState: jest.fn(() => ({})),
-  },
-}));
+  };
+  return { getBot: async () => bot };
+});
 jest.mock('@/lib/bot-identity', () => ({
   linkKiloUser: jest.fn(),
   unlinkTeamKiloUsers: jest.fn(),

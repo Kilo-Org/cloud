@@ -7,7 +7,10 @@ import {
   type EnkryptCallCountStore,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/call-counter';
 
-jest.mock('@kilocode/web-shared/lib/redis', () => ({ redisClient: {}, deferredRedisClient: {} }));
+jest.mock('@kilocode/web-shared/lib/redis', () => ({
+  getRedisClient: jest.fn(),
+  getDeferredRedisClient: jest.fn(),
+}));
 
 function memoryStore() {
   const counts = new Map<string, number>();

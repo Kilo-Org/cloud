@@ -11,10 +11,10 @@ const mockRetainCi = jest.fn();
 const mockReadCi = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: {
+  getRedisClient: async () => ({
     eval: (...args: unknown[]) => mockRetainCi(...args),
     zrange: (...args: unknown[]) => mockReadCi(...args),
-  },
+  }),
 }));
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({

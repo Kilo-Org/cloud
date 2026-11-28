@@ -5,7 +5,7 @@ import {
   createScheduledJobRun,
   emitScheduledJobEvent,
 } from '@kilocode/worker-utils/scheduled-job-observability';
-import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import { isCronAuthorizationValid } from '@/lib/cron-auth';
 import {
@@ -20,7 +20,8 @@ export const maxDuration = 300;
 
 export async function GET(request: Request) {
   const authHeader = request.headers.get('authorization');
-  if (!CRON_SECRET || !isCronAuthorizationValid(authHeader, CRON_SECRET)) {
+  const cronSecret = await readServerSecret('CRON_SECRET');
+  if (!cronSecret || !isCronAuthorizationValid(authHeader, cronSecret)) {
     sentryLogger(
       'cron',
       'warning'

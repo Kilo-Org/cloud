@@ -1,6 +1,6 @@
 import { NextRequest } from 'next/server';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({ CRON_SECRET: 'cron-secret' }));
+process.env.CRON_SECRET = 'cron-secret';
 jest.mock('@kilocode/web-shared/lib/ai-gateway/usage-daily-rollup-repairs', () => ({
   processPendingDailyUsageRollupRepairs: jest.fn(),
 }));

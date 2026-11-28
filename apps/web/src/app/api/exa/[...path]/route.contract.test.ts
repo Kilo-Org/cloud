@@ -24,10 +24,7 @@ jest.mock('next/server', () => ({
   },
 }));
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  ...(jest.requireActual('@kilocode/web-shared/lib/config.server') as Record<string, unknown>),
-  EXA_API_KEY: 'test-exa-key',
-}));
+process.env.EXA_API_KEY = 'test-exa-key';
 
 jest.mock('@kilocode/web-shared/lib/user/server');
 

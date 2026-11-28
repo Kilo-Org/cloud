@@ -29,7 +29,6 @@ jest.mock('@sentry/nextjs', () => ({
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   NEXTAUTH_SECRET: 'synthetic-auth-secret',
   USAGE_INGEST_URL: 'https://synthetic.invalid/usage',
-  USAGE_INGEST_PUBLISH_SECRET: 'synthetic-secret',
 }));
 
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
@@ -99,8 +98,10 @@ const context: MicrodollarUsageContext = {
   inference_region: null,
   ttfb_ms: null,
 };
+const originalPublishSecret = process.env.USAGE_INGEST_PUBLISH_SECRET;
 
 beforeEach(() => {
+  process.env.USAGE_INGEST_PUBLISH_SECRET = 'synthetic-secret';
   jest.clearAllMocks();
   jest.mocked(findUserById).mockResolvedValue(user);
   jest.mocked(hasEffectiveOrganizationAccess).mockResolvedValue(true);
@@ -116,6 +117,8 @@ beforeEach(() => {
   );
 });
 afterEach(() => {
+  if (originalPublishSecret === undefined) delete process.env.USAGE_INGEST_PUBLISH_SECRET;
+  else process.env.USAGE_INGEST_PUBLISH_SECRET = originalPublishSecret;
   jest.restoreAllMocks();
 });
 

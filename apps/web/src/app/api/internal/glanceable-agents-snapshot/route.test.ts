@@ -4,9 +4,9 @@ import { TRPCError } from '@trpc/server';
 import { buildGlanceableDeliveryForUser } from '@/lib/glanceable-agents-snapshot-server';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'glanceable-snapshot-secret',
-}));
+process.env.INTERNAL_API_SECRET = 'glanceable-snapshot-secret';
+
+jest.mock('@kilocode/web-shared/lib/config.server', () => ({}));
 jest.mock('@/lib/glanceable-agents-snapshot-server', () => ({
   buildGlanceableDeliveryForUser: jest.fn(),
 }));

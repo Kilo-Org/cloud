@@ -1,8 +1,11 @@
 import { TRPCError } from '@trpc/server';
 import { submitManualFindingDismissal } from './manual-dismiss-client';
 
+beforeEach(() => {
+  process.env.INTERNAL_API_SECRET = 'test-internal-secret';
+});
+
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'test-internal-secret',
   SECURITY_SYNC_WORKER_URL: 'https://security-sync.test',
 }));
 
@@ -298,7 +301,6 @@ describe('submitManualFindingDismissal env configuration', () => {
   it('throws a stable PRECONDITION_FAILED TRPCError when SECURITY_SYNC_WORKER_URL is empty (not a raw Error)', async () => {
     jest.resetModules();
     jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
-      INTERNAL_API_SECRET: 'test-internal-secret',
       SECURITY_SYNC_WORKER_URL: '',
     }));
     const mod = await import('./manual-dismiss-client');
@@ -323,8 +325,8 @@ describe('submitManualFindingDismissal env configuration', () => {
 
   it('throws a stable PRECONDITION_FAILED TRPCError when INTERNAL_API_SECRET is empty (not a raw Error)', async () => {
     jest.resetModules();
+    process.env.INTERNAL_API_SECRET = '';
     jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
-      INTERNAL_API_SECRET: '',
       SECURITY_SYNC_WORKER_URL: 'https://security-sync.test',
     }));
     const mod = await import('./manual-dismiss-client');

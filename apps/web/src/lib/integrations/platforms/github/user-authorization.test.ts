@@ -54,8 +54,10 @@ jest.mock('@kilocode/web-shared/lib/encryption', () => ({
 jest.mock('./app-selector', () => ({
   getGitHubAppCredentials: () => ({
     clientId: 'github-client-id',
-    clientSecret: 'github-client-secret',
+    appId: '',
+    appName: 'KiloConnect',
   }),
+  readGitHubAppClientSecret: async () => 'github-client-secret',
 }));
 
 jest.mock('./user-authorization-client', () => ({

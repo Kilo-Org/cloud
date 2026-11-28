@@ -1,8 +1,8 @@
 import { afterEach, beforeAll, describe, expect, it, jest } from '@jest/globals';
 
 const mockConfig = { WEBHOOK_AGENT_URL: 'https://webhook-agent.test' };
+process.env.INTERNAL_API_SECRET = 'test-secret';
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'test-secret',
   get WEBHOOK_AGENT_URL() {
     return mockConfig.WEBHOOK_AGENT_URL;
   },

@@ -4,7 +4,7 @@ import { sql } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   KNOWN_READ_REPLICA_COUNT,
-  readReplicaInventory,
+  readReplicaInventoryFromSecrets,
   type ReadReplicaInventory,
 } from '@kilocode/web-shared/lib/read-replicas';
 
@@ -325,7 +325,7 @@ export async function collectReplicationHealth(options?: {
   probe?: (target: ReplicaTarget) => Promise<ReplicaHealth>;
   inventory?: ReadReplicaInventory;
 }): Promise<ReplicationHealthReport> {
-  const inventory = options?.inventory ?? readReplicaInventory();
+  const inventory = options?.inventory ?? (await readReplicaInventoryFromSecrets());
   const targets = inventory.enabled;
   const probe = options?.probe ?? probeReplica;
   const errors: string[] = [];

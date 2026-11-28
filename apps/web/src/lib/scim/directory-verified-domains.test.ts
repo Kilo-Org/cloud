@@ -1,13 +1,19 @@
 import { describe, expect, test } from '@jest/globals';
+import type * as ServerSecret from '@kilocode/web-shared/lib/server-secret';
 
-// The WorkOS client is constructed at module scope from `WORKOS_API_KEY`, and
-// the key in `.env.test` is deliberately invalid, so the SDK call is stubbed.
+// The WorkOS client is built per lookup from `WORKOS_API_KEY`, read through
+// `readServerSecret`, so the read and the SDK call are both stubbed.
 // What is under test is the filter applied to its answer, which is a security
 // boundary: it decides which domains may authorize binding — and therefore
 // taking over — an existing Kilo account.
-// `jest.mock` is hoisted above the module under test, which constructs its
-// client at module scope, so the stub has to be created inside the factory
-// and retrieved afterwards rather than captured from an outer `const`.
+// `jest.mock` is hoisted above the module under test, so the stubs have to be
+// created inside the factories and retrieved afterwards rather than captured
+// from an outer `const`.
+jest.mock('@kilocode/web-shared/lib/server-secret', () => {
+  const actual = jest.requireActual<typeof ServerSecret>('@kilocode/web-shared/lib/server-secret');
+  const readServerSecret = jest.fn(async () => 'workos-test-key');
+  return { memoizeLatest: actual.memoizeLatest, readServerSecret };
+});
 jest.mock('@workos-inc/node', () => {
   const getOrganization = jest.fn();
   return {
@@ -18,6 +24,9 @@ jest.mock('@workos-inc/node', () => {
 
 const { __getOrganization: getOrganization } = jest.requireMock<{ __getOrganization: jest.Mock }>(
   '@workos-inc/node'
+);
+const { readServerSecret } = jest.requireMock<{ readServerSecret: jest.Mock }>(
+  '@kilocode/web-shared/lib/server-secret'
 );
 
 import {
@@ -95,5 +104,16 @@ describe('listDnsVerifiedDomains', () => {
     getOrganization.mockResolvedValueOnce({});
 
     await expect(listDnsVerifiedDomains('org_1')).resolves.toEqual([]);
+  });
+
+  test('reports a failed key read as an outage, without asking WorkOS', async () => {
+    // A key that could not be read says nothing about the address, so it must
+    // hold the cursor like an unreachable WorkOS rather than park the event.
+    getOrganization.mockClear();
+    readServerSecret.mockRejectedValueOnce(new Error('secret unavailable'));
+
+    await expect(listDnsVerifiedDomains('org_1')).rejects.toBeInstanceOf(VerifiedDomainLookupError);
+    expect(getOrganization).not.toHaveBeenCalled();
+    expect(readServerSecret).toHaveBeenCalledWith('WORKOS_API_KEY');
   });
 });

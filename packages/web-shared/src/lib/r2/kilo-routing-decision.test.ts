@@ -10,6 +10,7 @@ import type {
   EnkryptOutputGuardrailReport,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/report';
 import { createAiProviderMetadataCapture } from '@kilocode/web-shared/lib/r2/kilo-routing-decision';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { FakeR2ClientModule } from '@kilocode/web-shared/tests/helpers/fake-r2.helper';
 
@@ -84,25 +85,61 @@ beforeEach(() => {
 
 afterEach(() => jest.restoreAllMocks());
 
-test.each([
-  'R2_ACCOUNT_ID',
-  'R2_AI_PROVIDER_METADATA_BUCKET_NAME',
-  'R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID',
-  'R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY',
-])('does not archive without %s', name => {
-  delete process.env[name];
-  expect(createAiProviderMetadataCapture(USAGE_ID)).toBeUndefined();
-  expect(mockedAfter).not.toHaveBeenCalled();
+test.each(['R2_ACCOUNT_ID', 'R2_AI_PROVIDER_METADATA_BUCKET_NAME'])(
+  'does not capture without %s',
+  name => {
+    delete process.env[name];
+    expect(createAiProviderMetadataCapture(USAGE_ID)).toBeUndefined();
+    expect(mockedAfter).not.toHaveBeenCalled();
+    expect(fakeR2.send).not.toHaveBeenCalled();
+    expect(console.debug).toHaveBeenCalledTimes(1);
+    expect(console.debug).toHaveBeenCalledWith(
+      '[kilo-routing-decision] capture disabled: missing configuration',
+      {
+        accountConfigured: name !== 'R2_ACCOUNT_ID',
+        bucketConfigured: name !== 'R2_AI_PROVIDER_METADATA_BUCKET_NAME',
+      }
+    );
+  }
+);
+
+test.each(['R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID', 'R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY'])(
+  'reads the keys at upload time and skips the upload without %s',
+  async name => {
+    delete process.env[name];
+    const capture = createAiProviderMetadataCapture(USAGE_ID);
+    capture?.captureRoutingDecision(decision);
+    expect(mockedAfter).toHaveBeenCalledTimes(1);
+
+    await runScheduledUpload();
+
+    expect(fakeR2.send).not.toHaveBeenCalled();
+    expect(errorExceptInTest).not.toHaveBeenCalled();
+    expect(console.debug).toHaveBeenLastCalledWith(
+      '[kilo-routing-decision] capture disabled: missing configuration',
+      {
+        accessKeyIdConfigured: name !== 'R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID',
+        secretAccessKeyConfigured: name !== 'R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY',
+      }
+    );
+  }
+);
+
+test('reports a failed key read as an upload failure without uploading', async () => {
+  installServerSecretRead(async () => {
+    throw new Error('STS unavailable');
+  });
+  try {
+    createAiProviderMetadataCapture(USAGE_ID)?.captureRoutingDecision(decision);
+    await runScheduledUpload();
+  } finally {
+    globalThis.__kilocodeServerSecretRead = undefined;
+  }
+
   expect(fakeR2.send).not.toHaveBeenCalled();
-  expect(console.debug).toHaveBeenCalledTimes(1);
-  expect(console.debug).toHaveBeenCalledWith(
-    '[kilo-routing-decision] capture disabled: missing configuration',
-    {
-      accountConfigured: name !== 'R2_ACCOUNT_ID',
-      bucketConfigured: name !== 'R2_AI_PROVIDER_METADATA_BUCKET_NAME',
-      accessKeyIdConfigured: name !== 'R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID',
-      secretAccessKeyConfigured: name !== 'R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY',
-    }
+  expect(errorExceptInTest).toHaveBeenCalledWith(
+    '[kilo-routing-decision] failed to archive metadata',
+    expect.objectContaining({ stage: 'upload', errorType: 'Error' })
   );
 });
 

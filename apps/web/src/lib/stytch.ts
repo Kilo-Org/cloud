@@ -1,4 +1,5 @@
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { memoizeLatest, readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import type { FraudFingerprintLookupResponse } from 'stytch';
 import { Client, envs } from 'stytch';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -15,13 +16,15 @@ import PostHogClient from '@kilocode/web-shared/lib/posthog';
 
 const NEXT_PUBLIC_STYTCH_PROJECT_ENV = getEnvVariable('NEXT_PUBLIC_STYTCH_PROJECT_ENV');
 const STYTCH_PROJECT_ID = getEnvVariable('STYTCH_PROJECT_ID');
-const STYTCH_PROJECT_SECRET = getEnvVariable('STYTCH_PROJECT_SECRET');
 
-const client = new Client({
-  project_id: STYTCH_PROJECT_ID,
-  secret: STYTCH_PROJECT_SECRET,
-  env: NEXT_PUBLIC_STYTCH_PROJECT_ENV === 'test' ? envs.test : envs.live,
-});
+const stytchClientFor = memoizeLatest(
+  (secret: string) =>
+    new Client({
+      project_id: STYTCH_PROJECT_ID,
+      secret,
+      env: NEXT_PUBLIC_STYTCH_PROJECT_ENV === 'test' ? envs.test : envs.live,
+    })
+);
 
 export const getStytchStatus = async (
   user: User,
@@ -31,6 +34,9 @@ export const getStytchStatus = async (
   if (user.has_validation_stytch !== null) return user.has_validation_stytch;
   if (!telemetryId) return null;
 
+  // Read outside the lookup's catch: a failed secret read fails the request instead of passing as
+  // a missing fingerprint.
+  const client = stytchClientFor(await readServerSecret('STYTCH_PROJECT_SECRET'));
   const fingerprintData = await client.fraud.fingerprint
     .lookup({
       telemetry_id: telemetryId,

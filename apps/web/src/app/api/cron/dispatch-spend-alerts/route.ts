@@ -1,14 +1,9 @@
 import { NextResponse } from 'next/server';
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
 import { createSpendAlertSweepStore, runSpendAlertSweep } from '@/lib/spend-alerts/sweep';
-import { isCronAuthorizationValid } from '@/lib/cron-auth';
+import { isCronAuthorizationValid, readConfiguredCronSecret } from '@/lib/cron-auth';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
-
-if (!CRON_SECRET) {
-  throw new Error('CRON_SECRET is not configured in environment variables');
-}
 
 export const maxDuration = 300;
 
@@ -21,8 +16,9 @@ export const maxDuration = 300;
  * killed sweep cannot stop the outbox from draining that tick.
  */
 export async function GET(request: Request) {
+  const cronSecret = await readConfiguredCronSecret();
   const authHeader = request.headers.get('authorization');
-  if (!isCronAuthorizationValid(authHeader, CRON_SECRET)) {
+  if (!isCronAuthorizationValid(authHeader, cronSecret)) {
     sentryLogger(
       'cron',
       'warning'

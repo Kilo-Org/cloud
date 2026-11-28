@@ -20,7 +20,6 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
   USAGE_INGEST_URL: 'https://ingest.synthetic.invalid/usage',
-  USAGE_INGEST_PUBLISH_SECRET: 'synthetic-publish-secret',
 }));
 
 import { INTERNAL_API_SECRET } from '@kilocode/web-shared/lib/config.server';
@@ -38,6 +37,7 @@ import { POST as writeEnkryptUsageRoute } from '@/app/api/internal/enkrypt-usage
 const INGEST_URL = 'https://ingest.synthetic.invalid/enkrypt-usage';
 const WRITER_ORIGIN = 'https://app.synthetic.invalid';
 const ENKRYPT_WRITER_URL = `${WRITER_ORIGIN}${ENKRYPT_USAGE_WRITE_PATH}`;
+const originalPublishSecret = process.env.USAGE_INGEST_PUBLISH_SECRET;
 
 type QueueMessage = {
   id: string;
@@ -89,6 +89,7 @@ async function routeFetch(input: string | URL | Request, init?: RequestInit): Pr
 }
 
 beforeEach(() => {
+  process.env.USAGE_INGEST_PUBLISH_SECRET = 'synthetic-publish-secret';
   queued.length = 0;
   requestedUrls.length = 0;
   jest.spyOn(globalThis, 'fetch').mockImplementation(routeFetch);
@@ -97,6 +98,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  if (originalPublishSecret === undefined) delete process.env.USAGE_INGEST_PUBLISH_SECRET;
+  else process.env.USAGE_INGEST_PUBLISH_SECRET = originalPublishSecret;
   mockedIsUSRegion.mockReturnValue(false);
   jest.restoreAllMocks();
 });

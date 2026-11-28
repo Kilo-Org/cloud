@@ -57,15 +57,15 @@ export type ApiMetricsSenderMisconfiguration = 'invalid_auth' | 'origin_mismatch
 
 /**
  * What this process sends with each metric, resolved once from its configuration:
- * - `off`: nothing is sent. `unconfigured`: no endpoint, or `legacy` without the secret, as before
- *   the switch. `sts_production_only`: `sts` on a deployment o11y does not serve (staging, preview);
- * - `legacy`: the secret in `X-O11Y-ADMIN-TOKEN`;
+ * - `off`: nothing is sent. `unconfigured`: no endpoint.
+ *   `sts_production_only`: `sts` on a deployment o11y does not serve (staging, preview);
+ * - `legacy`: read the secret for this metric and send it in `X-O11Y-ADMIN-TOKEN` if configured;
  * - `sts`: a token from `environment`'s STS in `Authorization`;
  * - `misconfigured`: the switch or the STS destination is invalid; nothing is sent.
  */
 export type ApiMetricsSender =
   | { kind: 'off'; reason: 'unconfigured' | 'sts_production_only' }
-  | { kind: 'legacy'; url: URL; secret: string }
+  | { kind: 'legacy'; url: URL }
   | { kind: 'sts'; url: URL; environment: O11yStsEnvironment }
   | { kind: 'misconfigured'; reason: ApiMetricsSenderMisconfiguration };
 
@@ -77,18 +77,13 @@ export type ApiMetricsSender =
 export function resolveApiMetricsSender(config: {
   auth: string | undefined;
   url: URL | null;
-  secret: string | undefined;
   runtime: VercelRuntime;
 }): ApiMetricsSender {
   const auth = ApiMetricsSenderAuthSchema.safeParse(config.auth);
   if (!auth.success) return { kind: 'misconfigured', reason: 'invalid_auth' };
   const { url } = config;
   if (url === null) return { kind: 'off', reason: 'unconfigured' };
-  if (auth.data === 'legacy') {
-    return config.secret
-      ? { kind: 'legacy', url, secret: config.secret }
-      : { kind: 'off', reason: 'unconfigured' };
-  }
+  if (auth.data === 'legacy') return { kind: 'legacy', url };
   const environment = o11yStsEnvironmentOf(config.runtime);
   if (environment === null) return { kind: 'off', reason: 'sts_production_only' };
   if (url.origin !== O11Y_STS_ORIGINS[environment]) {

@@ -5,9 +5,9 @@
 process.env.KILO_CHAT_INTERNAL_URL = 'https://chat.kiloapps.io';
 process.env.NEXT_PUBLIC_KILO_CHAT_URL = 'https://chat.kiloapps.io';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'test-internal-secret',
-}));
+process.env.INTERNAL_API_SECRET = 'test-internal-secret';
+
+jest.mock('@kilocode/web-shared/lib/config.server', () => ({}));
 
 import { postMessageAsUser } from './kilo-chat-internal-client';
 

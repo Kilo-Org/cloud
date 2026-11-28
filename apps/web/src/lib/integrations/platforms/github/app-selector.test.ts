@@ -1,4 +1,9 @@
-import { beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import {
+  installServerSecretRead,
+  type ServerSecretRead,
+} from '@kilocode/web-shared/lib/server-secret';
+import type * as AppSelectorModule from './app-selector';
 import {
   GITHUB_LISTING_TIMEOUT_MS,
   GitHubListingBudgetExceededError,
@@ -218,6 +223,77 @@ describe('assertUserAdministersInstallation', () => {
       expect(signals[0].reason.cause).toBeInstanceOf(GitHubListingBudgetExceededError);
     } finally {
       jest.useRealTimers();
+    }
+  });
+});
+
+describe('GitHub App secret readers', () => {
+  let selector: typeof AppSelectorModule;
+
+  beforeAll(async () => {
+    selector = await import('./app-selector');
+  });
+
+  afterEach(() => {
+    globalThis.__kilocodeServerSecretRead = undefined;
+  });
+
+  test('the public credentials carry no secret and read nothing', () => {
+    const read = jest.fn<ServerSecretRead>(async () => 'unused');
+    installServerSecretRead(read);
+
+    expect(Object.keys(selector.getGitHubAppCredentials('standard')).sort()).toEqual([
+      'appId',
+      'appName',
+      'clientId',
+    ]);
+    expect(Object.keys(selector.getGitHubAppCredentials('lite')).sort()).toEqual([
+      'appId',
+      'appName',
+      'clientId',
+    ]);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  test('each reader reads the required secret of its app', async () => {
+    const read = jest.fn<ServerSecretRead>(async name => `sts-${name}`);
+    installServerSecretRead(read);
+
+    await expect(selector.readGitHubAppPrivateKey('standard')).resolves.toBe(
+      'sts-GITHUB_APP_PRIVATE_KEY'
+    );
+    await expect(selector.readGitHubAppPrivateKey('lite')).resolves.toBe(
+      'sts-GITHUB_LITE_APP_PRIVATE_KEY'
+    );
+    await expect(selector.readGitHubAppClientSecret('standard')).resolves.toBe(
+      'sts-GITHUB_APP_CLIENT_SECRET'
+    );
+    await expect(selector.readGitHubAppClientSecret('lite')).resolves.toBe(
+      'sts-GITHUB_LITE_APP_CLIENT_SECRET'
+    );
+    await expect(selector.readGitHubAppWebhookSecret('standard')).resolves.toBe(
+      'sts-GITHUB_APP_WEBHOOK_SECRET'
+    );
+    await expect(selector.readGitHubAppWebhookSecret('lite')).resolves.toBe(
+      'sts-GITHUB_LITE_APP_WEBHOOK_SECRET'
+    );
+    expect(read.mock.calls.every(([, optional]) => optional === false)).toBe(true);
+  });
+
+  test('the private key reader rejects when the read fails, whatever the environment holds', async () => {
+    const original = process.env.GITHUB_APP_PRIVATE_KEY;
+    process.env.GITHUB_APP_PRIVATE_KEY = 'env-value-must-not-be-used';
+    installServerSecretRead(async () => {
+      throw new Error('STS unavailable');
+    });
+
+    try {
+      await expect(selector.readGitHubAppPrivateKey('standard')).rejects.toThrow(
+        'STS unavailable'
+      );
+    } finally {
+      if (original === undefined) delete process.env.GITHUB_APP_PRIVATE_KEY;
+      else process.env.GITHUB_APP_PRIVATE_KEY = original;
     }
   });
 });

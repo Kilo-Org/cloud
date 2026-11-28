@@ -260,7 +260,7 @@ export async function ensureImpactAdvocateParticipantProfile(params: {
   const database = getDatabaseClient(params.database);
   const programKey = params.programKey ?? ImpactAdvocateProgramKey.KiloPass;
 
-  const isConfigured = isImpactAdvocateConfigured({ programKey });
+  const isConfigured = await isImpactAdvocateConfigured({ programKey });
 
   const [insertedParticipant] = await database
     .insert(impact_advocate_participants)
@@ -347,7 +347,7 @@ export async function queueImpactAdvocateParticipantRegistration(params: {
     countryCode: params.countryCode,
   });
   const nowIso = new Date().toISOString();
-  const isConfigured = isImpactAdvocateConfigured({ programKey });
+  const isConfigured = await isImpactAdvocateConfigured({ programKey });
   const participant = await ensureImpactAdvocateParticipantProfile({
     database,
     programKey,
@@ -448,7 +448,7 @@ export async function queueImpactAdvocateSelfRegistration(params: {
     product: params.product ?? null,
     programKey: params.programKey ?? null,
   });
-  const isConfigured = isImpactAdvocateConfigured({ programKey });
+  const isConfigured = await isImpactAdvocateConfigured({ programKey });
   const nowIso = new Date().toISOString();
 
   // Empty cookie envelope — advocate-only users have no inbound attribution.

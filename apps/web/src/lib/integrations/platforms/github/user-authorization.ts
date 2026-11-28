@@ -6,7 +6,11 @@ import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users, user_github_app_tokens } from '@kilocode/db/schema';
-import { getGitHubAppCredentials, type GitHubAppType } from './app-selector';
+import {
+  getGitHubAppCredentials,
+  readGitHubAppClientSecret,
+  type GitHubAppType,
+} from './app-selector';
 import { disconnectStoredGitHubUserAuthorization } from './user-authorization-client';
 import { evictGitHubUserAccessTokenCache } from './user-token-client';
 import { encryptUserGithubTokenEnvelope } from './user-token-envelope';
@@ -61,11 +65,12 @@ async function getAuthenticatedGitHubUser(accessToken: string) {
 }
 
 async function exchangeGitHubUserAuthorizationCode(code: string, codeVerifier: string) {
-  const credentials = getGitHubAppCredentials('standard');
-  if (!credentials.clientId || !credentials.clientSecret) {
+  const { clientId } = getGitHubAppCredentials('standard');
+  const clientSecret = await readGitHubAppClientSecret('standard');
+  if (!clientId || !clientSecret) {
     logDevelopmentAuthorizationFailure('missing_app_credentials', {
-      hasClientId: Boolean(credentials.clientId),
-      hasClientSecret: Boolean(credentials.clientSecret),
+      hasClientId: Boolean(clientId),
+      hasClientSecret: Boolean(clientSecret),
     });
     throw new Error('Missing GitHub standard App credentials');
   }
@@ -78,8 +83,8 @@ async function exchangeGitHubUserAuthorizationCode(code: string, codeVerifier: s
       redirect: 'error',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        client_id: credentials.clientId,
-        client_secret: credentials.clientSecret,
+        client_id: clientId,
+        client_secret: clientSecret,
         code,
         code_verifier: codeVerifier,
       }),
@@ -158,16 +163,17 @@ export async function exchangeAndStoreGitHubUserAuthorization(input: {
   if (result.status === 'disconnect_existing_identity_first') {
     // This rejected App grant belongs to a different GitHub account. Never
     // revoke a grant already owned by another Kilo user or a provided token.
-    const credentials = getGitHubAppCredentials('standard');
-    if (credentials.clientId && credentials.clientSecret) {
+    const { clientId } = getGitHubAppCredentials('standard');
+    const clientSecret = await readGitHubAppClientSecret('standard');
+    if (clientId && clientSecret) {
       const response = await fetch(
-        `https://api.github.com/applications/${credentials.clientId}/grant`,
+        `https://api.github.com/applications/${clientId}/grant`,
         {
           method: 'DELETE',
           signal: AbortSignal.timeout(10_000),
           headers: {
             Accept: 'application/vnd.github+json',
-            Authorization: `Basic ${Buffer.from(`${credentials.clientId}:${credentials.clientSecret}`).toString('base64')}`,
+            Authorization: `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString('base64')}`,
             'Content-Type': 'application/json',
           },
           body: JSON.stringify({ access_token: tokens.access_token }),

@@ -20,7 +20,7 @@ jest.mock('next-auth/middleware', () => ({ withAuth: mockWithAuth }));
 
 // The mounted router carries every module its routers import, and those modules
 // construct clients at load time that this suite never exercises.
-jest.mock('@kilocode/web-shared/lib/redis', () => ({ redisClient: {} }));
+jest.mock('@kilocode/web-shared/lib/redis', () => ({ getRedisClient: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/posthog', () => ({
   __esModule: true,
   default: () => ({

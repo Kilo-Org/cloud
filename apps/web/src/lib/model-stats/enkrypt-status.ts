@@ -1,6 +1,7 @@
 import 'server-only';
 
-import { ENKRYPT_API_KEY, ENKRYPT_SYNC_ENABLED } from '@kilocode/web-shared/lib/config.server';
+import { ENKRYPT_SYNC_ENABLED } from '@kilocode/web-shared/lib/config.server';
+import { readOptionalServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { enkrypt_sync_state } from '@kilocode/db/schema';
 import {
@@ -61,7 +62,7 @@ function emptyHealth(
 
 export async function getEnkryptSyncHealth(): Promise<EnkryptSyncHealth> {
   if (!ENKRYPT_SYNC_ENABLED) return emptyHealth('disabled', null);
-  const configured = Boolean(ENKRYPT_API_KEY?.trim());
+  const configured = Boolean((await readOptionalServerSecret('ENKRYPT_API_KEY')).trim());
   try {
     const [row] = await db
       .select({

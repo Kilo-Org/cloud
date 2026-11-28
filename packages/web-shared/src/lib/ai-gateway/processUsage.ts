@@ -494,8 +494,8 @@ async function logMicrodollarUsageWithTransport(
       return recordUsageDirectly(core, metadata, usageContext, bouncerUsageEvent);
     }
     if (outcome.kind === 'not_sent') {
-      // STS gave no token before any request was launched, so the direct write cannot duplicate it.
-      console.warn('usage accounting queue sent nothing without an STS token', {
+      // No request was launched, so a direct write cannot duplicate the event.
+      console.warn('usage accounting queue sent nothing without a credential', {
         usageId: core.id,
         execution_region: getVercelExecutionRegion(),
         reason: outcome.reason,
@@ -547,7 +547,7 @@ async function recordUsageDirectly(
  * Frankfurt `/api/internal/usage/record` writer. This path is for unselected
  * accounting, plus the pre-publication fallbacks where nothing was sent:
  * missing/unparseable publisher configuration, failed lifetime registration,
- * and `not_sent` (no STS token before any request was launched). It is not
+ * and `not_sent` (no credential before any request was launched). It is not
  * used after any publication attempt, because the event may already be queued.
  *
  * SFO instances hand this write to Frankfurt through

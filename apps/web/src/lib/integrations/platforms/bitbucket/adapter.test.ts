@@ -1,14 +1,25 @@
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   BITBUCKET_CLIENT_ID: 'bitbucket-client-id',
-  BITBUCKET_CLIENT_SECRET: 'bitbucket-client-secret',
 }));
 
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
   buildBitbucketOAuthUrl,
   exchangeBitbucketOAuthCode,
   fetchBitbucketUser,
   fetchBitbucketWorkspaces,
 } from './adapter';
+
+beforeEach(() => {
+  installServerSecretRead(async name => {
+    if (name !== 'BITBUCKET_CLIENT_SECRET') throw new Error(`unexpected secret read: ${name}`);
+    return 'bitbucket-client-secret';
+  });
+});
+
+afterEach(() => {
+  globalThis.__kilocodeServerSecretRead = undefined;
+});
 
 function validTokenResponse(overrides: Record<string, unknown> = {}): Response {
   return Response.json({

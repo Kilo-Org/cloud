@@ -11,9 +11,10 @@ import { POST } from './route';
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   NEXTAUTH_SECRET: 'synthetic-pages-auth-exchange-secret',
-  PAGES_AUTH_SECRET: 'p'.repeat(40),
-  PAGES_DEV_AUTH_SECRET: 'd'.repeat(40),
 }));
+// The Pages secrets are read per request.
+process.env.PAGES_AUTH_SECRET = 'p'.repeat(40);
+process.env.PAGES_DEV_AUTH_SECRET = 'd'.repeat(40);
 
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
   findUserById: jest.fn(),

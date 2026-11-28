@@ -14,9 +14,7 @@ jest.mock('next/server', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
-  EXA_API_KEY: 'synthetic-exa-key',
   USAGE_INGEST_URL: 'https://ingest.synthetic.invalid/usage',
-  USAGE_INGEST_PUBLISH_SECRET: 'synthetic-publish-secret',
 }));
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@kilocode/web-shared/lib/organizations/organization-usage', () => ({
@@ -52,6 +50,15 @@ const WRITER_ORIGIN = 'https://app.synthetic.invalid';
 const EXA_WRITER_URL = `${WRITER_ORIGIN}${EXA_USAGE_WRITE_PATH}`;
 const FREE_ALLOWANCE_MICRODOLLARS = 10_000_000;
 const COST_MICRODOLLARS = 7_000;
+// The proxy and the publisher read these per request from the environment.
+const SECRET_ENV = {
+  EXA_API_KEY: 'synthetic-exa-key',
+  USAGE_INGEST_PUBLISH_SECRET: 'synthetic-publish-secret',
+} as const;
+const originalSecretEnv = {
+  EXA_API_KEY: process.env.EXA_API_KEY,
+  USAGE_INGEST_PUBLISH_SECRET: process.env.USAGE_INGEST_PUBLISH_SECRET,
+};
 
 type QueueMessage = {
   id: string;
@@ -127,6 +134,7 @@ async function accountingState(userId: string) {
 }
 
 beforeEach(() => {
+  Object.assign(process.env, SECRET_ENV);
   afterCallbacks = [];
   queued.length = 0;
   requestedUrls.length = 0;
@@ -143,6 +151,10 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  for (const [name, value] of Object.entries(originalSecretEnv)) {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
   jest.restoreAllMocks();
 });
 

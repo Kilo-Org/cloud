@@ -2,6 +2,7 @@ import 'server-only';
 import { randomUUID, createPrivateKey, type KeyObject } from 'node:crypto';
 import { SignJWT } from 'jose';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { memoizeLatest, readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 
 /**
  * Kilo's own identity provider for Claude Platform OAuth.
@@ -28,39 +29,52 @@ type FederationSigner = {
   privateKey: KeyObject;
 };
 
-let cachedSigner: FederationSigner | null = null;
-
 export class ClaudeFederationConfigError extends Error {
   override readonly name = 'ClaudeFederationConfigError';
 }
 
-function loadSigner(): FederationSigner {
-  if (cachedSigner) return cachedSigner;
+/** Parses the key once per value, so a rotated key is used from the next signature on. */
+const signerFor = memoizeLatest(
+  (issuer: string, subject: string, keyId: string, pem: string): FederationSigner => {
+    const privateKey = createPrivateKey(pem.replace(/\\n/g, '\n'));
+    if (
+      privateKey.asymmetricKeyType !== 'ec' ||
+      privateKey.asymmetricKeyDetails?.namedCurve !== 'prime256v1'
+    ) {
+      throw new ClaudeFederationConfigError('CLAUDE_FEDERATION_PRIVATE_KEY must be a P-256 key');
+    }
+    return { issuer, subject, keyId, privateKey };
+  }
+);
 
+/**
+ * The signer, from this call's values. The key id and private key are one pair, read from the same
+ * source per call; they are read only once the issuer and subject show federation is set up.
+ */
+async function loadSigner(): Promise<FederationSigner> {
   const issuer = getEnvVariable('CLAUDE_FEDERATION_ISSUER');
   const subject = getEnvVariable('CLAUDE_FEDERATION_SUBJECT');
-  const keyId = getEnvVariable('CLAUDE_FEDERATION_KEY_ID');
-  const pem = getEnvVariable('CLAUDE_FEDERATION_PRIVATE_KEY');
-  if (!issuer || !subject || !keyId || !pem) {
+  if (!issuer || !subject) {
     throw new ClaudeFederationConfigError('Claude federation signing is not configured');
   }
-
-  const privateKey = createPrivateKey(pem.replace(/\\n/g, '\n'));
-  if (
-    privateKey.asymmetricKeyType !== 'ec' ||
-    privateKey.asymmetricKeyDetails?.namedCurve !== 'prime256v1'
-  ) {
-    throw new ClaudeFederationConfigError('CLAUDE_FEDERATION_PRIVATE_KEY must be a P-256 key');
+  const [keyId, pem] = await Promise.all([
+    readServerSecret('CLAUDE_FEDERATION_KEY_ID'),
+    readServerSecret('CLAUDE_FEDERATION_PRIVATE_KEY'),
+  ]);
+  if (!keyId || !pem) {
+    throw new ClaudeFederationConfigError('Claude federation signing is not configured');
   }
-
-  cachedSigner = { issuer, subject, keyId, privateKey };
-  return cachedSigner;
+  return signerFor(issuer, subject, keyId, pem);
 }
 
-/** Whether a JWT can be signed: every federation value is present and usable. */
-export function isClaudeFederationConfigured(): boolean {
+/**
+ * Whether a JWT can be signed: every federation value is present and usable. Any failure answers
+ * false, a failed secret read included, so an unreadable key hides the feature rather than offering
+ * a sign-in that cannot complete.
+ */
+export async function isClaudeFederationConfigured(): Promise<boolean> {
   try {
-    loadSigner();
+    await loadSigner();
     return true;
   } catch {
     return false;
@@ -81,7 +95,7 @@ export async function signClaudeFederationJwt({
   if (!audience) {
     throw new ClaudeFederationConfigError('Claude federation audience is not configured');
   }
-  const signer = loadSigner();
+  const signer = await loadSigner();
   const now = Math.floor(Date.now() / 1000);
   return await new SignJWT({})
     .setProtectedHeader({ alg: ALGORITHM, kid: signer.keyId, typ: 'JWT' })

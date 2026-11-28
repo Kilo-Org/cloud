@@ -35,10 +35,10 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-audit-logs', () =
 });
 
 jest.mock('@/lib/bot', () => ({
-  bot: {
+  getBot: async () => ({
     initialize: () => mockBotInitialize(),
     getState: () => mockBotGetState(),
-  },
+  }),
 }));
 
 jest.mock('@/lib/bot-identity', () => ({

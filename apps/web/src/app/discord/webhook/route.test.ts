@@ -19,15 +19,15 @@ jest.mock('next/server', () => ({
   ...jest.requireActual('next/server'),
   after: jest.fn(),
 }));
+process.env.DISCORD_BOT_TOKEN = 'test-bot-token';
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  DISCORD_BOT_TOKEN: 'test-bot-token',
   DISCORD_PUBLIC_KEY: 'test-public-key',
 }));
 jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: {
+  getRedisClient: async () => ({
     set: (key: string, value: string, options: { nx: boolean; ex: number }) =>
       mockRedisSet(key, value, options),
-  },
+  }),
 }));
 jest.mock('@/lib/discord-bot', () => ({ processDiscordBotMessage: jest.fn() }));
 jest.mock('@/lib/integrations/discord-service', () => ({

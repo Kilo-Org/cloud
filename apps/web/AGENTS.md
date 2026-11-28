@@ -10,6 +10,10 @@ For `apps/web`, that skill replaces the root `DESIGN.md`. Its `src/tokens.cloud.
 
 When a shared web environment variable needs to be added or rotated across tracked dotenv files and Vercel deployments, tell the user to run `pnpm web:env set <VARIABLE>`. To fill a new Vercel project from an existing one, tell the user to run `pnpm web:env copy`. Agents must not run either command, even with `--dry-run`, because they read or prompt for secret values and write to external systems. This rule also applies to work under `scripts/web-env/`. See [DEVELOPMENT.md](../../DEVELOPMENT.md) for the user-run workflow.
 
+Read migrated runtime secrets through `readServerSecret` or `readOptionalServerSecret` (`packages/web-shared/src/lib/server-secret.ts`) inside a request, not at module load. `SECRETS_SOURCE` (see [ENVIRONMENT.md](../../ENVIRONMENT.md)) defaults to `env`; a Vercel function using `sts` presents its identity from the request. Add a migrated name to `server-secret-names.ts` and the `web` STS policy before switching sources.
+
+The primary and three regional replica database URLs are read on first pool use under `sts`. Worker pooler logins remain on the separate `/db-switch` path. `DATA_EXPORT_POSTGRES_URL` is listed for Web but has no runtime caller; leave it ungranted until one exists. NextAuth signing and OAuth provider secrets remain on their existing paths until the auth migration.
+
 ## Client Server State
 
 For React client-side server state, use the existing tRPC and React Query stack rather than custom fetch or cache state.

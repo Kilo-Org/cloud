@@ -6,7 +6,7 @@ jest.mock('@/lib/impact', () => {
   const actual = jest.requireActual('@/lib/impact');
   return {
     ...actual,
-    isImpactConfigured: jest.fn(() => true),
+    isImpactConfigured: jest.fn(async () => true),
     sendImpactConversionPayload: jest.fn(async () => ({ ok: true, delivery: 'accepted' })),
   };
 });
@@ -15,7 +15,7 @@ jest.mock('@/lib/impact/advocate', () => {
   const actual = jest.requireActual('@/lib/impact/advocate');
   return {
     ...actual,
-    isImpactAdvocateConfigured: jest.fn(() => true),
+    isImpactAdvocateConfigured: jest.fn(async () => true),
     sendImpactAdvocateRewardLookupPayload: jest.fn(async () => ({
       ok: true,
       statusCode: 200,
@@ -38,13 +38,14 @@ jest.mock('@/lib/impact/advocate', () => {
   };
 });
 
-jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
-  client: {
+jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
+  const client = {
     subscriptions: {
       update: jest.fn(async () => ({})),
     },
-  },
-}));
+  };
+  return { getStripeClient: async () => client };
+});
 
 jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
@@ -127,8 +128,8 @@ const mockCaptureMessage = jest.mocked(captureMessage);
 beforeEach(async () => {
   await cleanupDbForTest();
   jest.clearAllMocks();
-  mockIsImpactConfigured.mockReturnValue(true);
-  mockIsImpactAdvocateConfigured.mockReturnValue(true);
+  mockIsImpactConfigured.mockResolvedValue(true);
+  mockIsImpactAdvocateConfigured.mockResolvedValue(true);
   mockSendImpactConversionPayload.mockResolvedValue({ ok: true, delivery: 'accepted' });
   mockSendImpactAdvocateRewardLookupPayload.mockResolvedValue({
     ok: true,
@@ -842,7 +843,7 @@ describe('Kilo Pass Impact referral conversions', () => {
     const missingConfigSubscriptionId = await insertKiloPassSubscription({
       userId: missingConfigReferee.id,
     });
-    mockIsImpactAdvocateConfigured.mockReturnValue(false);
+    mockIsImpactAdvocateConfigured.mockResolvedValue(false);
 
     const missingConfigDisposition = await processInvoice({
       refereeId: missingConfigReferee.id,
@@ -861,7 +862,7 @@ describe('Kilo Pass Impact referral conversions', () => {
     consoleErrorSpy.mockRestore();
 
     await cleanupDbForTest();
-    mockIsImpactAdvocateConfigured.mockReturnValue(true);
+    mockIsImpactAdvocateConfigured.mockResolvedValue(true);
     mockSendImpactConversionPayload.mockResolvedValue({
       ok: false,
       failureKind: 'network',

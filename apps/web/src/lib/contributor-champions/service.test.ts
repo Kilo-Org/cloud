@@ -17,8 +17,8 @@ const mockedGrantCredit = jest.fn() as jest.MockedFunction<typeof grantCreditFor
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   CONTRIBUTOR_CHAMPION_TEAM_EMAILS: '',
-  GITHUB_ADMIN_STATS_TOKEN: 'test-github-token',
 }));
+process.env.GITHUB_ADMIN_STATS_TOKEN = 'test-github-token';
 
 jest.mock('@kilocode/web-shared/lib/fetchWithBackoff', () => ({
   fetchWithBackoff: mockedFetchWithBackoff,

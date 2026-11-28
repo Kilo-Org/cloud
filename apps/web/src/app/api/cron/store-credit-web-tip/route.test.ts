@@ -3,7 +3,7 @@ import { NextRequest } from 'next/server';
 import type * as StoreCreditEmail from '@/lib/credits/store-credit-email';
 import type * as CronRoute from './route';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({ CRON_SECRET: 'cron-secret' }));
+process.env.CRON_SECRET = 'cron-secret';
 jest.mock('@/lib/credits/store-credit-email', () => ({
   dispatchStoreCreditWebTipEmails: jest.fn(),
 }));

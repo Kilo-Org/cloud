@@ -10,7 +10,7 @@ import {
 } from '@kilocode/db/schema';
 import { and, eq } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
-import { bot } from '@/lib/bot';
+import { getBot } from '@/lib/bot';
 import { MAX_ITERATIONS } from '@/lib/bot/constants';
 import {
   claimBotRequestCloudAgentSessionGroupContinuation,
@@ -953,6 +953,7 @@ export async function POST(
           });
           return;
         }
+        const bot = await getBot();
         await bot.initialize();
         const thread = bot.thread(requestRow.platform_thread_id);
 

@@ -1,7 +1,6 @@
 import type { CreateOrUpdateUserArgs, CreateOrUpdateUserTrackingContext } from '@/lib/user';
 import { createOrUpdateUser } from '@/lib/user';
-import { WORKOS_API_KEY } from '@kilocode/web-shared/lib/config.server';
-import { WorkOS } from '@workos-inc/node';
+import { getWorkOS } from '@/lib/workos-client';
 import 'server-only';
 import { captureException } from '@sentry/nextjs';
 import {
@@ -17,8 +16,6 @@ import { authFailureRedirectUrl } from '@/lib/auth/redirect-urls';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 
-const workos = new WorkOS(WORKOS_API_KEY);
-
 async function processSSOInternal(
   args: CreateOrUpdateUserArgs,
   requestHeaders?: Headers,
@@ -33,6 +30,7 @@ async function processSSOInternal(
   if (!userDomain) {
     throw new Error('Invalid email address ' + args.google_user_email);
   }
+  const workos = await getWorkOS();
   const orgs = await workos.organizations.listOrganizations({
     domains: [userDomain],
   });

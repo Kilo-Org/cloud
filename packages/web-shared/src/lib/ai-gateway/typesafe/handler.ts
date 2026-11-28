@@ -51,7 +51,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
-import { emitGatewayApiMetrics } from '@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server';
+import { emitApiMetrics } from '@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server';
 import {
   systemOneRequestSchema,
   systemOneResponseSchema,
@@ -317,7 +317,7 @@ export async function handleSystemOneRequest(request: NextRequest) {
   const kiloUserId = user.id;
   const { mode } = usageBase.context;
   function emitMetrics(statusCode: number, ttfbMs: number, inferenceProvider?: string | null) {
-    emitGatewayApiMetrics({
+    emitApiMetrics({
       kiloUserId,
       organizationId,
       isAnonymous: false,

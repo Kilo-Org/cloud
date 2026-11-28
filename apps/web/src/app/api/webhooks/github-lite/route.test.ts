@@ -18,9 +18,9 @@ jest.mock('@/lib/integrations/db/platform-integrations', () => ({
   getIntegrationForOrganization: jest.fn(async () => null),
 }));
 
-// Chat adapters are constructed at module scope; the delivery path under test
-// never reaches them.
-jest.mock('@/lib/bot', () => ({ bot: {} }));
+// The real module builds chat adapters; the delivery path under test never
+// reaches them.
+jest.mock('@/lib/bot', () => ({ getBot: jest.fn() }));
 
 import { POST } from './route';
 

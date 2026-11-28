@@ -2,7 +2,7 @@ import { NextRequest } from 'next/server';
 
 const mockCleanupWatchPrData = jest.fn();
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({ CRON_SECRET: 'cron-secret' }));
+process.env.CRON_SECRET = 'cron-secret';
 
 jest.mock('@/lib/cloud-agent/watch-pr-cleanup', () => ({
   watchPrRetentionDays: 30,

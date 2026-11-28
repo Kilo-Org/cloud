@@ -68,26 +68,27 @@ work, work after the upstream request starts, and exceptional paths may use it.
 - Unselected accounting from Frankfurt is written locally. Direct accounting
   also remains for deployments matching neither label branch (staging or
   production).
-- Selected queue usage falls back to a direct write only in the pre-publication
-  cases where nothing was sent: missing or unparseable publisher configuration
-  (including an invalid `USAGE_PUBLISHER_AUTH` or STS destination), failed
-  lifetime registration, and, under `USAGE_PUBLISHER_AUTH=sts`, `not_sent` (STS
-  denied the token or gave none in time: within 1 second for a single attempt or
-  2 seconds with retries, always leaving the first request at least 1 second,
-  before any request). It does not fall back after any publication attempt,
-  including a timeout or an ambiguous failure, because the event may already be
-  queued. In STS mode the publisher never sends `USAGE_INGEST_PUBLISH_SECRET`
-  and never falls back to it; see `USAGE_PUBLISHER_AUTH` in `ENVIRONMENT.md`.
+- Selected queue usage falls back to a direct write only when nothing was
+  sent: missing or unparseable publisher configuration (including an invalid
+  `USAGE_PUBLISHER_AUTH` or STS destination), failed lifetime registration, or
+  `not_sent` (a failed legacy credential read or no usable STS token before a
+  send). The STS token wait before a send is bounded by 1 second for a single
+  attempt or 2 seconds with retries, leaving at least 1 second to send. It
+  does not fall back after any publication attempt fails, including a timeout
+  or an ambiguous failure, because the event may already be queued. In STS
+  sender mode the publisher never reads `USAGE_INGEST_PUBLISH_SECRET`; see
+  `USAGE_PUBLISHER_AUTH` in `ENVIRONMENT.md`.
 - For other writes, defer with `after()` or forward them to `fra1` like
   `recordUsageInPrimaryRegion` does.
 - Redis (`lib/redis`) has its primary in `fra1` and a read replica in `sfo1`:
   reads are local, but treat writes like database writes.
 - Where correctness needs the primary on a rare path (read-after-write, a row
   lock, or an optimistic write such as lazy credit expiry), comment why.
-- `readDb` falls back to the primary when `POSTGRES_REPLICA_US_URL` is unset, so
-  that variable must stay set on the `kilocode-ai-gateway` Vercel project. To take
-  a replica out of service, list its name in `POSTGRES_REPLICAS_DISABLED` rather
-  than deleting its URL; `lib/read-replicas.ts` owns the replica list.
+- Keep a usable `POSTGRES_REPLICA_US_URL` configured for `kilocode-ai-gateway`
+  in its selected secret source: `readDb` uses the primary if no US replica
+  is configured in `sfo1`, but a failed STS replica read rejects instead. To
+  take a replica out of service, list its name in `POSTGRES_REPLICAS_DISABLED`
+  rather than deleting its URL; `lib/read-replicas.ts` owns the replica list.
 
 The queue transport and rollback are documented in
 [`ENVIRONMENT.md`](../../ENVIRONMENT.md), where stopping new production queue

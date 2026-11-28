@@ -38,17 +38,18 @@ import {
   insertTestUserAndGoogleAuth,
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 
+process.env.INTERNAL_API_SECRET = 'backfill-test-secret';
+
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/config.server'),
-  INTERNAL_API_SECRET: 'backfill-test-secret',
   KILOCLAW_API_URL: 'https://claw.test',
   SESSION_INGEST_WORKER_URL: 'https://ingest.test',
 }));
 jest.mock('@/lib/web-config.server', () => ({
   ...jest.requireActual<Record<string, unknown>>('@/lib/web-config.server'),
   SESSION_SYNC_WORKER_URL: 'https://sync.test',
-  USER_DELETION_AUDIT_HMAC_KEY: Buffer.alloc(32, 1).toString('base64'),
-  USER_DELETION_ENCRYPTION_KEY: Buffer.alloc(32, 2).toString('base64'),
+  readUserDeletionAuditHmacKey: async () => Buffer.alloc(32, 1).toString('base64'),
+  readUserDeletionEncryptionKey: async () => Buffer.alloc(32, 2).toString('base64'),
 }));
 jest.mock('@/lib/r2/cli-sessions', () => ({ deleteBlobs: jest.fn(async () => undefined) }));
 jest.mock('@kilocode/web-shared/lib/email', () => ({
@@ -203,7 +204,7 @@ describe('historical GDPR user-ID backfill', () => {
       .values({
         user_id: match === 'user' ? user.id : null,
         target_email: user.google_user_email,
-        target_email_hmac: hmacDeletionEmail(
+        target_email_hmac: await hmacDeletionEmail(
           match === 'email' ? user.google_user_email.toLowerCase() : 'original@example.com'
         ),
         cloud_subject_resolution:
@@ -259,7 +260,7 @@ describe('historical GDPR user-ID backfill', () => {
       await db.insert(user_deletion_requests).values({
         status: RequestStatus.Completed,
         completed_at: new Date().toISOString(),
-        target_email_hmac: hmacDeletionEmail(user.google_user_email.toLowerCase()),
+        target_email_hmac: await hmacDeletionEmail(user.google_user_email.toLowerCase()),
         cloud_subject_resolution: Resolution.AuthoritativeAbsence,
         catalog_version: 1,
       });

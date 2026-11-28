@@ -7,12 +7,9 @@ import {
   getCodingPlanUsageResponse,
 } from '@/lib/coding-plans/usage';
 import { CodingPlanUsageError, type CodingPlanUsageSnapshot } from './usage-contract';
-import { redisClient } from '@kilocode/web-shared/lib/redis';
+import type { RedisClient } from '@kilocode/web-shared/lib/redis';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID: 'test-byteplus-access',
-  BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY: 'test-byteplus-secret',
-}));
 jest.mock('@/lib/coding-plans', () => ({
   getAssignedCodingPlanApiKey: jest.fn(),
   getAssignedCodingPlanUsageContext: jest.fn(),
@@ -23,13 +20,17 @@ jest.mock('@/lib/coding-plans/byteplus-usage', () => ({
 jest.mock('@/lib/coding-plans/minimax-usage', () => ({
   getMiniMaxUsage: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: {
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const redisClient = {
     get: jest.fn(),
     set: jest.fn(),
     del: jest.fn(),
-  },
-}));
+  };
+  return { redisClient, getRedisClient: async () => redisClient };
+});
+const { redisClient } = jest.requireMock<{ redisClient: RedisClient }>(
+  '@kilocode/web-shared/lib/redis'
+);
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   sentryLogger: jest.fn(() => jest.fn()),
 }));
@@ -62,6 +63,8 @@ const mockedRedisSet = jest.mocked(redisClient.set);
 const mockedRedisDel = jest.mocked(redisClient.del);
 
 beforeEach(() => {
+  process.env.BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID = 'test-byteplus-access';
+  process.env.BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY = 'test-byteplus-secret';
   mockedGetAssignedCodingPlanApiKey.mockResolvedValue('managed-api-key');
   mockedGetMiniMaxUsage.mockResolvedValue(snapshot);
   mockedGetBytePlusUsage.mockResolvedValue(snapshot);
@@ -75,6 +78,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  globalThis.__kilocodeServerSecretRead = undefined;
   jest.clearAllMocks();
 });
 
@@ -172,7 +176,7 @@ describe('Coding Plan usage cache', () => {
 });
 
 describe('Coding Plan usage capability', () => {
-  it('selects BytePlus for Lite and Pro and requires a resolved seat', () => {
+  it('selects BytePlus for Lite and Pro and requires a resolved seat', async () => {
     const byteplus = {
       id: 'byteplus-subscription-id',
       planId: 'byteplus-coding-plan-team-lite',
@@ -182,25 +186,60 @@ describe('Coding Plan usage capability', () => {
       hasUpstreamUsageId: true,
     };
 
-    expect(canQueryCodingPlanUsage(byteplus)).toBe(true);
-    expect(canQueryCodingPlanUsage({ ...byteplus, planId: 'byteplus-coding-plan-team-pro' })).toBe(
-      true
+    await expect(canQueryCodingPlanUsage(byteplus)).resolves.toBe(true);
+    await expect(
+      canQueryCodingPlanUsage({ ...byteplus, planId: 'byteplus-coding-plan-team-pro' })
+    ).resolves.toBe(true);
+    await expect(canQueryCodingPlanUsage({ ...byteplus, hasUpstreamUsageId: false })).resolves.toBe(
+      false
     );
-    expect(canQueryCodingPlanUsage({ ...byteplus, hasUpstreamUsageId: false })).toBe(false);
-    expect(canQueryCodingPlanUsage({ ...byteplus, keyInventoryId: null })).toBe(false);
+    await expect(canQueryCodingPlanUsage({ ...byteplus, keyInventoryId: null })).resolves.toBe(
+      false
+    );
   });
 
-  it('requires a live subscription, retained assignment, and registered adapter', () => {
-    expect(canQueryCodingPlanUsage(subscription)).toBe(true);
-    expect(canQueryCodingPlanUsage({ ...subscription, status: 'canceled' })).toBe(false);
-    expect(canQueryCodingPlanUsage({ ...subscription, keyInventoryId: null })).toBe(false);
-    expect(
+  it('requires a live subscription, retained assignment, and registered adapter', async () => {
+    await expect(canQueryCodingPlanUsage(subscription)).resolves.toBe(true);
+    await expect(canQueryCodingPlanUsage({ ...subscription, status: 'canceled' })).resolves.toBe(
+      false
+    );
+    await expect(canQueryCodingPlanUsage({ ...subscription, keyInventoryId: null })).resolves.toBe(
+      false
+    );
+    await expect(
       canQueryCodingPlanUsage({
         ...subscription,
         planId: 'byteplus-coding-plan-team-lite',
         providerId: 'byteplus-coding',
       })
-    ).toBe(false);
+    ).resolves.toBe(false);
+  });
+
+  it('hides BytePlus usage when the management pair is not configured', async () => {
+    const byteplus = {
+      id: 'byteplus-subscription-id',
+      planId: 'byteplus-coding-plan-team-lite',
+      providerId: 'byteplus-coding',
+      status: 'active',
+      keyInventoryId: 'byteplus-inventory-id',
+      hasUpstreamUsageId: true,
+    };
+    const read = jest.fn(async (name: string, _optional: boolean) =>
+      name === 'BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID' ? '' : 'installed-secret'
+    );
+    installServerSecretRead(read);
+
+    await expect(canQueryCodingPlanUsage(byteplus)).resolves.toBe(false);
+    expect(read).toHaveBeenCalledWith('BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID', true);
+    expect(read).toHaveBeenCalledWith('BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY', true);
+  });
+
+  it('reads no secret for a MiniMax subscription', async () => {
+    const read = jest.fn(async (_name: string, _optional: boolean) => 'installed-secret');
+    installServerSecretRead(read);
+
+    await expect(canQueryCodingPlanUsage(subscription)).resolves.toBe(true);
+    expect(read).not.toHaveBeenCalled();
   });
 
   it('uses only the BytePlus seat context and keeps the inventory-based cache key', async () => {

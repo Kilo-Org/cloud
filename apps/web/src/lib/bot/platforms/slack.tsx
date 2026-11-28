@@ -238,7 +238,7 @@ async function getSlackRequesterInfo(
   return { displayName, messageLink: permalink, platform: PLATFORM.SLACK };
 }
 
-export function createSlackBotPlatform(slackAdapter: SlackAdapter): BotPlatform {
+export function createSlackBotPlatform(getAdapter: () => Promise<SlackAdapter>): BotPlatform {
   return {
     platform: PLATFORM.SLACK,
     documentationUrl: 'https://kilo.ai/docs/code-with-ai/platforms/slack',
@@ -281,6 +281,7 @@ export function createSlackBotPlatform(slackAdapter: SlackAdapter): BotPlatform 
         throw new Error(`No Slack account id for platform integration ${platformIntegration.id}`);
       }
 
+      const slackAdapter = await getAdapter();
       const installation = await slackAdapter.getInstallation(platformAccountId);
       if (!installation) {
         throw new Error(`No Slack installation for platform integration ${platformIntegration.id}`);
@@ -300,7 +301,7 @@ export function createSlackBotPlatform(slackAdapter: SlackAdapter): BotPlatform 
       const platformAccountId = platformIntegration.platform_account_id;
       if (!platformAccountId) return undefined;
 
-      const installation = await slackAdapter.getInstallation(platformAccountId);
+      const installation = await (await getAdapter()).getInstallation(platformAccountId);
       if (!installation) return undefined;
 
       return createSlackAttachmentUrlFetcher(installation.botToken);

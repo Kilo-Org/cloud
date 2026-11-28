@@ -6,7 +6,14 @@ import type {
   GatewayResponsesRequest,
   OpenRouterChatCompletionRequest,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
-import { emitApiMetricsForResponse, getToolsAvailable, getToolsUsed } from './api-metrics.server';
+import {
+  emitApiMetrics,
+  emitApiMetricsForResponse,
+  getToolsAvailable,
+  getToolsUsed,
+} from './api-metrics.server';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import type { ServerSecretName } from '@kilocode/web-shared/lib/server-secret-names';
 import { parseMessagesMicrodollarUsageFromStream } from '../processUsage.messages';
 import { parseResponsesMicrodollarUsageFromStream } from '../processUsage.responses';
 import type { ProviderType } from '../providers/types';
@@ -17,8 +24,19 @@ jest.mock('next/server', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   O11Y_SERVICE_URL: 'https://o11y.test',
-  O11Y_KILO_GATEWAY_CLIENT_SECRET: 'test-secret',
 }));
+
+/** Runs every task the emitters deferred, so a missing guard would reach the fetch mock. */
+async function runDeferred(): Promise<unknown[]> {
+  const deferred = jest
+    .mocked(after)
+    .mock.calls.map(([task]) =>
+      Promise.resolve(typeof task === 'function' ? (task as () => unknown)() : task)
+    );
+  await Promise.all(deferred);
+  await new Promise(resolve => setImmediate(resolve));
+  return deferred;
+}
 
 function chatRequest(overrides: Partial<OpenRouterChatCompletionRequest> = {}): GatewayRequest {
   return {
@@ -209,16 +227,23 @@ describe('emitApiMetricsForResponse', () => {
     statusCode: 200,
   };
 
+  const originalSecret = process.env.O11Y_KILO_GATEWAY_CLIENT_SECRET;
+
   beforeEach(() => {
     mockedFetch.mockReset();
     mockedFetch.mockResolvedValue(new Response(null, { status: 204 }));
     globalThis.fetch = mockedFetch;
+    // Set after the module loaded: the secret is read per report, never at load.
+    process.env.O11Y_KILO_GATEWAY_CLIENT_SECRET = 'test-secret';
   });
 
   afterEach(() => {
     jest.restoreAllMocks();
     globalThis.fetch = originalFetch;
     jest.mocked(after).mockReset();
+    globalThis.__kilocodeServerSecretRead = undefined;
+    if (originalSecret === undefined) delete process.env.O11Y_KILO_GATEWAY_CLIENT_SECRET;
+    else process.env.O11Y_KILO_GATEWAY_CLIENT_SECRET = originalSecret;
   });
 
   test('registers an eager promise and measures parse completion, not deferred callback execution', async () => {
@@ -359,28 +384,39 @@ describe('emitApiMetricsForResponse', () => {
   });
 
   test('sends nothing when the ingest credential is unset', async () => {
-    jest.resetModules();
-    jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
-      O11Y_SERVICE_URL: 'https://o11y.test',
-      O11Y_KILO_GATEWAY_CLIENT_SECRET: undefined,
-    }));
-    // The credential is read when the module loads, so the guard needs a second module instance.
-    const moduleWithoutSecret = await import('./api-metrics.server');
-    jest.dontMock('@kilocode/web-shared/lib/config.server');
+    delete process.env.O11Y_KILO_GATEWAY_CLIENT_SECRET;
 
-    moduleWithoutSecret.emitApiMetricsForResponse(params, Promise.resolve(null), 100);
-    moduleWithoutSecret.emitGatewayApiMetrics({ ...params, completeRequestMs: 20 });
-    await new Promise(resolve => setImmediate(resolve));
+    emitApiMetricsForResponse(params, Promise.resolve(null), 100);
+    emitApiMetrics({ ...params, completeRequestMs: 20 });
+    await runDeferred();
 
-    // Run whatever the emitters deferred, so a missing guard would reach the fetch mock.
-    const { after: afterForLoadedModule } = jest.requireMock('next/server') as { after: jest.Mock };
-    const deferred = afterForLoadedModule.mock.calls.map(([task]) =>
-      Promise.resolve(typeof task === 'function' ? (task as () => unknown)() : task)
-    );
-    await Promise.all(deferred);
-    await new Promise(resolve => setImmediate(resolve));
+    expect(mockedFetch).not.toHaveBeenCalled();
+  });
 
-    expect(deferred).toHaveLength(0);
+  test('reads the credential as optional, per report, from the selected source', async () => {
+    const read = jest.fn<Promise<string>, [ServerSecretName, boolean]>(async () => 'sts-secret');
+    installServerSecretRead(read);
+
+    emitApiMetrics({ ...params, completeRequestMs: 20 });
+    expect(read).not.toHaveBeenCalled();
+    await runDeferred();
+
+    expect(read).toHaveBeenCalledWith('O11Y_KILO_GATEWAY_CLIENT_SECRET', true);
+    expect(mockedFetch).toHaveBeenCalledTimes(1);
+    const [, init] = mockedFetch.mock.calls[0];
+    expect(new Headers(init?.headers).get('X-O11Y-ADMIN-TOKEN')).toBe('sts-secret');
+  });
+
+  test('skips the report without failing when the selected read fails', async () => {
+    installServerSecretRead(async () => {
+      throw new Error('STS unavailable');
+    });
+
+    emitApiMetrics({ ...params, completeRequestMs: 20 });
+    const deferred = await runDeferred();
+
+    expect(deferred).toHaveLength(1);
+    await expect(deferred[0]).resolves.toBeUndefined();
     expect(mockedFetch).not.toHaveBeenCalled();
   });
 
@@ -388,14 +424,13 @@ describe('emitApiMetricsForResponse', () => {
     jest.resetModules();
     jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
       O11Y_SERVICE_URL: 'http://o11y.example.test',
-      O11Y_KILO_GATEWAY_CLIENT_SECRET: 'test-secret',
     }));
     // The endpoint is read when the module loads, so the check needs a second module instance.
     const moduleWithRejectedEndpoint = await import('./api-metrics.server');
     jest.dontMock('@kilocode/web-shared/lib/config.server');
 
     moduleWithRejectedEndpoint.emitApiMetricsForResponse(params, Promise.resolve(null), 100);
-    moduleWithRejectedEndpoint.emitGatewayApiMetrics({ ...params, completeRequestMs: 20 });
+    moduleWithRejectedEndpoint.emitApiMetrics({ ...params, completeRequestMs: 20 });
     await new Promise(resolve => setImmediate(resolve));
 
     // Run whatever the emitters deferred, so a missing guard would reach the fetch mock.

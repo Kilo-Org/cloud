@@ -1,8 +1,6 @@
 import { NextRequest } from 'next/server';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  CRON_SECRET: 'cron-secret',
-}));
+process.env.CRON_SECRET = 'cron-secret';
 
 jest.mock('@/lib/code-reviews/telemetry/review-health-aggregate', () => ({
   collectCodeReviewOutcome: jest.fn(),
@@ -68,24 +66,20 @@ describe('GET /api/cron/code-review-outcome-aggregate', () => {
   });
 });
 
-describe('route module without CRON_SECRET', () => {
-  const isolatedOutcomeMock = jest.fn();
-  const isolatedOpenStockMock = jest.fn();
+describe('route without CRON_SECRET', () => {
+  afterEach(() => {
+    process.env.CRON_SECRET = 'cron-secret';
+  });
 
-  it('imports and returns 401 without collecting', async () => {
-    jest.resetModules();
-    jest.doMock('@kilocode/web-shared/lib/config.server', () => ({ CRON_SECRET: '' }));
-    jest.doMock('@/lib/code-reviews/telemetry/review-health-aggregate', () => ({
-      collectCodeReviewOutcome: isolatedOutcomeMock,
-      collectCodeReviewOpenStock: isolatedOpenStockMock,
-    }));
+  it('returns 401 without collecting', async () => {
+    jest.clearAllMocks();
+    process.env.CRON_SECRET = '';
 
-    const { GET: isolatedGet } = (await import('./route')) as { GET: typeof GET };
-    const response = await isolatedGet(request('Bearer anything'));
+    const response = await GET(request('Bearer anything'));
 
     expect(response.status).toBe(401);
     await expect(response.json()).resolves.toEqual({ error: 'Unauthorized' });
-    expect(isolatedOutcomeMock).not.toHaveBeenCalled();
-    expect(isolatedOpenStockMock).not.toHaveBeenCalled();
+    expect(outcomeMock).not.toHaveBeenCalled();
+    expect(openStockMock).not.toHaveBeenCalled();
   });
 });

@@ -7,7 +7,7 @@ import { StsSecretReadConfigError } from '@kilocode/web-shared/lib/sts-secret-re
 import { getCache, waitUntil } from '@vercel/functions';
 
 /**
- * The STS transport of the internal API secret read of `apps/web` and `apps/ai-gateway`.
+ * The STS transport of the selected secret reads of `apps/web` and `apps/ai-gateway`.
  * `sts-secret-reader.ts` imports this module only on the first read under `SECRETS_SOURCE=sts`, so
  * a deployment on `env` never loads the secrets client, the Vercel OIDC exchange or the Runtime
  * Cache.

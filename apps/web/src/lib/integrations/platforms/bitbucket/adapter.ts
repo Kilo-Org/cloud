@@ -1,9 +1,7 @@
 import 'server-only';
 
-import {
-  BITBUCKET_CLIENT_ID,
-  BITBUCKET_CLIENT_SECRET,
-} from '@kilocode/web-shared/lib/config.server';
+import { BITBUCKET_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { MAX_BITBUCKET_WORKSPACES, type BitbucketWorkspace } from './metadata';
 import { z } from 'zod';
 
@@ -187,7 +185,8 @@ export function buildBitbucketOAuthUrl(state: string): string {
 }
 
 export async function exchangeBitbucketOAuthCode(code: string): Promise<BitbucketOAuthTokens> {
-  if (!BITBUCKET_CLIENT_ID || !BITBUCKET_CLIENT_SECRET) {
+  const clientSecret = await readServerSecret('BITBUCKET_CLIENT_SECRET');
+  if (!BITBUCKET_CLIENT_ID || !clientSecret) {
     throw new Error('Bitbucket OAuth credentials are not configured');
   }
 
@@ -195,9 +194,7 @@ export async function exchangeBitbucketOAuthCode(code: string): Promise<Bitbucke
     grant_type: 'authorization_code',
     code,
   });
-  const basicAuth = Buffer.from(`${BITBUCKET_CLIENT_ID}:${BITBUCKET_CLIENT_SECRET}`).toString(
-    'base64'
-  );
+  const basicAuth = Buffer.from(`${BITBUCKET_CLIENT_ID}:${clientSecret}`).toString('base64');
   const response = await fetch(BITBUCKET_TOKEN_URL, {
     method: 'POST',
     redirect: 'manual',

@@ -10,7 +10,7 @@ import {
 import { EnkryptFailureCategorySchema, EnkryptSyncCountsSchema } from '@kilocode/db/schema-types';
 import type { EnkryptSyncCounts } from '@kilocode/db/schema-types';
 import * as z from 'zod';
-import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { EnkryptSyncError } from '@/lib/model-stats/enkrypt-errors';
 import { syncEnkryptBenchmarks } from '@/lib/model-stats/sync-enkrypt';
 
@@ -41,7 +41,8 @@ function countMetadata(counts: EnkryptSyncCounts | undefined) {
 
 export async function GET(request: NextRequest) {
   const authHeader = request.headers.get('authorization');
-  if (!CRON_SECRET || authHeader !== `Bearer ${CRON_SECRET}`) {
+  const cronSecret = await readServerSecret('CRON_SECRET');
+  if (!cronSecret || authHeader !== `Bearer ${cronSecret}`) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 

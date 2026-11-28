@@ -1,6 +1,6 @@
 import { createHash } from 'crypto';
 import { after } from 'next/server';
-import { redisClient } from '@kilocode/web-shared/lib/redis';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { partnerUpstreamErrorRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import { claimReportWindow } from '@kilocode/web-shared/lib/ai-gateway/report-window';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
@@ -59,7 +59,8 @@ export function rememberPartnerUpstreamError(session: PartnerSession): void {
   try {
     after(async () => {
       try {
-        await redisClient.set(key, '1', { ex: PARTNER_UPSTREAM_ERROR_TTL_SECONDS });
+        const redis = await getRedisClient();
+        await redis.set(key, '1', { ex: PARTNER_UPSTREAM_ERROR_TTL_SECONDS });
       } catch (error) {
         warn('write', error);
       }
@@ -78,7 +79,8 @@ export function rememberPartnerUpstreamError(session: PartnerSession): void {
 export async function hasRecentPartnerUpstreamError(session: PartnerSession): Promise<boolean> {
   let hit: boolean;
   try {
-    hit = (await redisClient.exists(cacheKey(session))) > 0;
+    const redis = await getRedisClient();
+    hit = (await redis.exists(cacheKey(session))) > 0;
   } catch (error) {
     warn('read', error);
     return false;

@@ -251,7 +251,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/upstream-request');
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache');
 jest.mock('@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server', () => ({
   emitApiMetricsForResponse: jest.fn(),
-  emitGatewayApiMetrics: jest.fn(),
+  emitApiMetrics: jest.fn(),
   getToolsAvailable: jest.fn(() => false),
   getToolsUsed: jest.fn(() => false),
 }));
@@ -311,7 +311,7 @@ jest.mock('@kilocode/web-shared/lib/redis', () => {
       return pipeline;
     }),
   };
-  return { redisClient: client, deferredRedisClient: client };
+  return { getRedisClient: async () => client, getDeferredRedisClient: async () => client };
 });
 jest.mock('@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers', () => {
   const actual = jest.requireActual('@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers');
@@ -339,14 +339,9 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-routers', () => ({
 jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-model/decision-pool', () => ({
   findDecisionPool: jest.fn(),
 }));
-let mockDecisionSecret = 'test-decision-secret';
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/config.server'),
-  get AUTO_ROUTING_DECISION_SECRET() {
-    return mockDecisionSecret;
-  },
-  ENKRYPT_API_KEY: 'test-enkrypt-key',
-}));
+// Both are read per request, so the environment values set here are the ones the handler uses.
+process.env.AUTO_ROUTING_DECISION_SECRET = 'test-decision-secret';
+process.env.ENKRYPT_API_KEY = 'test-enkrypt-key';
 jest.mock('@kilocode/web-shared/lib/ai-gateway/processUsage', () => {
   const actual = jest.requireActual('@kilocode/web-shared/lib/ai-gateway/processUsage');
   return {
@@ -4563,7 +4558,7 @@ describe('custom routers and signed auto decisions', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    mockDecisionSecret = 'test-decision-secret';
+    process.env.AUTO_ROUTING_DECISION_SECRET = 'test-decision-secret';
     setUserAuth();
     mockedGetProvider.mockResolvedValue(
       providerResult({
@@ -4986,7 +4981,7 @@ describe('custom routers and signed auto decisions', () => {
     });
 
     it('answers 503 when the gateway has no decision secret', async () => {
-      mockDecisionSecret = '';
+      process.env.AUTO_ROUTING_DECISION_SECRET = '';
 
       const response = await requestWithDecision();
 
@@ -8448,13 +8443,17 @@ describe('Enkrypt input guardrail', () => {
 });
 
 describe('BYOK failover', () => {
-  function byokProvider(apiKey: string, overrides: Partial<Provider> = {}): Provider {
-    return { ...provider, apiKey, transformRequest: jest.fn(async () => {}), ...overrides };
+  /** A user BYOK provider: its key is always the literal `apiKey`, never a named server secret. */
+  function byokProvider(
+    apiKey: string,
+    overrides: Partial<Omit<Provider, 'apiKey'>> = {}
+  ): Provider & { apiKey: string } {
+    return { ...provider, transformRequest: jest.fn(async () => {}), ...overrides, apiKey };
   }
 
   function byokRoute(
     providerId: UserByokProviderId,
-    routeProvider: Provider,
+    routeProvider: Provider & { apiKey: string },
     directByokPolicyProviderId?: string
   ): ProviderRoute {
     return {

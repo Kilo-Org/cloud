@@ -13,10 +13,11 @@ export type BotPlatformRegistry = {
   requireByAdapter(adapter: { name: string }): BotPlatform;
 };
 
+/** Adapter getters, so building the registry reads no secret; each platform resolves per call. */
 type BotPlatformRegistryParams = {
-  slackAdapter: SlackAdapter;
-  githubAdapter: GitHubAdapter;
-  linearAdapter: LinearAdapter;
+  getSlackAdapter: () => Promise<SlackAdapter>;
+  getGitHubAdapter: () => Promise<GitHubAdapter>;
+  getLinearAdapter: () => Promise<LinearAdapter>;
 };
 
 function createPlatformMap(platforms: BotPlatform[]): Map<string, BotPlatform> {
@@ -25,9 +26,9 @@ function createPlatformMap(platforms: BotPlatform[]): Map<string, BotPlatform> {
 
 export function createBotPlatformRegistry(params: BotPlatformRegistryParams): BotPlatformRegistry {
   const platformMap = createPlatformMap([
-    createGitHubBotPlatform(params.githubAdapter),
-    createSlackBotPlatform(params.slackAdapter),
-    createLinearBotPlatform(params.linearAdapter),
+    createGitHubBotPlatform(params.getGitHubAdapter),
+    createSlackBotPlatform(params.getSlackAdapter),
+    createLinearBotPlatform(params.getLinearAdapter),
   ]);
 
   return {

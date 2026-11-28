@@ -1,12 +1,10 @@
-import { MISTRAL_API_KEY } from '@kilocode/web-shared/lib/config.server';
+import { memoizeLatest, readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { Mistral } from '@mistralai/mistralai';
 
 export type EmbeddingProvider = 'mistral';
 export const DEFAULT_EMBEDDING_PROVIDER: EmbeddingProvider = 'mistral';
 
-const mistral = new Mistral({
-  apiKey: MISTRAL_API_KEY,
-});
+const mistralClientFor = memoizeLatest((apiKey: string) => new Mistral({ apiKey }));
 
 async function callMistralEmbeddings(
   model: string,
@@ -15,6 +13,7 @@ async function callMistralEmbeddings(
 ) {
   const maxRetries = 3;
   const delays = [1000, 2000]; // 1s, 2s delays for retries
+  const mistral = mistralClientFor(await readServerSecret('MISTRAL_API_KEY'));
 
   for (let attempt = 0; attempt < maxRetries; attempt++) {
     try {
@@ -52,7 +51,6 @@ type EmbeddingConfig = {
   provider: EmbeddingProvider;
   model: string;
   dimensions: number | undefined;
-  apiKey: string;
 };
 
 export const EMBEDDING_CONFIGS: Record<EmbeddingProvider, EmbeddingConfig> = {
@@ -60,7 +58,6 @@ export const EMBEDDING_CONFIGS: Record<EmbeddingProvider, EmbeddingConfig> = {
     provider: 'mistral',
     model: 'codestral-embed-2505',
     dimensions: 256,
-    apiKey: MISTRAL_API_KEY,
   },
 };
 

@@ -1,10 +1,7 @@
-const mockConfig: { USAGE_INGEST_URL?: string; USAGE_INGEST_PUBLISH_SECRET?: string } = {};
+const mockConfig: { USAGE_INGEST_URL?: string } = {};
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   get USAGE_INGEST_URL() {
     return mockConfig.USAGE_INGEST_URL;
-  },
-  get USAGE_INGEST_PUBLISH_SECRET() {
-    return mockConfig.USAGE_INGEST_PUBLISH_SECRET;
   },
 }));
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
@@ -86,7 +83,13 @@ const payload = {
 const enkrypt = { id: 'synthetic-enkrypt-usage' } as unknown as EnkryptUsageWriteInput;
 const exa = { id: 'synthetic-exa-usage' } as unknown as ExaUsageRecord;
 
-const ENV_KEYS = ['USAGE_PUBLISHER_AUTH', 'VERCEL_ENV', 'VERCEL_TARGET_ENV', 'VERCEL_REGION'];
+const ENV_KEYS = [
+  'USAGE_PUBLISHER_AUTH',
+  'USAGE_INGEST_PUBLISH_SECRET',
+  'VERCEL_ENV',
+  'VERCEL_TARGET_ENV',
+  'VERCEL_REGION',
+];
 const originalEnv = Object.fromEntries(ENV_KEYS.map(key => [key, process.env[key]]));
 const mockFetch = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>();
 let warn: jest.SpiedFunction<typeof console.warn>;
@@ -179,9 +182,13 @@ beforeEach(() => {
   // fresh registry gives every test its own token client.
   jest.resetModules();
   mockModuleLoads.length = 0;
-  setEnv({ USAGE_PUBLISHER_AUTH: undefined, VERCEL_REGION: undefined, ...PRODUCTION });
+  setEnv({
+    USAGE_PUBLISHER_AUTH: undefined,
+    VERCEL_REGION: undefined,
+    USAGE_INGEST_PUBLISH_SECRET: SECRET,
+    ...PRODUCTION,
+  });
   mockConfig.USAGE_INGEST_URL = `${PRODUCTION_ORIGIN}/usage`;
-  mockConfig.USAGE_INGEST_PUBLISH_SECRET = SECRET;
   mockMint.mockReset();
   mockWaitUntil.mockReset();
   mockHttpOptions.length = 0;
@@ -260,7 +267,7 @@ describe('USAGE_PUBLISHER_AUTH legacy', () => {
 
       expect(await publisher.enqueueUsage(payload)).toEqual({ kind: 'accepted' });
       expect(await publisher.enqueueEnkryptUsage(enkrypt)).toEqual({ kind: 'accepted' });
-      expect(publisher.isExaUsagePublicationConfigured()).toBe(true);
+      expect(await publisher.isExaUsagePublicationConfigured()).toBe(true);
       expect(mockFetch.mock.calls[0]).toEqual([
         'https://usage.example.test/usage',
         {
@@ -298,7 +305,7 @@ describe('USAGE_PUBLISHER_AUTH sts', () => {
     mockMint.mockImplementation(async () => issued(TOKEN_1));
     mockFetch.mockImplementation(accepted);
     const { publisher } = load();
-    expect(publisher.isExaUsagePublicationConfigured()).toBe(true);
+    expect(await publisher.isExaUsagePublicationConfigured()).toBe(true);
     expect(mockModuleLoads).toEqual([]);
 
     expect(await publisher.enqueueUsage(payload)).toEqual({ kind: 'accepted' });
@@ -313,7 +320,7 @@ describe('USAGE_PUBLISHER_AUTH sts', () => {
     mockFetch.mockImplementation(accepted);
     const { publisher } = load();
 
-    expect(publisher.isExaUsagePublicationConfigured()).toBe(true);
+    expect(await publisher.isExaUsagePublicationConfigured()).toBe(true);
     expect(await publisher.enqueueUsage(payload, { retryTransientFailures: true })).toEqual({
       kind: 'accepted',
     });
@@ -357,14 +364,13 @@ describe('USAGE_PUBLISHER_AUTH sts', () => {
   });
 
   test('staging: staging origin and issuer, with no publish secret configured', async () => {
-    setEnv(STAGING);
+    setEnv({ ...STAGING, USAGE_INGEST_PUBLISH_SECRET: undefined });
     mockConfig.USAGE_INGEST_URL = `${STAGING_ORIGIN}/usage`;
-    mockConfig.USAGE_INGEST_PUBLISH_SECRET = undefined;
     mockMint.mockImplementation(async () => issued('synthetic-sts-token-staging'));
     mockFetch.mockImplementation(accepted);
     const { publisher } = load();
 
-    expect(publisher.isExaUsagePublicationConfigured()).toBe(true);
+    expect(await publisher.isExaUsagePublicationConfigured()).toBe(true);
     expect(await publisher.enqueueExaUsage(exa)).toEqual({ kind: 'accepted' });
     expect(sentUrls()).toEqual([`${STAGING_ORIGIN}/exa-usage`]);
     expect(sentAuthorizations()).toEqual(['Bearer synthetic-sts-token-staging']);
@@ -388,7 +394,7 @@ describe('USAGE_PUBLISHER_AUTH sts', () => {
     mockConfig.USAGE_INGEST_URL = url;
     const { publisher } = load();
 
-    expect(publisher.isExaUsagePublicationConfigured()).toBe(false);
+    expect(await publisher.isExaUsagePublicationConfigured()).toBe(false);
     for (const outcome of [
       await publisher.enqueueUsage(payload, { retryTransientFailures: true }),
       await publisher.enqueueEnkryptUsage(enkrypt),

@@ -2,10 +2,8 @@ import 'server-only';
 
 import * as z from 'zod';
 
-import {
-  CLOUDFLARE_ACCOUNT_ID,
-  CLOUDFLARE_ANALYTICS_API_TOKEN,
-} from '@kilocode/web-shared/lib/config.server';
+import { CLOUDFLARE_ACCOUNT_ID } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 
 const GRAPHQL_URL = 'https://api.cloudflare.com/client/v4/graphql';
 const DATASET = 'containersMetricsAdaptiveGroups' as const;
@@ -329,7 +327,7 @@ export async function queryContainerMetricsAnalytics(
   options: ContainerMetricsAnalyticsOptions = {}
 ): Promise<ContainerMetricsResult> {
   const accountId = options.accountId ?? CLOUDFLARE_ACCOUNT_ID;
-  const token = options.apiToken ?? CLOUDFLARE_ANALYTICS_API_TOKEN;
+  const token = options.apiToken ?? (await readServerSecret('CLOUDFLARE_ANALYTICS_API_TOKEN'));
   if (!accountId || !token) {
     throw new ContainerMetricsAnalyticsError(
       'missing_config',

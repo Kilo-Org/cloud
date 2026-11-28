@@ -3,7 +3,7 @@ import { type NextRequest } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
-import { EXA_API_KEY } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { after } from 'next/server';
 import { wrapInSafeNextResponse } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
 import {
@@ -120,7 +120,8 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  if (!EXA_API_KEY) {
+  const exaApiKey = await readServerSecret('EXA_API_KEY');
+  if (!exaApiKey) {
     captureException(new Error('EXA_API_KEY is not configured'));
 
     return NextResponse.json({ error: 'Internal Server Error' }, { status: 500 });
@@ -174,7 +175,7 @@ export async function POST(request: NextRequest) {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      'x-api-key': EXA_API_KEY,
+      'x-api-key': exaApiKey,
     },
     body: JSON.stringify(requestBody),
     signal: request.signal,
@@ -213,7 +214,7 @@ export async function POST(request: NextRequest) {
         featureId,
         type,
       });
-      const publicationReserveMs = isExaUsageQueueFallbackAvailable()
+      const publicationReserveMs = (await isExaUsageQueueFallbackAvailable())
         ? EXA_PUBLICATION_RESERVE_MS
         : 0;
       const writeBudgetMs =

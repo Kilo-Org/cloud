@@ -180,10 +180,10 @@ jest.mock('@/lib/integrations/db/predicates', () => ({
 }));
 
 jest.mock('@/lib/bot', () => ({
-  bot: {
+  getBot: async () => ({
     initialize: () => mockBotInitialize(),
     getState: () => mockBotGetState(),
-  },
+  }),
 }));
 
 jest.mock('@/lib/bot-identity', () => ({

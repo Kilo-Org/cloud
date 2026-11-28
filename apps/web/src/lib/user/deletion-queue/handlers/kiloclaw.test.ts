@@ -1,5 +1,6 @@
+process.env.INTERNAL_API_SECRET = 'internal-test-secret';
+
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'internal-test-secret',
   KILOCLAW_API_URL: 'https://claw.test',
 }));
 

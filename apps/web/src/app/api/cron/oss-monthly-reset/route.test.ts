@@ -1,7 +1,6 @@
 import { NextRequest } from 'next/server';
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
 import { credit_transactions, organizations } from '@kilocode/db/schema';
 import { eq, sql } from 'drizzle-orm';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -23,7 +22,7 @@ type ResetResultPayload = {
 function createRequest() {
   return new NextRequest('http://localhost:3000/api/cron/oss-monthly-reset', {
     method: 'GET',
-    headers: { authorization: `Bearer ${CRON_SECRET}` },
+    headers: { authorization: `Bearer ${process.env.CRON_SECRET}` },
   });
 }
 

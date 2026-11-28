@@ -137,7 +137,7 @@ export async function handleGitHubWebhook(
     const rawBody = await request.text();
     const signature = request.headers.get('x-hub-signature-256') || '';
 
-    const signatureStatus = verifyGitHubWebhookSignature(rawBody, signature, appType);
+    const signatureStatus = await verifyGitHubWebhookSignature(rawBody, signature, appType);
     if (signatureStatus !== 'valid') {
       if (signatureStatus === 'unconfigured') {
         logExceptInTest(`GitHub ${appType} app webhook secret is not configured${logSuffix}`);

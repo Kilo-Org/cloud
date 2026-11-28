@@ -19,8 +19,9 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
   USAGE_INGEST_URL: 'https://ingest.example.test/usage',
-  USAGE_INGEST_PUBLISH_SECRET: 'synthetic-usage-ingest-secret',
 }));
+// The publisher reads the secret from the environment per request.
+process.env.USAGE_INGEST_PUBLISH_SECRET = 'synthetic-usage-ingest-secret';
 
 // Next's runtime reads this global when it builds the request async stores, so the real `after()`,
 // its stores and the module under test are loaded from a fresh registry once it exists.

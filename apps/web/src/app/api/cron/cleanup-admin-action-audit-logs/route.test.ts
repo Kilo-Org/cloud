@@ -1,6 +1,6 @@
 import { NextRequest } from 'next/server';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({ CRON_SECRET: 'cron-secret' }));
+process.env.CRON_SECRET = 'cron-secret';
 
 jest.mock('@kilocode/worker-utils/scheduled-job-observability', () => ({
   createScheduledJobRun: jest.fn(() => ({ runId: 'run-id' })),
@@ -14,6 +14,7 @@ jest.mock('@kilocode/worker-utils/scheduled-job-observability', () => ({
 
 import { admin_action_audit_logs } from '@kilocode/db/schema';
 import { db, cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { emitScheduledJobEvent } from '@kilocode/worker-utils/scheduled-job-observability';
 import { GET, maxDuration } from './route';
 
@@ -57,6 +58,48 @@ describe('GET /api/cron/cleanup-admin-action-audit-logs', () => {
     expect(response.status).toBe(401);
     await expect(response.json()).resolves.toEqual({ error: 'Unauthorized' });
     expect(mockEmitScheduledJobEvent).not.toHaveBeenCalled();
+  });
+
+  describe('CRON_SECRET', () => {
+    afterEach(() => {
+      globalThis.__kilocodeServerSecretRead = undefined;
+      process.env.CRON_SECRET = 'cron-secret';
+    });
+
+    it('reads the secret per request, so a rotated value applies without a reload', async () => {
+      process.env.CRON_SECRET = 'rotated-secret';
+
+      const stale = await GET(makeRequest({ authorization: 'Bearer cron-secret' }));
+      expect(stale.status).toBe(401);
+      const rotated = await GET(makeRequest({ authorization: 'Bearer rotated-secret' }));
+      expect(rotated.status).toBe(200);
+    });
+
+    it('rejects every request when the secret is unset', async () => {
+      process.env.CRON_SECRET = '';
+
+      const response = await GET(makeRequest({ authorization: 'Bearer ' }));
+
+      expect(response.status).toBe(401);
+      expect(mockEmitScheduledJobEvent).not.toHaveBeenCalled();
+    });
+
+    it('fails closed without deleting when the installed read rejects', async () => {
+      await db
+        .insert(admin_action_audit_logs)
+        .values([auditRow('kept-on-read-failure', daysAgo(184))]);
+      installServerSecretRead(async () => {
+        throw new Error('STS denied');
+      });
+
+      await expect(GET(makeRequest({ authorization: 'Bearer cron-secret' }))).rejects.toThrow(
+        'STS denied'
+      );
+      globalThis.__kilocodeServerSecretRead = undefined;
+      const remaining = await db.select().from(admin_action_audit_logs);
+      expect(remaining.map(row => row.message)).toEqual(['kept-on-read-failure']);
+      expect(mockEmitScheduledJobEvent).not.toHaveBeenCalled();
+    });
   });
 
   it('reports zero deletions when no rows have expired', async () => {

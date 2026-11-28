@@ -2,7 +2,7 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { redeemSelfServicePromoCode } from '@kilocode/web-shared/lib/promotionalCredits';
-import { promoCreditCategoriesByKey } from '@kilocode/web-shared/lib/promoCreditCategories';
+import { getPromoCreditCategoriesByKey } from '@kilocode/web-shared/lib/promoCreditCategories';
 
 export type RedemptionResult = {
   message: string;
@@ -33,7 +33,7 @@ export async function POST(
   const result = await redeemSelfServicePromoCode(user, credit_category);
 
   if (result.success) {
-    const promotion = promoCreditCategoriesByKey.get(credit_category);
+    const promotion = (await getPromoCreditCategoriesByKey()).get(credit_category);
     const creditAmount = promotion?.amount_usd || 0;
     const expiryDate = promotion?.credit_expiry_date?.toISOString();
 

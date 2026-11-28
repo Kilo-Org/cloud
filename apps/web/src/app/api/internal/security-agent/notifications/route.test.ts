@@ -16,8 +16,9 @@ import {
 } from '@kilocode/db/schema-types';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
+process.env.INTERNAL_API_SECRET = 'security-notification-secret';
+
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'security-notification-secret',
   NEXTAUTH_URL: 'https://app.example.test',
 }));
 

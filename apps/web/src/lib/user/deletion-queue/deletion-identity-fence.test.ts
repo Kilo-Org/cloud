@@ -26,7 +26,7 @@ describe('deletion identity fence', () => {
       user_id: user.id,
       status: UserDeletionRequestStatus.InProgress,
       target_email: user.google_user_email,
-      target_email_hmac: hmacDeletionEmail(user.google_user_email.toLowerCase()),
+      target_email_hmac: await hmacDeletionEmail(user.google_user_email.toLowerCase()),
       cloud_subject_resolution: UserDeletionCloudSubjectResolution.CurrentUser,
     });
 

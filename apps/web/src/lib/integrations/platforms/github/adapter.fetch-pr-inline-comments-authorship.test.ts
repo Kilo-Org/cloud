@@ -27,6 +27,7 @@ jest.mock('@octokit/auth-app', () => ({
 const mockGetGitHubAppCredentials = jest.fn();
 jest.mock('./app-selector', () => ({
   getGitHubAppCredentials: (...args: unknown[]) => mockGetGitHubAppCredentials(...args),
+  readGitHubAppPrivateKey: async () => 'test-key',
 }));
 
 import { fetchPRInlineComments } from './adapter';
@@ -46,7 +47,7 @@ function comment(overrides: Record<string, unknown>) {
 beforeEach(() => {
   mockListReviewComments.mockReset();
   mockGetGitHubAppCredentials.mockReset();
-  mockGetGitHubAppCredentials.mockReturnValue({ appId: 'test-app-id', privateKey: 'test-key' });
+  mockGetGitHubAppCredentials.mockReturnValue({ appId: 'test-app-id' });
 });
 
 describe('fetchPRInlineComments authorship', () => {
@@ -89,7 +90,7 @@ describe('fetchPRInlineComments authorship', () => {
   });
 
   it('marks comments authored through the lite app when the review uses the lite app', async () => {
-    mockGetGitHubAppCredentials.mockReturnValue({ appId: 'test-lite-app-id', privateKey: 'key' });
+    mockGetGitHubAppCredentials.mockReturnValue({ appId: 'test-lite-app-id' });
     mockListReviewComments.mockResolvedValueOnce({
       data: [
         comment({ id: 1, performed_via_github_app: { id: 'test-lite-app-id' } }),

@@ -54,7 +54,7 @@ const PROBE_TIMEOUT_MS = 5_000;
  * check in the gateway still catches a refusal later.
  */
 export async function probeOpenAiChatGptEligibility(accessToken: string): Promise<boolean> {
-  const apiKey = readOpenAiChatGptPartnerKey();
+  const apiKey = await readOpenAiChatGptPartnerKey();
   if (apiKey === null) return true;
 
   try {

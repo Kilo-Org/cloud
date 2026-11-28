@@ -7,7 +7,7 @@ import {
   type SlackOAuthCredentialAadInput,
   type SlackOAuthSecretKind,
 } from '@kilocode/worker-utils/slack-credential';
-import { requireSlackCredentialKeyset } from './credential-keyset';
+import { SlackCredentialKeysetError, requireSlackCredentialKeyset } from './credential-keyset';
 
 /**
  * Encrypt/decrypt for `slack_oauth_credentials` ciphertext columns.
@@ -38,29 +38,37 @@ export class SlackCredentialDecryptionError extends Error {
   }
 }
 
-export function encryptSlackCredentialSecret(
+export async function encryptSlackCredentialSecret(
   value: string,
   identity: SlackCredentialIdentity,
   kind: SlackOAuthSecretKind
-): string {
+): Promise<string> {
   return encryptKeyedEnvelope(
     value,
     SLACK_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
-    requireSlackCredentialKeyset().active,
+    (await requireSlackCredentialKeyset()).active,
     buildSlackOAuthCredentialAad({ ...identity, kind })
   );
 }
 
-export function decryptSlackCredentialSecret(
+export async function decryptSlackCredentialSecret(
   ciphertext: string,
   identity: SlackCredentialIdentity,
   kind: SlackOAuthSecretKind
-): string {
+): Promise<string> {
+  // An unusable keyset means "cannot read", as before; a failed secret read is not a property
+  // of the stored credential, so it propagates unchanged.
+  const keyset = await requireSlackCredentialKeyset().catch((error: unknown) => {
+    if (error instanceof SlackCredentialKeysetError) {
+      throw new SlackCredentialDecryptionError(kind, { cause: error });
+    }
+    throw error;
+  });
   try {
     return decryptKeyedEnvelope(
       ciphertext,
       SLACK_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
-      requireSlackCredentialKeyset().privateKeys,
+      keyset.privateKeys,
       buildSlackOAuthCredentialAad({ ...identity, kind })
     );
   } catch (error) {

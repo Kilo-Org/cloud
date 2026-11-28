@@ -1,11 +1,11 @@
 import crypto from 'node:crypto';
-import { beforeEach, describe, expect, test } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import type { Chat, WebhookOptions } from 'chat';
 import type { SlackAdapter } from '@chat-adapter/slack';
-
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  SLACK_SIGNING_SECRET: 'test-signing-secret',
-}));
+import {
+  installServerSecretRead,
+  type ServerSecretRead,
+} from '@kilocode/web-shared/lib/server-secret';
 
 jest.mock('@/lib/bot-identity', () => ({
   unlinkTeamKiloUsers: jest.fn(async () => 0),
@@ -26,6 +26,23 @@ import { createSlackWebhookHandler } from './slack-webhook';
 import { MAX_WEBHOOK_BODY_BYTES } from '@/lib/webhook-body';
 
 const SIGNING_SECRET = 'test-signing-secret';
+
+function installSigningSecretRead() {
+  const read = jest.fn<Promise<string>, Parameters<ServerSecretRead>>(async name => {
+    if (name !== 'SLACK_SIGNING_SECRET') throw new Error(`unexpected secret read: ${name}`);
+    return SIGNING_SECRET;
+  });
+  installServerSecretRead(read);
+  return read;
+}
+
+beforeEach(() => {
+  installSigningSecretRead();
+});
+
+afterEach(() => {
+  globalThis.__kilocodeServerSecretRead = undefined;
+});
 
 function signSlackBody(timestamp: string, body: string): string {
   const baseString = `v0:${timestamp}:${body}`;
@@ -159,5 +176,39 @@ describe('createSlackWebhookHandler', () => {
     expect(slackAdapter.deleteInstallation).not.toHaveBeenCalled();
     expect(chat.initialize).not.toHaveBeenCalled();
     expect(captureException).not.toHaveBeenCalled();
+  });
+
+  test('reads the signing secret per request, not when the handler is created', async () => {
+    const read = installSigningSecretRead();
+    const freshHandler = createSlackWebhookHandler(chat, slackAdapter);
+    expect(read).not.toHaveBeenCalled();
+
+    const body = JSON.stringify({ type: 'event_callback', event: { type: 'message' } });
+    const response = await freshHandler(makeRequest(body, signedHeaders(body)));
+
+    expect(response.status).toBe(200);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledWith('SLACK_SIGNING_SECRET', false);
+  });
+
+  test('fails closed without forwarding when the signing secret read fails', async () => {
+    installServerSecretRead(async () => {
+      throw new Error('STS unavailable');
+    });
+    const body = JSON.stringify({
+      type: 'event_callback',
+      team_id: 'T123',
+      event: { type: 'app_uninstalled' },
+    });
+
+    await expect(handler(makeRequest(body, signedHeaders(body)))).rejects.toThrow(
+      'STS unavailable'
+    );
+
+    expect(slackAdapter.handleWebhook).not.toHaveBeenCalled();
+    expect(slackAdapter.deleteInstallation).not.toHaveBeenCalled();
+    expect(deleteInstallationByTeamId).not.toHaveBeenCalled();
+    expect(unlinkTeamKiloUsers).not.toHaveBeenCalled();
+    expect(chat.initialize).not.toHaveBeenCalled();
   });
 });

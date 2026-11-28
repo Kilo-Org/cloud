@@ -47,8 +47,12 @@ export type CreateDrizzleClientOptions = {
 
 export type DrizzleClient = ReturnType<typeof createDrizzleClient>;
 
-export function createDrizzleClient(options: CreateDrizzleClientOptions) {
-  const { connectionString, poolConfig = {}, logger = false, ssl } = options;
+/**
+ * The pool `createDrizzleClient` builds, without the drizzle database: for a caller that wraps a
+ * pool of its own in `drizzleForPool`.
+ */
+export function createDatabasePool(options: Omit<CreateDrizzleClientOptions, 'logger'>): pg.Pool {
+  const { connectionString, poolConfig = {}, ssl } = options;
 
   const baseConfig = getDatabaseClientConfig(connectionString);
   if (ssl !== undefined) {
@@ -57,15 +61,22 @@ export function createDrizzleClient(options: CreateDrizzleClientOptions) {
 
   // The option type reserves these keys; a value widened to `pg.PoolConfig` is overridden here.
   // pg applies a `connectionString` after the explicit fields, so keep it undefined.
-  const pool = new pg.Pool({
+  return new pg.Pool({
     ...poolConfig,
     ...baseConfig,
     types: databaseTypeParsers,
     connectionString: undefined,
   });
+}
 
-  const db = drizzle(pool, { schema, logger });
+/** A drizzle database with this package's schema over `pool`. */
+export function drizzleForPool(pool: pg.Pool, logger = false) {
+  return drizzle(pool, { schema, logger });
+}
 
+export function createDrizzleClient(options: CreateDrizzleClientOptions) {
+  const pool = createDatabasePool(options);
+  const db = drizzleForPool(pool, options.logger);
   return { db, pool, schema };
 }
 

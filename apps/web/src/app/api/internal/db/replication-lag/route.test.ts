@@ -2,9 +2,9 @@ import { NextRequest } from 'next/server';
 
 import { collectReplicationHealth, type ReplicationHealthReport } from '@/lib/replication-health';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'internal-secret',
-}));
+process.env.INTERNAL_API_SECRET = 'internal-secret';
+
+jest.mock('@kilocode/web-shared/lib/config.server', () => ({}));
 
 jest.mock('@/lib/replication-health', () => ({
   collectReplicationHealth: jest.fn(),

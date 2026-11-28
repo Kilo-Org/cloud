@@ -6,7 +6,6 @@ import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { verifyGitHubBotLinkState } from '@/lib/bot/github-link-state';
 import { exchangeGitHubOAuthCode } from '@/lib/integrations/platforms/github/adapter';
 import { linkKiloUser } from '@/lib/bot-identity';
-import { bot } from '@/lib/bot';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
 import {
   checkInstallState,
@@ -61,12 +60,11 @@ jest.mock('@kilocode/web-shared/lib/user/domain-gates', () => ({
 jest.mock('@/lib/bot/github-link-state');
 jest.mock('@/lib/bot-identity');
 jest.mock('@/lib/integrations/platforms/github/adapter');
-jest.mock('@/lib/bot', () => ({
-  bot: {
-    initialize: jest.fn(async () => undefined),
-    getState: jest.fn(() => mockState),
-  },
-}));
+const mockBot = {
+  initialize: jest.fn(async () => undefined),
+  getState: jest.fn(() => mockState),
+};
+jest.mock('@/lib/bot', () => ({ getBot: async () => mockBot }));
 jest.mock('@octokit/rest', () => ({
   Octokit: jest.fn().mockImplementation(() => ({
     apps: {
@@ -81,12 +79,10 @@ jest.mock('@octokit/auth-app', () => ({
 jest.mock('@/lib/integrations/platforms/github/app-selector', () => ({
   getGitHubAppCredentials: jest.fn(() => ({
     appId: 'app-id',
-    privateKey: 'private-key',
     clientId: 'client-id',
-    clientSecret: 'client-secret',
     appName: 'KiloConnect',
-    webhookSecret: 'webhook-secret',
   })),
+  readGitHubAppPrivateKey: jest.fn(async () => 'private-key'),
   assertUserAdministersInstallation: jest.fn(async () => true),
 }));
 jest.mock('@/lib/integrations/github/installation-authorization', () => ({
@@ -138,7 +134,6 @@ const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 const mockedVerifyGitHubBotLinkState = jest.mocked(verifyGitHubBotLinkState);
 const mockedExchangeGitHubOAuthCode = jest.mocked(exchangeGitHubOAuthCode);
 const mockedLinkKiloUser = jest.mocked(linkKiloUser);
-const mockedBot = jest.mocked(bot);
 const mockedFindIntegrationByInstallationId = jest.mocked(findIntegrationByInstallationId);
 const mockedFindGitHubBotLinkIntegrations = jest.mocked(findGitHubBotLinkIntegrations);
 const mockedFindIntegrationByInstallationIdForOwner = jest.mocked(
@@ -360,7 +355,7 @@ describe('GET /api/integrations/github/callback bot link flow', () => {
       platformIntegrationId: '00000000-0000-4000-8000-000000000099',
     });
     expect(mockedIsOrganizationMember).toHaveBeenCalledWith(expect.anything(), 'org_1', USER_ID);
-    expect(mockedBot.initialize).toHaveBeenCalled();
+    expect(mockBot.initialize).toHaveBeenCalled();
     expect(mockedLinkKiloUser).toHaveBeenCalledWith(
       mockState,
       {

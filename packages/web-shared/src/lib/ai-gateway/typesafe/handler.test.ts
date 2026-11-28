@@ -54,7 +54,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
 import { fetchGeneration } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
 import type { OpenRouterGeneration } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
-import { emitGatewayApiMetrics } from '@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server';
+import { emitApiMetrics } from '@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server';
 import {
   systemOneRequestSchema,
   SYSTEM_ONE_MAX_QUESTIONS,
@@ -171,7 +171,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/upstream-url-policy', (
   rejectDisallowedUpstreamUrls: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server', () => ({
-  emitGatewayApiMetrics: jest.fn(),
+  emitApiMetrics: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config', () => ({
   getCustomPricingConfig: jest.fn(),
@@ -583,8 +583,8 @@ describe('handleSystemOneRequest', () => {
         ttfb_ms: expect.any(Number),
       })
     );
-    expect(emitGatewayApiMetrics).toHaveBeenCalledTimes(1);
-    expect(emitGatewayApiMetrics).toHaveBeenCalledWith({
+    expect(emitApiMetrics).toHaveBeenCalledTimes(1);
+    expect(emitApiMetrics).toHaveBeenCalledWith({
       kiloUserId: user.id,
       organizationId: 'org-123',
       isAnonymous: false,
@@ -1286,7 +1286,7 @@ describe('handleSystemOneRequest', () => {
         expect.objectContaining({ hasError: true, status_code: status, cost_mUsd: 0 }),
         expect.objectContaining({ status_code: status })
       );
-      expect(emitGatewayApiMetrics).toHaveBeenCalledWith(
+      expect(emitApiMetrics).toHaveBeenCalledWith(
         expect.objectContaining({ statusCode: status, inferenceProvider: undefined })
       );
     }
@@ -1554,7 +1554,7 @@ describe('handleSystemOneRequest', () => {
       expect.objectContaining({ type: 'openrouter' })
     );
     expect(mapToUsageStats).toHaveBeenCalledWith(expect.anything(), '', user.id, 'openrouter');
-    expect(emitGatewayApiMetrics).toHaveBeenCalledWith(
+    expect(emitApiMetrics).toHaveBeenCalledWith(
       expect.objectContaining({
         ttfbMs: METERED_LATENCY_MS,
         completeRequestMs: METERED_COMPLETE_REQUEST_MS,
@@ -1767,7 +1767,7 @@ describe('handleSystemOneRequest', () => {
       if (typeof callback === 'function') await callback();
     }
     expect(logMicrodollarUsageAndReportToBouncer).not.toHaveBeenCalled();
-    expect(emitGatewayApiMetrics).not.toHaveBeenCalled();
+    expect(emitApiMetrics).not.toHaveBeenCalled();
   });
 
   it('answers 499 without sending or recording when the client left before the upstream call', async () => {
@@ -2024,7 +2024,7 @@ describe('handleSystemOneRequest', () => {
         expect.objectContaining({ cost_mUsd: 0, market_cost: 124, is_byok: true }),
         expect.objectContaining({ provider: 'openrouter', user_byok: true })
       );
-      expect(emitGatewayApiMetrics).toHaveBeenCalledWith(
+      expect(emitApiMetrics).toHaveBeenCalledWith(
         expect.objectContaining({ userByok: true, provider: 'openrouter' })
       );
     });

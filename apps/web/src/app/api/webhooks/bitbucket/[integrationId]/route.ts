@@ -4,7 +4,7 @@ import { and, eq, sql } from 'drizzle-orm';
 import { agent_configs, platform_integrations } from '@kilocode/db/schema';
 import { CodeReviewAgentConfigSchema } from '@kilocode/db/schema-types';
 import { BITBUCKET_MAX_REPOSITORY_ITEMS } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
-import { BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS } from '@kilocode/web-shared/lib/config.server';
+import { readOptionalServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
 import { getUnblockedBotUserForOrg } from '@/lib/bot-users/bot-user-service';
@@ -285,9 +285,12 @@ export async function POST(request: NextRequest, context: RouteContext) {
     return NextResponse.json({ error: 'Missing delivery headers' }, { status: 400 });
   }
 
+  const serializedKeyring = await readOptionalServerSecret(
+    'BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS'
+  );
   let keyring;
   try {
-    keyring = parseBitbucketWebhookSigningKeyring(BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS);
+    keyring = parseBitbucketWebhookSigningKeyring(serializedKeyring);
   } catch {
     return NextResponse.json({ error: 'Webhook unavailable' }, { status: 503 });
   }

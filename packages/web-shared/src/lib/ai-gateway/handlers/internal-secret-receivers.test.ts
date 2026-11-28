@@ -1,7 +1,6 @@
 // Do not import `jest` from '@jest/globals': the SWC transform hoists these `jest.mock` calls only
 // with the global `jest`.
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'env-only-secret',
   AUTO_ROUTING_BENCHMARK_WORKER_URL: 'https://benchmark.example.com',
 }));
 
@@ -23,7 +22,7 @@ import {
 import { deriveCallbackToken } from '@kilocode/worker-utils/callback-token';
 import { NextRequest } from 'next/server';
 import { handleLlmProxyRequest } from '@kilocode/web-shared/lib/ai-gateway/handlers/llm-proxy';
-import { installInternalApiSecretRead } from '@kilocode/web-shared/lib/internal-api-secret';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { handleAutoRoutingDeniedModelsRequest } from './auto-routing-denied-models';
 import { handleBenchmarkCaseInference } from './benchmark-case-inference';
 
@@ -109,13 +108,15 @@ function deniedModels(authorization?: string): Promise<Response> {
 beforeEach(() => {
   jest.clearAllMocks();
   delete process.env.SECRETS_SOURCE;
+  process.env.INTERNAL_API_SECRET = ENV_SECRET;
   installedRead.mockResolvedValue(DELIVERED);
-  globalThis.__kilocodeInternalApiSecretRead = undefined;
+  globalThis.__kilocodeServerSecretRead = undefined;
 });
 
 afterEach(() => {
   delete process.env.SECRETS_SOURCE;
-  globalThis.__kilocodeInternalApiSecretRead = undefined;
+  delete process.env.INTERNAL_API_SECRET;
+  globalThis.__kilocodeServerSecretRead = undefined;
 });
 
 describe.each([
@@ -123,7 +124,7 @@ describe.each([
   ['the installed read', true, DELIVERED, ENV_SECRET],
 ])('with %s', (_name, installed, accepted, refused) => {
   beforeEach(() => {
-    if (installed) installInternalApiSecretRead(installedRead);
+    if (installed) installServerSecretRead(installedRead);
     else process.env.SECRETS_SOURCE = 'sts';
   });
 
@@ -149,7 +150,7 @@ describe.each([
 
 describe('when the installed read fails', () => {
   beforeEach(() => {
-    installInternalApiSecretRead(installedRead);
+    installServerSecretRead(installedRead);
     installedRead.mockRejectedValue(new Error(READ_ERROR));
   });
 
@@ -181,7 +182,7 @@ describe('when the installed read fails', () => {
 });
 
 it('denied-models refuses a request without a bearer before reading the secret', async () => {
-  installInternalApiSecretRead(installedRead);
+  installServerSecretRead(installedRead);
   const response = await deniedModels();
   expect(response.status).toBe(401);
   expect(await response.json()).toEqual({ error: 'Unauthorized' });
@@ -189,7 +190,7 @@ it('denied-models refuses a request without a bearer before reading the secret',
 });
 
 it('denied-models refuses every bearer for an empty delivered secret', async () => {
-  installInternalApiSecretRead(installedRead);
+  installServerSecretRead(installedRead);
   installedRead.mockResolvedValue('');
   const response = await deniedModels(`Bearer ${DELIVERED}`);
   expect(response.status).toBe(401);
@@ -197,7 +198,7 @@ it('denied-models refuses every bearer for an empty delivered secret', async () 
 });
 
 it('case inference keeps its not-configured answer for an empty delivered secret', async () => {
-  installInternalApiSecretRead(installedRead);
+  installServerSecretRead(installedRead);
   installedRead.mockResolvedValue('');
   const response = await caseInference(DELIVERED);
   expect(response.status).toBe(503);

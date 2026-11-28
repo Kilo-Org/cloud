@@ -9,10 +9,9 @@ import { captureException, captureMessage } from '@sentry/nextjs';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { removeUserClaudeBillingGrants } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
-import { WORKOS_API_KEY } from '@kilocode/web-shared/lib/config.server';
 import { clearOpenAiChatGptConnection } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
 import { deleteUserClaudeProfiles } from '@/lib/claude-billing/delete';
-import { WorkOS } from '@workos-inc/node';
+import { getWorkOS } from '@/lib/workos-client';
 import type { User } from '@kilocode/db/schema';
 import { lockGitHubIdentityWrites } from '@kilocode/db/github-identity';
 import {
@@ -213,8 +212,6 @@ import {
   USER_DELETION_USAGE_PREFIX_BATCH_SIZE,
   USER_DELETION_USAGE_PREFIX_STATEMENT_TIMEOUT_MS,
 } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
-
-const workos = new WorkOS(WORKOS_API_KEY);
 
 export async function findUsersByIds(userIds: string[]): Promise<Map<string, User>> {
   if (userIds.length === 0) return new Map();
@@ -2667,6 +2664,7 @@ function isUuidUserId(userId: string): boolean {
  * @returns The WorkOS organization, or null if not found
  */
 export async function getWorkOSOrganization(domain: string) {
+  const workos = await getWorkOS();
   const orgResult = await workos.organizations.listOrganizations({
     domains: [domain],
   });

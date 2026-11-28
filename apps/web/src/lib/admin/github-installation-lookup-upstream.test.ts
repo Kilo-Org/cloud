@@ -2,6 +2,7 @@ const mockRequest = jest.fn();
 const mockAuth = jest.fn();
 const mockCreateAppAuth = jest.fn();
 const mockGetGitHubAppCredentials = jest.fn();
+const mockReadGitHubAppPrivateKey = jest.fn();
 
 jest.mock('@octokit/auth-app', () => ({
   createAppAuth: (...args: unknown[]) => mockCreateAppAuth(...args),
@@ -11,23 +12,22 @@ jest.mock('@octokit/rest', () => ({
 }));
 jest.mock('@/lib/integrations/platforms/github/app-selector', () => ({
   getGitHubAppCredentials: (...args: unknown[]) => mockGetGitHubAppCredentials(...args),
+  readGitHubAppPrivateKey: (...args: unknown[]) => mockReadGitHubAppPrivateKey(...args),
 }));
 
 import { lookupGitHubOrganizationInstallationForApp } from './github-installation-lookup';
 
 const credentials = {
   appId: '123',
-  privateKey: 'private-key',
   clientId: '',
-  clientSecret: '',
   appName: 'KiloConnect',
-  webhookSecret: '',
 };
 
 describe('lookupGitHubOrganizationInstallationForApp', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockGetGitHubAppCredentials.mockReturnValue(credentials);
+    mockReadGitHubAppPrivateKey.mockResolvedValue('private-key');
     mockCreateAppAuth.mockReturnValue(mockAuth);
     mockAuth.mockResolvedValue({ token: 'app-jwt' });
   });
@@ -106,6 +106,19 @@ describe('lookupGitHubOrganizationInstallationForApp', () => {
       status: 'unknown',
       reason: 'app_not_configured',
     });
+    expect(mockCreateAppAuth).not.toHaveBeenCalled();
+    expect(mockRequest).not.toHaveBeenCalled();
+  });
+
+  test('does not request GitHub when the private key read fails', async () => {
+    mockReadGitHubAppPrivateKey.mockRejectedValue(new Error('STS unavailable'));
+
+    await expect(lookupGitHubOrganizationInstallationForApp('standard', 'acme')).resolves.toEqual({
+      appType: 'standard',
+      status: 'unknown',
+      reason: 'app_not_configured',
+    });
+    expect(mockReadGitHubAppPrivateKey).toHaveBeenCalledWith('standard');
     expect(mockCreateAppAuth).not.toHaveBeenCalled();
     expect(mockRequest).not.toHaveBeenCalled();
   });

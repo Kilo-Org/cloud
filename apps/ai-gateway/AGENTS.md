@@ -61,16 +61,23 @@ through those paths and that no `apps/web` route is shadowed by a rewrite.
   `packages/web-shared/src/lib/observability`, registered in
   `src/instrumentation.ts` with the `kilocode-ai-gateway` service name. The app
   has no client or Edge runtime code, so it has no client or Edge Sentry config.
-- `src/instrumentation.ts` also installs the shared `INTERNAL_API_SECRET` read
-  (`packages/web-shared/src/lib/sts-secret-reader.ts`), so every internal call this app
-  sends or receives follows `SECRETS_SOURCE` on the `kilocode-ai-gateway` project
-  (`ENVIRONMENT.md`): unset or `env` keeps the environment variable, `sts` reads the
-  `ai-gateway` STS bundle and never falls back. Read it through `readInternalApiSecret`,
-  never the `config.server` constant. Keep the project on `env` until the `ai-gateway`
-  policy grants `INTERNAL_API_SECRET` in that environment and the protected import of the
-  value exists. Receivers answer a failed read with their generic unavailable status and do
-  not log it; the shared reader's `sts_secret_read_failed` line, limited per reason on a best
-  effort basis, is the one signal.
+- `src/instrumentation.ts` also installs the shared secret reader
+  (`packages/web-shared/src/lib/sts-secret-reader.ts`) for `ai-gateway`.
+  Reads of the names in `server-secret-names.ts` follow the project's
+  `SECRETS_SOURCE` (`ENVIRONMENT.md`): unset or `env` keeps the environment
+  variables; `sts` reads the `ai-gateway` bundle and never falls back.
+  Read listed secrets per request through `readServerSecret`,
+  `readOptionalServerSecret`, or `readInternalApiSecret`, not from
+  `config.server` or at module load. The bearer verifier above is unchanged.
+  Keep the project on `env` until every live bundle name is granted in
+  that environment and the protected copies exist. The four database URLs (`POSTGRES_URL`,
+  `POSTGRES_REPLICA_US_URL`, `POSTGRES_REPLICA_EU_URL`, `POSTGRES_REPLICA_EU_URL_2`) are
+  listed names too (D67): the shared `drizzle.ts` reads them from the `ai-gateway` bundle on
+  first pool use under `sts`. E7 pooler logins stay outside STS: Workers and Hyperdrive keep
+  their separate `/db-switch/<workload>` path (M8, unchanged).
+  Callers answer a failed read with their generic status and
+  do not log it; the shared reader's `sts_secret_read_failed` line, limited per reason on a
+  best effort basis, is the one signal.
 - `src/instrumentation.ts` also installs the shared Bouncer auth
   (`installBouncerAuth('kilocode-ai-gateway')`, `packages/web-shared/src/lib/bouncer/sts-auth.ts`):
   every Bouncer call names this app in `x-kilo-caller`, and `BOUNCER_CLIENT_AUTH` on the

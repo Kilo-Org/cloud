@@ -1,4 +1,4 @@
-import { bot } from '@/lib/bot';
+import { getBot } from '@/lib/bot';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { captureException } from '@sentry/nextjs';
 import { after } from 'next/server';
@@ -97,6 +97,7 @@ async function verifyLinkRequest(token: string | null) {
     };
   }
 
+  const bot = await getBot();
   await bot.initialize();
   const linkPayload = await verifyLinkToken(bot.getState(), token);
 
@@ -265,6 +266,7 @@ export async function POST(request: Request) {
 
   // Consume before writing so a link completes exactly once, even when two
   // requests for the same token arrive together.
+  const bot = await getBot();
   if (!(await consumeLinkAccountContext(bot.getState(), contextKey))) {
     return errorPage(
       'Link Already Used',

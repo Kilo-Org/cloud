@@ -2,10 +2,8 @@ import 'server-only';
 
 import { and, eq } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import {
-  GOOGLE_WORKSPACE_OAUTH_CLIENT_ID,
-  GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY,
-} from '@kilocode/web-shared/lib/config.server';
+import { GOOGLE_WORKSPACE_OAUTH_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { encryptWithSymmetricKey } from '@kilocode/web-shared/lib/encryption';
 import {
   kiloclaw_google_oauth_connections,
@@ -56,12 +54,13 @@ function effectiveCapabilitiesFromGrants(grants: GrantsBySource): string[] {
   return normalizeCapabilities([...(grants.legacy ?? []), ...(grants.oauth ?? [])]);
 }
 
-function encryptRefreshToken(refreshToken: string): string {
-  if (!GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY) {
+async function encryptRefreshToken(refreshToken: string): Promise<string> {
+  const encryptionKey = await readServerSecret('GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY');
+  if (!encryptionKey) {
     throw new Error('GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY is not configured');
   }
 
-  return encryptWithSymmetricKey(refreshToken, GOOGLE_WORKSPACE_REFRESH_TOKEN_ENCRYPTION_KEY);
+  return encryptWithSymmetricKey(refreshToken, encryptionKey);
 }
 
 function equalSortedLists(a: readonly string[], b: readonly string[]): boolean {
@@ -88,7 +87,7 @@ export async function upsertKiloClawGoogleOAuthConnection(
     .limit(1);
 
   let encryptedRefreshToken = input.refreshToken
-    ? encryptRefreshToken(input.refreshToken)
+    ? await encryptRefreshToken(input.refreshToken)
     : (existing?.refresh_token_encrypted ?? null);
 
   if (!existing && !encryptedRefreshToken) {

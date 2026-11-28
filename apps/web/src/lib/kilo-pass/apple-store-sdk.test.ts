@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import type * as AppleStoreSdk from './apple-store-sdk';
 
 const mockAppStoreServerAPIClient = jest.fn().mockImplementation((...args: unknown[]) => ({
@@ -49,14 +50,32 @@ describe('apple-store-sdk', () => {
     expect(mockSignedDataVerifier).toHaveBeenCalledTimes(1);
   });
 
-  it('reuses server API client setup for unchanged Apple config', () => {
+  it('reuses server API client setup for unchanged Apple config', async () => {
     const { createAppleStoreServerApiClient } = loadAppleStoreSdk();
 
-    const first = createAppleStoreServerApiClient();
-    const second = createAppleStoreServerApiClient();
+    const first = await createAppleStoreServerApiClient();
+    const second = await createAppleStoreServerApiClient();
 
     expect(second).toBe(first);
     expect(mockAppStoreServerAPIClient).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads the API key pair per request and fails closed when the read rejects', async () => {
+    const read = jest.fn(async (_name: string, _optional: boolean) => {
+      throw new Error('STS unavailable');
+    });
+    installServerSecretRead(read);
+    try {
+      const { createAppleStoreServerApiClient } = loadAppleStoreSdk();
+      expect(read).not.toHaveBeenCalled();
+
+      await expect(createAppleStoreServerApiClient()).rejects.toThrow('STS unavailable');
+      expect(read).toHaveBeenCalledWith('APPLE_IAP_PRIVATE_KEY', false);
+      expect(read).toHaveBeenCalledWith('APPLE_IAP_KEY_ID', false);
+      expect(mockAppStoreServerAPIClient).not.toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = undefined;
+    }
   });
 
   it('rejects an unsupported APPLE_IAP_ENVIRONMENT before building the verifier', () => {

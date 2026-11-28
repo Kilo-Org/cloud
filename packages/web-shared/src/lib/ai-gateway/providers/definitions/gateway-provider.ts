@@ -1,9 +1,20 @@
 import type {
   Provider,
   ProviderType,
+  ServerSecretApiKey,
   TransformRequestContext,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { GatewayChatApiKindSchema } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+
+/**
+ * The key a request sends: a literal key as is, or the Kilo gateway key, read now. Call it only
+ * where a request sends the key, so a request that does not use the gateway reads nothing. Under
+ * `SECRETS_SOURCE=sts` a failed read rejects; it never falls back to the environment.
+ */
+export async function resolveProviderApiKey(apiKey: Provider['apiKey']): Promise<string> {
+  return typeof apiKey === 'string' ? apiKey : readServerSecret(apiKey.serverSecret);
+}
 
 export function defineGatewayProvider<
   const Type extends ProviderType,
@@ -11,7 +22,8 @@ export function defineGatewayProvider<
 >(definition: {
   type: Type;
   apiUrl: ApiUrl;
-  apiKey: string;
+  /** The Kilo key, read per request rather than when this module loads. */
+  apiKey: ServerSecretApiKey;
   /**
    * Runs on every request this provider serves, before it reaches the upstream. Omitting it leaves
    * requests unchanged.

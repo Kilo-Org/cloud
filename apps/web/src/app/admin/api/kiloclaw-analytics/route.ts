@@ -2,6 +2,7 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
   isInstanceKeyedSandboxId,
   instanceIdFromSandboxId,
@@ -136,7 +137,7 @@ export async function GET(
   }
 
   const accountId = getEnvVariable('R2_ACCOUNT_ID');
-  const token = getEnvVariable('CF_ANALYTICS_ENGINE_TOKEN');
+  const token = await readServerSecret('CF_ANALYTICS_ENGINE_TOKEN');
 
   if (!accountId || !token) {
     return NextResponse.json(

@@ -1,4 +1,4 @@
-import { Chat, type Message, type Thread } from 'chat';
+import { Chat, type Message, type StateAdapter, type Thread } from 'chat';
 import type { GitHubAdapter } from '@chat-adapter/github';
 import type { LinearAdapter } from '@chat-adapter/linear';
 import type { SlackAdapter } from '@chat-adapter/slack';
@@ -10,19 +10,26 @@ import {
 } from '@/lib/bot/platform-helpers';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { processLinkedMessage } from '@/lib/bot/run';
-import { createChatState } from '@/lib/bot/state';
-import { githubAdapter } from '@/lib/bot/github-adapter';
-import { linearAdapter } from '@/lib/bot/linear-adapter';
-import { slackAdapter } from '@/lib/bot/slack-adapter';
+import { getChatState } from '@/lib/bot/state';
+import { getGitHubAdapter } from '@/lib/bot/github-adapter';
+import { getLinearAdapter } from '@/lib/bot/linear-adapter';
+import { getSlackAdapter } from '@/lib/bot/slack-adapter';
 import { botPlatforms } from '@/lib/bot/platforms';
 import { createLinearWebhookHandler } from '@/lib/bot/platforms/linear-webhook';
 import { createSlackWebhookHandler } from '@/lib/bot/platforms/slack-webhook';
 
+export type KiloBot = Chat<{
+  github: GitHubAdapter;
+  slack: SlackAdapter;
+  linear: LinearAdapter;
+}>;
+
 function createKiloBot(
   slackAdapter: SlackAdapter,
   githubAdapter: GitHubAdapter,
-  linearAdapter: LinearAdapter
-) {
+  linearAdapter: LinearAdapter,
+  chatState: StateAdapter
+): KiloBot {
   const chatBot = new Chat({
     userName: process.env.NODE_ENV === 'production' ? 'Kilo' : 'Henk',
     adapters: {
@@ -30,7 +37,7 @@ function createKiloBot(
       slack: slackAdapter,
       linear: linearAdapter,
     },
-    state: createChatState(),
+    state: chatState,
     logger: process.env.NODE_ENV === 'production' ? 'info' : 'debug',
   });
 
@@ -127,9 +134,38 @@ function createKiloBot(
   return chatBot;
 }
 
-export const bot = createKiloBot(slackAdapter, githubAdapter, linearAdapter);
+let latest: {
+  slackAdapter: SlackAdapter;
+  githubAdapter: GitHubAdapter;
+  linearAdapter: LinearAdapter;
+  chatState: StateAdapter;
+  bot: KiloBot;
+} | null = null;
 
-// registerSingleton is synchronous and idempotent and is required for
-// ThreadImpl.fromJSON deserialization. Doing it once at module load means
-// callers don't need to repeat it on every request.
-bot.registerSingleton();
+/**
+ * The process's bot, built on first use from the adapters for this request's secrets. Each
+ * adapter getter returns the same instance while its secrets stay the same, so the bot is rebuilt
+ * only after a rotation.
+ */
+export async function getBot(): Promise<KiloBot> {
+  const [slackAdapter, githubAdapter, linearAdapter, chatState] = await Promise.all([
+    getSlackAdapter(),
+    getGitHubAdapter(),
+    getLinearAdapter(),
+    getChatState(),
+  ]);
+  if (
+    latest === null ||
+    latest.slackAdapter !== slackAdapter ||
+    latest.githubAdapter !== githubAdapter ||
+    latest.linearAdapter !== linearAdapter ||
+    latest.chatState !== chatState
+  ) {
+    const bot = createKiloBot(slackAdapter, githubAdapter, linearAdapter, chatState);
+    // Synchronous and idempotent; required for ThreadImpl.fromJSON deserialization, so it runs
+    // once per built bot rather than on every request.
+    bot.registerSingleton();
+    latest = { slackAdapter, githubAdapter, linearAdapter, chatState, bot };
+  }
+  return latest.bot;
+}

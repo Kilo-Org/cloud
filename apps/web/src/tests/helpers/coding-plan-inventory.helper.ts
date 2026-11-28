@@ -2,6 +2,7 @@ import { coding_plan_key_inventory } from '@kilocode/db/schema';
 import type { ByokDataKey } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-client';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { TEST_BYOK_DATA_KEY } from '@kilocode/web-shared/tests/helpers/byok-kms.helper';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { codingPlanCredentialFingerprint } from '@/lib/coding-plans/credential-fingerprint';
 import {
   sealCodingPlanInventoryCredential,
@@ -31,7 +32,10 @@ export async function insertInventoryRow(
       provider_id: 'byteplus-coding',
       upstream_plan_id: `upstream-plan-${crypto.randomUUID()}`,
       upstream_usage_id: `seat-${crypto.randomUUID()}`,
-      credential_fingerprint: codingPlanCredentialFingerprint(crypto.randomUUID()),
+      credential_fingerprint: codingPlanCredentialFingerprint(
+        await readServerSecret('BYOK_ENCRYPTION_KEY'),
+        crypto.randomUUID()
+      ),
       status: 'available',
       ...overrides,
     })

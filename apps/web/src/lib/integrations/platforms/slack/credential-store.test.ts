@@ -1,28 +1,8 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
-
-const testKeyPair = generateKeyPairSync('rsa', {
-  modulusLength: 2048,
-  publicKeyEncoding: { type: 'spki', format: 'pem' },
-  privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
-});
-const TEST_KEY_ID = 'slack-credential-key-v1';
-
-const mockConfig: { keyset: string | undefined } = {
-  keyset: JSON.stringify({
-    active: { keyId: TEST_KEY_ID, publicKeyPem: testKeyPair.publicKey },
-    decrypt: [{ keyId: TEST_KEY_ID, privateKeyPem: testKeyPair.privateKey }],
-  }),
-};
-
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  get SLACK_CREDENTIAL_KEYSET_JSON() {
-    return mockConfig.keyset;
-  },
-}));
-
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
   kilocode_users,
   platform_integrations,
@@ -36,7 +16,17 @@ import {
   writeSlackCredential,
 } from './credential-store';
 import { SlackCredentialDecryptionError } from './credential-encryption';
-import { resetSlackCredentialKeysetCacheForTests } from './credential-keyset';
+
+const testKeyPair = generateKeyPairSync('rsa', {
+  modulusLength: 2048,
+  publicKeyEncoding: { type: 'spki', format: 'pem' },
+  privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+});
+const TEST_KEY_ID = 'slack-credential-key-v1';
+const TEST_KEYSET = JSON.stringify({
+  active: { keyId: TEST_KEY_ID, publicKeyPem: testKeyPair.publicKey },
+  decrypt: [{ keyId: TEST_KEY_ID, privateKeyPem: testKeyPair.privateKey }],
+});
 
 const suffix = `${Date.now()}-${process.env.JEST_WORKER_ID ?? '0'}`;
 const userId = `slack-cred-user-${suffix}`;
@@ -45,8 +35,15 @@ const owner: SlackCredentialOwner = { type: 'user', id: userId };
 
 let integrationId: string;
 
-beforeAll(() => {
-  resetSlackCredentialKeysetCacheForTests();
+beforeEach(() => {
+  installServerSecretRead(async name => {
+    if (name !== 'SLACK_CREDENTIAL_KEYSET_JSON') throw new Error(`unexpected secret read: ${name}`);
+    return TEST_KEYSET;
+  });
+});
+
+afterEach(() => {
+  globalThis.__kilocodeServerSecretRead = undefined;
 });
 
 beforeEach(async () => {
@@ -96,7 +93,7 @@ describe('writeSlackCredential', () => {
 
     const stored = await getSlackCredentialByIntegrationId(integrationId);
     if (!stored) throw new Error('Expected a stored credential');
-    expect(decryptSlackBotToken(stored, owner)).toBe('xoxb-first-token');
+    expect(await decryptSlackBotToken(stored, owner)).toBe('xoxb-first-token');
   });
 
   it('writes credentials in the supplied installation transaction', async () => {
@@ -186,7 +183,7 @@ describe('writeSlackCredential', () => {
 
     const stored = await getSlackCredentialByIntegrationId(integrationId);
     if (!stored) throw new Error('Expected a stored credential');
-    expect(decryptSlackBotToken(stored, owner)).toBe('xoxb-second-token');
+    expect(await decryptSlackBotToken(stored, owner)).toBe('xoxb-second-token');
   });
 
   it('keeps exactly one row per integration', async () => {
@@ -267,7 +264,7 @@ describe('createSlackCredentialIfAbsent', () => {
 
     if (outcome.status !== 'written') throw new Error('Expected the credential to be written');
     expect(outcome.credential.credential_version).toBe(1);
-    expect(decryptSlackBotToken(outcome.credential, owner)).toBe('xoxb-backfilled-token');
+    expect(await decryptSlackBotToken(outcome.credential, owner)).toBe('xoxb-backfilled-token');
   });
 
   it('leaves an existing credential untouched instead of replacing it', async () => {
@@ -290,7 +287,7 @@ describe('createSlackCredentialIfAbsent', () => {
     const stored = await getSlackCredentialByIntegrationId(integrationId);
     if (!stored) throw new Error('Expected a stored credential');
     expect(stored.credential_version).toBe(1);
-    expect(decryptSlackBotToken(stored, owner)).toBe('xoxb-reinstalled-token');
+    expect(await decryptSlackBotToken(stored, owner)).toBe('xoxb-reinstalled-token');
   });
 });
 
@@ -303,9 +300,9 @@ describe('decryptSlackBotToken', () => {
       botToken: 'xoxb-first-token',
     });
 
-    expect(
+    await expect(
       decryptSlackBotToken({ ...written, revoked_at: new Date().toISOString() }, owner)
-    ).toBeNull();
+    ).resolves.toBeNull();
   });
 
   it('refuses to decrypt under a different owner', async () => {
@@ -316,7 +313,7 @@ describe('decryptSlackBotToken', () => {
       botToken: 'xoxb-first-token',
     });
 
-    expect(() => decryptSlackBotToken(written, { type: 'org', id: userId })).toThrow(
+    await expect(decryptSlackBotToken(written, { type: 'org', id: userId })).rejects.toThrow(
       SlackCredentialDecryptionError
     );
   });
@@ -329,8 +326,44 @@ describe('decryptSlackBotToken', () => {
       botToken: 'xoxb-first-token',
     });
 
-    expect(() => decryptSlackBotToken({ ...written, credential_version: 99 }, owner)).toThrow(
-      SlackCredentialDecryptionError
-    );
+    await expect(
+      decryptSlackBotToken({ ...written, credential_version: 99 }, owner)
+    ).rejects.toThrow(SlackCredentialDecryptionError);
+  });
+
+  it('propagates a failed keyset read instead of reporting the row unreadable', async () => {
+    const written = await writeSlackCredential({
+      integrationId,
+      slackTeamId: teamId,
+      owner,
+      botToken: 'test-bot-token-for-read-failure',
+    });
+    const readFailure = new Error('STS unavailable');
+    installServerSecretRead(async () => {
+      throw readFailure;
+    });
+
+    const error = await decryptSlackBotToken(written, owner).catch((caught: unknown) => caught);
+
+    expect(error).toBe(readFailure);
+    expect(error).not.toBeInstanceOf(SlackCredentialDecryptionError);
+  });
+
+  it('writes nothing when the keyset read fails', async () => {
+    installServerSecretRead(async () => {
+      throw new Error('STS unavailable');
+    });
+
+    await expect(
+      writeSlackCredential({
+        integrationId,
+        slackTeamId: teamId,
+        owner,
+        botToken: 'test-bot-token-for-read-failure',
+      })
+    ).rejects.toThrow('STS unavailable');
+
+    globalThis.__kilocodeServerSecretRead = undefined;
+    await expect(getSlackCredentialByIntegrationId(integrationId)).resolves.toBeNull();
   });
 });

@@ -4,10 +4,8 @@ import { NextRequest, type NextResponse } from 'next/server';
 import { Client, Events } from 'discord.js';
 import { GET } from './route';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  CRON_SECRET: 'fixture-cron',
-  DISCORD_BOT_TOKEN: 'fixture-bot',
-}));
+process.env.CRON_SECRET = 'fixture-cron';
+process.env.DISCORD_BOT_TOKEN = 'fixture-bot';
 jest.mock('@kilocode/web-shared/lib/constants', () => ({ APP_URL: 'http://localhost:3000' }));
 jest.mock('discord.js', () => ({
   Client: jest.fn(),

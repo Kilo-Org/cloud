@@ -1,11 +1,8 @@
 import 'server-only';
 
 import { createHash } from 'crypto';
-import {
-  IMPACT_ACCOUNT_SID,
-  IMPACT_AUTH_TOKEN,
-  IMPACT_CAMPAIGN_ID,
-} from '@kilocode/web-shared/lib/config.server';
+import { IMPACT_CAMPAIGN_ID } from '@kilocode/web-shared/lib/config.server';
+import { readOptionalServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { logImpactReferralDebug, truncateForLog } from '@/lib/impact/debug';
 
 const IMPACT_REVERSAL_DISPOSITION_CODE = 'REJECTED';
@@ -137,21 +134,43 @@ export type ImpactSubmissionResolutionResult =
       error?: string;
     };
 
-function getImpactConfig(): ImpactConfig | null {
-  if (!IMPACT_ACCOUNT_SID || !IMPACT_AUTH_TOKEN || !IMPACT_CAMPAIGN_ID) {
+/**
+ * The Impact credentials for this request. The SID and token come from the same source; an unset
+ * value means "not configured", so every send is skipped as `unconfigured`, as before.
+ */
+async function getImpactConfig(): Promise<ImpactConfig | null> {
+  if (!IMPACT_CAMPAIGN_ID) {
+    return null;
+  }
+  const [accountSid, authToken] = await Promise.all([
+    readOptionalServerSecret('IMPACT_ACCOUNT_SID'),
+    readOptionalServerSecret('IMPACT_AUTH_TOKEN'),
+  ]);
+  if (!accountSid || !authToken) {
     return null;
   }
 
   return {
-    accountSid: IMPACT_ACCOUNT_SID,
-    authToken: IMPACT_AUTH_TOKEN,
+    accountSid,
+    authToken,
     campaignId: IMPACT_CAMPAIGN_ID,
   };
 }
 
-export function isImpactConfigured(): boolean {
-  return getImpactConfig() !== null;
+export async function isImpactConfigured(): Promise<boolean> {
+  return (await getImpactConfig()) !== null;
 }
+
+function impactConversionsPath(accountSid: string): string {
+  return `/Advertisers/${accountSid}/Conversions`;
+}
+
+function impactActionsPath(accountSid: string): string {
+  return `/Advertisers/${accountSid}/Actions`;
+}
+
+/** Debug logs show account paths with this placeholder instead of the account SID. */
+const ACCOUNT_SID_LOG_PLACEHOLDER = '{accountSid}';
 
 function toEventDate(eventDate: Date): string {
   return eventDate.toISOString();
@@ -491,20 +510,22 @@ function parseImpactRequestSuccess(responseBody: string): ImpactRequestSuccess {
 
 async function sendImpactRequest(params: {
   method: 'POST' | 'GET' | 'DELETE';
-  path: string;
+  /** An absolute or relative URI, or a builder for a path under the configured account. */
+  path: string | ((accountSid: string) => string);
   body?: BodyInit;
   contentType?: string;
 }): Promise<ImpactDispatchResult> {
-  const config = getImpactConfig();
+  const config = await getImpactConfig();
   if (!config) {
     return {
       ok: true,
       skipped: 'unconfigured',
     };
   }
+  const path = typeof params.path === 'string' ? params.path : params.path(config.accountSid);
 
   try {
-    const response = await fetch(buildImpactUrl(params.path), {
+    const response = await fetch(buildImpactUrl(path), {
       method: params.method,
       headers: {
         Authorization: getAuthorizationHeader(config),
@@ -551,23 +572,22 @@ function getNormalizedStatus(value: unknown): string | null {
 export async function sendImpactConversionPayload(
   payload: ImpactConversionPayload
 ): Promise<ImpactDispatchResult> {
-  const conversionPath = `/Advertisers/${IMPACT_ACCOUNT_SID}/Conversions`;
   logImpactReferralDebug('Sending Impact conversion payload', {
     actionTrackerId: payload.ActionTrackerId,
     orderId: payload.OrderId,
-    url: buildImpactUrl(conversionPath),
+    url: buildImpactUrl(impactConversionsPath(ACCOUNT_SID_LOG_PLACEHOLDER)),
     clickIdPresent: Boolean(payload.ClickId?.trim()),
     customerIdPresent: Boolean(payload.CustomerId?.trim()),
     customerEmailHashPresent: Boolean(payload.CustomerEmail?.trim()),
     amount: payload.ItemSubTotal1 ?? null,
     currencyCode: payload.CurrencyCode ?? null,
     itemCategory: payload.ItemCategory1 ?? null,
-    impactConfigured: isImpactConfigured(),
+    impactConfigured: await isImpactConfigured(),
   });
 
   const result = await sendImpactRequest({
     method: 'POST',
-    path: conversionPath,
+    path: impactConversionsPath,
     body: JSON.stringify(payload),
     contentType: 'application/json',
   });
@@ -613,7 +633,7 @@ export async function resolveImpactSubmissionUri(
   logImpactReferralDebug('Resolving Impact submission URI', {
     submissionUri,
     url: buildImpactUrl(submissionUri),
-    impactConfigured: isImpactConfigured(),
+    impactConfigured: await isImpactConfigured(),
   });
   const result = await sendImpactRequest({
     method: 'GET',
@@ -697,7 +717,7 @@ export async function reverseImpactAction(params: {
   logImpactReferralDebug('Sending Impact action reversal', {
     actionId: params.actionId,
     dispositionCode: IMPACT_REVERSAL_DISPOSITION_CODE,
-    impactConfigured: isImpactConfigured(),
+    impactConfigured: await isImpactConfigured(),
   });
 
   const formData = new URLSearchParams({
@@ -707,7 +727,7 @@ export async function reverseImpactAction(params: {
 
   const result = await sendImpactRequest({
     method: 'DELETE',
-    path: `/Advertisers/${IMPACT_ACCOUNT_SID}/Actions`,
+    path: impactActionsPath,
     body: formData.toString(),
     contentType: 'application/x-www-form-urlencoded',
   });

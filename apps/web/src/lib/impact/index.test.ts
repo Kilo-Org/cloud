@@ -1,6 +1,7 @@
 process.env.NEXTAUTH_SECRET ||= 'test-nextauth-secret';
 
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
 describe('impact', () => {
   beforeEach(() => {
@@ -11,8 +12,60 @@ describe('impact', () => {
   });
 
   afterEach(() => {
+    globalThis.__kilocodeServerSecretRead = undefined;
     jest.useRealTimers();
     jest.restoreAllMocks();
+  });
+
+  it('reads the account SID and token per request as optional secrets', async () => {
+    const read = jest.fn(async (name: string, _optional: boolean) =>
+      name === 'IMPACT_ACCOUNT_SID' ? 'installed-sid' : 'installed-token'
+    );
+    installServerSecretRead(read);
+    const fetchMock = jest
+      .fn<typeof fetch>()
+      .mockResolvedValue(new Response(JSON.stringify({ Status: 'ACCEPTED' }), { status: 200 }));
+    global.fetch = fetchMock;
+
+    const { reverseImpactAction } = await import('@/lib/impact');
+    expect(read).not.toHaveBeenCalled();
+    await reverseImpactAction({ actionId: '1000.2000.3000' });
+
+    expect(read).toHaveBeenCalledWith('IMPACT_ACCOUNT_SID', true);
+    expect(read).toHaveBeenCalledWith('IMPACT_AUTH_TOKEN', true);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      'https://api.impact.com/Advertisers/installed-sid/Actions'
+    );
+  });
+
+  it('skips as unconfigured when the installed read reports the token missing', async () => {
+    installServerSecretRead(async name => (name === 'IMPACT_AUTH_TOKEN' ? '' : 'installed-sid'));
+    const fetchMock = jest.fn<typeof fetch>();
+    global.fetch = fetchMock;
+
+    const { isImpactConfigured, reverseImpactAction } = await import('@/lib/impact');
+
+    await expect(isImpactConfigured()).resolves.toBe(false);
+    await expect(reverseImpactAction({ actionId: '1000.2000.3000' })).resolves.toEqual({
+      ok: true,
+      skipped: 'unconfigured',
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('fails closed without calling Impact when the installed read rejects', async () => {
+    installServerSecretRead(async () => {
+      throw new Error('STS unavailable');
+    });
+    const fetchMock = jest.fn<typeof fetch>();
+    global.fetch = fetchMock;
+
+    const { reverseImpactAction } = await import('@/lib/impact');
+
+    await expect(reverseImpactAction({ actionId: '1000.2000.3000' })).rejects.toThrow(
+      'STS unavailable'
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('hashes email after trimming and lowercasing', async () => {

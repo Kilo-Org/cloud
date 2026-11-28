@@ -102,7 +102,7 @@ export type SecureProxyCredentialOptions = {
    * The custom LLM credential's stored proxy secret, read only in `legacy` mode: an `sts` send
    * never touches it.
    */
-  legacySecret: () => string;
+  legacySecret: () => string | Promise<string>;
   /** The exact proxy destination (`provider.secureProxy.url`); pinned under `sts`. */
   proxyUrl: string;
   /** The request's abort signal: a client that went away or a spent budget ends the cold wait. */
@@ -144,7 +144,7 @@ export async function secureProxyCredential(
   const mode = secureProxySenderAuth(options.auth ?? SECURE_PROXY_SENDER_AUTH);
   if (mode === null) return unavailable('auth_misconfigured');
   if (mode === 'legacy') {
-    return { kind: 'ready', mode, authorization: `Bearer ${options.legacySecret()}` };
+    return { kind: 'ready', mode, authorization: `Bearer ${await options.legacySecret()}` };
   }
   const destination = expectedProxyOrigin(SECURE_PROXY_EXPECTED_ORIGIN);
   if (destination === null || originOf(options.proxyUrl) !== destination) {

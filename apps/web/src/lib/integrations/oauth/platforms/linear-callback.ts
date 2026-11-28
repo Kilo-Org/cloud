@@ -21,7 +21,7 @@ import {
   resolveOAuthCallbackActor,
 } from '@/lib/integrations/oauth/common';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
-import { bot } from '@/lib/bot';
+import { getBot } from '@/lib/bot';
 import { linkKiloUser, unlinkTeamKiloUsers } from '@/lib/bot-identity';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import {
@@ -48,15 +48,18 @@ import { getDefaultAllowedModel } from '@/lib/slack-bot/model-allow-list';
 import { DEFAULT_BOT_MODEL } from '@/lib/bot/constants';
 
 async function getChatSdkLinearAccessToken(organizationId: string): Promise<string | null> {
+  const bot = await getBot();
   const installation = await bot.getAdapter('linear').getInstallation(organizationId);
   return installation?.accessToken ?? null;
 }
 
 async function deleteChatSdkLinearInstallation(organizationId: string): Promise<void> {
+  const bot = await getBot();
   await bot.getAdapter('linear').deleteInstallation(organizationId);
 }
 
 async function deleteChatSdkLinearIdentityCache(organizationId: string): Promise<void> {
+  const bot = await getBot();
   await unlinkTeamKiloUsers(bot.getState(), PLATFORM.LINEAR, organizationId);
 }
 
@@ -164,6 +167,7 @@ async function handleLinearBotLinkCallback(
       );
     }
 
+    const bot = await getBot();
     await bot.initialize();
     await linkKiloUser(
       bot.getState(),
@@ -341,6 +345,7 @@ export async function handleLinearOAuthCallback(request: NextRequest) {
       throw new Error('Linear OAuth attempt is invalid, expired, or already used');
     }
 
+    const bot = await getBot();
     await bot.initialize();
     const linearAdapter = bot.getAdapter('linear');
 

@@ -19,9 +19,10 @@ import { handleInstallationCreated, handleInstallationUnsuspend } from './instal
 jest.mock('../adapter', () => ({
   fetchGitHubRepositories: jest.fn(async () => []),
 }));
-jest.mock('@/lib/bot', () => ({
-  bot: { initialize: jest.fn(async () => undefined), getState: jest.fn(() => ({})) },
-}));
+jest.mock('@/lib/bot', () => {
+  const bot = { initialize: jest.fn(async () => undefined), getState: jest.fn(() => ({})) };
+  return { getBot: async () => bot };
+});
 jest.mock('@/lib/bot-identity', () => ({
   unlinkTeamKiloUsers: jest.fn(async () => undefined),
 }));

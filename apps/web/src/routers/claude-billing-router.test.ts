@@ -6,7 +6,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/claude-billing/operator', () => (
 
 jest.mock('@kilocode/web-shared/lib/auth/claude/config', () => ({
   ...jest.requireActual<typeof claudeConfigModule>('@kilocode/web-shared/lib/auth/claude/config'),
-  isClaudeBillingLinkingConfigured: jest.fn(() => true),
+  isClaudeBillingLinkingConfigured: jest.fn(async () => true),
 }));
 
 import type * as claudeConfigModule from '@kilocode/web-shared/lib/auth/claude/config';
@@ -81,7 +81,7 @@ async function seedConnectedOrganization(organizationId: string, createdBy: stri
 
 beforeEach(() => {
   jest.mocked(isClaudeOperatorConfigured).mockReset().mockReturnValue(false);
-  jest.mocked(isClaudeBillingLinkingConfigured).mockReset().mockReturnValue(true);
+  jest.mocked(isClaudeBillingLinkingConfigured).mockReset().mockResolvedValue(true);
   jest
     .mocked(unlinkClaudeUserProfile)
     .mockReset()
@@ -442,7 +442,7 @@ describe('claudeBillingRouter.status linking availability', () => {
     ['the billing OAuth app', false, true],
     ['the operator credentials', true, false],
   ])('reports linking unavailable without %s', async (_missing, linking, operator) => {
-    jest.mocked(isClaudeBillingLinkingConfigured).mockReturnValue(linking);
+    jest.mocked(isClaudeBillingLinkingConfigured).mockResolvedValue(linking);
     jest.mocked(isClaudeOperatorConfigured).mockReturnValue(operator);
     const user = await insertTestUser();
 

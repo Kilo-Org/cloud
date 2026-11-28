@@ -4,13 +4,12 @@ import jwt from 'jsonwebtoken';
 import type { SignOptions } from 'jsonwebtoken';
 import type { User } from '@kilocode/db/schema';
 import {
-  IMPACT_ADVOCATE_ACCOUNT_SID,
   IMPACT_ADVOCATE_API_BASE_URL,
-  IMPACT_ADVOCATE_AUTH_TOKEN,
   IMPACT_ADVOCATE_KILO_PASS_PROGRAM_ID,
   IMPACT_ADVOCATE_KILO_PASS_WIDGET_ID,
   IMPACT_ADVOCATE_TENANT_ALIAS,
 } from '@kilocode/web-shared/lib/config.server';
+import { readOptionalServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { logImpactReferralDebug, truncateForLog } from '@/lib/impact/debug';
 import { ImpactAdvocateProgramKey, ImpactReferralProduct } from '@kilocode/db/schema-types';
 
@@ -33,13 +32,16 @@ type ImpactAdvocateConfigScope = {
   programKey?: ImpactAdvocateProgramKey;
 };
 
-type ImpactAdvocateConfig = {
-  accountSid: string;
-  authToken: string;
+type ImpactAdvocateProgramConfig = {
   tenantAlias: string;
   programId: string;
   widgetId: string;
   programKey: ImpactAdvocateProgramKey;
+};
+
+type ImpactAdvocateConfig = ImpactAdvocateProgramConfig & {
+  accountSid: string;
+  authToken: string;
 };
 
 export function getImpactAdvocateProgramKeyForProduct(
@@ -236,7 +238,10 @@ function reusesRetiredKiloClawIdentifiers(params: {
   );
 }
 
-function getImpactAdvocateConfig(scope?: ImpactAdvocateConfigScope): ImpactAdvocateConfig | null {
+/** The public program settings of a live Advocate program; reads no secret. */
+function getImpactAdvocateProgramConfig(
+  scope?: ImpactAdvocateConfigScope
+): ImpactAdvocateProgramConfig | null {
   const programKey = resolveImpactAdvocateProgramKey(scope);
 
   // Kilo Pass is the only live Advocate program; KiloClaw referrals are retired.
@@ -244,18 +249,11 @@ function getImpactAdvocateConfig(scope?: ImpactAdvocateConfigScope): ImpactAdvoc
     return null;
   }
 
-  const scopedValues = {
-    programId: configuredValue(IMPACT_ADVOCATE_KILO_PASS_PROGRAM_ID),
-    widgetId: configuredValue(IMPACT_ADVOCATE_KILO_PASS_WIDGET_ID),
-  };
-
-  const accountSid = configuredValue(IMPACT_ADVOCATE_ACCOUNT_SID);
-  const authToken = configuredValue(IMPACT_ADVOCATE_AUTH_TOKEN);
   const tenantAlias = configuredValue(IMPACT_ADVOCATE_TENANT_ALIAS);
-  const programId = scopedValues.programId;
-  const rawWidgetId = scopedValues.widgetId;
+  const programId = configuredValue(IMPACT_ADVOCATE_KILO_PASS_PROGRAM_ID);
+  const rawWidgetId = configuredValue(IMPACT_ADVOCATE_KILO_PASS_WIDGET_ID);
 
-  if (!accountSid || !authToken || !tenantAlias || !programId || !rawWidgetId) {
+  if (!tenantAlias || !programId || !rawWidgetId) {
     return null;
   }
 
@@ -269,28 +267,49 @@ function getImpactAdvocateConfig(scope?: ImpactAdvocateConfigScope): ImpactAdvoc
     return null;
   }
 
-  return {
-    accountSid,
-    authToken,
-    tenantAlias,
-    programId,
-    widgetId,
-    programKey,
-  };
+  return { tenantAlias, programId, widgetId, programKey };
 }
 
-export function isImpactAdvocateConfigured(scope?: ImpactAdvocateConfigScope): boolean {
-  return getImpactAdvocateConfig(scope) !== null;
+/**
+ * The full Advocate configuration for this request. The account SID and auth token come from the
+ * same source; an unset value means "not configured" (every caller answers unconfigured), as before.
+ */
+async function getImpactAdvocateConfig(
+  scope?: ImpactAdvocateConfigScope
+): Promise<ImpactAdvocateConfig | null> {
+  const programConfig = getImpactAdvocateProgramConfig(scope);
+  if (!programConfig) {
+    return null;
+  }
+
+  const [accountSid, authToken] = (
+    await Promise.all([
+      readOptionalServerSecret('IMPACT_ADVOCATE_ACCOUNT_SID'),
+      readOptionalServerSecret('IMPACT_ADVOCATE_AUTH_TOKEN'),
+    ])
+  ).map(configuredValue);
+
+  if (!accountSid || !authToken) {
+    return null;
+  }
+
+  return { ...programConfig, accountSid, authToken };
 }
 
+export async function isImpactAdvocateConfigured(
+  scope?: ImpactAdvocateConfigScope
+): Promise<boolean> {
+  return (await getImpactAdvocateConfig(scope)) !== null;
+}
+
+/** The widget of a live program. Callers use it only after the full configuration was checked. */
 export function getImpactAdvocateWidgetId(scope?: ImpactAdvocateConfigScope): string | null {
-  const programKey = resolveImpactAdvocateProgramKey(scope);
-  return getImpactAdvocateConfig({ programKey })?.widgetId ?? null;
+  return getImpactAdvocateProgramConfig(scope)?.widgetId ?? null;
 }
 
+/** The program id of a live program. Callers use it only after a configured Advocate call. */
 export function getImpactAdvocateProgramId(scope?: ImpactAdvocateConfigScope): string | null {
-  const programKey = resolveImpactAdvocateProgramKey(scope);
-  return getImpactAdvocateConfig({ programKey })?.programId ?? null;
+  return getImpactAdvocateProgramConfig(scope)?.programId ?? null;
 }
 
 /**
@@ -471,7 +490,7 @@ export async function sendImpactAdvocateRegisterParticipantPayload(
   payload: ImpactAdvocateRegisterParticipantPayload,
   scope?: ImpactAdvocateConfigScope
 ): Promise<ImpactAdvocateDispatchResult> {
-  const config = getImpactAdvocateConfig(scope);
+  const config = await getImpactAdvocateConfig(scope);
   if (!config) {
     return {
       ok: false,
@@ -546,7 +565,7 @@ export async function sendImpactAdvocateRewardLookupPayload(
   payload: ImpactAdvocateRewardLookupPayload,
   scope?: ImpactAdvocateConfigScope
 ): Promise<ImpactAdvocateRewardListResult> {
-  const config = getImpactAdvocateConfig(scope);
+  const config = await getImpactAdvocateConfig(scope);
   if (!config) {
     return {
       ok: false,
@@ -612,7 +631,7 @@ export async function sendImpactAdvocateRewardRedemptionPayload(
   payload: ImpactAdvocateRewardRedemptionPayload,
   scope?: ImpactAdvocateConfigScope
 ): Promise<ImpactAdvocateDispatchResult> {
-  const config = getImpactAdvocateConfig(scope);
+  const config = await getImpactAdvocateConfig(scope);
   if (!config) {
     return {
       ok: false,
@@ -679,12 +698,12 @@ export async function sendImpactAdvocateRewardRedemptionPayload(
   }
 }
 
-export function issueImpactAdvocateVerifiedAccessToken(
+export async function issueImpactAdvocateVerifiedAccessToken(
   user: Pick<User, 'id' | 'google_user_email'>,
   now: Date = new Date(),
   scope?: ImpactAdvocateConfigScope
-): string | null {
-  const config = getImpactAdvocateConfig(scope);
+): Promise<string | null> {
+  const config = await getImpactAdvocateConfig(scope);
   if (!config) return null;
 
   const header: ImpactAdvocateJwtHeaderInput = {

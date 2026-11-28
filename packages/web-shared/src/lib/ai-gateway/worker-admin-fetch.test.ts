@@ -2,9 +2,7 @@ import { beforeEach, describe, expect, test } from '@jest/globals';
 import * as z from 'zod';
 import { createWorkerAdminFetch, WORKER_ADMIN_TIMEOUT_MS } from './worker-admin-fetch';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'test-internal-secret',
-}));
+process.env.INTERNAL_API_SECRET = 'test-internal-secret';
 
 const mockFetch = jest.fn();
 global.fetch = mockFetch as unknown as typeof fetch;

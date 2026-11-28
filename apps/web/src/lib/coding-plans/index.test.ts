@@ -42,6 +42,8 @@ import {
   kilocode_users,
 } from '@kilocode/db/schema';
 
+// The inventory functions read BYOK_ENCRYPTION_KEY per request from this test environment.
+const TEST_FINGERPRINT_KEY = process.env.BYOK_ENCRYPTION_KEY ?? '';
 const PLAN_ID = 'minimax-token-plan-plus';
 const MAX_PLAN_ID = 'minimax-token-plan-max';
 const ULTRA_PLAN_ID = 'minimax-token-plan-ultra';
@@ -998,7 +1000,7 @@ describe('coding plans', () => {
       .where(eq(coding_plan_key_inventory.id, subscription.key_inventory_id!));
     const unchangedApiKey =
       selectedCredential.fingerprint ===
-      codingPlanCredentialFingerprint('replace-unchanged-original-key')
+      codingPlanCredentialFingerprint(TEST_FINGERPRINT_KEY, 'replace-unchanged-original-key')
         ? 'replace-unchanged-original-key'
         : 'replace-duplicate-existing-key';
     const duplicateApiKey =

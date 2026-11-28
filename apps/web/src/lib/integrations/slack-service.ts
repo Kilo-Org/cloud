@@ -7,7 +7,8 @@ import { TRPCError } from '@trpc/server';
 import type { Owner } from '@/lib/integrations/core/types';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
 import { getPlatformOAuthCallbackUrl } from '@/lib/integrations/oauth/urls';
-import { SLACK_CLIENT_ID, SLACK_CLIENT_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { SLACK_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { WebClient } from '@slack/web-api';
 import type { SlackInstallation } from '@chat-adapter/slack';
 import { getDefaultAllowedModel } from '@/lib/slack-bot/model-allow-list';
@@ -123,13 +124,14 @@ export type SlackOAuthExchangeResult = {
  * installs are keyed on the enterprise ID, matching the adapter.
  */
 export async function exchangeSlackOAuthCode(code: string): Promise<SlackOAuthExchangeResult> {
-  if (!SLACK_CLIENT_ID || !SLACK_CLIENT_SECRET) {
+  const clientSecret = await readServerSecret('SLACK_CLIENT_SECRET');
+  if (!SLACK_CLIENT_ID || !clientSecret) {
     throw new Error('SLACK_CLIENT_ID / SLACK_CLIENT_SECRET are not configured');
   }
 
   const result = await new WebClient().oauth.v2.access({
     client_id: SLACK_CLIENT_ID,
-    client_secret: SLACK_CLIENT_SECRET,
+    client_secret: clientSecret,
     code,
     redirect_uri: SLACK_REDIRECT_URI,
   });
@@ -469,7 +471,7 @@ export async function readSlackBotToken(
   try {
     // A revoked row decrypts to null: Slack already dropped that token, so nothing
     // is live and the row is safe to remove.
-    const token = decryptSlackBotToken(credential, owner);
+    const token = await decryptSlackBotToken(credential, owner);
     if (!token) return { status: 'absent' };
     return { status: 'available', token };
   } catch (error) {
@@ -481,7 +483,12 @@ export async function readSlackBotToken(
         kind: error instanceof SlackCredentialDecryptionError ? error.kind : 'unknown',
       },
     });
-    return { status: 'unavailable', reason: 'decrypt_failed' };
+    // Only a credential the keyset cannot decrypt stays unreadable on every attempt. Anything
+    // else is the keyset secret read failing, which says nothing about the stored row.
+    return {
+      status: 'unavailable',
+      reason: error instanceof SlackCredentialDecryptionError ? 'decrypt_failed' : 'read_failed',
+    };
   }
 }
 
@@ -685,9 +692,10 @@ export async function uninstallApp(owner: Owner, options: SlackUninstallOptions 
       // row with no usable owner, stay the same on every attempt, so their copy
       // names the support step instead.
       //
-      // `read_failed` is the credential-store read throwing (a database or
-      // connection failure), not a decryption failure: the decrypt has its own
-      // outcome below, so the retry branch is not a bug.
+      // `read_failed` is the credential-store read or the keyset secret read
+      // throwing (a database, connection or secret-store failure), not a
+      // decryption failure: the decrypt has its own outcome, so the retry
+      // branch is not a bug.
       throw new TRPCError({
         code: 'SERVICE_UNAVAILABLE',
         message:

@@ -3,13 +3,11 @@ import { STS_ISSUERS, type BundleResult } from '@kilocode/sts-contracts';
 import { getCache } from '@vercel/functions';
 import { vercelIdentity } from '@kilocode/service-token-client/vercel';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
-import {
-  installSelectedInternalApiSecretRead,
-  internalApiSecretFromSts,
-} from './sts-secret-reader';
+import { readOptionalServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { installSelectedSecretRead, serverSecretsFromSts } from './sts-secret-reader';
 import { createStsSecretReader, stsEnvironmentOfDeployment } from './sts-secret-transport';
 
-// The shipped wiring end to end in one process: `installSelectedInternalApiSecretRead` loads the
+// The shipped wiring end to end in one process: `installSelectedSecretRead` loads the
 // real transport on the first STS read, which uses the real `createHttpSecrets` against a faked
 // fetch.
 
@@ -19,7 +17,6 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   get STS_URL() {
     return mockStsUrl;
   },
-  INTERNAL_API_SECRET: 'env-only-secret',
 }));
 
 jest.mock('@vercel/functions', () => ({
@@ -36,7 +33,13 @@ jest.mock('@kilocode/service-token-client/vercel', () => ({
 const DELIVERED = 'sts-delivered-secret';
 const mockFetch = jest.fn<Promise<Response>, Parameters<typeof fetch>>();
 const realFetch = global.fetch;
-const runtimeNames = ['VERCEL_ENV', 'VERCEL_TARGET_ENV', 'SECRETS_SOURCE'] as const;
+const runtimeNames = [
+  'VERCEL_ENV',
+  'VERCEL_TARGET_ENV',
+  'SECRETS_SOURCE',
+  'INTERNAL_API_SECRET',
+  'NEVERBOUNCE_API_KEY',
+] as const;
 const savedRuntime = Object.fromEntries(runtimeNames.map(name => [name, process.env[name]]));
 
 function setRuntime(values: Partial<Record<(typeof runtimeNames)[number], string>>): void {
@@ -72,7 +75,7 @@ beforeEach(() => {
   jest.mocked(getCache).mockClear();
   jest.mocked(vercelIdentity).mockClear();
   global.fetch = mockFetch as unknown as typeof fetch;
-  setRuntime({});
+  setRuntime({ INTERNAL_API_SECRET: 'env-only-secret', NEVERBOUNCE_API_KEY: 'env-only-key' });
 });
 
 afterEach(() => {
@@ -82,7 +85,7 @@ afterEach(() => {
     if (value === undefined) delete process.env[name];
     else process.env[name] = value;
   }
-  globalThis.__kilocodeInternalApiSecretRead = undefined;
+  globalThis.__kilocodeServerSecretRead = undefined;
 });
 
 describe('stsEnvironmentOfDeployment', () => {
@@ -159,28 +162,28 @@ describe('createStsSecretReader', () => {
   });
 });
 
-describe('internalApiSecretFromSts', () => {
+describe('serverSecretsFromSts', () => {
   it.each(['sts', 'secrets-store'])(
     'is false without the installed read, whatever SECRETS_SOURCE says (%s)',
     source => {
       setRuntime({ SECRETS_SOURCE: source });
-      expect(internalApiSecretFromSts()).toBe(false);
+      expect(serverSecretsFromSts()).toBe(false);
     }
   );
 
   it('follows the selector once the read is installed', () => {
-    installSelectedInternalApiSecretRead();
-    expect(internalApiSecretFromSts()).toBe(false);
+    installSelectedSecretRead('web');
+    expect(serverSecretsFromSts()).toBe(false);
     setRuntime({ SECRETS_SOURCE: 'sts' });
-    expect(internalApiSecretFromSts()).toBe(true);
+    expect(serverSecretsFromSts()).toBe(true);
     setRuntime({ SECRETS_SOURCE: 'secrets-store' });
-    expect(() => internalApiSecretFromSts()).toThrow('SECRETS_SOURCE must be either');
+    expect(() => serverSecretsFromSts()).toThrow('SECRETS_SOURCE must be either');
   });
 });
 
-describe('installSelectedInternalApiSecretRead', () => {
+describe('installSelectedSecretRead', () => {
   beforeEach(() => {
-    installSelectedInternalApiSecretRead();
+    installSelectedSecretRead('web');
   });
 
   it.each([undefined, 'env'])(
@@ -190,6 +193,7 @@ describe('installSelectedInternalApiSecretRead', () => {
         VERCEL_ENV: 'production',
         VERCEL_TARGET_ENV: 'production',
         SECRETS_SOURCE: source,
+        INTERNAL_API_SECRET: 'env-only-secret',
       });
       await expect(readInternalApiSecret()).resolves.toBe('env-only-secret');
       expect(getCache).not.toHaveBeenCalled();
@@ -264,6 +268,7 @@ describe('installSelectedInternalApiSecretRead', () => {
         VERCEL_ENV: 'production',
         VERCEL_TARGET_ENV: 'production',
         SECRETS_SOURCE: 'sts',
+        INTERNAL_API_SECRET: 'env-only-secret',
       });
       answer(result, status);
       const read = readInternalApiSecret();
@@ -271,4 +276,15 @@ describe('installSelectedInternalApiSecretRead', () => {
       await expect(read).rejects.toMatchObject({ reason });
     }
   );
+
+  it('answers an optional read of a granted name the manager lacks with an empty value', async () => {
+    setRuntime({
+      VERCEL_ENV: 'production',
+      VERCEL_TARGET_ENV: 'production',
+      SECRETS_SOURCE: 'sts',
+      NEVERBOUNCE_API_KEY: 'env-only-key',
+    });
+    answer(okBundle({}, ['NEVERBOUNCE_API_KEY']), 200);
+    await expect(readOptionalServerSecret('NEVERBOUNCE_API_KEY')).resolves.toBe('');
+  });
 });

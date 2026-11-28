@@ -18,6 +18,7 @@ import {
 import {
   getGitHubAppCredentials,
   assertUserAdministersInstallation,
+  readGitHubAppPrivateKey,
   type GitHubAppType,
 } from '@/lib/integrations/platforms/github/app-selector';
 import { verifyGitHubInstallationAuthorization } from '@/lib/integrations/github/installation-authorization';
@@ -48,7 +49,7 @@ import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { verifyGitHubBotLinkState } from '@/lib/bot/github-link-state';
 import { linkKiloUser } from '@/lib/bot-identity';
-import { bot } from '@/lib/bot';
+import { getBot } from '@/lib/bot';
 import { isOrganizationMember } from '@kilocode/worker-utils/account-access';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
@@ -149,6 +150,7 @@ async function handleGitHubBotLinkCallback(request: NextRequest, user: { id: str
   const appType = (integration.github_app_type ?? stateAppType) as GitHubAppType;
   const githubUser = await exchangeGitHubOAuthCode(code, appType);
 
+  const bot = await getBot();
   await bot.initialize();
   await linkKiloUser(
     bot.getState(),
@@ -627,7 +629,7 @@ async function handleCoreInstallFlow(params: {
   // Fetch installation details from GitHub
   const auth = createAppAuth({
     appId: credentials.appId,
-    privateKey: credentials.privateKey,
+    privateKey: await readGitHubAppPrivateKey(githubAppType),
   });
 
   const appAuth = await auth({ type: 'app' });

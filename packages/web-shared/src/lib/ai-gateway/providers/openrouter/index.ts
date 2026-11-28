@@ -7,6 +7,7 @@ import {
   LOCAL_FAKE_LLM_API_KEY,
 } from '@kilocode/web-shared/lib/ai-gateway/local-fake-llm';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
+import { resolveProviderApiKey } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/gateway-provider';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import {
   OpenRouterModelsResponseSchema,
@@ -536,8 +537,8 @@ function openRouterCatalogueFetchInit(authorization: string): RequestInit {
   };
 }
 
-function openRouterModelsHeaders() {
-  return openRouterCatalogueHeaders(`Bearer ${OPENROUTER.apiKey}`);
+async function openRouterModelsHeaders() {
+  return openRouterCatalogueHeaders(`Bearer ${await resolveProviderApiKey(OPENROUTER.apiKey)}`);
 }
 
 function parseOpenRouterModels(
@@ -585,10 +586,10 @@ function createOpenRouterModelsReader(
   return createCachedMetadataReader(source, {
     fromDb: readDb,
     ttlMs: OPENROUTER_MODELS_CACHE_TTL_MS,
-    fetchFallback: () =>
+    fetchFallback: async () =>
       fetchOpenRouterModels(
         source.url,
-        openRouterCatalogueFetchInit(`Bearer ${OPENROUTER.apiKey}`),
+        openRouterCatalogueFetchInit(`Bearer ${await resolveProviderApiKey(OPENROUTER.apiKey)}`),
         { subject, endpoint }
       ),
   });

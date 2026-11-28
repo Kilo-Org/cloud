@@ -3,8 +3,9 @@ import type { NextRequest } from 'next/server';
 import { after, NextResponse } from 'next/server';
 import { InteractionType, InteractionResponseType } from 'discord-interactions';
 import { verifyDiscordRequest } from '@/lib/discord/verify-request';
-import { DISCORD_BOT_TOKEN, DISCORD_PUBLIC_KEY } from '@kilocode/web-shared/lib/config.server';
-import { redisClient } from '@kilocode/web-shared/lib/redis';
+import { DISCORD_PUBLIC_KEY } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { discordGatewayMessageRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import { processDiscordBotMessage } from '@/lib/discord-bot';
 import { isPlatformIntegrationActive } from '@/lib/integrations/core/health';
@@ -47,7 +48,8 @@ export async function POST(request: NextRequest) {
   // Check if this is a forwarded Gateway event (from our Gateway listener)
   const gatewayToken = request.headers.get('x-discord-gateway-token');
   if (gatewayToken) {
-    if (!DISCORD_BOT_TOKEN || !timingSafeTokenEqual(gatewayToken, DISCORD_BOT_TOKEN)) {
+    const botToken = await readServerSecret('DISCORD_BOT_TOKEN');
+    if (!botToken || !timingSafeTokenEqual(gatewayToken, botToken)) {
       return new NextResponse('Unauthorized', { status: 401 });
     }
 
@@ -68,7 +70,8 @@ export async function POST(request: NextRequest) {
     }
 
     try {
-      const accepted = await redisClient.set(
+      const redis = await getRedisClient();
+      const accepted = await redis.set(
         discordGatewayMessageRedisKey(event.botUserId, event.data.id),
         '1',
         { nx: true, ex: MESSAGE_ACCEPTANCE_TTL_SECONDS }

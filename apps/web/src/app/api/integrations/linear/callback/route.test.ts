@@ -6,7 +6,6 @@ import { kilocode_users, platform_integrations } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { verifyOAuthState, createOAuthState } from '@/lib/integrations/oauth-state';
-import { bot } from '@/lib/bot';
 import {
   exchangeLinearOAuthCode,
   fetchLinearOAuthIdentity,
@@ -34,13 +33,12 @@ const mockConsumeProviderOAuthAttempt = jest.fn(async (_input: unknown) => true)
 const mockCancelProviderOAuthAttempt = jest.fn(async (_input: unknown) => true);
 
 jest.mock('@kilocode/web-shared/lib/user/server');
-jest.mock('@/lib/bot', () => ({
-  bot: {
-    initialize: jest.fn(async () => undefined),
-    getAdapter: jest.fn(),
-    getState: jest.fn(() => ({ kind: 'state' })),
-  },
-}));
+const mockBot = {
+  initialize: jest.fn(async () => undefined),
+  getAdapter: jest.fn(),
+  getState: jest.fn(() => ({ kind: 'state' })),
+};
+jest.mock('@/lib/bot', () => ({ getBot: async () => mockBot }));
 jest.mock('@/lib/integrations/linear-service', () => {
   const actual = jest.requireActual('@/lib/integrations/linear-service');
   return {
@@ -85,7 +83,7 @@ jest.mock('@sentry/nextjs', () => ({
 }));
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
-const mockedBotGetAdapter = jest.mocked(bot.getAdapter);
+const mockedBotGetAdapter = mockBot.getAdapter;
 const mockedUpsertLinearInstallation = jest.mocked(upsertLinearInstallation);
 const mockedUnlinkTeamKiloUsers = jest.mocked(unlinkTeamKiloUsers);
 const mockedExchangeLinearOAuthCode = jest.mocked(exchangeLinearOAuthCode);

@@ -1,10 +1,15 @@
-const mockConfig: {
-  USAGE_INGEST_URL: string | undefined;
-  USAGE_INGEST_PUBLISH_SECRET: string | undefined;
-} = {
-  USAGE_INGEST_URL: undefined,
-  USAGE_INGEST_PUBLISH_SECRET: undefined,
+const mockConfig = {
+  USAGE_INGEST_URL: undefined as string | undefined,
+  // The publisher reads the secret from the environment per request; set it here with the URL.
+  get USAGE_INGEST_PUBLISH_SECRET(): string | undefined {
+    return process.env.USAGE_INGEST_PUBLISH_SECRET;
+  },
+  set USAGE_INGEST_PUBLISH_SECRET(value: string | undefined) {
+    if (value === undefined) delete process.env.USAGE_INGEST_PUBLISH_SECRET;
+    else process.env.USAGE_INGEST_PUBLISH_SECRET = value;
+  },
 };
+mockConfig.USAGE_INGEST_PUBLISH_SECRET = undefined;
 jest.mock('next/server', () => ({
   ...jest.requireActual<Record<string, unknown>>('next/server'),
   after: jest.fn(),
@@ -15,12 +20,8 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
-  INTERNAL_API_SECRET: 'test-internal-secret',
   get USAGE_INGEST_URL() {
     return mockConfig.USAGE_INGEST_URL;
-  },
-  get USAGE_INGEST_PUBLISH_SECRET() {
-    return mockConfig.USAGE_INGEST_PUBLISH_SECRET;
   },
 }));
 jest.mock('@kilocode/web-shared/lib/constants', () => ({
@@ -47,6 +48,7 @@ import { recordEnkryptUsage } from './usage';
 import { readJsonBody, requestUrlOf } from '@kilocode/web-shared/tests/helpers/request-body.helper';
 import { enqueueEnkryptUsage } from '@kilocode/web-shared/lib/ai-gateway/usage-publisher';
 import type * as UsagePublisher from '@kilocode/web-shared/lib/ai-gateway/usage-publisher';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
 const INGEST_URL = 'https://ingest.example.test/enkrypt-usage';
 const HANDOFF_URL = 'https://app.example.com/api/internal/enkrypt-usage/record';
@@ -83,6 +85,7 @@ const regions = [
 ] as const;
 
 beforeEach(() => {
+  process.env.INTERNAL_API_SECRET = 'test-internal-secret';
   Object.assign(mockConfig, {
     USAGE_INGEST_URL: 'https://ingest.example.test/usage',
     USAGE_INGEST_PUBLISH_SECRET: PUBLISH_SECRET,
@@ -96,6 +99,7 @@ beforeEach(() => {
 
 afterEach(() => {
   globalThis.fetch = nativeFetch;
+  globalThis.__kilocodeServerSecretRead = undefined;
   mockedIsUSRegion.mockReturnValue(false);
   jest.restoreAllMocks();
 });
@@ -109,6 +113,22 @@ describe('recordEnkryptUsage when the publisher is not configured', () => {
 
     expect(mockFetch).not.toHaveBeenCalled();
     expect(await enkryptLedgerRows(usageRecord.organizationId)).toHaveLength(1);
+  });
+
+  it('writes one ledger row and sends nothing when the selected secret read fails', async () => {
+    jest.replaceProperty(process, 'env', { ...process.env, USAGE_PUBLISHER_AUTH: 'legacy' });
+    const usageRecord = await enkryptUsageRecordForNewOrganization();
+    const read = jest.fn(async () => {
+      throw new Error('synthetic secret read failure');
+    });
+    installServerSecretRead(read);
+
+    await recordEnkryptUsage(usageRecord);
+
+    expect(read.mock.calls).toEqual([['USAGE_INGEST_PUBLISH_SECRET', true]]);
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(await enkryptLedgerRows(usageRecord.organizationId)).toHaveLength(1);
+    expect(droppedLogs()).toEqual([]);
   });
 
   it('hands off from SFO and publishes nothing', async () => {

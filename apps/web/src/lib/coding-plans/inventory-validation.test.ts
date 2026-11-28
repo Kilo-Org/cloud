@@ -1,12 +1,8 @@
 import { createGateway, generateText } from 'ai';
 
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { listBytePlusSeatsByUsername } from '@/lib/coding-plans/byteplus-control-plane';
 import { validateCodingPlanCredential } from '@/lib/coding-plans/inventory-validation';
-
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID: 'test-byteplus-access',
-  BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY: 'test-byteplus-secret',
-}));
 
 const mockDirectModel = jest.fn((modelId: string) => ({ directModelId: modelId }));
 
@@ -15,6 +11,8 @@ jest.mock('@/lib/coding-plans/byteplus-control-plane', () => ({
     code = 'application';
   },
   listBytePlusSeatsByUsername: jest.fn(),
+  readBytePlusManagementCredentials: jest.requireActual('@/lib/coding-plans/byteplus-control-plane')
+    .readBytePlusManagementCredentials,
 }));
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok', () => ({
@@ -38,6 +36,8 @@ const mockedSentryLogger = jest.mocked(
 const mockLogWarning = mockedSentryLogger.mock.results[0]?.value as jest.Mock;
 
 beforeEach(() => {
+  process.env.BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID = 'test-byteplus-access';
+  process.env.BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY = 'test-byteplus-secret';
   mockedListBytePlusSeatsByUsername.mockResolvedValue([
     {
       seatId: 'seat-lite',
@@ -50,6 +50,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  globalThis.__kilocodeServerSecretRead = undefined;
   jest.clearAllMocks();
 });
 
@@ -272,5 +273,41 @@ describe('validateCodingPlanCredential', () => {
     expect(serializedLog).not.toContain('different-key');
     expect(serializedLog).not.toContain('seat-mismatch');
     expect(serializedLog).not.toContain('byteplus-plan-123');
+  });
+
+  it('rejects BytePlus credentials without validating when the management pair is unset', async () => {
+    process.env.BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID = '';
+
+    await expect(
+      validateCodingPlanCredential({
+        apiKey: 'byteplus-inventory-key',
+        planId: 'byteplus-coding-plan-team-lite',
+        providerId: 'byteplus-coding',
+        upstreamPlanId: 'byteplus-plan-123',
+      })
+    ).resolves.toEqual({ valid: false });
+    expect(mockLogWarning).toHaveBeenCalledWith(
+      'BytePlus coding plan inventory validation failed',
+      expect.objectContaining({ stage: 'configuration', reason: 'missing_management_credentials' })
+    );
+    expect(mockedGenerateText).not.toHaveBeenCalled();
+  });
+
+  it('reads the management pair as required secrets and rejects the key when the read fails', async () => {
+    const read = jest.fn(async (_name: string, _optional: boolean) => {
+      throw new Error('STS unavailable');
+    });
+    installServerSecretRead(read);
+
+    await expect(
+      validateCodingPlanCredential({
+        apiKey: 'byteplus-inventory-key',
+        planId: 'byteplus-coding-plan-team-lite',
+        providerId: 'byteplus-coding',
+        upstreamPlanId: 'byteplus-plan-123',
+      })
+    ).resolves.toEqual({ valid: false });
+    expect(read).toHaveBeenCalledWith('BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID', false);
+    expect(mockedGenerateText).not.toHaveBeenCalled();
   });
 });

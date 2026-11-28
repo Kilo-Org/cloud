@@ -1,22 +1,21 @@
 import { describe, test, expect, jest } from '@jest/globals';
-import type { resolveSnowflakeConfig } from '@/lib/snowflake';
+import type { SnowflakeConfig } from '@/lib/snowflake';
 import type { GET as RouteGet } from './route';
 
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: {
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const redisClient = {
     get: jest.fn<() => Promise<string | null>>().mockResolvedValue(null),
     set: jest.fn<() => Promise<string>>().mockResolvedValue('OK'),
-  },
-}));
+  };
+  return { getRedisClient: async () => redisClient };
+});
 
 jest.mock('@/lib/snowflake', () => ({
   resolveSnowflakeConfig: jest.fn(),
   executeSnowflakeStatement: jest.fn(),
 }));
-
-type SnowflakeConfig = ReturnType<typeof resolveSnowflakeConfig>;
 
 const FAKE_CONFIG = {
   accountHost: 'test.snowflakecomputing.com',
@@ -28,13 +27,13 @@ const FAKE_CONFIG = {
   schema: 'TEST_SCHEMA',
   privateKeyPem: 'test-private-key',
   publicKeyFingerprint: 'SHA256:test-fingerprint',
-} satisfies NonNullable<SnowflakeConfig>;
+} satisfies SnowflakeConfig;
 
 // The route builds a module-level in-process cache (1h TTL) at import time, so
 // each test loads it in an isolated module registry to keep that cache from
 // leaking between cases.
 async function loadGet(opts: {
-  config?: SnowflakeConfig;
+  config?: SnowflakeConfig | null;
   rows?: string[][];
   statementError?: Error;
 }): Promise<typeof RouteGet> {
@@ -42,7 +41,7 @@ async function loadGet(opts: {
   await jest.isolateModulesAsync(async () => {
     const snowflake = await import('@/lib/snowflake');
     const config = opts.config === undefined ? FAKE_CONFIG : opts.config;
-    jest.mocked(snowflake.resolveSnowflakeConfig).mockReturnValue(config);
+    jest.mocked(snowflake.resolveSnowflakeConfig).mockResolvedValue(config);
     if (opts.statementError) {
       jest.mocked(snowflake.executeSnowflakeStatement).mockRejectedValue(opts.statementError);
     } else {
@@ -110,7 +109,7 @@ describe('leaderboard provider race Snowflake source', () => {
   test('uses the configured database and schema', async () => {
     await jest.isolateModulesAsync(async () => {
       const snowflake = await import('@/lib/snowflake');
-      jest.mocked(snowflake.resolveSnowflakeConfig).mockReturnValue(FAKE_CONFIG);
+      jest.mocked(snowflake.resolveSnowflakeConfig).mockResolvedValue(FAKE_CONFIG);
       const executeStatement = jest.mocked(snowflake.executeSnowflakeStatement);
       executeStatement.mockReset().mockResolvedValue([]);
       const { GET } = await import('./route');

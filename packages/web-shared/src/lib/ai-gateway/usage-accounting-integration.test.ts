@@ -1,4 +1,3 @@
-import type * as ServerConfig from '@kilocode/web-shared/lib/config.server';
 import type * as UsagePublisher from './usage-publisher';
 import type * as UsageProcessing from './processUsage';
 import type * as NextServer from 'next/server';
@@ -13,6 +12,7 @@ import type { SQL } from 'drizzle-orm';
 import type { MicrodollarUsageContext, MicrodollarUsageStats } from './processUsage.types';
 import { toUsageRecordWireBody, type UsageRecordRequest } from '@kilocode/usage-contracts';
 import type { UserForBalance } from '@kilocode/web-shared/lib/user/balance-types';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
 const nativeFetch = globalThis.fetch;
 const nativeDateNow = Date.now;
@@ -35,7 +35,6 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   USAGE_INGEST_URL: 'https://usage.example.test/usage',
-  USAGE_INGEST_PUBLISH_SECRET: 'synthetic-local-secret',
 }));
 jest.mock('./usage-publisher', () => {
   const actual = jest.requireActual<typeof UsagePublisher>('./usage-publisher');
@@ -105,9 +104,23 @@ const {
   saveUsageRelatedDataLocally,
 } = jest.requireActual<typeof UsageProcessing>('./processUsage');
 const publisher = jest.requireMock<typeof UsagePublisher>('./usage-publisher');
-const config = jest.requireMock<typeof ServerConfig>('@kilocode/web-shared/lib/config.server') as {
-  USAGE_INGEST_URL: string;
-  USAGE_INGEST_PUBLISH_SECRET: string;
+const mockedConfig = jest.requireMock<{ USAGE_INGEST_URL: string }>(
+  '@kilocode/web-shared/lib/config.server'
+);
+// The URL is a config constant; the publish secret is read from the environment per request.
+const config = {
+  get USAGE_INGEST_URL(): string {
+    return mockedConfig.USAGE_INGEST_URL;
+  },
+  set USAGE_INGEST_URL(value: string) {
+    mockedConfig.USAGE_INGEST_URL = value;
+  },
+  get USAGE_INGEST_PUBLISH_SECRET(): string {
+    return process.env.USAGE_INGEST_PUBLISH_SECRET ?? '';
+  },
+  set USAGE_INGEST_PUBLISH_SECRET(value: string) {
+    process.env.USAGE_INGEST_PUBLISH_SECRET = value;
+  },
 };
 const { db } = jest.requireMock<{
   db: { transaction: jest.Mock; query: { microdollar_usage: { findFirst: jest.Mock } } };
@@ -312,6 +325,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   jest.restoreAllMocks();
+  globalThis.__kilocodeServerSecretRead = undefined;
   delete process.env.VERCEL_REGION;
 });
 
@@ -458,6 +472,30 @@ describe('production queued accounting eligibility', () => {
       expect(fetch).not.toHaveBeenCalled();
       expect(db.transaction).toHaveBeenCalledTimes(1);
       expect(writer).not.toHaveBeenCalled();
+    }
+  );
+
+  test.each(['fra1', 'sfo1'])(
+    'writes once from %s when the selected publisher secret read fails before a send',
+    async region => {
+      configureQueueEnvironment({ VERCEL_REGION: region, USAGE_PUBLISHER_AUTH: 'legacy' });
+      const read = jest.fn(async () => {
+        throw new Error('synthetic secret read failure');
+      });
+      installServerSecretRead(read);
+      const lifecycle = requestLifetime();
+      const result = await lifecycle.run(() =>
+        logMicrodollarUsage({ ...stats }, { ...personalContext })
+      );
+      lifecycle.close();
+      await lifecycle.drain();
+
+      expect(read.mock.calls).toEqual([['USAGE_INGEST_PUBLISH_SECRET', true]]);
+      expect(result?.status).toBe('recorded');
+      expect(fetch).not.toHaveBeenCalled();
+      expect(writer).toHaveBeenCalledTimes(region === 'sfo1' ? 1 : 0);
+      expect(db.transaction).toHaveBeenCalledTimes(region === 'sfo1' ? 0 : 1);
+      expect(lifecycle.errors).toEqual([]);
     }
   );
 
@@ -684,7 +722,8 @@ describe('production queued transport details', () => {
 
   test('selected timeout returns failed accounting without direct fallback', async () => {
     jest.spyOn(Math, 'random').mockReturnValue(0);
-    configureQueueEnvironment();
+    configureQueueEnvironment({ USAGE_PUBLISHER_AUTH: 'legacy' });
+    installServerSecretRead(async () => 'synthetic-selected-publisher-secret');
     const nativeTimeout = AbortSignal.timeout;
     jest.spyOn(AbortSignal, 'timeout').mockImplementation(() => nativeTimeout(5));
     jest.mocked(fetch).mockImplementation(async (_url, init) => {

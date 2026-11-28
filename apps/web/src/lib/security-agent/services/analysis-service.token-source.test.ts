@@ -23,7 +23,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   isResourceTokenIssuanceEnabled: () => shared.enabled,
 }));
 jest.mock('@/lib/web-config.server', () => ({
-  CALLBACK_TOKEN_SECRET: 'test-callback-token-secret',
+  readCallbackTokenSecret: async () => 'test-callback-token-secret',
 }));
 
 const mockGetSecurityFindingById = jest.fn<typeof securityFindingsModule.getSecurityFindingById>();
@@ -48,9 +48,10 @@ const mockCreateCloudAgentNextClient = jest.fn<
   cleanupSession: mockCleanupSession,
 }));
 
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: { get: jest.fn(async () => null) },
-}));
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const redisClient = { get: jest.fn(async () => null) };
+  return { getRedisClient: async () => redisClient };
+});
 
 jest.mock('../db/security-findings', () => ({
   getSecurityFindingById: mockGetSecurityFindingById,

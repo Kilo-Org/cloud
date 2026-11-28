@@ -19,16 +19,17 @@ jest.mock('@sentry/nextjs', () => ({
   captureException: (...args: unknown[]) => mockCaptureException(...args),
   captureMessage: (...args: unknown[]) => mockCaptureMessage(...args),
 }));
-jest.mock('@/lib/bot', () => ({
-  bot: {
+jest.mock('@/lib/bot', () => {
+  const bot = {
     initialize: jest.fn(async () => {}),
     getAdapter: () => ({
       getInstallation: jest.fn(async () => null),
       setInstallation: jest.fn(async () => {}),
       deleteInstallation: jest.fn(async () => {}),
     }),
-  },
-}));
+  };
+  return { getBot: async () => bot };
+});
 jest.mock('@/lib/slack-bot/model-allow-list', () => ({
   getDefaultAllowedModel: jest.fn(async () => 'test/default-model'),
 }));

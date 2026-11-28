@@ -1,5 +1,5 @@
-// Stub the Linear config module before the router imports linear-service,
-// which reads these values at module load time.
+// Stub the Linear client id before the router imports linear-service, which reads
+// it at module load time; its secrets are read per request.
 import type * as ConfigServerModule from '@kilocode/web-shared/lib/config.server';
 jest.mock('@kilocode/web-shared/lib/config.server', () => {
   const actual = jest.requireActual<typeof ConfigServerModule>(
@@ -8,8 +8,6 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => {
   return {
     ...actual,
     LINEAR_CLIENT_ID: 'linear-client-id-test',
-    LINEAR_CLIENT_SECRET: 'linear-client-secret-test',
-    LINEAR_WEBHOOK_SECRET: 'linear-webhook-secret-test',
   };
 });
 

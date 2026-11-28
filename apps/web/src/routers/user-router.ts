@@ -121,6 +121,7 @@ import {
   CreditGrantReasonSchema,
   CreditDeductionReasonSchema,
 } from '@/lib/getCreditBlocks';
+import { getPromoCreditCategoriesByKey } from '@kilocode/web-shared/lib/promoCreditCategories';
 import { getCodingPlanPrice } from '@/lib/coding-plans/pricing';
 import { resolveStripeReceiptUrl } from '@kilocode/web-shared/lib/credits';
 import { getBalanceForUser } from '@kilocode/web-shared/lib/user/balance';
@@ -1404,6 +1405,7 @@ export const userRouter = createTRPCRouter({
         now,
         ctx.user,
         ctx.user.id,
+        await getPromoCreditCategoriesByKey(),
         codingPlanNamesBySubscription
       );
 
@@ -1450,11 +1452,12 @@ export const userRouter = createTRPCRouter({
         .limit(CREDIT_GRANT_HISTORY_LIMIT + 1);
 
       const hasMore = rows.length > CREDIT_GRANT_HISTORY_LIMIT;
+      const promoCategoriesByKey = await getPromoCreditCategoriesByKey();
       const grants = rows.slice(0, CREDIT_GRANT_HISTORY_LIMIT).map(row => ({
         id: row.id,
         date: new Date(row.date).toISOString(),
         amount_mUsd: row.amount_mUsd,
-        kind: creditGrantReasonOf(row.creditCategory),
+        kind: creditGrantReasonOf(row.creditCategory, promoCategoriesByKey),
         expiryDate: row.expiryDate ? new Date(row.expiryDate).toISOString() : null,
       }));
       return { grants, hasMore };

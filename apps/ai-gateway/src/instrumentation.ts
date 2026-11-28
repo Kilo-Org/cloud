@@ -6,10 +6,10 @@ export async function register() {
       await import('@kilocode/web-shared/lib/observability/node-instrumentation');
     registerNodeInstrumentation('kilocode-ai-gateway');
     // Node-only, loaded like the instrumentation above. Installing builds nothing: SECRETS_SOURCE
-    // is checked per read (`sts-secret-reader.ts`), and unset keeps `INTERNAL_API_SECRET`.
-    const { installSelectedInternalApiSecretRead } =
+    // is checked per read (`sts-secret-reader.ts`), and unset keeps each environment value.
+    const { installSelectedSecretRead } =
       await import('@kilocode/web-shared/lib/sts-secret-reader');
-    installSelectedInternalApiSecretRead();
+    installSelectedSecretRead('ai-gateway');
     // Names this app in `x-kilo-caller` on every Bouncer call; BOUNCER_CLIENT_AUTH is checked per
     // call (`bouncer/sts-auth.ts`), and unset sends the legacy key alone. The scopes come from
     // `BOUNCER_APP_SCOPES`, which a test keeps equal to the production grant of `ai-gateway.yaml`.

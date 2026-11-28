@@ -1,5 +1,5 @@
 import { NEXTAUTH_SECRET, NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
-import { TURNSTILE_SECRET_KEY } from '@/lib/web-config.server';
+import { readTurnstileSecretKey } from '@/lib/web-config.server';
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import jwt from 'jsonwebtoken';
@@ -39,7 +39,7 @@ export async function POST(request: NextRequest) {
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({
-      secret: TURNSTILE_SECRET_KEY,
+      secret: await readTurnstileSecretKey(),
       response: token,
       remoteip: clientIP,
     }),

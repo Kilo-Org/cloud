@@ -7,7 +7,6 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => {
   return {
     ...actual,
     DOLTHUB_APP_CLIENT_ID: 'dolthub-client-id-test',
-    DOLTHUB_APP_CLIENT_SECRET: 'dolthub-client-secret-test',
   };
 });
 

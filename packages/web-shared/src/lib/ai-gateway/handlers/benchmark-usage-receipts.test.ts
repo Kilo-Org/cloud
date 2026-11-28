@@ -14,25 +14,22 @@ import {
 } from '@kilocode/auto-routing-contracts';
 
 /**
- * The pause client resolves its Worker origin at module load, and both the route and the client
- * read the internal secret at load too. Pinning both here keeps the file deterministic: loopback
- * origin, known secret, and no dependence on the ambient test env file.
+ * The pause client resolves its Worker origin at module load; both the route and the client
+ * read the internal secret on demand. Pin both to test-only values.
  */
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<typeof ServerConfig>('@kilocode/web-shared/lib/config.server'),
   AUTO_ROUTING_BENCHMARK_WORKER_URL: 'http://127.0.0.1:9',
-  INTERNAL_API_SECRET: 'benchmark-receipts-test-secret',
 }));
 
-let internalApiSecret: string;
+const internalApiSecret = 'benchmark-receipts-test-secret';
 let pausePoolBenchmark: typeof AdminClient.pausePoolBenchmark;
 /** The handler as the web route serves it under its legacy credential. */
 let handleBenchmarkUsageReceipts: (request: Request) => Promise<Response>;
 
 beforeAll(async () => {
+  process.env.INTERNAL_API_SECRET = internalApiSecret;
   jest.resetModules();
-  ({ INTERNAL_API_SECRET: internalApiSecret } =
-    await import('@kilocode/web-shared/lib/config.server'));
   ({ pausePoolBenchmark } =
     await import('@kilocode/web-shared/lib/ai-gateway/auto-routing-benchmark-admin-client'));
   const receipts = await import('./benchmark-usage-receipts');

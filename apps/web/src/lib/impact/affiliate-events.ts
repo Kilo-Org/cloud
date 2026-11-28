@@ -1319,9 +1319,10 @@ export async function dispatchQueuedAffiliateEvents(params?: {
 }): Promise<AffiliateEventDispatchSummary> {
   const database = getDatabaseClient(params?.database);
   const limit = params?.limit ?? DEFAULT_CLAIM_LIMIT;
+  const impactConfigured = await isImpactConfigured();
   logImpactReferralDebug('Processing affiliate event dispatch queue', {
     limit,
-    impactConfigured: isImpactConfigured(),
+    impactConfigured,
   });
   const summary: AffiliateEventDispatchSummary = {
     reclaimed: 0,
@@ -1332,7 +1333,6 @@ export async function dispatchQueuedAffiliateEvents(params?: {
     unblocked: 0,
   };
 
-  const impactConfigured = isImpactConfigured();
   if (!impactConfigured) {
     logInfo(
       'Processing affiliate event dispatch as a no-op because Impact credentials are not configured',

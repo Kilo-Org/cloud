@@ -11,6 +11,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-context';
 import { decryptApiKey, encryptApiKey } from '@kilocode/web-shared/lib/ai-gateway/byok/encryption';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 
 const KMS_REQUEST_TIMEOUT_MS = 5000;
 /** One attempt plus two retries for a transient failure. */
@@ -37,11 +38,11 @@ const CreatedDataKeySchema = z.object({
 
 const RetrievedDataKeySchema = z.object({ data_key: z.string().min(1) });
 
-export function getByokKmsClientConfig(): ByokKmsClientConfig {
+export async function getByokKmsClientConfig(): Promise<ByokKmsClientConfig> {
   const url = getEnvVariable('BYOK_KMS_SERVICE_URL');
   if (!url) throw new Error('BYOK_KMS_SERVICE_URL is required');
 
-  const token = getEnvVariable('BYOK_KMS_SERVICE_TOKEN');
+  const token = await readServerSecret('BYOK_KMS_SERVICE_TOKEN');
   if (!token)
     throw new Error('BYOK_KMS_SERVICE_TOKEN is required when BYOK_KMS_SERVICE_URL is set');
 
@@ -151,7 +152,7 @@ export async function createByokDataKey({
   context: ByokKmsContext;
   actorUserId: string;
 }): Promise<ByokDataKey> {
-  const config = getByokKmsClientConfig();
+  const config = await getByokKmsClientConfig();
 
   return CreatedDataKeySchema.parse(
     await sendToKms(config, `${config.url}/data-key`, {
@@ -190,7 +191,7 @@ export async function decryptByokEnvelope(
   envelope: BYOKApiKeyEnvelope,
   context: ByokKmsContext
 ): Promise<string> {
-  const config = getByokKmsClientConfig();
+  const config = await getByokKmsClientConfig();
 
   // The KMS request is always sent, in parallel with the cache read, so every decrypt reaches the
   // service. A cache hit does not wait for it and ignores its result; a miss uses it.

@@ -2,10 +2,10 @@ import 'server-only';
 
 import { OAuth2Client } from 'google-auth-library';
 import {
-  GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET,
   GOOGLE_WORKSPACE_OAUTH_CLIENT_ID,
   GOOGLE_WORKSPACE_OAUTH_REDIRECT_URI,
 } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import type { GoogleCapability } from '@/lib/integrations/google/capabilities';
 import {
@@ -54,16 +54,22 @@ export function resolveGoogleOAuthRedirectURI(): string {
   return GOOGLE_WORKSPACE_OAUTH_REDIRECT_URI;
 }
 
-function createGoogleOAuthClient(): OAuth2Client {
-  if (!GOOGLE_WORKSPACE_OAUTH_CLIENT_ID || !GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET) {
-    throw new Error('Google Workspace OAuth credentials are not configured');
+const GOOGLE_OAUTH_NOT_CONFIGURED = 'Google Workspace OAuth credentials are not configured';
+
+/**
+ * Building the authorization URL needs only the public client id, so it reads no secret; the
+ * code exchange passes the client secret it read for that request.
+ */
+function createGoogleOAuthClient(clientSecret?: string): OAuth2Client {
+  if (!GOOGLE_WORKSPACE_OAUTH_CLIENT_ID) {
+    throw new Error(GOOGLE_OAUTH_NOT_CONFIGURED);
   }
 
   const redirectUri = resolveGoogleOAuthRedirectURI();
 
   return new OAuth2Client({
     clientId: GOOGLE_WORKSPACE_OAUTH_CLIENT_ID,
-    clientSecret: GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET,
+    clientSecret,
     redirectUri,
   });
 }
@@ -103,7 +109,11 @@ export async function exchangeGoogleOAuthCode(
   code: string,
   requestedCapabilities: readonly GoogleCapability[]
 ): Promise<GoogleOAuthExchangeResult> {
-  const oauthClient = createGoogleOAuthClient();
+  const clientSecret = await readServerSecret('GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET');
+  if (!clientSecret) {
+    throw new Error(GOOGLE_OAUTH_NOT_CONFIGURED);
+  }
+  const oauthClient = createGoogleOAuthClient(clientSecret);
   const tokenResponse = await oauthClient.getToken({ code });
   const tokens = tokenResponse.tokens;
 

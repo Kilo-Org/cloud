@@ -12,7 +12,7 @@ import {
 } from '@/lib/integrations/slack-service';
 import { verifyOAuthState } from '@/lib/integrations/oauth-state';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
-import { bot } from '@/lib/bot';
+import { getBot } from '@/lib/bot';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import {
   appendIntegrationOAuthRedirectQuery,
@@ -159,6 +159,7 @@ export async function handleSlackOAuthCallback(request: NextRequest) {
       throw new Error('Slack OAuth attempt is invalid, expired, or already used');
     }
 
+    const bot = await getBot();
     await bot.initialize();
     const slackAdapter = bot.getAdapter('slack');
 

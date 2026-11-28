@@ -720,9 +720,9 @@ export async function processPersonalKiloPassStripePaidConversion(params: {
       throw new Error('Kilo Pass referral referrer unexpectedly missing after eligibility checks');
     }
 
-    if (!getRewardBearingReferralConfigurationState().isConfigured) {
+    if (!(await getRewardBearingReferralConfigurationState()).isConfigured) {
       const missingConfigReason = referralDisqualificationReason('missing_configuration');
-      logRewardBearingReferralConfigurationFailure({
+      await logRewardBearingReferralConfigurationFailure({
         sourcePaymentId: params.sourcePaymentId,
         userId: params.userId,
       });

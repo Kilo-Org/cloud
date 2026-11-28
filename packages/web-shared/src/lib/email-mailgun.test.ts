@@ -12,10 +12,10 @@ jest.mock('mailgun.js', () =>
 );
 jest.mock('form-data', () => jest.fn());
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  MAILGUN_API_KEY: 'test-mailgun-key',
   MAILGUN_DOMAIN: 'mail.example.test',
   NEXTAUTH_URL: 'https://app.example.test',
 }));
+process.env.MAILGUN_API_KEY = 'test-mailgun-key';
 jest.mock('@kilocode/web-shared/lib/email-local-outbox', () => ({
   writeEmailToLocalOutbox: (params: unknown) => writeEmailToLocalOutboxMock(params),
 }));

@@ -1,5 +1,6 @@
+process.env.INTERNAL_API_SECRET = 'test-secret';
+
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'test-secret',
   NEXTAUTH_SECRET: 'test-nextauth-secret',
   USER_DATA_EXPORT_WORKER_URL: 'http://127.0.0.1:8787',
   isBoundedInternalServiceTokenIssuanceEnabled: () => false,

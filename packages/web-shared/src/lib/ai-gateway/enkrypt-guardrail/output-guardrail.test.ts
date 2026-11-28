@@ -40,9 +40,8 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detect', () => 
   ),
   ENKRYPT_GUARDRAIL_TIMEOUT_MS: 100,
 }));
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  ENKRYPT_API_KEY: 'test-enkrypt-key',
-}));
+// The scan reads the key per request, so the environment value is the one it sends.
+process.env.ENKRYPT_API_KEY = 'test-enkrypt-key';
 jest.mock('@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/call-counter', () => ({
   countEnkryptCalls: () => ({
     fetch: (...args: Parameters<typeof fetch>) => fetch(...args),

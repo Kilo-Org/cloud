@@ -85,13 +85,17 @@ No raw recipient lists are printed or exported. --send requires configured produ
     const owners = await discoverPoolNotificationOwners(db);
     if (options.send) {
       // A dry run must not load mail configuration or require unrelated server secrets.
-      const { MAILGUN_API_KEY, MAILGUN_DOMAIN } =
-        await import('@kilocode/web-shared/lib/config.server');
+      const [{ MAILGUN_DOMAIN }, { readServerSecret }] = await Promise.all([
+        import('@kilocode/web-shared/lib/config.server'),
+        import('@kilocode/web-shared/lib/server-secret'),
+      ]);
+      // A script installs no selected read, so this is its environment value.
+      const mailgunApiKey = await readServerSecret('MAILGUN_API_KEY');
       if (
         process.env.VERCEL_TARGET_ENV !== 'production' ||
         process.env.NODE_ENV === 'test' ||
         process.env.IS_IN_AUTOMATED_TEST ||
-        !MAILGUN_API_KEY ||
+        !mailgunApiKey ||
         !MAILGUN_DOMAIN
       ) {
         throw new PoolNotificationError(

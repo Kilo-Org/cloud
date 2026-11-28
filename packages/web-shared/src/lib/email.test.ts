@@ -9,14 +9,8 @@ jest.mock('@kilocode/web-shared/lib/email-mailgun', () => ({
   sendViaMailgun: jest.fn().mockResolvedValue({}),
 }));
 
-// The address verifier is off unless a test sets a key.
-let mockNeverBounceApiKey: string | undefined;
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/config.server'),
-  get NEVERBOUNCE_API_KEY() {
-    return mockNeverBounceApiKey;
-  },
-}));
+// The address verifier is off unless a test sets a key; it reads the key per call.
+delete process.env.NEVERBOUNCE_API_KEY;
 
 import {
   RawHtml,
@@ -710,12 +704,12 @@ describe('security notice address verification', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    mockNeverBounceApiKey = 'test-neverbounce-key';
+    process.env.NEVERBOUNCE_API_KEY = 'test-neverbounce-key';
     jest.mocked(getEmailVerificationRecipient).mockReturnValue(address);
   });
 
   afterEach(() => {
-    mockNeverBounceApiKey = undefined;
+    delete process.env.NEVERBOUNCE_API_KEY;
     jest.mocked(getEmailVerificationRecipient).mockReturnValue(null);
   });
 

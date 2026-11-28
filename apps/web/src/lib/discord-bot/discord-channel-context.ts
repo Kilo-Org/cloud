@@ -1,5 +1,5 @@
 import 'server-only';
-import { DISCORD_BOT_TOKEN } from '@kilocode/web-shared/lib/config.server';
+import { readOptionalServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { captureException } from '@sentry/nextjs';
 import { sanitizeForDelimiters } from '@/lib/bot/platforms/shared';
 import { buildDiscordApiUrl, parseDiscordSnowflake } from './discord-id';
@@ -49,13 +49,14 @@ async function fetchDiscordApi<T>(
   pathSegments: string[],
   query?: Record<string, string | number>
 ): Promise<{ ok: true; data: T } | { ok: false; error: string }> {
-  if (!DISCORD_BOT_TOKEN) {
+  const botToken = await readOptionalServerSecret('DISCORD_BOT_TOKEN');
+  if (!botToken) {
     return { ok: false, error: 'DISCORD_BOT_TOKEN is not configured' };
   }
 
   try {
     const response = await fetch(buildDiscordApiUrl(pathSegments, query), {
-      headers: { Authorization: `Bot ${DISCORD_BOT_TOKEN}` },
+      headers: { Authorization: `Bot ${botToken}` },
     });
 
     if (!response.ok) {

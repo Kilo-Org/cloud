@@ -1,6 +1,6 @@
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  GITHUB_ADMIN_STATS_TOKEN: 'test-token',
-}));
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+
+process.env.GITHUB_ADMIN_STATS_TOKEN = 'test-token';
 
 jest.mock('@kilocode/web-shared/lib/fetchWithBackoff', () => ({
   fetchWithBackoff: (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) =>
@@ -12,6 +12,30 @@ import { parseGithubListPullRequestsSummaryResponse } from '@/lib/github/open-pu
 beforeEach(() => {
   // Reset the module registry so each test gets a fresh import with clean caches.
   jest.resetModules();
+});
+
+afterEach(() => {
+  globalThis.__kilocodeServerSecretRead = undefined;
+});
+
+describe('GITHUB_ADMIN_STATS_TOKEN read', () => {
+  it('reads the token per request as a required secret and fails closed when the read rejects', async () => {
+    const fetchMock = jest.spyOn(globalThis, 'fetch');
+    const read = jest.fn(async (_name: string, _optional: boolean) => {
+      throw new Error('STS unavailable');
+    });
+    installServerSecretRead(read);
+    // A fresh module import (the registry is reset per test) proves the token is not read at load.
+    const { getKilocodeRepoOpenPullRequestCounts } = await importModule();
+    expect(read).not.toHaveBeenCalled();
+
+    await expect(getKilocodeRepoOpenPullRequestCounts({ ttlMs: 0 })).rejects.toThrow(
+      'STS unavailable'
+    );
+    expect(read).toHaveBeenCalledWith('GITHUB_ADMIN_STATS_TOKEN', false);
+    expect(fetchMock).not.toHaveBeenCalled();
+    fetchMock.mockRestore();
+  });
 });
 
 async function importModule() {

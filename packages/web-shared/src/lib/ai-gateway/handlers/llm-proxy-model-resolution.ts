@@ -34,7 +34,7 @@ import {
   dataCollectionRequiredAutoRoutingCandidates,
   deniedAutoRoutingCandidates,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models';
-import { AUTO_ROUTING_DECISION_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
   createDirectByokReferenceResolver,
   getDirectByokModel,
@@ -178,13 +178,18 @@ async function resolveSignedDecision(
 ): Promise<ModelResolution> {
   const auth = await authenticatedRoutingCaller(ctx.callerPromise);
   if ('failure' in auth) return rejected(auth.failure);
-  if (!AUTO_ROUTING_DECISION_SECRET) {
-    console.error(`${AUTO_DECISION_HEADER} received but AUTO_ROUTING_DECISION_SECRET is unset`);
+  // Read only for a request carrying a signed decision. A failed read refuses like an unset
+  // secret, before any routing; the error is neither logged nor returned.
+  const secret = await readServerSecret('AUTO_ROUTING_DECISION_SECRET').catch(() => '');
+  if (!secret) {
+    console.error(
+      `${AUTO_DECISION_HEADER} received but AUTO_ROUTING_DECISION_SECRET is unset or unreadable`
+    );
     return rejected({ kind: 'decision_secret_missing' });
   }
   const check = await checkAutoDecision({
     token,
-    secret: AUTO_ROUTING_DECISION_SECRET,
+    secret,
     nowMs: Date.now(),
     userId: auth.caller.userId,
     organizationId: auth.caller.organizationId,

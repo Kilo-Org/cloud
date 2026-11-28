@@ -25,7 +25,7 @@ import {
   type EnkryptGuardrailRequest,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/verdict-cache';
 import { scanUnits } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/scan-chunks';
-import { redisClient } from '@kilocode/web-shared/lib/redis';
+import type { RedisClient } from '@kilocode/web-shared/lib/redis';
 import type {
   EnkryptScanPart,
   EnkryptScanReport,
@@ -51,13 +51,16 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detect', () => 
   ),
   scanRequest: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  ENKRYPT_API_KEY: 'test-enkrypt-key',
-}));
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: { mget: jest.fn(), set: jest.fn() },
-}));
+// The scan reads the key per request, so the environment value is the one it sends.
+process.env.ENKRYPT_API_KEY = 'test-enkrypt-key';
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const redisClient = { mget: jest.fn(), set: jest.fn() };
+  return { redisClient, getRedisClient: async () => redisClient };
+});
 
+const { redisClient } = jest.requireMock<{ redisClient: RedisClient }>(
+  '@kilocode/web-shared/lib/redis'
+);
 const mockedAfter = jest.mocked(after);
 const mockedRecordUsage = jest.mocked(recordEnkryptUsage);
 const mockedScanRequest = jest.mocked(scanRequest);

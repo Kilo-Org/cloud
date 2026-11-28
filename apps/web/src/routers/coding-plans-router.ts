@@ -187,7 +187,7 @@ async function getOwnedSubscription(userId: string, subscriptionId: string) {
   return subscription;
 }
 
-function toCodingPlanSubscriptionView(subscription: CodingPlanSubscriptionRow) {
+async function toCodingPlanSubscriptionView(subscription: CodingPlanSubscriptionRow) {
   const plan = getCodingPlanPrice(subscription.planId);
   const providerName = plan?.providerName ?? subscription.planId;
   const planName = plan?.name ?? subscription.planId;
@@ -200,7 +200,7 @@ function toCodingPlanSubscriptionView(subscription: CodingPlanSubscriptionRow) {
     providerId: subscription.providerId,
     routeLabel: `${providerName} via Kilo Gateway`,
     features: plan?.features ?? [],
-    canQueryUsage: canQueryCodingPlanUsage(subscription),
+    canQueryUsage: await canQueryCodingPlanUsage(subscription),
     hasInstalledByokKey: subscription.installedByokKeyId !== null,
     status: subscription.status,
     billingPeriodDays: subscription.billingPeriodDays,
@@ -598,7 +598,7 @@ export const codingPlansRouter = createTRPCRouter({
 
   listSubscriptions: baseProcedure.query(async ({ ctx }) => {
     const subscriptions = await listOwnedSubscriptions(ctx.user.id);
-    return subscriptions.map(toCodingPlanSubscriptionView);
+    return Promise.all(subscriptions.map(toCodingPlanSubscriptionView));
   }),
 
   adminListSubscriptions: adminProcedure
@@ -638,14 +638,16 @@ export const codingPlansRouter = createTRPCRouter({
         .offset((page - 1) * ADMIN_SUBSCRIPTION_PAGE_SIZE);
 
       return {
-        items: subscriptions.map(subscription => ({
-          ...toCodingPlanSubscriptionView(subscription),
-          userId: subscription.userId,
-          userName: subscription.userName,
-          userEmail: subscription.userEmail,
-          inventoryKeyId: subscription.keyInventoryId,
-          upstreamPlanId: subscription.upstreamPlanId,
-        })),
+        items: await Promise.all(
+          subscriptions.map(async subscription => ({
+            ...(await toCodingPlanSubscriptionView(subscription)),
+            userId: subscription.userId,
+            userName: subscription.userName,
+            userEmail: subscription.userEmail,
+            inventoryKeyId: subscription.keyInventoryId,
+            upstreamPlanId: subscription.upstreamPlanId,
+          }))
+        ),
         pagination: { page, total, totalPages },
       };
     }),
@@ -695,7 +697,7 @@ export const codingPlansRouter = createTRPCRouter({
     .input(BillingHistoryInputSchema)
     .output(billingHistoryResponseSchema)
     .query(async ({ input, ctx }) => {
-      const subscription = toCodingPlanSubscriptionView(
+      const subscription = await toCodingPlanSubscriptionView(
         await getOwnedSubscription(ctx.user.id, input.subscriptionId)
       );
       const offset = input.cursor ? Number.parseInt(input.cursor, 10) || 0 : 0;

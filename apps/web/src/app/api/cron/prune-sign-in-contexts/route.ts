@@ -5,7 +5,7 @@ import {
   createScheduledJobRun,
   emitScheduledJobEvent,
 } from '@kilocode/worker-utils/scheduled-job-observability';
-import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { pruneSignInContexts, SIGN_IN_CONTEXT_PRUNE_BATCH_SIZE } from '@/lib/auth/sign-in-context';
 
 export const maxDuration = 300;
@@ -16,7 +16,8 @@ export const maxDuration = 300;
  * the next hourly run.
  */
 export async function GET(request: Request) {
-  if (!CRON_SECRET || request.headers.get('authorization') !== `Bearer ${CRON_SECRET}`) {
+  const cronSecret = await readServerSecret('CRON_SECRET');
+  if (!cronSecret || request.headers.get('authorization') !== `Bearer ${cronSecret}`) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 

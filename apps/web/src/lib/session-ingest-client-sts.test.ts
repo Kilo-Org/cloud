@@ -40,6 +40,7 @@ const ORGANIZATION_ID = '11111111-1111-4111-8111-111111111111';
 type Runtime = Partial<Record<'VERCEL_ENV' | 'VERCEL_TARGET_ENV', string>>;
 const runtimeNames = ['VERCEL_ENV', 'VERCEL_TARGET_ENV'] as const;
 const savedRuntime = Object.fromEntries(runtimeNames.map(name => [name, process.env[name]]));
+const savedSecret = process.env.INTERNAL_API_SECRET;
 
 function setRuntime(values: Runtime): void {
   for (const name of runtimeNames) {
@@ -56,10 +57,10 @@ async function loadClient(config: {
 }): Promise<typeof SessionIngestClient> {
   setRuntime(config.runtime ?? PRODUCTION);
   jest.resetModules();
+  process.env.INTERNAL_API_SECRET = SECRET;
   jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
     SESSION_INGEST_WORKER_URL: config.url ?? INGEST_URL,
     SESSION_INGEST_SENDER_AUTH: config.auth ?? '',
-    INTERNAL_API_SECRET: SECRET,
   }));
   const client = await import('./session-ingest-client');
   jest.dontMock('@kilocode/web-shared/lib/config.server');
@@ -78,6 +79,8 @@ beforeEach(() => {
 
 afterEach(() => {
   setRuntime(savedRuntime);
+  if (savedSecret === undefined) delete process.env.INTERNAL_API_SECRET;
+  else process.env.INTERNAL_API_SECRET = savedSecret;
   jest.restoreAllMocks();
 });
 

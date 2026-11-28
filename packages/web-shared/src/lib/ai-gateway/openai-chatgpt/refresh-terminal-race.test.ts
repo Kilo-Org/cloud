@@ -1,10 +1,8 @@
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  BYOK_ENCRYPTION_KEY: process.env.BYOK_ENCRYPTION_KEY,
   OPENAI_CLIENT_ID: 'test-client-id',
-  OPENAI_CLIENT_SECRET: 'test-client-secret',
 }));
 
-import { beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
 import { randomUUID } from 'crypto';
 import {
   fetchWithFakeByokKms,
@@ -56,11 +54,20 @@ describe('terminal refresh failure against a real database', () => {
   const fetchMock = jest.fn();
   useFakeByokKms();
 
+  // The refresh reads the client secret per call; with no installed read that is this environment.
+  const originalClientSecret = process.env.OPENAI_CLIENT_SECRET;
+
   beforeAll(async () => {
+    process.env.OPENAI_CLIENT_SECRET = 'test-client-secret';
     const user = await insertTestUser({
       google_user_email: `chatgpt-refresh-terminal-${randomUUID()}@example.com`,
     });
     owner = { kiloUserId: user.id, organizationId: null };
+  });
+
+  afterAll(() => {
+    if (originalClientSecret === undefined) delete process.env.OPENAI_CLIENT_SECRET;
+    else process.env.OPENAI_CLIENT_SECRET = originalClientSecret;
   });
 
   beforeEach(() => {

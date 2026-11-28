@@ -9,17 +9,16 @@ import { UserByokTestModels } from '@kilocode/web-shared/lib/ai-gateway/provider
 import { createAiSdkProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import byteplusCoding from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/byteplus-coding';
 import { getVercelInferenceProviderConfigForUserByok } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
-import {
-  BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID,
-  BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY,
-} from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
   BytePlusControlPlaneError,
   listBytePlusSeatsByUsername,
+  readBytePlusManagementCredentials,
 } from '@/lib/coding-plans/byteplus-control-plane';
 import type { CodingPlanId, CodingPlanProviderId } from '@/lib/coding-plans/pricing';
 import { getCodingPlanPrice } from '@/lib/coding-plans/pricing';
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
+import { resolveProviderApiKey } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/gateway-provider';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 
 const logWarning = sentryLogger('coding-plans-inventory-validation', 'warning');
@@ -72,7 +71,7 @@ async function validateMiniMaxCodingPlanCredential(
   });
 
   const output = await generateText({
-    model: createGateway({ apiKey: VERCEL_AI_GATEWAY.apiKey })(
+    model: createGateway({ apiKey: await resolveProviderApiKey(VERCEL_AI_GATEWAY.apiKey) })(
       UserByokTestModels[MINIMAX_PROVIDER_ID]
     ),
     prompt: 'Say hi',
@@ -95,7 +94,9 @@ async function validateBytePlusCodingPlanCredential(
   planId: CodingPlanId,
   upstreamUsername: string
 ): Promise<CodingPlanCredentialValidationResult> {
-  if (!BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID || !BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY) {
+  const { accessKeyId, secretAccessKey } =
+    await readBytePlusManagementCredentials(readServerSecret);
+  if (!accessKeyId || !secretAccessKey) {
     logBytePlusValidationFailure('configuration', 'missing_management_credentials', {
       code: 'configuration',
     });

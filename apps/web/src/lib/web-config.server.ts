@@ -1,5 +1,7 @@
 import 'server-only';
 import { getEnvVariable, requireEnv } from '@kilocode/web-shared/lib/dotenvx';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import type { WebSecretName } from '@kilocode/web-shared/lib/server-secret-names';
 
 export const SESSION_SYNC_WORKER_URL =
   getEnvVariable('SESSION_SYNC_WORKER_URL') ||
@@ -15,31 +17,35 @@ export const SESSION_SYNC_WORKER_URL =
  */
 export const NEXTAUTH_SECRET = requireEnv('NEXTAUTH_SECRET', getEnvVariable('NEXTAUTH_SECRET'));
 
-export const TURNSTILE_SECRET_KEY = requireEnv(
-  'TURNSTILE_SECRET_KEY',
-  getEnvVariable('TURNSTILE_SECRET_KEY')
-);
+/**
+ * Each getter reads its secret for one request and keeps the boot-time message when it is unset.
+ * Under `SECRETS_SOURCE=sts` an STS failure, a missing name included, rejects.
+ */
+async function readRequiredSecret(name: WebSecretName): Promise<string> {
+  return requireEnv(name, await readServerSecret(name));
+}
 
-export const CALLBACK_TOKEN_SECRET = requireEnv(
-  'CALLBACK_TOKEN_SECRET',
-  getEnvVariable('CALLBACK_TOKEN_SECRET')
-);
+export function readTurnstileSecretKey(): Promise<string> {
+  return readRequiredSecret('TURNSTILE_SECRET_KEY');
+}
+
+export function readCallbackTokenSecret(): Promise<string> {
+  return readRequiredSecret('CALLBACK_TOKEN_SECRET');
+}
 
 /**
  * User-deletion HMAC key. Required because the sign-in/sign-up identity
  * fence HMACs the email on every account creation and provider link, so a
- * missing value would fail authentication rather than only deletion. Fail at
- * boot instead.
+ * missing value fails authentication rather than only deletion.
  */
-export const USER_DELETION_AUDIT_HMAC_KEY = requireEnv(
-  'USER_DELETION_AUDIT_HMAC_KEY',
-  getEnvVariable('USER_DELETION_AUDIT_HMAC_KEY')
-);
+export function readUserDeletionAuditHmacKey(): Promise<string> {
+  return readRequiredSecret('USER_DELETION_AUDIT_HMAC_KEY');
+}
+
 /**
  * AES-256 key for user-deletion checkpoints and provider credentials.
  * Must be a base64-encoded 32-byte key.
  */
-export const USER_DELETION_ENCRYPTION_KEY = requireEnv(
-  'USER_DELETION_ENCRYPTION_KEY',
-  getEnvVariable('USER_DELETION_ENCRYPTION_KEY')
-);
+export function readUserDeletionEncryptionKey(): Promise<string> {
+  return readRequiredSecret('USER_DELETION_ENCRYPTION_KEY');
+}

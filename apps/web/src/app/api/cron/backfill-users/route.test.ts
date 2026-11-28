@@ -1,7 +1,7 @@
 import { runScheduledBackfills, type ScheduledBackfillOutcome } from '@/lib/backfills/scheduled';
 import { GET, maxDuration } from './route';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({ CRON_SECRET: 'cron-secret' }));
+process.env.CRON_SECRET = 'cron-secret';
 jest.mock('@/lib/backfills/scheduled', () => ({ runScheduledBackfills: jest.fn() }));
 
 function request(authorization?: string) {
@@ -41,15 +41,12 @@ test.each([undefined, 'Bearer wrong', 'cron-secret', 'Bearer cron-secret-extra']
 );
 
 test('fails closed when the cron secret is not configured', async () => {
-  const config = jest.requireMock<{ CRON_SECRET: string }>(
-    '@kilocode/web-shared/lib/config.server'
-  );
-  config.CRON_SECRET = '';
+  process.env.CRON_SECRET = '';
   try {
     expect((await GET(request('Bearer '))).status).toBe(401);
     expect(runScheduledBackfills).not.toHaveBeenCalled();
   } finally {
-    config.CRON_SECRET = 'cron-secret';
+    process.env.CRON_SECRET = 'cron-secret';
   }
 });
 

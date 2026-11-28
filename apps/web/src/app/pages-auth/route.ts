@@ -41,7 +41,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   if (
     !audience ||
     !state ||
-    !isPagesAuthAudience(audience) ||
+    !(await isPagesAuthAudience(audience)) ||
     !PAGES_AUTH_STATE_PATTERN.test(state)
   ) {
     return invalidLink();
@@ -53,7 +53,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   );
 
   const code = createPagesAuthCode({ userId: user.id, audience, state });
-  const callbackUrl = pagesAuthCallbackUrl(audience, { code, state });
+  const callbackUrl = await pagesAuthCallbackUrl(audience, { code, state });
   if (!callbackUrl) return invalidLink();
   const response = NextResponse.redirect(callbackUrl, 303);
   response.headers.set('Cache-Control', 'no-store');

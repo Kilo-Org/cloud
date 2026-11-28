@@ -5,8 +5,8 @@
 
 const mockFetchWithinBudget = jest.fn();
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'test-internal-secret',
+jest.mock('@kilocode/web-shared/lib/internal-api-secret', () => ({
+  readInternalApiSecret: async () => 'test-internal-secret',
 }));
 jest.mock('@kilocode/web-shared/lib/dotenvx', () => ({
   getEnvVariable: () => 'https://cloud-agent.test',

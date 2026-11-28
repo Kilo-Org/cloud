@@ -1,4 +1,4 @@
-import { MISTRAL_API_KEY } from '@kilocode/web-shared/lib/config.server';
+import { readOptionalServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import z from 'zod';
@@ -36,7 +36,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/supported-fim-models';
 import {
   emitApiMetricsForResponse,
-  emitGatewayApiMetrics,
+  emitApiMetrics,
 } from '@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server';
 import {
   bareIpLiteral,
@@ -211,7 +211,9 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
   // (https://openrouter.ai/docs/guides/privacy/provider-logging). A new supported model must
   // carry the same classification.
 
-  const apiKey = userByokEntry?.decryptedAPIKey ?? (MISTRAL_API_KEY || null);
+  // Read only without a BYOK key. Unset means no Kilo key: the request then needs BYOK (below).
+  const apiKey =
+    userByokEntry?.decryptedAPIKey ?? ((await readOptionalServerSecret('MISTRAL_API_KEY')) || null);
   const upstreamUrl = resolveFimUpstreamUrl(userByokEntry?.providerId === 'codestral');
 
   if (!apiKey) {
@@ -282,13 +284,13 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
 
   if (upstream.type === 'error') {
     fimRequestSpan.end();
-    emitGatewayApiMetrics({ ...metricsParams, completeRequestMs: ttfbMs });
+    emitApiMetrics({ ...metricsParams, completeRequestMs: ttfbMs });
     return upstream.response;
   }
   const proxyRes = upstream.response;
 
   if (!proxyRes.body) {
-    emitGatewayApiMetrics({ ...metricsParams, completeRequestMs: ttfbMs });
+    emitApiMetrics({ ...metricsParams, completeRequestMs: ttfbMs });
     return NextResponse.json(
       {
         error: 'No body returned from upstream',

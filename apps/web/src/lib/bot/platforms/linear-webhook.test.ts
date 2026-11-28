@@ -1,11 +1,11 @@
 import crypto from 'node:crypto';
-import { beforeEach, describe, expect, test } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import type { Chat } from 'chat';
 import type { LinearAdapter } from '@chat-adapter/linear';
-
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  LINEAR_WEBHOOK_SECRET: 'test-webhook-secret',
-}));
+import {
+  installServerSecretRead,
+  type ServerSecretRead,
+} from '@kilocode/web-shared/lib/server-secret';
 
 jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
@@ -26,6 +26,23 @@ import { createLinearWebhookHandler } from './linear-webhook';
 import { MAX_WEBHOOK_BODY_BYTES } from '@/lib/webhook-body';
 
 const WEBHOOK_SECRET = 'test-webhook-secret';
+
+function installWebhookSecretRead() {
+  const read = jest.fn<Promise<string>, Parameters<ServerSecretRead>>(async name => {
+    if (name !== 'LINEAR_WEBHOOK_SECRET') throw new Error(`unexpected secret read: ${name}`);
+    return WEBHOOK_SECRET;
+  });
+  installServerSecretRead(read);
+  return read;
+}
+
+beforeEach(() => {
+  installWebhookSecretRead();
+});
+
+afterEach(() => {
+  globalThis.__kilocodeServerSecretRead = undefined;
+});
 
 function signLinearBody(body: string): string {
   return crypto.createHmac('sha256', WEBHOOK_SECRET).update(body).digest('hex');
@@ -286,5 +303,31 @@ describe('createLinearWebhookHandler OAuthApp revoked handling', () => {
     expect(linearAdapter.deleteInstallation).toHaveBeenCalledWith('org-456');
     expect(deleteInstallationByOrganizationId).not.toHaveBeenCalled();
     expect(unlinkTeamKiloUsers).not.toHaveBeenCalled();
+  });
+
+  test('reads the webhook secret per request, not when the handler is created', async () => {
+    const read = installWebhookSecretRead();
+    const freshHandler = createLinearWebhookHandler(chat, linearAdapter);
+    expect(read).not.toHaveBeenCalled();
+
+    const response = await freshHandler(makeRevokedRequest('org-123'));
+
+    expect(response.status).toBe(200);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledWith('LINEAR_WEBHOOK_SECRET', false);
+  });
+
+  test('fails closed without revoking when the webhook secret read fails', async () => {
+    installServerSecretRead(async () => {
+      throw new Error('STS unavailable');
+    });
+
+    await expect(handler(makeRevokedRequest('org-123'))).rejects.toThrow('STS unavailable');
+
+    expect(linearAdapter.deleteInstallation).not.toHaveBeenCalled();
+    expect(linearAdapter.handleWebhook).not.toHaveBeenCalled();
+    expect(deleteInstallationByOrganizationId).not.toHaveBeenCalled();
+    expect(unlinkTeamKiloUsers).not.toHaveBeenCalled();
+    expect(chat.initialize).not.toHaveBeenCalled();
   });
 });

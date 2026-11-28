@@ -23,7 +23,6 @@ import {
   getConflictingLinearInstallation,
   upsertLinearInstallation,
 } from '@/lib/integrations/linear-service';
-import { bot } from '@/lib/bot';
 import { handleLinearOAuthCallback } from './linear-callback';
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
@@ -32,12 +31,13 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromAuth: jest.fn(),
 }));
+const mockBot = {
+  initialize: jest.fn(async () => undefined),
+  getAdapter: jest.fn(),
+  getState: jest.fn(() => ({ kind: 'state' })),
+};
 jest.mock('@/lib/bot', () => ({
-  bot: {
-    initialize: jest.fn(async () => undefined),
-    getAdapter: jest.fn(),
-    getState: jest.fn(() => ({ kind: 'state' })),
-  },
+  getBot: async () => mockBot,
 }));
 jest.mock('@/lib/bot-identity', () => ({
   linkKiloUser: jest.fn(async () => undefined),
@@ -70,7 +70,7 @@ const mockedExchangeLinearOAuthCode = jest.mocked(exchangeLinearOAuthCode);
 const mockedFetchLinearOAuthIdentity = jest.mocked(fetchLinearOAuthIdentity);
 const mockedGetConflictingLinearInstallation = jest.mocked(getConflictingLinearInstallation);
 const mockedUpsertLinearInstallation = jest.mocked(upsertLinearInstallation);
-const mockedBotGetAdapter = jest.mocked(bot.getAdapter);
+const mockedBotGetAdapter = mockBot.getAdapter;
 
 const WORKSPACE_ID = 'f1c9d0d8-2c3f-4b7e-9f61-0f5f0c2f7a10';
 const ROLE_KEYS = ['owner', 'admin', 'billing_manager', 'member', 'non_member'] as const;

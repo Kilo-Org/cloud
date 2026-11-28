@@ -10,11 +10,8 @@ import {
   DEV_ORG_NAME,
   hosted_domain_specials,
 } from '@kilocode/web-shared/lib/auth/constants';
-import { WORKOS_API_KEY } from '@kilocode/web-shared/lib/config.server';
-import { WorkOS } from '@workos-inc/node';
+import { getWorkOS } from '@/lib/workos-client';
 import { captureException } from '@sentry/nextjs';
-
-const workos = new WorkOS(WORKOS_API_KEY);
 
 export async function POST(_request: NextRequest): Promise<NextResponse> {
   if (process.env.NODE_ENV !== 'development') {
@@ -28,6 +25,8 @@ export async function POST(_request: NextRequest): Promise<NextResponse> {
     adminOnly: false,
   });
   if (authFailedResponse) return authFailedResponse;
+
+  const workos = await getWorkOS();
 
   console.log('[DEV CREATE KILOCODE ORG] Starting force recreation process', {
     userId: user.id,

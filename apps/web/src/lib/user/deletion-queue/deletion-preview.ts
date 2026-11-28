@@ -178,7 +178,7 @@ async function findActiveRequestByPylonTicket(ticket: string) {
 }
 
 async function findActiveRequestByEmailHmac(email: string) {
-  const hmac = hmacDeletionEmail(email);
+  const hmac = await hmacDeletionEmail(email);
   const [row] = await db
     .select({ id: user_deletion_requests.id })
     .from(user_deletion_requests)

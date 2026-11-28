@@ -39,8 +39,8 @@ jest.mock('@kilocode/web-shared/lib/dotenvx', () => ({
   getEnvVariable: jest.fn(() => 'http://cloud-agent-next'),
 }));
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'test-secret',
+jest.mock('@kilocode/web-shared/lib/internal-api-secret', () => ({
+  readInternalApiSecret: async () => 'test-secret',
 }));
 
 jest.mock('@trpc/client', () => ({

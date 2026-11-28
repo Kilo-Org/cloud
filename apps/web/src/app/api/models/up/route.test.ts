@@ -11,11 +11,10 @@ jest.mock('@kilocode/web-shared/lib/dotenvx', () => ({
 
 let mockHealthSecret = 'test-models-monitor-secret';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/config.server'),
-  get MODELS_HEALTH_SECRET() {
-    return mockHealthSecret;
-  },
+jest.mock('@kilocode/web-shared/lib/server-secret', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/server-secret'),
+  readServerSecret: async (name: string) =>
+    name === 'MODELS_HEALTH_SECRET' ? mockHealthSecret : `test-${name}`,
 }));
 
 let mockMonitoredModelsError: Error | null = null;

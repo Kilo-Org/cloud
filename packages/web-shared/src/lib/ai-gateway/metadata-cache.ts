@@ -9,7 +9,8 @@ const DEFAULT_FETCH_TIMEOUT_MS = 30_000;
 export type MetadataSource<T> = {
   url: string;
   parse: (raw: unknown) => T;
-  headers?: () => Record<string, string>;
+  /** Sent with the live fetch only; a source whose headers carry a secret reads it here. */
+  headers?: () => Record<string, string> | Promise<Record<string, string>>;
   timeoutMs?: number;
   /**
    * When set, a 404 means the resource does not exist rather than that the fetch failed: this value
@@ -25,10 +26,11 @@ export async function fetchMetadata<T>(
   source: MetadataSource<T>,
   options: { signal?: AbortSignal } = {}
 ): Promise<{ raw: unknown; data: T }> {
+  const headers = await source.headers?.();
   const timeout = AbortSignal.timeout(source.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS);
   const response = await fetch(source.url, {
     method: 'GET',
-    headers: { accept: 'application/json', ...source.headers?.() },
+    headers: { accept: 'application/json', ...headers },
     cache: 'no-store',
     signal: options.signal ? AbortSignal.any([timeout, options.signal]) : timeout,
   });

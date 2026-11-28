@@ -13,11 +13,8 @@ import {
   withInstallationServerLock,
   withWorkspaceInstallationLock,
 } from '@/lib/integrations/oauth/workspace-installation-lock';
-import {
-  DISCORD_CLIENT_ID,
-  DISCORD_CLIENT_SECRET,
-  DISCORD_BOT_TOKEN,
-} from '@kilocode/web-shared/lib/config.server';
+import { DISCORD_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
+import { readOptionalServerSecret, readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { getDefaultAllowedModel } from '@/lib/slack-bot/model-allow-list';
 import { DEFAULT_BOT_MODEL } from '@/lib/bot/constants';
 import { resolveOrganizationBotModel } from '@/lib/bot/organization-model';
@@ -172,7 +169,8 @@ export function getDiscordOAuthUrl(state: string): string {
  * Exchange OAuth code for access token
  */
 export async function exchangeDiscordCode(code: string): Promise<DiscordOAuth2Response> {
-  if (!DISCORD_CLIENT_ID || !DISCORD_CLIENT_SECRET) {
+  const clientSecret = await readServerSecret('DISCORD_CLIENT_SECRET');
+  if (!DISCORD_CLIENT_ID || !clientSecret) {
     throw new Error('Discord OAuth credentials are not configured');
   }
 
@@ -183,7 +181,7 @@ export async function exchangeDiscordCode(code: string): Promise<DiscordOAuth2Re
     },
     body: new URLSearchParams({
       client_id: DISCORD_CLIENT_ID,
-      client_secret: DISCORD_CLIENT_SECRET,
+      client_secret: clientSecret,
       grant_type: 'authorization_code',
       code,
       redirect_uri: DISCORD_REDIRECT_URI,
@@ -513,7 +511,8 @@ export async function removeBotFromGuild(
   guildId: string | null,
   timeoutMs = DISCORD_BOT_REMOVAL_TIMEOUT_MS
 ): Promise<DiscordBotRemoval> {
-  if (!DISCORD_BOT_TOKEN) {
+  const botToken = await readOptionalServerSecret('DISCORD_BOT_TOKEN');
+  if (!botToken) {
     return { status: 'unavailable', reason: 'not_configured' };
   }
 
@@ -532,7 +531,7 @@ export async function removeBotFromGuild(
     const response = await fetch(buildDiscordApiUrl(['users', '@me', 'guilds', validatedGuildId]), {
       method: 'DELETE',
       headers: {
-        Authorization: `Bot ${DISCORD_BOT_TOKEN}`,
+        Authorization: `Bot ${botToken}`,
       },
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -604,7 +603,8 @@ export async function probeBotInGuild(
   guildId: string,
   timeoutMs = DISCORD_GUILD_PROBE_TIMEOUT_MS
 ): Promise<DiscordBotPresence> {
-  if (!DISCORD_BOT_TOKEN) {
+  const botToken = await readOptionalServerSecret('DISCORD_BOT_TOKEN');
+  if (!botToken) {
     return { status: 'unreachable', reason: 'not_configured' };
   }
 
@@ -622,7 +622,7 @@ export async function probeBotInGuild(
   try {
     const response = await fetch(buildDiscordApiUrl(['guilds', validatedGuildId]), {
       headers: {
-        Authorization: `Bot ${DISCORD_BOT_TOKEN}`,
+        Authorization: `Bot ${botToken}`,
       },
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -1009,7 +1009,8 @@ export async function testConnection(owner: Owner): Promise<{ success: boolean; 
     return { success: false, error: 'No Discord installation found' };
   }
 
-  if (!DISCORD_BOT_TOKEN) {
+  const botToken = await readOptionalServerSecret('DISCORD_BOT_TOKEN');
+  if (!botToken) {
     return { success: false, error: 'DISCORD_BOT_TOKEN is not configured' };
   }
 
@@ -1029,7 +1030,7 @@ export async function testConnection(owner: Owner): Promise<{ success: boolean; 
     // Verify the bot can access this guild
     const response = await fetch(buildDiscordApiUrl(['guilds', validatedGuildId]), {
       headers: {
-        Authorization: `Bot ${DISCORD_BOT_TOKEN}`,
+        Authorization: `Bot ${botToken}`,
       },
     });
 
@@ -1124,7 +1125,8 @@ export async function postDiscordMessage(
   content: string,
   options?: { messageReference?: { message_id: string } }
 ): Promise<{ ok: boolean; messageId?: string; error?: string }> {
-  if (!DISCORD_BOT_TOKEN) {
+  const botToken = await readOptionalServerSecret('DISCORD_BOT_TOKEN');
+  if (!botToken) {
     return { ok: false, error: 'DISCORD_BOT_TOKEN is not configured' };
   }
 
@@ -1156,7 +1158,7 @@ export async function postDiscordMessage(
     const response = await fetch(buildDiscordApiUrl(['channels', validatedChannelId, 'messages']), {
       method: 'POST',
       headers: {
-        Authorization: `Bot ${DISCORD_BOT_TOKEN}`,
+        Authorization: `Bot ${botToken}`,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(body),
@@ -1184,7 +1186,8 @@ export async function addDiscordReaction(
   messageId: string,
   emoji: string
 ): Promise<{ ok: boolean; error?: string }> {
-  if (!DISCORD_BOT_TOKEN) {
+  const botToken = await readOptionalServerSecret('DISCORD_BOT_TOKEN');
+  if (!botToken) {
     return { ok: false, error: 'DISCORD_BOT_TOKEN is not configured' };
   }
 
@@ -1210,7 +1213,7 @@ export async function addDiscordReaction(
       ]),
       {
         method: 'PUT',
-        headers: { Authorization: `Bot ${DISCORD_BOT_TOKEN}` },
+        headers: { Authorization: `Bot ${botToken}` },
       }
     );
 
@@ -1235,7 +1238,8 @@ export async function removeDiscordReaction(
   messageId: string,
   emoji: string
 ): Promise<{ ok: boolean; error?: string }> {
-  if (!DISCORD_BOT_TOKEN) {
+  const botToken = await readOptionalServerSecret('DISCORD_BOT_TOKEN');
+  if (!botToken) {
     return { ok: false, error: 'DISCORD_BOT_TOKEN is not configured' };
   }
 
@@ -1261,7 +1265,7 @@ export async function removeDiscordReaction(
       ]),
       {
         method: 'DELETE',
-        headers: { Authorization: `Bot ${DISCORD_BOT_TOKEN}` },
+        headers: { Authorization: `Bot ${botToken}` },
       }
     );
 

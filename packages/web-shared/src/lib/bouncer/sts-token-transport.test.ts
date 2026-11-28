@@ -25,7 +25,6 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
     return mockStsUrl;
   },
   BOUNCER_URL: 'https://bouncer.kiloapps.io',
-  INTERNAL_API_SECRET: 'env-only-secret',
 }));
 
 jest.mock('@vercel/functions', () => ({
@@ -61,6 +60,7 @@ const runtimeNames = [
   'VERCEL_OIDC_TOKEN',
 ] as const;
 const savedRuntime = Object.fromEntries(runtimeNames.map(name => [name, process.env[name]]));
+const savedInternalApiSecret = process.env.INTERNAL_API_SECRET;
 
 function setRuntime(values: Partial<Record<(typeof runtimeNames)[number], string>>): void {
   for (const name of runtimeNames) {
@@ -94,6 +94,7 @@ beforeEach(() => {
     VERCEL_TARGET_ENV: 'production',
     BOUNCER_CLIENT_AUTH: 'dual',
   });
+  process.env.INTERNAL_API_SECRET = 'env-only-secret';
   global.fetch = mockFetch as unknown as typeof fetch;
   mockFetch.mockImplementation(async (input, init) => {
     const url = urlOf(input);
@@ -122,6 +123,8 @@ afterEach(async () => {
   global.fetch = realFetch;
   globalThis.__kilocodeBouncerAuth = undefined;
   setRuntime(savedRuntime);
+  if (savedInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
+  else process.env.INTERNAL_API_SECRET = savedInternalApiSecret;
   jest.clearAllMocks();
 });
 

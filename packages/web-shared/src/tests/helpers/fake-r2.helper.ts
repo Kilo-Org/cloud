@@ -2,13 +2,20 @@ import { GetObjectCommand, NoSuchKey, PutObjectCommand } from '@aws-sdk/client-s
 
 type R2Credentials = { accessKeyId: string; secretAccessKey: string };
 
+/** What `createR2Client` accepts: the keys, or a provider the SDK calls when it signs a request. */
+type R2CredentialSource = R2Credentials | (() => Promise<R2Credentials>);
+
 /** In-memory stand-in for an R2 client that supports string-bodied puts and gets. */
 export function createFakeR2Client() {
   const objects = new Map<string, string>();
-  return {
+  const fake = {
     objects,
+    credentialSource: null as R2CredentialSource | null,
+    /** The credentials of the last request, resolved from a provider as the SDK does. */
     credentials: null as R2Credentials | null,
     async send(command: unknown) {
+      const source = fake.credentialSource;
+      fake.credentials = typeof source === 'function' ? await source() : source;
       if (command instanceof PutObjectCommand) {
         const { Bucket, Key, Body } = command.input;
         if (typeof Body !== 'string') {
@@ -27,6 +34,7 @@ export function createFakeR2Client() {
       throw new Error('Unsupported fake R2 command');
     },
   };
+  return fake;
 }
 
 export type FakeR2Client = ReturnType<typeof createFakeR2Client>;
@@ -40,8 +48,8 @@ export function createFakeR2ClientModule() {
   const fakeR2 = createFakeR2Client();
   return {
     fakeR2,
-    createR2Client(credentials: R2Credentials) {
-      fakeR2.credentials = credentials;
+    createR2Client(credentials: R2CredentialSource) {
+      fakeR2.credentialSource = credentials;
       return fakeR2;
     },
   };

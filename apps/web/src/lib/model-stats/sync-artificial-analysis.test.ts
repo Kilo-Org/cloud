@@ -3,19 +3,29 @@ import type { fetchWithBackoff as FetchWithBackoff } from '@kilocode/web-shared/
 
 const mockedFetch = jest.fn() as jest.MockedFunction<typeof FetchWithBackoff>;
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  ARTIFICIAL_ANALYSIS_API_KEY: 'test-artificial-analysis-key',
-}));
-
 jest.mock('@kilocode/web-shared/lib/fetchWithBackoff', () => ({
   fetchWithBackoff: mockedFetch,
 }));
 
-import { afterEach, describe, expect, it } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { modelStats } from '@kilocode/db/schema';
 import { eq, inArray } from 'drizzle-orm';
 import { insertTestModelStats } from '@/tests/helpers/model-stats.helper';
+
+// Every other name keeps its environment value, as the default `env` source does.
+beforeEach(() => {
+  installServerSecretRead(async name =>
+    name === 'ARTIFICIAL_ANALYSIS_API_KEY'
+      ? 'test-artificial-analysis-key'
+      : (process.env[name] ?? '')
+  );
+});
+
+afterEach(() => {
+  globalThis.__kilocodeServerSecretRead = undefined;
+});
 
 const openrouterIds = ['aa-sync/matched', 'aa-sync/missing'];
 

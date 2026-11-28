@@ -2,7 +2,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { modelStats } from '@kilocode/db/schema';
 import { eq, sql, isNotNull } from 'drizzle-orm';
 import { fetchWithBackoff } from '@kilocode/web-shared/lib/fetchWithBackoff';
-import { ARTIFICIAL_ANALYSIS_API_KEY } from '@kilocode/web-shared/lib/config.server';
+import { readOptionalServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import * as z from 'zod';
 
 /**
@@ -17,14 +17,15 @@ import * as z from 'zod';
  * 3. Update benchmarks for all matched models (not just preferred ones)
  */
 export async function syncArtificialAnalysisBenchmarks() {
-  if (!ARTIFICIAL_ANALYSIS_API_KEY) {
+  const apiKey = await readOptionalServerSecret('ARTIFICIAL_ANALYSIS_API_KEY');
+  if (!apiKey) {
     console.log('[artificial-analysis] Skipping sync - API key not configured');
     return;
   }
 
   console.log('[artificial-analysis] Fetching benchmarks...');
 
-  const aaModels = await fetchArtificialAnalysisModels();
+  const aaModels = await fetchArtificialAnalysisModels(apiKey);
   if (!aaModels || aaModels.length === 0) {
     console.warn('[artificial-analysis] No models returned from API');
     return;
@@ -117,16 +118,12 @@ const LANGUAGE_MODELS_URL = 'https://artificialanalysis.ai/api/v2/language/model
 const LANGUAGE_MODELS_FREE_URL = 'https://artificialanalysis.ai/api/v2/language/models/free';
 const MAX_MODEL_PAGES = 50;
 
-async function fetchArtificialAnalysisModels(): Promise<ArtificialAnalysisModel[]> {
-  if (!ARTIFICIAL_ANALYSIS_API_KEY) {
-    throw new Error('ARTIFICIAL_ANALYSIS_API_KEY is not configured');
-  }
-
-  const proModels = await fetchModelPages(LANGUAGE_MODELS_URL);
+async function fetchArtificialAnalysisModels(apiKey: string): Promise<ArtificialAnalysisModel[]> {
+  const proModels = await fetchModelPages(LANGUAGE_MODELS_URL, apiKey);
   if (proModels !== 'forbidden') return proModels;
 
   console.log('[artificial-analysis] Pro models endpoint returned 403, using free endpoint');
-  const freeModels = await fetchModelPages(LANGUAGE_MODELS_FREE_URL);
+  const freeModels = await fetchModelPages(LANGUAGE_MODELS_FREE_URL, apiKey);
   if (freeModels === 'forbidden') {
     throw new Error(
       'Artificial Analysis API error: 403 subscription does not cover language models'
@@ -135,7 +132,10 @@ async function fetchArtificialAnalysisModels(): Promise<ArtificialAnalysisModel[
   return freeModels;
 }
 
-async function fetchModelPages(url: string): Promise<ArtificialAnalysisModel[] | 'forbidden'> {
+async function fetchModelPages(
+  url: string,
+  apiKey: string
+): Promise<ArtificialAnalysisModel[] | 'forbidden'> {
   const models: ArtificialAnalysisModel[] = [];
 
   for (let page = 1; page <= MAX_MODEL_PAGES; page++) {
@@ -143,7 +143,7 @@ async function fetchModelPages(url: string): Promise<ArtificialAnalysisModel[] |
       `${url}?page=${page}`,
       {
         headers: {
-          'x-api-key': ARTIFICIAL_ANALYSIS_API_KEY,
+          'x-api-key': apiKey,
         },
       },
       {

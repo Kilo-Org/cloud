@@ -9,7 +9,8 @@ import { TRPCError } from '@trpc/server';
 import type { Owner } from '@/lib/integrations/core/types';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
 import { getPlatformOAuthCallbackUrl } from '@/lib/integrations/oauth/urls';
-import { LINEAR_CLIENT_ID, LINEAR_CLIENT_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { LINEAR_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { getDefaultAllowedModel } from '@/lib/slack-bot/model-allow-list';
 import { DEFAULT_BOT_MODEL } from '@/lib/bot/constants';
 import { resolveOrganizationBotModel } from '@/lib/bot/organization-model';
@@ -171,14 +172,15 @@ export type LinearOAuthTokenResponse = {
  *    by a different owner never has its installation replaced.
  */
 export async function exchangeLinearOAuthCode(code: string): Promise<LinearOAuthTokenResponse> {
-  if (!LINEAR_CLIENT_ID || !LINEAR_CLIENT_SECRET) {
+  const clientSecret = await readServerSecret('LINEAR_CLIENT_SECRET');
+  if (!LINEAR_CLIENT_ID || !clientSecret) {
     throw new Error('LINEAR_CLIENT_ID / LINEAR_CLIENT_SECRET are not configured');
   }
 
   const body = new URLSearchParams({
     code,
     client_id: LINEAR_CLIENT_ID,
-    client_secret: LINEAR_CLIENT_SECRET,
+    client_secret: clientSecret,
     redirect_uri: LINEAR_REDIRECT_URI,
     grant_type: 'authorization_code',
   });

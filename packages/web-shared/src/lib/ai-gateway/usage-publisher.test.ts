@@ -1,6 +1,5 @@
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   USAGE_INGEST_URL: 'https://usage.example.test/usage',
-  USAGE_INGEST_PUBLISH_SECRET: 'synthetic-publisher-secret',
 }));
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 
@@ -88,10 +87,24 @@ const payload: LlmUsageQueueMessage = {
   posthog_distinct_id: null,
 };
 
-const config = jest.requireMock<{
-  USAGE_INGEST_URL: string;
-  USAGE_INGEST_PUBLISH_SECRET: string;
-}>('@kilocode/web-shared/lib/config.server');
+const mockedConfig = jest.requireMock<{ USAGE_INGEST_URL: string }>(
+  '@kilocode/web-shared/lib/config.server'
+);
+// The URL is a config constant; the publish secret is read from the environment per request.
+const config = {
+  get USAGE_INGEST_URL(): string {
+    return mockedConfig.USAGE_INGEST_URL;
+  },
+  set USAGE_INGEST_URL(value: string) {
+    mockedConfig.USAGE_INGEST_URL = value;
+  },
+  get USAGE_INGEST_PUBLISH_SECRET(): string {
+    return process.env.USAGE_INGEST_PUBLISH_SECRET ?? '';
+  },
+  set USAGE_INGEST_PUBLISH_SECRET(value: string) {
+    process.env.USAGE_INGEST_PUBLISH_SECRET = value;
+  },
+};
 const mockFetch = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>();
 const nativeFetch = globalThis.fetch;
 const originalRegion = process.env.VERCEL_REGION;

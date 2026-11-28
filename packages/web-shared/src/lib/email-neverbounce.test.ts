@@ -7,13 +7,11 @@ jest.mock('@sentry/nextjs', () => ({
 
 const mockCaptureMessage = captureMessage as jest.MockedFunction<typeof captureMessage>;
 
-let mockApiKey: string | undefined = 'test-api-key';
-
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  get NEVERBOUNCE_API_KEY() {
-    return mockApiKey;
-  },
-}));
+// Read per call, so each test sets the environment value it needs.
+function setApiKey(value: string | undefined): void {
+  if (value === undefined) delete process.env.NEVERBOUNCE_API_KEY;
+  else process.env.NEVERBOUNCE_API_KEY = value;
+}
 
 const mockFetch = jest.fn();
 global.fetch = mockFetch;
@@ -33,12 +31,12 @@ function mockNeverBounceResponse(result: string, status = 'success') {
 
 beforeEach(() => {
   jest.clearAllMocks();
-  mockApiKey = 'test-api-key';
+  setApiKey('test-api-key');
 });
 
 describe('verifyEmail', () => {
   it('returns true when API key is not configured', async () => {
-    mockApiKey = undefined;
+    setApiKey(undefined);
     expect(await verifyEmail('test@example.com')).toBe(true);
     expect(mockFetch).not.toHaveBeenCalled();
   });

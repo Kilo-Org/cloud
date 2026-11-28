@@ -8,10 +8,13 @@ import { eq, and, isNull, sql } from 'drizzle-orm';
 import type { Owner } from '@/lib/integrations/core/types';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
 import { getPlatformOAuthCallbackUrl } from '@/lib/integrations/oauth/urls';
-import {
-  DOLTHUB_APP_CLIENT_ID,
-  DOLTHUB_APP_CLIENT_SECRET,
-} from '@kilocode/web-shared/lib/config.server';
+import { DOLTHUB_APP_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+
+async function doltHubBasicAuthorization(): Promise<string> {
+  const clientSecret = await readServerSecret('DOLTHUB_APP_CLIENT_SECRET');
+  return `Basic ${btoa(`${DOLTHUB_APP_CLIENT_ID}:${clientSecret}`)}`;
+}
 
 const DOLTHUB_TOKEN_URL = 'https://www.dolthub.com/api/oauth/access_token';
 const DOLTHUB_AUTHORIZE_URL = 'https://www.dolthub.com/oauth/authorize';
@@ -96,7 +99,7 @@ export async function exchangeDoltHubOAuthCode(code: string): Promise<DoltHubTok
     method: 'POST',
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
-      Authorization: `Basic ${btoa(`${DOLTHUB_APP_CLIENT_ID}:${DOLTHUB_APP_CLIENT_SECRET}`)}`,
+      Authorization: await doltHubBasicAuthorization(),
     },
     body: body.toString(),
   });
@@ -121,7 +124,7 @@ export async function refreshDoltHubAccessToken(
     method: 'POST',
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
-      Authorization: `Basic ${btoa(`${DOLTHUB_APP_CLIENT_ID}:${DOLTHUB_APP_CLIENT_SECRET}`)}`,
+      Authorization: await doltHubBasicAuthorization(),
     },
     body: body.toString(),
   });

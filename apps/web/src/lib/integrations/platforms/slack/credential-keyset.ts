@@ -3,7 +3,7 @@ import 'server-only';
 import { Buffer } from 'node:buffer';
 import { createPrivateKey, createPublicKey } from 'node:crypto';
 import { z } from 'zod';
-import { SLACK_CREDENTIAL_KEYSET_JSON } from '@kilocode/web-shared/lib/config.server';
+import { memoizeLatest, readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import type { ActiveEnvelopePublicKey, EnvelopePrivateKeySlots } from '@kilocode/encryption';
 
 /**
@@ -140,29 +140,25 @@ function buildKeyset(raw: string): SlackCredentialKeyset {
   };
 }
 
-let cached: SlackCredentialKeyset | undefined;
+const keysetFor = memoizeLatest((raw: string) => buildKeyset(raw));
 
 /**
- * Resolves the keyset, memoized per process. Throws `SlackCredentialKeysetError`
- * when the keyset is unconfigured or invalid.
+ * Reads the keyset for one request; it is parsed again only when the stored value changes.
+ * Throws `SlackCredentialKeysetError` when the keyset is unconfigured or invalid; a failed
+ * secret read rejects with its own error.
  */
-export function requireSlackCredentialKeyset(): SlackCredentialKeyset {
-  if (cached) return cached;
-  if (!SLACK_CREDENTIAL_KEYSET_JSON) throw new SlackCredentialKeysetError();
-  cached = buildKeyset(SLACK_CREDENTIAL_KEYSET_JSON);
-  return cached;
+export async function requireSlackCredentialKeyset(): Promise<SlackCredentialKeyset> {
+  const raw = await readServerSecret('SLACK_CREDENTIAL_KEYSET_JSON');
+  if (!raw) throw new SlackCredentialKeysetError();
+  return keysetFor(raw);
 }
 
-export function isSlackCredentialEncryptionConfigured(): boolean {
+export async function isSlackCredentialEncryptionConfigured(): Promise<boolean> {
   try {
-    requireSlackCredentialKeyset();
+    await requireSlackCredentialKeyset();
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    if (error instanceof SlackCredentialKeysetError) return false;
+    throw error;
   }
-}
-
-/** Test-only: clears the memoized keyset so env changes take effect. */
-export function resetSlackCredentialKeysetCacheForTests(): void {
-  cached = undefined;
 }

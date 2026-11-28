@@ -1,14 +1,6 @@
 import { NextRequest } from 'next/server';
 
 const mockFindFirst = jest.fn();
-let mockProbeSecret = 'test-probe-secret';
-
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/config.server'),
-  get UPTIME_PROBE_SECRET() {
-    return mockProbeSecret;
-  },
-}));
 
 jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
@@ -51,7 +43,7 @@ describe('GET /api/up', () => {
     clock += 61_000;
     jest.spyOn(Date, 'now').mockImplementation(() => clock);
     mockFindFirst.mockReset();
-    mockProbeSecret = 'test-probe-secret';
+    process.env.UPTIME_PROBE_SECRET = 'test-probe-secret';
     jest.mocked(captureException).mockReset();
   });
 
@@ -77,7 +69,7 @@ describe('GET /api/up', () => {
   });
 
   it('rejects every caller when the credential is not configured', async () => {
-    mockProbeSecret = '';
+    process.env.UPTIME_PROBE_SECRET = '';
     const response = await GET(makeRequest());
 
     expect(response.status).toBe(401);

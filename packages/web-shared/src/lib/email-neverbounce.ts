@@ -1,4 +1,4 @@
-import { NEVERBOUNCE_API_KEY } from '@kilocode/web-shared/lib/config.server';
+import { readOptionalServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { captureMessage } from '@sentry/nextjs';
 
 type NeverBounceResult = 'valid' | 'invalid' | 'disposable' | 'catchall' | 'unknown';
@@ -31,17 +31,20 @@ export async function verifyEmail(
   email: string,
   options: { suppressDiagnostics?: boolean } = {}
 ): Promise<boolean> {
-  if (!NEVERBOUNCE_API_KEY) {
-    return true;
-  }
-
   if (shouldBypassVerification(email)) {
     return true;
   }
 
   try {
+    // Unset means NeverBounce is not configured, which allows the send; a failed read is a failed
+    // check, which allows it too (below).
+    const apiKey = await readOptionalServerSecret('NEVERBOUNCE_API_KEY');
+    if (!apiKey) {
+      return true;
+    }
+
     const url = new URL('https://api.neverbounce.com/v4.2/single/check');
-    url.searchParams.set('key', NEVERBOUNCE_API_KEY);
+    url.searchParams.set('key', apiKey);
     url.searchParams.set('email', email);
 
     const response = await fetch(url, { signal: AbortSignal.timeout(5_000) });

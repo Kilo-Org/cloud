@@ -2,8 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { Client, Events, GatewayIntentBits } from 'discord.js';
-import { DISCORD_BOT_TOKEN } from '@kilocode/web-shared/lib/config.server';
-import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { db, sql } from '@kilocode/web-shared/lib/drizzle';
 import { discord_gateway_listener } from '@kilocode/db';
@@ -53,15 +52,17 @@ export async function GET(request: NextRequest) {
   // Verify cron secret to prevent unauthorized invocations
   const authHeader = request.headers.get('authorization');
 
-  if (!CRON_SECRET) {
+  const cronSecret = await readServerSecret('CRON_SECRET');
+  if (!cronSecret) {
     return new NextResponse('CRON_SECRET not configured', { status: 500 });
   }
 
-  if (authHeader !== `Bearer ${CRON_SECRET}`) {
+  if (authHeader !== `Bearer ${cronSecret}`) {
     return new NextResponse('Unauthorized', { status: 401 });
   }
 
-  if (!DISCORD_BOT_TOKEN) {
+  const botToken = await readServerSecret('DISCORD_BOT_TOKEN');
+  if (!botToken) {
     return NextResponse.json({ error: 'DISCORD_BOT_TOKEN is not configured' }, { status: 500 });
   }
 
@@ -79,9 +80,16 @@ export async function GET(request: NextRequest) {
     // Run the Gateway listener. Leader takeover + heartbeat start only after
     // the Discord connection is healthy (ClientReady), so a failed login never
     // causes the previous listener to shut down prematurely.
-    await runGatewayListener(webhookUrl, GATEWAY_DURATION_MS, abortController, listenerId, hp => {
-      heartbeatPromise = hp;
-    });
+    await runGatewayListener(
+      webhookUrl,
+      botToken,
+      GATEWAY_DURATION_MS,
+      abortController,
+      listenerId,
+      hp => {
+        heartbeatPromise = hp;
+      }
+    );
 
     return NextResponse.json({ status: 'completed', listenerId });
   } catch (error) {
@@ -181,6 +189,7 @@ async function runHeartbeat(listenerId: string, abortController: AbortController
  */
 async function runGatewayListener(
   webhookUrl: string,
+  botToken: string,
   durationMs: number,
   abortController: AbortController,
   listenerId: string,
@@ -226,7 +235,7 @@ async function runGatewayListener(
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'x-discord-gateway-token': DISCORD_BOT_TOKEN,
+            'x-discord-gateway-token': botToken,
           },
           body,
           signal,
@@ -326,6 +335,6 @@ async function runGatewayListener(
     void forward.finally(() => inFlight.delete(forward));
   });
 
-  client.login(DISCORD_BOT_TOKEN).catch(cleanup);
+  client.login(botToken).catch(cleanup);
   return promise;
 }

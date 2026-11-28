@@ -36,7 +36,7 @@ type MilvusDelete = { collection_name: string; filter: string };
 jest.mock('@/lib/code-indexing/milvus', () => {
   const deletes: MilvusDelete[] = [];
   return {
-    getMilvusClient: () => ({
+    getMilvusClient: async () => ({
       delete: async (params: MilvusDelete) => {
         deletes.push(params);
       },

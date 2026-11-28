@@ -14,7 +14,7 @@ import type {
 import { resolveOrganizationMemberModelDecision } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 import {
   emitApiMetricsForResponse,
-  emitGatewayApiMetrics,
+  emitApiMetrics,
 } from '@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server';
 import {
   decide,
@@ -34,12 +34,11 @@ jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
   captureMessage: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  MISTRAL_API_KEY: 'system-mistral-key',
-}));
+// Read per request when the caller has no BYOK key, so the environment value is the one sent.
+process.env.MISTRAL_API_KEY = 'system-mistral-key';
 jest.mock('@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server', () => ({
   emitApiMetricsForResponse: jest.fn(),
-  emitGatewayApiMetrics: jest.fn(),
+  emitApiMetrics: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@kilocode/web-shared/lib/bouncer/client', () => ({
@@ -64,14 +63,15 @@ jest.mock(
     }),
   })
 );
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: {
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const redisClient = {
     get: jest.fn().mockResolvedValue(null),
     set: jest.fn().mockResolvedValue('OK'),
     del: jest.fn().mockResolvedValue(0),
     getdel: jest.fn().mockResolvedValue(null),
-  },
-}));
+  };
+  return { getRedisClient: async () => redisClient };
+});
 jest.mock('@kilocode/web-shared/lib/debugUtils', () => ({
   debugSaveProxyRequest: jest.fn(),
   debugSaveProxyResponseStream: jest.fn(),
@@ -274,7 +274,7 @@ describe('POST /api/fim/completions', () => {
     expect(response.status).toBe(500);
     expect(cloneSpy).not.toHaveBeenCalled();
     expect(emitApiMetricsForResponse).not.toHaveBeenCalled();
-    expect(emitGatewayApiMetrics).toHaveBeenCalledWith(
+    expect(emitApiMetrics).toHaveBeenCalledWith(
       expect.objectContaining({
         statusCode: 200,
         mode: 'code',
@@ -335,8 +335,8 @@ describe('POST /api/fim/completions', () => {
         });
         expect(mockedLogMicrodollarUsage).not.toHaveBeenCalled();
         expect(emitApiMetricsForResponse).not.toHaveBeenCalled();
-        expect(emitGatewayApiMetrics).toHaveBeenCalledTimes(1);
-        expect(emitGatewayApiMetrics).toHaveBeenCalledWith(
+        expect(emitApiMetrics).toHaveBeenCalledTimes(1);
+        expect(emitApiMetrics).toHaveBeenCalledWith(
           expect.objectContaining({ statusCode: status, completeRequestMs: expect.any(Number) })
         );
         expect(captureException).toHaveBeenCalledTimes(failure === 'client' ? 0 : 1);
@@ -373,7 +373,7 @@ describe('POST /api/fim/completions', () => {
         expect.objectContaining({ hasError: true, cost_mUsd: 0, inputTokens: 0, outputTokens: 0 }),
         expect.objectContaining({ api_kind: 'fim_completions', status_code: 200 })
       );
-      expect(emitGatewayApiMetrics).not.toHaveBeenCalled();
+      expect(emitApiMetrics).not.toHaveBeenCalled();
       expect(emitApiMetricsForResponse).toHaveBeenCalledTimes(1);
       await expect(jest.mocked(emitApiMetricsForResponse).mock.calls[0][1]).resolves.toMatchObject({
         hasError: true,

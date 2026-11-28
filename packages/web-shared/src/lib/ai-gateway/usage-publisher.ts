@@ -1,10 +1,8 @@
 import 'server-only';
 
 import { captureException } from '@sentry/nextjs';
-import {
-  USAGE_INGEST_URL,
-  USAGE_INGEST_PUBLISH_SECRET,
-} from '@kilocode/web-shared/lib/config.server';
+import { USAGE_INGEST_URL } from '@kilocode/web-shared/lib/config.server';
+import { readOptionalServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
   toUsageRecordWireBody,
   type EnkryptUsageWriteInput,
@@ -63,16 +61,14 @@ export const USAGE_ENQUEUE_STS_FIRST_SEND_RESERVE_MS = 1_000;
  * `USAGE_PUBLISHER_AUTH` or its STS destination is invalid. It is an operator error rather than a
  * transport failure.
  *
- * `not_sent` (only under `USAGE_PUBLISHER_AUTH=sts`) means STS denied the token or gave none within
- * the first-token window (see `USAGE_ENQUEUE_STS_FIRST_TOKEN_MS`), and no request was launched: the
- * event cannot be queued, so a direct write cannot duplicate it. Once any request was launched, a
- * later token failure ends `unavailable` with `sts_token_denied` or `sts_token_unavailable`, like
- * any other failure after a send.
+ * `not_sent` means the publisher could not read its legacy secret or obtain its first STS token,
+ * and no request was launched: a direct write cannot duplicate the event. Once a request was
+ * launched, a later token failure ends `unavailable` (like any other failure after a send).
  */
 export type UsageEnqueueOutcome =
   | { kind: 'accepted' }
   | { kind: 'unavailable'; reason: string }
-  | { kind: 'not_sent'; reason: StsTokenFailure };
+  | { kind: 'not_sent'; reason: StsTokenFailure | 'publisher_credential_unavailable' };
 
 type StsTokenFailure = 'sts_token_denied' | 'sts_token_unavailable';
 
@@ -236,10 +232,11 @@ export async function enqueueEnkryptUsage(
  * True when the Exa queue fallback would attempt a publication: under `legacy` the ingest URL
  * maps to the sibling `/exa-usage` path and the publish secret is set; under `sts` the STS
  * destination is valid. Callers use this to avoid reserving invocation time for a publication
- * that cannot happen.
+ * that cannot happen, so a failed secret read answers false: that publication would fail too.
  */
-export function isExaUsagePublicationConfigured(): boolean {
-  return publisherCredential(EXA_USAGE_INGEST_PATH) !== null;
+export async function isExaUsagePublicationConfigured(): Promise<boolean> {
+  const credential = await publisherCredential(EXA_USAGE_INGEST_PATH).catch(() => null);
+  return credential !== null && credential.kind !== 'not_sent';
 }
 
 /**
@@ -258,7 +255,8 @@ export async function enqueueExaUsage(record: ExaUsageRecord): Promise<UsageEnqu
 
 type PublisherCredential =
   | { kind: 'secret'; url: string; secret: string }
-  | { kind: 'sts'; url: string; environment: PublishEnvironment };
+  | { kind: 'sts'; url: string; environment: PublishEnvironment }
+  | { kind: 'not_sent'; reason: 'publisher_credential_unavailable' };
 
 type UsagePublishTokenReader = typeof usagePublishToken;
 
@@ -286,8 +284,10 @@ async function loadUsagePublishToken(budgetMs: number): Promise<UsagePublishToke
  * Where `path` is published and with which credential, decided before any token or request; null
  * when nothing may be sent. Under `sts` the URL is the fixed origin of the deployment's own
  * environment plus `path`, never the configured URL itself, and the secret is never sent.
+ * Under `legacy` the publish secret is read only when an ingest URL is configured; unset means not
+ * configured (null), as before. A failed read is a known pre-send failure, with no env fallback.
  */
-function publisherCredential(path: IngestPath): PublisherCredential | null {
+async function publisherCredential(path: IngestPath): Promise<PublisherCredential | null> {
   const auth = usagePublisherAuth(process.env.USAGE_PUBLISHER_AUTH);
   if (auth === null) return null;
   if (auth === 'sts') {
@@ -301,13 +301,18 @@ function publisherCredential(path: IngestPath): PublisherCredential | null {
   }
   const ingestUrl =
     path === USAGE_INGEST_PATH ? USAGE_INGEST_URL : usageIngestSiblingUrl(USAGE_INGEST_URL, path);
-  if (!ingestUrl || !USAGE_INGEST_PUBLISH_SECRET) return null;
+  if (!ingestUrl) return null;
+  let secret: string;
+  try {
+    secret = await readOptionalServerSecret('USAGE_INGEST_PUBLISH_SECRET');
+  } catch {
+    return { kind: 'not_sent', reason: 'publisher_credential_unavailable' };
+  }
+  if (!secret) return null;
   // A URL that is not an absolute http(s) endpoint is configuration, not transport: no
   // request is attempted, so the caller must fall back exactly like a missing publisher.
   const parsedUrl = parseInternalServiceUrl(ingestUrl);
-  return (
-    parsedUrl && { kind: 'secret', url: parsedUrl.toString(), secret: USAGE_INGEST_PUBLISH_SECRET }
-  );
+  return parsedUrl && { kind: 'secret', url: parsedUrl.toString(), secret };
 }
 
 async function publishToUsageIngest(
@@ -316,8 +321,9 @@ async function publishToUsageIngest(
   payload: LlmUsageQueueMessage | EnkryptUsageWriteInput | ExaUsageRecord,
   { retryTransientFailures }: { retryTransientFailures: boolean }
 ): Promise<UsageEnqueueOutcome> {
-  const credential = publisherCredential(path);
+  const credential = await publisherCredential(path);
   if (!credential) return reportUnavailable(identity, 'publisher_not_configured');
+  if (credential.kind === 'not_sent') return reportUnpublished(identity, credential);
 
   let body: string;
   try {

@@ -129,7 +129,7 @@ export const POST = withRestTiming('/api/pages-auth/exchange', async (request: R
   const { audience } = exchange;
 
   const secret = extractBearerToken(request.headers.get('authorization'));
-  if (!isPagesAuthClient(audience, secret)) return refuse(401, 'invalid_client');
+  if (!(await isPagesAuthClient(audience, secret))) return refuse(401, 'invalid_client');
 
   let userId: string;
   if (exchange.kind === 'code') {

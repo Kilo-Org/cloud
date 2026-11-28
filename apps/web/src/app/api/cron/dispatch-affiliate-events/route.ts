@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 
-import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readConfiguredCronSecret } from '@/lib/cron-auth';
 import { dispatchQueuedAffiliateEvents } from '@/lib/impact/affiliate-events';
 import { dispatchQueuedImpactAdvocateRegistrationAttempts } from '@/lib/impact/referral';
 import {
@@ -9,13 +9,10 @@ import {
 } from '@/lib/impact/referral-delivery';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 
-if (!CRON_SECRET) {
-  throw new Error('CRON_SECRET is not configured in environment variables');
-}
-
 export async function GET(request: Request) {
+  const cronSecret = await readConfiguredCronSecret();
   const authHeader = request.headers.get('authorization');
-  const expectedAuth = `Bearer ${CRON_SECRET}`;
+  const expectedAuth = `Bearer ${cronSecret}`;
   if (authHeader !== expectedAuth) {
     sentryLogger(
       'cron',

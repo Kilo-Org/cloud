@@ -2,7 +2,8 @@ import Mailgun from 'mailgun.js';
 import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
 import FormData from 'form-data';
 import * as z from 'zod';
-import { MAILGUN_API_KEY, MAILGUN_DOMAIN } from '@kilocode/web-shared/lib/config.server';
+import { MAILGUN_DOMAIN } from '@kilocode/web-shared/lib/config.server';
+import { readOptionalServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { writeEmailToLocalOutbox } from '@kilocode/web-shared/lib/email-local-outbox';
 import { captureMessage } from '@sentry/nextjs';
 
@@ -102,7 +103,9 @@ export async function sendViaMailgun(params: OutboundEmailParams): Promise<boole
     replyTo = sink;
   }
 
-  if (!MAILGUN_API_KEY || !MAILGUN_DOMAIN) {
+  // Unset means Mailgun is not configured: the send is skipped below, as before.
+  const mailgunApiKey = await readOptionalServerSecret('MAILGUN_API_KEY');
+  if (!mailgunApiKey || !MAILGUN_DOMAIN) {
     const message = 'MAILGUN_API_KEY/MAILGUN_DOMAIN not set — cannot send email via Mailgun';
     console.warn(message);
     captureMessage(message, { level: 'warning', tags: { source: 'email_service' } });
@@ -111,7 +114,7 @@ export async function sendViaMailgun(params: OutboundEmailParams): Promise<boole
 
   const client = mailgun.client({
     username: 'api',
-    key: MAILGUN_API_KEY,
+    key: mailgunApiKey,
     ...(params.marketingTag ? { timeout: 30_000 } : {}),
   });
   await client.messages.create(MAILGUN_DOMAIN, {

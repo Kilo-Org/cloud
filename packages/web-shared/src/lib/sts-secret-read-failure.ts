@@ -4,9 +4,9 @@ import { claimReportWindow } from '@kilocode/web-shared/lib/ai-gateway/report-wi
 type ClientReason = 'missing' | 'not_granted' | 'denied' | 'unavailable';
 
 /**
- * Why a selected STS read of the internal API secret failed, and the only values its failure
- * signal emits: the secrets client's own reasons, `config` for a selector or deployment mismatch,
- * `load` for a transport module that did not load, and `transport` for anything else.
+ * Why a selected STS secret read failed, and the only values its failure signal emits: the secrets
+ * client's own reasons, `config` for a selector or deployment mismatch, `load` for a transport
+ * module that did not load, and `transport` for anything else.
  */
 export type StsSecretReadFailureReason = ClientReason | 'config' | 'load' | 'transport';
 

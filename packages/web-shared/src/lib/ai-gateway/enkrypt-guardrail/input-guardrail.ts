@@ -22,10 +22,11 @@ import {
   type EnkryptCachedScanResult,
   type EnkryptGuardrailRequest,
   type EnkryptVerdictCacheEntry,
+  type EnkryptVerdictCacheStore,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/verdict-cache';
 import { countEnkryptCalls } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/call-counter';
-import { ENKRYPT_API_KEY } from '@kilocode/web-shared/lib/config.server';
-import { redisClient } from '@kilocode/web-shared/lib/redis';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import type { EnkryptRequestLog } from '@kilocode/web-shared/lib/r2/api-request-log';
 
 export type EnkryptInputGuardrail = {
@@ -96,6 +97,16 @@ export async function recordEnkryptUsageRecords(
 }
 
 /**
+ * The verdict cache's Redis store. Each command gets the client in the call, so a failed read of
+ * the Redis token takes the cache's own Redis error path: a lookup scans in full, a write reports
+ * `failed`, and the request never fails on it.
+ */
+const verdictCacheStore: EnkryptVerdictCacheStore = {
+  mget: async keys => (await getRedisClient()).mget(keys),
+  set: async (key, value, options) => (await getRedisClient()).set(key, value, options),
+};
+
+/**
  * Starts the organization's input guardrail scans. A null scan (no organization, or the guardrail
  * is off) makes no Enkrypt call. Blocking detectors and log-only detectors are scanned separately,
  * each over every tool definition, the system prompt, and the conversation; only the blocking calls
@@ -131,13 +142,14 @@ export function startEnkryptInputGuardrail(
   ): Promise<EnkryptCachedScanResult[]> =>
     resolved && deadline
       ? scanRequestWithVerdictCache(resolved, {
-          apiKey: ENKRYPT_API_KEY,
+          apiKey: await readServerSecret('ENKRYPT_API_KEY'),
           fetch: calls.fetch,
           timeoutMs: ENKRYPT_GUARDRAIL_TIMEOUT_MS,
           deadline,
           signal,
-          store: redisClient,
-          onCacheEntry: entry => writes.set(entry, rememberRequestVerdict(entry, redisClient)),
+          store: verdictCacheStore,
+          onCacheEntry: entry =>
+            writes.set(entry, rememberRequestVerdict(entry, verdictCacheStore)),
           requestLog: {
             guardrail: 'input',
             capture: entry => requestLogs.push(entry),

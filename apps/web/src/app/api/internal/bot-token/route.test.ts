@@ -14,12 +14,19 @@ const mockConfig: { secret: string | undefined; modern: boolean } = {
   modern: true,
 };
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  get BOT_TOKEN_MINT_SECRET() {
-    return mockConfig.secret;
-  },
   NEXTAUTH_SECRET: 'bot-token-signing-secret',
   isResourceTokenIssuanceEnabled: jest.fn(() => mockConfig.modern),
 }));
+jest.mock('@kilocode/web-shared/lib/server-secret', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/lib/server-secret');
+  return {
+    ...actual,
+    readServerSecret: (name: string) =>
+      name === 'BOT_TOKEN_MINT_SECRET'
+        ? Promise.resolve(mockConfig.secret ?? '')
+        : actual.readServerSecret(name),
+  };
+});
 
 type MockMembership = { kilo_user_id: string; organization_id: string; role: string };
 const mockUserRows: Array<{ id: string }> = [];

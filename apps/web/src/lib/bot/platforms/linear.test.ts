@@ -35,10 +35,13 @@ import type { Message, Thread } from 'chat';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { createLinearBotPlatform } from './linear';
 
-const linearPlatform = createLinearBotPlatform({
-  name: 'linear',
-  withInstallation: async <T>(_orgId: unknown, fn: () => Promise<T> | T) => fn(),
-} as unknown as LinearAdapter);
+const linearPlatform = createLinearBotPlatform(
+  async () =>
+    ({
+      name: 'linear',
+      withInstallation: async <T>(_orgId: unknown, fn: () => Promise<T> | T) => fn(),
+    }) as unknown as LinearAdapter
+);
 
 function createCommentRaw(
   overrides: Partial<LinearCommentRawMessage> = {}
@@ -295,10 +298,9 @@ describe('createLinearBotPlatform.promptLinkAccount', () => {
 describe('createLinearBotPlatform.withAuthContext', () => {
   it('runs the fn via the adapter withInstallation using platform_installation_id', async () => {
     const withInstallation = jest.fn(async <T>(_id: unknown, fn: () => Promise<T> | T) => fn());
-    const platform = createLinearBotPlatform({
-      name: 'linear',
-      withInstallation,
-    } as unknown as LinearAdapter);
+    const platform = createLinearBotPlatform(
+      async () => ({ name: 'linear', withInstallation }) as unknown as LinearAdapter
+    );
 
     const result = await platform.withAuthContext({
       platformIntegration: {
@@ -313,10 +315,13 @@ describe('createLinearBotPlatform.withAuthContext', () => {
   });
 
   it('throws when the integration is missing platform_installation_id', async () => {
-    const platform = createLinearBotPlatform({
-      name: 'linear',
-      withInstallation: async <T>(_id: unknown, fn: () => Promise<T> | T) => fn(),
-    } as unknown as LinearAdapter);
+    const platform = createLinearBotPlatform(
+      async () =>
+        ({
+          name: 'linear',
+          withInstallation: async <T>(_id: unknown, fn: () => Promise<T> | T) => fn(),
+        }) as unknown as LinearAdapter
+    );
 
     await expect(
       platform.withAuthContext({
@@ -410,7 +415,7 @@ describe('createLinearBotPlatform.getConversationContext', () => {
 
   it('includes issue metadata, description, and issue comment history', async () => {
     const harness = buildAdapter();
-    const platform = createLinearBotPlatform(harness.adapter);
+    const platform = createLinearBotPlatform(async () => harness.adapter);
 
     mockIssueWithComments(
       {
@@ -470,7 +475,7 @@ describe('createLinearBotPlatform.getConversationContext', () => {
 
   it('excludes the trigger comment from the rendered history', async () => {
     const harness = buildAdapter();
-    const platform = createLinearBotPlatform(harness.adapter);
+    const platform = createLinearBotPlatform(async () => harness.adapter);
 
     mockIssueWithComments(
       {
@@ -503,7 +508,7 @@ describe('createLinearBotPlatform.getConversationContext', () => {
 
   it('returns an empty string when there is no linear installation', async () => {
     const harness = buildAdapter({ installation: null });
-    const platform = createLinearBotPlatform(harness.adapter);
+    const platform = createLinearBotPlatform(async () => harness.adapter);
 
     const context = await platform.getConversationContext({
       thread: createThread(),
@@ -517,7 +522,7 @@ describe('createLinearBotPlatform.getConversationContext', () => {
 
   it('returns an empty string and logs when issue fetching fails', async () => {
     const harness = buildAdapter();
-    const platform = createLinearBotPlatform(harness.adapter);
+    const platform = createLinearBotPlatform(async () => harness.adapter);
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
 
     mockLinearIssueFn.mockRejectedValue(new Error('boom'));
@@ -535,7 +540,7 @@ describe('createLinearBotPlatform.getConversationContext', () => {
 
   it('throws when the integration is missing an organization id', async () => {
     const harness = buildAdapter();
-    const platform = createLinearBotPlatform(harness.adapter);
+    const platform = createLinearBotPlatform(async () => harness.adapter);
 
     await expect(
       platform.getConversationContext({
@@ -551,7 +556,7 @@ describe('createLinearBotPlatform.getConversationContext', () => {
 
   it('omits description, state, and comments when Linear returns nothing for them', async () => {
     const harness = buildAdapter();
-    const platform = createLinearBotPlatform(harness.adapter);
+    const platform = createLinearBotPlatform(async () => harness.adapter);
 
     mockIssueWithComments({
       identifier: 'KILO-9',
@@ -578,7 +583,7 @@ describe('createLinearBotPlatform.getConversationContext', () => {
 
   it('falls back to "unknown" when a comment has no author info', async () => {
     const harness = buildAdapter();
-    const platform = createLinearBotPlatform(harness.adapter);
+    const platform = createLinearBotPlatform(async () => harness.adapter);
 
     mockIssueWithComments(
       {

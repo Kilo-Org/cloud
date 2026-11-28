@@ -1,10 +1,6 @@
 import type { ForwardedGatewayEvent } from './forwarded-gateway-event';
 import { shouldProcessGatewayMessage } from './gateway-message';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  DISCORD_BOT_TOKEN: 'test-bot-token',
-}));
-
 const BOT_ID = '111111111111111111';
 const event: ForwardedGatewayEvent = {
   type: 'GATEWAY_MESSAGE_CREATE',

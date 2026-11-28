@@ -21,7 +21,8 @@ import {
   has_used1usd_andHoldOrPayment,
 } from './promoCustomerRequirement';
 import { team_topup_bonus_requirement } from './organizations/organizationRequirement';
-import { decryptPromoCode } from './promoCreditEncryption';
+import { decryptPromoCode, readPromoCreditEncryptionKey } from './promoCreditEncryption';
+import { memoizeLatest } from '@kilocode/web-shared/lib/server-secret';
 
 /**
  * Type for encrypted self-service promo configuration.
@@ -749,17 +750,16 @@ const encryptedSelfServicePromos: readonly EncryptedSelfServicePromoCreditCatego
 /**
  * Decrypts each stored promo code into its runtime `credit_category`.
  *
- * Decrypting the whole catalogue happens at module scope, so a ciphertext that
- * does not decrypt with the configured key (a rotated or missing
- * `CREDIT_CATEGORIES_ENCRYPTION_KEY_V2`) must not stop this module from
- * loading. Sign-in and cloud-agent session creation import it transitively, and
- * a throw at module scope takes those routes down with a 500 for every user.
- * Skip only the entries that fail and log them, so a key misconfiguration
- * degrades to "that promo is unavailable" instead of "nobody can sign in".
+ * A ciphertext that does not decrypt with the configured key (a rotated or
+ * missing `CREDIT_CATEGORIES_ENCRYPTION_KEY_V2`) must not fail the whole
+ * catalogue: sign-in and cloud-agent session creation read it, and a throw
+ * here takes those routes down with a 500 for every user. Skip only the entries
+ * that fail and log them, so a key misconfiguration degrades to "that promo is
+ * unavailable" instead of "nobody can sign in".
  */
 export function buildSelfServicePromos(
   entries: readonly EncryptedSelfServicePromoCreditCategoryConfig[],
-  decrypt: (encrypted: string) => string = decryptPromoCode
+  decrypt: (encrypted: string) => string
 ): SelfServicePromoCreditCategoryConfig[] {
   const promos: SelfServicePromoCreditCategoryConfig[] = [];
   for (const { encrypted_credit_category, ...rest } of entries) {
@@ -775,17 +775,38 @@ export function buildSelfServicePromos(
   return promos;
 }
 
-const selfServicePromos: readonly SelfServicePromoCreditCategoryConfig[] = buildSelfServicePromos(
-  encryptedSelfServicePromos
-);
+type PromoCreditCatalogue = {
+  categories: readonly PromoCreditCategoryConfig[];
+  byKey: ReadonlyMap<string, PromoCreditCategoryConfig>;
+};
 
-export const promoCreditCategories: readonly PromoCreditCategoryConfig[] = [
-  ...promoCategoriesOld,
-  ...adminUI_goodwill_promoCodes,
-  ...selfServicePromos,
-  ...nonSelfServicePromos,
-] as const;
+/** Decrypts the catalogue once per key value and reuses it until the key changes. */
+const promoCreditCatalogueFor = memoizeLatest((encryptionKey: string): PromoCreditCatalogue => {
+  const categories: readonly PromoCreditCategoryConfig[] = [
+    ...promoCategoriesOld,
+    ...adminUI_goodwill_promoCodes,
+    ...buildSelfServicePromos(encryptedSelfServicePromos, encrypted =>
+      decryptPromoCode(encrypted, encryptionKey)
+    ),
+    ...nonSelfServicePromos,
+  ];
+  return {
+    categories,
+    byKey: new Map(categories.map(category => [category.credit_category, category])),
+  };
+});
 
-export const promoCreditCategoriesByKey = new Map<string, PromoCreditCategoryConfig>(
-  promoCreditCategories.map(category => [category.credit_category, category])
-);
+/**
+ * Every promo credit category. The promo key is read per call, never at module load, so call this
+ * from the request that needs the catalogue.
+ */
+export async function getPromoCreditCategories(): Promise<readonly PromoCreditCategoryConfig[]> {
+  return promoCreditCatalogueFor(await readPromoCreditEncryptionKey()).categories;
+}
+
+/** `getPromoCreditCategories` by `credit_category`. */
+export async function getPromoCreditCategoriesByKey(): Promise<
+  ReadonlyMap<string, PromoCreditCategoryConfig>
+> {
+  return promoCreditCatalogueFor(await readPromoCreditEncryptionKey()).byKey;
+}

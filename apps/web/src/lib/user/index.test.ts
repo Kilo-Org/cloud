@@ -219,10 +219,11 @@ import type * as PostHogModule from '@kilocode/web-shared/lib/posthog';
 import type * as BouncerClient from '@kilocode/web-shared/lib/bouncer/client';
 import type * as EmailModule from '@kilocode/web-shared/lib/email';
 
+process.env.INTERNAL_API_SECRET = 'test-internal-secret';
+
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/config.server'),
   BOUNCER_URL: 'https://bouncer.example.com',
-  INTERNAL_API_SECRET: 'test-internal-secret',
 }));
 
 jest.mock('@kilocode/web-shared/lib/bouncer/client', () => ({

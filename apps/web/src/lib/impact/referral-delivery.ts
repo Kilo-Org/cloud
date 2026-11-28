@@ -98,11 +98,11 @@ function nextOutboxClaimExpiresAt(): string {
   return new Date(Date.now() + 15 * 60 * 1000).toISOString();
 }
 
-export function getRewardBearingReferralConfigurationState() {
-  const impactPerformanceConfigured = isImpactConfigured();
-  const impactAdvocateConfigured = isImpactAdvocateConfigured({
-    product: ImpactReferralProduct.KiloPass,
-  });
+export async function getRewardBearingReferralConfigurationState() {
+  const [impactPerformanceConfigured, impactAdvocateConfigured] = await Promise.all([
+    isImpactConfigured(),
+    isImpactAdvocateConfigured({ product: ImpactReferralProduct.KiloPass }),
+  ]);
 
   return {
     impactPerformanceConfigured,
@@ -111,13 +111,13 @@ export function getRewardBearingReferralConfigurationState() {
   };
 }
 
-export function logRewardBearingReferralConfigurationFailure(params: {
+export async function logRewardBearingReferralConfigurationFailure(params: {
   sourcePaymentId?: string;
   conversionId?: string;
   rewardId?: string;
   userId?: string;
-}): void {
-  const configurationState = getRewardBearingReferralConfigurationState();
+}): Promise<void> {
+  const configurationState = await getRewardBearingReferralConfigurationState();
   console.error('[impact-referrals] reward-bearing referral configuration is incomplete', {
     ...params,
     impactPerformanceConfigured: configurationState.impactPerformanceConfigured,
@@ -681,7 +681,7 @@ async function persistImpactConversionReportResult(params: {
   const attemptCount = existing.attempt_count + 1;
   if (params.result.ok) {
     if ('skipped' in params.result) {
-      logRewardBearingReferralConfigurationFailure({
+      await logRewardBearingReferralConfigurationFailure({
         conversionId: existing.conversion_id ?? undefined,
       });
       await database

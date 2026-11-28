@@ -3,10 +3,7 @@ import 'server-only';
 import { createHash, createHmac } from 'node:crypto';
 import * as z from 'zod';
 
-import {
-  BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID,
-  BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY,
-} from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 
 const BYTEPLUS_CONTROL_PLANE_URL = 'https://ark.ap-southeast-1.byteplusapi.com/';
 const BYTEPLUS_CONTROL_PLANE_HOST = 'ark.ap-southeast-1.byteplusapi.com';
@@ -19,6 +16,21 @@ const BYTEPLUS_CONTROL_PLANE_MAX_RESPONSE_BYTES = 64 * 1024;
 const BYTEPLUS_LIST_SEATS_PAGE_SIZE = 100;
 const BYTEPLUS_CONTENT_TYPE = 'application/json; charset=UTF-8';
 const BYTEPLUS_SIGNED_HEADERS = ['content-type', 'host', 'x-content-sha256', 'x-date'] as const;
+
+/**
+ * The BytePlus management key pair for this request, both halves through `read` (each `''` when
+ * unset under `env`). Callers pass `readServerSecret`, or `readOptionalServerSecret` where an unset
+ * pair only turns a feature off.
+ */
+export async function readBytePlusManagementCredentials(
+  read: typeof readServerSecret
+): Promise<{ accessKeyId: string; secretAccessKey: string }> {
+  const [accessKeyId, secretAccessKey] = await Promise.all([
+    read('BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID'),
+    read('BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY'),
+  ]);
+  return { accessKeyId, secretAccessKey };
+}
 
 export type BytePlusControlPlaneErrorCode =
   | 'configuration'
@@ -296,8 +308,8 @@ async function callBytePlusControlPlane(
   action: BytePlusApiAction,
   body: BytePlusRequestBody
 ): Promise<unknown> {
-  const accessKeyId = BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID;
-  const secretAccessKey = BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY;
+  const { accessKeyId, secretAccessKey } =
+    await readBytePlusManagementCredentials(readServerSecret);
   if (!accessKeyId || !secretAccessKey) {
     throw new BytePlusControlPlaneError('configuration');
   }

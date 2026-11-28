@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test } from '@jest/globals';
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
 import { NextRequest } from 'next/server';
 import { eq } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -10,7 +10,7 @@ import {
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { createOAuthState } from '@/lib/integrations/oauth-state';
-import { bot } from '@/lib/bot';
+import { TEST_SLACK_CREDENTIAL_KEYSET_JSON } from '@/lib/integrations/platforms/slack/credential-test-keyset';
 import {
   exchangeSlackOAuthCode,
   getConflictingSlackInstallation,
@@ -22,13 +22,12 @@ const mockConsumeProviderOAuthAttempt = jest.fn(async (_input: unknown) => true)
 const mockCancelProviderOAuthAttempt = jest.fn(async (_input: unknown) => true);
 
 jest.mock('@kilocode/web-shared/lib/user/server');
-jest.mock('@/lib/bot', () => ({
-  bot: {
-    initialize: jest.fn(async () => undefined),
-    getAdapter: jest.fn(),
-    getState: jest.fn(() => ({ kind: 'state' })),
-  },
-}));
+const mockBot = {
+  initialize: jest.fn(async () => undefined),
+  getAdapter: jest.fn(),
+  getState: jest.fn(() => ({ kind: 'state' })),
+};
+jest.mock('@/lib/bot', () => ({ getBot: async () => mockBot }));
 jest.mock('@/lib/integrations/slack-service', () => {
   const actual = jest.requireActual('@/lib/integrations/slack-service');
   return {
@@ -49,19 +48,19 @@ jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
   captureMessage: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/config.server', () => {
-  // Test-only envelope keyset; a jest factory cannot import the module above.
-  const slackTestKeyset = jest.requireActual(
-    '@/lib/integrations/platforms/slack/credential-test-keyset'
-  ) as { TEST_SLACK_CREDENTIAL_KEYSET_JSON: string };
-  return {
-    ...jest.requireActual('@kilocode/web-shared/lib/config.server'),
-    SLACK_CREDENTIAL_KEYSET_JSON: slackTestKeyset.TEST_SLACK_CREDENTIAL_KEYSET_JSON,
-  };
+// The credential store reads the keyset per request; with no installed read that is this
+// environment, so the test keyset set here is the one used.
+const originalKeyset = process.env.SLACK_CREDENTIAL_KEYSET_JSON;
+beforeAll(() => {
+  process.env.SLACK_CREDENTIAL_KEYSET_JSON = TEST_SLACK_CREDENTIAL_KEYSET_JSON;
+});
+afterAll(() => {
+  if (originalKeyset === undefined) delete process.env.SLACK_CREDENTIAL_KEYSET_JSON;
+  else process.env.SLACK_CREDENTIAL_KEYSET_JSON = originalKeyset;
 });
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
-const mockedBotGetAdapter = jest.mocked(bot.getAdapter);
+const mockedBotGetAdapter = mockBot.getAdapter;
 const mockedExchangeSlackOAuthCode = jest.mocked(exchangeSlackOAuthCode);
 const mockedGetConflictingSlackInstallation = jest.mocked(getConflictingSlackInstallation);
 const mockedUpsertSlackInstallation = jest.mocked(upsertSlackInstallation);

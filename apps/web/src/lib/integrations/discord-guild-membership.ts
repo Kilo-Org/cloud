@@ -1,4 +1,5 @@
-import { DISCORD_OAUTH_BOT_TOKEN, DISCORD_SERVER_ID } from '@kilocode/web-shared/lib/config.server';
+import { DISCORD_SERVER_ID } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { buildDiscordApiUrl, parseDiscordSnowflake } from '@/lib/discord-bot/discord-id';
 
 /**
@@ -10,7 +11,8 @@ import { buildDiscordApiUrl, parseDiscordSnowflake } from '@/lib/discord-bot/dis
  * throws on unexpected API errors.
  */
 export async function checkDiscordGuildMembership(discordUserId: string): Promise<boolean> {
-  if (!DISCORD_OAUTH_BOT_TOKEN || !DISCORD_SERVER_ID) {
+  const botToken = await readServerSecret('DISCORD_OAUTH_BOT_TOKEN');
+  if (!botToken || !DISCORD_SERVER_ID) {
     throw new Error('DISCORD_OAUTH_BOT_TOKEN or DISCORD_SERVER_ID not configured');
   }
 
@@ -19,7 +21,7 @@ export async function checkDiscordGuildMembership(discordUserId: string): Promis
 
   const response = await fetch(buildDiscordApiUrl(['guilds', guildId, 'members', userId]), {
     headers: {
-      Authorization: `Bot ${DISCORD_OAUTH_BOT_TOKEN}`,
+      Authorization: `Bot ${botToken}`,
     },
     signal: AbortSignal.timeout(5_000),
   });

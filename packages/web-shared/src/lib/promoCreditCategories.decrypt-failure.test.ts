@@ -8,47 +8,53 @@ import { describe, expect, jest, test } from '@jest/globals';
  * `selfServicePromos` empty and cannot tell the two apart.
  */
 const decryptCalls: string[] = [];
+const decryptKeys: string[] = [];
 let failingCiphertext: string | undefined;
 
-const mockDecryptPromoCode = jest.fn((encrypted: string): string => {
+const mockDecryptPromoCode = jest.fn((encrypted: string, key: string): string => {
   decryptCalls.push(encrypted);
+  decryptKeys.push(key);
   failingCiphertext ??= encrypted;
   if (encrypted === failingCiphertext) {
     throw new Error('Unsupported state or unable to authenticate data');
   }
   return `decrypted:${encrypted}`;
 });
+const mockReadPromoCreditEncryptionKey = jest.fn(async () => 'promo-key-fixture');
 
 jest.mock('@kilocode/web-shared/lib/promoCreditEncryption', () => ({
-  decryptPromoCode: (encrypted: string) => mockDecryptPromoCode(encrypted),
+  decryptPromoCode: (encrypted: string, key: string) => mockDecryptPromoCode(encrypted, key),
+  readPromoCreditEncryptionKey: () => mockReadPromoCreditEncryptionKey(),
 }));
+
+import { getPromoCreditCategories } from './promoCreditCategories';
 
 const FAILURE_LOG =
   'Failed to decrypt a self-service promo credit category; skipping it. Check CREDIT_CATEGORIES_ENCRYPTION_KEY_V2 / CREDIT_CATEGORIES_ENCRYPTION_KEY.';
 
 /**
- * Decrypting the whole self-service promo catalogue runs at module scope, so a
- * single undecryptable value used to throw while the module was being imported.
- * Because sign-in imports this module transitively, that made every native auth
- * route return 500. An undecryptable entry must instead be skipped and reported,
- * while the entries that did decrypt stay in the catalogue.
+ * Sign-in reads the self-service promo catalogue, so a single undecryptable
+ * value once made every native auth route return 500. An undecryptable entry
+ * must instead be skipped and reported, while the entries that did decrypt stay
+ * in the catalogue.
  */
 describe('promoCreditCategories decryption failures', () => {
-  test('keeps the entries that did decrypt and skips only the undecryptable one', () => {
+  test('reads the key and decrypts nothing when the module loads', () => {
+    expect(mockReadPromoCreditEncryptionKey).not.toHaveBeenCalled();
+    expect(decryptCalls).toHaveLength(0);
+  });
+
+  test('keeps the entries that did decrypt and skips only the undecryptable one', async () => {
     const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
     try {
-      decryptCalls.length = 0;
-      failingCiphertext = undefined;
-      let categories: readonly { credit_category: string }[] = [];
-      jest.isolateModules(() => {
-        // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
-        categories = require('./promoCreditCategories').promoCreditCategories;
-      });
+      const categories = await getPromoCreditCategories();
 
       // More than one entry exists, so the positive assertions below can only
       // pass if the non-failing entries were actually decrypted and kept.
       expect(decryptCalls.length).toBeGreaterThan(1);
       expect(failingCiphertext).toBeDefined();
+      // Every entry is decrypted with the key read for this call.
+      expect(new Set(decryptKeys)).toEqual(new Set(['promo-key-fixture']));
 
       // The single failure is reported exactly once, not once per entry.
       const failureLogs = errorSpy.mock.calls.filter(
@@ -71,6 +77,22 @@ describe('promoCreditCategories decryption failures', () => {
           expect(creditCategories).toContain(`decrypted:${ciphertext}`);
         }
       }
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  test('reuses the decrypted catalogue while the key is unchanged', async () => {
+    const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const first = await getPromoCreditCategories();
+      const decryptsAfterFirst = decryptCalls.length;
+      const readsAfterFirst = mockReadPromoCreditEncryptionKey.mock.calls.length;
+
+      expect(await getPromoCreditCategories()).toBe(first);
+      // The key is still read per call; only the decryption is reused.
+      expect(mockReadPromoCreditEncryptionKey).toHaveBeenCalledTimes(readsAfterFirst + 1);
+      expect(decryptCalls).toHaveLength(decryptsAfterFirst);
     } finally {
       errorSpy.mockRestore();
     }

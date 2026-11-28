@@ -4,8 +4,8 @@ import { captureMessage } from '@sentry/nextjs';
 import {
   GOOGLE_PLAY_INTEGRITY_PACKAGE_NAME,
   GOOGLE_PLAY_INTEGRITY_CERT_DIGESTS,
-  GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY,
 } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { z } from 'zod';
 import { countAdmissionCondition } from './native-admission-counters';
 
@@ -253,22 +253,22 @@ interface PlayIntegrityConfig {
   expectedCertDigests: string[];
 }
 
-function getPlayIntegrityConfig(): PlayIntegrityConfig | null {
+function getPlayIntegrityConfig(serviceAccountKey: string): PlayIntegrityConfig | null {
   const expectedCertDigests = parseCertDigestAllowlist();
-  if (isCredentialConfigMissing() || expectedCertDigests.length === 0) {
+  if (isCredentialConfigMissing(serviceAccountKey) || expectedCertDigests.length === 0) {
     return null;
   }
 
   return {
-    serviceAccountKey: GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY,
+    serviceAccountKey,
     expectedPackageName: GOOGLE_PLAY_INTEGRITY_PACKAGE_NAME,
     expectedCertDigests,
   };
 }
 
 /** True when a credential input the verifier cannot work without is absent. */
-function isCredentialConfigMissing(): boolean {
-  return !GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY || !GOOGLE_PLAY_INTEGRITY_PACKAGE_NAME;
+function isCredentialConfigMissing(serviceAccountKey: string): boolean {
+  return !serviceAccountKey || !GOOGLE_PLAY_INTEGRITY_PACKAGE_NAME;
 }
 
 /** The configured signing-certificate digests, or an empty list when unset. */
@@ -308,12 +308,14 @@ export async function verifyPlayIntegrity(
   integrityToken: string,
   challenge: string
 ): Promise<PlayIntegrityResult> {
-  const config = getPlayIntegrityConfig();
+  // Read outside the auth try below: a failed secret read is not an auth failure.
+  const serviceAccountKey = await readServerSecret('GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY');
+  const config = getPlayIntegrityConfig(serviceAccountKey);
 
   if (!config) {
     // Report the credential inputs first: they are what the verifier cannot
     // work without, so a coincident allowlist gap must not hide them.
-    if (isCredentialConfigMissing()) {
+    if (isCredentialConfigMissing(serviceAccountKey)) {
       captureMessage('google_play_integrity_missing_credentials');
       // Fail-closed: missing credentials in production means we cannot verify.
       throw new Error('Google Play Integrity credentials not configured');

@@ -11,7 +11,6 @@ jest.mock('@sentry/nextjs', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   USAGE_INGEST_URL: 'https://synthetic.invalid/usage',
-  USAGE_INGEST_PUBLISH_SECRET: 'synthetic-secret',
 }));
 
 import {
@@ -35,6 +34,7 @@ const { handleFetch } = jest.requireActual<{
     env: { USAGE_INGEST_PUBLISH_SECRET: string; USAGE_INGEST_QUEUE: { send: typeof send } }
   ) => Promise<Response>;
 }>('../../../../../services/usage-ingest/src/publish-usage');
+const originalPublishSecret = process.env.USAGE_INGEST_PUBLISH_SECRET;
 
 const usageId = '12345678-1234-4234-8234-123456789ab2';
 const context: MicrodollarUsageContext = {
@@ -75,6 +75,7 @@ const context: MicrodollarUsageContext = {
 };
 
 beforeEach(() => {
+  process.env.USAGE_INGEST_PUBLISH_SECRET = 'synthetic-secret';
   send.mockClear();
   jest.spyOn(console, 'info').mockImplementation(() => {});
   jest.spyOn(console, 'warn').mockImplementation(() => {});
@@ -86,6 +87,8 @@ beforeEach(() => {
   );
 });
 afterEach(() => {
+  if (originalPublishSecret === undefined) delete process.env.USAGE_INGEST_PUBLISH_SECRET;
+  else process.env.USAGE_INGEST_PUBLISH_SECRET = originalPublishSecret;
   jest.restoreAllMocks();
 });
 

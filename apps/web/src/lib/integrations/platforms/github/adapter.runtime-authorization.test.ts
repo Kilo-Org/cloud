@@ -6,13 +6,16 @@ jest.mock('@octokit/auth-app', () => ({ createAppAuth: jest.fn(() => mockAuth) }
 jest.mock('@octokit/rest', () => ({
   Octokit: jest.fn(() => ({ repos: { getCollaboratorPermissionLevel: mockPermission } })),
 }));
-jest.mock('./app-selector', () => ({ getGitHubAppCredentials: jest.fn() }));
+jest.mock('./app-selector', () => ({
+  getGitHubAppCredentials: jest.fn(),
+  readGitHubAppPrivateKey: jest.fn(),
+}));
 jest.mock('../../github/runtime-authorization', () => ({
   GitHubRuntimeAuthorizationError: class GitHubRuntimeAuthorizationError extends Error {},
   assertGitHubInstallationRuntimeAuthorized: (...args: unknown[]) => mockAuthorize(...args),
 }));
 
-import { getGitHubAppCredentials } from './app-selector';
+import { getGitHubAppCredentials, readGitHubAppPrivateKey } from './app-selector';
 import {
   generateGitHubInstallationToken,
   getCollaboratorPermissionLevel,
@@ -26,13 +29,24 @@ describe('GitHub installation authorization', () => {
     jest.clearAllMocks();
     jest.mocked(getGitHubAppCredentials).mockReturnValue({
       appId: '123',
-      privateKey: 'private-key',
-    } as never);
+      clientId: 'github-client-id',
+      appName: 'KiloConnect',
+    });
+    jest.mocked(readGitHubAppPrivateKey).mockResolvedValue('private-key');
     mockAuth.mockResolvedValue({
       token: 'installation-token',
       expiresAt: '2099-01-01T00:00:00.000Z',
     });
     mockPermission.mockResolvedValue({ data: { permission: 'write' } });
+  });
+
+  it('fails closed without minting when the private key read fails', async () => {
+    jest.mocked(readGitHubAppPrivateKey).mockRejectedValueOnce(new Error('STS unavailable'));
+
+    await expect(generateGitHubInstallationToken('installation-1')).rejects.toThrow(
+      'STS unavailable'
+    );
+    expect(mockAuth).not.toHaveBeenCalled();
   });
 
   it('authorizes each mint before creating an installation token', async () => {

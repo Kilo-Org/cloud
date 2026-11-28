@@ -1,4 +1,5 @@
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { kilocode_users, organizations, platform_integrations } from '@kilocode/db/schema';
 import { and, eq } from 'drizzle-orm';
 import type { Owner } from './core/types';
@@ -21,11 +22,17 @@ jest.mock('@/lib/slack-bot/model-allow-list', () => ({
 }));
 
 // The removal path returns `unavailable` before it fetches when no bot token is
-// configured, so the authenticated-test environment supplies one.
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/config.server'),
-  DISCORD_BOT_TOKEN: 'bot-token',
-}));
+// configured, so the authenticated-test environment supplies one. Every other name
+// keeps its environment value, as the default `env` source does.
+beforeEach(() => {
+  installServerSecretRead(async name =>
+    name === 'DISCORD_BOT_TOKEN' ? 'bot-token' : (process.env[name] ?? '')
+  );
+});
+
+afterEach(() => {
+  globalThis.__kilocodeServerSecretRead = undefined;
+});
 
 const mockCaptureException = jest.fn();
 jest.mock('@sentry/nextjs', () => ({

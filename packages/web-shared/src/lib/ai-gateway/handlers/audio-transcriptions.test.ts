@@ -8,7 +8,7 @@ import { isAutoTopUpInFlight } from '@kilocode/web-shared/lib/autoTopUpInFlight'
 import type { User } from '@kilocode/db/schema';
 import {
   emitApiMetricsForResponse,
-  emitGatewayApiMetrics,
+  emitApiMetrics,
 } from '@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server';
 import {
   deleteCustomLlmForTest,
@@ -56,7 +56,7 @@ jest.mock(
 );
 jest.mock('@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server', () => ({
   emitApiMetricsForResponse: jest.fn(),
-  emitGatewayApiMetrics: jest.fn(),
+  emitApiMetrics: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/gateway-account-rate-limit', () => ({
   gatewayRateLimitKey: jest.fn(),
@@ -589,7 +589,7 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
       expect.any(Promise),
       expect.any(Number)
     );
-    expect(emitGatewayApiMetrics).not.toHaveBeenCalled();
+    expect(emitApiMetrics).not.toHaveBeenCalled();
     expect(mockedEmitApiMetricsForResponse.mock.calls[0]?.[0]).not.toMatchObject({
       feature: 'vscode-extension',
     });
@@ -685,7 +685,7 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
     expect(response.status).toBe(503);
     expect(countAndStoreTranscriptionUsage).not.toHaveBeenCalled();
     expect(mockedEmitApiMetricsForResponse).not.toHaveBeenCalled();
-    expect(emitGatewayApiMetrics).toHaveBeenCalledWith(
+    expect(emitApiMetrics).toHaveBeenCalledWith(
       expect.objectContaining({ statusCode: 402, completeRequestMs: expect.any(Number) })
     );
   });
@@ -699,7 +699,7 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
     {
       name: 'an upstream error',
       upstreamStatus: 402,
-      metricsParams: () => jest.mocked(emitGatewayApiMetrics).mock.calls[0]?.[0],
+      metricsParams: () => jest.mocked(emitApiMetrics).mock.calls[0]?.[0],
     },
   ])('reports the mode in the gateway metrics of $name, as chat does', async testCase => {
     setUserAuth();
@@ -1294,7 +1294,7 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
     function expectFailureMetrics(statusCode: number) {
       expect(countAndStoreTranscriptionUsage).not.toHaveBeenCalled();
       expect(mockedEmitApiMetricsForResponse).not.toHaveBeenCalled();
-      expect(emitGatewayApiMetrics).toHaveBeenCalledWith(
+      expect(emitApiMetrics).toHaveBeenCalledWith(
         expect.objectContaining({ statusCode, completeRequestMs: expect.any(Number) })
       );
     }

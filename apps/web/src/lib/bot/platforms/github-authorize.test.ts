@@ -16,7 +16,7 @@ import type { Message, Thread } from 'chat';
 import type { PlatformIntegration } from '@kilocode/db';
 import { createGitHubBotPlatform } from './github';
 
-const githubPlatform = createGitHubBotPlatform({ getInstallationId: jest.fn() });
+const githubPlatform = createGitHubBotPlatform(async () => ({ getInstallationId: jest.fn() }));
 
 function createMessage(params: { id: string; text: string; login?: string }): Message {
   return {

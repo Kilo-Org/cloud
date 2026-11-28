@@ -1,5 +1,5 @@
-import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
-import { redisClient } from '@kilocode/web-shared/lib/redis';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { posthogQueryRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import * as z from 'zod';
 
@@ -24,7 +24,7 @@ export type PostHogQueryResponse =
  * @returns Query response with results or error
  */
 export async function posthogQuery(name: string, query: string): Promise<PostHogQueryResponse> {
-  const apiKey = getEnvVariable('POSTHOG_QUERY_API_KEY');
+  const apiKey = await readServerSecret('POSTHOG_QUERY_API_KEY');
   if (!apiKey) {
     throw new Error('No PostHog Query API Key');
   }
@@ -81,7 +81,8 @@ export function cachedPosthogQuery<Output>(schema: z.ZodType<Output[]>) {
 
     const key = posthogQueryRedisKey(name);
 
-    const cached = await redisClient.get<string>(key);
+    const redis = await getRedisClient();
+    const cached = await redis.get<string>(key);
     if (cached !== null) {
       const data = parse(name, JSON.parse(cached));
       memoryCache.set(name, { value: data, at: Date.now() });
@@ -98,7 +99,7 @@ export function cachedPosthogQuery<Output>(schema: z.ZodType<Output[]>) {
       `[cachedPosthogQuery] ${name} returned ${data.length} rows in ${performance.now() - startTime}ms`
     );
 
-    await redisClient.set(key, JSON.stringify(response.body.results), { ex: CACHE_TTL_SECONDS });
+    await redis.set(key, JSON.stringify(response.body.results), { ex: CACHE_TTL_SECONDS });
     memoryCache.set(name, { value: data, at: Date.now() });
 
     return data;

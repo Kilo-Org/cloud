@@ -7,9 +7,10 @@ import { GET } from './route';
 // Production is configured; the dev deployment has no secret.
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   NEXTAUTH_SECRET: 'synthetic-pages-auth-route-secret',
-  PAGES_AUTH_SECRET: 'p'.repeat(40),
-  PAGES_DEV_AUTH_SECRET: '',
 }));
+// The Pages secrets are read per request.
+process.env.PAGES_AUTH_SECRET = 'p'.repeat(40);
+process.env.PAGES_DEV_AUTH_SECRET = '';
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromSessionForCredentialIssuanceOrRedirect: jest.fn(),

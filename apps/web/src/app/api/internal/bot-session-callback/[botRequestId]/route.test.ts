@@ -38,7 +38,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   INTERNAL_API_SECRET: '',
 }));
 jest.mock('@/lib/web-config.server', () => ({
-  CALLBACK_TOKEN_SECRET: 'callback-secret',
+  readCallbackTokenSecret: async () => 'callback-secret',
 }));
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   db: {
@@ -89,11 +89,12 @@ jest.mock('@/lib/bot/platform-helpers', () => ({
   PlatformIntegrationNotFoundError: class PlatformIntegrationNotFoundError extends Error {},
   getPlatformIntegrationById: (...args: unknown[]) => mockGetPlatformIntegration(...args),
 }));
+const mockBotThread = jest.fn();
 jest.mock('@/lib/bot', () => ({
-  bot: {
+  getBot: async () => ({
     initialize: (...args: unknown[]) => mockBotInitialize(...args),
-    thread: jest.fn(() => ({ id: 'thread' })),
-  },
+    thread: (...args: unknown[]) => mockBotThread(...args),
+  }),
 }));
 jest.mock('@/lib/bot/platforms', () => ({
   botPlatforms: {
@@ -119,7 +120,6 @@ import type * as RequestLogging from '@/lib/bot/request-logging';
 import { runBotAgent } from '@/lib/bot/agent-runner';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { captureException } from '@sentry/nextjs';
-import { bot } from '@/lib/bot';
 import { MAX_ITERATIONS } from '@/lib/bot/constants';
 
 beforeEach(() => {
@@ -187,12 +187,12 @@ describe('completed callback continuation', () => {
     consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
     jest.mocked(captureException).mockClear();
     mockGetPlatformIntegration.mockResolvedValue({ id: platformIntegrationId, platform: 'github' });
-    jest.mocked(bot.thread).mockReturnValue({
+    mockBotThread.mockReturnValue({
       id: 'thread',
       post: mockPost,
       startTyping: jest.fn(),
       adapter: {},
-    } as unknown as ReturnType<typeof bot.thread>);
+    });
     jest
       .mocked(findUserById)
       .mockResolvedValue({ id: 'user-1' } as Awaited<ReturnType<typeof findUserById>>);

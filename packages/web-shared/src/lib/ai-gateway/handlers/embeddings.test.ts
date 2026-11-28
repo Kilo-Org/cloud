@@ -27,7 +27,7 @@ import { getKiloEmbeddingModelCatalogFromDatabase } from '@kilocode/web-shared/l
 import { countAndStoreEmbeddingUsage } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
 import {
   emitApiMetricsForResponse,
-  emitGatewayApiMetrics,
+  emitApiMetrics,
 } from '@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server';
 import { decide, type DecideResponse } from '@kilocode/web-shared/lib/bouncer/client';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
@@ -100,7 +100,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server', () => ({
   emitApiMetricsForResponse: jest.fn(),
-  emitGatewayApiMetrics: jest.fn(),
+  emitApiMetrics: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/gateway-account-rate-limit', () => ({
   gatewayRateLimitKey: jest.fn(),
@@ -607,7 +607,7 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
       expect.any(Promise),
       expect.any(Number)
     );
-    expect(emitGatewayApiMetrics).not.toHaveBeenCalled();
+    expect(emitApiMetrics).not.toHaveBeenCalled();
     expect(jest.mocked(countAndStoreEmbeddingUsage).mock.calls[0]?.[1]).toMatchObject({
       is_free: false,
       user_byok: false,
@@ -626,7 +626,7 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
     expect(response.status).toBe(503);
     expect(countAndStoreEmbeddingUsage).not.toHaveBeenCalled();
     expect(emitApiMetricsForResponse).not.toHaveBeenCalled();
-    expect(emitGatewayApiMetrics).toHaveBeenCalledWith(
+    expect(emitApiMetrics).toHaveBeenCalledWith(
       expect.objectContaining({ statusCode: 402, completeRequestMs: expect.any(Number) })
     );
   });
@@ -640,7 +640,7 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
     {
       name: 'an upstream error',
       upstreamStatus: 402,
-      metricsParams: () => jest.mocked(emitGatewayApiMetrics).mock.calls[0]?.[0],
+      metricsParams: () => jest.mocked(emitApiMetrics).mock.calls[0]?.[0],
     },
   ])('reports the mode in the gateway metrics of $name, as chat does', async testCase => {
     mockedFetch.mockResolvedValue(Response.json({ data: [] }, { status: testCase.upstreamStatus }));
@@ -1368,7 +1368,7 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
     function expectFailureMetrics(statusCode: number) {
       expect(countAndStoreEmbeddingUsage).not.toHaveBeenCalled();
       expect(emitApiMetricsForResponse).not.toHaveBeenCalled();
-      expect(emitGatewayApiMetrics).toHaveBeenCalledWith(
+      expect(emitApiMetrics).toHaveBeenCalledWith(
         expect.objectContaining({ statusCode, completeRequestMs: expect.any(Number) })
       );
     }

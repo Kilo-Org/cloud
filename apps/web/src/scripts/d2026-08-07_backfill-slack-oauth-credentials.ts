@@ -82,7 +82,7 @@ async function main(): Promise<void> {
   const { execute, normalize, batchSize } = parseArgs();
 
   // Fail fast rather than discovering a bad keyset partway through a run.
-  const { active } = requireSlackCredentialKeyset();
+  const { active } = await requireSlackCredentialKeyset();
   console.log(`Encryption key ID: ${active.keyId}`);
   console.log(`Mode: ${execute ? 'EXECUTE' : 'DRY RUN'}`);
 
@@ -318,7 +318,7 @@ async function storedCredentialMatches(
   if (!credential) return false;
 
   try {
-    return decryptSlackBotToken(credential, owner) === botToken;
+    return (await decryptSlackBotToken(credential, owner)) === botToken;
   } catch {
     return null;
   }

@@ -244,14 +244,16 @@ async function reactToTriggerMessage(
   }
 }
 
-export function createGitHubBotPlatform(githubAdapter: GitHubInstallationLookup): BotPlatform {
+export function createGitHubBotPlatform(
+  getAdapter: () => Promise<GitHubInstallationLookup>
+): BotPlatform {
   return {
     platform: PLATFORM.GITHUB,
     // TODO(remon): point at a dedicated GitHub bot docs page once we have one.
     documentationUrl: 'https://kilo.ai/docs/code-with-ai/platforms/slack',
     usesGenericLinkAccountRoute: false,
     async getIdentity({ thread, message }) {
-      const teamId = await githubAdapter.getInstallationId(thread);
+      const teamId = await (await getAdapter()).getInstallationId(thread);
 
       if (!teamId) {
         throw new Error(`Could not find GitHub installation ID for thread ${thread.id}`);

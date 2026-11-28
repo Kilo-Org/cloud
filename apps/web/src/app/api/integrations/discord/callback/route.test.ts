@@ -59,7 +59,7 @@ jest.mock('@/lib/slack-bot/model-allow-list', () => ({
   getDefaultAllowedModel: jest.fn(async () => 'test/default-model'),
 }));
 jest.mock('@/lib/bot', () => ({
-  bot: { initialize: jest.fn(async () => undefined), getAdapter: jest.fn() },
+  getBot: async () => ({ initialize: jest.fn(async () => undefined), getAdapter: jest.fn() }),
 }));
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
   ensureMemberOrganizationAccess: jest.fn(),

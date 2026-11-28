@@ -22,7 +22,7 @@ import {
 import { isAnonymousContext, type AnonymousUserContext } from '@kilocode/web-shared/lib/anonymous';
 import {
   emitApiMetricsForResponse,
-  emitGatewayApiMetrics,
+  emitApiMetrics,
 } from '@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import type { MicrodollarUsageContext } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
@@ -109,7 +109,7 @@ export async function respondToUpstream(input: RespondInput): Promise<NextRespon
     byokProviderIds: userByokProviderIds,
   });
   if (upstreamErrorResponse) {
-    emitGatewayApiMetrics({ ...metricsParams, completeRequestMs: metricsParams.ttfbMs });
+    emitApiMetrics({ ...metricsParams, completeRequestMs: metricsParams.ttfbMs });
     recordTerminalNoChargeReceipt(usageContext, response.status, logMicrodollarUsage, after);
     return upstreamErrorResponse;
   }

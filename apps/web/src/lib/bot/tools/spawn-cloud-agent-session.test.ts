@@ -54,7 +54,7 @@ const mockComputeCloudAgentNextBalanceCheckEligibility =
   jest.fn<(...args: unknown[]) => Promise<{ isFree: boolean; hasUserByokAvailable: boolean }>>();
 
 jest.mock('@/lib/web-config.server', () => ({
-  CALLBACK_TOKEN_SECRET: 'callback-secret',
+  readCallbackTokenSecret: async () => 'callback-secret',
 }));
 
 jest.mock('@kilocode/web-shared/lib/constants', () => ({

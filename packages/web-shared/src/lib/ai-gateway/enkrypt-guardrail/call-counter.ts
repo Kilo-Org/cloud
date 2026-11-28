@@ -1,4 +1,4 @@
-import { deferredRedisClient, redisClient } from '@kilocode/web-shared/lib/redis';
+import { getDeferredRedisClient, getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { enkryptCallsMinuteRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
@@ -26,17 +26,19 @@ export function enkryptCallMinute(at: number): number {
 }
 
 /**
- * Adds the calls to their minute buckets in one round trip. Never rejects: a failed write only
- * loses the counts. A timed-out write may still have been applied, since the abort does not stop
- * a request Redis already received; it is not retried, so the counts are never added twice.
+ * Adds the calls to their minute buckets in one round trip. Never rejects: a failed write, or a
+ * failed read of the Redis token, only loses the counts. A timed-out write may still have been
+ * applied, since the abort does not stop a request Redis already received; it is not retried, so
+ * the counts are never added twice. `store` defaults to the deferred Redis client.
  */
 export async function recordEnkryptCalls(
   callsByMinute: ReadonlyMap<number, number>,
-  store: EnkryptCallCountStore = deferredRedisClient
+  store?: EnkryptCallCountStore
 ): Promise<void> {
   if (callsByMinute.size === 0) return;
   try {
-    const pipeline = store.pipeline();
+    const target: EnkryptCallCountStore = store ?? (await getDeferredRedisClient());
+    const pipeline = target.pipeline();
     for (const [minute, calls] of callsByMinute) {
       const key = enkryptCallsMinuteRedisKey(minute);
       pipeline.incrby(key, calls);
@@ -70,7 +72,7 @@ export type EnkryptCallCounter = {
 
 export function countEnkryptCalls(
   baseFetch: typeof fetch = fetch,
-  store: EnkryptCallCountStore = deferredRedisClient
+  store?: EnkryptCallCountStore
 ): EnkryptCallCounter {
   let pending = new Map<number, number>();
   return {
@@ -100,16 +102,17 @@ function parseCount(value: unknown): number {
 
 /**
  * Calls per minute over the `minutes` complete buckets before the current one, which is still
- * filling up.
+ * filling up. `store` defaults to the Redis client.
  */
 export async function getEnkryptCallCounts(
   now = Date.now(),
   minutes = ENKRYPT_CALL_COUNT_WINDOW_MINUTES,
-  store: EnkryptCallCountStore = redisClient
+  store?: EnkryptCallCountStore
 ): Promise<EnkryptCallCounts> {
   const current = enkryptCallMinute(now);
   const bucketMinutes = Array.from({ length: minutes }, (_, index) => current - minutes + index);
-  const values = await store.mget(bucketMinutes.map(enkryptCallsMinuteRedisKey));
+  const target: EnkryptCallCountStore = store ?? (await getRedisClient());
+  const values = await target.mget(bucketMinutes.map(enkryptCallsMinuteRedisKey));
   return {
     bucketStarts: bucketMinutes.map(minute => minute * MINUTE_MS),
     calls: bucketMinutes.map((_, index) => parseCount(values[index])),

@@ -1,8 +1,4 @@
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID: 'test-access',
-  BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY: 'test-secret',
-}));
-
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
   getBytePlusSeatUsage,
   listBytePlusSeatsByUsername,
@@ -43,7 +39,13 @@ function listPayload(overrides: Record<string, unknown> = {}) {
   };
 }
 
+beforeEach(() => {
+  process.env.BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID = 'test-access';
+  process.env.BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY = 'test-secret';
+});
+
 afterEach(() => {
+  globalThis.__kilocodeServerSecretRead = undefined;
   jest.restoreAllMocks();
   jest.useRealTimers();
 });
@@ -238,5 +240,26 @@ describe('BytePlus control-plane client', () => {
       code,
       message: 'BytePlus Coding Plan service is temporarily unavailable.',
     });
+  });
+
+  it('reads the management pair per request and maps an unset pair to configuration', async () => {
+    const request = jest.spyOn(global, 'fetch');
+    process.env.BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY = '';
+
+    await expect(getBytePlusSeatUsage('seat-123')).rejects.toMatchObject({ code: 'configuration' });
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it('fails closed without calling BytePlus when the installed secret read rejects', async () => {
+    const request = jest.spyOn(global, 'fetch');
+    const read = jest.fn(async (_name: string, _optional: boolean) => {
+      throw new Error('STS unavailable');
+    });
+    installServerSecretRead(read);
+
+    await expect(getBytePlusSeatUsage('seat-123')).rejects.toThrow('STS unavailable');
+    expect(read).toHaveBeenCalledWith('BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID', false);
+    expect(read).toHaveBeenCalledWith('BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY', false);
+    expect(request).not.toHaveBeenCalled();
   });
 });

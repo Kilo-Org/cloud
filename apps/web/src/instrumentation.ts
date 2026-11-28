@@ -7,9 +7,9 @@ export async function register() {
     registerNodeInstrumentation('kilocode-app');
     // Node-only, loaded like the instrumentation above so the edge bundle never includes it.
     // Installing builds nothing: SECRETS_SOURCE is checked per read (`sts-secret-reader.ts`).
-    const { installSelectedInternalApiSecretRead } =
+    const { installSelectedSecretRead } =
       await import('@kilocode/web-shared/lib/sts-secret-reader');
-    installSelectedInternalApiSecretRead();
+    installSelectedSecretRead('web');
     // Names this app in `x-kilo-caller` on every Bouncer call; BOUNCER_CLIENT_AUTH is checked per
     // call (`bouncer/sts-auth.ts`), and unset sends the legacy key alone. The scopes come from
     // `BOUNCER_APP_SCOPES`, which a test keeps equal to the production grant of `web.yaml`.

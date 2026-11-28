@@ -1,5 +1,5 @@
 import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
-import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { Octokit } from '@octokit/rest';
 import {
   checkGitHubPaginationBounds,
@@ -15,13 +15,11 @@ import {
  */
 export type GitHubAppType = 'standard' | 'lite';
 
+/** The public identifiers of a GitHub App; its secrets are read per request below. */
 export type GitHubAppCredentials = {
   appId: string;
-  privateKey: string;
   clientId: string;
-  clientSecret: string;
   appName: string;
-  webhookSecret: string;
 };
 
 /**
@@ -49,22 +47,34 @@ export function getGitHubAppCredentials(appType: GitHubAppType): GitHubAppCreden
   if (appType === 'lite') {
     return {
       appId: process.env.GITHUB_LITE_APP_ID || '',
-      privateKey: getEnvVariable('GITHUB_LITE_APP_PRIVATE_KEY'),
       clientId: process.env.GITHUB_LITE_APP_CLIENT_ID || '',
-      clientSecret: getEnvVariable('GITHUB_LITE_APP_CLIENT_SECRET'),
       appName: process.env.NEXT_PUBLIC_GITHUB_LITE_APP_NAME || 'KiloConnect-Lite',
-      webhookSecret: getEnvVariable('GITHUB_LITE_APP_WEBHOOK_SECRET'),
     };
   }
 
   return {
     appId: process.env.GITHUB_APP_ID || '',
-    privateKey: getEnvVariable('GITHUB_APP_PRIVATE_KEY'),
     clientId: process.env.GITHUB_APP_CLIENT_ID || '',
-    clientSecret: getEnvVariable('GITHUB_APP_CLIENT_SECRET'),
     appName: process.env.NEXT_PUBLIC_GITHUB_APP_NAME || 'KiloConnect',
-    webhookSecret: getEnvVariable('GITHUB_APP_WEBHOOK_SECRET'),
   };
+}
+
+export function readGitHubAppPrivateKey(appType: GitHubAppType): Promise<string> {
+  return readServerSecret(
+    appType === 'lite' ? 'GITHUB_LITE_APP_PRIVATE_KEY' : 'GITHUB_APP_PRIVATE_KEY'
+  );
+}
+
+export function readGitHubAppClientSecret(appType: GitHubAppType): Promise<string> {
+  return readServerSecret(
+    appType === 'lite' ? 'GITHUB_LITE_APP_CLIENT_SECRET' : 'GITHUB_APP_CLIENT_SECRET'
+  );
+}
+
+export function readGitHubAppWebhookSecret(appType: GitHubAppType): Promise<string> {
+  return readServerSecret(
+    appType === 'lite' ? 'GITHUB_LITE_APP_WEBHOOK_SECRET' : 'GITHUB_APP_WEBHOOK_SECRET'
+  );
 }
 
 /**

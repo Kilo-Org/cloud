@@ -61,7 +61,7 @@ import {
   reviewOwnerScope,
 } from '@/lib/code-reviews/provider-integration';
 import { captureException, captureMessage } from '@sentry/nextjs';
-import { CALLBACK_TOKEN_SECRET } from '@/lib/web-config.server';
+import { readCallbackTokenSecret } from '@/lib/web-config.server';
 import { verifyCallbackToken } from '@kilocode/worker-utils/callback-token';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { appendPreviousReviewSummaryHistory } from '@/lib/code-reviews/summary/history';
@@ -1159,15 +1159,13 @@ export async function POST(
     const { reviewId } = await params;
     const callbackAttemptId = req.nextUrl.searchParams.get('attemptId') ?? '';
     const callbackToken = req.headers.get('X-Callback-Token');
-    const validCallbackToken =
-      !!CALLBACK_TOKEN_SECRET &&
-      (await verifyCallbackToken({
-        token: callbackToken,
-        secret: CALLBACK_TOKEN_SECRET,
-        scope: 'code-review-status-callback',
-        resourceParts: [reviewId, callbackAttemptId],
-        observation: { receiver: 'web', caller: req.headers.get('x-kilo-caller') },
-      }));
+    const validCallbackToken = await verifyCallbackToken({
+      token: callbackToken,
+      secret: await readCallbackTokenSecret(),
+      scope: 'code-review-status-callback',
+      resourceParts: [reviewId, callbackAttemptId],
+      observation: { receiver: 'web', caller: req.headers.get('x-kilo-caller') },
+    });
     if (!validCallbackToken) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }

@@ -1,4 +1,4 @@
-import { WORKOS_API_KEY } from '@kilocode/web-shared/lib/config.server';
+import { getWorkOS } from '@/lib/workos-client';
 import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
@@ -12,7 +12,7 @@ import {
   canManageOrganization,
 } from '@kilocode/app-shared/organizations';
 import { TRPCError } from '@trpc/server';
-import { GenerateLinkIntent, WorkOS, OrganizationDomainState } from '@workos-inc/node';
+import { GenerateLinkIntent, OrganizationDomainState } from '@workos-inc/node';
 import * as z from 'zod';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { organizations } from '@kilocode/db/schema';
@@ -43,9 +43,8 @@ const UpdateSSODomainSchema = OrgIdSchema.extend({
   ssoDomain: OrganizationSSODomainSchema,
 });
 
-const workos = new WorkOS(WORKOS_API_KEY);
-
 async function getWorkOsOrganizationByExternalId(externalId: string) {
+  const workos = await getWorkOS();
   try {
     return await workos.organizations.getOrganizationByExternalId(externalId);
   } catch (e: unknown) {
@@ -57,6 +56,7 @@ async function getWorkOsOrganizationByExternalId(externalId: string) {
 }
 
 async function hasWorkOsConnections(organizationId: string) {
+  const workos = await getWorkOS();
   const connections = await workos.sso.listConnections({
     organizationId,
   });
@@ -133,6 +133,7 @@ export const organizationSsoRouter = createTRPCRouter({
           message: 'Child organizations inherit SSO from their parent',
         });
       }
+      const workos = await getWorkOS();
       const createdOrg = await workos.organizations.createOrganization({
         name: org.name,
         metadata: {
@@ -225,6 +226,7 @@ export const organizationSsoRouter = createTRPCRouter({
       // recorded by the organization.sso.remove_domain entry below, which reads the value under
       // the row lock.
       if (workOSOrg) {
+        const workos = await getWorkOS();
         await workos.organizations.deleteOrganization(workOSOrg.id);
         // The external deletion cannot be undone, so it is recorded before anything else can
         // fail; a later failure row says the WorkOS organization is already gone.
@@ -272,6 +274,7 @@ export const organizationSsoRouter = createTRPCRouter({
       const intent =
         linkType === 'sso' ? GenerateLinkIntent.SSO : GenerateLinkIntent.DomainVerification;
 
+      const workos = await getWorkOS();
       const link = await workos.adminPortal.generateLink({
         organization: workOSOrg.id,
         intent,

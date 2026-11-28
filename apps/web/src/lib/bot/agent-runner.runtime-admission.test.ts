@@ -101,7 +101,9 @@ jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
   createCloudAgentNextClient: jest.fn(),
   InsufficientCreditsError: class InsufficientCreditsError extends Error {},
 }));
-jest.mock('@/lib/web-config.server', () => ({ CALLBACK_TOKEN_SECRET: 'test-callback-secret' }));
+jest.mock('@/lib/web-config.server', () => ({
+  readCallbackTokenSecret: async () => 'test-callback-secret',
+}));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/is-free-model', () => ({
   isFreeModel: () => false,
 }));

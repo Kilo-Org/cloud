@@ -1,15 +1,12 @@
 import { afterEach, describe, expect, it } from '@jest/globals';
 
-// These mocks must use the global `jest` (not the one imported from
+// This mock must use the global `jest` (not the one imported from
 // `@jest/globals`): the transform hoists `jest.mock` above the imports only
-// when it resolves to the global, and the module under test reads both values
-// at load time.
+// when it resolves to the global. The module under test reads the service URL
+// at load time and the internal API secret per request, both through it.
 jest.mock('@kilocode/web-shared/lib/dotenvx', () => ({
-  getEnvVariable: () => 'http://cloud-agent-next',
-}));
-
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'test-secret',
+  getEnvVariable: (name: string) =>
+    name === 'INTERNAL_API_SECRET' ? 'test-secret' : 'http://cloud-agent-next',
 }));
 
 // The jest setup file loads these shared modules before this test file runs, and
@@ -17,7 +14,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 // registry so the module under test reads the mocked values.
 jest.resetModules();
 
-import { installInternalApiSecretRead } from '@kilocode/web-shared/lib/internal-api-secret';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { ServiceFetchTimeoutError } from '../bounded-service-fetch';
 import {
   cleanupVercelSnapshotBuild,
@@ -214,12 +211,12 @@ describe('readCloudAgentWidgetApprovalKey', () => {
 
   describe('with the web app read installed', () => {
     afterEach(() => {
-      globalThis.__kilocodeInternalApiSecretRead = undefined;
+      globalThis.__kilocodeServerSecretRead = undefined;
     });
 
     it('sends the installed secret under the same deadline', async () => {
       const fetchMock = respond(new Response(JSON.stringify({ approvalKey: 'b'.repeat(64) })));
-      installInternalApiSecretRead(async () => 'sts-delivered-secret');
+      installServerSecretRead(async () => 'sts-delivered-secret');
 
       await readCloudAgentWidgetApprovalKey(input);
 
@@ -232,7 +229,7 @@ describe('readCloudAgentWidgetApprovalKey', () => {
     it('lets the caller abort end a pending secret read and never sends afterwards', async () => {
       const fetchMock = respond(new Response(JSON.stringify({ approvalKey: 'b'.repeat(64) })));
       const secret = Promise.withResolvers<string>();
-      installInternalApiSecretRead(() => secret.promise);
+      installServerSecretRead(() => secret.promise);
       const caller = new AbortController();
       const callerReason = new Error('request went away');
 
@@ -249,7 +246,7 @@ describe('readCloudAgentWidgetApprovalKey', () => {
 
     it('ends a secret read that outlasts the widget budget without a request', async () => {
       const fetchMock = respond(new Response(JSON.stringify({ approvalKey: 'b'.repeat(64) })));
-      installInternalApiSecretRead(() => new Promise<string>(() => undefined));
+      installServerSecretRead(() => new Promise<string>(() => undefined));
 
       const error = await readCloudAgentWidgetApprovalKey(input).catch((cause: unknown) => cause);
 

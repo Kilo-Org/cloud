@@ -60,7 +60,7 @@ import {
 } from '@kilocode/web-shared/lib/bouncer/request';
 import {
   emitApiMetricsForResponse,
-  emitGatewayApiMetrics,
+  emitApiMetrics,
   type ApiMetricsParams,
 } from '@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server';
 import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
@@ -403,7 +403,7 @@ export async function handleUsageEndpointRequest<Body>(
   };
 
   if (upstream.type === 'error') {
-    emitGatewayApiMetrics({ ...metricsParams, completeRequestMs: ttfbMs });
+    emitApiMetrics({ ...metricsParams, completeRequestMs: ttfbMs });
     return upstream.response;
   }
   const { response } = upstream;
@@ -419,7 +419,7 @@ export async function handleUsageEndpointRequest<Body>(
     model: requestedModelLowerCased,
   });
   if (upstreamErrorResponse) {
-    emitGatewayApiMetrics({ ...metricsParams, completeRequestMs: ttfbMs });
+    emitApiMetrics({ ...metricsParams, completeRequestMs: ttfbMs });
     return upstreamErrorResponse;
   }
 

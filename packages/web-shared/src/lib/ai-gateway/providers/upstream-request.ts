@@ -37,6 +37,7 @@ import type { Dispatcher } from 'undici';
 import { fetchClaudeWithRetry } from '@kilocode/web-shared/lib/auth/claude/http';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
+import { resolveProviderApiKey } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/gateway-provider';
 
 type UpstreamFetchFailureFamily =
   | 'request_timeout'
@@ -444,10 +445,10 @@ async function sendUpstreamFetch({
     for (const [key, value] of Object.entries(provider.secureProxy.upstreamAuthHeaders)) {
       headers.set(key, value);
     }
-  } else if (provider.apiKeyHeader === 'x-api-key') {
-    headers.set('x-api-key', provider.apiKey);
   } else if (!provider.awsBedrock) {
-    headers.set('Authorization', `Bearer ${provider.apiKey}`);
+    const apiKey = await resolveProviderApiKey(provider.apiKey);
+    if (provider.apiKeyHeader === 'x-api-key') headers.set('x-api-key', apiKey);
+    else headers.set('Authorization', `Bearer ${apiKey}`);
   }
   if (!isMultipartBody) {
     headers.set('Content-Type', 'application/json');
@@ -486,7 +487,7 @@ async function sendUpstreamFetch({
     let credentialMode: 'legacy' | 'sts' | null = null;
     if (provider.secureProxy) {
       const credential = await secureProxyCredential({
-        legacySecret: () => provider.apiKey,
+        legacySecret: () => resolveProviderApiKey(provider.apiKey),
         proxyUrl: provider.secureProxy.url,
         signal: combinedSignal,
       });
@@ -803,12 +804,14 @@ export async function fetchGeneration(messageId: string, provider: Provider) {
   //ref: https://openrouter.ai/docs/api-reference/get-a-generation
   let response: Response;
   try {
+    // A failed key read is reported like a failed lookup: the generation cost is not fetched.
+    const apiKey = await resolveProviderApiKey(provider.apiKey);
     response = await fetchWithBackoff(
       `${provider.apiUrl}/generation?id=${encodeURIComponent(messageId)}`,
       {
         method: 'GET',
         headers: {
-          Authorization: `Bearer ${provider.apiKey}`,
+          Authorization: `Bearer ${apiKey}`,
           ...ATTRIBUTION_HEADERS,
         },
       },

@@ -5,6 +5,7 @@ import {
   STS_O11Y_ALERTING_READ,
   STS_O11Y_ALERTING_WRITE,
 } from '@kilocode/sts-contracts';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import type { O11yAlertingMethod } from './o11y-alerting-sts';
 import { resolveO11yAlertingSender } from './o11y-client';
 import type * as O11yClient from './o11y-client';
@@ -43,6 +44,7 @@ const TOKEN = 'sts-service-token';
 type Runtime = Partial<Record<'VERCEL_ENV' | 'VERCEL_TARGET_ENV', string>>;
 const runtimeNames = ['VERCEL_ENV', 'VERCEL_TARGET_ENV'] as const;
 const savedRuntime = Object.fromEntries(runtimeNames.map(name => [name, process.env[name]]));
+const savedSecret = process.env.O11Y_KILO_GATEWAY_CLIENT_SECRET;
 const originalFetch = globalThis.fetch;
 const mockFetch = jest.fn<Promise<Response>, Parameters<typeof fetch>>();
 
@@ -66,9 +68,9 @@ async function loadClient(config: {
 }) {
   setRuntime(config.runtime ?? PRODUCTION);
   jest.resetModules();
+  process.env.O11Y_KILO_GATEWAY_CLIENT_SECRET = config.secret ?? SECRET;
   jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
     O11Y_SERVICE_URL: config.url ?? PRODUCTION_URL,
-    O11Y_KILO_GATEWAY_CLIENT_SECRET: config.secret ?? SECRET,
     O11Y_ALERTING_SENDER_AUTH: config.auth ?? '',
   }));
   const client = await import('./o11y-client');
@@ -116,43 +118,31 @@ beforeEach(() => {
 afterEach(() => {
   globalThis.fetch = originalFetch;
   setRuntime(savedRuntime);
+  if (savedSecret === undefined) delete process.env.O11Y_KILO_GATEWAY_CLIENT_SECRET;
+  else process.env.O11Y_KILO_GATEWAY_CLIENT_SECRET = savedSecret;
+  globalThis.__kilocodeServerSecretRead = undefined;
   jest.restoreAllMocks();
 });
 
 describe('O11Y_ALERTING_SENDER_AUTH', () => {
   test.each([undefined, '', 'legacy'])('%j selects the shared secret', auth => {
     expect(
-      resolveO11yAlertingSender({
-        auth,
-        serviceUrl: PRODUCTION_URL,
-        secret: SECRET,
-        runtime: PRODUCTION,
-      })
-    ).toEqual({ kind: 'legacy', secret: SECRET });
+      resolveO11yAlertingSender({ auth, serviceUrl: PRODUCTION_URL, runtime: PRODUCTION })
+    ).toEqual({ kind: 'legacy' });
   });
 
   test.each(['dual', 'STS', 'Legacy', ' sts', 'sts ', 'true', 'legacy-and-sts', 'off'])(
     'refuses %j',
     auth => {
       expect(
-        resolveO11yAlertingSender({
-          auth,
-          serviceUrl: PRODUCTION_URL,
-          secret: SECRET,
-          runtime: PRODUCTION,
-        })
+        resolveO11yAlertingSender({ auth, serviceUrl: PRODUCTION_URL, runtime: PRODUCTION })
       ).toEqual({ kind: 'refused', reason: 'invalid_auth' });
     }
   );
 
   test('sts on Vercel production goes only to the production o11y origin', () => {
     expect(
-      resolveO11yAlertingSender({
-        auth: 'sts',
-        serviceUrl: PRODUCTION_URL,
-        secret: SECRET,
-        runtime: PRODUCTION,
-      })
+      resolveO11yAlertingSender({ auth: 'sts', serviceUrl: PRODUCTION_URL, runtime: PRODUCTION })
     ).toEqual({ kind: 'sts', environment: 'production' });
     for (const serviceUrl of [
       'https://o11y.example.test',
@@ -161,7 +151,7 @@ describe('O11Y_ALERTING_SENDER_AUTH', () => {
       '',
     ]) {
       expect(
-        resolveO11yAlertingSender({ auth: 'sts', serviceUrl, secret: '', runtime: PRODUCTION })
+        resolveO11yAlertingSender({ auth: 'sts', serviceUrl, runtime: PRODUCTION })
       ).toEqual({ kind: 'refused', reason: 'origin_mismatch' });
     }
   });
@@ -172,18 +162,13 @@ describe('O11Y_ALERTING_SENDER_AUTH', () => {
     ['Vercel development', { VERCEL_ENV: 'development', VERCEL_TARGET_ENV: 'development' }],
   ])('sts is production only: %s is refused', (_name, runtime) => {
     expect(
-      resolveO11yAlertingSender({
-        auth: 'sts',
-        serviceUrl: PRODUCTION_URL,
-        secret: SECRET,
-        runtime,
-      })
+      resolveO11yAlertingSender({ auth: 'sts', serviceUrl: PRODUCTION_URL, runtime })
     ).toEqual({ kind: 'refused', reason: 'sts_production_only' });
   });
 
   test('a process outside Vercel maps to development STS and the local o11y origin', () => {
     expect(
-      resolveO11yAlertingSender({ auth: 'sts', serviceUrl: LOCAL_URL, secret: '', runtime: LOCAL })
+      resolveO11yAlertingSender({ auth: 'sts', serviceUrl: LOCAL_URL, runtime: LOCAL })
     ).toEqual({ kind: 'sts', environment: 'development' });
   });
 });
@@ -221,6 +206,15 @@ describe('o11y alerting client, legacy', () => {
     await send(client, 'GET');
     expect(mockFetch.mock.calls[0]?.[1]?.headers).toEqual({ 'X-O11Y-ADMIN-TOKEN': '' });
   });
+
+  test('a failed read of the secret fails the request; nothing is sent', async () => {
+    installServerSecretRead(async () => {
+      throw new Error('sts_secret_read_failed');
+    });
+    const { client } = await loadClient({ auth: 'legacy' });
+    await expect(send(client, 'GET')).rejects.toThrow('sts_secret_read_failed');
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
 });
 
 describe('o11y alerting client, sts', () => {
@@ -256,6 +250,15 @@ describe('o11y alerting client, sts', () => {
     await send(client, 'GET');
     expect(mockCreateHttpServiceTokens.mock.calls[0]?.[0].stsUrl).toBe(STS_ISSUERS.development);
     expect(mockFetch.mock.calls[0]?.[0]).toBe(`${LOCAL_URL}/alerting/config`);
+  });
+
+  test('never reads the shared secret', async () => {
+    mockTokenGet.mockResolvedValue(TOKEN);
+    const read = jest.fn(async () => SECRET);
+    installServerSecretRead(read);
+    const { client } = await loadClient({ auth: 'sts' });
+    await send(client, 'GET');
+    expect(read).not.toHaveBeenCalled();
   });
 
   test.each([

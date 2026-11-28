@@ -1,6 +1,6 @@
 import { NextRequest, after } from 'next/server';
 import { captureException } from '@sentry/nextjs';
-import { bot } from '@/lib/bot';
+import { getBot } from '@/lib/bot';
 import { handleGitHubWebhook } from '@/lib/integrations/platforms/github/webhook-handler';
 import {
   assertGitHubInstallationRuntimeAuthorized,
@@ -69,6 +69,13 @@ export async function POST(request: NextRequest) {
     return new Response('GitHub authorization temporarily unavailable', { status: 503 });
   }
 
+  // Resolved inside the request: the bot's secrets are read with this request's identity.
+  const bot = await getBot().catch((error: unknown) => {
+    reportChatAdapterError(error);
+    return null;
+  });
+  if (!bot) return response;
+
   after(async () => {
     try {
       const response = await bot.webhooks.github(botRequest, {
@@ -82,12 +89,16 @@ export async function POST(request: NextRequest) {
         });
       }
     } catch (error) {
-      console.error('[GitHub Webhook] Chat adapter threw:', error);
-      captureException(error, {
-        tags: { endpoint: 'webhooks/github', source: 'chat_adapter' },
-      });
+      reportChatAdapterError(error);
     }
   });
 
   return response;
+}
+
+function reportChatAdapterError(error: unknown): void {
+  console.error('[GitHub Webhook] Chat adapter threw:', error);
+  captureException(error, {
+    tags: { endpoint: 'webhooks/github', source: 'chat_adapter' },
+  });
 }

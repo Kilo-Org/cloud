@@ -103,20 +103,24 @@ jest.mock(
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   SLACK_CLIENT_ID: 'slack-client-id',
-  SLACK_CLIENT_SECRET: 'slack-client-secret',
-  SLACK_SIGNING_SECRET: 'slack-signing-secret',
   LINEAR_CLIENT_ID: 'linear-client-id',
-  LINEAR_CLIENT_SECRET: 'linear-client-secret',
-  LINEAR_WEBHOOK_SECRET: 'linear-webhook-secret',
 }));
 
-jest.mock('@/lib/integrations/platforms/github/app-selector', () => ({
-  getGitHubAppCredentials: jest.fn(() => ({
-    appId: 'github-app-id',
-    privateKey: 'github-private-key',
-    webhookSecret: 'github-webhook-secret',
-  })),
-}));
+// The secret readers go through the real `readServerSecret`, so a test can install a read.
+jest.mock('@/lib/integrations/platforms/github/app-selector', () => {
+  const { readServerSecret } = jest.requireActual<typeof ServerSecretModule>(
+    '@kilocode/web-shared/lib/server-secret'
+  );
+  return {
+    getGitHubAppCredentials: jest.fn(() => ({
+      appId: 'github-app-id',
+      clientId: 'github-client-id',
+      appName: 'KiloConnect',
+    })),
+    readGitHubAppPrivateKey: () => readServerSecret('GITHUB_APP_PRIVATE_KEY'),
+    readGitHubAppWebhookSecret: () => readServerSecret('GITHUB_APP_WEBHOOK_SECRET'),
+  };
+});
 
 jest.mock('@/lib/bot-identity', () => ({
   resolveKiloUserId: jest.fn(),
@@ -154,9 +158,11 @@ jest.mock('@/lib/bot/run', () => ({
   processLinkedMessage: jest.fn(async () => undefined),
 }));
 
-jest.mock('@/lib/bot/state', () => ({
-  createChatState: jest.fn(() => getMockState()),
-}));
+jest.mock('@/lib/bot/state', () => {
+  // One instance, as the real getter returns while REDIS_URL stays the same.
+  const state = getMockState();
+  return { getChatState: jest.fn(async () => state) };
+});
 
 jest.mock('@/lib/bot/helpers', () => ({
   isSlackMissingScopeError: jest.fn(() => false),
@@ -171,6 +177,15 @@ jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
 }));
 
+import { Chat } from 'chat';
+import { createGitHubAdapter } from '@chat-adapter/github';
+import { createLinearAdapter } from '@chat-adapter/linear';
+import { createSlackAdapter } from '@chat-adapter/slack';
+import {
+  installServerSecretRead,
+  type ServerSecretRead,
+} from '@kilocode/web-shared/lib/server-secret';
+import type * as ServerSecretModule from '@kilocode/web-shared/lib/server-secret';
 import { resolveKiloUserId, unlinkKiloUser } from '@/lib/bot-identity';
 import {
   canKiloUserAccessPlatformIntegration,
@@ -178,7 +193,7 @@ import {
 } from '@/lib/bot/platform-helpers';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { processLinkedMessage } from '@/lib/bot/run';
-import { bot } from './bot';
+import { getBot } from './bot';
 
 const mockedResolveKiloUserId = jest.mocked(resolveKiloUserId);
 const mockedUnlinkKiloUser = jest.mocked(unlinkKiloUser);
@@ -205,6 +220,11 @@ function getMentionHandler() {
 }
 
 describe('bot mention authorization', () => {
+  beforeAll(async () => {
+    // Building the bot registers the mention handler.
+    await getBot();
+  });
+
   beforeEach(() => {
     jest.clearAllMocks();
     mockSlackBotPlatform.getIdentity.mockReset();
@@ -263,4 +283,167 @@ describe('bot mention authorization', () => {
   });
 });
 
-void bot;
+describe('getBot secrets', () => {
+  const ADAPTER_SECRET_NAMES = [
+    'SLACK_CLIENT_SECRET',
+    'SLACK_SIGNING_SECRET',
+    'SLACK_ENCRYPTION_KEY',
+    'LINEAR_CLIENT_SECRET',
+    'LINEAR_WEBHOOK_SECRET',
+    'GITHUB_APP_PRIVATE_KEY',
+    'GITHUB_APP_WEBHOOK_SECRET',
+  ] as const;
+  const ENV_SENTINEL = 'env-sentinel-must-not-be-used';
+  const savedEnv = new Map<string, string | undefined>();
+
+  const mockedChat = jest.mocked(Chat);
+  const mockedCreateSlackAdapter = jest.mocked(createSlackAdapter);
+  const mockedCreateLinearAdapter = jest.mocked(createLinearAdapter);
+  const mockedCreateGitHubAdapter = jest.mocked(createGitHubAdapter);
+
+  function buildCounts() {
+    return {
+      slack: mockedCreateSlackAdapter.mock.calls.length,
+      linear: mockedCreateLinearAdapter.mock.calls.length,
+      github: mockedCreateGitHubAdapter.mock.calls.length,
+      chat: mockedChat.mock.calls.length,
+    };
+  }
+
+  function stsRead(suffix: string) {
+    return jest.fn<Promise<string>, Parameters<ServerSecretRead>>(
+      async name => `sts-${name}-${suffix}`
+    );
+  }
+
+  beforeEach(() => {
+    for (const name of ADAPTER_SECRET_NAMES) {
+      savedEnv.set(name, process.env[name]);
+      process.env[name] = ENV_SENTINEL;
+    }
+  });
+
+  afterEach(() => {
+    globalThis.__kilocodeServerSecretRead = undefined;
+    for (const [name, value] of savedEnv) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    savedEnv.clear();
+  });
+
+  it('reads no secret when the module loads, only when the bot is first requested', async () => {
+    const read = stsRead('load');
+    installServerSecretRead(read);
+
+    await jest.isolateModulesAsync(async () => {
+      // A fresh module registry, so this import is the module's first load.
+      const isolated = await import('./bot');
+      expect(read).not.toHaveBeenCalled();
+
+      await isolated.getBot();
+    });
+
+    expect(read.mock.calls.map(([name]) => name).sort()).toEqual(
+      [...ADAPTER_SECRET_NAMES].sort()
+    );
+    expect(read.mock.calls.every(([, optional]) => optional === false)).toBe(true);
+  });
+
+  it('passes every adapter the installed read value as a string, never the environment value', async () => {
+    installServerSecretRead(stsRead('strings'));
+
+    await getBot();
+
+    expect(mockedCreateSlackAdapter).toHaveBeenLastCalledWith({
+      clientId: 'slack-client-id',
+      clientSecret: 'sts-SLACK_CLIENT_SECRET-strings',
+      signingSecret: 'sts-SLACK_SIGNING_SECRET-strings',
+      encryptionKey: 'sts-SLACK_ENCRYPTION_KEY-strings',
+    });
+    expect(mockedCreateLinearAdapter).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        clientId: 'linear-client-id',
+        clientSecret: 'sts-LINEAR_CLIENT_SECRET-strings',
+        webhookSecret: 'sts-LINEAR_WEBHOOK_SECRET-strings',
+      })
+    );
+    expect(mockedCreateGitHubAdapter).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        appId: 'github-app-id',
+        privateKey: 'sts-GITHUB_APP_PRIVATE_KEY-strings',
+        webhookSecret: 'sts-GITHUB_APP_WEBHOOK_SECRET-strings',
+      })
+    );
+    const lastOptions = [
+      mockedCreateSlackAdapter.mock.lastCall,
+      mockedCreateLinearAdapter.mock.lastCall,
+      mockedCreateGitHubAdapter.mock.lastCall,
+    ];
+    expect(JSON.stringify(lastOptions)).not.toContain(ENV_SENTINEL);
+  });
+
+  it('passes an empty string, not undefined, for an unset secret so the SDK cannot read process.env', async () => {
+    // `env` source with the variables unset: each read returns ''. The Chat SDK adapters fall
+    // back to their own process.env names only for a nullish option.
+    for (const name of ADAPTER_SECRET_NAMES) delete process.env[name];
+
+    await getBot();
+
+    expect(mockedCreateSlackAdapter).toHaveBeenLastCalledWith({
+      clientId: 'slack-client-id',
+      clientSecret: '',
+      signingSecret: '',
+      encryptionKey: '',
+    });
+    expect(mockedCreateLinearAdapter.mock.lastCall?.[0]).toMatchObject({
+      clientSecret: '',
+      webhookSecret: '',
+    });
+    expect(mockedCreateGitHubAdapter.mock.lastCall?.[0]).toMatchObject({
+      privateKey: '',
+      webhookSecret: '',
+    });
+  });
+
+  it('builds the adapters and the bot once while the secrets stay the same, and rebuilds only the rotated adapter', async () => {
+    const read = stsRead('memo');
+    installServerSecretRead(read);
+
+    const first = await getBot();
+    const afterFirst = buildCounts();
+
+    expect(await getBot()).toBe(first);
+    expect(buildCounts()).toEqual(afterFirst);
+
+    read.mockImplementation(async name =>
+      name === 'SLACK_SIGNING_SECRET' ? 'sts-rotated-signing-secret' : `sts-${name}-memo`
+    );
+    const second = await getBot();
+
+    expect(second).not.toBe(first);
+    expect(buildCounts()).toEqual({
+      slack: afterFirst.slack + 1,
+      linear: afterFirst.linear,
+      github: afterFirst.github,
+      chat: afterFirst.chat + 1,
+    });
+    expect(mockedCreateSlackAdapter.mock.lastCall?.[0]).toMatchObject({
+      signingSecret: 'sts-rotated-signing-secret',
+    });
+    expect(jest.mocked(second.registerSingleton)).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects without building the bot when a secret read fails', async () => {
+    installServerSecretRead(async name => {
+      if (name === 'LINEAR_WEBHOOK_SECRET') throw new Error('STS unavailable');
+      return `sts-${name}-failure`;
+    });
+    const before = buildCounts();
+
+    await expect(getBot()).rejects.toThrow('STS unavailable');
+
+    expect(mockedCreateLinearAdapter.mock.calls.length).toBe(before.linear);
+    expect(mockedChat.mock.calls.length).toBe(before.chat);
+  });
+});

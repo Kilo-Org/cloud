@@ -1,5 +1,6 @@
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { ReadReplicaInventory } from '@kilocode/web-shared/lib/read-replicas';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   db: {
@@ -188,6 +189,33 @@ describe('collectReplicationHealth', () => {
 
     expect(report.errors).toEqual([]);
     expect(report.healthy).toBe(true);
+  });
+
+  it('reads the replica URLs through the installed secret read when no inventory is given', async () => {
+    process.env.VERCEL_ENV = 'production';
+    mockPrimary([walSenderRow()], [slotRow()]);
+    // An STS stand-in that reports the US replica URL missing.
+    installServerSecretRead(async (name, optional) => {
+      if (name === 'POSTGRES_REPLICA_US_URL' && optional) return '';
+      return `postgres://${name.toLowerCase()}.example/db`;
+    });
+    const probed: string[] = [];
+
+    try {
+      const report = await collectReplicationHealth({
+        probe: async target => {
+          probed.push(target.name);
+          return okProbe(target.name);
+        },
+      });
+
+      expect(probed).toEqual(['eu-central-1', 'eu-central-2']);
+      expect(report.errors).toEqual([
+        expect.stringContaining('expected 3 read replicas but only 2'),
+      ]);
+    } finally {
+      globalThis.__kilocodeServerSecretRead = undefined;
+    }
   });
 
   it('accepts the full replica inventory in production', async () => {

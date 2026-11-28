@@ -1,12 +1,12 @@
-import { githubAdapter } from '@/lib/bot/github-adapter';
-import { linearAdapter } from '@/lib/bot/linear-adapter';
-import { slackAdapter } from '@/lib/bot/slack-adapter';
+import { getGitHubAdapter } from '@/lib/bot/github-adapter';
+import { getLinearAdapter } from '@/lib/bot/linear-adapter';
+import { getSlackAdapter } from '@/lib/bot/slack-adapter';
 import { createBotPlatformRegistry } from '@/lib/bot/platforms/registry';
 
 export const botPlatforms = createBotPlatformRegistry({
-  slackAdapter,
-  githubAdapter,
-  linearAdapter,
+  getSlackAdapter,
+  getGitHubAdapter,
+  getLinearAdapter,
 });
 
 export type { BotPlatformRegistry } from '@/lib/bot/platforms/registry';

@@ -1,7 +1,6 @@
 import { createHmac } from 'crypto';
 import { deriveCallbackToken } from '@kilocode/worker-utils/callback-token';
-
-jest.mock('@/lib/web-config.server', () => ({ CALLBACK_TOKEN_SECRET: 'callback-secret' }));
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
 import {
   BOT_CALLBACK_TOKEN_SCOPE,
@@ -14,11 +13,41 @@ import {
 const BOT_REQUEST_ID = '00000000-0000-4000-8000-000000000001';
 const SECRET = 'callback-secret';
 
+beforeEach(() => {
+  installServerSecretRead(async name => {
+    if (name !== 'CALLBACK_TOKEN_SECRET') throw new Error(`unexpected secret read: ${name}`);
+    return SECRET;
+  });
+});
+
+afterEach(() => {
+  globalThis.__kilocodeServerSecretRead = undefined;
+});
+
 function legacyToken(botRequestId: string, secret = SECRET): string {
   return createHmac('sha256', secret).update(`bot-callback:${botRequestId}`).digest('hex');
 }
 
 describe('bot callback token', () => {
+  it('rejects instead of matching or minting when the secret read fails', async () => {
+    installServerSecretRead(async () => {
+      throw new Error('STS unavailable');
+    });
+
+    await expect(deriveBotCallbackToken(BOT_REQUEST_ID)).rejects.toThrow('STS unavailable');
+    await expect(
+      matchBotCallbackToken({ botRequestId: BOT_REQUEST_ID, token: legacyToken(BOT_REQUEST_ID) })
+    ).rejects.toThrow('STS unavailable');
+  });
+
+  it('rejects with the missing-variable message when the secret is empty', async () => {
+    installServerSecretRead(async () => '');
+
+    await expect(deriveBotCallbackToken(BOT_REQUEST_ID)).rejects.toThrow(
+      'Missing required environment variable CALLBACK_TOKEN_SECRET'
+    );
+  });
+
   it('signs the callback purpose and the bot request id', async () => {
     await expect(deriveBotCallbackToken(BOT_REQUEST_ID)).resolves.toBe(
       await deriveCallbackToken({

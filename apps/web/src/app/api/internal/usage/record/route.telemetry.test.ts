@@ -4,9 +4,9 @@ import { UsageRecordRequestSchema } from '@kilocode/usage-contracts';
 import { saveUsageRelatedDataLocally } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
 import { POST } from './route';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'synthetic-route-secret',
-}));
+process.env.INTERNAL_API_SECRET = 'synthetic-route-secret';
+
+jest.mock('@kilocode/web-shared/lib/config.server', () => ({}));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/processUsage', () => ({
   saveUsageRelatedDataLocally: jest.fn(),
 }));

@@ -6,6 +6,7 @@ import { ENKRYPT_STALE_AFTER_MS, EnkryptFailureCategorySchema } from '@kilocode/
 import type { EnkryptSyncCounts } from '@kilocode/db/schema-types';
 import { eq, sql } from 'drizzle-orm';
 import { getEnkryptSyncHealth } from './enkrypt-status';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
 let mockEnabled = true;
 let mockApiKey: string | undefined = 'test-key';
@@ -14,10 +15,18 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   get ENKRYPT_SYNC_ENABLED() {
     return mockEnabled;
   },
-  get ENKRYPT_API_KEY() {
-    return mockApiKey;
-  },
 }));
+
+// Every other name keeps its environment value, as the default `env` source does.
+beforeEach(() => {
+  installServerSecretRead(async name =>
+    name === 'ENKRYPT_API_KEY' ? (mockApiKey ?? '') : (process.env[name] ?? '')
+  );
+});
+
+afterEach(() => {
+  globalThis.__kilocodeServerSecretRead = undefined;
+});
 
 const now = Date.parse('2026-08-27T12:00:00.000Z');
 const hour = 60 * 60 * 1000;

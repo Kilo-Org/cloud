@@ -1,4 +1,4 @@
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({ CRON_SECRET: 'cron-secret' }));
+process.env.CRON_SECRET = 'cron-secret';
 jest.mock('@/lib/anthropic-user-profiles/cleanup', () => ({
   runAnthropicUserProfileCleanup: jest.fn(),
 }));
@@ -32,6 +32,21 @@ describe('GET /api/cron/anthropic-user-profile-cleanup', () => {
     expect(response.status).toBe(401);
     await expect(response.json()).resolves.toEqual({ error: 'Unauthorized' });
     expect(mockCleanup).not.toHaveBeenCalled();
+  });
+
+  it('loads without a configured secret and refuses each request', async () => {
+    process.env.CRON_SECRET = '';
+    try {
+      await jest.isolateModulesAsync(async () => {
+        // A fresh load proves the module reads nothing at load time.
+        const { GET: isolatedGet } = await import('./route');
+        await expect(isolatedGet(request('Bearer '))).rejects.toThrow(
+          'CRON_SECRET is not configured'
+        );
+      });
+    } finally {
+      process.env.CRON_SECRET = 'cron-secret';
+    }
   });
 
   it.each([

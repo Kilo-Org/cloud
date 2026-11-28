@@ -10,7 +10,7 @@ import { uploadKeysToInventory } from '@/lib/coding-plans';
 import { getBytePlusUsage } from '@/lib/coding-plans/byteplus-usage';
 import { CodingPlanUsageError } from '@/lib/coding-plans/usage-contract';
 import { CODING_PLAN_IDS } from '@/lib/coding-plans/pricing';
-import { redisClient } from '@kilocode/web-shared/lib/redis';
+import type { RedisClient } from '@kilocode/web-shared/lib/redis';
 import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
 import { sealedInventoryColumns } from '@/tests/helpers/coding-plan-inventory.helper';
 import {
@@ -30,11 +30,11 @@ import {
   kilocode_users,
 } from '@kilocode/db/schema';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/config.server'),
-  BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID: 'test-byteplus-access',
-  BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY: 'test-byteplus-secret',
-}));
+process.env.BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID = 'test-byteplus-access';
+process.env.BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY = 'test-byteplus-secret';
+// The routes read BYOK_ENCRYPTION_KEY per request from this test environment.
+const TEST_FINGERPRINT_KEY = process.env.BYOK_ENCRYPTION_KEY ?? '';
+
 jest.mock('@/lib/coding-plans/byteplus-usage', () => ({
   getBytePlusUsage: jest.fn(),
 }));
@@ -42,13 +42,17 @@ jest.mock('ai', () => ({
   createGateway: jest.fn(() => jest.fn((modelId: string) => ({ modelId }))),
   generateText: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: {
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const redisClient = {
     get: jest.fn(),
     set: jest.fn(),
     del: jest.fn(),
-  },
-}));
+  };
+  return { redisClient, getRedisClient: async () => redisClient };
+});
+const { redisClient } = jest.requireMock<{ redisClient: RedisClient }>(
+  '@kilocode/web-shared/lib/redis'
+);
 
 const ADMIN_USER_ID = 'admin-user-id';
 const PLAN_ID = 'minimax-token-plan-plus';
@@ -1686,11 +1690,11 @@ describe('coding plans router', () => {
     const user = await insertTestUser();
     const available = await insertInventory({
       ...sealedInventoryColumns('old-secret'),
-      credential_fingerprint: codingPlanCredentialFingerprint('old-secret'),
+      credential_fingerprint: codingPlanCredentialFingerprint(TEST_FINGERPRINT_KEY, 'old-secret'),
     });
     const assigned = await insertInventory({
       ...sealedInventoryColumns('assigned-old-secret'),
-      credential_fingerprint: codingPlanCredentialFingerprint('assigned-old-secret'),
+      credential_fingerprint: codingPlanCredentialFingerprint(TEST_FINGERPRINT_KEY, 'assigned-old-secret'),
       status: 'assigned',
       assigned_to_user_id: user.id,
     });
@@ -1714,7 +1718,7 @@ describe('coding plans router', () => {
     );
     const duplicate = await insertInventory({
       ...sealedInventoryColumns('already-present-key'),
-      credential_fingerprint: codingPlanCredentialFingerprint('already-present-key'),
+      credential_fingerprint: codingPlanCredentialFingerprint(TEST_FINGERPRINT_KEY, 'already-present-key'),
     });
     const pending = await insertInventory({ status: 'revocation_pending' });
     const caller = await createSessionCallerForUser(admin.id);
@@ -1730,7 +1734,7 @@ describe('coding plans router', () => {
       .where(eq(coding_plan_key_inventory.id, available.id));
     expect(replacedAvailable.status).toBe('available');
     expect(replacedAvailable.credential_fingerprint).toBe(
-      codingPlanCredentialFingerprint('available-replacement-key')
+      codingPlanCredentialFingerprint(TEST_FINGERPRINT_KEY, 'available-replacement-key')
     );
     expect(
       decryptApiKey(
@@ -1793,7 +1797,7 @@ describe('coding plans router', () => {
       .where(eq(coding_plan_key_inventory.id, duplicate.id));
     expect(unchangedDuplicate).toMatchObject({
       status: 'available',
-      credential_fingerprint: codingPlanCredentialFingerprint('already-present-key'),
+      credential_fingerprint: codingPlanCredentialFingerprint(TEST_FINGERPRINT_KEY, 'already-present-key'),
     });
   });
 
@@ -1804,7 +1808,7 @@ describe('coding plans router', () => {
       const user = await insertTestUser();
       const assigned = await insertInventory({
         ...sealedInventoryColumns('assigned-old-secret'),
-        credential_fingerprint: codingPlanCredentialFingerprint('assigned-old-secret'),
+        credential_fingerprint: codingPlanCredentialFingerprint(TEST_FINGERPRINT_KEY, 'assigned-old-secret'),
         status: 'assigned',
         assigned_to_user_id: user.id,
       });
@@ -1892,13 +1896,13 @@ describe('coding plans router', () => {
       const user = await insertTestUser();
       const previous = await insertInventory({
         ...sealedInventoryColumns('previous-secret'),
-        credential_fingerprint: codingPlanCredentialFingerprint('previous-secret'),
+        credential_fingerprint: codingPlanCredentialFingerprint(TEST_FINGERPRINT_KEY, 'previous-secret'),
         status: 'assigned',
         assigned_to_user_id: user.id,
       });
       await insertInventory({
         ...sealedInventoryColumns('pooled-secret'),
-        credential_fingerprint: codingPlanCredentialFingerprint('pooled-secret'),
+        credential_fingerprint: codingPlanCredentialFingerprint(TEST_FINGERPRINT_KEY, 'pooled-secret'),
       });
       const [installedByok] = await db
         .insert(byok_api_keys)
@@ -1970,13 +1974,13 @@ describe('coding plans router', () => {
     const user = await insertTestUser();
     const previous = await insertInventory({
       ...sealedInventoryColumns('previous-secret'),
-      credential_fingerprint: codingPlanCredentialFingerprint('previous-secret'),
+      credential_fingerprint: codingPlanCredentialFingerprint(TEST_FINGERPRINT_KEY, 'previous-secret'),
       status: 'assigned',
       assigned_to_user_id: user.id,
     });
     const pooled = await insertInventory({
       ...sealedInventoryColumns('pooled-secret'),
-      credential_fingerprint: codingPlanCredentialFingerprint('pooled-secret'),
+      credential_fingerprint: codingPlanCredentialFingerprint(TEST_FINGERPRINT_KEY, 'pooled-secret'),
     });
     const [installedByok] = await db
       .insert(byok_api_keys)
@@ -2021,7 +2025,7 @@ describe('coding plans router', () => {
     const admin = await insertTestUser({ is_admin: true });
     const available = await insertInventory({
       ...sealedInventoryColumns('first-secret'),
-      credential_fingerprint: codingPlanCredentialFingerprint('first-secret'),
+      credential_fingerprint: codingPlanCredentialFingerprint(TEST_FINGERPRINT_KEY, 'first-secret'),
     });
     const caller = await createSessionCallerForUser(admin.id);
     let resolveValidation: (() => void) | undefined;
@@ -2032,7 +2036,7 @@ describe('coding plans router', () => {
       await db
         .update(coding_plan_key_inventory)
         .set({
-          credential_fingerprint: codingPlanCredentialFingerprint('changed-secret'),
+          credential_fingerprint: codingPlanCredentialFingerprint(TEST_FINGERPRINT_KEY, 'changed-secret'),
           ...sealedInventoryColumns('changed-secret'),
         })
         .where(eq(coding_plan_key_inventory.id, available.id));
@@ -2054,7 +2058,7 @@ describe('coding plans router', () => {
       .from(coding_plan_key_inventory)
       .where(eq(coding_plan_key_inventory.id, available.id));
     expect(unchanged.credential_fingerprint).toBe(
-      codingPlanCredentialFingerprint('changed-secret')
+      codingPlanCredentialFingerprint(TEST_FINGERPRINT_KEY, 'changed-secret')
     );
     expect(
       decryptApiKey(unchanged.encrypted_api_key_envelope!.encrypted_data, TEST_BYOK_DATA_KEY)

@@ -50,9 +50,9 @@ import {
   isGitHubRepositoryLinked,
 } from './github';
 
-const githubPlatform = createGitHubBotPlatform({
+const githubPlatform = createGitHubBotPlatform(async () => ({
   getInstallationId: jest.fn(),
-});
+}));
 
 function createMessage(params: { id: string; text: string; author?: string }): Message {
   return {

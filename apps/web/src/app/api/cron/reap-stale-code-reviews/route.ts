@@ -1,12 +1,8 @@
 import { NextResponse } from 'next/server';
 
-import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readConfiguredCronSecret } from '@/lib/cron-auth';
 import { reapStaleCodeReviews } from '@/lib/code-reviews/reap-stale-reviews';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
-
-if (!CRON_SECRET) {
-  throw new Error('CRON_SECRET is not configured in environment variables');
-}
 
 /**
  * A batch walks up to REAP_DEFAULT_BATCH_SIZE rows sequentially, each with a
@@ -17,8 +13,9 @@ if (!CRON_SECRET) {
 export const maxDuration = 300;
 
 export async function GET(request: Request) {
+  const cronSecret = await readConfiguredCronSecret();
   const authHeader = request.headers.get('authorization');
-  const expectedAuth = `Bearer ${CRON_SECRET}`;
+  const expectedAuth = `Bearer ${cronSecret}`;
   if (authHeader !== expectedAuth) {
     sentryLogger(
       'cron',

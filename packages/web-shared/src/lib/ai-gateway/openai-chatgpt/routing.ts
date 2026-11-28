@@ -303,7 +303,7 @@ export async function getOpenAiChatGptByokModelIds(
 ): Promise<Set<string> | null> {
   // Same order as routing: an unconfigured deployment cannot tag anything, so it
   // must not read and decrypt the stored row to find that out.
-  if (readOpenAiChatGptPartnerKey() === null) return null;
+  if ((await readOpenAiChatGptPartnerKey()) === null) return null;
 
   if (!(await readServableStoredConnection(owner))) return null;
 
@@ -595,7 +595,7 @@ export function buildOpenAiChatGptProvider(
 export async function checkOpenAiChatGptByok(
   input: OpenAiChatGptRoutingInput
 ): Promise<OpenAiChatGptRoutingResult | null> {
-  const apiKey = readOpenAiChatGptPartnerKey();
+  const apiKey = await readOpenAiChatGptPartnerKey();
   // Without the partner key the deployment cannot serve a delegated request at
   // all, so the request takes the ordinary gateway route without reading or
   // refreshing the stored connection.

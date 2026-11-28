@@ -4,7 +4,7 @@ import { desc, eq } from 'drizzle-orm';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { user_feedback } from '@kilocode/db/schema';
 import { FeedbackFor, FeedbackSource } from '@/lib/feedback/enums';
-import { SLACK_USER_FEEDBACK_WEBHOOK_URL } from '@kilocode/web-shared/lib/config.server';
+import { readOptionalServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { enforceFeedbackRateLimit } from '@/lib/feedback/rate-limit';
 import { feedbackPlainTextBlocks } from '@/lib/feedback/slack';
 
@@ -47,10 +47,18 @@ const RATE_LIMIT_NAMESPACE = 'user_feedback_rate_limit';
 /**
  * Best-effort notification to the Kilo Slack workspace. Uses an Incoming Webhook
  * URL so it is not coupled to any user/org Slack installation, and never blocks
- * or fails the submission.
+ * or fails the submission: a failed webhook read or post is logged and skipped.
  */
 function notifySlack(input: SubmitUserFeedbackInput): void {
-  if (!SLACK_USER_FEEDBACK_WEBHOOK_URL) return;
+  postToSlack(input).catch(error => {
+    console.error('[UserFeedback] Failed to post to Slack webhook', error);
+  });
+}
+
+async function postToSlack(input: SubmitUserFeedbackInput): Promise<void> {
+  // Unset means the notification is not configured.
+  const webhookUrl = await readOptionalServerSecret('SLACK_USER_FEEDBACK_WEBHOOK_URL');
+  if (!webhookUrl) return;
 
   const textLines = [
     'New user feedback:',
@@ -62,7 +70,7 @@ function notifySlack(input: SubmitUserFeedbackInput): void {
     input.feedbackText || '<empty>',
   ].filter((line): line is string => !!line);
 
-  fetch(SLACK_USER_FEEDBACK_WEBHOOK_URL, {
+  await fetch(webhookUrl, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -73,8 +81,6 @@ function notifySlack(input: SubmitUserFeedbackInput): void {
       unfurl_media: false,
       blocks: feedbackPlainTextBlocks(textLines.join('\n')),
     }),
-  }).catch(error => {
-    console.error('[UserFeedback] Failed to post to Slack webhook', error);
   });
 }
 

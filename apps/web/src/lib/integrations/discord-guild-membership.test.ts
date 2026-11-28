@@ -1,9 +1,20 @@
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  DISCORD_OAUTH_BOT_TOKEN: 'bot-token',
   DISCORD_SERVER_ID: '123456789012345678',
 }));
 
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { checkDiscordGuildMembership } from './discord-guild-membership';
+
+beforeEach(() => {
+  installServerSecretRead(async name => {
+    if (name !== 'DISCORD_OAUTH_BOT_TOKEN') throw new Error(`unexpected secret read: ${name}`);
+    return 'bot-token';
+  });
+});
+
+afterEach(() => {
+  globalThis.__kilocodeServerSecretRead = undefined;
+});
 
 describe('checkDiscordGuildMembership', () => {
   beforeEach(() => {

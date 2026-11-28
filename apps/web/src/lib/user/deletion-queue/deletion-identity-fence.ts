@@ -19,7 +19,7 @@ export async function findActiveDeletionByEmail(params: {
   executor?: FenceExecutor;
 }): Promise<ActiveDeletionFenceHit | null> {
   const executor = params.executor ?? db;
-  const hmac = hmacDeletionEmail(normalizeDeletionEmail(params.email));
+  const hmac = await hmacDeletionEmail(normalizeDeletionEmail(params.email));
 
   const [row] = await executor
     .select({

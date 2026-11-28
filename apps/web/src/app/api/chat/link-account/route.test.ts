@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, test } from '@jest/globals';
 import { NextRequest } from 'next/server';
-import { bot } from '@/lib/bot';
 import { consumeLinkAccountContext, verifyLinkToken, linkKiloUser } from '@/lib/bot-identity';
 import type { PlatformIdentity } from '@/lib/bot-identity';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
@@ -27,12 +26,11 @@ jest.mock('next/server', () => {
     after: (fn: () => Promise<void> | void) => mockedAfter(fn),
   };
 });
-jest.mock('@/lib/bot', () => ({
-  bot: {
-    initialize: jest.fn(async () => undefined),
-    getState: jest.fn(() => ({ kind: 'state' })),
-  },
-}));
+const mockBot = {
+  initialize: jest.fn(async () => undefined),
+  getState: jest.fn(() => ({ kind: 'state' })),
+};
+jest.mock('@/lib/bot', () => ({ getBot: async () => mockBot }));
 jest.mock('@/lib/bot-identity', () => ({
   verifyLinkToken: jest.fn(),
   linkKiloUser: jest.fn(async () => undefined),
@@ -71,7 +69,6 @@ jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
 }));
 
-const mockedBot = jest.mocked(bot);
 const mockedVerifyLinkToken = jest.mocked(verifyLinkToken);
 const mockedLinkKiloUser = jest.mocked(linkKiloUser);
 const mockedConsumeLinkAccountContext = jest.mocked(consumeLinkAccountContext);
@@ -203,7 +200,7 @@ describe('GET /api/chat/link-account', () => {
     await expect(response.text()).resolves.toContain(
       'github account links must be created from the platform-specific link page'
     );
-    expect(mockedBot.initialize).toHaveBeenCalled();
+    expect(mockBot.initialize).toHaveBeenCalled();
     expect(mockedGetUserFromAuth).not.toHaveBeenCalled();
     expect(mockedGetPlatformIntegration).not.toHaveBeenCalled();
     expect(mockedLinkKiloUser).not.toHaveBeenCalled();

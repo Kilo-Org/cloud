@@ -3,15 +3,11 @@ import { captureException } from '@sentry/nextjs';
 import { and, eq, isNull, lt, or, sql } from 'drizzle-orm';
 
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
 import { organizations, organization_memberships, kilocode_users } from '@kilocode/db/schema';
 import type { User } from '@kilocode/db/schema';
 import type { OrganizationSettings } from '@kilocode/web-shared/lib/organizations/organization-base-types';
 import { grantEntityCreditForCategory } from '@kilocode/web-shared/lib/promotionalCredits';
-
-if (!CRON_SECRET) {
-  throw new Error('CRON_SECRET is not configured in environment variables');
-}
+import { readConfiguredCronSecret } from '@/lib/cron-auth';
 
 const RESET_INTERVAL_DAYS = 30;
 
@@ -93,8 +89,9 @@ async function markResetTimestamp(
  * Uses the standard credit granting function for proper audit trail and invariants.
  */
 export async function GET(request: Request) {
+  const cronSecret = await readConfiguredCronSecret();
   const authHeader = request.headers.get('authorization');
-  const expectedAuth = `Bearer ${CRON_SECRET}`;
+  const expectedAuth = `Bearer ${cronSecret}`;
   if (authHeader !== expectedAuth) {
     console.warn(
       '[oss-monthly-reset] SECURITY: Invalid CRON job authorization attempt:',

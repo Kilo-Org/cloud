@@ -1,4 +1,4 @@
-import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { MAX_INLINE_COMMENT_BODY_CHARS } from '@/lib/code-reviews/core/constants';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import type { PlatformRepository } from '@/lib/integrations/core/types';
@@ -18,7 +18,6 @@ import {
 } from './instance-url';
 
 const GITLAB_CLIENT_ID = process.env.GITLAB_CLIENT_ID;
-const GITLAB_CLIENT_SECRET = getEnvVariable('GITLAB_CLIENT_SECRET');
 const GITLAB_REDIRECT_URI = getPlatformOAuthCallbackUrl(PLATFORM.GITLAB);
 
 const DEFAULT_GITLAB_URL = DEFAULT_GITLAB_INSTANCE_URL;
@@ -534,7 +533,8 @@ export async function exchangeGitLabOAuthCode(
   }
 
   const clientId = customCredentials?.clientId || GITLAB_CLIENT_ID;
-  const clientSecret = customCredentials?.clientSecret || GITLAB_CLIENT_SECRET;
+  const clientSecret =
+    customCredentials?.clientSecret || (await readServerSecret('GITLAB_CLIENT_SECRET'));
 
   if (!clientId || !clientSecret || !GITLAB_REDIRECT_URI) {
     throw new Error('GitLab OAuth credentials not configured');

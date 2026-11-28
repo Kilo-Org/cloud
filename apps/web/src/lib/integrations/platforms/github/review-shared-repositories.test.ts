@@ -36,7 +36,8 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({ logExceptInTest: jest.fn() }));
 jest.mock('./app-selector', () => ({
-  getGitHubAppCredentials: () => ({ appId: '1', privateKey: 'test' }),
+  getGitHubAppCredentials: () => ({ appId: '1', clientId: '', appName: 'KiloConnect' }),
+  readGitHubAppPrivateKey: async () => 'test',
 }));
 jest.mock('@octokit/auth-app', () => ({
   createAppAuth: () => async () => ({ token: 'test-installation-token' }),

@@ -1,6 +1,13 @@
 const mockGithubWebhook = jest.fn();
 const mockHandleGitHubWebhook = jest.fn();
 const mockAssertRuntimeAuthorized = jest.fn();
+const mockCaptureException = jest.fn();
+const mockBot = {
+  webhooks: {
+    github: (request: Request, options: unknown) => mockGithubWebhook(request, options),
+  },
+};
+const mockGetBot = jest.fn(async () => mockBot);
 
 let afterCallbacks: Array<() => Promise<void> | void> = [];
 
@@ -14,12 +21,10 @@ jest.mock('next/server', () => {
   };
 });
 
-jest.mock('@/lib/bot', () => ({
-  bot: {
-    webhooks: {
-      github: (request: Request, options: unknown) => mockGithubWebhook(request, options),
-    },
-  },
+jest.mock('@/lib/bot', () => ({ getBot: () => mockGetBot() }));
+
+jest.mock('@sentry/nextjs', () => ({
+  captureException: (...args: unknown[]) => mockCaptureException(...args),
 }));
 
 jest.mock('@/lib/integrations/platforms/github/webhook-handler', () => ({
@@ -68,6 +73,7 @@ describe('GitHub webhook route', () => {
     mockHandleGitHubWebhook.mockResolvedValue(new Response('legacy ok'));
     mockGithubWebhook.mockResolvedValue(new Response('bot ok'));
     mockAssertRuntimeAuthorized.mockResolvedValue(undefined);
+    mockGetBot.mockResolvedValue(mockBot);
   });
 
   it('clones the request body for legacy handling and bot handling', async () => {
@@ -126,6 +132,37 @@ describe('GitHub webhook route', () => {
     expect(mockGithubWebhook).toHaveBeenCalledTimes(1);
   });
 
+  it('resolves the bot inside the request, before the after() callback runs', async () => {
+    await POST(githubRequest('issue_comment', { installation: { id: 98765 } }) as never);
+
+    expect(mockGetBot).toHaveBeenCalledTimes(1);
+    expect(mockGithubWebhook).not.toHaveBeenCalled();
+    await flushAfterCallbacks();
+    expect(mockGithubWebhook).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the webhook response and reports a bot load failure', async () => {
+    const error = new Error('secret read failed');
+    mockGetBot.mockRejectedValue(error);
+    const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      const response = await POST(
+        githubRequest('issue_comment', { installation: { id: 98765 } }) as never
+      );
+
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe('legacy ok');
+      expect(afterCallbacks).toHaveLength(0);
+      expect(mockGithubWebhook).not.toHaveBeenCalled();
+      expect(mockCaptureException).toHaveBeenCalledWith(error, {
+        tags: { endpoint: 'webhooks/github', source: 'chat_adapter' },
+      });
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
   it('suppresses only expected local disconnect denial', async () => {
     mockAssertRuntimeAuthorized.mockRejectedValue(new GitHubRuntimeAuthorizationError());
     const response = await POST(
@@ -134,6 +171,7 @@ describe('GitHub webhook route', () => {
     await flushAfterCallbacks();
     expect(response.status).toBe(200);
     expect(mockGithubWebhook).not.toHaveBeenCalled();
+    expect(mockGetBot).not.toHaveBeenCalled();
   });
 
   it('returns retryable failure when Chat authorization infrastructure fails', async () => {
@@ -143,6 +181,7 @@ describe('GitHub webhook route', () => {
     );
     expect(response.status).toBe(503);
     expect(mockGithubWebhook).not.toHaveBeenCalled();
+    expect(mockGetBot).not.toHaveBeenCalled();
   });
 });
 

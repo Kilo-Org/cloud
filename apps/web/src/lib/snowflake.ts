@@ -1,6 +1,7 @@
 import jwt from 'jsonwebtoken';
 
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { readOptionalServerSecret } from '@kilocode/web-shared/lib/server-secret';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -44,23 +45,21 @@ const REQUIRED_ENV_KEYS = [
   'SNOWFLAKE_WAREHOUSE',
   'SNOWFLAKE_DATABASE',
   'SNOWFLAKE_SCHEMA',
-  'SNOWFLAKE_PRIVATE_KEY_PEM',
-  'SNOWFLAKE_PUBLIC_KEY_FINGERPRINT',
 ] as const;
 
-export function getMissingSnowflakeEnvKeys(): string[] {
-  return REQUIRED_ENV_KEYS.filter(k => !getEnvVariable(k));
-}
-
 /**
- * Reads Snowflake config from environment variables.
- * Returns `null` when any required variable is missing.
+ * Reads Snowflake config for this request: the settings from environment variables, the key pair
+ * (one source) through the secret reader. Returns `null` when any required value is unset, which
+ * every caller answers as "not configured".
  */
-export function resolveSnowflakeConfig(): SnowflakeConfig | null {
-  if (getMissingSnowflakeEnvKeys().length > 0) return null;
+export async function resolveSnowflakeConfig(): Promise<SnowflakeConfig | null> {
+  if (REQUIRED_ENV_KEYS.some(key => !getEnvVariable(key))) return null;
 
-  const privateKeyRaw = getEnvVariable('SNOWFLAKE_PRIVATE_KEY_PEM');
-  const fingerprint = getEnvVariable('SNOWFLAKE_PUBLIC_KEY_FINGERPRINT');
+  const [privateKeyRaw, fingerprint] = await Promise.all([
+    readOptionalServerSecret('SNOWFLAKE_PRIVATE_KEY_PEM'),
+    readOptionalServerSecret('SNOWFLAKE_PUBLIC_KEY_FINGERPRINT'),
+  ]);
+  if (!privateKeyRaw || !fingerprint) return null;
   const accountHost = getEnvVariable('SNOWFLAKE_ACCOUNT_HOST');
 
   return {

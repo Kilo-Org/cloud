@@ -115,10 +115,10 @@ async function upsertSlackCredential(
       slack_enterprise_id: input.slackEnterpriseId ?? null,
       is_enterprise_install: input.isEnterpriseInstall ?? false,
       bot_user_id: input.botUserId ?? null,
-      access_token_encrypted: encryptSlackCredentialSecret(input.botToken, identity, 'access'),
+      access_token_encrypted: await encryptSlackCredentialSecret(input.botToken, identity, 'access'),
       access_token_expires_at: input.accessTokenExpiresAt ?? null,
       refresh_token_encrypted: input.refreshToken
-        ? encryptSlackCredentialSecret(input.refreshToken, identity, 'refresh')
+        ? await encryptSlackCredentialSecret(input.refreshToken, identity, 'refresh')
         : null,
       granted_scopes: input.grantedScopes ?? null,
       credential_version: credentialVersion,
@@ -176,10 +176,10 @@ export async function getSlackCredentialByIntegrationId(
  * have already given up on. Throws `SlackCredentialDecryptionError` when the row
  * exists but cannot be read, which must not be conflated with "no credential".
  */
-export function decryptSlackBotToken(
+export async function decryptSlackBotToken(
   credential: SlackOAuthCredential,
   owner: SlackCredentialOwner
-): string | null {
+): Promise<string | null> {
   if (credential.revoked_at) return null;
 
   return decryptSlackCredentialSecret(

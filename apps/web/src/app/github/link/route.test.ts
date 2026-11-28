@@ -55,11 +55,8 @@ describe('GET /github/link', () => {
     mockedCreateGitHubBotLinkState.mockReturnValue('signed-state');
     mockedGetGitHubAppCredentials.mockReturnValue({
       appId: 'app-id',
-      privateKey: 'private-key',
       clientId: 'github-client-id',
-      clientSecret: 'github-client-secret',
       appName: 'KiloConnect',
-      webhookSecret: 'webhook-secret',
     });
     mockedGetPlatformIntegrationById.mockResolvedValue({
       id: PLATFORM_INTEGRATION_ID,

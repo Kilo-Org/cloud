@@ -504,12 +504,27 @@ imported at `packages/web-shared/src/lib/organizations/organization-usage.ts:30`
 holds no `notifications:internal.call` grant, and that is deliberate: that scope names only `web`.
 The dispatch route admits `notifications:low-balance.dispatch` from `ai-gateway` for kind
 `low_balance` only, checked on the parsed body before any side effect (any other kind is 403), and
-the gateway sends it only under `NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH=sts`. The rollout follows
-decision D59, in this order: (1) the Notifications Worker accepts both credentials
-(`INTERNAL_CREDENTIAL_ACCEPT=legacy-and-sts`); (2) the gateway's switch moves to `sts`; (3) the
-Worker goes `sts-only`. Out of order, pushes are dropped, never kept on the legacy secret: a
-gateway on `sts` while the Worker is still `legacy-only` sends a token the Worker refuses, and a
-Worker on `sts-only` refuses a gateway still on `legacy`. Rollback runs the same steps backwards.
+the gateway sends it only under `NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH=sts`. The Worker's switch
+`INTERNAL_CREDENTIAL_ACCEPT` covers all of its web-called routes at once: the web app's dispatch and
+glanceable refresh as well as the gateway's low-balance dispatch. The rollout follows decision D59,
+in this order:
+
+1. The Notifications Worker accepts both credentials (`INTERNAL_CREDENTIAL_ACCEPT=legacy-and-sts`).
+2. Both senders move to `sts`, each on its own switch: the web app's `NOTIFICATIONS_SENDER_AUTH`
+   (`kilocode-app`, dispatch and glanceable refresh) and the gateway's
+   `NOTIFICATIONS_LOW_BALANCE_SENDER_AUTH` (`kilocode-ai-gateway`). The Worker stays in
+   `legacy-and-sts` until both are `sts`.
+3. The Worker goes `sts-only` only when both switches are `sts` and Axiom shows, for a full
+   observation window, `kilo_internal_auth` lines from `notifications` (its Analytics Engine
+   counter, read back by o11y) with `auth: sts` from both callers (`web` on `dispatch` and
+   `glanceable_refresh`, `ai-gateway` on `dispatch`) and zero `legacy_shared_secret` lines.
+
+Out of order, requests are dropped, never kept on the legacy secret: a sender on `sts` while the
+Worker is still `legacy-only` sends a token the Worker refuses, and a Worker on `sts-only` refuses
+every sender still on `legacy`, the web app's pushes and glanceable refreshes included. Rollback
+runs in reverse: the Worker back to `legacy-and-sts` first, then each sender switch back to
+`legacy`, then the Worker back to `legacy-only`.
+
 `kilo-chat:messages.post-as-user` is the web app's one call to Kilo Chat's `/internal/*` routes
 (`POST /internal/v1/post-message-as-user`, from
 `apps/web/src/lib/kiloclaw/kilo-chat-internal-client.ts`). Two Workers reach Kilo Chat over RPC

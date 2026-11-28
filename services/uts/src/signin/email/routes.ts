@@ -1,4 +1,5 @@
 import {
+  UTS_DEVICE_VERIFICATION_PATH,
   UTS_EMAIL_CODE_PATH,
   UTS_EMAIL_LINK_PATH,
   UTS_EMAIL_START_PATH,
@@ -25,6 +26,8 @@ import { requestNetwork } from '../network';
 import { isSameOriginPost } from '../requests';
 import { anonymousWriteRetryAfter } from '../limits';
 import { clientReturnOrigin } from '../form-action';
+import { openReturnPath, plainReturnPath, sealedReturnPath } from '../device/continuation';
+import { normalizeUserCode } from '../device/user-code';
 import { mailAddress } from './address';
 import { TURNSTILE_RESPONSE_FIELD } from './turnstile';
 
@@ -51,6 +54,11 @@ import { TURNSTILE_RESPONSE_FIELD } from './turnstile';
  *   page's own POST (`step=confirm`) consumes the link. A link from before the fragment form
  *   (`?token=`) is answered as expired, without the token and without a store call: links live
  *   10 minutes, the same email carries the code, and no route takes a link token from a URL.
+ * * From the device page's sign-in, the start also takes the tab's device code (`device_code`, a
+ *   body field) and stores it sealed in the email's return path; the code or the link opens it in
+ *   the browser that finishes the sign-in (src/signin/device/continuation.ts), so a link opened in
+ *   another tab or browser returns to a filled device page. Every stored return path is opened
+ *   or stripped before a page or redirect uses it.
  *
  * The address and the code are stored only as HMAC-SHA-256 values under `SIGNIN_EMAIL_HASH_KEY`
  * (a code has a million values, so a plain hash would fall to a table), and the link token as its
@@ -261,6 +269,13 @@ export async function handleEmailRequest(
     const code = newCode();
     const { emailHash, codeHash } = await emailHashes(hashKey, email, code);
     let stored;
+    // Only the device page's own sign-in returns with its tab's code.
+    const deviceCode =
+      returnTo === UTS_DEVICE_VERIFICATION_PATH
+        ? normalizeUserCode(form.get('device_code') ?? '')
+        : null;
+    const storedReturnTo =
+      deviceCode === null ? returnTo : await sealedReturnPath(hashKey, deviceCode);
     try {
       stored = await methods.store(async store =>
         store.startEmail({
@@ -269,7 +284,7 @@ export async function handleEmailRequest(
           linkHash,
           codeHash,
           binderHash: await sha256(binder),
-          returnTo,
+          returnTo: storedReturnTo,
         })
       );
     } catch (error) {
@@ -327,7 +342,10 @@ export async function handleEmailRequest(
     } catch (error) {
       return unavailablePage(classifyFailure(error, 'email_code') === 'retryable');
     }
-    if (result.outcome === 'signed_in') return signedInRedirect(sessionToken, result.returnTo);
+    if (result.outcome === 'signed_in') {
+      const back = await openReturnPath(hashKey, result.returnTo);
+      return signedInRedirect(sessionToken, back.returnTo, back.cookies);
+    }
     logSignInOutcome('email_code', null, result.outcome);
     if (result.outcome === 'invalid_code') {
       const message =
@@ -337,14 +355,17 @@ export async function handleEmailRequest(
       return codeEntryPage(
         email,
         result.entriesLeft > 0,
-        clientReturnOrigin(result.returnTo, environment),
+        clientReturnOrigin(
+          result.returnTo === null ? null : plainReturnPath(result.returnTo),
+          environment
+        ),
         message,
         400
       );
     }
     if (result.outcome === 'codes_stopped') return refusalPage('codes_stopped', null);
     if (result.outcome === 'network_limited') return refusalPage('network_limited', null);
-    return refusalPage(result.outcome, result.returnTo);
+    return refusalPage(result.outcome, plainReturnPath(result.returnTo));
   }
 
   const step = LinkStepSchema.safeParse(form.get('step'));
@@ -367,7 +388,7 @@ export async function handleEmailRequest(
       token,
       read.email,
       sameBrowser,
-      clientReturnOrigin(read.returnTo, environment)
+      clientReturnOrigin(plainReturnPath(read.returnTo), environment)
     );
   }
   const sessionToken = randomCredential();
@@ -389,8 +410,10 @@ export async function handleEmailRequest(
     return unavailablePage(classifyFailure(error, 'email_link') === 'retryable');
   }
   if (result.outcome === 'signed_in') {
-    return signedInRedirect(sessionToken, result.returnTo, [
+    const back = await openReturnPath(hashKey, result.returnTo);
+    return signedInRedirect(sessionToken, back.returnTo, [
       `${emailCookieName(linkHash)}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`,
+      ...back.cookies,
     ]);
   }
   logSignInOutcome('email_link', null, result.outcome);
@@ -402,5 +425,8 @@ export async function handleEmailRequest(
       null
     );
   }
-  return refusalPage(result.outcome, result.outcome === 'invalid_link' ? null : result.returnTo);
+  return refusalPage(
+    result.outcome,
+    result.outcome === 'invalid_link' ? null : plainReturnPath(result.returnTo)
+  );
 }

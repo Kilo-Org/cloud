@@ -62,6 +62,7 @@ export function signInChoices(methods: SignInMethods, returnTo: string): SignInC
               methods.email.delivery.kind === 'mailgun' ? methods.email.delivery.siteKey : null,
           },
     sso: settings.sso.status === 'on',
+    device: null,
   };
 }
 

@@ -1,7 +1,8 @@
-import { UTS_SIGNIN_SCRIPT_PATH } from '@kilocode/uts-contracts';
 import { createExecutionContext } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { handleRequest } from '../../src/http';
+import { sealedReturnPath } from '../../src/signin/device/continuation';
+import { handleDevicePage } from '../../src/signin/device/verification';
 import type { EmailSignIn } from '../../src/signin/email/delivery';
 import type { SignInEmail } from '../../src/signin/email/mailer';
 import { handleEmailRequest } from '../../src/signin/email/routes';
@@ -9,11 +10,13 @@ import { type SignInMethods, flowCookieName } from '../../src/signin/flows';
 import { signInPage } from '../../src/signin/pages';
 import type { EmailLinkInput } from '../../src/signin/providers/store';
 import { readSignInConfig } from '../../src/signin/providers/config';
+import { SIGNIN_SCRIPT_URL } from '../../src/signin/script';
 import { signInInput } from '../secrets-support';
 import { handleProviderRequest } from '../../src/signin/providers/routes';
 import type { ProviderSignInStore } from '../../src/signin/providers/store';
 import { handleSsoRequest } from '../../src/signin/sso/routes';
 import { sha256 } from '../../src/token/credentials';
+import { deviceDeps, fakeSignIn } from './signin-support';
 import { config, env } from './test-env';
 
 /**
@@ -306,12 +309,14 @@ describe('SSO routes', () => {
 });
 
 describe('email routes', () => {
-  function post(path: string, body: string, origin = ISSUER) {
-    return new Request(`${ISSUER}${path}`, {
-      method: 'POST',
-      headers: { Origin: origin, 'Content-Type': 'application/x-www-form-urlencoded' },
-      body,
-    });
+  /** A form post; `clientIp` gives a test its own anonymous write window (src/signin/limits.ts). */
+  function post(path: string, body: string, origin = ISSUER, clientIp: string | null = null) {
+    const headers: Record<string, string> = {
+      Origin: origin,
+      'Content-Type': 'application/x-www-form-urlencoded',
+    };
+    if (clientIp !== null) headers['CF-Connecting-IP'] = clientIp;
+    return new Request(`${ISSUER}${path}`, { method: 'POST', headers, body });
   }
 
   it('stores the hashes first, then mails the link and the code', async () => {
@@ -391,9 +396,9 @@ describe('email routes', () => {
     );
     expect(response?.status).toBe(200);
     const html = (await response?.text()) ?? '';
-    expect(html).toContain('<form id="email-link-form" method="post" action="/signin/email/link"');
-    expect(html).toContain('name="step" value="review"');
-    expect(html).toContain('id="email-link-token" type="hidden" name="token" value=""');
+    // The script builds the form from the fragment (test/script covers it); the page has none.
+    expect(html).not.toContain('<form');
+    expect(html).toContain('data-page="email-link-landing"');
     expect(html).toContain('This link is incomplete or expired. Request a new link.');
     // A mail scanner's GET changes nothing and reads nothing.
     expect(calls).toEqual([]);
@@ -402,16 +407,41 @@ describe('email routes', () => {
     expectScriptsAllowed(html, policy);
     expect(response?.headers.get('Referrer-Policy')).toBe('same-origin');
     expect(response?.headers.get('Cache-Control')).toBe('no-store');
-    // The page's one script is the issuer's own file, served as JavaScript.
-    expect(html).toContain(`<script src="${UTS_SIGNIN_SCRIPT_PATH}" defer></script>`);
+    // The page's one script is the issuer's own file at its versioned URL, served as JavaScript.
+    expect(SIGNIN_SCRIPT_URL).toMatch(/^\/signin\/assets\/signin\.js\?v=[A-Za-z0-9_-]{16}$/);
+    expect(html).toContain(`<script src="${SIGNIN_SCRIPT_URL}" defer></script>`);
     const script = await handleRequest(
-      new Request(`${ISSUER}${UTS_SIGNIN_SCRIPT_PATH}`),
+      new Request(`${ISSUER}${SIGNIN_SCRIPT_URL}`),
       env,
       createExecutionContext()
     );
     expect(script.status).toBe(200);
     expect(script.headers.get('Content-Type')).toBe('text/javascript; charset=utf-8');
     expect(script.headers.get('X-Content-Type-Options')).toBe('nosniff');
+    expect(script.headers.get('Cache-Control')).toBe('public, max-age=31536000, immutable');
+  });
+
+  it('caches only the current script version, so no cache keeps it under another URL', async () => {
+    const current = await (
+      await handleRequest(
+        new Request(`${ISSUER}${SIGNIN_SCRIPT_URL}`),
+        env,
+        createExecutionContext()
+      )
+    ).text();
+    for (const path of [
+      '/signin/assets/signin.js',
+      '/signin/assets/signin.js?v=AAAAAAAAAAAAAAAA',
+    ]) {
+      const other = await handleRequest(
+        new Request(`${ISSUER}${path}`),
+        env,
+        createExecutionContext()
+      );
+      expect(other.status).toBe(200);
+      expect(other.headers.get('Cache-Control')).toBe('no-store');
+      expect(await other.text()).toBe(current);
+    }
   });
 
   it('answers a link with the token in the query as expired, without the token or a statement', async () => {
@@ -596,6 +626,176 @@ describe('email routes', () => {
     ]);
   });
 
+  const signedIn = () => ({
+    sessionId: crypto.randomUUID(),
+    accountId: 'a',
+    accountCreated: false,
+    methodLinked: false,
+  });
+  const CONTINUATION_COOKIE =
+    /^__Host-uts_device_([0-9a-f]{32})=BCDFGHJK; Path=\/; Max-Age=600; Secure; HttpOnly; SameSite=Lax$/;
+
+  it('carries the tab device code through a link confirmed in another browser, in no URL', async () => {
+    const row: { returnTo: string | null } = { returnTo: null };
+    const mail: SignInEmail[] = [];
+    const { methods } = methodsWith(
+      {
+        startEmail: async input => {
+          row.returnTo = input.returnTo;
+          return { outcome: 'stored', withCode: true, expiresAt: new Date(Date.now() + 600_000) };
+        },
+        completeEmailLink: async input =>
+          row.returnTo === null
+            ? { outcome: 'invalid_link' }
+            : input.otherBrowser
+              ? { outcome: 'signed_in', returnTo: row.returnTo, signedIn: signedIn() }
+              : { outcome: 'confirm_other_browser', returnTo: row.returnTo },
+      },
+      mail
+    );
+    // Browser A: the device page's sign-in posts the tab's code in the form body.
+    await handleEmailRequest(
+      post(
+        '/signin/email/start',
+        new URLSearchParams({
+          email: 'person@example.com',
+          return_to: '/device',
+          device_code: 'bcdf ghjk',
+        }).toString(),
+        ISSUER,
+        '192.0.2.10'
+      ),
+      '/signin/email/start',
+      methods
+    );
+    // The email row holds the code sealed, never in clear.
+    const stored = row.returnTo ?? '';
+    expect(stored).toMatch(/^\/device\?continuation=[A-Za-z0-9_-]{48}$/);
+    expect(stored).not.toContain('BCDFGHJK');
+    const token = new URLSearchParams(new URL(mail[0].link).hash.slice(1)).get('t') ?? '';
+
+    // Browser B holds no binder cookie and no device code; its user confirms the warning.
+    const confirmed = await handleEmailRequest(
+      post(
+        '/signin/email/link',
+        new URLSearchParams({ step: 'confirm', token, other_browser: 'confirmed' }).toString()
+      ),
+      '/signin/email/link',
+      methods
+    );
+    expect(confirmed?.status).toBe(303);
+    const location = confirmed?.headers.get('Location') ?? '';
+    expect(location).toMatch(/^\/device\?flow=[0-9a-f]{32}$/);
+    const cookies = setCookies(confirmed ?? new Response());
+    const session = cookies.find(cookie => cookie.startsWith('__Host-uts_session=')) ?? '';
+    const continuation = cookies.find(cookie => CONTINUATION_COOKIE.test(cookie)) ?? '';
+    expect(CONTINUATION_COOKIE.exec(continuation)?.[1]).toBe(
+      new URL(location, ISSUER).searchParams.get('flow')
+    );
+
+    // B's device page gives the code to the tab and ends the cookie.
+    const device = fakeSignIn({
+      readSession: async () => ({
+        sessionId: crypto.randomUUID(),
+        accountId: 'a',
+        authTime: new Date(),
+        amr: ['passkey'],
+      }),
+    });
+    const page = await handleDevicePage(
+      new Request(`${ISSUER}${location}`, {
+        headers: { Cookie: `${cookiePair(session)}; ${cookiePair(continuation)}` },
+      }),
+      deviceDeps(device.deps)
+    );
+    expect(await page.text()).toContain(
+      '<div id="device-code-handoff" data-code="BCDF-GHJK" hidden></div>'
+    );
+    expect(page.headers.get('Set-Cookie')).toBe(
+      `${cookiePair(continuation).split('=')[0]}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`
+    );
+  });
+
+  it('opens a sealed code only on a finished sign-in, and strips it from every page way back', async () => {
+    const sealed = await sealedReturnPath(new Uint8Array(32), 'BCDFGHJK');
+    const byCode = methodsWith({
+      verifyEmailCode: async () => ({
+        outcome: 'signed_in',
+        returnTo: sealed,
+        signedIn: signedIn(),
+      }),
+    });
+    const signedInByCode = await handleEmailRequest(
+      post('/signin/email/code', 'email=a%40example.com&code=123456'),
+      '/signin/email/code',
+      byCode.methods
+    );
+    expect(signedInByCode?.headers.get('Location')).toMatch(/^\/device\?flow=[0-9a-f]{32}$/);
+    const codeCookies = setCookies(signedInByCode ?? new Response());
+    expect(codeCookies[0]).toMatch(/^__Host-uts_session=/);
+    expect(codeCookies[1]).toMatch(CONTINUATION_COOKIE);
+
+    // A refusal's way back is the bare device page.
+    const locked = methodsWith({
+      verifyEmailCode: async () => ({ outcome: 'code_locked', returnTo: sealed }),
+    });
+    const refused = await handleEmailRequest(
+      post('/signin/email/code', 'email=a%40example.com&code=123456'),
+      '/signin/email/code',
+      locked.methods
+    );
+    const refusedHtml = (await refused?.text()) ?? '';
+    expect(refusedHtml).toContain('<a href="/device">Back</a>');
+    expect(refusedHtml).not.toContain('continuation');
+
+    // A value sealed under another key or altered returns to the device page without a code.
+    const foreign = await sealedReturnPath(new Uint8Array(32).fill(1), 'BCDFGHJK');
+    const altered = `${sealed.slice(0, -1)}${sealed.endsWith('A') ? 'B' : 'A'}`;
+    for (const returnTo of [foreign, altered]) {
+      const other = methodsWith({
+        verifyEmailCode: async () => ({ outcome: 'signed_in', returnTo, signedIn: signedIn() }),
+      });
+      const response = await handleEmailRequest(
+        post('/signin/email/code', 'email=a%40example.com&code=123456'),
+        '/signin/email/code',
+        other.methods
+      );
+      expect(response?.headers.get('Location')).toBe('/device');
+      expect(setCookies(response ?? new Response())).toHaveLength(1);
+    }
+  });
+
+  it('stores no device code for another return path or a malformed code', async () => {
+    for (const [returnTo, deviceCode, stored] of [
+      ['/signin/done', 'BCDF-GHJK', '/signin/done'],
+      ['/device', 'AAAA-1111', '/device'],
+      ['/device', '', '/device'],
+    ]) {
+      const { methods, calls } = methodsWith({
+        startEmail: async () => ({
+          outcome: 'stored',
+          withCode: true,
+          expiresAt: new Date(Date.now() + 600_000),
+        }),
+      });
+      await handleEmailRequest(
+        post(
+          '/signin/email/start',
+          new URLSearchParams({
+            email: 'a@example.com',
+            return_to: returnTo,
+            device_code: deviceCode,
+          }).toString(),
+          ISSUER,
+          '203.0.113.10'
+        ),
+        '/signin/email/start',
+        methods
+      );
+      expect(calls[0].input).toMatchObject({ returnTo: stored });
+    }
+  });
+
   it('signs in with the right code and sets the session cookie', async () => {
     const { methods } = methodsWith({
       verifyEmailCode: async () => ({
@@ -733,6 +933,7 @@ describe('sign-in page', () => {
       providers: [{ provider: 'google', name: 'Google' }],
       email: { turnstileSiteKey: null },
       sso: true,
+      device: null,
     });
     const html = await response.text();
     expect(html).toContain(

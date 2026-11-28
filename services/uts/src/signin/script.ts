@@ -1,17 +1,21 @@
 import {
   UTS_DEVICE_DECISION_PATH,
+  UTS_DEVICE_VERIFICATION_PATH,
+  UTS_EMAIL_LINK_PATH,
   UTS_PASSKEY_OPTIONS_PATH,
   UTS_PASSKEY_VERIFY_PATH,
+  UTS_SIGNIN_SCRIPT_PATH,
 } from '@kilocode/uts-contracts';
+import { createHash } from 'node:crypto';
 import { RANDOM_CREDENTIAL } from '../token/credentials';
 
 /**
  * The one script of the sign-in pages (src/signin/pages.ts), served from the issuer origin so the
  * pages' Content-Security-Policy allows only `script-src 'self'`. It converts WebAuthn options
  * and responses between JSON and the browser's binary form, and posts JSON to the passkey and
- * device endpoints with the session cookie. On the email link's landing page it moves the token
- * from the URL fragment into the page's form (below). It runs in every browser that supports
- * passkeys, so it uses no newer JSON helpers of the WebAuthn API.
+ * device endpoints with the session cookie. It moves the email link's token from the URL fragment
+ * into a form post, and keeps the tab's device code from a link (below). It runs in every browser
+ * that supports passkeys, so it uses no newer JSON helpers of the WebAuthn API.
  *
  * In production the relying-party id (`data-rp-id`) is the app host. On another host a ceremony
  * needs the browser's related-origin support (WebAuthn Level 3, section 5.11; design 5.14). The
@@ -30,8 +34,11 @@ const SCRIPT = `'use strict';
   const OPTIONS = ${JSON.stringify(UTS_PASSKEY_OPTIONS_PATH)};
   const VERIFY = ${JSON.stringify(UTS_PASSKEY_VERIFY_PATH)};
   const DECISION = ${JSON.stringify(UTS_DEVICE_DECISION_PATH)};
+  const DEVICE = ${JSON.stringify(UTS_DEVICE_VERIFICATION_PATH)};
+  const EMAIL_LINK = ${JSON.stringify(UTS_EMAIL_LINK_PATH)};
   const CREDENTIAL = new RegExp(${JSON.stringify(RANDOM_CREDENTIAL.source)});
   const TRANSPORTS = ['ble', 'hybrid', 'internal', 'nfc', 'usb', 'smart-card', 'cable'];
+  const PAGE = document.body.dataset.page;
 
   const toBytes = value => {
     const text = atob(value.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((value.length + 3) % 4));
@@ -220,23 +227,116 @@ const SCRIPT = `'use strict';
     status('Device sign-in denied.');
   });
 
-  // The email link's landing page: the token is the fragment's \`t\`, which the browser never
-  // sends. The fragment leaves the address bar and the history entry first; then the form posts
-  // the token for the confirmation page. A fragment that a mail scanner or link rewriter dropped
-  // or cut shows the page's notice instead.
-  const linkForm = document.getElementById('email-link-form');
-  if (linkForm) {
+  // The tab's device code from a link (src/signin/device/continuation.ts). The fragment of
+  // verification_uri_complete (\`#user_code=\`) or a continuation's handoff puts it in
+  // sessionStorage, which belongs to this tab alone, for 10 minutes, the life of a device code.
+  // The entry page and the device sign-in page's email form read it; a page after a lookup ends
+  // it. A browser that refuses storage fills nothing, and the user types the code.
+  const DEVICE_CODE_KEY = 'uts.device_code';
+  const DEVICE_CODE_LIFE_MS = 600000;
+  const storage = (() => {
+    try {
+      return window.sessionStorage || null;
+    } catch {
+      return null;
+    }
+  })();
+  // Keeps a well-formed code (RFC 8628 section 6.1: case, spaces and dashes do not count), and
+  // ends the kept one for anything else.
+  const keepDeviceCode = value => {
+    const plain = typeof value === 'string' ? value.toUpperCase().replace(/[\\s-]/g, '') : '';
+    try {
+      if (/^[BCDFGHJKLMNPQRSTVWXZ]{8}$/.test(plain)) {
+        const code = plain.slice(0, 4) + '-' + plain.slice(4);
+        storage.setItem(DEVICE_CODE_KEY, JSON.stringify({ code, expires: Date.now() + DEVICE_CODE_LIFE_MS }));
+      } else {
+        storage.removeItem(DEVICE_CODE_KEY);
+      }
+    } catch {
+      // No storage: nothing is kept.
+    }
+  };
+  const deviceCode = () => {
+    try {
+      const kept = JSON.parse(storage.getItem(DEVICE_CODE_KEY) || 'null');
+      return kept && typeof kept.code === 'string' && kept.expires > Date.now() ? kept.code : null;
+    } catch {
+      return null;
+    }
+  };
+  // A fragment with \`user_code\` leaves the address bar and the history entry once its code is kept.
+  const takeDeviceFragment = () => {
+    const code = new URLSearchParams(window.location.hash.slice(1)).get('user_code');
+    if (code === null) return false;
+    keepDeviceCode(code);
+    window.history.replaceState(null, '', DEVICE);
+    return true;
+  };
+  if (window.location.pathname === DEVICE) {
+    takeDeviceFragment();
+    const handoff = document.getElementById('device-code-handoff');
+    if (handoff) keepDeviceCode(handoff.dataset.code);
+    // A continuation's id (\`?flow=\`) is no secret, but a reload must not ask for it again.
+    if (window.location.search !== '') window.history.replaceState(null, '', DEVICE);
+    // A device link pasted into a tab already on this path changes only the fragment; the page
+    // then loads again, filled with the new code.
+    window.addEventListener('hashchange', () => {
+      if (takeDeviceFragment()) window.location.assign(DEVICE);
+    });
+  }
+  if (PAGE === 'device-approval' || PAGE === 'device-retry' || PAGE === 'device-message') {
+    keepDeviceCode(null);
+  }
+  const linkedCode = deviceCode();
+  if (PAGE === 'device-entry' && linkedCode !== null) {
+    document.getElementById('user-code').value = linkedCode;
+    document.getElementById('linked-code').value = linkedCode;
+    document.getElementById('linked-code-note').hidden = false;
+  }
+  const emailDeviceCode = document.getElementById('email-device-code');
+  if (emailDeviceCode && linkedCode !== null) emailDeviceCode.value = linkedCode;
+
+  // The email link: the token is the fragment's \`t\`, which the browser never sends. The
+  // fragment leaves the address bar and the history entry first; then a form posts the token for
+  // the confirmation page. A fragment that a mail scanner or link rewriter dropped or cut shows
+  // the landing page's notice instead. A link pasted into a tab already on this path (the landing,
+  // confirmation or refusal page) changes only the fragment and loads nothing, so \`hashchange\`
+  // runs the same steps.
+  const postLinkToken = token => {
+    const form = document.createElement('form');
+    form.method = 'post';
+    form.action = EMAIL_LINK;
+    for (const [name, value] of [['step', 'review'], ['token', token]]) {
+      const input = document.createElement('input');
+      input.type = 'hidden';
+      input.name = name;
+      input.value = value;
+      form.appendChild(input);
+    }
+    document.body.appendChild(form);
+    form.submit();
+  };
+  const openLinkFragment = () => {
     const token = new URLSearchParams(window.location.hash.slice(1)).get('t');
-    if (window.location.hash !== '') {
-      window.history.replaceState(null, '', window.location.pathname);
-    }
+    if (window.location.hash !== '') window.history.replaceState(null, '', EMAIL_LINK);
     if (token !== null && CREDENTIAL.test(token)) {
-      document.getElementById('email-link-token').value = token;
-      linkForm.submit();
-    } else {
-      document.getElementById('email-link-opening').hidden = true;
-      document.getElementById('email-link-missing').hidden = false;
+      postLinkToken(token);
+      return;
     }
+    const opening = document.getElementById('email-link-opening');
+    const missing = document.getElementById('email-link-missing');
+    if (opening && missing) {
+      opening.hidden = true;
+      missing.hidden = false;
+    } else {
+      status('This link is incomplete or expired. Request a new link.');
+    }
+  };
+  if (window.location.pathname === EMAIL_LINK) {
+    if (PAGE === 'email-link-landing') openLinkFragment();
+    window.addEventListener('hashchange', () => {
+      if (window.location.hash !== '') openLinkFragment();
+    });
   }
 
   // The consent form's Allow button when the session needs the tier B passkey check first: the
@@ -267,11 +367,23 @@ const SCRIPT = `'use strict';
 })();
 `;
 
-export function signInScript(): Response {
+/**
+ * The script's version, a hash of its text. The pages load `SIGNIN_SCRIPT_URL`, so a page always
+ * names the script it was rendered with, and a browser never runs a cached older script on a newer
+ * page. Only the current version is cached, for a year and as immutable; any other `v` (a page of
+ * another deployment, during a gradual rollout) is answered with this script and `no-store`, so no
+ * cache keeps this text under another version's URL.
+ */
+const SCRIPT_VERSION = createHash('sha256').update(SCRIPT, 'utf8').digest('base64url').slice(0, 16);
+
+export const SIGNIN_SCRIPT_URL = `${UTS_SIGNIN_SCRIPT_PATH}?v=${SCRIPT_VERSION}`;
+
+export function signInScript(request: Request): Response {
+  const current = new URL(request.url).searchParams.get('v') === SCRIPT_VERSION;
   return new Response(SCRIPT, {
     headers: {
       'Content-Type': 'text/javascript; charset=utf-8',
-      'Cache-Control': 'public, max-age=300',
+      'Cache-Control': current ? 'public, max-age=31536000, immutable' : 'no-store',
       'X-Content-Type-Options': 'nosniff',
     },
   });

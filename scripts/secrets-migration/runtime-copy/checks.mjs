@@ -1135,47 +1135,30 @@ export function evaluatePreflight(input, batch, sources = WORKER_SOURCES, table 
   }
 }
 
-function preflightOf(input, batch, sources, table) {
-  const meta = isRecord(input?.meta) ? input.meta : {};
-  const pins = isRecord(input?.pins) ? input.pins : {};
-  const { deployedVersionId, allowedReaders, readinessReceipt } = isRecord(input) ? input : {};
-  const nowMs = input?.nowMs === undefined ? Date.now() : input.nowMs;
-  const f = [];
-  // The batch comes from the reviewed table (the driver checks equality offline before any call);
-  // here it must still be closed, and its Worker must have reviewed sources.
-  const problem = validateBatch(batch);
-  if (problem) f.push(`batch_${problem}`);
+/** Validate the live source and store before deploy and again before arm. */
+export function evaluateSourcePreflight(meta, batch, sources = WORKER_SOURCES, table = TABLE) {
+  const failures = [];
   const src = Object.hasOwn(sources, String(batch.sourceScript))
     ? sources[batch.sourceScript]
     : null;
-  if (!src) f.push('worker_source_unreviewed');
-  const copier = copierName(batch.sourceScript);
-  const win = RUN_VARS.every(k => PIN_FORMAT[k].test(String(pins[k]))) ? windowOf(pins) : null;
-  if (!win) f.push('pins_invalid');
-  else if (!Number.isFinite(nowMs) || !(nowMs < win.notBefore)) {
-    f.push('preflight_after_window_open');
-  }
-  if (pins.M65_BATCH !== batch.sourceScript) f.push('pins_batch_differs');
-
+  if (!src) failures.push('worker_source_unreviewed');
   const source = servingVersion(meta.source);
-  if (!source) f.push('source_serving_version_not_single');
+  if (!source) failures.push('source_serving_version_not_single');
   else if (!sameStoreRows(storeRows(source.bindings), sourceStoreRows(src))) {
-    f.push('source_live_bindings_differ');
+    failures.push('source_live_bindings_differ');
   }
-  // M142 live parity: every other table Worker that binds one of this batch's shared targets must
-  // serve exactly one version whose binding reads the creator's very store entry.
   const binders = isRecord(meta.sharedBinders) ? meta.sharedBinders : {};
   for (const b of sharedBinders(batch, table, sources)) {
     const live = servingVersion(Object.hasOwn(binders, b.worker) ? binders[b.worker] : null);
     const hits = live ? storeRows(live.bindings).filter(x => x.binding === b.binding) : [];
     if (hits.length !== 1 || hits[0].storeId !== b.storeId || hits[0].secretName !== b.secretName) {
-      f.push(`shared_parity_live_differs_${b.key}`);
+      failures.push(`shared_parity_live_differs_${b.key}`);
     }
   }
   const store = isRecord(meta.store) ? meta.store : {};
   const storeIds = {};
   if (!ALLOWED_STORE_IDS.includes(store.id) || batch.rows.some(r => r.storeId !== store.id)) {
-    f.push('store_id');
+    failures.push('store_id');
   }
   for (const r of batch.rows) {
     const hits = list(store.secrets).filter(s => isRecord(s) && s.name === r.secretName);
@@ -1187,8 +1170,31 @@ function preflightOf(input, batch, sources, table) {
       typeof hits[0].id === 'string' &&
       /^[0-9a-f]{32}$/.test(hits[0].id);
     if (ok) storeIds[r.secretName] = hits[0].id;
-    else f.push(`store_secret_${r.secretName}`);
+    else failures.push(`store_secret_${r.secretName}`);
   }
+  return { ...verdict('source-preflight', failures), versionId: source?.id ?? null, storeIds };
+}
+
+function preflightOf(input, batch, sources, table) {
+  const meta = isRecord(input?.meta) ? input.meta : {};
+  const pins = isRecord(input?.pins) ? input.pins : {};
+  const { deployedVersionId, allowedReaders, readinessReceipt } = isRecord(input) ? input : {};
+  const nowMs = input?.nowMs === undefined ? Date.now() : input.nowMs;
+  const f = [];
+  // The batch comes from the reviewed table (the driver checks equality offline before any call);
+  // here it must still be closed, and its Worker must have reviewed sources.
+  const problem = validateBatch(batch);
+  if (problem) f.push(`batch_${problem}`);
+  const copier = copierName(batch.sourceScript);
+  const win = RUN_VARS.every(k => PIN_FORMAT[k].test(String(pins[k]))) ? windowOf(pins) : null;
+  if (!win) f.push('pins_invalid');
+  else if (!Number.isFinite(nowMs) || !(nowMs < win.notBefore)) {
+    f.push('preflight_after_window_open');
+  }
+  if (pins.M65_BATCH !== batch.sourceScript) f.push('pins_batch_differs');
+
+  const source = evaluateSourcePreflight(meta, batch, sources, table);
+  f.push(...source.failures);
 
   const c = isRecord(meta.copier) ? meta.copier : {};
   const gateNs = list(c.doNamespaces).filter(
@@ -1296,8 +1302,10 @@ function preflightOf(input, batch, sources, table) {
     pins: {
       runId: win ? pins.M65_RUN_ID : null,
       versionId,
-      storeIds,
-      sourceDeployments: source ? [{ version_id: source.id, percentage: 100 }] : [],
+      storeIds: source.storeIds,
+      sourceDeployments: source.versionId
+        ? [{ version_id: source.versionId, percentage: 100 }]
+        : [],
     },
   };
   if (result.ok) {

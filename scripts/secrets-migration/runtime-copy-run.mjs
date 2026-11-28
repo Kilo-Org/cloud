@@ -8,14 +8,14 @@
 //      readback and the OIDC request variables are taken out of process.env, so no child process
 //      inherits them. The operator readback must be compact JSON (one line, so the runner masks it
 //      as one value), bound to this commit, batch, source and targets, and fresh.
-//   2. Check the reviewed row and exact writer policy offline, then exchange only a GitHub JWT
-//      with the approved claims. The token reaches the copier only at arm, and is revoked at exit.
+//   2. Check the reviewed row and writer policy offline. Prove the exact-run independent
+//      approval before requesting a JWT. The token reaches the copier only at arm.
 //   3. Find the earliest eligible 15-minute window covered by the 45-minute access token.
 //   4. GitHub guard: no Worker rollout workflow is queued or running. A rollout workflow that
 //      cannot be read stops the run, naming it and the cause. The copy uses its own concurrency
 //      group, so it never displaces a pending rollout.
-//   5. Verify the approved Cloudflare token ID and expiry. The exact source version must serve
-//      100% and the copier must be absent. Unrelated deployments are not read or compared.
+//   5. Verify the Cloudflare token ID and expiry, the exact source version and its bindings, and
+//      the active Store entries. The copier must be absent; unrelated deployments are not read.
 //   6. Render (core render-config.mjs), then `wrangler deploy` UNARMED: no writer secret. The
 //      serving version is attributed to this run only by its provider version id, this run's
 //      unique pins in its own bindings and the tracked module hashes; nothing else is recorded.
@@ -84,6 +84,7 @@ import {
   evaluateCleanupCloudflare,
   evaluatePostRunCloudflare,
   evaluatePreflight,
+  evaluateSourcePreflight,
   moduleHashes,
   oidcBinding,
   parseReceipt,
@@ -107,13 +108,26 @@ import { TABLE } from './runtime-copy/src/table.mjs';
 export const REPOSITORY = 'Kilo-Org/cloud';
 export const REF = 'refs/heads/main';
 export const OPERATOR_META = 'M65_OPERATOR_PREFLIGHT';
-export const OPERATOR_SCHEMA = 'runtime-copy-preflight/3';
+export const OPERATOR_SCHEMA = 'runtime-copy-preflight/4';
 const COPY_ENV_SECRETS = Object.freeze([
   'RUNTIME_COPY_CLOUDFLARE_API_TOKEN',
   'RUNTIME_COPY_OIDC_IDENTITY_ID',
   'RUNTIME_COPY_OPERATOR_PREFLIGHT',
 ]);
 export const CF_API = 'https://api.cloudflare.com/client/v4';
+const CF_ACCOUNT_RESOURCE = `com.cloudflare.api.account.${ACCOUNT_ID}`;
+// Scripts Write also covers queue/workflow lists, DOs, and tail. A new Secrets Store attachment
+// needs Store Write, not Read. Route absence needs both reads on the zones of this account only.
+const CF_COPY_POLICIES = [
+  {
+    permissionGroups: ['Secrets Store Write', 'Workers Scripts Write'],
+    resources: { [CF_ACCOUNT_RESOURCE]: '*' },
+  },
+  {
+    permissionGroups: ['Workers Routes Read', 'Zone Read'],
+    resources: { [CF_ACCOUNT_RESOURCE]: { 'com.cloudflare.api.account.zone.*': '*' } },
+  },
+];
 /**
  * Workflows that deploy Workers into this account; none may be queued or running beside the copy.
  * Each must exist in .github/workflows (tested). Every other Worker deploy runs through
@@ -249,6 +263,7 @@ const exactKeys = (o, keys) =>
 
 function verifiedEnvironment(readback, worker) {
   const {
+    id,
     name,
     canAdminsBypass,
     protectedBranches,
@@ -262,6 +277,8 @@ function verifiedEnvironment(readback, worker) {
   const ids = rule?.reviewerIds;
   return (
     name === copyEnvironment(worker) &&
+    typeof id === 'string' &&
+    RUN_ID.test(id) &&
     canAdminsBypass === false &&
     protectedBranches === false &&
     customBranchPolicies === true &&
@@ -273,6 +290,7 @@ function verifiedEnvironment(readback, worker) {
     ids.length >= 2 &&
     ids.includes(OIDC_CLAIMS.actor_id) &&
     Array.isArray(secretNames) &&
+    secretNames.every(name => typeof name === 'string') &&
     JSON.stringify([...secretNames].sort()) === JSON.stringify(COPY_ENV_SECRETS) &&
     Array.isArray(shadowedSecretNames) &&
     shadowedSecretNames.length === 0
@@ -280,34 +298,44 @@ function verifiedEnvironment(readback, worker) {
 }
 
 function approvedCloudflare(readback, nowMs) {
-  const {
-    accountId,
-    scope,
-    accountScopeApproved,
-    effectiveGrants,
-    effectiveGrantsApproved,
-    tokenId,
-    expiresAt,
-    exclusiveWindowEndsAt,
-    sourceVersionId,
-  } = readback ?? {};
+  const { approval, effectivePolicy, exclusiveWindowEndsAt, sourceVersionId } = readback ?? {};
+  if (
+    !exactKeys(approval, ['reference', 'tokenId', 'expiresAt']) ||
+    !exactKeys(effectivePolicy, ['tokenId', 'expiresAt', 'policies']) ||
+    typeof approval.reference !== 'string' ||
+    !/^[\w.:/#-]{1,128}$/.test(approval.reference) ||
+    typeof approval.tokenId !== 'string' ||
+    !ACCOUNT_TOKEN_ID.test(approval.tokenId) ||
+    approval.tokenId !== effectivePolicy.tokenId ||
+    typeof approval.expiresAt !== 'string' ||
+    approval.expiresAt !== effectivePolicy.expiresAt
+  ) {
+    return false;
+  }
+  const expires = Date.parse(effectivePolicy.expiresAt);
   const latest = nowMs + TIMING.stepLimitMs;
+  const { policies } = effectivePolicy;
   return (
-    accountId === ACCOUNT_ID &&
-    scope === 'account' &&
-    accountScopeApproved === true &&
-    effectiveGrantsApproved === true &&
-    Array.isArray(effectiveGrants) &&
-    effectiveGrants.every(grant => typeof grant === 'string' && grant.trim() !== '') &&
-    effectiveGrants.includes('Workers Scripts Write') &&
-    typeof tokenId === 'string' &&
-    ACCOUNT_TOKEN_ID.test(tokenId ?? '') &&
-    typeof expiresAt === 'string' &&
-    Date.parse(expiresAt) >= latest &&
+    expires >= latest &&
+    expires <= nowMs + 90 * MINUTE &&
     typeof exclusiveWindowEndsAt === 'string' &&
     Date.parse(exclusiveWindowEndsAt) >= latest &&
     typeof sourceVersionId === 'string' &&
-    VERSION_ID.test(sourceVersionId ?? '')
+    VERSION_ID.test(sourceVersionId) &&
+    Array.isArray(policies) &&
+    policies.length === CF_COPY_POLICIES.length &&
+    CF_COPY_POLICIES.every(expected =>
+      policies.some(
+        policy =>
+          exactKeys(policy, ['effect', 'resources', 'permissionGroups']) &&
+          policy.effect === 'allow' &&
+          JSON.stringify(policy.resources) === JSON.stringify(expected.resources) &&
+          Array.isArray(policy.permissionGroups) &&
+          policy.permissionGroups.every(group => typeof group === 'string') &&
+          JSON.stringify([...policy.permissionGroups].sort()) ===
+            JSON.stringify(expected.permissionGroups)
+      )
+    )
   );
 }
 
@@ -786,14 +814,13 @@ const rolloutUnreadable = (workflow, detail) =>
   });
 
 /**
- * Read-only GitHub client for the rollout guard: workflow runs only (`actions: read`). It never
- * reads an environment; the job token cannot.
+ * Read-only GitHub client for workflow runs and approval history (`actions: read`).
+ * It never reads privileged environment settings.
  */
 export function github({ token, repository = REPOSITORY, apiUrl, fetchImpl = fetch }) {
   apiUrl ||= 'https://api.github.com';
-  /** A named rollout workflow that is missing or unreadable is never counted as zero runs. */
-  async function workflowRuns(workflow, query) {
-    const url = `${apiUrl}/repos/${repository}/actions/workflows/${workflow}/runs?${query}`;
+  async function actionsJson(path, unreadable) {
+    const url = `${apiUrl}/repos/${repository}/actions/${path}`;
     let res;
     try {
       res = await fetchImpl(url, {
@@ -806,21 +833,32 @@ export function github({ token, repository = REPOSITORY, apiUrl, fetchImpl = fet
         signal: AbortSignal.timeout(TIMING.cfTimeoutMs),
       });
     } catch {
-      throw rolloutUnreadable(workflow, 'transport');
+      throw unreadable('transport');
     }
-    if (res.status !== 200) throw rolloutUnreadable(workflow, `http_${res.status}`);
-    let body;
+    if (res.status !== 200) throw unreadable(`http_${res.status}`);
     try {
-      body = await res.json();
+      return await res.json();
     } catch {
-      throw rolloutUnreadable(workflow, 'body');
+      throw unreadable('body');
     }
+  }
+  /** A named rollout workflow that is missing or unreadable is never counted as zero runs. */
+  async function workflowRuns(workflow, query) {
+    const body = await actionsJson(`workflows/${workflow}/runs?${query}`, detail =>
+      rolloutUnreadable(workflow, detail)
+    );
     if (!isRecord(body) || !Number.isInteger(body.total_count)) {
       throw rolloutUnreadable(workflow, 'body');
     }
     return body;
   }
   return {
+    reviewHistory(runId) {
+      const unreadable = detail =>
+        new StopError('environment_approval_unreadable', { cause: detail });
+      if (typeof runId !== 'string' || !RUN_ID.test(runId)) throw unreadable('run_id');
+      return actionsJson(`runs/${runId}/approvals`, unreadable);
+    },
     async activeRuns(workflow) {
       let count = 0;
       for (const status of ACTIVE_RUN_STATUSES) {
@@ -850,6 +888,25 @@ export function github({ token, repository = REPOSITORY, apiUrl, fetchImpl = fet
       };
     },
   };
+}
+
+function independentApproval(history, environment, dispatcherId) {
+  const review = Array.isArray(history) && history.length === 1 ? history[0] : null;
+  const { environments, state, user } = review ?? {};
+  return (
+    state === 'approved' &&
+    user?.type === 'User' &&
+    Number.isSafeInteger(user.id) &&
+    user.id > 0 &&
+    String(user.id) !== dispatcherId &&
+    environment.reviewerRules[0].reviewerIds.includes(String(user.id)) &&
+    Array.isArray(environments) &&
+    environments.length === 1 &&
+    Number.isSafeInteger(environments[0]?.id) &&
+    environments[0].id > 0 &&
+    String(environments[0].id) === environment.id &&
+    environments[0].name === environment.name
+  );
 }
 
 /** Rollout workflows with a queued or running run; the copy never joins their concurrency group. */
@@ -1351,6 +1408,19 @@ export async function run(io) {
   if (!names.ok) return { ...report, status: 'stopped', stopReason: 'name_table_refused' };
   io.printTable(names.table);
 
+  try {
+    phase('verify_environment_approval');
+    const history = await untilAborted(io.gh.reviewHistory(env.GITHUB_RUN_ID), signal);
+    if (!independentApproval(history, operator.githubEnvironment, env.GITHUB_ACTOR_ID)) {
+      throw new StopError('environment_approval_unproved');
+    }
+  } catch (err) {
+    report.status = 'stopped';
+    report.stopReason = err instanceof StopError ? err.reason : 'environment_approval_unreadable';
+    if (err instanceof StopError && err.detail) report.stopDetail = err.detail;
+    return report;
+  }
+
   const revoke = async (token, workerRevoked = false) => {
     report.driverRevoke = await driverRevoke(token, target, {
       fetchImpl,
@@ -1386,7 +1456,7 @@ export async function run(io) {
   const plan = planRun(env, clock.now(), minted.expiresAtMs);
   if (plan.problem) return refuseMint(plan.problem, secret);
   if (
-    Date.parse(operator.cloudflare.expiresAt) <= plan.cleanupDeadline ||
+    Date.parse(operator.cloudflare.effectivePolicy.expiresAt) <= plan.cleanupDeadline ||
     Date.parse(operator.cloudflare.exclusiveWindowEndsAt) <= plan.cleanupDeadline
   )
     return refuseMint('cloudflare_window_too_short', secret);
@@ -1420,11 +1490,12 @@ export async function run(io) {
     }
 
     phase('verify_cloudflare_token');
+    const { tokenId, expiresAt } = operator.cloudflare.effectivePolicy;
     const verifiedToken = await cf.verifyAccountToken();
     if (
       verifiedToken?.status !== 'active' ||
-      verifiedToken.id !== operator.cloudflare.tokenId ||
-      Date.parse(verifiedToken.expires_on) !== Date.parse(operator.cloudflare.expiresAt)
+      verifiedToken.id !== tokenId ||
+      Date.parse(verifiedToken.expires_on) !== Date.parse(expiresAt)
     ) {
       throw new StopError('cloudflare_token_unproved');
     }
@@ -1444,6 +1515,18 @@ export async function run(io) {
       throw new StopError('copier_exists');
     }
     report.monitoredWorkers = [...table.workers];
+
+    phase('verify_source');
+    const source = {
+      deployments: servingSource,
+      version: await cf.version(target.source, servingSource[0].version_id),
+    };
+    const sourceGate = evaluateSourcePreflight(
+      { source, store: await storeMeta(cf, batch) },
+      batch
+    );
+    report.gates.push(verdictOf(sourceGate));
+    if (!sourceGate.ok) throw new StopError('source_preflight_failed');
 
     phase('render');
     const rendered = await io.node([
@@ -1522,6 +1605,14 @@ export async function run(io) {
     );
     report.gates.push(verdictOf(preflight));
     if (!preflight.ok) throw new StopError('preflight_gate_failed');
+    if (
+      preflight.pins.sourceDeployments[0]?.version_id !== sourceGate.versionId ||
+      !Object.entries(sourceGate.storeIds).every(
+        ([name, id]) => preflight.pins.storeIds[name] === id
+      )
+    ) {
+      throw new StopError('source_or_store_changed_before_arm');
+    }
 
     phase('guards_before_arm');
     const rolloutsBeforeArm = await activeRollouts(io.gh);

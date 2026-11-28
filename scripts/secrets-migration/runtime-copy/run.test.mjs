@@ -80,8 +80,18 @@ const ns = () => randomUUID().replaceAll('-', '');
 const CF_TOKEN_ID = 'b'.repeat(32);
 const CF_EXPIRES = iso(T0 + 90 * 60_000);
 const SOURCE_VERSION = 'e5a46300-3e14-47b2-a801-1d4df9dd4845';
+const ENVIRONMENT_ID = 68;
+const APPROVAL_PATH = `/repos/Kilo-Org/cloud/actions/runs/${DISPATCH_RUN_ID}/approvals`;
+const ACCOUNT_RESOURCE = `com.cloudflare.api.account.${BATCH.accountId}`;
+
+const approval = (worker = TARGET.worker) => ({
+  state: 'approved',
+  user: { id: 42, type: 'User' },
+  environments: [{ id: ENVIRONMENT_ID, name: copyEnvironment(worker) }],
+});
 
 const environmentReadback = worker => ({
+  id: String(ENVIRONMENT_ID),
   name: copyEnvironment(worker),
   canAdminsBypass: false,
   protectedBranches: false,
@@ -97,13 +107,27 @@ const environmentReadback = worker => ({
 });
 
 const cloudflareReadback = () => ({
-  accountId: BATCH.accountId,
-  scope: 'account',
-  accountScopeApproved: true,
-  effectiveGrants: ['Workers Scripts Write'],
-  effectiveGrantsApproved: true,
-  tokenId: CF_TOKEN_ID,
-  expiresAt: CF_EXPIRES,
+  approval: {
+    reference: 'operator/approved-policy-1',
+    tokenId: CF_TOKEN_ID,
+    expiresAt: CF_EXPIRES,
+  },
+  effectivePolicy: {
+    tokenId: CF_TOKEN_ID,
+    expiresAt: CF_EXPIRES,
+    policies: [
+      {
+        effect: 'allow',
+        resources: { [ACCOUNT_RESOURCE]: '*' },
+        permissionGroups: ['Workers Scripts Write', 'Secrets Store Write'],
+      },
+      {
+        effect: 'allow',
+        resources: { [ACCOUNT_RESOURCE]: { 'com.cloudflare.api.account.zone.*': '*' } },
+        permissionGroups: ['Zone Read', 'Workers Routes Read'],
+      },
+    ],
+  },
   exclusiveWindowEndsAt: CF_EXPIRES,
   sourceVersionId: SOURCE_VERSION,
 });
@@ -239,6 +263,8 @@ function makeWorld(o = {}) {
   }));
   let copier = null;
   let snapshots = 0;
+  let sourceReads = 0;
+  let storeReads = 0;
   const world = {
     values,
     infisical,
@@ -295,8 +321,11 @@ function makeWorld(o = {}) {
       if (!s?.versions.some(v => v.version_id === versionId)) {
         throw new StopError('cloudflare_api_error');
       }
-      const bindings = name === source && o.sourceVersionBindings;
-      return { id: versionId, bindings: structuredClone(bindings || s.bindings) };
+      const bindings =
+        name === source
+          ? (o.onSourceVersion?.(++sourceReads, s.bindings) ?? s.bindings)
+          : s.bindings;
+      return { id: versionId, bindings: structuredClone(bindings) };
     },
     async scriptSettings(name) {
       fail('scriptSettings');
@@ -337,7 +366,7 @@ function makeWorld(o = {}) {
     async storeSecrets(storeId) {
       fail('storeSecrets');
       assert.equal(storeId, STORE_ID);
-      return structuredClone(storeSecrets);
+      return structuredClone(o.onStoreSecrets?.(++storeReads, storeSecrets) ?? storeSecrets);
     },
     async deleteScript(name) {
       calls.push(['cf', 'deleteScript', name]);
@@ -348,6 +377,11 @@ function makeWorld(o = {}) {
   };
 
   world.gh = {
+    async reviewHistory(runId) {
+      calls.push(['gh', 'reviewHistory', runId]);
+      assert.equal(runId, DISPATCH_RUN_ID);
+      return [approval(source)];
+    },
     async activeRuns(workflow) {
       calls.push(['gh', 'activeRuns', workflow]);
       return o.activeRuns?.(workflow, world) ?? 0;
@@ -578,9 +612,11 @@ test('happy path: unarmed preflight, then arm, one copy, cleanup; Cloudflare hal
     report.phases.map(p => p.name),
     [
       'name_table',
+      'verify_environment_approval',
       'github_guards',
       'verify_cloudflare_token',
       'snapshot_before',
+      'verify_source',
       'render',
       'deploy_unarmed',
       'await_unarmed_readiness',
@@ -597,6 +633,7 @@ test('happy path: unarmed preflight, then arm, one copy, cleanup; Cloudflare hal
     report.gates.map(g => [g.gate, g.ok]),
     [
       ['table', true],
+      ['source-preflight', true],
       ['preflight', true],
       ['preflight-armed', true],
       ['postrun-cloudflare', true],
@@ -683,7 +720,7 @@ test('a declined or parity-failed Create is reported by target, without retry or
 });
 
 test('whole run with the real GitHub client never requests environment settings', async t => {
-  // Even with a job token, the driver reads rollout workflows only.
+  // The only job-token reads are the exact-run approval and the rollout guard.
   const scenarios = {
     happy: [{}, 'cloudflare_complete'],
     // Drift also lists rollout runs during cleanup, so every GitHub read of the driver is covered.
@@ -704,6 +741,7 @@ test('whole run with the real GitHub client never requests environment settings'
       const urls = [];
       const fetchImpl = async url => {
         urls.push(new URL(url));
+        if (new URL(url).pathname === APPROVAL_PATH) return Response.json([approval()]);
         return new Response(JSON.stringify({ total_count: 0, workflow_runs: [] }), {
           status: 200,
         });
@@ -714,11 +752,14 @@ test('whole run with the real GitHub client never requests environment settings'
       if (status) assert.equal(report.status, status, JSON.stringify(report.gates));
       else assert.equal(report.stopReason, 'drift_before_arm');
       assert.ok(urls.length >= ROLLOUT_WORKFLOWS.length);
+      assert.equal(urls[0].pathname, APPROVAL_PATH);
       if (name === 'drift') assert.ok(urls.some(u => u.searchParams.has('created')));
       for (const u of urls) {
         assert.ok(!/\/environments\b|deployment-branch-policies/.test(u.pathname), u.pathname);
+        if (u.pathname === APPROVAL_PATH) continue;
         assert.match(u.pathname, /^\/repos\/Kilo-Org\/cloud\/actions\/workflows\/[\w.-]+\/runs$/);
       }
+      assert.equal(urls.filter(u => u.pathname === APPROVAL_PATH).length, 1);
     });
   }
 });
@@ -823,6 +864,7 @@ test('missing or weak environment protection and cloud grants refuse before mint
   const review = env.reviewerRules[0];
   for (const githubEnvironment of [
     null,
+    { ...env, id: null },
     { ...env, name: 'production' },
     { ...env, canAdminsBypass: true },
     { ...env, protectedBranches: true },
@@ -841,22 +883,77 @@ test('missing or weak environment protection and cloud grants refuse before mint
     assert.deepEqual(report.problems, ['operator_environment_unproved']);
     assert.deepEqual(world.calls, []);
   }
-  for (const patch of [
-    { accountId: 'a'.repeat(32) },
-    { scope: 'all' },
-    { accountScopeApproved: false },
-    { effectiveGrants: ['Workers Scripts Read'] },
-    { effectiveGrantsApproved: false },
-    { tokenId: null },
-    { expiresAt: null },
-    { expiresAt: iso(T0 + 60 * 60_000) },
-    { exclusiveWindowEndsAt: iso(T0 + 60 * 60_000) },
-    { sourceVersionId: null },
+  const correct = cloudflareReadback();
+  const [account, zone] = correct.effectivePolicy.policies;
+  for (const change of [
+    c => (c.approval.reference = ''),
+    c => (c.approval.tokenId = null),
+    c => (c.effectivePolicy.tokenId = 'a'.repeat(32)),
+    c => (c.effectivePolicy.expiresAt = null),
+    c => (c.effectivePolicy.expiresAt = iso(T0 + 80 * 60_000)),
+    c => (c.effectivePolicy.policies = [account]),
+    c => (c.effectivePolicy.policies[0].permissionGroups = ['Workers Scripts Write']),
+    c => c.effectivePolicy.policies[0].permissionGroups.push('Account API Tokens Read'),
+    c => c.effectivePolicy.policies[0].permissionGroups.push('Workers Scripts Write'),
+    c => (c.effectivePolicy.policies[1].permissionGroups = ['Zone Read']),
+    c => (c.effectivePolicy.policies = [account, zone, zone]),
+    c => (c.effectivePolicy.policies[0].resources = { 'com.cloudflare.api.account.*': '*' }),
+    c => (c.effectivePolicy.policies[1].resources = { 'com.cloudflare.api.account.zone.*': '*' }),
+    c => (c.effectivePolicy.policies[1].effect = 'deny'),
+    c => (c.approval.expiresAt = c.effectivePolicy.expiresAt = iso(T0 + 60 * 60_000)),
+    c => (c.approval.expiresAt = c.effectivePolicy.expiresAt = iso(T0 + 91 * 60_000)),
+    c => (c.exclusiveWindowEndsAt = iso(T0 + 60 * 60_000)),
+    c => (c.sourceVersionId = null),
   ]) {
-    const meta = operatorMeta({ cloudflare: { ...cloudflareReadback(), ...patch } });
-    const { world, report } = await drive({}, { [OPERATOR_META]: JSON.stringify(meta) });
+    const cloudflare = cloudflareReadback();
+    change(cloudflare);
+    const { world, report } = await drive(
+      {},
+      { [OPERATOR_META]: JSON.stringify(operatorMeta({ cloudflare })) }
+    );
     assert.deepEqual(report.problems, ['operator_cloudflare_unproved']);
     assert.deepEqual(world.calls, []);
+  }
+});
+
+test('only an exact-run approval from an eligible independent human reaches OIDC', async () => {
+  const allow = approval();
+  const env = allow.environments[0];
+  const cases = [
+    [[]],
+    [[allow, allow]],
+    [[{ ...allow, state: 'pending' }]],
+    [[{ ...allow, state: 'rejected' }]],
+    [[{ ...allow, user: { id: Number(OIDC_CLAIMS.actor_id), type: 'User' } }]],
+    [[{ ...allow, user: { id: 43, type: 'User' } }]],
+    [[{ ...allow, user: { id: 42, type: 'Bot' } }]],
+    [[{ ...allow, environments: [{ ...env, id: env.id + 1 }] }]],
+    [[{ ...allow, environments: [{ ...env, name: 'production' }] }]],
+    [[{ ...allow, environments: [env, env] }]],
+    [null],
+    [new Response(null, { status: 403 }), 'environment_approval_unreadable', 'http_403'],
+    [new Response(null, { status: 404 }), 'environment_approval_unreadable', 'http_404'],
+    [new Response('{'), 'environment_approval_unreadable', 'body'],
+    [new Error('synthetic transport'), 'environment_approval_unreadable', 'transport'],
+  ];
+  for (const [body, reason = 'environment_approval_unproved', cause] of cases) {
+    const world = makeWorld();
+    const requests = [];
+    const gh = github({
+      token: 'synthetic-job-token',
+      async fetchImpl(url, init) {
+        requests.push(new URL(url).pathname);
+        assert.equal(init.redirect, 'manual');
+        assert.equal(init.headers.authorization, 'Bearer synthetic-job-token');
+        if (body instanceof Error) throw body;
+        return body instanceof Response ? body : Response.json(body);
+      },
+    });
+    const report = await run({ ...ioOf(world), gh });
+    assert.deepEqual(requests, [APPROVAL_PATH]);
+    assert.equal(report.stopReason, reason);
+    assert.deepEqual(report.stopDetail, cause ? { cause } : undefined);
+    assert.deepEqual(world.calls, [], 'no OIDC, Cloudflare or process call');
   }
 });
 
@@ -903,6 +1000,7 @@ test('an active rollout at start stops before deploy; one before arming deletes 
     beforeArm.report.gates.map(g => [g.gate, g.ok]),
     [
       ['table', true],
+      ['source-preflight', true],
       ['preflight', true],
     ]
   );
@@ -926,10 +1024,41 @@ test('no readiness tick before the arm deadline: never armed, closed copier dele
   assert.equal(report.cleanup.beforeNotBefore, true);
 });
 
-test('a refused metadata read in the unarmed preflight deletes the copier without arming', async () => {
+test('the copier never deploys when the Store read is denied', async () => {
   const { world, report } = await drive({ cfFail: { storeSecrets: 'cloudflare_unauthorized' } });
   assert.equal(report.stopReason, 'cloudflare_unauthorized');
-  assert.equal(report.phases.at(-1).name, 'preflight_gate');
+  assert.equal(report.phases.at(-1).name, 'verify_source');
+  assert.deepEqual(wranglerVerbs(world), []);
+  assertNeverArmed(world);
+});
+
+test('the copier never deploys with wrong live bindings or an ineligible Store entry', async () => {
+  for (const [opts, code] of [
+    [{ onSourceVersion: (_n, bindings) => bindings.slice(1) }, 'source_live_bindings_differ'],
+    [{ onStoreSecrets: () => [] }, 'store_secret_EXPO_ACCESS_TOKEN'],
+    [
+      { onStoreSecrets: (_n, items) => items.map(item => ({ ...item, status: 'inactive' })) },
+      'store_secret_EXPO_ACCESS_TOKEN',
+    ],
+    [
+      { onStoreSecrets: (_n, items) => items.map(item => ({ ...item, scopes: ['ai-gateway'] })) },
+      'store_secret_EXPO_ACCESS_TOKEN',
+    ],
+    [{ onStoreSecrets: (_n, items) => [...items, ...items] }, 'store_secret_EXPO_ACCESS_TOKEN'],
+  ]) {
+    const { world, report } = await drive(opts);
+    assert.equal(report.stopReason, 'source_preflight_failed');
+    assert.deepEqual(report.gates.at(-1).failures, [code]);
+    assert.deepEqual(wranglerVerbs(world), []);
+    assert.equal(report.driverRevoke.revoked, true);
+  }
+});
+
+test('an active Store entry replaced after deploy never reaches arm', async () => {
+  const { world, report } = await drive({
+    onStoreSecrets: (n, items) => (n === 2 ? items.map(item => ({ ...item, id: ns() })) : items),
+  });
+  assert.equal(report.stopReason, 'source_or_store_changed_before_arm');
   assert.deepEqual(wranglerVerbs(world), ['deploy', 'delete']);
   assertNeverArmed(world);
 });
@@ -1021,7 +1150,7 @@ test('every unarmed preflight refusal stops before `secret put` and deletes the 
     ],
     [
       'source serving version bindings differ while its settings look right',
-      { sourceVersionBindings: sourceBindings().slice(1) },
+      { onSourceVersion: (n, bindings) => (n === 2 ? bindings.slice(1) : bindings) },
       {},
       f => f.some(x => x.startsWith('source_')),
     ],
@@ -1998,7 +2127,7 @@ test('the workflow delegates environment readback to the operator, not the job t
     assert.ok(!/\/environments\b/.test(source), 'no environments API path');
     assert.ok(!source.includes('deployment-branch-policies'));
   }
-  // Only the copy driver holds the GitHub job token, for the rollout guard.
+  // Only the copy driver holds the GitHub job token, for approval evidence and rollout checks.
   const { load } = createRequire(import.meta.url)('js-yaml');
   const wf = load(text);
   assert.ok(!JSON.stringify(wf.jobs.plan).includes('github.token'));
@@ -2007,11 +2136,11 @@ test('the workflow delegates environment readback to the operator, not the job t
     ['Run the copier']
   );
 
-  // The run path, with the real GitHub client on a recording fetch: the plan makes no request at
-  // all, and a whole copy driver run asks GitHub only for rollout workflow runs.
+  // The real adapter reads only review history and workflow runs. The plan is offline.
   const seen = [];
   const recordingFetch = async url => {
     seen.push(new URL(url).pathname);
+    if (seen.at(-1) === APPROVAL_PATH) return Response.json([approval()]);
     return new Response(JSON.stringify({ total_count: 0, workflow_runs: [] }), { status: 200 });
   };
   const realFetch = globalThis.fetch;
@@ -2025,7 +2154,7 @@ test('the workflow delegates environment readback to the operator, not the job t
   assert.deepEqual(seen, [], 'the plan makes no request');
 
   const gh = github({ token: 'synthetic-github-token', fetchImpl: recordingFetch });
-  assert.deepEqual(Object.keys(gh).sort(), ['activeRuns', 'runsCreated']);
+  assert.deepEqual(Object.keys(gh).sort(), ['activeRuns', 'reviewHistory', 'runsCreated']);
   const world = makeWorld();
   const report = await run({ ...ioOf(world), gh, log: () => {} });
   assert.equal(report.status, 'cloudflare_complete', JSON.stringify(report.gates));
@@ -2033,9 +2162,10 @@ test('the workflow delegates environment readback to the operator, not the job t
     await rolloutRunsDuring(gh, T0, T0 + 60_000),
     ROLLOUT_WORKFLOWS.map(workflow => ({ workflow, total: 0, runs: [] }))
   );
-  assert.ok(seen.length > 0);
+  assert.equal(seen[0], APPROVAL_PATH);
   for (const path of seen) {
     assert.ok(!/\/environments\b|deployment-branch-policies/.test(path), path);
+    if (path === APPROVAL_PATH) continue;
     assert.match(path, /^\/repos\/Kilo-Org\/cloud\/actions\/workflows\/[\w.-]+\.yml\/runs$/);
   }
 });
@@ -2115,7 +2245,7 @@ test('refused or unreadable OIDC requests never reach Cloudflare', async () => {
   ]) {
     const { report, world } = await drive(opts, env);
     assert.deepEqual([report.status, report.problems], ['refused', [problem]]);
-    assert.ok(world.calls.every(c => c[0] === 'provider'));
+    assert.ok(world.calls.slice(1).every(c => c[0] === 'provider'));
     assert.equal(world.infisical.calls.length, loginCalls);
   }
 });
@@ -2133,7 +2263,7 @@ test('uncertain login response requires disabling the writer and reconciling iss
     assert.equal(report.operatorAction, 'disable_writer_and_reconcile_issuance_before_retry');
     assert.equal(report.identityId, IDENTITY_ID);
     assert.ok(
-      world.calls.every(c => c[0] === 'provider'),
+      world.calls.slice(1).every(c => c[0] === 'provider'),
       'no Cloudflare action'
     );
     assert.equal(world.infisical.calls.length, 1, 'no retry of the exchange');
@@ -2158,7 +2288,7 @@ test('every bound JWT claim, the commit, and the run ID are mandatory and exact'
       assert.deepEqual(report.problems, ['oidc_jwt_claims_mismatch'], key);
       assert.equal(world.oidcCalls.length, 1);
       assert.deepEqual(world.infisical.calls, []);
-      assert.ok(world.calls.every(c => c[0] === 'provider'));
+      assert.ok(world.calls.slice(1).every(c => c[0] === 'provider'));
     }
   }
 });
@@ -2175,7 +2305,7 @@ test('a token returned with wrong TTL bounds or type is revoked before any Cloud
     const { world, report, leaked } = await drive({ infisical });
     assert.deepEqual([report.status, report.problems], ['refused', [problem]]);
     assert.deepEqual(report.driverRevoke, { revoke: 200, status: 401, revoked: true });
-    assert.ok(world.calls.every(c => c[0] === 'provider'));
+    assert.ok(world.calls.slice(1).every(c => c[0] === 'provider'));
     assert.equal(world.infisical.tokens.get(world.infisical.issued[0]).revoked, true);
     assert.deepEqual(leaked, []);
   }

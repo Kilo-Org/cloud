@@ -35,9 +35,7 @@ export async function getGitLabOAuthCredentials(
   credentialRef: string
 ): Promise<GitLabOAuthCredentials | null> {
   const redis = await getRedisClient();
-  const rawCredentials = await redis.get<string>(
-    gitLabOAuthCredentialsRedisKey(credentialRef)
-  );
+  const rawCredentials = await redis.get<string>(gitLabOAuthCredentialsRedisKey(credentialRef));
   if (!rawCredentials) return null;
 
   try {

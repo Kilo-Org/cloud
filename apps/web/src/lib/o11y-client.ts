@@ -1,5 +1,8 @@
 import { z } from 'zod';
-import { O11Y_ALERTING_SENDER_AUTH, O11Y_SERVICE_URL } from '@kilocode/web-shared/lib/config.server';
+import {
+  O11Y_ALERTING_SENDER_AUTH,
+  O11Y_SERVICE_URL,
+} from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
   O11Y_STS_ORIGINS,

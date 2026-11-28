@@ -51,7 +51,7 @@ type ApiRequestLogStorage = { client: S3Client; bucket: string };
 
 let storage: ApiRequestLogStorage | undefined;
 
-/** The request log bucket's access keys, read on the client's first request. */
+/** The request log bucket's access keys, read for each R2 request (see `createR2Client`). */
 async function apiRequestLogCredentials() {
   const [accessKeyId, secretAccessKey] = await Promise.all([
     readServerSecret('R2_API_REQUEST_LOG_ACCESS_KEY_ID'),
@@ -69,7 +69,7 @@ async function apiRequestLogCredentials() {
 /**
  * Resolved on first use rather than at import, so missing configuration only
  * affects request logging instead of every module importing the gateway. The
- * access keys are read on the first R2 request.
+ * access keys are read for each R2 request.
  */
 function getStorage(): ApiRequestLogStorage {
   if (!storage) {

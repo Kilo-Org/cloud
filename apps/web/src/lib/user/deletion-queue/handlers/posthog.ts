@@ -427,7 +427,11 @@ export const handlePosthog: DeletionHandler = async ({ request, step, context })
     lookup.persons
   );
   for (const userId of extraUserIds) {
-    await recordPosthogActivity(request.id, 'posthog_shared_identity', await hmacResourceRef(userId));
+    await recordPosthogActivity(
+      request.id,
+      'posthog_shared_identity',
+      await hmacResourceRef(userId)
+    );
   }
 
   personIds = [...new Set(lookup.persons.map(person => person.uuid))];

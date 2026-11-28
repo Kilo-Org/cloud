@@ -78,8 +78,8 @@ describe('readReplicaInventoryFromSecrets', () => {
 
   it('reads each enabled URL as optional and treats a missing one as not configured', async () => {
     process.env.POSTGRES_REPLICAS_DISABLED = 'eu-central-2';
-    const read = jest.fn<ReturnType<ServerSecretRead>, Parameters<ServerSecretRead>>(
-      async name => (name === 'POSTGRES_REPLICA_EU_URL' ? 'postgres://eu-1' : '')
+    const read = jest.fn<ReturnType<ServerSecretRead>, Parameters<ServerSecretRead>>(async name =>
+      name === 'POSTGRES_REPLICA_EU_URL' ? 'postgres://eu-1' : ''
     );
     installServerSecretRead(read);
 

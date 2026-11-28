@@ -1,22 +1,29 @@
-import { beforeEach, describe, expect, jest, test } from '@jest/globals';
+import { beforeAll, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import type Stripe from 'stripe';
 
-import { retrieveStripeSubscriptionSnapshot } from '../../scripts/service-fees/kilo-pass-classification-audit';
+import type * as KiloPassAuditScript from '../../scripts/service-fees/kilo-pass-classification-audit';
 
 const mockRetrieve = jest.fn<(id: string) => Promise<Stripe.Subscription>>();
 const mockList =
   jest.fn<
-    (
-      params: Stripe.SubscriptionItemListParams
-    ) => Promise<Stripe.ApiList<Stripe.SubscriptionItem>>
+    (params: Stripe.SubscriptionItemListParams) => Promise<Stripe.ApiList<Stripe.SubscriptionItem>>
   >();
 
-jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
+// `jest.mock` from `@jest/globals` is not hoisted here, so the mock is registered first and the
+// script is imported only afterwards; it then never binds the real Stripe client.
+jest.doMock('@kilocode/web-shared/lib/stripe-client', () => ({
   getStripeClient: async () => ({
     subscriptions: { retrieve: mockRetrieve },
     subscriptionItems: { list: mockList },
   }),
 }));
+
+let retrieveStripeSubscriptionSnapshot: typeof KiloPassAuditScript.retrieveStripeSubscriptionSnapshot;
+
+beforeAll(async () => {
+  ({ retrieveStripeSubscriptionSnapshot } =
+    await import('../../scripts/service-fees/kilo-pass-classification-audit'));
+});
 
 function subscriptionItem(id: string): Stripe.SubscriptionItem {
   return {

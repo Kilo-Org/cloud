@@ -1,29 +1,47 @@
-import { afterEach, describe, expect, it } from '@jest/globals';
-
-// This mock must use the global `jest` (not the one imported from
-// `@jest/globals`): the transform hoists `jest.mock` above the imports only
-// when it resolves to the global. The module under test reads the service URL
-// at load time and the internal API secret per request, both through it.
-jest.mock('@kilocode/web-shared/lib/dotenvx', () => ({
-  getEnvVariable: (name: string) =>
-    name === 'INTERNAL_API_SECRET' ? 'test-secret' : 'http://cloud-agent-next',
-}));
-
-// The jest setup file loads these shared modules before this test file runs, and
-// a later `jest.mock` does not replace an already-loaded instance. Drop the
-// registry so the module under test reads the mocked values.
-jest.resetModules();
-
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { ServiceFetchTimeoutError } from '../bounded-service-fetch';
-import {
-  cleanupVercelSnapshotBuild,
-  closeCloudAgentOrgStreams,
-  getVercelComputeEnrollment,
-  getVercelComputeEnrollmentForUser,
-  getVercelRuntimeIdentity,
-  readCloudAgentWidgetApprovalKey,
-} from './cloud-agent-internal-api';
+import type * as CloudAgentInternalApi from './cloud-agent-internal-api';
+
+const originalServiceUrl = process.env.CLOUD_AGENT_NEXT_API_URL;
+
+let cleanupVercelSnapshotBuild: typeof CloudAgentInternalApi.cleanupVercelSnapshotBuild;
+let closeCloudAgentOrgStreams: typeof CloudAgentInternalApi.closeCloudAgentOrgStreams;
+let getVercelComputeEnrollment: typeof CloudAgentInternalApi.getVercelComputeEnrollment;
+let getVercelComputeEnrollmentForUser: typeof CloudAgentInternalApi.getVercelComputeEnrollmentForUser;
+let getVercelRuntimeIdentity: typeof CloudAgentInternalApi.getVercelRuntimeIdentity;
+let readCloudAgentWidgetApprovalKey: typeof CloudAgentInternalApi.readCloudAgentWidgetApprovalKey;
+
+beforeAll(async () => {
+  // The client reads its service URL once, when it loads, so set it before the import.
+  process.env.CLOUD_AGENT_NEXT_API_URL = 'http://cloud-agent-next';
+  ({
+    cleanupVercelSnapshotBuild,
+    closeCloudAgentOrgStreams,
+    getVercelComputeEnrollment,
+    getVercelComputeEnrollmentForUser,
+    getVercelRuntimeIdentity,
+    readCloudAgentWidgetApprovalKey,
+  } = await import('./cloud-agent-internal-api'));
+});
+
+afterAll(() => {
+  if (originalServiceUrl === undefined) delete process.env.CLOUD_AGENT_NEXT_API_URL;
+  else process.env.CLOUD_AGENT_NEXT_API_URL = originalServiceUrl;
+});
+
+// Every request reads the internal API key through the shared reader; tests that need another
+// answer install their own.
+beforeEach(() => {
+  installServerSecretRead(async name => {
+    if (name !== 'INTERNAL_API_SECRET') throw new Error(`unexpected secret read: ${name}`);
+    return 'test-secret';
+  });
+});
+
+afterEach(() => {
+  globalThis.__kilocodeServerSecretRead = undefined;
+});
 
 describe('closeCloudAgentOrgStreams', () => {
   const originalFetch = global.fetch;

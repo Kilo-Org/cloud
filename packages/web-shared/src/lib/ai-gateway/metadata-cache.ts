@@ -2,6 +2,7 @@ import { ai_gateway_metadata_cache } from '@kilocode/db';
 import { eq } from 'drizzle-orm';
 import { createCachedFetch } from '@kilocode/web-shared/lib/cached-fetch';
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
+import { untilAborted } from '@kilocode/web-shared/lib/until-aborted';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
 const DEFAULT_FETCH_TIMEOUT_MS = 30_000;
@@ -26,13 +27,20 @@ export async function fetchMetadata<T>(
   source: MetadataSource<T>,
   options: { signal?: AbortSignal } = {}
 ): Promise<{ raw: unknown; data: T }> {
-  const headers = await source.headers?.();
   const timeout = AbortSignal.timeout(source.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS);
+  const signal = options.signal ? AbortSignal.any([timeout, options.signal]) : timeout;
+  // The header lookup spends the fetch's own deadline. It is left to finish when that deadline
+  // passes, since another request may share the secret read, but no fetch starts after it.
+  signal.throwIfAborted();
+  const headers = source.headers
+    ? await untilAborted(Promise.resolve(source.headers()), signal)
+    : undefined;
+  signal.throwIfAborted();
   const response = await fetch(source.url, {
     method: 'GET',
     headers: { accept: 'application/json', ...headers },
     cache: 'no-store',
-    signal: options.signal ? AbortSignal.any([timeout, options.signal]) : timeout,
+    signal,
   });
   if (response.status === 404 && source.rawWhenNotFound !== undefined) {
     return { raw: source.rawWhenNotFound, data: source.parse(source.rawWhenNotFound) };

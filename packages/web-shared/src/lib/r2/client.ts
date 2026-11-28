@@ -3,7 +3,7 @@ import { createR2Client } from '@kilocode/web-shared/lib/r2/create-client';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 
 // R2 configuration from environment variables. None of these is a secret; the access keys are
-// read on the client's first request.
+// read for each request.
 const R2_ACCOUNT_ID = getEnvVariable('R2_ACCOUNT_ID');
 const R2_CLI_SESSIONS_BUCKET_NAME = getEnvVariable('R2_CLI_SESSIONS_BUCKET_NAME');
 const CLOUD_AGENT_R2_ATTACHMENTS_BUCKET_NAME = getEnvVariable(
@@ -19,8 +19,9 @@ if (!R2_CLI_SESSIONS_BUCKET_NAME) {
 }
 
 /**
- * The shared R2 access keys, read on the client's first request instead of at import. A missing
- * key fails that request, and every request after it until the key is there.
+ * The shared R2 access keys, read for each request and presigned URL instead of at import (see
+ * `createR2Client`). A missing key fails that request, and every request after it until the key
+ * is there.
  */
 async function sharedR2Credentials() {
   const [accessKeyId, secretAccessKey] = await Promise.all([

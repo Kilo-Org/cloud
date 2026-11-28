@@ -38,6 +38,7 @@ import { fetchClaudeWithRetry } from '@kilocode/web-shared/lib/auth/claude/http'
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
 import { resolveProviderApiKey } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/gateway-provider';
+import { untilAborted } from '@kilocode/web-shared/lib/until-aborted';
 
 type UpstreamFetchFailureFamily =
   | 'request_timeout'
@@ -347,6 +348,27 @@ function secureProxyCredentialResponse(
   );
 }
 
+/**
+ * The gateway could not read its own key for this provider (the Kilo gateway key, read per
+ * request), so nothing was sent and no provider was billed. The reader reported the failure; a
+ * retry reads it again.
+ */
+function upstreamCredentialUnavailableResponse(vercelRequestId: string | null | undefined) {
+  const error = withRequestId(
+    'The gateway could not read its credential for the upstream provider, so the request was not sent upstream. Retry the request.',
+    vercelRequestId
+  );
+  return NextResponse.json(
+    {
+      error,
+      error_type: ProxyErrorType.temporarily_unavailable,
+      message: error,
+      ...(vercelRequestId && { vercel_request_id: vercelRequestId }),
+    },
+    { status: 503 }
+  );
+}
+
 async function buildSignedBedrockRequest({
   url,
   method,
@@ -386,9 +408,10 @@ export type UpstreamFetchResult =
       fetchFailure?: { timedOut: boolean };
       /**
        * Affirmative proof that nothing was dialled: the gateway refused the target before it
-       * opened a connection. The URL-policy refusal and a missing secure-proxy credential set it.
-       * A redirect refusal and every fetch failure leave it unset because the request reached the
-       * network, so "no `fetchFailure`" alone never means "the provider was not called".
+       * opened a connection. The URL-policy refusal, a missing secure-proxy credential and an
+       * unreadable or interrupted provider key read set it. A redirect refusal and every fetch
+       * failure leave it unset because the request reached the network, so "no `fetchFailure`"
+       * alone never means "the provider was not called".
        */
       notInvoked?: true;
     };
@@ -437,27 +460,8 @@ async function sendUpstreamFetch({
     throw new Error(`Provider ${provider.type} cannot send a multipart upstream body`);
   }
 
-  const headers = new Headers();
-  for (const [key, value] of Object.entries(ATTRIBUTION_HEADERS)) {
-    headers.set(key, value);
-  }
-  if (provider.secureProxy) {
-    for (const [key, value] of Object.entries(provider.secureProxy.upstreamAuthHeaders)) {
-      headers.set(key, value);
-    }
-  } else if (!provider.awsBedrock) {
-    const apiKey = await resolveProviderApiKey(provider.apiKey);
-    if (provider.apiKeyHeader === 'x-api-key') headers.set('x-api-key', apiKey);
-    else headers.set('Authorization', `Bearer ${apiKey}`);
-  }
-  if (!isMultipartBody) {
-    headers.set('Content-Type', 'application/json');
-  }
-
-  Object.entries(extraHeaders).forEach(([key, value]) => {
-    headers.set(key, value);
-  });
-
+  // The budget starts before the provider key is read, so a stalled read spends this attempt's
+  // budget rather than escaping it, and a client that goes away ends the wait.
   const fetchStartedAt = performance.now();
   let headersReceivedAfterMs: number | null = null;
   // AbortSignal.timeout keeps its timer unref'd; re-aborting through our own
@@ -479,6 +483,44 @@ async function sendUpstreamFetch({
   const combinedSignal = signal
     ? AbortSignal.any([signal, timeoutController.signal])
     : timeoutController.signal;
+
+  const headers = new Headers();
+  for (const [key, value] of Object.entries(ATTRIBUTION_HEADERS)) {
+    headers.set(key, value);
+  }
+  if (provider.secureProxy) {
+    for (const [key, value] of Object.entries(provider.secureProxy.upstreamAuthHeaders)) {
+      headers.set(key, value);
+    }
+  } else if (!provider.awsBedrock) {
+    let apiKey: string;
+    try {
+      // The read itself is left to finish when the wait ends, since other requests may share it.
+      apiKey = await untilAborted(resolveProviderApiKey(provider.apiKey), combinedSignal);
+    } catch {
+      budgetSignal.removeEventListener('abort', onBudgetExceeded);
+      // Nothing was dialled. The abort that fired first decides the answer, as for a fetch.
+      const abortedByClient = signal !== undefined && combinedSignal.reason === signal.reason;
+      return {
+        type: 'error',
+        response: !combinedSignal.aborted
+          ? upstreamCredentialUnavailableResponse(vercelRequestId)
+          : abortedByClient
+            ? clientDisconnectResponse(vercelRequestId)
+            : upstreamFetchFailureResponse('request_timeout', vercelRequestId, reasoningEffort),
+        notInvoked: true,
+      };
+    }
+    if (provider.apiKeyHeader === 'x-api-key') headers.set('x-api-key', apiKey);
+    else headers.set('Authorization', `Bearer ${apiKey}`);
+  }
+  if (!isMultipartBody) {
+    headers.set('Content-Type', 'application/json');
+  }
+
+  Object.entries(extraHeaders).forEach(([key, value]) => {
+    headers.set(key, value);
+  });
 
   try {
     const targetUrl = resolveUrl();

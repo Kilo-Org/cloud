@@ -166,19 +166,16 @@ export async function exchangeAndStoreGitHubUserAuthorization(input: {
     const { clientId } = getGitHubAppCredentials('standard');
     const clientSecret = await readGitHubAppClientSecret('standard');
     if (clientId && clientSecret) {
-      const response = await fetch(
-        `https://api.github.com/applications/${clientId}/grant`,
-        {
-          method: 'DELETE',
-          signal: AbortSignal.timeout(10_000),
-          headers: {
-            Accept: 'application/vnd.github+json',
-            Authorization: `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString('base64')}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({ access_token: tokens.access_token }),
-        }
-      );
+      const response = await fetch(`https://api.github.com/applications/${clientId}/grant`, {
+        method: 'DELETE',
+        signal: AbortSignal.timeout(10_000),
+        headers: {
+          Accept: 'application/vnd.github+json',
+          Authorization: `Basic ${Buffer.from(`${clientId}:${clientSecret}`).toString('base64')}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ access_token: tokens.access_token }),
+      });
       await response.body?.cancel().catch(() => undefined);
       if (!response.ok && ![401, 403, 404, 422].includes(response.status))
         throw new Error('GitHub authorization revocation failed');

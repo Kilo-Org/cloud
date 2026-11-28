@@ -305,7 +305,7 @@ export const handlePylonReply: DeletionHandler = async ({ request, step, context
   const emailOrOutcome = requireTargetEmail(request);
   if (typeof emailOrOutcome !== 'string') return emailOrOutcome;
 
-  const config = await pylonConfig()
+  const config = await pylonConfig();
   if (!('apiKey' in config)) return config;
 
   const issueId = normalizePylonTicket(request.pylon_ticket_ref);

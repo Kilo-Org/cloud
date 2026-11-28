@@ -47,8 +47,6 @@ describe('OPENROUTER', () => {
     await expect(resolveProviderApiKey(OPENROUTER.apiKey)).resolves.toBe('first-openrouter-key');
 
     process.env.OPENROUTER_API_KEY = 'rotated-openrouter-key';
-    await expect(resolveProviderApiKey(OPENROUTER.apiKey)).resolves.toBe(
-      'rotated-openrouter-key'
-    );
+    await expect(resolveProviderApiKey(OPENROUTER.apiKey)).resolves.toBe('rotated-openrouter-key');
   });
 });

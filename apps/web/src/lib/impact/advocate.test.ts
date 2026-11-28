@@ -88,8 +88,10 @@ describe('impact advocate', () => {
     expect(getImpactAdvocateProgramId()).toBeNull();
     expect(getImpactAdvocateWidgetId()).toBeNull();
     expect(
-      await issueImpactAdvocateVerifiedAccessToken({ id: 'user_123', google_user_email: 'referrer@example.com' },
-      new Date('2026-04-23T12:00:00.000Z'))
+      await issueImpactAdvocateVerifiedAccessToken(
+        { id: 'user_123', google_user_email: 'referrer@example.com' },
+        new Date('2026-04-23T12:00:00.000Z')
+      )
     ).toBeNull();
   });
 
@@ -110,9 +112,11 @@ describe('impact advocate', () => {
       expect(await isImpactAdvocateConfigured(scope)).toBe(false);
       expect(getImpactAdvocateWidgetId(scope)).toBeNull();
       expect(
-        await issueImpactAdvocateVerifiedAccessToken({ id: 'user_123', google_user_email: 'referrer@example.com' },
-        new Date('2026-04-23T12:00:00.000Z'),
-        scope)
+        await issueImpactAdvocateVerifiedAccessToken(
+          { id: 'user_123', google_user_email: 'referrer@example.com' },
+          new Date('2026-04-23T12:00:00.000Z'),
+          scope
+        )
       ).toBeNull();
     }
   });
@@ -134,9 +138,11 @@ describe('impact advocate', () => {
     expect(getImpactAdvocateProgramId(scope)).toBe('52766');
     expect(getImpactAdvocateWidgetId(scope)).toBe('p/52766/w/referrerWidget');
 
-    const token = await issueImpactAdvocateVerifiedAccessToken({ id: 'user_123', google_user_email: 'referrer@example.com' },
-    new Date('2026-04-23T12:00:00.000Z'),
-    scope);
+    const token = await issueImpactAdvocateVerifiedAccessToken(
+      { id: 'user_123', google_user_email: 'referrer@example.com' },
+      new Date('2026-04-23T12:00:00.000Z'),
+      scope
+    );
     const decoded = jwt.decode(token ?? '', { complete: true });
     expect(decoded && typeof decoded === 'object' ? decoded.header.kid : null).toBe(
       'shared-account'
@@ -185,8 +191,10 @@ describe('impact advocate', () => {
       user: { id: 'user_123', google_user_email: 'referee@example.com' },
       referralCookieValue: 'opaque-cookie-value',
     });
-    await issueImpactAdvocateVerifiedAccessToken({ id: 'user_456', google_user_email: 'referrer@example.com' },
-    new Date('2026-04-23T12:00:00.000Z'));
+    await issueImpactAdvocateVerifiedAccessToken(
+      { id: 'user_456', google_user_email: 'referrer@example.com' },
+      new Date('2026-04-23T12:00:00.000Z')
+    );
 
     const loggedData = JSON.stringify(logSpy.mock.calls);
     expect(loggedData).toContain('[impact-advocate] built register participant payload');
@@ -211,8 +219,10 @@ describe('impact advocate', () => {
     const { getImpactAdvocateWidgetId, issueImpactAdvocateVerifiedAccessToken } =
       await import('@/lib/impact/advocate');
 
-    const token = await issueImpactAdvocateVerifiedAccessToken({ id: 'user_123', google_user_email: 'referrer@example.com' },
-    new Date('2026-04-23T12:00:00.000Z'));
+    const token = await issueImpactAdvocateVerifiedAccessToken(
+      { id: 'user_123', google_user_email: 'referrer@example.com' },
+      new Date('2026-04-23T12:00:00.000Z')
+    );
 
     expect(token).toBeTruthy();
     expect(getImpactAdvocateWidgetId()).toBe('p/52766/w/referrerWidget');

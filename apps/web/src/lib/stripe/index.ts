@@ -2362,7 +2362,9 @@ export async function getStripeTopUpCheckoutUrl(
 export async function getSubscriptionsForStripeCustomerId(
   customerId: string
 ): Promise<Stripe.Subscription[]> {
-  const subscriptions = await (await getStripeClient()).subscriptions.list({
+  const subscriptions = await (
+    await getStripeClient()
+  ).subscriptions.list({
     customer: customerId,
   });
 
@@ -2527,7 +2529,9 @@ export async function handleStopCancellation(
 ): Promise<{ success: boolean; message: string }> {
   const idempotencyKey = `sub-stop-cancel-${randomUUID()}`;
 
-  const sub = await (await getStripeClient()).subscriptions.update(
+  const sub = await (
+    await getStripeClient()
+  ).subscriptions.update(
     subscriptionStripeId,
     {
       cancel_at_period_end: false,

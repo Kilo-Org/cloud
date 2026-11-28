@@ -150,9 +150,10 @@ describe('O11Y_ALERTING_SENDER_AUTH', () => {
       LOCAL_URL,
       '',
     ]) {
-      expect(
-        resolveO11yAlertingSender({ auth: 'sts', serviceUrl, runtime: PRODUCTION })
-      ).toEqual({ kind: 'refused', reason: 'origin_mismatch' });
+      expect(resolveO11yAlertingSender({ auth: 'sts', serviceUrl, runtime: PRODUCTION })).toEqual({
+        kind: 'refused',
+        reason: 'origin_mismatch',
+      });
     }
   });
 
@@ -161,9 +162,9 @@ describe('O11Y_ALERTING_SENDER_AUTH', () => {
     ['a preview', PREVIEW],
     ['Vercel development', { VERCEL_ENV: 'development', VERCEL_TARGET_ENV: 'development' }],
   ])('sts is production only: %s is refused', (_name, runtime) => {
-    expect(
-      resolveO11yAlertingSender({ auth: 'sts', serviceUrl: PRODUCTION_URL, runtime })
-    ).toEqual({ kind: 'refused', reason: 'sts_production_only' });
+    expect(resolveO11yAlertingSender({ auth: 'sts', serviceUrl: PRODUCTION_URL, runtime })).toEqual(
+      { kind: 'refused', reason: 'sts_production_only' }
+    );
   });
 
   test('a process outside Vercel maps to development STS and the local o11y origin', () => {

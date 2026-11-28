@@ -376,7 +376,17 @@ describe('startEnkryptInputGuardrail', () => {
 
   it("writes each call's verdict once, as soon as the call finishes", async () => {
     const writesAtCall: number[] = [];
+    const writeStarted = [0, 1, 2].map(() => Promise.withResolvers<void>());
+    mockedRedisSet.mockImplementation(async () => {
+      writeStarted[mockedRedisSet.mock.calls.length - 1]?.resolve();
+      return 'OK';
+    });
+    let scans = 0;
     mockedScanRequest.mockImplementation(async resolved => {
+      const index = scans++;
+      // A finished call's write reaches Redis only after the store resolves its client, so this
+      // call is held until the previous call's write has started.
+      if (index > 0) await writeStarted[index - 1]?.promise;
       writesAtCall.push(mockedRedisSet.mock.calls.length);
       return {
         verdict: { action: 'allow' },

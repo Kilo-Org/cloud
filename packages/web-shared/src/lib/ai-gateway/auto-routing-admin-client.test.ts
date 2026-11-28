@@ -5,12 +5,24 @@ import {
   updateAutoRoutingClassifierModel,
   updateAutoRoutingMode,
 } from './auto-routing-admin-client';
-import { INTERNAL_API_SECRET } from '@kilocode/web-shared/lib/config.server';
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   AUTO_ROUTING_WORKER_URL: 'https://auto-routing.example.com',
-  INTERNAL_API_SECRET: 'test-internal-secret',
 }));
+
+// The admin bearer is read per request through the shared secret reader, which reads this
+// environment when no source is installed.
+const INTERNAL_API_SECRET = 'test-internal-secret';
+
+let replacedEnv: { restore(): void } | undefined;
+
+beforeEach(() => {
+  replacedEnv = jest.replaceProperty(process, 'env', { ...process.env, INTERNAL_API_SECRET });
+});
+
+afterEach(() => {
+  replacedEnv?.restore();
+});
 
 const mockFetch = jest.fn();
 global.fetch = mockFetch;

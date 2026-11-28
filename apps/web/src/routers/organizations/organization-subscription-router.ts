@@ -505,7 +505,9 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
         });
       }
 
-      const session = await (await getStripeClient()).billingPortal.sessions.create({
+      const session = await (
+        await getStripeClient()
+      ).billingPortal.sessions.create({
         customer: customerId,
         return_url: returnUrl,
       });
@@ -524,7 +526,9 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
 
       const customerId = await getOrCreateStripeCustomerIdForOrganization(input.organizationId);
 
-      const invoices = await (await getStripeClient()).invoices.list({
+      const invoices = await (
+        await getStripeClient()
+      ).invoices.list({
         customer: customerId,
         subscription: latestPurchase.subscription_stripe_id,
         limit: 25,

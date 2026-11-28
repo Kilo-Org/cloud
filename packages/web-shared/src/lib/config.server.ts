@@ -1,5 +1,5 @@
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
-import { getEnvVariable, requireEnv } from '@kilocode/web-shared/lib/dotenvx';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import 'server-only';
 
 export const IS_IN_AUTOMATED_TEST = !!getEnvVariable('IS_IN_AUTOMATED_TEST');
@@ -175,16 +175,6 @@ export const STRIPE_ENTERPRISE_MONTHLY_PRICE_ID = getEnvVariable(
 );
 export const STRIPE_ENTERPRISE_ANNUAL_PRICE_ID = getEnvVariable(
   'STRIPE_ENTERPRISE_ANNUAL_PRICE_ID'
-);
-
-/**
- * AES-256 encryption key for BYOK API keys.
- * Must be a base64-encoded 32-byte (256-bit) key.
- * Generate with: node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
- */
-export const BYOK_ENCRYPTION_KEY = requireEnv(
-  'BYOK_ENCRYPTION_KEY',
-  getEnvVariable('BYOK_ENCRYPTION_KEY')
 );
 
 // Artificial Analysis API

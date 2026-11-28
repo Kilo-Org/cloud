@@ -1,23 +1,36 @@
-import { beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import type * as ServerSecret from '@kilocode/web-shared/lib/server-secret';
+import type * as WorkOSModule from '@workos-inc/node';
+import type * as WorkOSClient from './workos-client';
 
 const mockReadServerSecret = jest.fn<(name: string) => Promise<string>>();
 
-jest.mock('@kilocode/web-shared/lib/server-secret', () => {
+// `jest.mock` from `@jest/globals` is not hoisted here, so both mocks are registered before the
+// modules under test are imported; neither then binds the real reader or constructor.
+jest.doMock('@kilocode/web-shared/lib/server-secret', () => {
   const actual = jest.requireActual<typeof ServerSecret>('@kilocode/web-shared/lib/server-secret');
   return {
     memoizeLatest: actual.memoizeLatest,
     readServerSecret: (name: string) => mockReadServerSecret(name),
   };
 });
-jest.mock('@workos-inc/node', () => ({
+jest.doMock('@workos-inc/node', () => ({
   WorkOS: jest.fn().mockImplementation((apiKey: unknown) => ({ apiKey })),
 }));
 
-import { WorkOS } from '@workos-inc/node';
-import { getWorkOS } from './workos-client';
+let MockWorkOS: jest.Mocked<typeof WorkOSModule.WorkOS>;
+let getWorkOS: typeof WorkOSClient.getWorkOS;
+let callsAtModuleLoad: { reads: number; builds: number };
 
-const MockWorkOS = jest.mocked(WorkOS);
+beforeAll(async () => {
+  MockWorkOS = jest.mocked((await import('@workos-inc/node')).WorkOS);
+  ({ getWorkOS } = await import('./workos-client'));
+  // Recorded before any `beforeEach` clears the mocks' history.
+  callsAtModuleLoad = {
+    reads: mockReadServerSecret.mock.calls.length,
+    builds: MockWorkOS.mock.calls.length,
+  };
+});
 
 describe('getWorkOS', () => {
   beforeEach(() => {
@@ -25,8 +38,7 @@ describe('getWorkOS', () => {
   });
 
   it('reads nothing at module load', () => {
-    expect(mockReadServerSecret).not.toHaveBeenCalled();
-    expect(MockWorkOS).not.toHaveBeenCalled();
+    expect(callsAtModuleLoad).toEqual({ reads: 0, builds: 0 });
   });
 
   it('reads WORKOS_API_KEY per call and reuses the client while the key is unchanged', async () => {

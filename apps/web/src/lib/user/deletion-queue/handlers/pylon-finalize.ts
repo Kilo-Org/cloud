@@ -23,7 +23,7 @@ export const handlePylonFinalize: DeletionHandler = async ({ request, context })
   const stop = continueIfLowTime(context);
   if (stop) return stop;
 
-  const config = await pylonConfig()
+  const config = await pylonConfig();
   if (!('apiKey' in config)) return config;
 
   const issueId = normalizePylonTicket(request.pylon_ticket_ref);

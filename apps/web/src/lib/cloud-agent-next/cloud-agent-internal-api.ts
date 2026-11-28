@@ -6,6 +6,7 @@
 import 'server-only';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
+import { untilAborted } from '@kilocode/web-shared/lib/until-aborted';
 import { fetchWithinBudget, readJsonWithinBudget } from '@/lib/bounded-service-fetch';
 import { approvalKeySchema } from '@kilocode/app-shared/approval-key';
 import * as z from 'zod';
@@ -106,21 +107,6 @@ export async function readCloudAgentWidgetApprovalKey(
     )
   );
   return { approvalKey: parsed.approvalKey, command: parsed.command ?? null };
-}
-
-/**
- * Settles with `promise`, or rejects with the signal's reason once it aborts first. The caller checks
- * that the signal has not fired yet, since an abort event never fires twice.
- */
-async function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  const aborted = Promise.withResolvers<never>();
-  const onAbort = () => aborted.reject(signal.reason);
-  signal.addEventListener('abort', onAbort, { once: true });
-  try {
-    return await Promise.race([promise, aborted.promise]);
-  } finally {
-    signal.removeEventListener('abort', onAbort);
-  }
 }
 
 export type VercelSnapshotBuildStartInput = (

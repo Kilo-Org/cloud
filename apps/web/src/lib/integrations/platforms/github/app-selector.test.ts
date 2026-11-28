@@ -288,9 +288,7 @@ describe('GitHub App secret readers', () => {
     });
 
     try {
-      await expect(selector.readGitHubAppPrivateKey('standard')).rejects.toThrow(
-        'STS unavailable'
-      );
+      await expect(selector.readGitHubAppPrivateKey('standard')).rejects.toThrow('STS unavailable');
     } finally {
       if (original === undefined) delete process.env.GITHUB_APP_PRIVATE_KEY;
       else process.env.GITHUB_APP_PRIVATE_KEY = original;

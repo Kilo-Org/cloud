@@ -1,4 +1,5 @@
-import { describe, it, expect } from '@jest/globals';
+import { describe, it, expect, jest } from '@jest/globals';
+import type { ServerSecretName } from './server-secret-names';
 import {
   resolveInstanceUrlTemplate,
   resolveLegacyWorkerUrl,
@@ -13,6 +14,33 @@ const outsideProduction = [
   ['production without a target', { VERCEL_ENV: 'production' }],
   ['local', {}],
 ] as const;
+
+describe('module startup', () => {
+  it('loads without BYOK_ENCRYPTION_KEY, which each request reads through the selected source', async () => {
+    const saved = process.env.BYOK_ENCRYPTION_KEY;
+    delete process.env.BYOK_ENCRYPTION_KEY;
+    const read = jest.fn(async (name: ServerSecretName) =>
+      name === 'BYOK_ENCRYPTION_KEY' ? 'synthetic-selected-byok-key' : ''
+    );
+    try {
+      // A fresh module registry evaluates config.server again, now with the variable unset.
+      await jest.isolateModulesAsync(async () => {
+        const config = await import('./config.server');
+        expect(config).not.toHaveProperty('BYOK_ENCRYPTION_KEY');
+        const secrets = await import('./server-secret');
+        secrets.installServerSecretRead(read);
+        await expect(secrets.readServerSecret('BYOK_ENCRYPTION_KEY')).resolves.toBe(
+          'synthetic-selected-byok-key'
+        );
+      });
+      expect(read.mock.calls).toEqual([['BYOK_ENCRYPTION_KEY', false]]);
+    } finally {
+      if (saved === undefined) delete process.env.BYOK_ENCRYPTION_KEY;
+      else process.env.BYOK_ENCRYPTION_KEY = saved;
+      globalThis.__kilocodeServerSecretRead = undefined;
+    }
+  });
+});
 
 describe('resolveProductionDefaultedUrl', () => {
   const productionOrigin = 'https://hooks.kilosessions.ai';

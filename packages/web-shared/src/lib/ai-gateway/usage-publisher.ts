@@ -2,7 +2,10 @@ import 'server-only';
 
 import { captureException } from '@sentry/nextjs';
 import { USAGE_INGEST_URL } from '@kilocode/web-shared/lib/config.server';
-import { readOptionalServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import {
+  readOptionalServerSecret,
+  serverSecretReadInstalled,
+} from '@kilocode/web-shared/lib/server-secret';
 import {
   toUsageRecordWireBody,
   type EnkryptUsageWriteInput,
@@ -61,8 +64,8 @@ export const USAGE_ENQUEUE_STS_FIRST_SEND_RESERVE_MS = 1_000;
  * `USAGE_PUBLISHER_AUTH` or its STS destination is invalid. It is an operator error rather than a
  * transport failure.
  *
- * `not_sent` means the publisher could not read its legacy secret or obtain its first STS token,
- * and no request was launched: a direct write cannot duplicate the event. Once a request was
+ * `not_sent` means the publisher could not read its legacy secret in time or obtain its first STS
+ * token, and no request was launched: a direct write cannot duplicate the event. Once a request was
  * launched, a later token failure ends `unavailable` (like any other failure after a send).
  */
 export type UsageEnqueueOutcome =
@@ -232,11 +235,13 @@ export async function enqueueEnkryptUsage(
  * True when the Exa queue fallback would attempt a publication: under `legacy` the ingest URL
  * maps to the sibling `/exa-usage` path and the publish secret is set; under `sts` the STS
  * destination is valid. Callers use this to avoid reserving invocation time for a publication
- * that cannot happen, so a failed secret read answers false: that publication would fail too.
+ * that cannot happen, so a secret read that fails or takes longer than the 2 s first-token window
+ * answers false; it decides only whether to reserve time, never whether a send happened.
  */
 export async function isExaUsagePublicationConfigured(): Promise<boolean> {
-  const credential = await publisherCredential(EXA_USAGE_INGEST_PATH).catch(() => null);
-  return credential !== null && credential.kind !== 'not_sent';
+  const target = publisherTarget(EXA_USAGE_INGEST_PATH);
+  if (target?.kind !== 'secret') return target !== null;
+  return Boolean(await readPublishSecret(USAGE_ENQUEUE_STS_FIRST_TOKEN_MS));
 }
 
 /**
@@ -253,12 +258,22 @@ export async function enqueueExaUsage(record: ExaUsageRecord): Promise<UsageEnqu
   );
 }
 
-type PublisherCredential =
-  | { kind: 'secret'; url: string; secret: string }
-  | { kind: 'sts'; url: string; environment: PublishEnvironment }
-  | { kind: 'not_sent'; reason: 'publisher_credential_unavailable' };
+type PublisherTarget =
+  | { kind: 'secret'; url: string }
+  | { kind: 'sts'; url: string; environment: PublishEnvironment };
 
 type UsagePublishTokenReader = typeof usagePublishToken;
+
+/** Settles with `promise`, or with null once `budgetMs` has passed; no timer outlives the wait. */
+async function withinBudget<T>(promise: Promise<T>, budgetMs: number): Promise<T | null> {
+  const late = Promise.withResolvers<null>();
+  const timer = setTimeout(() => late.resolve(null), Math.max(0, budgetMs));
+  try {
+    return await Promise.race([promise, late.promise]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /**
  * Loads the STS token reader, and with it the token client, the Vercel OIDC exchange and the STS
@@ -267,27 +282,32 @@ type UsagePublishTokenReader = typeof usagePublishToken;
  * runtime once loaded.
  */
 async function loadUsagePublishToken(budgetMs: number): Promise<UsagePublishTokenReader | null> {
-  const loaded = import('@kilocode/web-shared/lib/ai-gateway/usage-publish-token').then(
-    module => module.usagePublishToken,
-    () => null
+  return withinBudget(
+    import('@kilocode/web-shared/lib/ai-gateway/usage-publish-token').then(
+      module => module.usagePublishToken,
+      () => null
+    ),
+    budgetMs
   );
-  const late = Promise.withResolvers<null>();
-  const timer = setTimeout(() => late.resolve(null), Math.max(0, budgetMs));
-  try {
-    return await Promise.race([loaded, late.promise]);
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 /**
- * Where `path` is published and with which credential, decided before any token or request; null
- * when nothing may be sent. Under `sts` the URL is the fixed origin of the deployment's own
- * environment plus `path`, never the configured URL itself, and the secret is never sent.
- * Under `legacy` the publish secret is read only when an ingest URL is configured; unset means not
- * configured (null), as before. A failed read is a known pre-send failure, with no env fallback.
+ * The `legacy` publish secret: `''` when it is not set (not configured, as before), null when the
+ * read failed or a selected read did not finish within `budgetMs`, with no environment fallback.
+ * An environment read answers at once, so only a selected read is bounded.
  */
-async function publisherCredential(path: IngestPath): Promise<PublisherCredential | null> {
+async function readPublishSecret(budgetMs: number): Promise<string | null> {
+  const read = readOptionalServerSecret('USAGE_INGEST_PUBLISH_SECRET').catch(() => null);
+  return serverSecretReadInstalled() ? withinBudget(read, budgetMs) : read;
+}
+
+/**
+ * Where `path` is published and with which kind of credential, decided before any secret, token or
+ * request; null when nothing may be sent. Under `sts` the URL is the fixed origin of the
+ * deployment's own environment plus `path`, never the configured URL itself, and the secret is
+ * never sent.
+ */
+function publisherTarget(path: IngestPath): PublisherTarget | null {
   const auth = usagePublisherAuth(process.env.USAGE_PUBLISHER_AUTH);
   if (auth === null) return null;
   if (auth === 'sts') {
@@ -301,18 +321,10 @@ async function publisherCredential(path: IngestPath): Promise<PublisherCredentia
   }
   const ingestUrl =
     path === USAGE_INGEST_PATH ? USAGE_INGEST_URL : usageIngestSiblingUrl(USAGE_INGEST_URL, path);
-  if (!ingestUrl) return null;
-  let secret: string;
-  try {
-    secret = await readOptionalServerSecret('USAGE_INGEST_PUBLISH_SECRET');
-  } catch {
-    return { kind: 'not_sent', reason: 'publisher_credential_unavailable' };
-  }
-  if (!secret) return null;
   // A URL that is not an absolute http(s) endpoint is configuration, not transport: no
   // request is attempted, so the caller must fall back exactly like a missing publisher.
-  const parsedUrl = parseInternalServiceUrl(ingestUrl);
-  return parsedUrl && { kind: 'secret', url: parsedUrl.toString(), secret };
+  const parsedUrl = ingestUrl ? parseInternalServiceUrl(ingestUrl) : null;
+  return parsedUrl && { kind: 'secret', url: parsedUrl.toString() };
 }
 
 async function publishToUsageIngest(
@@ -321,25 +333,18 @@ async function publishToUsageIngest(
   payload: LlmUsageQueueMessage | EnkryptUsageWriteInput | ExaUsageRecord,
   { retryTransientFailures }: { retryTransientFailures: boolean }
 ): Promise<UsageEnqueueOutcome> {
-  const credential = await publisherCredential(path);
-  if (!credential) return reportUnavailable(identity, 'publisher_not_configured');
-  if (credential.kind === 'not_sent') return reportUnpublished(identity, credential);
-
-  let body: string;
-  try {
-    body = JSON.stringify(payload);
-  } catch {
-    // A validated usage record always serializes; keep the honest reason if it ever does not.
-    return reportUnavailable(identity, 'request_failed');
-  }
+  const target = publisherTarget(path);
+  if (!target) return reportUnavailable(identity, 'publisher_not_configured');
 
   const maxAttempts = retryTransientFailures ? USAGE_ENQUEUE_MAX_ATTEMPTS : 1;
+  // Started before the first credential is read, so a slow secret read or token spends these
+  // deadlines rather than adding to them.
   const publicationStartedAt = performance.now();
   // An STS single attempt fits its token (at most 1 s) and its send (at least 1 s) into one 2 s
   // window.
   const deadline = retryTransientFailures
     ? publicationStartedAt + USAGE_ENQUEUE_RETRY_BUDGET_MS
-    : credential.kind === 'sts'
+    : target.kind === 'sts'
       ? publicationStartedAt + USAGE_ENQUEUE_TIMEOUT_MS
       : Number.POSITIVE_INFINITY;
   // Under STS the first token must be in hand by here, which leaves the first request its reserve.
@@ -350,6 +355,35 @@ async function publishToUsageIngest(
         : USAGE_ENQUEUE_STS_SINGLE_FIRST_TOKEN_MS),
     deadline - USAGE_ENQUEUE_STS_FIRST_SEND_RESERVE_MS
   );
+  // Under `legacy` a selected read of the publish secret may use the publication's whole budget
+  // except the first request's reserve. A single attempt has no overall budget, so its read gets
+  // the attempt's own window instead.
+  const secretDeadline = Number.isFinite(deadline)
+    ? deadline - USAGE_ENQUEUE_STS_FIRST_SEND_RESERVE_MS
+    : publicationStartedAt + USAGE_ENQUEUE_TIMEOUT_MS;
+
+  let publishSecret = '';
+  if (target.kind === 'secret') {
+    const secret = await readPublishSecret(Math.floor(secretDeadline - performance.now()));
+    if (secret === '') return reportUnavailable(identity, 'publisher_not_configured');
+    // Nothing was launched, so the caller may account directly.
+    if (secret === null || performance.now() > secretDeadline) {
+      return reportUnpublished(identity, {
+        kind: 'not_sent',
+        reason: 'publisher_credential_unavailable',
+      });
+    }
+    publishSecret = secret;
+  }
+
+  let body: string;
+  try {
+    body = JSON.stringify(payload);
+  } catch {
+    // A validated usage record always serializes; keep the honest reason if it ever does not.
+    return reportUnavailable(identity, 'request_failed');
+  }
+
   let reason = 'request_failed';
   let duplicatePossible = false;
   let priorBackoff: AttemptDiagnostic['priorBackoff'] = null;
@@ -397,15 +431,15 @@ async function publishToUsageIngest(
           ? USAGE_ENQUEUE_RETRY_TIMEOUT_MS
           : USAGE_ENQUEUE_TIMEOUT_MS;
     let authorization: string;
-    if (credential.kind === 'secret') {
-      authorization = `Bearer ${credential.secret}`;
+    if (target.kind === 'secret') {
+      authorization = `Bearer ${publishSecret}`;
     } else {
       // Read for every attempt, so no send carries a token the client would no longer serve.
       // Until a request is launched, the module load and the read end with the first-token window.
       const tokenDeadline = launched ? deadline : firstTokenDeadline;
       readToken ??= await loadUsagePublishToken(Math.floor(tokenDeadline - performance.now()));
       const token: PublishToken = readToken
-        ? await readToken(credential.environment, Math.floor(tokenDeadline - performance.now()))
+        ? await readToken(target.environment, Math.floor(tokenDeadline - performance.now()))
         : { kind: 'unavailable', retryAfterMs: 0 };
       const tokenReadAt = performance.now();
       remainingAttemptBudgetMs = Math.floor(deadline - tokenReadAt);
@@ -444,7 +478,7 @@ async function publishToUsageIngest(
     let headersReceivedAt: number | null = null;
     try {
       launched = true;
-      const response = await fetch(credential.url, {
+      const response = await fetch(target.url, {
         method: 'POST',
         headers: {
           'content-type': 'application/json',

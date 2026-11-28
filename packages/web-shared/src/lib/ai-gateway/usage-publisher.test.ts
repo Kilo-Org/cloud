@@ -10,12 +10,16 @@ import {
   enqueueEnkryptUsage,
   enqueueExaUsage,
   enqueueUsage,
+  isExaUsagePublicationConfigured,
   USAGE_ENQUEUE_TIMEOUT_MS,
   USAGE_ENQUEUE_MAX_ATTEMPTS,
   USAGE_ENQUEUE_RETRY_TIMEOUT_MS,
   USAGE_ENQUEUE_RETRY_BUDGET_MS,
   USAGE_ENQUEUE_FIRST_ATTEMPT_TIMEOUT_MS,
+  USAGE_ENQUEUE_STS_FIRST_SEND_RESERVE_MS,
+  USAGE_ENQUEUE_STS_FIRST_TOKEN_MS,
 } from './usage-publisher';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
   toUsageRecordWireBody,
   type EnkryptUsageWriteInput,
@@ -1771,5 +1775,126 @@ describe('enqueueExaUsage', () => {
       expect(url).toBe('https://usage.example.test/exa-usage');
       expect(init?.body).toBe(JSON.stringify(record));
     }
+  });
+});
+
+describe('selected publish secret read', () => {
+  let secretRead: PromiseWithResolvers<string>;
+
+  beforeEach(() => {
+    secretRead = Promise.withResolvers<string>();
+    installServerSecretRead(async name => {
+      if (name !== 'USAGE_INGEST_PUBLISH_SECRET') throw new Error(`unexpected secret ${name}`);
+      return secretRead.promise;
+    });
+  });
+
+  afterEach(() => {
+    globalThis.__kilocodeServerSecretRead = undefined;
+  });
+
+  test('a stalled read ends not_sent when the publication budget, less the send reserve, is spent', async () => {
+    jest.useFakeTimers();
+    mockFetch.mockResolvedValue(new Response(null, { status: 202 }));
+    let outcome: Awaited<ReturnType<typeof enqueueUsage>> | null = null;
+    const result = enqueueUsage(payload, { retryTransientFailures: true }).then(value => {
+      outcome = value;
+      return value;
+    });
+
+    await jest.advanceTimersByTimeAsync(
+      USAGE_ENQUEUE_RETRY_BUDGET_MS - USAGE_ENQUEUE_STS_FIRST_SEND_RESERVE_MS - 1
+    );
+    expect(outcome).toBeNull();
+    await jest.advanceTimersByTimeAsync(1);
+
+    expect(await result).toEqual({
+      kind: 'not_sent',
+      reason: 'publisher_credential_unavailable',
+    });
+    secretRead.resolve('synthetic-selected-publisher-secret');
+    await jest.runAllTimersAsync();
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(jest.getTimerCount()).toBe(0);
+    expect(warn.mock.calls).toEqual([
+      [
+        'usage enqueue unavailable',
+        {
+          usageId: payload.core.id,
+          execution_region: 'unknown',
+          kind: 'not_sent',
+          reason: 'publisher_credential_unavailable',
+        },
+      ],
+    ]);
+  });
+
+  test('a slow read that finishes inside the budget still publishes once, without a fallback', async () => {
+    jest.useFakeTimers();
+    mockFetch.mockResolvedValue(new Response(null, { status: 202 }));
+    const result = enqueueUsage(payload, { retryTransientFailures: true });
+
+    await jest.advanceTimersByTimeAsync(10_000);
+    secretRead.resolve('synthetic-selected-publisher-secret');
+
+    expect(await result).toEqual({ kind: 'accepted' });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  test('a single attempt, which has no overall budget, waits for a stalled read only its own window', async () => {
+    jest.useFakeTimers();
+    const result = enqueueUsage(payload);
+
+    await jest.advanceTimersByTimeAsync(USAGE_ENQUEUE_TIMEOUT_MS);
+
+    expect(await result).toEqual({
+      kind: 'not_sent',
+      reason: 'publisher_credential_unavailable',
+    });
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  test('a failed read ends not_sent without a send', async () => {
+    secretRead.reject(new Error('synthetic selected read failure'));
+
+    expect(await enqueueUsage(payload, { retryTransientFailures: true })).toEqual({
+      kind: 'not_sent',
+      reason: 'publisher_credential_unavailable',
+    });
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  test('an unset secret stays not configured', async () => {
+    secretRead.resolve('');
+
+    expect(await enqueueUsage(payload, { retryTransientFailures: true })).toEqual({
+      kind: 'unavailable',
+      reason: 'publisher_not_configured',
+    });
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  test('a read in time sends the selected secret and spends the same budget', async () => {
+    mockFetch.mockResolvedValue(new Response(null, { status: 202 }));
+    secretRead.resolve('synthetic-selected-publisher-secret');
+
+    expect(await enqueueUsage(payload, { retryTransientFailures: true })).toEqual({
+      kind: 'accepted',
+    });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockFetch.mock.calls[0]?.[1]?.headers).toEqual({
+      'content-type': 'application/json',
+      Authorization: 'Bearer synthetic-selected-publisher-secret',
+    });
+  });
+
+  test('the Exa fallback check answers false when the read stalls past the window', async () => {
+    jest.useFakeTimers();
+    const configured = isExaUsagePublicationConfigured();
+
+    await jest.advanceTimersByTimeAsync(USAGE_ENQUEUE_STS_FIRST_TOKEN_MS);
+
+    expect(await configured).toBe(false);
   });
 });

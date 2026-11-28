@@ -115,7 +115,11 @@ async function upsertSlackCredential(
       slack_enterprise_id: input.slackEnterpriseId ?? null,
       is_enterprise_install: input.isEnterpriseInstall ?? false,
       bot_user_id: input.botUserId ?? null,
-      access_token_encrypted: await encryptSlackCredentialSecret(input.botToken, identity, 'access'),
+      access_token_encrypted: await encryptSlackCredentialSecret(
+        input.botToken,
+        identity,
+        'access'
+      ),
       access_token_expires_at: input.accessTokenExpiresAt ?? null,
       refresh_token_encrypted: input.refreshToken
         ? await encryptSlackCredentialSecret(input.refreshToken, identity, 'refresh')

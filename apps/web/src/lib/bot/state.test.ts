@@ -1,3 +1,4 @@
+import { createMemoryState } from '@chat-adapter/state-memory';
 import { createRedisState } from '@chat-adapter/state-redis';
 import {
   installServerSecretRead,
@@ -5,15 +6,28 @@ import {
 } from '@kilocode/web-shared/lib/server-secret';
 import { getChatState } from './state';
 
-jest.mock('@chat-adapter/state-redis', () => ({
-  createRedisState: jest.fn((options: { url: string }) => ({ kind: 'redis', url: options.url })),
-}));
+// Both state packages export only an `import` entry, which Jest's CommonJS resolver cannot load,
+// so both factories are virtual stubs (as in `linear-adapter.test.ts`); no real adapter is built.
+jest.mock(
+  '@chat-adapter/state-redis',
+  () => ({
+    createRedisState: jest.fn((options: { url: string }) => ({ kind: 'redis', url: options.url })),
+  }),
+  { virtual: true }
+);
+jest.mock(
+  '@chat-adapter/state-memory',
+  () => ({ createMemoryState: jest.fn(() => ({ kind: 'memory' })) }),
+  { virtual: true }
+);
 
 const mockedCreateRedisState = jest.mocked(createRedisState);
+const mockedCreateMemoryState = jest.mocked(createMemoryState);
 
 afterEach(() => {
   globalThis.__kilocodeServerSecretRead = undefined;
   mockedCreateRedisState.mockClear();
+  mockedCreateMemoryState.mockClear();
 });
 
 describe('getChatState', () => {
@@ -24,6 +38,7 @@ describe('getChatState', () => {
 
     expect(await getChatState()).toBe(first);
     expect(mockedCreateRedisState).not.toHaveBeenCalled();
+    expect(mockedCreateMemoryState).toHaveBeenCalledTimes(1);
   });
 
   it('passes the URL it read to the Redis state and reuses it while the URL is unchanged', async () => {

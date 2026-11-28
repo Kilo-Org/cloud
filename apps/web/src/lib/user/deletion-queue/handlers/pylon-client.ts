@@ -203,7 +203,7 @@ function parsePylonMessageForPreflight(entry: unknown): PylonMessageForPreflight
 }
 
 async function pylonGetJson(path: string): Promise<PylonPreflightFetchResult<unknown>> {
-  const config = await pylonConfig()
+  const config = await pylonConfig();
   if (!('apiKey' in config)) return { kind: 'attention', code: 'configuration_missing' };
   let response: Response;
   try {

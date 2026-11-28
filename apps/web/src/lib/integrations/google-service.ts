@@ -54,15 +54,18 @@ export function resolveGoogleOAuthRedirectURI(): string {
   return GOOGLE_WORKSPACE_OAUTH_REDIRECT_URI;
 }
 
-const GOOGLE_OAUTH_NOT_CONFIGURED = 'Google Workspace OAuth credentials are not configured';
-
 /**
- * Building the authorization URL needs only the public client id, so it reads no secret; the
- * code exchange passes the client secret it read for that request.
+ * The OAuth client for one request, built only when both the client id and the client secret are
+ * configured, as before: the connect route then answers its own `oauth_init_failed` instead of
+ * sending the user to consent that the callback could not complete. The secret is read per request.
  */
-function createGoogleOAuthClient(clientSecret?: string): OAuth2Client {
+async function createGoogleOAuthClient(): Promise<OAuth2Client> {
   if (!GOOGLE_WORKSPACE_OAUTH_CLIENT_ID) {
-    throw new Error(GOOGLE_OAUTH_NOT_CONFIGURED);
+    throw new Error('Google Workspace OAuth credentials are not configured');
+  }
+  const clientSecret = await readServerSecret('GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET');
+  if (!clientSecret) {
+    throw new Error('Google Workspace OAuth credentials are not configured');
   }
 
   const redirectUri = resolveGoogleOAuthRedirectURI();
@@ -74,11 +77,11 @@ function createGoogleOAuthClient(clientSecret?: string): OAuth2Client {
   });
 }
 
-export function buildGoogleOAuthUrl(
+export async function buildGoogleOAuthUrl(
   state: string,
   capabilities: readonly GoogleCapability[]
-): string {
-  const oauthClient = createGoogleOAuthClient();
+): Promise<string> {
+  const oauthClient = await createGoogleOAuthClient();
   const scopes = resolveGoogleScopesForCapabilities(capabilities);
 
   return oauthClient.generateAuthUrl({
@@ -109,11 +112,7 @@ export async function exchangeGoogleOAuthCode(
   code: string,
   requestedCapabilities: readonly GoogleCapability[]
 ): Promise<GoogleOAuthExchangeResult> {
-  const clientSecret = await readServerSecret('GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET');
-  if (!clientSecret) {
-    throw new Error(GOOGLE_OAUTH_NOT_CONFIGURED);
-  }
-  const oauthClient = createGoogleOAuthClient(clientSecret);
+  const oauthClient = await createGoogleOAuthClient();
   const tokenResponse = await oauthClient.getToken({ code });
   const tokens = tokenResponse.tokens;
 

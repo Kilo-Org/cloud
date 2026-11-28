@@ -34,11 +34,9 @@ export async function createGitHubUserAuthorizationState(
   const codeVerifier = randomBytes(32).toString('base64url');
   const verifierRef = randomBytes(16).toString('base64url');
   const redis = await getRedisClient();
-  const stored = await redis.set(
-    githubUserAuthorizationPkceRedisKey(verifierRef),
-    codeVerifier,
-    { ex: PKCE_TTL_SECONDS }
-  );
+  const stored = await redis.set(githubUserAuthorizationPkceRedisKey(verifierRef), codeVerifier, {
+    ex: PKCE_TTL_SECONDS,
+  });
   if (!stored) {
     throw new Error('GitHub user authorization requires configured transient state storage');
   }

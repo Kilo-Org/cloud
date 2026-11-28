@@ -1674,7 +1674,9 @@ async function retrieveOwnedScheduleFromEvent(
   subscription: Stripe.Subscription
 ): Promise<Stripe.SubscriptionSchedule | null> {
   if (!subscription.schedule) return null;
-  const schedule = await (await getStripeClient()).subscriptionSchedules.retrieve(
+  const schedule = await (
+    await getStripeClient()
+  ).subscriptionSchedules.retrieve(
     typeof subscription.schedule === 'string' ? subscription.schedule : subscription.schedule.id
   );
   return isOwnedCancellationSchedule(schedule) ? schedule : null;

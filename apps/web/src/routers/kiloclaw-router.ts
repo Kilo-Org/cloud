@@ -2538,7 +2538,9 @@ async function reactivateKiloclawSubscriptionForRow(params: {
   }
 
   if (subscription.stripe_subscription_id) {
-    await (await getStripeClient()).subscriptions.update(subscription.stripe_subscription_id, {
+    await (
+      await getStripeClient()
+    ).subscriptions.update(subscription.stripe_subscription_id, {
       cancel_at_period_end: false,
     });
     await mutateUserSubscriptionWithChangeLog({
@@ -4749,7 +4751,9 @@ export const kiloclawRouter = createTRPCRouter({
       });
 
       if (row.subscription.stripe_subscription_id) {
-        const invoices = await (await getStripeClient()).invoices.list({
+        const invoices = await (
+          await getStripeClient()
+        ).invoices.list({
           subscription: row.subscription.stripe_subscription_id,
           limit: 25,
           ...(input.cursor ? { starting_after: input.cursor } : {}),
@@ -4839,7 +4843,9 @@ export const kiloclawRouter = createTRPCRouter({
         });
       }
 
-      const session = await (await getStripeClient()).billingPortal.sessions.create({
+      const session = await (
+        await getStripeClient()
+      ).billingPortal.sessions.create({
         customer: stripeCustomerId,
         return_url: input.returnUrl ?? `${APP_URL}/subscriptions/kiloclaw/${input.instanceId}`,
       });
@@ -5900,7 +5906,9 @@ export const kiloclawRouter = createTRPCRouter({
       });
     }
 
-    const session = await (await getStripeClient()).billingPortal.sessions.create({
+    const session = await (
+      await getStripeClient()
+    ).billingPortal.sessions.create({
       customer: stripeCustomerId,
       return_url: `${APP_URL}/claw`,
     });

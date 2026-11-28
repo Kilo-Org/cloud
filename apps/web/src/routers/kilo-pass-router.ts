@@ -1949,7 +1949,9 @@ export const kiloPassRouter = createTRPCRouter({
         assertStripeManagedSubscription(subscription);
       }
 
-      const session = await (await getStripeClient()).billingPortal.sessions.create({
+      const session = await (
+        await getStripeClient()
+      ).billingPortal.sessions.create({
         customer: stripeCustomerId,
         return_url: input.returnUrl ?? `${APP_URL}/profile`,
       });
@@ -2068,7 +2070,9 @@ export const kiloPassRouter = createTRPCRouter({
         });
       }
 
-      await (await getStripeClient()).subscriptions.update(subscription.stripeSubscriptionId, {
+      await (
+        await getStripeClient()
+      ).subscriptions.update(subscription.stripeSubscriptionId, {
         cancel_at_period_end: false,
       });
 
@@ -2118,7 +2122,9 @@ export const kiloPassRouter = createTRPCRouter({
       }
 
       // Clear pause_collection on Stripe to resume immediately
-      await (await getStripeClient()).subscriptions.update(subscription.stripeSubscriptionId, {
+      await (
+        await getStripeClient()
+      ).subscriptions.update(subscription.stripeSubscriptionId, {
         pause_collection: '',
       });
 
@@ -2519,7 +2525,9 @@ export const kiloPassRouter = createTRPCRouter({
       assertStripeManagedSubscription(subscription);
 
       const limit = input.limit ?? 10;
-      const invoices = await (await getStripeClient()).invoices.list({
+      const invoices = await (
+        await getStripeClient()
+      ).invoices.list({
         subscription: subscription.stripeSubscriptionId,
         limit: limit + 1,
         starting_after: input.cursor ?? undefined,

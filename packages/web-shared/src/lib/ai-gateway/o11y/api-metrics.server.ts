@@ -246,7 +246,9 @@ async function sendApiMetrics(params: ApiMetricsParams): Promise<void> {
   if (sender.kind !== 'legacy' && sender.kind !== 'sts') return;
   let credential;
   if (sender.kind === 'legacy') {
-    const secret = await readOptionalServerSecret('O11Y_KILO_GATEWAY_CLIENT_SECRET').catch(() => '');
+    const secret = await readOptionalServerSecret('O11Y_KILO_GATEWAY_CLIENT_SECRET').catch(
+      () => ''
+    );
     if (!secret) return;
     credential = { 'X-O11Y-ADMIN-TOKEN': secret };
   } else {

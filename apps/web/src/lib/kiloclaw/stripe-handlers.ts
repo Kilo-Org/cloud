@@ -561,7 +561,9 @@ async function claimIfAutoIntro(schedule: Stripe.SubscriptionSchedule): Promise<
   const isOrphan = !schedule.metadata?.origin && schedule.phases.length === 1;
   if (!isOrphan) return false;
 
-  await (await getStripeClient()).subscriptionSchedules.update(schedule.id, {
+  await (
+    await getStripeClient()
+  ).subscriptionSchedules.update(schedule.id, {
     metadata: { origin: 'auto-intro' },
   });
   return true;
@@ -613,7 +615,9 @@ async function validateOrRepairAutoIntroSchedule(
     return false;
   }
 
-  await (await getStripeClient()).subscriptionSchedules.update(schedule.id, {
+  await (
+    await getStripeClient()
+  ).subscriptionSchedules.update(schedule.id, {
     phases: [
       {
         items: [{ price: existingPhasePrice }],

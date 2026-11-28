@@ -49,25 +49,29 @@ const TERMINAL_REFRESH_RESPONSE = {
   json: async () => ({ error: 'invalid_grant' }),
 } as unknown as Response;
 
+// The refresh reads the client secret per call; with no installed read that is this environment.
+// Both suites below reach the refresh, so the fixture covers the whole file.
+const originalClientSecret = process.env.OPENAI_CLIENT_SECRET;
+
+beforeAll(() => {
+  process.env.OPENAI_CLIENT_SECRET = 'test-client-secret';
+});
+
+afterAll(() => {
+  if (originalClientSecret === undefined) delete process.env.OPENAI_CLIENT_SECRET;
+  else process.env.OPENAI_CLIENT_SECRET = originalClientSecret;
+});
+
 describe('terminal refresh failure against a real database', () => {
   let owner: OpenAiChatGptOwner;
   const fetchMock = jest.fn();
   useFakeByokKms();
 
-  // The refresh reads the client secret per call; with no installed read that is this environment.
-  const originalClientSecret = process.env.OPENAI_CLIENT_SECRET;
-
   beforeAll(async () => {
-    process.env.OPENAI_CLIENT_SECRET = 'test-client-secret';
     const user = await insertTestUser({
       google_user_email: `chatgpt-refresh-terminal-${randomUUID()}@example.com`,
     });
     owner = { kiloUserId: user.id, organizationId: null };
-  });
-
-  afterAll(() => {
-    if (originalClientSecret === undefined) delete process.env.OPENAI_CLIENT_SECRET;
-    else process.env.OPENAI_CLIENT_SECRET = originalClientSecret;
   });
 
   beforeEach(() => {

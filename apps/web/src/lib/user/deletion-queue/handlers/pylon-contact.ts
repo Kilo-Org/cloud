@@ -107,7 +107,7 @@ export const handlePylonContact: DeletionHandler = async ({ request, step, conte
   const emailOrOutcome = requireTargetEmail(request);
   if (typeof emailOrOutcome !== 'string') return emailOrOutcome;
 
-  const config = await pylonConfig()
+  const config = await pylonConfig();
   if (!('apiKey' in config)) return config;
 
   const cursor = step.progress_json.cursor;

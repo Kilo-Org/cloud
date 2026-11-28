@@ -44,9 +44,7 @@ describe('VERCEL_AI_GATEWAY', () => {
 
   test('reads the key per request, so a rotated value applies without a reload', async () => {
     process.env.VERCEL_AI_GATEWAY_API_KEY = 'first-vercel-key';
-    await expect(resolveProviderApiKey(VERCEL_AI_GATEWAY.apiKey)).resolves.toBe(
-      'first-vercel-key'
-    );
+    await expect(resolveProviderApiKey(VERCEL_AI_GATEWAY.apiKey)).resolves.toBe('first-vercel-key');
 
     process.env.VERCEL_AI_GATEWAY_API_KEY = 'rotated-vercel-key';
     await expect(resolveProviderApiKey(VERCEL_AI_GATEWAY.apiKey)).resolves.toBe(

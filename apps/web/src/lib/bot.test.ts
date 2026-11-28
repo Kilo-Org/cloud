@@ -344,10 +344,11 @@ describe('getBot secrets', () => {
       await isolated.getBot();
     });
 
-    expect(read.mock.calls.map(([name]) => name).sort()).toEqual(
-      [...ADAPTER_SECRET_NAMES].sort()
-    );
-    expect(read.mock.calls.every(([, optional]) => optional === false)).toBe(true);
+    expect(read.mock.calls.map(([name]) => name).sort()).toEqual([...ADAPTER_SECRET_NAMES].sort());
+    // Only the Slack encryption key is optional; every other adapter secret is required.
+    expect(read.mock.calls.filter(([, optional]) => optional).map(([name]) => name)).toEqual([
+      'SLACK_ENCRYPTION_KEY',
+    ]);
   });
 
   it('passes every adapter the installed read value as a string, never the environment value', async () => {
@@ -444,6 +445,39 @@ describe('getBot secrets', () => {
     await expect(getBot()).rejects.toThrow('STS unavailable');
 
     expect(mockedCreateLinearAdapter.mock.calls.length).toBe(before.linear);
+    expect(mockedChat.mock.calls.length).toBe(before.chat);
+  });
+
+  it('passes an empty Slack encryption key when STS reports it missing', async () => {
+    // The selected reader answers an optional read of a missing name with '' and rejects a
+    // required one, like `sts-secret-reader.ts`.
+    installServerSecretRead(async (name, optional) => {
+      if (name !== 'SLACK_ENCRYPTION_KEY') return `sts-${name}-missing-key`;
+      if (optional) return '';
+      throw new Error('SLACK_ENCRYPTION_KEY missing');
+    });
+
+    await getBot();
+
+    expect(mockedCreateSlackAdapter).toHaveBeenLastCalledWith({
+      clientId: 'slack-client-id',
+      clientSecret: 'sts-SLACK_CLIENT_SECRET-missing-key',
+      signingSecret: 'sts-SLACK_SIGNING_SECRET-missing-key',
+      encryptionKey: '',
+    });
+    expect(JSON.stringify(mockedCreateSlackAdapter.mock.lastCall)).not.toContain(ENV_SENTINEL);
+  });
+
+  it('rejects without building the Slack adapter when the encryption key read fails', async () => {
+    installServerSecretRead(async name => {
+      if (name === 'SLACK_ENCRYPTION_KEY') throw new Error('STS unavailable');
+      return `sts-${name}-key-failure`;
+    });
+    const before = buildCounts();
+
+    await expect(getBot()).rejects.toThrow('STS unavailable');
+
+    expect(mockedCreateSlackAdapter.mock.calls.length).toBe(before.slack);
     expect(mockedChat.mock.calls.length).toBe(before.chat);
   });
 });

@@ -158,13 +158,20 @@ describe('GET /api/code-reviews/up', () => {
   it('shares an active evaluation', async () => {
     const transaction = db.transaction.bind(db);
     const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+    const bothDetectorsEntered = Promise.withResolvers<void>();
     const transactionSpy = jest.spyOn(db, 'transaction').mockImplementation(async callback => {
+      if (transactionSpy.mock.calls.length === 2) bothDetectorsEntered.resolve();
       await gate;
       return transaction(callback);
     });
     const first = GET(makeRequest());
     const second = GET(makeRequest());
     try {
+      // Each request reads the monitor secret before it evaluates. Once the first request's two
+      // detector transactions have entered, let the second request resume while the gate is
+      // still closed: it must join that evaluation rather than start its own.
+      await bothDetectorsEntered.promise;
+      await new Promise(resolve => setImmediate(resolve));
       expect(transactionSpy).toHaveBeenCalledTimes(2);
     } finally {
       release();

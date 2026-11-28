@@ -16,6 +16,7 @@ import {
   verifyKiloTokenForPolicy,
   verifyKiloTokenForResource,
 } from '@kilocode/worker-utils/kilo-token-policy';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
 const mockConfig = {
   gitTokenServiceUrl: 'https://git-token-service.example.test',
@@ -32,9 +33,6 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => {
     },
     get USER_DATA_EXPORT_WORKER_URL() {
       return mockConfig.exportWorkerUrl;
-    },
-    get INTERNAL_API_SECRET() {
-      return mockConfig.internalApiSecret;
     },
   };
 });
@@ -313,7 +311,16 @@ const operations: WorkerOperation[] = [
 ];
 
 describe('bounded Worker assertions', () => {
+  beforeEach(() => {
+    // The data-export bridge reads `INTERNAL_API_SECRET` through the shared reader, not the config
+    // export; every other name keeps its environment value.
+    installServerSecretRead(async name =>
+      name === 'INTERNAL_API_SECRET' ? mockConfig.internalApiSecret : (process.env[name] ?? '')
+    );
+  });
+
   afterEach(async () => {
+    globalThis.__kilocodeServerSecretRead = undefined;
     jest.restoreAllMocks();
     await __resetGitHubUserAccessTokenClientForTests();
     if (originalBoundedTokenFlag === undefined) {

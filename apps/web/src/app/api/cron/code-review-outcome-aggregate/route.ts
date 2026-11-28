@@ -8,10 +8,7 @@ import {
 
 export async function GET(request: Request) {
   const cronSecret = await readServerSecret('CRON_SECRET');
-  if (
-    !cronSecret ||
-    !isCronAuthorizationValid(request.headers.get('authorization'), cronSecret)
-  ) {
+  if (!cronSecret || !isCronAuthorizationValid(request.headers.get('authorization'), cronSecret)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 

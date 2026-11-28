@@ -1,4 +1,5 @@
-import { describe, expect, jest, test } from '@jest/globals';
+import { beforeAll, describe, expect, jest, test } from '@jest/globals';
+import type * as PromoCreditCategories from './promoCreditCategories';
 
 /**
  * Decrypts every encrypted self-service entry except one chosen ciphertext,
@@ -22,12 +23,25 @@ const mockDecryptPromoCode = jest.fn((encrypted: string, key: string): string =>
 });
 const mockReadPromoCreditEncryptionKey = jest.fn(async () => 'promo-key-fixture');
 
-jest.mock('@kilocode/web-shared/lib/promoCreditEncryption', () => ({
-  decryptPromoCode: (encrypted: string, key: string) => mockDecryptPromoCode(encrypted, key),
-  readPromoCreditEncryptionKey: () => mockReadPromoCreditEncryptionKey(),
-}));
+let getPromoCreditCategories: typeof PromoCreditCategories.getPromoCreditCategories;
+let callsAtModuleLoad: { keyReads: number; decrypts: number };
 
-import { getPromoCreditCategories } from './promoCreditCategories';
+// `jest.mock` from `@jest/globals` is not hoisted here, so the encryption mock is registered first
+// and the catalogue is loaded in a fresh registry afterwards; it never binds the real key reader
+// or decryptor. The same instance serves every test, including the cache assertion.
+beforeAll(async () => {
+  jest.doMock('@kilocode/web-shared/lib/promoCreditEncryption', () => ({
+    decryptPromoCode: (encrypted: string, key: string) => mockDecryptPromoCode(encrypted, key),
+    readPromoCreditEncryptionKey: () => mockReadPromoCreditEncryptionKey(),
+  }));
+  await jest.isolateModulesAsync(async () => {
+    ({ getPromoCreditCategories } = await import('./promoCreditCategories'));
+  });
+  callsAtModuleLoad = {
+    keyReads: mockReadPromoCreditEncryptionKey.mock.calls.length,
+    decrypts: decryptCalls.length,
+  };
+});
 
 const FAILURE_LOG =
   'Failed to decrypt a self-service promo credit category; skipping it. Check CREDIT_CATEGORIES_ENCRYPTION_KEY_V2 / CREDIT_CATEGORIES_ENCRYPTION_KEY.';
@@ -40,8 +54,7 @@ const FAILURE_LOG =
  */
 describe('promoCreditCategories decryption failures', () => {
   test('reads the key and decrypts nothing when the module loads', () => {
-    expect(mockReadPromoCreditEncryptionKey).not.toHaveBeenCalled();
-    expect(decryptCalls).toHaveLength(0);
+    expect(callsAtModuleLoad).toEqual({ keyReads: 0, decrypts: 0 });
   });
 
   test('keeps the entries that did decrypt and skips only the undecryptable one', async () => {

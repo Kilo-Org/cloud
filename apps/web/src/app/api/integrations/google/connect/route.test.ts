@@ -76,7 +76,7 @@ describe('GET /api/integrations/google/connect', () => {
     mockedGetActiveInstance.mockResolvedValue({ id: INSTANCE_ID } as never);
     mockedGetActiveOrgInstance.mockResolvedValue({ id: INSTANCE_ID } as never);
     mockedCreateGoogleOAuthState.mockReturnValue('state-123');
-    mockedBuildGoogleOAuthUrl.mockReturnValue('https://accounts.google.com/o/oauth2/v2/auth?x=1');
+    mockedBuildGoogleOAuthUrl.mockResolvedValue('https://accounts.google.com/o/oauth2/v2/auth?x=1');
   });
 
   test('redirects to sign-in when auth fails', async () => {
@@ -166,9 +166,9 @@ describe('GET /api/integrations/google/connect', () => {
   });
 
   test('redirects org init failures to org claw settings', async () => {
-    mockedBuildGoogleOAuthUrl.mockImplementation(() => {
-      throw new Error('boom');
-    });
+    mockedBuildGoogleOAuthUrl.mockRejectedValue(
+      new Error('Google Workspace OAuth credentials are not configured')
+    );
 
     const { GET } = await import('./route');
     const response = await GET(

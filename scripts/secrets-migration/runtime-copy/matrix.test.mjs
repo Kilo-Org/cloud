@@ -29,6 +29,9 @@ import {
   checkSource,
   evaluatePreflight,
   moduleHashes,
+  OIDC_AUDIENCE,
+  OIDC_CLAIMS,
+  OIDC_SUBJECT,
   parsePolicy,
   readerKeysOf,
   sharedBinders,
@@ -38,10 +41,11 @@ import {
 import { REPO_ROOT, SRC_DIR, buildConfig, pinProblems } from './render-config.mjs';
 import { planMatrix } from '../runtime-copy-run.mjs';
 import {
-  CLIENT_ID,
   FIXTURE,
+  IDENTITY_ID,
   RUN_ID,
   VERSION_ID,
+  WRITER_TOKEN,
   copierSettingsResult,
   fakeGateNamespace,
   fakeInfisical,
@@ -66,6 +70,23 @@ const SYNTHETIC = [
   row('alpha-worker', 'ALPHA_TWO', 'ALPHA_TWO_PROD', '/workloads/alpha/ALPHA_TWO'),
   row('alpha-worker', 'ALPHA_THREE', 'ALPHA_THREE_STORE', '/workloads/alpha/ALPHA_THREE'),
 ];
+// The M142 shared-row machinery (two reviewed Workers, the exact /shared targets) is proved on this
+// table: the checked-in table carries only the one-shot session-ingest row (M348).
+const M142 = tableOf([
+  row(
+    'auto-routing',
+    'AUTO_ROUTING_DECISION_SECRET',
+    'AUTO_ROUTING_DECISION_SECRET_PROD',
+    '/shared/AUTO_ROUTING_DECISION_SECRET'
+  ),
+  row(
+    'auto-routing',
+    'O11Y_CF_AE_API_TOKEN',
+    'O11Y_CF_AE_API_TOKEN',
+    '/shared/O11Y_CF_AE_API_TOKEN'
+  ),
+  row('kilo-ops', 'GF_SECRET_KEY', 'GF_SECRET_KEY', '/workloads/kilo-ops/GF_SECRET_KEY'),
+]);
 const T0 = Date.parse('2026-11-27T16:00:00Z');
 const dirs = [];
 after(() => dirs.forEach(d => rmSync(d, { recursive: true, force: true })));
@@ -75,112 +96,24 @@ const scratch = () => {
   return d;
 };
 
-test('the checked-in table: 12 workload creates and 2 shared creates (M142), no Expo row', () => {
+test('the checked-in table: the one session-ingest row (M348), no Expo row', () => {
   assert.deepEqual(TABLE.problems, []);
-  assert.deepEqual(TABLE.workers, [
-    'session-sync',
-    'session-ingest',
-    'kilo-ai-attribution',
-    'auto-routing',
-    'cloudflare-scim-sync',
-    'kilo-chat',
-    'git-token-service',
-    'kilo-ops',
-  ]);
+  assert.deepEqual(TABLE.workers, ['session-ingest']);
   assert.deepEqual(
     TABLE.rows.map(r => [r.worker, r.binding, r.secretName, r.target]),
     [
-      [
-        'session-sync',
-        'SESSION_SYNC_SECRET',
-        'SESSION_SYNC_SECRET_PROD',
-        '/workloads/session-sync/SESSION_SYNC_SECRET',
-      ],
       [
         'session-ingest',
         'SESSION_SHARE_JWT_SECRET_PROD',
         'SESSION_SHARE_JWT_SECRET_PROD',
         '/workloads/session-ingest/SESSION_SHARE_JWT_SECRET',
       ],
-      [
-        'kilo-ai-attribution',
-        'ADMIN_SECRET',
-        'AI_ATTRIBUTION_ADMIN_SECRET_PROD',
-        '/workloads/kilo-ai-attribution/ADMIN_SECRET',
-      ],
-      [
-        'auto-routing',
-        'AUTO_ROUTING_DECISION_SECRET',
-        'AUTO_ROUTING_DECISION_SECRET_PROD',
-        '/shared/AUTO_ROUTING_DECISION_SECRET',
-      ],
-      [
-        'auto-routing',
-        'O11Y_CF_AE_API_TOKEN',
-        'O11Y_CF_AE_API_TOKEN',
-        '/shared/O11Y_CF_AE_API_TOKEN',
-      ],
-      [
-        'cloudflare-scim-sync',
-        'WORKOS_API_KEY',
-        'WORKOS_API_KEY',
-        '/workloads/cloudflare-scim-sync/WORKOS_API_KEY',
-      ],
-      [
-        'cloudflare-scim-sync',
-        'WORKOS_CLIENT_ID',
-        'WORKOS_CLIENT_ID',
-        '/workloads/cloudflare-scim-sync/WORKOS_CLIENT_ID',
-      ],
-      [
-        'kilo-chat',
-        'GATEWAY_TOKEN_SECRET',
-        'GATEWAY_TOKEN_SECRET',
-        '/workloads/kilo-chat/GATEWAY_TOKEN_SECRET',
-      ],
-      [
-        'kilo-chat',
-        'R2_ACCESS_KEY_ID',
-        'R2_ACCESS_KEY_ID_KILOCHAT_MEDIA',
-        '/workloads/kilo-chat/R2_ACCESS_KEY_ID',
-      ],
-      [
-        'kilo-chat',
-        'R2_SECRET_ACCESS_KEY',
-        'R2_SECRET_ACCESS_KEY_KILOCHAT_MEDIA',
-        '/workloads/kilo-chat/R2_SECRET_ACCESS_KEY',
-      ],
-      [
-        'git-token-service',
-        'SCM_SESSION_CAPABILITY_ENCRYPTION_KEY',
-        'SCM_SESSION_CAPABILITY_ENCRYPTION_KEY_PROD',
-        '/workloads/git-token-service/SCM_SESSION_CAPABILITY_ENCRYPTION_KEY',
-      ],
-      [
-        'git-token-service',
-        'BITBUCKET_CLIENT_ID',
-        'BITBUCKET_CLIENT_ID_PROD',
-        '/workloads/git-token-service/BITBUCKET_CLIENT_ID',
-      ],
-      [
-        'git-token-service',
-        'BITBUCKET_CLIENT_SECRET',
-        'BITBUCKET_CLIENT_SECRET_PROD',
-        '/workloads/git-token-service/BITBUCKET_CLIENT_SECRET',
-      ],
-      ['kilo-ops', 'GF_SECRET_KEY', 'GF_SECRET_KEY', '/workloads/kilo-ops/GF_SECRET_KEY'],
     ]
   );
-  // One target per row; the only /shared targets are the exact SHARED_TARGETS; no workload target
-  // is a shared lookup name (it would shadow /shared); no Notifications row.
+  // One target, in the Worker's own folder; no /shared row; no Notifications row.
   assert.equal(new Set(TABLE.rows.map(r => r.target)).size, TABLE.rows.length);
-  const shared = TABLE.rows.filter(r => r.target.startsWith('/shared'));
-  assert.deepEqual(
-    shared.map(r => r.target),
-    [...SHARED_TARGETS]
-  );
-  assert.equal(TABLE.rows.length - shared.length, 12);
-  for (const r of TABLE.rows.filter(x => !shared.includes(x))) {
+  assert.deepEqual(TABLE.rows.filter(r => r.target.startsWith('/shared')), []);
+  for (const r of TABLE.rows) {
     assert.ok(!SHARED_KEYS.includes(r.target.slice(r.target.lastIndexOf('/') + 1)), r.target);
   }
   for (const r of TABLE.rows) assert.notEqual(r.worker, 'notifications');
@@ -246,10 +179,15 @@ test('every table Worker has a reviewed source entry consistent with its batch a
 
 test('a target may equal its own store name, never another row’s store name', () => {
   const scim = WORKER_SOURCES['cloudflare-scim-sync'];
+  const scimBatch = batchesOf(
+    scim.names.map(n =>
+      row('cloudflare-scim-sync', n.binding, n.secretName, `${n.secretPath}/${n.secretKey}`)
+    )
+  )['cloudflare-scim-sync'];
   // WORKOS_API_KEY and WORKOS_CLIENT_ID read store entries named like their lookup names: accepted
   // by the source check and by the batch closure.
-  assert.deepEqual(sourceFailures('cloudflare-scim-sync', scim), []);
-  assert.equal(validateBatch(TABLE.batches['cloudflare-scim-sync']), null);
+  assert.deepEqual(sourceFailures('cloudflare-scim-sync', scim, scimBatch), []);
+  assert.equal(validateBatch(scimBatch), null);
   // Another row's store entry named like a target: refused by the source check ...
   const crossed = {
     ...scim,
@@ -258,7 +196,7 @@ test('a target may equal its own store name, never another row’s store name', 
     ),
   };
   assert.ok(
-    sourceFailures('cloudflare-scim-sync', crossed).includes(
+    sourceFailures('cloudflare-scim-sync', crossed, scimBatch).includes(
       'target_is_store_name_WORKOS_CLIENT_ID'
     )
   );
@@ -408,7 +346,8 @@ test('only Workers of the given table render or pass the source check; the Expo 
     M65_BATCH: 'alpha-worker',
     M65_NOT_BEFORE: iso(T0 + 20 * 60_000),
     M65_NOT_AFTER: iso(T0 + 45 * 60_000),
-    M65_INFISICAL_CLIENT_ID: CLIENT_ID,
+    M65_INFISICAL_IDENTITY_ID: IDENTITY_ID,
+    M65_TOKEN_EXPIRES_AT: String(T0 + 60 * 60_000),
   };
   assert.deepEqual(pinProblems(pins, T0, FIXTURE), ['batch_not_in_table']);
   assert.equal(buildConfig(pins, SRC_DIR, FIXTURE), null);
@@ -462,15 +401,8 @@ test('one Worker batch with several rows: one read and one create per row, rows 
   };
   const { fake, receipt } = await run();
   assert.deepEqual(
-    [
-      receipt.outcome,
-      receipt.logins,
-      receipt.reads,
-      receipt.posts,
-      receipt.revoked,
-      receipt.denialProved,
-    ],
-    ['complete', 1, 3, 3, true, true]
+    [receipt.outcome, receipt.reads, receipt.posts, receipt.revoked, receipt.denialProved],
+    ['complete', 3, 3, true, true]
   );
   assert.deepEqual(readLog, ['ALPHA_ONE', 'ALPHA_TWO', 'ALPHA_THREE']);
   assert.deepEqual(
@@ -483,14 +415,14 @@ test('one Worker batch with several rows: one read and one create per row, rows 
   assert.ok(receipt.rows.every(r => r.bytesParity && r.serializationParity && r.echo === 'equal'));
   // Unrevoked (revoke refused), the token spends all rows + 1 uses: three creates and the probe.
   const unrevoked = await run({ revokeStatus: 500 });
-  const t = unrevoked.fake.tokens.get(unrevoked.fake.issued[0]);
+  const t = unrevoked.fake.tokens.get(WRITER_TOKEN);
   assert.deepEqual([t.uses, t.limit], [4, 4]);
   assert.equal(unrevoked.receipt.outcome, 'copied_revoke_unproven');
 });
 
 // A passing preflight input for `batch` of a Worker whose reviewed names are `names` (by default a
-// synthetic Worker reviewed only by `names`), with the writer configured exactly (one create per
-// row, rows + 1 uses).
+// synthetic Worker reviewed only by `names`), with the writer identity bound exactly as the console
+// holds it (one create per row, rows + 1 uses, the OIDC subject, audience and claims).
 function writerScope(batch, names, sources = { [batch.sourceScript]: { names } }) {
   const worker = batch.sourceScript;
   const pins = {
@@ -498,8 +430,11 @@ function writerScope(batch, names, sources = { [batch.sourceScript]: { names } }
     M65_BATCH: worker,
     M65_NOT_BEFORE: iso(T0 + 20 * 60_000),
     M65_NOT_AFTER: iso(T0 + 45 * 60_000),
-    M65_INFISICAL_CLIENT_ID: CLIENT_ID,
+    M65_INFISICAL_IDENTITY_ID: IDENTITY_ID,
+    M65_TOKEN_EXPIRES_AT: String(Date.parse(iso(T0 + 45 * 60_000)) + 15 * 60_000),
   };
+  const WORKFLOW_SHA = 'c'.repeat(40);
+  const oidcClaims = { ...OIDC_CLAIMS, workflow_sha: WORKFLOW_SHA };
   const SOURCE_VERSION = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
   const perm = r => ({
     action: 'create',
@@ -550,20 +485,22 @@ function writerScope(batch, names, sources = { [batch.sourceScript]: { names } }
       readers: [],
     },
     writer: {
-      clientId: CLIENT_ID,
+      identityId: IDENTITY_ID,
+      authMethod: 'oidc-auth',
+      universalAuthPresent: false,
+      oidc: { subject: OIDC_SUBJECT, audiences: [OIDC_AUDIENCE], claims: oidcClaims },
       permissions: batch.rows.map(perm),
       auth: {
-        accessTokenTTL: 300,
-        accessTokenMaxTTL: 300,
+        accessTokenTTL: 2700,
+        accessTokenMaxTTL: 2700,
         accessTokenNumUsesLimit: batch.rows.length + 1,
-        clientSecretNumUsesLimit: 1,
-        clientSecretExpiresAt: iso(Date.parse(pins.M65_NOT_AFTER) + 5 * 60_000),
       },
     },
   };
   const input = {
     meta,
     pins,
+    oidcClaims: { workflow_sha: WORKFLOW_SHA },
     deployedVersionId: VERSION_ID,
     allowedReaders: ['sts-production'],
     readinessReceipt: {
@@ -581,7 +518,7 @@ function writerScope(batch, names, sources = { [batch.sourceScript]: { names } }
     evaluatePreflight({ ...input, meta: { ...meta, ...patch } }, batch, sources).failures;
   const withWriter = w => ({ writer: { ...meta.writer, ...w } });
   const withAuth = a => withWriter({ auth: { ...meta.writer.auth, ...a } });
-  return { sources, pins, perm, meta, input, failures, withWriter, withAuth };
+  return { sources, pins, perm, meta, input, failures, withWriter, withAuth, oidcClaims };
 }
 
 test('per-Worker writer scope: exactly that Worker targets, Create-only, rows + 1 uses', () => {
@@ -624,6 +561,39 @@ test('per-Worker writer scope: exactly that Worker targets, Create-only, rows + 
       `${uses}`
     );
   }
+  for (const ttl of [300, 3600]) {
+    assert.ok(
+      failures(withAuth({ accessTokenTTL: ttl })).includes('writer_auth_not_bounded'),
+      `${ttl}`
+    );
+  }
+  // The identity is the one OIDC-bound writer: Universal Auth, another id, subject, audience or
+  // claim set refuses.
+  const oidc = meta.writer.oidc;
+  for (const w of [
+    { identityId: '00000000-0000-4000-8000-000000000000' },
+    { authMethod: 'universal-auth' },
+    { universalAuthPresent: true },
+    { oidc: { ...oidc, subject: 'repo:other/cloud:ref:refs/heads/main' } },
+    { oidc: { ...oidc, audiences: ['urn:other'] } },
+    { oidc: { ...oidc, claims: { ...oidc.claims, actor_id: '1' } } },
+    { oidc: { ...oidc, claims: { ...oidc.claims, workflow_sha: 'd'.repeat(40) } } },
+    { oidc: { ...oidc, claims: { ...oidc.claims, run_attempt: '2' } } },
+    { oidc: { ...oidc, claims: { repository: 'Kilo-Org/cloud' } } },
+  ]) {
+    assert.ok(
+      failures(withWriter(w)).includes('writer_identity_not_bound'),
+      JSON.stringify(w)
+    );
+  }
+  // The token pin must outlive the window.
+  assert.ok(
+    evaluatePreflight(
+      { ...input, pins: { ...pins, M65_TOKEN_EXPIRES_AT: String(Date.parse(pins.M65_NOT_AFTER) - 1) } },
+      batch,
+      sources
+    ).failures.includes('writer_auth_not_bounded')
+  );
   // The copier binds exactly this Worker's rows: another Worker's binding refuses.
   const foreign = {
     name: beta.binding,
@@ -652,10 +622,10 @@ test('per-Worker writer scope: exactly that Worker targets, Create-only, rows + 
 });
 
 test('M142 shared targets: each created once, by its first binder; a later binder proves parity only', () => {
-  for (const w of TABLE.workers) assert.deepEqual(sharedTargetProblems(w), [], w);
+  for (const w of M142.workers) assert.deepEqual(sharedTargetProblems(w, M142), [], w);
   // kilo-ops binds the O11Y entry (as CF_ANALYTICS_API_KEY) but has no row for it.
   assert.deepEqual(
-    TABLE.batches['kilo-ops'].rows.map(r => `${r.secretPath}/${r.secretKey}`),
+    M142.batches['kilo-ops'].rows.map(r => `${r.secretPath}/${r.secretKey}`),
     ['/workloads/kilo-ops/GF_SECRET_KEY']
   );
   // A second binder may not create: a second row for the same shared target is a duplicate.
@@ -666,13 +636,13 @@ test('M142 shared targets: each created once, by its first binder; a later binde
     '/shared/O11Y_CF_AE_API_TOKEN'
   );
   assert.ok(
-    validateTable([...TABLE.rows, kiloOpsShared]).includes(
-      `row_${TABLE.rows.length}_target_duplicate`
+    validateTable([...M142.rows, kiloOpsShared]).includes(
+      `row_${M142.rows.length}_target_duplicate`
     )
   );
   // Moving the create to kilo-ops refuses: auto-routing binds it first in table order.
   const moved = tableOf([
-    ...TABLE.rows.filter(r => r.target !== '/shared/O11Y_CF_AE_API_TOKEN'),
+    ...M142.rows.filter(r => r.target !== '/shared/O11Y_CF_AE_API_TOKEN'),
     kiloOpsShared,
   ]);
   assert.deepEqual(moved.problems, []);
@@ -700,7 +670,7 @@ test('M142 shared targets: each created once, by its first binder; a later binde
       ),
     },
   };
-  assert.deepEqual(sharedTargetProblems('kilo-ops', TABLE, drifted), [
+  assert.deepEqual(sharedTargetProblems('kilo-ops', M142, drifted), [
     'shared_parity_differs_O11Y_CF_AE_API_TOKEN',
   ]);
 });
@@ -713,9 +683,11 @@ test('M142: a /shared target off the list is refused by the table and the batch 
     '/shared/OPENROUTER_API_KEY'
   );
   assert.ok(
-    validateTable([...TABLE.rows, openrouter]).includes(`row_${TABLE.rows.length}_target_shared`)
+    validateTable([...M142.rows, openrouter]).includes(
+      `row_${M142.rows.length}_target_shared`
+    )
   );
-  const batch = TABLE.batches['auto-routing'];
+  const batch = M142.batches['auto-routing'];
   assert.equal(validateBatch(batch), null);
   for (const patch of [
     { secretKey: 'OPENROUTER_API_KEY' },
@@ -731,7 +703,7 @@ test('M142: a /shared target off the list is refused by the table and the batch 
 });
 
 test('M142: a shared-target copy creates each listed key once in /shared', async () => {
-  const batch = TABLE.batches['auto-routing'];
+  const batch = M142.batches['auto-routing'];
   const values = syntheticValues(batch);
   const tick = fake =>
     runTick({
@@ -801,10 +773,10 @@ test('M142 writer scope with shared keys: exact path and key creates, never a br
 });
 
 test('M142 live parity: the creating entry reads every other binder of its shared key first', () => {
-  const batch = TABLE.batches['auto-routing'];
+  const batch = M142.batches['auto-routing'];
   const src = WORKER_SOURCES['auto-routing'];
   // kilo-ops binds the O11Y entry; nothing else in the table binds either auto-routing key.
-  assert.deepEqual(sharedBinders(batch), [
+  assert.deepEqual(sharedBinders(batch, M142), [
     {
       worker: 'kilo-ops',
       key: 'O11Y_CF_AE_API_TOKEN',
@@ -813,7 +785,11 @@ test('M142 live parity: the creating entry reads every other binder of its share
       secretName: 'O11Y_CF_AE_API_TOKEN',
     },
   ]);
-  assert.deepEqual(sharedBinders(TABLE.batches['kilo-ops']), [], 'kilo-ops creates nothing shared');
+  assert.deepEqual(
+    sharedBinders(M142.batches['kilo-ops'], M142),
+    [],
+    'kilo-ops creates nothing shared'
+  );
   const { failures } = writerScope(batch, src.names, WORKER_SOURCES);
   const VERSION = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
   const kiloOps = bindings => ({

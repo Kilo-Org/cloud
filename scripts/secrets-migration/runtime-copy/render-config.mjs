@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 // Renders one source Worker's temporary copier Wrangler config from names-only run pins into
-// runner scratch. The config is never tracked: every field except the five run vars is fixed here
+// runner scratch. The config is never tracked: every field except the six run vars is fixed here
 // or by that Worker's reviewed batch (src/table.mjs), and the absolute module paths point at this
 // checkout's src/. No credential is an input or an output.
 //
 //   node scripts/secrets-migration/runtime-copy/render-config.mjs \
 //     --run-id m65-<[a-z0-9-]{8,60}> --batch <source Worker> --not-before <YYYY-MM-DDTHH:MM:SSZ> \
-//     --not-after <YYYY-MM-DDTHH:MM:SSZ> --client-id <uuid> --out <path outside the repository>
+//     --not-after <YYYY-MM-DDTHH:MM:SSZ> --identity-id <uuid> --token-expires-at <epoch ms> \
+//     --out <path outside the repository>
 //
 // Rules: the batch is a Worker of the valid table, not-before at least 16 minutes from now (cron
 // changes take up to 15 minutes to propagate), window length 5 to 30 minutes, output written once
@@ -90,7 +91,8 @@ const FLAGS = {
   '--batch': 'M65_BATCH',
   '--not-before': 'M65_NOT_BEFORE',
   '--not-after': 'M65_NOT_AFTER',
-  '--client-id': 'M65_INFISICAL_CLIENT_ID',
+  '--identity-id': 'M65_INFISICAL_IDENTITY_ID',
+  '--token-expires-at': 'M65_TOKEN_EXPIRES_AT',
   '--out': 'out',
 };
 

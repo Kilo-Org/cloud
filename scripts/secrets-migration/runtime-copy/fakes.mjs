@@ -1,7 +1,7 @@
-// Synthetic stand-ins for the copier tests: a fake Infisical EU API (single-use client secret,
-// create-only token with rows + 1 uses, Create-only store), a gate with M65Gate's semantics, and
-// synthetic source values. No real value, credential or provider is involved. Every helper takes
-// a batch; the default is the fixture table's Notifications batch.
+// Synthetic stand-ins for the copier tests: a fake GitHub OIDC endpoint and a fake Infisical EU API
+// (OIDC Auth login, create-only access token with rows + 1 uses, Create-only store), a gate with
+// M65Gate's semantics, and synthetic source values. No real value, credential or provider is
+// involved. Every helper takes a batch; the default is the fixture table's Notifications batch.
 //
 // The fixture table is the one Notifications Expo row (the reviewed source on main, whose name map
 // checks.mjs `WORKER_SOURCES.notifications` keeps), so every table-bound path (source check,
@@ -26,8 +26,15 @@ export const FIXTURE = tableOf(FIXTURE_ROWS);
 /** The fixture table as the source of a `table.mjs` module next to the real core.mjs. */
 export const FIXTURE_TABLE_MODULE = `import { tableOf } from './core.mjs';\nexport const TABLE = tableOf(${JSON.stringify(FIXTURE_ROWS)});\n`;
 export const BATCH = FIXTURE.batches.notifications;
-export const CLIENT_ID = '11111111-2222-4333-8444-555555555555';
-export const CLIENT_SECRET = `synthetic-client-secret-${randomBytes(12).toString('hex')}`;
+export const IDENTITY_ID = '11111111-2222-4333-8444-555555555555';
+// The driver's minted access token for the copier-only tests, and the token the fake Infisical
+// knows before any login.
+export const WRITER_TOKEN = `synthetic-access-${randomBytes(24).toString('hex')}`;
+// The GitHub OIDC request the runner exposes, the runner's own bearer, and the JWT it returns.
+export const OIDC_URL =
+  'https://pipelines.actions.githubusercontent.com/synthetic-oidc?api-version=2.0';
+export const OIDC_REQUEST_TOKEN = 'synthetic-oidc-request-token';
+export const JWT = 'synthetic.oidc.jwt';
 export const VERSION_ID = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
 export const RUN_ID = 'm65-synthetic-run-0001';
 
@@ -41,8 +48,8 @@ export function syntheticValues(batch = BATCH) {
   );
 }
 
-// Values plus their trimmed, base64, hex and SHA-256 forms, the client secret, and any extra
-// strings that must never appear (access tokens, provider ids).
+// Values plus their trimmed, base64, hex and SHA-256 forms, the writer token, the OIDC JWT, and any
+// extra strings that must never appear (login tokens, provider ids).
 export function leakForms(values, extra = []) {
   const out = [];
   for (const v of Object.values(values)) {
@@ -51,7 +58,7 @@ export function leakForms(values, extra = []) {
     out.push(v, v.trim(), b.toString('base64'), b.toString('hex'));
     out.push(createHash('sha256').update(b).digest('hex'));
   }
-  out.push(CLIENT_SECRET, ...extra);
+  out.push(WRITER_TOKEN, JWT, ...extra);
   return out.filter(s => typeof s === 'string' && s.length >= 8);
 }
 
@@ -59,22 +66,67 @@ export const leaks = (text, values, extra = []) =>
   leakForms(values, extra).filter(f => text.includes(f));
 
 /**
+ * Fake GitHub OIDC endpoint: the runner's request URL plus the runner's own bearer, answering
+ * `{value}`. opts: { jwt, status, calls[] }. A wrong bearer is 401 and a missing audience 400.
+ */
+export function fakeOidc(opts = {}) {
+  const calls = opts.calls ?? [];
+  return async (input, init = {}) => {
+    const req =
+      typeof input === 'string' || input instanceof URL ? new Request(input, init) : input;
+    const u = new URL(req.url);
+    calls.push({
+      origin: u.origin,
+      path: u.pathname,
+      search: u.search,
+      auth: req.headers.get('authorization'),
+    });
+    const json = (o, status = 200) =>
+      new Response(JSON.stringify(o), {
+        status,
+        headers: { 'content-type': 'application/json' },
+      });
+    if (u.origin !== 'https://pipelines.actions.githubusercontent.com') {
+      return new Response(null, { status: 599 });
+    }
+    if (opts.status) return json({ message: 'synthetic' }, opts.status);
+    if (req.headers.get('authorization') !== `bearer ${OIDC_REQUEST_TOKEN}`) {
+      return json({ message: 'bad request token' }, 401);
+    }
+    const audience = u.searchParams.get('audience');
+    if (!audience) return json({ message: 'no audience' }, 400);
+    calls.at(-1).audience = audience;
+    return json({ value: opts.jwt ?? JWT });
+  };
+}
+
+/** One fetch for both providers: the OIDC request URL, everything else to the fake Infisical. */
+export const fakeProviders = (infisical, oidc) => async (input, init) => {
+  const url = typeof input === 'string' || input instanceof URL ? String(input) : input.url;
+  return url.startsWith('https://eu.infisical.com')
+    ? infisical.fetch(input, init)
+    : oidc(input, init);
+};
+
+/**
  * Fake Infisical. opts: { ttl, preexisting: ["/path/KEY"], normalize, echo, approval,
  * onCreate(n) -> Response | Promise (rejects for transport) | undefined, loginStatus, loginBody,
- * revokeStatus (non-200 leaves the token live) }. An unrevoked create-only token answers the list
- * probe 403, a revoked or exhausted one 401.
+ * identityId, jwt, revokeStatus (non-200 leaves the token live) }. An unrevoked create-only token
+ * answers the list probe 403, a revoked or exhausted one 401.
  */
 export function fakeInfisical(opts = {}) {
   const batch = opts.batch ?? BATCH;
   const s = {
     calls: [],
     store: new Map(),
-    clientSecretUses: 0,
+    logins: 0,
     tokens: new Map(),
     issued: [],
     providerIds: [],
     creates: 0,
   };
+  // The token a copier-only test hands in as its Worker secret; a driver test logs in for one.
+  s.tokens.set(WRITER_TOKEN, { uses: 0, limit: batch.rows.length + 1, revoked: false });
   for (const k of opts.preexisting ?? []) s.store.set(k, 'pre-existing-synthetic');
   const json = (o, status = 200) =>
     new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json' } });
@@ -98,18 +150,18 @@ export function fakeInfisical(opts = {}) {
     });
     if (u.origin !== 'https://eu.infisical.com') return new Response(null, { status: 599 });
     const auth = req.headers.get('authorization');
-    if (req.method === 'POST' && u.pathname === '/api/v1/auth/universal-auth/login') {
+    if (req.method === 'POST' && u.pathname === '/api/v1/auth/oidc-auth/login') {
       const b = await req.json();
       if (opts.loginStatus) return json({ message: 'synthetic' }, opts.loginStatus);
       if (opts.loginBody) return json(opts.loginBody);
-      if (b.clientId !== CLIENT_ID || b.clientSecret !== CLIENT_SECRET || s.clientSecretUses >= 1) {
-        return json({ message: 'Invalid credentials' }, 401);
+      if (b.identityId !== (opts.identityId ?? IDENTITY_ID) || b.jwt !== (opts.jwt ?? JWT)) {
+        return json({ message: 'Invalid OIDC token' }, 401);
       }
-      s.clientSecretUses++;
+      s.logins++;
       const accessToken = `synthetic-access-${randomBytes(24).toString('hex')}`;
       s.tokens.set(accessToken, { uses: 0, limit: batch.rows.length + 1, revoked: false });
       s.issued.push(accessToken);
-      const ttl = opts.ttl ?? 300;
+      const ttl = opts.ttl ?? 2700;
       return json({ accessToken, expiresIn: ttl, accessTokenMaxTTL: ttl, tokenType: 'Bearer' });
     }
     if (req.method === 'POST' && u.pathname === '/api/v1/auth/token/revoke') {
@@ -180,6 +232,8 @@ export function makeEnv({
   notBefore,
   notAfter,
   armed = true,
+  token = WRITER_TOKEN,
+  tokenExpiresAt,
   extra = {},
   readLog = [],
   batch = BATCH,
@@ -202,8 +256,9 @@ export function makeEnv({
     M65_BATCH: batch.sourceScript,
     M65_NOT_BEFORE: notBefore,
     M65_NOT_AFTER: notAfter,
-    M65_INFISICAL_CLIENT_ID: CLIENT_ID,
-    ...(armed ? { [WRITER_SECRET]: CLIENT_SECRET } : {}),
+    M65_INFISICAL_IDENTITY_ID: IDENTITY_ID,
+    M65_TOKEN_EXPIRES_AT: String(tokenExpiresAt ?? Date.parse(notAfter) + 15 * 60_000),
+    ...(armed ? { [WRITER_SECRET]: token } : {}),
     ...extra,
   });
   return env;

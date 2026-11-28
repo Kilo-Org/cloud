@@ -14,6 +14,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  ACCESS_TOKEN_TTL_S,
   ACCOUNT_ID,
   ALLOWED_STORE_IDS,
   CRON,
@@ -33,8 +34,6 @@ import { TABLE } from './src/table.mjs';
 import { COMPATIBILITY_DATE, REPO_ROOT, SRC_DIR, buildConfig } from './render-config.mjs';
 
 export const MODULES = Object.freeze(['worker.mjs', 'core.mjs', 'table.mjs']);
-const ACCESS_TOKEN_TTL_S = 300;
-const CLIENT_SECRET_GRACE_MS = 15 * 60_000;
 
 // JSONC: drop // and /* */ comments outside strings, then trailing commas.
 export function parseJsonc(text) {
@@ -821,11 +820,7 @@ export function parseReceipt(text, batch) {
   ) {
     f.push('receipt_ready');
   }
-  if (
-    !isCount(r.logins, 1) ||
-    !isCount(r.reads, batch.rows.length) ||
-    !isCount(r.posts, batch.rows.length)
-  ) {
+  if (!isCount(r.reads, batch.rows.length) || !isCount(r.posts, batch.rows.length)) {
     f.push('receipt_counts');
   }
   if (!Array.isArray(r.rows) || r.rows.length > batch.rows.length) f.push('receipt_rows');
@@ -984,6 +979,27 @@ function servingVersion(script) {
 
 const byName = (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 const WRITER_BINDING = Object.freeze({ name: WRITER_SECRET, type: 'secret_text' });
+
+// The Infisical OIDC Auth binding of `runtime-copy.yml`'s identity (M348): the immutable subject
+// form of this repository on main, the copier's own audience, and every claim bound in the
+// console. `workflow_sha` is the dispatched commit, so it is added from the run's env.
+export const OIDC_SUBJECT = 'repo:Kilo-Org@201822503/cloud@1145038391:ref:refs/heads/main';
+export const OIDC_AUDIENCE = 'urn:kilo:cloud:runtime-copy';
+export const OIDC_WORKFLOW_REF =
+  'Kilo-Org/cloud/.github/workflows/runtime-copy.yml@refs/heads/main';
+export const OIDC_CLAIMS = Object.freeze({
+  repository: 'Kilo-Org/cloud',
+  repository_id: '1145038391',
+  repository_owner_id: '201822503',
+  ref: 'refs/heads/main',
+  ref_type: 'branch',
+  job_workflow_ref: OIDC_WORKFLOW_REF,
+  workflow_ref: OIDC_WORKFLOW_REF,
+  event_name: 'workflow_dispatch',
+  runner_environment: 'github-hosted',
+  actor_id: '4062236',
+  run_attempt: '1',
+});
 
 /** The unarmed copier's exact bindings for `pins`: everything except the writer secret. */
 const unarmedCopierBindings = (pins, batch) =>
@@ -1167,7 +1183,6 @@ function preflightOf(input, batch, sources, table) {
     !Object.values(ready.ready).every(v => v === true) ||
     ready.gate !== 'not_attempted' ||
     ready.prior !== null ||
-    ready.logins !== 0 ||
     ready.reads !== 0 ||
     ready.posts !== 0 ||
     ready.rows.length !== 0 ||
@@ -1210,9 +1225,11 @@ function preflightOf(input, batch, sources, table) {
   });
   if (readerNotAllowed) f.push('infisical_reader_not_allowed');
 
-  // The Worker-only writer exactly as configured at the issuer (names-only readback): one create
-  // permission per batch row (exactly this Worker's table targets) and an access token with one
-  // use per create plus one for the denial probe. Login and revoke do not spend a token use.
+  // The one writer of this run as configured at the issuer (names-only readback): the identity is
+  // bound to this repository, workflow and dispatch over OIDC Auth only, with one Create
+  // permission per batch row (exactly this Worker's table targets) and the driver's token bounds.
+  // The login and the revoke do not spend a use, so rows + 1 covers one create per row plus the
+  // Worker's denial probe.
   const w = isRecord(meta.writer) ? meta.writer : {};
   const key = p =>
     isRecord(p) ? `${p.action}|${p.environment}|${p.secretPath}|${p.secretName}` : '';
@@ -1227,16 +1244,33 @@ function preflightOf(input, batch, sources, table) {
   if (!same(list(w.permissions).map(key).sort(), wantPerms.sort())) {
     f.push('writer_permissions_not_exact');
   }
-  const a = isRecord(w.auth) ? w.auth : {};
-  const expiresAt = Date.parse(String(a.clientSecretExpiresAt));
+  const oidc = isRecord(w.oidc) ? w.oidc : {};
+  const claims = isRecord(oidc.claims) ? oidc.claims : {};
+  const wantClaims = {
+    ...OIDC_CLAIMS,
+    workflow_sha: String(input?.oidcClaims?.workflow_sha ?? ''),
+  };
+  const claimsBound =
+    same(Object.keys(claims).sort(), Object.keys(wantClaims).sort()) &&
+    Object.entries(wantClaims).every(([k, v]) => String(claims[k]) === v);
   if (
-    w.clientId !== pins.M65_INFISICAL_CLIENT_ID ||
+    w.identityId !== pins.M65_INFISICAL_IDENTITY_ID ||
+    w.authMethod !== 'oidc-auth' ||
+    w.universalAuthPresent !== false ||
+    oidc.subject !== OIDC_SUBJECT ||
+    !same(list(oidc.audiences), [OIDC_AUDIENCE]) ||
+    !claimsBound
+  ) {
+    f.push('writer_identity_not_bound');
+  }
+  const a = isRecord(w.auth) ? w.auth : {};
+  const tokenExpiresAt = Number(pins.M65_TOKEN_EXPIRES_AT);
+  if (
     a.accessTokenTTL !== ACCESS_TOKEN_TTL_S ||
     a.accessTokenMaxTTL !== ACCESS_TOKEN_TTL_S ||
     a.accessTokenNumUsesLimit !== batch.rows.length + 1 ||
-    a.clientSecretNumUsesLimit !== 1 ||
     !win ||
-    !(expiresAt >= win.notAfter && expiresAt <= win.notAfter + CLIENT_SECRET_GRACE_MS)
+    !(Number.isFinite(tokenExpiresAt) && tokenExpiresAt >= win.notAfter)
   ) {
     f.push('writer_auth_not_bounded');
   }
@@ -1406,10 +1440,10 @@ export function evaluateCleanupCloudflare(input) {
 }
 
 /**
- * Cleanup, Infisical half: the temporary writer identity and role are gone, counts are back at
- * baseline, no approval request is open and the writer token is denied. input: {meta{infisical
- * {identityPresent, rolePresent, identities, roles, openApprovalRequestsByWriter},
- * writerTokenStatus}, baseline{identities, roles}}
+ * Cleanup, Infisical half: the temporary writer identity, its OIDC Auth method and its role are
+ * gone, counts are back at baseline, no approval request is open and the writer token is denied.
+ * input: {meta{infisical{identityPresent, oidcAuthPresent, rolePresent, identities, roles,
+ * openApprovalRequestsByWriter}, writerTokenStatus}, baseline{identities, roles}}
  */
 export function evaluateCleanupInfisical(input) {
   const { meta, baseline } = input ?? {};
@@ -1417,6 +1451,9 @@ export function evaluateCleanupInfisical(input) {
   if (meta?.infisical?.identityPresent !== false || meta?.infisical?.rolePresent !== false) {
     f.push('infisical_actor_present');
   }
+  // The identity's login method is removed first; a deleted identity has none, so only an
+  // affirmative `true` fails.
+  if (meta?.infisical?.oidcAuthPresent === true) f.push('infisical_oidc_auth_present');
   if (
     !Number.isInteger(baseline?.identities) ||
     !Number.isInteger(baseline?.roles) ||

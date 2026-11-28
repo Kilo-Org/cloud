@@ -1,81 +1,79 @@
 #!/usr/bin/env node
-// Driver for one matrix entry of the temporary runtime copier (M122; M84 properties per Worker).
-// It runs only inside .github/workflows/runtime-copy.yml, one source Worker per job, the jobs one
-// at a time. The workflow passes only the Worker name (a Worker of the reviewed row table,
-// src/table.mjs) and its matrix index; everything else is fixed here or in the core
+// Driver for one matrix entry of the temporary runtime copier (M122; M84 properties per Worker;
+// M348 writer). It runs only inside .github/workflows/runtime-copy.yml, one source Worker per job,
+// the jobs one at a time. The workflow passes only the Worker name (a Worker of the reviewed row
+// table, src/table.mjs) and its matrix index; everything else is fixed here or in the core
 // (scripts/secrets-migration/runtime-copy/). `--plan` (the workflow's first job, no secrets, no
 // GitHub API call) validates the whole table and every Worker's sources offline and prints the
 // matrix.
 //
-// Order. Each step stops on its first failure; cleanup always runs for the attributable new script.
-//   1. Context guards: repository, ref, event, exact commit, credentials present. The writer secret
-//      and the operator readback are taken out of process.env, so no child process inherits them.
-//      The operator readback must be compact JSON (one line, so the runner masks it as one value),
-//      bound to this commit, batch, source and targets, and fresh.
-//   2. Window: the earliest minute tick at least the propagation lead ahead whose 15-minute window
-//      the one-use writer client secret's expiry fits (core preflight bound: notAfter <= expiresAt
-//      <= notAfter + 15 min, with one minute of margin). The earliest tick keeps the run short.
-//      A writer secret that expires more than 60 minutes after start is refused.
-//      Then the core's validated name table, printed once; a refusal stops before any network call.
-//   3. GitHub guard: no Worker rollout workflow is queued or running. A rollout workflow that
-//      cannot be read stops the run. The copy uses its own concurrency group, so it never
-//      displaces a pending rollout. The protected environment is not read back here: the job
-//      token cannot read environment settings (that needs administration). The operator reads it
-//      back with an admin token before dispatch (see the workflow header), and GitHub enforces
-//      its reviewers and branch policy before this job starts.
-//   4. Names-only snapshot of every existing Worker's current deployment (versions and percentages).
+// Order. Each step stops on its first failure; cleanup always runs for the attributable new script
+// and the Infisical access token is revoked at every exit after the login.
+//   1. Context guards: repository, ref, event, exact commit, credentials present. The operator
+//      readback and the OIDC request variables are taken out of process.env, so no child process
+//      inherits them. The operator readback must be compact JSON (one line, so the runner masks it
+//      as one value), bound to this commit, batch, source and targets, and fresh.
+//   2. Login: one GitHub OIDC token (audience `OIDC_AUDIENCE`), masked, exchanged at Infisical's
+//      OIDC Auth for an access token of exactly 2700 s, also masked. Nothing is stored: the token
+//      is the writer, it is handed to the copier at the arm step, and it is revoked at exit.
+//   3. Window: the earliest minute tick at least the propagation lead ahead whose 15-minute window
+//      the access token's expiry fits (core preflight bound: notAfter <= expiresAt, with one
+//      minute of margin). The earliest tick keeps the run short. A token that expires more than 60
+//      minutes after start is refused. Then the core's validated name table, printed once; a
+//      refusal stops before any network call.
+//   4. GitHub guard: no Worker rollout workflow is queued or running. A rollout workflow that
+//      cannot be read stops the run, naming it and the cause. The copy uses its own concurrency
+//      group, so it never displaces a pending rollout.
+//   5. Names-only snapshot of every existing Worker's current deployment (versions and percentages).
 //      The copier script must be absent.
-//   5. Render (core render-config.mjs), then `wrangler deploy` UNARMED: no writer secret. The
+//   6. Render (core render-config.mjs), then `wrangler deploy` UNARMED: no writer secret. The
 //      serving version is attributed to this run only by its provider version id, this run's
 //      unique pins in its own bindings and the tracked module hashes; nothing else is recorded.
-//   6. Tail until the unarmed receipt for that version shows every readiness flag. That is the
+//   7. Tail until the unarmed receipt for that version shows every readiness flag. That is the
 //      observed cron propagation and proves the tail observer. Hold if it misses the arm deadline.
-//   7. Full core preflight on the serving UNARMED copier: source serving version and its bindings
+//   8. Full core preflight on the serving UNARMED copier: source serving version and its bindings
 //      (read from the version itself), store, copier version bindings, raw settings, modules,
-//      triggers, the unarmed receipt, and the operator's Infisical, reader and writer readback.
-//      Any failure stops here and deletes the closed copier. No secret has been written.
-//   8. Final guard: no rollout queued or running, every deployment unchanged, the copier still
+//      triggers, the unarmed receipt, and the operator's Infisical, reader, identity and token
+//      readback. Any failure stops here and deletes the closed copier. No secret has been written.
+//   9. Final guard: no rollout queued or running, every deployment unchanged, the copier still
 //      serves exactly the unarmed version, and the arm deadline has not passed. No bypass.
-//   9. Arm: `wrangler secret put` reads the writer secret from stdin, bounded by the put deadline.
+//  10. Arm: `wrangler secret put` reads the access token from stdin, bounded by the put deadline.
 //      Readback: a new version at 100% whose bindings are the verified unarmed bindings plus
 //      exactly the writer `secret_text` (core `bindArmedPreflight`), and the tracked modules.
 //      A failed or timed-out put is unproved: stop, clean up only attributable objects, and
 //      require operator reconciliation. Never retried. For cleanup only, a post-put version that
 //      fails that readback but carries this run's unique pins and the tracked modules is still
 //      this run's to delete; it never counts as armed and never pins the post-run gate.
-//  10. Same tail: the armed version's idle `outside_window` receipt before not-before, else delete.
-//  11. Same tail: the final receipt. Cloudflare post-run gate against the armed pins. There is no
+//  11. Same tail: the armed version's idle `outside_window` receipt before not-before, else delete.
+//  12. Same tail: the final receipt. Cloudflare post-run gate against the armed pins. There is no
 //      second preflight and no acceptance after a failed gate.
-//  12. Cleanup, before the tail is stopped: delete the copier only if every version it serves was
+//  13. Cleanup, before the tail is stopped: delete the copier only if every version it serves was
 //      attributed by this run (never forced, never retried). Prove it and its gate namespace gone,
 //      then prove every other Worker's deployment unchanged. Only on drift, list the rollout
 //      workflow runs created during the run (names, ids, timestamps); an unreadable list is
 //      reported and never changes the verdict. Drift after a passing final receipt fails the
 //      report, not the copy: the value is already in Infisical.
-//  13. Stop the tail: SIGINT, then SIGKILL, each bounded.
+//  14. Revoke the access token, at every exit after the login: one revoke request, then one
+//      names-only GET that must answer 401, reported as `driverRevoke`. A copier that already
+//      revoked its token still passes that check.
+//  15. Stop the tail: SIGINT, then SIGKILL, each bounded.
 //
 // SIGINT and SIGTERM (job cancel or timeout) stop further phases, unblock any wait and stop a
 // running child within about one second. A signal during `secret put` still runs the arm readback,
-// each read once with the short abort timeout, so a landed put can be attributed. Then cleanup
-// runs one read and one delete, each once with the short timeout (no retry, no status read, no
-// namespace read, snapshot or rollout listing), and the tail is stopped. GitHub follows with
-// SIGKILL a few seconds later, so cancel and timeout can still act like SIGKILL: cleanup may not
-// finish.
-// After any run that does not end with a passing cleanup gate, the operator revokes the writer
-// and reads the copier back privately before anything else; `operatorAction` reads
-// `REVOKE THE WRITER NOW` while not-before has not passed.
+// each read once with the short abort timeout, so a landed put can be attributed. Then the token
+// is revoked and cleanup runs one read and one delete, each once with the short timeout (no retry,
+// no status read, no namespace read, snapshot or rollout listing), and the tail is stopped. GitHub
+// follows with SIGKILL a few seconds later, so cancel and timeout can still act like SIGKILL:
+// cleanup may not finish.
+// After any run that does not end with a passing cleanup gate, the operator reads the copier back
+// privately before anything else; `operatorAction` reads `REVOKE THE WRITER NOW` only while the
+// token is not proven revoked and not-before has not passed.
 //
-// STS deploy token (CLOUDFLARE_TOKEN_SOURCE `sts`): CLOUDFLARE_TOKEN_EXPIRES_AT is the mint step's
-// `expires_at` output. The run refuses at start unless the token outlives the result deadline by
-// 8 minutes, and 7 minutes before it expires it stops admitting phases, caps every wait and child
-// there and goes to the normal cleanup (`token_expiry_abort`) while the token can still delete.
-// The token lives at most 60 minutes from the mint, so cleanup starts by minute 53.
-//
-// Cleanup has its own deadline: the earlier of the step limit (`stepLimitMs`, from driver start)
-// and the token expiry, minus `cleanupSlackMs`. Every cleanup read is capped there; past it only
-// the copier read and delete run, once each with the short timeout. A deployment snapshot that the
-// deadline cuts off records `drift: 'not_read_by_deadline'`, the report is still printed, and the
-// entry fails as `token_expiry_abort`.
+// Cleanup has its own deadline: the step limit (`stepLimitMs`, from driver start) minus
+// `cleanupSlackMs`. Every cleanup read is capped there; past it only the copier read and delete
+// run, once each with the short timeout. A deployment snapshot that the deadline cuts off records
+// `drift: 'not_read_by_deadline'`, the report is still printed, and the entry fails as
+// `token_expiry_abort`.
 //
 // CI proves only the Cloudflare half. The operator completes the Infisical post-run and cleanup
 // gates privately with this report's `preflightPins` and `finalReceipt` and its own readback.
@@ -92,6 +90,8 @@ import { fileURLToPath } from 'node:url';
 
 import {
   MODULES,
+  OIDC_AUDIENCE,
+  OIDC_CLAIMS,
   WORKER_SOURCES,
   bindArmedPreflight,
   evaluateCleanupCloudflare,
@@ -103,8 +103,11 @@ import {
   validatedNameTable,
 } from './runtime-copy/checks.mjs';
 import {
+  ACCESS_TOKEN_TTL_S,
   ACCOUNT_ID,
+  API_BASE,
   OUTCOMES,
+  PROJECT_ID,
   RUN_VARS,
   WRITER_SECRET,
   copierName,
@@ -114,10 +117,8 @@ import { TABLE } from './runtime-copy/src/table.mjs';
 export const REPOSITORY = 'Kilo-Org/cloud';
 export const REF = 'refs/heads/main';
 export const OPERATOR_META = 'M65_OPERATOR_PREFLIGHT';
-export const OPERATOR_SCHEMA = 'runtime-copy-preflight/1';
+export const OPERATOR_SCHEMA = 'runtime-copy-preflight/2';
 export const CF_API = 'https://api.cloudflare.com/client/v4';
-/** The protected GitHub environment of one source Worker's matrix entry. */
-export const environmentName = worker => `runtime-copy-${worker}`;
 /**
  * Workflows that deploy Workers into this account; none may be queued or running beside the copy.
  * Each must exist in .github/workflows (tested). Every other Worker deploy runs through
@@ -141,11 +142,12 @@ const ACTIVE_RUN_STATUSES = Object.freeze([
 ]);
 export const TIMING = Object.freeze({
   leadMs: 24 * 60_000,
-  // Credential custody: the writer client secret expires at most this long after the run starts.
+  // Credential custody: the access token expires at most this long after the run starts.
   maxExpiryAheadMs: 60 * 60_000,
   operatorMaxAgeMs: 30 * 60_000,
   windowMs: 15 * 60_000,
-  // Core preflight: the writer client secret expires at most this long after not-after.
+  // Window: not-after stays at least this much before the access token expires, so the copier's
+  // reads, create and revoke never run on a nearly dead token.
   writerGraceMs: 15 * 60_000,
   armBudgetMs: 6 * 60_000,
   putMarginMs: 2 * 60_000,
@@ -160,15 +162,10 @@ export const TIMING = Object.freeze({
   abortGraceMs: 1_000,
   // After a stop signal each Cloudflare read or delete gets this long, once, with no retry.
   abortCallTimeoutMs: 2_500,
-  // STS path: refuse to start unless the token outlives the result deadline by this much, and
-  // stop admitting phases this long before it expires, so cleanup starts while the token is still
-  // live: by minute 53 of a 60-minute token.
-  tokenStartMarginMs: 8 * 60_000,
-  tokenAbortMarginMs: 7 * 60_000,
-  // The driver step's limit, from driver start: the STS step's `timeout-minutes: 58`; on the
-  // stored-token path the job's 80 minutes minus up to 5 for the steps before the driver.
-  stepLimitMs: Object.freeze({ sts: 58 * 60_000, secret: 75 * 60_000 }),
-  // Cleanup stops reading this long before the step limit or the token expiry.
+  // The driver step's limit, from driver start: the job's 80 minutes minus up to 5 for the steps
+  // before the driver.
+  stepLimitMs: 75 * 60_000,
+  // Cleanup stops reading this long before the step limit.
   cleanupSlackMs: 60_000,
   rolloutRunsPerWorkflow: 20,
 });
@@ -182,7 +179,7 @@ export const RENDER_CONFIG = join(HERE, 'runtime-copy/render-config.mjs');
 
 /**
  * Everything one matrix entry acts on, from the valid table only: the Worker's reviewed batch, its
- * copier script, its protected environment and its Infisical targets. Null for anything else.
+ * copier script and its Infisical targets. Null for anything else.
  * `table` is the checked-in table; tests pass a fixture table.
  */
 export function targetOf(worker, table = TABLE) {
@@ -193,7 +190,6 @@ export function targetOf(worker, table = TABLE) {
     batch,
     source: batch.sourceScript,
     copier: copierName(worker),
-    environment: environmentName(worker),
     targets: Object.freeze(batch.rows.map(r => `${r.secretPath}/${r.secretKey}`)),
   });
 }
@@ -232,26 +228,15 @@ export function contextProblems(env, headSha, table = TABLE) {
   if (!env.GITHUB_TOKEN) p.push('github_token');
   if (!targetOf(env.COPY_WORKER, table)) p.push('worker');
   if (!/^[0-9]{1,3}$/.test(env.COPY_INDEX ?? '')) p.push('matrix_index');
-  if (!['secret', 'sts'].includes(env.CLOUDFLARE_TOKEN_SOURCE)) p.push('token_source');
-  else if (env.CLOUDFLARE_TOKEN_SOURCE === 'sts' && !Number.isFinite(tokenExpiryOf(env))) {
-    p.push('token_expiry');
-  }
   if (!isAbsolute(env.RUNNER_TEMP ?? '')) p.push('runner_temp');
   if (!env.CLOUDFLARE_API_TOKEN) p.push('cloudflare_token');
-  if (!env[WRITER_SECRET]) p.push('writer_secret');
+  // The login: the identity (an id, from a repository variable) and the runner's OIDC request.
+  if (!UUID.test(env.M65_INFISICAL_IDENTITY_ID ?? '')) p.push('identity_id');
+  if (!env.ACTIONS_ID_TOKEN_REQUEST_URL || !env.ACTIONS_ID_TOKEN_REQUEST_TOKEN) {
+    p.push('oidc_request');
+  }
   if (!env[OPERATOR_META]) p.push('operator_meta');
-  if (!UUID.test(env.M65_INFISICAL_CLIENT_ID ?? '')) p.push('client_id');
   return p;
-}
-
-/**
- * The STS deploy token's expiry (the mint step's `expires_at` output) in ms, or NaN. The stored
- * token has no known expiry; it is Infinity there.
- */
-export function tokenExpiryOf(env) {
-  if (env.CLOUDFLARE_TOKEN_SOURCE !== 'sts') return Infinity;
-  const at = String(env.CLOUDFLARE_TOKEN_EXPIRES_AT ?? '');
-  return /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,9})?Z$/.test(at) ? Date.parse(at) : NaN;
 }
 
 const isoSeconds = ms => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
@@ -314,39 +299,43 @@ export function parseOperatorMeta(text, env, nowMs, target) {
     !['syncs', 'imports', 'readers', 'approvalPolicies'].every(k =>
       Array.isArray(o.infisical[k])
     ) ||
-    !exactKeys(o.writer, ['clientId', 'permissions', 'auth']) ||
+    !exactKeys(o.writer, [
+      'identityId',
+      'authMethod',
+      'universalAuthPresent',
+      'oidc',
+      'permissions',
+      'auth',
+    ]) ||
     !Array.isArray(o.writer.permissions) ||
+    !exactKeys(o.writer.oidc, ['subject', 'audiences', 'claims']) ||
     !isRecord(o.writer.auth)
   ) {
     return { problem: 'operator_meta_shape' };
   }
-  if (o.writer.clientId !== env.M65_INFISICAL_CLIENT_ID) return { problem: 'operator_meta_client' };
+  if (o.writer.identityId !== env.M65_INFISICAL_IDENTITY_ID) {
+    return { problem: 'operator_meta_identity' };
+  }
   return { operator: o };
 }
 
 /**
- * Window: the earliest minute tick at least `leadMs` ahead whose 15-minute window the writer
- * client secret expiry fits. The core preflight requires notAfter <= expiresAt <= notAfter +
- * 15 min; not-after stays at least one minute before expiry. Refused when the secret expires more
- * than 60 minutes from now (the job never holds a longer-lived secret), or when no tick fits. On
- * the STS path also refused unless the deploy token outlives the result deadline by
- * `tokenStartMarginMs`; `tokenAbortAt` is when the run stops admitting phases.
+ * Window: the earliest minute tick at least `leadMs` ahead whose 15-minute window the minted
+ * access token covers. Not-after stays `writerGraceMs` (15 minutes) before `tokenExpiresAt` and at
+ * least one minute before it, so the copier's reads, create and revoke never run on a nearly dead
+ * token. Refused when the token expires more than 60 minutes from now (the job never holds a
+ * longer-lived one), or when no tick fits; `tokenExpiresAt` is the login time plus `expiresIn`.
  */
-export function planRun(env, operator, nowMs) {
-  const expiresAt = Date.parse(String(operator.writer.auth.clientSecretExpiresAt));
-  if (!Number.isFinite(expiresAt)) return { problem: 'writer_expiry_unreadable' };
-  if (expiresAt > nowMs + TIMING.maxExpiryAheadMs) return { problem: 'writer_expiry_too_far' };
+export function planRun(env, nowMs, tokenExpiresAt) {
+  if (!Number.isFinite(tokenExpiresAt)) return { problem: 'writer_expiry_unreadable' };
+  if (tokenExpiresAt > nowMs + TIMING.maxExpiryAheadMs) return { problem: 'writer_expiry_too_far' };
   const ceilMinute = t => Math.ceil(t / MINUTE) * MINUTE;
-  const latestNotAfter = Math.floor(expiresAt / MINUTE) * MINUTE - MINUTE;
-  const earliestNotAfter = ceilMinute(expiresAt - TIMING.writerGraceMs);
+  const latestNotAfter = Math.floor(tokenExpiresAt / MINUTE) * MINUTE - MINUTE;
+  const earliestNotAfter = ceilMinute(tokenExpiresAt - TIMING.writerGraceMs);
   const notBefore = Math.max(ceilMinute(nowMs + TIMING.leadMs), earliestNotAfter - TIMING.windowMs);
   const notAfter = notBefore + TIMING.windowMs;
   if (notAfter > latestNotAfter) return { problem: 'writer_expiry_too_soon' };
   const resultDeadline = notAfter + TIMING.resultGraceMs;
-  const tokenExpiresAt = tokenExpiryOf(env);
-  if (!(resultDeadline + TIMING.tokenStartMarginMs <= tokenExpiresAt)) {
-    return { problem: 'token_expires_too_soon' };
-  }
   return {
     runId: `m65-gh-${env.GITHUB_RUN_ID}-${env.GITHUB_RUN_ATTEMPT}-${env.COPY_INDEX}`,
     notBefore,
@@ -355,12 +344,7 @@ export function planRun(env, operator, nowMs) {
     putDeadline: notBefore - TIMING.putMarginMs,
     armedReadyDeadline: notBefore - TIMING.readyMarginMs,
     resultDeadline,
-    tokenAbortAt: tokenExpiresAt - TIMING.tokenAbortMarginMs,
-    cleanupDeadline:
-      Math.min(
-        nowMs + TIMING.stepLimitMs[env.CLOUDFLARE_TOKEN_SOURCE === 'sts' ? 'sts' : 'secret'],
-        tokenExpiresAt
-      ) - TIMING.cleanupSlackMs,
+    cleanupDeadline: nowMs + TIMING.stepLimitMs - TIMING.cleanupSlackMs,
     out: join(
       env.RUNNER_TEMP,
       `m65-${env.GITHUB_RUN_ID}-${env.GITHUB_RUN_ATTEMPT}-${env.COPY_INDEX}.wrangler.json`
@@ -369,9 +353,117 @@ export function planRun(env, operator, nowMs) {
 }
 
 /**
- * Child processes get only these variables; the writer secret, the operator readback and the
- * GitHub token never reach a child. HOME and XDG_CONFIG_HOME point at an empty run directory, so
- * Wrangler finds no stored login and can authenticate only with the job's sanctioned
+ * One login, before any Cloudflare call: a GitHub OIDC token for `OIDC_AUDIENCE`, exchanged at
+ * Infisical's OIDC Auth for an access token of exactly `ACCESS_TOKEN_TTL_S`. The JWT and the token
+ * are masked as soon as they exist and never printed, written or passed in argv; the login time is
+ * read before the request, so `expiresAtMs` errs early. Returns `{problem}` with names-only codes,
+ * or `{token, expiresIn, expiresAtMs}`.
+ */
+export async function oidcMint(
+  env,
+  { nowMs, mask = () => {}, fetchImpl = fetch, timeoutMs = TIMING.cfTimeoutMs } = {}
+) {
+  const requestUrl = String(env.ACTIONS_ID_TOKEN_REQUEST_URL ?? '');
+  const requestToken = String(env.ACTIONS_ID_TOKEN_REQUEST_TOKEN ?? '');
+  if (!requestUrl.startsWith('https://') || requestToken === '') {
+    return { problem: 'oidc_request' };
+  }
+  let jwt;
+  try {
+    const res = await fetchImpl(`${requestUrl}&audience=${encodeURIComponent(OIDC_AUDIENCE)}`, {
+      headers: { authorization: `bearer ${requestToken}`, accept: 'application/json' },
+      redirect: 'manual',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (res.status !== 200) return { problem: `oidc_jwt_http_${res.status}` };
+    const body = await res.json();
+    jwt = isRecord(body) && typeof body.value === 'string' ? body.value : '';
+  } catch {
+    return { problem: 'oidc_jwt_unreadable' };
+  }
+  if (jwt === '' || jwt.length > 8192) return { problem: 'oidc_jwt_unreadable' };
+  mask(jwt);
+  const loginAt = nowMs;
+  let payload;
+  try {
+    const res = await fetchImpl(`${API_BASE}/api/v1/auth/oidc-auth/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        identityId: env.M65_INFISICAL_IDENTITY_ID,
+        jwt,
+      }),
+      redirect: 'manual',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (res.status !== 200) return { problem: `oidc_login_http_${res.status}` };
+    payload = await res.json();
+  } catch {
+    return { problem: 'oidc_login_unreadable' };
+  } finally {
+    jwt = null;
+  }
+  const token = isRecord(payload) ? payload.accessToken : undefined;
+  const expiresIn = isRecord(payload) ? payload.expiresIn : undefined;
+  if (typeof token !== 'string' || token.length < 20 || token.length > 8192) {
+    return { problem: 'oidc_login_token_malformed' };
+  }
+  mask(token);
+  if (expiresIn !== ACCESS_TOKEN_TTL_S) return { problem: 'oidc_login_ttl_unbounded' };
+  return { token, expiresIn, expiresAtMs: loginAt + expiresIn * 1000 };
+}
+
+/**
+ * Revokes the access token at exit and proves it: one revoke request, then one names-only GET that
+ * must answer 401. A copier that already revoked the token still passes the probe. Returns
+ * `{revoke, status, revoked}` (HTTP codes and a boolean) for the report.
+ */
+export async function driverRevoke(
+  token,
+  target,
+  { fetchImpl = fetch, timeoutMs = TIMING.cfTimeoutMs } = {}
+) {
+  const out = { revoke: null, status: null, revoked: false };
+  const call = (path, init) =>
+    fetchImpl(`${API_BASE}${path}`, {
+      ...init,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  try {
+    const res = await call('/api/v1/auth/token/revoke', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ accessToken: token }),
+    });
+    out.revoke = res.status;
+    await res.body?.cancel().catch(() => {});
+  } catch {
+    // Transport failure: `revoke` stays null and only the probe decides.
+  }
+  const q = new URLSearchParams({
+    projectId: PROJECT_ID,
+    environment: 'production',
+    secretPath: target.batch.rows[0].secretPath,
+    viewSecretValue: 'false',
+  });
+  try {
+    const res = await call(`/api/v4/secrets?${q}`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    out.status = res.status;
+    out.revoked = res.status === 401;
+    await res.body?.cancel().catch(() => {});
+  } catch {
+    // Transport failure: `revoked` stays false, so the report asks the operator to look.
+  }
+  return out;
+}
+
+/**
+ * Child processes get only these variables; the access token, the operator readback, the OIDC
+ * request and the GitHub token never reach a child. HOME and XDG_CONFIG_HOME point at an empty run
+ * directory, so Wrangler finds no stored login and can authenticate only with the job's sanctioned
  * CLOUDFLARE_API_TOKEN, which only Wrangler children receive. WRANGLER_WRITE_LOGS=false (M124):
  * Wrangler 4 otherwise writes its logger output, which can include token JSON, to log files.
  */
@@ -580,7 +672,10 @@ export function cloudflare({
 
 /** Names the rollout workflow that could not be read, and what failed. */
 const rolloutUnreadable = (workflow, detail) =>
-  new StopError(`rollout_workflow_unreadable: ${workflow}: ${detail}`);
+  new StopError(`rollout_workflow_unreadable: ${workflow}: ${detail}`, {
+    workflow,
+    cause: detail,
+  });
 
 /**
  * Read-only GitHub client for the rollout guard: workflow runs only (`actions: read`). It never
@@ -1103,82 +1198,59 @@ function writeFailed(reason, output) {
 }
 
 /**
- * The whole run. `io` supplies the clock, Cloudflare client, process runners, tail and an
- * optional stop signal, so the synthetic tests drive every branch without a provider. Returns the
- * names-only report.
+ * The whole run. `io` supplies the clock, Cloudflare client, process runners, tail, the Infisical
+ * fetch (`fetchImpl`, tests pass a fake) and an optional stop signal, so the synthetic tests drive
+ * every branch without a provider. Returns the names-only report.
  */
 export async function run(io) {
   const { env, clock, cf, log, signal } = io;
   const table = io.table ?? TABLE;
   const target = targetOf(env.COPY_WORKER, table);
+  const fetchImpl = io.fetchImpl ?? fetch;
+  const mask = io.mask ?? (() => {});
   const report = {
-    schema: 'runtime-copy-run/1',
+    schema: 'runtime-copy-run/2',
     status: 'started',
     worker: target?.worker ?? null,
-    tokenSource: ['secret', 'sts'].includes(env.CLOUDFLARE_TOKEN_SOURCE)
-      ? env.CLOUDFLARE_TOKEN_SOURCE
-      : null,
     batchTargets: target ? [...target.targets] : [],
     phases: [],
     gates: [],
   };
-  // STS path: from tokenAbortAt on no phase starts and no wait or child outlives it; the run goes
-  // straight to cleanup while the deploy token still has `tokenAbortMarginMs` left.
-  let tokenAbortAt = Infinity;
-  const pastTokenAbort = () => clock.now() >= tokenAbortAt;
   const phase = (name, { stoppable = true } = {}) => {
     if (stoppable && signal?.aborted) throw new StopError('stopped_by_signal');
-    if (stoppable && pastTokenAbort()) throw new StopError('token_expiry_abort');
     report.phases.push({ name, at: isoSeconds(clock.now()) });
     log({ phase: name });
   };
-  const bound = deadline => {
-    if (pastTokenAbort()) throw new StopError('token_expiry_abort');
-    return boundBy(clock, Math.min(deadline, tokenAbortAt));
-  };
-  const waitFor = async (matches, deadline) => {
-    const hit = await awaitReceipt(
-      tail,
-      plan.runId,
-      matches,
-      Math.min(deadline, tokenAbortAt),
-      stats,
-      signal,
-      batch
-    );
-    if (!hit && pastTokenAbort()) throw new StopError('token_expiry_abort');
-    return hit;
-  };
-  // The in-run deployment snapshots: a transient read is read once more, and neither runs past
-  // the token abort time.
-  const snapshotInRun = async () => {
-    try {
-      return await readBack(
-        io,
-        () => snapshot(cf, { deadlineMs: tokenAbortAt, now: () => clock.now() }),
-        tokenAbortAt
-      );
-    } catch (err) {
-      if (err instanceof StopError && err.reason === 'deadline') {
-        throw new StopError('token_expiry_abort');
-      }
-      throw err;
-    }
-  };
+  const bound = deadline => boundBy(clock, deadline);
+  const waitFor = (matches, deadline) =>
+    awaitReceipt(tail, plan.runId, matches, deadline, stats, signal, batch);
+  // The in-run deployment snapshots: a transient read is read once more.
+  const snapshotInRun = () => readBack(io, () => snapshot(cf, { now: () => clock.now() }));
 
   const problems = contextProblems(env, io.headSha, table);
   if (problems.length) return { ...report, status: 'refused', problems };
   const { batch, copier } = target;
-  const secret = env[WRITER_SECRET];
   const parsed = parseOperatorMeta(env[OPERATOR_META], env, clock.now(), target);
-  delete env[WRITER_SECRET];
   delete env[OPERATOR_META];
+  delete env.ACTIONS_ID_TOKEN_REQUEST_URL;
+  delete env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
   if (parsed.problem) return { ...report, status: 'refused', problems: [parsed.problem] };
   const { operator } = parsed;
-  const plan = planRun(env, operator, clock.now());
-  if (plan.problem) return { ...report, status: 'refused', problems: [plan.problem] };
-  tokenAbortAt = plan.tokenAbortAt;
-  if (Number.isFinite(tokenAbortAt)) report.tokenAbortAt = isoSeconds(tokenAbortAt);
+
+  // One login, before any Cloudflare call, and the token is revoked at every exit from here on.
+  const minted = await oidcMint(env, { nowMs: clock.now(), mask, fetchImpl });
+  if (minted.problem) return { ...report, status: 'refused', problems: [minted.problem] };
+  const secret = minted.token;
+  Object.assign(report, {
+    identityId: env.M65_INFISICAL_IDENTITY_ID,
+    tokenExpiresIn: minted.expiresIn,
+    tokenExpiresAt: isoSeconds(minted.expiresAtMs),
+  });
+  const plan = planRun(env, clock.now(), minted.expiresAtMs);
+  if (plan.problem) {
+    report.driverRevoke = await driverRevoke(secret, target, { fetchImpl });
+    return { ...report, status: 'refused', problems: [plan.problem] };
+  }
   Object.assign(report, {
     runId: plan.runId,
     notBefore: isoSeconds(plan.notBefore),
@@ -1189,7 +1261,8 @@ export async function run(io) {
     M65_BATCH: target.worker,
     M65_NOT_BEFORE: report.notBefore,
     M65_NOT_AFTER: report.notAfter,
-    M65_INFISICAL_CLIENT_ID: env.M65_INFISICAL_CLIENT_ID,
+    M65_INFISICAL_IDENTITY_ID: env.M65_INFISICAL_IDENTITY_ID,
+    M65_TOKEN_EXPIRES_AT: String(minted.expiresAtMs),
   };
 
   const recorded = new Set();
@@ -1232,8 +1305,10 @@ export async function run(io) {
       pins.M65_NOT_BEFORE,
       '--not-after',
       pins.M65_NOT_AFTER,
-      '--client-id',
-      pins.M65_INFISICAL_CLIENT_ID,
+      '--identity-id',
+      pins.M65_INFISICAL_IDENTITY_ID,
+      '--token-expires-at',
+      pins.M65_TOKEN_EXPIRES_AT,
       '--out',
       plan.out,
     ]);
@@ -1284,6 +1359,7 @@ export async function run(io) {
           ...operatorPreflightMeta(operator),
         },
         pins,
+        oidcClaims: { workflow_sha: env.GITHUB_SHA },
         deployedVersionId: unarmedVersion,
         allowedReaders: operator.allowedReaders,
         readinessReceipt: unarmed,
@@ -1381,19 +1457,28 @@ export async function run(io) {
     if (err instanceof StopError && err.detail) report.stopDetail = err.detail;
     if (err?.codes?.length) report.errorCodes = err.codes;
   } finally {
+    // The token goes first: after a stop the copier must not be able to copy on the next tick,
+    // and the cleanup below needs only the Cloudflare token.
     try {
-      report.cleanup = await cleanup(io, {
-        created,
-        recorded,
-        before,
-        plan,
-        since,
-        copier,
-        source: target.source,
-        aborted: signal?.aborted === true,
-      });
+      report.driverRevoke = await driverRevoke(secret, target, { fetchImpl });
     } finally {
-      report.tail = { ...stats, stop: tail ? ((await tail.stop()) ?? 'stopped') : 'not_started' };
+      try {
+        report.cleanup = await cleanup(io, {
+          created,
+          recorded,
+          before,
+          plan,
+          since,
+          copier,
+          source: target.source,
+          aborted: signal?.aborted === true,
+        });
+      } finally {
+        report.tail = {
+          ...stats,
+          stop: tail ? ((await tail.stop()) ?? 'stopped') : 'not_started',
+        };
+      }
     }
   }
   // The cleanup deadline cut a read off: the entry fails as a token-expiry abort, report printed.
@@ -1408,13 +1493,15 @@ export async function run(io) {
   if (report.armWrite === 'unproved') unresolved.push('secret_put_unproved');
   if (created && report.cleanup.scriptStatus !== 404) unresolved.push('copier_not_proved_deleted');
   if (signal?.aborted) unresolved.push('stopped_by_signal');
+  if (report.driverRevoke?.revoked !== true) unresolved.push('driver_revoke_unproved');
   if (unresolved.length) {
     report.unresolved = unresolved;
-    // Before not-before no copy can have run yet: revoking the writer now prevents it outright.
     report.operatorAction =
-      report.cleanup.beforeNotBefore === true
-        ? 'REVOKE THE WRITER NOW'
-        : 'revoke_writer_then_read_back_copier';
+      report.driverRevoke?.revoked === true
+        ? 'read_back_copier_then_reconcile'
+        : report.cleanup.beforeNotBefore === true
+          ? 'REVOKE THE WRITER NOW'
+          : 'revoke_writer_then_read_back_copier';
   }
   return report;
 }
@@ -1581,8 +1668,9 @@ async function gitHead() {
 
 async function main() {
   const env = { ...process.env };
-  delete process.env[WRITER_SECRET];
   delete process.env[OPERATOR_META];
+  delete process.env.ACTIONS_ID_TOKEN_REQUEST_URL;
+  delete process.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
   // Cancel and timeout arrive as SIGINT, then SIGTERM: stop admitting phases, unblock any wait,
   // stop a running child, then clean up. Later signals change nothing.
   const controller = new AbortController();
@@ -1592,12 +1680,18 @@ async function main() {
   const clock = { now: () => Date.now() };
   const log = line => process.stdout.write(`${JSON.stringify(line)}\n`);
   const printTable = text => process.stdout.write(`${text}\n`);
+  // The runner unescapes %25 and %0D in a command's data, so a mask value escapes them.
+  const mask = line =>
+    process.stdout.write(
+      `::add-mask::${String(line).replaceAll('%', '%25').replaceAll('\r', '%0D')}\n`
+    );
   const report = await run({
     ...processIo(env, controller.signal),
     env,
     clock,
     log,
     printTable,
+    mask,
     signal: controller.signal,
     headSha: await gitHead(),
     cf: cloudflare({ token: env.CLOUDFLARE_API_TOKEN, accountId: ACCOUNT_ID }),

@@ -25,8 +25,8 @@ import { MODULES, parseReceipt as parseReceiptFor } from './checks.mjs';
 import { COMPATIBILITY_DATE, REPO_ROOT, SRC_DIR, buildConfig } from './render-config.mjs';
 import {
   BATCH,
-  CLIENT_ID,
-  CLIENT_SECRET,
+  IDENTITY_ID,
+  WRITER_TOKEN,
   FIXTURE_TABLE_MODULE,
   RUN_ID,
   VERSION_ID,
@@ -87,8 +87,9 @@ async function start({ armed = true, notBefore, notAfter, fake, persist = false 
           M65_BATCH: BATCH.sourceScript,
           M65_NOT_BEFORE: notBefore ?? iso(Date.now() - 60_000),
           M65_NOT_AFTER: notAfter ?? iso(Date.now() + 20 * 60_000),
-          M65_INFISICAL_CLIENT_ID: CLIENT_ID,
-          ...(armed ? { [WRITER_SECRET]: CLIENT_SECRET } : {}),
+          M65_INFISICAL_IDENTITY_ID: IDENTITY_ID,
+          M65_TOKEN_EXPIRES_AT: String(Date.now() + 45 * 60_000),
+          ...(armed ? { [WRITER_SECRET]: WRITER_TOKEN } : {}),
           CF_VERSION_METADATA: { id: VERSION_ID, tag: '', timestamp: '2026-11-27T00:00:00.000Z' },
         },
         secretsStoreSecrets: Object.fromEntries(
@@ -114,7 +115,7 @@ const receiptLines = stdio =>
     .join('')
     .split('\n')
     .map(l => l.trim())
-    .filter(l => l.startsWith('{"schema":"m65-copy-receipt/1"'));
+    .filter(l => l.startsWith('{"schema":"m65-copy-receipt/2"'));
 
 // One cron tick; returns the scheduled result and the receipt that tick logged (parsed strictly).
 async function tick(mf, stdio, scheduledTime = Date.now()) {
@@ -184,8 +185,8 @@ test('lifecycle: unarmed readiness, one armed copy, idle repeats, no fetch path,
 
     const copy = await tick(armed.mf, armed.stdio);
     assert.deepEqual(
-      [copy.outcome, copy.gate, copy.logins, copy.reads, copy.posts],
-      ['complete', 'consumed_now', 1, 1, 1]
+      [copy.outcome, copy.gate, copy.reads, copy.posts],
+      ['complete', 'consumed_now', 1, 1]
     );
     assert.deepEqual([copy.revoked, copy.denialProved], [true, true]);
     assert.ok(
@@ -265,7 +266,7 @@ test('eight racing ticks: exactly one admitted by the Durable Object gate', asyn
     assert.equal(rs.length, 8);
     assert.equal(rs.filter(r => r.gate === 'consumed_now').length, 1);
     assert.equal(rs.filter(r => r.reason === 'already_consumed').length, 7);
-    assert.deepEqual([fake.clientSecretUses, fake.creates], [1, 1]);
+    assert.deepEqual([fake.logins, fake.creates], [0, 1]);
     noLeak(stdio, values, fake);
   } finally {
     await mf.dispose();
@@ -334,7 +335,8 @@ test('every table Worker: the rendered config parses with the pinned Wrangler an
       M65_BATCH: worker,
       M65_NOT_BEFORE: iso(Date.now() + 20 * 60_000),
       M65_NOT_AFTER: iso(Date.now() + 45 * 60_000),
-      M65_INFISICAL_CLIENT_ID: CLIENT_ID,
+      M65_INFISICAL_IDENTITY_ID: IDENTITY_ID,
+      M65_TOKEN_EXPIRES_AT: String(Date.now() + 60 * 60_000),
     };
     const path = join(dir, 'copier.wrangler.json');
     writeFileSync(path, JSON.stringify(buildConfig(pins), null, 2));

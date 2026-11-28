@@ -35,16 +35,20 @@ import {
   stopChild,
   targetOf,
 } from '../runtime-copy-run.mjs';
-import { WORKER_SOURCES, moduleHashes } from './checks.mjs';
+import { OIDC_AUDIENCE, OIDC_CLAIMS, OIDC_SUBJECT, WORKER_SOURCES, moduleHashes } from './checks.mjs';
 import {
   BATCH,
-  CLIENT_ID,
-  CLIENT_SECRET,
+  IDENTITY_ID,
+  JWT,
+  OIDC_REQUEST_TOKEN,
+  OIDC_URL,
   FIXTURE,
   armedCopierBindings,
   copierSettingsResult,
   fakeGateNamespace,
   fakeInfisical,
+  fakeOidc,
+  fakeProviders,
   iso,
   leakForms,
   makeEnv,
@@ -55,7 +59,7 @@ import { CRON, RECEIPT_SCHEMA, WRITER_SECRET, runTick } from './src/core.mjs';
 
 const NAME_MAP = WORKER_SOURCES.notifications.names;
 const TARGET = targetOf('notifications', FIXTURE);
-const { copier: COPIER, environment: ENVIRONMENT, targets: BATCH_TARGETS } = TARGET;
+const { copier: COPIER, targets: BATCH_TARGETS } = TARGET;
 
 const T0 = Date.parse('2026-11-27T18:00:00Z');
 const SHA = 'c'.repeat(40);
@@ -80,7 +84,14 @@ function operatorMeta(overrides = {}) {
       approvalPolicies: [],
     },
     writer: {
-      clientId: CLIENT_ID,
+      identityId: IDENTITY_ID,
+      authMethod: 'oidc-auth',
+      universalAuthPresent: false,
+      oidc: {
+        subject: OIDC_SUBJECT,
+        audiences: [OIDC_AUDIENCE],
+        claims: { ...OIDC_CLAIMS, workflow_sha: SHA },
+      },
       permissions: BATCH.rows.map(r => ({
         action: 'create',
         environment: 'production',
@@ -88,11 +99,9 @@ function operatorMeta(overrides = {}) {
         secretName: r.secretKey,
       })),
       auth: {
-        accessTokenTTL: 300,
-        accessTokenMaxTTL: 300,
+        accessTokenTTL: 2700,
+        accessTokenMaxTTL: 2700,
         accessTokenNumUsesLimit: BATCH.rows.length + 1,
-        clientSecretNumUsesLimit: 1,
-        clientSecretExpiresAt: iso(T0 + 41 * 60_000 + 30_000),
       },
     },
     ...overrides,
@@ -111,11 +120,11 @@ function baseEnv(overrides = {}) {
     RUNNER_TEMP: '/tmp/runner-temp',
     COPY_WORKER: 'notifications',
     COPY_INDEX: '0',
-    CLOUDFLARE_TOKEN_SOURCE: 'secret',
     GITHUB_TOKEN: 'synthetic-github-token',
     CLOUDFLARE_API_TOKEN: 'synthetic-cloudflare-token',
-    M65_INFISICAL_CLIENT_ID: CLIENT_ID,
-    [WRITER_SECRET]: CLIENT_SECRET,
+    M65_INFISICAL_IDENTITY_ID: IDENTITY_ID,
+    ACTIONS_ID_TOKEN_REQUEST_URL: OIDC_URL,
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN: OIDC_REQUEST_TOKEN,
     [OPERATOR_META]: JSON.stringify(operatorMeta()),
     PATH: '/usr/bin:/bin',
     HOME: '/tmp',
@@ -140,6 +149,8 @@ const sourceBindings = () => [
 function makeWorld(o = {}) {
   const values = syntheticValues();
   const infisical = fakeInfisical();
+  const oidcCalls = o.oidcCalls ?? [];
+  const oidc = fakeOidc({ jwt: o.jwt, status: o.oidcStatus, calls: oidcCalls });
   const gate = fakeGateNamespace();
   const clock = { t: T0, now: () => clock.t };
   const calls = [];
@@ -175,7 +186,21 @@ function makeWorld(o = {}) {
   }));
   let copier = null;
   let snapshots = 0;
-  const world = { values, infisical, gate, clock, calls, readLog, scripts, o, secretInputs: [] };
+  const world = {
+    values,
+    infisical,
+    oidc,
+    oidcCalls,
+    fetch: fakeProviders(infisical, oidc),
+    masked: [],
+    gate,
+    clock,
+    calls,
+    readLog,
+    scripts,
+    o,
+    secretInputs: [],
+  };
 
   const fail = name => {
     if (o.cfFail?.[name]) throw new StopError(o.cfFail[name]);
@@ -288,7 +313,8 @@ function makeWorld(o = {}) {
       M65_BATCH: flags['--batch'],
       M65_NOT_BEFORE: flags['--not-before'],
       M65_NOT_AFTER: flags['--not-after'],
-      M65_INFISICAL_CLIENT_ID: flags['--client-id'],
+      M65_INFISICAL_IDENTITY_ID: flags['--identity-id'],
+      M65_TOKEN_EXPIRES_AT: flags['--token-expires-at'],
     };
     world.out = flags['--out'];
     return {
@@ -360,7 +386,8 @@ function makeWorld(o = {}) {
         readLog,
         extra: {
           M65_RUN_ID: copier.pins.M65_RUN_ID,
-          M65_INFISICAL_CLIENT_ID: copier.pins.M65_INFISICAL_CLIENT_ID,
+          M65_INFISICAL_IDENTITY_ID: copier.pins.M65_INFISICAL_IDENTITY_ID,
+          M65_TOKEN_EXPIRES_AT: copier.pins.M65_TOKEN_EXPIRES_AT,
           CF_VERSION_METADATA: { id: copier.version, tag: '', timestamp: iso(copier.deployedAt) },
         },
       });
@@ -397,6 +424,8 @@ function ioOf(world, o = {}, env = baseEnv()) {
     node: world.node,
     wrangler: world.wrangler,
     startTail: world.startTail,
+    fetchImpl: world.fetch,
+    mask: line => world.masked.push(line),
     headSha: o.headSha ?? SHA,
     log: () => {},
     printTable: world.printTable,
@@ -417,8 +446,7 @@ async function drive(o = {}, envOverrides = {}) {
   });
   const text = JSON.stringify(report) + logs.join('\n') + world.printed.join('\n');
   const leaked = leakForms(world.values, [
-    ...world.infisical.issued,
-    PRINCIPAL,
+    ...world.oidcCalls.map(c => c.auth ?? ''),
     'synthetic-github-token',
     'synthetic-cloudflare-token',
   ]).filter(f => text.includes(f));
@@ -434,11 +462,11 @@ const wranglerVerbs = world =>
 const callIndex = (world, ...match) =>
   world.calls.findIndex(c => match.every((m, i) => c[i] === m));
 
-/** Nothing was armed: no `secret put`, no Infisical call, no source read. */
+/** Nothing was armed: no `secret put`, no Infisical create, no source read. */
 function assertNeverArmed(world) {
   assert.ok(!wranglerVerbs(world).includes('secret'));
   assert.deepEqual(world.secretInputs, []);
-  assert.equal(world.infisical.calls.length, 0);
+  assert.equal(world.infisical.creates, 0);
   assert.equal(world.readLog.length, 0);
 }
 
@@ -561,11 +589,9 @@ test('whole run with the real GitHub client never requests environment settings'
   }
 });
 
-test('window: the earliest minute tick that both the lead and the writer expiry allow', () => {
-  const env = baseEnv();
-  const at = (expiresMs, nowMs = T0) =>
-    planRun(env, { writer: { auth: { clientSecretExpiresAt: iso(expiresMs) } } }, nowMs);
-  const lead = at(T0 + 41 * 60_000 + 30_000);
+test('window: the earliest minute tick that both the lead and the token expiry allow', () => {
+  const at = (expiresMs, nowMs = T0) => planRun(baseEnv(), nowMs, expiresMs);
+  const lead = at(T0 + 45 * 60_000);
   assert.equal(lead.notBefore, T0 + 24 * 60_000);
   assert.equal(lead.notAfter, T0 + 39 * 60_000);
   const byExpiry = at(T0 + 60 * 60_000);
@@ -579,9 +605,11 @@ test('window: the earliest minute tick that both the lead and the writer expiry 
   assert.deepEqual(at(T0 + 61 * 60_000, T0 + 60_000).notBefore, T0 + 31 * 60_000);
   assert.deepEqual(at(T0 + 60 * 60_000 + 1_000), { problem: 'writer_expiry_too_far' });
   assert.deepEqual(at(T0 + 75 * 60_000), { problem: 'writer_expiry_too_far' });
+  assert.deepEqual(at(NaN), { problem: 'writer_expiry_unreadable' });
   for (const p of [lead, byExpiry]) {
     assert.ok(p.armDeadline < p.putDeadline && p.putDeadline < p.armedReadyDeadline);
     assert.ok(p.armedReadyDeadline < p.notBefore);
+    assert.equal(p.cleanupDeadline, T0 + TIMING.stepLimitMs - TIMING.cleanupSlackMs);
   }
 });
 
@@ -591,15 +619,14 @@ test('context and operator refusals make no provider, GitHub or process call', a
     [{ COPY_WORKER: 'not-in-table' }, 'worker'],
     [{ COPY_WORKER: '__proto__' }, 'worker'],
     [{ COPY_INDEX: 'x' }, 'matrix_index'],
-    [{ CLOUDFLARE_TOKEN_SOURCE: 'STS' }, 'token_source'],
     [{ GITHUB_REPOSITORY: 'someone/cloud' }, 'repository'],
     [{ GITHUB_EVENT_NAME: 'push' }, 'event'],
     [{ EXPECTED_COMMIT: 'd'.repeat(40) }, 'expected_commit'],
     [{ GITHUB_TOKEN: '' }, 'github_token'],
-    [{ [WRITER_SECRET]: '' }, 'writer_secret'],
+    [{ ACTIONS_ID_TOKEN_REQUEST_TOKEN: '' }, 'oidc_request'],
+    [{ ACTIONS_ID_TOKEN_REQUEST_URL: '' }, 'oidc_request'],
     [{ [OPERATOR_META]: '' }, 'operator_meta'],
-    [{ M65_INFISICAL_CLIENT_ID: 'not-a-uuid' }, 'client_id'],
-    [{ GITHUB_TOKEN: '' }, 'github_token'],
+    [{ M65_INFISICAL_IDENTITY_ID: 'not-a-uuid' }, 'identity_id'],
     [{ [OPERATOR_META]: JSON.stringify(operatorMeta(), null, 2) }, 'operator_meta_not_compact'],
     [
       { [OPERATOR_META]: JSON.stringify(operatorMeta({ commit: 'e'.repeat(40) })) },
@@ -617,36 +644,20 @@ test('context and operator refusals make no provider, GitHub or process call', a
     [
       {
         [OPERATOR_META]: JSON.stringify(
-          operatorMeta({ writer: { ...operatorMeta().writer, clientId: randomUUID() } })
+          operatorMeta({ writer: { ...operatorMeta().writer, identityId: randomUUID() } })
         ),
       },
-      'operator_meta_client',
+      'operator_meta_identity',
     ],
     [
       {
         [OPERATOR_META]: JSON.stringify(
           operatorMeta({
-            writer: {
-              ...operatorMeta().writer,
-              auth: { clientSecretExpiresAt: iso(T0 + 20 * 60_000) },
-            },
+            writer: { ...operatorMeta().writer, oidc: { subject: 'repo:x' } },
           })
         ),
       },
-      'writer_expiry_too_soon',
-    ],
-    [
-      {
-        [OPERATOR_META]: JSON.stringify(
-          operatorMeta({
-            writer: {
-              ...operatorMeta().writer,
-              auth: { clientSecretExpiresAt: iso(T0 + 3 * 3_600_000) },
-            },
-          })
-        ),
-      },
-      'writer_expiry_too_far',
+      'operator_meta_shape',
     ],
   ];
   for (const [env, problem] of cases) {

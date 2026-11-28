@@ -12,6 +12,7 @@ import {
   bundleHash,
   computeBundleHash,
   configDigest,
+  consumerPlan,
   decide,
   decisionLine,
   expectedSurface,
@@ -62,6 +63,7 @@ function stubWorker({ config = {}, bundle = { 'index.js': 'export default {};' }
       "const { mkdirSync, writeFileSync } = require('node:fs');",
       "const { dirname, join } = require('node:path');",
       'const outdir = process.argv[process.argv.indexOf("--outdir") + 1];',
+      'if (process.env.CLOUDFLARE_API_TOKEN) { console.error("deploy token visible"); process.exit(1); }',
       'if (process.env.STUB_EXIT) { console.error("stub failure"); process.exit(1); }',
       'const files = JSON.parse(process.env.STUB_BUNDLE || "{}");',
       'for (const [name, content] of Object.entries(files)) {',
@@ -577,16 +579,28 @@ async function withCloudflare(handlers, run) {
 }
 
 // The responses a deployed `sts` reads: the serving deployment, its tagged
-// version, the account's attached domains (which also names kiloapps.io), the
-// zone's routes and the script's schedules.
+// version, the script's schedules, the account's attached domains (which also
+// names kiloapps.io), the zone's routes, the script settings, the subdomain and
+// the queue consumers.
 function cloudflareLive({
   tag = TAG,
+  schedules = [{ cron: '*/5 * * * *' }],
   domains = [
     { service: 'sts', hostname: 'sts.kiloapps.io', zone_id: 'z1', zone_name: 'kiloapps.io' },
     { service: 'kilo-chat', hostname: 'chat.kiloapps.io', zone_id: 'z1', zone_name: 'kiloapps.io' },
   ],
   routes = [{ pattern: 'kiloapps.io/*', script: 'sts' }],
-  schedules = [{ cron: '*/5 * * * *' }],
+  settings = {
+    logpush: true,
+    observability: {
+      enabled: true,
+      logs: { enabled: true, invocation_logs: true },
+      traces: { enabled: false },
+    },
+  },
+  subdomain = { enabled: false, previews_enabled: false },
+  queues = [{ queue_id: 'q1', queue_name: 'sts-processing' }],
+  consumers = [],
   overrides = [],
 } = {}) {
   return [
@@ -604,22 +618,89 @@ function cloudflareLive({
       `/accounts/${ACCOUNT}/workers/scripts/sts/versions/v1`,
       { body: { success: true, result: { annotations: { 'workers/tag': tag } } } },
     ],
-    [`/accounts/${ACCOUNT}/workers/domains`, { body: { success: true, result: domains } }],
-    ['/zones/z1/workers/routes', { body: { success: true, result: routes } }],
     [
       `/accounts/${ACCOUNT}/workers/scripts/sts/schedules`,
       { body: { success: true, result: { schedules } } },
     ],
+    [`/accounts/${ACCOUNT}/workers/domains`, { body: { success: true, result: domains } }],
+    ['/zones/z1/workers/routes', { body: { success: true, result: routes } }],
+    [
+      `/accounts/${ACCOUNT}/workers/scripts/sts/script-settings`,
+      { body: { success: true, result: settings } },
+    ],
+    [
+      `/accounts/${ACCOUNT}/workers/scripts/sts/subdomain`,
+      { body: { success: true, result: subdomain } },
+    ],
+    // Before the queue list, which is a prefix of it.
+    [`/accounts/${ACCOUNT}/queues/q1/consumers`, { body: { success: true, result: consumers } }],
+    [`/accounts/${ACCOUNT}/queues`, { body: { success: true, result: queues } }],
   ];
 }
 
+// What `services/sts` declares: a custom domain, a zone route, one cron,
+// logpush on, the workers.dev subdomain and preview URLs off, and the four
+// observability leaves.
 const STS_SURFACE = {
-  domains: ['sts.kiloapps.io'],
   routes: [{ zone_id: '', zone_name: 'kiloapps.io', pattern: 'kiloapps.io/*' }],
+  domains: ['sts.kiloapps.io'],
   crons: ['*/5 * * * *'],
+  consumers: null,
+  settings: {
+    logpush: true,
+    workers_dev: false,
+    preview_urls: false,
+    observability: [
+      ['enabled', true],
+      ['logs.enabled', true],
+      ['logs.invocation_logs', true],
+      ['traces.enabled', false],
+    ],
+  },
 };
 
-test('a matching tag with the declared surface applied skips', async () => {
+// The surface of a Worker with nothing to check.
+const NO_SURFACE = {
+  routes: null,
+  domains: [],
+  crons: null,
+  consumers: null,
+  settings: { logpush: null, workers_dev: null, preview_urls: null, observability: [] },
+};
+
+const CONSUMER_SURFACE = {
+  ...STS_SURFACE,
+  consumers: [
+    {
+      queue: 'session-ingest-processing',
+      script: 'sts',
+      settings: {
+        batch_size: 10,
+        max_wait_time_ms: 5000,
+        max_retries: 3,
+        max_concurrency: 6,
+        retry_delay: 60,
+      },
+      dead_letter_queue: 'session-ingest-dlq',
+    },
+  ],
+};
+
+const SESSION_CONSUMER = {
+  consumer_id: 'c1',
+  queue_name: 'session-ingest-processing',
+  script_name: 'sts',
+  settings: {
+    batch_size: 10,
+    max_wait_time_ms: 5000,
+    max_retries: 3,
+    max_concurrency: 6,
+    retry_delay: 60,
+  },
+  dead_letter_queue: 'session-ingest-dlq',
+};
+
+test('a matching tag with every declared surface applied skips', async () => {
   await withCloudflare(cloudflareLive(), async calls => {
     const read = await readLive({
       script: 'sts',
@@ -632,9 +713,11 @@ test('a matching tag with the declared surface applied skips', async () => {
     assert.deepEqual(calls, [
       `/accounts/${ACCOUNT}/workers/scripts/sts/deployments`,
       `/accounts/${ACCOUNT}/workers/scripts/sts/versions/v1`,
+      `/accounts/${ACCOUNT}/workers/scripts/sts/schedules`,
       `/accounts/${ACCOUNT}/workers/domains?per_page=100`,
       '/zones/z1/workers/routes',
-      `/accounts/${ACCOUNT}/workers/scripts/sts/schedules`,
+      `/accounts/${ACCOUNT}/workers/scripts/sts/script-settings`,
+      `/accounts/${ACCOUNT}/workers/scripts/sts/subdomain`,
     ]);
   });
 });
@@ -659,6 +742,18 @@ test('a tag match with a different applied surface deploys and names the surface
     [{ routes: [{ pattern: 'kiloapps.io/*', script: 'kilo-chat' }] }, 'routes-mismatch'],
     [{ schedules: [] }, 'crons-mismatch'],
     [{ schedules: [{ cron: '*/10 * * * *' }] }, 'crons-mismatch'],
+    [{ settings: { logpush: false, observability: { enabled: true } } }, 'logpush-mismatch'],
+    [
+      {
+        settings: {
+          logpush: true,
+          observability: { enabled: false, logs: { enabled: true, invocation_logs: true } },
+        },
+      },
+      'observability-mismatch',
+    ],
+    [{ subdomain: { enabled: true, previews_enabled: false } }, 'subdomain-mismatch'],
+    [{ subdomain: { enabled: false, previews_enabled: true } }, 'subdomain-mismatch'],
   ];
   for (const [live, reason] of cases) {
     await withCloudflare(cloudflareLive(live), async () => {
@@ -675,11 +770,189 @@ test('a tag match with a different applied surface deploys and names the surface
   }
 });
 
+test('a declared consumer must exist with the settings the config states', async () => {
+  const read = (live = {}) =>
+    withCloudflare(cloudflareLive(live), async () =>
+      readLive({
+        script: 'sts',
+        account: ACCOUNT,
+        token: 'token',
+        expected: CONSUMER_SURFACE,
+        hash: TAG,
+      })
+    );
+  const withQueues = {
+    queues: [{ queue_id: 'q1', queue_name: 'session-ingest-processing' }],
+    consumers: [SESSION_CONSUMER],
+  };
+
+  const matched = await read(withQueues);
+  assert.equal(matched.reason, 'live-tag');
+
+  // Batch size, retries and the dead-letter queue are compared as configured.
+  const cases = [
+    [
+      {
+        ...withQueues,
+        consumers: [
+          { ...SESSION_CONSUMER, settings: { ...SESSION_CONSUMER.settings, batch_size: 5 } },
+        ],
+      },
+      'consumers-mismatch',
+    ],
+    [
+      {
+        ...withQueues,
+        consumers: [
+          { ...SESSION_CONSUMER, settings: { ...SESSION_CONSUMER.settings, max_retries: 4 } },
+        ],
+      },
+      'consumers-mismatch',
+    ],
+    [
+      {
+        ...withQueues,
+        consumers: [
+          {
+            ...SESSION_CONSUMER,
+            settings: { ...SESSION_CONSUMER.settings, max_wait_time_ms: 10000 },
+          },
+        ],
+      },
+      'consumers-mismatch',
+    ],
+    [
+      {
+        ...withQueues,
+        consumers: [
+          { ...SESSION_CONSUMER, settings: { ...SESSION_CONSUMER.settings, max_concurrency: 1 } },
+        ],
+      },
+      'consumers-mismatch',
+    ],
+    [
+      {
+        ...withQueues,
+        consumers: [
+          { ...SESSION_CONSUMER, settings: { ...SESSION_CONSUMER.settings, retry_delay: 30 } },
+        ],
+      },
+      'consumers-mismatch',
+    ],
+    [
+      { ...withQueues, consumers: [{ ...SESSION_CONSUMER, dead_letter_queue: 'other-dlq' }] },
+      'consumers-mismatch',
+    ],
+    // The consumer belongs to another script: this Worker's consumer is missing.
+    [
+      { ...withQueues, consumers: [{ ...SESSION_CONSUMER, script_name: 'kilo-chat' }] },
+      'consumers-mismatch',
+    ],
+    // A second consumer of the same script on the same queue is not the config.
+    [
+      { ...withQueues, consumers: [SESSION_CONSUMER, { ...SESSION_CONSUMER, consumer_id: 'c2' }] },
+      'consumers-mismatch',
+    ],
+    // No consumers at all: the config's consumer was never applied.
+    [{ ...withQueues, consumers: [] }, 'consumers-mismatch'],
+  ];
+  for (const [live, reason] of cases) {
+    const result = await read(live);
+    assert.equal(result.reason, reason, JSON.stringify(live));
+  }
+});
+
+test('a consumer read that fails names the read and deploys', async () => {
+  const queue = { queue_id: 'q1', queue_name: 'session-ingest-processing' };
+  const forbidden = { status: 403, body: { success: false, errors: [{ message: 'forbidden' }] } };
+  for (const [live, reason] of [
+    [
+      { queues: [queue], overrides: [[`/accounts/${ACCOUNT}/queues/q1/consumers`, forbidden]] },
+      'consumers-unreadable',
+    ],
+    [
+      { queues: [queue], overrides: [[`/accounts/${ACCOUNT}/queues?`, forbidden]] },
+      'queues-unreadable',
+    ],
+    // The queue the config names does not exist in the account.
+    [{ queues: [] }, 'queue-missing'],
+  ]) {
+    await withCloudflare(cloudflareLive(live), async () => {
+      const error = await readLive({
+        script: 'sts',
+        account: ACCOUNT,
+        token: 'token',
+        expected: CONSUMER_SURFACE,
+        hash: TAG,
+      }).catch(caught => caught);
+      assert.equal(liveReason(error), reason);
+    });
+  }
+});
+
+test('an explicitly empty surface is desired state and is read', async () => {
+  // `triggers.crons: []` and `routes: []`: the deploy clears them, so a live
+  // cron or custom domain is a mismatch.
+  const empty = { ...NO_SURFACE, routes: [], crons: [] };
+  await withCloudflare(cloudflareLive(), async calls => {
+    const read = await readLive({
+      script: 'sts',
+      account: ACCOUNT,
+      token: 'token',
+      expected: empty,
+      hash: TAG,
+    });
+    // The cron is compared first and is live while the config says none.
+    assert.equal(read.reason, 'crons-mismatch');
+    assert.ok(calls.includes(`/accounts/${ACCOUNT}/workers/scripts/sts/schedules`));
+    assert.ok(calls.includes(`/accounts/${ACCOUNT}/workers/domains?per_page=100`));
+    // No zone route is declared, so no zone is read.
+    assert.equal(
+      calls.some(call => call.startsWith('/zones/')),
+      false
+    );
+  });
+  await withCloudflare(cloudflareLive({ schedules: [] }), async () => {
+    const read = await readLive({
+      script: 'sts',
+      account: ACCOUNT,
+      token: 'token',
+      expected: empty,
+      hash: TAG,
+    });
+    assert.equal(read.reason, 'domains-mismatch');
+  });
+  // The same surface with nothing live: a skip.
+  await withCloudflare(cloudflareLive({ schedules: [], domains: [] }), async () => {
+    const read = await readLive({
+      script: 'sts',
+      account: ACCOUNT,
+      token: 'token',
+      expected: empty,
+      hash: TAG,
+    });
+    assert.equal(read.reason, 'live-tag');
+  });
+  // A non-empty cron list with an empty live one deploys.
+  await withCloudflare(cloudflareLive({ schedules: [], domains: [] }), async () => {
+    const read = await readLive({
+      script: 'sts',
+      account: ACCOUNT,
+      token: 'token',
+      expected: { ...empty, crons: ['*/5 * * * *'] },
+      hash: TAG,
+    });
+    assert.equal(read.reason, 'crons-mismatch');
+  });
+});
+
 test('a surface the token cannot read deploys with the surface named', async () => {
   for (const [prefix, reason] of [
     ['/zones/', 'routes-unreadable'],
     [`/accounts/${ACCOUNT}/workers/domains`, 'domains-unreadable'],
     [`/accounts/${ACCOUNT}/workers/scripts/sts/schedules`, 'crons-unreadable'],
+    [`/accounts/${ACCOUNT}/workers/scripts/sts/script-settings`, 'settings-unreadable'],
+    [`/accounts/${ACCOUNT}/workers/scripts/sts/subdomain`, 'subdomain-unreadable'],
   ]) {
     await withCloudflare(
       cloudflareLive({
@@ -725,7 +998,7 @@ test('a Worker that declares no surface reads no surface', async () => {
       script: 'sts',
       account: ACCOUNT,
       token: 'token',
-      expected: { domains: [], routes: [], crons: [] },
+      expected: NO_SURFACE,
       hash: TAG,
     });
     assert.equal(read.reason, 'live-tag');
@@ -747,6 +1020,7 @@ test('the account is the config account, then CLOUDFLARE_ACCOUNT_ID, then the on
     `${prefix}/workers/scripts/sts/versions/v1`,
     { body: { success: true, result: { annotations: { 'workers/tag': TAG } } } },
   ];
+  const encode = value => encodeURIComponent(value);
 
   // The config names it: no account list, no guess.
   await withCloudflare([deployments('/accounts/a1'), version('/accounts/a1')], async calls => {
@@ -755,7 +1029,7 @@ test('the account is the config account, then CLOUDFLARE_ACCOUNT_ID, then the on
       calls.some(path => path.startsWith('/accounts?')),
       false
     );
-    assert.ok(calls[0].startsWith('/accounts/a1/'));
+    assert.ok(calls[0].startsWith(`/accounts/${encode('a1')}/`));
   });
   // No config, but the environment names it.
   delete process.env.CLOUDFLARE_ACCOUNT_ID;
@@ -767,7 +1041,7 @@ test('the account is the config account, then CLOUDFLARE_ACCOUNT_ID, then the on
         calls.some(path => path.startsWith('/accounts?')),
         false
       );
-      assert.ok(calls[0].startsWith('/accounts/a2/'));
+      assert.ok(calls[0].startsWith(`/accounts/${encode('a2')}/`));
     });
   } finally {
     delete process.env.CLOUDFLARE_ACCOUNT_ID;
@@ -801,27 +1075,76 @@ test('the account is the config account, then CLOUDFLARE_ACCOUNT_ID, then the on
   );
 });
 
-test('the surface is what the config declares', () => {
-  assert.deepEqual(expectedSurface({}), { domains: [], routes: [], crons: [] });
-  const config = {
-    routes: [
-      { pattern: 'sts.kiloapps.io', zone_name: 'kiloapps.io', custom_domain: true },
-      { pattern: 'kiloapps.io/*', zone_name: 'kiloapps.io' },
-      'zeta.kiloapps.io/*',
-      { pattern: 'kiloapps.io/*', zone_name: 'kiloapps.io' },
-    ],
-    route: 'legacy.kiloapps.io/*',
-    triggers: { crons: ['*/5 * * * *', '*/5 * * * *', ''] },
-  };
-  assert.deepEqual(expectedSurface(config), {
-    domains: ['sts.kiloapps.io'],
-    routes: [
-      { zone_id: '', zone_name: 'kiloapps.io', pattern: 'kiloapps.io/*' },
-      { zone_id: '', zone_name: '', pattern: 'legacy.kiloapps.io/*' },
-      { zone_id: '', zone_name: '', pattern: 'zeta.kiloapps.io/*' },
-    ],
-    crons: ['*/5 * * * *'],
-  });
+test('the surface is what the config declares, and an omitted item is not compared', () => {
+  assert.deepEqual(expectedSurface({}), NO_SURFACE);
+  assert.deepEqual(
+    expectedSurface({
+      name: 'sts',
+      routes: [
+        { pattern: 'sts.kiloapps.io', zone_name: 'kiloapps.io', custom_domain: true },
+        { pattern: 'kiloapps.io/*', zone_name: 'kiloapps.io' },
+        'zeta.kiloapps.io/*',
+        { pattern: 'kiloapps.io/*', zone_name: 'kiloapps.io' },
+      ],
+      route: 'legacy.kiloapps.io/*',
+      triggers: { crons: ['*/5 * * * *', '*/5 * * * *', ''] },
+      queues: {
+        consumers: [
+          {
+            queue: 'session-ingest-processing',
+            max_batch_size: 10,
+            max_batch_timeout: 5,
+            max_retries: 3,
+            max_concurrency: 6,
+            retry_delay: 60,
+            dead_letter_queue: 'session-ingest-dlq',
+          },
+          { queue: '' },
+        ],
+      },
+      logpush: true,
+      workers_dev: false,
+      preview_urls: true,
+      observability: { enabled: false, traces: { enabled: false } },
+    }),
+    {
+      domains: ['sts.kiloapps.io'],
+      routes: [
+        { zone_id: '', zone_name: 'kiloapps.io', pattern: 'kiloapps.io/*' },
+        { zone_id: '', zone_name: '', pattern: 'legacy.kiloapps.io/*' },
+        { zone_id: '', zone_name: '', pattern: 'zeta.kiloapps.io/*' },
+      ],
+      crons: ['*/5 * * * *'],
+      consumers: [
+        {
+          queue: 'session-ingest-processing',
+          script: 'sts',
+          settings: {
+            batch_size: 10,
+            max_wait_time_ms: 5000,
+            max_retries: 3,
+            max_concurrency: 6,
+            retry_delay: 60,
+          },
+          dead_letter_queue: 'session-ingest-dlq',
+        },
+      ],
+      settings: {
+        logpush: true,
+        workers_dev: false,
+        preview_urls: true,
+        observability: [
+          ['enabled', false],
+          ['traces.enabled', false],
+        ],
+      },
+    }
+  );
+  // An explicit empty list is declared; an omitted one is not.
+  assert.deepEqual(expectedSurface({ routes: [], triggers: { crons: [] } }).crons, []);
+  assert.equal(expectedSurface({}).crons, null);
+  assert.deepEqual(expectedSurface({ routes: [] }).routes, []);
+  assert.equal(expectedSurface({}).routes, null);
   // A declared zone id needs no lookup.
   assert.deepEqual(
     expectedSurface({ routes: [{ pattern: 'x.kiloapps.io/*', zone_id: 'z1' }] }).routes,
@@ -829,25 +1152,105 @@ test('the surface is what the config declares', () => {
   );
 });
 
+test('a consumer plan maps wrangler settings onto the Queues API shape', () => {
+  assert.deepEqual(consumerPlan([{ queue: 'q', max_batch_timeout: 0.5 }], 'sts'), [
+    { queue: 'q', script: 'sts', settings: { max_wait_time_ms: 500 }, dead_letter_queue: null },
+  ]);
+  // Only numeric settings are declared, and only with a queue.
+  assert.deepEqual(consumerPlan([{ queue: '' }, {}, { queue: 'q', max_retries: '3' }], 'sts'), [
+    { queue: 'q', script: 'sts', settings: {}, dead_letter_queue: null },
+  ]);
+});
+
 test('only a declared surface is compared', () => {
   const expected = {
+    routes: [{ zone_id: 'z1', pattern: 'kiloapps.io/*' }],
+    domains: ['sts.kiloapps.io'],
+    crons: ['*/5 * * * *'],
+    consumers: null,
+    settings: {
+      logpush: true,
+      workers_dev: false,
+      preview_urls: false,
+      observability: [['enabled', true]],
+    },
+  };
+  const live = {
     domains: ['sts.kiloapps.io'],
     routes: [{ zone_id: 'z1', pattern: 'kiloapps.io/*' }],
     crons: ['*/5 * * * *'],
+    consumers: [],
+    settings: { logpush: true, observability: { enabled: true } },
+    subdomain: { enabled: false, previews_enabled: false },
   };
-  const live = structuredClone(expected);
   assert.equal(surfaceMismatch(expected, live), '');
   assert.equal(surfaceMismatch(expected, { ...live, crons: [] }), 'crons-mismatch');
   assert.equal(surfaceMismatch(expected, { ...live, domains: [] }), 'domains-mismatch');
   assert.equal(surfaceMismatch(expected, { ...live, routes: [] }), 'routes-mismatch');
-  // A route in another zone is not this Worker's route.
+  assert.equal(
+    surfaceMismatch(expected, { ...live, settings: { ...live.settings, logpush: false } }),
+    'logpush-mismatch'
+  );
   assert.equal(
     surfaceMismatch(expected, {
       ...live,
-      routes: [{ zone_id: 'z2', pattern: 'kiloapps.io/*' }],
+      settings: { ...live.settings, observability: { enabled: false } },
     }),
+    'observability-mismatch'
+  );
+  assert.equal(
+    surfaceMismatch(expected, { ...live, subdomain: { enabled: true, previews_enabled: false } }),
+    'subdomain-mismatch'
+  );
+  // A declared setting with no read state fails closed.
+  assert.equal(surfaceMismatch(expected, { ...live, settings: null }), 'logpush-mismatch');
+  // A route in another zone is not this Worker's route.
+  assert.equal(
+    surfaceMismatch(expected, { ...live, routes: [{ zone_id: 'z2', pattern: 'kiloapps.io/*' }] }),
     'routes-mismatch'
   );
-  // State for a surface the config does not declare is not the deploy's to own.
-  assert.equal(surfaceMismatch({ domains: [], routes: [], crons: [] }, live), '');
+  // An undeclared surface is not compared, even when live state exists.
+  assert.equal(surfaceMismatch(NO_SURFACE, live), '');
+});
+
+test('the dry-run child does not see the deploy token', () => {
+  const dir = stubWorker({ config: { name: 'stub', main: 'src/index.ts' } });
+  process.env.CLOUDFLARE_API_TOKEN = 'deploy-token';
+  try {
+    const result = computeBundleHash({ workerDir: dir, args: 'deploy', root: dir });
+    assert.match(result.hash, /^sha256:[0-9a-f]{64}$/);
+  } finally {
+    delete process.env.CLOUDFLARE_API_TOKEN;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a build-only predeploy does not see the deploy token', () => {
+  const dir = stubWorker({ config: { name: 'pages', main: 'dist/worker.js' } });
+  write(
+    join(dir, 'package.json'),
+    JSON.stringify({
+      name: 'pages',
+      main: 'dist/worker.js',
+      scripts: { predeploy: 'node build.js' },
+    })
+  );
+  write(
+    join(dir, 'build.js'),
+    [
+      "if (process.env.CLOUDFLARE_API_TOKEN) throw new Error('token visible');",
+      "require('node:fs').mkdirSync('dist', { recursive: true });",
+      "require('node:fs').writeFileSync('dist/worker.js', 'built');",
+      '',
+    ].join('\n')
+  );
+  process.env.CLOUDFLARE_API_TOKEN = 'deploy-token';
+  try {
+    const result = computeBundleHash({ workerDir: dir, args: 'deploy --no-bundle', root: dir });
+    assert.equal(result.prebuilt, true);
+    assert.equal(readFileSync(join(dir, 'dist/worker.js'), 'utf8'), 'built');
+  } finally {
+    delete process.env.CLOUDFLARE_API_TOKEN;
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

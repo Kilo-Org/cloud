@@ -1231,6 +1231,7 @@ jobs:
       # The deploy token holds no Secrets Store permission: each Secrets Store binding deploys as
       # an inherited binding, after a check that the Worker's latest version carries it unchanged.
       - name: Inherit Secrets Store bindings
+        if: steps.bundle.outputs.deploy != 'false'
         working-directory: ${{ inputs.worker }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
@@ -1475,6 +1476,7 @@ jobs:
       # The deploy token holds no Secrets Store permission: each Secrets Store binding deploys as
       # an inherited binding, after a check that the Worker's latest version carries it unchanged.
       - name: Inherit Secrets Store bindings
+        if: steps.bundle.outputs.deploy != 'false'
         working-directory: ${{ matrix.worker }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
@@ -1664,6 +1666,7 @@ jobs:
       # The deploy token holds no Secrets Store permission: each Secrets Store binding deploys as
       # an inherited binding, after a check that the Worker's latest version carries it unchanged.
       - name: Inherit Secrets Store bindings
+        if: steps.bundle.outputs.deploy != 'false'
         working-directory: services/session-ingest
         env:
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
@@ -1851,6 +1854,7 @@ jobs:
       # The deploy token holds no Secrets Store permission: each Secrets Store binding deploys as
       # an inherited binding, after a check that the Worker's latest version carries it unchanged.
       - name: Inherit Secrets Store bindings
+        if: steps.bundle.outputs.deploy != 'false'
         working-directory: services/cloud-agent-next
         env:
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
@@ -1994,6 +1998,7 @@ jobs:
       # The deploy token holds no Secrets Store permission: each Secrets Store binding deploys as
       # an inherited binding, after a check that the Worker's latest version carries it unchanged.
       - name: Inherit Secrets Store bindings
+        if: steps.bundle.outputs.deploy != 'false'
         working-directory: services/uts
         env:
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
@@ -2128,6 +2133,7 @@ jobs:
       # The deploy token holds no Secrets Store permission: each Secrets Store binding deploys as
       # an inherited binding, after a check that the Worker's latest version carries it unchanged.
       - name: Inherit Secrets Store bindings
+        if: steps.bundle.outputs.deploy != 'false'
         working-directory: services/uts-feed
         env:
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}

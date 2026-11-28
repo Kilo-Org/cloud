@@ -2315,6 +2315,24 @@ test('every Worker deploy path gates its upload on the built bundle hash', () =>
       );
     }
 
+    // Everything that writes the live script sits behind the same gate: a skip
+    // must not run the Secrets Store inheritance either.
+    for (const step of steps) {
+      if (step.name !== 'Inherit Secrets Store bindings') continue;
+      assert.equal(
+        step.if,
+        "steps.bundle.outputs.deploy != 'false'",
+        `${id}: ${step.name} runs only when the Worker deploys`
+      );
+      assert.ok(steps.indexOf(step) > gateIndex, `${id}: ${step.name} runs after the gate`);
+    }
+    if (id.endsWith('-sts')) {
+      assert.ok(
+        steps.some(step => step.name === 'Inherit Secrets Store bindings'),
+        `${id} has the inheritance step it gates`
+      );
+    }
+
     // The live tag is the only previous state: no step writes one.
     assert.equal(
       steps.some(step => String(step.run ?? '').includes('deploy-bundle.mjs record')),

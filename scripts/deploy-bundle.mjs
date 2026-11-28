@@ -34,16 +34,23 @@
 // deployer changes that state: it is the version Cloudflare actually serves,
 // not a side record of what a pipeline meant to do.
 //
-// A matching tag proves the upload, not the connections a deploy applies beside
-// it. When the config declares routes, custom domains or cron triggers, the gate
-// reads what Cloudflare has applied — the account's attached domains (which also
-// names the zone of a `zone_name` route, because the deploy token has no
-// account-wide zone read), each such zone's routes for this script, and the
-// script's schedules — with the same token, and deploys on a difference or a
-// failed read. A Worker that declares none needs no extra read. The account is
-// the config's `account_id`, else `CLOUDFLARE_ACCOUNT_ID`, else the one account
-// the token sees: a token that sees several and a config that names none
-// deploys rather than reading another account's Worker.
+// A matching tag proves the upload, not the state a deploy applies beside it. A
+// skip therefore requires every surface the config declares to be verified live,
+// read with the same token, and any difference or failed read deploys:
+//
+// * routes and custom domains: the account's attached domains (which also names
+//   the zone of a `zone_name` route, because the deploy token has no
+//   account-wide zone read) and each such zone's routes for this script;
+// * cron triggers: the script's schedules, including an explicitly empty list;
+// * queue consumers: each declared queue's consumers for this script, with the
+//   batch size, timeout, retries, concurrency, retry delay and dead-letter queue
+//   the config states;
+// * script settings: logpush, the observability fields the config states, and
+//   the workers.dev subdomain and preview URLs.
+//
+// The account is the config's `account_id`, else `CLOUDFLARE_ACCOUNT_ID`, else
+// the one account the token sees: a token that sees several and a config that
+// names none deploys rather than reading another account's Worker.
 //
 // A dashboard rollback moves the live deployment to an older version, whose tag
 // differs from the bundle of the next merge that changes anything, so that
@@ -275,6 +282,15 @@ const VALUE_LESS = new Set([
   '--old-var-name',
 ]);
 
+// A child process never needs the deploy token: the dry-run bundles locally and
+// a build-only predeploy only builds. Removing it keeps an installed package's
+// lifecycle script from reading the credential out of the environment.
+function childEnv() {
+  const env = { ...process.env };
+  delete env.CLOUDFLARE_API_TOKEN;
+  return env;
+}
+
 /** Every file under `dir`, as {path, bytes}, relative to `dir`. */
 function filesUnder(dir) {
   const files = [];
@@ -309,10 +325,16 @@ export function assetFiles(workerDir, config) {
 }
 
 /**
- * The routes, custom domains and cron triggers the config declares. A deploy
- * applies all three beside the script, so a version that carries this bundle
- * but not this surface is not the desired state: a matching tag alone would
- * skip it. Workers that declare none need no extra read.
+ * The state a deploy applies beside the version: the routes and custom domains,
+ * the cron triggers, the queue consumers, and the script settings (logpush,
+ * observability, the workers.dev subdomain and preview URLs). A skip needs all
+ * of it verified live, so the gate compares every item the config declares,
+ * including one it declares empty (`crons: []`, `routes: []`).
+ *
+ * `null` means the config does not declare the surface, and nothing is
+ * compared: `unstable_readConfig` leaves `routes`, `triggers`, `logpush`,
+ * `workers_dev` and `preview_urls` undefined when they are absent, so omitted
+ * and empty stay distinct.
  */
 export function expectedSurface(config) {
   const domains = [];
@@ -328,13 +350,31 @@ export function expectedSurface(config) {
     const zone_name = typeof entry.zone_name === 'string' ? entry.zone_name : '';
     routes.set(`${zone_id}|${zone_name}|${pattern}`, { zone_id, zone_name, pattern });
   }
-  const crons = Array.isArray(config?.triggers?.crons) ? config.triggers.crons : [];
+  const declaredRoutes = Array.isArray(config?.routes) || config?.route !== undefined;
+  const crons = Array.isArray(config?.triggers?.crons)
+    ? uniqueSorted(config.triggers.crons.map(cron => String(cron).trim()).filter(Boolean))
+    : null;
+  const consumers = Array.isArray(config?.queues?.consumers)
+    ? consumerPlan(config.queues.consumers, scriptName(config))
+    : null;
   return {
-    domains: uniqueSorted(domains),
     // `zone_id` is resolved from the route's own `zone_id` or, for a
     // `zone_name`, from the zones Cloudflare lists custom domains on.
-    routes: [...routes.keys()].sort().map(key => routes.get(key)),
-    crons: uniqueSorted(crons.map(cron => String(cron).trim()).filter(Boolean)),
+    routes: declaredRoutes ? [...routes.keys()].sort().map(key => routes.get(key)) : null,
+    domains: uniqueSorted(domains),
+    crons,
+    consumers,
+    settings: {
+      logpush: typeof config?.logpush === 'boolean' ? config.logpush : null,
+      workers_dev: typeof config?.workers_dev === 'boolean' ? config.workers_dev : null,
+      preview_urls: typeof config?.preview_urls === 'boolean' ? config.preview_urls : null,
+      // Only the leaves the config states: wrangler fills the rest with
+      // defaults the config does not name, so those cannot be compared.
+      observability:
+        config?.observability && typeof config.observability === 'object'
+          ? leaves(config.observability)
+          : [],
+    },
   };
 }
 
@@ -351,6 +391,61 @@ function routeEntries(config) {
   return entries;
 }
 
+/**
+ * The queue consumers the config declares, in the shape the Queues API returns:
+ * wrangler's `max_batch_timeout` is seconds and the API's `max_wait_time_ms`
+ * milliseconds, and only the settings the config states are compared.
+ */
+export function consumerPlan(consumers, script) {
+  const plan = [];
+  for (const consumer of Array.isArray(consumers) ? consumers : []) {
+    const queue = typeof consumer?.queue === 'string' ? consumer.queue.trim() : '';
+    if (!queue) continue;
+    const settings = {};
+    for (const [key, value] of [
+      ['batch_size', consumer.max_batch_size],
+      ['max_retries', consumer.max_retries],
+      ['max_concurrency', consumer.max_concurrency],
+      ['retry_delay', consumer.retry_delay],
+    ]) {
+      if (typeof value === 'number') settings[key] = value;
+    }
+    if (typeof consumer.max_batch_timeout === 'number') {
+      settings.max_wait_time_ms = Math.round(consumer.max_batch_timeout * 1000);
+    }
+    plan.push({
+      queue,
+      script,
+      settings,
+      dead_letter_queue:
+        typeof consumer.dead_letter_queue === 'string' ? consumer.dead_letter_queue : null,
+    });
+  }
+  return plan;
+}
+
+// `[path, value]` for every leaf (arrays compared as sorted JSON), so the
+// comparison follows the config's own shape.
+function leaves(value, prefix = '', out = []) {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    out.push([prefix, Array.isArray(value) ? JSON.stringify([...value].sort()) : value]);
+    return out;
+  }
+  for (const key of Object.keys(value).sort()) {
+    leaves(value[key], prefix ? `${prefix}.${key}` : key, out);
+  }
+  return out;
+}
+
+function readPath(value, path) {
+  let current = value;
+  for (const key of path.split('.')) {
+    if (!current || typeof current !== 'object') return undefined;
+    current = current[key];
+  }
+  return current;
+}
+
 function uniqueSorted(values) {
   return [...new Set(values)].sort();
 }
@@ -361,25 +456,68 @@ function sameSet(left, right) {
   return one.length === two.length && one.every((value, index) => value === two[index]);
 }
 
+/** Whether a declared consumer plan matches what Cloudflare has configured. */
+function sameConsumers(plan, live) {
+  return plan.every(wanted => {
+    const matches = live.filter(
+      entry => entry.script === wanted.script && entry.queue === wanted.queue
+    );
+    if (matches.length !== 1) return false;
+    const actual = matches[0];
+    for (const [key, value] of Object.entries(wanted.settings)) {
+      if (Number(actual.settings?.[key]) !== Number(value)) return false;
+    }
+    return (
+      wanted.dead_letter_queue === null || actual.dead_letter_queue === wanted.dead_letter_queue
+    );
+  });
+}
+
 /**
  * The difference between the surface the config declares and the surface
- * Cloudflare has applied, or '' when they match. `expected.routes` must already
- * name the zone each route belongs to. Only a surface the config declares is
- * compared: a Worker with no custom domain has no domain to read.
+ * Cloudflare has applied, or '' when every declared item matches.
+ * `expected.routes` must already name the zone each route belongs to. A
+ * declared setting with no live value is a mismatch: the comparison fails
+ * closed.
  */
 export function surfaceMismatch(expected, live) {
-  if (expected.crons.length > 0 && !sameSet(expected.crons, live.crons)) return 'crons-mismatch';
-  if (expected.domains.length > 0 && !sameSet(expected.domains, live.domains)) {
-    return 'domains-mismatch';
+  if (expected.crons !== null && !sameSet(expected.crons, live.crons ?? []))
+    return 'crons-mismatch';
+  if (expected.routes !== null) {
+    if (!sameSet(expected.domains, live.domains ?? [])) return 'domains-mismatch';
+    if (
+      !sameSet(
+        expected.routes.map(route => `${route.zone_id}|${route.pattern}`),
+        (live.routes ?? []).map(route => `${route.zone_id}|${route.pattern}`)
+      )
+    ) {
+      return 'routes-mismatch';
+    }
   }
   if (
-    expected.routes.length > 0 &&
-    !sameSet(
-      expected.routes.map(route => `${route.zone_id}|${route.pattern}`),
-      live.routes.map(route => `${route.zone_id}|${route.pattern}`)
-    )
+    expected.consumers !== null &&
+    expected.consumers.length > 0 &&
+    !sameConsumers(expected.consumers, live.consumers ?? [])
   ) {
-    return 'routes-mismatch';
+    return 'consumers-mismatch';
+  }
+  const settings = expected.settings ?? {};
+  if (settings.logpush !== null && settings.logpush !== live.settings?.logpush) {
+    return 'logpush-mismatch';
+  }
+  for (const [path, value] of settings.observability ?? []) {
+    if (JSON.stringify(readPath(live.settings?.observability, path)) !== JSON.stringify(value)) {
+      return 'observability-mismatch';
+    }
+  }
+  if (settings.workers_dev !== null && settings.workers_dev !== live.subdomain?.enabled) {
+    return 'subdomain-mismatch';
+  }
+  if (
+    settings.preview_urls !== null &&
+    settings.preview_urls !== live.subdomain?.previews_enabled
+  ) {
+    return 'subdomain-mismatch';
   }
   return '';
 }
@@ -442,7 +580,11 @@ function runPredeploy(workerDir) {
     return false;
   }
   if (!isBuildOnlyPredeploy(script)) return false;
-  execFileSync('pnpm', ['run', 'predeploy'], { cwd: workerDir, stdio: 'inherit' });
+  execFileSync('pnpm', ['run', 'predeploy'], {
+    cwd: workerDir,
+    stdio: 'inherit',
+    env: childEnv(),
+  });
   return true;
 }
 
@@ -514,7 +656,7 @@ export function computeBundleHash({ workerDir, args, root }) {
         outdir,
         ...parsed.flags.filter(flag => flag !== '--outdir'),
       ],
-      { cwd: workerDir, encoding: 'utf8' }
+      { cwd: workerDir, encoding: 'utf8', env: childEnv() }
     );
     if (run.status !== 0) {
       throw new Error(
@@ -640,22 +782,104 @@ async function surfaceRead(surface, run) {
   }
 }
 
+// A declared setting or subdomain has something to read.
+function declaredSettings(settings) {
+  return Boolean(
+    settings &&
+    (settings.logpush !== null ||
+      settings.workers_dev !== null ||
+      settings.preview_urls !== null ||
+      (settings.observability ?? []).length > 0)
+  );
+}
+
+function declaredSubdomain(settings) {
+  return Boolean(settings && (settings.workers_dev !== null || settings.preview_urls !== null));
+}
+
+/** One worker consumer of a queue, in the shape `consumerPlan` compares. */
+function liveConsumer(consumer, queue) {
+  const settings = consumer?.settings ?? {};
+  return {
+    queue:
+      typeof consumer?.queue_name === 'string' && consumer.queue_name ? consumer.queue_name : queue,
+    script: String(consumer?.script_name ?? ''),
+    settings,
+    dead_letter_queue:
+      typeof consumer?.dead_letter_queue === 'string' ? consumer.dead_letter_queue : null,
+  };
+}
+
+// Every consumer of the declared queues that belongs to this script. A queue
+// the account does not have is a state the deploy would have to create, so it
+// deploys (`queue-missing`) instead of reading nothing.
+async function readConsumers({ script, account, token, expected }) {
+  const listed = await surfaceRead('queues', () =>
+    api(token, `/accounts/${encodeURIComponent(account)}/queues?per_page=100`)
+  );
+  const ids = new Map();
+  for (const queue of Array.isArray(listed) ? listed : []) {
+    if (queue?.queue_name && queue?.queue_id) {
+      ids.set(String(queue.queue_name), String(queue.queue_id));
+    }
+  }
+  const consumers = [];
+  for (const queue of new Set(expected.consumers.map(entry => entry.queue))) {
+    const id = ids.get(queue);
+    if (!id) throw new LiveReadError(`no queue ${queue}`, 0, 'queue-missing');
+    const entries = await surfaceRead('consumers', () =>
+      api(
+        token,
+        `/accounts/${encodeURIComponent(account)}/queues/${encodeURIComponent(id)}/consumers`
+      )
+    );
+    for (const consumer of Array.isArray(entries) ? entries : []) {
+      if (String(consumer?.script_name ?? '') !== script) continue;
+      consumers.push(liveConsumer(consumer, queue));
+    }
+  }
+  return consumers;
+}
+
 /**
  * Compare the surface the config declares with the one Cloudflare has applied,
- * read with the deploy token. Custom domains need `Workers Scripts Write`;
- * routes need the zone's `Workers Routes Write` (the deploy token holds it on
- * the zones it deploys routes to); schedules need `Workers Scripts Write`.
- * Returns '' when every declared surface matches, else the mismatched one.
+ * read with the deploy token. All of it is inside `Workers Scripts Write`
+ * (deployments, versions, custom domains, schedules, script settings,
+ * subdomain) except zone routes, which need the zone's `Workers Routes Write`
+ * — the deploy token holds it on the zones it deploys routes to — and queue
+ * consumers, which need `Queues Write`. Returns '' when every declared item
+ * matches, else the mismatched or unreadable item.
  */
 async function readSurface({ script, account, token, expected }) {
-  const live = { domains: [], routes: [], crons: [] };
+  const live = {
+    domains: [],
+    routes: [],
+    crons: [],
+    consumers: [],
+    settings: null,
+    subdomain: null,
+  };
   let planned = expected;
-  if (expected.domains.length > 0 || expected.routes.length > 0) {
+  if (expected.crons !== null) {
+    // Also an explicitly empty list: `triggers.crons: []` is desired state.
+    const result = await surfaceRead('crons', () =>
+      api(
+        token,
+        `/accounts/${encodeURIComponent(account)}/workers/scripts/${encodeURIComponent(script)}/schedules`
+      )
+    );
+    live.crons = uniqueSorted(
+      (Array.isArray(result?.schedules) ? result.schedules : [])
+        .map(schedule => String(schedule?.cron ?? '').trim())
+        .filter(Boolean)
+    );
+  }
+  if (expected.routes !== null) {
     // One read serves both: the account's attached domains, and the zone ids
     // of the `zone_name` routes beside them (the deploy token has no
     // account-wide zone read).
     const domains = await surfaceRead('domains', () =>
-      api(token, `/accounts/${account}/workers/domains?per_page=100`)
+      api(token, `/accounts/${encodeURIComponent(account)}/workers/domains?per_page=100`)
     );
     const attached = Array.isArray(domains) ? domains : [];
     live.domains = uniqueSorted(
@@ -687,7 +911,9 @@ async function readSurface({ script, account, token, expected }) {
     for (const zone of new Set(routes.map(route => route.zone_id))) {
       listed.set(
         zone,
-        await surfaceRead('routes', () => api(token, `/zones/${zone}/workers/routes`))
+        await surfaceRead('routes', () =>
+          api(token, `/zones/${encodeURIComponent(zone)}/workers/routes`)
+        )
       );
     }
     for (const [zone, entries] of listed) {
@@ -697,14 +923,23 @@ async function readSurface({ script, account, token, expected }) {
       }
     }
   }
-  if (expected.crons.length > 0) {
-    const result = await surfaceRead('crons', () =>
-      api(token, `/accounts/${account}/workers/scripts/${encodeURIComponent(script)}/schedules`)
+  if (expected.consumers !== null && expected.consumers.length > 0) {
+    live.consumers = await readConsumers({ script, account, token, expected });
+  }
+  if (declaredSettings(expected.settings)) {
+    live.settings = await surfaceRead('settings', () =>
+      api(
+        token,
+        `/accounts/${encodeURIComponent(account)}/workers/scripts/${encodeURIComponent(script)}/script-settings`
+      )
     );
-    live.crons = uniqueSorted(
-      (Array.isArray(result?.schedules) ? result.schedules : [])
-        .map(schedule => String(schedule?.cron ?? '').trim())
-        .filter(Boolean)
+  }
+  if (declaredSubdomain(expected.settings)) {
+    live.subdomain = await surfaceRead('subdomain', () =>
+      api(
+        token,
+        `/accounts/${encodeURIComponent(account)}/workers/scripts/${encodeURIComponent(script)}/subdomain`
+      )
     );
   }
   return surfaceMismatch(planned, live);
@@ -712,12 +947,11 @@ async function readSurface({ script, account, token, expected }) {
 
 /**
  * The live state the decision compares: the tag of the version that serves
- * traffic, and — when the tag matches the computed hash — the routes, custom
- * domains and cron triggers the deploy applied beside it. A matching tag alone
- * proves the upload, not that the config's connections were applied, so a
- * declared surface that differs, or cannot be read, deploys. A transport or
- * HTTP failure throws; a readable state that is not comparable returns its
- * reason instead, and both deploy.
+ * traffic, and — when the tag matches the computed hash — everything a deploy
+ * applies beside the upload. A matching tag alone proves the version, not the
+ * config's connections and settings, so a declared surface that differs, or
+ * cannot be read, deploys. A transport or HTTP failure throws; a readable state
+ * that is not comparable returns its reason instead, and both deploy.
  */
 export async function readLive({ script, account, token, expected = null, hash = '' }) {
   if (!token) throw new LiveReadError('no api token', 0, 'no-api-token');
@@ -725,13 +959,13 @@ export async function readLive({ script, account, token, expected = null, hash =
   const id = await accountId(token, account);
   const deployments = await api(
     token,
-    `/accounts/${id}/workers/scripts/${encodeURIComponent(script)}/deployments`
+    `/accounts/${encodeURIComponent(id)}/workers/scripts/${encodeURIComponent(script)}/deployments`
   );
   const live = liveVersion(deployments?.deployments ?? deployments);
   if (!live.versionId) return { tag: '', reason: live.reason, versionId: '' };
   const version = await api(
     token,
-    `/accounts/${id}/workers/scripts/${encodeURIComponent(script)}/versions/${live.versionId}`
+    `/accounts/${encodeURIComponent(id)}/workers/scripts/${encodeURIComponent(script)}/versions/${encodeURIComponent(live.versionId)}`
   );
   const tagged = versionTag(version);
   if (tagged.reason !== 'live-tag') return { ...tagged, versionId: live.versionId };

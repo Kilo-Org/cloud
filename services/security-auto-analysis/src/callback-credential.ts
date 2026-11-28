@@ -5,6 +5,16 @@ import {
   type SecurityCallbackAttempt,
   type SecurityCallbackTarget,
 } from '@kilocode/worker-utils/security-callback-binding';
+import { z } from 'zod';
+
+const LEGACY_RESTART_PROOF_PREFIX = 'manual-restart:';
+
+function isLegacyRestartProof(proof: string): boolean {
+  return (
+    proof.startsWith(LEGACY_RESTART_PROOF_PREFIX) &&
+    z.uuid().safeParse(proof.slice(LEGACY_RESTART_PROOF_PREFIX.length)).success
+  );
+}
 
 type SecurityCallbackEnv = {
   SECURITY_CALLBACK_CREDENTIAL_ACCEPT?: string;
@@ -41,6 +51,7 @@ export function securityBindingTarget(
   if (mode !== 'binding' || env.SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE !== 'worker') {
     throw new Error('Security callback target credential is misconfigured');
   }
+  if (kind === 'analysis' && isLegacyRestartProof(attemptProof)) return null;
   const parsed = SecurityCallbackAttemptSchema.safeParse({ kind, resourceId, attemptProof });
   if (!parsed.success) throw new Error('Security callback binding target is invalid');
   return { url: SECURITY_CALLBACK_BINDING_TARGET, securityCallback: parsed.data };

@@ -224,13 +224,18 @@ settled over HTTP. Then enable `legacy-and-binding`, set
 `CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS=binding` on Cloud Agent Next, and finally set
 `SECURITY_CALLBACK_TARGET_AUTH=binding` here. Only the last switch creates typed targets; the
 proof is never in their URL, and previously prepared targets still carry their original HMAC.
-Exclude public compatibility ingress before `binding-only`, and prove a full legacy drain.
+A deterministic restart claim is never a binding proof: with the writer set, its target is still
+built on the existing HMAC path. Exclude public compatibility ingress before `binding-only`, and
+prove a full legacy drain.
 
-For rollback, restore `legacy-and-binding` first if necessary, then unset
-`SECURITY_CALLBACK_TARGET_AUTH` so new targets use the existing Worker HTTP/HMAC path. Keep the
-sender and receiver binding paths serving until previously prepared binding targets and retries
-settle. Do not switch to web routing as rollback: the web callback sender can omit the legacy
-token that the compatibility relay needs.
+Rollback floor: stop the writer first. Restore `legacy-and-binding` if the receiver had moved to
+`binding-only`, then unset `SECURITY_CALLBACK_TARGET_AUTH` so new targets use the existing Worker
+HTTP/HMAC path. Keep the typed binding reader (`legacy-and-binding`) and
+`CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS=binding` serving until every previously prepared
+binding target has settled and its pending sender retries and queued callbacks have drained. Only
+then roll either Worker back below this change or clear those switches; a receiver that no longer
+accepts the binding refuses those callbacks permanently. Do not switch to web routing as rollback:
+the web callback sender can omit the legacy token that the compatibility relay needs.
 
 **Owner-scoped stop** (surgical):
 

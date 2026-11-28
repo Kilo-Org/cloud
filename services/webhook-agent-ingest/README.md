@@ -314,7 +314,8 @@ apply: drain any target lacking a live capability, prove isolated settlement thr
 and verify a request really settles on the exact deployed versions. This change does not stop
 dispatch from including the legacy token. Before turning off legacy acceptance, verify the full
 legacy drain. To roll back, first restore `legacy-and-binding` if needed, then set the sender to
-`legacy` and verify settlement before removing binding acceptance. If dispatch ever stops including
+`legacy` and verify settlement, with no binding delivery or retry still pending, before removing
+binding acceptance or rolling either Worker back below this change. If dispatch ever stops including
 the legacy token, restore it and drain capability-only targets before switching the sender back.
 
 ## Cloudflare Resources

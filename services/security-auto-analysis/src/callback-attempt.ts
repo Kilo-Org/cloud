@@ -5,8 +5,11 @@ import {
   security_remediation_attempts,
 } from '@kilocode/db/schema';
 import { timingSafeEqual } from '@kilocode/encryption';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
+
+// clock_timestamp() is volatile, so Hyperdrive never answers these authorization reads from its cache.
+const LIVE_READ = sql<string>`clock_timestamp()`;
 
 const RandomAttemptProofSchema = z.uuidv4();
 
@@ -23,7 +26,7 @@ export async function analysisAttemptState(
   findingId: string,
   proof: string
 ): Promise<CallbackAttemptState> {
-  // Deterministic manual-restart claims are not capabilities; only legacy HMAC can admit them.
+  // Deterministic manual-restart claims are not capabilities; their targets stay on legacy HMAC.
   if (!RandomAttemptProofSchema.safeParse(proof).success) return 'inactive';
   const db = getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 30_000 });
   const [row] = await db
@@ -31,6 +34,7 @@ export async function analysisAttemptState(
       queueStatus: security_analysis_queue.queue_status,
       claimToken: security_analysis_queue.claim_token,
       findingStatus: security_findings.analysis_status,
+      liveRead: LIVE_READ,
     })
     .from(security_analysis_queue)
     .innerJoin(security_findings, eq(security_findings.id, security_analysis_queue.finding_id))
@@ -57,6 +61,7 @@ export async function remediationAttemptState(
     .select({
       status: security_remediation_attempts.status,
       tokenHash: security_remediation_attempts.callback_attempt_token_hash,
+      liveRead: LIVE_READ,
     })
     .from(security_remediation_attempts)
     .where(eq(security_remediation_attempts.id, attemptId))

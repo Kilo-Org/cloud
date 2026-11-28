@@ -725,22 +725,43 @@ const BINDING_EDGES: readonly BindingEdge[] = [
 
 const BindingPropsSchema = z.strictObject({ caller: z.string() });
 
-function serviceBindingCallerProblems(worker: WorkerConfig, blocks: readonly Block[]): string[] {
-  if (!/^services\/[^/]+\/wrangler\.jsonc$/.test(worker.path)) return [];
+const DEPLOYED_CONFIG = /^services\/[^/]+\/wrangler\.jsonc$/;
+
+/** Every deployed name of a scoped receiver, each mapped to the receiver's top-level name. */
+function bindingReceivers(configs: readonly WorkerConfig[]): ReadonlyMap<string, string> {
+  const receivers = new Map(Object.keys(BINDING_PROP_RECEIVERS).map(name => [name, name]));
+  for (const worker of configs) {
+    const receiver = worker.config.name;
+    if (!DEPLOYED_CONFIG.test(worker.path) || receiver === undefined) continue;
+    if (!Object.hasOwn(BINDING_PROP_RECEIVERS, receiver)) continue;
+    for (const block of blocksOf(worker)) {
+      if (block.deployedName !== undefined) receivers.set(block.deployedName, receiver);
+    }
+  }
+  return receivers;
+}
+
+function serviceBindingCallerProblems(
+  worker: WorkerConfig,
+  blocks: readonly Block[],
+  receivers: ReadonlyMap<string, string>
+): string[] {
+  if (!DEPLOYED_CONFIG.test(worker.path)) return [];
   const caller = worker.config.name;
   const problems: string[] = [];
   for (const block of blocks) {
     for (const binding of block.bindings.services ?? []) {
-      if (!Object.hasOwn(BINDING_PROP_RECEIVERS, binding.service) || binding.props === undefined) {
-        continue;
-      }
-      const allowed = BINDING_PROP_RECEIVERS[binding.service];
+      const receiver = receivers.get(binding.service);
+      if (receiver === undefined || binding.props === undefined) continue;
+      const allowed = BINDING_PROP_RECEIVERS[receiver];
       const where = `${block.where}: ${binding.binding}`;
       const props = BindingPropsSchema.safeParse(binding.props);
       if (block.preview) {
         problems.push(`${where}: a preview may not set service binding caller props`);
       } else if (!props.success) {
         problems.push(`${where}: props must contain exactly caller`);
+      } else if (binding.service !== receiver) {
+        problems.push(`${where}: caller props may bind only ${receiver}, not ${binding.service}`);
       } else if (props.data.caller !== caller) {
         problems.push(`${where}: props.caller must match its top-level name ${caller}`);
       } else if (!allowed.includes(props.data.caller)) {
@@ -754,7 +775,7 @@ function serviceBindingCallerProblems(worker: WorkerConfig, blocks: readonly Blo
     for (const env of edge.envs) {
       const block = blocks.find(candidate => !candidate.preview && candidate.env === env);
       const matching = block?.bindings.services?.filter(
-        binding => binding.service === edge.service || binding.binding === edge.binding
+        binding => receivers.get(binding.service) === edge.service || binding.binding === edge.binding
       );
       const binding = matching?.[0];
       if (
@@ -771,7 +792,7 @@ function serviceBindingCallerProblems(worker: WorkerConfig, blocks: readonly Blo
     }
     for (const block of blocks) {
       if (!block.preview && edge.envs.includes(block.env)) continue;
-      if (block.bindings.services?.some(binding => binding.service === edge.service)) {
+      if (block.bindings.services?.some(binding => receivers.get(binding.service) === edge.service)) {
         problems.push(`${block.where}: ${edge.binding} is not required or permitted in this block`);
       }
     }
@@ -1069,10 +1090,11 @@ export function workerConfigProblems(
     if (paths.length > 1) problems.push(`top-level name ${name} is shared by ${paths.join(', ')}`);
   }
 
+  const receivers = bindingReceivers(configs);
   for (const worker of configs) {
     const caller = worker.config.name;
     const blocks = blocksOf(worker);
-    problems.push(...serviceBindingCallerProblems(worker, blocks));
+    problems.push(...serviceBindingCallerProblems(worker, blocks, receivers));
     const bindsSts = bindsStsAnywhere(blocks);
     for (const block of blocks) {
       for (const key of block.unknownKeys) {

@@ -395,6 +395,44 @@ describe('Worker-to-Worker caller props', () => {
     );
   });
 
+  it('resolves deployed receiver suffixes and refuses a staging alias', () => {
+    const ingest = parseWorkerConfig('services/session-ingest/wrangler.jsonc', {
+      name: 'session-ingest',
+      env: { staging: { name: 'session-ingest-staging' } },
+    });
+    const webhookConfig = parseWorkerConfig('services/webhook-agent-ingest/wrangler.jsonc', {
+      name: 'cloudflare-webhook-agent-ingest',
+      env: { dev: {} },
+    });
+    const staging = { ...session, binding: 'SESSION_INGEST_STAGING', service: 'session-ingest-staging' };
+    expect(problemsOf(agent(), ingest, webhookConfig)).toEqual([]);
+    expect(problemsOf(agent([webhook, security, session, staging]), ingest)).toEqual(
+      expect.arrayContaining([
+        'services/cloud-agent-next/wrangler.jsonc (top level): SESSION_INGEST_STAGING: caller props may bind only session-ingest, not session-ingest-staging',
+        'services/cloud-agent-next/wrangler.jsonc (top level): SESSION_INGEST must bind session-ingest as cloud-agent-next',
+      ])
+    );
+    expect(
+      problemsOf(
+        consumer({ services: [{ ...staging, props: { caller: 'consumer' } }] }),
+        ingest
+      )
+    ).toContain(
+      `${PATH} (top level): SESSION_INGEST_STAGING: caller props may bind only session-ingest, not session-ingest-staging`
+    );
+    expect(
+      problemsOf(
+        agent(undefined, [
+          session,
+          { binding: 'WEBHOOK_DEV', service: 'cloudflare-webhook-agent-ingest-dev' },
+        ]),
+        webhookConfig
+      )
+    ).toContain(
+      'services/cloud-agent-next/wrangler.jsonc (env.dev): WEBHOOK_AGENT_INGEST is not required or permitted in this block'
+    );
+  });
+
   it('refuses a non-allowlisted honest caller, but leaves legacy bindings without props alone', () => {
     expect(
       problemsOf(consumer({ services: [{ ...codeReview, props: { caller: 'consumer' } }] }))

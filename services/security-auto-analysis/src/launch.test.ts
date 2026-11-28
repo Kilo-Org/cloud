@@ -356,6 +356,44 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
     }
   );
 
+  it('launches a deterministic restart claim on its legacy HMAC target under the binding writer', async () => {
+    vi.mocked(getSecurityFindingById).mockResolvedValue(finding as never);
+    vi.mocked(triageSecurityFinding).mockResolvedValue(existingTriage);
+    const claimToken = 'manual-restart:cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const requests: Request[] = [];
+    const cloudAgentFetch = vi.fn(async (request: Request) => {
+      requests.push(request);
+      if (request.url.includes('/trpc/prepareSession')) return prepareSessionResponse();
+      return Response.json({ result: { data: { executionId: 'exec-123', status: 'running' } } });
+    });
+    const params = createParams(false, cloudAgentFetch as never);
+
+    await expect(
+      startSecurityAnalysis({
+        ...params,
+        env: { ...params.env, SECURITY_CALLBACK_TARGET_AUTH: 'binding' } as CloudflareEnv,
+        lifecycleClaim: { ...params.lifecycleClaim, claimToken },
+      })
+    ).resolves.toEqual({ started: true, triageOnly: false });
+
+    const prepareBody = (await requests[0]?.json()) as {
+      callbackTarget: { url: string; securityCallback?: unknown };
+    };
+    expect(prepareBody).toMatchObject({
+      callbackTarget: {
+        headers: {
+          'X-Callback-Token': await deriveCallbackToken({
+            secret: CALLBACK_SECRET,
+            scope: 'security-analysis-callback',
+            resourceParts: [finding.id, claimToken],
+          }),
+        },
+      },
+    });
+    expect(prepareBody.callbackTarget.url).not.toBe('security-callback:binding');
+    expect(prepareBody.callbackTarget.securityCallback).toBeUndefined();
+  });
+
   it('passes the prepareSession organization to the modern control token', async () => {
     vi.mocked(getSecurityFindingById).mockResolvedValue(finding as never);
     vi.mocked(triageSecurityFinding).mockResolvedValue(existingTriage);

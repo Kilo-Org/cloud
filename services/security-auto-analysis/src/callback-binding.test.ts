@@ -171,3 +171,35 @@ it('asks the sender to retry a matching analysis claim whose start is not yet re
   ).resolves.toBe(503);
   expect(sendBatch).not.toHaveBeenCalled();
 });
+
+describe('binding target construction', () => {
+  const RESTART = `manual-restart:${PROOF}`;
+
+  it('keeps a validated deterministic restart claim on its legacy HMAC target', () => {
+    expect(securityBindingTarget(setup().env, 'analysis', ID, RESTART)).toBeNull();
+  });
+
+  it.each([
+    ['analysis', `manual-restart:${PROOF}x`],
+    ['analysis', 'manual-restart:not-a-command'],
+    ['analysis', `Manual-restart:${PROOF}`],
+    ['analysis', ''],
+    ['remediation', RESTART],
+  ] as const)('refuses a %s target with an unknown proof format %j', (kind, proof) => {
+    expect(() => securityBindingTarget(setup().env, kind, ID, proof)).toThrow(
+      'Security callback binding target is invalid'
+    );
+  });
+
+  it('does not let a restart claim bypass a misconfigured writer', () => {
+    const { env } = setup();
+    expect(() =>
+      securityBindingTarget(
+        { ...env, SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE: 'web' } as CloudflareEnv,
+        'analysis',
+        ID,
+        RESTART
+      )
+    ).toThrow('Security callback target credential is misconfigured');
+  });
+});

@@ -1115,6 +1115,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'registered for C1 rows 36/47; the web and kilo-code-review-worker grants land with the cloud-agent-next receiver (p4) and senders (p2); binding callers stay under held row 34';
   const ROW_37_UNGRANTED =
     'registered for D71 row 37 (web senders, p2); the web production grant lands only with the matching verified git-token-service, user-data-export or session-ingest receiver (p4)';
+  const ROWS_38_39_UNGRANTED =
+    'registered for D71 rows 38/39 (web senders, p2); the web production grant lands only with the matching verified session-sync or ai-attribution receiver (p4), after M356 CLEAR';
   const UNGRANTED: Readonly<Record<string, string>> = {
     'web:security-notifications.dispatch':
       'cloudflare-security-sync stays a registration until its STS binding lands (#12999)',
@@ -1144,6 +1146,10 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'git-token-service:gitlab-project-credential.release': ROW_37_UNGRANTED,
     'user-data-export:export.start': ROW_37_UNGRANTED,
     'user-data-export:export-download.issue': ROW_37_UNGRANTED,
+    'session-sync:transcript.read': ROWS_38_39_UNGRANTED,
+    'ai-attribution:attribution-events.read': ROWS_38_39_UNGRANTED,
+    'ai-attribution:debug-data.read': ROWS_38_39_UNGRANTED,
+    'ai-attribution:attribution.delete': ROWS_38_39_UNGRANTED,
   };
 
   it('classifies every registered scope: a C1 grant, an ungranted C1 scope with a reason, or not C1', () => {

@@ -467,6 +467,44 @@ export const STS_SESSION_SYNC_INTERNAL_CALL = {
 } as const;
 
 /**
+ * The web app reads a session's synced transcript from Session Sync (`GET /v1/sessions/:id`,
+ * `/entities`, `/blobs/:sha256`; D71 row 38) for an explicit user and optional organization. Only
+ * the `web` workload may send it. User grants, live tickets and erasure keep their own credentials.
+ */
+export const STS_SESSION_SYNC_TRANSCRIPT_READ = {
+  audience: 'session-sync',
+  scope: 'session-sync:transcript.read',
+} as const;
+
+/**
+ * The web app reads one file's attribution events from AI Attribution's
+ * `GET /admin/attribution-events` (D71 row 39). Only the `web` workload may send it.
+ */
+export const STS_AI_ATTRIBUTION_ATTRIBUTION_EVENTS_READ = {
+  audience: 'ai-attribution',
+  scope: 'ai-attribution:attribution-events.read',
+} as const;
+
+/**
+ * The web app's admin panel reads one file's debug data from AI Attribution's
+ * `GET /admin/debug-data` (D71 row 39). Only the `web` workload may send it.
+ */
+export const STS_AI_ATTRIBUTION_DEBUG_DATA_READ = {
+  audience: 'ai-attribution',
+  scope: 'ai-attribution:debug-data.read',
+} as const;
+
+/**
+ * The web app's admin panel deletes one attribution through AI Attribution's
+ * `DELETE /admin/attribution/:id` (D71 row 39). Only the `web` workload may send it. The
+ * operator-only `/admin/attributions` and `/admin/health` have no scope.
+ */
+export const STS_AI_ATTRIBUTION_ATTRIBUTION_DELETE = {
+  audience: 'ai-attribution',
+  scope: 'ai-attribution:attribution.delete',
+} as const;
+
+/**
  * The web app calls the Notifications Worker's web-called `/internal/*` routes. Only the `web`
  * workload may send it.
  */
@@ -756,6 +794,9 @@ export const STS_COMMUNITY_CONTRIBUTIONS_DASHBOARD_OPENCODE_SYNC = {
  * row 37 scopes are the web app's user-subject calls to the Git Token Service
  * (`STS_GIT_TOKEN_SERVICE_*`), User Data Export (`STS_USER_DATA_EXPORT_*`) and Session Ingest's
  * account-deletion leaf delete (`STS_SESSION_INGEST_USER_DELETION_SESSION_DELETE`), one per action.
+ * The D71 row 38/39 scopes are the web app's transcript read at Session Sync
+ * (`STS_SESSION_SYNC_TRANSCRIPT_READ`) and its three admin calls to AI Attribution
+ * (`STS_AI_ATTRIBUTION_*`), one per action.
  * STS mints each one only where a policy grants it (default deny).
  */
 export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
@@ -867,7 +908,9 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
   'model-eval-ingest': {
     scopes: [STS_MODEL_EVAL_INGEST_INTERNAL_CALL.scope],
   },
-  'session-sync': { scopes: [STS_SESSION_SYNC_INTERNAL_CALL.scope] },
+  'session-sync': {
+    scopes: [STS_SESSION_SYNC_INTERNAL_CALL.scope, STS_SESSION_SYNC_TRANSCRIPT_READ.scope],
+  },
   notifications: {
     scopes: [STS_NOTIFICATIONS_INTERNAL_CALL.scope, STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH.scope],
   },
@@ -906,6 +949,13 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
   },
   'community-contributions-dashboard': {
     scopes: [STS_COMMUNITY_CONTRIBUTIONS_DASHBOARD_OPENCODE_SYNC.scope],
+  },
+  'ai-attribution': {
+    scopes: [
+      STS_AI_ATTRIBUTION_ATTRIBUTION_EVENTS_READ.scope,
+      STS_AI_ATTRIBUTION_DEBUG_DATA_READ.scope,
+      STS_AI_ATTRIBUTION_ATTRIBUTION_DELETE.scope,
+    ],
   },
 };
 

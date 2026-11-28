@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  STS_AI_ATTRIBUTION_ATTRIBUTION_DELETE,
+  STS_AI_ATTRIBUTION_ATTRIBUTION_EVENTS_READ,
+  STS_AI_ATTRIBUTION_DEBUG_DATA_READ,
   STS_AUTO_ROUTING_ADMIN_READ,
   STS_AUTO_ROUTING_ADMIN_WRITE,
   STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ,
@@ -56,6 +59,7 @@ import {
   STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
   STS_SESSION_INGEST_USER_DELETION_SESSION_DELETE,
   STS_SESSION_SYNC_INTERNAL_CALL,
+  STS_SESSION_SYNC_TRANSCRIPT_READ,
   STS_USAGE_PUBLISH,
   STS_USAGE_RECORD,
   STS_USER_DATA_EXPORT_EXPORT_DOWNLOAD_ISSUE,
@@ -232,7 +236,7 @@ describe('scope strings', () => {
 });
 
 describe('STS scope registry', () => {
-  it('lists only the pilot scopes, the reserved probe, the UTS scopes, the phase 4 service scopes, the Bouncer scopes, the CI scopes and the phase 2 C1 scopes, so every other scope is denied', () => {
+  it('lists only the pilot scopes, the reserved probe, the UTS scopes, the phase 4 service scopes, the Bouncer scopes, the CI scopes, the phase 2 C1 scopes and the D71 scopes, so every other scope is denied', () => {
     expect(STS_SCOPE_REGISTRY).toEqual({
       web: {
         scopes: [
@@ -328,7 +332,7 @@ describe('STS scope registry', () => {
         scopes: ['user-data-export:export.start', 'user-data-export:export-download.issue'],
       },
       'model-eval-ingest': { scopes: ['model-eval-ingest:internal.call'] },
-      'session-sync': { scopes: ['session-sync:internal.call'] },
+      'session-sync': { scopes: ['session-sync:internal.call', 'session-sync:transcript.read'] },
       notifications: {
         scopes: ['notifications:internal.call', 'notifications:low-balance.dispatch'],
       },
@@ -361,6 +365,13 @@ describe('STS scope registry', () => {
       },
       'community-contributions-dashboard': {
         scopes: ['community-contributions-dashboard:opencode.sync'],
+      },
+      'ai-attribution': {
+        scopes: [
+          'ai-attribution:attribution-events.read',
+          'ai-attribution:debug-data.read',
+          'ai-attribution:attribution.delete',
+        ],
       },
     });
     expect(STS_RESERVED_SCOPES).toEqual(['canary:denied-probe']);
@@ -412,6 +423,13 @@ describe('STS scope registry', () => {
     expect(isRegisteredStsScope('kilo-chat', 'kilo-chat:internal.call')).toBe(false);
     expect(isRegisteredStsScope('web', 'kilo-chat:messages.post-as-user')).toBe(false);
     expect(isRegisteredStsScope('kilo-chat', 'notifications:low-balance.dispatch')).toBe(false);
+    // D71: one scope per action. Session Sync's transcript read is not its erasure route, and AI
+    // Attribution has no blanket admin scope and none for its operator-only routes.
+    expect(isRegisteredStsScope('session-sync', 'session-sync:grant.issue')).toBe(false);
+    expect(isRegisteredStsScope('web', 'session-sync:transcript.read')).toBe(false);
+    expect(isRegisteredStsScope('ai-attribution', 'ai-attribution:admin.call')).toBe(false);
+    expect(isRegisteredStsScope('ai-attribution', 'ai-attribution:attributions.read')).toBe(false);
+    expect(isRegisteredStsScope('ai-attribution', 'ai-attribution:health.read')).toBe(false);
   });
 
   it('lists each shipped scope under its own audience', () => {
@@ -499,6 +517,14 @@ describe('STS scope registry', () => {
       STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL,
     ],
     ['session-sync:internal.call', 'session-sync', STS_SESSION_SYNC_INTERNAL_CALL],
+    ['session-sync:transcript.read', 'session-sync', STS_SESSION_SYNC_TRANSCRIPT_READ],
+    [
+      'ai-attribution:attribution-events.read',
+      'ai-attribution',
+      STS_AI_ATTRIBUTION_ATTRIBUTION_EVENTS_READ,
+    ],
+    ['ai-attribution:debug-data.read', 'ai-attribution', STS_AI_ATTRIBUTION_DEBUG_DATA_READ],
+    ['ai-attribution:attribution.delete', 'ai-attribution', STS_AI_ATTRIBUTION_ATTRIBUTION_DELETE],
     ['notifications:internal.call', 'notifications', STS_NOTIFICATIONS_INTERNAL_CALL],
     ['notifications:low-balance.dispatch', 'notifications', STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH],
     ['kilo-chat:messages.post-as-user', 'kilo-chat', STS_KILO_CHAT_MESSAGES_POST_AS_USER],

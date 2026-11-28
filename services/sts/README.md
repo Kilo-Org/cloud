@@ -554,10 +554,13 @@ three (`web`, `ai-gateway` and `auto-routing`): all three read the same read-onl
 token's subject names the caller. The policy tests also fail for a registered C1 scope that no
 policy grants, unless they list it as ungranted with a reason; today that is
 `web:security-notifications.dispatch`, whose sender `cloudflare-security-sync` stays a
-registration until its STS binding lands (#12999), and the fourteen D71 row 37 scopes of the web
+registration until its STS binding lands (#12999), the fourteen D71 row 37 scopes of the web
 app's calls to the Git Token Service (`git-token-service:*`), User Data Export
 (`user-data-export:export.start`, `user-data-export:export-download.issue`) and Session Ingest's
-account-deletion leaf delete (`session-ingest:user-deletion.session-delete`), whose `web`
+account-deletion leaf delete (`session-ingest:user-deletion.session-delete`), and the four D71 row
+38/39 scopes of the web app's transcript read at Session Sync (`session-sync:transcript.read`) and
+its three AI Attribution admin calls (`ai-attribution:attribution-events.read`,
+`ai-attribution:debug-data.read`, `ai-attribution:attribution.delete`), whose `web`
 production grants land only with each matching verified receiver. The two region scopes go to `ai-gateway`
 alone: only the gateway runs in the US region (the web app runs in Frankfurt only), and STS
 refuses the `web` workload its own audience. `session-ingest:session-access.invalidate` is an STS

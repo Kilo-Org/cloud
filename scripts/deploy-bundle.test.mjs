@@ -730,6 +730,56 @@ test('upload parts the dry-run does not write keep the upload', () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+test('a layout whose README.md the gate cannot attribute offers no hash', () => {
+  // A bundled `preserve_file_names` can write a nested README.md at the output
+  // root, and `--module-root` moves the root the gate attributes it from:
+  // neither yields a hash, so the caller deploys (`no-computed-hash`).
+  const bundled = stubWorker({
+    config: { name: 'stub', main: 'src/index.ts', preserve_file_names: true },
+  });
+  process.env.STUB_BUNDLE = JSON.stringify({ 'index.js': 'export default {};', 'README.md': NOTE });
+  assert.throws(
+    () => computeBundleHash({ workerDir: bundled, args: 'deploy', root: bundled }),
+    /preserve_file_names; the gate keeps the upload/
+  );
+  process.env.STUB_CONFIG = JSON.stringify({ name: 'stub', main: 'src/index.ts' });
+  for (const args of ['deploy --module-root src', 'deploy --module-root=src']) {
+    assert.throws(
+      () => computeBundleHash({ workerDir: bundled, args, root: bundled }),
+      /--module-root; the gate keeps the upload/,
+      args
+    );
+  }
+  rmSync(bundled, { recursive: true, force: true });
+
+  const prebuilt = stubWorker({
+    config: {
+      name: 'pages',
+      main: 'dist/worker/index.js',
+      no_bundle: true,
+      preserve_file_names: true,
+    },
+  });
+  write(join(prebuilt, 'dist/worker/index.js'), 'entry');
+  for (const args of ['deploy --module-root dist/worker', 'deploy --module-root=dist/worker']) {
+    assert.throws(
+      () => computeBundleHash({ workerDir: prebuilt, args, root: prebuilt }),
+      /--module-root; the gate keeps the upload/,
+      args
+    );
+  }
+  // `preserve_file_names` names bundled modules only: a no-bundle upload still hashes.
+  assert.match(
+    computeBundleHash({ workerDir: prebuilt, args: 'deploy', root: prebuilt }).hash,
+    HASH_PATTERN
+  );
+  rmSync(prebuilt, { recursive: true, force: true });
+  assert.deepEqual(decide({ next: '', previous: hash('a') }), {
+    deploy: true,
+    reason: 'no-computed-hash',
+  });
+});
+
 test('the no-bundle shape names the entry relative to the Worker', () => {
   // wrangler resolves `main` to an absolute path; two checkouts hash alike.
   const checkout = () => {

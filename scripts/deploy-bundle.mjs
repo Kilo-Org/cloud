@@ -824,6 +824,16 @@ export function computeBundleHash({ workerDir, args, root }) {
 
   const entry = parsed.entry || String(config.main ?? '');
   const noBundle = parsed.noBundle || config.no_bundle === true;
+  // The dry-run's root README.md is attributed from the module root (`base_dir`,
+  // else the entry's directory). `--module-root` moves that root, and a bundled
+  // `preserve_file_names` can write a nested module at the output root; the
+  // gate attributes neither, so it keeps the upload.
+  if (parsed.flags.some(flag => flag === '--module-root' || flag.startsWith('--module-root='))) {
+    throw new Error('the deploy command sets --module-root; the gate keeps the upload');
+  }
+  if (!noBundle && config.preserve_file_names === true) {
+    throw new Error('a bundled Worker with preserve_file_names; the gate keeps the upload');
+  }
   // wrangler resolves the config's `main` to an absolute path; the shape names
   // the entry relative to the Worker, so the checkout path cannot change it.
   const shape = {

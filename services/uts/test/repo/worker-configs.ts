@@ -556,18 +556,13 @@ const STS_SERVICES = { production: 'sts', staging: 'sts-staging' } as const;
 
 /**
  * A deployed mint block binds its own environment's STS exactly once as caller `uts`, the only
- * source of its runtime secrets, and sets no `SECRETS_SOURCE`: no code reads that var, so setting
- * it could only look like a rollback to the legacy Worker secrets, which is a revert instead.
+ * source of its runtime secrets.
  */
 function stsBindingProblems(
   where: string,
   bindings: Bindings,
   environment: 'production' | 'staging'
 ): string[] {
-  const problems: string[] = [];
-  if (bindings.vars?.SECRETS_SOURCE !== undefined) {
-    problems.push(`${where}: sets SECRETS_SOURCE; runtime secrets come only from STS`);
-  }
   const bound = (bindings.services ?? [])
     .filter(binding => binding.binding === 'STS')
     .map(
@@ -576,10 +571,9 @@ function stsBindingProblems(
     )
     .join(', ');
   const expected = `${STS_SERVICES[environment]}/SecretsBroker/uts`;
-  if (bound !== expected) {
-    problems.push(`${where}: binds STS as ${bound || 'nothing'}; expected ${expected}`);
-  }
-  return problems;
+  return bound === expected
+    ? []
+    : [`${where}: binds STS as ${bound || 'nothing'}; expected ${expected}`];
 }
 
 /** Problems with the development config; `utsConfigProblems` lists its rules. */
@@ -716,12 +710,14 @@ export const FEED_MAX_LOG_SAMPLING_RATE = 0.05;
 
 /**
  * Problems inside the UTS Workers' own configs: each deployed config deploys exactly its names
- * with matching `UTS_ENVIRONMENT`; traces stay off in every block, since the signer and feed
- * objects hold private keys; every mint block of `wrangler.jsonc` runs the deployed entry, keeps
- * its objects in the `eu` jurisdiction, places its fetch handler next to the identity store,
- * keeps query strings (a provider callback's authorization code) out of its logs, binds its own
- * environment's STS as caller `uts` and sets no secrets source, and offers the home-widget
- * exchange only with `HOME_WIDGET_GRANT_ENABLED` exactly `true`, never in production;
+ * with matching `UTS_ENVIRONMENT`; every block keeps traces off, since the signer and feed objects
+ * hold private keys, and sets no `SECRETS_SOURCE`, since no code reads that var and setting it
+ * could only look like a rollback to the legacy Worker secrets, which is a revert instead; every
+ * mint block of `wrangler.jsonc` runs the deployed entry, keeps its objects in the `eu`
+ * jurisdiction, places its fetch handler next to the identity store, keeps query strings (a
+ * provider callback's authorization code) out of its logs, binds its own environment's STS as
+ * caller `uts`, and offers the home-widget exchange only with `HOME_WIDGET_GRANT_ENABLED` exactly
+ * `true`, never in production;
  * the development config is one block that runs the development entry under the development name,
  * unrouted, behind the build command that fails every command but `dev`; the feed Worker runs
  * without placement, binds no Durable Object, binds each mint entrypoint once, keeps at most a
@@ -747,6 +743,9 @@ export function utsConfigProblems(configs: readonly WorkerConfig[]): string[] {
         );
       }
       if (block.preview) problems.push(`${block.where}: a UTS Worker has no preview deployments`);
+      if (block.bindings.vars?.SECRETS_SOURCE !== undefined) {
+        problems.push(`${block.where}: sets SECRETS_SOURCE; runtime secrets come only from STS`);
+      }
     }
   }
   const mint = byPath.get(MINT_CONFIG);

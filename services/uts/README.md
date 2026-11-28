@@ -211,8 +211,10 @@ object of those names to non-empty values, served through the same bundle client
 (`src/secrets.ts`). Put it in a 0600 env file that `wrangler dev --env-file` reads, as the
 end-to-end scripts do. Unset, the run holds no secret, so each method that needs one is `off` or
 `misconfigured`; a value that is not such an object makes every secret read fail with an error that
-names the var. Only development reads it, and only while `STS` is not bound; staging and
-production read `STS` alone.
+names the var and quotes no part of the value. Only development reads it, and only while `STS` is
+not bound; staging and production read `STS` alone. The standalone sign-in run
+(`scripts/signin-e2e.ts`) needs `DEVICE_USER_CODE_KEY` inside `UTS_LOCAL_SECRETS` for its device
+grant steps.
 
 The local revocation-feed run (`scripts/feed-e2e.ts`) needs the mint Worker with `IDENTITY_STORE`
 (below), the feed Worker and the verifier Worker of `services/uts-feed/test/fixtures/e2e` running

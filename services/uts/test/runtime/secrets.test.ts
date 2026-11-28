@@ -64,7 +64,7 @@ const lifetime = () => ({ waitUntil: vi.fn() });
  * GitHub and Google names still set, as in a deployed environment until they are deleted.
  */
 function sourcesEnv(binding: BundleBinding) {
-  const target = {
+  return {
     ...env,
     STS: binding,
     SIGNIN_GITHUB_CLIENT_ID: 'github-client-fixture',
@@ -72,7 +72,6 @@ function sourcesEnv(binding: BundleBinding) {
     SIGNIN_GOOGLE_CLIENT_SECRET: 'worker-google-secret-fixture',
     DEVICE_USER_CODE_KEY: DEVICE_KEY,
   };
-  return target;
 }
 
 /** Settles `promise` while fake time runs past the client's first-load window. */
@@ -206,6 +205,21 @@ describe('the local bundle of a development run', () => {
       await expect(read).rejects.toThrow(/UTS_LOCAL_SECRETS/);
       await expect(read).rejects.not.toThrow(/local-fixture/);
     }
+  });
+
+  it('quotes no part of a UTS_LOCAL_SECRETS that is not JSON, in the error or its cause', async () => {
+    const secret = 'gh-local-secret-fixture';
+    const malformed = `{"SIGNIN_GITHUB_CLIENT_SECRET":${secret}}`;
+    // The runtime's own parse error quotes the input around the bad token, the value included.
+    expect(() => JSON.parse(malformed)).toThrow(/gh-local/);
+    const error = await readUtsSecrets({ UTS_LOCAL_SECRETS: malformed }, config, lifetime()).catch(
+      (thrown: unknown) => thrown
+    );
+    expect(error).toBeInstanceOf(Error);
+    if (!(error instanceof Error)) return;
+    expect(error.message).toBe('UTS_LOCAL_SECRETS is not JSON');
+    expect(error.cause).toBeUndefined();
+    expect(`${error.message} ${String(error.cause)}`).not.toContain('gh-local');
   });
 });
 

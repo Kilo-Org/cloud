@@ -102,8 +102,9 @@ function localBinding(json: string): BundleBinding {
     let parsed: unknown;
     try {
       parsed = JSON.parse(json);
-    } catch (error) {
-      throw new Error('UTS_LOCAL_SECRETS is not JSON', { cause: error });
+    } catch {
+      // No cause: the parser's message quotes part of the input, which may be a secret value.
+      throw new Error('UTS_LOCAL_SECRETS is not JSON');
     }
     const result = LocalSecretsSchema.safeParse(parsed);
     if (!result.success) {

@@ -57,6 +57,19 @@ describe('the login rotation switch', () => {
     });
   });
 
+  it('reads the switch token from STS in development wherever STS is bound, as the secrets do', () => {
+    const { UTS_LOCAL_SECRETS: _local, ...withoutLocal } = env;
+    const on: Env = {
+      ...withoutLocal,
+      LOGIN_ROTATION: 'on',
+      MANAGER_BASE_URL: 'http://127.0.0.1:9562',
+      CLOUDFLARE_API_BASE_URL: 'http://127.0.0.1:9563',
+      STS: { getBundle: () => Promise.reject(new Error('unused')) },
+      IDENTITY_STORE_REPLICA: hyperdrive,
+    };
+    expect(rotationSettings(on, readConfig(on))).toMatchObject({ status: 'on' });
+  });
+
   it('stays misconfigured in production until STS is bound and the origins are pinned', () => {
     const production: Env = {
       ...env,

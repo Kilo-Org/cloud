@@ -418,6 +418,28 @@ describe('the UTS configs themselves', () => {
     ]);
   });
 
+  it('fail SECRETS_SOURCE in every block of every UTS config, the local and test configs included', () => {
+    const Vars = z.record(z.string(), z.unknown()).optional();
+    const withSource = (raw: Record<string, unknown>) => ({
+      ...raw,
+      vars: { ...Vars.parse(raw.vars), SECRETS_SOURCE: 'sts' },
+    });
+    for (const path of [MINT_DEV_CONFIG, MINT_TEST_CONFIG, FEED_CONFIG, FEED_TEST_CONFIG]) {
+      expect(utsConfigProblems(configWith(path, withSource))).toEqual([
+        `${path} (top level): sets SECRETS_SOURCE; runtime secrets come only from STS`,
+      ]);
+    }
+    const staging = utsConfigProblems(
+      mintWith(raw => {
+        const env = z.record(z.string(), z.record(z.string(), z.unknown())).parse(raw.env);
+        return { ...raw, env: { ...env, staging: withSource(env.staging) } };
+      })
+    );
+    expect(staging).toEqual([
+      `${MINT_CONFIG} (env.staging): sets SECRETS_SOURCE; runtime secrets come only from STS`,
+    ]);
+  });
+
   it('fail the development entry in any config but the development config', () => {
     const local = {
       name: 'uts-local',

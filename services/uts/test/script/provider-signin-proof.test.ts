@@ -140,6 +140,17 @@ describe('a provider start', () => {
     ).toEqual([]);
   });
 
+  it('passes a binder cookie whose Max-Age carries leading zeros', async () => {
+    expect(
+      await startProblems(
+        ISSUER,
+        'github',
+        'github-client',
+        answer(githubLocation(), { setCookies: [BINDER.replace('Max-Age=600', 'Max-Age=0600')] })
+      )
+    ).toEqual([]);
+  });
+
   it('fails a binder cookie a browser would refuse, script could read or the callback would not find', async () => {
     const location = githubLocation();
     const problem =
@@ -150,6 +161,7 @@ describe('a provider start', () => {
       [BINDER.replace('; Secure', '')],
       [BINDER.replace('; Path=/', '')],
       [BINDER.replace('Path=/', 'Path=/signin')],
+      [BINDER.replace('Path=/', 'Path=\u00A0/')],
       [`${BINDER}; Domain=kiloapps.io`],
       [`${BINDER}; Domain =kiloapps.io`],
       [`${BINDER}; domain=`],
@@ -159,6 +171,7 @@ describe('a provider start', () => {
       [BINDER.replace('; SameSite=None', '')],
       [BINDER.replace('SameSite=None', 'SameSite=Lax')],
       [BINDER.replace('Max-Age=600', 'Max-Age=0')],
+      [BINDER.replace('Max-Age=600', 'Max-Age=000')],
       [BINDER.replace(binderName('state-value'), binderName('other-state'))],
       [BINDER.replace('=binder;', '=;')],
     ];

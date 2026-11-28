@@ -71,24 +71,28 @@ export type StartAnswer = {
 /** An RFC 7636 S256 challenge: a SHA-256 digest in base64url without padding. */
 const S256_CHALLENGE = /^[A-Za-z0-9_-]{43}$/;
 
+/** Strips the cookie whitespace browsers strip: ASCII space and horizontal tab, no other spaces. */
+const trimCookieSpace = (text: string) => text.replace(/^[ \t]+|[ \t]+$/g, '');
+
 /**
  * The flow's binder cookie (`src/signin/flows.ts`): named after the hash of the start's `state`, as
  * the callback looks it up, never readable by script, sent in clear or sent to another host, sent
  * with Apple's cross-site `form_post` callback (`SameSite=None`) and not already expired. The
- * attributes are read as browsers read them: the name before the first `=` trimmed and compared
- * without case, the value trimmed. Browsers refuse a `__Host-` cookie without `Path=/` or with a
- * `Domain`; every `Path` must be `/`, because a browser keeps the last one.
+ * attributes are read as browsers read them: the name before the first `=` trimmed of spaces and
+ * tabs and compared without case, the value trimmed the same way, and `Max-Age` as a decimal
+ * number that may carry leading zeros. Browsers refuse a `__Host-` cookie without `Path=/` or with
+ * a `Domain`; every `Path` must be `/`, because a browser keeps the last one.
  */
 function isBinderCookie(cookie: string, name: string): boolean {
   const [rawPair = '', ...parts] = cookie.split(';');
-  const pair = rawPair.trim();
+  const pair = trimCookieSpace(rawPair);
   const attributes = parts.map(part => {
     const separator = part.indexOf('=');
     return separator === -1
-      ? { key: part.trim().toLowerCase(), value: null }
+      ? { key: trimCookieSpace(part).toLowerCase(), value: null }
       : {
-          key: part.slice(0, separator).trim().toLowerCase(),
-          value: part.slice(separator + 1).trim(),
+          key: trimCookieSpace(part.slice(0, separator)).toLowerCase(),
+          value: trimCookieSpace(part.slice(separator + 1)),
         };
   });
   const values = (key: string) =>
@@ -110,7 +114,7 @@ function isBinderCookie(cookie: string, name: string): boolean {
     values('domain').length === 0 &&
     allEqual('path', value => value === '/') &&
     allEqual('samesite', value => value.toLowerCase() === 'none') &&
-    maxAges.every(value => value !== null && /^[1-9][0-9]*$/.test(value))
+    maxAges.every(value => value !== null && /^[0-9]*[1-9][0-9]*$/.test(value))
   );
 }
 

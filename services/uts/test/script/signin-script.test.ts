@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import {
   deviceApprovalPage,
   deviceCodeEntryPage,
+  emailLinkLandingPage,
   passkeysPage,
   signInPage,
 } from '../../src/signin/pages';
@@ -14,7 +15,7 @@ import type { PendingDevice, UserCodeSource } from '../../src/signin/store';
  * Runs the sign-in pages' script against the markup the pages render, in a fresh JavaScript
  * context with a small stand-in for the DOM, `fetch` and the WebAuthn API. It checks the
  * related-origin fallback (design 5.14) on the issuer host, where the relying-party id is the
- * app host.
+ * app host, and the email link's landing page, which takes the token from the URL fragment.
  */
 
 const RP_ID = 'app.kilo.ai';
@@ -31,7 +32,9 @@ type FakeElement = {
   passkey: boolean;
   dataset: Record<string, string>;
   listeners: Listener[];
+  submits: number;
   addEventListener: (type: string, listener: Listener) => void;
+  submit: () => void;
 };
 
 /** Every start tag of the page, with the attributes the script reads. */
@@ -60,8 +63,12 @@ function parse(html: string): { body: FakeElement; elements: FakeElement[] } {
       passkey: attributes.has('data-passkey'),
       dataset,
       listeners,
+      submits: 0,
       addEventListener: (type, listener) => {
         if (type === 'click') listeners.push(listener);
+      },
+      submit: () => {
+        element.submits += 1;
       },
     };
     elements.push(element);
@@ -76,6 +83,8 @@ type Reply = { status: number; data: unknown };
 
 type Browser = {
   host?: string;
+  /** The URL fragment, `#` included, or '' for none. */
+  hash?: string;
   capabilities: Capabilities;
   get?: () => Promise<unknown>;
   create?: () => Promise<unknown>;
@@ -117,6 +126,15 @@ async function load(response: Response, browser: Browser) {
   const requests: { path: string; body: unknown }[] = [];
   const queues = new Map(Object.entries(browser.replies ?? {}));
   let reloads = 0;
+  const replacements: string[] = [];
+  const location = {
+    hostname: browser.host ?? ISSUER_HOST,
+    pathname: '/signin/email/link',
+    hash: browser.hash ?? '',
+    reload: () => {
+      reloads += 1;
+    },
+  };
   const context: Record<string, unknown> = {
     document: {
       body,
@@ -125,10 +143,11 @@ async function load(response: Response, browser: Browser) {
         selector === '[data-passkey]' ? elements.filter(element => element.passkey) : [],
     },
     window: {
-      location: {
-        hostname: browser.host ?? ISSUER_HOST,
-        reload: () => {
-          reloads += 1;
+      location,
+      history: {
+        replaceState: (_state: unknown, _title: string, url: string) => {
+          replacements.push(url);
+          location.hash = '';
         },
       },
     },
@@ -148,6 +167,7 @@ async function load(response: Response, browser: Browser) {
     },
     atob,
     btoa,
+    URLSearchParams,
   };
   const { capabilities } = browser;
   if (capabilities !== 'no webauthn') {
@@ -171,6 +191,7 @@ async function load(response: Response, browser: Browser) {
     requests,
     passkeyElements: elements.filter(item => item.passkey),
     reloads: () => reloads,
+    replacements,
   };
 }
 
@@ -359,5 +380,39 @@ describe('pages without a passkey ceremony', () => {
     });
     expect(page.passkeyElements).toEqual([]);
     expect(page.element('user-code').hidden).toBe(false);
+  });
+});
+
+describe('email link landing page', () => {
+  const TOKEN = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJ0123-_6';
+  const landing = (hash: string) =>
+    load(emailLinkLandingPage(), { capabilities: { relatedOrigins: true }, hash });
+
+  it('moves the fragment token into the form, clears the fragment first, and posts once', async () => {
+    const page = await landing(`#t=${TOKEN}`);
+    expect(page.element('email-link-token').value).toBe(TOKEN);
+    expect(page.element('email-link-form').submits).toBe(1);
+    expect(page.replacements).toEqual(['/signin/email/link']);
+    expect(page.element('email-link-missing').hidden).toBe(true);
+    expect(page.requests).toEqual([]);
+  });
+
+  it('says the link is incomplete when a scanner or rewriter dropped the fragment', async () => {
+    const page = await landing('');
+    expect(page.element('email-link-missing').hidden).toBe(false);
+    expect(page.element('email-link-opening').hidden).toBe(true);
+    expect(page.element('email-link-form').submits).toBe(0);
+    expect(page.element('email-link-token').value).toBe('');
+    expect(page.replacements).toEqual([]);
+  });
+
+  it('says the same for a cut or foreign fragment, and still clears it', async () => {
+    for (const hash of [`#t=${TOKEN.slice(0, 20)}`, `#t=${TOKEN}x`, `#x=${TOKEN}`, '#t=']) {
+      const page = await landing(hash);
+      expect(page.element('email-link-missing').hidden).toBe(false);
+      expect(page.element('email-link-form').submits).toBe(0);
+      expect(page.element('email-link-token').value).toBe('');
+      expect(page.replacements).toEqual(['/signin/email/link']);
+    }
   });
 });

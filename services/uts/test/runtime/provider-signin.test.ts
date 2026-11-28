@@ -1,3 +1,4 @@
+import { UTS_SIGNIN_SCRIPT_PATH } from '@kilocode/uts-contracts';
 import { createExecutionContext } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { handleRequest } from '../../src/http';
@@ -6,6 +7,7 @@ import type { SignInEmail } from '../../src/signin/email/mailer';
 import { handleEmailRequest } from '../../src/signin/email/routes';
 import { type SignInMethods, flowCookieName } from '../../src/signin/flows';
 import { signInPage } from '../../src/signin/pages';
+import type { EmailLinkInput } from '../../src/signin/providers/store';
 import { readSignInConfig } from '../../src/signin/providers/config';
 import { signInInput } from '../secrets-support';
 import { handleProviderRequest } from '../../src/signin/providers/routes';
@@ -103,6 +105,37 @@ function webReturnTo(redirectUri = WEB_CALLBACK): string {
 /** The whole policy of a page without a passkey ceremony, with `formAction` as its sources. */
 function pagePolicy(formAction: string): string {
   return `default-src 'none'; script-src 'self'; connect-src 'self'; img-src 'self'; style-src 'self'; form-action ${formAction}; base-uri 'none'; frame-ancestors 'none'`;
+}
+
+/**
+ * Holds every `<script>` of a page to its emitted `Content-Security-Policy`: each needs a `src`
+ * (the policy has no nonce or hash, so an inline script would be blocked) whose origin the
+ * effective `script-src` allows, `'self'` for this origin.
+ */
+function expectScriptsAllowed(html: string, policy: string | null) {
+  const directives = new Map(
+    (policy ?? '')
+      .split(';')
+      .map(directive => directive.trim().split(/\s+/))
+      .filter(([name]) => name !== '')
+      .map(([name, ...sources]) => [name, sources])
+  );
+  const sources = directives.get('script-src') ?? directives.get('default-src') ?? [];
+  const tags = [...html.matchAll(/<script\b([^>]*)>/g)];
+  expect(tags.length).toBeGreaterThan(0);
+  for (const [, attributes] of tags) {
+    const src = /\bsrc="([^"]+)"/.exec(attributes)?.[1];
+    if (src === undefined) throw new Error('an inline script, which the policy blocks');
+    const origin = new URL(src, ISSUER).origin;
+    const allowed =
+      (origin === new URL(ISSUER).origin && sources.includes("'self'")) || sources.includes(origin);
+    expect(allowed, `script-src allows ${src}`).toBe(true);
+  }
+}
+
+/** The `name=value` of a `Set-Cookie` value, as a browser sends it back. */
+function cookiePair(setCookie: string): string {
+  return setCookie.split(';')[0];
 }
 
 afterEach(() => vi.restoreAllMocks());
@@ -304,11 +337,15 @@ describe('email routes', () => {
     expect(mail[0].code).toMatch(/^\d{6}$/);
     const link = new URL(mail[0].link);
     expect(link.origin + link.pathname).toBe(`${ISSUER}/signin/email/link`);
+    // The token rides in the fragment, which no request carries; the URL has no query.
+    expect(link.search).toBe('');
+    const token = new URLSearchParams(link.hash.slice(1)).get('t') ?? '';
+    expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
     const stored = calls[0].input;
     expect(stored).toMatchObject({ email: 'person@example.com', returnTo: '/signin/done' });
     // Neither the code nor the link token reaches the store in clear.
     expect(JSON.stringify(stored)).not.toContain(mail[0].code ?? '');
-    expect(JSON.stringify(stored)).not.toContain(link.searchParams.get('token') ?? '');
+    expect(JSON.stringify(stored)).not.toContain(token);
   });
 
   it('mails the link alone while codes are stopped', async () => {
@@ -344,7 +381,57 @@ describe('email routes', () => {
     expect(mail).toEqual([]);
   });
 
-  it('shows the address on the link page, warns in another browser, and consumes nothing', async () => {
+  it('opens a landing page that holds no token, reads nothing, and runs only the served script', async () => {
+    const { methods, calls } = methodsWith({});
+    // A browser never sends the fragment; this is the request the emailed link makes.
+    const response = await handleEmailRequest(
+      new Request(`${ISSUER}/signin/email/link`),
+      '/signin/email/link',
+      methods
+    );
+    expect(response?.status).toBe(200);
+    const html = (await response?.text()) ?? '';
+    expect(html).toContain('<form id="email-link-form" method="post" action="/signin/email/link"');
+    expect(html).toContain('name="step" value="review"');
+    expect(html).toContain('id="email-link-token" type="hidden" name="token" value=""');
+    expect(html).toContain('This link is incomplete or expired. Request a new link.');
+    // A mail scanner's GET changes nothing and reads nothing.
+    expect(calls).toEqual([]);
+    const policy = response?.headers.get('Content-Security-Policy') ?? null;
+    expect(policy).toBe(pagePolicy("'self'"));
+    expectScriptsAllowed(html, policy);
+    expect(response?.headers.get('Referrer-Policy')).toBe('same-origin');
+    expect(response?.headers.get('Cache-Control')).toBe('no-store');
+    // The page's one script is the issuer's own file, served as JavaScript.
+    expect(html).toContain(`<script src="${UTS_SIGNIN_SCRIPT_PATH}" defer></script>`);
+    const script = await handleRequest(
+      new Request(`${ISSUER}${UTS_SIGNIN_SCRIPT_PATH}`),
+      env,
+      createExecutionContext()
+    );
+    expect(script.status).toBe(200);
+    expect(script.headers.get('Content-Type')).toBe('text/javascript; charset=utf-8');
+    expect(script.headers.get('X-Content-Type-Options')).toBe('nosniff');
+  });
+
+  it('answers a link with the token in the query as expired, without the token or a statement', async () => {
+    const { methods, calls } = methodsWith({});
+    const token = 'T'.repeat(43);
+    const response = await handleEmailRequest(
+      new Request(`${ISSUER}/signin/email/link?token=${token}`),
+      '/signin/email/link',
+      methods
+    );
+    expect(response?.status).toBe(400);
+    const html = (await response?.text()) ?? '';
+    expect(html).toContain('This link has expired. Request a new link.');
+    expect(html).not.toContain(token);
+    expect(html).not.toContain('<form');
+    expect(response?.headers.get('Referrer-Policy')).toBe('no-referrer');
+    expect(calls).toEqual([]);
+  });
+
+  it('shows the address on the review, warns in another browser, and consumes nothing', async () => {
     const { methods, calls } = methodsWith({
       readEmailLink: async () => ({
         email: 'person@example.com',
@@ -354,19 +441,159 @@ describe('email routes', () => {
     });
     const token = 'T'.repeat(43);
     const response = await handleEmailRequest(
-      new Request(`${ISSUER}/signin/email/link?token=${token}`),
+      post('/signin/email/link', `step=review&token=${token}`),
       '/signin/email/link',
       methods
     );
     expect(response?.status).toBe(200);
     const html = (await response?.text()) ?? '';
+    expect(html).toContain('name="step" value="confirm"');
     expect(html).toContain(`name="token" value="${token}"`);
     expect(html).toContain('p…@example.com');
     // This request carries no binder cookie of the email, so the page warns and confirms.
     expect(html).toContain('another browser');
+    expect(html).toContain('name="other_browser" value="confirmed"');
     expect(calls.map(call => call.method)).toEqual(['readEmailLink']);
     // The link returns to no authorization request, so its form stays on the issuer.
     expect(response?.headers.get('Content-Security-Policy')).toBe(pagePolicy("'self'"));
+  });
+
+  it('refuses a link post without a known step, from another site, or for an unknown link', async () => {
+    const token = 'T'.repeat(43);
+    for (const body of [`token=${token}`, `step=sign_in&token=${token}`, 'step=confirm&token=x']) {
+      const { methods, calls } = methodsWith({});
+      const response = await handleEmailRequest(
+        post('/signin/email/link', body),
+        '/signin/email/link',
+        methods
+      );
+      expect(response?.status).toBe(400);
+      expect(await response?.text()).toContain('This sign-in link expired or was already used');
+      expect(calls).toEqual([]);
+    }
+    const foreign = methodsWith({});
+    const refused = await handleEmailRequest(
+      post('/signin/email/link', `step=review&token=${token}`, 'https://evil.example'),
+      '/signin/email/link',
+      foreign.methods
+    );
+    expect(refused?.status).toBe(403);
+    expect(foreign.calls).toEqual([]);
+    const unknown = methodsWith({ readEmailLink: async () => null });
+    const expired = await handleEmailRequest(
+      post('/signin/email/link', `step=review&token=${token}`),
+      '/signin/email/link',
+      unknown.methods
+    );
+    expect(expired?.status).toBe(400);
+    expect(await expired?.text()).not.toContain(token);
+  });
+
+  it('signs in end to end from the fragment link: landing, review, then one confirm', async () => {
+    // One email row, as the identity store keeps it: hashes only, consumed by the first confirm.
+    let row: { linkHash: Uint8Array; binderHash: Uint8Array; consumed: boolean } | null = null;
+    const same = (left: Uint8Array, right: Uint8Array) =>
+      left.length === right.length && left.every((byte, index) => byte === right[index]);
+    const mail: SignInEmail[] = [];
+    const { methods, calls } = methodsWith(
+      {
+        startEmail: async input => {
+          row = { linkHash: input.linkHash, binderHash: input.binderHash, consumed: false };
+          return { outcome: 'stored', withCode: true, expiresAt: new Date(Date.now() + 600_000) };
+        },
+        readEmailLink: async linkHash =>
+          row !== null && !row.consumed && same(row.linkHash, linkHash)
+            ? { email: 'person@example.com', binderHash: row.binderHash, returnTo: '/signin/done' }
+            : null,
+        completeEmailLink: async (input: EmailLinkInput) => {
+          if (row === null || row.consumed || !same(row.linkHash, input.linkHash)) {
+            return { outcome: 'invalid_link' };
+          }
+          const sameBrowser = input.binderHash !== null && same(row.binderHash, input.binderHash);
+          if (!sameBrowser && !input.otherBrowser) {
+            return { outcome: 'confirm_other_browser', returnTo: '/signin/done' };
+          }
+          row.consumed = true;
+          return {
+            outcome: 'signed_in',
+            returnTo: '/signin/done',
+            signedIn: {
+              sessionId: crypto.randomUUID(),
+              accountId: 'a',
+              accountCreated: false,
+              methodLinked: false,
+            },
+          };
+        },
+      },
+      mail
+    );
+    const started = await handleEmailRequest(
+      post('/signin/email/start', 'email=person%40example.com&return_to=%2Fsignin%2Fdone'),
+      '/signin/email/start',
+      methods
+    );
+    const binder = cookiePair(started?.headers.get('Set-Cookie') ?? '');
+    expect(binder).toMatch(/^__Host-uts_email_[0-9a-f]{16}=/);
+    const link = new URL(mail[0].link);
+    const token = new URLSearchParams(link.hash.slice(1)).get('t') ?? '';
+    expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+
+    const landing = await handleEmailRequest(
+      new Request(`${link.origin}${link.pathname}${link.search}`, { headers: { Cookie: binder } }),
+      '/signin/email/link',
+      methods
+    );
+    expect(landing?.status).toBe(200);
+    expect(await landing?.text()).not.toContain(token);
+
+    // What the landing page's script posts with the fragment's token (test/script covers it).
+    const linkPost = (fields: Record<string, string>) =>
+      new Request(`${ISSUER}/signin/email/link`, {
+        method: 'POST',
+        headers: {
+          Origin: ISSUER,
+          'Content-Type': 'application/x-www-form-urlencoded',
+          Cookie: binder,
+        },
+        body: new URLSearchParams(fields).toString(),
+      });
+    const review = await handleEmailRequest(
+      linkPost({ step: 'review', token }),
+      '/signin/email/link',
+      methods
+    );
+    const reviewHtml = (await review?.text()) ?? '';
+    expect(review?.status).toBe(200);
+    expect(reviewHtml).toContain('Sign in as p…@example.com?');
+    expect(reviewHtml).not.toContain('another browser');
+    expect(calls.map(call => call.method)).toEqual(['startEmail', 'readEmailLink']);
+
+    const confirmed = await handleEmailRequest(
+      linkPost({ step: 'confirm', token }),
+      '/signin/email/link',
+      methods
+    );
+    expect(confirmed?.status).toBe(303);
+    expect(confirmed?.headers.get('Location')).toBe('/signin/done');
+    const cookies = setCookies(confirmed ?? new Response());
+    expect(cookies[0]).toMatch(/^__Host-uts_session=/);
+    expect(cookies).toContain(
+      `${binder.split('=')[0]}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`
+    );
+
+    const reused = await handleEmailRequest(
+      linkPost({ step: 'confirm', token }),
+      '/signin/email/link',
+      methods
+    );
+    expect(reused?.status).toBe(400);
+    expect(calls.map(call => call.method)).toEqual([
+      'startEmail',
+      'readEmailLink',
+      'completeEmailLink',
+      'completeEmailLink',
+    ]);
   });
 
   it('signs in with the right code and sets the session cookie', async () => {
@@ -487,7 +714,7 @@ describe('email routes', () => {
       }),
     });
     const response = await handleEmailRequest(
-      new Request(`${ISSUER}/signin/email/link?token=${'T'.repeat(43)}`),
+      post('/signin/email/link', `step=review&token=${'T'.repeat(43)}`),
       '/signin/email/link',
       methods
     );

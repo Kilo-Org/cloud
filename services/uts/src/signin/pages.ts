@@ -1,6 +1,7 @@
 import {
   UTS_APPS_PAGE_PATH,
   UTS_DEVICE_VERIFICATION_PATH,
+  UTS_EMAIL_LINK_PATH,
   UTS_EMAIL_START_PATH,
   UTS_SIGNIN_SCRIPT_PATH,
   UTS_SSO_START_PATH,
@@ -247,6 +248,25 @@ export function messagePage(
 }
 
 /**
+ * The page the emailed link opens (src/signin/email/routes.ts). It holds no token: the script
+ * reads the fragment and submits the hidden form, or shows the notice when the fragment is missing
+ * or malformed, as when a mail scanner or link rewriter dropped it. The fragment never leaves the
+ * browser, so the page keeps the `same-origin` referrer policy, which its own form post needs.
+ */
+export function emailLinkLandingPage(): Response {
+  return page(
+    'Sign in to Kilo',
+    'email-link-landing',
+    `<p id="email-link-opening">Opening your sign-in link.</p>
+<p id="email-link-missing" role="alert" hidden>This link is incomplete or expired. Request a new link.</p>
+<form id="email-link-form" method="post" action="${UTS_EMAIL_LINK_PATH}" hidden>
+<input type="hidden" name="step" value="review">
+<input id="email-link-token" type="hidden" name="token" value="">
+</form>`
+  );
+}
+
+/**
  * The page where a signed-in user adds a passkey (a tier A action, design 5.11). A browser that
  * cannot use the relying party's passkeys here cannot add one either: the page says so and asks
  * for no challenge (design 5.14).
@@ -271,9 +291,10 @@ export function passkeysPage(rpId: string): Response {
 }
 
 /**
- * The device page: the user enters the code and posts it to the same path. A code that arrived in
- * the page's URL (`linked`) only fills the field; the hidden `linked_code` lets the POST tell a
- * code the user kept from one the user typed.
+ * The device page: the user enters the code and posts it to the same path. A code from the
+ * verification link (`linked`, which the page's handler keeps in a cookie, never in the URL) only
+ * fills the field; the hidden `linked_code` lets the POST tell a code the user kept from one the
+ * user typed.
  */
 export function deviceCodeEntryPage(message: string | null, linked: string | null): Response {
   const notice = message === null ? '' : `<p>${escapeHtml(message)}</p>\n`;

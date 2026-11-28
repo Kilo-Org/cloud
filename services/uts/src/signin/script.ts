@@ -3,13 +3,15 @@ import {
   UTS_PASSKEY_OPTIONS_PATH,
   UTS_PASSKEY_VERIFY_PATH,
 } from '@kilocode/uts-contracts';
+import { RANDOM_CREDENTIAL } from '../token/credentials';
 
 /**
  * The one script of the sign-in pages (src/signin/pages.ts), served from the issuer origin so the
  * pages' Content-Security-Policy allows only `script-src 'self'`. It converts WebAuthn options
  * and responses between JSON and the browser's binary form, and posts JSON to the passkey and
- * device endpoints with the session cookie. It runs in every browser that supports passkeys, so
- * it uses no newer JSON helpers of the WebAuthn API.
+ * device endpoints with the session cookie. On the email link's landing page it moves the token
+ * from the URL fragment into the page's form (below). It runs in every browser that supports
+ * passkeys, so it uses no newer JSON helpers of the WebAuthn API.
  *
  * In production the relying-party id (`data-rp-id`) is the app host. On another host a ceremony
  * needs the browser's related-origin support (WebAuthn Level 3, section 5.11; design 5.14). The
@@ -28,6 +30,7 @@ const SCRIPT = `'use strict';
   const OPTIONS = ${JSON.stringify(UTS_PASSKEY_OPTIONS_PATH)};
   const VERIFY = ${JSON.stringify(UTS_PASSKEY_VERIFY_PATH)};
   const DECISION = ${JSON.stringify(UTS_DEVICE_DECISION_PATH)};
+  const CREDENTIAL = new RegExp(${JSON.stringify(RANDOM_CREDENTIAL.source)});
   const TRANSPORTS = ['ble', 'hybrid', 'internal', 'nfc', 'usb', 'smart-card', 'cable'];
 
   const toBytes = value => {
@@ -216,6 +219,25 @@ const SCRIPT = `'use strict';
     await decide(false);
     status('Device sign-in denied.');
   });
+
+  // The email link's landing page: the token is the fragment's \`t\`, which the browser never
+  // sends. The fragment leaves the address bar and the history entry first; then the form posts
+  // the token for the confirmation page. A fragment that a mail scanner or link rewriter dropped
+  // or cut shows the page's notice instead.
+  const linkForm = document.getElementById('email-link-form');
+  if (linkForm) {
+    const token = new URLSearchParams(window.location.hash.slice(1)).get('t');
+    if (window.location.hash !== '') {
+      window.history.replaceState(null, '', window.location.pathname);
+    }
+    if (token !== null && CREDENTIAL.test(token)) {
+      document.getElementById('email-link-token').value = token;
+      linkForm.submit();
+    } else {
+      document.getElementById('email-link-opening').hidden = true;
+      document.getElementById('email-link-missing').hidden = false;
+    }
+  }
 
   // The consent form's Allow button when the session needs the tier B passkey check first: the
   // step-up runs, then the same button submits the form, which the page checked already.

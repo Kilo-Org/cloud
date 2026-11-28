@@ -956,8 +956,11 @@ for the related-origin check.
 | `GET /signin/sso/callback` | Buys the WorkOS profile; its connection and domain must be the flow's | `uts.complete_provider_sign_in` |
 | `POST /signin/email/start` | With Mailgun: refuses an address outside the recipient rule, then checks the Turnstile token; stores the email (link hash, keyed code hash), then sends it through the mail port | `uts.start_email_sign_in` |
 | `POST /signin/email/code` | Checks the newest code for the address; the fifth wrong entry exhausts it; a network past 30 wrong codes an hour is refused | `uts.verify_email_code` |
-| `GET /signin/email/link` | A confirmation page only, so a mail scanner changes nothing | none |
-| `POST /signin/email/link` | Signs in with the link, once | `uts.complete_email_link` |
+| `GET /signin/email/link` | The emailed link's landing page; the token is in the fragment (`#t=`), which the browser never sends. Its script posts the token with `step=review`, or says the link is incomplete when the fragment is missing. A link with `?token=` (the form before the fragment) is answered "This link has expired. Request a new link." without the token. A mail scanner changes nothing | none |
+| `POST /signin/email/link` `step=review` | The confirmation page (the masked address; another browser must confirm); reads only | one `SELECT` of `uts.email_codes` by link hash |
+| `POST /signin/email/link` `step=confirm` | Signs in with the link, once | `uts.complete_email_link` |
+| `GET /device` | With `?user_code=` (`verification_uri_complete`): 303 to `/device`, the code moved to the `__Host-uts_device_code` cookie (10 minutes, `HttpOnly`, `Secure`, `SameSite=Lax`). Without: the sign-in page, or the code entry filled from that cookie | `uts.read_browser_session` |
+| `POST /device` | Looks the posted code up (and counts a wrong one); ends the cookie | `uts.read_device_code` |
 
 Every provider callback makes one SQL statement, after the provider calls. A flow's `state` and
 binder are 32 random bytes each; the identity store keeps only their SHA-256, and the binder lives
@@ -966,6 +969,17 @@ own site) of the browser that started the flow. The PKCE verifier and the OpenID
 HMAC-SHA-256 values of the binder (`src/signin/flows.ts`), so no flow secret is stored. The sign-in
 forms post only from the issuer's own pages (`Origin`), so another site cannot sign a visitor into
 an account it chose.
+
+**Secrets in request URLs.** A request URL can reach request logs, so no sign-in route takes a
+reusable secret from one: the email link's token rides in the fragment and the form body, and the
+device user code from `verification_uri_complete` leaves the URL at its first request. Three
+values still arrive in a URL, by protocol: a provider or SSO callback's `code` and `state`, and
+`/authorize`'s `state`. A callback `code` is single-use and redeemable only with UTS's client
+authentication (client secret, client secret JWT, private key JWT or API key), which a log reader
+does not hold, and with the flow's PKCE verifier (S256) where the provider offers PKCE; the
+callback consumes the flow's `state` in its one statement and needs the flow's binder cookie.
+`/authorize`'s `state` is the client's own value (RFC 6749 section 4.1.1), which UTS only returns
+to the client's redirect URI.
 
 ### Protocols
 

@@ -491,32 +491,94 @@ describe('device verification page', () => {
     clientIp: z.string().nullable(),
   });
 
-  it('shows the sign-in page without a session cookie', async () => {
+  const LINKED = '__Host-uts_device_code';
+  const ENDED_LINK = `${LINKED}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`;
+  const withCookies = (url: string, cookies: string) =>
+    new Request(url, { headers: { Cookie: cookies } });
+
+  it('moves a code in the URL into a cookie with a 303, before any statement', async () => {
+    for (const request of [new Request(pageUrl('bcdf ghjk')), withCookie(pageUrl('bcdf ghjk'))]) {
+      const store = fakeSignIn();
+      const response = await handleDevicePage(request, deviceDeps(store.deps));
+      expect(response.status).toBe(303);
+      // The next request, its return path and any `Referer` hold no code.
+      expect(response.headers.get('Location')).toBe(pageUrl());
+      expect(response.headers.get('Set-Cookie')).toBe(
+        `${LINKED}=BCDFGHJK; Path=/; Max-Age=600; Secure; HttpOnly; SameSite=Lax`
+      );
+      expect(response.headers.get('Referrer-Policy')).toBe('no-referrer');
+      expect(response.headers.get('Cache-Control')).toBe('no-store');
+      expect(await response.text()).toBe('');
+      expect(store.calls).toEqual([]);
+    }
+    // A malformed code sets nothing and ends an earlier link's code.
     const store = fakeSignIn();
-    const response = await handleDevicePage(
-      new Request(pageUrl('BCDF-GHJK')),
+    const malformed = await handleDevicePage(
+      new Request(pageUrl('AAAA-1111')),
       deviceDeps(store.deps)
     );
-    expect(await response.text()).toContain('Sign in with a passkey');
+    expect(malformed.status).toBe(303);
+    expect(malformed.headers.get('Location')).toBe(pageUrl());
+    expect(malformed.headers.get('Set-Cookie')).toBe(ENDED_LINK);
     expect(store.calls).toEqual([]);
   });
 
-  it('only fills in a code from the URL: GET reads the session, never the code', async () => {
+  it('keeps verification_uri_complete working: the 303 lands on the filled entry page', async () => {
+    const complete = new URL(`${config.endpoints.issuer}/device?user_code=BCDF-GHJK`);
+    const redirect = await handleDevicePage(new Request(complete), deviceDeps(fakeSignIn().deps));
+    const linked = (redirect.headers.get('Set-Cookie') ?? '').split(';')[0];
     const store = fakeSignIn({ readSession: async () => session() });
     const html = await (
-      await handleDevicePage(withCookie(pageUrl('bcdf ghjk')), deviceDeps(store.deps))
+      await handleDevicePage(
+        withCookies(
+          redirect.headers.get('Location') ?? '',
+          `__Host-uts_session=${COOKIE}; ${linked}`
+        ),
+        deviceDeps(store.deps)
+      )
+    ).text();
+    expect(html).toContain('name="linked_code" value="BCDF-GHJK"');
+    expect(store.calls.map(call => call.method)).toEqual(['readSession']);
+  });
+
+  it('shows the sign-in page without a session cookie, returning to the bare /device', async () => {
+    const store = fakeSignIn();
+    const response = await handleDevicePage(
+      withCookies(pageUrl(), `${LINKED}=BCDFGHJK`),
+      deviceDeps(store.deps)
+    );
+    const html = await response.text();
+    expect(html).toContain('Sign in with a passkey');
+    expect(html).not.toContain('BCDF');
+    expect(html).not.toContain('user_code');
+    expect(store.calls).toEqual([]);
+  });
+
+  it('only fills in the linked code from its cookie: GET reads the session, never the code', async () => {
+    const store = fakeSignIn({ readSession: async () => session() });
+    const html = await (
+      await handleDevicePage(
+        withCookies(pageUrl(), `__Host-uts_session=${COOKIE}; ${LINKED}=BCDFGHJK`),
+        deviceDeps(store.deps)
+      )
     ).text();
     expect(html).toContain('<form method="post" action="/device">');
     expect(html).toContain('name="linked_code" value="BCDF-GHJK"');
     expect(html).toContain('name="user_code" value="BCDF-GHJK"');
     expect(store.calls.map(call => call.method)).toEqual(['readSession']);
 
-    const malformed = fakeSignIn({ readSession: async () => session() });
-    const empty = await (
-      await handleDevicePage(withCookie(pageUrl('AAAA-1111')), deviceDeps(malformed.deps))
-    ).text();
-    expect(empty).not.toContain('linked_code');
-    expect(empty).toContain('name="user_code" value=""');
+    for (const cookies of [
+      `__Host-uts_session=${COOKIE}`,
+      `__Host-uts_session=${COOKIE}; ${LINKED}=AAAA1111`,
+      `__Host-uts_session=${COOKIE}; ${LINKED}=BCDFGHJK; ${LINKED}=BCDFGHJL`,
+    ]) {
+      const other = fakeSignIn({ readSession: async () => session() });
+      const empty = await (
+        await handleDevicePage(withCookies(pageUrl(), cookies), deviceDeps(other.deps))
+      ).text();
+      expect(empty).not.toContain('linked_code');
+      expect(empty).toContain('name="user_code" value=""');
+    }
   });
 
   it('looks a posted code up with one statement and shows what asks and from where, escaped', async () => {
@@ -541,6 +603,8 @@ describe('device verification page', () => {
     expect(html).not.toContain('<script>alert');
     expect(store.calls.map(call => call.method)).toEqual(['readDeviceCode']);
     expect(EntryInputSchema.parse(store.calls[0].input[0]).clientIp).toBe('198.51.100.7');
+    // The lookup used the linked code up, so "Type the code" opens an empty entry page.
+    expect(response.headers.get('Set-Cookie')).toBe(ENDED_LINK);
   });
 
   it('treats a code that differs from the linked one, or with no link, as typed', async () => {
@@ -588,6 +652,8 @@ describe('device verification page', () => {
       deviceDeps(ended.deps)
     );
     expect(redirected.status).toBe(303);
+    // The sign-in that follows keeps the linked code.
+    expect(redirected.headers.get('Set-Cookie')).toBeNull();
   });
 
   it('answers an unknown code with the entry page, too many with 429, and a store failure with 503', async () => {

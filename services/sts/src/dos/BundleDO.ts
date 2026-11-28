@@ -17,6 +17,7 @@ import { bundleDeliveredEvent } from '../audit/events';
 import { AuditLog } from '../audit/log';
 import { computeBundleEtag, servedSettingsMaterial, storedSettingsMaterial } from '../bundle/etag';
 import { servedSettings } from '../bundle/resolve';
+import { openSettingsColumn, signSettingsColumn } from '../bundle/settings-column';
 import {
   AUDIT_RETRY_AFTER_SECONDS,
   DELIVERY_COUNTER_RETENTION_MS,
@@ -163,7 +164,8 @@ export class BundleDO extends DurableObject<Env> {
       };
     }
 
-    const served = await this.#serve(row, policy);
+    const includeSettings = parsedRequest.settings === true && policy.settings.length > 0;
+    const served = await this.#serve(row, policy, includeSettings);
     if (served === null) {
       return {
         status: 'unavailable',
@@ -171,12 +173,11 @@ export class BundleDO extends DurableObject<Env> {
         retryAfterSeconds: MANAGER_RETRY_AFTER_SECONDS,
       };
     }
-    const includeSettings = parsedRequest.settings === true && policy.settings.length > 0;
     let settings: ServedSettings | null = null;
     let etag = served.kind === 'stored' ? row.etag : served.etag;
     if (includeSettings) {
       if (served.kind === 'stored') {
-        const decoded = this.#servedSettings(row, policy.settings, true);
+        const decoded = await this.#servedSettings(row, policy.settings);
         settings = decoded.served;
         // A 304 must not renew a formerly valid setting after its stored entry becomes unreadable.
         if (!decoded.confirmed) {
@@ -225,7 +226,7 @@ export class BundleDO extends DurableObject<Env> {
             ? {}
             : {
                 settings: Object.entries(settings).flatMap(([name, setting]) =>
-                  setting === undefined
+                  setting === undefined || setting.state === 'absent'
                     ? []
                     : [`${name}:${setting.state === 'delivered' ? setting.version : 'unavailable'}`]
                 ),
@@ -348,7 +349,11 @@ export class BundleDO extends DurableObject<Env> {
    * example during a manager outage after a deploy, is cut down to the current grants first, so a
    * removed grant is never served (design 4.4: STS refuses any read the policy does not list).
    */
-  async #serve(row: BundleRow, policy: Policy): Promise<ServedBundle | null> {
+  async #serve(
+    row: BundleRow,
+    policy: Policy,
+    includeSettings: boolean
+  ): Promise<ServedBundle | null> {
     const policyHash = await this.#policies.workloadHash(this.#config.environment, policy.workload);
     if (row.policyHash === policyHash) return { kind: 'stored', row };
     const stored = await this.#open(row);
@@ -360,26 +365,29 @@ export class BundleDO extends DurableObject<Env> {
       if (secret === undefined) missing.push(name);
       else secrets[name] = secret;
     }
-    const settings =
-      policy.settings.length > 0 ? this.#servedSettings(row, policy.settings, false).served : {};
+    const settings = includeSettings ? (await this.#servedSettings(row, policy.settings)).served : {};
     const etag = await computeBundleEtag(
       (await this.#bundleKeys()).etagKey,
       policyHash,
       secrets,
       missing,
-      policy.settings.length > 0 ? servedSettingsMaterial(settings) : undefined
+      includeSettings ? servedSettingsMaterial(settings) : undefined
     );
     return { kind: 'narrowed', row, etag, secrets, missing, settings };
   }
 
-  #servedSettings(row: BundleRow, listed: readonly SettingName[], samePolicy: boolean) {
-    const decoded = servedSettings(row.settings, row.etag, listed, samePolicy);
-    if (decoded.corrupt) {
+  async #servedSettings(row: BundleRow, listed: readonly SettingName[]) {
+    const values =
+      row.settings === null
+        ? null
+        : await openSettingsColumn((await this.#bundleKeys()).etagKey, row.etag, row.settings);
+    const decoded = servedSettings(values, listed);
+    if (decoded.corrupt || (row.settings !== null && values === null)) {
       console.error('sts: stored bundle settings could not be read in full', {
         workload: row.workload,
       });
     }
-    return decoded;
+    return { served: decoded.served, confirmed: values !== null && !decoded.corrupt };
   }
 
   #readBundle(): BundleRow | null {
@@ -398,7 +406,9 @@ export class BundleDO extends DurableObject<Env> {
     // Written whenever the policy lists settings, even none held, so a read can tell a setting the
     // manager does not hold (absent) from settings never confirmed for this row (unavailable).
     const settings =
-      bundle.settings === undefined ? null : JSON.stringify({ etag, values: bundle.settings });
+      bundle.settings === undefined
+        ? null
+        : await signSettingsColumn(keys.etagKey, etag, bundle.settings);
     const existing = this.#readBundle();
     if (existing !== null && existing.etag === etag) {
       this.#db

@@ -7,6 +7,7 @@ import {
   type AuditEvent,
   type LeaseGrant,
   type SecretName,
+  type SettingName,
   type SettingRefusalReason,
   type StsEnvironment,
   type WorkloadName,
@@ -208,7 +209,7 @@ export function settingChangedEvent(input: {
 export function settingRefusedEvent(input: {
   environment: StsEnvironment;
   workload: string;
-  name: string;
+  name: SettingName | 'unregistered';
   version: number;
   reason: SettingRefusalReason;
 }): AuditEvent {
@@ -228,7 +229,7 @@ export function settingRefusedEvent(input: {
       attributes: {
         environment: input.environment,
         workload: input.workload,
-        name: input.name.slice(0, 512),
+        name: input.name,
         version: input.version,
         reason: input.reason,
       },

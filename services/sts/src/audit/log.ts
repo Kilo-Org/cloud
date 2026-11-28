@@ -45,16 +45,16 @@ export class AuditLog {
   /**
    * Checks every event, then commits `write` and the events in one storage transaction: the state
    * change and its audit rows are stored together or not at all, so a failed append leaves the
-   * change to be made, and audited, again. Throws when an event is refused or the commit fails.
+   * change to be retried. `write` may return false if another caller already committed it.
    */
-  async appendWith(stream: string, events: AuditEvent[], write: () => void): Promise<void> {
+  async appendWith(stream: string, events: AuditEvent[], write: () => void | false): Promise<void> {
     if (events.length === 0) {
       write();
       return;
     }
     for (const event of events) await assertRelayable(stream, event);
     this.storage.transactionSync(() => {
-      write();
+      if (write() === false) return;
       for (const event of events) {
         this.db.insert(auditEvent).values({ event, createdAt: Date.now() }).run();
       }

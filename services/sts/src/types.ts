@@ -32,6 +32,8 @@ export const StoredSettingSchema = z.discriminatedUnion('state', [
     version: z.number().int().nonnegative(),
     id: z.string().min(1),
   }),
+  z.strictObject({ state: z.literal('absent') }),
+  z.strictObject({ state: z.literal('unavailable') }),
 ]);
 
 export type BundleSettings = Partial<Record<SettingName, z.infer<typeof StoredSettingSchema>>>;

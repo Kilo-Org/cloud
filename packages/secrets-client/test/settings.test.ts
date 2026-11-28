@@ -172,6 +172,39 @@ describe('settings', () => {
     expect(await secrets.get(SECRET)).toBe('ae-token');
   });
 
+  it('withholds absent settings on a stale 304 while keeping a known mode', async () => {
+    const fetchedAt = new Date(Date.now()).toISOString();
+    const transport = vi.fn<Transport>();
+    transport
+      .mockResolvedValueOnce(
+        ok({ ...ADMIN, WEB_INTERNAL_AUTH: { state: 'absent' } }, ETAG_1, fetchedAt)
+      )
+      .mockResolvedValueOnce({ status: 'not_modified', etag: ETAG_1, stale: true, fetchedAt });
+    const secrets = createSecrets(transport, { settings: true });
+    expect(await secrets.setting('WEB_INTERNAL_AUTH')).toEqual({ state: 'absent' });
+    expect(await secrets.setting('API_METRICS_CREDENTIAL_ACCEPT')).toEqual({ state: 'absent' });
+    await advance(301);
+    expect(await within(secrets.setting('WEB_INTERNAL_AUTH'), 1)).toEqual({ state: 'unavailable' });
+    expect(await secrets.setting('API_METRICS_CREDENTIAL_ACCEPT')).toEqual({ state: 'unavailable' });
+    expect(await secrets.setting('ADMIN_CREDENTIAL_ACCEPT')).toMatchObject({ state: 'delivered' });
+    expect(await secrets.get(SECRET)).toBe('ae-token');
+  });
+
+  it('requires an active grant on a cold client against a protocol-capable rollback', async () => {
+    for (const response of [ok(), ok({ WEB_INTERNAL_AUTH: { state: 'absent' } })]) {
+      const transport = vi.fn<Transport>(async () => response);
+      const secrets = createSecrets(transport, { requiredSettings: ['ADMIN_CREDENTIAL_ACCEPT'] });
+      expect(await secrets.setting('ADMIN_CREDENTIAL_ACCEPT')).toEqual({ state: 'unavailable' });
+      expect(transport).toHaveBeenCalledWith({ settings: true });
+      expect(await secrets.get(SECRET)).toBe('ae-token');
+    }
+
+    const secrets = createSecrets(async () => ok({ ADMIN_CREDENTIAL_ACCEPT: { state: 'absent' } }), {
+      requiredSettings: ['ADMIN_CREDENTIAL_ACCEPT'],
+    });
+    expect(await secrets.setting('ADMIN_CREDENTIAL_ACCEPT')).toEqual({ state: 'absent' });
+  });
+
   it('does not infer a fresh manager timestamp from a bare HTTP 304 after opting in', async () => {
     const fetchedAt = new Date(Date.now() - (24 * 3600 - 91) * 1000).toISOString();
     const fetch = vi.fn<typeof globalThis.fetch>();

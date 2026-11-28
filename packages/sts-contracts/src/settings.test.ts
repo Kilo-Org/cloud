@@ -112,6 +112,7 @@ describe('bundle contract', () => {
         settings: {
           ADMIN_CREDENTIAL_ACCEPT: { state: 'delivered', value: 'sts-only', version: 2 },
           WEB_INTERNAL_AUTH: { state: 'unavailable' },
+          API_METRICS_CREDENTIAL_ACCEPT: { state: 'absent' },
         },
       }).success
     ).toBe(true);
@@ -121,6 +122,7 @@ describe('bundle contract', () => {
       { SECRETS_SOURCE: { state: 'delivered', value: 'x'.repeat(65), version: 1 } },
       { SECRETS_SOURCE: { value: 'sts', version: 1 } },
       { SECRETS_SOURCE: { state: 'unavailable', value: 'sts' } },
+      { SECRETS_SOURCE: { state: 'absent', value: 'sts' } },
     ]) {
       expect(BundleResultSchema.safeParse({ ...ok, settings }).success).toBe(false);
     }

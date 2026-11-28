@@ -281,24 +281,19 @@ is `packages/sts-contracts/src/settings.ts`: one name means one meaning in every
   secret-reference rule (keep the last good value) applies to secrets only, so a reference-shaped
   setting is refused like any other invalid value. Every refused entry is audited once per entry
   version as `ai.kilo.sts.setting.refused` (`reason` `unknown_name`, `not_in_policy` or
-  `invalid_value`); the value is never recorded or logged. A listed setting with an invalid value
-  is answered `unavailable`, never left out, so its readers refuse rather than fall back; an
-  unregistered or unlisted name is left out. The rest of the bundle is served.
-- **Wire order.** A client asks with `settings: true` in the bundle request. STS adds `settings` to
-  an `ok` answer only when the request asks and the workload's policy lists at least one setting;
-  otherwise the field is absent, never an empty map. Each listed setting STS holds an entry for is
-  `{ state: 'delivered', value, version }` or `{ state: 'unavailable' }`; a listed setting the
-  manager does not hold is left out (absent). A client on the strict schema of the release before
-  settings never asks, so it never sees the field.
-- **Storage.** The bundle object keeps settings in their own plain column (`bundle.settings`,
-  JSON `{ etag, values }`, a refused entry stored without its value) beside the unchanged sealed
-  row, written whenever the policy lists settings, even none held. Each listed entry is read on its
-  own, so an entry a newer registry wrote (after a rollback) never hides the others; a known entry
-  this build cannot read or accept is `unavailable`. Without a column for the row's own `etag` (a
-  release before settings rewrote the row, or the column is unreadable), every listed setting is
-  `unavailable`: the row's settings were never confirmed. A push carries `settings` only for a
-  policy that lists one, so a bundle object of the release before settings accepts every push of a
-  release that lists none.
+  `invalid_value`). Logs and audit use the registered name or the fixed `unregistered` label;
+  neither an unregistered manager key nor a refused value is recorded. A listed setting with an
+  invalid value is `unavailable`; unregistered and unlisted names are omitted.
+- **Wire order.** An `ok` answer includes `settings` only if the request sends `settings: true`
+  and the effective policy lists at least one setting. Listed names carry
+  `{ state: 'delivered', value, version }`, `{ state: 'absent' }` (an audited grant with no manager
+  entry), or `{ state: 'unavailable' }`. A client that does not opt in gets the old strict shape.
+- **Storage.** The plain `bundle.settings` column holds `{ payload, mac }`. A domain-separated HMAC
+  authenticates the entire map against the row ETag before an opted-in reader validates entries.
+  A newer registry's authenticated entries do not hide known entries on rollback. An unsigned,
+  altered, mismatched, or unreadable map cannot authorize fallback. Opt-out does not authenticate
+  the settings column. The sealed secrets blob and the SQLite migration are unchanged; a refresh
+  whose ETag is unchanged can repair the settings column without resealing secrets.
 - **Audit.** The refresher appends one `ai.kilo.sts.setting.changed` event (`workload`, `name`,
   `old`, `new`, `version`) per effective change, at the folder read that first sees it, on its
   `sts:<environment>:refresher` stream: `old` and `new` are each a delivered value, `refused` (the
@@ -310,9 +305,11 @@ is `packages/sts-contracts/src/settings.ts`: one name means one meaning in every
   marked stale, so no newer setting is pushed), and the next read finds and audits the change. A
   `304` or an unchanged entry never audits again. `bundle.delivered` lists `settings:
   ['NAME:version' | 'NAME:unavailable', ...]` for an answer that carries settings. A bundle read
-  never emits a setting event, and a `304` writes no audit row. A policy change that starts or
-  stops delivering a setting already in Infisical changes no folder, so it is recorded by
-  `policy.changed` (`addedSettings`, `removedSettings`), not by a setting event.
+  never emits a setting event, and a `304` writes no audit row. The policy snapshot and its
+  `policy.changed` event commit together. A cold fill or refresh can only deliver settings from
+  grants present in that committed snapshot and the current policy. A pending new grant is
+  unavailable, including on the stale refresh path; already audited grants and secret rotations
+  can continue if the policy audit append fails.
 - **Speed.** A client that asks for settings revalidates every 90 seconds (others keep 240). With
   the Infisical webhook (at most one refresh per 30 seconds per environment), a change reaches a
   workload in about 2.5 minutes; without it, the 4-minute refresh cadence plus 90 seconds.
@@ -320,22 +317,23 @@ is `packages/sts-contracts/src/settings.ts`: one name means one meaning in every
   `createWorkerSecrets(env.STS, { settings: true })`; `@kilocode/web-shared/lib/sts-switch` on
   Vercel), never the setting directly:
   - delivered: its value;
-  - absent (the bundle loaded and holds no such setting): the switch's own variable, read exactly as
-    its parser read it before settings existed (an invalid value: the parser's fixed answer, or
-    `SwitchUnavailableError` with reason `invalid_env` where the parser sent or admitted nothing),
-    else the registry default;
-  - unavailable (no bundle after the first-load window, a bundle older than 24 hours, a denial, a
-    setting STS withholds, a value this build's registry does not know, or, for a bundle that
-    carries settings, a manager copy (`fetchedAt`) 24 hours old or more, however many stale `304`
-    answers renewed the secrets cache): the variable for a source; for a sender or receiver,
-    `SwitchUnavailableError` with reason `unavailable`, which the caller answers as a
-    retryable failure (a 503, or a failed outbound call), so a delivered `sts` or `sts-only` never
-    silently returns to a shared secret.
+  - absent: the usable bundle confirms fresh absence, so read the switch's variable using the old
+    parser, or use the registry default if unset. A pre-activation reader can accept a fresh
+    omission; a client that pins a grant needs explicit absence for that name. An invalid variable
+    is mapped as before or raises non-retryable `SwitchUnavailableError` (`invalid_env`).
+  - unavailable: there is no usable bundle, the entry is withheld, a required grant is missing, an
+    absence is stale, or the manager copy (`fetchedAt`) is at least 24 hours old. Sources can read
+    the deploy-time variable; senders and receivers raise a retryable `SwitchUnavailableError`.
+    An already delivered mode stays usable during revalidation failure within the existing
+    settings age limit; stale `304`s do not reset that limit or authorize absent fallback.
   - Each fallback logs one `switch_fallback` line per isolate, setting and state.
-- **Rollback floor.** The request schema is strict: an STS build older than settings refuses a
-  request that sends `settings: true` (`400 invalid_request`, or a refused RPC). The client then
-  reads unavailable, keeps its held bundle, and never drops the field. So once any reader sends
-  it, the release that added settings is the floor for STS rollbacks: roll forward instead.
+- **Rollback floors.** Once any reader opts in, never roll STS below the `settings: true` protocol.
+  Older STS refuses the strict request; the client retains its last good bundle and never drops the
+  opt-in. **After activation, protocol support alone is insufficient:** roll back only to a build
+  that retains every active grant and its settings contract, or roll forward. Before activating an
+  auth switch, pin its name in the reader's `createWorkerSecrets` or `createHttpSecrets`
+  `requiredSettings` option. A cold or warm pinned reader treats omission (even by a protocol-capable
+  build) as unavailable; a fresh explicit `absent` still permits the intended env fallback.
 
 | Setting | Values | Default | Kind | Unavailable | Invalid variable |
 |---|---|---|---|---|---|

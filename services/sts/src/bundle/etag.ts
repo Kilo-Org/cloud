@@ -9,9 +9,15 @@ export type SettingMaterial = readonly [string, ...Array<string | number>];
 export function storedSettingsMaterial(settings: BundleSettings): SettingMaterial[] {
   return Object.entries(settings).flatMap(([name, setting]): SettingMaterial[] => {
     if (setting === undefined) return [];
-    return setting.state === 'delivered'
-      ? [[name, setting.id, setting.version, setting.state, setting.value]]
-      : [[name, setting.id, setting.version, setting.state]];
+    switch (setting.state) {
+      case 'delivered':
+        return [[name, setting.id, setting.version, setting.state, setting.value]];
+      case 'refused':
+        return [[name, setting.id, setting.version, setting.state]];
+      case 'absent':
+      case 'unavailable':
+        return [[name, setting.state]];
+    }
   });
 }
 

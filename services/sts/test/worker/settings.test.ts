@@ -18,6 +18,7 @@ import {
   resolveWorkloadSettings,
   servedSettings,
 } from '../../src/bundle/resolve';
+import { signSettingsColumn } from '../../src/bundle/settings-column';
 import { BundleDO } from '../../src/dos/BundleDO';
 import { RefresherDO } from '../../src/dos/RefresherDO';
 import { getBundleStub, getRefresherStub } from '../../src/dos/stubs';
@@ -54,6 +55,13 @@ class SettingsRefresherDO extends RefresherDO {
   static override readonly policies = settingsPolicies;
 }
 
+class PreviousSettingsRefresherDO extends RefresherDO {
+  static override readonly policies = loadPolicies({
+    'o11y.yaml': `${o11yPolicy}\nsettings: [ADMIN_CREDENTIAL_ACCEPT]\n`,
+    'audit-relay.yaml': auditRelayPolicy,
+  });
+}
+
 class SettingsBundleDO extends BundleDO {
   static override readonly policies = settingsPolicies;
 }
@@ -77,9 +85,9 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function refresh(): Promise<void> {
+function refresh(Refresher: typeof RefresherDO = SettingsRefresherDO): Promise<void> {
   return runInDurableObject(getRefresherStub(env, config), (_instance, state) =>
-    new SettingsRefresherDO(state, env).refreshAll()
+    new Refresher(state, env).refreshAll()
   );
 }
 
@@ -129,17 +137,22 @@ function bundleRow(): Promise<{ etag: string; settings: string | null; ciphertex
   );
 }
 
-/** Rewrites the stored settings column's values under the same row ETag, as another build would. */
 function editStoredSettings(
-  edit: (values: Record<string, unknown>) => Record<string, unknown>
+  edit: (values: Record<string, unknown>) => Record<string, unknown>,
+  authenticate = true
 ): Promise<void> {
-  return runInDurableObject(getBundleStub(env, config, 'o11y'), (_instance, state) => {
-    const row = state.storage.sql.exec<{ settings: string }>('SELECT settings FROM bundle').one();
-    const envelope: { etag: string; values: Record<string, unknown> } = JSON.parse(row.settings);
-    state.storage.sql.exec(
-      'UPDATE bundle SET settings = ?',
-      JSON.stringify({ etag: envelope.etag, values: edit(envelope.values) })
-    );
+  return runInDurableObject(getBundleStub(env, config, 'o11y'), async (_instance, state) => {
+    const row = state.storage.sql
+      .exec<{ etag: string; settings: string }>('SELECT etag, settings FROM bundle')
+      .one();
+    const envelope: { payload: string; mac: string } = JSON.parse(row.settings);
+    const values = edit(JSON.parse(envelope.payload));
+    const key = await state.storage.get<{ etagKey: string }>('bundle-keys');
+    if (key === undefined) throw new Error('missing fixture bundle keys');
+    const column = authenticate
+      ? await signSettingsColumn(key.etagKey, row.etag, values)
+      : JSON.stringify({ payload: JSON.stringify(values), mac: envelope.mac });
+    state.storage.sql.exec('UPDATE bundle SET settings = ?', column);
   });
 }
 
@@ -231,7 +244,7 @@ describe('settings delivery', () => {
       ],
       [
         'ai.kilo.sts.setting.refused',
-        expect.objectContaining({ name: 'NOT_A_SETTING', version: 1, reason: 'unknown_name' }),
+        expect.objectContaining({ name: 'unregistered', version: 1, reason: 'unknown_name' }),
       ],
     ]);
 
@@ -262,7 +275,11 @@ describe('settings delivery', () => {
     // The rest of the bundle is served; the refused listed setting is withheld, not absent, so a
     // sender or receiver refuses instead of falling back.
     const asked = await readOk('o11y', { settings: true });
-    expect(asked.settings).toEqual({ ADMIN_CREDENTIAL_ACCEPT: { state: 'unavailable' } });
+    expect(asked.settings).toEqual({
+      ADMIN_CREDENTIAL_ACCEPT: { state: 'unavailable' },
+      API_METRICS_CREDENTIAL_ACCEPT: { state: 'absent' },
+    });
+    expect(JSON.stringify([events, error.mock.calls])).not.toContain('NOT_A_SETTING');
     expect(asked.secrets.O11Y_CF_AE_API_TOKEN?.value).toBe('ae-token');
   });
 
@@ -302,7 +319,10 @@ describe('settings delivery', () => {
       expect.objectContaining({ old: 'legacy-only', new: 'legacy-and-sts', version: 2 }),
       expect.objectContaining({ old: 'legacy-and-sts', new: 'absent', version: 2 }),
     ]);
-    expect(await readOk('o11y', { settings: true })).toMatchObject({ settings: {} });
+    expect((await readOk('o11y', { settings: true })).settings).toEqual({
+      ADMIN_CREDENTIAL_ACCEPT: { state: 'absent' },
+      API_METRICS_CREDENTIAL_ACCEPT: { state: 'absent' },
+    });
   });
 
   it('changes the ETag when only a setting changes, and a 304 writes no audit row', async () => {
@@ -333,6 +353,7 @@ describe('settings delivery', () => {
     expect(second.secrets).toEqual(first.secrets);
     expect(second.settings).toEqual({
       ADMIN_CREDENTIAL_ACCEPT: { state: 'delivered', value: 'sts-only', version: 2 },
+      API_METRICS_CREDENTIAL_ACCEPT: { state: 'absent' },
     });
   });
 
@@ -342,23 +363,37 @@ describe('settings delivery', () => {
     });
     await refresh();
     const row = await bundleRow();
-    expect(JSON.parse(row.settings ?? 'null')).toEqual({
-      etag: row.etag,
-      values: {
-        ADMIN_CREDENTIAL_ACCEPT: {
-          state: 'delivered',
-          value: 'legacy-and-sts',
-          version: 1,
-          id: `id:${SETTINGS_PATH}/ADMIN_CREDENTIAL_ACCEPT`,
-        },
+    const envelope: { payload: string; mac: string } = JSON.parse(row.settings ?? 'null');
+    expect(envelope.mac).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(JSON.parse(envelope.payload)).toEqual({
+      ADMIN_CREDENTIAL_ACCEPT: {
+        state: 'delivered',
+        value: 'legacy-and-sts',
+        version: 1,
+        id: `id:${SETTINGS_PATH}/ADMIN_CREDENTIAL_ACCEPT`,
       },
+      API_METRICS_CREDENTIAL_ACCEPT: { state: 'absent' },
     });
     expect(row.settings).not.toContain('ae-token');
     expect(row.ciphertext).not.toContain('legacy-and-sts');
 
+    const { etag } = await readOk('o11y', { settings: true });
+    await editStoredSettings(() => ({ API_METRICS_CREDENTIAL_ACCEPT: { state: 'absent' } }), false);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const tampered = await read('o11y', { settings: true, ifNoneMatch: etag });
+    expect(tampered).toMatchObject({
+      status: 'ok',
+      settings: {
+        ADMIN_CREDENTIAL_ACCEPT: { state: 'unavailable' },
+        API_METRICS_CREDENTIAL_ACCEPT: { state: 'unavailable' },
+      },
+    });
+    expect(await read('o11y', { ifNoneMatch: etag })).toMatchObject({ status: 'not_modified' });
+    await refresh();
+    expect((await bundleRow()).ciphertext).toBe(row.ciphertext);
+
     // A release before settings rewrites the row and leaves the column: those settings are not
     // confirmed for the row, so each listed one is withheld rather than reported absent.
-    vi.spyOn(console, 'error').mockImplementation(() => {});
     await runInDurableObject(getBundleStub(env, config, 'o11y'), (_instance, state) => {
       state.storage.sql.exec(`UPDATE bundle SET etag = '"rewritten-by-an-older-release"'`);
     });
@@ -473,6 +508,7 @@ describe('settings delivery', () => {
     expect(JSON.stringify(events)).not.toContain('SOME_SETTING');
     expect((await readOk('o11y', { settings: true })).settings).toEqual({
       ADMIN_CREDENTIAL_ACCEPT: { state: 'unavailable' },
+      API_METRICS_CREDENTIAL_ACCEPT: { state: 'absent' },
     });
   });
 
@@ -488,6 +524,7 @@ describe('settings delivery', () => {
     await refresh();
     expect((await readOk('o11y', { settings: true })).settings).toEqual({
       ADMIN_CREDENTIAL_ACCEPT: { state: 'unavailable' },
+      API_METRICS_CREDENTIAL_ACCEPT: { state: 'absent' },
     });
   });
 
@@ -522,6 +559,7 @@ describe('settings delivery', () => {
     expect(await settingEvents()).toHaveLength(1);
     expect((await readOk('o11y', { settings: true })).settings).toEqual({
       ADMIN_CREDENTIAL_ACCEPT: { state: 'delivered', value: 'sts-only', version: 1 },
+      API_METRICS_CREDENTIAL_ACCEPT: { state: 'absent' },
     });
 
     // The next read (a fresh instance over the same storage) finds the change again and audits it.
@@ -540,6 +578,7 @@ describe('settings delivery', () => {
     expect(await workloadsSnapshotEtag()).not.toBe(before);
     expect((await readOk('o11y', { settings: true })).settings).toEqual({
       ADMIN_CREDENTIAL_ACCEPT: { state: 'unavailable' },
+      API_METRICS_CREDENTIAL_ACCEPT: { state: 'absent' },
     });
 
     // An unchanged folder (the manager answers 304) reports nothing again.
@@ -547,6 +586,74 @@ describe('settings delivery', () => {
     const workloadsReads = manager.reads.filter(entry => entry.folder === '/workloads');
     expect(workloadsReads.at(-1)?.ifNoneMatch).toBe(await workloadsSnapshotEtag());
     expect((await settingEvents()).slice(1)).toEqual(changed);
+  });
+});
+
+describe('settings grant audit', () => {
+  it('withholds a new grant until the policy audit commits without stopping secret rotation', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const stocked = [
+      ...BASE,
+      secret(SETTINGS_PATH, 'ADMIN_CREDENTIAL_ACCEPT', 'sts-only'),
+      secret(SETTINGS_PATH, 'API_METRICS_CREDENTIAL_ACCEPT', 'sts-only'),
+    ];
+    const manager = installManager({ secrets: stocked });
+    await refresh(PreviousSettingsRefresherDO);
+    const stub = getRefresherStub(env, config);
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(`CREATE TRIGGER reject_policy_audit BEFORE INSERT ON audit_event
+        WHEN json_extract(NEW.event, '$.type') = 'ai.kilo.sts.policy.changed'
+        BEGIN SELECT RAISE(ABORT, 'fixture policy append failure'); END`);
+    });
+    const withheld = {
+      ADMIN_CREDENTIAL_ACCEPT: { state: 'delivered', value: 'sts-only', version: 1 },
+      API_METRICS_CREDENTIAL_ACCEPT: { state: 'unavailable' },
+    };
+    try {
+      const fill = await runInDurableObject(stub, (_instance, state) =>
+        new SettingsRefresherDO(state, env).buildBundle('o11y')
+      );
+      expect(fill).toMatchObject({ status: 'built', bundle: { settings: withheld } });
+
+      manager.setSecrets(
+        stocked.map(entry =>
+          entry === BASE[0]
+            ? secret(entry.path, entry.name, 'rotated-fixture-secret', { version: 2 })
+            : entry
+        )
+      );
+      await refresh();
+      expect(await readOk('o11y', { settings: true })).toMatchObject({
+        settings: withheld,
+        secrets: { O11Y_CF_AE_API_TOKEN: { value: 'rotated-fixture-secret', version: 2 } },
+      });
+
+      manager.setFolderStatus('/workloads', 503);
+      await refresh();
+      expect(await readOk('o11y', { settings: true })).toMatchObject({
+        stale: true,
+        settings: withheld,
+      });
+      expect(
+        (await auditEvents(stub)).filter(event => event.type === 'ai.kilo.sts.policy.changed')
+      ).toHaveLength(1);
+    } finally {
+      await runInDurableObject(stub, (_instance, state) => {
+        state.storage.sql.exec('DROP TRIGGER reject_policy_audit');
+      });
+    }
+
+    manager.setFolderStatus('/workloads', 200);
+    await refresh();
+    const events = (await auditEvents(stub)).filter(
+      event => event.type === 'ai.kilo.sts.policy.changed'
+    );
+    expect(events).toHaveLength(2);
+    expect(events[1]?.data.attributes.addedSettings).toEqual(['o11y:API_METRICS_CREDENTIAL_ACCEPT']);
+    expect(
+      (await readOk('o11y', { settings: true })).settings?.API_METRICS_CREDENTIAL_ACCEPT
+    ).toEqual({ state: 'delivered', value: 'sts-only', version: 1 });
   });
 });
 
@@ -592,13 +699,12 @@ describe('settings resolution', () => {
       ],
       refused: [],
     };
-    expect(
-      resolveWorkloadSettings('o11y', ['ADMIN_CREDENTIAL_ACCEPT', 'SECRETS_SOURCE'], refusedCopy)
-    ).toEqual({
+    const listed = ['ADMIN_CREDENTIAL_ACCEPT', 'SECRETS_SOURCE'] as const;
+    expect(resolveWorkloadSettings('o11y', listed, listed, refusedCopy)).toEqual({
       ADMIN_CREDENTIAL_ACCEPT: { state: 'delivered', value: 'sts-only', version: 3, id: 'c' },
       SECRETS_SOURCE: { state: 'refused', version: 4, id: 'e' },
     });
-    expect(resolveWorkloadSettings('o11y', [], copy)).toEqual({});
+    expect(resolveWorkloadSettings('o11y', [], [], copy)).toEqual({});
   });
 
   it('keeps a reference-shaped settings value raw and still refuses a reference-shaped secret', () => {
@@ -626,34 +732,33 @@ describe('settings resolution', () => {
   });
 
   it('serves each stored entry on its own: absent, delivered, or unavailable', () => {
-    const column = JSON.stringify({
-      etag: '"row"',
-      values: {
-        ADMIN_CREDENTIAL_ACCEPT: { state: 'delivered', value: 'sts-only', version: 2, id: 'c' },
-        SECRETS_SOURCE: { state: 'refused', version: 1, id: 'e' },
-        NEWER_SETTING: { anything: true },
-      },
-    });
-    const listed = ['ADMIN_CREDENTIAL_ACCEPT', 'SECRETS_SOURCE', 'WEB_INTERNAL_AUTH'] as const;
-    expect(servedSettings(column, '"row"', listed)).toEqual({
+    const values = {
+      ADMIN_CREDENTIAL_ACCEPT: { state: 'delivered', value: 'sts-only', version: 2, id: 'c' },
+      SECRETS_SOURCE: { state: 'refused', version: 1, id: 'e' },
+      WEB_INTERNAL_AUTH: { state: 'absent' },
+      NEWER_SETTING: { anything: true },
+    };
+    const listed = [
+      'ADMIN_CREDENTIAL_ACCEPT',
+      'SECRETS_SOURCE',
+      'WEB_INTERNAL_AUTH',
+      'USAGE_RECORD_AUTH',
+    ] as const;
+    expect(servedSettings(values, listed)).toEqual({
       served: {
         ADMIN_CREDENTIAL_ACCEPT: { state: 'delivered', value: 'sts-only', version: 2 },
         SECRETS_SOURCE: { state: 'unavailable' },
+        WEB_INTERNAL_AUTH: { state: 'absent' },
+        USAGE_RECORD_AUTH: { state: 'unavailable' },
       },
       corrupt: false,
-      confirmed: true,
     });
-    expect(servedSettings(column, '"row"', listed, false).served).toMatchObject({
-      ADMIN_CREDENTIAL_ACCEPT: { state: 'delivered', value: 'sts-only', version: 2 },
+    expect(servedSettings(null, listed).served).toEqual({
+      ADMIN_CREDENTIAL_ACCEPT: { state: 'unavailable' },
+      SECRETS_SOURCE: { state: 'unavailable' },
       WEB_INTERNAL_AUTH: { state: 'unavailable' },
+      USAGE_RECORD_AUTH: { state: 'unavailable' },
     });
-    for (const unconfirmed of [null, column]) {
-      expect(servedSettings(unconfirmed, '"other"', listed).served).toEqual({
-        ADMIN_CREDENTIAL_ACCEPT: { state: 'unavailable' },
-        SECRETS_SOURCE: { state: 'unavailable' },
-        WEB_INTERNAL_AUTH: { state: 'unavailable' },
-      });
-    }
   });
 });
 

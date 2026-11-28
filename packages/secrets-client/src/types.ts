@@ -22,6 +22,8 @@ export type SecretsOptions = {
    * the STS release that added settings is the floor for STS rollbacks: an older one refuses it.
    */
   settings?: boolean;
+  /** Also opts in. A missing response entry for these names cannot authorize fallback. */
+  requiredSettings?: readonly SettingName[];
 };
 
 export type Secrets = {

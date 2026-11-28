@@ -123,23 +123,27 @@ function settingVerdict(entry: ManagerEntry, listed: readonly SettingName[]): Se
   return { kind: 'valid', name };
 }
 
-/**
- * Each setting the workload's policy lists that its settings folder holds: `delivered` with a value
- * of that name, or `refused` (stored without its value) when the name does not accept the value. A
- * listed setting the folder does not hold is left out (absent). Entries of other names are dropped;
- * `settingChanges` reports them. Settings never come from `/shared`, and no settings entry is ever a
- * secret: `resolveWorkloadSecrets` reads the workload folder only.
- */
+/** A pending policy grant is unavailable even if the manager already holds its setting. */
 export function resolveWorkloadSettings(
   workload: string,
   listed: readonly SettingName[],
+  audited: readonly string[],
   own: FolderCopy
 ): BundleSettings {
   const settings: BundleSettings = {};
-  if (listed.length === 0) return settings;
+  for (const name of listed) {
+    settings[name] = { state: audited.includes(name) ? 'absent' : 'unavailable' };
+  }
   const path = settingsPath(workload);
   for (const entry of own.entries) {
-    if (entry.path !== path || !isSettingName(entry.name) || !listed.includes(entry.name)) continue;
+    if (
+      entry.path !== path ||
+      !isSettingName(entry.name) ||
+      settings[entry.name] === undefined ||
+      !audited.includes(entry.name)
+    ) {
+      continue;
+    }
     settings[entry.name] = isSettingValue(entry.name, entry.value)
       ? { state: 'delivered', value: entry.value, version: entry.version, id: entry.id }
       : { state: 'refused', version: entry.version, id: entry.id };
@@ -147,64 +151,37 @@ export function resolveWorkloadSettings(
   return settings;
 }
 
-/** The settings column: the settings of the bundle whose ETag is `etag`. */
-const StoredSettingsEnvelopeSchema = z.strictObject({
-  etag: z.string(),
-  values: z.custom<Record<string, unknown>>(
-    value => typeof value === 'object' && value !== null && !Array.isArray(value)
-  ),
-});
-
-/**
- * What one read serves for the settings `listed`, from the settings column of a row whose ETag is
- * `rowEtag`. Each listed entry is read on its own, so an entry this build does not know (a newer
- * registry's, after a rollback) never hides the others. A listed name with no entry is absent (left
- * out); one whose entry is refused, unreadable or holds a value this build does not accept is
- * `unavailable`. Without a readable column for this row (none written, written for another ETag, or
- * corrupt) every listed setting is `unavailable`: the row's settings were never confirmed.
- */
 export function servedSettings(
-  column: string | null,
-  rowEtag: string,
-  listed: readonly SettingName[],
-  samePolicy = true
-): { served: Partial<Record<SettingName, BundleSetting>>; corrupt: boolean; confirmed: boolean } {
+  values: Record<string, unknown> | null,
+  listed: readonly SettingName[]
+): { served: Partial<Record<SettingName, BundleSetting>>; corrupt: boolean } {
   const served: Partial<Record<SettingName, BundleSetting>> = {};
-  let document: unknown = null;
   let corrupt = false;
-  if (column !== null) {
-    try {
-      document = JSON.parse(column);
-    } catch {
-      corrupt = true;
-    }
-  }
-  const envelope = StoredSettingsEnvelopeSchema.safeParse(document);
-  if (column !== null && !envelope.success) corrupt = true;
-  const values = envelope.success && envelope.data.etag === rowEtag ? envelope.data.values : null;
   for (const name of listed) {
-    if (values === null) {
+    if (values === null || !Object.hasOwn(values, name)) {
       served[name] = { state: 'unavailable' };
       continue;
     }
-    if (!Object.hasOwn(values, name)) {
-      // A row built for another policy cannot show that a newly granted setting was absent.
-      if (!samePolicy) served[name] = { state: 'unavailable' };
-      continue;
+    const parsed = StoredSettingSchema.safeParse(values[name]);
+    if (parsed.success) {
+      const entry = parsed.data;
+      if (entry.state === 'absent' || entry.state === 'unavailable') {
+        served[name] = entry;
+        continue;
+      }
+      if (entry.state === 'refused') {
+        served[name] = { state: 'unavailable' };
+        continue;
+      }
+      if (isSettingValue(name, entry.value)) {
+        served[name] = { state: 'delivered', value: entry.value, version: entry.version };
+        continue;
+      }
     }
-    const entry = StoredSettingSchema.safeParse(values[name]);
-    if (
-      entry.success &&
-      entry.data.state === 'delivered' &&
-      isSettingValue(name, entry.data.value)
-    ) {
-      served[name] = { state: 'delivered', value: entry.data.value, version: entry.data.version };
-    } else {
-      if (!entry.success || entry.data.state !== 'refused') corrupt = true;
-      served[name] = { state: 'unavailable' };
-    }
+    corrupt = true;
+    served[name] = { state: 'unavailable' };
   }
-  return { served, corrupt, confirmed: values !== null && !corrupt };
+  return { served, corrupt };
 }
 
 /** Labels of a setting's effect in a change event; never a refused value. */
@@ -216,7 +193,7 @@ export type SettingChange =
   | {
       kind: 'refused';
       workload: string;
-      name: string;
+      name: SettingName | 'unregistered';
       version: number;
       reason: SettingRefusalReason;
     };
@@ -289,7 +266,7 @@ export function settingChanges(
           changes.push({
             kind: 'refused',
             workload,
-            name,
+            name: isSettingName(name) ? name : 'unregistered',
             version: entry.version,
             reason: verdict.reason,
           });

@@ -125,7 +125,10 @@ const POLL_MS = 25;
  * build that refuses it answers no bundle, which reads as unavailable and keeps the held one.
  */
 export function createSecrets(transport: BundleTransport, options: SecretsOptions = {}): Secrets {
-  const settingsRequested = options.settings === true;
+  const requiredSettings = options.requiredSettings?.length
+    ? new Set(options.requiredSettings)
+    : null;
+  const settingsRequested = options.settings === true || requiredSettings !== null;
   const revalidateAfterMs = settingsRequested ? SETTINGS_REVALIDATE_AFTER_MS : REVALIDATE_AFTER_MS;
   let nextAttemptId = 1;
   /** Id of the attempt whose success the cache holds; an older success never replaces it. */
@@ -406,7 +409,14 @@ export function createSecrets(transport: BundleTransport, options: SecretsOption
       return { state: 'unavailable' };
     }
     const entry = bundle.settings?.[name];
-    if (entry === undefined) return { state: 'absent' };
+    if (entry?.state === 'absent' || entry === undefined) {
+      if (bundle.stale || Date.now() - bundle.receivedAt >= CACHE_TTL_MS) {
+        return { state: 'unavailable' };
+      }
+      return entry === undefined && requiredSettings?.has(name)
+        ? { state: 'unavailable' }
+        : { state: 'absent' };
+    }
     if (entry.state !== 'delivered' || !isSettingValue(name, entry.value)) {
       return { state: 'unavailable' };
     }

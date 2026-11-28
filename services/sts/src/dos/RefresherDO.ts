@@ -166,12 +166,8 @@ export class RefresherDO extends DurableObject<Env> {
     this.#webhookSecretValue();
     const now = Date.now();
     this.#state(now);
-    try {
-      if (await this.#applyPolicyChange()) {
-        this.#requestEarlyRefresh(now, POLICY_CHANGE_REFRESH_DELAY_MS);
-      }
-    } catch (error) {
-      console.error('sts: policy-change audit append failed', { reason: errorName(error) });
+    if (await this.#tryApplyPolicyChange()) {
+      this.#requestEarlyRefresh(now, POLICY_CHANGE_REFRESH_DELAY_MS);
     }
     await this.#scheduleAlarm(now, false);
   }
@@ -234,13 +230,7 @@ export class RefresherDO extends DurableObject<Env> {
       .set({ webhookRefreshAt: null, lastRefreshAt: now })
       .where(eq(schema.refresherState.id, 1))
       .run();
-    try {
-      await this.#applyPolicyChange();
-    } catch (error) {
-      // The policy is already deployed; refusing to refresh would not undo it, only stop
-      // rotations reaching workloads. The event is retried on the next refresh.
-      console.error('sts: policy-change audit append failed', { reason: errorName(error) });
-    }
+    await this.#tryApplyPolicyChange();
     const read = await this.#readManager();
     if (read.status === 'ok') {
       await this.#pushAll(read.view, false);
@@ -527,9 +517,13 @@ export class RefresherDO extends DurableObject<Env> {
   }
 
   async #pushAll(view: ManagerView, stale: boolean): Promise<void> {
+    const policies = this.#policies.forEnvironment(this.#config.environment);
+    const audited = policies.some(policy => policy.settings.length > 0)
+      ? this.#auditedSettings()
+      : null;
     await Promise.all(
-      this.#policies.forEnvironment(this.#config.environment).map(async policy => {
-        const bundle = await this.#bundleFor(policy, view, stale);
+      policies.map(async policy => {
+        const bundle = await this.#bundleFor(policy, view, stale, audited?.get(policy.workload));
         // A CI policy before the first `/ci` read that succeeded: its object keeps what it has.
         if (bundle === null) return;
         try {
@@ -554,7 +548,12 @@ export class RefresherDO extends DurableObject<Env> {
   }
 
   async #fillResult(policy: Policy, view: ManagerView, stale: boolean): Promise<FillResult> {
-    const bundle = await this.#bundleFor(policy, view, stale);
+    let audited: readonly string[] | undefined;
+    if (policy.settings.length > 0) {
+      if (await this.#tryApplyPolicyChange()) await this.#scheduleAlarm(Date.now(), false);
+      audited = this.#auditedSettings().get(policy.workload);
+    }
+    const bundle = await this.#bundleFor(policy, view, stale, audited);
     return bundle === null ? { status: 'unavailable' } : { status: 'built', bundle };
   }
 
@@ -562,7 +561,8 @@ export class RefresherDO extends DurableObject<Env> {
   async #bundleFor(
     policy: Policy,
     view: ManagerView,
-    stale: boolean
+    stale: boolean,
+    audited: readonly string[] = []
   ): Promise<WorkloadBundle | null> {
     const own = ownFolder(policy, view);
     if (own === null) return null;
@@ -574,7 +574,7 @@ export class RefresherDO extends DurableObject<Env> {
     );
     const settings =
       policy.settings.length > 0
-        ? resolveWorkloadSettings(policy.workload, policy.settings, own.copy)
+        ? resolveWorkloadSettings(policy.workload, policy.settings, audited, own.copy)
         : null;
     return {
       workload: policy.workload,
@@ -589,33 +589,56 @@ export class RefresherDO extends DurableObject<Env> {
     };
   }
 
+  #policyState() {
+    return this.#db.select().from(schema.policyState).where(eq(schema.policyState.id, 1)).get();
+  }
+
+  #auditedSettings(): Map<string, readonly string[]> {
+    const snapshot = PolicySnapshotSchema.safeParse(this.#policyState()?.snapshot);
+    const settings = new Map<string, readonly string[]>();
+    if (snapshot.success) {
+      for (const entry of snapshot.data) {
+        if (entry.settings !== undefined) settings.set(entry.workload, entry.settings);
+      }
+    }
+    return settings;
+  }
+
+  async #tryApplyPolicyChange(): Promise<boolean> {
+    try {
+      return await this.#applyPolicyChange();
+    } catch (error) {
+      console.error('sts: policy-change audit append failed', { reason: errorName(error) });
+      return false;
+    }
+  }
+
   async #applyPolicyChange(): Promise<boolean> {
     const hash = await this.#policies.hash(this.#config.environment);
-    const state = this.#db
-      .select()
-      .from(schema.policyState)
-      .where(eq(schema.policyState.id, 1))
-      .get();
+    const state = this.#policyState();
     if (state?.hash === hash) return false;
 
     const previous: PolicySnapshotEntry[] = state ? PolicySnapshotSchema.parse(state.snapshot) : [];
     const current = this.#policies.snapshot(this.#config.environment);
-    await this.#audit.append(
-      this.#stream,
-      policyChangedEvent({
-        environment: this.#config.environment,
-        policyHash: hash,
-        previousPolicyHash: state?.hash ?? null,
-        previous,
-        current,
-      })
-    );
-    this.#db
-      .insert(schema.policyState)
-      .values({ id: 1, hash, snapshot: current })
-      .onConflictDoUpdate({ target: schema.policyState.id, set: { hash, snapshot: current } })
-      .run();
-    return true;
+    const event = policyChangedEvent({
+      environment: this.#config.environment,
+      policyHash: hash,
+      previousPolicyHash: state?.hash ?? null,
+      previous,
+      current,
+    });
+    let applied = false;
+    await this.#audit.appendWith(this.#stream, [event], () => {
+      // Another cold fill or refresh can commit while the audit event is being prepared.
+      if (this.#policyState()?.hash !== state?.hash) return false;
+      this.#db
+        .insert(schema.policyState)
+        .values({ id: 1, hash, snapshot: current })
+        .onConflictDoUpdate({ target: schema.policyState.id, set: { hash, snapshot: current } })
+        .run();
+      applied = true;
+    });
+    return applied;
   }
 
   async #storedFolders(): Promise<Map<ManagerFolder, StoredFolder>> {

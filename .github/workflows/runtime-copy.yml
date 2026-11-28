@@ -1,42 +1,32 @@
 name: Runtime copy (temporary)
 
 # One-shot copy of production Secrets Store values into Create-only Infisical production targets,
-# one source Worker at a time (M122; M348 writer). The rows are the reviewed table in
-# scripts/secrets-migration/runtime-copy/src/table.mjs (worker | binding | store/secret | target):
-# each matrix entry deploys a temporary cron-only copier Worker for one source Worker, copies that
-# Worker's rows and deletes the copier (scripts/secrets-migration/runtime-copy-run.mjs). Removed
-# after the run.
+# for one reviewed source Worker (M122; M348 writer). The plan admits exactly one Worker because
+# this dispatch has one batch-specific readback and identity. The driver deploys one temporary
+# cron-only copier, copies that Worker's reviewed rows, and removes the copier.
 #
 # It takes no input except the exact commit the dispatcher approved, and runs only from
 # Kilo-Org/cloud main, by the approved dispatcher on the first attempt.
 #
-# No GitHub environment. Who may run it, and with which code, is decided by Infisical, as in
-# copy-ci-secrets-oidc.yml:
-# - The driver logs in once over GitHub OIDC: a token for audience `urn:kilo:cloud:runtime-copy`,
-#   exchanged at Infisical OIDC Auth on a machine identity whose bound subject is this repository on
-#   refs/heads/main (immutable subject form) and whose bound claims pin repository, ref,
-#   workflow_ref (this file at refs/heads/main), event_name (workflow_dispatch), a github-hosted
-#   runner, workflow_sha (the checked commit), the dispatcher and run attempt 1.
-#   A different file, ref, event, commit or repository is refused. No Infisical credential is stored in GitHub;
-#   the identity id is the repository variable RUNTIME_COPY_OIDC_IDENTITY_ID (an id, not a
-#   credential).
-# - The role can Create only the names in that Worker's batch: no read value, edit or delete.
-#   The 2700-second token has one use per row plus the copier's denial probe. The driver hands
-#   it to the copier through stdin at arm and revokes it on ordinary exits and handled signals.
-#   SIGKILL or a lost provider response can require operator reconciliation.
-# - The operator preflight is the repository secret RUNTIME_COPY_OPERATOR_PREFLIGHT: one compact
-#   JSON line of names-only readback (targets, readers, identity and role, OIDC binding, frozen
-#   account), set right before dispatch and deleted after it. It is a secret only because this
-#   repository is public and it lists reader and identity names. Keep guarded rollout workflows
-#   idle and the table's Workers and store entries unchanged. There is no environment readback.
+# Before dispatch, the operator reads back the existing runtime-copy-<worker> environment:
+# main-only custom branch policy, no admin bypass, one required-reviewers rule with at least two
+# reviewers including the dispatcher, and no self-review. The job token cannot read those
+# settings. An absent environment can be auto-created unprotected, so do not dispatch if it
+# does not exist. Use only environment-scoped setup secrets; no org or repo fallback.
 #
-# Serial, without fail-fast: one copier exists at a time, and each row gets its own result.
+# After the workflow is waiting for review, bind the writer to this exact run ID, reviewed SHA,
+# workflow_ref, environment, and the other literal GitHub OIDC claims. Before the independent
+# reviewer approves, record the fresh names-only readback, the account-scoped temporary Cloudflare
+# token's authorized grants/expiry and the source version. Without those inputs the driver refuses.
+# The Infisical token is Create-only on the reviewed destinations, bounded to 2700 seconds with
+# one use per row plus the denial probe. Limits are per token, not a one-time-login control.
+# Remove OIDC Auth and project membership immediately after any attempt, including after runner loss.
+#
+# Each row gets its own result within the admitted Worker's batch.
 # Concurrency has its own group and never replaces or cancels a pending rollout.
 #
-# Credentials, per entry and only in the driver step: the stored repository CLOUDFLARE_API_TOKEN
-# (the job fails closed when it is empty), the OIDC-minted Infisical access token and the operator's
-# names-only readback. WRANGLER_WRITE_LOGS is false everywhere (M124): Wrangler would otherwise
-# write its log, which can hold token JSON, to files.
+# Credentials only in the driver step. WRANGLER_WRITE_LOGS=false keeps Wrangler from persisting
+# credential-bearing log files.
 
 on:
   workflow_dispatch:
@@ -64,7 +54,7 @@ jobs:
     permissions:
       contents: read
     outputs:
-      workers: ${{ steps.plan.outputs.workers }}
+      worker: ${{ steps.plan.outputs.worker }}
     steps:
       - name: Checkout the dispatched commit
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -86,17 +76,10 @@ jobs:
   copy:
     needs: plan
     if: github.repository == 'Kilo-Org/cloud' && github.repository_id == '1145038391' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.actor_id == '4062236' && github.run_attempt == '1'
-    name: Copy ${{ matrix.worker }}
+    name: Copy ${{ needs.plan.outputs.worker }}
     runs-on: ubuntu-24.04
     timeout-minutes: 80
-    strategy:
-      max-parallel: 1
-      # One entry at a time (one copier, one window), but a failing entry never stops the next:
-      # each Worker's rows are independent, so a refused row or batch is reported and the remaining
-      # Workers still get their own copy attempt and their own receipt.
-      fail-fast: false
-      matrix:
-        worker: ${{ fromJSON(needs.plan.outputs.workers) }}
+    environment: runtime-copy-${{ needs.plan.outputs.worker }}
     permissions:
       contents: read
       actions: read
@@ -128,9 +111,8 @@ jobs:
         env:
           EXPECTED_COMMIT: ${{ inputs.expected_commit }}
           GITHUB_TOKEN: ${{ github.token }}
-          COPY_WORKER: ${{ matrix.worker }}
-          COPY_INDEX: ${{ strategy.job-index }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          M65_INFISICAL_IDENTITY_ID: ${{ vars.RUNTIME_COPY_OIDC_IDENTITY_ID }}
+          COPY_WORKER: ${{ needs.plan.outputs.worker }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.RUNTIME_COPY_CLOUDFLARE_API_TOKEN }}
+          M65_INFISICAL_IDENTITY_ID: ${{ secrets.RUNTIME_COPY_OIDC_IDENTITY_ID }}
           M65_OPERATOR_PREFLIGHT: ${{ secrets.RUNTIME_COPY_OPERATOR_PREFLIGHT }}
         run: node scripts/secrets-migration/runtime-copy-run.mjs

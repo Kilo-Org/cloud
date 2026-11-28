@@ -29,10 +29,8 @@ import {
   checkSource,
   evaluatePreflight,
   moduleHashes,
-  OIDC_AUDIENCE,
   OIDC_CLAIMS,
-  OIDC_ISSUER,
-  OIDC_SUBJECT,
+  oidcBinding,
   parsePolicy,
   readerKeysOf,
   sharedBinders,
@@ -40,8 +38,9 @@ import {
   validatedNameTable,
 } from './checks.mjs';
 import { REPO_ROOT, SRC_DIR, buildConfig, pinProblems } from './render-config.mjs';
-import { planMatrix } from '../runtime-copy-run.mjs';
+import { planDispatch } from '../runtime-copy-run.mjs';
 import {
+  DISPATCH_RUN_ID,
   FIXTURE,
   IDENTITY_ID,
   RUN_ID,
@@ -253,10 +252,9 @@ test('source_not_on_main: a Worker whose reader is absent or whose policy grants
   );
   assert.deepEqual([emptyPolicy.ok, emptyPolicy.failures], [false, refused]);
 
-  // The plan refuses the whole checked-in table on a checkout without the batch files, naming
-  // each Worker.
+  // A valid one-Worker dispatch still refuses an unreadable source by name.
   const sha = 'a'.repeat(40);
-  const plan = planMatrix({
+  const plan = planDispatch({
     env: {
       GITHUB_REPOSITORY: 'Kilo-Org/cloud',
       GITHUB_REPOSITORY_ID: OIDC_CLAIMS.repository_id,
@@ -272,8 +270,8 @@ test('source_not_on_main: a Worker whose reader is absent or whose policy grants
     root: scratch(),
   });
   assert.deepEqual(
-    [plan.ok, plan.workers, plan.failures],
-    [false, [], TABLE.workers.map(w => `source_not_on_main: ${w}`)]
+    [plan.ok, plan.worker, plan.failures],
+    [false, null, TABLE.workers.map(w => `source_not_on_main: ${w}`)]
   );
 });
 
@@ -482,7 +480,7 @@ function writerScope(batch, names, sources = { [batch.sourceScript]: { names } }
     M65_TOKEN_EXPIRES_AT: String(Date.parse(iso(T0 + 45 * 60_000)) + 15 * 60_000),
   };
   const WORKFLOW_SHA = 'c'.repeat(40);
-  const oidcClaims = { ...OIDC_CLAIMS, workflow_sha: WORKFLOW_SHA };
+  const oidc = oidcBinding(worker, WORKFLOW_SHA, DISPATCH_RUN_ID);
   const SOURCE_VERSION = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
   const perm = r => ({
     action: 'create',
@@ -536,13 +534,7 @@ function writerScope(batch, names, sources = { [batch.sourceScript]: { names } }
       identityId: IDENTITY_ID,
       authMethod: 'oidc-auth',
       universalAuthPresent: false,
-      oidc: {
-        issuer: OIDC_ISSUER,
-        discoveryUrl: OIDC_ISSUER,
-        subject: OIDC_SUBJECT,
-        audiences: [OIDC_AUDIENCE],
-        claims: oidcClaims,
-      },
+      oidc,
       permissions: batch.rows.map(perm),
       auth: {
         accessTokenTTL: 2700,
@@ -554,7 +546,7 @@ function writerScope(batch, names, sources = { [batch.sourceScript]: { names } }
   const input = {
     meta,
     pins,
-    oidcClaims: { workflow_sha: WORKFLOW_SHA },
+    oidcClaims: { workflow_sha: WORKFLOW_SHA, run_id: DISPATCH_RUN_ID },
     deployedVersionId: VERSION_ID,
     allowedReaders: ['sts-production'],
     readinessReceipt: {
@@ -572,7 +564,7 @@ function writerScope(batch, names, sources = { [batch.sourceScript]: { names } }
     evaluatePreflight({ ...input, meta: { ...meta, ...patch } }, batch, sources, table).failures;
   const withWriter = w => ({ writer: { ...meta.writer, ...w } });
   const withAuth = a => withWriter({ auth: { ...meta.writer.auth, ...a } });
-  return { sources, pins, perm, meta, input, failures, withWriter, withAuth, oidcClaims };
+  return { sources, pins, perm, meta, input, failures, withWriter, withAuth };
 }
 
 test('per-Worker writer scope: exactly that Worker targets, Create-only, rows + 1 uses', () => {
@@ -933,7 +925,7 @@ test('policy: a flow list is read, an unreadable policy refuses by name, never a
   }
   // The plan passes the refusal through by name, unprefixed.
   const sha = 'b'.repeat(40);
-  const plan = planMatrix({
+  const plan = planDispatch({
     env: {
       GITHUB_REPOSITORY: 'Kilo-Org/cloud',
       GITHUB_REPOSITORY_ID: OIDC_CLAIMS.repository_id,
@@ -950,7 +942,7 @@ test('policy: a flow list is read, an unreadable policy refuses by name, never a
     root: rootWith(`${head}secrets: [${keys}\n`),
   });
   assert.deepEqual(
-    [plan.ok, plan.workers, plan.failures],
-    [false, [], ['policy_unreadable: notifications']]
+    [plan.ok, plan.worker, plan.failures],
+    [false, null, ['policy_unreadable: notifications']]
   );
 });

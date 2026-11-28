@@ -982,11 +982,10 @@ function servingVersion(script) {
 const byName = (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 const WRITER_BINDING = Object.freeze({ name: WRITER_SECRET, type: 'secret_text' });
 
-// The Infisical OIDC Auth binding of `runtime-copy.yml`'s identity (M348): the immutable subject
-// form of this repository on main, the copier's own audience, and every claim bound in the
-// console. `workflow_sha` is the dispatched commit, so it is added from the run's env.
+// GitHub uses the environment subject form for the copy job. Keep the branch, direct workflow,
+// SHA and exact approved run as separate Infisical claim constraints.
 export const OIDC_ISSUER = 'https://token.actions.githubusercontent.com';
-export const OIDC_SUBJECT = 'repo:Kilo-Org@201822503/cloud@1145038391:ref:refs/heads/main';
+export const copyEnvironment = worker => `runtime-copy-${worker}`;
 export const OIDC_AUDIENCE = 'urn:kilo:cloud:runtime-copy';
 export const OIDC_WORKFLOW_REF =
   'Kilo-Org/cloud/.github/workflows/runtime-copy.yml@refs/heads/main';
@@ -1003,8 +1002,19 @@ export const OIDC_CLAIMS = Object.freeze({
   run_attempt: '1',
 });
 
+export function oidcBinding(worker, workflowSha, runId) {
+  const environment = copyEnvironment(worker);
+  return {
+    issuer: OIDC_ISSUER,
+    discoveryUrl: OIDC_ISSUER,
+    subject: `repo:Kilo-Org@201822503/cloud@1145038391:environment:${environment}`,
+    audiences: [OIDC_AUDIENCE],
+    claims: { ...OIDC_CLAIMS, environment, workflow_sha: workflowSha, run_id: runId },
+  };
+}
+
 /** Names-only policy readback checked before exchanging a JWT and again before arming. */
-export function writerProblems(writer, batch, { identityId, workflowSha }) {
+export function writerProblems(writer, batch, { identityId, workflowSha, runId }) {
   const w = isRecord(writer) ? writer : {};
   const f = [];
   const wantPerms = batch.rows.map(r => ({
@@ -1023,17 +1033,12 @@ export function writerProblems(writer, batch, { identityId, workflowSha }) {
   }
   if (
     !/^[0-9a-f]{40}$/.test(workflowSha ?? '') ||
+    !/^[0-9]{1,20}$/.test(runId ?? '') ||
     !/^[0-9a-f-]{36}$/.test(identityId ?? '') ||
     w.identityId !== identityId ||
     w.authMethod !== 'oidc-auth' ||
     w.universalAuthPresent !== false ||
-    !same(w.oidc, {
-      issuer: OIDC_ISSUER,
-      discoveryUrl: OIDC_ISSUER,
-      subject: OIDC_SUBJECT,
-      audiences: [OIDC_AUDIENCE],
-      claims: { ...OIDC_CLAIMS, workflow_sha: workflowSha },
-    })
+    !same(w.oidc, oidcBinding(batch.sourceScript, workflowSha, runId))
   ) {
     f.push('writer_identity_not_bound');
   }
@@ -1277,6 +1282,7 @@ function preflightOf(input, batch, sources, table) {
     ...writerProblems(meta.writer, batch, {
       identityId: pins.M65_INFISICAL_IDENTITY_ID,
       workflowSha: input?.oidcClaims?.workflow_sha,
+      runId: input?.oidcClaims?.run_id,
     })
   );
   const tokenExpiresAt = Number(pins.M65_TOKEN_EXPIRES_AT);

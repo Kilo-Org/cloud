@@ -11,7 +11,7 @@
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { COMPATIBILITY_DATE } from './render-config.mjs';
-import { OIDC_AUDIENCE, OIDC_CLAIMS, OIDC_ISSUER, OIDC_SUBJECT } from './checks.mjs';
+import { OIDC_AUDIENCE, OIDC_ISSUER, oidcBinding } from './checks.mjs';
 import { PROJECT_ID, RUN_VARS, WRITER_SECRET, copierName, tableOf } from './src/core.mjs';
 
 export const FIXTURE_ROWS = Object.freeze([
@@ -37,16 +37,14 @@ export const OIDC_URL =
 export const OIDC_REQUEST_TOKEN = 'synthetic-oidc-request-token';
 export const DISPATCH_SHA = 'c'.repeat(40);
 export const DISPATCH_RUN_ID = '4242';
-export const fakeJwt = (overrides = {}) =>
+export const fakeJwt = (overrides = {}, worker = BATCH.sourceScript) =>
   `synthetic.${Buffer.from(
     JSON.stringify({
-      ...OIDC_CLAIMS,
+      ...oidcBinding(worker, DISPATCH_SHA, DISPATCH_RUN_ID).claims,
       iss: OIDC_ISSUER,
-      sub: OIDC_SUBJECT,
+      sub: oidcBinding(worker, DISPATCH_SHA, DISPATCH_RUN_ID).subject,
       aud: OIDC_AUDIENCE,
       sha: DISPATCH_SHA,
-      workflow_sha: DISPATCH_SHA,
-      run_id: DISPATCH_RUN_ID,
       ...overrides,
     })
   ).toString('base64url')}.signature`;
@@ -171,13 +169,17 @@ export function fakeInfisical(opts = {}) {
       const b = await req.json();
       if (opts.loginStatus) return json({ message: 'synthetic' }, opts.loginStatus);
       if (opts.loginBody) return json(opts.loginBody);
-      if (b.identityId !== (opts.identityId ?? IDENTITY_ID) || b.jwt !== (opts.jwt ?? JWT)) {
+      if (
+        b.identityId !== (opts.identityId ?? IDENTITY_ID) ||
+        b.jwt !== (opts.jwt ?? fakeJwt({}, batch.sourceScript))
+      ) {
         return json({ message: 'Invalid OIDC token' }, 401);
       }
       s.logins++;
       const accessToken = `synthetic-access-${randomBytes(24).toString('hex')}`;
       s.tokens.set(accessToken, { uses: 0, limit: batch.rows.length + 1, revoked: false });
       s.issued.push(accessToken);
+      if (opts.lostLoginResponse) throw new Error('synthetic response lost after issuance');
       const ttl = opts.ttl ?? 2700;
       return json({
         accessToken,
@@ -199,7 +201,7 @@ export function fakeInfisical(opts = {}) {
     if (req.method === 'POST' && u.pathname.startsWith('/api/v4/secrets/')) {
       if (!bearer(auth)) return json({ message: 'Unauthorized' }, 401);
       s.creates++;
-      const hook = opts.onCreate?.(s.creates);
+      const hook = await opts.onCreate?.(s.creates);
       if (hook) return hook;
       const b = await req.json();
       const key = decodeURIComponent(u.pathname.slice('/api/v4/secrets/'.length));

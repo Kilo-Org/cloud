@@ -26,7 +26,7 @@ import {
   exitCode,
   github,
   jsonObjectSplitter,
-  planMatrix,
+  planDispatch,
   planRun,
   receiptsOf,
   rolloutRunsDuring,
@@ -38,10 +38,10 @@ import {
 import {
   OIDC_AUDIENCE,
   OIDC_CLAIMS,
-  OIDC_ISSUER,
-  OIDC_SUBJECT,
   WORKER_SOURCES,
+  copyEnvironment,
   moduleHashes,
+  oidcBinding,
 } from './checks.mjs';
 import {
   BATCH,
@@ -65,7 +65,7 @@ import {
   syntheticValues,
   unarmedCopierBindings,
 } from './fakes.mjs';
-import { CRON, RECEIPT_SCHEMA, WRITER_SECRET, runTick } from './src/core.mjs';
+import { CRON, RECEIPT_SCHEMA, WRITER_SECRET, runTick, tableOf } from './src/core.mjs';
 import { TABLE } from './src/table.mjs';
 
 const NAME_MAP = WORKER_SOURCES.notifications.names;
@@ -77,6 +77,36 @@ const SHA = DISPATCH_SHA;
 const STORE_ID = BATCH.rows[0].storeId;
 const PRINCIPAL = 'synthetic-reader-principal';
 const ns = () => randomUUID().replaceAll('-', '');
+const CF_TOKEN_ID = 'b'.repeat(32);
+const CF_EXPIRES = iso(T0 + 90 * 60_000);
+const SOURCE_VERSION = 'e5a46300-3e14-47b2-a801-1d4df9dd4845';
+
+const environmentReadback = worker => ({
+  name: copyEnvironment(worker),
+  canAdminsBypass: false,
+  protectedBranches: false,
+  customBranchPolicies: true,
+  branchPolicies: ['branch:main'],
+  reviewerRules: [{ reviewerIds: [OIDC_CLAIMS.actor_id, '42'], preventSelfReview: true }],
+  secretNames: [
+    'RUNTIME_COPY_CLOUDFLARE_API_TOKEN',
+    'RUNTIME_COPY_OIDC_IDENTITY_ID',
+    'RUNTIME_COPY_OPERATOR_PREFLIGHT',
+  ],
+  shadowedSecretNames: [],
+});
+
+const cloudflareReadback = () => ({
+  accountId: BATCH.accountId,
+  scope: 'account',
+  accountScopeApproved: true,
+  effectiveGrants: ['Workers Scripts Write'],
+  effectiveGrantsApproved: true,
+  tokenId: CF_TOKEN_ID,
+  expiresAt: CF_EXPIRES,
+  exclusiveWindowEndsAt: CF_EXPIRES,
+  sourceVersionId: SOURCE_VERSION,
+});
 
 function operatorMeta(overrides = {}, target = TARGET) {
   const { batch } = target;
@@ -84,6 +114,9 @@ function operatorMeta(overrides = {}, target = TARGET) {
     schema: OPERATOR_SCHEMA,
     batch: batch.id,
     commit: SHA,
+    githubRunId: DISPATCH_RUN_ID,
+    githubEnvironment: environmentReadback(batch.sourceScript),
+    cloudflare: cloudflareReadback(),
     sourceScript: batch.sourceScript,
     targets: [...target.targets],
     readAt: iso(T0 - 5 * 60_000),
@@ -99,13 +132,7 @@ function operatorMeta(overrides = {}, target = TARGET) {
       identityId: IDENTITY_ID,
       authMethod: 'oidc-auth',
       universalAuthPresent: false,
-      oidc: {
-        discoveryUrl: OIDC_ISSUER,
-        issuer: OIDC_ISSUER,
-        subject: OIDC_SUBJECT,
-        audiences: [OIDC_AUDIENCE],
-        claims: { ...OIDC_CLAIMS, workflow_sha: SHA },
-      },
+      oidc: oidcBinding(batch.sourceScript, SHA, DISPATCH_RUN_ID),
       permissions: batch.rows.map(r => ({
         action: 'create',
         environment: 'production',
@@ -135,7 +162,6 @@ function baseEnv(overrides = {}) {
     GITHUB_RUN_ATTEMPT: '1',
     RUNNER_TEMP: '/tmp/runner-temp',
     COPY_WORKER: 'notifications',
-    COPY_INDEX: '0',
     GITHUB_TOKEN: 'synthetic-github-token',
     CLOUDFLARE_API_TOKEN: 'synthetic-cloudflare-token',
     M65_INFISICAL_IDENTITY_ID: IDENTITY_ID,
@@ -169,7 +195,11 @@ function makeWorld(o = {}) {
   const values = syntheticValues(batch);
   const infisical = fakeInfisical({ batch, ...o.infisical });
   const oidcCalls = o.oidcCalls ?? [];
-  const oidc = fakeOidc({ jwt: o.jwt, status: o.oidcStatus, calls: oidcCalls });
+  const oidc = fakeOidc({
+    jwt: o.jwt ?? fakeJwt({}, source),
+    status: o.oidcStatus,
+    calls: oidcCalls,
+  });
   const fetchImpl = fakeProviders(infisical, oidc);
   const gate = fakeGateNamespace();
   const clock = { t: T0, now: () => clock.t };
@@ -179,7 +209,7 @@ function makeWorld(o = {}) {
     [
       source,
       {
-        versions: [{ version_id: randomUUID(), percentage: 100 }],
+        versions: [{ version_id: SOURCE_VERSION, percentage: 100 }],
         bindings: sourceBindings(sourceNames),
       },
     ],
@@ -239,6 +269,10 @@ function makeWorld(o = {}) {
   };
 
   world.cf = {
+    async verifyAccountToken() {
+      calls.push(['cf', 'verifyAccountToken']);
+      return { id: CF_TOKEN_ID, status: 'active', expires_on: CF_EXPIRES, ...o.tokenVerify };
+    },
     async deploymentVersions(name, opts) {
       if (name === source && opts?.timeoutMs !== undefined) {
         calls.push(['cf', 'snapshot']);
@@ -545,6 +579,7 @@ test('happy path: unarmed preflight, then arm, one copy, cleanup; Cloudflare hal
     [
       'name_table',
       'github_guards',
+      'verify_cloudflare_token',
       'snapshot_before',
       'render',
       'deploy_unarmed',
@@ -717,7 +752,8 @@ test('context and operator refusals make no provider, GitHub or process call', a
     [{ GITHUB_REF: 'refs/heads/feature' }, 'ref'],
     [{ COPY_WORKER: 'not-in-table' }, 'worker'],
     [{ COPY_WORKER: '__proto__' }, 'worker'],
-    [{ COPY_INDEX: 'x' }, 'matrix_index'],
+    [{ GITHUB_RUN_ID: 'wrong' }, 'run_id'],
+    [{ CLOUDFLARE_API_TOKEN: '' }, 'cloudflare_token'],
     [{ GITHUB_REPOSITORY: 'someone/cloud' }, 'repository'],
     [{ GITHUB_REPOSITORY_ID: '1' }, 'repository'],
     [{ GITHUB_ACTOR_ID: '1' }, 'actor_id'],
@@ -735,6 +771,7 @@ test('context and operator refusals make no provider, GitHub or process call', a
       { [OPERATOR_META]: JSON.stringify(operatorMeta({ commit: 'e'.repeat(40) })) },
       'operator_meta_commit',
     ],
+    [{ GITHUB_RUN_ID: '4243' }, 'operator_meta_run'],
     [
       { [OPERATOR_META]: JSON.stringify(operatorMeta({ readAt: iso(T0 - 31 * 60_000) })) },
       'operator_meta_stale',
@@ -779,6 +816,77 @@ test('context and operator refusals make no provider, GitHub or process call', a
     assert.deepEqual(report.problems, ['checkout_head']);
     assert.deepEqual(world.calls, []);
   });
+});
+
+test('missing or weak environment protection and cloud grants refuse before mint', async () => {
+  const env = environmentReadback(TARGET.worker);
+  const review = env.reviewerRules[0];
+  for (const githubEnvironment of [
+    null,
+    { ...env, name: 'production' },
+    { ...env, canAdminsBypass: true },
+    { ...env, protectedBranches: true },
+    { ...env, customBranchPolicies: false },
+    { ...env, branchPolicies: ['branch:*'] },
+    { ...env, reviewerRules: [] },
+    { ...env, reviewerRules: [review, review] },
+    { ...env, reviewerRules: [{ ...review, preventSelfReview: false }] },
+    { ...env, reviewerRules: [{ ...review, reviewerIds: [OIDC_CLAIMS.actor_id] }] },
+    { ...env, reviewerRules: [{ ...review, reviewerIds: ['42', '43'] }] },
+    { ...env, secretNames: env.secretNames.slice(1) },
+    { ...env, shadowedSecretNames: [env.secretNames[0]] },
+  ]) {
+    const meta = operatorMeta({ githubEnvironment });
+    const { world, report } = await drive({}, { [OPERATOR_META]: JSON.stringify(meta) });
+    assert.deepEqual(report.problems, ['operator_environment_unproved']);
+    assert.deepEqual(world.calls, []);
+  }
+  for (const patch of [
+    { accountId: 'a'.repeat(32) },
+    { scope: 'all' },
+    { accountScopeApproved: false },
+    { effectiveGrants: ['Workers Scripts Read'] },
+    { effectiveGrantsApproved: false },
+    { tokenId: null },
+    { expiresAt: null },
+    { expiresAt: iso(T0 + 60 * 60_000) },
+    { exclusiveWindowEndsAt: iso(T0 + 60 * 60_000) },
+    { sourceVersionId: null },
+  ]) {
+    const meta = operatorMeta({ cloudflare: { ...cloudflareReadback(), ...patch } });
+    const { world, report } = await drive({}, { [OPERATOR_META]: JSON.stringify(meta) });
+    assert.deepEqual(report.problems, ['operator_cloudflare_unproved']);
+    assert.deepEqual(world.calls, []);
+  }
+});
+
+test('Cloudflare must verify the exact active token and source deployment before any deploy', async () => {
+  for (const tokenVerify of [
+    { status: 'disabled' },
+    { id: 'a'.repeat(32) },
+    { expires_on: undefined },
+    { expires_on: iso(T0 + 89 * 60_000) },
+  ]) {
+    const { world, report } = await drive({ tokenVerify });
+    assert.equal(report.stopReason, 'cloudflare_token_unproved');
+    assert.deepEqual(wranglerVerbs(world), []);
+    assert.equal(report.driverRevoke.revoked, true);
+  }
+  for (const versions of [
+    [{ version_id: randomUUID(), percentage: 100 }],
+    [
+      { version_id: SOURCE_VERSION, percentage: 50 },
+      { version_id: randomUUID(), percentage: 50 },
+    ],
+    [],
+  ]) {
+    const { world, report } = await drive({
+      setup: scripts => (scripts.get('notifications').versions = versions),
+    });
+    assert.equal(report.stopReason, 'source_version_unproved');
+    assert.deepEqual(wranglerVerbs(world), []);
+    assert.equal(report.driverRevoke.revoked, true);
+  }
 });
 test('an active rollout at start stops before deploy; one before arming deletes the unarmed copier', async () => {
   const atStart = await drive({ activeRuns: w => (w === 'deploy-production.yml' ? 1 : 0) });
@@ -873,12 +981,6 @@ test('every unarmed preflight refusal stops before `secret put` and deletes the 
     mutate(m);
     return { [OPERATOR_META]: JSON.stringify(m) };
   };
-  const twoSourceVersions = scripts => {
-    scripts.get('notifications').versions = [
-      { version_id: randomUUID(), percentage: 50 },
-      { version_id: randomUUID(), percentage: 50 },
-    ];
-  };
   const cases = [
     [
       'sync covers a target',
@@ -916,12 +1018,6 @@ test('every unarmed preflight refusal stops before `secret put` and deletes the 
       {},
       meta(m => m.infisical.names['/workloads/notifications'].push(BATCH.rows[0].secretKey)),
       f => f.some(x => x.startsWith('target_present_or_unread_')),
-    ],
-    [
-      'mixed source serving versions',
-      { setup: twoSourceVersions },
-      {},
-      f => f.includes('source_serving_version_not_single'),
     ],
     [
       'source serving version bindings differ while its settings look right',
@@ -1155,10 +1251,63 @@ test('a refused cleanup delete is reported and fails the run; it is never forced
   assert.equal(exitCode(report), 1);
 });
 
+test('a concurrent tick cannot end the wait while the winning tick is still creating', async () => {
+  const entered = Promise.withResolvers();
+  const continueCreate = Promise.withResolvers();
+  const world = makeWorld({
+    infisical: {
+      async onCreate() {
+        entered.resolve();
+        await continueCreate.promise;
+      },
+    },
+  });
+  const startTail = world.startTail;
+  let winner;
+  let sawPending = false;
+  world.startTail = clock => {
+    const tail = startTail(clock);
+    return {
+      stop: tail.stop,
+      async next(deadline) {
+        if (winner) {
+          assert.equal(callIndex(world, 'provider', '/api/v1/auth/token/revoke'), -1);
+          assert.equal(callIndex(world, 'cf', 'deleteScript'), -1);
+          continueCreate.resolve();
+          return winner;
+        }
+        const tick = tail.next(deadline);
+        const result = await Promise.race([
+          tick.then(event => ({ event })),
+          entered.promise.then(() => ({ creating: true })),
+        ]);
+        if (!result.creating) return result.event;
+        winner = tick;
+        const noisy = await tail.next(deadline);
+        const [pending] = receiptsOf(noisy, world.pins.M65_RUN_ID, BATCH).receipts;
+        assert.deepEqual([pending.gate, pending.prior], ['already_consumed', null]);
+        sawPending = true;
+        return noisy;
+      },
+    };
+  };
+  try {
+    const report = await run(ioOf(world));
+    assert.equal(sawPending, true);
+    assert.equal(report.finalReceipt?.gate, 'consumed_now');
+    assert.equal(report.rowResults?.[0]?.echo, 'equal');
+    assert.equal(exitCode(report), 0);
+  } finally {
+    continueCreate.resolve();
+    await winner;
+  }
+});
+
 test('the complete receipt seen only as a later idle marker is not accepted as proof', async () => {
   const world = makeWorld();
   const startTail = world.startTail;
   let dropped = false;
+  let sawPrior = false;
   world.startTail = clock => {
     const tail = startTail(clock);
     return {
@@ -1166,20 +1315,20 @@ test('the complete receipt seen only as a later idle marker is not accepted as p
       async next(deadline) {
         const event = await tail.next(deadline);
         const line = event?.logs[0].message[0];
-        if (!dropped && line && JSON.parse(line).gate === 'consumed_now') {
+        const receipt = line && JSON.parse(line);
+        if (receipt?.prior === 'complete') sawPrior = true;
+        if (!dropped && receipt?.gate === 'consumed_now') {
           dropped = true;
-          return tail.next(deadline);
+          return this.next(deadline);
         }
         return event;
       },
     };
   };
   const report = await run(ioOf(world));
-  assert.equal(report.finalReceipt.outcome, 'idle');
-  assert.equal(report.finalReceipt.prior, 'complete');
-  assert.equal(report.status, 'incomplete');
-  assert.equal(report.gates.at(-1).gate, 'postrun-cloudflare');
-  assert.equal(report.gates.at(-1).ok, false);
+  assert.equal(sawPrior, true);
+  assert.equal(report.stopReason, 'result_unobserved');
+  assert.equal(report.finalReceipt, undefined);
   assert.equal(report.cleanup.scriptStatus, 404);
   assert.equal(exitCode(report), 1);
 });
@@ -1536,6 +1685,9 @@ test('Cloudflare client: denials, absence, versions, pages, module hashes and an
       return new Response(null, { status: 200 });
     }
     if (u.pathname.endsWith('/missing/deployments')) return new Response('{}', { status: 404 });
+    if (u.pathname === `/client/v4/accounts/${BATCH.accountId}/tokens/verify`) {
+      return json({ id: CF_TOKEN_ID, status: 'active', expires_on: CF_EXPIRES });
+    }
     if (u.pathname.endsWith('/x/deployments')) {
       return json({
         deployments: [
@@ -1573,6 +1725,11 @@ test('Cloudflare client: denials, absence, versions, pages, module hashes and an
     return new Response('{}', { status: 500 });
   };
   const cf = cloudflare({ token: 'synthetic', accountId: BATCH.accountId, fetchImpl });
+  assert.deepEqual(await cf.verifyAccountToken(), {
+    id: CF_TOKEN_ID,
+    status: 'active',
+    expires_on: CF_EXPIRES,
+  });
   assert.equal(await cf.deploymentVersions('missing'), null);
   assert.deepEqual(await cf.deploymentVersions('x'), [
     { version_id: 'v1', percentage: 90 },
@@ -1755,7 +1912,7 @@ test('a child that ignores its stop signal is killed within the bound', async ()
   assert.deepEqual(ok, { code: 0, output: 'echo' });
 });
 
-test('workflow: dispatch-only plan, serial independent copy jobs, and credentials only in the driver', () => {
+test('workflow: one guarded copy job with credentials only in the driver', () => {
   const { load } = createRequire(import.meta.url)('js-yaml');
   const text = readFileSync(
     new URL('../../../.github/workflows/runtime-copy.yml', import.meta.url),
@@ -1777,7 +1934,7 @@ test('workflow: dispatch-only plan, serial independent copy jobs, and credential
   assert.equal(plan.environment, undefined);
   assert.deepEqual(plan.permissions, { contents: 'read' });
   assert.ok(!JSON.stringify(plan).includes('secrets.'));
-  assert.deepEqual(plan.outputs, { workers: '${{ steps.plan.outputs.workers }}' });
+  assert.deepEqual(plan.outputs, { worker: '${{ steps.plan.outputs.worker }}' });
   const planStep = plan.steps.at(-1);
   assert.equal(planStep.id, 'plan');
   assert.equal(planStep.run, 'node scripts/secrets-migration/runtime-copy-run.mjs --plan');
@@ -1786,12 +1943,8 @@ test('workflow: dispatch-only plan, serial independent copy jobs, and credential
   const job = wf.jobs.copy;
   assert.equal(job.needs, 'plan');
   assert.equal(job.if, guardIf);
-  assert.deepEqual(job.strategy, {
-    'max-parallel': 1,
-    'fail-fast': false,
-    matrix: { worker: '${{ fromJSON(needs.plan.outputs.workers) }}' },
-  });
-  assert.equal(job.environment, undefined);
+  assert.equal(job.strategy, undefined);
+  assert.equal(job.environment, 'runtime-copy-${{ needs.plan.outputs.worker }}');
   assert.equal(job['runs-on'], 'ubuntu-24.04');
   assert.deepEqual(job.permissions, { contents: 'read', actions: 'read', 'id-token': 'write' });
   for (const step of job.steps) {
@@ -1818,10 +1971,9 @@ test('workflow: dispatch-only plan, serial independent copy jobs, and credential
     env: {
       EXPECTED_COMMIT: '${{ inputs.expected_commit }}',
       GITHUB_TOKEN: '${{ github.token }}',
-      COPY_WORKER: '${{ matrix.worker }}',
-      COPY_INDEX: '${{ strategy.job-index }}',
-      CLOUDFLARE_API_TOKEN: '${{ secrets.CLOUDFLARE_API_TOKEN }}',
-      M65_INFISICAL_IDENTITY_ID: '${{ vars.RUNTIME_COPY_OIDC_IDENTITY_ID }}',
+      COPY_WORKER: '${{ needs.plan.outputs.worker }}',
+      CLOUDFLARE_API_TOKEN: '${{ secrets.RUNTIME_COPY_CLOUDFLARE_API_TOKEN }}',
+      M65_INFISICAL_IDENTITY_ID: '${{ secrets.RUNTIME_COPY_OIDC_IDENTITY_ID }}',
       M65_OPERATOR_PREFLIGHT: '${{ secrets.RUNTIME_COPY_OPERATOR_PREFLIGHT }}',
     },
     run: 'node scripts/secrets-migration/runtime-copy-run.mjs',
@@ -1836,7 +1988,7 @@ test('workflow: dispatch-only plan, serial independent copy jobs, and credential
   assert.ok(!text.includes('upload-artifact'));
 });
 
-test('no environment readback: the workflow and the driver never call the environments API', async () => {
+test('the workflow delegates environment readback to the operator, not the job token', async () => {
   const text = readFileSync(
     new URL('../../../.github/workflows/runtime-copy.yml', import.meta.url),
     'utf8'
@@ -1865,7 +2017,7 @@ test('no environment readback: the workflow and the driver never call the enviro
   const realFetch = globalThis.fetch;
   globalThis.fetch = recordingFetch;
   try {
-    const plan = planMatrix({ env: baseEnv(), headSha: SHA, table: FIXTURE });
+    const plan = planDispatch({ env: baseEnv(), headSha: SHA, table: FIXTURE });
     assert.equal(plan.ok, true, JSON.stringify(plan.failures));
   } finally {
     globalThis.fetch = realFetch;
@@ -1888,7 +2040,7 @@ test('no environment readback: the workflow and the driver never call the enviro
   }
 });
 
-test('plan job: the valid table and the dispatch identity, offline, else no matrix', async t => {
+test('plan job: admits exactly one Worker and refuses dispatch drift offline', async t => {
   const realFetch = globalThis.fetch;
   globalThis.fetch = () => assert.fail('the plan makes no network call');
   t.after(() => {
@@ -1897,24 +2049,32 @@ test('plan job: the valid table and the dispatch identity, offline, else no matr
   // The plan job holds no token.
   const env = baseEnv();
   delete env.GITHUB_TOKEN;
-  assert.deepEqual(planMatrix({ env, headSha: SHA, table: FIXTURE }), {
+  assert.deepEqual(planDispatch({ env, headSha: SHA, table: FIXTURE }), {
     gate: 'plan',
     ok: true,
     failures: [],
-    workers: ['notifications'],
+    worker: 'notifications',
   });
-  const offline = planMatrix({
+  const multiple = tableOf([...TABLE.rows, ...FIXTURE.rows]);
+  assert.deepEqual(multiple.problems, []);
+  assert.deepEqual(planDispatch({ env, headSha: SHA, table: multiple }), {
+    gate: 'plan',
+    ok: false,
+    failures: ['dispatch_requires_one_worker'],
+    worker: null,
+  });
+  const offline = planDispatch({
     env: { ...env, GITHUB_REF: 'refs/heads/feature' },
     headSha: SHA,
     table: FIXTURE,
   });
-  assert.deepEqual([offline.ok, offline.failures, offline.workers], [false, ['ref'], []]);
-  const commit = planMatrix({
+  assert.deepEqual([offline.ok, offline.failures, offline.worker], [false, ['ref'], null]);
+  const commit = planDispatch({
     env: { ...env, EXPECTED_COMMIT: 'd'.repeat(40) },
     headSha: SHA,
     table: FIXTURE,
   });
-  assert.deepEqual([commit.ok, commit.failures, commit.workers], [false, ['expected_commit'], []]);
+  assert.deepEqual([commit.ok, commit.failures, commit.worker], [false, ['expected_commit'], null]);
 });
 
 test('operator writer policy refuses mismatched or non-scalar claims before requesting a JWT', async () => {
@@ -1922,6 +2082,9 @@ test('operator writer policy refuses mismatched or non-scalar claims before requ
     [w => (w.oidc.claims.workflow_sha = 'd'.repeat(40)), 'writer_identity_not_bound'],
     [w => (w.oidc.claims.actor_id = [OIDC_CLAIMS.actor_id]), 'writer_identity_not_bound'],
     [w => delete w.oidc.claims.run_attempt, 'writer_identity_not_bound'],
+    [w => delete w.oidc.claims.run_id, 'writer_identity_not_bound'],
+    [w => (w.oidc.claims.run_id = '4243'), 'writer_identity_not_bound'],
+    [w => (w.oidc.claims.environment = 'production'), 'writer_identity_not_bound'],
     [w => (w.permissions[0].secretName = '*'), 'writer_permissions_not_exact'],
     [w => (w.auth.accessTokenNumUsesLimit = 0), 'writer_auth_not_bounded'],
   ]) {
@@ -1957,12 +2120,34 @@ test('refused or unreadable OIDC requests never reach Cloudflare', async () => {
   }
 });
 
+test('uncertain login response requires disabling the writer and reconciling issuance', async () => {
+  for (const [infisical, problem] of [
+    [{ lostLoginResponse: true }, 'oidc_login_unreadable'],
+    [{ loginStatus: 401 }, 'oidc_login_http_401'],
+    [{ loginStatus: 503 }, 'oidc_login_http_503'],
+    [{ loginBody: {} }, 'oidc_login_token_malformed'],
+  ]) {
+    const { world, report, leaked } = await drive({ infisical });
+    assert.deepEqual(report.problems, [problem]);
+    assert.deepEqual(report.unresolved, ['writer_issuance_unproved']);
+    assert.equal(report.operatorAction, 'disable_writer_and_reconcile_issuance_before_retry');
+    assert.equal(report.identityId, IDENTITY_ID);
+    assert.ok(
+      world.calls.every(c => c[0] === 'provider'),
+      'no Cloudflare action'
+    );
+    assert.equal(world.infisical.calls.length, 1, 'no retry of the exchange');
+    assert.deepEqual(leaked, []);
+  }
+});
+
 test('every bound JWT claim, the commit, and the run ID are mandatory and exact', async () => {
   const claims = [
     ...Object.keys(OIDC_CLAIMS),
     'iss',
     'sub',
     'aud',
+    'environment',
     'sha',
     'workflow_sha',
     'run_id',

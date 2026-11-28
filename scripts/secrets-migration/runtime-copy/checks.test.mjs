@@ -12,6 +12,7 @@ import * as R from './render-config.mjs';
 import { TABLE } from './src/table.mjs';
 import {
   BATCH,
+  DISPATCH_RUN_ID,
   FIXTURE,
   IDENTITY_ID,
   RUN_ID,
@@ -416,13 +417,7 @@ function preflightFixture() {
       identityId: IDENTITY_ID,
       authMethod: 'oidc-auth',
       universalAuthPresent: false,
-      oidc: {
-        issuer: C.OIDC_ISSUER,
-        discoveryUrl: C.OIDC_ISSUER,
-        subject: C.OIDC_SUBJECT,
-        audiences: [C.OIDC_AUDIENCE],
-        claims: { ...C.OIDC_CLAIMS, workflow_sha: WORKFLOW_SHA },
-      },
+      oidc: C.oidcBinding(BATCH.sourceScript, WORKFLOW_SHA, DISPATCH_RUN_ID),
       permissions: BATCH.rows.map(r => ({
         action: 'create',
         environment: 'production',
@@ -446,7 +441,7 @@ function preflightFixture() {
     input: {
       meta,
       pins: PINS,
-      oidcClaims: { workflow_sha: WORKFLOW_SHA },
+      oidcClaims: { workflow_sha: WORKFLOW_SHA, run_id: DISPATCH_RUN_ID },
       deployedVersionId: VERSION_ID,
       allowedReaders: ['sts-production'],
       readinessReceipt: JSON.stringify(readiness),

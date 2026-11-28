@@ -1,11 +1,6 @@
 #!/usr/bin/env node
-// Driver for one matrix entry of the temporary runtime copier (M122; M84 properties per Worker;
-// M348 writer). It runs only inside .github/workflows/runtime-copy.yml, one source Worker per job,
-// the jobs one at a time. The workflow passes only the Worker name (a Worker of the reviewed row
-// table, src/table.mjs) and its matrix index; everything else is fixed here or in the core
-// (scripts/secrets-migration/runtime-copy/). `--plan` (the workflow's first job, no secrets, no
-// GitHub API call) validates the whole table and every Worker's sources offline and prints the
-// matrix.
+// Driver for an approved one-Worker dispatch of the temporary runtime copier. The plan checks
+// the table and sources offline. The protected copy job passes that one source name.
 //
 // Order. Each step stops on its first failure; cleanup always runs for the attributable new script
 // and the Infisical access token is revoked at every exit after the login.
@@ -19,8 +14,8 @@
 //   4. GitHub guard: no Worker rollout workflow is queued or running. A rollout workflow that
 //      cannot be read stops the run, naming it and the cause. The copy uses its own concurrency
 //      group, so it never displaces a pending rollout.
-//   5. Names-only snapshot of the table Workers' deployments. The copier must be absent.
-//      Unrelated Worker deployments are not read or compared.
+//   5. Verify the approved Cloudflare token ID and expiry. The exact source version must serve
+//      100% and the copier must be absent. Unrelated deployments are not read or compared.
 //   6. Render (core render-config.mjs), then `wrangler deploy` UNARMED: no writer secret. The
 //      serving version is attributed to this run only by its provider version id, this run's
 //      unique pins in its own bindings and the tracked module hashes; nothing else is recorded.
@@ -57,9 +52,8 @@
 // no status read, no namespace read, snapshot or rollout listing), and the tail is stopped. GitHub
 // follows with SIGKILL a few seconds later, so cancel and timeout can still act like SIGKILL:
 // cleanup may not finish.
-// After any run that does not end with a passing cleanup gate, the operator reads the copier back
-// privately before anything else; `operatorAction` reads `REVOKE THE WRITER NOW` only while the
-// token is not proven revoked and not-before has not passed.
+// If token issuance or revocation is unproved, disable the writer and reconcile before retry.
+// If copier cleanup is unproved, read it back privately before touching anything.
 //
 // Cleanup has its own deadline: the step limit (`stepLimitMs`, from driver start) minus
 // `cleanupSlackMs`. Every cleanup read is capped there; past it only the copier read and delete
@@ -84,14 +78,14 @@ import {
   MODULES,
   OIDC_AUDIENCE,
   OIDC_CLAIMS,
-  OIDC_ISSUER,
-  OIDC_SUBJECT,
   WORKER_SOURCES,
   bindArmedPreflight,
+  copyEnvironment,
   evaluateCleanupCloudflare,
   evaluatePostRunCloudflare,
   evaluatePreflight,
   moduleHashes,
+  oidcBinding,
   parseReceipt,
   sharedBinders,
   validatedNameTable,
@@ -104,6 +98,7 @@ import {
   OUTCOMES,
   PROJECT_ID,
   RUN_VARS,
+  VERSION_ID,
   WRITER_SECRET,
   copierName,
 } from './runtime-copy/src/core.mjs';
@@ -112,7 +107,12 @@ import { TABLE } from './runtime-copy/src/table.mjs';
 export const REPOSITORY = 'Kilo-Org/cloud';
 export const REF = 'refs/heads/main';
 export const OPERATOR_META = 'M65_OPERATOR_PREFLIGHT';
-export const OPERATOR_SCHEMA = 'runtime-copy-preflight/2';
+export const OPERATOR_SCHEMA = 'runtime-copy-preflight/3';
+const COPY_ENV_SECRETS = Object.freeze([
+  'RUNTIME_COPY_CLOUDFLARE_API_TOKEN',
+  'RUNTIME_COPY_OIDC_IDENTITY_ID',
+  'RUNTIME_COPY_OPERATOR_PREFLIGHT',
+]);
 export const CF_API = 'https://api.cloudflare.com/client/v4';
 /**
  * Workflows that deploy Workers into this account; none may be queued or running beside the copy.
@@ -190,6 +190,8 @@ export function targetOf(worker, table = TABLE) {
 }
 
 const SHA = /^[0-9a-f]{40}$/;
+const ACCOUNT_TOKEN_ID = /^[0-9a-f]{32}$/;
+const RUN_ID = /^[0-9]{1,20}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const MINUTE = 60_000;
 
@@ -215,7 +217,7 @@ export function dispatchProblems(env, headSha) {
   if (!SHA.test(env.GITHUB_SHA ?? '')) p.push('sha');
   else if (env.EXPECTED_COMMIT !== env.GITHUB_SHA) p.push('expected_commit');
   else if (headSha !== env.GITHUB_SHA) p.push('checkout_head');
-  if (!/^[0-9]{1,20}$/.test(env.GITHUB_RUN_ID ?? '')) p.push('run_id');
+  if (!RUN_ID.test(env.GITHUB_RUN_ID ?? '')) p.push('run_id');
   if (env.GITHUB_ACTOR_ID !== OIDC_CLAIMS.actor_id) p.push('actor_id');
   if (env.GITHUB_RUN_ATTEMPT !== OIDC_CLAIMS.run_attempt) p.push('run_attempt');
   return p;
@@ -227,10 +229,10 @@ export function contextProblems(env, headSha, table = TABLE) {
   // The rollout guard reads workflow runs with the job token.
   if (!env.GITHUB_TOKEN) p.push('github_token');
   if (!targetOf(env.COPY_WORKER, table)) p.push('worker');
-  if (!/^[0-9]{1,3}$/.test(env.COPY_INDEX ?? '')) p.push('matrix_index');
+  if (table.workers.length !== 1) p.push('dispatch_requires_one_worker');
   if (!isAbsolute(env.RUNNER_TEMP ?? '')) p.push('runner_temp');
   if (!env.CLOUDFLARE_API_TOKEN) p.push('cloudflare_token');
-  // The login: the identity (an id, from a repository variable) and the runner's OIDC request.
+  // Identity ID from the protected environment, plus the runner's OIDC request.
   if (!UUID.test(env.M65_INFISICAL_IDENTITY_ID ?? '')) p.push('identity_id');
   if (!env.ACTIONS_ID_TOKEN_REQUEST_URL || !env.ACTIONS_ID_TOKEN_REQUEST_TOKEN) {
     p.push('oidc_request');
@@ -245,13 +247,75 @@ const isRecord = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const exactKeys = (o, keys) =>
   isRecord(o) && JSON.stringify(Object.keys(o).sort()) === JSON.stringify([...keys].sort());
 
+function verifiedEnvironment(readback, worker) {
+  const {
+    name,
+    canAdminsBypass,
+    protectedBranches,
+    customBranchPolicies,
+    branchPolicies,
+    reviewerRules,
+    secretNames,
+    shadowedSecretNames,
+  } = readback ?? {};
+  const rule = Array.isArray(reviewerRules) && reviewerRules.length === 1 ? reviewerRules[0] : null;
+  const ids = rule?.reviewerIds;
+  return (
+    name === copyEnvironment(worker) &&
+    canAdminsBypass === false &&
+    protectedBranches === false &&
+    customBranchPolicies === true &&
+    JSON.stringify(branchPolicies) === '["branch:main"]' &&
+    rule?.preventSelfReview === true &&
+    Array.isArray(ids) &&
+    ids.every(id => typeof id === 'string' && RUN_ID.test(id)) &&
+    new Set(ids).size === ids.length &&
+    ids.length >= 2 &&
+    ids.includes(OIDC_CLAIMS.actor_id) &&
+    Array.isArray(secretNames) &&
+    JSON.stringify([...secretNames].sort()) === JSON.stringify(COPY_ENV_SECRETS) &&
+    Array.isArray(shadowedSecretNames) &&
+    shadowedSecretNames.length === 0
+  );
+}
+
+function approvedCloudflare(readback, nowMs) {
+  const {
+    accountId,
+    scope,
+    accountScopeApproved,
+    effectiveGrants,
+    effectiveGrantsApproved,
+    tokenId,
+    expiresAt,
+    exclusiveWindowEndsAt,
+    sourceVersionId,
+  } = readback ?? {};
+  const latest = nowMs + TIMING.stepLimitMs;
+  return (
+    accountId === ACCOUNT_ID &&
+    scope === 'account' &&
+    accountScopeApproved === true &&
+    effectiveGrantsApproved === true &&
+    Array.isArray(effectiveGrants) &&
+    effectiveGrants.every(grant => typeof grant === 'string' && grant.trim() !== '') &&
+    effectiveGrants.includes('Workers Scripts Write') &&
+    typeof tokenId === 'string' &&
+    ACCOUNT_TOKEN_ID.test(tokenId ?? '') &&
+    typeof expiresAt === 'string' &&
+    Date.parse(expiresAt) >= latest &&
+    typeof exclusiveWindowEndsAt === 'string' &&
+    Date.parse(exclusiveWindowEndsAt) >= latest &&
+    typeof sourceVersionId === 'string' &&
+    VERSION_ID.test(sourceVersionId ?? '')
+  );
+}
+
 /**
- * Operator readback: the names-only Infisical metadata, the allowed readers and the writer's
- * issuer settings, read privately by the operator immediately before this entry is approved. It is
- * bound to this commit and this Worker's batch, source and targets, and it must be fresh. It must
- * be one line: the runner masks a multi-line secret line by line (actions/runner Worker.cs), which
- * would blank short lines such as `}` all over this job's log. CI never reads Infisical; the core
- * preflight judges the content. Returns `{operator}` or `{problem}`.
+ * Names-only privileged readback, taken immediately before the independent environment approval.
+ * Bound to this run ID, commit, batch, source and targets. The job token cannot read the
+ * environment's protections or the account token's grants; the operator attests those checks.
+ * It must be one line so the runner masks it as one value. Returns `{operator}` or `{problem}`.
  */
 export function parseOperatorMeta(text, env, nowMs, target) {
   if (/[\r\n]/.test(String(text))) return { problem: 'operator_meta_not_compact' };
@@ -265,6 +329,9 @@ export function parseOperatorMeta(text, env, nowMs, target) {
     'schema',
     'batch',
     'commit',
+    'githubRunId',
+    'githubEnvironment',
+    'cloudflare',
     'sourceScript',
     'targets',
     'readAt',
@@ -281,6 +348,13 @@ export function parseOperatorMeta(text, env, nowMs, target) {
     return { problem: 'operator_meta_identity' };
   }
   if (o.commit !== env.GITHUB_SHA) return { problem: 'operator_meta_commit' };
+  if (o.githubRunId !== env.GITHUB_RUN_ID) return { problem: 'operator_meta_run' };
+  if (!verifiedEnvironment(o.githubEnvironment, target.worker)) {
+    return { problem: 'operator_environment_unproved' };
+  }
+  if (!approvedCloudflare(o.cloudflare, nowMs)) {
+    return { problem: 'operator_cloudflare_unproved' };
+  }
   if (JSON.stringify(o.targets) !== JSON.stringify(target.targets)) {
     return { problem: 'operator_meta_targets' };
   }
@@ -337,7 +411,7 @@ export function planRun(env, nowMs, tokenExpiresAt) {
   if (notAfter > latestNotAfter) return { problem: 'writer_expiry_too_soon' };
   const resultDeadline = notAfter + TIMING.resultGraceMs;
   return {
-    runId: `m65-gh-${env.GITHUB_RUN_ID}-${env.GITHUB_RUN_ATTEMPT}-${env.COPY_INDEX}`,
+    runId: `m65-gh-${env.GITHUB_RUN_ID}-${env.GITHUB_RUN_ATTEMPT}`,
     notBefore,
     notAfter,
     armDeadline: notBefore - TIMING.armBudgetMs,
@@ -345,10 +419,7 @@ export function planRun(env, nowMs, tokenExpiresAt) {
     armedReadyDeadline: notBefore - TIMING.readyMarginMs,
     resultDeadline,
     cleanupDeadline: nowMs + TIMING.stepLimitMs - TIMING.cleanupSlackMs,
-    out: join(
-      env.RUNNER_TEMP,
-      `m65-${env.GITHUB_RUN_ID}-${env.GITHUB_RUN_ATTEMPT}-${env.COPY_INDEX}.wrangler.json`
-    ),
+    out: join(env.RUNNER_TEMP, `m65-${env.GITHUB_RUN_ID}-${env.GITHUB_RUN_ATTEMPT}.wrangler.json`),
   };
 }
 
@@ -359,6 +430,7 @@ export function planRun(env, nowMs, tokenExpiresAt) {
  * read before the request, so `expiresAtMs` errs early. Returns `{problem}` with names-only codes,
  * or `{token, expiresIn, expiresAtMs}`. A response with a valid-looking token but incorrect
  * bounds returns both the token (for revocation only) and a problem.
+ * An indeterminate response to the login POST may have issued a token.
  */
 export async function oidcMint(
   env,
@@ -407,14 +479,13 @@ export async function oidcMint(
   } catch {
     return { problem: 'oidc_jwt_unreadable' };
   }
+  const binding = oidcBinding(env.COPY_WORKER, env.GITHUB_SHA, env.GITHUB_RUN_ID);
   const expected = {
-    ...OIDC_CLAIMS,
-    iss: OIDC_ISSUER,
-    sub: OIDC_SUBJECT,
+    ...binding.claims,
+    iss: binding.issuer,
+    sub: binding.subject,
     aud: OIDC_AUDIENCE,
     sha: env.GITHUB_SHA,
-    workflow_sha: env.GITHUB_SHA,
-    run_id: env.GITHUB_RUN_ID,
   };
   if (
     !isRecord(claims) ||
@@ -435,17 +506,19 @@ export async function oidcMint(
       redirect: 'manual',
       signal: AbortSignal.timeout(timeoutMs),
     });
-    if (res.status !== 200) return { problem: `oidc_login_http_${res.status}` };
+    if (res.status !== 200) {
+      return { problem: `oidc_login_http_${res.status}`, mintUncertain: true };
+    }
     payload = await res.json();
   } catch {
-    return { problem: 'oidc_login_unreadable' };
+    return { problem: 'oidc_login_unreadable', mintUncertain: true };
   } finally {
     jwt = null;
   }
   const token = isRecord(payload) ? payload.accessToken : undefined;
   const expiresIn = isRecord(payload) ? payload.expiresIn : undefined;
   if (typeof token !== 'string' || !/^[\x21-\x7e]{20,8192}$/.test(token)) {
-    return { problem: 'oidc_login_token_malformed' };
+    return { problem: 'oidc_login_token_malformed', mintUncertain: true };
   }
   mask(token);
   if (expiresIn !== ACCESS_TOKEN_TTL_S || payload.accessTokenMaxTTL !== ACCESS_TOKEN_TTL_S)
@@ -593,6 +666,7 @@ export function cloudflare({
   }
   const script = name => `/workers/scripts/${encodeURIComponent(name)}`;
   return {
+    verifyAccountToken: () => get('/tokens/verify'),
     /** Current deployment's versions as the API returns them, or null when the script is absent. */
     async deploymentVersions(name, { timeoutMs: t } = {}) {
       const result = await get(`${script(name)}/deployments`, { allow404: true, timeoutMs: t });
@@ -1022,15 +1096,13 @@ export const armedReady = versionId => r =>
   r.posts === 0 &&
   allReady(r);
 
-/**
- * A receipt from the armed version that ends the wait: a final outcome, a refusal, an idle
- * receipt after consumption (the final line was missed, so postrun fails), or a closed window.
- */
+/** Only a winning tick's terminal payload can end the wait, never an idle marker. */
 export const finalFor = versionId => r =>
   r.versionId === versionId &&
-  (OUTCOMES.includes(r.outcome) ||
-    r.outcome === 'refused' ||
-    (r.outcome === 'idle' && (r.reason !== 'outside_window' || r.window === 'closed')));
+  r.armed === true &&
+  r.window === 'open' &&
+  r.gate === 'consumed_now' &&
+  OUTCOMES.includes(r.outcome);
 
 /** Rejects with `stopped_by_signal` as soon as `signal` aborts. */
 export function untilAborted(promise, signal) {
@@ -1268,6 +1340,7 @@ export async function run(io) {
   const writer = writerProblems(operator.writer, batch, {
     identityId: env.M65_INFISICAL_IDENTITY_ID,
     workflowSha: env.GITHUB_SHA,
+    runId: env.GITHUB_RUN_ID,
   });
   if (writer.length) return { ...report, status: 'refused', problems: writer };
   if (signal?.aborted) return { ...report, status: 'stopped', stopReason: 'stopped_by_signal' };
@@ -1285,12 +1358,17 @@ export async function run(io) {
       timeoutMs: signal?.aborted ? TIMING.abortCallTimeoutMs : TIMING.cfTimeoutMs,
     });
   };
-  const refuseMint = async (problem, token) => {
+  const refuseMint = async (problem, token, mintUncertain = false) => {
+    if (mintUncertain) {
+      report.identityId = env.M65_INFISICAL_IDENTITY_ID;
+      report.unresolved = ['writer_issuance_unproved'];
+      report.operatorAction = 'disable_writer_and_reconcile_issuance_before_retry';
+    }
     if (token) {
       await revoke(token);
       if (!report.driverRevoke.revoked) {
         report.unresolved = ['driver_revoke_unproved'];
-        report.operatorAction = 'REVOKE THE WRITER NOW';
+        report.operatorAction = 'disable_writer_and_reconcile_issuance_before_retry';
       }
     }
     return { ...report, status: 'refused', problems: [problem] };
@@ -1298,7 +1376,7 @@ export async function run(io) {
   const minted = await oidcMint(env, { nowMs: clock.now(), mask, fetchImpl });
   delete env.ACTIONS_ID_TOKEN_REQUEST_URL;
   delete env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
-  if (minted.problem) return refuseMint(minted.problem, minted.token);
+  if (minted.problem) return refuseMint(minted.problem, minted.token, minted.mintUncertain);
   const secret = minted.token;
   Object.assign(report, {
     identityId: env.M65_INFISICAL_IDENTITY_ID,
@@ -1307,6 +1385,11 @@ export async function run(io) {
   });
   const plan = planRun(env, clock.now(), minted.expiresAtMs);
   if (plan.problem) return refuseMint(plan.problem, secret);
+  if (
+    Date.parse(operator.cloudflare.expiresAt) <= plan.cleanupDeadline ||
+    Date.parse(operator.cloudflare.exclusiveWindowEndsAt) <= plan.cleanupDeadline
+  )
+    return refuseMint('cloudflare_window_too_short', secret);
   Object.assign(report, {
     runId: plan.runId,
     notBefore: isoSeconds(plan.notBefore),
@@ -1336,9 +1419,27 @@ export async function run(io) {
       throw new StopError('rollout_active');
     }
 
+    phase('verify_cloudflare_token');
+    const verifiedToken = await cf.verifyAccountToken();
+    if (
+      verifiedToken?.status !== 'active' ||
+      verifiedToken.id !== operator.cloudflare.tokenId ||
+      Date.parse(verifiedToken.expires_on) !== Date.parse(operator.cloudflare.expiresAt)
+    ) {
+      throw new StopError('cloudflare_token_unproved');
+    }
+
     phase('snapshot_before');
     since = clock.now();
     before = await snapshotInRun();
+    const servingSource = before[target.source];
+    if (
+      servingSource?.length !== 1 ||
+      servingSource[0].percentage !== 100 ||
+      servingSource[0].version_id !== operator.cloudflare.sourceVersionId
+    ) {
+      throw new StopError('source_version_unproved');
+    }
     if ((await cf.scriptStatus(copier)) !== 404) {
       throw new StopError('copier_exists');
     }
@@ -1409,7 +1510,7 @@ export async function run(io) {
           ...operatorPreflightMeta(operator),
         },
         pins,
-        oidcClaims: { workflow_sha: env.GITHUB_SHA },
+        oidcClaims: { workflow_sha: env.GITHUB_SHA, run_id: env.GITHUB_RUN_ID },
         deployedVersionId: unarmedVersion,
         allowedReaders: operator.allowedReaders,
         readinessReceipt: unarmed,
@@ -1563,9 +1664,7 @@ export async function run(io) {
     report.operatorAction =
       report.driverRevoke?.revoked === true
         ? 'read_back_copier_then_reconcile'
-        : report.cleanup.beforeNotBefore === true
-          ? 'REVOKE THE WRITER NOW'
-          : 'revoke_writer_then_read_back_copier';
+        : 'disable_writer_and_reconcile_issuance_before_retry';
   }
   return report;
 }
@@ -1779,35 +1878,23 @@ async function main() {
   return exitCode(report);
 }
 
-/**
- * The workflow's first job: no secret, no environment, no GitHub API call. The dispatch identity
- * and the whole row table (`validateTable`), then every table Worker's name check
- * (`validatedNameTable`; a Worker whose reader or policy is not on main yet refuses as
- * `source_not_on_main: <worker>`). Any failure refuses the whole dispatch: no subset of the table
- * runs. Job context and the Infisical OIDC policy, not a GitHub environment, gate the copy.
- * `table` is the checked-in table and `root` the checkout (tests pass a fixture). Returns
- * {gate:"plan", ok, failures, workers}; `workers` is the matrix, in table order.
- */
-export function planMatrix({ env, headSha, table = TABLE, root = REPO_ROOT }) {
-  const failures = [
-    ...dispatchProblems(env, headSha),
-    ...table.problems.map(p => `table_${p}`),
-    ...table.workers.flatMap(w =>
-      validatedNameTable(table.batches[w], root, table).failures.map(f =>
-        f === `source_not_on_main: ${w}` || f === `policy_unreadable: ${w}` ? f : `${w}:${f}`
-      )
-    ),
-  ];
-  const ok = failures.length === 0 && table.workers.length > 0;
-  return { gate: 'plan', ok, failures, workers: ok ? [...table.workers] : [] };
+/** Offline plan admission: one Worker for one environment readback and writer identity. */
+export function planDispatch({ env, headSha, table = TABLE, root = REPO_ROOT }) {
+  const failures = [...dispatchProblems(env, headSha), ...table.problems.map(p => `table_${p}`)];
+  if (table.workers.length !== 1) failures.push('dispatch_requires_one_worker');
+  const [worker] = table.workers;
+  if (!failures.length)
+    failures.push(...validatedNameTable(table.batches[worker], root, table).failures);
+  const ok = failures.length === 0;
+  return { gate: 'plan', ok, failures, worker: ok ? worker : null };
 }
 
 async function planMain() {
   const env = process.env;
-  const verdict = planMatrix({ env, headSha: await gitHead() });
+  const verdict = planDispatch({ env, headSha: await gitHead() });
   process.stdout.write(`${JSON.stringify(verdict)}\n`);
   if (verdict.ok && env.GITHUB_OUTPUT) {
-    appendFileSync(env.GITHUB_OUTPUT, `workers=${JSON.stringify(verdict.workers)}\n`);
+    appendFileSync(env.GITHUB_OUTPUT, `worker=${verdict.worker}\n`);
   }
   return verdict.ok ? 0 : 1;
 }

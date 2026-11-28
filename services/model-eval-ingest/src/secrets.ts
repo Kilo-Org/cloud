@@ -22,11 +22,10 @@ type BindingName = (typeof BINDINGS)[ModelEvalIngestSecretName];
 type LegacySecretValue = string | { get(): Promise<string> };
 
 /**
- * `SECRETS_SOURCE` selects where every read goes: `secrets-store` reads the binding the
- * deployment holds today, `sts` reads the bundle over the `STS` service binding. An absent value
- * means `secrets-store`, so merging this path changes nothing until secrets-cutover flips the
- * variable. The `sts` source never falls back to the legacy binding: a failed bundle read fails
- * the read.
+ * `SECRETS_SOURCE` selects where every read goes: `secrets-store` reads the Secrets Store binding,
+ * `sts` reads the bundle over the `STS` service binding. An absent value means `secrets-store`;
+ * production sets `sts` (wrangler.jsonc) and `env.dev` sets nothing. The `sts` source never falls
+ * back to the legacy binding: a failed bundle read fails the read.
  */
 export type ModelEvalIngestSecretsEnv = Partial<Record<BindingName, LegacySecretValue>> & {
   SECRETS_SOURCE?: string;
@@ -50,6 +49,25 @@ export function secretsSource(
 const stsClients = new WeakMap<BundleBinding, Secrets>();
 
 /**
+ * The fixed event the first non-empty value the `sts` source serves in an isolate logs, once. Only
+ * `readModelEvalIngestSecret` logs it; the source comparison's own bundle reads never do.
+ */
+export const STS_SOURCE_READ_EVENT = 'model_eval_ingest_secret_source_read';
+
+let stsReadLogged = false;
+
+function logStsReadOnce(value: string): void {
+  if (stsReadLogged || value === '') return;
+  stsReadLogged = true;
+  console.log(STS_SOURCE_READ_EVENT, { source: 'sts' });
+}
+
+/** Test-only: re-arm the once-per-isolate marker. */
+export function resetStsReadMarkerForTest(): void {
+  stsReadLogged = false;
+}
+
+/**
  * Reads one secret from the selected source and returns it as stored, empty included, so every
  * caller keeps its own empty-value handling. `ctx` belongs to the invocation doing the read (the
  * Worker request): a bundle revalidation it starts runs under that invocation's `waitUntil`.
@@ -64,7 +82,9 @@ export async function readModelEvalIngestSecret(
     if (binding === undefined) {
       throw new Error('SECRETS_SOURCE is "sts" but the STS service binding is missing');
     }
-    return readBundleSecret(binding, name, ctx);
+    const value = await readBundleSecret(binding, name, ctx);
+    logStsReadOnce(value);
+    return value;
   }
   return readLegacySecret(env, name);
 }
@@ -72,7 +92,7 @@ export async function readModelEvalIngestSecret(
 /**
  * Reads one secret from the STS bundle over `binding`, whatever `SECRETS_SOURCE` selects, through
  * the isolate's one client for that binding. The `sts` source and the source comparison
- * (src/secrets-compare.ts) both read through it.
+ * (src/secrets-compare.ts) both read through it; it never logs the source marker.
  */
 export async function readBundleSecret(
   binding: BundleBinding,

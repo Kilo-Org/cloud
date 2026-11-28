@@ -49,6 +49,7 @@ vi.mock('./session-interrupt.js', async importOriginal => {
 });
 
 const CALLBACK_SECRET = 'test-callback-token-secret';
+const LEGACY_RESTART_CLAIM = 'manual-restart:cccccccc-cccc-4ccc-8ccc-cccccccccccc';
 const workerConfig = readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8');
 
 afterEach(() => {
@@ -359,7 +360,6 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
   it('launches a deterministic restart claim on its legacy HMAC target under the binding writer', async () => {
     vi.mocked(getSecurityFindingById).mockResolvedValue(finding as never);
     vi.mocked(triageSecurityFinding).mockResolvedValue(existingTriage);
-    const claimToken = 'manual-restart:cccccccc-cccc-4ccc-8ccc-cccccccccccc';
     const requests: Request[] = [];
     const cloudAgentFetch = vi.fn(async (request: Request) => {
       requests.push(request);
@@ -371,8 +371,12 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
     await expect(
       startSecurityAnalysis({
         ...params,
-        env: { ...params.env, SECURITY_CALLBACK_TARGET_AUTH: 'binding' } as CloudflareEnv,
-        lifecycleClaim: { ...params.lifecycleClaim, claimToken },
+        env: {
+          ...params.env,
+          SECURITY_CALLBACK_TARGET_AUTH: 'binding',
+          SECURITY_CALLBACK_CREDENTIAL_ACCEPT: 'legacy-and-binding',
+        } as CloudflareEnv,
+        lifecycleClaim: { ...params.lifecycleClaim, claimToken: LEGACY_RESTART_CLAIM },
       })
     ).resolves.toEqual({ started: true, triageOnly: false });
 
@@ -385,7 +389,7 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
           'X-Callback-Token': await deriveCallbackToken({
             secret: CALLBACK_SECRET,
             scope: 'security-analysis-callback',
-            resourceParts: [finding.id, claimToken],
+            resourceParts: [finding.id, LEGACY_RESTART_CLAIM],
           }),
         },
       },
@@ -393,6 +397,33 @@ describe('startSecurityAnalysis retrySandboxOnly', () => {
     expect(prepareBody.callbackTarget.url).not.toBe('security-callback:binding');
     expect(prepareBody.callbackTarget.securityCallback).toBeUndefined();
   });
+
+  it.each(['binding-only', 'disabled'])(
+    'does not prepare or start a replacement for a deterministic restart with receiver mode %s',
+    async mode => {
+      vi.mocked(getSecurityFindingById).mockResolvedValue(finding as never);
+      vi.mocked(triageSecurityFinding).mockResolvedValue(existingTriage);
+      const cloudAgentFetch = vi.fn<typeof fetch>();
+      const params = createParams(false, cloudAgentFetch);
+
+      await expect(
+        startSecurityAnalysis({
+          ...params,
+          env: {
+            ...params.env,
+            SECURITY_CALLBACK_TARGET_AUTH: 'binding',
+            SECURITY_CALLBACK_CREDENTIAL_ACCEPT: mode,
+          } as CloudflareEnv,
+          lifecycleClaim: { ...params.lifecycleClaim, claimToken: LEGACY_RESTART_CLAIM },
+        })
+      ).resolves.toEqual({
+        started: false,
+        error: 'Security callback receiver does not accept legacy restart targets',
+        failureNeedsLifecycleTransition: true,
+      });
+      expect(cloudAgentFetch).not.toHaveBeenCalled();
+    }
+  );
 
   it('passes the prepareSession organization to the modern control token', async () => {
     vi.mocked(getSecurityFindingById).mockResolvedValue(finding as never);

@@ -175,9 +175,21 @@ it('asks the sender to retry a matching analysis claim whose start is not yet re
 describe('binding target construction', () => {
   const RESTART = `manual-restart:${PROOF}`;
 
-  it('keeps a validated deterministic restart claim on its legacy HMAC target', () => {
-    expect(securityBindingTarget(setup().env, 'analysis', ID, RESTART)).toBeNull();
-  });
+  it.each([undefined, '', 'legacy-only', 'legacy-and-binding'])(
+    'keeps a deterministic restart on its legacy HMAC target with receiver mode %j',
+    mode => {
+      expect(securityBindingTarget(setup(mode).env, 'analysis', ID, RESTART)).toBeNull();
+    }
+  );
+
+  it.each(['binding-only', 'disabled', 'invalid'])(
+    'refuses a deterministic restart with incompatible receiver mode %j',
+    mode => {
+      expect(() => securityBindingTarget(setup(mode).env, 'analysis', ID, RESTART)).toThrow(
+        'Security callback receiver does not accept legacy restart targets'
+      );
+    }
+  );
 
   it.each([
     ['analysis', `manual-restart:${PROOF}x`],

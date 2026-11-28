@@ -224,9 +224,10 @@ settled over HTTP. Then enable `legacy-and-binding`, set
 `CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS=binding` on Cloud Agent Next, and finally set
 `SECURITY_CALLBACK_TARGET_AUTH=binding` here. Only the last switch creates typed targets; the
 proof is never in their URL, and previously prepared targets still carry their original HMAC.
-A deterministic restart claim is never a binding proof: with the writer set, its target is still
-built on the existing HMAC path. Exclude public compatibility ingress before `binding-only`, and
-prove a full legacy drain.
+A deterministic restart claim is never a binding proof. With the binding writer set, the
+restart uses the existing HMAC path only if the receiver accepts legacy credentials; otherwise
+the replacement launch fails before session preparation. Exclude public compatibility ingress
+before `binding-only`, and prove a full legacy drain.
 
 Rollback floor: stop the writer first. Restore `legacy-and-binding` if the receiver had moved to
 `binding-only`, then unset `SECURITY_CALLBACK_TARGET_AUTH` so new targets use the existing Worker

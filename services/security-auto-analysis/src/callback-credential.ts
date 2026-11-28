@@ -51,7 +51,13 @@ export function securityBindingTarget(
   if (mode !== 'binding' || env.SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE !== 'worker') {
     throw new Error('Security callback target credential is misconfigured');
   }
-  if (kind === 'analysis' && isLegacyRestartProof(attemptProof)) return null;
+  if (kind === 'analysis' && isLegacyRestartProof(attemptProof)) {
+    const acceptMode = securityCallbackAcceptMode(env);
+    if (acceptMode !== 'legacy-only' && acceptMode !== 'legacy-and-binding') {
+      throw new Error('Security callback receiver does not accept legacy restart targets');
+    }
+    return null;
+  }
   const parsed = SecurityCallbackAttemptSchema.safeParse({ kind, resourceId, attemptProof });
   if (!parsed.success) throw new Error('Security callback binding target is invalid');
   return { url: SECURITY_CALLBACK_BINDING_TARGET, securityCallback: parsed.data };

@@ -458,6 +458,16 @@ export const STS_AUTO_ROUTING_BENCHMARK_ADMIN_WRITE = {
 } as const;
 
 /**
+ * The AI gateway requests admission for one benchmark case (`POST /internal/case-admit`).
+ * Only `ai-gateway` may mint it. The runner's HMAC capability of the same name authorizes a
+ * different route and is not an STS token.
+ */
+export const STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE = {
+  audience: 'auto-routing-benchmark',
+  scope: 'auto-routing-benchmark:case-inference',
+} as const;
+
+/**
  * Prepares a Cloud Agent session through the internal `prepareSession` tRPC procedure
  * (`services/cloud-agent-next/src/router/handlers/session-prepare.ts`). Only the `web` and
  * `kilo-code-review-worker` workloads may send it: the web app's `CloudAgentNextClient`
@@ -753,13 +763,12 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_AUTO_ROUTING_DECIDE.scope,
     ],
   },
-  // `auto-routing-benchmark:case-inference` and `:gateway-assignment` live in
-  // packages/auto-routing-contracts/src/benchmark-inference.ts.
   'auto-routing-benchmark': {
     scopes: [
       STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ.scope,
       STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ.scope,
       STS_AUTO_ROUTING_BENCHMARK_ADMIN_WRITE.scope,
+      STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE.scope,
     ],
   },
   'cloud-agent-next': {

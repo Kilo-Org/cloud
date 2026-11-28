@@ -36,11 +36,11 @@ scopes:
 # bouncer:usage.write token with usage events, beside the legacy key while Bouncer runs
 # STS_AUTH=dual. The gateway sends no signup call, so it holds neither signup scope. In the US
 # region (sfo1; the web app runs in Frankfurt only) the gateway hands usage writes to the web app
-# and reads Claude payer states from it, a production grant: STS refuses the web workload its own
-# audience, so only the gateway holds these two web scopes. It also asks Auto Routing for routing
-# decisions (auto-routing:decide) and reads the Auto Routing Benchmark's routing tables
-# (auto-routing-benchmark:routing-tables.read), a production grant: both Workers serve production
-# only. It asks the Notifications Worker (production only) to push organization low-balance alerts
+# and reads Claude payer states from it in staging and production: STS refuses the web workload
+# its own audience, so only the gateway holds these two web scopes. It also asks Auto Routing for
+# routing decisions, reads the Auto Routing Benchmark's routing tables, and requests admission for
+# signed benchmark cases. Those are production grants: both Workers serve production only.
+# It asks the Notifications Worker (production only) to push organization low-balance alerts
 # (notifications:low-balance.dispatch), a production grant; it holds no notifications:internal.call,
 # which names only the web app. INTERNAL_API_SECRET, staging and production only: the internal API
 # secret read under SECRETS_SOURCE=sts (packages/web-shared/src/lib/sts-secret-reader.ts); previews
@@ -52,6 +52,11 @@ environmentGrants:
     scopes:
       - uts-feed:revocation.read
   staging:
+    audiences:
+      - web
+    scopes:
+      - web:usage.region-handoff.record
+      - web:claude-billing.payer-state.read
     secrets:
       - INTERNAL_API_SECRET
   production:
@@ -68,6 +73,7 @@ environmentGrants:
       - web:claude-billing.payer-state.read
       - auto-routing:decide
       - auto-routing-benchmark:routing-tables.read
+      - auto-routing-benchmark:case-inference
       - notifications:low-balance.dispatch
     secrets:
       - INTERNAL_API_SECRET

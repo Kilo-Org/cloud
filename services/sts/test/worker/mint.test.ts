@@ -4,6 +4,7 @@ import {
   STS_AUTO_ROUTING_ADMIN_WRITE,
   STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ,
   STS_AUTO_ROUTING_BENCHMARK_ADMIN_WRITE,
+  STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE,
   STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ,
   STS_AUTO_ROUTING_DECIDE,
   STS_BOUNCER_DECIDE,
@@ -1139,6 +1140,7 @@ describe('phase 2 C1 grants under the shipped policies', () => {
     [STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ, 'web'],
     [STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ, 'ai-gateway'],
     [STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ, 'auto-routing'],
+    [STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE, 'ai-gateway'],
   ] as const;
   const production = defaultMintAuthority.policies
     .forEnvironment('production')
@@ -1156,8 +1158,12 @@ describe('phase 2 C1 grants under the shipped policies', () => {
     expect(await flushedDenials()).toEqual([]);
   });
 
-  it.each(SENDERS)('refuses %o to its sender %s outside production', async (entry, workload) => {
-    for (const environment of ['development', 'staging'] as const) {
+  it.each(SENDERS)('refuses %o to its sender %s outside its granted environments', async (entry, workload) => {
+    const environments =
+      workload === 'ai-gateway' && entry.audience === 'web'
+        ? (['development'] as const)
+        : (['development', 'staging'] as const);
+    for (const environment of environments) {
       expect(await mintAsShipped(environment, workload, entry)).toEqual({
         status: 'ok',
         tokens: [
@@ -1171,6 +1177,27 @@ describe('phase 2 C1 grants under the shipped policies', () => {
     }
     expect(await issuedRows()).toEqual([]);
   });
+
+  it.each([STS_WEB_USAGE_RECORD_REGION_HANDOFF, STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ])(
+    'lets only ai-gateway mint %o in staging',
+    async entry => {
+      expect(await mintAsShipped('staging', 'ai-gateway', entry)).toEqual({
+        status: 'unavailable',
+        retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
+      });
+      expect(await flushedDenials()).toEqual([]);
+      expect(await mintAsShipped('staging', 'web', entry)).toEqual({
+        status: 'ok',
+        tokens: [
+          {
+            status: 'denied',
+            ...entry,
+            reason: refusalReason('staging', 'web', entry.audience),
+          },
+        ],
+      });
+    }
+  );
 
   it.each(production)(
     'refuses $workload in production every phase 2 C1 scope it is not granted, never as unknown_scope',

@@ -28,6 +28,13 @@ const GATEWAY_BASE_SCOPES = [
   'ai-gateway-secure-proxy:request.forward',
 ];
 
+const GATEWAY_STAGING_SCOPES = [
+  ...GATEWAY_BASE_SCOPES,
+  'web:usage.region-handoff.record',
+  'web:claude-billing.payer-state.read',
+];
+const GATEWAY_STAGING_AUDIENCES = ['usage-ingest', 'o11y', 'ai-gateway-secure-proxy', 'web'];
+
 /** The shipped web policy's audiences and scopes in production: Bouncer, then its phase 2 C1 calls. */
 const WEB_PRODUCTION_AUDIENCES = [
   'usage-ingest',
@@ -89,6 +96,7 @@ const GATEWAY_PRODUCTION_SCOPES = [
   'web:claude-billing.payer-state.read',
   'auto-routing:decide',
   'auto-routing-benchmark:routing-tables.read',
+  'auto-routing-benchmark:case-inference',
   'notifications:low-balance.dispatch',
 ];
 
@@ -934,7 +942,7 @@ secrets: [APP_TWO_SECRET]
     expect(policyFor('production', 'not-a-workload')).toBeNull();
   });
 
-  it('binds ai-gateway to kilocode-ai-gateway production, staging and previews, with the UTS feed in development only, the internal key outside it, and its Bouncer and web scopes in production only', () => {
+  it('binds ai-gateway to kilocode-ai-gateway production, staging and previews, with the UTS feed in development only, the internal key and web scopes outside it, and Bouncer in production only', () => {
     const gateway = policyFor('production', 'ai-gateway');
     expect(gateway?.identity).toEqual({
       kind: 'vercel-oidc',
@@ -950,8 +958,8 @@ secrets: [APP_TWO_SECRET]
     });
     expect(policyFor('staging', 'ai-gateway')).toMatchObject({
       environments: ['development', 'staging', 'production'],
-      audiences: ['usage-ingest', 'o11y', 'ai-gateway-secure-proxy'],
-      scopes: GATEWAY_BASE_SCOPES,
+      audiences: GATEWAY_STAGING_AUDIENCES,
+      scopes: GATEWAY_STAGING_SCOPES,
       secrets: ['INTERNAL_API_SECRET'],
       dynamic: [],
       environmentGrants: {},
@@ -1000,7 +1008,7 @@ describe('dual-accept grants of the shipped policies', () => {
   );
 
   it.each(['staging', 'production'] as const)(
-    'grants the callers only these scopes and audiences in %s, beside the production Bouncer and phase 2 C1 grants',
+    'grants the callers only their shipped scopes and audiences in %s',
     environment => {
       const production = environment === 'production';
       expect(policyFor(environment, 'usage-ingest')).toMatchObject({
@@ -1014,10 +1022,8 @@ describe('dual-accept grants of the shipped policies', () => {
         secrets: ['INTERNAL_API_SECRET'],
       });
       expect(policyFor(environment, 'ai-gateway')).toMatchObject({
-        audiences: production
-          ? GATEWAY_PRODUCTION_AUDIENCES
-          : ['usage-ingest', 'o11y', 'ai-gateway-secure-proxy'],
-        scopes: production ? GATEWAY_PRODUCTION_SCOPES : GATEWAY_BASE_SCOPES,
+        audiences: production ? GATEWAY_PRODUCTION_AUDIENCES : GATEWAY_STAGING_AUDIENCES,
+        scopes: production ? GATEWAY_PRODUCTION_SCOPES : GATEWAY_STAGING_SCOPES,
         secrets: ['INTERNAL_API_SECRET'],
       });
     }
@@ -1026,8 +1032,8 @@ describe('dual-accept grants of the shipped policies', () => {
 
 describe('phase 2 C1 grants of the shipped policies', () => {
   /**
-   * Each phase 2 C1 scope and its senders (its docblock in scopes.ts), production only. Every scope
-   * has one sender except auto-routing-benchmark:routing-tables.read, whose docblock names three.
+   * Each phase 2 C1 scope and its senders (its docblock in scopes.ts). Every scope has one
+   * sender except auto-routing-benchmark:routing-tables.read, whose docblock names three.
    */
   const SENDERS: Readonly<Record<string, readonly string[]>> = {
     'web:compute-balance-alert.send': ['container-usage-meter'],
@@ -1072,6 +1078,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'auto-routing-benchmark:admin.read': ['web'],
     'auto-routing-benchmark:admin.write': ['web'],
     'auto-routing-benchmark:routing-tables.read': ['ai-gateway', 'auto-routing', 'web'],
+    'auto-routing-benchmark:case-inference': ['ai-gateway'],
   };
   /** The Workers that send C1 tokens over a production-only worker binding and hold no other grant. */
   const ACTIVATED = [
@@ -1172,11 +1179,18 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     }
   );
 
-  it.each(['development', 'staging'] as const)('grants no phase 2 C1 scope in %s', environment => {
-    for (const policy of policyIndex.forEnvironment(environment)) {
-      expect(policy.scopes.filter(scope => Object.hasOwn(SENDERS, scope))).toEqual([]);
+  it.each(['development', 'staging'] as const)(
+    'grants only the C1 scopes with a sender and receiver in %s',
+    environment => {
+      for (const policy of policyIndex.forEnvironment(environment)) {
+        expect(policy.scopes.filter(scope => Object.hasOwn(SENDERS, scope))).toEqual(
+          environment === 'staging' && policy.workload === 'ai-gateway'
+            ? GATEWAY_STAGING_SCOPES.slice(GATEWAY_BASE_SCOPES.length)
+            : []
+        );
+      }
     }
-  });
+  );
 
   it.each(ACTIVATED)('serves %s as a production-only worker binding', workload => {
     expect(policyIndex.registered()).not.toContain(workload);

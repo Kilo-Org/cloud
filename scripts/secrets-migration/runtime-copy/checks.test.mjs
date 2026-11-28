@@ -13,7 +13,7 @@ import { TABLE } from './src/table.mjs';
 import {
   BATCH,
   FIXTURE,
-  CLIENT_ID,
+  IDENTITY_ID,
   RUN_ID,
   VERSION_ID,
   armedCopierBindings,
@@ -52,12 +52,14 @@ const evaluatePostRunInfisical = input => C.evaluatePostRunInfisical(input, BATC
 
 const HERE = fileURLToPath(new URL('.', import.meta.url));
 const T0 = Date.parse('2026-11-27T16:00:00Z');
+const WORKFLOW_SHA = 'c'.repeat(40);
 const PINS = {
   M65_RUN_ID: RUN_ID,
   M65_BATCH: 'notifications',
   M65_NOT_BEFORE: iso(T0 + 20 * 60_000),
   M65_NOT_AFTER: iso(T0 + 45 * 60_000),
-  M65_INFISICAL_CLIENT_ID: CLIENT_ID,
+  M65_INFISICAL_IDENTITY_ID: IDENTITY_ID,
+  M65_TOKEN_EXPIRES_AT: String(T0 + 55 * 60_000),
 };
 const expect = (failures, code) =>
   assert.ok(failures.includes(code), `${code} in ${JSON.stringify(failures)}`);
@@ -246,8 +248,10 @@ test('renderer CLI writes once to scratch with mode 0600 and refuses the reposit
       iso(now + 17 * 60_000),
       '--not-after',
       iso(now + 40 * 60_000),
-      '--client-id',
-      CLIENT_ID,
+      '--identity-id',
+      IDENTITY_ID,
+      '--token-expires-at',
+      String(now + 45 * 60_000),
       '--out',
       out,
     ];
@@ -335,8 +339,11 @@ test('receipt parser accepts exactly the receipt contract', () => {
     secretPath: '/workloads/notifications',
     secretKey: 'NOTIFICATIONS_EXPO_ACCESS_TOKEN',
     read: true,
+    reason: null,
   };
   assert.deepEqual(bad({ rows: [row], reads: 1 }), []);
+  expect(bad({ rows: [{ ...row, reason: ['source_read_failed'] }] }), 'receipt_row_0');
+  expect(bad({ rows: [{ ...row, reason: undefined }] }), 'receipt_row_0');
   expect(bad({ rows: [row, row] }), 'receipt_rows');
   expect(bad({ posts: 2 }), 'receipt_counts');
   assert.deepEqual(parseReceipt('not json').failures, ['receipt_unparsable']);
@@ -406,7 +413,16 @@ function preflightFixture() {
       ],
     },
     writer: {
-      clientId: CLIENT_ID,
+      identityId: IDENTITY_ID,
+      authMethod: 'oidc-auth',
+      universalAuthPresent: false,
+      oidc: {
+        issuer: C.OIDC_ISSUER,
+        discoveryUrl: C.OIDC_ISSUER,
+        subject: C.OIDC_SUBJECT,
+        audiences: [C.OIDC_AUDIENCE],
+        claims: { ...C.OIDC_CLAIMS, workflow_sha: WORKFLOW_SHA },
+      },
       permissions: BATCH.rows.map(r => ({
         action: 'create',
         environment: 'production',
@@ -414,11 +430,9 @@ function preflightFixture() {
         secretName: r.secretKey,
       })),
       auth: {
-        accessTokenTTL: 300,
-        accessTokenMaxTTL: 300,
+        accessTokenTTL: 2700,
+        accessTokenMaxTTL: 2700,
         accessTokenNumUsesLimit: 2,
-        clientSecretNumUsesLimit: 1,
-        clientSecretExpiresAt: iso(Date.parse(PINS.M65_NOT_AFTER) + 5 * 60_000),
       },
     },
   };
@@ -432,6 +446,7 @@ function preflightFixture() {
     input: {
       meta,
       pins: PINS,
+      oidcClaims: { workflow_sha: WORKFLOW_SHA },
       deployedVersionId: VERSION_ID,
       allowedReaders: ['sts-production'],
       readinessReceipt: JSON.stringify(readiness),
@@ -566,7 +581,7 @@ test('preflight passes the closed unarmed copier and catches each open path', ()
   );
 
   // The unarmed readiness receipt: this run and version, before the window, every flag ready,
-  // and no gate, login, read or post.
+  // and no gate, read or post.
   for (const p of [
     { versionId: OTHER_VERSION },
     { runId: 'm65-other-run-0001' },
@@ -574,7 +589,6 @@ test('preflight passes the closed unarmed copier and catches each open path', ()
     { ready: null, reason: 'not_ready_cron', outcome: 'refused' },
     { ready: { ...readiness.ready, cron: false } },
     { gate: 'consumed_now' },
-    { logins: 1 },
     { reads: 1 },
     { reason: 'outside_window' },
   ]) {
@@ -731,9 +745,8 @@ test('preflight passes the closed unarmed copier and catches each open path', ()
     { accessTokenNumUsesLimit: 1 },
     { accessTokenNumUsesLimit: 3 },
     { accessTokenNumUsesLimit: 5 },
-    { clientSecretNumUsesLimit: 2 },
-    { clientSecretExpiresAt: iso(Date.parse(PINS.M65_NOT_AFTER) - 60_000) },
-    { clientSecretExpiresAt: iso(Date.parse(PINS.M65_NOT_AFTER) + 20 * 60_000) },
+    { accessTokenTTL: '2700' },
+    { extra: true },
   ]) {
     expect(bad(withAuth(p)), 'writer_auth_not_bounded');
   }
@@ -858,7 +871,7 @@ test('preflight fails closed on malformed input and never names a value or princ
   });
   const ok = evaluatePreflight(input);
   const text = JSON.stringify(ok);
-  for (const s of [CLIENT_ID, 'sts-production', PINS.M65_NOT_BEFORE]) {
+  for (const s of [IDENTITY_ID, 'sts-production', PINS.M65_NOT_BEFORE]) {
     assert.ok(!text.includes(s), `no ${s} in the verdict`);
   }
 });
@@ -950,7 +963,6 @@ test('post-run and cleanup gates', () => {
     window: 'open',
     ready: { pins: true, envClosed: true, bindings: true, gate: true, cron: true },
     gate: 'consumed_now',
-    logins: 1,
     reads: 1,
     posts: 1,
     rows: BATCH.rows.map(r => ({
@@ -965,6 +977,7 @@ test('post-run and cleanup gates', () => {
       serializationParity: true,
       created: 'yes',
       echo: 'equal',
+      reason: null,
     })),
     revoked: true,
     denialProved: true,
@@ -1074,52 +1087,56 @@ test('post-run and cleanup gates', () => {
     `target_absent_${BATCH.rows[0].secretKey}`
   );
 
-  const baseline = { identities: 5, roles: 9 };
   const clean = {
     copier: { scriptStatus: 404, gateNamespacePresent: false },
     infisical: {
-      identityPresent: false,
-      rolePresent: false,
-      identities: 5,
-      roles: 9,
+      oidcAuthPresent: false,
+      projectMembershipPresent: false,
       openApprovalRequestsByWriter: 0,
     },
     writerTokenStatus: 401,
     sourceUnchanged: true,
     existingDeploymentsUnchanged: true,
   };
-  assert.deepEqual(evaluateCleanup({ meta: clean, baseline }), {
+  assert.deepEqual(evaluateCleanup({ meta: clean }), {
     gate: 'cleanup',
     ok: true,
     failures: [],
   });
   expect(
-    evaluateCleanup({ meta: { ...clean, writerTokenStatus: 200 }, baseline }).failures,
+    evaluateCleanup({ meta: { ...clean, writerTokenStatus: 200 } }).failures,
     'writer_token_not_denied'
   );
   expect(
     evaluateCleanup({
       meta: { ...clean, copier: { scriptStatus: 404, gateNamespacePresent: true } },
-      baseline,
     }).failures,
     'copier_gate_namespace_present'
   );
   expect(
     evaluateCleanup({
       meta: { ...clean, infisical: { ...clean.infisical, openApprovalRequestsByWriter: 1 } },
-      baseline,
     }).failures,
     'infisical_open_approval_requests'
   );
   expect(
-    evaluateCleanup({ meta: { ...clean, sourceUnchanged: false }, baseline }).failures,
+    evaluateCleanup({ meta: { ...clean, sourceUnchanged: false } }).failures,
     'source_binding_changed'
   );
   expect(
-    evaluateCleanup({ meta: { ...clean, existingDeploymentsUnchanged: false }, baseline }).failures,
+    evaluateCleanup({ meta: { ...clean, existingDeploymentsUnchanged: false } }).failures,
     'existing_deployments_changed'
   );
-  expect(evaluateCleanup({ meta: clean, baseline: {} }).failures, 'infisical_counts_differ');
+  for (const state of [true, undefined]) {
+    expect(
+      evaluateCleanupInfisical({ meta: { ...clean, infisical: { ...clean.infisical, oidcAuthPresent: state } } }).failures,
+      'infisical_oidc_auth_not_proved_absent'
+    );
+    expect(
+      evaluateCleanupInfisical({ meta: { ...clean, infisical: { ...clean.infisical, projectMembershipPresent: state } } }).failures,
+      'infisical_writer_still_member'
+    );
+  }
   const cloudClean = {
     copier: clean.copier,
     sourceUnchanged: true,
@@ -1130,12 +1147,12 @@ test('post-run and cleanup gates', () => {
     ok: true,
     failures: [],
   });
-  assert.deepEqual(evaluateCleanupInfisical({ meta: clean, baseline }), {
+  assert.deepEqual(evaluateCleanupInfisical({ meta: clean }), {
     gate: 'cleanup-infisical',
     ok: true,
     failures: [],
   });
-  expect(evaluateCleanup({ meta: cloudClean, baseline }).failures, 'infisical_actor_present');
+  expect(evaluateCleanup({ meta: cloudClean }).failures, 'infisical_writer_still_member');
 });
 
 test('checks CLI: verdict JSON on stdout, exit 0/1/2', () => {

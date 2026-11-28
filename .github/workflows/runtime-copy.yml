@@ -8,31 +8,30 @@ name: Runtime copy (temporary)
 # after the run.
 #
 # It takes no input except the exact commit the dispatcher approved, and runs only from
-# Kilo-Org/cloud main (repository, repository_id, ref and event are all checked in both jobs).
+# Kilo-Org/cloud main, by the approved dispatcher on the first attempt.
 #
 # No GitHub environment. Who may run it, and with which code, is decided by Infisical, as in
 # copy-ci-secrets-oidc.yml:
 # - The driver logs in once over GitHub OIDC: a token for audience `urn:kilo:cloud:runtime-copy`,
 #   exchanged at Infisical OIDC Auth on a machine identity whose bound subject is this repository on
 #   refs/heads/main (immutable subject form) and whose bound claims pin repository, ref,
-#   job_workflow_ref (this file at refs/heads/main), event_name (workflow_dispatch), a github-hosted
-#   runner, the checked commit, the dispatcher and run attempt 1. A run of any other file, ref,
-#   event, commit or repository is refused at login. No Infisical credential is stored in GitHub;
+#   workflow_ref (this file at refs/heads/main), event_name (workflow_dispatch), a github-hosted
+#   runner, workflow_sha (the checked commit), the dispatcher and run attempt 1.
+#   A different file, ref, event, commit or repository is refused. No Infisical credential is stored in GitHub;
 #   the identity id is the repository variable RUNTIME_COPY_OIDC_IDENTITY_ID (an id, not a
 #   credential).
-# - The identity's role can create one name on one path, Create only: no read value, edit or delete.
-#   Its access token lives 2700 s with two uses (one create plus the copier's denial probe), is
-#   handed to the copier as its Worker secret, and is revoked at every exit, by the copier after its
-#   copy and by the driver afterwards, with a 401 proof.
+# - The role can Create only the names in that Worker's batch: no read value, edit or delete.
+#   The 2700-second token has one use per row plus the copier's denial probe. The driver hands
+#   it to the copier through stdin at arm and revokes it on ordinary exits and handled signals.
+#   SIGKILL or a lost provider response can require operator reconciliation.
 # - The operator preflight is the repository secret RUNTIME_COPY_OPERATOR_PREFLIGHT: one compact
 #   JSON line of names-only readback (targets, readers, identity and role, OIDC binding, frozen
 #   account), set right before dispatch and deleted after it. It is a secret only because this
-#   repository is public and it lists reader and identity names. The operator also holds the
-#   account-wide freeze; no job here creates, protects or reads back a GitHub environment.
+#   repository is public and it lists reader and identity names. Keep guarded rollout workflows
+#   idle and the table's Workers and store entries unchanged. There is no environment readback.
 #
-# Serial: max-parallel 1 and fail-fast, so one copier exists at a time, the rollout guard and the
-# zero-drift snapshots hold per entry, and the first failure stops the rest. Concurrency: its own
-# group, so it never replaces or cancels a pending rollout.
+# Serial, without fail-fast: one copier exists at a time, and each row gets its own result.
+# Concurrency has its own group and never replaces or cancels a pending rollout.
 #
 # Credentials, per entry and only in the driver step: the stored repository CLOUDFLARE_API_TOKEN
 # (the job fails closed when it is empty), the OIDC-minted Infisical access token and the operator's
@@ -59,7 +58,7 @@ concurrency:
 
 jobs:
   plan:
-    if: github.repository == 'Kilo-Org/cloud' && github.repository_id == '1145038391' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    if: github.repository == 'Kilo-Org/cloud' && github.repository_id == '1145038391' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.actor_id == '4062236' && github.run_attempt == '1'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -86,13 +85,16 @@ jobs:
 
   copy:
     needs: plan
-    if: github.repository == 'Kilo-Org/cloud' && github.repository_id == '1145038391' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    if: github.repository == 'Kilo-Org/cloud' && github.repository_id == '1145038391' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.actor_id == '4062236' && github.run_attempt == '1'
     name: Copy ${{ matrix.worker }}
     runs-on: ubuntu-24.04
     timeout-minutes: 80
     strategy:
       max-parallel: 1
-      fail-fast: true
+      # One entry at a time (one copier, one window), but a failing entry never stops the next:
+      # each Worker's rows are independent, so a refused row or batch is reported and the remaining
+      # Workers still get their own copy attempt and their own receipt.
+      fail-fast: false
       matrix:
         worker: ${{ fromJSON(needs.plan.outputs.workers) }}
     permissions:

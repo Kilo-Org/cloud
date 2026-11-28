@@ -2,8 +2,8 @@
 // decides, in order:
 //   batch, env, pins and cron checks (refused) -> writer access token absent (unarmed receipt) ->
 //   window closed (idle receipt) -> durable one-time gate (Durable Object insert) -> per row: one
-//   binding read, storable and parity checks, one Create-only POST -> after the last row or the
-//   first stop: one revoke and one denial probe.
+//   binding read, storable and parity checks, one Create-only POST, each row reported on its own
+//   (a failed row never stops the next one) -> after the last row: one revoke and one denial probe.
 // M122: the batches come from the reviewed row table (table.mjs, `validateTable`): one batch per
 // source Worker, Create-only targets in that Worker's one `/workloads/<folder>`, plus (M142) only
 // the exact `/shared/<KEY>` targets of SHARED_TARGETS, each created by one matrix entry.
@@ -33,7 +33,14 @@ export const RUN_VARS = Object.freeze([
 ]);
 export const WRITER_SECRET = 'M65_INFISICAL_ACCESS_TOKEN';
 export const FIXED_ENV = Object.freeze(['M65_GATE', 'CF_VERSION_METADATA', ...RUN_VARS]);
-export const OUTCOMES = Object.freeze(['complete', 'copied_revoke_unproven', 'stopped']);
+// `partial`: some rows copied and at least one was refused or unreadable; each row in the receipt
+// carries its own result and reason, and the entry reports the batch as incomplete.
+export const OUTCOMES = Object.freeze([
+  'complete',
+  'copied_revoke_unproven',
+  'partial',
+  'stopped',
+]);
 export const MIN_WINDOW_MS = 5 * 60_000;
 export const MAX_WINDOW_MS = 30 * 60_000;
 // The OIDC identity's access token TTL and max TTL, in seconds: 45 minutes from the login. The
@@ -557,8 +564,7 @@ export async function runTick({ env, cron, scheduledTime, now, fetchImpl, batch 
   const expMs = Number(env.M65_TOKEN_EXPIRES_AT);
   if (
     typeof token !== 'string' ||
-    token.length < 20 ||
-    token.length > 8192 ||
+    !/^[\x21-\x7e]{20,8192}$/.test(token) ||
     !Number.isFinite(expMs)
   ) {
     return Object.assign(receipt, { reason: 'writer_credential_malformed' });
@@ -586,10 +592,9 @@ export async function runTick({ env, cron, scheduledTime, now, fetchImpl, batch 
   }
   if (receipt.gate !== 'consumed_now') return Object.assign(receipt, { reason: 'gate_ambiguous' });
 
-  // From here on the gate is spent: every exit keeps the partial rows and revokes the token.
-  receipt.outcome = 'stopped';
-  const lg = { token, expMs };
-  let stop = null;
+  // The gate is spent. Every row gets a result, with one attempt and no retry, even if an
+  // earlier write was ambiguous. Only the operator can reconcile an ambiguous target.
+  let copied = 0;
   try {
     for (const row of batch.rows) {
       const rr = {
@@ -598,56 +603,58 @@ export async function runTick({ env, cron, scheduledTime, now, fetchImpl, batch 
         secretPath: row.secretPath,
         secretKey: row.secretKey,
         read: false,
+        reason: null,
       };
       receipt.rows.push(rr);
-      if (!(now() < win.notAfter) || lg.expMs - now() < MIN_TOKEN_LEFT_MS) {
-        stop = 'window_closed_before_read';
-        break;
-      }
-      let value;
       try {
-        receipt.reads++;
-        rr.read = true;
-        value = await env[row.binding].get();
+        const beforeRead = now();
+        if (beforeRead >= win.notAfter) rr.reason = 'window_closed_before_read';
+        else if (expMs - beforeRead < MIN_TOKEN_LEFT_MS) rr.reason = 'token_expiring_before_read';
+        else {
+          let value;
+          receipt.reads++;
+          rr.read = true;
+          try {
+            value = await env[row.binding].get();
+          } catch {
+            rr.reason = 'source_read_failed';
+          }
+          if (rr.reason === null) {
+            const beforeCreate = now();
+            if (typeof value !== 'string' || value.length === 0)
+              rr.reason = 'source_not_string_or_empty';
+            else if (beforeCreate >= win.notAfter) rr.reason = 'window_closed_before_create';
+            else if (expMs - beforeCreate < MIN_TOKEN_LEFT_MS)
+              rr.reason = 'token_expiring_before_create';
+            else {
+              const counted = (url, init) => {
+                rr.created = 'unknown';
+                receipt.posts++;
+                return fetchImpl(url, init);
+              };
+              const { out, stop } = await createRow(counted, token, batch, row, value);
+              Object.assign(rr, out);
+              rr.reason = stop;
+              if (stop === null) copied++;
+            }
+          }
+        }
       } catch {
-        stop = 'source_read_failed';
-        break;
+        rr.reason = 'internal_error';
       }
-      if (typeof value !== 'string' || value.length === 0) {
-        value = null;
-        stop = 'source_not_string_or_empty';
-        break;
-      }
-      if (lg.expMs - now() < MIN_TOKEN_LEFT_MS) {
-        value = null;
-        stop = 'token_expiring_before_create';
-        break;
-      }
-      rr.created = 'unknown';
-      const counted = (u, i) => {
-        receipt.posts++;
-        return fetchImpl(u, i);
-      };
-      const { out, stop: rowStop } = await createRow(counted, lg.token, batch, row, value);
-      value = null;
-      Object.assign(rr, out);
-      if (rowStop) {
-        stop = rowStop;
-        break;
-      }
+      receipt.reason ??= rr.reason;
     }
-  } catch {
-    stop = stop ?? 'internal_error';
   } finally {
-    if (lg.token) Object.assign(receipt, await revokeAndProve(fetchImpl, lg.token, batch));
+    Object.assign(receipt, await revokeAndProve(fetchImpl, token, batch));
   }
-  receipt.reason = stop;
-  const allCreated =
-    receipt.rows.length === batch.rows.length && receipt.rows.every(r => r.created === 'yes');
-  if (!stop && allCreated) {
-    receipt.outcome =
-      receipt.revoked && receipt.denialProved ? 'complete' : 'copied_revoke_unproven';
-  }
+  receipt.outcome =
+    copied === batch.rows.length
+      ? receipt.revoked && receipt.denialProved
+        ? 'complete'
+        : 'copied_revoke_unproven'
+      : copied > 0
+        ? 'partial'
+        : 'stopped';
   try {
     await stub.finish(receipt.outcome);
   } catch {

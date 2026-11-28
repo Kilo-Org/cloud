@@ -31,6 +31,7 @@ import {
   moduleHashes,
   OIDC_AUDIENCE,
   OIDC_CLAIMS,
+  OIDC_ISSUER,
   OIDC_SUBJECT,
   parsePolicy,
   readerKeysOf,
@@ -251,6 +252,8 @@ test('source_not_on_main: a Worker whose reader is absent or whose policy grants
   const plan = planMatrix({
     env: {
       GITHUB_REPOSITORY: 'Kilo-Org/cloud',
+      GITHUB_REPOSITORY_ID: OIDC_CLAIMS.repository_id,
+      GITHUB_ACTOR_ID: OIDC_CLAIMS.actor_id,
       GITHUB_REF: 'refs/heads/main',
       GITHUB_EVENT_NAME: 'workflow_dispatch',
       GITHUB_SHA: sha,
@@ -420,6 +423,43 @@ test('one Worker batch with several rows: one read and one create per row, rows 
   assert.equal(unrevoked.receipt.outcome, 'copied_revoke_unproven');
 });
 
+test('a refused first row does not stop later rows or overwrite the existing value', async () => {
+  const batch = batchesOf(SYNTHETIC)['alpha-worker'];
+  const values = syntheticValues(batch);
+  const gate = fakeGateNamespace();
+  const targets = batch.rows.map(r => `${r.secretPath}/${r.secretKey}`);
+  const fake = fakeInfisical({ batch, preexisting: [targets[0]] });
+  const env = makeEnv({
+    values,
+    gate,
+    batch,
+    notBefore: iso(T0 - 60_000),
+    notAfter: iso(T0 + 20 * 60_000),
+  });
+  const tick = () =>
+    runTick({ env, cron: CRON, scheduledTime: T0, now: () => T0, fetchImpl: fake.fetch, batch });
+  const result = await tick();
+  assert.deepEqual([result.outcome, result.reason, result.reads, result.posts], [
+    'partial', 'create_http_400', 3, 3,
+  ]);
+  assert.deepEqual(
+    result.rows.map(r => [r.created, r.reason, r.bytesParity, r.serializationParity, r.echo]),
+    [
+      ['no', 'create_http_400', true, true, null],
+      ['yes', null, true, true, 'equal'],
+      ['yes', null, true, true, 'equal'],
+    ]
+  );
+  assert.equal(fake.store.get(targets[0]), 'pre-existing-synthetic');
+  for (const [i, target] of targets.entries()) {
+    if (i > 0) assert.equal(fake.store.get(target), values[batch.rows[i].binding]);
+  }
+  assert.deepEqual([result.revoked, result.denialProved], [true, true]);
+  const replay = await tick();
+  assert.deepEqual([replay.prior, replay.reads, replay.posts], ['partial', 0, 0]);
+  assert.equal(fake.creates, 3);
+});
+
 // A passing preflight input for `batch` of a Worker whose reviewed names are `names` (by default a
 // synthetic Worker reviewed only by `names`), with the writer identity bound exactly as the console
 // holds it (one create per row, rows + 1 uses, the OIDC subject, audience and claims).
@@ -488,7 +528,13 @@ function writerScope(batch, names, sources = { [batch.sourceScript]: { names } }
       identityId: IDENTITY_ID,
       authMethod: 'oidc-auth',
       universalAuthPresent: false,
-      oidc: { subject: OIDC_SUBJECT, audiences: [OIDC_AUDIENCE], claims: oidcClaims },
+      oidc: {
+        issuer: OIDC_ISSUER,
+        discoveryUrl: OIDC_ISSUER,
+        subject: OIDC_SUBJECT,
+        audiences: [OIDC_AUDIENCE],
+        claims: oidcClaims,
+      },
       permissions: batch.rows.map(perm),
       auth: {
         accessTokenTTL: 2700,
@@ -575,10 +621,14 @@ test('per-Worker writer scope: exactly that Worker targets, Create-only, rows + 
     { authMethod: 'universal-auth' },
     { universalAuthPresent: true },
     { oidc: { ...oidc, subject: 'repo:other/cloud:ref:refs/heads/main' } },
+    { oidc: { ...oidc, issuer: 'https://example.invalid' } },
+    { oidc: { ...oidc, discoveryUrl: 'https://example.invalid' } },
     { oidc: { ...oidc, audiences: ['urn:other'] } },
     { oidc: { ...oidc, claims: { ...oidc.claims, actor_id: '1' } } },
     { oidc: { ...oidc, claims: { ...oidc.claims, workflow_sha: 'd'.repeat(40) } } },
     { oidc: { ...oidc, claims: { ...oidc.claims, run_attempt: '2' } } },
+    { oidc: { ...oidc, claims: { ...oidc.claims, run_attempt: ['1'] } } },
+    { oidc: { ...oidc, claims: { ...oidc.claims, extra: 'exact' } } },
     { oidc: { ...oidc, claims: { repository: 'Kilo-Org/cloud' } } },
   ]) {
     assert.ok(
@@ -880,6 +930,8 @@ test('policy: a flow list is read, an unreadable policy refuses by name, never a
   const plan = planMatrix({
     env: {
       GITHUB_REPOSITORY: 'Kilo-Org/cloud',
+      GITHUB_REPOSITORY_ID: OIDC_CLAIMS.repository_id,
+      GITHUB_ACTOR_ID: OIDC_CLAIMS.actor_id,
       GITHUB_REF: 'refs/heads/main',
       GITHUB_EVENT_NAME: 'workflow_dispatch',
       GITHUB_SHA: sha,

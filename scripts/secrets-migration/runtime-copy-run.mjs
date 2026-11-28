@@ -13,19 +13,15 @@
 //      readback and the OIDC request variables are taken out of process.env, so no child process
 //      inherits them. The operator readback must be compact JSON (one line, so the runner masks it
 //      as one value), bound to this commit, batch, source and targets, and fresh.
-//   2. Login: one GitHub OIDC token (audience `OIDC_AUDIENCE`), masked, exchanged at Infisical's
-//      OIDC Auth for an access token of exactly 2700 s, also masked. Nothing is stored: the token
-//      is the writer, it is handed to the copier at the arm step, and it is revoked at exit.
-//   3. Window: the earliest minute tick at least the propagation lead ahead whose 15-minute window
-//      the access token's expiry fits (core preflight bound: notAfter <= expiresAt, with one
-//      minute of margin). The earliest tick keeps the run short. A token that expires more than 60
-//      minutes after start is refused. Then the core's validated name table, printed once; a
-//      refusal stops before any network call.
+//   2. Check the operator's exact OIDC and writer policy, then exchange only a GitHub JWT with
+//      the approved claims. The token is handed to the copier only at arm, and revoked at exit.
+//   3. Find the earliest eligible 15-minute window covered by the 45-minute access token.
+//      Validate the reviewed name table before doing anything in Cloudflare.
 //   4. GitHub guard: no Worker rollout workflow is queued or running. A rollout workflow that
 //      cannot be read stops the run, naming it and the cause. The copy uses its own concurrency
 //      group, so it never displaces a pending rollout.
-//   5. Names-only snapshot of every existing Worker's current deployment (versions and percentages).
-//      The copier script must be absent.
+//   5. Names-only snapshot of the table Workers' deployments. The copier must be absent.
+//      Unrelated Worker deployments are not read or compared.
 //   6. Render (core render-config.mjs), then `wrangler deploy` UNARMED: no writer secret. The
 //      serving version is attributed to this run only by its provider version id, this run's
 //      unique pins in its own bindings and the tracked module hashes; nothing else is recorded.
@@ -35,8 +31,8 @@
 //      (read from the version itself), store, copier version bindings, raw settings, modules,
 //      triggers, the unarmed receipt, and the operator's Infisical, reader, identity and token
 //      readback. Any failure stops here and deletes the closed copier. No secret has been written.
-//   9. Final guard: no rollout queued or running, every deployment unchanged, the copier still
-//      serves exactly the unarmed version, and the arm deadline has not passed. No bypass.
+//   9. Final guard: no guarded rollout queued or running, table deployments unchanged, the copier
+//      still serves exactly the unarmed version, and the arm deadline has not passed.
 //  10. Arm: `wrangler secret put` reads the access token from stdin, bounded by the put deadline.
 //      Readback: a new version at 100% whose bindings are the verified unarmed bindings plus
 //      exactly the writer `secret_text` (core `bindArmedPreflight`), and the tracked modules.
@@ -47,15 +43,12 @@
 //  11. Same tail: the armed version's idle `outside_window` receipt before not-before, else delete.
 //  12. Same tail: the final receipt. Cloudflare post-run gate against the armed pins. There is no
 //      second preflight and no acceptance after a failed gate.
-//  13. Cleanup, before the tail is stopped: delete the copier only if every version it serves was
-//      attributed by this run (never forced, never retried). Prove it and its gate namespace gone,
-//      then prove every other Worker's deployment unchanged. Only on drift, list the rollout
-//      workflow runs created during the run (names, ids, timestamps); an unreadable list is
-//      reported and never changes the verdict. Drift after a passing final receipt fails the
-//      report, not the copy: the value is already in Infisical.
-//  14. Revoke the access token, at every exit after the login: one revoke request, then one
-//      names-only GET that must answer 401, reported as `driverRevoke`. A copier that already
-//      revoked its token still passes that check.
+//  13. Revoke the access token before Cloudflare cleanup: one revoke, then one names-only
+//      denial probe (must be 401), reported as `driverRevoke`.
+//  14. Delete the copier only when every serving version is attributable. Prove it and its gate
+//      gone and the table deployments unchanged. Only on drift, list rollout workflows for
+//      diagnosis. A failed check does not undo a Create that already landed.
+//      The Infisical operator performs names-only readback and disables future OIDC logins.
 //  15. Stop the tail: SIGINT, then SIGKILL, each bounded.
 //
 // SIGINT and SIGTERM (job cancel or timeout) stop further phases, unblock any wait and stop a
@@ -73,7 +66,7 @@
 // `cleanupSlackMs`. Every cleanup read is capped there; past it only the copier read and delete
 // run, once each with the short timeout. A deployment snapshot that the deadline cuts off records
 // `drift: 'not_read_by_deadline'`, the report is still printed, and the entry fails as
-// `token_expiry_abort`.
+// `cleanup_deadline`.
 //
 // CI proves only the Cloudflare half. The operator completes the Infisical post-run and cleanup
 // gates privately with this report's `preflightPins` and `finalReceipt` and its own readback.
@@ -92,6 +85,8 @@ import {
   MODULES,
   OIDC_AUDIENCE,
   OIDC_CLAIMS,
+  OIDC_ISSUER,
+  OIDC_SUBJECT,
   WORKER_SOURCES,
   bindArmedPreflight,
   evaluateCleanupCloudflare,
@@ -101,6 +96,7 @@ import {
   parseReceipt,
   sharedBinders,
   validatedNameTable,
+  writerProblems,
 } from './runtime-copy/checks.mjs';
 import {
   ACCESS_TOKEN_TTL_S,
@@ -210,14 +206,16 @@ export class StopError extends Error {
 /** Dispatch identity: repository, ref, event, the exact approved commit and the checkout. */
 export function dispatchProblems(env, headSha) {
   const p = [];
-  if (env.GITHUB_REPOSITORY !== REPOSITORY) p.push('repository');
+  if (env.GITHUB_REPOSITORY !== REPOSITORY || env.GITHUB_REPOSITORY_ID !== OIDC_CLAIMS.repository_id)
+    p.push('repository');
   if (env.GITHUB_REF !== REF) p.push('ref');
   if (env.GITHUB_EVENT_NAME !== 'workflow_dispatch') p.push('event');
   if (!SHA.test(env.GITHUB_SHA ?? '')) p.push('sha');
   else if (env.EXPECTED_COMMIT !== env.GITHUB_SHA) p.push('expected_commit');
   else if (headSha !== env.GITHUB_SHA) p.push('checkout_head');
   if (!/^[0-9]{1,20}$/.test(env.GITHUB_RUN_ID ?? '')) p.push('run_id');
-  if (!/^[0-9]{1,4}$/.test(env.GITHUB_RUN_ATTEMPT ?? '')) p.push('run_attempt');
+  if (env.GITHUB_ACTOR_ID !== OIDC_CLAIMS.actor_id) p.push('actor_id');
+  if (env.GITHUB_RUN_ATTEMPT !== OIDC_CLAIMS.run_attempt) p.push('run_attempt');
   return p;
 }
 
@@ -308,7 +306,7 @@ export function parseOperatorMeta(text, env, nowMs, target) {
       'auth',
     ]) ||
     !Array.isArray(o.writer.permissions) ||
-    !exactKeys(o.writer.oidc, ['subject', 'audiences', 'claims']) ||
+    !exactKeys(o.writer.oidc, ['issuer', 'discoveryUrl', 'subject', 'audiences', 'claims']) ||
     !isRecord(o.writer.auth)
   ) {
     return { problem: 'operator_meta_shape' };
@@ -321,9 +319,9 @@ export function parseOperatorMeta(text, env, nowMs, target) {
 
 /**
  * Window: the earliest minute tick at least `leadMs` ahead whose 15-minute window the minted
- * access token covers. Not-after stays `writerGraceMs` (15 minutes) before `tokenExpiresAt` and at
- * least one minute before it, so the copier's reads, create and revoke never run on a nearly dead
- * token. Refused when the token expires more than 60 minutes from now (the job never holds a
+ * access token covers. Not-after is at most `writerGraceMs` (15 minutes) before `tokenExpiresAt`
+ * and at least one minute before it, so the copier can finish the reads, writes and revoke.
+ * Refused when the token expires more than 60 minutes from now (the job never holds a
  * longer-lived one), or when no tick fits; `tokenExpiresAt` is the login time plus `expiresIn`.
  */
 export function planRun(env, nowMs, tokenExpiresAt) {
@@ -357,20 +355,32 @@ export function planRun(env, nowMs, tokenExpiresAt) {
  * Infisical's OIDC Auth for an access token of exactly `ACCESS_TOKEN_TTL_S`. The JWT and the token
  * are masked as soon as they exist and never printed, written or passed in argv; the login time is
  * read before the request, so `expiresAtMs` errs early. Returns `{problem}` with names-only codes,
- * or `{token, expiresIn, expiresAtMs}`.
+ * or `{token, expiresIn, expiresAtMs}`. A response with a valid-looking token but incorrect
+ * bounds returns both the token (for revocation only) and a problem.
  */
 export async function oidcMint(
   env,
   { nowMs, mask = () => {}, fetchImpl = fetch, timeoutMs = TIMING.cfTimeoutMs } = {}
 ) {
-  const requestUrl = String(env.ACTIONS_ID_TOKEN_REQUEST_URL ?? '');
-  const requestToken = String(env.ACTIONS_ID_TOKEN_REQUEST_TOKEN ?? '');
-  if (!requestUrl.startsWith('https://') || requestToken === '') {
+  const requestToken = env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
+  let requestUrl;
+  try {
+    requestUrl = new URL(env.ACTIONS_ID_TOKEN_REQUEST_URL);
+  } catch {
     return { problem: 'oidc_request' };
   }
+  if (
+    requestUrl.protocol !== 'https:' ||
+    !requestUrl.hostname.endsWith('.actions.githubusercontent.com') ||
+    requestUrl.username || requestUrl.password || requestUrl.port || requestUrl.hash ||
+    !requestToken
+  ) {
+    return { problem: 'oidc_request' };
+  }
+  requestUrl.searchParams.set('audience', OIDC_AUDIENCE);
   let jwt;
   try {
-    const res = await fetchImpl(`${requestUrl}&audience=${encodeURIComponent(OIDC_AUDIENCE)}`, {
+    const res = await fetchImpl(requestUrl, {
       headers: { authorization: `bearer ${requestToken}`, accept: 'application/json' },
       redirect: 'manual',
       signal: AbortSignal.timeout(timeoutMs),
@@ -381,8 +391,29 @@ export async function oidcMint(
   } catch {
     return { problem: 'oidc_jwt_unreadable' };
   }
-  if (jwt === '' || jwt.length > 8192) return { problem: 'oidc_jwt_unreadable' };
+  if (jwt.length > 8192 || !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(jwt))
+    return { problem: 'oidc_jwt_unreadable' };
   mask(jwt);
+  // Infisical verifies the signature and configured binding. This check also refuses a signed
+  // token for a different job/run even if the operator readback no longer reflects provider state.
+  let claims;
+  try {
+    claims = JSON.parse(Buffer.from(jwt.split('.')[1], 'base64url'));
+  } catch {
+    return { problem: 'oidc_jwt_unreadable' };
+  }
+  const expected = {
+    ...OIDC_CLAIMS,
+    iss: OIDC_ISSUER,
+    sub: OIDC_SUBJECT,
+    aud: OIDC_AUDIENCE,
+    sha: env.GITHUB_SHA,
+    workflow_sha: env.GITHUB_SHA,
+    run_id: env.GITHUB_RUN_ID,
+  };
+  if (!isRecord(claims) || !Object.entries(expected).every(([key, value]) => claims[key] === value)) {
+    return { problem: 'oidc_jwt_claims_mismatch' };
+  }
   const loginAt = nowMs;
   let payload;
   try {
@@ -405,23 +436,25 @@ export async function oidcMint(
   }
   const token = isRecord(payload) ? payload.accessToken : undefined;
   const expiresIn = isRecord(payload) ? payload.expiresIn : undefined;
-  if (typeof token !== 'string' || token.length < 20 || token.length > 8192) {
+  if (typeof token !== 'string' || !/^[\x21-\x7e]{20,8192}$/.test(token)) {
     return { problem: 'oidc_login_token_malformed' };
   }
   mask(token);
-  if (expiresIn !== ACCESS_TOKEN_TTL_S) return { problem: 'oidc_login_ttl_unbounded' };
+  if (expiresIn !== ACCESS_TOKEN_TTL_S || payload.accessTokenMaxTTL !== ACCESS_TOKEN_TTL_S)
+    return { token, problem: 'oidc_login_ttl_unbounded' };
+  if (payload.tokenType !== 'Bearer') return { token, problem: 'oidc_login_token_type' };
   return { token, expiresIn, expiresAtMs: loginAt + expiresIn * 1000 };
 }
 
 /**
- * Revokes the access token at exit and proves it: one revoke request, then one names-only GET that
- * must answer 401. A copier that already revoked the token still passes the probe. Returns
- * `{revoke, status, revoked}` (HTTP codes and a boolean) for the report.
+ * Revokes at exit and proves denial with a names-only GET that must answer 401. That alone
+ * cannot distinguish revocation from use-limit exhaustion, so one explicit revoke must have
+ * succeeded (here or attested by the Worker's final receipt).
  */
 export async function driverRevoke(
   token,
   target,
-  { fetchImpl = fetch, timeoutMs = TIMING.cfTimeoutMs } = {}
+  { fetchImpl = fetch, timeoutMs = TIMING.cfTimeoutMs, workerRevoked = false } = {}
 ) {
   const out = { revoke: null, status: null, revoked: false };
   const call = (path, init) =>
@@ -452,7 +485,7 @@ export async function driverRevoke(
       headers: { authorization: `Bearer ${token}` },
     });
     out.status = res.status;
-    out.revoked = res.status === 401;
+    out.revoked = res.status === 401 && (out.revoke === 200 || workerRevoked);
     await res.body?.cancel().catch(() => {});
   } catch {
     // Transport failure: `revoked` stays false, so the report asks the operator to look.
@@ -552,13 +585,6 @@ export function cloudflare({
   }
   const script = name => `/workers/scripts/${encodeURIComponent(name)}`;
   return {
-    async scriptNames({ timeoutMs: t } = {}) {
-      const ids = records(await get('/workers/scripts', { timeoutMs: t })).map(s => s.id);
-      if (!ids.every(id => typeof id === 'string' && id !== '')) {
-        throw new StopError('cloudflare_unreadable');
-      }
-      return ids.sort();
-    },
     /** Current deployment's versions as the API returns them, or null when the script is absent. */
     async deploymentVersions(name, { timeoutMs: t } = {}) {
       const result = await get(`${script(name)}/deployments`, { allow404: true, timeoutMs: t });
@@ -772,20 +798,18 @@ export async function rolloutRunsDuring(gh, startMs, endMs) {
 }
 
 /**
- * Every existing script's current deployment, by name. `deadlineMs` is the total budget: each read
- * is capped at the time left, and once none is left the snapshot stops reading and throws
- * `deadline` (never retried by `readBack`).
+ * Deployment versions for the explicitly monitored Workers. Each API read is capped at the
+ * time left; when none remains the snapshot throws `deadline` (never retried by `readBack`).
  */
 export async function snapshot(
   cf,
-  { deadlineMs = Infinity, now = Date.now, concurrency = 8 } = {}
+  { names, deadlineMs = Infinity, now = Date.now, concurrency = 8 }
 ) {
   const budget = () => {
     const left = deadlineMs - now();
     if (left <= 0) throw new StopError('deadline');
     return { timeoutMs: Math.min(TIMING.cfTimeoutMs, left) };
   };
-  const names = await cf.scriptNames(budget());
   const scripts = {};
   let next = 0;
   let failed = false;
@@ -801,6 +825,7 @@ export async function snapshot(
     }
   }
   await Promise.all(Array.from({ length: Math.min(concurrency, names.length) }, worker));
+  if (now() >= deadlineMs) throw new StopError('deadline');
   return Object.fromEntries(
     Object.keys(scripts)
       .sort()
@@ -808,13 +833,11 @@ export async function snapshot(
   );
 }
 
-/** Script names whose deployment differs, ignoring this run's copier. */
-export function drift(before, after, ignore) {
-  const names = new Set([...Object.keys(before), ...Object.keys(after)]);
-  return [...names]
-    .sort()
-    .filter(n => !ignore.includes(n))
-    .filter(n => JSON.stringify(before[n] ?? null) !== JSON.stringify(after[n] ?? null));
+/** Compare two snapshots with the same scope. The copier is checked separately by attribution. */
+function drift(before, after) {
+  return Object.keys(before).filter(
+    name => JSON.stringify(before[name]) !== JSON.stringify(after[name])
+  );
 }
 
 /**
@@ -976,7 +999,6 @@ export const unarmedReady = versionId => r =>
   r.armed === false &&
   r.window === 'before' &&
   r.gate === 'not_attempted' &&
-  r.logins === 0 &&
   r.reads === 0 &&
   r.posts === 0 &&
   allReady(r);
@@ -988,7 +1010,6 @@ export const armedReady = versionId => r =>
   r.armed === true &&
   r.window === 'before' &&
   r.gate === 'not_attempted' &&
-  r.logins === 0 &&
   r.reads === 0 &&
   r.posts === 0 &&
   allReady(r);
@@ -1225,21 +1246,45 @@ export async function run(io) {
   const waitFor = (matches, deadline) =>
     awaitReceipt(tail, plan.runId, matches, deadline, stats, signal, batch);
   // The in-run deployment snapshots: a transient read is read once more.
-  const snapshotInRun = () => readBack(io, () => snapshot(cf, { now: () => clock.now() }));
+  const snapshotInRun = () =>
+    readBack(io, () => snapshot(cf, { names: table.workers, now: () => clock.now() }));
 
   const problems = contextProblems(env, io.headSha, table);
   if (problems.length) return { ...report, status: 'refused', problems };
   const { batch, copier } = target;
   const parsed = parseOperatorMeta(env[OPERATOR_META], env, clock.now(), target);
   delete env[OPERATOR_META];
-  delete env.ACTIONS_ID_TOKEN_REQUEST_URL;
-  delete env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
   if (parsed.problem) return { ...report, status: 'refused', problems: [parsed.problem] };
   const { operator } = parsed;
 
-  // One login, before any Cloudflare call, and the token is revoked at every exit from here on.
+  const writer = writerProblems(operator.writer, batch, {
+    identityId: env.M65_INFISICAL_IDENTITY_ID,
+    workflowSha: env.GITHUB_SHA,
+  });
+  if (writer.length) return { ...report, status: 'refused', problems: writer };
+  if (signal?.aborted) return { ...report, status: 'stopped', stopReason: 'stopped_by_signal' };
+
+  const revoke = async (token, workerRevoked = false) => {
+    report.driverRevoke = await driverRevoke(token, target, {
+      fetchImpl,
+      workerRevoked,
+      timeoutMs: signal?.aborted ? TIMING.abortCallTimeoutMs : TIMING.cfTimeoutMs,
+    });
+  };
+  const refuseMint = async (problem, token) => {
+    if (token) {
+      await revoke(token);
+      if (!report.driverRevoke.revoked) {
+        report.unresolved = ['driver_revoke_unproved'];
+        report.operatorAction = 'REVOKE THE WRITER NOW';
+      }
+    }
+    return { ...report, status: 'refused', problems: [problem] };
+  };
   const minted = await oidcMint(env, { nowMs: clock.now(), mask, fetchImpl });
-  if (minted.problem) return { ...report, status: 'refused', problems: [minted.problem] };
+  delete env.ACTIONS_ID_TOKEN_REQUEST_URL;
+  delete env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
+  if (minted.problem) return refuseMint(minted.problem, minted.token);
   const secret = minted.token;
   Object.assign(report, {
     identityId: env.M65_INFISICAL_IDENTITY_ID,
@@ -1247,10 +1292,7 @@ export async function run(io) {
     tokenExpiresAt: isoSeconds(minted.expiresAtMs),
   });
   const plan = planRun(env, clock.now(), minted.expiresAtMs);
-  if (plan.problem) {
-    report.driverRevoke = await driverRevoke(secret, target, { fetchImpl });
-    return { ...report, status: 'refused', problems: [plan.problem] };
-  }
+  if (plan.problem) return refuseMint(plan.problem, secret);
   Object.assign(report, {
     runId: plan.runId,
     notBefore: isoSeconds(plan.notBefore),
@@ -1289,10 +1331,10 @@ export async function run(io) {
     phase('snapshot_before');
     since = clock.now();
     before = await snapshotInRun();
-    if (copier in before || (await cf.scriptStatus(copier)) !== 404) {
+    if ((await cf.scriptStatus(copier)) !== 404) {
       throw new StopError('copier_exists');
     }
-    report.preexistingScripts = Object.keys(before).length;
+    report.monitoredWorkers = [...table.workers];
 
     phase('render');
     const rendered = await io.node([
@@ -1378,7 +1420,7 @@ export async function run(io) {
       report.activeRollouts = rolloutsBeforeArm;
       throw new StopError('rollout_active_before_arm');
     }
-    const preArm = drift(before, await snapshotInRun(), [copier]);
+    const preArm = drift(before, await snapshotInRun());
     if (preArm.length) {
       report.drift = preArm;
       throw new StopError('drift_before_arm');
@@ -1436,6 +1478,19 @@ export async function run(io) {
     const final = await waitFor(finalFor(armedId), plan.resultDeadline);
     if (!final) throw new StopError('result_unobserved');
     report.finalReceipt = final;
+    // Each row's own result, so a partial batch names the row that failed next to the parity of
+    // the rows that did not, whatever the gate decides about the batch.
+    report.rowResults = target.targets.map((targetPath, i) => {
+      const r = final.rows[i];
+      return {
+        target: targetPath,
+        created: r?.created ?? (r ? 'not_attempted' : 'unknown'),
+        bytesParity: r?.bytesParity ?? null,
+        serializationParity: r?.serializationParity ?? null,
+        echo: r?.echo ?? null,
+        reason: r ? r.reason : 'row_unobserved',
+      };
+    });
 
     phase('postrun_cloudflare_gate');
     const postrun = evaluatePostRunCloudflare(
@@ -1460,7 +1515,8 @@ export async function run(io) {
     // The token goes first: after a stop the copier must not be able to copy on the next tick,
     // and the cleanup below needs only the Cloudflare token.
     try {
-      report.driverRevoke = await driverRevoke(secret, target, { fetchImpl });
+      const final = report.finalReceipt;
+      await revoke(secret, final?.revoked === true && final.denialProved === true);
     } finally {
       try {
         report.cleanup = await cleanup(io, {
@@ -1481,13 +1537,13 @@ export async function run(io) {
       }
     }
   }
-  // The cleanup deadline cut a read off: the entry fails as a token-expiry abort, report printed.
+  // A bounded cleanup read was cut off. Preserve the copy result, but fail the entry.
   if (report.cleanup?.deadlineReached) {
-    if (report.stopReason && report.stopReason !== 'token_expiry_abort') {
+    if (report.stopReason && report.stopReason !== 'cleanup_deadline') {
       report.firstStopReason = report.stopReason;
     }
     report.status = 'stopped';
-    report.stopReason = 'token_expiry_abort';
+    report.stopReason = 'cleanup_deadline';
   }
   const unresolved = [];
   if (report.armWrite === 'unproved') unresolved.push('secret_put_unproved');
@@ -1618,11 +1674,11 @@ export async function cleanup(
   let after = null;
   if (before && !aborted) {
     const snap = await bounded('snapshot', () =>
-      snapshot(cf, { deadlineMs: deadline, now: () => clock.now() })
+      snapshot(cf, { names: Object.keys(before), deadlineMs: deadline, now: () => clock.now() })
     );
     if (snap) {
       after = snap.value;
-      result.drift = drift(before, after, [copier]);
+      result.drift = drift(before, after);
     } else if (result.errors.includes('snapshot:deadline')) {
       result.drift = 'not_read_by_deadline';
       result.deadlineReached = true;
@@ -1650,11 +1706,16 @@ export async function cleanup(
 }
 
 /**
- * 0 only when the Cloudflare half is complete: the final receipt passed, the copier and its gate
- * namespace are gone, and no other Worker changed. The operator's Infisical half follows privately.
+ * 0 only when the final receipt, scoped Cloudflare cleanup and token revocation all passed.
+ * The operator's Infisical readback and disabling future OIDC logins follow privately.
  */
 export function exitCode(report) {
-  return report.status === 'cloudflare_complete' && report.cleanup?.gate?.ok === true ? 0 : 1;
+  return report.status === 'cloudflare_complete' &&
+    report.cleanup?.gate?.ok === true &&
+    report.driverRevoke?.revoked === true &&
+    !report.unresolved?.length
+    ? 0
+    : 1;
 }
 
 async function gitHead() {
@@ -1680,10 +1741,10 @@ async function main() {
   const clock = { now: () => Date.now() };
   const log = line => process.stdout.write(`${JSON.stringify(line)}\n`);
   const printTable = text => process.stdout.write(`${text}\n`);
-  // The runner unescapes %25 and %0D in a command's data, so a mask value escapes them.
+  // Escape runner workflow command data before sending a mask instruction.
   const mask = line =>
     process.stdout.write(
-      `::add-mask::${String(line).replaceAll('%', '%25').replaceAll('\r', '%0D')}\n`
+      `::add-mask::${line.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A')}\n`
     );
   const report = await run({
     ...processIo(env, controller.signal),
@@ -1715,8 +1776,7 @@ async function main() {
  * and the whole row table (`validateTable`), then every table Worker's name check
  * (`validatedNameTable`; a Worker whose reader or policy is not on main yet refuses as
  * `source_not_on_main: <worker>`). Any failure refuses the whole dispatch: no subset of the table
- * runs. The workflow never reads the protected environments: the operator reads each one back
- * with admin rights before dispatch, and GitHub enforces its protection when the copy job starts.
+ * runs. Job context and the Infisical OIDC policy, not a GitHub environment, gate the copy.
  * `table` is the checked-in table and `root` the checkout (tests pass a fixture). Returns
  * {gate:"plan", ok, failures, workers}; `workers` is the matrix, in table order.
  */

@@ -6,9 +6,8 @@
 // creates nothing. Each change is a reviewed edit of this file plus, for a new Worker, its
 // checks.mjs `WORKER_SOURCES` entry. Never a runtime parameter.
 //
-// One row at a time. The one-shot runtime-copy.yml run of 2026-11-28 carries only the row below;
-// every other row was cut from this table for it. Re-adding a row is a reviewed table edit, made
-// only when Cutover approves that Worker's copy and the target is still absent in Infisical.
+// The M348 Session Ingest row below is the only confirmed copy. Re-adding any other row
+// requires Cutover's exact source and destination approval and a fresh target-absent readback.
 //
 // Not here (M142): /shared/OPENROUTER_API_KEY, created by a separate reviewed copy; the
 // Notifications Expo token, its own one-shot run; the per-script Worker secrets, which have no

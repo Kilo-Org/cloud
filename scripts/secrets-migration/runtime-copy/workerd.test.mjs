@@ -360,8 +360,13 @@ test('every table Worker: the rendered config parses with the pinned Wrangler an
 
     const out = join(dir, 'out');
     // M124: no Wrangler log file; no Cloudflare credential in reach.
-    const env = { ...process.env, WRANGLER_SEND_METRICS: 'false', WRANGLER_WRITE_LOGS: 'false' };
-    for (const k of Object.keys(env)) if (k.startsWith('CLOUDFLARE_')) delete env[k];
+    const env = {
+      PATH: process.env.PATH,
+      HOME: dir,
+      XDG_CONFIG_HOME: dir,
+      WRANGLER_SEND_METRICS: 'false',
+      WRANGLER_WRITE_LOGS: 'false',
+    };
     const run = spawnSync(
       process.execPath,
       [WRANGLER_BIN, 'deploy', '--dry-run', '--outdir', out, '--config', path],

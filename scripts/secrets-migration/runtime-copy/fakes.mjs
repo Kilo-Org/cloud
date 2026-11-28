@@ -11,6 +11,7 @@
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { COMPATIBILITY_DATE } from './render-config.mjs';
+import { OIDC_AUDIENCE, OIDC_CLAIMS, OIDC_ISSUER, OIDC_SUBJECT } from './checks.mjs';
 import { PROJECT_ID, RUN_VARS, WRITER_SECRET, copierName, tableOf } from './src/core.mjs';
 
 export const FIXTURE_ROWS = Object.freeze([
@@ -34,7 +35,20 @@ export const WRITER_TOKEN = `synthetic-access-${randomBytes(24).toString('hex')}
 export const OIDC_URL =
   'https://pipelines.actions.githubusercontent.com/synthetic-oidc?api-version=2.0';
 export const OIDC_REQUEST_TOKEN = 'synthetic-oidc-request-token';
-export const JWT = 'synthetic.oidc.jwt';
+export const DISPATCH_SHA = 'c'.repeat(40);
+export const DISPATCH_RUN_ID = '4242';
+export const fakeJwt = (overrides = {}) =>
+  `synthetic.${Buffer.from(JSON.stringify({
+    ...OIDC_CLAIMS,
+    iss: OIDC_ISSUER,
+    sub: OIDC_SUBJECT,
+    aud: OIDC_AUDIENCE,
+    sha: DISPATCH_SHA,
+    workflow_sha: DISPATCH_SHA,
+    run_id: DISPATCH_RUN_ID,
+    ...overrides,
+  })).toString('base64url')}.signature`;
+export const JWT = fakeJwt();
 export const VERSION_ID = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
 export const RUN_ID = 'm65-synthetic-run-0001';
 
@@ -94,7 +108,8 @@ export function fakeOidc(opts = {}) {
       return json({ message: 'bad request token' }, 401);
     }
     const audience = u.searchParams.get('audience');
-    if (!audience) return json({ message: 'no audience' }, 400);
+    if (audience !== OIDC_AUDIENCE || u.searchParams.getAll('audience').length !== 1)
+      return json({ message: 'wrong audience' }, 400);
     calls.at(-1).audience = audience;
     return json({ value: opts.jwt ?? JWT });
   };
@@ -162,7 +177,12 @@ export function fakeInfisical(opts = {}) {
       s.tokens.set(accessToken, { uses: 0, limit: batch.rows.length + 1, revoked: false });
       s.issued.push(accessToken);
       const ttl = opts.ttl ?? 2700;
-      return json({ accessToken, expiresIn: ttl, accessTokenMaxTTL: ttl, tokenType: 'Bearer' });
+      return json({
+        accessToken,
+        expiresIn: ttl,
+        accessTokenMaxTTL: opts.maxTtl ?? ttl,
+        tokenType: opts.tokenType ?? 'Bearer',
+      });
     }
     if (req.method === 'POST' && u.pathname === '/api/v1/auth/token/revoke') {
       const b = await req.json();
@@ -176,13 +196,17 @@ export function fakeInfisical(opts = {}) {
     }
     if (req.method === 'POST' && u.pathname.startsWith('/api/v4/secrets/')) {
       s.creates++;
+      if (!bearer(auth)) return json({ message: 'Unauthorized' }, 401);
       const hook = opts.onCreate?.(s.creates);
       if (hook) return hook;
-      if (!bearer(auth)) return json({ message: 'Unauthorized' }, 401);
       const b = await req.json();
       const key = decodeURIComponent(u.pathname.slice('/api/v4/secrets/'.length));
       const id = `${b.secretPath}/${key}`;
-      if (b.projectId !== PROJECT_ID || b.environment !== 'production') {
+      if (
+        b.projectId !== PROJECT_ID ||
+        b.environment !== batch.environment ||
+        !batch.rows.some(r => r.secretPath === b.secretPath && r.secretKey === key)
+      ) {
         return json({ message: 'bad scope' }, 403);
       }
       if (s.store.has(id)) return json({ message: 'Secret already exist' }, 400);

@@ -14,6 +14,9 @@
  * Linkedom's `dispatchEvent` notifies listeners registered on the dispatch target only, so a
  * synthetic `visibilitychange` dispatched at `document` never reaches the `window` listener; the
  * second test therefore dispatches at `window`, where the pinned listener actually lives.
+ *
+ * A peer tab's sign-out reaches the provider as a `storage` event on `window`; the browser sets
+ * `storageArea` to `localStorage`, which linkedom lacks, so the synthetic event leaves it null.
  */
 import { createRequire } from 'node:module';
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
@@ -63,6 +66,17 @@ function signedInAnswer(): Response {
 function unavailableAnswer(): Response {
   return new Response(JSON.stringify({ status: 'unavailable' }), { status: 503 });
 }
+
+function endedAnswer(): Response {
+  return new Response(JSON.stringify({ status: 'ended' }), { status: 401 });
+}
+
+/** NextAuth's own sign-out message, which the UTS sign-out writes too. */
+const PEER_SIGN_OUT = JSON.stringify({
+  event: 'session',
+  data: { trigger: 'signout' },
+  timestamp: 1764331200,
+});
 
 function SessionProbe() {
   const session = useContext(SessionContext);
@@ -120,7 +134,7 @@ function installDom(): TestDom {
   };
 }
 
-describe('UtsSessionProvider window focus', () => {
+describe('UtsSessionProvider revalidation', () => {
   let dom: TestDom | undefined;
   let root: Root | undefined;
   let client: QueryClient | undefined;
@@ -269,5 +283,67 @@ describe('UtsSessionProvider window focus', () => {
     expect(requested).toEqual([SESSION_PATH, SESSION_PATH]);
     expect(probe()).toEqual({ status: 'authenticated', text: 'person@example.com' });
     expect(dom.document.querySelector('[role="status"]')).toBeNull();
+  });
+
+  function dispatchStorage(key: string | null, newValue: string | null) {
+    if (!dom) throw new Error('Install the DOM before dispatching');
+    const event = new dom.window.Event('storage');
+    Object.assign(event, { key, newValue, storageArea: null });
+    dom.window.dispatchEvent(event);
+  }
+
+  test("a peer tab's sign-out checks at once inside freshness and signs the page out", async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    answerInOrder(signedInAnswer, endedAnswer);
+    await mount();
+
+    // One second in, the answer is fresh: neither focus nor a timer would check yet.
+    await act(async () => {
+      jest.advanceTimersByTime(1_000);
+    });
+    await act(async () => {
+      dispatchStorage('nextauth.message', PEER_SIGN_OUT);
+    });
+    await settle(() => probe().status === 'unauthenticated', 'the signed-out answer');
+
+    expect(requested).toEqual([SESSION_PATH, SESSION_PATH]);
+    expect(probe()).toEqual({ status: 'unauthenticated', text: 'no identity' });
+    expect(dom.document.querySelector('[role="status"]')).toBeNull();
+  });
+
+  test('other storage writes check nothing, and an unmounted provider stops listening', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    const added = jest.spyOn(dom.window, 'addEventListener');
+    const removed = jest.spyOn(dom.window, 'removeEventListener');
+    answerInOrder(signedInAnswer, signedInAnswer);
+    await mount();
+
+    await act(async () => {
+      dispatchStorage('nextauth.message', '{"event":"session","data":{"trigger":"getSession"}}');
+      dispatchStorage('kilo.other', PEER_SIGN_OUT);
+      dispatchStorage(null, null);
+      await jest.advanceTimersByTimeAsync(25);
+    });
+    expect(requested).toEqual([SESSION_PATH]);
+
+    const storageListeners = added.mock.calls
+      .filter(([type]) => type === 'storage')
+      .map(([, listener]) => listener);
+    expect(storageListeners.length).toBeGreaterThan(0);
+    await act(async () => {
+      root?.unmount();
+    });
+    root = undefined;
+    for (const listener of storageListeners) {
+      expect(removed).toHaveBeenCalledWith('storage', listener);
+    }
+
+    await act(async () => {
+      dispatchStorage('nextauth.message', PEER_SIGN_OUT);
+      await jest.advanceTimersByTimeAsync(25);
+    });
+    expect(requested).toEqual([SESSION_PATH]);
   });
 });

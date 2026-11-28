@@ -1,11 +1,11 @@
 'use client';
 
-import { useCallback, useMemo, type PropsWithChildren } from 'react';
+import { useCallback, useEffect, useMemo, type PropsWithChildren } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Session } from 'next-auth';
 import { SessionContext } from 'next-auth/react';
 import { z } from 'zod';
-import { retryAfterSeconds } from '@/lib/auth/browser-sign-out';
+import { isPeerSignOutNotice, retryAfterSeconds } from '@/lib/auth/browser-sign-out';
 
 /**
  * The session provider of a deployment with `UTS_BROWSER_SESSIONS` on. It fills NextAuth's own
@@ -13,7 +13,8 @@ import { retryAfterSeconds } from '@/lib/auth/browser-sign-out';
  * family (`/api/auth/uts/session`) and NextAuth's client never runs: nothing calls
  * `/api/auth/session`, so no NextAuth cookie is renewed. A check the server could not make keeps
  * the identity already shown (or stays `loading` before the first answer), never signs the page
- * out, and checks again after its `Retry-After`.
+ * out, and checks again after its `Retry-After`. A sign-out another tab of this origin announces
+ * checks at once, however fresh the last answer is.
  */
 
 const SESSION_PATH = '/api/auth/uts/session';
@@ -90,6 +91,15 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
     retry: false,
     refetchInterval: query => retryDelayMs(query.state.data),
   });
+
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.storageArea && event.storageArea !== window.localStorage) return;
+      if (isPeerSignOutNotice(event.key, event.newValue)) void refetch();
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [refetch]);
 
   const update = useCallback(async () => {
     const { data } = await refetch();

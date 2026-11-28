@@ -3,6 +3,7 @@
 import { createContext, useCallback, useContext } from 'react';
 import { signOut } from 'next-auth/react';
 import { toast } from 'sonner';
+import { z } from 'zod';
 
 /**
  * The session family of this deployment's browser pages, as the root layout decides it from
@@ -34,6 +35,40 @@ export type BrowserSignOutOptions = {
 const REVOKE_PATH = '/api/auth/revoke-web-session';
 const END_PATH = '/api/auth/uts/end';
 
+/**
+ * The cross-tab channel of NextAuth's own client (`next-auth/client/_utils.js` `BroadcastChannel`,
+ * pinned 4.24.15): a `localStorage` write that the browser delivers to this origin's other tabs as
+ * a `storage` event, never to the tab that wrote it. NextAuth's `signOut` posts this sign-out
+ * message, so peers of either mode hear a sign-out from either mode. It carries no identity.
+ */
+const PEER_NOTICE_KEY = 'nextauth.message';
+const PeerSignOutNoticeSchema = z.object({
+  event: z.literal('session'),
+  data: z.object({ trigger: z.literal('signout') }),
+});
+
+/** Whether a `storage` event is a sign-out another tab of this origin announced. */
+export function isPeerSignOutNotice(key: string | null, newValue: string | null): boolean {
+  if (key !== PEER_NOTICE_KEY || newValue === null) return false;
+  try {
+    return PeerSignOutNoticeSchema.safeParse(JSON.parse(newValue)).success;
+  } catch {
+    return false;
+  }
+}
+
+function notifyPeerTabsOfSignOut(): void {
+  try {
+    // The millisecond time makes every sign-out a new value, so the browser raises the event.
+    window.localStorage.setItem(
+      PEER_NOTICE_KEY,
+      JSON.stringify({ event: 'session', data: { trigger: 'signout' }, timestamp: Date.now() })
+    );
+  } catch {
+    // Storage the browser refuses leaves peers to their next check; this sign-out is still done.
+  }
+}
+
 /** The whole seconds of a response's `Retry-After`, or null when it names none. */
 export function retryAfterSeconds(response: Response): number | null {
   const value = response.headers.get('retry-after');
@@ -60,7 +95,8 @@ async function confirmedPost(path: string): Promise<void> {
  * `uts`: the revocation, when asked for, must succeed first. `/api/auth/uts/end` then ends the
  * browser's UTS session, if it has one, and once UTS confirms expires every session cookie of both
  * families. Either step unconfirmed throws `SignOutUnfinishedError` with every cookie in place, so
- * the browser never leaves as signed out while a session stands.
+ * the browser never leaves as signed out while a session stands. Only a confirmed end tells this
+ * origin's other tabs, which check their session again.
  */
 export async function signOutBrowser(
   mode: BrowserSessionMode,
@@ -80,6 +116,7 @@ export async function signOutBrowser(
   }
   if (revokeAllBrowsers) await confirmedPost(REVOKE_PATH);
   await confirmedPost(END_PATH);
+  notifyPeerTabsOfSignOut();
   window.location.assign(callbackUrl);
 }
 

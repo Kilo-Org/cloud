@@ -41,10 +41,8 @@ export const LEGACY_AGENT_ANDROID_CHANNEL_ID = 'agent';
 
 /**
  * The channel every Android build before the agent-channel split addressed the
- * glanceable active-agents pushes with. It is not in
- * `ANDROID_NOTIFICATION_CHANNELS`: current builds only create the split
- * channels, and this id exists solely so a server push can still reach a token
- * registered by an older build (see `androidChannelIdForPushDataToAppVersion`).
+ * glanceable active-agents pushes with. Not in `ANDROID_NOTIFICATION_CHANNELS`
+ * for the reason given on `LEGACY_AGENT_ANDROID_CHANNEL_ID`.
  */
 export const LEGACY_ACTIVE_AGENTS_ANDROID_CHANNEL_ID = 'active-agents';
 
@@ -152,6 +150,7 @@ export function androidChannelIdForPushDataToAppVersion(
     case 'spend_alert':
     case 'security_finding':
     case 'security_lifecycle':
+    case 'account_security':
       return undefined;
     default: {
       // Exhaustiveness: a new push variant must be classified above, so one
@@ -233,7 +232,6 @@ function agentKindForAgentPush(data: AgentPushData): AgentNotificationKind {
   }
 }
 
-/** The named kind of a push, or null when it is not an agent notification. */
 export function agentNotificationKindForPushData(data: PushData): AgentNotificationKind | null {
   return isAgentPushData(data) ? agentKindForAgentPush(data) : null;
 }
@@ -249,7 +247,6 @@ const AGENT_CHANNEL_KIND: ReadonlyMap<string, AgentNotificationKind> = new Map(
   AGENT_NOTIFICATION_KINDS.map(kind => [AGENT_KIND_CHANNEL[kind], kind] as const)
 );
 
-/** The Android channel that carries a kind. */
 export function androidChannelIdForAgentKind(
   kind: AgentNotificationKind
 ): AndroidNotificationChannelId {
@@ -355,8 +352,11 @@ export function androidChannelIdForPushData(data: PushData): AndroidNotification
     case 'low_balance':
     case 'spend_alert':
       return 'balance';
+    // Every installed build created the `security` channel, so an
+    // account-security notice never falls back to the default channel.
     case 'security_finding':
     case 'security_lifecycle':
+    case 'account_security':
       return 'security';
     case 'agent_briefing':
       return 'agent-briefing';

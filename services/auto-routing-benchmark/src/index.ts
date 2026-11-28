@@ -6,7 +6,7 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import { createErrorHandler, createNotFoundHandler } from '@kilocode/worker-utils';
 import { registerAdminRoutes } from './admin';
-import { authMiddleware } from './auth';
+import { RESOURCE_METADATA_PATH, authMiddleware, protectedResourceMetadata } from './auth';
 import { registerClientEvalRoutes } from './client-eval';
 import type { HonoEnv } from './hono-env';
 import { fetchProductionAutoMetrics, reevaluateSystemOptimalSettings } from './system-optimal';
@@ -24,6 +24,12 @@ import {
   type BenchmarkJobMessage,
 } from './run';
 import { continueDailyReconcile, dailyReconcileSubscriptions } from './subscriptions';
+import { registerCaseInferenceRoutes } from './case-inference';
+import {
+  reconcilePaidBenchmarkRequests,
+  reconcilePaidUsageReceipts,
+  registerPaidBenchmarkRoutes,
+} from './paid-benchmark';
 
 // Queue name of the dead-letter queue, matched against batch.queue.
 const DLQ_NAME = 'auto-routing-benchmark-dlq';
@@ -45,7 +51,8 @@ async function runDailyPlatformSync(
   env: Env,
   router: AutoRouter,
   production: ProductionAutoMetrics | null,
-  errors: unknown[]
+  errors: unknown[],
+  ctx?: ExecutionContext
 ): Promise<void> {
   const step = async <T>(name: string, run: () => Promise<T>): Promise<StepResult<T>> => {
     try {
@@ -66,11 +73,13 @@ async function runDailyPlatformSync(
     }
   };
 
-  const sweep = await step('sweep', () => sweepStaleRuns(env));
-  const aliases = await step('subscriptions', () => dailyReconcileSubscriptions(env, router));
+  const sweep = await step('sweep', () => sweepStaleRuns(env, ctx));
+  const aliases = await step('subscriptions', () =>
+    dailyReconcileSubscriptions(env, router, { ctx })
+  );
   if (aliases.ok && aliases.value.platform.status === 'failed')
     errors.push(new Error(`${router} alias resolution: ${aliases.value.platform.error}`));
-  const registry = await step('registrySync', () => syncPlatformRegistry(env, fetch, router));
+  const registry = await step('registrySync', () => syncPlatformRegistry(env, fetch, router, ctx));
   const optimal = await step('systemOptimal', () =>
     reevaluateSystemOptimalSettings(env, router, production)
   );
@@ -88,7 +97,7 @@ async function runDailyPlatformSync(
       })
     );
   }
-  const drain = await step('drain', () => drainQueues(env, 'both', undefined, router));
+  const drain = await step('drain', () => drainQueues(env, 'both', undefined, router, { ctx }));
   const publish = await step('publish', () => publishPlatformRoutingTable(env, fetch, router));
 
   console.log(
@@ -138,26 +147,70 @@ app.post('/container/case-result', async c => {
   const accepted = await acceptContainerCaseResult(c.env, await c.req.json().catch(() => null));
   return c.body(null, accepted ? 204 : 404);
 });
+// The same is true of inference: the case capability (an HMAC over the exact paid
+// generation) is its credential, so these routes also precede the backend-secret middleware.
+registerCaseInferenceRoutes(app);
+// The RFC 9728 document the STS challenge names, public while the admin switch admits STS.
+// Otherwise the request continues to the guard below, exactly as before this route existed.
+app.use(RESOURCE_METADATA_PATH, async (c, next) => {
+  const metadata = c.req.method === 'GET' ? protectedResourceMetadata(c.env) : null;
+  if (metadata !== null) return metadata;
+  await next();
+});
 app.use('*', authMiddleware);
 app.get('/health', c => c.json({ status: 'ok', service: 'auto-routing-benchmark' }));
 
 registerAdminRoutes(app);
 registerClientEvalRoutes(app);
+registerPaidBenchmarkRoutes(app);
 
 app.notFound(createNotFoundHandler());
 app.onError(createErrorHandler());
 
 export default {
   fetch: app.fetch,
-  async scheduled(controller: ScheduledController, env: Env): Promise<void> {
+  async scheduled(
+    controller: ScheduledController,
+    env: Env,
+    ctx?: ExecutionContext
+  ): Promise<void> {
     const errors: unknown[] = [];
     const production =
-      controller.cron === PLATFORM_SYNC_CRON ? await fetchProductionAutoMetrics(env) : null;
+      controller.cron === PLATFORM_SYNC_CRON ? await fetchProductionAutoMetrics(env, ctx) : null;
+    // Paid benchmarks: stage the next bounded slices, activate fully staged requests, settle
+    // finished ones, and deliver the durable pin notifications. Never starts a request.
+    try {
+      const reconciled = await reconcilePaidBenchmarkRequests(env, { ctx });
+      const receipts = await reconcilePaidUsageReceipts(env, { ctx });
+      if (
+        receipts.recorded > 0 ||
+        reconciled.completed.length > 0 ||
+        reconciled.failed.length > 0 ||
+        reconciled.closed.length > 0
+      )
+        console.log(
+          JSON.stringify({
+            event: 'benchmark_paid_tick_completed',
+            cron: controller.cron,
+            reconciled,
+            receipts,
+          })
+        );
+    } catch (error) {
+      errors.push(error);
+      console.error(
+        JSON.stringify({
+          event: 'benchmark_paid_tick_failed',
+          cron: controller.cron,
+          error: error instanceof Error ? error.message : String(error),
+        })
+      );
+    }
     for (const router of AUTO_ROUTERS) {
       try {
         if (controller.cron !== PLATFORM_SYNC_CRON) {
-          const result = await sweepStaleRunsAndDrain(env, router);
-          const aliases = await continueDailyReconcile(env, router).catch(error => {
+          const result = await sweepStaleRunsAndDrain(env, router, ctx);
+          const aliases = await continueDailyReconcile(env, router, { ctx }).catch(error => {
             console.warn(
               JSON.stringify({
                 event: 'benchmark_daily_alias_continued_failed',
@@ -181,7 +234,7 @@ export default {
             })
           );
         } else {
-          await runDailyPlatformSync(controller.cron, env, router, production, errors);
+          await runDailyPlatformSync(controller.cron, env, router, production, errors, ctx);
         }
       } catch (error) {
         errors.push(error);
@@ -197,13 +250,17 @@ export default {
     }
     if (errors.length > 0) throw new AggregateError(errors, 'Benchmark scheduled routers failed');
   },
-  async queue(batch: MessageBatch<BenchmarkJobMessage>, env: Env): Promise<void> {
+  async queue(
+    batch: MessageBatch<BenchmarkJobMessage>,
+    env: Env,
+    ctx?: ExecutionContext
+  ): Promise<void> {
     for (const message of batch.messages) {
       try {
         if (batch.queue === DLQ_NAME) {
-          await processDeadLetter(env, message.body);
+          await processDeadLetter(env, message.body, ctx);
         } else {
-          await processJob(env, message.body);
+          await processJob(env, message.body, ctx);
         }
         message.ack();
       } catch (error) {

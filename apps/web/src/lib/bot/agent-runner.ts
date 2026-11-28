@@ -34,7 +34,7 @@ import {
   generateApiToken,
   generateCloudAgentWorkflowToken,
   TOKEN_EXPIRY,
-} from '@kilocode/web-shared/lib/tokens';
+} from '@/lib/auth/kilo-token-signing';
 import { captureException } from '@sentry/nextjs';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import type { PlatformIntegration, User } from '@kilocode/db';
@@ -201,7 +201,11 @@ export async function runBotAgent(params: RunBotAgentParams): Promise<BotAgentCo
     headers['X-KiloCode-OrganizationId'] = params.platformIntegration.owned_by_organization_id;
   }
 
-  const authToken = generateApiToken(params.user, { internalApiUse: true });
+  const authToken = generateApiToken(
+    params.user,
+    { internalApiUse: true },
+    { expiresIn: TOKEN_EXPIRY.oneHour }
+  );
   const provider = createOpenAICompatible({
     name: 'kilo-gateway',
     baseURL: `${APP_URL}/api/openrouter`,

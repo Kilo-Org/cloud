@@ -214,6 +214,7 @@ function signKiloToken(userId = 'usr_1'): string {
     {
       version: 3,
       kiloUserId: userId,
+      apiTokenPepper: null,
     },
     secret,
     { algorithm: 'HS256' }
@@ -225,6 +226,7 @@ function signKiloTokenWithAudience(audience: string | string[], userId = 'usr_1'
     {
       version: 3,
       kiloUserId: userId,
+      apiTokenPepper: null,
       aud: audience,
     },
     secret,
@@ -1118,6 +1120,185 @@ describe('server runtime credential proxy', () => {
     vi.unstubAllGlobals();
   });
 
+  it('asks for each destination token and never forwards a token for another service', async () => {
+    const env = createEnv();
+    const runtimeAuthorization = {
+      userId: 'usr_proxy',
+      authorizationId: '11111111-1111-4111-8111-111111111111',
+      resourceId: 'workspace_proxy',
+    };
+    const tokenFor = (aud: string) =>
+      jwt.sign({ version: 3, kiloUserId: 'usr_proxy', apiTokenPepper: null, aud }, secret, {
+        algorithm: 'HS256',
+      });
+    const resolve = vi.fn(
+      async (_handle: string, _originProof: string | undefined, destination: string) => ({
+        token: tokenFor(destination),
+        organizationId: 'org_proxy',
+        runtimeAuthorization,
+      })
+    );
+    env.SANDBOX_SESSION.get.mockReturnValue({ resolveRuntimeCredentialProxyGrant: resolve });
+    const upstream = vi.fn(async (_request: Request) => new Response('ok'));
+    vi.stubGlobal('fetch', upstream);
+    try {
+      const authorization = `Bearer ${await handle()}`;
+      const requests = [
+        ['backend', 'GET', '/api/profile', 'kilo-api'],
+        ['provider', 'POST', '/api/openrouter/chat/completions', 'kilo-gateway'],
+        ['provider', 'GET', '/api/openrouter/organizations/org_proxy/models', 'kilo-api'],
+        ['ingest', 'POST', '/api/session/kilo_proxy/ingest', 'session-ingest'],
+        ['exa', 'POST', '/api/exa/search', 'kilo-gateway'],
+      ] as const;
+      for (const [route, method, path, destination] of requests) {
+        const response = await fetchWorker(
+          new Request(`https://worker.test/api/runtime-credential-proxy/${route}${path}`, {
+            method,
+            headers: { Authorization: authorization, 'Content-Type': 'application/json' },
+            ...(method === 'POST' ? { body: '{}' } : {}),
+          }),
+          env
+        );
+        expect(response.status).toBe(200);
+        expect(resolve.mock.lastCall?.[2]).toBe(destination);
+        const forwarded = upstream.mock.lastCall?.[0];
+        const bearer = forwarded?.headers.get('authorization')?.slice('Bearer '.length) ?? '';
+        expect(jwt.decode(bearer)).toMatchObject({ aud: destination });
+        await expect(
+          verifyRuntimeProxyAttestation({
+            value: forwarded?.headers.get(RUNTIME_PROXY_ATTESTATION_HEADER),
+            secret,
+            audience: destination,
+            ...runtimeAuthorization,
+            bearer,
+          })
+        ).resolves.toBe(true);
+      }
+      expect(upstream).toHaveBeenCalledTimes(requests.length);
+
+      // A token for another service is refused before any upstream request.
+      resolve.mockResolvedValueOnce({
+        token: tokenFor('kilo-api'),
+        organizationId: 'org_proxy',
+        runtimeAuthorization,
+      });
+      const refused = await fetchWorker(
+        new Request(
+          'https://worker.test/api/runtime-credential-proxy/provider/api/openrouter/chat/completions',
+          {
+            method: 'POST',
+            headers: { Authorization: authorization, 'Content-Type': 'application/json' },
+            body: '{}',
+          }
+        ),
+        env
+      );
+      expect(refused.status).toBe(503);
+      expect(upstream).toHaveBeenCalledTimes(requests.length);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('selects the catalog destination from the decoded path and admits no new alias', async () => {
+    const env = Object.assign(createEnv(), { WORKER_URL: 'https://worker.test' });
+    const runtimeAuthorization = {
+      userId: 'usr_proxy',
+      authorizationId: '11111111-1111-4111-8111-111111111111',
+      resourceId: 'workspace_proxy',
+    };
+    const resolve = vi.fn(
+      async (_handle: string, _originProof: string | undefined, destination: string) => ({
+        token: jwt.sign(
+          { version: 3, kiloUserId: 'usr_proxy', apiTokenPepper: null, aud: destination },
+          secret,
+          { algorithm: 'HS256' }
+        ),
+        organizationId: 'org_proxy',
+        runtimeAuthorization,
+      })
+    );
+    env.SANDBOX_SESSION.get.mockReturnValue({ resolveRuntimeCredentialProxyGrant: resolve });
+    const upstream = vi.fn(async (_request: Request) => new Response('ok'));
+    vi.stubGlobal('fetch', upstream);
+    try {
+      const authorization = `Bearer ${await handle()}`;
+      const catalog = '/api/openrouter/organizations/org_proxy/models';
+      const equivalent = [
+        `/api/runtime-credential-proxy/provider${catalog}`,
+        '/api/runtime-credential-proxy/provider/api/openrouter/organizations/org%5Fproxy/models',
+        '/api/runtime-credential-proxy/provider/api/gateway/%61pi/organizations/org_proxy/models',
+        catalog,
+        '/api/openrouter/organizations/org_proxy/mod%65ls',
+      ];
+      for (const path of equivalent) {
+        const response = await fetchWorker(
+          new Request(`https://worker.test${path}`, { headers: { Authorization: authorization } }),
+          env
+        );
+        expect(response.status).toBe(200);
+        expect(resolve.mock.lastCall?.[2]).toBe('kilo-api');
+        const forwarded = upstream.mock.lastCall?.[0];
+        expect(new URL(forwarded?.url ?? 'about:blank').pathname).toMatch(
+          /\/organizations\/org_proxy\/models$/
+        );
+        const bearer = forwarded?.headers.get('authorization')?.slice('Bearer '.length) ?? '';
+        expect(jwt.decode(bearer)).toMatchObject({ aud: 'kilo-api' });
+        await expect(
+          verifyRuntimeProxyAttestation({
+            value: forwarded?.headers.get(RUNTIME_PROXY_ATTESTATION_HEADER),
+            secret,
+            audience: 'kilo-api',
+            ...runtimeAuthorization,
+            bearer,
+          })
+        ).resolves.toBe(true);
+      }
+      const forwardedUrls = upstream.mock.calls.map(([request]) => (request as Request).url);
+      expect(new Set(forwardedUrls).size).toBe(1);
+      expect(upstream).toHaveBeenCalledTimes(equivalent.length);
+
+      resolve.mockClear();
+      upstream.mockClear();
+      for (const path of [
+        '/api/runtime-credential-proxy/provider/api/openrouter/organizations/org_proxy%2fx/models',
+        '/api/runtime-credential-proxy/provider/api/openrouter/organizations/org_proxy%5cx/models',
+        '/api/runtime-credential-proxy/provider/api/openrouter/organizations/org%255Fproxy/models',
+        '/api/runtime-credential-proxy/provider/api/openrouter/organizations/org_proxy/mod%E0%A4%A',
+        '/api/openrouter/organizations/org_proxy%2fx/models',
+      ]) {
+        const response = await fetchWorker(
+          new Request(`https://worker.test${path}`, { headers: { Authorization: authorization } }),
+          env
+        );
+        expect(response.status).toBe(404);
+      }
+      expect(resolve).not.toHaveBeenCalled();
+      expect(upstream).not.toHaveBeenCalled();
+
+      // Session creation keeps its literal-path body admission: only the exact
+      // path is forwarded, and an encoded alias is still refused.
+      const create = (path: string) =>
+        fetchWorker(
+          new Request(`https://worker.test/api/runtime-credential-proxy/ingest${path}`, {
+            method: 'POST',
+            headers: { Authorization: authorization, 'Content-Type': 'application/json' },
+            body: '{"sessionId":"kilo_proxy"}',
+          }),
+          env
+        );
+      expect((await create('/api/session')).status).toBe(200);
+      expect(resolve.mock.lastCall?.[2]).toBe('session-ingest');
+      expect(upstream).toHaveBeenCalledOnce();
+      for (const alias of ['/api/sessio%6e', '/api/%73ession', '/api/session%2f']) {
+        expect((await create(alias)).status).toBe(404);
+      }
+      expect(upstream).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('removes every adjacent prohibited header before injecting runtime credentials', async () => {
     const env = createEnv();
     env.SANDBOX_SESSION.get.mockReturnValue({
@@ -1595,6 +1776,102 @@ describe('server runtime credential proxy', () => {
     const binding = vi.fn();
     const env = Object.assign(createEnv(), {
       INTERNAL_API_SECRET_PROD: { get: async () => null },
+      SESSION_INGEST: { fetch: binding },
+    });
+    env.SANDBOX_SESSION.get.mockReturnValue({
+      resolveRuntimeCredentialProxyGrant: vi.fn().mockResolvedValue({
+        token: jwt.sign({ exp: 4_000_000_000 }, secret),
+        runtimeAuthorization: {
+          userId: 'usr_proxy',
+          authorizationId: '11111111-1111-4111-8111-111111111111',
+          resourceId: 'workspace_proxy',
+        },
+      }),
+    });
+    const upstream = vi.fn();
+    vi.stubGlobal('fetch', upstream);
+    try {
+      const response = await fetchWorker(
+        new Request('https://worker.test/api/runtime-credential-proxy/ingest/api/session', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${await handle(root)}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ sessionId: 'ses_abcdefghijklmnopqrstuvwxyz' }),
+        }),
+        env
+      );
+      expect(response.status).toBe(502);
+      expect(binding).not.toHaveBeenCalled();
+      expect(upstream).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it.each([
+    ['binding', null],
+    ['', 'internal-secret'],
+    ['legacy', 'internal-secret'],
+  ] as const)(
+    'under SESSION_INGEST_CALLER_AUTH=%j forwards with X-Internal-Secret %j',
+    async (mode, expectedSecret) => {
+      const root = 'ses_12345678901234567890123456';
+      const token = jwt.sign({ exp: 4_000_000_000 }, secret);
+      const readSecret = vi.fn(async () => 'internal-secret');
+      const binding = vi.fn(async (request: Request) => {
+        expect(request.headers.get('Authorization')).toBe(`Bearer ${token}`);
+        expect(request.headers.get('X-Internal-Secret')).toBe(expectedSecret);
+        expect(request.headers.get('X-Kilo-Cloud-Agent-Session')).toBe('workspace_proxy');
+        return new Response('ok');
+      });
+      const env = Object.assign(createEnv(), {
+        SESSION_INGEST_CALLER_AUTH: mode,
+        INTERNAL_API_SECRET_PROD: { get: readSecret },
+        SESSION_INGEST: { fetch: binding },
+      });
+      env.SANDBOX_SESSION.get.mockReturnValue({
+        resolveRuntimeCredentialProxyGrant: vi.fn().mockResolvedValue({
+          token,
+          runtimeAuthorization: {
+            userId: 'usr_proxy',
+            authorizationId: '11111111-1111-4111-8111-111111111111',
+            resourceId: 'workspace_proxy',
+          },
+        }),
+      });
+      const upstream = vi.fn();
+      vi.stubGlobal('fetch', upstream);
+      try {
+        const response = await fetchWorker(
+          new Request('https://worker.test/api/runtime-credential-proxy/ingest/api/session', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${await handle(root)}`,
+              'Content-Type': 'application/json',
+              'X-Internal-Secret': 'forged-secret',
+            },
+            body: JSON.stringify({ sessionId: 'ses_abcdefghijklmnopqrstuvwxyz' }),
+          }),
+          env
+        );
+        expect(response.status).toBe(200);
+        expect(binding).toHaveBeenCalledTimes(1);
+        expect(readSecret).toHaveBeenCalledTimes(expectedSecret === null ? 0 : 1);
+        expect(upstream).not.toHaveBeenCalled();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    }
+  );
+
+  it('fails closed on an unknown SESSION_INGEST_CALLER_AUTH value', async () => {
+    const root = 'ses_12345678901234567890123456';
+    const binding = vi.fn();
+    const env = Object.assign(createEnv(), {
+      SESSION_INGEST_CALLER_AUTH: 'props',
+      INTERNAL_API_SECRET_PROD: { get: async () => 'internal-secret' },
       SESSION_INGEST: { fetch: binding },
     });
     env.SANDBOX_SESSION.get.mockReturnValue({

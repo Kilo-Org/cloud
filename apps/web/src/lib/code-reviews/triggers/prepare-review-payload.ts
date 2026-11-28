@@ -13,7 +13,7 @@ import { z } from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
-import { generateCloudAgentWorkflowToken, TOKEN_EXPIRY } from '@kilocode/web-shared/lib/tokens';
+import { generateCloudAgentWorkflowToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import {
   generateGitHubInstallationToken,
   findKiloReviewComment,
@@ -340,7 +340,7 @@ export async function prepareReviewPayload(
             organizationId: owner.type === 'org' ? owner.id : undefined,
             tokenSource: 'code-review',
             botId: 'reviewer',
-            expiresIn: TOKEN_EXPIRY.default,
+            expiresIn: TOKEN_EXPIRY.oneHour,
           }
         );
         // Single source for the standard reviewer's model so the session input and the
@@ -801,7 +801,7 @@ export async function prepareReviewPayload(
       organizationId: owner.type === 'org' ? owner.id : undefined,
       tokenSource: 'code-review',
       botId: 'reviewer',
-      expiresIn: TOKEN_EXPIRY.default,
+      expiresIn: TOKEN_EXPIRY.oneHour,
     });
 
     // A council run replaces the standard sub-agent sharding policy with a coordinator

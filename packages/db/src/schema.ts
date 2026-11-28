@@ -1,3 +1,15 @@
+import type { EnvironmentSetupRunData } from './environment-setup-run-data';
+export {
+  environmentSetupRunDataSchema,
+  type EnvironmentSetupRunData,
+  type EnvironmentSetupTargetSettings,
+  type EnvironmentSetupSecretRequest,
+  type EnvironmentSetupNetworkRequest,
+  type EnvironmentSetupCheck,
+  type EnvironmentSetupPendingVerification,
+  type EnvironmentSetupVerification,
+  type EnvironmentSetupPreviousConfiguration,
+} from './environment-setup-run-data';
 import {
   pgTable,
   pgView,
@@ -136,7 +148,10 @@ import type {
   CustomPricingConfig,
   KiloClawAdminAuditAction,
   AdminActionAuditAction,
+  AdminActionAuditOutcome,
   AdminActionAuditTargetType,
+  AuthAuditAction,
+  AuthAuditOutcome,
   KiloClawScheduledActionStatus,
   KiloClawScheduledActionStageStatus,
   KiloClawScheduledActionTargetStatus,
@@ -162,7 +177,9 @@ import type {
   OrganizationSettings,
   AuditLogAction,
   BYOKApiKeyEnvelope,
-  EncryptedData,
+  CustomLlmCredentialsEnvelope,
+  CodingPlanInventoryCredentialEnvelope,
+  OpenAiChatGptConnectionEnvelope,
   ByocCredentialEnvelope,
   ByocSetupStatus,
   ByocUpgradeStatus,
@@ -189,6 +206,7 @@ import type {
   ContributorChampionTier,
 } from './schema-types';
 import type { AbuseClassification, GatewayApiKind } from '@kilocode/usage-contracts';
+import type { AuditDetail } from '@kilocode/app-shared/organizations';
 import type { AnyPgColumn as DrizzleAnyPgColumn } from 'drizzle-orm/pg-core';
 import { INSTANCE_TYPE_VALUES } from '@kilocode/kiloclaw-instance-tiers';
 
@@ -469,6 +487,10 @@ export type NewCreditCampaign = typeof credit_campaigns.$inferInsert;
  * When adding or removing PII/account-linked columns, update
  * softDeleteUser() in apps/web/src/lib/user/index.ts (and its index.test.ts) to
  * delete, anonymize, or reset the field.
+ *
+ * When adding a secret column (a pepper, token, or key), add it to the omit
+ * list of `toClientUser()` in apps/web/src/lib/user/client-user.ts so it never
+ * reaches a browser.
  */
 export const kilocode_users = pgTable(
   'kilocode_users',
@@ -513,7 +535,9 @@ export const kilocode_users = pgTable(
     blocked_reason: text(),
     blocked_at: timestamp({ withTimezone: true, mode: 'string' }),
     blocked_by_kilo_user_id: text(),
-    api_token_pepper: text(),
+    // New accounts get a pepper, so a rotation revokes every token they can mint.
+    // Existing nulls are rotated separately.
+    api_token_pepper: text().default(sql`gen_random_uuid()::text`),
     web_session_pepper: text(),
     auto_top_up_enabled: boolean().default(false).notNull(),
     is_bot: boolean().default(false).notNull(),
@@ -2751,6 +2775,11 @@ export const payment_methods = pgTable(
   ]
 );
 export type MicrodollarUsage = typeof microdollar_usage.$inferSelect;
+// Storage parameters that Drizzle cannot declare: migration 0384 sets
+// `autovacuum_vacuum_insert_scale_factor = 0` and
+// `autovacuum_vacuum_insert_threshold = 500000`, so insert-triggered vacuum
+// keeps the newest pages all-visible for index-only scans such as the
+// spend-alert hourly rollup. `schema.test.ts` asserts them.
 export const microdollar_usage = pgTable(
   'microdollar_usage',
   {
@@ -2875,6 +2904,77 @@ export const microdollar_usage_daily_repairs = pgTable(
 
 export type MicrodollarUsageDailyRepair = typeof microdollar_usage_daily_repairs.$inferSelect;
 
+// Obsolete: replaced by `leaderboard_usage_hourly`. Nothing reads or writes this
+// table any more; drop it in a later migration.
+export const leaderboard_usage_daily = pgTable(
+  'leaderboard_usage_daily',
+  {
+    id: uuid()
+      .notNull()
+      .default(sql`pg_catalog.gen_random_uuid()`)
+      .primaryKey(),
+    usage_date: date({ mode: 'string' }).notNull(),
+    provider: text(),
+    requested_model: text(),
+    model: text(),
+    inference_provider: text(),
+    mode: text(),
+    // Usage without a metadata row, or with a NULL flag, counts as not BYOK.
+    is_user_byok: boolean().notNull(),
+    input_tokens: bigint({ mode: 'number' }).notNull(),
+    output_tokens: bigint({ mode: 'number' }).notNull(),
+    cache_hit_tokens: bigint({ mode: 'number' }).notNull(),
+    cost_microdollars: bigint({ mode: 'number' }).notNull(),
+    request_count: bigint({ mode: 'number' }).notNull(),
+    error_count: bigint({ mode: 'number' }).notNull(),
+  },
+  table => [index('IDX_leaderboard_usage_daily_usage_date').on(table.usage_date)]
+);
+
+export type LeaderboardUsageDaily = typeof leaderboard_usage_daily.$inferSelect;
+
+// Global per-hour usage rollup behind the public leaderboard routes, with no
+// user or organization dimension. Each UTC hour is built whole from recent
+// usage by the `leaderboard-usage-hourly-rollup` cron. Leaderboard filters are
+// applied when reading, so the stored dimensions stay unfiltered.
+export const leaderboard_usage_hourly = pgTable(
+  'leaderboard_usage_hourly',
+  {
+    id: uuid()
+      .notNull()
+      .default(sql`pg_catalog.gen_random_uuid()`)
+      .primaryKey(),
+    hour_start: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+    provider: text(),
+    requested_model: text(),
+    model: text(),
+    inference_provider: text(),
+    mode: text(),
+    // Usage without a metadata row, or with a NULL flag, counts as not BYOK.
+    is_user_byok: boolean().notNull(),
+    input_tokens: bigint({ mode: 'number' }).notNull(),
+    output_tokens: bigint({ mode: 'number' }).notNull(),
+    cache_hit_tokens: bigint({ mode: 'number' }).notNull(),
+    cost_microdollars: bigint({ mode: 'number' }).notNull(),
+    request_count: bigint({ mode: 'number' }).notNull(),
+    error_count: bigint({ mode: 'number' }).notNull(),
+  },
+  // No unique index over the dimensions: they are unbounded text, and one value
+  // too wide for a B-tree entry would fail the hour's write and drop its day.
+  // The rollup merges each hour in memory and replaces it under a lock instead.
+  table => [index('IDX_leaderboard_usage_hourly_hour_start').on(table.hour_start)]
+);
+
+export type LeaderboardUsageHourly = typeof leaderboard_usage_hourly.$inferSelect;
+
+// One row per UTC hour built into `leaderboard_usage_hourly`, including hours
+// with no usage, so readers can tell a complete day from a partly built one.
+export const leaderboard_usage_hours = pgTable('leaderboard_usage_hours', {
+  hour_start: timestamp({ withTimezone: true, mode: 'string' }).primaryKey(),
+  rows: integer().notNull(),
+  built_at: timestamp({ withTimezone: true, mode: 'string' }).notNull().defaultNow(),
+});
+
 export const microdollar_usage_metadata = pgTable(
   'microdollar_usage_metadata',
   {
@@ -2922,6 +3022,7 @@ export const microdollar_usage_metadata = pgTable(
     is_free: boolean(),
     abuse_delay: integer(),
     abuse_downgraded_from: text(),
+    system_prompt_kind_id: integer(),
   },
   table => [
     index('idx_microdollar_usage_metadata_created_at').on(table.created_at),
@@ -3035,6 +3136,16 @@ export const finish_reason = pgTable(
     finish_reason: text().notNull(),
   },
   table => [uniqueIndex('UQ_finish_reason').on(table.finish_reason)]
+);
+
+/** The client guessed from the system prompt, such as `kilo` or `codex`; see `classifySystemPrompt`. */
+export const system_prompt_kind = pgTable(
+  'system_prompt_kind',
+  {
+    system_prompt_kind_id: serial().notNull().primaryKey(),
+    system_prompt_kind: text().notNull(),
+  },
+  table => [uniqueIndex('UQ_system_prompt_kind').on(table.system_prompt_kind)]
 );
 
 export const editor_name = pgTable(
@@ -3155,6 +3266,7 @@ export const microdollar_usage_view = pgView('microdollar_usage_view', {
   is_free: boolean(),
   abuse_delay: integer(),
   abuse_downgraded_from: text(),
+  system_prompt_kind: text(),
 }).as(sql`
   SELECT
     mu.id,
@@ -3210,7 +3322,8 @@ export const microdollar_usage_view = pgView('microdollar_usage_view', {
     meta.non_inference_cost,
     meta.is_free,
     meta.abuse_delay,
-    meta.abuse_downgraded_from
+    meta.abuse_downgraded_from,
+    spk.system_prompt_kind
   FROM ${microdollar_usage} mu
   LEFT JOIN ${microdollar_usage_metadata} meta ON mu.id = meta.id
   LEFT JOIN ${http_ip} ip ON meta.http_ip_id = ip.http_ip_id
@@ -3226,6 +3339,7 @@ export const microdollar_usage_view = pgView('microdollar_usage_view', {
   LEFT JOIN ${mode} md ON meta.mode_id = md.mode_id
   LEFT JOIN ${auto_model} am ON meta.auto_model_id = am.auto_model_id
   LEFT JOIN ${reasoning_setting} rs ON meta.reasoning_setting_id = rs.reasoning_setting_id
+  LEFT JOIN ${system_prompt_kind} spk ON meta.system_prompt_kind_id = spk.system_prompt_kind_id
 `);
 
 export type MicrodollarUsageView = typeof microdollar_usage_view.$inferSelect;
@@ -3233,7 +3347,7 @@ export type MicrodollarUsageView = typeof microdollar_usage_view.$inferSelect;
 export const custom_llm2 = pgTable('custom_llm2', {
   public_id: text().notNull().primaryKey(),
   definition: jsonb().notNull().$type<CustomLlmDefinition>(),
-  encrypted_api_key: jsonb().$type<EncryptedData>(),
+  encrypted_api_key: jsonb().$type<CustomLlmCredentialsEnvelope>(),
 });
 
 export type CustomLlm2 = typeof custom_llm2.$inferSelect;
@@ -4500,6 +4614,14 @@ export const organization_audit_logs = pgTable(
     actor_name: text(),
     organization_id: uuid().notNull(),
     message: text().notNull(),
+    /**
+     * The structured shape of the event, for readers that render it in their
+     * own language. `message` stays the English sentence the web client shows;
+     * this nullable column carries the same event as values, validated by
+     * `AuditDetailSchema` in `@kilocode/app-shared/organizations`. A row
+     * written before this column existed has none.
+     */
+    details: jsonb().$type<AuditDetail>(),
     created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
   },
   table => [
@@ -5651,7 +5773,13 @@ export const magic_link_tokens = pgTable(
     purpose: text()
       .default('magic_link')
       .notNull()
-      .$type<'magic_link' | 'sign_in_code' | 'data_export_download'>(),
+      .$type<
+        | 'magic_link'
+        | 'sign_in_code'
+        | 'data_export_download'
+        | 'sign_in_method_change'
+        | 'passkey_enrollment'
+      >(),
     challenge_id: uuid(),
   },
   table => [
@@ -5667,7 +5795,7 @@ export const magic_link_tokens = pgTable(
     // without this constraint the union above is a compile-time fiction.
     check(
       'check_magic_link_tokens_purpose',
-      sql`${table.purpose} IN ('magic_link', 'sign_in_code', 'data_export_download')`
+      sql`${table.purpose} IN ('magic_link', 'sign_in_code', 'data_export_download', 'sign_in_method_change', 'passkey_enrollment')`
     ),
   ]
 );
@@ -7528,7 +7656,7 @@ export type CloudAgentSessionRunFailureCode =
 // Runtime container identity for a run. Keep in sync with
 // CloudAgentRunContainerSchema in @kilocode/worker-utils/cloud-agent-queue-report.
 export type CloudAgentRunContainer = {
-  provider: 'cloudflare' | 'vercel' | 'cloudflare-containers';
+  provider: 'cloudflare' | 'vercel' | 'cloudflare-containers' | 'aws';
   sandboxId: string;
   allocationId?: string;
   instanceId?: string;
@@ -7813,6 +7941,10 @@ export const app_shell_handoff_tokens = pgTable(
       .references(() => kilocode_users.id, { onDelete: 'cascade' }),
     /** The allow-listed shell path this token opens, including its query. */
     target_path: text().notNull(),
+    // The account's web-session pepper when the token was minted. Any rotation
+    // (sign-out of browser sessions, an admin sign-out, account recovery)
+    // leaves an unconsumed token unusable. See `revokeWebSessions`.
+    web_session_pepper: text(),
     expires_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
     consumed_at: timestamp({ withTimezone: true, mode: 'string' }),
     created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
@@ -8011,7 +8143,8 @@ export const openai_chatgpt_connections = pgTable(
     organization_id: uuid().references(() => organizations.id, {
       onDelete: 'cascade',
     }),
-    encrypted_connection: jsonb().$type<EncryptedData>().notNull(),
+    /** The connection payload, encrypted through the BYOK KMS service. */
+    encrypted_connection_envelope: jsonb().$type<OpenAiChatGptConnectionEnvelope>(),
     is_enabled: boolean().default(true).notNull(),
     /**
      * True for the organization's shared-services connection: one row per
@@ -9213,6 +9346,17 @@ export const cloud_agent_environments = pgTable(
     // where an empty list permits only the server-owned Kilo/Git baseline.
     egress_mode: text({ enum: ['unrestricted', 'allowlist'] }),
     egress_allowlist: text().array(),
+    // Draft rows are written by an environment setup run and are invisible to
+    // session matching, lists and builds until they are published.
+    is_draft: boolean().default(false).notNull(),
+    // The existing environment a draft will replace on publish; null for a new
+    // environment. Only a draft may name one.
+    draft_for_environment_id: uuid().references((): AnyPgColumn => cloud_agent_environments.id, {
+      onDelete: 'cascade',
+    }),
+    // Hosts the setup agent found that sessions need. Always included in the
+    // effective allowlist of restricted policies.
+    egress_required_hosts: text().array(),
 
     created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
     updated_at: timestamp({ withTimezone: true, mode: 'string' })
@@ -9248,6 +9392,9 @@ export const cloud_agent_environments = pgTable(
       ),
     index('IDX_cloud_agent_environments_user_id').on(table.owned_by_user_id),
     index('IDX_cloud_agent_environments_org_id').on(table.owned_by_organization_id),
+    index('IDX_cloud_agent_environments_draft_for')
+      .on(table.draft_for_environment_id)
+      .concurrently(),
     check(
       'cloud_agent_environments_owner_check',
       sql`(
@@ -9310,6 +9457,10 @@ export const cloud_agent_environments = pgTable(
         (${table.egress_mode} IS DISTINCT FROM 'allowlist' OR ${table.egress_allowlist} IS NOT NULL)
       )`
     ),
+    check(
+      'cloud_agent_environments_draft_target_check',
+      sql`${table.draft_for_environment_id} IS NULL OR ${table.is_draft}`
+    ),
   ]
 );
 
@@ -9347,6 +9498,93 @@ export const cloud_agent_environment_vars = pgTable(
 );
 
 export type CloudAgentEnvironmentVar = typeof cloud_agent_environment_vars.$inferSelect;
+
+// ============ CLOUD AGENT ENVIRONMENT SETUP RUNS ============
+// One row per attempt to work out and publish a repository environment. The
+// row owns the draft environment, the requests the agent made to the user, the
+// verification evidence, and the publish/revert state in a validated JSON payload.
+
+export const ENVIRONMENT_SETUP_RUN_STATUSES = [
+  'starting',
+  'running',
+  'needs_input',
+  'verifying',
+  'publish_conflict',
+  'failed',
+  'published',
+  'reverted',
+  'cancelled',
+] as const;
+
+export type EnvironmentSetupRunStatus = (typeof ENVIRONMENT_SETUP_RUN_STATUSES)[number];
+
+export const cloud_agent_environment_setup_runs = pgTable(
+  'cloud_agent_environment_setup_runs',
+  {
+    id: uuid()
+      .default(sql`pg_catalog.gen_random_uuid()`)
+      .primaryKey()
+      .notNull(),
+    owned_by_organization_id: uuid().references(() => organizations.id, { onDelete: 'cascade' }),
+    owned_by_user_id: text().references(() => kilocode_users.id, { onDelete: 'cascade' }),
+    created_by_user_id: text().notNull(),
+    draft_environment_id: uuid().references(() => cloud_agent_environments.id, {
+      onDelete: 'set null',
+    }),
+    target_environment_id: uuid().references(() => cloud_agent_environments.id, {
+      onDelete: 'set null',
+    }),
+    cloud_agent_session_id: text(),
+    status: text().$type<EnvironmentSetupRunStatus>().notNull().default('starting'),
+    data: jsonb().$type<EnvironmentSetupRunData>().notNull(),
+    verification_count: integer().notNull().default(0),
+    verification_limit: integer().notNull().default(6),
+    published_environment_id: uuid().references(() => cloud_agent_environments.id, {
+      onDelete: 'set null',
+    }),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+    updated_at: timestamp({ withTimezone: true, mode: 'string' })
+      .defaultNow()
+      .notNull()
+      .$onUpdateFn(() => sql`now()`),
+    completed_at: timestamp({ withTimezone: true, mode: 'string' }),
+  },
+  table => [
+    index('IDX_env_setup_runs_user_id').on(table.owned_by_user_id),
+    index('IDX_env_setup_runs_org_id').on(table.owned_by_organization_id),
+    index('IDX_env_setup_runs_target').on(table.target_environment_id),
+    index('IDX_env_setup_runs_published').on(table.published_environment_id),
+    uniqueIndex('UQ_env_setup_runs_session')
+      .on(table.cloud_agent_session_id)
+      .where(sql`${table.cloud_agent_session_id} IS NOT NULL`),
+    uniqueIndex('UQ_env_setup_runs_draft')
+      .on(table.draft_environment_id)
+      .where(sql`${table.draft_environment_id} IS NOT NULL`),
+    // At most one run per target may still change. Published, reverted and
+    // cancelled runs are historical.
+    uniqueIndex('UQ_env_setup_runs_open_target')
+      .on(table.target_environment_id)
+      .where(
+        sql`${table.target_environment_id} IS NOT NULL AND ${table.status} NOT IN ('published', 'reverted', 'cancelled')`
+      ),
+    check(
+      'env_setup_runs_owner_check',
+      sql`(
+        (${table.owned_by_user_id} IS NOT NULL AND ${table.owned_by_organization_id} IS NULL) OR
+        (${table.owned_by_user_id} IS NULL AND ${table.owned_by_organization_id} IS NOT NULL))`
+    ),
+    check(
+      'env_setup_runs_status_check',
+      sql`${table.status} IN ('starting', 'running', 'needs_input', 'verifying', 'publish_conflict', 'failed', 'published', 'reverted', 'cancelled')`
+    ),
+    check(
+      'env_setup_runs_verification_check',
+      sql`${table.verification_count} >= 0 AND ${table.verification_limit} >= 0`
+    ),
+  ]
+);
+
+export type CloudAgentEnvironmentSetupRun = typeof cloud_agent_environment_setup_runs.$inferSelect;
 
 // ============ AGENT ENVIRONMENT PROFILE REPO BINDINGS ============
 // Bind a single environment profile to a repository so sessions auto-inherit it
@@ -10061,6 +10299,7 @@ export const admin_action_audit_logs = pgTable(
     target_id: text(),
     message: text().notNull(),
     metadata: jsonb().$type<Record<string, unknown>>(),
+    outcome: text().$type<AdminActionAuditOutcome>().default('success').notNull(),
     created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
   },
   table => [
@@ -10077,6 +10316,38 @@ export const admin_action_audit_logs = pgTable(
 
 export type AdminActionAuditLog = typeof admin_action_audit_logs.$inferSelect;
 export type NewAdminActionAuditLog = typeof admin_action_audit_logs.$inferInsert;
+
+// Self-service authentication audit log: one row per auth action attempt,
+// success or failure. Rows never hold an email address in clear: the subject
+// is the account id when known, and `subject_email_hash` is a keyed hash that
+// correlates attempts on one address. Rows older than the retention window are
+// pruned by a cron, so the created_at index also serves deletion.
+export const auth_audit_logs = pgTable(
+  'auth_audit_logs',
+  {
+    id: uuid()
+      .default(sql`gen_random_uuid()`)
+      .primaryKey()
+      .notNull(),
+    action: text().$type<AuthAuditAction>().notNull(),
+    outcome: text().$type<AuthAuditOutcome>().notNull(),
+    user_id: text(),
+    method: text(),
+    failure_reason: text(),
+    subject_email_hash: text(),
+    metadata: jsonb().$type<Record<string, unknown>>(),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+  },
+  table => [
+    index('IDX_auth_audit_logs_created_at').on(table.created_at),
+    index('IDX_auth_audit_logs_user_id_created_at').on(table.user_id, table.created_at),
+    index('IDX_auth_audit_logs_subject_email_hash_created_at')
+      .on(table.subject_email_hash, table.created_at)
+      .where(sql`${table.subject_email_hash} IS NOT NULL`),
+  ]
+);
+
+export type AuthAuditLog = typeof auth_audit_logs.$inferSelect;
 
 // KiloClaw Access Codes — one-time codes for authenticating browser sessions to the worker
 export const kiloclaw_access_codes = pgTable(
@@ -10924,7 +11195,8 @@ export const coding_plan_key_inventory = pgTable(
     provider_id: text().notNull(),
     upstream_plan_id: text().notNull(),
     upstream_usage_id: text(),
-    encrypted_api_key: jsonb().$type<EncryptedData>(),
+    /** The credential, encrypted through the BYOK KMS service. Null once it is removed. */
+    encrypted_api_key_envelope: jsonb().$type<CodingPlanInventoryCredentialEnvelope>(),
     credential_fingerprint: text().notNull(),
     status: text().$type<CodingPlanCredentialStatus>().notNull().default('available'),
     assigned_to_user_id: text().references(() => kilocode_users.id, {
@@ -11955,6 +12227,48 @@ export const native_attested_keys = pgTable(
 
 export type NativeAttestedKey = typeof native_attested_keys.$inferSelect;
 
+/**
+ * The devices and networks a user has signed in from, so a sign-in from an
+ * unseen device on an unseen network can be noticed. Holds only HMAC-SHA-256
+ * hex digests of the keys, under a key the database does not hold, never a
+ * raw address or cookie value. `key_id` is a fingerprint of that key: only
+ * rows under the current key are read, and the scheduled prune deletes the
+ * others.
+ *
+ * `device` and `network` rows are the sign-in contexts. The single `notice`
+ * row per user records when the last new-sign-in notice was sent
+ * (`last_seen_at`), so the notice is capped per user. The single `history`
+ * row per user and key (`key_hash` = `key_id`) marks that the user has
+ * signed in before; it holds no device or network data. The scheduled prune
+ * deletes device, network, and notice rows not seen for 90 days, and keeps
+ * the history row.
+ */
+export const user_sign_in_contexts = pgTable(
+  'user_sign_in_contexts',
+  {
+    user_id: text()
+      .notNull()
+      .references(() => kilocode_users.id, { onDelete: 'cascade' }),
+    kind: text().notNull().$type<'device' | 'network' | 'notice' | 'history'>(),
+    key_hash: text().notNull(),
+    key_id: text().notNull(),
+    first_seen_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+    last_seen_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+  },
+  table => [
+    primaryKey({ columns: [table.user_id, table.kind, table.key_hash] }),
+    index('IDX_user_sign_in_contexts_key_kind_last_seen').on(
+      table.key_id,
+      table.kind,
+      table.last_seen_at
+    ),
+    check(
+      'user_sign_in_contexts_kind_check',
+      sql`${table.kind} IN ('device', 'network', 'notice', 'history')`
+    ),
+  ]
+);
+
 // ── W3-B operation ledger and analytics outbox (P1-A-08a / P2-A-04) ──────
 
 /**
@@ -12821,6 +13135,11 @@ export const auto_routing_custom_routers = pgTable(
       .where(isNotNull(table.owned_by_user_id)),
     index('IDX_auto_routing_custom_routers_org_id').on(table.owned_by_organization_id),
     index('IDX_auto_routing_custom_routers_user_id').on(table.owned_by_user_id),
+    // `jsonb_path_ops` serves the `@>` lookup an alias promotion uses to find every pool that
+    // holds a moved alias, which is the only use.
+    index('IDX_auto_routing_custom_routers_entries')
+      .using('gin', table.entries.op('jsonb_path_ops'))
+      .concurrently(),
     check(
       'auto_routing_custom_routers_owner_check',
       sql`(

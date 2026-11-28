@@ -1,6 +1,6 @@
 /**
- * Internal API: mint a short-lived, dual-audience token for an internal bot
- * user (`bot-internal-<slug>`), such as the bouncer watch or the auto-routing
+ * Internal API: mint a short-lived token for an internal bot user
+ * (`bot-internal-<slug>`), such as the bouncer watch or the auto-routing
  * benchmark. Each workload runs as its own bot user, so it gets its own
  * per-user gateway limits instead of sharing a human's.
  *
@@ -12,6 +12,13 @@
  * the requested organization. Humans and per-org product bots are refused.
  * The rules live in `@/lib/bot-users/eligibility`, shared with the catalog mint.
  *
+ * Token shape:
+ * - Family flag off: the legacy token with no audience, whatever the body asks.
+ * - Family flag on, `audience` given: exactly that one audience.
+ * - Family flag on, `audience` omitted: both `kilo-api` and `kilo-gateway`, for
+ *   callers that still send one token to both. Strict multi-audience refusal
+ *   retires this shape once those callers mint per audience.
+ *
  * URL: POST /api/internal/bot-token
  */
 
@@ -19,6 +26,11 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { timingSafeEqual } from '@kilocode/encryption';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
+import {
+  INTERNAL_CALLER_HEADER,
+  callerLabel,
+  observeInternalAuth,
+} from '@kilocode/worker-utils/internal-auth-observation';
 import { z } from 'zod';
 import { and, eq } from 'drizzle-orm';
 import { kilocode_users, organization_memberships } from '@kilocode/db/schema';
@@ -28,7 +40,7 @@ import {
   isResourceTokenIssuanceEnabled,
   NEXTAUTH_SECRET,
 } from '@kilocode/web-shared/lib/config.server';
-import { generateApiToken } from '@kilocode/web-shared/lib/tokens';
+import { generateApiToken } from '@/lib/auth/kilo-token-signing';
 import {
   KILO_API_AUDIENCE,
   KILO_GATEWAY_AUDIENCE,
@@ -43,6 +55,7 @@ import {
 const RequestSchema = z.object({
   userId: z.string().min(1),
   organizationId: z.string().uuid(),
+  audience: z.enum([KILO_API_AUDIENCE, KILO_GATEWAY_AUDIENCE]).optional(),
 });
 
 const ONE_HOUR_IN_SECONDS = 60 * 60;
@@ -52,6 +65,12 @@ export async function POST(req: NextRequest) {
   if (!BOT_TOKEN_MINT_SECRET || !secret || !timingSafeEqual(secret, BOT_TOKEN_MINT_SECRET)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
+  observeInternalAuth(
+    'web',
+    'bot_token_mint',
+    'legacy_shared_secret',
+    callerLabel(req.headers.get(INTERNAL_CALLER_HEADER))
+  );
 
   let body: unknown;
   try {
@@ -66,7 +85,7 @@ export async function POST(req: NextRequest) {
       { status: 400 }
     );
   }
-  const { userId, organizationId } = parsed.data;
+  const { userId, organizationId, audience } = parsed.data;
 
   const [user] = await db
     .select()
@@ -120,7 +139,7 @@ export async function POST(req: NextRequest) {
       userId: user.id,
       pepper: user.api_token_pepper,
       env: process.env.NODE_ENV,
-      audience: [KILO_API_AUDIENCE, KILO_GATEWAY_AUDIENCE],
+      audience: audience ?? [KILO_API_AUDIENCE, KILO_GATEWAY_AUDIENCE],
       issuedAt,
       expiresAt,
       tokenPurpose: 'delegated-workload',

@@ -2,8 +2,12 @@ import {
   BenchmarkRoutingTableResponseSchema,
   ClassifierWinnerResponseSchema,
   CustomRouterBenchmarkContextSchema,
+  CustomRouterTableVersionResponseSchema,
   CustomRoutingTableResponseSchema,
   CUSTOM_ROUTER_TABLE_PATH,
+  CUSTOM_ROUTER_EPOCH_PATH,
+  CUSTOM_ROUTER_TABLE_VERSION_PATH,
+  CustomRouterEpochResponseSchema,
   DEFAULT_AUTO_ROUTER,
   customRouterEntryKey,
   type AutoRouter,
@@ -14,15 +18,18 @@ import {
   type RoutingTable,
 } from '@kilocode/auto-routing-contracts';
 import { isDirectByokModelId } from '@kilocode/worker-utils/direct-byok-model';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import { readAutoRoutingSecret } from './secrets';
 
 type BenchmarkEnv = Pick<Env, 'BENCHMARK_SERVICE' | 'INTERNAL_API_SECRET_PROD'>;
 
 async function fetchBenchmark(
   env: BenchmarkEnv,
   path: string,
-  init?: RequestInit
+  init?: RequestInit,
+  ctx?: SecretsExecutionContext
 ): Promise<Response> {
-  const secret = await env.INTERNAL_API_SECRET_PROD.get();
+  const secret = await readAutoRoutingSecret(env, 'INTERNAL_API_SECRET', ctx);
   return env.BENCHMARK_SERVICE.fetch(`https://auto-routing-benchmark${path}`, {
     ...init,
     headers: {
@@ -32,8 +39,13 @@ async function fetchBenchmark(
   });
 }
 
-async function fetchBenchmarkJson(env: BenchmarkEnv, path: string): Promise<unknown> {
-  const res = await fetchBenchmark(env, path);
+async function fetchBenchmarkJson(
+  env: BenchmarkEnv,
+  path: string,
+  init?: RequestInit,
+  ctx?: SecretsExecutionContext
+): Promise<unknown> {
+  const res = await fetchBenchmark(env, path, init, ctx);
   if (!res.ok) {
     const detail = (await res.text().catch(() => '')).slice(0, 200);
     throw new Error(`benchmark origin ${path} responded ${res.status} ${detail}`);
@@ -41,6 +53,9 @@ async function fetchBenchmarkJson(env: BenchmarkEnv, path: string): Promise<unkn
   return res.json();
 }
 
+// The two cached origin reads below are loaded through `ttlCached` (routing-table.ts,
+// classifier-config.ts), whose loaders receive only the env. They therefore pass no invocation
+// context: each caller already authenticated through a ctx-bearing read in the same invocation.
 export async function fetchRoutingTableFromOrigin(
   env: BenchmarkEnv,
   router: AutoRouter = DEFAULT_AUTO_ROUTER
@@ -88,15 +103,80 @@ export function customRouterBenchmarkContext(
   });
 }
 
+/**
+ * The router's readiness epoch through the existing benchmark service binding. `null` means "this
+ * deployment cannot prove the epoch" (an older benchmark Worker answering 404, a 5xx, or an
+ * unreadable body), which the caller must treat as unproven rather than as an unchanged value.
+ */
+export async function fetchCustomRouterEpoch(
+  env: BenchmarkEnv,
+  router: AutoRouter,
+  ctx?: SecretsExecutionContext
+): Promise<number | null> {
+  try {
+    const body = await fetchBenchmarkJson(
+      env,
+      CUSTOM_ROUTER_EPOCH_PATH,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ router }),
+      },
+      ctx
+    );
+    const parsed = CustomRouterEpochResponseSchema.safeParse(body);
+    return parsed.success ? parsed.data.epoch : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchCustomRouterTableVersion(
+  env: BenchmarkEnv,
+  context: CustomRouterBenchmarkContext,
+  ctx?: SecretsExecutionContext
+): Promise<string | null> {
+  try {
+    const body = await fetchBenchmarkJson(
+      env,
+      CUSTOM_ROUTER_TABLE_VERSION_PATH,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(context),
+      },
+      ctx
+    );
+    const parsed = CustomRouterTableVersionResponseSchema.safeParse(body);
+    return parsed.success ? parsed.data.readinessVersion : null;
+  } catch {
+    // A version probe failure is not a routing failure: the caller keeps its current table.
+    return null;
+  }
+}
+
+export type CustomRouterTableLoad = {
+  table: CustomRoutingTable | null;
+  servingPins: ReadonlyMap<string, string>;
+  /** Entry keys whose saved pin target left the catalog; the live alias serves instead. */
+  servingFallback: ReadonlySet<string>;
+};
+
 export async function fetchCustomRouterTable(
   env: BenchmarkEnv,
-  context: CustomRouterBenchmarkContext
-): Promise<CustomRoutingTable | null> {
-  const res = await fetchBenchmark(env, CUSTOM_ROUTER_TABLE_PATH, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(context),
-  });
+  context: CustomRouterBenchmarkContext,
+  ctx?: SecretsExecutionContext
+): Promise<CustomRouterTableLoad> {
+  const res = await fetchBenchmark(
+    env,
+    CUSTOM_ROUTER_TABLE_PATH,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(context),
+    },
+    ctx
+  );
   if (!res.ok) {
     const detail = (await res.text().catch(() => '')).slice(0, 200);
     throw new Error(
@@ -109,20 +189,30 @@ export async function fetchCustomRouterTable(
       `benchmark custom router table response invalid: ${parsed.error.issues[0]?.message ?? 'unknown'}`
     );
   }
-  return parsed.data.table;
+  return {
+    table: parsed.data.table,
+    servingPins: new Map(Object.entries(parsed.data.servingPins ?? {})),
+    servingFallback: new Set(parsed.data.servingFallback ?? []),
+  };
 }
 
 // The benchmark worker owns eval validation and error codes; its status and body pass through.
 export async function forwardClientEval(
   env: BenchmarkEnv,
   path: string,
-  body: unknown
+  body: unknown,
+  ctx?: SecretsExecutionContext
 ): Promise<Response> {
-  const res = await fetchBenchmark(env, path, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(body),
-  });
+  const res = await fetchBenchmark(
+    env,
+    path,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    },
+    ctx
+  );
   return new Response(res.body, {
     status: res.status,
     headers: { 'content-type': res.headers.get('content-type') ?? 'application/json' },

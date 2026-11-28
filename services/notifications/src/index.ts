@@ -1,3 +1,4 @@
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { timingSafeEqual } from '@kilocode/encryption';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { getWorkerDb } from '@kilocode/db/client';
@@ -11,6 +12,13 @@ import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { MiddlewareHandler } from 'hono';
 import { cors } from 'hono/cors';
+import {
+  INTERNAL_CALLER_HEADER,
+  callerLabel,
+  internalAuthAnalyticsSink,
+  observeInternalAuth,
+  type InternalAuthAnalyticsBinding,
+} from '@kilocode/worker-utils/internal-auth-observation';
 import { useWorkersLogger } from 'workers-tagged-logger';
 
 import {
@@ -18,6 +26,9 @@ import {
   internalDispatchRequestSchema,
   markBadgeReadInputSchema,
   refreshGlanceableSessionsInputSchema,
+  sendAgentSessionNotificationInputSchema,
+  sendCloudAgentSessionNotificationInputSchema,
+  sendSessionReadyNotificationInputSchema,
   type RefreshGlanceableSessionsParams,
   type ClearBadgeBucketForUserInput,
   type ClearBadgeBucketForUserOutput,
@@ -49,7 +60,19 @@ import {
   NOTIFICATION_HISTORY_PRUNE_CRON,
   pruneNotificationHistory,
 } from './lib/notification-history-prune';
+import { skipProviderPush } from './lib/push-gate';
 import { queue } from './queue-consumer';
+import {
+  logCredentialRefused,
+  logSecretUnavailable,
+  readNotificationsSecret,
+  secretRefusal,
+  secretsSource,
+  secretsSourceLabel,
+  type GuardRoute,
+  type NotificationsSecretsSource,
+} from './secrets';
+import { secretsComparison } from './secrets-compare';
 
 export { NotificationChannelDO } from './dos/NotificationChannelDO';
 
@@ -77,6 +100,12 @@ app.use('/v1/*', authMiddleware);
 
 app.get('/v1/badges', async c => {
   const userId = c.get('callerId');
+  // Background STS copy check (src/secrets-compare.ts): off unless enabled in production, at most
+  // once per isolate across the admitting routes, and it never changes this answer.
+  secretsComparison.admitted(c.env, () => c.executionCtx, {
+    route: 'badges',
+    source: secretsSource(c.env),
+  });
   const stub = c.env.NOTIFICATION_CHANNEL_DO.get(c.env.NOTIFICATION_CHANNEL_DO.idFromName(userId));
   const buckets = await stub.listNonZeroBuckets();
   const response = { buckets } satisfies ListBadgesResponse;
@@ -90,28 +119,85 @@ app.post('/v1/badges/mark-read', async c => {
   if (!parsedBody.success) {
     return c.json({ error: 'badgeBucket required' }, 400);
   }
+  secretsComparison.admitted(c.env, () => c.executionCtx, {
+    route: 'badges_mark_read',
+    source: secretsSource(c.env),
+  });
   const stub = c.env.NOTIFICATION_CHANNEL_DO.get(c.env.NOTIFICATION_CHANNEL_DO.idFromName(userId));
   const badgeCount = await stub.markBucketRead(parsedBody.data.badgeBucket);
   const response = { badgeCount } satisfies MarkBadgeReadResponse;
   return c.json(response);
 });
 
-async function hasValidInternalSecret(c: {
-  req: { header(name: string): string | undefined };
-  env: Env;
-}): Promise<boolean> {
+async function hasValidInternalSecret(
+  c: {
+    req: { header(name: string): string | undefined };
+    /** The counter dataset is optional: a deployment without it writes no data points. */
+    env: Env & { INTERNAL_AUTH_COUNTER?: InternalAuthAnalyticsBinding };
+    executionCtx: SecretsExecutionContext;
+  },
+  route: Extract<GuardRoute, 'dispatch' | 'glanceable_refresh'>
+): Promise<boolean> {
   const provided = c.req.header('X-Internal-Secret');
-  const expected = await c.env.INTERNAL_API_SECRET.get();
-  if (!provided || !expected) return false;
-
-  return timingSafeEqual(provided, expected);
+  const labels = {
+    route,
+    secret: 'INTERNAL_API_SECRET',
+    source: secretsSourceLabel(c.env),
+  } as const;
+  // A deployment that binds no internal secret (the closed staging environment)
+  // has no caller to authorize: refuse it as unauthorized, not as a failed read.
+  if (labels.source === 'secrets-store' && c.env.INTERNAL_API_SECRET === undefined) {
+    logSecretUnavailable({ ...labels, reason: 'binding_missing' });
+    return false;
+  }
+  let source: NotificationsSecretsSource;
+  let expected: string;
+  try {
+    source = secretsSource(c.env);
+    expected = await readNotificationsSecret(c.env, 'INTERNAL_API_SECRET', c.executionCtx);
+  } catch (error) {
+    // Fixed labels only, then the same failure as before reaches the route.
+    logSecretUnavailable({ ...labels, reason: secretRefusal(c.env, 'INTERNAL_API_SECRET', error) });
+    throw error;
+  }
+  if (!expected) {
+    logSecretUnavailable({ ...labels, reason: 'empty' });
+    return false;
+  }
+  if (!provided) {
+    logCredentialRefused({ ...labels, reason: 'missing' });
+    return false;
+  }
+  if (!timingSafeEqual(provided, expected)) {
+    logCredentialRefused({ ...labels, reason: 'invalid' });
+    // At most one background check of this name per isolate and route when enabled, against the
+    // value just read, never the presented one (src/secrets-compare.ts).
+    secretsComparison.refused(c.env, () => c.executionCtx, {
+      route,
+      source,
+      secret: 'INTERNAL_API_SECRET',
+      selected: expected,
+    });
+    return false;
+  }
+  // No Logpush here, so each counter line also becomes one Analytics Engine data point that o11y
+  // reads back into Axiom (design section 9.4, item 9).
+  const counter = c.env.INTERNAL_AUTH_COUNTER;
+  observeInternalAuth(
+    'notifications',
+    route,
+    'legacy_shared_secret',
+    callerLabel(c.req.header(INTERNAL_CALLER_HEADER) ?? null),
+    internalAuthAnalyticsSink(counter)
+  );
+  return true;
 }
 
 // Internal service-to-service dispatch (low-balance + spend-alert +
 // security-finding). Intentionally outside `/v1/*` so user-JWT auth
 // middleware does not apply.
 app.post('/internal/v1/dispatch', async c => {
-  if (!(await hasValidInternalSecret(c))) {
+  if (!(await hasValidInternalSecret(c, 'dispatch'))) {
     return c.json({ error: 'Unauthorized' }, 401);
   }
 
@@ -125,11 +211,25 @@ app.post('/internal/v1/dispatch', async c => {
     return c.json({ error: 'Invalid body' }, 400);
   }
 
-  const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
+  // Only a request that passed both checks above reaches the comparison, and the latch keeps it to
+  // one comparison per isolate whichever admitting route runs first.
+  secretsComparison.admitted(c.env, () => c.executionCtx, {
+    route: 'dispatch',
+    source: secretsSource(c.env),
+  });
+
+  // Staging push gate (`lib/push-gate.ts`): no database client and no
+  // preference read. Each recipient still takes the shared dedupe and result
+  // mapping through its user DO, whose own gate records the refusal and
+  // answers `no_tokens`; a missing row means default preferences, which let
+  // every kind reach it.
+  const db = skipProviderPush(c.env, 'push_entrypoint')
+    ? null
+    : getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const result = await dispatchInternalPushCore(parsed.data, {
     getRecipientDOStub: (userId: string) =>
       c.env.NOTIFICATION_CHANNEL_DO.get(c.env.NOTIFICATION_CHANNEL_DO.idFromName(userId)),
-    readPreferences: async userId => readPreferencesRow(db, userId),
+    readPreferences: async userId => (db === null ? null : readPreferencesRow(db, userId)),
   });
   const failedRecipients = result.perRecipient.filter(r => r.outcome === 'failed').length;
   if (failedRecipients > 0) {
@@ -153,7 +253,7 @@ app.post('/internal/v1/dispatch', async c => {
 // internal-secret auth as the dispatch route; the DO owns the rate limit, so a
 // refresh inside the delivery window is deferred rather than dropped.
 app.post('/internal/v1/glanceable-refresh', async c => {
-  if (!(await hasValidInternalSecret(c))) {
+  if (!(await hasValidInternalSecret(c, 'glanceable_refresh'))) {
     return c.json({ error: 'Unauthorized' }, 401);
   }
 
@@ -162,6 +262,10 @@ app.post('/internal/v1/glanceable-refresh', async c => {
   if (!parsed.success) {
     return c.json({ error: 'Invalid body' }, 400);
   }
+  secretsComparison.admitted(c.env, () => c.executionCtx, {
+    route: 'glanceable_refresh',
+    source: secretsSource(c.env),
+  });
 
   const { userId, organizationId } = parsed.data;
   const stub = c.env.NOTIFICATION_CHANNEL_DO.get(c.env.NOTIFICATION_CHANNEL_DO.idFromName(userId));
@@ -186,7 +290,7 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
   }
 
   override async queue(batch: MessageBatch): Promise<void> {
-    return queue(batch as Parameters<typeof queue>[0], this.env);
+    return queue(batch as Parameters<typeof queue>[0], this.env, this.ctx);
   }
 
   /**
@@ -216,6 +320,9 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
   async sendCloudAgentSessionNotification(
     params: SendCloudAgentSessionNotificationParams
   ): Promise<SendCloudAgentSessionNotificationResult> {
+    if (refusedByPushGate(this.env, sendCloudAgentSessionNotificationInputSchema, params)) {
+      return { dispatched: false };
+    }
     return dispatchCloudAgentSessionPush(params, this.cloudAgentSessionPushDeps());
   }
 
@@ -223,6 +330,8 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
   async refreshGlanceableSessions(params: RefreshGlanceableSessionsParams): Promise<void> {
     const { userId, cliSessionIds, approvalChangedSessionIds, cardFollowSessionIds } =
       refreshGlanceableSessionsInputSchema.parse(params);
+    // Staging push gate: no session or token read and no DO refresh.
+    if (skipProviderPush(this.env, 'glanceable_refresh')) return;
     const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
     // A caller that only refreshes the session card names the sessions whose
     // new content must reach a card. One indexed read decides whether any of
@@ -306,10 +415,15 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
   async sendAgentSessionNotification(
     params: SendAgentSessionNotificationParams
   ): Promise<SendAgentSessionNotificationResult> {
-    const result = await dispatchAgentSessionNotificationPush(
-      params,
-      this.agentSessionNotificationPushDeps()
-    );
+    let result: SendAgentSessionNotificationResult;
+    if (refusedByPushGate(this.env, sendAgentSessionNotificationInputSchema, params)) {
+      result = { dispatched: false, reason: 'no_tokens' };
+    } else {
+      result = await dispatchAgentSessionNotificationPush(
+        params,
+        this.agentSessionNotificationPushDeps()
+      );
+    }
     // Deterministic outcome observer (§4.15). Identifiers and outcome only;
     // never the user-supplied message content.
     console.log({
@@ -370,6 +484,9 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
   async sendSessionReadyNotification(
     params: SendSessionReadyNotificationParams
   ): Promise<SendSessionReadyNotificationResult> {
+    if (refusedByPushGate(this.env, sendSessionReadyNotificationInputSchema, params)) {
+      return { dispatched: false };
+    }
     return dispatchSessionReadyPush(params, this.cloudAgentSessionPushDeps());
   }
 
@@ -448,4 +565,19 @@ async function readPreferencesRow(
     .limit(1);
   if (!row) return null;
   return row;
+}
+
+/**
+ * Staging push gate for a push-only RPC (`lib/push-gate.ts`), checked before
+ * the RPC's first database read. Input is still validated, so a malformed call
+ * throws whether or not the gate is closed. A refused RPC reports no delivery.
+ */
+function refusedByPushGate(
+  env: Env,
+  inputSchema: { parse(value: unknown): unknown },
+  params: unknown
+): boolean {
+  if (!skipProviderPush(env, 'push_entrypoint')) return false;
+  inputSchema.parse(params);
+  return true;
 }

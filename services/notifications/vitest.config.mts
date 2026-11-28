@@ -1,5 +1,5 @@
 import { cloudflareTest } from '@cloudflare/vitest-pool-workers';
-import { defineConfig } from 'vitest/config';
+import { configDefaults, defineConfig } from 'vitest/config';
 
 const kCurrentWorker = Symbol.for('miniflare.kCurrentWorker');
 
@@ -13,10 +13,21 @@ export default defineConfig({
         // replace the real Expo send and make the dispatch tests observe
         // `delivered` instead of the ticket outcomes they assert. Pin the
         // production default-off value here; the sink tests opt in explicitly
-        // through `setPushSinkModeForTesting`.
-        bindings: { PUSH_SINK_MODE: '' },
+        // through `setPushSinkModeForTesting`. They also read the Secrets Store
+        // bindings they spy on, not the production `sts` source wrangler.jsonc
+        // selects; a test of the `sts` source passes its own env and binding.
+        bindings: { PUSH_SINK_MODE: '', SECRETS_SOURCE: 'secrets-store' },
+        // Worker unit tests resolve the STS binding to a local stub, never the
+        // deployed broker. The binding mirrors wrangler.jsonc: the named
+        // `SecretsBroker` entrypoint with `props.caller`. The stub refuses every
+        // bundle; a test of the `sts` source injects its own synthetic binding.
         serviceBindings: {
           EVENT_SERVICE: 'event-service-stub',
+          STS: {
+            name: 'sts-stub',
+            entrypoint: 'SecretsBroker',
+            props: { caller: 'notifications' },
+          },
           SELF: kCurrentWorker,
         },
         workers: [
@@ -31,6 +42,18 @@ export default defineConfig({
               }
             `,
           },
+          {
+            name: 'sts-stub',
+            modules: true,
+            script: `
+              import { WorkerEntrypoint } from 'cloudflare:workers';
+              export class SecretsBroker extends WorkerEntrypoint {
+                async getBundle() {
+                  return { status: 'denied', reason: 'unknown_workload' };
+                }
+              }
+            `,
+          },
         ],
       },
     }),
@@ -38,5 +61,7 @@ export default defineConfig({
   test: {
     passWithNoTests: true,
     setupFiles: ['./src/__tests__/setup.ts'],
+    // Node-only suites (Wrangler's config reader) run in vitest.node.config.ts.
+    exclude: [...configDefaults.exclude, 'src/**/*.node.test.ts'],
   },
 });

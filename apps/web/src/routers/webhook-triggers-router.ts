@@ -14,7 +14,7 @@ import {
   type TRPCContext,
 } from '@kilocode/web-shared/lib/trpc/init';
 import { createCloudAgentNextClient } from '@/lib/cloud-agent-next/cloud-agent-client';
-import { generateCloudAgentWorkflowToken, TOKEN_EXPIRY } from '@kilocode/web-shared/lib/tokens';
+import { generateCloudAgentWorkflowToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { prepareCloudAgentWorkflowUser } from '@/lib/auth/cloud-agent-workflow-user';
 import { canManageOrganization } from '@kilocode/app-shared/organizations';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
@@ -73,6 +73,8 @@ import {
   invokeWorkerScheduledTrigger,
   listWorkerRequests,
   buildInboundUrl,
+  isWebhookAgentConfigured,
+  webhookTriggersUnavailable,
   type EnrichedCapturedRequest,
 } from '@/lib/webhook-agent/webhook-agent-client';
 
@@ -976,6 +978,9 @@ export const webhookTriggersRouter = createTRPCRouter({
       }
     }
 
+    // Without a worker the insert below could only be rolled back, so nothing is written.
+    if (!isWebhookAgentConfigured()) throw webhookTriggersUnavailable();
+
     // Insert into PostgreSQL first - unique constraint is source of truth
     let dbRecord: typeof cloud_agent_webhook_triggers.$inferSelect;
     try {
@@ -1284,6 +1289,7 @@ export const webhookTriggersRouter = createTRPCRouter({
         actor_email: ctx.user.google_user_email,
         actor_id: ctx.user.id,
         actor_name: ctx.user.google_user_name,
+        details: { id: 'webhookTrigger.updated', trigger: input.triggerId },
         message: `Updated organization webhook trigger "${input.triggerId}", which runs as another member`,
         organization_id: input.organizationId,
       });
@@ -1319,6 +1325,9 @@ export const webhookTriggersRouter = createTRPCRouter({
       );
       assertCanRunAsExecutionUser(executionUserId, userId);
     }
+
+    // Nothing is sent without a worker, so this is not the ambiguous "unable to confirm" failure.
+    if (!isWebhookAgentConfigured()) throw webhookTriggersUnavailable();
 
     const result = await invokeWorkerScheduledTrigger(
       input.organizationId ? undefined : userId,

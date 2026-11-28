@@ -9,6 +9,8 @@ import {
 import { z } from 'zod';
 import type { VercelSandboxNetworkPolicy } from '../agent-sandbox/vercel/vercel-sandbox-rest-client.js';
 import { deriveKiloSandboxTargets, type KiloTargetEnv } from '../kilo/kilo-targets.js';
+import { readCloudAgentNextSecret } from '../secrets.js';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   getSandboxProvider,
   requiresContainmentSandbox,
@@ -70,6 +72,7 @@ import {
 import {
   buildVercelCredentialNetworkPolicy,
   buildVercelTransformNetworkPolicy,
+  openVercelEgress,
 } from './vercel-network-policy.js';
 import {
   CAPABILITY_FAMILY_PATTERN_SOURCE,
@@ -1637,6 +1640,8 @@ export function credentialSourceFromMetadata(
 
 export async function prepareSessionCredentials(input: {
   env: CredentialEnv;
+  /** The invocation's context, for a secret read's bundle revalidation. */
+  ctx?: SecretsExecutionContext;
   metadata: SessionMetadata;
   sandboxId: string;
   outboundContainerId?: string;
@@ -1654,7 +1659,13 @@ export async function prepareSessionCredentials(input: {
   ) {
     invalidCredentials();
   }
-  const payload = buildSessionAttachPayload(metadata, undefined, env.AGENT_ENV_VARS_PRIVATE_KEY);
+  // A missing key stays optional, as before; the attach payload then carries no decrypted values.
+  const agentEnvVarsPrivateKey = await readCloudAgentNextSecret(
+    env,
+    'AGENT_ENV_VARS_PRIVATE_KEY',
+    input.ctx
+  ).catch(() => undefined);
+  const payload = buildSessionAttachPayload(metadata, undefined, agentEnvVarsPrivateKey);
   return prepareCredentialGrant({
     env,
     source: credentialSourceFromMetadata(metadata),
@@ -1759,6 +1770,19 @@ export function buildControlNetworkPolicy(
   env: { WORKER_URL?: string } = {},
   originProof?: string
 ): VercelSandboxNetworkPolicy {
+  return addVercelScmForwarding(
+    openVercelEgress(buildControlCredentialPolicy(grants, acceptedHandlesByScopeId, originProof)),
+    grants,
+    env
+  );
+}
+
+/** The credential rules of the contained grants, with no egress default and no forwarding. */
+export function buildControlCredentialPolicy(
+  grants: readonly SessionCredentialGrant[],
+  acceptedHandlesByScopeId?: ReadonlyMap<string, readonly string[]>,
+  originProof?: string
+): VercelSandboxNetworkPolicy {
   const policies = grants.map(value => {
     const grant = validateGrant(value);
     if (
@@ -1784,17 +1808,9 @@ export function buildControlNetworkPolicy(
     ...(grant.scm ? [grant.scm.alias] : []),
   ]);
   if (new Set(aliases).size !== aliases.length) invalidCredentials();
-  const injectionRules = policies.flatMap(policy => policy.injectionRules);
-  return addVercelScmForwarding(
-    buildVercelTransformNetworkPolicy(
-      [
-        ...new Set(policies.flatMap(policy => policy.allowedDomains)),
-        ...(policies.length === 0 ? ['*'] : []),
-      ],
-      injectionRules
-    ),
-    grants,
-    env
+  return buildVercelTransformNetworkPolicy(
+    [...new Set(policies.flatMap(policy => policy.allowedDomains))],
+    policies.flatMap(policy => policy.injectionRules)
   );
 }
 

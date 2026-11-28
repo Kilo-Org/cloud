@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { readGmailPushSecret } from './secrets';
+import { secretsComparison } from './secrets-compare';
 import type { AppEnv, GmailPushQueueMessage } from './types';
 
 const MAX_RETRIES = 6;
@@ -68,12 +70,17 @@ async function retryWithBackoff(
 
 export async function handleQueue(
   batch: MessageBatch<GmailPushQueueMessage>,
-  env: AppEnv
+  env: AppEnv,
+  ctx?: ExecutionContext
 ): Promise<void> {
-  await Promise.allSettled(batch.messages.map(message => processMessage(message, env)));
+  await Promise.allSettled(batch.messages.map(message => processMessage(message, env, ctx)));
 }
 
-async function processMessage(message: Message<GmailPushQueueMessage>, env: AppEnv): Promise<void> {
+async function processMessage(
+  message: Message<GmailPushQueueMessage>,
+  env: AppEnv,
+  ctx?: ExecutionContext
+): Promise<void> {
   const msg = message.body;
   const { userId, pubSubBody } = msg;
   const attempt = msg.attempt ?? 0;
@@ -95,7 +102,7 @@ async function processMessage(message: Message<GmailPushQueueMessage>, env: AppE
   }
 
   try {
-    const internalSecret = await env.INTERNAL_API_SECRET.get();
+    const internalSecret = await readGmailPushSecret(env, 'INTERNAL_API_SECRET', ctx);
 
     // Look up machine status via service binding
     const statusRes = await env.KILOCLAW.fetch(
@@ -110,6 +117,11 @@ async function processMessage(message: Message<GmailPushQueueMessage>, env: AppE
       message.ack();
       return;
     }
+
+    // Background STS copy check (src/secrets-compare.ts): KiloClaw accepted this key for the
+    // status lookup above. Off unless SECRETS_COMPARE_ENABLED, at most once per isolate, never
+    // changes this message.
+    secretsComparison.accepted(env, () => ctx, { route: 'queue', selected: internalSecret });
 
     const status: {
       flyAppName: string | null;

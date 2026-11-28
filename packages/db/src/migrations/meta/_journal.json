@@ -2626,6 +2626,118 @@
       "when": 1795211305804,
       "tag": "0374_organization_named_policies",
       "breakpoints": true
+    },
+    {
+      "idx": 375,
+      "version": "7",
+      "when": 1795343198516,
+      "tag": "0375_stiff_risque",
+      "breakpoints": true
+    },
+    {
+      "idx": 376,
+      "version": "7",
+      "when": 1795387642805,
+      "tag": "0376_alias_promotion_entries_index",
+      "breakpoints": true
+    },
+    {
+      "idx": 377,
+      "version": "7",
+      "when": 1795428129892,
+      "tag": "0377_environment_setup_runs",
+      "breakpoints": true
+    },
+    {
+      "idx": 378,
+      "version": "7",
+      "when": 1795601948316,
+      "tag": "0378_broad_puppet_master",
+      "breakpoints": true
+    },
+    {
+      "idx": 379,
+      "version": "7",
+      "when": 1795635336986,
+      "tag": "0379_sign_in_method_change_code_purpose",
+      "breakpoints": true
+    },
+    {
+      "idx": 380,
+      "version": "7",
+      "when": 1795638118058,
+      "tag": "0380_app_shell_handoff_web_session_pepper",
+      "breakpoints": true
+    },
+    {
+      "idx": 381,
+      "version": "7",
+      "when": 1795643093942,
+      "tag": "0381_passkey_enrollment_code_purpose",
+      "breakpoints": true
+    },
+    {
+      "idx": 382,
+      "version": "7",
+      "when": 1795686762907,
+      "tag": "0382_user_sign_in_contexts",
+      "breakpoints": true
+    },
+    {
+      "idx": 383,
+      "version": "7",
+      "when": 1795692248073,
+      "tag": "0383_admin_audit_outcome_auth_audit_logs",
+      "breakpoints": true
+    },
+    {
+      "idx": 384,
+      "version": "7",
+      "when": 1795701591043,
+      "tag": "0384_microdollar_usage_insert_autovacuum",
+      "breakpoints": true
+    },
+    {
+      "idx": 385,
+      "version": "7",
+      "when": 1795705472969,
+      "tag": "0385_credential_kms_envelopes",
+      "breakpoints": true
+    },
+    {
+      "idx": 386,
+      "version": "7",
+      "when": 1795707841540,
+      "tag": "0386_usage_system_prompt_kind",
+      "breakpoints": true
+    },
+    {
+      "idx": 387,
+      "version": "7",
+      "when": 1795727001957,
+      "tag": "0387_obsolete_static_key_columns",
+      "breakpoints": true
+    },
+    {
+      "idx": 388,
+      "version": "7",
+      "when": 1795783262941,
+      "tag": "0388_drop_static_key_credential_columns",
+      "breakpoints": true
+    },
+    {
+      "idx": 389,
+      "version": "7",
+      "when": 1795788704193,
+      "tag": "0389_leaderboard_usage_daily",
+      "breakpoints": true
+    },
+    {
+      "idx": 390,
+      "version": "7",
+      "when": 1795809778407,
+      "tag": "0390_leaderboard_usage_hourly",
+      "breakpoints": true
     }
   ]
 }

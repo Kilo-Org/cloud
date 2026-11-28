@@ -16,7 +16,9 @@
   },
   "dependencies": {
     "@kilocode/db": "workspace:*",
+    "@kilocode/secrets-client": "workspace:*",
     "@kilocode/worker-utils": "workspace:*",
+    "@kilocode/worker-uts-auth": "workspace:*",
     "drizzle-orm": "catalog:",
     "hono": "catalog:",
     "jose": "catalog:",

@@ -93,6 +93,17 @@ Do not repeat the account-database lookup for every upload packet.
 empty configuration returns `auth_unavailable` (503) and logs a configuration error;
 a credential from another environment is rejected before account SQL.
 
+`USER_BEARER_ACCEPT` (`disabled`, `legacy-only` by default, `legacy-and-uts`, `uts-only`) decides
+whether the exchange also accepts a UTS access token (`@kilocode/worker-uts-auth`). A UTS token
+must carry scope `session-sync:grants.exchange`, audience `session-sync`, a session (`sid`) and
+no `act`, from this environment's UTS issuer. For a personal target it must carry no `org`; for an
+organization target its `org` must equal `organizationID`, so a personal token never reaches an
+organization and an organization-bound token never reaches a personal target or another
+organization. The revocation feed, read through the `UTS_FEED` binding (`FeedReader`), replaces
+the pepper and device-session reads. The IP and account limits, the account, block and
+membership checks, the grant lifetime and the grant secret stay the same. No environment binds
+`UTS_FEED` yet; it joins with the activation change.
+
 Registration supplies `{version, sourceID}`.
 The creator identity comes from the grant, not the registration body.
 
@@ -157,8 +168,9 @@ deadlines/cancellation/revision recovery, and deduplicate bytes by blob hash.
 No native local path, raw media URI or credential-bearing service URL is exposed
 as an attachment URL. The sidecar `assetURLs` contains actual downloaded bytes as
 data URLs keyed by `kilo2AssetKey(displayFileID, originalURI, mime)`; canonical native
-messages and asset entities remain unchanged. Missing/mismatched mappings fail
-explicitly rather than silently dropping a file or making an unauthenticated fetch.
+messages and asset entities remain unchanged. A missing or mismatched mapping never
+authorizes a download and never triggers an unauthenticated fetch: the reference is
+reported as unavailable and only its own file part is withheld.
 
 The shared projector exposes every completed/errored native tool image/document
 as an ordinary message FilePart, so specialized tool cards cannot hide files and
@@ -397,8 +409,13 @@ that alarm removes the remaining index entry.
 ### Account erasure and idle retention
 
 `POST /internal/users/:userID/erase` takes no body and authenticates
-`X-Internal-Secret` against the `INTERNAL_API_SECRET_PROD` Secrets Store binding,
-using the same convention as session-ingest. It returns `202` only after durably
+`X-Internal-Secret` against `INTERNAL_API_SECRET` through `src/secrets.ts`, which reads the
+`INTERNAL_API_SECRET_PROD` Secrets Store binding unless `SECRETS_SOURCE` is `sts` (the bundle over
+the `STS` SecretsBroker binding; there is no fallback), using the same convention as session-ingest.
+With `secrets-store` this route's value is read per request, not held for the isolate, so a rotation
+takes effect at once; under `sts` it arrives in the isolate's bundle, so a rotation reaches an
+isolate within the bundle window (240 s revalidation, 300 s cache, up to the 24 h stale limit while
+STS is unreachable). It returns `202` only after durably
 recording a permanent user admission fence and the cleanup work. Repeated requests
 are safe. User-facing sync grants cannot invoke this route.
 Non-production web stacks must explicitly configure `SESSION_SYNC_WORKER_URL` to
@@ -1303,8 +1320,13 @@ Repeated snapshot failures are bounded per connection: after three failed read c
 a hello/reset read that throws, or a recovery that ends without converging — the client
 stops automatic reads and reconnection, publishes `snapshotFailure` with the reason, and
 resumes only through `NativeSessionConnection.refresh()`, which re-reads the authoritative
-transcript, or a new connection. A stored reference with no authorized asset mapping is terminal
-on its first read, because no retry can make it resolvable.
+transcript, or a new connection. A stored reference with no authorized asset mapping does
+not fail the read: the producer stores a message and its asset mappings in one batch, so
+such an attachment can never resolve. The snapshot reports its key in
+`unavailableAssetKeys`, that file part is withheld from the display, and the message keeps
+its text, reasoning and tool output. Such a message stays in `incompleteMessageIDs`
+and in the reader's incomplete count, and it is never a recovery gap, because no retry can
+bind it.
 
 Native stored-media and tool-file references retain their original canonical
 values. The native reader resolves only authorized asset mappings using the same
@@ -1314,6 +1336,15 @@ identity, native URI and MIME. Replacing non-content-addressed local file result
 invalidates previously resolved bytes until a newer authoritative snapshot
 reauthorizes them. Unresolved live attachments remain visibly incomplete; they do
 not crash the transcript or silently expose local paths as fetchable display URLs.
+A reference no authorization can bind withholds only its own file part, and the
+containing message still displays. A reference content storage was expected to
+provide — a stored `media:`/workspace reference, or one the snapshot reported as
+unmapped — is reported by the snapshot projection and the live reader in
+`incompleteMessageIDs`, so those surfaces show an incomplete transcript. An absolute
+`http(s)` reference is never fetched on purpose, so only its own file part is withheld
+and the transcript is not reported incomplete, unless the snapshot declared that
+reference unavailable. The paged history reader keeps only its existing omitted-item
+count.
 
 Snapshot fetching, relay cursors, replay and recovery remain native-owned.
 `session.moved` requires an authoritative canonical snapshot because its event does
@@ -1380,6 +1411,10 @@ Production uses the private R2 bucket `session-sync`, the Hyperdrive configurati
 `session-sync-production`, and the Secrets Store entries `NEXTAUTH_SECRET_PROD`,
 `SESSION_SYNC_SECRET_PROD`, and `INTERNAL_API_SECRET_PROD`. Shared secrets live in
 the shared engineering vault.
+`SECRETS_SOURCE` selects where every runtime secret read goes: `secrets-store` (those entries) or
+`sts` (the bundle over the `STS` SecretsBroker binding, granted by
+`services/sts/policy/session-sync.yaml`). An unrecognised value refuses every read, and the `sts`
+source never falls back to the legacy bindings.
 The Hyperdrive configuration connects as `session_sync_reader`, a read-only role with
 column grants on only the account, device-session, and membership columns that exchange reads.
 Set `ENVIRONMENT=production` explicitly; exchange fails closed if it is absent or

@@ -2,6 +2,7 @@ import { environmentReferenceSchema } from '../environment-build/reference.js';
 import { hostedGitHubRepositoriesSchema } from './hosted-github-repositories.js';
 import * as z from 'zod';
 import { egressPolicySchema } from '@kilocode/worker-utils/egress-allowlist';
+import { RuntimeTokensSchema } from '@kilocode/worker-utils/runtime-authorization-contract';
 import { egressRequestSupported } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 import {
   cloudAgentWorktreeIdSchema,
@@ -95,7 +96,13 @@ const MetadataIdentitySchema = z
 const MetadataAuthSchema = z
   .object({
     kiloSessionId: z.string().optional(),
+    /**
+     * The session's Kilo credential. For a runtime-authorized session it is the
+     * combined runtime token, or the `kilo-api` token beside `runtimeTokens`.
+     */
     kilocodeToken: z.string().optional(),
+    /** One runtime token per destination; absent while the issuer mints combined tokens. */
+    runtimeTokens: RuntimeTokensSchema.optional(),
   })
   .strip();
 
@@ -293,6 +300,7 @@ const SANDBOX_ALLOCATION_ID_CLASS: Record<
   'cloudflare-containers-standard-4': 'isolated-small',
   'vercel-small': 'isolated-small',
   'vercel-large': 'isolated-small',
+  'aws-microvm-8g': 'isolated-small',
 };
 
 function sandboxIdentityMatchesAllocation(
@@ -473,6 +481,14 @@ const MetadataCloneSchema = z
   })
   .strip();
 
+const MetadataEnvironmentSetupSchema = z
+  .object({
+    runId: z.string().uuid(),
+    environmentId: z.string().uuid(),
+    role: z.enum(['setup', 'verification']),
+  })
+  .strict();
+
 export const CurrentSessionMetadataSchema = z
   .object({
     metadataSchemaVersion: z.literal(2),
@@ -495,6 +511,7 @@ export const CurrentSessionMetadataSchema = z
     profile: SessionProfileBundleSchema.optional(),
     /** The repository environment this session admitted, for snapshot selection. */
     environment: environmentReferenceSchema.optional(),
+    environmentSetup: MetadataEnvironmentSetupSchema.optional(),
     hostedGitHubRepositories: hostedGitHubRepositoriesSchema.optional(),
     callback: MetadataCallbackSchema.optional(),
     workspace: MetadataWorkspaceSchema.optional(),

@@ -49,6 +49,7 @@ import {
   sessionTitleSchema,
 } from '../services/session-title';
 import { signSessionShareToken } from '../services/session-share-token';
+import { requestContext } from '../request-context';
 import { canCreateCliSessionForUser } from '../services/user-session-admission';
 import { isWorktreeSessionDeleting } from '../services/worktree-deletion';
 import { clearSessionLocalState } from '../services/session-local-state';
@@ -832,7 +833,10 @@ api.get('/session/:sessionId/messages', async c => {
     .from(cli_sessions_v2)
     .leftJoin(
       organization_memberships,
-      organizationMembershipJoinCondition(kiloUserId, cli_sessions_v2.organization_id)
+      organizationMembershipJoinCondition({
+        kiloUserId,
+        organizationIdColumn: cli_sessions_v2.organization_id,
+      })
     )
     .leftJoin(organizations, activeOrganizationJoinCondition(cli_sessions_v2.organization_id))
     .leftJoin(parentOrganizationsTable, parentOrganizationJoinCondition())
@@ -1053,7 +1057,8 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
         publicId,
         ...shareOptions.data,
       },
-      { now: () => new Date(sharedAt) }
+      { now: () => new Date(sharedAt) },
+      requestContext(c)
     );
   } catch (error) {
     await removeSnapshot();

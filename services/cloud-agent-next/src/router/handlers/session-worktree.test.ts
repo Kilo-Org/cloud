@@ -204,6 +204,9 @@ function sourceMetadataWithPreset(sandboxAllocation: SandboxAllocation): Session
       sandboxId,
       sandboxProvider,
       ...(sandboxProvider === 'vercel' ? { sandboxProviderBinding: BYOC_PROVIDER_BINDING } : {}),
+      ...(sandboxProvider === 'aws'
+        ? { sandboxProviderBinding: { ...BYOC_PROVIDER_BINDING, kind: 'aws' as const } }
+        : {}),
       sandboxAllocation,
       sandboxRoute:
         sandboxAllocation === 'cloudflare-shared'
@@ -414,7 +417,11 @@ beforeEach(() => {
   verifyKiloTokenForPolicyMock.mockResolvedValue({ claims: {} });
   createRuntimeAuthorizationMock.mockResolvedValue({
     authorization: { id: 'destination-authorization', state: 'active' },
-    token: 'destination-delegated-token',
+    tokens: {
+      'kilo-api': 'destination-delegated-token',
+      'kilo-gateway': 'destination-gateway-token',
+      'session-ingest': 'destination-ingest-token',
+    },
   });
   sealRuntimeAuthorizationMock.mockResolvedValue('destination-seal');
   createSessionForCloudAgentMock.mockResolvedValue({
@@ -1197,6 +1204,7 @@ describe('createWorktreeChat ownership, metadata, and control-plane routing', ()
         token: controlToken,
         resourceKind: 'cloud-agent-next',
         resourceId: DESTINATION_WORKSPACE_ID,
+        audienceMode: 'combined',
       })
     );
     expect(destinationStub.registerSessionFromMetadata).toHaveBeenCalledWith(
@@ -1205,6 +1213,11 @@ describe('createWorktreeChat ownership, metadata, and control-plane routing', ()
           auth: {
             kiloSessionId: DESTINATION_KILO_SESSION_ID,
             kilocodeToken: 'destination-delegated-token',
+            runtimeTokens: {
+              'kilo-api': 'destination-delegated-token',
+              'kilo-gateway': 'destination-gateway-token',
+              'session-ingest': 'destination-ingest-token',
+            },
           },
         }),
         runtimeAuthorizationSeal: 'destination-seal',
@@ -1489,7 +1502,7 @@ describe('createWorktreeChat ownership, metadata, and control-plane routing', ()
     );
   });
 
-  it('derives sibling spawn permission from the interactive origin and never copies delegated lineage', async () => {
+  it('does not copy delegated lineage to a user-created sibling', async () => {
     for (const scope of [
       { allowSubagentSessions: true },
       { parentCloudAgentSessionId: SOURCE_WORKSPACE_ID },
@@ -1504,11 +1517,15 @@ describe('createWorktreeChat ownership, metadata, and control-plane routing', ()
     }
   });
 
-  it('grants sibling spawn permission when the interactive source is isolated', async () => {
+  it('inherits sibling spawn permission from an MCP-enabled child in an isolated workspace', async () => {
     verifyKiloTokenForPolicyMock.mockResolvedValue({
       claims: { aud: 'cloud-agent-next', runtimeAdmission: {} },
     });
-    const metadata = sourceMetadataWithPreset('cloudflare-containers-standard-3');
+    const metadata = {
+      ...sourceMetadataWithPreset('cloudflare-containers-standard-3'),
+      allowSubagentSessions: true,
+      parentCloudAgentSessionId: SOURCE_WORKSPACE_ID,
+    };
     const { caller, input, destinationStub } = fixture({
       metadata,
       organizationId: ORGANIZATION_ID,

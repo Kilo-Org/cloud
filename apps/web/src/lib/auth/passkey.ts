@@ -32,6 +32,12 @@ import {
 } from '@kilocode/web-shared/lib/drizzle';
 import { isWebSessionCurrent } from '@kilocode/web-shared/lib/web-session-revocation';
 import { deleteExpiredPasskeyManagementAuthorizations } from './passkey-management';
+import {
+  checkPasskeyEnrollmentCode,
+  consumePasskeyEnrollmentCode,
+  PasskeyEnrollmentCodeRefusedError,
+  type PasskeyEnrollmentEmailCode,
+} from './passkey-enrollment-email-code';
 
 /**
  * WebAuthn ceremonies for passkey registration and sign-in.
@@ -437,21 +443,33 @@ async function verifyRegistrationWithAuthorization(
  * the same row before it deletes passkeys. It therefore either commits first,
  * and this registration is refused, or waits for this insert and then deletes
  * the new credential.
+ *
+ * `emailCode` is the code emailed to the account for this session. It is
+ * checked before the ceremony, where a wrong code spends an attempt that a
+ * rolled-back transaction would otherwise undo, and it is used inside the
+ * insertion transaction, so one code adds at most one passkey. A refused code
+ * throws `PasskeyEnrollmentCodeRefusedError`.
  */
 export async function verifyRegistration(
   kiloUserId: string,
   challengeId: string,
   response: RegistrationResponseJSON,
-  sessionPepper: string | null | undefined
+  sessionPepper: string | null | undefined,
+  emailCode: PasskeyEnrollmentEmailCode
 ): Promise<PasskeyCredential> {
+  const checked = await checkPasskeyEnrollmentCode(emailCode);
+  if (checked.status !== 'ok') throw new PasskeyEnrollmentCodeRefusedError(checked);
+
   return verifyRegistrationWithAuthorization(
     kiloUserId,
     challengeId,
     response,
-    async (_tx, owner) => {
+    async (tx, owner) => {
       if (!owner || !isWebSessionCurrent(sessionPepper, owner)) {
         throw new PasskeyVerificationError('VERIFICATION_FAILED');
       }
+      const consumed = await consumePasskeyEnrollmentCode(tx, emailCode);
+      if (consumed.status !== 'ok') throw new PasskeyEnrollmentCodeRefusedError(consumed);
     }
   );
 }
@@ -499,11 +517,6 @@ export async function createAuthenticationOptions(): Promise<AuthenticationOptio
   return { challengeId, options };
 }
 
-/**
- * Advance a credential's signature counter as a compare-and-set against the
- * value that was just verified. A concurrent assertion read the same counter
- * and reaches this write with a stale expectation, so it updates no row.
- */
 export async function advancePasskeyCounter(
   credential: Pick<PasskeyCredential, 'id' | 'sign_count'>,
   newCounter: number,
@@ -531,10 +544,14 @@ export async function advancePasskeyCounter(
  * credential, refuses an assertion that does not verify against the stored
  * public key with this configuration's origin/rpId, and refuses a signature
  * counter that did not advance once the authenticator started counting.
+ *
+ * `onCredentialOwner` learns the account of a stored credential as soon as the
+ * assertion names one, so a refusal after that point can be attributed to it.
  */
 export async function verifyAuthentication(
   challengeId: string,
-  response: AuthenticationResponseJSON
+  response: AuthenticationResponseJSON,
+  onCredentialOwner?: (kiloUserId: string) => void
 ): Promise<{ ticket: string }> {
   // The route hands the assertion over straight from an untrusted body, and the
   // credential id below is used as a query parameter before the WebAuthn
@@ -559,6 +576,7 @@ export async function verifyAuthentication(
   if (!credential) {
     throw new PasskeyVerificationError('UNKNOWN_CREDENTIAL');
   }
+  onCredentialOwner?.(credential.kilo_user_id);
 
   const { authenticationInfo } = await verifyOrRefuse(() =>
     verifyAuthenticationResponse({
@@ -740,14 +758,15 @@ export async function listPasskeysForUser(kiloUserId: string): Promise<PasskeyCr
 
 /**
  * Delete one of the user's passkeys. Scoped to the user so a caller can never
- * touch another user's credential, even with a known credential id.
+ * touch another user's credential, even with a known credential id. Returns
+ * the deleted passkey, or null when no such credential belonged to the user.
  */
 export async function deletePasskey(
   kiloUserId: string,
   credentialId: string,
   fromDb: DrizzleConnection = db
-): Promise<boolean> {
-  const deleted = await fromDb
+): Promise<{ id: string; name: string | null } | null> {
+  const [deleted] = await fromDb
     .delete(passkey_credentials)
     .where(
       and(
@@ -755,9 +774,9 @@ export async function deletePasskey(
         eq(passkey_credentials.credential_id, credentialId)
       )
     )
-    .returning({ id: passkey_credentials.id });
+    .returning({ id: passkey_credentials.id, name: passkey_credentials.name });
 
-  return deleted.length > 0;
+  return deleted ?? null;
 }
 
 /**

@@ -18,6 +18,7 @@ import { listAvailableModelsProcedure } from '@kilocode/web-shared/routers/organ
 import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
+import type { AuditDataCollectionTag } from '@kilocode/app-shared/organizations';
 import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
 import { createAllowPredicateFromRestrictions } from '@kilocode/web-shared/lib/model-allow.server';
 import { getAvailableModelsForOrganization } from '@kilocode/web-shared/lib/organizations/organization-models';
@@ -140,6 +141,19 @@ function createDataCollectionMessage(
     return 'Data collection: denied';
   }
   return 'Data collection: follow extension setting';
+}
+
+/** The stored `allow`/`deny`/unset becomes the audit reader's own tag. */
+function dataCollectionAuditMode(
+  dataCollection: OrganizationSettings['data_collection']
+): AuditDataCollectionTag {
+  if (dataCollection === 'allow') {
+    return 'allowed';
+  }
+  if (dataCollection === 'deny') {
+    return 'denied';
+  }
+  return 'followSetting';
 }
 
 function assertOrganizationAutoRouteCount(routes: Record<string, string>): void {
@@ -378,9 +392,15 @@ const UpdateGatewaySettingsInputSchema = OrganizationIdInputSchema.extend({
 });
 
 const GatewaySettingsResponseSchema = z.object({
+  /** Whether the `gateway_settings` feature makes the OpenRouter and region policies available. */
   available: z.boolean(),
   disable_openrouter: z.boolean(),
   data_region: OrganizationDataRegionSchema.nullable(),
+  disable_new_models: z.boolean(),
+});
+
+const UpdateNewModelsPolicyInputSchema = OrganizationIdInputSchema.extend({
+  disable_new_models: z.boolean(),
 });
 
 const ModelGatewayAvailabilityResponseSchema = z.object({
@@ -432,6 +452,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
         available: await isGatewaySettingsAvailable(input.organizationId, organization.plan),
         disable_openrouter: organization.settings.disable_openrouter ?? false,
         data_region: organization.settings.data_region ?? null,
+        disable_new_models: organization.settings.disable_new_models ?? false,
       };
     }),
 
@@ -485,12 +506,70 @@ export const organizationsSettingsRouter = createTRPCRouter({
           },
           tx
         );
+        // One row records both advanced gateway policies, so the detail names
+        // whichever of them changed. A region-only save leaves `openRouter`
+        // out, and an OpenRouter-only save leaves `region` out. Clearing the
+        // region back to global has no `RegionTag`, so that save carries no detail.
+        const openRouterChanged =
+          !!previousSettings.disable_openrouter !== !!settings.disable_openrouter;
+        const regionChanged =
+          (previousSettings.data_region ?? null) !== (settings.data_region ?? null);
         await createAuditLog({
           action: 'organization.settings.change',
           actor_email: ctx.user.google_user_email,
           actor_id: ctx.user.id,
           actor_name: ctx.user.google_user_name,
+          details:
+            openRouterChanged || (regionChanged && settings.data_region)
+              ? {
+                  id: 'setting.advancedPolicies',
+                  ...(openRouterChanged ? { openRouter: !settings.disable_openrouter } : {}),
+                  ...(regionChanged && settings.data_region
+                    ? { region: settings.data_region }
+                    : {}),
+                }
+              : undefined,
           message: createGatewaySettingsDiffMessage(previousSettings, settings),
+          organization_id: organizationId,
+          tx,
+        });
+        return settings;
+      });
+      return { settings: updatedSettings };
+    }),
+
+  // Unlike the gateway policies above, this policy is available to every enterprise
+  // organization, whether or not the `gateway_settings` feature is enabled for it.
+  updateNewModelsPolicy: organizationAdminMutationProcedure
+    .input(UpdateNewModelsPolicyInputSchema)
+    .output(SettingsResponseSchema)
+    .mutation(async ({ input, ctx }) => {
+      const { organizationId, disable_new_models } = input;
+      const updatedSettings = await db.transaction(async tx => {
+        let previousSettings: OrganizationSettings = {};
+        const settings = await mutateOrganizationSettings(
+          organizationId,
+          organization => {
+            if (organization.plan !== 'enterprise') {
+              throw new TRPCError({
+                code: 'FORBIDDEN',
+                message: 'Advanced policies are not available for this organization.',
+              });
+            }
+            previousSettings = organization.settings;
+            return { ...organization.settings, disable_new_models };
+          },
+          tx
+        );
+        const changed = !!previousSettings.disable_new_models !== disable_new_models;
+        await createAuditLog({
+          action: 'organization.settings.change',
+          actor_email: ctx.user.google_user_email,
+          actor_id: ctx.user.id,
+          actor_name: ctx.user.google_user_name,
+          message: changed
+            ? `Updated advanced policies: New models ${disable_new_models ? 'disabled' : 'enabled'} by default`
+            : 'Updated advanced policies: no changes',
           organization_id: organizationId,
           tx,
         });
@@ -562,6 +641,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
           actor_email: ctx.user.google_user_email,
           actor_id: ctx.user.id,
           actor_name: ctx.user.google_user_name,
+          details: { id: 'setting.accessLists' },
           message: createAccessListsDiffMessage(previousSettings, settings),
           organization_id: organizationId,
           tx,
@@ -632,6 +712,11 @@ export const organizationsSettingsRouter = createTRPCRouter({
           actor_email: ctx.user.google_user_email,
           actor_id: ctx.user.id,
           actor_name: ctx.user.google_user_name,
+          details: {
+            id: 'setting.defaultModel',
+            previous: previousSettings?.default_model,
+            next: settings.default_model,
+          },
           message: createDefaultModelDiffMessage(previousSettings, settings),
           organization_id: organizationId,
           tx,
@@ -695,6 +780,12 @@ export const organizationsSettingsRouter = createTRPCRouter({
             actor_email: ctx.user.google_user_email,
             actor_id: ctx.user.id,
             actor_name: ctx.user.google_user_name,
+            details: {
+              id: 'setting.autoRoute',
+              mode: mode_slug,
+              previous: previousRoute,
+              next: validatedModelId,
+            },
             message:
               previousRoute === undefined
                 ? `Set Organization Auto route for mode "${mode_slug}" to "${validatedModelId}"`
@@ -752,6 +843,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
             actor_email: ctx.user.google_user_email,
             actor_id: ctx.user.id,
             actor_name: ctx.user.google_user_name,
+            details: { id: 'setting.autoRoute', mode: mode_slug, previous: removedRoute },
             message: `Cleared Organization Auto route for mode "${mode_slug}" (was "${removedRoute}")`,
             organization_id: organizationId,
             tx,
@@ -866,6 +958,10 @@ export const organizationsSettingsRouter = createTRPCRouter({
             actor_email: ctx.user.google_user_email,
             actor_id: ctx.user.id,
             actor_name: ctx.user.google_user_name,
+            details:
+              behavior === 'specific'
+                ? { id: 'setting.defaultBehavior', behavior, model: settings.default_model }
+                : { id: 'setting.defaultBehavior', behavior },
             message:
               behavior === 'auto'
                 ? 'Configured Organization Auto default behavior.'
@@ -915,6 +1011,10 @@ export const organizationsSettingsRouter = createTRPCRouter({
             actor_email: ctx.user.google_user_email,
             actor_id: ctx.user.id,
             actor_name: ctx.user.google_user_name,
+            details: {
+              id: 'setting.dataCollection',
+              mode: dataCollectionAuditMode(dataCollection),
+            },
             message: createDataCollectionMessage(dataCollection),
             organization_id: organizationId,
             tx,
@@ -971,6 +1071,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
             actor_email: ctx.user.google_user_email,
             actor_id: ctx.user.id,
             actor_name: ctx.user.google_user_name,
+            details: { id: 'setting.projectsUi', enabled: projects_ui_enabled },
             message: `Projects UI: ${projects_ui_enabled ? 'enabled' : 'disabled'}`,
             organization_id: organizationId,
             tx,
@@ -1032,6 +1133,14 @@ export const organizationsSettingsRouter = createTRPCRouter({
             actor_email: ctx.user.google_user_email,
             actor_id: ctx.user.id,
             actor_name: ctx.user.google_user_name,
+            details: enabled
+              ? {
+                  id: 'setting.minimumBalanceAlert',
+                  enabled,
+                  threshold: minimum_balance,
+                  emails: minimum_balance_alert_email,
+                }
+              : { id: 'setting.minimumBalanceAlert', enabled },
             message: enabled
               ? `Minimum balance alert: enabled (threshold: $${minimum_balance}, emails: ${minimum_balance_alert_email?.join(', ')})`
               : 'Minimum balance alert: disabled',
@@ -1088,6 +1197,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
           actor_email: ctx.user.google_user_email,
           actor_id: ctx.user.id,
           actor_name: ctx.user.google_user_name,
+          details: { id: 'setting.recommendationsDigest', enabled },
           message: enabled ? 'Recommendations digest: enabled' : 'Recommendations digest: disabled',
           organization_id: organizationId,
         });
@@ -1149,6 +1259,11 @@ export const organizationsSettingsRouter = createTRPCRouter({
             actor_email: ctx.user.google_user_email,
             actor_id: ctx.user.id,
             actor_name: ctx.user.google_user_name,
+            details: {
+              id: 'setting.browserControl',
+              policy: nextPolicy.browserControl,
+              origins: nextPolicy.browserAllowedOrigins,
+            },
             message: createBrowserControlMessage(nextPolicy),
             organization_id: organizationId,
             tx,

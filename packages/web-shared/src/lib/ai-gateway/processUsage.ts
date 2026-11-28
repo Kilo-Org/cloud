@@ -1,6 +1,8 @@
 import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/provider-id';
-import { CLAUDE_BILLING_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/provider-id';
-import { randomUUID } from 'crypto';
+import {
+  isDelegatedBillingProvider,
+  isPromotionalModelProvider,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/provider-type-predicates';
 import { db, isUSRegion } from '../drizzle';
 import { recordUsageInPrimaryRegion } from './usage-record-client';
 import { after } from 'next/server';
@@ -15,6 +17,7 @@ import {
 import type { MicrodollarUsage } from '@kilocode/db/schema';
 import { microdollar_usage } from '@kilocode/db/schema';
 import { getVercelExecutionRegion } from '@kilocode/worker-utils/vercel-execution-region';
+import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import { createTimer } from '@kilocode/web-shared/lib/timer';
 import { z } from 'zod';
 import type { EventSourceMessage } from 'eventsource-parser';
@@ -44,6 +47,7 @@ import type { Provider, ProviderType } from '@kilocode/web-shared/lib/ai-gateway
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import { maybeIssueKiloPassBonusFromUsageThreshold } from '@kilocode/web-shared/lib/kilo-pass/usage-triggered-bonus';
 import { getEffectiveKiloPassThreshold } from '@kilocode/web-shared/lib/kilo-pass/threshold';
+import { usageMayAutoTopUp } from './usage-auto-topup-policy';
 import {
   runBestEffortPostCommitTasks,
   type BestEffortPostCommitTask,
@@ -117,6 +121,7 @@ import { deliverBouncerUsageEventNow } from '@kilocode/web-shared/lib/bouncer/di
 import { enqueueBouncerUsageEvent } from '@kilocode/db/bouncer-usage-event-outbox';
 import type { BouncerUsageEventEnqueue, LlmUsageQueueMessage } from '@kilocode/usage-contracts';
 import type { AiProviderMetadataCapture } from '@kilocode/web-shared/lib/r2/kilo-routing-decision';
+import { classifySystemPrompt } from '@kilocode/web-shared/lib/ai-gateway/system-prompt-kind';
 
 const posthogClient = PostHogClient();
 
@@ -131,34 +136,27 @@ function promptExtractionReportFields(body: unknown) {
   return typeof model === 'string' ? { model: model.slice(0, REPORTED_MODEL_MAX_LENGTH) } : {};
 }
 
+export function extractSystemPromptText(body: OpenRouterChatCompletionRequest): string {
+  return (body.messages ?? [])
+    .filter(m => m.role === 'system' || m.role === 'developer')
+    .map(extractMessageTextContent)
+    .join('\n');
+}
+
 export function extractPromptInfo(body: OpenRouterChatCompletionRequest): PromptInfo {
   try {
-    const messages = body.messages ?? [];
-
-    const systemPrompt = messages
-      .filter(m => m.role === 'system' || m.role === 'developer')
-      .map(extractMessageTextContent)
-      .join('\n');
-
-    const system_prompt_prefix = systemPrompt.slice(0, 100);
-    const system_prompt_length = systemPrompt.length;
-
-    const lastUserMessage =
-      messages
-        .filter(m => m.role === 'user')
-        .slice(-1)
-        .map(extractMessageTextContent)[0] ?? '';
-
-    const user_prompt_prefix = lastUserMessage.slice(0, 100);
-
-    return { system_prompt_prefix, system_prompt_length, user_prompt_prefix };
+    const systemPrompt = extractSystemPromptText(body);
+    return {
+      system_prompt_length: systemPrompt.length,
+      system_prompt_kind: classifySystemPrompt(systemPrompt),
+    };
   } catch (e) {
     captureException(e, {
       level: 'warning',
       tags: { source: 'prompt_extraction' },
       extra: promptExtractionReportFields(body),
     });
-    return { system_prompt_prefix: '', system_prompt_length: -1, user_prompt_prefix: '' };
+    return { system_prompt_length: -1, system_prompt_kind: null };
   }
 }
 
@@ -176,7 +174,7 @@ export type UsageContextInfo = ReturnType<typeof extractUsageContextInfo>;
 
 export function extractUsageContextInfo(usageContext: MicrodollarUsageContext) {
   return {
-    id: usageContext.usageId ?? randomUUID(),
+    id: usageContext.usageId ?? createUsageId(),
     kilo_user_id: usageContext.kiloUserId,
     organization_id: usageContext.organizationId ?? null,
     ...usageContext.fraudHeaders,
@@ -191,10 +189,7 @@ export function extractUsageContextInfo(usageContext: MicrodollarUsageContext) {
     editor_name: usageContext.editor_name,
     api_kind: usageContext.api_kind,
     machine_id: usageContext.machine_id,
-    is_user_byok:
-      usageContext.user_byok ||
-      usageContext.provider === OPENAI_CHATGPT_PROVIDER_ID ||
-      usageContext.provider === CLAUDE_BILLING_PROVIDER_ID,
+    is_user_byok: usageContext.user_byok || isDelegatedBillingProvider(usageContext.provider),
     has_tools: usageContext.has_tools,
     feature: usageContext.feature,
     session_id: usageContext.session_id,
@@ -203,8 +198,6 @@ export function extractUsageContextInfo(usageContext: MicrodollarUsageContext) {
     reasoning_setting: usageContext.reasoning_setting,
     inference_region: usageContext.inference_region,
     ttfb_ms: usageContext.ttfb_ms,
-    abuse_delay: null,
-    abuse_downgraded_from: null,
   };
 }
 
@@ -217,8 +210,7 @@ export function extractUsageContextInfo(usageContext: MicrodollarUsageContext) {
  *
  * NULs have been observed in client-populated fields on the LLM gateway hot
  * path: HTTP headers from the VS Code extension (machine_id, session_id,
- * http_user_agent) and prompt-derived fields (system_prompt_prefix,
- * user_prompt_prefix). Sanitizing at the DB boundary is a safety net; once
+ * http_user_agent) and prompt-derived fields, which are no longer recorded. Sanitizing at the DB boundary is a safety net; once
  * the upstream source is identified via the `console.warn` in
  * `toInsertableDbUsageRecord` (queryable in Axiom), sanitize at the source
  * and remove this.
@@ -341,17 +333,11 @@ export async function toInsertableDbUsageRecord(
     moderation_latency: usageStats.moderation_latency,
     generation_time: usageStats.generation_time,
     // Custom LLM routes supply their own upstream credentials without using a user's BYOK key.
-    is_byok:
-      provider === 'custom' ||
-      provider === 'custom-public' ||
-      provider === 'partner' ||
-      usageStats.is_byok,
+    is_byok: isPromotionalModelProvider(provider) || provider === 'partner' || usageStats.is_byok,
     streamed: usageStats.streamed,
     cancelled: usageStats.cancelled,
     market_cost: usageStats.market_cost ?? null,
     non_inference_cost: usageStats.nonInferenceCost_mUsd ?? null,
-    abuse_delay: metadataFromContext.abuse_delay,
-    abuse_downgraded_from: metadataFromContext.abuse_downgraded_from,
   };
 
   if (unrecordable.length > 0) {
@@ -363,12 +349,6 @@ export async function toInsertableDbUsageRecord(
       requested_model: usageContextInfo.requested_model,
       provider,
     });
-  }
-
-  if (organization_id) {
-    //never log any sensitive data for orgs
-    metadata.user_prompt_prefix = null;
-    metadata.system_prompt_prefix = null;
   }
 
   // Strip NUL bytes before returning. Postgres `text` columns reject them
@@ -513,6 +493,16 @@ async function logMicrodollarUsageWithTransport(
       });
       return recordUsageDirectly(core, metadata, usageContext, bouncerUsageEvent);
     }
+    if (outcome.kind === 'not_sent') {
+      // STS gave no token before any request was launched, so the direct write cannot duplicate it.
+      console.warn('usage accounting queue sent nothing without an STS token', {
+        usageId: core.id,
+        execution_region: getVercelExecutionRegion(),
+        reason: outcome.reason,
+        fallback: 'direct',
+      });
+      return recordUsageDirectly(core, metadata, usageContext, bouncerUsageEvent);
+    }
     console.error('usage accounting publication failed', {
       usageId: core.id,
       execution_region: getVercelExecutionRegion(),
@@ -555,10 +545,10 @@ async function recordUsageDirectly(
  * Selected usage normally goes through `enqueueUsage` and the configured queue
  * transport; the production Cloudflare consumer then calls the existing
  * Frankfurt `/api/internal/usage/record` writer. This path is for unselected
- * accounting, plus the two pre-publication fallbacks where nothing was sent:
- * missing/unparseable publisher configuration and failed lifetime registration.
- * It is not used after any publication attempt, because the event may already
- * be queued.
+ * accounting, plus the pre-publication fallbacks where nothing was sent:
+ * missing/unparseable publisher configuration, failed lifetime registration,
+ * and `not_sent` (no STS token before any request was launched). It is not
+ * used after any publication attempt, because the event may already be queued.
  *
  * SFO instances hand this write to Frankfurt through
  * `recordUsageInPrimaryRegion`; Frankfurt instances write locally.
@@ -874,6 +864,10 @@ function organizationUsageMutationTask(
 
 function scheduleUsageAutoTopUp(usage: MicrodollarUsage, result: UsageStatementResult): void {
   if (usage.cost <= 0) return;
+  // A benchmark case never initiates a purchase for its payer. The reserved project prefix is
+  // stripped from a caller-supplied header (`extractFraudAndProjectHeaders`), so only the
+  // authenticated benchmark assignment can produce a row under it.
+  if (!usageMayAutoTopUp(usage)) return;
   try {
     if (result.organizationUsage) {
       scheduleOrganizationUsageAutoTopUp(result.organizationUsage);
@@ -1016,7 +1010,7 @@ export async function insertUsageRecord(
             // it burned three attempts and rebuilt the statement each time.
             if (attempt >= 2 || isUsageRowConflict(error)) throw error;
             // Never log the raw error: its message is the interpolated statement,
-            // roughly 30KB including prompt prefixes and the client IP.
+            // roughly 30KB including the client IP and user agent.
             sentryLogger('insertUsageRecord', 'warning')('insertUsageRecord concurrency failure', {
               usageId: coreUsageFields.id,
               attempt,
@@ -1119,7 +1113,6 @@ async function insertUsageAndMetadataWithBalanceUpdate(
           , ${createUpsertCTE(sql`vercel_ip_country`, metadataFields.http_x_vercel_ip_country)}
           , ${createUpsertCTE(sql`vercel_ip_city`, metadataFields.http_x_vercel_ip_city)}
           , ${createUpsertCTE(sql`ja4_digest`, metadataFields.http_x_vercel_ja4_digest)}
-          , ${createUpsertCTE(sql`system_prompt_prefix`, metadataFields.system_prompt_prefix)}
           , ${createUpsertCTE(sql`finish_reason`, metadataFields.finish_reason)}
           , ${createUpsertCTE(sql`editor_name`, metadataFields.editor_name)}
           , ${createUpsertCTE(sql`api_kind`, metadataFields.api_kind)}
@@ -1128,12 +1121,12 @@ async function insertUsageAndMetadataWithBalanceUpdate(
           , ${createUpsertCTE(sql`auto_model`, metadataFields.auto_model)}
           , ${createUpsertCTE(sql`reasoning_setting`, metadataFields.reasoning_setting)}
           , ${createUpsertCTE(sql`inference_region`, metadataFields.inference_region)}
+          , ${createUpsertCTE(sql`system_prompt_kind`, metadataFields.system_prompt_kind)}
           , metadata_ins AS (
             INSERT INTO microdollar_usage_metadata (
               id,
               message_id,
               created_at,
-              user_prompt_prefix,
               vercel_ip_latitude,
               vercel_ip_longitude,
               system_prompt_length,
@@ -1154,15 +1147,12 @@ async function insertUsageAndMetadataWithBalanceUpdate(
               market_cost,
               non_inference_cost,
               is_free,
-              abuse_delay,
-              abuse_downgraded_from,
 
               http_user_agent_id,
               http_ip_id,
               vercel_ip_country_id,
               vercel_ip_city_id,
               ja4_digest_id,
-              system_prompt_prefix_id,
               finish_reason_id,
               editor_name_id,
               api_kind_id,
@@ -1170,13 +1160,13 @@ async function insertUsageAndMetadataWithBalanceUpdate(
               mode_id,
               auto_model_id,
               reasoning_setting_id,
-              inference_region_id
+              inference_region_id,
+              system_prompt_kind_id
             )
             SELECT
               ${metadataFields.id},
               ${metadataFields.message_id ?? '<missing>'},
               ${metadataFields.created_at},
-              ${metadataFields.user_prompt_prefix},
               ${metadataFields.http_x_vercel_ip_latitude},
               ${metadataFields.http_x_vercel_ip_longitude},
               ${metadataFields.system_prompt_length},
@@ -1197,15 +1187,12 @@ async function insertUsageAndMetadataWithBalanceUpdate(
               ${metadataFields.market_cost},
               ${metadataFields.non_inference_cost},
               ${metadataFields.is_free},
-              ${metadataFields.abuse_delay},
-              ${metadataFields.abuse_downgraded_from},
 
               (SELECT http_user_agent_id FROM http_user_agent_cte),
               (SELECT http_ip_id FROM http_ip_cte),
               (SELECT vercel_ip_country_id FROM vercel_ip_country_cte),
               (SELECT vercel_ip_city_id FROM vercel_ip_city_cte),
               (SELECT ja4_digest_id FROM ja4_digest_cte),
-              (SELECT system_prompt_prefix_id FROM system_prompt_prefix_cte),
               (SELECT finish_reason_id FROM finish_reason_cte),
               (SELECT editor_name_id FROM editor_name_cte),
               (SELECT api_kind_id FROM api_kind_cte),
@@ -1213,7 +1200,8 @@ async function insertUsageAndMetadataWithBalanceUpdate(
               (SELECT mode_id FROM mode_cte),
               (SELECT auto_model_id FROM auto_model_cte),
               (SELECT reasoning_setting_id FROM reasoning_setting_cte),
-              (SELECT inference_region_id FROM inference_region_cte)
+              (SELECT inference_region_id FROM inference_region_cte),
+              (SELECT system_prompt_kind_id FROM system_prompt_kind_cte)
           )
           , balance_update AS (
             UPDATE kilocode_users
@@ -1299,9 +1287,7 @@ export function countAndStoreUsage(
   };
 
   const usesUserCredentials =
-    usageContext.user_byok ||
-    usageContext.provider === OPENAI_CHATGPT_PROVIDER_ID ||
-    usageContext.provider === CLAUDE_BILLING_PROVIDER_ID;
+    usageContext.user_byok || isDelegatedBillingProvider(usageContext.provider);
 
   if (clonedReponse.body) {
     if (usageContext.api_kind === 'responses') {
@@ -1776,11 +1762,8 @@ export async function processTokenData(
     );
   }
 
-  if (
-    !usageStats.model || // fallback for failure cases
-    usageContext.provider === 'custom' ||
-    usageContext.provider === 'custom-public' // custom LLMs do not reveal their upstream model
-  ) {
+  // Fall back to the requested model on failures and hide the upstream model on promotional routes.
+  if (!usageStats.model || isPromotionalModelProvider(usageContext.provider)) {
     usageStats.model = usageContext.requested_model;
   }
 
@@ -1791,7 +1774,7 @@ export async function processTokenData(
 
 /**
  * Records or queues usage and reports the same request to bouncer's usage ledger, after the billing
- * cost is final. Chat and transcription reach it through `processTokenData`; FIM, edit,
+ * cost is final. Chat and transcription reach it through `processTokenData`; FIM,
  * embeddings, and SystemOne call it directly.
  *
  * When the request's decide verdict said `spendWatch`, the writer enqueues the usage event in its

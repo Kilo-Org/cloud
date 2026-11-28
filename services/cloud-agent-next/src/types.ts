@@ -19,7 +19,7 @@ import type { StreamTicketNonceDO } from './persistence/StreamTicketNonceDO.js';
 // Type-only exception to "no reverse import from production code": erased at
 // build time, so it cannot make the e2e sink reachable or ship e2e code.
 import type { E2eCallbackSink } from './persistence/E2eCallbackSink.js';
-import type { CallbackJob } from './callbacks/index.js';
+import type { CallbackQueueJob } from './callbacks/types.js';
 import { AGENT_SANDBOX_PROVIDERS, type AgentSandboxProvider } from './shared/sandbox-provider.js';
 import type { NotificationsBinding } from './notifications-binding.js';
 import type { SessionIngestBinding } from './session-ingest-binding.js';
@@ -28,6 +28,8 @@ import type {
   ContainerUsageRpcMethods,
 } from '@kilocode/container-usage';
 import type { SecretBinding } from './auth.js';
+import type { MintBinding } from '@kilocode/service-token-client';
+import type { BundleBinding, SecretsExecutionContext } from '@kilocode/secrets-client';
 import * as z from 'zod';
 import { Limits } from './schema.js';
 import { SESSION_ID_RE } from './shared/protocol.js';
@@ -500,6 +502,23 @@ export type Env = {
    * production with the top-level config and development with `env.dev`.
    */
   ENVIRONMENT?: string;
+  /**
+   * Where every runtime secret read goes: `secrets-store` (the bindings below) or `sts` (the
+   * bundle over the `STS` binding). Absent means `secrets-store`; see secrets.ts. Never read the
+   * credential fields below directly.
+   */
+  SECRETS_SOURCE?: string;
+  /**
+   * STS `SecretsBroker` binding (services/sts/policy/cloud-agent-next.yaml): serves the runtime
+   * secret bundle (secrets.ts) and mints the outbound service tokens (web-internal-auth.ts,
+   * callbacks/callback-auth.ts). Absent until the deployment binds it.
+   */
+  STS?: BundleBinding & MintBinding;
+  /**
+   * Sentry DSN, a client-side public key. Its consumers are synchronous (the Sentry SDK's
+   * options callbacks and the egress envelope hostname check), so it stays on `secrets-store` and
+   * is not routed through the STS reader; see secrets.ts.
+   */
   CLOUD_AGENT_SENTRY_DSN?: string;
   CLOUD_AGENT_SENTRY_ENVIRONMENT?: string;
   CF_VERSION_METADATA?: { id: string };
@@ -528,7 +547,7 @@ export type Env = {
   SESSION_INGEST: SessionIngestBinding;
   SESSION_SYNC?: Fetcher;
   CONTAINER_USAGE_METER: ContainerUsageRpcMethods & ContainerBillingStatusRpcMethods;
-  /** Shared secret for internal service-to-service authentication */
+  /** Outbound internal-auth secret; read through readCloudAgentNextStoreSecret (secrets.ts). */
   INTERNAL_API_SECRET_PROD: SecretsStoreSecret;
   /** R2 bucket for storing session logs */
   R2_BUCKET: R2Bucket;
@@ -536,6 +555,18 @@ export type Env = {
   WORKSPACE_ARTIFACTS_BUCKET: R2Bucket;
   /** Bucket name used as the S3 bucket in presigned artifact download URLs. */
   WORKSPACE_ARTIFACTS_BUCKET_NAME?: string;
+  /**
+   * Outbound credential switches (`@kilocode/worker-utils/sts-sender`, ENVIRONMENT.md): unset,
+   * empty or `legacy` sends the shared credential, `sts` only an STS token for the receiver.
+   * `BYOC_LOOKUP_SENDER_AUTH` covers the web BYOC routes, `PR_REFRESH_SENDER_AUTH` the
+   * hosted-workspace pull request refresh, and each `CALLBACK_SENDER_AUTH_*` one callback receiver
+   * (callbacks/callback-auth.ts).
+   */
+  BYOC_LOOKUP_SENDER_AUTH?: string;
+  PR_REFRESH_SENDER_AUTH?: string;
+  CALLBACK_SENDER_AUTH_WEB?: string;
+  CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST?: string;
+  CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS?: string;
   /** Runtime startup requires this private artifact bucket; missing configuration fails preflight. */
   RUNTIME_RELEASE_BUCKET?: R2Bucket;
   RUNTIME_STARTUP_MODE?: string;
@@ -551,7 +582,7 @@ export type Env = {
   /** The v2 release for `RUNTIME_KILO2_ORG_IDS`, in the same form as `RUNTIME_RELEASE_DESCRIPTOR`. */
   RUNTIME_RELEASE_DESCRIPTOR_KILO2?: string;
   /** Queue for callback messages (optional - supports incremental rollout) */
-  CALLBACK_QUEUE?: Queue<CallbackJob>;
+  CALLBACK_QUEUE?: Queue<CallbackQueueJob>;
   /** Dedicated best-effort Cloud Agent reporting queue. */
   CLOUD_AGENT_REPORT_QUEUE: Queue<CloudAgentQueueReport>;
   /** Service binding for centralized git token generation */
@@ -562,7 +593,7 @@ export type Env = {
   GITHUB_LITE_APP_SLUG?: string;
   /** GitHub Lite App bot user ID for git commit email */
   GITHUB_LITE_APP_BOT_USER_ID?: string;
-  /** Shared secret for JWT token validation */
+  /** Shared secret for JWT token validation; read through readCloudAgentNextSecret (secrets.ts). */
   NEXTAUTH_SECRET: SecretBinding;
   /** Comma-separated allowed Origins for the /stream and /terminal WebSocket connections */
   WS_ALLOWED_ORIGINS?: string;
@@ -582,7 +613,10 @@ export type Env = {
   REAPER_INTERVAL_MS?: string;
   /** Kilo server idle timeout override (ms) - defaults to 15 minutes */
   KILO_SERVER_IDLE_TIMEOUT_MS?: string;
-  /** Shared secret for backend-to-backend authentication (prepareSession/updateSession) */
+  /**
+   * Inbound `x-internal-api-key` secret (prepareSession/updateSession); read through
+   * readCloudAgentNextSecret (secrets.ts). Distinct from the outbound store copy above.
+   */
   INTERNAL_API_SECRET?: string;
   /** Worker base URL for building WebSocket ingest endpoint */
   WORKER_URL?: string;
@@ -591,6 +625,7 @@ export type Env = {
   /**
    * RSA private key for decrypting encrypted secrets from agent environment profiles.
    * Required when using encryptedSecrets feature. PEM format (base64-encoded).
+   * Read through readCloudAgentNextSecret (secrets.ts).
    */
   AGENT_ENV_VARS_PRIVATE_KEY?: string;
   /** GitHub App slug for git commit attribution (e.g., 'kiloconnect') */
@@ -601,6 +636,11 @@ export type Env = {
   CLOUD_AGENT_CONTAINER_CONCURRENCY_DISABLED?: string;
   /** User or organization IDs enrolled in customer-paid Vercel compute. */
   BYOC_VERCEL_IDS?: string;
+  /** User or organization IDs enrolled in the AWS BYOC MVP. */
+  BYOC_AWS_IDS?: string;
+  /** Bootstrap principal credentials. Its only permission is assuming the fixed Kilo role. */
+  AWS_BYOC_CREDENTIALS?: string;
+  AWS_BYOC_KILO_ROLE_ARN?: string;
   /** Comma-separated user or org IDs allowed to pick a sandbox destination. `*` includes personal. */
   SANDBOX_SELECTION_IDS?: string;
   /**
@@ -622,7 +662,7 @@ export type Env = {
   R2_ENDPOINT?: string;
   /** R2 read-only access key ID for downloading image attachments */
   R2_ATTACHMENTS_READONLY_ACCESS_KEY_ID?: string;
-  /** R2 read-only secret access key for downloading image attachments */
+  /** R2 read-only secret access key; read through readCloudAgentNextSecret (secrets.ts). */
   R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY?: string;
   /** R2 bucket name for image attachments */
   R2_ATTACHMENTS_BUCKET?: string;
@@ -648,6 +688,11 @@ export type ValidatedSessionAccess = AccessibleCloudAgentSession & {
 export type TRPCContext = {
   cloudAgentAuthority?: CloudAgentAuthority;
   env: Env;
+  /**
+   * The invocation's context, so a secret read can hand a bundle revalidation to `waitUntil`
+   * (see secrets.ts). Absent only where a test calls the router outside a Worker invocation.
+   */
+  executionCtx?: SecretsExecutionContext;
   userId: string;
   request: Request;
   authToken: string;

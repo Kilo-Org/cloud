@@ -1,3 +1,4 @@
+import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import {
   ai_gateway_config,
   kilocode_users,
@@ -10,7 +11,6 @@ import {
   createNamedOrganizationPolicy,
   setNamedOrganizationPolicyLink,
 } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.server';
-import { generateApiToken } from '@kilocode/web-shared/lib/tokens';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { eq, inArray } from 'drizzle-orm';
 import { NextRequest } from 'next/server';
@@ -137,8 +137,14 @@ function requireTag(response: Response): string {
   return tag;
 }
 
+function accountToken(account: User, organizationId?: string): string {
+  return generateApiToken(account, organizationId ? { organizationId } : undefined, {
+    expiresIn: TOKEN_EXPIRY.thirtyDays,
+  });
+}
+
 test('returns a disabled envelope and matches only the exact opaque tag', async () => {
-  const token = generateApiToken(member);
+  const token = accountToken(member);
   const initial = await request({ token });
   expect(initial.status).toBe(200);
   expect(initial.headers.get('Cache-Control')).toBe('private, no-store');
@@ -164,8 +170,8 @@ test('returns a disabled envelope and matches only the exact opaque tag', async 
 test('rejects missing bearer, wrong organization binding, and non-members', async () => {
   expect((await request()).status).toBe(401);
   const outsider = await createUser();
-  expect((await request({ token: generateApiToken(outsider) })).status).toBe(403);
-  const bound = generateApiToken(member, { organizationId: crypto.randomUUID() });
+  expect((await request({ token: accountToken(outsider) })).status).toBe(403);
+  const bound = accountToken(member, crypto.randomUUID());
   expect((await request({ token: bound })).status).toBe(403);
 });
 
@@ -176,7 +182,7 @@ test('selects generic and matching OS layers from named policies', async () => {
     by_os: { windows: { tools: { browser_open: 'deny' } } },
   });
   await link({ type: 'default' }, 'agent_permissions', agent);
-  const token = generateApiToken(member);
+  const token = accountToken(member);
 
   const windows = await (await request({ token, query: '?os=windows' })).json();
   expect(windows.policy.agent_permissions.layers).toEqual([
@@ -196,7 +202,7 @@ test('scopes the validator to the execution OS even for identical responses', as
   await enable();
   const config = await seed('client_configuration', 'Privacy', { disable_telemetry: true });
   await link({ type: 'default' }, 'client_configuration', config);
-  const token = generateApiToken(member);
+  const token = accountToken(member);
 
   const windows = await request({ token, query: '?os=windows' });
   const linux = await request({ token, query: '?os=linux' });
@@ -208,7 +214,7 @@ test('scopes the validator to the execution OS even for identical responses', as
 });
 
 test('rejects malformed, unknown, duplicate, and unexpected OS selectors with no ETag', async () => {
-  const token = generateApiToken(member);
+  const token = accountToken(member);
   for (const query of [
     '?os=',
     '?os=Windows',

@@ -1,3 +1,24 @@
 # Local alert delivery uses this worktree's web app.
 # @url nextjs
 KILOCODE_BACKEND_BASE_URL=http://localhost:3000
+
+# Personal Cloud Agent payer list. Deployed as a Worker secret (see RUNBOOK.md).
+# An empty list is valid and enrolls nobody; without it the billing configuration is invalid.
+# `@override` writes the key into an existing .dev.vars too (env-sync skips an
+# unannotated empty value there), and it resets the local list to "" on every
+# env sync; .env.local cannot set it. To enrol a local payer, edit .dev.vars
+# after the sync, and again after the next one.
+# @override
+CONTAINER_BILLING_CLOUD_AGENT_USER_IDS=""
+
+# The STS source comparison (src/secrets-compare.ts) is a production check that
+# wrangler.jsonc controls. `@override` keeps it off in every local .dev.vars,
+# on every env sync, so local development never reads the STS bundle.
+# @override
+SECRETS_COMPARE_ENABLED=false
+
+# Production reads INTERNAL_API_SECRET through STS, which local dev does not run.
+# Keep local reads on the Secrets Store binding; `@override` also keeps a
+# SECRETS_SOURCE set in .env.local for other apps out of this Worker.
+# @override
+SECRETS_SOURCE=secrets-store

@@ -8,10 +8,19 @@ import { RuntimeAuthorizationRevokedError } from '@kilocode/worker-utils/runtime
 const getRuntimeAuthorizationStatus = vi.fn();
 const recoverExpiredRuntimeAuthorization = vi.fn();
 
+const runtimeTokens = {
+  'kilo-api': 'api-runtime-token',
+  'kilo-gateway': 'gateway-runtime-token',
+  'session-ingest': 'ingest-runtime-token',
+};
 const createRuntimeAuthorizationMock = vi.hoisted(() =>
   vi.fn(async () => ({
     authorization: { id: 'authorization-1' },
-    token: 'runtime-token',
+    tokens: {
+      'kilo-api': 'api-runtime-token',
+      'kilo-gateway': 'gateway-runtime-token',
+      'session-ingest': 'ingest-runtime-token',
+    },
   }))
 );
 
@@ -32,8 +41,6 @@ vi.mock('./metadata.js', () => ({
     identity: { sessionId: 'workspace_12345678-1234-1234-1234-123456789abc', userId: 'usr_1' },
   })),
 }));
-
-vi.mock('../auth.js', () => ({ resolveSecret: vi.fn(async () => 'secret') }));
 
 vi.mock('@kilocode/worker-utils/runtime-authorization', async importOriginal => ({
   ...(await importOriginal<typeof RuntimeAuthorizationModule>()),
@@ -68,7 +75,7 @@ const scopedToken = jwt.sign(
 );
 
 const ctx = {
-  env: { HYPERDRIVE: { connectionString: 'postgres://test' } } as never,
+  env: { HYPERDRIVE: { connectionString: 'postgres://test' }, NEXTAUTH_SECRET: 'secret' } as never,
   userId: 'usr_1',
   authToken: delegatedToken,
 };
@@ -141,11 +148,15 @@ describe('preflightRuntimeAuthorizationRecovery', () => {
       id: 'authorization-1',
     });
     await preflightRuntimeAuthorizationRecovery('workspace_a', ctx);
+    expect(createRuntimeAuthorizationMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ audienceMode: 'combined' })
+    );
     expect(recoverExpiredRuntimeAuthorization).toHaveBeenCalledWith({
       ownerId: 'usr_1',
       expectedOldId: 'authorization-1',
       runtimeAuthorizationSeal: 'runtime-seal',
-      runtimeToken: 'runtime-token',
+      runtimeToken: 'api-runtime-token',
+      runtimeTokens,
     });
   });
 

@@ -9,7 +9,7 @@ import {
   generateCloudAgentWorkflowToken,
   generateWorkflowGatewayToken,
   TOKEN_EXPIRY,
-} from '@kilocode/web-shared/lib/tokens';
+} from '@/lib/auth/kilo-token-signing';
 import { getSecurityFindingById } from '../db/security-findings';
 import {
   updateAnalysisStatus,
@@ -310,7 +310,7 @@ export async function startSecurityAnalysis(params: {
     const cloudAgentToken = generateCloudAgentWorkflowToken(workflowUser, {
       organizationId: findingOrganizationId,
       tokenSource: 'security-agent',
-      expiresIn: TOKEN_EXPIRY.default,
+      expiresIn: TOKEN_EXPIRY.oneHour,
     });
     const gatewayToken = generateWorkflowGatewayToken(workflowUser, {
       organizationId: findingOrganizationId,

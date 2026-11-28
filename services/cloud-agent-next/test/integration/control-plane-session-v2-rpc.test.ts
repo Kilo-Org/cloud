@@ -54,7 +54,11 @@ function b64url(value: string): string {
 /** A Kilo token that decodes to `runtimeAuthorization` (modern authorization). */
 function runtimeAuthorizedKiloToken(exp?: number, authorizationId = 'ra_1'): string {
   const header = b64url(JSON.stringify({ alg: 'none', typ: 'JWT' }));
-  const payload = b64url(JSON.stringify({ runtimeAuthorization: { id: authorizationId }, exp }));
+  // The combined audience the test Worker's default issuer mode reuses.
+  const aud = ['kilo-api', 'kilo-gateway', 'session-ingest'];
+  const payload = b64url(
+    JSON.stringify({ runtimeAuthorization: { id: authorizationId }, aud, exp })
+  );
   return `${header}.${payload}.sig`;
 }
 
@@ -780,6 +784,28 @@ describe('SandboxSessionV2 worker RPC surface', () => {
           step: { verb: 'searching', target: 'TODO' },
           plan: { done: 1, total: 2, current: 'Write the tests' },
         },
+      });
+    });
+
+    // The previous turn ends, and a list tool named with the CLI's filePath spelling opens
+    // the next one: the card resolves the basename the same way an edit does.
+    await stub.onEvents({ events: [status('idle')] });
+    await stub.onEvents({
+      events: [
+        notice('msg_v2_list_notice', 6),
+        status('busy'),
+        working('msg_v2_list_answer', 7, {
+          type: 'tool',
+          id: 'call_list',
+          name: 'list',
+          state: { status: 'running', input: { filePath: '/workspace/app/src/index.ts' } },
+        }),
+      ],
+    });
+    await waitFor(async () => {
+      expect((await readPublished()).at(-1)).toMatchObject({
+        status: 'busy',
+        liveSummary: { step: { verb: 'searching', target: 'index.ts' } },
       });
     });
 

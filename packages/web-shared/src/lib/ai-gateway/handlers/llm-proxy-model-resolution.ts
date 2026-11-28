@@ -256,11 +256,17 @@ async function resolveAutoModelId(
           policy => deniedAutoRoutingCandidates(policy, candidateIds),
           options => dataCollectionRequiredAutoRoutingCandidates(candidateIds, options)
         ),
-      decide: async (router, deniedModelIds) => {
+      decide: async (router, deniedModelIds, aliasTargets) => {
         const outcome = await fetchCustomRouterDecision({
           ...decisionRequest(ctx, caller),
           router: router.baseRouter,
           customRouter: reference,
+          // The same definition the deny policy above was derived from, so the worker cannot
+          // dispatch a target this gateway did not check (and vice versa).
+          customRouterDefinition: router,
+          // The alias targets from that same snapshot, so a denied live target routes around in
+          // the worker instead of being ranked here and refused after it is picked.
+          customRouterAliasTargets: aliasTargets,
           requestedModel: customRouterModelId(router.ownerType, router.slug),
           deniedModelIds,
         });
@@ -435,11 +441,7 @@ export function billLegacyClassifierCost(
             ...usage,
             provider: 'openrouter',
             is_free: false,
-            promptInfo: {
-              system_prompt_prefix: '',
-              system_prompt_length: 0,
-              user_prompt_prefix: '',
-            },
+            promptInfo: { system_prompt_length: 0, system_prompt_kind: null },
             isStreaming: false,
             // No posthog_distinct_id: this internal overhead row must not emit
             // the generic first_usage / first_microdollar_usage lifecycle

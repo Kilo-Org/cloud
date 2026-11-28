@@ -38,6 +38,7 @@ import {
   device_sessions,
   device_refresh_tokens,
   native_attested_keys,
+  user_sign_in_contexts,
   native_admission_challenges,
   stytch_fingerprints,
   kiloclaw_instances,
@@ -65,6 +66,7 @@ import {
   bot_request_cloud_agent_sessions,
   kiloclaw_admin_audit_logs,
   admin_action_audit_logs,
+  auth_audit_logs,
   blacklisted_domains_settings,
   kiloclaw_scheduled_actions,
   kiloclaw_scheduled_action_stages,
@@ -93,6 +95,8 @@ import {
   agent_environment_profile_skills,
   cloud_agent_sandbox_allocation_settings,
   cloud_agent_environments,
+  cloud_agent_environment_setup_runs,
+  environmentSetupRunDataSchema,
   deleted_user_email_tombstones,
   impact_attribution_touches,
   impact_advocate_participants,
@@ -176,8 +180,11 @@ import {
   unlinkAuthProviderFromUser,
 } from '@/lib/user';
 import { hashNormalizedEmailForDeletionTombstone } from '@/lib/impact/referral';
+import { authAuditEmailHash } from '@/lib/auth/auth-audit';
+import { recordSignInContext } from '@/lib/auth/sign-in-context';
 import { generateOpenRouterDownstreamSafetyIdentifier } from '@kilocode/web-shared/lib/ai-gateway/providerHash';
 import { testByokEnvelope } from '@kilocode/web-shared/tests/helpers/byok-kms.helper';
+import { sealedOpenAiChatGptConnectionColumns } from '@kilocode/web-shared/tests/helpers/openai-chatgpt-connection.helper';
 import { createTestPaymentMethod } from '@kilocode/web-shared/tests/helpers/payment-method.helper';
 import {
   insertTestUser,
@@ -210,6 +217,7 @@ import {
 import type * as StripeClient from '@kilocode/web-shared/lib/stripe-client';
 import type * as PostHogModule from '@kilocode/web-shared/lib/posthog';
 import type * as BouncerClient from '@kilocode/web-shared/lib/bouncer/client';
+import type * as EmailModule from '@kilocode/web-shared/lib/email';
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/config.server'),
@@ -264,6 +272,15 @@ jest.mock('@/lib/impact/affiliate-events', () => ({
   recordAffiliateAttributionAndQueueParentEvent: jest.fn(async () => null),
 }));
 
+jest.mock('@kilocode/web-shared/lib/email', () => ({
+  ...jest.requireActual<typeof EmailModule>('@kilocode/web-shared/lib/email'),
+  sendNewSignInMethodEmail: jest.fn(async () => ({ sent: true })),
+}));
+
+const mockSendNewSignInMethodEmail = jest.mocked(
+  jest.requireMock<typeof EmailModule>('@kilocode/web-shared/lib/email').sendNewSignInMethodEmail
+);
+
 // Account deletion purges the deleted user's pending cloud-agent objects from
 // R2 before it drops the ledger rows; keep that off the network in tests.
 const mockR2Send = jest.fn(async (_command: { input: { Key?: string } }) => ({}));
@@ -279,10 +296,39 @@ const mockRecordAffiliateAttributionAndQueueParentEvent = jest.mocked(
   recordAffiliateAttributionAndQueueParentEvent
 );
 
+/** The sign-in-method-linked notices claimed for a user, by their outbox keys. */
+async function linkNoticeKeys(userId: string) {
+  const rows = await db
+    .select({ key: transactional_email_log.idempotency_key })
+    .from(transactional_email_log)
+    .where(
+      and(
+        eq(transactional_email_log.user_id, userId),
+        eq(transactional_email_log.email_type, 'security_notice')
+      )
+    );
+  return rows.map(row => row.key).filter(key => key?.startsWith('sign_in_method_linked:'));
+}
+
+/** The payload columns of a stored ChatGPT connection, sealed as the writers do. */
+function chatGptConnectionColumns(accessToken: string) {
+  return sealedOpenAiChatGptConnectionColumns({
+    access_token: accessToken,
+    refresh_token: `refresh-${accessToken}`,
+    expires_at: 1_800_000_000,
+    issuer: 'https://auth.openai.com',
+    client_id: 'client-id',
+    subject: 'subject-1',
+    connected_at: '2026-09-16T00:00:00.000Z',
+    status: 'connected',
+  });
+}
+
 describe('User', () => {
   // Shared cleanup for all tests in this suite to prevent data pollution
   beforeEach(() => {
     mockCapture.mockReset();
+    mockSendNewSignInMethodEmail.mockClear();
   });
 
   afterEach(async () => {
@@ -375,6 +421,7 @@ describe('User', () => {
     await db.delete(agent_environment_profile_skills);
     await db.delete(agent_environment_profile_mcp_servers);
     await db.delete(cloud_agent_webhook_triggers);
+    await db.delete(cloud_agent_environment_setup_runs);
     await db.delete(cloud_agent_environments);
     await db.delete(agent_environment_profiles);
     await db.delete(github_branch_pull_requests);
@@ -1245,6 +1292,85 @@ describe('User', () => {
         await db.query.kilocode_users.findFirst({ where: eq(kilocode_users.id, result.user.id) })
       ).toBeDefined();
     });
+
+    describe('outside Vercel production', () => {
+      const runtimeNames = ['VERCEL_ENV', 'VERCEL_TARGET_ENV'] as const;
+      const saved = Object.fromEntries(runtimeNames.map(name => [name, process.env[name]]));
+      const bouncerCalls = (spy: jest.SpiedFunction<typeof fetch>) =>
+        spy.mock.calls
+          .map(([input]) => (input instanceof Request ? input.url : String(input)))
+          .filter(url => url.startsWith('https://bouncer.example.com/'));
+
+      afterEach(() => {
+        for (const name of runtimeNames) {
+          if (saved[name] === undefined) delete process.env[name];
+          else process.env[name] = saved[name];
+        }
+      });
+
+      it.each([
+        { name: 'staging', env: 'preview', target: 'staging' },
+        { name: 'preview', env: 'preview', target: 'preview' },
+      ])(
+        'creates the user on a $name deployment without calling Bouncer',
+        async ({ name, env, target }) => {
+          process.env.VERCEL_ENV = env;
+          process.env.VERCEL_TARGET_ENV = target;
+          mockSignupDecide.mockImplementation(actualSignupDecide);
+          const fetchSpy = jest
+            .spyOn(global, 'fetch')
+            .mockResolvedValue(Response.json({ enforced: false, flags: [] }));
+          const email = `bouncer-skipped-${name}@example.com`;
+          const result = await createOrUpdateUser(
+            {
+              google_user_email: email,
+              google_user_name: 'Bouncer Skipped',
+              google_user_image_url: '',
+              hosted_domain: null,
+              provider: 'google',
+              provider_account_id: `google-bouncer-skipped-${name}`,
+            },
+            undefined,
+            false,
+            new Headers({ 'x-forwarded-for': '203.0.113.61' })
+          );
+
+          expect(result.success).toBe(true);
+          if (!result.success) return;
+          expect(result.isNew).toBe(true);
+          expect(mockSignupDecide).not.toHaveBeenCalled();
+          expect(bouncerCalls(fetchSpy)).toEqual([]);
+          expect(createStripeCustomer).toHaveBeenCalledTimes(1);
+        }
+      );
+
+      it('still asks Bouncer on a Vercel production deployment', async () => {
+        process.env.VERCEL_ENV = 'production';
+        process.env.VERCEL_TARGET_ENV = 'production';
+        mockSignupDecide.mockImplementation(actualSignupDecide);
+        const fetchSpy = jest
+          .spyOn(global, 'fetch')
+          .mockResolvedValue(Response.json({ enforced: false, flags: [] }));
+        const result = await createOrUpdateUser(
+          {
+            google_user_email: 'bouncer-production@example.com',
+            google_user_name: 'Bouncer Production',
+            google_user_image_url: '',
+            hosted_domain: null,
+            provider: 'google',
+            provider_account_id: 'google-bouncer-production',
+          },
+          undefined,
+          false,
+          new Headers({ 'x-forwarded-for': '203.0.113.62' })
+        );
+
+        expect(result.success).toBe(true);
+        expect(bouncerCalls(fetchSpy)).toEqual([
+          'https://bouncer.example.com/api/v1/signup-decide',
+        ]);
+      });
+    });
     it.each([
       'unknown response',
       'invalid nine-flag rejection',
@@ -1778,6 +1904,29 @@ describe('User', () => {
       expect(updatedUser?.api_token_pepper).toBe('api-pepper-before-workos');
       expect(updatedUser?.web_session_pepper).toEqual(expect.any(String));
       expect(updatedUser?.web_session_pepper).not.toBe('web-pepper-before-workos');
+      expect(await linkNoticeKeys(existingUser.id)).toHaveLength(1);
+      // The account had no other sign-in method, so the notice names none,
+      // and it still reports the browser sign-out and points to support.
+      expect(mockSendNewSignInMethodEmail).toHaveBeenCalledTimes(1);
+      expect(mockSendNewSignInMethodEmail.mock.calls[0]?.[3]).toEqual({
+        kind: 'sso_settled',
+        replacedMethodNames: [],
+      });
+
+      // Signing in again with the same WorkOS profile is not a new link.
+      await createOrUpdateUser(
+        {
+          google_user_email: 'workos-upgrade@example.com',
+          google_user_name: 'WorkOS Upgrade',
+          google_user_image_url: 'https://example.com/avatar.png',
+          hosted_domain: 'example.com',
+          provider: 'workos',
+          provider_account_id: 'workos-upgrade-provider-id',
+        },
+        undefined,
+        true
+      );
+      expect(await linkNoticeKeys(existingUser.id)).toHaveLength(1);
     });
 
     it('replaces a stale WorkOS profile ID for an existing user', async () => {
@@ -1821,6 +1970,55 @@ describe('User', () => {
         where: eq(kilocode_users.id, existingUser.id),
       });
       expect(updatedUser?.web_session_pepper).not.toBe('web-pepper-before-workos-relink');
+      // The replaced profile is a new link, so the owner hears of it.
+      expect(await linkNoticeKeys(existingUser.id)).toHaveLength(1);
+      // A stale WorkOS row (such as one directory sync provisioned) is the same
+      // method, not one the link replaced; the browser sign-out and the
+      // support step still apply.
+      expect(mockSendNewSignInMethodEmail.mock.calls[0]?.[3]).toEqual({
+        kind: 'sso_settled',
+        replacedMethodNames: [],
+      });
+    });
+
+    it('names the sign-in methods an SSO link replaced', async () => {
+      const existingUser = await insertTestUser({ google_user_email: 'sso-replace@example.com' });
+      const providerRow = (provider: AuthProviderId, providerAccountId: string) => ({
+        kilo_user_id: existingUser.id,
+        provider,
+        provider_account_id: providerAccountId,
+        email: existingUser.google_user_email,
+        avatar_url: 'https://example.com/avatar.png',
+        hosted_domain: 'example.com',
+      });
+      await db
+        .insert(user_auth_provider)
+        .values([providerRow('google', 'google-sso-replace'), providerRow('github', 'gh-sso')]);
+
+      const result = await createOrUpdateUser(
+        {
+          google_user_email: existingUser.google_user_email,
+          google_user_name: 'SSO Replace',
+          google_user_image_url: 'https://example.com/avatar.png',
+          hosted_domain: 'example.com',
+          provider: 'workos',
+          provider_account_id: 'workos-sso-replace',
+        },
+        undefined,
+        true
+      );
+
+      expect(result.success).toBe(true);
+      expect(mockSendNewSignInMethodEmail).toHaveBeenCalledTimes(1);
+      expect(mockSendNewSignInMethodEmail.mock.calls[0]?.[3]).toEqual({
+        kind: 'sso_settled',
+        replacedMethodNames: ['GitHub', 'Google'],
+      });
+      expect(await linkNoticeKeys(existingUser.id)).toHaveLength(1);
+      const providers = await db.query.user_auth_provider.findMany({
+        where: eq(user_auth_provider.kilo_user_id, existingUser.id),
+      });
+      expect(providers.map(row => row.provider)).toEqual(['workos']);
     });
 
     it('returns deferredSignInEvent when deferSignInAnalytics is true and user is existing', async () => {
@@ -2679,20 +2877,17 @@ describe('User', () => {
         user.id,
         0
       );
-      const { encryptApiKey } = await import('@kilocode/web-shared/lib/ai-gateway/byok/encryption');
-      const { BYOK_ENCRYPTION_KEY } = await import('@kilocode/web-shared/lib/config.server');
-      const encrypted_connection = encryptApiKey('{"access_token":"token"}', BYOK_ENCRYPTION_KEY);
       await db.insert(openai_chatgpt_connections).values([
         {
           kilo_user_id: user.id,
           organization_id: null,
-          encrypted_connection,
+          ...chatGptConnectionColumns('token'),
           created_by: user.id,
         },
         {
           kilo_user_id: user.id,
           organization_id: organization.id,
-          encrypted_connection,
+          ...chatGptConnectionColumns('token'),
           created_by: user.id,
         },
       ]);
@@ -2812,13 +3007,11 @@ describe('User', () => {
         connector.id,
         0
       );
-      const { encryptApiKey } = await import('@kilocode/web-shared/lib/ai-gateway/byok/encryption');
-      const { BYOK_ENCRYPTION_KEY } = await import('@kilocode/web-shared/lib/config.server');
       await db.insert(openai_chatgpt_connections).values({
         kilo_user_id: connector.id,
         organization_id: organization.id,
         is_shared_services: true,
-        encrypted_connection: encryptApiKey('{"access_token":"token"}', BYOK_ENCRYPTION_KEY),
+        ...chatGptConnectionColumns('token'),
         created_by: connector.id,
       });
 
@@ -5402,6 +5595,9 @@ describe('User', () => {
 
     it('should anonymize organization audit logs', async () => {
       const user = await insertTestUser();
+      // A second member, so the suite can prove a row about someone else keeps
+      // that person's address when the author's account is deleted.
+      const otherUser = await insertTestUser();
       const orgId = randomUUID();
       await db.insert(organizations).values({
         id: orgId,
@@ -5417,6 +5613,56 @@ describe('User', () => {
         actor_email: user.google_user_email,
         actor_name: user.google_user_name,
         message: 'User joined org',
+        // A row whose structured detail names a member's address. The address
+        // must not survive the deletion, and the row's English message does.
+        details: { id: 'invite.accepted', email: user.google_user_email },
+      });
+
+      await db.insert(organization_audit_logs).values({
+        organization_id: orgId,
+        action: 'organization.user.send_invite',
+        actor_id: user.id,
+        actor_email: user.google_user_email,
+        actor_name: user.google_user_name,
+        message: `Invited ${otherUser.google_user_email} as member`,
+        details: { id: 'invite.sent', email: otherUser.google_user_email, role: 'member' },
+      });
+
+      // A detail whose address sits in an array rather than a scalar field: the
+      // minimum-balance alert stores its recipients as `emails`. The deleted
+      // member's entry goes; the other member's stays.
+      await db.insert(organization_audit_logs).values({
+        organization_id: orgId,
+        action: 'organization.settings.change',
+        actor_id: otherUser.id,
+        actor_email: otherUser.google_user_email,
+        actor_name: otherUser.google_user_name,
+        message: 'Minimum balance alert enabled',
+        details: {
+          id: 'setting.minimumBalanceAlert',
+          enabled: true,
+          threshold: 10,
+          emails: [user.google_user_email, otherUser.google_user_email],
+        },
+      });
+
+      // A second alert row names the deleted address alone, so scrubbing it
+      // empties the list. The key is dropped there rather than written as `[]`,
+      // because the row's sentence names the recipients and an empty list would
+      // leave it dangling.
+      await db.insert(organization_audit_logs).values({
+        organization_id: orgId,
+        action: 'organization.settings.change',
+        actor_id: otherUser.id,
+        actor_email: otherUser.google_user_email,
+        actor_name: otherUser.google_user_name,
+        message: 'Minimum balance alert enabled for one recipient',
+        details: {
+          id: 'setting.minimumBalanceAlert',
+          enabled: true,
+          threshold: 25,
+          emails: [user.google_user_email],
+        },
       });
 
       await softDeleteUser(user.id);
@@ -5424,12 +5670,45 @@ describe('User', () => {
       const logs = await db
         .select()
         .from(organization_audit_logs)
-        .where(eq(organization_audit_logs.actor_id, user.id));
-      expect(logs).toHaveLength(1);
-      expect(logs[0].actor_email).toBeNull();
-      expect(logs[0].actor_name).toBeNull();
-      expect(logs[0].actor_id).toBe(user.id); // actor_id preserved for reference
-      expect(logs[0].message).toBe('User joined org'); // message preserved
+        .where(eq(organization_audit_logs.organization_id, orgId));
+      expect(logs).toHaveLength(4);
+      for (const log of logs.filter(entry => entry.actor_id === user.id)) {
+        expect(log.actor_email).toBeNull();
+        expect(log.actor_name).toBeNull();
+        expect(log.actor_id).toBe(user.id); // actor_id preserved for reference
+      }
+      const own = logs.find(log => log.action === 'organization.user.accept_invite');
+      expect(own?.message).toBe('User joined org'); // message preserved
+      // The structured detail keeps its event, and no longer carries the address.
+      expect(own?.details).toEqual({ id: 'invite.accepted' });
+      // A row about another member keeps that member's address: redaction is by
+      // the address a detail names, not by who authored the row.
+      const [otherSubject] = logs.filter(log => log.action === 'organization.user.send_invite');
+      expect(otherSubject.details).toEqual({
+        id: 'invite.sent',
+        email: otherUser.google_user_email,
+        role: 'member',
+      });
+      // The array field is scrubbed too, and every other detail key survives.
+      // `toEqual` is exact, so the second row's missing `emails` key is what
+      // proves the emptied list was dropped rather than written as `[]`.
+      const alerts = logs.filter(log => log.action === 'organization.settings.change');
+      expect(alerts).toHaveLength(2);
+      expect(alerts.map(entry => entry.details)).toEqual(
+        expect.arrayContaining([
+          {
+            id: 'setting.minimumBalanceAlert',
+            enabled: true,
+            threshold: 10,
+            emails: [otherUser.google_user_email],
+          },
+          {
+            id: 'setting.minimumBalanceAlert',
+            enabled: true,
+            threshold: 25,
+          },
+        ])
+      );
     });
 
     it('should clear organization group attribution fields', async () => {
@@ -5804,6 +6083,125 @@ describe('User', () => {
       expect(userTargeted?.target_id).toBe('deleted-user');
       expect(userTargeted?.actor_email).toBe(adminUser.google_user_email);
       expect(orgTargeted?.target_id).toBe(targetUser.id);
+    });
+
+    it('should anonymize auth audit logs naming the user or the hash of their email', async () => {
+      const user = await insertTestUser();
+      const otherUser = await insertTestUser();
+      const userEmailHash = authAuditEmailHash(user.google_user_email);
+      const otherEmailHash = authAuditEmailHash(otherUser.google_user_email);
+
+      await db.insert(auth_audit_logs).values([
+        {
+          action: 'auth.sign_in',
+          outcome: 'success',
+          user_id: user.id,
+          method: 'google',
+          subject_email_hash: userEmailHash,
+          metadata: { marker: 'own-sign-in' },
+        },
+        {
+          action: 'auth.sign_in',
+          outcome: 'failure',
+          method: 'magic_link',
+          failure_reason: 'invalid_code',
+          subject_email_hash: userEmailHash,
+          metadata: { marker: 'unresolved-attempt' },
+        },
+        {
+          action: 'auth.sign_in',
+          outcome: 'success',
+          user_id: otherUser.id,
+          subject_email_hash: otherEmailHash,
+          metadata: { marker: 'other-user' },
+        },
+      ]);
+
+      await softDeleteUser(user.id);
+
+      // Other tests in this file write auth rows of their own (a sign-in that
+      // links a method); only the rows inserted above are under test.
+      const rows = (await db.select().from(auth_audit_logs)).filter(
+        row => row.metadata?.marker !== undefined
+      );
+      const byMarker = new Map(rows.map(row => [row.metadata?.marker, row]));
+      expect(rows).toHaveLength(3);
+      expect(byMarker.get('own-sign-in')).toMatchObject({
+        user_id: 'deleted-user',
+        subject_email_hash: null,
+      });
+      expect(byMarker.get('unresolved-attempt')).toMatchObject({
+        user_id: null,
+        subject_email_hash: null,
+      });
+      expect(byMarker.get('other-user')).toMatchObject({
+        user_id: otherUser.id,
+        subject_email_hash: otherEmailHash,
+      });
+    });
+
+    it('should clear auth audit hashes of a linked provider email that differs from the primary', async () => {
+      const user = await insertTestUser({
+        google_user_email: `primary-${crypto.randomUUID()}@example.com`,
+      });
+      const providerEmail = `provider-${crypto.randomUUID()}@example.org`;
+      await db.insert(user_auth_provider).values({
+        kilo_user_id: user.id,
+        provider: 'github',
+        provider_account_id: `github-${user.id}`,
+        email: providerEmail,
+        avatar_url: '',
+        hosted_domain: null,
+      });
+      const [inserted] = await db
+        .insert(auth_audit_logs)
+        .values({
+          action: 'auth.sign_in',
+          outcome: 'failure',
+          method: 'github',
+          failure_reason: 'account_blocked',
+          subject_email_hash: authAuditEmailHash(providerEmail),
+          metadata: { marker: 'provider-attempt' },
+        })
+        .returning({ id: auth_audit_logs.id });
+
+      await softDeleteUser(user.id);
+
+      const [row] = await db
+        .select()
+        .from(auth_audit_logs)
+        .where(eq(auth_audit_logs.id, inserted.id));
+      expect(row).toMatchObject({
+        user_id: null,
+        subject_email_hash: null,
+        metadata: { marker: 'provider-attempt' },
+      });
+    });
+
+    it('should keep the auth audit hash on a row another live account owns', async () => {
+      const user = await insertTestUser();
+      const otherUser = await insertTestUser();
+      // The other account signed in with an address the deleted user also holds,
+      // e.g. after it changed hands.
+      const sharedHash = authAuditEmailHash(user.google_user_email);
+      const [inserted] = await db
+        .insert(auth_audit_logs)
+        .values({
+          action: 'auth.sign_in',
+          outcome: 'success',
+          user_id: otherUser.id,
+          subject_email_hash: sharedHash,
+          metadata: { marker: 'other-account' },
+        })
+        .returning({ id: auth_audit_logs.id });
+
+      await softDeleteUser(user.id);
+
+      const [row] = await db
+        .select()
+        .from(auth_audit_logs)
+        .where(eq(auth_audit_logs.id, inserted.id));
+      expect(row).toMatchObject({ user_id: otherUser.id, subject_email_hash: sharedHash });
     });
 
     it('should retain kiloclaw_scheduled_action_targets after soft-delete (anonymized FK)', async () => {
@@ -6532,6 +6930,69 @@ describe('User', () => {
         .from(cloud_agent_environments)
         .where(eq(cloud_agent_environments.owned_by_user_id, user.id));
       expect(deletedUserEnvironments).toHaveLength(0);
+    });
+
+    it('deletes user-owned setup runs and clears requirements on organization runs the user created', async () => {
+      const user = await insertTestUser();
+      const otherUser = await insertTestUser();
+      const [organization] = await db
+        .insert(organizations)
+        .values({ name: `Setup runs org ${randomUUID()}` })
+        .returning({ id: organizations.id });
+
+      const runValues = {
+        data: environmentSetupRunDataSchema.parse({
+          requirements: 'Set up the local dev stack.',
+          model: 'anthropic/claude-sonnet-4',
+          launch_repo_full_name: 'acme/widgets',
+        }),
+      };
+      await db.insert(cloud_agent_environment_setup_runs).values([
+        {
+          ...runValues,
+          owned_by_user_id: user.id,
+          created_by_user_id: user.id,
+        },
+        {
+          ...runValues,
+          owned_by_organization_id: organization.id,
+          created_by_user_id: user.id,
+          data: environmentSetupRunDataSchema.parse({
+            ...runValues.data,
+            requirements: 'Organization setup requirements.',
+          }),
+        },
+        {
+          ...runValues,
+          owned_by_user_id: otherUser.id,
+          created_by_user_id: otherUser.id,
+          data: environmentSetupRunDataSchema.parse({
+            ...runValues.data,
+            requirements: 'Other user requirements.',
+          }),
+        },
+      ]);
+
+      await softDeleteUser(user.id);
+
+      const deletedUserRuns = await db
+        .select()
+        .from(cloud_agent_environment_setup_runs)
+        .where(eq(cloud_agent_environment_setup_runs.owned_by_user_id, user.id));
+      expect(deletedUserRuns).toHaveLength(0);
+
+      const [organizationRun] = await db
+        .select()
+        .from(cloud_agent_environment_setup_runs)
+        .where(eq(cloud_agent_environment_setup_runs.owned_by_organization_id, organization.id));
+      expect(organizationRun.data.requirements).toBe('');
+      expect(organizationRun.created_by_user_id).toBe(user.id);
+
+      const [otherUserRun] = await db
+        .select()
+        .from(cloud_agent_environment_setup_runs)
+        .where(eq(cloud_agent_environment_setup_runs.owned_by_user_id, otherUser.id));
+      expect(otherUserRun.data.requirements).toBe('Other user requirements.');
     });
 
     it('should nullify user_feedback FK', async () => {
@@ -7448,15 +7909,67 @@ describe('User', () => {
       const user = await insertTestUser({ google_user_email: 'magic@example.com' });
 
       const futureDate = new Date(Date.now() + 1000 * 60 * 60).toISOString();
-      await db.insert(magic_link_tokens).values({
-        token_hash: 'test-token-hash',
-        email: 'magic@example.com',
-        expires_at: futureDate,
-      });
+      await db.insert(magic_link_tokens).values([
+        {
+          token_hash: 'test-token-hash',
+          email: 'magic@example.com',
+          expires_at: futureDate,
+        },
+        {
+          token_hash: 'passkey-enrollment-token-hash',
+          email: 'magic@example.com',
+          expires_at: futureDate,
+          purpose: 'passkey_enrollment',
+          challenge_id: crypto.randomUUID(),
+        },
+      ]);
 
       await softDeleteUser(user.id);
 
       expect((await db.select({ count: count() }).from(magic_link_tokens))[0].count).toBe(0);
+    });
+
+    it('should delete magic_link_tokens stored under the normalized email', async () => {
+      const user = await insertTestUser({ google_user_email: 'Jane.Doe+work@gmail.com' });
+
+      const futureDate = new Date(Date.now() + 1000 * 60 * 60).toISOString();
+      await db.insert(magic_link_tokens).values([
+        {
+          token_hash: 'raw-email-token-hash',
+          email: 'Jane.Doe+work@gmail.com',
+          expires_at: futureDate,
+        },
+        {
+          token_hash: 'normalized-email-token-hash',
+          email: 'janedoe@gmail.com',
+          expires_at: futureDate,
+          purpose: 'sign_in_method_change',
+          challenge_id: crypto.randomUUID(),
+        },
+      ]);
+
+      await softDeleteUser(user.id);
+
+      expect((await db.select({ count: count() }).from(magic_link_tokens))[0].count).toBe(0);
+    });
+
+    it('should keep sign-in links of another address with the same normalized email', async () => {
+      const user = await insertTestUser({ google_user_email: 'Jane.Doe+work@gmail.com' });
+
+      const futureDate = new Date(Date.now() + 1000 * 60 * 60).toISOString();
+      await db.insert(magic_link_tokens).values({
+        token_hash: 'other-account-token-hash',
+        email: 'janedoe@gmail.com',
+        expires_at: futureDate,
+        purpose: 'magic_link',
+      });
+
+      await softDeleteUser(user.id);
+
+      const remaining = await db
+        .select({ token_hash: magic_link_tokens.token_hash })
+        .from(magic_link_tokens);
+      expect(remaining).toEqual([{ token_hash: 'other-account-token-hash' }]);
     });
 
     it('should retain kiloclaw_version_pins for the user', async () => {
@@ -7904,17 +8417,16 @@ describe('User', () => {
     });
 
     it('should terminate managed Coding Plan access and anonymize inventory on soft delete', async () => {
-      const { encryptApiKey } = await import('@kilocode/web-shared/lib/ai-gateway/byok/encryption');
-      const { BYOK_ENCRYPTION_KEY } = await import('@kilocode/web-shared/lib/config.server');
+      const { sealedInventoryColumns } =
+        await import('@/tests/helpers/coding-plan-inventory.helper');
       const user = await insertTestUser();
-      const encrypted = encryptApiKey('test-key-for-gdpr', BYOK_ENCRYPTION_KEY);
       const [inventoryKey] = await db
         .insert(coding_plan_key_inventory)
         .values({
           plan_id: 'minimax-token-plan-plus',
           provider_id: 'minimax',
           upstream_plan_id: 'minimax-gdpr-plan',
-          encrypted_api_key: encrypted,
+          ...sealedInventoryColumns('test-key-for-gdpr'),
           credential_fingerprint: `gdpr-${randomUUID()}`,
           status: 'assigned',
           assigned_to_user_id: user.id,
@@ -7963,7 +8475,7 @@ describe('User', () => {
         .where(eq(coding_plan_key_inventory.id, inventoryKey.id));
       expect(retainedInventory.status).toBe('revocation_pending');
       expect(retainedInventory.upstream_plan_id).toBe('minimax-gdpr-plan');
-      expect(retainedInventory.encrypted_api_key).toBeNull();
+      expect(retainedInventory.encrypted_api_key_envelope).toBeNull();
       expect(retainedInventory.assigned_to_user_id).toBeNull();
       expect(retainedInventory.revocation_requested_at).not.toBeNull();
 
@@ -8035,6 +8547,46 @@ describe('User', () => {
           .where(eq(device_refresh_tokens.device_session_id, otherSession.id))
           .then(r => r[0].count)
       ).toBe(1);
+    });
+
+    it('should delete sign-in contexts', async () => {
+      const user = await insertTestUser();
+      const otherUser = await insertTestUser();
+      for (const userId of [user.id, otherUser.id]) {
+        await recordSignInContext({
+          userId,
+          device: { kind: 'browser_cookie', secret: 'laptop' },
+          network: 'DE 203.0.0.0/16',
+        });
+      }
+
+      await softDeleteUser(user.id);
+
+      const remaining = await db
+        .selectDistinct({ userId: user_sign_in_contexts.user_id })
+        .from(user_sign_in_contexts)
+        .where(inArray(user_sign_in_contexts.user_id, [user.id, otherUser.id]));
+      expect(remaining).toEqual([{ userId: otherUser.id }]);
+    });
+
+    it('a sign-in check after soft deletion writes no sign-in contexts', async () => {
+      const user = await insertTestUser();
+
+      await softDeleteUser(user.id);
+
+      await expect(
+        recordSignInContext({
+          userId: user.id,
+          device: { kind: 'browser_cookie', secret: 'laptop' },
+          network: 'DE 203.0.0.0/16',
+        })
+      ).resolves.toEqual({ kind: 'account_inactive' });
+      expect(
+        await db
+          .select({ kind: user_sign_in_contexts.kind })
+          .from(user_sign_in_contexts)
+          .where(eq(user_sign_in_contexts.user_id, user.id))
+      ).toEqual([]);
     });
 
     it('should delete native attested keys and admission challenges', async () => {
@@ -8440,23 +8992,19 @@ describe('User', () => {
     }
 
     async function seedOpenAiConnection(userId: string) {
-      const { encryptApiKey } = await import('@kilocode/web-shared/lib/ai-gateway/byok/encryption');
-      const { BYOK_ENCRYPTION_KEY } = await import('@kilocode/web-shared/lib/config.server');
       await db.insert(openai_chatgpt_connections).values({
         kilo_user_id: userId,
         organization_id: null,
-        encrypted_connection: encryptApiKey('{"access_token":"token"}', BYOK_ENCRYPTION_KEY),
+        ...chatGptConnectionColumns('token'),
         created_by: userId,
       });
     }
 
     async function seedOpenAiOrganizationConnection(organizationId: string, createdBy: string) {
-      const { encryptApiKey } = await import('@kilocode/web-shared/lib/ai-gateway/byok/encryption');
-      const { BYOK_ENCRYPTION_KEY } = await import('@kilocode/web-shared/lib/config.server');
       await db.insert(openai_chatgpt_connections).values({
         kilo_user_id: createdBy,
         organization_id: organizationId,
-        encrypted_connection: encryptApiKey('{"access_token":"org-token"}', BYOK_ENCRYPTION_KEY),
+        ...chatGptConnectionColumns('org-token'),
         created_by: createdBy,
       });
     }

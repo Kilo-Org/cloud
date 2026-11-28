@@ -140,7 +140,8 @@ function validate(root, mobile) {
     'mobile admission must not filter paths: a required suite check must report on every PR'
   );
   assert.equal(mobile.on.pull_request?.['paths-ignore'], undefined);
-  assert.deepEqual(root.permissions, { contents: 'read', 'pull-requests': 'read' });
+  assert.deepEqual(root.permissions, { contents: 'read' });
+  assert.deepEqual(root.jobs.changes.permissions, { contents: 'read', 'pull-requests': 'read' });
   assert.deepEqual(mobile.permissions, { contents: 'read' });
   assert.ok('workflow_call' in mobile.on, 'mobile release caller must remain enabled');
   assert.equal(
@@ -486,8 +487,8 @@ test('the catalog job owns exactly the paths no mobile family selects', () => {
   const install = steps.find(step => step.name === 'Install dependencies');
   assert.equal(
     install?.run,
-    'pnpm --filter kilocode-monorepo install --frozen-lockfile --ignore-scripts',
-    'the catalog job installs only the root project the audit reads'
+    'pnpm --filter kilocode-monorepo --filter kilo-app install --frozen-lockfile --ignore-scripts',
+    'the catalog job installs the app too, because the audit reads the plural data the app bundle ships'
   );
   assert.deepEqual(
     steps.map(step => step.name).filter(Boolean),

@@ -3,6 +3,7 @@ import { ReasoningEffortSchema, type ReasoningEffort } from '@kilocode/db/schema
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { claimReportWindow } from '@kilocode/web-shared/lib/ai-gateway/report-window';
 import { markByokAvailable } from '@kilocode/web-shared/lib/ai-gateway/byok/available-model';
+import { CredentialKmsError } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-credential';
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import { isGptOssModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openai';
 import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
@@ -15,6 +16,7 @@ import { OPENAI_CHATGPT_RECONNECT_MESSAGE, resolveOpenAiChatGptAccessToken } fro
 import { openAiChatGptConnectorGone } from './connector';
 import {
   getOpenAiChatGptStoredConnection,
+  openAiChatGptOwnerKey,
   openAiChatGptSharedServicesOwner,
   type OpenAiChatGptOwner,
   type OpenAiChatGptStoredConnection,
@@ -239,7 +241,21 @@ async function readServableStoredConnection(
   owner: OpenAiChatGptOwner,
   onSharedConnectorGone?: (organizationId: string, connectorId: string) => void
 ): Promise<OpenAiChatGptStoredConnection | null> {
-  const stored = await getOpenAiChatGptStoredConnection(owner);
+  let stored: OpenAiChatGptStoredConnection | null;
+  try {
+    stored = await getOpenAiChatGptStoredConnection(owner);
+  } catch (error) {
+    // Only a payload the KMS service could not open keeps the existing route, like a
+    // transient refresh failure. A database failure still fails the request, as it did
+    // before envelopes existed, rather than quietly changing who pays.
+    if (!(error instanceof CredentialKmsError)) throw error;
+    console.error(
+      '[openai-chatgpt] stored connection unreadable: %s (%s)',
+      error.causeName,
+      openAiChatGptOwnerKey(owner)
+    );
+    return null;
+  }
   if (!isUsableStoredConnection(stored)) return null;
 
   if (owner.scope === 'shared_services' && (await openAiChatGptConnectorGone(stored))) {
@@ -341,6 +357,48 @@ function normalizeReasoningEffort(
   return undefined;
 }
 
+type ToolNamespaceLookup = {
+  topLevelNames: Set<string>;
+  namespaceByCallType: Record<'function' | 'custom', Map<string, string | null>>;
+};
+
+function indexToolNamespaces(tools: unknown[]): ToolNamespaceLookup {
+  const topLevelNames = new Set<string>();
+  const namespaceByCallType: ToolNamespaceLookup['namespaceByCallType'] = {
+    function: new Map(),
+    custom: new Map(),
+  };
+
+  for (const tool of tools) {
+    if (!isRecord(tool)) continue;
+    if (tool.type !== 'namespace') {
+      if (typeof tool.name === 'string') topLevelNames.add(tool.name);
+      continue;
+    }
+    if (typeof tool.name !== 'string' || !Array.isArray(tool.tools)) continue;
+
+    const functionNames = new Set<string>();
+    const customNames = new Set<string>();
+    for (const nestedTool of tool.tools) {
+      if (!isRecord(nestedTool) || typeof nestedTool.name !== 'string') continue;
+      if (nestedTool.type === 'function') functionNames.add(nestedTool.name);
+      else if (nestedTool.type === 'custom') customNames.add(nestedTool.name);
+    }
+
+    for (const [callType, names] of [
+      ['function', functionNames],
+      ['custom', customNames],
+    ] as const) {
+      const lookup = namespaceByCallType[callType];
+      for (const name of names) {
+        lookup.set(name, lookup.has(name) ? null : tool.name);
+      }
+    }
+  }
+
+  return { topLevelNames, namespaceByCallType };
+}
+
 function normalizeInputItems(
   body: GatewayResponsesRequest,
   upstreamModel: string,
@@ -362,6 +420,8 @@ function normalizeInputItems(
   });
   body.input = normalizedInput;
 
+  let toolNamespaces: ToolNamespaceLookup | undefined;
+
   for (const item of normalizedInput) {
     if (!isRecord(item)) continue;
 
@@ -376,28 +436,12 @@ function normalizeInputItems(
       typeof item.name === 'string' &&
       Array.isArray(body.tools)
     ) {
+      toolNamespaces ??= indexToolNamespaces(body.tools);
       const toolType = item.type === 'function_call' ? 'function' : 'custom';
-      if (
-        body.tools.some(
-          tool => isRecord(tool) && tool.type !== 'namespace' && tool.name === item.name
-        )
-      ) {
-        continue;
-      }
-      const namespaces = body.tools.flatMap(tool =>
-        isRecord(tool) &&
-        tool.type === 'namespace' &&
-        typeof tool.name === 'string' &&
-        Array.isArray(tool.tools) &&
-        tool.tools.some(
-          nestedTool =>
-            isRecord(nestedTool) && nestedTool.type === toolType && nestedTool.name === item.name
-        )
-          ? [tool.name]
-          : []
-      );
-      if (namespaces.length === 1) {
-        item.namespace = namespaces[0];
+      if (toolNamespaces.topLevelNames.has(item.name)) continue;
+      const namespace = toolNamespaces.namespaceByCallType[toolType].get(item.name);
+      if (namespace !== undefined && namespace !== null) {
+        item.namespace = namespace;
         normalizations.add('tool_namespace_added');
       }
     }
@@ -431,7 +475,8 @@ export function buildOpenAiChatGptProvider(
   apiKey: string,
   accessToken: string,
   upstreamModel: string,
-  owner?: OpenAiChatGptOwner
+  owner?: OpenAiChatGptOwner,
+  credentialKeyId?: string
 ): Provider | null {
   if (apiKey.trim().length === 0) return null;
 
@@ -439,6 +484,7 @@ export function buildOpenAiChatGptProvider(
     type: OPENAI_CHATGPT_PROVIDER_ID,
     inferenceProviderId: OPENAI_CHATGPT_PROVIDER_ID,
     ...(owner ? { chatGptOwner: owner } : {}),
+    ...(credentialKeyId ? { chatGptCredentialKeyId: credentialKeyId } : {}),
     apiUrl: OPENAI_CHATGPT_API_URL,
     apiUrlOverrides: {},
     disableUrlSuffix: false,
@@ -563,8 +609,6 @@ export async function checkOpenAiChatGptByok(
 
     const outcome = await resolveOpenAiChatGptAccessToken(owner);
 
-    // A terminally dead credential must fail readably instead of falling back
-    // to the next connection or another billing path.
     if (outcome.kind === 'terminal') {
       return { kind: 'reconnect', message: OPENAI_CHATGPT_RECONNECT_MESSAGE };
     }
@@ -574,7 +618,13 @@ export async function checkOpenAiChatGptByok(
 
     // The key is present, so this never returns null; the guard stays because the
     // builder's type admits it, and it keeps the ordinary route if that changes.
-    const provider = buildOpenAiChatGptProvider(apiKey, outcome.accessToken, upstreamModel, owner);
+    const provider = buildOpenAiChatGptProvider(
+      apiKey,
+      outcome.accessToken,
+      upstreamModel,
+      owner,
+      outcome.credentialKeyId
+    );
     if (!provider) return null;
 
     return {

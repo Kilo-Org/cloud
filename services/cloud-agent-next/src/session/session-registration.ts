@@ -20,6 +20,9 @@ import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import type { WorkerDb } from '@kilocode/db/client';
 import { cli_sessions_v2, kilocode_users, operation_ledgers } from '@kilocode/db/schema';
+import { ByocAwsProviderError, fetchAwsByocConnection } from '../byoc/aws-credential-resolver.js';
+import { readCloudAgentNextSecret } from '../secrets.js';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import {
   isSelectableSandboxAllocation,
   sandboxAllocationSchema,
@@ -56,7 +59,10 @@ import {
 } from '@kilocode/session-ingest-contracts';
 import { normalizeGitUrl } from '@kilocode/worker-utils';
 import { generateBranchSlugFromSeed } from '@kilocode/worker-utils/deployment-slug';
-import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-authority';
+import {
+  CLOUD_AGENT_STACK_TARGET_DENIED,
+  type CloudAgentAuthority,
+} from '@kilocode/worker-utils/cloud-agent-authority';
 import {
   createRuntimeAuthorization,
   RuntimeAuthorizationRevokedError,
@@ -113,9 +119,17 @@ import {
 import { generateKiloSessionId } from '../utils/kilo-session-id.js';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import { assertKiloModelAvailable } from '../model-validation.js';
+import { modelValidationAudience } from '../model-validation-audience.js';
 import { initialAdmissionFailure } from './admission-failure.js';
 import { logRuntimeAuthorizationDiagnostic } from './runtime-authorization-diagnostics.js';
 import { runtimeAuthorizationLifetime } from './runtime-authorization-lifetime.js';
+import {
+  issuedRuntimeToken,
+  issuedRuntimeTokenAuth,
+  issuedRuntimeTokens,
+  runtimeTokenAudienceMode,
+  type DelegatedRuntimeTokens,
+} from './runtime-authorization-persistence.js';
 import { getWorkspaceStub } from '../control-plane/workspace/workspace-stub.js';
 import {
   createCloudAgentSessionReport,
@@ -141,7 +155,6 @@ import {
   withSavedSandboxAllocation,
 } from './sandbox-allocation-resolution.js';
 import type { SessionCreateRequest, SessionRepositoryRequest } from './session-requests.js';
-import { isInteractiveSessionOrigin } from '../shared/control-plane-permission.js';
 import { egressAllowlistSchema, egressPolicySchema } from '@kilocode/worker-utils/egress-allowlist';
 import {
   egressRequestSupported,
@@ -155,24 +168,6 @@ import {
 } from '../shared/runtime-profile.js';
 
 export type SessionRegistrationInput = SessionCreateRequest;
-
-/**
- * Whether a create may launch child Cloud Agent sessions. The capability is not
- * caller-controlled: a session gets it when a person created it through an
- * interactive client and it is not itself a spawned child. Every sandbox serves
- * one workspace, so the sandbox never removes the capability.
- */
-export function allowsSubagentSessions(
-  input: Pick<
-    SessionRegistrationInput,
-    'options' | 'parentCloudAgentSessionId' | 'runtime' | 'savedSandboxAllocation'
-  >
-): boolean {
-  return (
-    input.parentCloudAgentSessionId === undefined &&
-    isInteractiveSessionOrigin(input.options?.createdOnPlatform)
-  );
-}
 
 function assertSupportedSandboxAllocation(
   input: SessionRegistrationInput,
@@ -245,6 +240,8 @@ function unsupportedEgressMessage(
 export type SessionRegistrationContext = {
   cloudAgentAuthority?: CloudAgentAuthority;
   env: Env;
+  /** The invocation's context, for a secret read's bundle revalidation. */
+  executionCtx?: SecretsExecutionContext;
   userId: string;
   authToken: string;
   botId?: string;
@@ -309,7 +306,7 @@ type NewSessionAllocation = SessionRegistrationResult & {
   generatedBranch: string;
   credentialContainment: CredentialContainment;
   rollbackCliSession: () => Promise<void>;
-  runtimeAuthorization?: { token: string; seal: string };
+  runtimeAuthorization?: DelegatedRuntimeTokens & { seal: string };
   builtinAgents?: RuntimeBuiltinAgents;
 };
 
@@ -940,18 +937,30 @@ async function issueSessionRuntimeAuthorization(
     const authority = ctx.cloudAgentAuthority;
     const runtimeAuthorization = await withDORetry(
       () => getWorkspaceStub(ctx.env, ctx.userId, authority.parentSessionId),
-      stub => stub.authorizeChild({ authority, childSessionId: cloudAgentSessionId }),
+      stub =>
+        stub.authorizeChild({
+          authority,
+          childSessionId: cloudAgentSessionId,
+          stackOnWorktreeId: input.parentWorktreeId,
+        }),
       'authorizeChild'
-    ).catch(() => {
+    ).catch((error: unknown) => {
       throw new TRPCError({
         code: 'FORBIDDEN',
-        message: 'Cloud Agent parent authorization unavailable',
+        message:
+          error instanceof Error && error.message === CLOUD_AGENT_STACK_TARGET_DENIED
+            ? CLOUD_AGENT_STACK_TARGET_DENIED
+            : 'Cloud Agent parent authorization unavailable',
       });
     });
     await assertKiloModelAvailable({
       env: ctx.env,
+      ctx: ctx.executionCtx,
       submittedModel: input.agent.model,
-      originalToken: runtimeAuthorization.token,
+      originalToken: issuedRuntimeToken(
+        runtimeAuthorization,
+        modelValidationAudience(ctx.env, orgId)
+      ),
       originalOrganizationId: orgId,
       createdOnPlatform: input.options?.createdOnPlatform,
       procedure: 'scoped_child_session_create',
@@ -960,8 +969,11 @@ async function issueSessionRuntimeAuthorization(
   }
   let runtimeAuthorization: NewSessionAllocation['runtimeAuthorization'];
   if (isPolicyBearingAuthToken(ctx.authToken)) {
-    const secret = ctx.env.NEXTAUTH_SECRET;
-    const nextAuthSecret = typeof secret === 'string' ? secret : await secret.get();
+    const nextAuthSecret = await readCloudAgentNextSecret(
+      ctx.env,
+      'NEXTAUTH_SECRET',
+      ctx.executionCtx
+    ).catch(() => null);
     if (!nextAuthSecret)
       throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Authentication unavailable' });
     const created = await createRuntimeAuthorization({
@@ -972,6 +984,7 @@ async function issueSessionRuntimeAuthorization(
       resourceId: cloudAgentSessionId,
       environment: resolveRuntimeEnvironment(ctx.env.ENVIRONMENT),
       ...runtimeAuthorizationLifetime(ctx.env),
+      audienceMode: runtimeTokenAudienceMode(ctx.env),
       onAdmissionRejected: reason =>
         logRuntimeAuthorizationDiagnostic(cloudAgentSessionId, 'admission', reason),
       ...(orgId ? { organizationId: orgId } : {}),
@@ -984,7 +997,7 @@ async function issueSessionRuntimeAuthorization(
       throw error;
     });
     runtimeAuthorization = {
-      token: created.token,
+      ...issuedRuntimeTokens(created.tokens),
       seal: await sealRuntimeAuthorization(created.authorization, nextAuthSecret),
     };
     // Only a model the caller's organization catalogue makes available may serve a
@@ -995,8 +1008,12 @@ async function issueSessionRuntimeAuthorization(
     if (initialTurn?.type === 'prompt') {
       await assertKiloModelAvailable({
         env: ctx.env,
+        ctx: ctx.executionCtx,
         submittedModel: input.agent.model,
-        originalToken: runtimeAuthorization.token,
+        originalToken: issuedRuntimeToken(
+          runtimeAuthorization,
+          modelValidationAudience(ctx.env, orgId)
+        ),
         originalOrganizationId: orgId,
         createdOnPlatform: input.options?.createdOnPlatform,
         procedure: 'runtime_authorized_session_create',
@@ -1030,8 +1047,14 @@ async function filterUnavailableBuiltinAgentModels(
       if (!validation) {
         validation = assertKiloModelAvailable({
           env: ctx.env,
+          ctx: ctx.executionCtx,
           submittedModel: model,
-          originalToken: runtimeAuthorization?.token ?? ctx.authToken,
+          originalToken: runtimeAuthorization
+            ? issuedRuntimeToken(
+                runtimeAuthorization,
+                modelValidationAudience(ctx.env, organizationId)
+              )
+            : ctx.authToken,
           originalOrganizationId: organizationId,
           createdOnPlatform: input.options?.createdOnPlatform,
           procedure: 'builtin_agent_model_validation',
@@ -1109,7 +1132,8 @@ async function allocateNewSession(
       { userId: ctx.userId, orgId },
       requestedAllocation,
       input.repository.type,
-      capability
+      capability,
+      ctx.executionCtx
     );
   }
   const initialTurn = input.initialTurn ? acceptInitialTurn(input.initialTurn) : undefined;
@@ -1212,8 +1236,8 @@ async function allocateNewSession(
       try {
         enrollment =
           orgId !== undefined
-            ? await fetchByocVercelEnrollment(ctx.env, orgId)
-            : await fetchByocVercelEnrollmentForUser(ctx.env, ctx.userId);
+            ? await fetchByocVercelEnrollment(ctx.env, orgId, ctx.executionCtx)
+            : await fetchByocVercelEnrollmentForUser(ctx.env, ctx.userId, ctx.executionCtx);
       } catch (error) {
         if (error instanceof ByocCredentialMissingError) {
           throw new TRPCError({ code: 'BAD_REQUEST', message: 'byoc_vercel_not_ready' });
@@ -1230,6 +1254,31 @@ async function allocateNewSession(
           kind: 'byoc',
           ...byocVercelOwnerFields(enrollment),
           credentialId: enrollment.credentialId,
+        },
+      };
+    } else if (sandboxProvider === 'aws') {
+      let connection: Awaited<ReturnType<typeof fetchAwsByocConnection>>;
+      try {
+        connection = await fetchAwsByocConnection(
+          ctx.env,
+          orgId !== undefined ? { organizationId: orgId } : { userId: ctx.userId },
+          undefined,
+          ctx.executionCtx
+        );
+      } catch (error) {
+        if (error instanceof ByocAwsProviderError && error.reason === 'byoc_credential_missing') {
+          throw new TRPCError({ code: 'BAD_REQUEST', message: 'byoc_aws_not_ready' });
+        }
+        throw error;
+      }
+      if (connection.setupStatus !== 'ready')
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'byoc_aws_not_ready' });
+      sandboxProviderBinding = {
+        kind: 'aws',
+        source: {
+          kind: 'byoc',
+          ...byocVercelOwnerFields(connection),
+          credentialId: connection.credentialId,
         },
       };
     } else {
@@ -1569,10 +1618,7 @@ function buildSessionRegistrationCommand(
 ) {
   return {
     generatedBranch: allocation.generatedBranch,
-    allowSubagentSessions:
-      allowsSubagentSessions(input) &&
-      isPolicyBearingAuthToken(ctx.authToken) &&
-      ctx.botId === undefined,
+    allowSubagentSessions: ctx.botId === undefined && isPolicyBearingAuthToken(ctx.authToken),
     parentCloudAgentSessionId: input.parentCloudAgentSessionId,
     ...(input.parentWorktreeId === undefined ? {} : { parentWorktreeId: input.parentWorktreeId }),
     identity: {
@@ -1585,7 +1631,9 @@ function buildSessionRegistrationCommand(
     },
     auth: {
       kiloSessionId: allocation.kiloSessionId,
-      kilocodeToken: allocation.runtimeAuthorization?.token ?? ctx.authToken,
+      ...(allocation.runtimeAuthorization
+        ? issuedRuntimeTokenAuth(allocation.runtimeAuthorization)
+        : { kilocodeToken: ctx.authToken }),
     },
     ...(allocation.runtimeAuthorization
       ? { runtimeAuthorizationSeal: allocation.runtimeAuthorization.seal }
@@ -1625,6 +1673,7 @@ function buildSessionRegistrationCommand(
           requestedEnvironmentRepositories: input.requestedEnvironment?.repositories ?? [],
         }
       : {}),
+    environmentSetup: input.environmentSetup,
     hostedGitHubRepositories: input.hostedGitHubRepositories,
     finalization: input.finalization,
     callback: input.options?.callbackTarget ? { target: input.options.callbackTarget } : undefined,
@@ -1770,6 +1819,7 @@ async function admitInitialTurn(
       initialTurn.type === 'prompt'
         ? await buildSignedPromptAttachments({
             env: ctx.env,
+            ctx: ctx.executionCtx,
             userId: command.identity.userId,
             sessionId: allocation.cloudAgentSessionId,
             attachments: initialTurn.attachments,
@@ -2035,6 +2085,7 @@ function savedAllocationArgs(
   return {
     db: getPgDb(ctx.env),
     env: ctx.env,
+    ctx: ctx.executionCtx,
     userId: ctx.userId,
     ...(options?.billingOrigin ? { billingOrigin: options.billingOrigin } : {}),
   };
@@ -2373,6 +2424,7 @@ export async function createSessionWithLedger(
       await getSandboxSelectionCapabilities(ctx.env, owner, {
         repositoryType: input.repository.type,
         ...(capability ? { capability } : {}),
+        ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
       }),
       allocation
     );
@@ -2394,7 +2446,8 @@ export async function createSessionWithLedger(
           owner,
           allocation,
           input.repository.type,
-          capability
+          capability,
+          ctx.executionCtx
         );
       } else {
         assertSessionOperationIdentity(existing, {

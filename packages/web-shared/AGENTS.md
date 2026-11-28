@@ -36,6 +36,11 @@ work, work after the upstream request starts, and exceptional paths may use it.
   acceptable for auth. Shared helpers keep their `fromDb = db` default for the
   web app; gateway callers must pass `readDb`, since omitting it selects the
   primary.
+- The gateway authenticates by bearer token only. Its `next.config.mjs` inlines
+  `KILO_BROWSER_SESSIONS=disabled` at build time, so `lib/user/server` never
+  reads the NextAuth session cookie there; a request without a bearer is
+  anonymous. Only `apps/web` resolves browser sessions, and with them the
+  primary `web_session_pepper` read (`readWebSessionPepper`).
 - `lib/model-stats/model-stats-cache` keeps one snapshot per read client, so the
   gateway's replica load and the web app's primary load never answer for each
   other; `invalidateModelStatsCache` expires both. The gateway callers that load
@@ -63,11 +68,16 @@ work, work after the upstream request starts, and exceptional paths may use it.
 - Unselected accounting from Frankfurt is written locally. Direct accounting
   also remains for deployments matching neither label branch (staging or
   production).
-- Selected queue usage falls back to a direct write only in the two
-  pre-publication cases where nothing was sent: missing or unparseable publisher
-  configuration and failed lifetime registration. It does not fall back after
-  any publication attempt, including a timeout or an ambiguous failure, because
-  the event may already be queued.
+- Selected queue usage falls back to a direct write only in the pre-publication
+  cases where nothing was sent: missing or unparseable publisher configuration
+  (including an invalid `USAGE_PUBLISHER_AUTH` or STS destination), failed
+  lifetime registration, and, under `USAGE_PUBLISHER_AUTH=sts`, `not_sent` (STS
+  denied the token or gave none in time: within 1 second for a single attempt or
+  2 seconds with retries, always leaving the first request at least 1 second,
+  before any request). It does not fall back after any publication attempt,
+  including a timeout or an ambiguous failure, because the event may already be
+  queued. In STS mode the publisher never sends `USAGE_INGEST_PUBLISH_SECRET`
+  and never falls back to it; see `USAGE_PUBLISHER_AUTH` in `ENVIRONMENT.md`.
 - For other writes, defer with `after()` or forward them to `fra1` like
   `recordUsageInPrimaryRegion` does.
 - Redis (`lib/redis`) has its primary in `fra1` and a read replica in `sfo1`:
@@ -98,7 +108,7 @@ truth for which function regions actually run those deployments.
 `disable_openrouter` and `data_region` (`providers/organization-gateway-settings.ts`)
 apply only to enterprise organizations in the `gateway_settings` feature, and only to
 Kilo-paid routes. A region pins Kilo's Vercel route, refuses other routes, and implies
-OpenRouter off. BYOK, ChatGPT and Claude billing routes, FIM and edit are exempt.
+OpenRouter off. BYOK, ChatGPT and Claude billing routes and FIM are exempt.
 OpenRouter off also lifts the Vercel opt-out list.
 
 Deliberate limitations until users ask:
@@ -110,8 +120,8 @@ Deliberate limitations until users ask:
 
 ## Autocomplete routes
 
-The edit and FIM (autocomplete) handlers intentionally skip the account rate
-limit and Enkrypt guardrails: their small models are not attack targets in
+The FIM (autocomplete) handler intentionally skips the account rate
+limit and Enkrypt guardrails: its small models are not attack targets in
 practice, and the added latency makes no sense for autocomplete.
 
 ## Data collection versus ZDR

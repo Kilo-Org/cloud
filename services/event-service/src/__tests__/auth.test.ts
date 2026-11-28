@@ -1,11 +1,20 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { BundleBinding } from '@kilocode/secrets-client';
 import {
   clearSecretCacheForTest,
   EVENT_SERVICE_AUDIENCE,
   signKiloToken,
 } from '@kilocode/worker-utils';
 import { type KiloUserPepperResult } from '@kilocode/worker-utils/kilo-token-auth';
-import { type AuthEnv, authenticateToken } from '../auth';
+import { createUtsUserGate } from '@kilocode/worker-uts-auth';
+import {
+  FIXTURE_CLIENT,
+  FIXTURE_REVOKED_SUBJECT,
+  createUtsFixture,
+  fixtureScopeRegistry,
+} from '@kilocode/worker-uts-auth/testing';
+import { type AuthEnv, authenticateBearer, authenticateToken } from '../auth';
+import { SECRET_UNAVAILABLE_EVENT } from '../secrets';
 
 const TEST_JWT_SECRET = 'test-secret-that-is-long-enough-for-hs256';
 const currentPepperByUserId = new Map<string, KiloUserPepperResult>();
@@ -219,13 +228,11 @@ describe('authenticateToken', () => {
     expect(lookup).toHaveBeenCalledWith('postgres://test', 'user-xyz-789');
   });
 
-  it('allows absent peppers but rejects explicit null peppers for a user with a current pepper', async () => {
+  it('rejects absent and explicit null peppers for a user with a current pepper', async () => {
     const absentPepper = await signEventServiceToken({ env: 'production' });
     const nullPepper = await signEventServiceToken({ pepper: null, env: 'production' });
 
-    await expect(authenticateTestToken(absentPepper.token)).resolves.toEqual({
-      userId: 'user-xyz-789',
-    });
+    await expect(authenticateTestToken(absentPepper.token)).resolves.toBeNull();
     await expect(authenticateTestToken(nullPepper.token)).resolves.toBeNull();
   });
 
@@ -248,5 +255,207 @@ describe('authenticateToken', () => {
         getUserPepper: async () => Promise.reject(new Error('lookup unavailable')),
       })
     ).rejects.toThrow('lookup unavailable');
+  });
+});
+
+describe('authenticateBearer', () => {
+  const SUBSCRIBE = 'event-service:events.subscribe';
+  const gate = createUtsUserGate({
+    audience: EVENT_SERVICE_AUDIENCE,
+    resourceOriginOf: () => 'https://events.kiloapps.io',
+    routes: { connectTicket: { scope: SUBSCRIBE, requiresSession: true, org: 'forbidden' } },
+    scopeRegistry: fixtureScopeRegistry({ [SUBSCRIBE]: { allowedClients: [FIXTURE_CLIENT] } }),
+  });
+  // The generated Env types WORKER_ENV as "production", so this suite verifies production tokens.
+  const fixture = createUtsFixture('production');
+
+  beforeEach(() => {
+    clearSecretCacheForTest();
+    currentPepperByUserId.clear();
+    currentPepperByUserId.set('user-uts-1', { pepper: null, blocked: false });
+    currentPepperByUserId.set('user-xyz-789', { pepper: 'pepper-current', blocked: false });
+  });
+
+  async function authenticate(
+    token: string | null,
+    mode = 'legacy-and-uts',
+    lookup: typeof getUserPepper = getUserPepper
+  ) {
+    const { feed } = await fixture;
+    const pending: Promise<unknown>[] = [];
+    const result = await authenticateBearer(
+      token,
+      { ...makeEnv(), USER_BEARER_ACCEPT: mode, UTS_FEED: feed },
+      { getUserPepper: lookup, gate, ctx: { waitUntil: promise => void pending.push(promise) } }
+    );
+    await Promise.allSettled(pending);
+    return result;
+  }
+
+  const mint = async (claims: { aud?: string; scope?: string; sub?: string; org?: string } = {}) =>
+    (await fixture).mint({
+      aud: EVENT_SERVICE_AUDIENCE,
+      scope: SUBSCRIBE,
+      sub: 'user-uts-1',
+      ...claims,
+    });
+
+  it('admits a UTS token for the subscribe scope', async () => {
+    await expect(authenticate(await mint())).resolves.toEqual({
+      outcome: 'user',
+      userId: 'user-uts-1',
+    });
+  });
+
+  it('keeps the legacy token on the legacy path in every mode that accepts legacy', async () => {
+    const { token } = await signEventServiceToken({ pepper: 'pepper-current', env: 'production' });
+    for (const mode of ['legacy-only', 'legacy-and-uts']) {
+      await expect(authenticate(token, mode)).resolves.toEqual({
+        outcome: 'user',
+        userId: 'user-xyz-789',
+      });
+    }
+  });
+
+  it('sends a UTS token in legacy-only mode to the legacy verifier, which refuses it', async () => {
+    await expect(authenticate(await mint(), 'legacy-only')).resolves.toEqual({
+      outcome: 'unauthorized',
+    });
+  });
+
+  it('refuses a token for another audience with 403 insufficient_scope and reads no account', async () => {
+    const lookup = vi.fn(getUserPepper);
+    const result = await authenticate(await mint({ aud: 'kilo-chat' }), 'legacy-and-uts', lookup);
+    expect(result.outcome === 'refused' && result.response.status).toBe(403);
+    expect(
+      result.outcome === 'refused' && result.response.headers.get('www-authenticate')
+    ).toContain(`error="insufficient_scope", scope="${SUBSCRIBE}"`);
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['an organization-bound token', { org: 'org-1' }, 403],
+    ['another scope', { scope: 'event-service:events.publish' }, 403],
+    ['a revoked subject', { sub: FIXTURE_REVOKED_SUBJECT }, 401],
+  ])('refuses %s with the verifier response', async (_name, claims, status) => {
+    const result = await authenticate(await mint(claims));
+    expect(result.outcome === 'refused' && result.response.status).toBe(status);
+  });
+
+  it('refuses an account the database no longer has or marks blocked', async () => {
+    currentPepperByUserId.delete('user-uts-1');
+    await expect(authenticate(await mint())).resolves.toEqual({ outcome: 'unauthorized' });
+    currentPepperByUserId.set('user-uts-1', { pepper: null, blocked: true });
+    await expect(authenticate(await mint())).resolves.toEqual({ outcome: 'unauthorized' });
+  });
+
+  it('answers 503 with Retry-After when the account check fails', async () => {
+    const result = await authenticate(await mint(), 'legacy-and-uts', async () =>
+      Promise.reject(new Error('lookup unavailable'))
+    );
+    expect(result.outcome === 'refused' && result.response.status).toBe(503);
+    expect(result.outcome === 'refused' && result.response.headers.get('retry-after')).toBe('5');
+  });
+});
+
+describe('authenticateToken signer-read labels', () => {
+  const labels = {
+    route: 'connect_ticket',
+    secret: 'NEXTAUTH_SECRET',
+    source: 'secrets-store',
+  } as const;
+
+  function captureLabels() {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    return {
+      unavailable: () =>
+        error.mock.calls.filter(call => call[0] === SECRET_UNAVAILABLE_EVENT).map(call => call[1]),
+      count: () => log.mock.calls.length + warn.mock.calls.length + error.mock.calls.length,
+      text: () => JSON.stringify([log.mock.calls, warn.mock.calls, error.mock.calls]),
+    };
+  }
+
+  beforeEach(() => {
+    clearSecretCacheForTest();
+    currentPepperByUserId.clear();
+    currentPepperByUserId.set('user-xyz-789', { pepper: 'pepper-current', blocked: false });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('logs nothing for a missing, refused or accepted bearer', async () => {
+    const logs = captureLabels();
+    const [stale, current] = await Promise.all([
+      signEventServiceToken({ pepper: 'pepper-stale', env: 'production' }),
+      signEventServiceToken({ pepper: 'pepper-current', env: 'production' }),
+    ]);
+
+    await expect(authenticateTestToken(null)).resolves.toBeNull();
+    await expect(authenticateTestToken(stale.token)).resolves.toBeNull();
+    await expect(authenticateTestToken(current.token)).resolves.toEqual({
+      userId: 'user-xyz-789',
+    });
+
+    expect(logs.count()).toBe(0);
+  });
+
+  it.each<[string, Partial<AuthEnv>, string | RegExp]>([
+    [
+      'read_failed',
+      { NEXTAUTH_SECRET: { get: async () => Promise.reject(new Error('store down')) } },
+      'store down',
+    ],
+    ['binding_missing', { NEXTAUTH_SECRET: undefined }, /NEXTAUTH_SECRET is not configured/],
+    ['empty', { NEXTAUTH_SECRET: { get: async () => '' } }, /not configured/],
+  ])('labels a %s signer read and keeps its error', async (reason, override, error) => {
+    const logs = captureLabels();
+    const { token } = await signEventServiceToken({ pepper: 'pepper-current', env: 'production' });
+
+    await expect(
+      authenticateToken(token, { ...makeEnv(), ...override }, { getUserPepper })
+    ).rejects.toThrow(error);
+
+    expect(logs.unavailable()).toEqual([{ ...labels, reason }]);
+    expect(logs.count()).toBe(1);
+    expect(logs.text()).not.toContain(TEST_JWT_SECRET);
+    expect(logs.text()).not.toContain(token);
+  });
+
+  it('labels an unknown source as invalid without echoing its value', async () => {
+    const logs = captureLabels();
+    const { token } = await signEventServiceToken({ pepper: 'pepper-current', env: 'production' });
+
+    await expect(
+      authenticateToken(token, { ...makeEnv(), SECRETS_SOURCE: 'infisical' }, { getUserPepper })
+    ).rejects.toThrow(/SECRETS_SOURCE/);
+
+    expect(logs.unavailable()).toEqual([
+      { ...labels, source: 'invalid', reason: 'invalid_source' },
+    ]);
+    expect(logs.text()).not.toContain('infisical');
+  });
+
+  it('labels an STS denial with the client reason and never reads the legacy binding', async () => {
+    const logs = captureLabels();
+    const get = vi.fn(async () => TEST_JWT_SECRET);
+    const sts = {
+      getBundle: async () => ({ status: 'denied', reason: 'unknown_workload' }) as const,
+    } satisfies BundleBinding;
+    const { token } = await signEventServiceToken({ pepper: 'pepper-current', env: 'production' });
+
+    await expect(
+      authenticateToken(
+        token,
+        { ...makeEnv(), SECRETS_SOURCE: 'sts', STS: sts, NEXTAUTH_SECRET: { get } },
+        { getUserPepper }
+      )
+    ).rejects.toThrow();
+
+    expect(get).not.toHaveBeenCalled();
+    expect(logs.unavailable()).toEqual([{ ...labels, source: 'sts', reason: 'denied' }]);
   });
 });

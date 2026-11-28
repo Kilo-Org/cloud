@@ -21,9 +21,14 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import { auto_model, microdollar_usage, microdollar_usage_metadata } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { INTERNAL_API_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import { timingSafeEqual } from '@kilocode/encryption';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
+import {
+  INTERNAL_CALLER_HEADER,
+  callerLabel,
+  observeInternalAuth,
+} from '@kilocode/worker-utils/internal-auth-observation';
 import { eq, sql, and } from 'drizzle-orm';
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
@@ -35,9 +40,16 @@ const WINDOW_HOURS = 6;
 
 export async function GET(req: NextRequest) {
   const token = extractBearerToken(req.headers.get('authorization'));
-  if (!INTERNAL_API_SECRET || !token || !timingSafeEqual(token, INTERNAL_API_SECRET)) {
+  const expected = token ? await readInternalApiSecret() : '';
+  if (!expected || !token || !timingSafeEqual(token, expected)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
+  observeInternalAuth(
+    'web',
+    'auto_routing_benchmark_production_profile',
+    'legacy_shared_secret',
+    callerLabel(req.headers.get(INTERNAL_CALLER_HEADER))
+  );
 
   const windowStart = sql`NOW() - make_interval(hours => ${WINDOW_HOURS}::int)`;
   const perSession = db

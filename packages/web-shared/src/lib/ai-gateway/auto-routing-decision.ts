@@ -8,14 +8,13 @@ import {
   type AutoRouter,
   type CustomRouterErrorCode,
   type CustomRouterErrorResponse,
+  type CustomRouterDefinition,
   type CustomRouterReference,
   normalizeClassifierInput,
 } from '@kilocode/auto-routing-contracts';
 import type { ClassifierApiKind, MirrorPayload } from '@kilocode/auto-routing-contracts';
-import {
-  AUTO_ROUTING_WORKER_URL,
-  INTERNAL_API_SECRET,
-} from '@kilocode/web-shared/lib/config.server';
+import { AUTO_ROUTING_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
+import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import { parseInternalServiceUrl } from '@kilocode/web-shared/lib/internal-service-url';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
@@ -24,6 +23,17 @@ export const EFFICIENT_DECISION_TIMEOUT_MS = 5_000;
 export type EfficientDecisionParams = {
   router?: AutoRouter;
   customRouter?: CustomRouterReference;
+  /**
+   * The pool definition the gateway already read for its own deny policy. Only the private
+   * authenticated custom-router path sets it, so the worker decides against the same pins the
+   * gateway enforces instead of its own cached or replicated copy.
+   */
+  customRouterDefinition?: CustomRouterDefinition;
+  /**
+   * Alias id -> the concrete target that same primary snapshot stored, so the worker ranks the
+   * model that would actually run. Only the private authenticated custom-router path sets it.
+   */
+  customRouterAliasTargets?: ReadonlyMap<string, string>;
   apiKind: ClassifierApiKind;
   body: unknown;
   requestedModel: string;
@@ -46,7 +56,11 @@ type FetchEfficientDecisionOptions = {
   onError?: (message: string, data: { error: string }) => void;
 };
 
-function buildDecidePayload(params: EfficientDecisionParams): MirrorPayload | null {
+// The outbound decide body: MirrorPayload plus the pool definition only the trusted custom-router
+// caller supplies. The worker validates the envelope it receives.
+type DecidePayload = MirrorPayload & { customRouterDefinition?: CustomRouterDefinition };
+
+function buildDecidePayload(params: EfficientDecisionParams): DecidePayload | null {
   const normalizedInput = normalizeClassifierInput(params.apiKind, params.body, {
     requestedModel: params.requestedModel,
     providerHints: params.providerHints,
@@ -73,6 +87,12 @@ function buildDecidePayload(params: EfficientDecisionParams): MirrorPayload | nu
     input: normalizedInput,
     ...(params.router ? { router: params.router } : {}),
     ...(params.customRouter ? { customRouter: params.customRouter } : {}),
+    ...(params.customRouter && params.customRouterDefinition
+      ? { customRouterDefinition: params.customRouterDefinition }
+      : {}),
+    ...(params.customRouter && params.customRouterAliasTargets?.size
+      ? { customRouterAliasTargets: Object.fromEntries(params.customRouterAliasTargets) }
+      : {}),
     ...(params.deniedModelIds?.length
       ? { routingPolicy: { deniedModelIds: [...params.deniedModelIds] } }
       : {}),
@@ -88,13 +108,29 @@ function buildDecidePayload(params: EfficientDecisionParams): MirrorPayload | nu
   };
 }
 
+/**
+ * The decide call's bearer: the caller's token, else the internal API secret. A secret that cannot
+ * be read is reported through `onError` and leaves the worker uncalled, like an unset one.
+ */
+async function workerAuthToken(options: FetchEfficientDecisionOptions): Promise<string> {
+  if (options.authToken !== undefined) return options.authToken;
+  try {
+    return await readInternalApiSecret();
+  } catch (error) {
+    (options.onError ?? warnExceptInTest)('Efficient auto decision secret unavailable', {
+      error: error instanceof Error ? error.name : String(error),
+    });
+    return '';
+  }
+}
+
 type DecideOutcome =
   | { kind: 'ok'; response: AutoRoutingDecisionResponse }
   | { kind: 'rejected'; error: CustomRouterErrorResponse['error'] }
   | { kind: 'failed' };
 
 async function postDecision(
-  payload: MirrorPayload,
+  payload: DecidePayload,
   workerUrl: URL,
   authToken: string,
   options: FetchEfficientDecisionOptions
@@ -167,8 +203,9 @@ export async function fetchEfficientAutoDecision(
   options: FetchEfficientDecisionOptions = {}
 ): Promise<{ decision: AutoRoutingDecision | null; costUsd: number } | null> {
   const workerUrl = parseInternalServiceUrl(options.workerUrl ?? AUTO_ROUTING_WORKER_URL);
-  const authToken = options.authToken ?? INTERNAL_API_SECRET;
-  if (!workerUrl || !authToken) return null;
+  if (!workerUrl) return null;
+  const authToken = await workerAuthToken(options);
+  if (!authToken) return null;
 
   const payload = buildDecidePayload(params);
   if (!payload) return null;
@@ -199,7 +236,7 @@ export async function fetchCustomRouterDecision(
   options: FetchEfficientDecisionOptions = {}
 ): Promise<CustomRouterDecisionOutcome> {
   const workerUrl = parseInternalServiceUrl(options.workerUrl ?? AUTO_ROUTING_WORKER_URL);
-  const authToken = options.authToken ?? INTERNAL_API_SECRET;
+  const authToken = workerUrl ? await workerAuthToken(options) : '';
   if (!workerUrl || !authToken) {
     return { kind: 'unavailable' };
   }

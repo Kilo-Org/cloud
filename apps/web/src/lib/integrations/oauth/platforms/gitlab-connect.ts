@@ -2,7 +2,8 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import type { User } from '@kilocode/db/schema';
 import { captureException } from '@sentry/nextjs';
 import { buildGitLabOAuthUrl } from '@/lib/integrations/platforms/gitlab/adapter';
 import { createGitLabOAuthState } from '@/lib/integrations/platforms/gitlab/oauth-state';
@@ -26,10 +27,11 @@ import {
 } from '@/lib/integrations/oauth/app-shell-flow';
 import { APP_SHELL_PREFIX, buildAppShellIntegrationPath } from '@/lib/app-shell/shell-paths';
 import { appShellRedirect } from '@/lib/app-shell/redirect';
+import { bindAppShellSession } from '@/lib/app-shell/session';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import type { Owner } from '@/lib/integrations/core/types';
 
-type AuthenticatedOAuthUser = Parameters<typeof ensureOrganizationAccess>[0]['user'];
+type AuthenticatedOAuthUser = User;
 
 const GitLabOAuthConnectPostBodySchema = z.object({
   organizationId: z.string().max(128).optional(),
@@ -119,7 +121,10 @@ export async function startGitLabOAuthConnect(
   if (appShell) {
     response.cookies.set(
       APP_SHELL_FLOW_COOKIE,
-      createAppShellFlowToken({ userId: user.id, state }),
+      createAppShellFlowToken({
+        session: bindAppShellSession(user.id, user.web_session_pepper),
+        state,
+      }),
       appShellFlowCookieOptions()
     );
   }
@@ -213,7 +218,10 @@ export async function startGitLabOAuthConnectPost(
     if (appShell) {
       response.cookies.set(
         APP_SHELL_FLOW_COOKIE,
-        createAppShellFlowToken({ userId: user.id, state }),
+        createAppShellFlowToken({
+          session: bindAppShellSession(user.id, user.web_session_pepper),
+          state,
+        }),
         appShellFlowCookieOptions()
       );
     }
@@ -320,7 +328,8 @@ async function resolveGitLabOAuthOwner(
   // The stored credential is the organization's shared GitLab authorisation, so
   // binding it is a billing-scoped action whether or not a connection already
   // exists. Asking for the same role set on every start keeps the decision
-  // independent of the current row state.
-  await ensureOrganizationAccess({ user }, organizationId, ORGANIZATION_BILLING_ROLES);
+  // independent of the current row state. Binding a credential is
+  // membership-only: a staff or support grant never stands in.
+  await ensureMemberOrganizationAccess(user, organizationId, ORGANIZATION_BILLING_ROLES);
   return { type: 'org', id: organizationId };
 }

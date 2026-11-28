@@ -419,17 +419,52 @@ describe('auto routing benchmark admin client', () => {
     expect(mockFetch).not.toHaveBeenCalled();
   });
 
+  it('sends nothing when the benchmark worker URL resolves unconfigured', async () => {
+    jest.resetModules();
+    // config.server resolves '' outside production when the URL is unset or production.
+    jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
+      AUTO_ROUTING_BENCHMARK_WORKER_URL: '',
+      INTERNAL_API_SECRET: 'test-internal-secret',
+    }));
+    // The worker URL is read when the module loads, so this needs a second module instance.
+    const unconfigured = await import('./auto-routing-benchmark-admin-client');
+    jest.dontMock('@kilocode/web-shared/lib/config.server');
+
+    await expect(unconfigured.getBenchmarkConfig()).resolves.toEqual({
+      status: 500,
+      body: { error: 'Auto routing benchmark worker is not configured' },
+    });
+    await expect(
+      unconfigured.registerOwnerBenchmarkProfiles({
+        router: 'efficient',
+        ownerType: 'user',
+        ownerId: 'user-1',
+        entries: [{ model: 'anthropic/claude-sonnet-4' }],
+      })
+    ).resolves.toEqual({
+      ok: false,
+      status: 500,
+      error: { error: 'Auto routing benchmark worker is not configured' },
+    });
+    await expect(
+      unconfigured.pausePaidBenchmarkAdminRequest('00000000-0000-4000-8000-000000000001')
+    ).resolves.toEqual({
+      status: 500,
+      body: { error: 'Auto routing benchmark worker is not configured' },
+    });
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
   it('applies an abort deadline to profile registration', async () => {
     const controller = new AbortController();
     const timeout = jest.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
-    mockFetch.mockImplementation(
-      (_url: string, init: RequestInit) =>
-        new Promise<Response>((_resolve, reject) => {
-          init.signal?.addEventListener('abort', () => reject(init.signal?.reason), {
-            once: true,
-          });
-        })
-    );
+    mockFetch.mockImplementation((_url: string, init: RequestInit) => {
+      const { promise, reject } = Promise.withResolvers<Response>();
+      // The secret read awaits before fetch, so the deadline can already have fired by now.
+      if (init.signal?.aborted) reject(init.signal.reason);
+      init.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true });
+      return promise;
+    });
 
     try {
       const pending = registerOwnerBenchmarkProfiles({

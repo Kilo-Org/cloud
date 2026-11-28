@@ -11,6 +11,7 @@
     "service_binding_extra_handlers",
     "unhandled_rejection_after_microtask_checkpoint",
   ],
+  "logpush": true,
 
   // Durable Objects
   "durable_objects": {

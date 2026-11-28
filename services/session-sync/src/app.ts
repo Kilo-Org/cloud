@@ -4,7 +4,13 @@ import { Hono, type Context, type Next } from 'hono';
 import { cors } from 'hono/cors';
 import { z } from 'zod';
 
-import { authorize, authorizeTranscript, exchange, type Principal } from './auth';
+import {
+  authorize,
+  authorizeTranscript,
+  exchange,
+  sessionSyncUserGate,
+  type Principal,
+} from './auth';
 import { requestContext } from './request-context';
 import { authorizeCloudAgentUpload } from './cloud-agent-upload';
 import { uploadBlob } from './blob-upload';
@@ -187,6 +193,15 @@ app.use('/v1/*', (c: C, next: Next) =>
 );
 
 app.route('/internal', internal);
+
+// RFC 9728 metadata that every UTS 401 challenge names; 404 while the Worker accepts no UTS token.
+app.get('/.well-known/oauth-protected-resource', c =>
+  sessionSyncUserGate.metadata({
+    mode: c.env.USER_BEARER_ACCEPT,
+    environment: c.env.ENVIRONMENT,
+    feed: c.env.UTS_FEED,
+  })
+);
 
 app.post('/v1/auth/exchange', c => exchange(c.req.raw, c.env, requestContext(c)));
 app.route('/v1', live);

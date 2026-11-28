@@ -18,6 +18,11 @@ import { organizationAccessQuery } from '@kilocode/worker-utils/organization-mem
 import { and, eq, exists, isNull, sql } from 'drizzle-orm';
 import { jwtVerify, SignJWT } from 'jose';
 import { z } from 'zod';
+import {
+  createUtsUserGate,
+  type UtsFeedBinding,
+  type UtsUserGate,
+} from '@kilocode/worker-uts-auth';
 
 import {
   exchangeRequestSchema,
@@ -43,7 +48,30 @@ export type AuthEnv = CloudAgentUploadEnv &
     ENVIRONMENT?: string;
     EXCHANGE_IP_LIMITER?: RateLimit;
     EXCHANGE_ACCOUNT_LIMITER?: RateLimit;
+    /** Bearer families the exchange accepts (`@kilocode/worker-uts-auth`); unset: legacy-only. */
+    USER_BEARER_ACCEPT?: string;
+    /** The UTS feed Worker's `FeedReader` entrypoint, bound with this Worker's deployed name. */
+    UTS_FEED?: UtsFeedBinding;
   };
+
+/**
+ * The UTS contract of `POST /v1/auth/exchange`: a session-bound user token for this one scope. The
+ * body's `organizationID` selects the route. Without one the grant is personal and the token must
+ * not be bound to an organization. With one the token must be bound to exactly that organization
+ * (design 5.8, Q17), and the membership check still runs as for a legacy credential.
+ */
+export const sessionSyncUserGate = createUtsUserGate({
+  audience: 'session-sync',
+  routes: {
+    exchange: { scope: 'session-sync:grants.exchange', requiresSession: true, org: 'forbidden' },
+    organizationExchange: {
+      scope: 'session-sync:grants.exchange',
+      requiresSession: true,
+      org: 'required',
+    },
+  },
+});
+export type SessionSyncUserRoute = 'exchange' | 'organizationExchange';
 
 const GRANT_ISSUER = 'session-sync';
 const GRANT_AUDIENCE = 'session-sync';
@@ -105,12 +133,20 @@ const grantClaims = z
 
 type ExchangeBody = z.infer<typeof exchangeRequestSchema>;
 
-type Credential = {
-  userID: string;
-  pepper: string | null;
-  expiresAt: number;
-  deviceSessionID: string | undefined;
-};
+/**
+ * A verified Kilo credential. A legacy credential carries the pepper and the device session the
+ * database must still confirm; a UTS token was checked against the revocation feed, which covers
+ * both (`revoked_before` and the revoked `sid`).
+ */
+type Credential =
+  | {
+      kind: 'legacy';
+      userID: string;
+      pepper: string | null;
+      expiresAt: number;
+      deviceSessionID: string | undefined;
+    }
+  | { kind: 'uts'; userID: string; expiresAt: number };
 
 /** Refuses a secret that is missing or shorter than the minimum this Worker requires. */
 function requireSecret(value: string, minBytes: number): string {
@@ -227,6 +263,7 @@ async function verifyCredential(
   }
 
   return {
+    kind: 'legacy',
     userID: auth.userId,
     pepper: claims.apiTokenPepper,
     expiresAt: claims.exp,
@@ -240,7 +277,7 @@ async function checkAccount(
   organizationID: string | undefined
 ): Promise<Response | undefined> {
   const deviceSessionID =
-    credential.deviceSessionID === undefined
+    credential.kind === 'uts' || credential.deviceSessionID === undefined
       ? undefined
       : z.uuid().safeParse(credential.deviceSessionID);
   const [user] = await db
@@ -275,7 +312,9 @@ async function checkAccount(
     .from(kilocode_users)
     .where(eq(kilocode_users.id, credential.userID))
     .limit(1);
-  if (!user || user.pepper !== credential.pepper) return invalidCredential();
+  if (!user || (credential.kind === 'legacy' && user.pepper !== credential.pepper)) {
+    return invalidCredential();
+  }
   if (user.blockedReason !== null || user.blockedAt !== null) {
     return failure(403, 'account_blocked', 'The account is blocked');
   }
@@ -293,11 +332,15 @@ async function checkAccount(
   return undefined;
 }
 
-/** Handles `POST /v1/auth/exchange`. */
+/**
+ * Handles `POST /v1/auth/exchange`. `gate` is the UTS gate; tests pass one built on their own
+ * fixture keys and scope registry.
+ */
 export async function exchange(
   request: Request,
   env: AuthEnv,
-  ctx?: SecretsExecutionContext
+  ctx?: SecretsExecutionContext,
+  gate: UtsUserGate<SessionSyncUserRoute> = sessionSyncUserGate
 ): Promise<Response> {
   if (request.method !== 'POST') {
     return failure(405, 'method_not_allowed', 'Use POST for credential exchange');
@@ -328,7 +371,20 @@ export async function exchange(
       await readSessionSyncSecret(env, 'SESSION_SYNC_SECRET', ctx, MIN_GRANT_SECRET_BYTES),
       MIN_GRANT_SECRET_BYTES
     );
-    const credential = await verifyCredential(token, nextAuthSecret, environment);
+    // The body's organization selects the route, so a personal token cannot reach an organization
+    // tenant and an organization-bound token cannot reach a personal one or another organization.
+    const decision = await gate.decide(
+      token,
+      { mode: env.USER_BEARER_ACCEPT, environment, feed: env.UTS_FEED },
+      body.organizationID === undefined ? 'exchange' : 'organizationExchange',
+      promise => ctx?.waitUntil(promise),
+      body.organizationID
+    );
+    if (decision.kind === 'refused') return decision.response;
+    const credential: Credential | Response =
+      decision.kind === 'uts'
+        ? { kind: 'uts', userID: decision.caller.userId, expiresAt: decision.claims.exp }
+        : await verifyCredential(token, nextAuthSecret, environment);
     if (credential instanceof Response) return credential;
     const accountDenied = await rateLimit(env.EXCHANGE_ACCOUNT_LIMITER, credential.userID);
     if (accountDenied) return accountDenied;

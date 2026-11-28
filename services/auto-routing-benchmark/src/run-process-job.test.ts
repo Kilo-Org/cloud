@@ -4098,7 +4098,7 @@ describe('processJob — classifier secrets comparison', () => {
     });
   });
 
-  it('hands the comparison the exact key OpenRouter accepted, before the result is stored', async () => {
+  it('hands the comparison the exact key OpenRouter accepted, after the result is stored', async () => {
     const fetchMock = stubSystemOne(acceptedClassification);
     const ctx = { waitUntil: vi.fn() };
 
@@ -4114,8 +4114,8 @@ describe('processJob — classifier secrets comparison', () => {
       env.BENCH_DB,
       expect.objectContaining({ case_id: classifierCase.id, error: null })
     );
-    expect(vi.mocked(secretsComparison.accepted).mock.invocationCallOrder[0]).toBeLessThan(
-      vi.mocked(upsertCaseResult).mock.invocationCallOrder[0]
+    expect(vi.mocked(upsertCaseResult).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(secretsComparison.accepted).mock.invocationCallOrder[0]
     );
   });
 
@@ -4139,6 +4139,41 @@ describe('processJob — classifier secrets comparison', () => {
       env.BENCH_DB,
       expect.objectContaining({ case_id: classifierCase.id, error: null, latency_ms: 0 })
     );
+  });
+
+  it('skips the comparison and keeps fallback latency when the result write fails', async () => {
+    stubSystemOne(acceptedClassification);
+    let clock = 1_000;
+    const now = vi.spyOn(performance, 'now').mockImplementation(() => clock);
+    // A comparison started before the write would add this time to the fallback row.
+    vi.mocked(secretsComparison.accepted).mockImplementation(() => {
+      clock += 5_000;
+    });
+    vi.mocked(upsertCaseResult).mockRejectedValueOnce(new Error('D1 write rejected'));
+
+    try {
+      await processJob(env, classifierMessage, { waitUntil: vi.fn() });
+
+      expect(secretsComparison.accepted).not.toHaveBeenCalled();
+      expect(upsertCaseResult).toHaveBeenCalledTimes(2);
+      expect(upsertCaseResult).toHaveBeenNthCalledWith(
+        1,
+        env.BENCH_DB,
+        expect.objectContaining({ case_id: classifierCase.id, error: null, latency_ms: 0 })
+      );
+      expect(upsertCaseResult).toHaveBeenNthCalledWith(
+        2,
+        env.BENCH_DB,
+        expect.objectContaining({
+          case_id: classifierCase.id,
+          error: expect.stringContaining('D1 write rejected'),
+          latency_ms: 0,
+        })
+      );
+    } finally {
+      now.mockRestore();
+      vi.mocked(secretsComparison.accepted).mockReset();
+    }
   });
 
   it.each([

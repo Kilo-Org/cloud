@@ -3011,21 +3011,14 @@ export async function processJob(
             benchCase.input,
             message.model
           );
-          // Graded and timed before the comparison hook, so its registration and bundle-read
-          // setup never count toward the case's latency.
-          const score = gradeClassifierOutput(benchCase.expected, classification);
-          const latencyMs = Math.round(performance.now() - startedAt);
-          // A resolved classification means OpenRouter answered 2xx with a valid one for
-          // `client.apiKey`, the exact key it was sent with.
-          secretsComparison.accepted(env, ctx, client.apiKey);
           await upsertCaseResult(env.BENCH_DB, {
             run_id: message.runId,
             model: message.model,
             variant: classifierVariant,
             case_id: benchCase.id,
             route_key: null,
-            score,
-            latency_ms: latencyMs,
+            score: gradeClassifierOutput(benchCase.expected, classification),
+            latency_ms: Math.round(performance.now() - startedAt),
             cost_usd: cost,
             input_tokens: null,
             cached_input_tokens: null,
@@ -3049,6 +3042,10 @@ export async function processJob(
             timed_out: 0,
             prompt_revision: state.measurementRevision,
           });
+          // OpenRouter answered 2xx with a valid classification for `client.apiKey`, the exact key
+          // it was sent with, and the result is stored. Starting only now keeps the comparison out
+          // of both the stored latency and a failed write's fallback row.
+          secretsComparison.accepted(env, ctx, client.apiKey);
         } catch (error) {
           await upsertCaseResult(
             env.BENCH_DB,

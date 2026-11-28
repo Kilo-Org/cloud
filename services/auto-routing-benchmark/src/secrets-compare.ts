@@ -38,10 +38,10 @@ type Comparison = 'match' | 'mismatch' | 'unproven';
 /**
  * Returns the isolate's hook. `accepted` compares `OPENROUTER_API_KEY` once per isolate, after
  * OpenRouter accepted a System One classification sent with `selected`, the exact key the serving
- * source gave. A `match` proves the two sources hold the same value; the acceptance is what makes
- * that value the working one. It runs under the invocation's `waitUntil`, never throws and never
- * delays the caller. A disabled hook reads nothing, the execution context included; a call it
- * cannot start stays armed.
+ * source gave, and its result was stored. A `match` proves the two sources hold the same value; the
+ * acceptance is what makes that value the working one. It runs under the invocation's `waitUntil`,
+ * never throws and never delays the caller. A disabled hook reads nothing, the execution context
+ * included; a call it cannot start stays armed.
  */
 export function createSecretsComparison() {
   let started = false;

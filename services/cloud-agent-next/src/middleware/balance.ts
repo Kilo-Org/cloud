@@ -1,6 +1,5 @@
 import { createMiddleware } from 'hono/factory';
 import type { Context, Next } from 'hono';
-import { timingSafeEqual } from '@kilocode/encryption';
 import {
   INTERNAL_CALLER_HEADER,
   callerLabel,
@@ -20,7 +19,6 @@ import {
   type BalanceOnlyResult,
 } from '../balance-validation.js';
 import { projectSessionAccessHttpError, requireCurrentSessionAccess } from '../session-access.js';
-import { readCloudAgentNextSecret } from '../secrets.js';
 import { requestContext } from '../request-context.js';
 import { getWorkspaceStub } from '../control-plane/workspace/workspace-stub.js';
 import { withDORetry } from '../utils/do-retry.js';
@@ -28,9 +26,7 @@ import {
   CLOUD_AGENT_PARENT_AUTHORITY_DENIED,
   workspaceSpawnContextSchema,
 } from '../cloud-agent-authority.js';
-
-const SKIP_BALANCE_CHECK_HEADER = 'x-skip-balance-check';
-const INTERNAL_API_KEY_HEADER = 'x-internal-api-key';
+import { SKIP_BALANCE_CHECK_HEADER, decideBalanceBypass } from '../internal-service-auth.js';
 
 const SESSION_SCOPED_MUTATIONS = new Set([
   'sendMessageV2',
@@ -52,25 +48,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-async function hasValidInternalApiKey(c: Context<HonoContext>): Promise<boolean> {
-  const provided = c.req.header(INTERNAL_API_KEY_HEADER);
-  const expected = await readCloudAgentNextSecret(
-    c.env,
-    'INTERNAL_API_SECRET',
-    requestContext(c)
-  ).catch(() => undefined);
-  if (!provided || !expected || !timingSafeEqual(provided, expected)) return false;
-  // Design section 9.4, item 9: the bypass is a shared-secret acceptance on a procedure that the
-  // internal tRPC guard does not cover.
-  observeInternalAuth(
-    'cloud-agent-next',
-    'balance_bypass',
-    'legacy_shared_secret',
-    callerLabel(c.req.header(INTERNAL_CALLER_HEADER) ?? null)
-  );
-  return true;
-}
-
 /**
  * Middleware that validates user balance for mutations that require it.
  * Must run after authMiddleware since it relies on userId/authToken being set.
@@ -80,8 +57,10 @@ async function hasValidInternalApiKey(c: Context<HonoContext>): Promise<boolean>
  * input must be checked against the scope it will actually use.
  *
  * The client-supplied skip header is honored only for authenticated internal
- * callers presenting the internal API secret. Public requests carrying it are
- * rejected instead of being allowed to select a cheaper balance scope.
+ * callers: the internal API secret by default, or under an STS mode a
+ * `balance.bypass` token in its own header. Public requests carrying it are
+ * rejected by the legacy path; an STS refusal runs the normal balance checks,
+ * so the header never selects a cheaper balance scope.
  */
 export const balanceMiddleware = createMiddleware<HonoContext>(
   async (c: Context<HonoContext>, next: Next) => {
@@ -123,18 +102,40 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
     const skipBalanceCheck = c.req.header(SKIP_BALANCE_CHECK_HEADER) === 'true';
 
     if (skipBalanceCheck) {
-      if (!(await hasValidInternalApiKey(c))) {
+      const bypass = await decideBalanceBypass({
+        site: 'balance',
+        request: c.req.raw,
+        env: c.env,
+        executionCtx: requestContext(c),
+        userId: c.get('userId'),
+        authToken: c.get('authToken'),
+        delegatedAuthority: c.get('cloudAgentAuthority') !== undefined,
+      });
+      if (bypass.kind === 'legacy' && !bypass.admitted) {
         logger
           .withFields({ procedure: procedureLabel })
           .warn('Rejected client-supplied balance bypass header');
         return buildTrpcErrorResponse(400, 'Balance bypass is not supported', procedureLabel);
       }
 
-      logger
-        .withFields({ procedure: procedureLabel })
-        .info('Skipping balance check per internal request');
-      await next();
-      return;
+      if (bypass.kind !== 'refused') {
+        // Design section 9.4, item 9: the bypass is a credential acceptance on a procedure that
+        // the internal tRPC guard does not cover.
+        observeInternalAuth(
+          'cloud-agent-next',
+          'balance_bypass',
+          bypass.kind === 'sts' ? 'sts' : 'legacy_shared_secret',
+          callerLabel(
+            bypass.kind === 'sts' ? bypass.workload : (c.req.header(INTERNAL_CALLER_HEADER) ?? null)
+          )
+        );
+        logger
+          .withFields({ procedure: procedureLabel })
+          .info('Skipping balance check per internal request');
+        await next();
+        return;
+      }
+      // An STS refusal (logged with its fixed reason) falls through to the normal checks.
     }
 
     // Auth already validated by authMiddleware, reuse userId/token from context.

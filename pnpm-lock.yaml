@@ -2741,6 +2741,12 @@ importers:
       '@kilocode/session-ingest-contracts':
         specifier: workspace:*
         version: link:../../packages/session-ingest-contracts
+      '@kilocode/sts-contracts':
+        specifier: workspace:*
+        version: link:../../packages/sts-contracts
+      '@kilocode/verify':
+        specifier: workspace:*
+        version: link:../../packages/verify
       '@kilocode/worker-utils':
         specifier: workspace:*
         version: link:../../packages/worker-utils
@@ -2787,9 +2793,6 @@ importers:
       '@kilocode/sdk':
         specifier: 7.8.17
         version: 7.8.17
-      '@kilocode/sts-contracts':
-        specifier: workspace:*
-        version: link:../../packages/sts-contracts
       '@sentry/cli':
         specifier: 'catalog:'
         version: 3.8.0

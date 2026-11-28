@@ -280,9 +280,9 @@ describe('installSelectedSecretRead', () => {
 
   it('does not expose malformed bundle contents in a selected rejection or log', async () => {
     const sentinel = 'synthetic-sts-value';
-    const response = new Response(sentinel, { status: 200 });
-    await expect(response.clone().json()).rejects.toThrow(sentinel);
-    mockFetch.mockResolvedValueOnce(response);
+    const control = new Response(sentinel, { status: 200 });
+    await expect(control.json()).rejects.toThrow(sentinel);
+    mockFetch.mockResolvedValueOnce(new Response(sentinel, { status: 200 }));
     setRuntime({
       VERCEL_ENV: 'production',
       VERCEL_TARGET_ENV: 'production',

@@ -234,7 +234,9 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
   if (signal.aborted) return cancelledBeforeAdmission(vercelRequestId);
 
   let apiKey = userByokEntry?.decryptedAPIKey;
+  let keyDeadlineAt: number | undefined;
   if (apiKey == null) {
+    keyDeadlineAt = performance.now() + BOUNCER_DECIDE_TIMEOUT_MS;
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(BOUNCER_DECIDE_TIMEOUT_MS)]);
     try {
       deadline.throwIfAborted();
@@ -246,6 +248,8 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
         ? cancelledBeforeAdmission(vercelRequestId)
         : temporarilyUnavailableResponse();
     }
+    // The key promise can settle after the cutoff but before the timeout event is delivered.
+    if (performance.now() >= keyDeadlineAt) return temporarilyUnavailableResponse();
   }
   const upstreamUrl = resolveFimUpstreamUrl(userByokEntry?.providerId === 'codestral');
 
@@ -261,6 +265,9 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
 
   const account = { tier: bouncerDecideTier(organizationId, plan, balance), payer };
   if (signal.aborted) return cancelledBeforeAdmission(vercelRequestId);
+  if (keyDeadlineAt !== undefined && performance.now() >= keyDeadlineAt) {
+    return temporarilyUnavailableResponse();
+  }
   const bouncerVerdict = await bouncer.decide(account);
   const bouncerRejection = bouncer.apply(bouncerVerdict, usageContext.bouncer);
   if (bouncerRejection) return bouncerRejection;

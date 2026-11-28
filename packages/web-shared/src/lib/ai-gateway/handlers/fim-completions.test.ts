@@ -769,6 +769,53 @@ describe('POST /api/fim/completions', () => {
         expect(mockedLogMicrodollarUsage).not.toHaveBeenCalled();
       }
     );
+
+    it.each([
+      { phase: 'on key delivery', expiresAfterDelivery: false, disconnect: false },
+      { phase: 'just before admission', expiresAfterDelivery: true, disconnect: false },
+      { phase: 'when client abort wins', expiresAfterDelivery: false, disconnect: true },
+    ])(
+      'stops before admission $phase when the key budget has elapsed but the timer has not fired',
+      async ({ expiresAfterDelivery, disconnect }) => {
+        setOrganizationAuth();
+        mockedFetch.mockResolvedValue(makeUpstreamResponse());
+        const client = new AbortController();
+        const keyDeadline = new AbortController();
+        jest.spyOn(AbortSignal, 'timeout').mockReturnValue(keyDeadline.signal);
+        const startedAt = 100;
+        const clock = jest.spyOn(performance, 'now').mockReturnValue(startedAt);
+        const key = Promise.withResolvers<string>();
+        const readStarted = Promise.withResolvers<void>();
+        installServerSecretRead(async () => {
+          readStarted.resolve();
+          return key.promise;
+        });
+        const { handleFimCompletionsRequest } = await import('./fim-completions');
+        const responsePromise = handleFimCompletionsRequest(
+          new Request(makeRequest(), { signal: client.signal }) as never
+        );
+
+        await readStarted.promise;
+        const expiresAt = startedAt + BOUNCER_DECIDE_TIMEOUT_MS;
+        clock.mockReturnValue(expiresAt + 1);
+        if (expiresAfterDelivery) clock.mockReturnValueOnce(expiresAt - 1);
+        if (disconnect) client.abort();
+        key.resolve('selected-fim-key');
+
+        const response = await responsePromise;
+        expect(response.status).toBe(disconnect ? 499 : 503);
+        await expect(response.json()).resolves.toMatchObject({
+          error_type: disconnect
+            ? ProxyErrorType.client_disconnect
+            : ProxyErrorType.temporarily_unavailable,
+        });
+        expect(keyDeadline.signal.aborted).toBe(false);
+        await flushAfter();
+        expect(mockedDecide).not.toHaveBeenCalled();
+        expect(mockedFetch).not.toHaveBeenCalled();
+        expect(mockedLogMicrodollarUsage).not.toHaveBeenCalled();
+      }
+    );
   });
 
   describe('bouncer wiring', () => {

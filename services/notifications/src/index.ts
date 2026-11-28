@@ -44,7 +44,7 @@ import {
   type MarkBadgeReadResponse,
 } from '@kilocode/notifications';
 
-import { authMiddleware, type AuthContext } from './auth';
+import { authMiddleware, notificationsUserGate, userBearerEnv, type AuthContext } from './auth';
 import {
   dispatchAgentSessionNotificationPush,
   type DispatchAgentSessionNotificationPushDeps,
@@ -88,6 +88,11 @@ app.use('*', useWorkersLogger('notifications') as unknown as MiddlewareHandler);
 
 app.get('/', c => c.json({ ok: true }));
 
+// RFC 9728 metadata that every UTS 401 challenge names; 404 while the Worker accepts no UTS token.
+app.get('/.well-known/oauth-protected-resource', c =>
+  notificationsUserGate.metadata(userBearerEnv(c.env))
+);
+
 app.use(
   '/v1/*',
   cors({
@@ -101,11 +106,13 @@ app.use('/v1/*', authMiddleware);
 app.get('/v1/badges', async c => {
   const userId = c.get('callerId');
   // Background STS copy check (src/secrets-compare.ts): off unless enabled in production, at most
-  // once per isolate across the admitting routes, and it never changes this answer.
-  secretsComparison.admitted(c.env, () => c.executionCtx, {
-    route: 'badges',
-    source: secretsSource(c.env),
-  });
+  // once per isolate across the admitting routes, and it never changes this answer. A UTS caller
+  // is admitted without the legacy signer, so an invalid SECRETS_SOURCE skips the check here
+  // instead of failing the request.
+  const source = secretsSourceLabel(c.env);
+  if (source !== 'invalid') {
+    secretsComparison.admitted(c.env, () => c.executionCtx, { route: 'badges', source });
+  }
   const stub = c.env.NOTIFICATION_CHANNEL_DO.get(c.env.NOTIFICATION_CHANNEL_DO.idFromName(userId));
   const buckets = await stub.listNonZeroBuckets();
   const response = { buckets } satisfies ListBadgesResponse;
@@ -119,10 +126,10 @@ app.post('/v1/badges/mark-read', async c => {
   if (!parsedBody.success) {
     return c.json({ error: 'badgeBucket required' }, 400);
   }
-  secretsComparison.admitted(c.env, () => c.executionCtx, {
-    route: 'badges_mark_read',
-    source: secretsSource(c.env),
-  });
+  const source = secretsSourceLabel(c.env);
+  if (source !== 'invalid') {
+    secretsComparison.admitted(c.env, () => c.executionCtx, { route: 'badges_mark_read', source });
+  }
   const stub = c.env.NOTIFICATION_CHANNEL_DO.get(c.env.NOTIFICATION_CHANNEL_DO.idFromName(userId));
   const badgeCount = await stub.markBucketRead(parsedBody.data.badgeBucket);
   const response = { badgeCount } satisfies MarkBadgeReadResponse;

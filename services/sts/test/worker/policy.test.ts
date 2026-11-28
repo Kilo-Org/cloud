@@ -43,6 +43,7 @@ const WEB_PRODUCTION_AUDIENCES = [
   'notifications',
   'auto-routing',
   'auto-routing-benchmark',
+  'kilo-chat',
 ];
 const WEB_PRODUCTION_SCOPES = [
   ...WEB_BASE_SCOPES,
@@ -66,6 +67,7 @@ const WEB_PRODUCTION_SCOPES = [
   'auto-routing-benchmark:admin.read',
   'auto-routing-benchmark:admin.write',
   'auto-routing-benchmark:routing-tables.read',
+  'kilo-chat:messages.post-as-user',
 ];
 
 /** The shipped ai-gateway policy's audiences and scopes in production: Bouncer, then its C1 calls. */
@@ -77,6 +79,7 @@ const GATEWAY_PRODUCTION_AUDIENCES = [
   'web',
   'auto-routing',
   'auto-routing-benchmark',
+  'notifications',
 ];
 const GATEWAY_PRODUCTION_SCOPES = [
   ...GATEWAY_BASE_SCOPES,
@@ -86,6 +89,7 @@ const GATEWAY_PRODUCTION_SCOPES = [
   'web:claude-billing.payer-state.read',
   'auto-routing:decide',
   'auto-routing-benchmark:routing-tables.read',
+  'notifications:low-balance.dispatch',
 ];
 
 function withGrants(grants: string): string {
@@ -1060,6 +1064,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'webhook-agent-ingest:internal.call': ['web'],
     'session-sync:internal.call': ['web'],
     'notifications:internal.call': ['web'],
+    'notifications:low-balance.dispatch': ['ai-gateway'],
+    'kilo-chat:messages.post-as-user': ['web'],
     'auto-routing:admin.read': ['web'],
     'auto-routing:admin.write': ['web'],
     'auto-routing:decide': ['ai-gateway'],

@@ -40,8 +40,11 @@ scopes:
 # audience, so only the gateway holds these two web scopes. It also asks Auto Routing for routing
 # decisions (auto-routing:decide) and reads the Auto Routing Benchmark's routing tables
 # (auto-routing-benchmark:routing-tables.read), a production grant: both Workers serve production
-# only. INTERNAL_API_SECRET, staging and production only: the internal API secret read under
-# SECRETS_SOURCE=sts (packages/web-shared/src/lib/sts-secret-reader.ts); previews keep `env`.
+# only. It asks the Notifications Worker (production only) to push organization low-balance alerts
+# (notifications:low-balance.dispatch), a production grant; it holds no notifications:internal.call,
+# which names only the web app. INTERNAL_API_SECRET, staging and production only: the internal API
+# secret read under SECRETS_SOURCE=sts (packages/web-shared/src/lib/sts-secret-reader.ts); previews
+# keep `env`.
 environmentGrants:
   development:
     audiences:
@@ -57,6 +60,7 @@ environmentGrants:
       - web
       - auto-routing
       - auto-routing-benchmark
+      - notifications
     scopes:
       - bouncer:decide
       - bouncer:usage.write
@@ -64,5 +68,6 @@ environmentGrants:
       - web:claude-billing.payer-state.read
       - auto-routing:decide
       - auto-routing-benchmark:routing-tables.read
+      - notifications:low-balance.dispatch
     secrets:
       - INTERNAL_API_SECRET

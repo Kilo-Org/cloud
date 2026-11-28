@@ -60,6 +60,7 @@
   "env": {
     "staging": {
       "name": "uts-feed-staging",
+      "logpush": true,
       "workers_dev": false,
       "routes": [
         {
@@ -90,6 +91,7 @@
     // Local development only; no deploy workflow targets this name.
     "local": {
       "name": "uts-feed-local",
+      "logpush": true,
       "workers_dev": false,
       "routes": [],
       "version_metadata": { "binding": "CF_VERSION_METADATA" },

@@ -1,9 +1,10 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
-import { getTableName } from 'drizzle-orm';
+import { DrizzleQueryError, getTableName } from 'drizzle-orm';
 import { GLANCEABLE_SNAPSHOT_EXPIRY_MS } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import type { DispatchPushInput, DispatchPushOutcome, PushData } from '@kilocode/notifications';
 
+import { diagnosticMessageAcrossRpc } from '../lib/diagnostic-error';
 import { sendPushNotifications } from '../lib/expo-push';
 import { setPushSinkModeForTesting } from '../lib/push-sink';
 import * as dbClient from '@kilocode/db/client';
@@ -21,6 +22,10 @@ type DbState = {
   tokens: { user_id: string; token: string; app_version?: string | null; locale?: string | null }[];
   staleTokensToDelete?: string[];
   deleteCalls?: number;
+  /** When set, every delete throws this error. */
+  deleteError?: Error;
+  /** When set, the `user_push_tokens` read throws this error. */
+  tokenLookupError?: Error;
   // When set, the `user_notification_preferences` read returns this value.
   // When unset, the read returns an absent row (treated as 'generic').
   previews?: 'generic' | 'full';
@@ -43,6 +48,7 @@ function installDbMock(state: DbState) {
         const readRows = async () => {
           const tableName = getTableName(table);
           if (tableName === 'user_push_tokens') {
+            if (state.tokenLookupError) throw state.tokenLookupError;
             return state.tokens.map(t => ({
               token: t.token,
               app_version: t.app_version ?? null,
@@ -87,6 +93,7 @@ function installDbMock(state: DbState) {
     }),
     delete: () => ({
       where: async () => {
+        if (state.deleteError) throw state.deleteError;
         state.deleteCalls = (state.deleteCalls ?? 0) + 1;
         const staleTokens = new Set(state.staleTokensToDelete ?? []);
         state.tokens = state.tokens.filter(row => !staleTokens.has(row.token));
@@ -239,7 +246,9 @@ describe('NotificationChannelDO.dispatchPush', () => {
 
   it('delivers and increments badges when presence lookup rejects', async () => {
     installDbMock({ tokens: [{ user_id: 'u', token: 'tok1' }] });
-    vi.spyOn(env.EVENT_SERVICE, 'isUserInContext').mockRejectedValueOnce(new Error('rpc down'));
+    vi.spyOn(env.EVENT_SERVICE, 'isUserInContext').mockRejectedValueOnce(
+      new Error('rpc down for user-presence-fail-open')
+    );
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     const stub = getDO('user-presence-fail-open');
 
@@ -257,7 +266,7 @@ describe('NotificationChannelDO.dispatchPush', () => {
         {
           presenceContext: '/presence/kiloclaw/sb1/conv1',
           badgeBucket: 'conv1',
-          error: 'rpc down',
+          error: 'notifications_presence_lookup_failed (Error)',
         }
       );
       expect(sendPushNotifications).toHaveBeenCalledOnce();
@@ -443,6 +452,121 @@ describe('NotificationChannelDO.dispatchPush', () => {
     expect(dbState.deleteCalls).toBe(1);
   });
 
+  // A database error's message is the SQL plus its params: here, the push token.
+  const staleCleanupError = new DrizzleQueryError(
+    'delete from "user_push_tokens" where "user_push_tokens"."token" in ($1)',
+    ['ExponentPushToken[stale-secret]'],
+    new Error('connection reset')
+  );
+
+  it('throws only a fixed label when stale push token cleanup fails', async () => {
+    installDbMock({
+      tokens: [{ user_id: 'user-stale-cleanup-fails', token: 'ExponentPushToken[stale-secret]' }],
+      deleteError: staleCleanupError,
+    });
+    vi.mocked(sendPushNotifications).mockResolvedValueOnce({
+      ticketTokenPairs: [],
+      staleTokens: ['ExponentPushToken[stale-secret]'],
+      ticketErrors: [],
+    });
+    const stub = getDO('user-stale-cleanup-fails');
+
+    const failure = await stub
+      .dispatchPush(
+        baseInput({ userId: 'user-stale-cleanup-fails', idempotencyKey: 'k-stale-cleanup-fails' })
+      )
+      .then(
+        () => null,
+        (error: unknown) => error
+      );
+
+    // Workers RPC folds the class name into the message; the label is otherwise exact.
+    expect(failure).toBeInstanceOf(Error);
+    const message = failure instanceof Error ? failure.message : '';
+    expect(message).toBe(
+      'NotificationDiagnosticError: notifications_stale_push_token_cleanup_failed (DrizzleQueryError)'
+    );
+    expect(message).not.toContain('stale-secret');
+    expect(diagnosticMessageAcrossRpc('expo_send', failure)).toBe(
+      'notifications_stale_push_token_cleanup_failed (DrizzleQueryError)'
+    );
+    // Still thrown, so the dispatch stays retryable from its badge-time marker.
+    const stored = await runInDurableObject(stub, (_instance, state) =>
+      state.storage.get<{ stage: string }>('idem:k-stale-cleanup-fails')
+    );
+    expect(stored).toMatchObject({ stage: 'pending' });
+  });
+
+  it('reports and repairs a failed accepted stale cleanup with fixed labels only', async () => {
+    installDbMock({
+      tokens: [
+        { user_id: 'user-accepted-cleanup-fails', token: 'tok-accepted' },
+        { user_id: 'user-accepted-cleanup-fails', token: 'ExponentPushToken[stale-secret]' },
+      ],
+      deleteError: staleCleanupError,
+    });
+    vi.mocked(sendPushNotifications).mockResolvedValueOnce({
+      ticketTokenPairs: [{ ticketId: 'ticket-accepted', token: 'tok-accepted' }],
+      staleTokens: ['ExponentPushToken[stale-secret]'],
+      ticketErrors: [],
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const stub = getDO('user-accepted-cleanup-fails');
+    const expected =
+      'Accepted push bookkeeping failed: notifications_stale_push_token_cleanup_failed (DrizzleQueryError)';
+
+    const result = await stub.dispatchPush(
+      baseInput({
+        userId: 'user-accepted-cleanup-fails',
+        badge: null,
+        idempotencyKey: 'k-accepted-cleanup-fails',
+      })
+    );
+    await runInDurableObject(stub, async instance => {
+      await (instance as unknown as { alarm: () => Promise<void> }).alarm();
+    });
+
+    expect(result).toEqual({ kind: 'failed', error: expected });
+    expect(warn).toHaveBeenCalledWith('Accepted push bookkeeping repair failed', {
+      error: expected,
+    });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('stale-secret');
+    expect(sendPushNotifications).toHaveBeenCalledOnce();
+    const stored = await runInDurableObject(stub, (_instance, state) =>
+      state.storage.get<{ stage: string }>('idem:k-accepted-cleanup-fails')
+    );
+    expect(stored).toMatchObject({ stage: 'accepted' });
+    warn.mockRestore();
+  });
+
+  it('throws only a fixed label when the push token lookup fails', async () => {
+    installDbMock({
+      tokens: [],
+      tokenLookupError: new DrizzleQueryError(
+        'select "token" from "user_push_tokens" where "user_push_tokens"."user_id" = $1',
+        ['lookup-secret-param'],
+        new Error('timeout')
+      ),
+    });
+
+    const failure = await getDO('user-lookup-fails')
+      .dispatchPush(baseInput({ userId: 'user-lookup-fails', idempotencyKey: 'k-lookup-fails' }))
+      .then(
+        () => null,
+        (error: unknown) => error
+      );
+
+    expect(failure).toBeInstanceOf(Error);
+    const message = failure instanceof Error ? failure.message : '';
+    expect(message).toBe(
+      'NotificationDiagnosticError: notifications_push_token_lookup_failed (DrizzleQueryError)'
+    );
+    expect(message).not.toContain('lookup-secret-param');
+    expect(diagnosticMessageAcrossRpc('expo_send', failure)).toBe(
+      'notifications_push_token_lookup_failed (DrizzleQueryError)'
+    );
+  });
+
   it('records accepted ticket history despite mixed errors and replay', async () => {
     const state: DbState = {
       tokens: [
@@ -610,7 +734,7 @@ describe('NotificationChannelDO.dispatchPush', () => {
 
     expect(firstResult).toEqual({
       kind: 'failed',
-      error: 'Accepted push bookkeeping failed: receipt queue unavailable',
+      error: 'Accepted push bookkeeping failed: notifications_receipt_enqueue_failed (Error)',
     });
     expect(retryResult).toEqual({ kind: 'duplicate' });
     expect(sendPushNotifications).toHaveBeenCalledOnce();
@@ -678,6 +802,25 @@ describe('NotificationChannelDO.dispatchPush', () => {
       state.storage.get<{ stage: string; ts: number }>('idem:k-alarm-setup-fail')
     );
     expect(stored).toMatchObject({ stage: 'delivered' });
+  });
+
+  it('reports a rejected Expo access token by its allowlisted code and status only', async () => {
+    installDbMock({ tokens: [{ user_id: 'user-expo-unauthorized', token: 'tok1' }] });
+    vi.mocked(sendPushNotifications).mockRejectedValueOnce(
+      Object.assign(new Error('bearer secret-access-token is not valid'), {
+        code: 'UNAUTHORIZED',
+        statusCode: 401,
+      })
+    );
+
+    const result = await getDO('user-expo-unauthorized').dispatchPush(
+      baseInput({ userId: 'user-expo-unauthorized', idempotencyKey: 'k-expo-unauthorized' })
+    );
+
+    expect(result).toEqual({
+      kind: 'failed',
+      error: 'notifications_expo_send_failed (Error; expo_code=UNAUTHORIZED; status=401)',
+    });
   });
 
   it('does not write idempotency key on Expo failure', async () => {
@@ -2313,7 +2456,7 @@ describe('NotificationChannelDO — staging push gate', () => {
     await closeStagingGate(stub);
     const retry = await stub.dispatchPush(input);
 
-    expect(beforeGate).toEqual({ kind: 'failed', error: 'expo unavailable' });
+    expect(beforeGate).toEqual({ kind: 'failed', error: 'notifications_expo_send_failed (Error)' });
     expect(retry).toEqual({ kind: 'no_tokens' });
     expect(sendPushNotifications).toHaveBeenCalledOnce();
     expect(env.EXPO_ACCESS_TOKEN.get).toHaveBeenCalledOnce();

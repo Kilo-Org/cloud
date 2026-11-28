@@ -27,8 +27,10 @@ import {
   STS_CODE_REVIEW_RETRY_FRESH,
   STS_CODE_REVIEW_STATUS_READ,
   STS_COMMUNITY_CONTRIBUTIONS_DASHBOARD_OPENCODE_SYNC,
+  STS_KILO_CHAT_MESSAGES_POST_AS_USER,
   STS_MODEL_EVAL_INGEST_INTERNAL_CALL,
   STS_NOTIFICATIONS_INTERNAL_CALL,
+  STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH,
   STS_O11Y_ALERTING_READ,
   STS_O11Y_ALERTING_WRITE,
   STS_O11Y_API_METRICS_WRITE,
@@ -290,7 +292,10 @@ describe('STS scope registry', () => {
       'session-ingest': { scopes: ['session-ingest:session-access.invalidate'] },
       'model-eval-ingest': { scopes: ['model-eval-ingest:internal.call'] },
       'session-sync': { scopes: ['session-sync:internal.call'] },
-      notifications: { scopes: ['notifications:internal.call'] },
+      notifications: {
+        scopes: ['notifications:internal.call', 'notifications:low-balance.dispatch'],
+      },
+      'kilo-chat': { scopes: ['kilo-chat:messages.post-as-user'] },
       'auto-routing': {
         scopes: ['auto-routing:admin.read', 'auto-routing:admin.write', 'auto-routing:decide'],
       },
@@ -349,6 +354,11 @@ describe('STS scope registry', () => {
     expect(isRegisteredStsScope('cloud-agent-next', 'web:byoc-credentials.read')).toBe(false);
     // One scope per action: no catch-all internal scope under the Cloud Agent audience.
     expect(isRegisteredStsScope('cloud-agent-next', 'cloud-agent-next:internal.call')).toBe(false);
+    // Kilo Chat's internal route has one action scope and no catch-all; each new scope sits under
+    // its own audience only.
+    expect(isRegisteredStsScope('kilo-chat', 'kilo-chat:internal.call')).toBe(false);
+    expect(isRegisteredStsScope('web', 'kilo-chat:messages.post-as-user')).toBe(false);
+    expect(isRegisteredStsScope('kilo-chat', 'notifications:low-balance.dispatch')).toBe(false);
   });
 
   it('lists each shipped scope under its own audience', () => {
@@ -437,6 +447,8 @@ describe('STS scope registry', () => {
     ],
     ['session-sync:internal.call', 'session-sync', STS_SESSION_SYNC_INTERNAL_CALL],
     ['notifications:internal.call', 'notifications', STS_NOTIFICATIONS_INTERNAL_CALL],
+    ['notifications:low-balance.dispatch', 'notifications', STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH],
+    ['kilo-chat:messages.post-as-user', 'kilo-chat', STS_KILO_CHAT_MESSAGES_POST_AS_USER],
     ['auto-routing:admin.read', 'auto-routing', STS_AUTO_ROUTING_ADMIN_READ],
     ['auto-routing:admin.write', 'auto-routing', STS_AUTO_ROUTING_ADMIN_WRITE],
     ['auto-routing:decide', 'auto-routing', STS_AUTO_ROUTING_DECIDE],

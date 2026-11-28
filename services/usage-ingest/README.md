@@ -377,12 +377,15 @@ log loss must be handled separately. Production sampled IDs cannot establish
 exact distinct-event completeness. Success latency samples are uniform within
 each outcome/path/region; keep them separate from the slow-biased phase series.
 
-Worker logs are available in Cloudflare through `observability.enabled`. This
-service's configuration does not opt in to Workers Logpush or configure an
-OpenTelemetry export destination: Logpush would ship every publish and consume
-invocation of this billing hot path to Axiom (about 14 million publish invocations
-a day at the Nov 12 rate below), so the STS canary's Axiom signal comes from the
-web side instead ([STS canary](#sts-canary)).
+Worker logs are available in Cloudflare through `observability.enabled`. Workers
+Logpush is on in both environments, so every publish and consume invocation of
+this billing hot path reaches Axiom (about 14 million publish invocations a day
+at the Nov 12 rate below); the service configures no OpenTelemetry export
+destination. The STS canary's Axiom signal still comes from the web side
+([STS canary](#sts-canary)). The item-9 `kilo_internal_auth` counter lines reach
+Axiom twice, directly and through `o11y`'s Analytics Engine relay; this
+receiver's totals use only the relay lines (`source` `analytics_engine`), as
+`services/o11y/src/internal-auth-counter.ts` describes.
 Each selected persistence attempt adds one completion line; IDs remain log
 fields, not metric labels. Logs can be dropped, and are not durable accounting:
 reconcile against persisted usage rows when exact completeness matters.
@@ -840,10 +843,10 @@ the run id), never the token. The route works whether or not the flag is on.
 
 Binding STS turns `observability.traces` off in every block (see [Observability](#observability));
 Workers Logs stay on and carry the `scheduled_job.completed` and `sts_canary_verify_*` lines.
-There is no Logpush: it is a setting of the whole Worker and would send every billing publish
-and consume invocation to Axiom.
+Logpush is on: it is a setting of the whole Worker, so every billing publish and consume
+invocation also reaches Axiom.
 
-The Axiom signal is the web route's line instead. Every run the route answers logs one JSON line
+The Axiom signal stays the web route's line. Every run the route answers logs one JSON line
 (`event` `sts_canary`, `step` `report`, `outcome` `succeeded` or `failed`, `run`, `caller`,
 `inbound`, `outbound` and `negatives` with each check's `result`, `status` and `detail`; never a
 token). The route writes it only after it verified the caller's `web:sts.canary` token, so other

@@ -1,6 +1,13 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
-import { readGmailPushSecret, secretsSource, type GmailPushSecretName } from './secrets';
+import {
+  readBundleSecret,
+  readGmailPushSecret,
+  resetStsReadMarkerForTest,
+  secretsSource,
+  STS_SOURCE_READ_EVENT,
+  type GmailPushSecretName,
+} from './secrets';
 
 const NAMES: GmailPushSecretName[] = ['INTERNAL_API_SECRET'];
 const ETAG = '"0123456789abcdef"';
@@ -114,5 +121,63 @@ describe('readGmailPushSecret', () => {
     expect(await readGmailPushSecret(env, 'INTERNAL_API_SECRET')).toBe('bundle-internal');
     expect(await readGmailPushSecret(env, 'INTERNAL_API_SECRET')).toBe('bundle-internal');
     expect(sts.getBundle).toHaveBeenCalledOnce();
+  });
+});
+
+describe('the selected STS read marker', () => {
+  beforeEach(() => {
+    resetStsReadMarkerForTest();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function markerLines(log: { mock: { calls: unknown[][] } }) {
+    return log.mock.calls.filter(call => call[0] === STS_SOURCE_READ_EVENT);
+  }
+
+  it('logs once, on the first non-empty value the sts source serves', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const empty = stsBinding(okBundle({ INTERNAL_API_SECRET: '' }));
+    const served = stsBinding(okBundle({ INTERNAL_API_SECRET: 'bundle-internal' }));
+
+    const emptyEnv = { STS: empty.binding, SECRETS_SOURCE: 'sts' };
+    expect(await readGmailPushSecret(emptyEnv, 'INTERNAL_API_SECRET')).toBe('');
+    expect(markerLines(log)).toEqual([]);
+
+    const env = { STS: served.binding, SECRETS_SOURCE: 'sts' };
+    await readGmailPushSecret(env, 'INTERNAL_API_SECRET');
+    await readGmailPushSecret(env, 'INTERNAL_API_SECRET');
+
+    expect(markerLines(log)).toEqual([[STS_SOURCE_READ_EVENT, { source: 'sts' }]]);
+    expect(JSON.stringify(log.mock.calls)).not.toContain('bundle-internal');
+  });
+
+  it('is never logged by a refused bundle read, which reads no legacy binding', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const store = storeSecret('legacy-value');
+    const sts = stsBinding(okBundle({}, ['INTERNAL_API_SECRET']));
+    const env = { INTERNAL_API_SECRET: store.secret, STS: sts.binding, SECRETS_SOURCE: 'sts' };
+
+    await expect(readGmailPushSecret(env, 'INTERNAL_API_SECRET')).rejects.toBeInstanceOf(
+      SecretUnavailableError
+    );
+
+    expect(store.get).not.toHaveBeenCalled();
+    expect(markerLines(log)).toEqual([]);
+  });
+
+  it('is never logged by the legacy source or a raw bundle read', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const sts = stsBinding(okBundle({ INTERNAL_API_SECRET: 'bundle-internal' }));
+
+    await readGmailPushSecret(
+      { INTERNAL_API_SECRET: 'legacy-value', STS: sts.binding },
+      'INTERNAL_API_SECRET'
+    );
+    expect(await readBundleSecret(sts.binding, 'INTERNAL_API_SECRET')).toBe('bundle-internal');
+
+    expect(markerLines(log)).toEqual([]);
   });
 });

@@ -28,7 +28,7 @@ export type PublishAuthMode = 'legacy' | 'dual' | 'sts';
 export type PublishAuthEnv = StsEnv & {
   USAGE_INGEST_PUBLISH_SECRET?: string;
   USAGE_INGEST_PUBLISH_AUTH?: string;
-  /** Item-9 counter rows for this Worker, which has no Logpush (see the wrangler comment). */
+  /** Item-9 counter rows `o11y` relays; this receiver's totals come only from that relay. */
   INTERNAL_AUTH_COUNTER?: InternalAuthAnalyticsBinding;
 };
 
@@ -113,8 +113,9 @@ export async function authorizePublish(
   }
   const secret = env.USAGE_INGEST_PUBLISH_SECRET;
   const authorization = request.headers.get('Authorization');
-  // This Worker has no Logpush (see wrangler.jsonc), so each counter line also becomes one
-  // Analytics Engine data point that o11y reads back into Axiom.
+  // Each counter line also becomes one Analytics Engine data point that o11y relays into Axiom.
+  // This receiver's totals use only the relay lines, not this Worker's own Logpush copies
+  // (services/o11y/src/internal-auth-counter.ts).
   const counterSink = internalAuthAnalyticsSink(env.INTERNAL_AUTH_COUNTER);
   if (mode !== 'sts') {
     const legacy = Boolean(

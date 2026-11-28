@@ -1063,6 +1063,407 @@ describe('STS headers from the installed Bouncer auth', () => {
   });
 });
 
+describe("one resend after Bouncer's pre-handler STS refusal", () => {
+  const headersOf = jest.fn<BouncerAuth['headers']>();
+  const refused = jest.fn<BouncerAuth['refused']>();
+  const mode = { value: 'dual' as ReturnType<BouncerAuth['mode']> };
+  const verdict = { enforced: false, spendWatch: false, flags: [] };
+  const anonymousDecide = () =>
+    decide({ requestId: 'r', tier: 'anonymous', ip: '203.0.113.7' }, { timeoutMs: 1000 });
+
+  /**
+   * Bouncer's `stsUnavailable` (`src/sts-deadline.ts`, `jwks_deadline` / `verifier_unavailable`)
+   * byte for byte: `authorize` answers it before `readBody` lets any route handler run.
+   */
+  const preHandlerStsRefusal = () =>
+    Response.json(
+      { error: 'temporarily_unavailable' },
+      { status: 503, headers: { 'cache-control': 'no-store', 'retry-after': '1' } }
+    );
+
+  let warn: jest.SpiedFunction<typeof console.warn>;
+
+  beforeEach(() => {
+    mode.value = 'dual';
+    headersOf.mockImplementation(async ({ scope }) => ({
+      'x-kilo-caller': 'kilocode-ai-gateway',
+      authorization: `Bearer token-for-${scope}`,
+    }));
+    globalThis.__kilocodeBouncerAuth = { mode: () => mode.value, headers: headersOf, refused };
+    warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    jest.spyOn(console, 'error').mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    globalThis.__kilocodeBouncerAuth = undefined;
+    globalThis.__kilocodeInternalApiSecretRead = undefined;
+    headersOf.mockReset();
+    refused.mockReset();
+  });
+
+  function sentAt(index: number): { headers: Headers; body: unknown; signal: unknown } {
+    const init = mockFetch.mock.calls[index]?.[1];
+    return { headers: new Headers(init?.headers), body: init?.body, signal: init?.signal };
+  }
+
+  it('retries a decide exactly once on the pre-handler STS refusal, with the same token, body and deadline, and logs the sts_retry marker', async () => {
+    mockFetch
+      .mockResolvedValueOnce(preHandlerStsRefusal())
+      .mockResolvedValueOnce(Response.json(verdict));
+    await expect(anonymousDecide()).resolves.toEqual(verdict);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    const [first, second] = [sentAt(0), sentAt(1)];
+    expect(second.headers.get('authorization')).toBe('Bearer token-for-bouncer:decide');
+    expect(second.headers.get('authorization')).toBe(first.headers.get('authorization'));
+    expect(second.headers.get('x-internal-api-key')).toBe('test-internal-secret');
+    expect(second.body).toBe(first.body);
+    expect(second.signal).toBe(first.signal);
+    expect(headersOf).toHaveBeenCalledTimes(1);
+    // The marker carries the route, the outcome and the call's time only: no token, no id.
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith('[bouncer] sts_retry', {
+      route: '/api/v1/decide',
+      outcome: 'ok',
+      elapsed_ms: expect.any(Number),
+    });
+    expect(refused).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['usage-event outbox delivery', () => deliverUsageEventWireBody({ requestId: 'r' })],
+    [
+      'credit-event outbox delivery',
+      () => deliverCreditEvent({ type: 'charge.failed', eventId: 'evt-retry', userId: 'user-1' }),
+    ],
+  ] as const)(
+    'retries a %s exactly once on the pre-handler STS refusal and reports it delivered',
+    async (_name, call) => {
+      mockFetch
+        .mockResolvedValueOnce(preHandlerStsRefusal())
+        .mockResolvedValueOnce(new Response(null, { status: 204 }));
+      await expect(call()).resolves.toEqual({ delivered: true, status: 204 });
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+      expect(sentAt(1).body).toBe(sentAt(0).body);
+    }
+  );
+
+  it('resends the bytes it first sent, even when the caller changes the body object meanwhile', async () => {
+    const body: Record<string, unknown> = { requestId: 'original' };
+    mockFetch
+      .mockImplementationOnce(async () => {
+        body.requestId = 'changed';
+        return preHandlerStsRefusal();
+      })
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    await expect(deliverUsageEventWireBody(body)).resolves.toEqual({
+      delivered: true,
+      status: 204,
+    });
+    expect(sentAt(0).body).toBe('{"requestId":"original"}');
+    expect(sentAt(1).body).toBe('{"requestId":"original"}');
+  });
+
+  it('never retries twice: a second pre-handler STS refusal ends the call', async () => {
+    mockFetch.mockImplementation(async () => preHandlerStsRefusal());
+    await expect(anonymousDecide()).resolves.toBeNull();
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith('[bouncer] sts_retry', {
+      route: '/api/v1/decide',
+      outcome: 'sts_unavailable',
+      elapsed_ms: expect.any(Number),
+    });
+
+    mockFetch.mockClear();
+    await expect(deliverUsageEventWireBody({ requestId: 'r' })).resolves.toEqual({
+      delivered: false,
+      permanent: false,
+      status: 503,
+      error: 'http_503',
+    });
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    [
+      "credit-event's full pending queue (a handler 503 with no body)",
+      () => new Response(null, { status: 503 }),
+    ],
+    [
+      "signup-history's handler 503 naming its own error",
+      () =>
+        Response.json(
+          { error: 'signup_saturated', imported: 0 },
+          { status: 503, headers: { 'retry-after': '1' } }
+        ),
+    ],
+    [
+      'a 503 with the refusal body but no retry-after',
+      () => Response.json({ error: 'temporarily_unavailable' }, { status: 503 }),
+    ],
+    [
+      'a 503 whose body adds a field to the refusal body',
+      () =>
+        Response.json(
+          { error: 'temporarily_unavailable', verdict: {} },
+          { status: 503, headers: { 'retry-after': '1' } }
+        ),
+    ],
+    [
+      'an edge 503 page',
+      () =>
+        new Response('<html>temporarily_unavailable</html>', {
+          status: 503,
+          headers: { 'content-type': 'text/html', 'retry-after': '1' },
+        }),
+    ],
+  ] as const)(
+    'never retries after %s, so a decide or usage write that already ran is never sent again',
+    async (_name, handlerResponse) => {
+      mockFetch.mockImplementation(async () => handlerResponse());
+      await expect(anonymousDecide()).resolves.toBeNull();
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+
+      await expect(deliverUsageEventWireBody({ requestId: 'r' })).resolves.toMatchObject({
+        delivered: false,
+        status: 503,
+      });
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+      expect(warn).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    ['a 401', () => new Response(null, { status: 401 })],
+    [
+      'a 401 invalid_token from a usage write',
+      () =>
+        new Response(null, {
+          status: 401,
+          headers: { 'www-authenticate': 'Bearer error="invalid_token"' },
+        }),
+    ],
+    ['a 403', () => new Response(null, { status: 403 })],
+    ['a 500', () => new Response('boom', { status: 500 })],
+    [
+      'a 502 with retry-after',
+      () =>
+        Response.json(
+          { error: 'temporarily_unavailable' },
+          { status: 502, headers: { 'retry-after': '1' } }
+        ),
+    ],
+  ] as const)('never retries a usage write that got %s', async (_name, response) => {
+    mockFetch.mockImplementation(async () => response());
+    await deliverUsageEventWireBody({ requestId: 'r' });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('never retries a network error', async () => {
+    mockFetch.mockRejectedValue(new TypeError('fetch failed'));
+    await expect(deliverUsageEventWireBody({ requestId: 'r' })).resolves.toMatchObject({
+      delivered: false,
+      status: null,
+      error: 'TypeError',
+    });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('names a nameless transport error unknown, never by its text', async () => {
+    mockFetch.mockRejectedValue('https://bouncer.example.com/?leaked=text');
+    await expect(deliverUsageEventWireBody({ requestId: 'r' })).resolves.toMatchObject({
+      delivered: false,
+      status: null,
+      error: 'unknown',
+    });
+  });
+
+  it.each([
+    ['a bigint', () => ({ requestId: 'r', costMicrodollars: BigInt(1) })],
+    [
+      'a cycle',
+      () => {
+        const body: Record<string, unknown> = { requestId: 'r' };
+        body.self = body;
+        return body;
+      },
+    ],
+  ] as const)(
+    'returns a failed delivery for a body with %s, never a rejection, and sends nothing',
+    async (_name, body) => {
+      await expect(deliverUsageEventWireBody(body())).resolves.toEqual({
+        delivered: false,
+        permanent: false,
+        status: null,
+        error: 'TypeError',
+      });
+      expect(mockFetch).not.toHaveBeenCalled();
+      expect(headersOf).not.toHaveBeenCalled();
+    }
+  );
+
+  it('never retries the refusal of a call that carried no token', async () => {
+    headersOf.mockResolvedValue({ 'x-kilo-caller': 'kilocode-ai-gateway' });
+    mockFetch.mockImplementation(async () => preHandlerStsRefusal());
+    await expect(anonymousDecide()).resolves.toBeNull();
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('in sts, retries once with the same token and still no legacy key', async () => {
+    mode.value = 'sts';
+    globalThis.__kilocodeInternalApiSecretRead = jest.fn(async () => {
+      throw new Error('the legacy secret was read');
+    });
+    mockFetch
+      .mockResolvedValueOnce(preHandlerStsRefusal())
+      .mockResolvedValueOnce(Response.json(verdict));
+    await expect(anonymousDecide()).resolves.toEqual(verdict);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(sentAt(1).headers.get('authorization')).toBe('Bearer token-for-bouncer:decide');
+    expect(sentAt(1).headers.get('x-internal-api-key')).toBeNull();
+  });
+
+  it("after its one STS retry, a dual decide's token refusal still gets only its own resend without the token", async () => {
+    mockFetch
+      .mockResolvedValueOnce(preHandlerStsRefusal())
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 401,
+          headers: { 'www-authenticate': 'Bearer error="invalid_token"' },
+        })
+      )
+      .mockResolvedValueOnce(Response.json(verdict));
+    await expect(anonymousDecide()).resolves.toEqual(verdict);
+    expect(mockFetch).toHaveBeenCalledTimes(3);
+    expect(sentAt(1).headers.get('authorization')).toBe('Bearer token-for-bouncer:decide');
+    expect(sentAt(2).headers.get('authorization')).toBeNull();
+    expect(sentAt(2).body).toBe(sentAt(0).body);
+    expect(warn).toHaveBeenCalledWith('[bouncer] sts_retry', {
+      route: '/api/v1/decide',
+      outcome: 'http_401',
+      elapsed_ms: expect.any(Number),
+    });
+  });
+
+  describe('under the decide timeout', () => {
+    // `AbortSignal.timeout` runs on a timer Jest does not fake; this stand-in aborts with the same
+    // `TimeoutError` on a faked timer, so the deadline is driven deterministically.
+    beforeEach(() => {
+      jest.useFakeTimers();
+      jest.spyOn(AbortSignal, 'timeout').mockImplementation(ms => {
+        const controller = new AbortController();
+        setTimeout(() => controller.abort(new DOMException('timed out', 'TimeoutError')), ms);
+        return controller.signal;
+      });
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    /** Bouncer's pre-handler refusal, arriving `ms` into the call. */
+    function refusalAfter(ms: number) {
+      return async () => {
+        const arrived = Promise.withResolvers<void>();
+        setTimeout(arrived.resolve, ms);
+        await arrived.promise;
+        return preHandlerStsRefusal();
+      };
+    }
+
+    function settledFlag(call: Promise<unknown>): { settled: boolean } {
+      const flag = { settled: false };
+      void call.then(() => {
+        flag.settled = true;
+      });
+      return flag;
+    }
+
+    it("resends a cold refusal that arrives at 500 ms of decide's 1,000 ms budget", async () => {
+      mockFetch
+        .mockImplementationOnce(refusalAfter(500))
+        .mockResolvedValueOnce(Response.json(verdict));
+      const call = anonymousDecide();
+      await jest.advanceTimersByTimeAsync(500);
+      await expect(call).resolves.toEqual(verdict);
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+      expect(warn).toHaveBeenCalledWith('[bouncer] sts_retry', {
+        route: '/api/v1/decide',
+        outcome: 'ok',
+        elapsed_ms: 500,
+      });
+    });
+
+    it('measures the resend budget on a monotonic clock, so a wall-clock jump mid-call changes nothing', async () => {
+      mockFetch
+        .mockImplementationOnce(async () => {
+          const arrived = Promise.withResolvers<void>();
+          setTimeout(arrived.resolve, 500);
+          await arrived.promise;
+          // NTP steps the wall clock a minute forward while the refusal is in flight.
+          jest.setSystemTime(Date.now() + 60_000);
+          return preHandlerStsRefusal();
+        })
+        .mockResolvedValueOnce(Response.json(verdict));
+      const call = anonymousDecide();
+      await jest.advanceTimersByTimeAsync(500);
+      await expect(call).resolves.toEqual(verdict);
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+      expect(warn).toHaveBeenCalledWith('[bouncer] sts_retry', {
+        route: '/api/v1/decide',
+        outcome: 'ok',
+        elapsed_ms: 500,
+      });
+    });
+
+    it("skips the resend of a refusal at 900 ms of decide's 1,000 ms budget and returns at once", async () => {
+      mockFetch.mockImplementationOnce(refusalAfter(900));
+      const call = anonymousDecide();
+      const flag = settledFlag(call);
+      await jest.advanceTimersByTimeAsync(900);
+      expect(flag.settled).toBe(true);
+      await expect(call).resolves.toBeNull();
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith('[bouncer] sts_retry', {
+        route: '/api/v1/decide',
+        outcome: 'skipped_budget',
+        elapsed_ms: 900,
+      });
+    });
+
+    it('the retry gets no time of its own: it ends at the same 1,000 ms deadline as the first send', async () => {
+      // The refusal arrives after 600 ms; the retry then hangs until the call's signal aborts.
+      mockFetch
+        .mockImplementationOnce(refusalAfter(600))
+        .mockImplementationOnce(async (_url, init) => {
+          const aborted = Promise.withResolvers<Response>();
+          const signal = init?.signal;
+          if (signal?.aborted) aborted.reject(signal.reason);
+          signal?.addEventListener('abort', () => aborted.reject(signal.reason));
+          return await aborted.promise;
+        });
+      const call = anonymousDecide();
+      const flag = settledFlag(call);
+      await jest.advanceTimersByTimeAsync(600);
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+      expect(sentAt(1).signal).toBe(sentAt(0).signal);
+      await jest.advanceTimersByTimeAsync(399);
+      expect(flag.settled).toBe(false);
+      await jest.advanceTimersByTimeAsync(1);
+      await expect(call).resolves.toBeNull();
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+      expect(warn).toHaveBeenCalledWith('[bouncer] sts_retry', {
+        route: '/api/v1/decide',
+        outcome: 'TimeoutError',
+        elapsed_ms: 600,
+      });
+    });
+  });
+});
+
 describe('a decide whose STS mint hangs', () => {
   // `AbortSignal.timeout` runs on a timer Jest does not fake; this stand-in aborts with the same
   // `TimeoutError` on a faked timer, so the deadline is driven deterministically.

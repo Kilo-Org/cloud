@@ -282,18 +282,23 @@ describe('installSelectedSecretRead', () => {
     const sentinel = 'synthetic-sts-value';
     const control = new Response(sentinel, { status: 200 });
     await expect(control.json()).rejects.toThrow(sentinel);
-    mockFetch.mockResolvedValueOnce(new Response(sentinel, { status: 200 }));
+    mockFetch.mockImplementation(() => Promise.resolve(new Response(sentinel, { status: 200 })));
     setRuntime({
       VERCEL_ENV: 'production',
       VERCEL_TARGET_ENV: 'production',
       SECRETS_SOURCE: 'sts',
     });
     resetReportWindowsForTest();
+    jest.useFakeTimers({ doNotFake: ['queueMicrotask', 'nextTick'] });
+    const random = jest.spyOn(Math, 'random').mockReturnValue(0);
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {
-      const failure: unknown = await readInternalApiSecret().catch((error: unknown) => error);
-      expect(mockFetch).toHaveBeenCalledTimes(1);
-      expect(failure).toBeInstanceOf(StsSecretReadError);
+      const read = readInternalApiSecret();
+      const rejection = expect(read).rejects.toBeInstanceOf(StsSecretReadError);
+      // With zero jitter, attempts start at 0, 5 and 15 seconds; the next would miss the window.
+      await Promise.all([rejection, jest.advanceTimersByTimeAsync(25_000)]);
+      const failure: unknown = await read.catch((error: unknown) => error);
+      expect(mockFetch).toHaveBeenCalledTimes(3);
       expect(failure).toMatchObject({ message: 'STS secret read failed', reason: 'unavailable' });
       expect(failure).not.toHaveProperty('cause');
       const diagnostic = inspect(failure);
@@ -304,6 +309,8 @@ describe('installSelectedSecretRead', () => {
       ]);
     } finally {
       warn.mockRestore();
+      random.mockRestore();
+      jest.useRealTimers();
     }
   });
 

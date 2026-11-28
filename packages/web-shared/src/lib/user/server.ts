@@ -77,10 +77,10 @@ import {
   readWebSessionPepper,
 } from '@kilocode/web-shared/lib/web-session-revocation';
 import {
-  SessionCheckUnavailableError,
   browserSessionCookieNames,
   cookieValues,
   isBrowserSessionBindingCurrent,
+  throwIfSessionCheckUnavailable,
   utsBrowserSessionEnvironment,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
@@ -178,21 +178,30 @@ function isCookieValidationError(error: unknown): boolean {
   return error instanceof TypeError && COOKIE_VALIDATION_ERROR_MESSAGE.test(error.message);
 }
 
-/** What the app's own pages may learn about a UTS browser session; never a handle, id or token. */
-export type UtsBrowserSessionView = {
-  userId: string;
-  authTime: number;
-  amr: string[];
-  idleExpiresAt: number;
-  expiresAt: number;
+/**
+ * What `useSession` shows the app's own pages about the request's browser session, in the shape
+ * NextAuth gives `/api/auth/session`. Never a handle, a session id, a pepper or a token.
+ */
+export type BrowserFacingSession = {
+  user: { id: string; name: string; email: string; image: string | null };
+  expires: string;
+  kiloUserId: string;
+  isAdmin: boolean;
+  isNewUser: boolean;
 };
 
 type UtsBrowserSessionResolution = {
   auth: GetAuthResponse;
   /** Set only for an authorized session. */
-  view: UtsBrowserSessionView | null;
-  /** The cookie names no session here any more (UTS ended it, or the app refuses its binding). */
-  ended: boolean;
+  session: BrowserFacingSession | null;
+  /**
+   * The cookie names no session here any more. `none`: it holds no well-formed handle, so there
+   * is nothing UTS could end and the cookie may simply be cleared. `pending`: it holds a handle
+   * that only an explicit end UTS confirms may retire (UTS answered `invalid_session`, which may
+   * follow an end it committed but whose feed entry it has not published; a rotated pepper; no
+   * account; an ambiguous cookie). Null when the cookie still names a session.
+   */
+  ended: 'none' | 'pending' | null;
 };
 
 /**
@@ -215,15 +224,18 @@ async function resolveUtsBrowserSession(
   if (cookieValues(cookieHeader, browserSessionCookieNames(environment).session).length === 0) {
     return null;
   }
-  const ended = (kiloUserId: string): UtsBrowserSessionResolution => ({
+  const ended = (
+    kiloUserId: string,
+    retirement: 'none' | 'pending'
+  ): UtsBrowserSessionResolution => ({
     auth: authError(401, 'Reauthentication required', kiloUserId, { credentialsRejected: true }),
-    view: null,
-    ended: true,
+    session: null,
+    ended: retirement,
   });
   const refused = (auth: GetAuthResponse): UtsBrowserSessionResolution => ({
     auth,
-    view: null,
-    ended: false,
+    session: null,
+    ended: null,
   });
   if (opts.adminOnly) {
     return refused(
@@ -244,13 +256,15 @@ async function resolveUtsBrowserSession(
       })
     );
   }
-  if (read.status !== 'active') return ended('?');
+  if (read.status !== 'active') {
+    return ended('?', read.status === 'ended' && read.wellFormedHandle ? 'pending' : 'none');
+  }
   const user = await findUserById(read.session.subject, fromDb);
-  if (!user) return ended(read.session.subject);
+  if (!user) return ended(read.session.subject, 'pending');
   // As for a NextAuth session, the primary decides whether the pepper rotated.
   const pepper =
     fromDb === db ? (user.web_session_pepper ?? null) : await readWebSessionPepper(user.id);
-  if (!isBrowserSessionBindingCurrent(read.binding, pepper)) return ended(user.id);
+  if (!isBrowserSessionBindingCurrent(read.binding, pepper)) return ended(user.id, 'pending');
   const sso = await bff.browserSessionSsoDecision(user, read.session);
   if (sso.decision === 'refuse') {
     return refused(
@@ -277,35 +291,78 @@ async function resolveUtsBrowserSession(
     bff.isBrowserSessionTouchDue(read.session) &&
     (await bff.touchBrowserSession(setup, read.handle)) === 'ended'
   ) {
-    return ended(user.id);
+    return ended(user.id, 'pending');
   }
   return {
     auth: { ...auth, browserSessionFamily: 'uts' },
-    view: {
-      userId: user.id,
-      authTime: read.session.auth_time,
-      amr: read.session.amr,
-      idleExpiresAt: read.session.idle_expires_at,
-      expiresAt: read.session.expires_at,
+    session: {
+      user: {
+        id: user.id,
+        name: user.google_user_name,
+        email: user.google_user_email,
+        image: user.google_user_image_url,
+      },
+      expires: new Date(read.session.expires_at * 1000).toISOString(),
+      kiloUserId: user.id,
+      // No staff authority until design 5.12 is built for UTS sessions, as `admitStaff` says.
+      isAdmin: false,
+      isNewUser: false,
     },
-    ended: false,
+    ended: null,
   };
 }
 
-export type UtsBrowserSessionStatus =
-  | { status: 'absent' }
-  | { status: 'ended' }
+/**
+ * The request's browser session as the server decides it, for the app's own pages where
+ * `UTS_BROWSER_SESSIONS` is on. A UTS session cookie makes the UTS family answer, and no NextAuth
+ * session of the same browser ever does; otherwise the NextAuth session answers, read without
+ * re-signing its cookie. `signed_out` and `ended` mean the request's session cookies hold no
+ * session; an `ended` UTS cookie whose `retirement` is `pending` still holds a handle, and is
+ * cleared only by an explicit end that UTS confirms. `unavailable` is neither signed in nor
+ * signed out. The primary decides, so a replica that has not seen a new account or a new pepper
+ * never ends a live session.
+ */
+export type BrowserSessionState =
+  | { status: 'signed_in'; family: 'uts' | 'nextauth'; session: BrowserFacingSession }
+  | { status: 'signed_out' }
+  | { status: 'ended'; retirement: 'none' | 'pending' }
   | { status: 'refused'; httpStatus: number }
-  | { status: 'unavailable'; retryAfterSeconds: number | null }
-  | { status: 'active'; session: UtsBrowserSessionView };
+  | { status: 'unavailable'; retryAfterSeconds: number | null };
 
-/** The request's UTS browser session, for the session route; `absent` without a UTS cookie. */
-export async function getUtsBrowserSessionStatus(): Promise<UtsBrowserSessionStatus> {
-  const resolved = await resolveUtsBrowserSession({ adminOnly: false }, db);
-  if (resolved === null) return { status: 'absent' };
-  if (resolved.view !== null) return { status: 'active', session: resolved.view };
-  if (resolved.ended) return { status: 'ended' };
-  const { auth } = resolved;
+export async function getBrowserSessionState(): Promise<BrowserSessionState> {
+  const opts = { adminOnly: false };
+  const uts = await resolveUtsBrowserSession(opts, db);
+  if (uts !== null) {
+    if (uts.session !== null) return { status: 'signed_in', family: 'uts', session: uts.session };
+    if (uts.ended !== null) return { status: 'ended', retirement: uts.ended };
+    return refusedOrUnavailable(uts.auth);
+  }
+  const session = await readSession();
+  const auth = await resolveNextAuthSession(session, opts, db);
+  if (auth.user && session !== null) {
+    return {
+      status: 'signed_in',
+      family: 'nextauth',
+      session: {
+        user: {
+          id: session.user.id,
+          name: session.user.name,
+          email: session.user.email,
+          image: session.user.image ?? null,
+        },
+        expires: session.expires,
+        kiloUserId: auth.user.id,
+        isAdmin: session.isAdmin,
+        isNewUser: session.isNewUser,
+      },
+    };
+  }
+  // Every NextAuth 401 means no session: none, an unreadable one, no account, a rotated pepper.
+  if (auth.authFailedResponse?.status === 401) return { status: 'signed_out' };
+  return refusedOrUnavailable(auth);
+}
+
+function refusedOrUnavailable(auth: GetAuthResponse): BrowserSessionState {
   if (auth.sessionCheckUnavailable) {
     return {
       status: 'unavailable',
@@ -1005,7 +1062,14 @@ async function resolveUserFromSession(
   const utsBrowserSession = await resolveUtsBrowserSession(opts, fromDb);
   if (utsBrowserSession !== null) return utsBrowserSession.auth;
 
-  const session = await readSession();
+  return resolveNextAuthSession(await readSession(), opts, fromDb);
+}
+
+async function resolveNextAuthSession(
+  session: Session | null,
+  opts: RequiredPermissions,
+  fromDb: typeof db
+): Promise<GetAuthResponse> {
   const maybeKiloUserId = session?.kiloUserId;
 
   if (!maybeKiloUserId) return authError(401, 'Unauthorized', '?');
@@ -1045,10 +1109,8 @@ async function resolveUserFromSession(
  * page. This is the one place that answers both redirect cases.
  */
 async function userOrRedirect(auth: GetAuthResponse, loggedOutRedirectUrl: string): Promise<User> {
-  if (auth.sessionCheckUnavailable) {
-    // An unchecked UTS session is not a signed-out request: no sign-in redirect.
-    throw new SessionCheckUnavailableError(auth.sessionCheckUnavailable.retryAfterSeconds);
-  }
+  // An unchecked UTS session is not a signed-out request: no sign-in redirect.
+  throwIfSessionCheckUnavailable(auth);
   if (!auth.user) {
     redirect(await appendCallbackPath(loggedOutRedirectUrl));
   }

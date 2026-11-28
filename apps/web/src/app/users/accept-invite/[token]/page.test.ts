@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { getUserFromAuthOrRedirect } from '@kilocode/web-shared/lib/user/server';
+import { getUserFromAuth, getUserFromAuthOrRedirect } from '@kilocode/web-shared/lib/user/server';
 import {
   acceptOrganizationInvite,
   ORGANIZATION_INVITATION_SSO_AUTHENTICATION_REQUIRED,
@@ -9,7 +9,10 @@ import AcceptInvitePage from './page';
 
 jest.mock('@/lib/user/next-auth-options', () => ({ authOptions: {} }));
 jest.mock('@/lib/user', () => ({ ensureHasValidStytch: jest.fn() }));
-jest.mock('@kilocode/web-shared/lib/user/server', () => ({ getUserFromAuthOrRedirect: jest.fn() }));
+jest.mock('@kilocode/web-shared/lib/user/server', () => ({
+  getUserFromAuth: jest.fn(),
+  getUserFromAuthOrRedirect: jest.fn(),
+}));
 jest.mock('next-auth', () => ({ getServerSession: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/organizations/organizations', () => ({
   acceptOrganizationInvite: jest.fn(),
@@ -36,5 +39,66 @@ describe('accept invite page', () => {
     expect(getUserFromAuthOrRedirect).toHaveBeenCalledWith(
       '/users/sign_in?callbackPath=%2Fusers%2Faccept-invite%2Finvite-token'
     );
+  });
+});
+
+describe('invitation provenance where UTS browser sessions are on', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    process.env.UTS_BROWSER_SESSIONS = 'on';
+    jest.mocked(getUserFromAuthOrRedirect).mockResolvedValue({ id: 'user-id' } as never);
+    jest
+      .mocked(acceptOrganizationInvite)
+      .mockResolvedValue({ success: false, error: 'Invitation has expired' });
+    jest.mocked(getServerSession).mockResolvedValue({
+      authProvider: 'google',
+      ssoSourceOrganizationId: 'org-of-a-nextauth-cookie',
+    } as never);
+  });
+
+  afterEach(() => {
+    delete process.env.UTS_BROWSER_SESSIONS;
+  });
+
+  async function provenance() {
+    await AcceptInvitePage({ params: Promise.resolve({ token: 'invite-token' }) });
+    return jest.mocked(acceptOrganizationInvite).mock.calls.at(-1)?.[2];
+  }
+
+  test('a UTS session gives its own SSO organization, never a NextAuth cookie of the browser', async () => {
+    jest.mocked(getUserFromAuth).mockResolvedValue({
+      user: { id: 'user-id' },
+      browserSessionFamily: 'uts',
+      ssoSourceOrganizationId: 'org-1',
+    } as never);
+
+    expect(await provenance()).toEqual({ provider: 'workos', ssoSourceOrganizationId: 'org-1' });
+    expect(getServerSession).not.toHaveBeenCalled();
+  });
+
+  test.each<[string, unknown]>([
+    [
+      'a UTS session that signed in without SSO',
+      { user: { id: 'user-id' }, browserSessionFamily: 'uts' },
+    ],
+    ['a session this read did not admit', { user: null }],
+    [
+      'a session admitted for another account',
+      { user: { id: 'other-id' }, browserSessionFamily: 'uts', ssoSourceOrganizationId: 'org-1' },
+    ],
+  ])('%s gives no provenance', async (_, auth) => {
+    jest.mocked(getUserFromAuth).mockResolvedValue(auth as never);
+
+    expect(await provenance()).toEqual({});
+    expect(getServerSession).not.toHaveBeenCalled();
+  });
+
+  test('a NextAuth session of the same account keeps its own provenance', async () => {
+    jest.mocked(getUserFromAuth).mockResolvedValue({ user: { id: 'user-id' } } as never);
+
+    expect(await provenance()).toEqual({
+      provider: 'google',
+      ssoSourceOrganizationId: 'org-of-a-nextauth-cookie',
+    });
   });
 });

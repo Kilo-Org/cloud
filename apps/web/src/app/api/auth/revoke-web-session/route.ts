@@ -14,10 +14,18 @@ export async function POST(request: Request) {
     authAuditRequestFromHeaders(request.headers, '/api/auth/revoke-web-session'),
     attempt,
     async () => {
-      const { user } = await getUserFromAuth({
+      const auth = await getUserFromAuth({
         adminOnly: false,
         DANGEROUS_allowBlockedUsers: true,
       });
+      const { user } = auth;
+
+      if (auth.sessionCheckUnavailable) {
+        // A UTS browser session UTS could not check is not "no session": nothing is revoked, and
+        // the 503 with `Retry-After` tells the browser its sign-out has not happened yet.
+        attempt.failureReason = 'session_check_unavailable';
+        return auth.authFailedResponse;
+      }
 
       if (user) {
         attempt.userId = user.id;

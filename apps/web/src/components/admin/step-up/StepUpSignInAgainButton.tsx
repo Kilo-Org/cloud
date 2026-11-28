@@ -2,7 +2,7 @@
 
 import React from 'react';
 import { useState } from 'react';
-import { signOut } from 'next-auth/react';
+import { signOutBrowser, useBrowserSessionMode } from '@/lib/auth/browser-sign-out';
 import { usePathname } from 'next/navigation';
 import { Button } from '@/components/ui/button';
 
@@ -40,6 +40,7 @@ export function StepUpSignInAgainButton({
   className?: string;
 }) {
   const pathname = usePathname();
+  const mode = useBrowserSessionMode();
   const [isPending, setIsPending] = useState(false);
 
   async function handleClick() {
@@ -49,7 +50,7 @@ export function StepUpSignInAgainButton({
       await performStepUpReauth({
         pathname,
         revoke: () => fetch('/api/auth/revoke-web-session', { method: 'POST' }),
-        signOut,
+        signOut: ({ callbackUrl }) => signOutBrowser(mode, { callbackUrl }),
       });
     } catch {
       // Sign-out itself failed; leave the user on this page with a working

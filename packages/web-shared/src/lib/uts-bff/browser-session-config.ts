@@ -1,6 +1,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import type { TRPCError } from '@trpc/server';
+import { SESSION_CHECK_UNAVAILABLE_DIGEST } from '@kilocode/web-shared/lib/uts-bff/session-check';
 
 /**
  * The switch and the cookie names of the `kilo-web` browser sessions (design 5.1, 5.5). This
@@ -30,13 +31,29 @@ export function utsBrowserSessionEnvironment(
 
 /**
  * A UTS browser session that could not be checked (UTS, its client key or its answer unavailable).
- * The request is neither signed in nor signed out: a page shows an error instead of the sign-in
- * redirect, and an API answers 503 with `Retry-After`.
+ * The request is neither signed in nor signed out: a page shows the retry state of the global
+ * error boundary, found by its digest (Next keeps a thrown error's own digest), instead of the
+ * sign-in redirect, and an API answers 503 with `Retry-After`.
  */
 export class SessionCheckUnavailableError extends Error {
+  readonly digest = SESSION_CHECK_UNAVAILABLE_DIGEST;
+
   constructor(readonly retryAfterSeconds: number | null) {
     super('The browser session could not be checked; retry later');
     this.name = 'SessionCheckUnavailableError';
+  }
+}
+
+/**
+ * For a page: throws `SessionCheckUnavailableError` when the auth answer's UTS browser session
+ * could not be checked, so the page never treats that request as signed out. Where UTS browser
+ * sessions are off no answer carries `sessionCheckUnavailable`, and this never throws.
+ */
+export function throwIfSessionCheckUnavailable(auth: {
+  sessionCheckUnavailable?: { retryAfterSeconds: number | null };
+}): void {
+  if (auth.sessionCheckUnavailable) {
+    throw new SessionCheckUnavailableError(auth.sessionCheckUnavailable.retryAfterSeconds);
   }
 }
 

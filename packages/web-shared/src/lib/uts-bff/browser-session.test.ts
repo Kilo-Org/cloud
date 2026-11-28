@@ -498,9 +498,11 @@ describe('readBrowserSession, touch and end', () => {
     });
     expect(await readBrowserSession(setup, `${sessionCookie}; ${sessionCookie}`)).toEqual({
       status: 'ended',
+      wellFormedHandle: true,
     });
     expect(await readBrowserSession(setup, 'kilo-web-session=not-a-handle')).toEqual({
       status: 'ended',
+      wellFormedHandle: false,
     });
     expect(await readBrowserSession(setup, null)).toEqual({ status: 'absent' });
     expect(await readBrowserSession(setup, 'next-auth.session-token=a')).toEqual({
@@ -508,7 +510,10 @@ describe('readBrowserSession, touch and end', () => {
     });
 
     expect(await endBrowserSession(setup, sessionCookie)).toMatchObject({ kind: 'ended' });
-    expect(await readBrowserSession(setup, sessionCookie)).toEqual({ status: 'ended' });
+    expect(await readBrowserSession(setup, sessionCookie)).toEqual({
+      status: 'ended',
+      wellFormedHandle: true,
+    });
   });
 
   test('the idle clock is due only once the session was last seen 10 minutes ago', async () => {

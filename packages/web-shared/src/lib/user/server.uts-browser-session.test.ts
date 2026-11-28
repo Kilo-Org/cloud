@@ -45,11 +45,13 @@ import {
 import {
   browserSessionSetup,
   completeBrowserSignIn,
+  endBrowserSession,
   startBrowserSignIn,
   type BrowserCallbackOutcome,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { contextAuthRefusal, createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
-import { getUserFromAuth, getUserFromAuthOrRedirect, getUtsBrowserSessionStatus } from './server';
+import { SESSION_CHECK_UNAVAILABLE_DIGEST } from '@kilocode/web-shared/lib/uts-bff/session-check';
+import { getBrowserSessionState, getUserFromAuth, getUserFromAuthOrRedirect } from './server';
 
 const REDIRECT_URI = 'http://localhost:3000/api/auth/uts/callback';
 const SWITCH_VARIABLES = ['UTS_BROWSER_SESSIONS', 'UTS_KILO_WEB_CLIENT_KEY'] as const;
@@ -136,8 +138,12 @@ describe('switch off and NextAuth-only browsers', () => {
     const result = await getUserFromAuth({ adminOnly: false });
     expect(result.user?.id).toBe(legacyUser.id);
     expect(result.credential).toBe('session');
+    expect(await getBrowserSessionState()).toMatchObject({
+      status: 'signed_in',
+      family: 'nextauth',
+      session: { kiloUserId: legacyUser.id },
+    });
     expect(fetchSpy).not.toHaveBeenCalled();
-    expect(await getUtsBrowserSessionStatus()).toEqual({ status: 'absent' });
   });
 
   test('a request without a UTS cookie reads NextAuth as before, without calling UTS', async () => {
@@ -149,6 +155,22 @@ describe('switch off and NextAuth-only browsers', () => {
     const result = await getUserFromAuth({ adminOnly: false });
     expect(result.user?.id).toBe(user.id);
     expect(result.credential).toBe('session');
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  test('the NextAuth session answers the browser state without a UTS cookie; a rotated one is signed out', async () => {
+    const user = await insertTestUser();
+    requestWith('next-auth.session-token=x');
+    legacySession(user);
+    fetchSpy.mockClear();
+
+    expect(await getBrowserSessionState()).toMatchObject({
+      status: 'signed_in',
+      family: 'nextauth',
+      session: { kiloUserId: user.id, user: { id: user.id } },
+    });
+    await revokeWebSessions(user.id);
+    expect(await getBrowserSessionState()).toEqual({ status: 'signed_out' });
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 });
@@ -167,11 +189,40 @@ describe('one session family per browser', () => {
     expect(mockGetServerSession).not.toHaveBeenCalled();
   });
 
+  test('the browser state of a UTS session names its account, never its handle or session id', async () => {
+    const user = await insertTestUser();
+    const legacyUser = await insertTestUser();
+    const cookie = await signInThroughUts(user);
+    requestWith(`${cookie}; next-auth.session-token=x`);
+    legacySession(legacyUser);
+
+    const state = await getBrowserSessionState();
+    expect(state).toMatchObject({
+      status: 'signed_in',
+      family: 'uts',
+      session: {
+        kiloUserId: user.id,
+        isAdmin: false,
+        user: { id: user.id, email: user.google_user_email },
+      },
+    });
+    if (state.status !== 'signed_in') throw new Error('expected signed_in');
+    expect(Object.keys(state.session).sort()).toEqual(
+      ['expires', 'isAdmin', 'isNewUser', 'kiloUserId', 'user'].sort()
+    );
+    const serialized = JSON.stringify(state);
+    expect(serialized).not.toContain(cookie.split('=')[1].split('.')[0]);
+    for (const session of uts.sessions.values()) {
+      expect(serialized).not.toContain(session.session_id);
+    }
+    expect(mockGetServerSession).not.toHaveBeenCalled();
+  });
+
   test.each([
-    ['ended at UTS', 'ended'],
-    ['malformed', 'malformed'],
-    ['duplicated', 'duplicate'],
-  ])('a UTS cookie %s is 401 and never falls back to the NextAuth session', async (_, kind) => {
+    ['ended at UTS', 'ended', 'pending'],
+    ['malformed', 'malformed', 'none'],
+    ['duplicated', 'duplicate', 'pending'],
+  ])('a UTS cookie %s is 401 and never falls back to NextAuth', async (_, kind, retirement) => {
     const bffUser = await insertTestUser();
     const legacyUser = await insertTestUser();
     const cookie = await signInThroughUts(bffUser);
@@ -190,7 +241,7 @@ describe('one session family per browser', () => {
     expect(result.authFailedResponse?.status).toBe(401);
     expect(result.credentialsRejected).toBe(true);
     expect(mockGetServerSession).not.toHaveBeenCalled();
-    expect(await getUtsBrowserSessionStatus()).toEqual({ status: 'ended' });
+    expect(await getBrowserSessionState()).toEqual({ status: 'ended', retirement });
   });
 
   test('a web-session pepper rotation ends the UTS session here; NextAuth does not answer', async () => {
@@ -204,6 +255,43 @@ describe('one session family per browser', () => {
     expect(result.user).toBeNull();
     expect(result.authFailedResponse?.status).toBe(401);
     expect(mockGetServerSession).not.toHaveBeenCalled();
+    // UTS still holds the session: its cookie must be ended there before it is cleared.
+    expect(await getBrowserSessionState()).toEqual({ status: 'ended', retirement: 'pending' });
+    expect([...uts.sessions.values()].some(session => session.ended)).toBe(false);
+  });
+
+  test('an end UTS committed but answered 503 leaves the handle pending; NextAuth never answers', async () => {
+    const user = await insertTestUser();
+    const legacyUser = await insertTestUser();
+    const cookie = `${await signInThroughUts(user)}; next-auth.session-token=x`;
+    requestWith(cookie);
+    legacySession(legacyUser);
+    const setup = browserSessionSetup();
+    if (setup === null) throw new Error('expected a development setup');
+    const END_PATH = '/account/browser-sessions/end';
+
+    // UTS commits the end, then cannot publish its feed entry and answers 503.
+    for (const session of uts.sessions.values()) session.ended = true;
+    uts.failNext(END_PATH, 503, { error: 'temporarily_unavailable' }, { 'Retry-After': '7' });
+    expect(await endBrowserSession(setup, cookie)).toMatchObject({ kind: 'retry' });
+
+    expect(await getBrowserSessionState()).toEqual({ status: 'ended', retirement: 'pending' });
+    const result = await getUserFromAuth({ adminOnly: false });
+    expect(result.user).toBeNull();
+    expect(result.authFailedResponse?.status).toBe(401);
+    expect(mockGetServerSession).not.toHaveBeenCalled();
+
+    // Only a repeated end that reaches UTS and is confirmed expires both families.
+    expect(await endBrowserSession(setup, cookie)).toMatchObject({
+      kind: 'ended',
+      setCookies: [
+        expect.stringMatching(/^kilo-web-session=;/),
+        expect.stringMatching(/^next-auth\.session-token=;/),
+      ],
+    });
+    expect(uts.calls.filter(call => call.path === END_PATH).map(call => call.status)).toEqual([
+      503, 200,
+    ]);
   });
 
   test('an account UTS created on its own has no app row and does not sign in', async () => {
@@ -231,6 +319,10 @@ describe('outage', () => {
     expect(result.sessionCheckUnavailable).toEqual({ retryAfterSeconds: 7 });
     expect(result.credentialsRejected).toBe(false);
     expect(mockGetServerSession).not.toHaveBeenCalled();
+
+    uts.failNext(READ_PATH, 503, { error: 'temporarily_unavailable' }, { 'Retry-After': '7' });
+    expect(await getBrowserSessionState()).toEqual({ status: 'unavailable', retryAfterSeconds: 7 });
+    expect(mockGetServerSession).not.toHaveBeenCalled();
   });
 
   test('a page never redirects to sign-in during an outage', async () => {
@@ -241,6 +333,7 @@ describe('outage', () => {
 
     const page = getUserFromAuthOrRedirect();
     await expect(page).rejects.toBeInstanceOf(SessionCheckUnavailableError);
+    await expect(page).rejects.toMatchObject({ digest: SESSION_CHECK_UNAVAILABLE_DIGEST });
     expect(mockRedirect).not.toHaveBeenCalled();
   });
 

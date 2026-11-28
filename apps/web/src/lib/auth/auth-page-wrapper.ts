@@ -1,4 +1,5 @@
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { throwIfSessionCheckUnavailable } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { redirect } from 'next/navigation';
 import { detectSsoAccountMismatch, type SsoAccountMismatch } from '@/lib/auth/sso-account-mismatch';
 
@@ -40,9 +41,10 @@ export async function getAuthPageProps(
   loggedInRedirectPath?: string
 ): Promise<AuthPageProps> {
   const params = normalizeSearchParams(await searchParams);
-  const currentUser = (
-    await getUserFromAuth({ adminOnly: false, DANGEROUS_allowBlockedUsers: true })
-  ).user;
+  const auth = await getUserFromAuth({ adminOnly: false, DANGEROUS_allowBlockedUsers: true });
+  // A browser whose UTS session could not be checked is still signed in: never offer it a sign-in.
+  throwIfSessionCheckUnavailable(auth);
+  const currentUser = auth.user;
 
   if (currentUser) {
     const accountMismatch = detectSsoAccountMismatch(params, currentUser.google_user_email);

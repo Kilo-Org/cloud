@@ -4,6 +4,13 @@ jest.mock('@/lib/user/next-auth-options', () => ({
   nextAuthHttpHandler: (...args: [NextRequest, unknown]) => mockNextAuthHttpHandler(...args),
 }));
 
+const mockGetBrowserSessionState = jest.fn();
+
+jest.mock('@kilocode/web-shared/lib/user/server', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/user/server'),
+  getBrowserSessionState: () => mockGetBrowserSessionState(),
+}));
+
 import { NextRequest } from 'next/server';
 import { claimWebSignInDevice } from '@/lib/auth/web-sign-in-device';
 import { GET, POST } from './route';
@@ -90,6 +97,65 @@ describe('GET /api/auth/[...nextauth]', () => {
     expect(forwardedRequest.nextUrl.searchParams.get('state')).toBe('oauth-state');
     expect(forwardedContext).toBe(context);
     expect(request.nextUrl.searchParams.has('iss')).toBe(true);
+  });
+});
+
+describe('session reads where UTS browser sessions are on', () => {
+  const context = { params: Promise.resolve({ nextauth: ['session'] }) };
+
+  beforeEach(() => {
+    process.env.UTS_BROWSER_SESSIONS = 'on';
+  });
+
+  afterEach(() => {
+    delete process.env.UTS_BROWSER_SESSIONS;
+  });
+
+  test.each([GET, POST])(
+    'answer the server-decided session without NextAuth or a cookie',
+    async method => {
+      const session = {
+        user: { id: 'u1', name: 'Person', email: 'person@example.com', image: null },
+        expires: '2026-12-27T00:00:00.000Z',
+        kiloUserId: 'u1',
+        isAdmin: false,
+        isNewUser: false,
+      };
+      mockGetBrowserSessionState.mockResolvedValue({ status: 'signed_in', family: 'uts', session });
+
+      const response = await method(
+        new NextRequest('https://app.kilo.ai/api/auth/session'),
+        context
+      );
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual(session);
+      expect(response.headers.getSetCookie()).toEqual([]);
+      expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
+    }
+  );
+
+  test('a signed-out browser gets an empty session, and an unchecked one a 503', async () => {
+    mockGetBrowserSessionState.mockResolvedValue({ status: 'ended', retirement: 'pending' });
+    const ended = await GET(new NextRequest('https://app.kilo.ai/api/auth/session'), context);
+    expect(await ended.json()).toEqual({});
+
+    mockGetBrowserSessionState.mockResolvedValue({ status: 'unavailable', retryAfterSeconds: 7 });
+    const unchecked = await GET(new NextRequest('https://app.kilo.ai/api/auth/session'), context);
+    expect(unchecked.status).toBe(503);
+    expect(unchecked.headers.get('Retry-After')).toBe('7');
+    expect(unchecked.headers.getSetCookie()).toEqual([]);
+    expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
+  });
+
+  test('every other NextAuth route still goes to NextAuth', async () => {
+    const request = new NextRequest('https://app.kilo.ai/api/auth/signin/google');
+    const signInContext = { params: Promise.resolve({ nextauth: ['signin', 'google'] }) };
+
+    await GET(request, signInContext);
+
+    expect(mockGetBrowserSessionState).not.toHaveBeenCalled();
+    expect(mockNextAuthHttpHandler).toHaveBeenCalledWith(request, signInContext);
   });
 });
 

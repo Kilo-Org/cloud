@@ -10,11 +10,14 @@ import { useState } from 'react';
 import { SignInHintEmailSyncer } from '@/components/auth/SignInHintEmailSyncer';
 import { stepUpRequirementFromError } from '@/components/admin/step-up/step-up-error';
 import { AdminStepUpRoot } from '@/components/admin/step-up/AdminStepUpRoot';
+import { UtsSessionProvider } from '@/components/auth/UtsSessionProvider';
+import { BrowserSessionModeContext, type BrowserSessionMode } from '@/lib/auth/browser-sign-out';
 
 export function Providers({
   children,
   stepUpEnabled = false,
-}: PropsWithChildren<{ stepUpEnabled?: boolean }>) {
+  browserSessions = 'nextauth',
+}: PropsWithChildren<{ stepUpEnabled?: boolean; browserSessions?: BrowserSessionMode }>) {
   const [queryClient] = useState(
     () =>
       new QueryClient({
@@ -30,16 +33,22 @@ export function Providers({
       })
   );
 
+  // With UTS browser sessions on, the server decides the session for either family and NextAuth's
+  // client never runs, so it renews no NextAuth cookie; otherwise NextAuth's own provider, as before.
+  const BrowserSessionProvider = browserSessions === 'uts' ? UtsSessionProvider : SessionProvider;
+
   return (
     <>
       <QueryClientProvider client={queryClient}>
         <TRPCContext>
-          <SessionProvider>
-            <AdminStepUpRoot enabled={stepUpEnabled}>
-              <SignInHintEmailSyncer />
-              <ConfirmProvider>{children}</ConfirmProvider>
-            </AdminStepUpRoot>
-          </SessionProvider>
+          <BrowserSessionModeContext.Provider value={browserSessions}>
+            <BrowserSessionProvider>
+              <AdminStepUpRoot enabled={stepUpEnabled}>
+                <SignInHintEmailSyncer />
+                <ConfirmProvider>{children}</ConfirmProvider>
+              </AdminStepUpRoot>
+            </BrowserSessionProvider>
+          </BrowserSessionModeContext.Provider>
         </TRPCContext>
       </QueryClientProvider>
 

@@ -1681,12 +1681,16 @@ In this order:
      `SIGNIN_DISCORD_CLIENT_SECRET`, or does not name it, voids the gate: fix the folder and run
      all three checks again.
    - **UTS holds a bundle read after the write:** a `uts.secrets.read` line from production with
-     `source` `sts` and `stale` false, logged after that delivery, with `fetched_at` later than
-     the write, which names `SIGNIN_DISCORD_CLIENT_SECRET` under neither `absent` nor `empty`.
+     `source` `sts` and `stale` false, logged after a delivery row that qualifies as above
+     (production, `uts`, `stale` false, `SIGNIN_DISCORD_CLIENT_SECRET:3`), with `fetched_at`
+     later than the write, which names `SIGNIN_DISCORD_CLIENT_SECRET` under neither `absent` nor
+     `empty`. That delivery need not be the most recent one: STS audits a delivery that its bundle
+     object commits after the call's deadline although UTS never received it
+     (`services/sts/src/broker.ts`, `serveBundle`), so no line may ever follow the most recent row.
      `fetched_at` is when STS last read the manager folders the bundle comes from
      (`services/sts/src/dos/RefresherDO.ts`), and each isolate logs a line for each new bundle
      (`src/secrets.ts`). A line with `stale` true or an earlier `fetched_at` is a held copy, and a
-     line logged before that delivery may predate it; neither proves anything.
+     line logged before every qualifying delivery may predate version 3; neither proves anything.
 
    The `uts.secrets.read` line carries no `etag`, so it cannot be matched to a delivery row by
    bundle: the bundle ETag is an HMAC over the secret values (`services/sts/src/bundle/etag.ts`),
@@ -1699,7 +1703,16 @@ In this order:
    final proof.
 4. **The client id change merged** after the flip was on the base branch, so its `test/repo` check
    passed in CI; the deploy workflow deploys it on merge.
-5. **Prove it** against production with the client ids from `wrangler.jsonc`:
+5. **Prove it** against production with the client ids from `wrangler.jsonc`. After #13070
+   deploys, production offers four providers, so that proof leaves Discord out:
+
+   ```sh
+   UTS_PROOF_ISSUER=https://uts.kiloapps.io \
+   UTS_PROOF_PROVIDERS=github=Ov23lie6u5czgxYlcfcO,google=1000529458754-3qjv67tvqek9r5q1u8ico35mng699t96.apps.googleusercontent.com,gitlab=1d7b8acf64d4298f8438f0d7019e91c17c205832c19151f73460fc224e1d3f56,linkedin=78ip501sirfk5q \
+   pnpm exec tsx scripts/provider-signin-proof.ts
+   ```
+
+   After the Discord client id change deploys, run it again with all five providers:
 
    ```sh
    UTS_PROOF_ISSUER=https://uts.kiloapps.io \

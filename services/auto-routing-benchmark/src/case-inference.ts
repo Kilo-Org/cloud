@@ -36,10 +36,10 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import { bytesToBase64url } from '@kilocode/worker-utils/base64url';
 import { deriveCallbackToken } from '@kilocode/worker-utils/callback-token';
-import { observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import type { Context, Hono } from 'hono';
 import * as z from 'zod';
+import { authMiddleware } from './auth';
 import type { HonoEnv } from './hono-env';
 import { BENCHMARK_CASE_HEADER, verifyCaseInferenceCapability } from './case-inference-capability';
 import { readAutoRoutingBenchmarkSecret, requestContext } from './secrets';
@@ -59,9 +59,6 @@ import { reconcilePaidPayerReceipts } from './paid-benchmark';
 
 /** A disconnected runner's drain stops here; the writer has already seen the real usage. */
 const ADMITTED_DRAIN_MAX_BYTES = 32 * 1024 * 1024;
-
-/** An internal bearer longer than this is not a secret anyone provisioned. */
-const MAX_INTERNAL_BEARER_LENGTH = 512;
 
 /** Request bodies are JSON; a larger body is not a benchmark case prompt. */
 export const CASE_INFERENCE_BODY_MAX_BYTES = 8 * 1024 * 1024;
@@ -1126,38 +1123,6 @@ export async function createCaseInferenceDeps(
 }
 
 /**
- * The gateway's authenticated admission callback: consume the exact assignment once, before
- * a provider call may start. A refusal here is terminal for that attempt (`retryable: false`),
- * so the gateway fences instead of reassigning an ambiguous call.
- */
-
-/**
- * Constant-time check of the internal bearer the gateway sends. A plain string compare would
- * leak the shared secret's prefix through timing, so both sides are digested first (fixed
- * length) and then compared byte by byte with no early exit. An absent, malformed or
- * oversized header is rejected before any digest work.
- */
-async function authorizedInternalBearer(
-  authorization: string | null,
-  secret: string
-): Promise<boolean> {
-  const prefix = 'Bearer ';
-  if (!authorization || !authorization.startsWith(prefix)) return false;
-  const presented = authorization.slice(prefix.length);
-  if (presented.length === 0 || presented.length > MAX_INTERNAL_BEARER_LENGTH) return false;
-  const encoder = new TextEncoder();
-  const [a, b] = await Promise.all([
-    crypto.subtle.digest('SHA-256', encoder.encode(presented)),
-    crypto.subtle.digest('SHA-256', encoder.encode(secret)),
-  ]);
-  const left = new Uint8Array(a);
-  const right = new Uint8Array(b);
-  let mismatch = 0;
-  for (let index = 0; index < left.length; index += 1) mismatch |= left[index] ^ right[index];
-  return mismatch === 0 && presented.length === secret.length;
-}
-
-/**
  * Whether this pool account already holds an *outstanding* permit, anywhere.
  *
  * This mirrors `noOutstanding` in `paid-case-store.ts` exactly — the authoritative guard that
@@ -1302,16 +1267,8 @@ async function authoritativeCaseIdentity(
   };
 }
 
-export async function handleCaseAdmit(
-  env: CaseInferenceBindings,
-  authorization: string | null,
-  body: unknown,
-  ctx?: SecretsExecutionContext
-): Promise<Response> {
-  const secret = await readAutoRoutingBenchmarkSecret(env, 'INTERNAL_API_SECRET', ctx);
-  if (!(await authorizedInternalBearer(authorization, secret)))
-    return jsonResponse({ error: { code: 'unauthorized', message: 'Not authorized.' } }, 401);
-  observeInternalAuth('auto-routing-benchmark', 'case_admit', 'legacy_shared_secret');
+/** Consumes the authenticated gateway's exact assignment before a provider call may start. */
+async function handleCaseAdmit(env: CaseInferenceBindings, body: unknown): Promise<Response> {
   const parsed = BenchmarkCaseAdmitRequestSchema.safeParse(body);
   if (!parsed.success)
     return jsonResponse({ error: { code: 'invalid_admit', message: 'Invalid admission.' } }, 400);
@@ -1432,9 +1389,8 @@ export async function handleCaseAdmit(
 }
 
 /**
- * Register the proxy routes. They come before the backend-secret middleware because the
- * runner container and the gateway cannot hold it; the case capability and the signed
- * assignment are their credentials.
+ * The runner routes authenticate with their own case capability. The case-admit callback has
+ * its own exact route guard before body parsing and the assignment/store checks.
  */
 export function registerCaseInferenceRoutes(app: Hono<HonoEnv>): void {
   const handleInference = async (c: Context<HonoEnv>) => {
@@ -1460,12 +1416,7 @@ export function registerCaseInferenceRoutes(app: Hono<HonoEnv>): void {
   };
   for (const api of BenchmarkInferenceApiSchema.options)
     app.post(`${BENCHMARK_CASE_INFERENCE_PATH}/${api}`, handleInference);
-  app.post(BENCHMARK_CASE_ADMIT_PATH, async c =>
-    handleCaseAdmit(
-      c.env,
-      c.req.header('authorization') ?? null,
-      await c.req.json().catch(() => null),
-      requestContext(c)
-    )
+  app.post(BENCHMARK_CASE_ADMIT_PATH, authMiddleware, async c =>
+    handleCaseAdmit(c.env, await c.req.json().catch(() => null))
   );
 }

@@ -9,7 +9,6 @@ import { logger, withLogTags } from './util/logger';
 import { formatError } from '@kilocode/worker-utils';
 import { authMiddleware } from './auth';
 import { botAuthMiddleware } from './auth-bot';
-import { internalApiMiddleware } from './auth-internal';
 import type { AuthContext } from './auth';
 import { decodeConversationCursor, type ConversationCursor } from '@kilocode/kilo-chat';
 import { registerConversationRoutes } from './routes/conversations';
@@ -109,9 +108,9 @@ app.get('/v1/attachments/:id/url', handleAttachmentGetUrl);
 app.use('/bot/v1/sandboxes/:sandboxId/*', botAuthMiddleware);
 registerBotRoutes(app);
 
-// Internal HTTP routes — `x-internal-api-key` shared-secret auth, called
-// server-to-server by trusted callers (e.g. the Next.js cloud web app).
-app.use('/internal/*', internalApiMiddleware);
+// Internal HTTP routes, called server-to-server by trusted callers (e.g. the Next.js cloud web
+// app). `registerInternalRoutes` mounts their auth: post-message-as-user's own guard on that
+// operation, then the `x-internal-api-key` shared-secret middleware on the rest of `/internal/*`.
 registerInternalRoutes(app);
 
 export class KiloChatService extends WorkerEntrypoint<Env> {

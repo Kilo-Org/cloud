@@ -23,6 +23,7 @@ import {
   workerConfigProblems,
   type WorkerConfig,
 } from './worker-configs';
+import { webClientKeys } from '../../src/bff/client-auth';
 import { botTokenPolicies } from '../../src/bot-token/policy';
 import { ciPolicies } from '../../src/ci/policy';
 import { HYPERDRIVE_CONFIG_IDS } from '../../src/rotation/config';
@@ -712,6 +713,23 @@ describe('the UTS configs themselves', () => {
       enabled: 'true',
       sts: STS_ISSUERS.development,
     });
+  });
+
+  it('keeps one distinct kilo-web public key per deployed environment', async () => {
+    const mint = configAt(MINT_CONFIG).config;
+    const kids = new Set<string>();
+    for (const [environment, block] of [
+      ['production', mint],
+      ['staging', mint.env?.staging],
+    ] as const) {
+      const keys = await webClientKeys({
+        KILO_WEB_CLIENT_JWKS: z.string().parse(block?.vars?.KILO_WEB_CLIENT_JWKS),
+      });
+      if (keys.status !== 'ready') throw new Error(`${environment}: ${keys.status} kilo-web JWKS`);
+      expect(keys.keys.size).toBe(1);
+      for (const kid of keys.keys.keys()) kids.add(kid);
+    }
+    expect(kids.size).toBe(2);
   });
 
   it('keep the CI token exchange off in production, and every configured CI trust policy list valid', () => {

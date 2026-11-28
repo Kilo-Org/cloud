@@ -121,3 +121,52 @@ describe('getAuthPageProps SSO account mismatch', () => {
     expect(result.accountMismatch).toBeUndefined();
   });
 });
+
+describe('getAuthPageProps after a sign-in that must sign out first', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  function heldByUts(email: string) {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: { google_user_email: email },
+      browserSessionFamily: 'uts',
+    } as unknown as AuthResponse);
+  }
+
+  it('keeps a browser a UTS session holds on the page with the notice', async () => {
+    heldByUts('b@example.com');
+
+    const result = await getAuthPageProps(Promise.resolve({ error: 'SIGN-OUT-REQUIRED' }));
+
+    expect(mockedRedirect).not.toHaveBeenCalled();
+    expect(result).toEqual({ params: { error: 'SIGN-OUT-REQUIRED' }, error: 'SIGN-OUT-REQUIRED' });
+  });
+
+  it('still redirects a browser a UTS session holds for any other visit', async () => {
+    heldByUts('b@example.com');
+
+    await getAuthPageProps(Promise.resolve({ error: 'BLOCKED' }));
+
+    expect(mockedRedirect).toHaveBeenCalledWith('/users/after-sign-in?error=BLOCKED');
+  });
+
+  it('keeps the redirect of a NextAuth session, as with UTS browser sessions off', async () => {
+    signedInAs('b@example.com');
+
+    await getAuthPageProps(Promise.resolve({ error: 'SIGN-OUT-REQUIRED' }));
+
+    expect(mockedRedirect).toHaveBeenCalledWith('/users/after-sign-in?error=SIGN-OUT-REQUIRED');
+  });
+
+  it('gives a signed-out visitor no sign-out notice and keeps every other error', async () => {
+    signedInAs(null);
+
+    const forged = await getAuthPageProps(Promise.resolve({ error: 'SIGN-OUT-REQUIRED' }));
+    const other = await getAuthPageProps(Promise.resolve({ error: 'BLOCKED' }));
+
+    expect(forged.error).toBeUndefined();
+    expect(other.error).toBe('BLOCKED');
+    expect(mockedRedirect).not.toHaveBeenCalled();
+  });
+});

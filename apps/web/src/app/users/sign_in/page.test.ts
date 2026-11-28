@@ -30,15 +30,18 @@ jest.mock('@/components/auth/AuthPageLayout', () => ({
 jest.mock('@/components/auth/SignInForm', () => ({
   SignInForm: ({
     title,
+    error,
     accountMismatch,
   }: {
     title: string;
+    error?: string;
     accountMismatch?: { expectedEmail: string; signedInEmail: string };
   }) =>
     React.createElement(
       React.Fragment,
       null,
       React.createElement('h1', null, title),
+      error ? React.createElement('span', { 'data-error': error }) : null,
       accountMismatch
         ? React.createElement('span', {
             'data-account-mismatch': `${accountMismatch.signedInEmail},${accountMismatch.expectedEmail}`,
@@ -89,6 +92,19 @@ describe('SignInPage titles', () => {
     expect(mockRedirect).toHaveBeenCalledWith(
       '/users/after-sign-in?sso=true&email=b%40example.com'
     );
+  });
+
+  it('renders the sign-out notice for a browser a UTS session holds, without a redirect', async () => {
+    mockGetUserFromAuth.mockResolvedValue({
+      user: { google_user_email: 'b@example.com' },
+      browserSessionFamily: 'uts',
+    });
+    const html = renderToStaticMarkup(
+      await SignInPage({ searchParams: Promise.resolve({ error: 'SIGN-OUT-REQUIRED' }) })
+    );
+
+    expect(html).toContain('data-error="SIGN-OUT-REQUIRED"');
+    expect(mockRedirect).not.toHaveBeenCalled();
   });
 });
 

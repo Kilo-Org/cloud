@@ -404,7 +404,11 @@ describe('Worker-to-Worker caller props', () => {
       name: 'cloudflare-webhook-agent-ingest',
       env: { dev: {} },
     });
-    const staging = { ...session, binding: 'SESSION_INGEST_STAGING', service: 'session-ingest-staging' };
+    const staging = {
+      ...session,
+      binding: 'SESSION_INGEST_STAGING',
+      service: 'session-ingest-staging',
+    };
     expect(problemsOf(agent(), ingest, webhookConfig)).toEqual([]);
     expect(problemsOf(agent([webhook, security, session, staging]), ingest)).toEqual(
       expect.arrayContaining([
@@ -413,10 +417,7 @@ describe('Worker-to-Worker caller props', () => {
       ])
     );
     expect(
-      problemsOf(
-        consumer({ services: [{ ...staging, props: { caller: 'consumer' } }] }),
-        ingest
-      )
+      problemsOf(consumer({ services: [{ ...staging, props: { caller: 'consumer' } }] }), ingest)
     ).toContain(
       `${PATH} (top level): SESSION_INGEST_STAGING: caller props may bind only session-ingest, not session-ingest-staging`
     );

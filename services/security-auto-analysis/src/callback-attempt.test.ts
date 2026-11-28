@@ -83,7 +83,10 @@ describe('remediationAttemptState', () => {
   );
 
   it.each([
-    ['another proof hash', async () => [{ status: 'running', tokenHash: await hashToken(OTHER_PROOF) }]],
+    [
+      'another proof hash',
+      async () => [{ status: 'running', tokenHash: await hashToken(OTHER_PROOF) }],
+    ],
     ['a cleared proof hash', async () => [{ status: 'running', tokenHash: null }]],
     ['no attempt', async () => []],
   ])('treats %s as inactive', async (_case, rows) => {

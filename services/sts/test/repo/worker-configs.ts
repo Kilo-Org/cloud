@@ -775,7 +775,8 @@ function serviceBindingCallerProblems(
     for (const env of edge.envs) {
       const block = blocks.find(candidate => !candidate.preview && candidate.env === env);
       const matching = block?.bindings.services?.filter(
-        binding => receivers.get(binding.service) === edge.service || binding.binding === edge.binding
+        binding =>
+          receivers.get(binding.service) === edge.service || binding.binding === edge.binding
       );
       const binding = matching?.[0];
       if (
@@ -792,7 +793,9 @@ function serviceBindingCallerProblems(
     }
     for (const block of blocks) {
       if (!block.preview && edge.envs.includes(block.env)) continue;
-      if (block.bindings.services?.some(binding => receivers.get(binding.service) === edge.service)) {
+      if (
+        block.bindings.services?.some(binding => receivers.get(binding.service) === edge.service)
+      ) {
         problems.push(`${block.where}: ${edge.binding} is not required or permitted in this block`);
       }
     }

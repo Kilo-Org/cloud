@@ -12,7 +12,7 @@ import {
   type ClaimedQueueRow,
 } from './db/queries.js';
 import { transitionAnalysisStartLifecycle } from './analysis-start-lifecycle.js';
-import { logger } from './logger.js';
+import { logger, sanitizedExceptionName } from './logger.js';
 import { readSecurityAutoAnalysisSecret } from './secrets';
 import { secretsComparison } from './secrets-compare';
 import {
@@ -265,7 +265,7 @@ async function releasePendingClaims(params: {
         job_id: params.jobId,
         finding_id: row.finding_id,
         queue_id: row.id,
-        error: error instanceof Error ? error.message : String(error),
+        exception_name: sanitizedExceptionName(error),
       });
     }
   }

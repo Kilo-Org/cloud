@@ -7,7 +7,7 @@ import {
   type SettingRead,
 } from '@kilocode/sts-contracts';
 import { createStsSettingReader, type StsSettingReader } from './sts-secret-transport';
-import { createSwitchReader } from './sts-switch';
+import { createSwitchReader, createVercelSwitchReader } from './sts-switch';
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   STS_URL: 'https://sts.kiloapps.io',
@@ -129,5 +129,48 @@ describe('readSwitch on Vercel', () => {
     expect(await read('VERCEL_SECRETS_SOURCE')).toBe('sts');
     await expect(read('USAGE_RECORD_AUTH')).rejects.toMatchObject({ reason: 'unavailable' });
     expect(createSecrets).not.toHaveBeenCalled();
+  });
+
+  it('pins a warm Vercel reader to its original deployment grants on full omission', async () => {
+    jest.replaceProperty(process, 'env', {
+      NODE_ENV: 'test',
+      VERCEL_ENV: 'production',
+      VERCEL_TARGET_ENV: 'production',
+    });
+    const fetchedAt = '2026-11-28T00:00:00.000Z';
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.parse(fetchedAt));
+    const bundle = {
+      status: 'ok',
+      workload: 'web',
+      environment: 'production',
+      fetchedAt,
+      stale: false,
+      secrets: {},
+      missing: [],
+    };
+    const fetch = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        Response.json({
+          ...bundle,
+          etag: '"0123456789abcdef"',
+          settings: {
+            USAGE_RECORD_AUTH: { state: 'delivered', value: 'sts', version: 1 },
+            WEB_INTERNAL_SENDER_AUTH: { state: 'delivered', value: 'sts', version: 1 },
+          },
+        })
+      )
+      .mockResolvedValueOnce(Response.json({ ...bundle, etag: '"fedcba9876543210"' }));
+    const pins: SettingName[] = ['USAGE_RECORD_AUTH', 'WEB_INTERNAL_SENDER_AUTH'];
+    const read = createVercelSwitchReader(pins);
+    pins.length = 0;
+
+    expect(await read('USAGE_RECORD_AUTH')).toBe('sts');
+    expect(await read('WEB_INTERNAL_SENDER_AUTH')).toBe('sts');
+    expect(fetch).toHaveBeenCalledTimes(1);
+    clock.mockReturnValue(Date.parse(fetchedAt) + 301_000);
+    await expect(read('USAGE_RECORD_AUTH')).rejects.toMatchObject({ reason: 'unavailable' });
+    await expect(read('WEB_INTERNAL_SENDER_AUTH')).rejects.toMatchObject({ reason: 'unavailable' });
+    expect(fetch).toHaveBeenCalledTimes(2);
   });
 });

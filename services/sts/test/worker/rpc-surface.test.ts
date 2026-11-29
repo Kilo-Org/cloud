@@ -44,6 +44,7 @@ const surfaces: Record<string, Surface> = {
     rpc: [
       'alarm',
       'buildBundle',
+      'committedSettings',
       'ensureStarted',
       'refreshAll',
       'requestWebhookRefresh',

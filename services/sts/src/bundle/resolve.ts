@@ -153,12 +153,13 @@ export function resolveWorkloadSettings(
 
 export function servedSettings(
   values: Record<string, unknown> | null,
-  listed: readonly SettingName[]
+  listed: readonly SettingName[],
+  admitted: readonly SettingName[] = listed
 ): { served: Partial<Record<SettingName, BundleSetting>>; corrupt: boolean } {
   const served: Partial<Record<SettingName, BundleSetting>> = {};
   let corrupt = false;
   for (const name of listed) {
-    if (values === null || !Object.hasOwn(values, name)) {
+    if (values === null || !admitted.includes(name) || !Object.hasOwn(values, name)) {
       served[name] = { state: 'unavailable' };
       continue;
     }

@@ -283,8 +283,14 @@ export function policyChangedEvent(input: {
   const scopes = diff(grantKeys(input.previous, 'scopes'), grantKeys(input.current, 'scopes'));
   const dynamic = diff(grantKeys(input.previous, 'dynamic'), grantKeys(input.current, 'dynamic'));
   const settings = diff(
-    grantKeys(input.previous, 'settings'),
-    grantKeys(input.current, 'settings')
+    grantKeys(
+      input.previous.filter(entry => entry.environments.includes(input.environment)),
+      'settings'
+    ),
+    grantKeys(
+      input.current.filter(entry => entry.environments.includes(input.environment)),
+      'settings'
+    )
   );
 
   return AuditEventSchema.parse({

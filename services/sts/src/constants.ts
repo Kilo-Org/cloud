@@ -55,6 +55,9 @@ export const MANAGER_FETCH_TIMEOUT_MS = 8_000;
  */
 export const BUNDLE_OBJECT_DEADLINE_MS = 20_000;
 
+/** An opted-in bundle checks committed setting grants without waiting on the manager. */
+export const SETTINGS_GRANT_DEADLINE_MS = 1_000;
+
 /** Bound on one provider discovery or key-set fetch while verifying a workload token. */
 export const PROVIDER_FETCH_TIMEOUT_MS = 5_000;
 

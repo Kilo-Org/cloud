@@ -47,16 +47,21 @@ export function createSwitchReader(options: {
     await resolveSwitch(name, { setting, env: options.env, onFallback: markFallback });
 }
 
-const shipped = createSwitchReader({
-  load: async () => {
-    // Loaded on the first switch read only, as `sts-secret-reader.ts` does, so a process that reads
-    // no switch never loads the secrets client, the Vercel OIDC exchange or the Runtime Cache.
-    const { createVercelStsSettingReader } =
-      await import('@kilocode/web-shared/lib/sts-secret-transport');
-    return createVercelStsSettingReader();
-  },
-  env: variable => process.env[variable],
-});
+/** Create once per deployment module, before activating any of the pinned settings. */
+export function createVercelSwitchReader(requiredSettings: readonly SettingName[]) {
+  const pins = [...requiredSettings];
+  return createSwitchReader({
+    load: async () => {
+      // Load only on first read so a deployment that reads no switch never loads the transport.
+      const { createVercelStsSettingReader } =
+        await import('@kilocode/web-shared/lib/sts-secret-transport');
+      return createVercelStsSettingReader(pins);
+    },
+    env: variable => process.env[variable],
+  });
+}
+
+const shipped = createVercelSwitchReader([]);
 
 /**
  * One switch: the setting STS delivers to this deployment; when the bundle holds none, the

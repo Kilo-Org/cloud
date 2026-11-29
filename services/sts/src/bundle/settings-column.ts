@@ -21,7 +21,7 @@ async function settingsKey(etagKey: string, usage: 'sign' | 'verify'): Promise<C
 }
 
 // Bind the exact payload bytes to the row's ETag without needing to open sealed secrets.
-function material(etag: string, payload: string): Uint8Array<ArrayBuffer> {
+function material(etag: string, payload: string) {
   return encoder.encode(JSON.stringify(['bundle-settings-v1', etag, payload]));
 }
 
@@ -45,7 +45,9 @@ export async function openSettingsColumn(
     const document: unknown = JSON.parse(column);
     const { payload, mac } = EnvelopeSchema.parse(document);
     const key = await settingsKey(etagKey, 'verify');
-    if (!(await crypto.subtle.verify('HMAC', key, base64url.decode(mac), material(etag, payload)))) {
+    if (
+      !(await crypto.subtle.verify('HMAC', key, base64url.decode(mac), material(etag, payload)))
+    ) {
       return null;
     }
     const values: unknown = JSON.parse(payload);

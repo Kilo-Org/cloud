@@ -306,10 +306,13 @@ is `packages/sts-contracts/src/settings.ts`: one name means one meaning in every
   `304` or an unchanged entry never audits again. `bundle.delivered` lists `settings:
   ['NAME:version' | 'NAME:unavailable', ...]` for an answer that carries settings. A bundle read
   never emits a setting event, and a `304` writes no audit row. The policy snapshot and its
-  `policy.changed` event commit together. A cold fill or refresh can only deliver settings from
-  grants present in that committed snapshot and the current policy. A pending new grant is
-  unavailable, including on the stale refresh path; already audited grants and secret rotations
-  can continue if the policy audit append fails.
+  `policy.changed` event commit together, with settings diffs scoped to workloads served in that
+  environment. Cold fills and refreshes only include settings admitted by that snapshot and the
+  current policy. An opted-in read for a policy with settings makes one bounded, read-only
+  RefresherDO call before comparing ETags, even if the BundleDO already has a signed row. It does
+  not reuse a cached grant. An unreadable snapshot, failed lookup, or unaudited grant withholds
+  the affected settings, not the secrets. Readers without opt-in or settings grants make no
+  admission call. A policy-audit append failure does not stop secret rotations.
 - **Speed.** A client that asks for settings revalidates every 90 seconds (others keep 240). With
   the Infisical webhook (at most one refresh per 30 seconds per environment), a change reaches a
   workload in about 2.5 minutes; without it, the 4-minute refresh cadence plus 90 seconds.
@@ -327,13 +330,17 @@ is `packages/sts-contracts/src/settings.ts`: one name means one meaning in every
     An already delivered mode stays usable during revalidation failure within the existing
     settings age limit; stale `304`s do not reset that limit or authorize absent fallback.
   - Each fallback logs one `switch_fallback` line per isolate, setting and state.
+- **Activation.** First confirm the grant and its committed audit in the target environment. Next
+  deploy the pin: pass `requiredSettings` to the workload's Worker or HTTP secrets client, or on
+  Vercel create one `createVercelSwitchReader(requiredSettings)` in a deployment module and use it
+  as that deployment's `readSwitch`. It freezes the pins at construction and shares one lazy
+  bundle client across names. Only then change the auth mode in Infisical. Pinning before the
+  audited grant exists deliberately fails closed; a fresh explicit `absent` still permits fallback.
 - **Rollback floors.** Once any reader opts in, never roll STS below the `settings: true` protocol.
-  Older STS refuses the strict request; the client retains its last good bundle and never drops the
-  opt-in. **After activation, protocol support alone is insufficient:** roll back only to a build
-  that retains every active grant and its settings contract, or roll forward. Before activating an
-  auth switch, pin its name in the reader's `createWorkerSecrets` or `createHttpSecrets`
-  `requiredSettings` option. A cold or warm pinned reader treats omission (even by a protocol-capable
-  build) as unavailable; a fresh explicit `absent` still permits the intended env fallback.
+  An older STS refuses the strict request; the client never drops opt-in. After activation, only
+  roll back to a release that also retains every active grant and understands its settings
+  contract; otherwise roll forward. A protocol-capable release that omits a pinned grant makes
+  that setting unavailable, even if the reader has already loaded a bundle.
 
 | Setting | Values | Default | Kind | Unavailable | Invalid variable |
 |---|---|---|---|---|---|

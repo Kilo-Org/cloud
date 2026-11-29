@@ -185,7 +185,9 @@ describe('settings', () => {
     expect(await secrets.setting('API_METRICS_CREDENTIAL_ACCEPT')).toEqual({ state: 'absent' });
     await advance(301);
     expect(await within(secrets.setting('WEB_INTERNAL_AUTH'), 1)).toEqual({ state: 'unavailable' });
-    expect(await secrets.setting('API_METRICS_CREDENTIAL_ACCEPT')).toEqual({ state: 'unavailable' });
+    expect(await secrets.setting('API_METRICS_CREDENTIAL_ACCEPT')).toEqual({
+      state: 'unavailable',
+    });
     expect(await secrets.setting('ADMIN_CREDENTIAL_ACCEPT')).toMatchObject({ state: 'delivered' });
     expect(await secrets.get(SECRET)).toBe('ae-token');
   });
@@ -199,9 +201,12 @@ describe('settings', () => {
       expect(await secrets.get(SECRET)).toBe('ae-token');
     }
 
-    const secrets = createSecrets(async () => ok({ ADMIN_CREDENTIAL_ACCEPT: { state: 'absent' } }), {
-      requiredSettings: ['ADMIN_CREDENTIAL_ACCEPT'],
-    });
+    const secrets = createSecrets(
+      async () => ok({ ADMIN_CREDENTIAL_ACCEPT: { state: 'absent' } }),
+      {
+        requiredSettings: ['ADMIN_CREDENTIAL_ACCEPT'],
+      }
+    );
     expect(await secrets.setting('ADMIN_CREDENTIAL_ACCEPT')).toEqual({ state: 'absent' });
   });
 

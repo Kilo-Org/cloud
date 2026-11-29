@@ -42,8 +42,8 @@ export const BundleRequestSchema = z.strictObject({
   /**
    * Asks for the workload's settings (`settings.ts`). STS adds `settings` to an `ok` answer only
    * when the request sends this and the workload's policy lists at least one setting, so a client
-   * that never sends it never sees the field. An STS build older than this field refuses a request
-   * that sends it, so once a reader sends it, that build is the floor for STS rollbacks.
+   * that never sends it never sees the field. This is the protocol floor; after activation, a
+   * rollback must also retain the active grants and their settings contract.
    */
   settings: z.literal(true).optional(),
 });

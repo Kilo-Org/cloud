@@ -18,11 +18,11 @@ export type SecretsSnapshot = {
 
 export type SecretsOptions = {
   /**
-   * Ask STS for the workload's settings and revalidate every 90 seconds. Once a reader sends it,
-   * the STS release that added settings is the floor for STS rollbacks: an older one refuses it.
+   * Ask STS for the workload's settings and revalidate every 90 seconds. Rollbacks must support
+   * this protocol and retain active grants and their settings contract.
    */
   settings?: boolean;
-  /** Also opts in. A missing response entry for these names cannot authorize fallback. */
+  /** Also opts in. Set after grant audit and before activation; a missing pinned grant refuses. */
   requiredSettings?: readonly SettingName[];
 };
 

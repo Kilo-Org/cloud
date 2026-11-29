@@ -1,5 +1,5 @@
 import 'server-only';
-import { createHttpSecrets, type Secrets } from '@kilocode/secrets-client';
+import { createHttpSecrets, type Secrets, type SecretsOptions } from '@kilocode/secrets-client';
 import { vercelIdentity } from '@kilocode/service-token-client/vercel';
 import {
   STS_ISSUERS,
@@ -100,7 +100,7 @@ export function createStsSettingReader(options: {
  * STS audience, so STS selects the workload of the calling project (`web` or `ai-gateway`), and
  * shares the exchanged token through the project's Runtime Cache, as the STS canary route does.
  */
-function vercelHttpSecrets(stsIssuer: string, settings: boolean): Secrets {
+function vercelHttpSecrets(stsIssuer: string, options: SecretsOptions): Secrets {
   return createHttpSecrets({
     stsUrl: stsIssuer,
     getIdentityToken: vercelIdentity({
@@ -108,7 +108,7 @@ function vercelHttpSecrets(stsIssuer: string, settings: boolean): Secrets {
       // The keys are SHA-256 already; the default 32-bit key hash could let two share an entry.
       cache: getCache({ namespace: 'sts-exchange', keyHashFunction: key => key }),
     }),
-    settings,
+    ...options,
   });
 }
 
@@ -120,17 +120,20 @@ export function createVercelStsSecretReader(): StsSecretReader {
   return createStsSecretReader({
     runtime: process.env,
     stsUrl: STS_URL,
-    createSecrets: stsIssuer => vercelHttpSecrets(stsIssuer, false),
+    createSecrets: stsIssuer => vercelHttpSecrets(stsIssuer, {}),
     waitUntil,
   });
 }
 
-/** The shipped setting reader of `readSwitch`. */
-export function createVercelStsSettingReader(): StsSettingReader {
+export function createVercelStsSettingReader(
+  requiredSettings: readonly SettingName[] = []
+): StsSettingReader {
+  const pins = [...requiredSettings];
   return createStsSettingReader({
     runtime: process.env,
     stsUrl: STS_URL,
-    createSecrets: stsIssuer => vercelHttpSecrets(stsIssuer, true),
+    createSecrets: stsIssuer =>
+      vercelHttpSecrets(stsIssuer, { settings: true, requiredSettings: pins }),
     waitUntil,
   });
 }

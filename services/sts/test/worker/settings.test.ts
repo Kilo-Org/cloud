@@ -168,6 +168,22 @@ function workloadsSnapshotEtag(): Promise<string | null> {
   );
 }
 
+async function withPolicyAuditFailure(run: () => Promise<void>): Promise<void> {
+  const stub = getRefresherStub(env, config);
+  await runInDurableObject(stub, (_instance, state) => {
+    state.storage.sql.exec(`CREATE TRIGGER reject_policy_audit BEFORE INSERT ON audit_event
+      WHEN json_extract(NEW.event, '$.type') = 'ai.kilo.sts.policy.changed'
+      BEGIN SELECT RAISE(ABORT, 'fixture policy append failure'); END`);
+  });
+  try {
+    await run();
+  } finally {
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec('DROP TRIGGER reject_policy_audit');
+    });
+  }
+}
+
 describe('settings delivery', () => {
   it('delivers listed settings only to a client that asks, and never as secrets', async () => {
     installManager({
@@ -381,16 +397,21 @@ describe('settings delivery', () => {
     await editStoredSettings(() => ({ API_METRICS_CREDENTIAL_ACCEPT: { state: 'absent' } }), false);
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const tampered = await read('o11y', { settings: true, ifNoneMatch: etag });
-    expect(tampered).toMatchObject({
-      status: 'ok',
-      settings: {
-        ADMIN_CREDENTIAL_ACCEPT: { state: 'unavailable' },
-        API_METRICS_CREDENTIAL_ACCEPT: { state: 'unavailable' },
-      },
+    if (tampered.status !== 'ok') throw new Error(`expected ok, got ${tampered.status}`);
+    expect(tampered.settings).toEqual({
+      ADMIN_CREDENTIAL_ACCEPT: { state: 'unavailable' },
+      API_METRICS_CREDENTIAL_ACCEPT: { state: 'unavailable' },
     });
-    expect(await read('o11y', { ifNoneMatch: etag })).toMatchObject({ status: 'not_modified' });
     await refresh();
     expect((await bundleRow()).ciphertext).toBe(row.ciphertext);
+    expect(await read('o11y', { settings: true, ifNoneMatch: tampered.etag })).toMatchObject({
+      status: 'ok',
+      etag,
+      settings: {
+        ADMIN_CREDENTIAL_ACCEPT: { state: 'delivered', value: 'legacy-and-sts', version: 1 },
+        API_METRICS_CREDENTIAL_ACCEPT: { state: 'absent' },
+      },
+    });
 
     // A release before settings rewrites the row and leaves the column: those settings are not
     // confirmed for the row, so each listed one is withheld rather than reported absent.
@@ -650,10 +671,115 @@ describe('settings grant audit', () => {
       event => event.type === 'ai.kilo.sts.policy.changed'
     );
     expect(events).toHaveLength(2);
-    expect(events[1]?.data.attributes.addedSettings).toEqual(['o11y:API_METRICS_CREDENTIAL_ACCEPT']);
+    expect(events[1]?.data.attributes.addedSettings).toEqual([
+      'o11y:API_METRICS_CREDENTIAL_ACCEPT',
+    ]);
     expect(
       (await readOk('o11y', { settings: true })).settings?.API_METRICS_CREDENTIAL_ACCEPT
     ).toEqual({ state: 'delivered', value: 'sts-only', version: 1 });
+  });
+
+  it('does not inherit an audit grant from a policy served only in staging', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const fixtureEnv = { ...env, STS_ENVIRONMENT: 'production' };
+    class StagingOnlyRefresher extends RefresherDO {
+      static override readonly policies = loadPolicies({
+        'o11y.yaml': `workload: o11y
+environments: [staging]
+identity: { kind: worker-binding }
+secrets: [O11Y_CF_AE_API_TOKEN]
+settings: [ADMIN_CREDENTIAL_ACCEPT, API_METRICS_CREDENTIAL_ACCEPT]
+`,
+      });
+    }
+    const stock = secret(SETTINGS_PATH, 'ADMIN_CREDENTIAL_ACCEPT', 'sts-only');
+    const manager = installManager({ secrets: [...BASE, stock] });
+    const stub = getRefresherStub(env, config);
+    await runInDurableObject(stub, async (_instance, state) => {
+      await new StagingOnlyRefresher(state, fixtureEnv).ensureStarted();
+      await state.storage.deleteAlarm();
+    });
+
+    const fill = () =>
+      runInDurableObject(stub, (_instance, state) =>
+        new SettingsRefresherDO(state, fixtureEnv).buildBundle('o11y')
+      );
+    const settings = {
+      ADMIN_CREDENTIAL_ACCEPT: { state: 'unavailable' },
+      API_METRICS_CREDENTIAL_ACCEPT: { state: 'unavailable' },
+    };
+    await withPolicyAuditFailure(async () => {
+      expect(await fill()).toMatchObject({ status: 'built', bundle: { settings } });
+      manager.setSecrets([
+        secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', 'rotated-fixture-secret', { version: 2 }),
+        stock,
+      ]);
+      await runInDurableObject(stub, (_instance, state) =>
+        new SettingsRefresherDO(state, fixtureEnv).refreshAll()
+      );
+      expect(await fill()).toMatchObject({
+        status: 'built',
+        bundle: {
+          settings,
+          secrets: { O11Y_CF_AE_API_TOKEN: { value: 'rotated-fixture-secret', version: 2 } },
+        },
+      });
+    });
+
+    expect(await fill()).toMatchObject({
+      status: 'built',
+      bundle: {
+        settings: {
+          ADMIN_CREDENTIAL_ACCEPT: { state: 'delivered', value: 'sts-only', version: 1 },
+          API_METRICS_CREDENTIAL_ACCEPT: { state: 'absent' },
+        },
+      },
+    });
+    const audits = (await auditEvents(stub)).filter(
+      event => event.type === 'ai.kilo.sts.policy.changed'
+    );
+    expect(audits.map(event => event.data.attributes.addedSettings)).toEqual([
+      [],
+      ['o11y:ADMIN_CREDENTIAL_ACCEPT', 'o11y:API_METRICS_CREDENTIAL_ACCEPT'],
+    ]);
+  });
+
+  it('withholds a warm signed setting across a missed removal push and failed re-grant audit', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    installManager({
+      secrets: [...BASE, secret(SETTINGS_PATH, 'API_METRICS_CREDENTIAL_ACCEPT', 'sts-only')],
+    });
+    await refresh();
+    const before = await readOk('o11y', { settings: true });
+    expect(before.settings?.API_METRICS_CREDENTIAL_ACCEPT).toMatchObject({ state: 'delivered' });
+    const stub = getRefresherStub(env, config);
+    const applyOnly = (Refresher: typeof RefresherDO) =>
+      runInDurableObject(stub, async (_instance, state) => {
+        await new Refresher(state, env).ensureStarted();
+        await state.storage.deleteAlarm();
+      });
+    await applyOnly(PreviousSettingsRefresherDO);
+    expect(await stub.committedSettings('o11y')).toMatchObject({
+      settings: ['ADMIN_CREDENTIAL_ACCEPT'],
+    });
+    expect((await bundleRow()).etag).toBe(before.etag);
+
+    let withheldEtag: string | undefined;
+    await withPolicyAuditFailure(async () => {
+      await applyOnly(SettingsRefresherDO);
+      const withheld = await read('o11y', { settings: true, ifNoneMatch: before.etag });
+      if (withheld.status !== 'ok') throw new Error(`expected ok, got ${withheld.status}`);
+      expect(withheld.settings?.API_METRICS_CREDENTIAL_ACCEPT).toEqual({ state: 'unavailable' });
+      expect(withheld.secrets).toEqual(before.secrets);
+      withheldEtag = withheld.etag;
+    });
+    expect((await bundleRow()).etag).toBe(before.etag);
+    await applyOnly(SettingsRefresherDO);
+    expect(await read('o11y', { settings: true, ifNoneMatch: withheldEtag })).toMatchObject({
+      status: 'ok',
+      etag: before.etag,
+      settings: before.settings,
+    });
   });
 });
 

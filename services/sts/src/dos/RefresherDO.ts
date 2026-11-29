@@ -122,9 +122,8 @@ function errorName(error: unknown): string {
  * copy, marked stale, and holds back nothing else. Each read rebuilds every workload's bundle from
  * policy and pushes it to that workload's object. Concurrent reads, including the logins they need,
  * merge into one. It also owns the policy-change and refused-reference audit events. A stub can
- * call every prototype method, so everything but `ensureStarted`, `webhookSecret`,
- * `requestWebhookRefresh`, `buildBundle`, `refreshAll` and `alarm` is ECMAScript-private: no
- * caller reaches the folder seal key or the manager's folders.
+ * call every prototype method, so all helpers outside the internal RPC surface are
+ * ECMAScript-private: no caller reaches the folder seal key or the manager's folders.
  */
 export class RefresherDO extends DurableObject<Env> {
   /** The policies this object serves; a test fixture's subclass sets its own. */
@@ -170,6 +169,12 @@ export class RefresherDO extends DurableObject<Env> {
       this.#requestEarlyRefresh(now, POLICY_CHANGE_REFRESH_DELAY_MS);
     }
     await this.#scheduleAlarm(now, false);
+  }
+
+  async committedSettings(workload: string): Promise<{ settings: string[] }> {
+    const name = WorkloadNameSchema.parse(workload);
+    const policy = this.#committedPolicy().find(entry => entry.workload === name);
+    return { settings: policy?.settings ?? [] };
   }
 
   /**
@@ -593,13 +598,17 @@ export class RefresherDO extends DurableObject<Env> {
     return this.#db.select().from(schema.policyState).where(eq(schema.policyState.id, 1)).get();
   }
 
-  #auditedSettings(): Map<string, readonly string[]> {
+  #committedPolicy(): PolicySnapshotEntry[] {
     const snapshot = PolicySnapshotSchema.safeParse(this.#policyState()?.snapshot);
+    return snapshot.success
+      ? snapshot.data.filter(entry => entry.environments.includes(this.#config.environment))
+      : [];
+  }
+
+  #auditedSettings(): Map<string, readonly string[]> {
     const settings = new Map<string, readonly string[]>();
-    if (snapshot.success) {
-      for (const entry of snapshot.data) {
-        if (entry.settings !== undefined) settings.set(entry.workload, entry.settings);
-      }
+    for (const entry of this.#committedPolicy()) {
+      if (entry.settings !== undefined) settings.set(entry.workload, entry.settings);
     }
     return settings;
   }
@@ -637,6 +646,7 @@ export class RefresherDO extends DurableObject<Env> {
         .onConflictDoUpdate({ target: schema.policyState.id, set: { hash, snapshot: current } })
         .run();
       applied = true;
+      return undefined;
     });
     return applied;
   }

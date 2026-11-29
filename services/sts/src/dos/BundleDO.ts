@@ -22,6 +22,7 @@ import {
   AUDIT_RETRY_AFTER_SECONDS,
   DELIVERY_COUNTER_RETENTION_MS,
   MANAGER_RETRY_AFTER_SECONDS,
+  SETTINGS_GRANT_DEADLINE_MS,
   STALE_AFTER_MS,
   REFRESHER_CHECK_INTERVAL_MS,
   RELAY_DELAY_MS,
@@ -35,6 +36,7 @@ import { GithubRunSchema, type GithubRun } from '../identity/verify';
 import { policyIndex } from '../policy';
 import type { PolicyIndex } from '../policy/load';
 import type { Policy } from '../policy/schema';
+import { callWithDeadline } from '../rpc';
 import {
   BundleSecretsSchema,
   BundleTargetSchema,
@@ -153,7 +155,9 @@ export class BundleDO extends DurableObject<Env> {
         reason: this.#policies.has(target.workload) ? 'environment_mismatch' : 'unknown_workload',
       };
     }
-    this.#checkRefresher();
+    const includeSettings = parsedRequest.settings === true && policy.settings.length > 0;
+    // Opted-in settings reads use read-only admission; the scheduled worker starts the loop.
+    if (!includeSettings) this.#checkRefresher();
 
     const row = this.#readBundle() ?? (await this.#fill(target.workload));
     if (row === null) {
@@ -164,7 +168,6 @@ export class BundleDO extends DurableObject<Env> {
       };
     }
 
-    const includeSettings = parsedRequest.settings === true && policy.settings.length > 0;
     const served = await this.#serve(row, policy, includeSettings);
     if (served === null) {
       return {
@@ -365,7 +368,9 @@ export class BundleDO extends DurableObject<Env> {
       if (secret === undefined) missing.push(name);
       else secrets[name] = secret;
     }
-    const settings = includeSettings ? (await this.#servedSettings(row, policy.settings)).served : {};
+    const settings = includeSettings
+      ? (await this.#servedSettings(row, policy.settings)).served
+      : {};
     const etag = await computeBundleEtag(
       (await this.#bundleKeys()).etagKey,
       policyHash,
@@ -377,17 +382,26 @@ export class BundleDO extends DurableObject<Env> {
   }
 
   async #servedSettings(row: BundleRow, listed: readonly SettingName[]) {
+    const admission = await callWithDeadline(
+      async () => await getRefresherStub(this.env, this.#config).committedSettings(row.workload),
+      SETTINGS_GRANT_DEADLINE_MS
+    );
+    const audited = admission.status === 'answered' ? admission.value.settings : [];
+    const allowed = listed.filter(name => audited.includes(name));
     const values =
-      row.settings === null
-        ? null
-        : await openSettingsColumn((await this.#bundleKeys()).etagKey, row.etag, row.settings);
-    const decoded = servedSettings(values, listed);
-    if (decoded.corrupt || (row.settings !== null && values === null)) {
+      row.settings !== null && allowed.length > 0
+        ? await openSettingsColumn((await this.#bundleKeys()).etagKey, row.etag, row.settings)
+        : null;
+    const decoded = servedSettings(values, listed, allowed);
+    if (decoded.corrupt || (row.settings !== null && values === null && allowed.length > 0)) {
       console.error('sts: stored bundle settings could not be read in full', {
         workload: row.workload,
       });
     }
-    return { served: decoded.served, confirmed: values !== null && !decoded.corrupt };
+    return {
+      served: decoded.served,
+      confirmed: values !== null && !decoded.corrupt && allowed.length === listed.length,
+    };
   }
 
   #readBundle(): BundleRow | null {

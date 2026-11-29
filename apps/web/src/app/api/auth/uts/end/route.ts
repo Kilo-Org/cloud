@@ -67,7 +67,8 @@ async function revokeCurrentWebSessions(
       .where(eq(kilocode_users.id, userId))
       .for('update');
     if (!user || !isWebSessionCurrent(pepper, user)) return false;
-    if (scoped && !(await markBrowserEndRotation(scoped.authority, scoped.receipt, tx))) return false;
+    if (scoped && !(await markBrowserEndRotation(scoped.authority, scoped.receipt, tx)))
+      return false;
     await revokeWebSessions(userId, tx);
     return true;
   });
@@ -146,7 +147,8 @@ export async function POST(request: Request): Promise<Response> {
         allowRefusedAccountSelfCleanup: true,
         requestHeaders: request.headers,
       });
-      if (auth.sessionCheckUnavailable) return retry(auth.sessionCheckUnavailable.retryAfterSeconds);
+      if (auth.sessionCheckUnavailable)
+        return retry(auth.sessionCheckUnavailable.retryAfterSeconds);
       if (!auth.user || auth.browserSessionFamily === 'uts' || auth.webSessionPepper === undefined)
         return refused();
       if (

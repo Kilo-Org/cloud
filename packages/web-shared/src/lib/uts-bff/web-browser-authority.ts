@@ -275,7 +275,8 @@ function parseBrowserAuthorityCookies(cookieHeader: string, secure: boolean) {
   if (bootstraps !== undefined) {
     for (const [binding, value] of bootstraps) {
       const seen = bindings.get(binding);
-      if (seen === undefined ? bindings.size >= MAX_BINDING_CANDIDATES : seen !== value) return null;
+      if (seen === undefined ? bindings.size >= MAX_BINDING_CANDIDATES : seen !== value)
+        return null;
       bindings.set(binding, value);
     }
   }

@@ -113,7 +113,10 @@ const ContentsSchema = z.union([
 ]);
 const TokenSchema = z.object({ token: z.string().min(1), expires_at: z.iso.datetime() });
 const ProofMintResponseSchema = z.strictObject({
-  token: z.string().max(2048).regex(/^[A-Za-z0-9._~+/-]+=*$/),
+  token: z
+    .string()
+    .max(2048)
+    .regex(/^[A-Za-z0-9._~+/-]+=*$/),
   expires_at: z.iso.datetime(),
 });
 const ErrorBodySchema = z.object({

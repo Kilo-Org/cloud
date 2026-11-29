@@ -204,7 +204,9 @@ export function createRelay(deps: RelayDeps): (request: RelayRequest) => Promise
         }
         const reply = await mintForProof(mintProofPost, assertion, signal, now);
         if (reply !== null) {
-          return finish(Response.json(reply, { status: 201, headers: { 'cache-control': 'no-store' } }));
+          return finish(
+            Response.json(reply, { status: 201, headers: { 'cache-control': 'no-store' } })
+          );
         }
       } catch {
         return finish(refusal(502, 'upstream_unavailable'), 'proof_upstream_refused');

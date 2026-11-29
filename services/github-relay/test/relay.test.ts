@@ -219,7 +219,11 @@ describe('the migration proxy mint proof control', () => {
   it('sends one fixed contents-only POST and returns only the validated token and expiry', async () => {
     const { relay, posts, upstream, logs } = setupProof(async () =>
       Response.json(
-        { ...PROOF_REPLY, permissions: { contents: 'read', metadata: 'read' }, provider: 'private' },
+        {
+          ...PROOF_REPLY,
+          permissions: { contents: 'read', metadata: 'read' },
+          provider: 'private',
+        },
         { status: 201, headers: { 'x-github-request-id': 'do-not-return' } }
       )
     );
@@ -273,9 +277,7 @@ describe('the migration proxy mint proof control', () => {
     expect(refusedMint.status).toBe(403);
     const refusedRead = await relay(request(TREE, await proofHeaders()));
     expect(refusedRead.status).toBe(403);
-    const response = await relay(
-      request(TREE, { ...read, authorization: `token ${PROOF_TOKEN}` })
-    );
+    const response = await relay(request(TREE, { ...read, authorization: `token ${PROOF_TOKEN}` }));
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ sha: SHA, truncated: false, tree: [] });
     expect(posts).toEqual([]);
@@ -284,12 +286,20 @@ describe('the migration proxy mint proof control', () => {
   });
 
   it.each([
-    ['unknown workload', () => proofHeaders(staging, { sub: 'service:web', client_id: 'web', req: 'web' }), 403],
+    [
+      'unknown workload',
+      () => proofHeaders(staging, { sub: 'service:web', client_id: 'web', req: 'web' }),
+      403,
+    ],
     ['production', () => proofHeaders(production), 401],
     ['wrong environment claim', () => proofHeaders(staging, { env: 'production' }), 401],
     ['wrong audience', () => proofHeaders(staging, { aud: 'session-ingest' }), 403],
     ['no service token', async () => ({ authorization: appAssertion() }), 401],
-    ['oversized service token', async () => ({ ...(await proofHeaders()), [RELAY_AUTHORIZATION_HEADER]: 'a'.repeat(4097) }), 401],
+    [
+      'oversized service token',
+      async () => ({ ...(await proofHeaders()), [RELAY_AUTHORIZATION_HEADER]: 'a'.repeat(4097) }),
+      401,
+    ],
   ])('refuses %s before a GitHub request', async (_label, headers, status) => {
     const { relay, posts, upstream } = setupProof(async () => Response.json(PROOF_REPLY));
     const response = await relay(request(PROOF_PATH, await headers(), { method: 'POST' }));
@@ -309,18 +319,16 @@ describe('the migration proxy mint proof control', () => {
     { target: `/other-caller${PROOF_PATH}`, method: 'POST', hasBody: false, status: 403 },
     { target: '/migration-proxy/%6dint-proof', method: 'POST', hasBody: false, status: 403 },
     { target: `https://relay.test${PROOF_PATH}`, method: 'POST', hasBody: false, status: 400 },
-  ])('only accepts an exact bodyless POST, not $method $target (body=$hasBody)', async ({
-    target,
-    method,
-    hasBody,
-    status,
-  }) => {
-    const { relay, posts, upstream } = setupProof(async () => Response.json(PROOF_REPLY));
-    const response = await relay(request(target, await proofHeaders(), { method, hasBody }));
-    expect(response.status).toBe(status);
-    expect(posts).toEqual([]);
-    expect(upstream).toEqual([]);
-  });
+  ])(
+    'only accepts an exact bodyless POST, not $method $target (body=$hasBody)',
+    async ({ target, method, hasBody, status }) => {
+      const { relay, posts, upstream } = setupProof(async () => Response.json(PROOF_REPLY));
+      const response = await relay(request(target, await proofHeaders(), { method, hasBody }));
+      expect(response.status).toBe(status);
+      expect(posts).toEqual([]);
+      expect(upstream).toEqual([]);
+    }
+  );
 
   it.each([
     ['an installation token', `token ${PROOF_TOKEN}`],
@@ -347,8 +355,14 @@ describe('the migration proxy mint proof control', () => {
     ['all-repository selection', { repository_selection: 'all' }],
     ['missing repository list', { repositories: undefined }],
     ['another repository ID', { repositories: [{ ...PROOF_REPOSITORY, id: 1145038392 }] }],
-    ['another repository name', { repositories: [{ ...PROOF_REPOSITORY, full_name: 'Kilo-Org/another' }] }],
-    ['additional repository', { repositories: [PROOF_REPOSITORY, { id: 2, full_name: 'Kilo-Org/another' }] }],
+    [
+      'another repository name',
+      { repositories: [{ ...PROOF_REPOSITORY, full_name: 'Kilo-Org/another' }] },
+    ],
+    [
+      'additional repository',
+      { repositories: [PROOF_REPOSITORY, { id: 2, full_name: 'Kilo-Org/another' }] },
+    ],
     ['no permissions', { permissions: undefined }],
     ['missing contents permission', { permissions: { metadata: 'read' } }],
     ['contents write', { permissions: { contents: 'write' } }],
@@ -375,30 +389,35 @@ describe('the migration proxy mint proof control', () => {
   it.each([
     { expiresAt: '2027-02-29T00:30:00Z', status: 502 },
     { expiresAt: '2027-03-01T00:30:00Z', status: 201 },
-  ])('answers $status for expiry $expiresAt without normalizing the calendar', async ({
-    expiresAt,
-    status,
-  }) => {
-    const now = Date.parse('2027-03-01T00:00:00Z');
-    const authorization = appAssertion({ iat: now / 1000 - 60, exp: now / 1000 + 60 });
-    const { relay } = setupProof(
-      async () => Response.json({ ...PROOF_REPLY, expires_at: expiresAt }, { status: 201 }),
-      { now: () => now }
-    );
-    const response = await relay(
-      request(PROOF_PATH, await proofHeaders(staging, {}, authorization), { method: 'POST' })
-    );
-    expect(response.status).toBe(status);
-    expect(await response.json()).toEqual(
-      status === 201 ? { token: PROOF_TOKEN, expires_at: expiresAt } : { error: 'upstream_unavailable' }
-    );
-  });
+  ])(
+    'answers $status for expiry $expiresAt without normalizing the calendar',
+    async ({ expiresAt, status }) => {
+      const now = Date.parse('2027-03-01T00:00:00Z');
+      const authorization = appAssertion({ iat: now / 1000 - 60, exp: now / 1000 + 60 });
+      const { relay } = setupProof(
+        async () => Response.json({ ...PROOF_REPLY, expires_at: expiresAt }, { status: 201 }),
+        { now: () => now }
+      );
+      const response = await relay(
+        request(PROOF_PATH, await proofHeaders(staging, {}, authorization), { method: 'POST' })
+      );
+      expect(response.status).toBe(status);
+      expect(await response.json()).toEqual(
+        status === 201
+          ? { token: PROOF_TOKEN, expires_at: expiresAt }
+          : { error: 'upstream_unavailable' }
+      );
+    }
+  );
 
   it.each([
     ['a redirect', () => Response.redirect('https://other.test/mint', 307)],
     ['a GitHub failure', () => new Response(PROOF_TOKEN, { status: 403 })],
     ['invalid JSON', () => new Response(`bad-json:${PROOF_TOKEN}`, { status: 201 })],
-    ['oversized JSON', () => new Response(' '.repeat(32 * 1024) + JSON.stringify(PROOF_REPLY), { status: 201 })],
+    [
+      'oversized JSON',
+      () => new Response(' '.repeat(32 * 1024) + JSON.stringify(PROOF_REPLY), { status: 201 }),
+    ],
   ])('refuses %s with no retry or provider detail', async (_label, answer) => {
     const { relay, posts } = setupProof(async () => answer());
     const response = await relay(request(PROOF_PATH, await proofHeaders(), { method: 'POST' }));
@@ -442,7 +461,9 @@ describe('the migration proxy mint proof control', () => {
         },
       });
       const headers = await proofHeaders();
-      const first = relay(request(PROOF_PATH, headers, { method: 'POST', signal: connection.signal }));
+      const first = relay(
+        request(PROOF_PATH, headers, { method: 'POST', signal: connection.signal })
+      );
       try {
         await entered.promise;
         expect((await relay(request(PROOF_PATH, headers, { method: 'POST' }))).status).toBe(503);

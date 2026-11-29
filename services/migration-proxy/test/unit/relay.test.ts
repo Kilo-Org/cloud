@@ -169,7 +169,10 @@ describe('isolated GitHub mint proof', () => {
     ['missing no-store', () => Response.json(proofResult, { status: 201 })],
     ['extra fields', () => proofReply({ ...proofResult, extra: 'synthetic credential echo' })],
     ['invalid token', () => proofReply({ ...proofResult, token: 'contains whitespace' })],
-    ['expired token', () => proofReply({ ...proofResult, expires_at: new Date(NOW).toISOString() })],
+    [
+      'expired token',
+      () => proofReply({ ...proofResult, expires_at: new Date(NOW).toISOString() }),
+    ],
     [
       'overlong token lifetime',
       () => proofReply({ ...proofResult, expires_at: new Date(NOW + 3_606_000).toISOString() }),
@@ -185,7 +188,12 @@ describe('isolated GitHub mint proof', () => {
   ] as const)('refuses %s without a retry or fallback', async (_name, reply) => {
     const fetcher = vi.fn<GithubFetch>(async () => reply());
     const error = await failure(
-      mintGithubProofToken(proofCredentials, { get: async () => 'synthetic-sts' }, fetcher, () => NOW)
+      mintGithubProofToken(
+        proofCredentials,
+        { get: async () => 'synthetic-sts' },
+        fetcher,
+        () => NOW
+      )
     );
     expect(error.message).toBe('github unavailable: relay mint proof failed');
     expect(error.cause).toBeUndefined();

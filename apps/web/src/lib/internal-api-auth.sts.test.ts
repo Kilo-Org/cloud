@@ -16,9 +16,12 @@ import { POST as recordUsage } from '@/app/api/internal/usage/record/route';
 import { POST as recordEnkryptUsage } from '@/app/api/internal/enkrypt-usage/record/route';
 import { POST as recordExaUsage } from '@/app/api/internal/exa-usage/record/route';
 import { POST as securityNotification } from '@/app/api/internal/security-agent/notifications/route';
+import { GET as internalResourceMetadata } from '@/app/.well-known/oauth-protected-resource/api/internal/route';
+import { GET as utsResourceMetadata } from '@/app/.well-known/oauth-protected-resource/route';
 import {
   authorizeInternalApiRequest,
   authorizeInternalServiceRequest,
+  SECURITY_NOTIFICATIONS_SCOPES,
   type InternalServiceEdge,
 } from './internal-api-auth';
 
@@ -79,15 +82,23 @@ jest.mock('next/server', () => ({
 
 const KID = 'internal-service-test';
 const ORIGIN = new URL(APP_URL).origin;
-const CHALLENGE = `resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource"`;
+// The STS resource `/api/internal`, never the origin document that describes the UTS `kilo-api`.
+const CHALLENGE = `resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource/api/internal"`;
 const JWKS_URL = `${STS_ISSUERS.development}${JWKS_PATH}`;
 const SWITCHES = [
   'AUTO_ROUTING_POOL_PINS_RECEIVER_AUTH',
   'AUTO_ROUTING_PRODUCTION_PROFILE_RECEIVER_AUTH',
   'BYOC_CREDENTIALS_RECEIVER_AUTH',
+  'CLAUDE_BILLING_PAYER_STATE_RECEIVER_AUTH',
+  'COMPUTE_BALANCE_ALERT_RECEIVER_AUTH',
+  'GLANCEABLE_SNAPSHOT_RECEIVER_AUTH',
+  'HOSTED_WORKSPACE_REFRESH_RECEIVER_AUTH',
+  'KILO_API_BEARER_ACCEPT',
   'SCIM_SYNC_RECEIVER_AUTH',
   'SECURITY_NOTIFICATIONS_RECEIVER_AUTH',
+  'USAGE_RECEIPTS_RECEIVER_AUTH',
   'USAGE_RECORD_AUTH',
+  'USER_DATA_EXPORT_READY_RECEIVER_AUTH',
   'VERCEL_ENV',
   'VERCEL_TARGET_ENV',
 ] as const;
@@ -720,5 +731,79 @@ describe('security notifications bind each scope to its body', () => {
       scope: DISPATCH.scope,
     });
     expect(jest.mocked(dispatchSecurityLifecyclePush)).not.toHaveBeenCalled();
+  });
+});
+
+describe('the /api/internal protected-resource metadata', () => {
+  const METADATA_URL = `${ORIGIN}/.well-known/oauth-protected-resource/api/internal`;
+
+  it('is a 404 while every edge keeps its legacy check or its switch is unknown', async () => {
+    expect((await internalResourceMetadata()).status).toBe(404);
+    process.env.SCIM_SYNC_RECEIVER_AUTH = 'bogus';
+    expect((await internalResourceMetadata()).status).toBe(404);
+  });
+
+  it('describes the enabled edges with this deployment issuer only', async () => {
+    process.env.SCIM_SYNC_RECEIVER_AUTH = 'dual';
+    process.env.SECURITY_NOTIFICATIONS_RECEIVER_AUTH = 'sts';
+    process.env.BYOC_CREDENTIALS_RECEIVER_AUTH = 'legacy';
+    const before = keySetFetches.length;
+
+    const response = await internalResourceMetadata();
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({
+      resource: `${ORIGIN}/api/internal`,
+      authorization_servers: [STS_ISSUERS.development],
+      scopes_supported: [
+        'web:scim.sync',
+        'web:security-notifications.dispatch',
+        'web:security-notifications.lifecycle',
+      ],
+      bearer_methods_supported: ['header'],
+    });
+    expect(keySetFetches).toHaveLength(before);
+  });
+
+  it('is a 404 without an STS deployment', async () => {
+    process.env.SCIM_SYNC_RECEIVER_AUTH = 'sts';
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
+
+    expect((await internalResourceMetadata()).status).toBe(404);
+  });
+
+  it('is the document a real route challenge names, and that document covers the route', async () => {
+    process.env.SECURITY_NOTIFICATIONS_RECEIVER_AUTH = 'sts';
+    const target = `${ORIGIN}/api/internal/security-agent/notifications`;
+
+    const refused = await securityNotification(
+      new NextRequest(target, { method: 'POST', body: '{}' })
+    );
+
+    expect(refused.status).toBe(401);
+    const named = /resource_metadata="([^"]+)"/.exec(refused.headers.get('www-authenticate') ?? '');
+    expect(named?.[1]).toBe(METADATA_URL);
+    const document = (await (await internalResourceMetadata()).json()) as {
+      resource: string;
+      scopes_supported: string[];
+    };
+    expect(target.startsWith(`${document.resource}/`)).toBe(true);
+    expect(document.scopes_supported).toEqual(
+      expect.arrayContaining(Object.values(SECURITY_NOTIFICATIONS_SCOPES))
+    );
+  });
+
+  it('stays separate from the UTS kilo-api document at the origin root', async () => {
+    process.env.SCIM_SYNC_RECEIVER_AUTH = 'sts';
+
+    const refused = await authorize('scim_sync', {});
+
+    const challenge = (refused.result as Response).headers.get('www-authenticate') ?? '';
+    expect(challenge).toBe(`Bearer resource_metadata="${METADATA_URL}"`);
+    expect(challenge).not.toContain(`"${ORIGIN}/.well-known/oauth-protected-resource"`);
+    // The UTS document is unpublished while UTS is not accepted, whatever the STS edges do.
+    expect((await utsResourceMetadata()).status).toBe(404);
   });
 });

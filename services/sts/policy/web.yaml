@@ -30,10 +30,9 @@ scopes:
   - o11y:api-metrics.write
   - o11y:alerting.read
   - o11y:alerting.write
-# UTS grants, development only until phase 4's activation go; staging and production get them as
-# additions to their keys below. The web app reads the UTS revocation feed (uts-feed), ends or
-# revokes a subject's sessions and credentials (uts), and signs its kilo-web client assertion with
-# UTS_KILO_WEB_CLIENT_KEY (UTS_KILO_WEB_CLIENT_KEY_NEXT during a rotation).
+# The staging Web proof reads the UTS revocation feed (uts-feed) and uses UTS_KILO_WEB_CLIENT_KEY
+# to sign kilo-web client assertions. The UTS subject/session/credential scopes and NEXT rotation
+# key remain development only; production has no UTS grants.
 # Bouncer (repo Kilo-Org/bouncer) runs in production only and accepts only production STS tokens,
 # so its scopes are a production grant: the shared Bouncer client sends one token per call
 # (bouncer:decide for decide, charge-decide and release; bouncer:usage.write for usage and credit
@@ -71,12 +70,17 @@ environmentGrants:
       - UTS_KILO_WEB_CLIENT_KEY
       - UTS_KILO_WEB_CLIENT_KEY_NEXT
   staging:
+    audiences:
+      - uts-feed
+    scopes:
+      - uts-feed:revocation.read
     secrets:
       - INTERNAL_API_SECRET
       - POSTGRES_URL
       - POSTGRES_REPLICA_US_URL
       - POSTGRES_REPLICA_EU_URL
       - POSTGRES_REPLICA_EU_URL_2
+      - UTS_KILO_WEB_CLIENT_KEY
   production:
     audiences:
       - bouncer

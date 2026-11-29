@@ -5,6 +5,7 @@ import {
   callerLabel,
   observeInternalAuth,
 } from '@kilocode/worker-utils/internal-auth-observation';
+import { observeCodeReviewBinding } from '../internal-caller-auth.js';
 import type { TRPCContext } from '../types.js';
 import { projectTrpcErrorData } from '../trpc-error.js';
 import { validateScopedWorkerPreparation } from '../cloud-agent-authority.js';
@@ -106,7 +107,10 @@ export const cloudAgentAuthorityProcedure = t.procedure.use(
   }
 );
 
-type InternalAdmission = { method: 'legacy_shared_secret' } | { method: 'sts'; workload: string };
+type InternalAdmission =
+  | { method: 'legacy_shared_secret' }
+  | { method: 'binding' }
+  | { method: 'sts'; workload: string };
 
 const STS_REFUSAL_CODES: Readonly<Record<number, TRPCError['code']>> = {
   403: 'FORBIDDEN',
@@ -115,13 +119,17 @@ const STS_REFUSAL_CODES: Readonly<Record<number, TRPCError['code']>> = {
 };
 
 /**
- * The service credential of an internal procedure under `INTERNAL_CREDENTIAL_ACCEPT`. Unset or
- * `legacy-only` runs the pre-phase-4 comparison exactly and reads no new header. An STS token in
- * `x-kilo-service-authorization` must carry the procedure's own scope; a refusal is final and
- * never falls back to the shared secret. It proves only the calling workload: the user still comes
- * from `Authorization` alone.
+ * Consume trusted binding admission, or decide the service header under
+ * `INTERNAL_CREDENTIAL_ACCEPT`. An STS token must carry this procedure's scope;
+ * an STS refusal is final. The user always comes from `Authorization` alone.
  */
 async function admitInternalCredential(ctx: TRPCContext, path: string): Promise<InternalAdmission> {
+  if (ctx.codeReviewBindingAction !== undefined) {
+    if (ctx.codeReviewBindingAction !== path) {
+      throw new TRPCError({ code: 'FORBIDDEN', message: 'Internal binding action refused' });
+    }
+    return { method: 'binding' };
+  }
   const acceptance = credentialAcceptance(ctx.env.INTERNAL_CREDENTIAL_ACCEPT);
   if (acceptance === null) {
     logMisconfigured('accept_mode');
@@ -200,8 +208,11 @@ export const internalApiProtectedProcedure = t.procedure.use(
       }
     }
 
-    // Every credential passed. The procedure name is a registered literal; `caller` is the
-    // unauthenticated header label for the shared secret and the verified workload for STS.
+    if (admission.method === 'binding') {
+      observeCodeReviewBinding(path);
+      return next({ ctx });
+    }
+    // Every credential passed. Legacy observations use the header label; STS uses its workload.
     if (admission.method === 'legacy_shared_secret') {
       observeInternalAuth(
         'cloud-agent-next',

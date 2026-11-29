@@ -44,8 +44,8 @@ import { waitUntil } from '@vercel/functions';
  * (401 `invalid_token` or 403 `insufficient_scope`, `bouncerRefusalBlamesToken`), that scope's
  * token is held back for `BOUNCER_REJECTED_HOLD_MS`; a 401 that names no token error is the legacy
  * key's failure (Bouncer's `legacy` mode ignores the bearer) and holds nothing back. In `sts`
- * nothing is held back: Bouncer ignores the legacy key there, so a call without the token is a
- * certain refusal. Every refusal is counted under its reason in either mode.
+ * nothing is held back: the client does not send a call without the token. Every refusal received
+ * from Bouncer is counted under its reason in either mode.
  *
  * This module stays light: the token client, the Vercel OIDC exchange and the Runtime Cache load
  * on the first call with the flag on, or at install when the flag is already on
@@ -123,8 +123,8 @@ export const BOUNCER_SIGNUP_WAIT: BouncerTokenWait = {
   admission: true,
 };
 /**
- * Release and the inline best-effort usage event, both sent after the response: in `sts` a call
- * without its token is refused and nothing retries it, so they wait 250 ms there; never in `dual`.
+ * Release and the inline best-effort usage event, both sent after the response: a missing token
+ * fails locally in `sts` and nothing retries it, so they wait 250 ms there; never in `dual`.
  */
 export const BOUNCER_AFTER_RESPONSE_WAIT: BouncerTokenWait = {
   dual: 0,
@@ -426,7 +426,7 @@ export function createBouncerAuth(options: BouncerAuthOptions): BouncerAuth {
       if (breakerOpen()) return miss('breaker_open', scope);
 
       // In `dual` a call waits only when the mint is one STS call away; without a wait it still
-      // carries the legacy key. `sts` has no such fallback (a call without the token is refused),
+      // carries the legacy key. `sts` has no such fallback (the client fails locally on a miss),
       // so there a call waits for the mint even on a cold instance, within its budget and deadline,
       // and an admission call's mint skips the 0 to 2 s first-mint jitter, which would outlast the
       // wait. Readiness runs beside that wait only to tell a cold start from a slow mint.

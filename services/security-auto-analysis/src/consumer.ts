@@ -12,9 +12,8 @@ import {
   type ClaimedQueueRow,
 } from './db/queries.js';
 import { transitionAnalysisStartLifecycle } from './analysis-start-lifecycle.js';
-import { logger } from './logger.js';
+import { logger, sanitizedExceptionName } from './logger.js';
 import { readSecurityAutoAnalysisSecret } from './secrets';
-import { secretsComparison } from './secrets-compare';
 import {
   InsufficientCreditsError,
   startSecurityAnalysis,
@@ -39,7 +38,6 @@ type QueueTransitionContext = {
   owner?: QueueOwner;
   findingId?: string;
   queueId: string;
-  claimToken?: string | null;
   fromState: QueueStatus;
   toState: QueueStatus;
   attemptCount?: number;
@@ -79,7 +77,6 @@ function logQueueTransition(context: QueueTransitionContext): void {
     owner_id: context.owner?.id,
     finding_id: context.findingId,
     queue_id: context.queueId,
-    claim_token: context.claimToken,
     from_state: context.fromState,
     to_state: context.toState,
     attempt_count: context.attemptCount,
@@ -218,7 +215,6 @@ async function markQueuePendingState(params: TransitionParams): Promise<void> {
     jobId: params.logContext?.jobId,
     owner: params.logContext?.owner,
     findingId: params.logContext?.findingId,
-    claimToken: params.claimToken,
     attemptCount,
     actorUserId: params.logContext?.actorUserId,
     actorResolutionMode: params.logContext?.actorResolutionMode,
@@ -227,9 +223,46 @@ async function markQueuePendingState(params: TransitionParams): Promise<void> {
   if (!result.updated) {
     logger.warn('Queue transition was not applied due to guard mismatch', {
       queue_id: params.rowId,
-      claim_token: params.claimToken,
       desired_status: params.status,
     });
+  }
+}
+
+/**
+ * Returns every claim this message still owns to `queued`, so the message retry can claim the
+ * rows again. The claim token fences each write: a row the loop already settled keeps its
+ * outcome. A released claim is not a business attempt, so it neither increments `attempt_count`
+ * nor records a failure code, matching what reconciliation does for stale pending rows.
+ */
+async function releasePendingClaims(params: {
+  db: WorkerDb;
+  rows: readonly ClaimedQueueRow[];
+  jobId: string;
+  owner: QueueOwner;
+}): Promise<void> {
+  for (const row of params.rows) {
+    try {
+      await markQueuePendingState({
+        db: params.db,
+        rowId: row.id,
+        claimToken: row.claim_token,
+        status: 'queued',
+        logContext: {
+          jobId: params.jobId,
+          owner: params.owner,
+          findingId: row.finding_id,
+          attemptCount: row.attempt_count,
+        },
+      });
+    } catch (error) {
+      // Keep releasing the rest and let the caller rethrow the original failure.
+      logger.warn('Failed to release an auto-analysis claim after an aborted batch', {
+        job_id: params.jobId,
+        finding_id: row.finding_id,
+        queue_id: row.id,
+        exception_name: sanitizedExceptionName(error),
+      });
+    }
   }
 }
 
@@ -288,7 +321,6 @@ async function processOwnerMessage(params: {
       owner: params.owner,
       findingId: claimedRow.finding_id,
       queueId: claimedRow.id,
-      claimToken: claimedRow.claim_token,
       fromState: 'queued',
       toState: 'pending',
       attemptCount: claimedRow.attempt_count,
@@ -299,11 +331,27 @@ async function processOwnerMessage(params: {
     return counters;
   }
 
-  const [nextAuthSecret, internalApiSecret, callbackTokenSecret] = await Promise.all([
-    readSecurityAutoAnalysisSecret(params.env, 'NEXTAUTH_SECRET', params.ctx),
-    readSecurityAutoAnalysisSecret(params.env, 'INTERNAL_API_SECRET', params.ctx),
-    readSecurityAutoAnalysisSecret(params.env, 'CALLBACK_TOKEN_SECRET', params.ctx),
-  ]);
+  // The claim above marked every row `pending`; `claimRowsForOwner` only reads `queued`, so a
+  // rejected read here would strand the rows until the 15 minute reconciliation. Release them for
+  // this message's retry before rethrowing.
+  let servingSecrets: [string, string, string];
+  try {
+    servingSecrets = await Promise.all([
+      readSecurityAutoAnalysisSecret(params.env, 'NEXTAUTH_SECRET', params.ctx),
+      readSecurityAutoAnalysisSecret(params.env, 'INTERNAL_API_SECRET', params.ctx),
+      readSecurityAutoAnalysisSecret(params.env, 'CALLBACK_TOKEN_SECRET', params.ctx),
+    ]);
+  } catch (error) {
+    await releasePendingClaims({
+      db,
+      rows: claim.rows,
+      jobId,
+      owner: params.owner,
+    });
+    throw error;
+  }
+
+  const [nextAuthSecret, internalApiSecret, callbackTokenSecret] = servingSecrets;
 
   ownerLoop: for (const [rowIndex, row] of claim.rows.entries()) {
     counters.processed += 1;
@@ -502,11 +550,6 @@ async function processOwnerMessage(params: {
         if (startResult.triageOnly) {
           counters.completed += 1;
         } else {
-          secretsComparison.accepted(params.env, params.ctx, {
-            INTERNAL_API_SECRET: internalApiSecret,
-            CALLBACK_TOKEN_SECRET: callbackTokenSecret,
-            NEXTAUTH_SECRET: nextAuthSecret,
-          });
           counters.launched += 1;
         }
         continue;
@@ -730,13 +773,13 @@ export async function consumeOwnerBatch(
       });
 
       message.ack();
-    } catch (error) {
+    } catch {
       logger.error('Failed processing owner queue message', {
         queue: batch.queue,
         owner_type: owner.type,
         owner_id: owner.id,
         attempts: message.attempts,
-        error: error instanceof Error ? error.message : String(error),
+        error: 'owner_processing_failed',
       });
 
       message.retry();

@@ -1,4 +1,4 @@
--- What a `replica-read` lease role can do in this database beyond its SELECT grants, mostly through
+-- Readable public relations and other privileges of the `replica-read` lease role, including
 -- the grants PostgreSQL and the installed extensions make to PUBLIC (README "Database leases").
 -- setup.sql ends with it; run it again after a migration adds a function or an extension:
 --
@@ -54,6 +54,17 @@ findings AS (
         AND has_table_privilege(t.role, c.oid, 'INSERT, UPDATE, DELETE, TRUNCATE'))
       OR (c.relkind = 'S' AND has_sequence_privilege(t.role, c.oid, 'USAGE, UPDATE'))
     )
+
+  -- Public relations it can read, including those with only column-level SELECT.
+  UNION ALL
+  SELECT 'readable', format('%I.%I', n.nspname, c.relname),
+    CASE WHEN has_table_privilege(t.role, c.oid, 'SELECT') THEN 'select' ELSE 'column select' END,
+    NULL
+  FROM pg_class c
+  JOIN usable_schemas n ON n.oid = c.relnamespace, t
+  WHERE n.nspname = 'public'
+    AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+    AND (has_table_privilege(t.role, c.oid, 'SELECT') OR has_any_column_privilege(t.role, c.oid, 'SELECT'))
 
   -- Relations it can read outside `public`, per schema.
   UNION ALL

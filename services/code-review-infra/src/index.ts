@@ -26,6 +26,7 @@ import { withDORetry, createErrorHandler, createNotFoundHandler } from '@kilocod
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { doNameForAttempt } from './do-name';
 import { readCodeReviewInfraSecret } from './secrets';
+import { runCallbackSecretCopy } from './callback-secret-copy';
 import {
   REVIEW_ROUTES,
   RESOURCE_METADATA_PATH,
@@ -298,4 +299,12 @@ app.onError(createErrorHandler());
 // 404 handler
 app.notFound(createNotFoundHandler());
 
-export default app;
+export { app };
+
+export default {
+  fetch: app.fetch,
+  async scheduled(controller, env) {
+    controller.noRetry();
+    console.log(JSON.stringify(await runCallbackSecretCopy(controller, env)));
+  },
+} satisfies ExportedHandler<Env>;

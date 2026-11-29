@@ -15,6 +15,7 @@ import { requestContext } from './request-context.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { consumeStreamTicketNonce } from './persistence/StreamTicketNonceDO.js';
 import { createNotFoundHandler } from '@kilocode/worker-utils';
+import { internalCallerMiddleware } from './internal-caller-auth.js';
 import { internalResourceMetadata, requireInternalApi } from './internal-route-auth.js';
 import { INTERNAL_RESOURCE_METADATA_PATH } from './internal-service-auth.js';
 import { createWorkerErrorHandler } from './error-handler.js';
@@ -1017,6 +1018,7 @@ app.post('/internal/widgets/approval-key', async (c: Context<HonoContext>) => {
   return c.json({ approvalKey: approval.approvalKey, command: approval.command });
 });
 
+app.use('/trpc/*', internalCallerMiddleware);
 app.use('/trpc/*', authMiddleware);
 app.use('/trpc/*', balanceMiddleware);
 
@@ -1028,6 +1030,7 @@ app.use(
     createContext: (_opts: unknown, c: Context<HonoContext>) => ({
       env: c.env,
       executionCtx: requestContext(c),
+      codeReviewBindingAction: c.get('codeReviewBindingAction'),
       userId: c.get('userId'),
       authToken: c.get('authToken'),
       cloudAgentAuthority: c.get('cloudAgentAuthority'),

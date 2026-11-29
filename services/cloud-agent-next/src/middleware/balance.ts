@@ -5,6 +5,7 @@ import {
   callerLabel,
   observeInternalAuth,
 } from '@kilocode/worker-utils/internal-auth-observation';
+import { observeCodeReviewBinding } from '../internal-caller-auth.js';
 import type { HonoContext } from '../hono-context.js';
 import type { ValidatedSessionAccess } from '../types.js';
 import { logger } from '../logger.js';
@@ -56,11 +57,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * several procedures with different organization or personal scopes, and each
  * input must be checked against the scope it will actually use.
  *
- * The client-supplied skip header is honored only for authenticated internal
- * callers: the internal API secret by default, or under an STS mode a
- * `balance.bypass` token in its own header. Public requests carrying it are
- * rejected by the legacy path; an STS refusal runs the normal balance checks,
- * so the header never selects a cheaper balance scope.
+ * A bypass needs an internal credential: the legacy key by default, a dedicated STS
+ * balance token, or native Code Review admission for its two billed mutations. An
+ * STS refusal runs the normal checks, not the weaker credential path.
  */
 export const balanceMiddleware = createMiddleware<HonoContext>(
   async (c: Context<HonoContext>, next: Next) => {
@@ -102,33 +101,45 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
     const skipBalanceCheck = c.req.header(SKIP_BALANCE_CHECK_HEADER) === 'true';
 
     if (skipBalanceCheck) {
-      const bypass = await decideBalanceBypass({
-        site: 'balance',
-        request: c.req.raw,
-        env: c.env,
-        executionCtx: requestContext(c),
-        userId: c.get('userId'),
-        authToken: c.get('authToken'),
-        delegatedAuthority: c.get('cloudAgentAuthority') !== undefined,
-      });
-      if (bypass.kind === 'legacy' && !bypass.admitted) {
+      const binding = c.get('codeReviewBindingBypass') === true;
+      const bypass = binding
+        ? null
+        : await decideBalanceBypass({
+            site: 'balance',
+            request: c.req.raw,
+            env: c.env,
+            executionCtx: requestContext(c),
+            userId: c.get('userId'),
+            authToken: c.get('authToken'),
+            delegatedAuthority: c.get('cloudAgentAuthority') !== undefined,
+          });
+      if (bypass?.kind === 'legacy' && !bypass.admitted) {
         logger
           .withFields({ procedure: procedureLabel })
           .warn('Rejected client-supplied balance bypass header');
         return buildTrpcErrorResponse(400, 'Balance bypass is not supported', procedureLabel);
       }
-
-      if (bypass.kind !== 'refused') {
-        // Design section 9.4, item 9: the bypass is a credential acceptance on a procedure that
-        // the internal tRPC guard does not cover.
-        observeInternalAuth(
-          'cloud-agent-next',
-          'balance_bypass',
-          bypass.kind === 'sts' ? 'sts' : 'legacy_shared_secret',
-          callerLabel(
-            bypass.kind === 'sts' ? bypass.workload : (c.req.header(INTERNAL_CALLER_HEADER) ?? null)
-          )
-        );
+      // A binding bypass without an action never overrides delegated parent billing.
+      const bindingBypass =
+        binding &&
+        c.get('userId') &&
+        c.get('authToken') &&
+        c.get('cloudAgentAuthority') === undefined;
+      if (bindingBypass || (bypass !== null && bypass.kind !== 'refused')) {
+        if (bypass === null) {
+          observeCodeReviewBinding('balance_bypass');
+        } else {
+          observeInternalAuth(
+            'cloud-agent-next',
+            'balance_bypass',
+            bypass.kind === 'sts' ? 'sts' : 'legacy_shared_secret',
+            callerLabel(
+              bypass.kind === 'sts'
+                ? bypass.workload
+                : (c.req.header(INTERNAL_CALLER_HEADER) ?? null)
+            )
+          );
+        }
         logger
           .withFields({ procedure: procedureLabel })
           .info('Skipping balance check per internal request');

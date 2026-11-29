@@ -4,11 +4,13 @@ import type { SafeFailureProjection } from '../session/safe-failure-projection.j
 import type { ModelNotFoundRuntimeDiagnostics } from '@kilocode/worker-utils/runtime-model-diagnostics';
 import { ChildQuestionSchema } from '@kilocode/worker-utils/cloud-agent-child-callback';
 import { z } from 'zod';
+import type { SecurityCallbackAttempt } from '@kilocode/worker-utils/security-callback-binding';
 
 export type CallbackTarget = {
   url: string;
   headers?: Record<string, string>;
   launchingSessionId?: string;
+  securityCallback?: SecurityCallbackAttempt;
 };
 
 export type CallbackTextTruncation = {

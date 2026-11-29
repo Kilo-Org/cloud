@@ -346,16 +346,19 @@ async function main() {
 
   const vars = {
     SIGNIN_GOOGLE_CLIENT_ID: 'e2e-google',
-    SIGNIN_GOOGLE_CLIENT_SECRET: settings.googleSecret,
     SIGNIN_APPLE_CLIENT_ID: 'e2e-apple',
     SIGNIN_APPLE_TEAM_ID: 'E2ETEAM',
     SIGNIN_APPLE_KEY_ID: 'E2EKEY',
-    SIGNIN_APPLE_PRIVATE_KEY: (await exportPKCS8(apple.privateKey)).replaceAll('\n', '\\n'),
     SIGNIN_GITHUB_CLIENT_ID: 'e2e-github',
-    SIGNIN_GITHUB_CLIENT_SECRET: settings.githubSecret,
     SIGNIN_WORKOS_CLIENT_ID: 'client_e2e',
-    SIGNIN_WORKOS_API_KEY: settings.workosKey,
-    SIGNIN_EMAIL_HASH_KEY: settings.hashKey,
+    // The runtime secrets, as the local bundle a development run reads in place of STS.
+    UTS_LOCAL_SECRETS: JSON.stringify({
+      SIGNIN_GOOGLE_CLIENT_SECRET: settings.googleSecret,
+      SIGNIN_APPLE_PRIVATE_KEY: await exportPKCS8(apple.privateKey),
+      SIGNIN_GITHUB_CLIENT_SECRET: settings.githubSecret,
+      SIGNIN_WORKOS_API_KEY: settings.workosKey,
+      SIGNIN_EMAIL_HASH_KEY: settings.hashKey,
+    }),
     SIGNIN_DEV_ENDPOINTS: JSON.stringify({
       oidc: Object.fromEntries(
         ['google', 'apple'].map(provider => [

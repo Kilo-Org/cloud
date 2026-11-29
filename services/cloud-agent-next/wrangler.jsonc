@@ -133,9 +133,19 @@
       "props": { "caller": "cloud-agent-next" },
     },
     {
+      "binding": "WEBHOOK_AGENT_INGEST",
+      "service": "cloudflare-webhook-agent-ingest",
+      "props": { "caller": "cloud-agent-next" },
+    },
+    {
       "binding": "GIT_TOKEN_SERVICE",
       "service": "git-token-service",
       "entrypoint": "GitTokenRPCEntrypoint",
+    },
+    {
+      "binding": "SECURITY_AUTO_ANALYSIS",
+      "service": "security-auto-analysis",
+      "props": { "caller": "cloud-agent-next" },
     },
     {
       "binding": "NOTIFICATIONS",
@@ -442,7 +452,7 @@
           "binding": "SESSION_INGEST",
           "service": "session-ingest",
           "entrypoint": "SessionIngestRPC",
-          "props": { "caller": "cloud-agent-next-dev" },
+          "props": { "caller": "cloud-agent-next" },
         },
         {
           "binding": "GIT_TOKEN_SERVICE",

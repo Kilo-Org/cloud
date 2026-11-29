@@ -12,9 +12,9 @@ import {
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
  * environment suffix) mapped to the binding it reads today. `INTERNAL_API_SECRET`,
- * `NEXTAUTH_SECRET`, `OPENROUTER_API_KEY` and `O11Y_CF_AE_API_TOKEN` resolve from `/shared`;
- * `AUTO_ROUTING_DECISION_SECRET` from `/workloads/auto-routing`. services/sts/policy/
- * auto-routing.yaml grants all five.
+ * `NEXTAUTH_SECRET`, `OPENROUTER_API_KEY`, `O11Y_CF_AE_API_TOKEN` and
+ * `AUTO_ROUTING_DECISION_SECRET` all resolve from `/shared`; services/sts/policy/auto-routing.yaml
+ * grants all five.
  */
 const BINDINGS = {
   INTERNAL_API_SECRET: 'INTERNAL_API_SECRET_PROD',

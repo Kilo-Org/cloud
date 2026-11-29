@@ -5,8 +5,9 @@
 # request. The script prints only RunView and status fields, never a token.
 #
 # Env: MIGRATION_PROXY_URL, MIGRATION_PROXY_AUDIENCE, TARGET_SHA, MIGRATION_PROXY_BUDGET_SECONDS
-# (how long the script may wait in total, a little under the job's timeout-minutes), and the
-# runner's ACTIONS_ID_TOKEN_REQUEST_URL / ACTIONS_ID_TOKEN_REQUEST_TOKEN (id-token: write).
+# (the total time it may spend, a little under the job's timeout-minutes; every request's curl
+# max-time is capped by what is left, and no request starts at zero), and the runner's
+# ACTIONS_ID_TOKEN_REQUEST_URL / ACTIONS_ID_TOKEN_REQUEST_TOKEN (id-token: write).
 set -euo pipefail
 
 : "${MIGRATION_PROXY_URL:?MIGRATION_PROXY_URL is required}"
@@ -42,15 +43,43 @@ readonly JQ_DEFS='
   def seconds($default): if type == "number" and . >= 1 and . <= 3600 then floor else $default end;
 '
 
+# Seconds left in the job's wait budget, never negative.
+remaining() {
+  local left=$((DEADLINE - EPOCHSECONDS))
+  if ((left < 0)); then left=0; fi
+  printf '%s' "$left"
+}
+
+# Ends the job once the budget is spent: no request starts at zero, and a request its own cap cut
+# short is reported as the budget, not as a transport failure.
+budget_exhausted() {
+  echo "::error::the job's wait budget is exhausted $1; re-run the job, or let the next deploy" \
+    "pick it up" >&2
+  exit 1
+}
+
+# A call's own --max-time (30 s for a token, 60 s for a proxy request), shortened to the budget
+# left. The caller measures and checks that budget first, so this is always at least one second.
+call_max_time() {
+  local limit=$1 left=$2
+  if ((left < limit)); then limit=$left; fi
+  printf '%s' "$limit"
+}
+
 # A fresh OIDC token for the proxy audience. Both bearer values reach curl on stdin (-H @-), so
 # neither appears in a process argument list or in the log.
 oidc_token() {
-  local audience token
+  local audience token left
+  left="$(remaining)"
+  ((left > 0)) || budget_exhausted "before the GitHub OIDC token request"
   audience="$(jq -rn --arg a "$MIGRATION_PROXY_AUDIENCE" '$a | @uri')"
   token="$(printf 'Authorization: bearer %s\n' "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" |
-    curl -q -sS --fail --connect-timeout 10 --max-time 30 -H @- \
+    curl -q -sS --fail --connect-timeout 10 --max-time "$(call_max_time 30 "$left")" -H @- \
       "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${audience}" |
     jq -r '.value // empty')" || {
+    if (( $(remaining) == 0 )); then
+      budget_exhausted "while waiting for the GitHub OIDC token"
+    fi
     echo "::error::could not get a GitHub OIDC token for the migration proxy" >&2
     return 1
   }
@@ -65,15 +94,24 @@ oidc_token() {
 # A transport failure ends the job; the proxy keeps any run it started, and the next deploy finds
 # it (busy, existing or already_applied).
 proxy() {
-  local method=$1 path=$2 data=${3-} token
+  local method=$1 path=$2 data=${3-} token left
+  left="$(remaining)"
+  ((left > 0)) || budget_exhausted "before the $method $path request"
   token="$(oidc_token)" || exit 1
-  local args=(-q -sS -o "$body_file" -w '%{http_code}' --connect-timeout 10 --max-time 60
-    -X "$method" -H @-)
+  # Getting the token took time too: the request starts only if the budget still allows it, and
+  # its own max-time cannot outlast the budget.
+  left="$(remaining)"
+  ((left > 0)) || budget_exhausted "before the $method $path request"
+  local args=(-q -sS -o "$body_file" -w '%{http_code}' --connect-timeout 10
+    --max-time "$(call_max_time 60 "$left")" -X "$method" -H @-)
   if [[ -n $data ]]; then
     args+=(-H 'Content-Type: application/json' --data-binary "$data")
   fi
   status="$(printf 'Authorization: Bearer %s\n' "$token" |
     curl "${args[@]}" "${MIGRATION_PROXY_URL%/}${path}")" || {
+    if (( $(remaining) == 0 )); then
+      budget_exhausted "while waiting for the $method $path response"
+    fi
     echo "::error::migration proxy request failed: $method $path" >&2
     exit 1
   }

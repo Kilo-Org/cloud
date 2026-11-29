@@ -77,7 +77,8 @@ export function createManifest(reviewedEntries) {
     if (RESERVED_PREFIX.test(source) || RESERVED_NAMES.has(source)) {
       throw new Error('Reserved source name');
     }
-    if (destination !== `/migration-temp/${runtime}/${service}/${source}`) {
+    const folder = runtime === 'vercel' ? key : `${runtime}/${service}`;
+    if (destination !== `/migration-temp/${folder}/${source}`) {
       throw new Error('Invalid migration destination');
     }
     let reviewed = scopes.get(key);

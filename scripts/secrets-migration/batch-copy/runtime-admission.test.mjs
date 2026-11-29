@@ -9,11 +9,14 @@ const staging = { ...worker, environment: 'staging' };
 const another = { ...worker, service: 'another-service' };
 const vercel = { ...worker, runtime: 'vercel' };
 const ci = { ...worker, runtime: 'ci' };
-const rows = [worker, staging, another, vercel, ci].map(scope => ({
-  ...scope,
-  source: 'FIXTURE_SOURCE',
-  destination: `/migration-temp/${scope.runtime}/${scope.service}/FIXTURE_SOURCE`,
-}));
+const rows = [worker, staging, another, vercel, ci].map(scope => {
+  const target = scope.runtime === 'vercel' ? `/${scope.environment}` : '';
+  return {
+    ...scope,
+    source: 'FIXTURE_SOURCE',
+    destination: `/migration-temp/${scope.runtime}/${scope.service}${target}/FIXTURE_SOURCE`,
+  };
+});
 const manifest = createManifest(rows);
 const id = 'fixture-batch';
 const notBefore = 1_800_000_000_000;

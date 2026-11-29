@@ -2096,6 +2096,7 @@ test('workflow: one guarded copy job with credentials only in the driver', () =>
   assert.deepEqual(job.concurrency, {
     group: '${{ needs.plan.outputs.lock }}',
     'cancel-in-progress': false,
+    queue: 'max',
   });
   assert.equal(job.environment, 'runtime-copy-${{ needs.plan.outputs.worker }}');
   assert.equal(job['runs-on'], 'ubuntu-24.04');

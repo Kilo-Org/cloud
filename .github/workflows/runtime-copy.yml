@@ -26,7 +26,9 @@ name: Runtime copy (temporary)
 #
 # Each row gets its own result within the admitted Worker's batch.
 # Concurrency belongs to the protected copy job: one lock per Worker, and the shared writers take
-# the same lock. It never replaces or cancels a pending rollout, and it never cancels another copy.
+# the same lock. A running copy is never canceled, and queued dispatches are kept pending, up to
+# GitHub's concurrency queue limit (100), instead of replacing each other. It never replaces or
+# cancels a pending rollout.
 #
 # Credentials only in the driver step. WRANGLER_WRITE_LOGS=false keeps Wrangler from persisting
 # credential-bearing log files.
@@ -87,6 +89,7 @@ jobs:
     concurrency:
       group: ${{ needs.plan.outputs.lock }}
       cancel-in-progress: false
+      queue: max
     environment: runtime-copy-${{ needs.plan.outputs.worker }}
     permissions:
       contents: read

@@ -219,7 +219,17 @@ describe('settings delivery', () => {
       return snapshot;
     });
     try {
-      await expect(stub.committedSettings('o11y')).rejects.toThrow();
+      // The raw JSON-column read fails on the truncated snapshot. Catch it inside the object: the
+      // same throw handed to `expect(...).rejects` also surfaces as an unhandled rejection.
+      const failure = await runInDurableObject(stub, async instance => {
+        try {
+          await instance.committedSettings('o11y');
+          return null;
+        } catch (error) {
+          return error instanceof Error ? `${error.name}: ${error.message}` : String(error);
+        }
+      });
+      expect(failure).toMatch(/^SyntaxError: .*JSON/);
       const result = await read('o11y', { settings: true, ifNoneMatch: prior.etag });
       if (result.status !== 'ok') throw new Error(`expected ok, got ${result.status}`);
       expect(result.etag).not.toBe(prior.etag);

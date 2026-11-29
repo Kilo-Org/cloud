@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'node:crypto';
 import {
   createWorkerSecrets,
   type BundleBinding,
@@ -34,6 +35,8 @@ type LegacySecretValue = string | { get(): Promise<string> };
 export type ScimSyncSecretsEnv = Partial<Record<BindingName, LegacySecretValue>> & {
   SECRETS_SOURCE?: string;
   STS?: BundleBinding;
+  SECRETS_COMPARE_ENABLED?: string;
+  ENVIRONMENT?: string;
 };
 
 export type SecretsSource = 'secrets-store' | 'sts';
@@ -78,4 +81,66 @@ export async function readScimSyncSecret(
     throw new Error(`${bindingName} is not configured`);
   }
   return typeof value === 'string' ? value : value.get();
+}
+
+type ComparedName = Extract<ScimSyncSecretName, 'WORKOS_API_KEY' | 'WORKOS_CLIENT_ID'>;
+type Comparison = 'match' | 'mismatch' | 'unproven';
+const compared = new WeakMap<BundleBinding, Set<ComparedName>>();
+
+/** Compare the exact legacy value used by an admitted operation, without affecting its result. */
+export function compareAdmittedSecret(
+  env: ScimSyncSecretsEnv,
+  ctx: SecretsExecutionContext | undefined,
+  secret: ComparedName,
+  selected: string
+): void {
+  if (
+    env.SECRETS_COMPARE_ENABLED !== 'true' ||
+    env.ENVIRONMENT !== 'production' ||
+    (env.SECRETS_SOURCE ?? 'secrets-store') !== 'secrets-store' ||
+    !ctx ||
+    !env.STS
+  ) {
+    return;
+  }
+  const binding = env.STS;
+  const names = compared.get(binding) ?? new Set<ComparedName>();
+  if (names.has(secret)) return;
+
+  // Do not start the alternate read if the invocation cannot keep it alive.
+  const gate = Promise.withResolvers<boolean>();
+  const work = gate.promise
+    .then(async registered => {
+      if (!registered) return;
+      const deadline = Promise.withResolvers<undefined>();
+      const timer = setTimeout(() => deadline.resolve(undefined), 25_000);
+      let result: Comparison = 'unproven';
+      try {
+        const other = await Promise.race([
+          readScimSyncSecret({ STS: binding, SECRETS_SOURCE: 'sts' }, secret),
+          deadline.promise,
+        ]);
+        if (selected && other) {
+          const left = Buffer.from(selected);
+          const right = Buffer.from(other);
+          result =
+            left.length === right.length && timingSafeEqual(left, right) ? 'match' : 'mismatch';
+        }
+      } catch {
+        // Never emit upstream error text.
+      } finally {
+        clearTimeout(timer);
+      }
+      console.log('scim_sync_secrets_compare', { secret, result });
+    })
+    .catch(() => undefined);
+  try {
+    ctx.waitUntil(work);
+  } catch {
+    gate.resolve(false);
+    return;
+  }
+  names.add(secret);
+  compared.set(binding, names);
+  gate.resolve(true);
 }

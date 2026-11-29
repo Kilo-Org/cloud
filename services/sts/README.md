@@ -18,13 +18,12 @@ Worker.
   Worker may bind them, and the repo check in `test/repo/` fails a config that does.
 - A caller outside the account posts a provider OIDC token to `POST /v1/bundle`. STS verifies the
   token against the provider's published keys, maps the claims to the one policy that declares them,
-  and answers with the bundle. A provider whose discovery document or key set cannot be fetched
-  gets `503` with `Retry-After: 30` (`unavailable`, reason `internal`), never a rejection. A
-  failed bundle object call answers the same way, over RPC and HTTP. Each isolate caches a
-  provider's discovery and key set once a request has fetched them; requests share only that
-  result, never a pending fetch, so a cold isolate makes one discovery fetch per issuer for each
-  request that arrives before the first lands (today the Vercel callers `web` and `ai-gateway`, which
-  share team `kilocode`'s issuer).
+  and answers with the bundle. A provider lookup classified as unavailable, or a failed bundle object
+  call, returns `503` with `Retry-After: 30` (`unavailable`, reason `internal`). Fly and GitHub keep
+  their discovery and JWKS requests, with a 5 s fetch timeout per request and no retry. A body-stream
+  `TypeError` after a 200 response still rejects verification. Vercel fetches its fixed JWKS endpoint
+  directly (see [Vercel callers](#vercel-callers)). Each isolate caches completed key sets and, for
+  Fly and GitHub, discovery results. Concurrent cold requests never share a pending provider fetch.
 - STS waits at most 20 seconds for the bundle object (a fill attempt takes at most 16), then answers
   `unavailable` with `Retry-After: 30`: a caller cannot cancel an RPC, and a Durable Object waiting
   on one stays in memory until it completes. A fill still running at the deadline finishes inside
@@ -79,6 +78,12 @@ The body is read only after the token verified, through a 4 KB budget like `/v1/
   `invalid_request` (400: not JSON, not the schema, more than 8 tokens, a repeated audience; 413
   past the body budget, same body), `identity_rejected` (401) or `unavailable` (503 with
   `Retry-After`). Every answer is `Cache-Control: no-store`.
+- **Availability.** An unavailable provider key lookup returns 503 with `Retry-After: 30`, before
+  reading the mint body or calling the signer. The signer keeps its independent 5 s deadline and
+  10 s retry hint. Provider lookup failures log only the stage (`discovery` or `jwks`), outcome,
+  elapsed milliseconds and retry hint. Failed or incomplete signer calls log the same fields with
+  stage `signer`, plus the workload whose policy allowed the mint. Neither log includes a token
+  or raw error.
 - **Per-token decision**, in this order: no policy for the caller in this environment
   (`unknown_workload`), a scope `STS_SCOPE_REGISTRY` does not list (`unknown_scope`), an audience
   the policy does not list (`audience_not_allowed`), a scope the policy does not list
@@ -821,6 +826,18 @@ https://github.com/vercel/vercel/blob/main/packages/oidc/src/exchange-vercel-oid
 exchange: the client reads it inside the request handler, never at module scope, and sends it only
 to the exchange.
 
+STS reads `https://oidc.vercel.com/<team slug>/.well-known/jwks`, the fixed team-issuer endpoint
+[documented by Vercel](https://vercel.com/docs/oidc/api#validate-the-tokens). It uses the exact issuer
+named in policy, not a URL from a token or redirect. It does not fetch discovery for Vercel tokens.
+The JWKS read, including the response body, has one 4 s budget across both attempts. The first
+attempt has up to 1.5 s; only a timeout, transport failure (including an interrupted response body),
+or HTTP 502/503/504 permits one retry in the remaining time. Invalid responses and rejected tokens
+do not trigger a retry. The key-set cache lifetime and unknown-key cooldown are unchanged; a failure
+does not extend key freshness. The 4 s provider and 5 s signer bounds leave roughly 1 s for
+processing and transit against the client's nominal 10 s HTTP request cap. The client clips that
+cap to the remaining time in the mint attempt after obtaining the caller's identity token, so it
+can stop waiting earlier.
+
 The exchange allows about 100 exchanges per burst, refilling within about 65 seconds (proof runs 1
 and 2). The budget is per project or per team, not per deployment: two fresh deployments fired
 together got 42 + 58 = 100 tokens, then 429 (proof run 3, run e; project versus team was not
@@ -857,7 +874,7 @@ exchanges once and fails at once on a 429: about 100 requests per 65 seconds get
 rest of a cold wave fail fast until the cache is back.
 
 STS verifies the exchanged token against the team slug issuer `https://oidc.vercel.com/<teamSlug>`
-(discovery, then the key set it names, each with a 5-second timeout); the team id issuer form
+using that issuer's fixed JWKS endpoint. The team id issuer form
 (`https://oidc.vercel.com/team_...`) is refused. Then: RS256 only, a 60-second clock skew, `aud`
 exactly the STS issuer as a single string, `iat` and `exp` present and `iat` no later than now plus
 the skew, and `act` an object whose `aud` is `https://vercel.com/<teamSlug>` with no nested `act`
@@ -933,11 +950,11 @@ is 4 reads and 1 to 2 writes, then 2 reads per poll step. Proof run 2's single-k
 about 1 read per instance, so about 2,200 to 3,000 reads per wave and region (worst case about
 120,000 if every instance polls to the deadline) and about 100,000 to 130,000 per day. The client
 count (10,000, 50,000 or 200,000) does
-not change any row: the instance count drives it. On the STS side each isolate fetches the Vercel
-issuer's discovery once and its key set at most once per 10 minutes (jose's default `cacheMaxAge`),
-plus at most once per 30 seconds after an unknown `kid` (its cooldown). Requests share only the
-finished key set, so a cold isolate makes one fetch pair per request that arrives before the first
-pair lands; each fetch gives up after 5 seconds, so that window lasts at most 10 seconds.
+not change any row: the instance count drives it. On the STS side each isolate caches the Vercel
+key set for up to 10 minutes (jose's default `cacheMaxAge`) and may reload on an unknown `kid`
+after a 30 s cooldown. A warm verification makes no provider request unless a reload is due. Each
+cold request that arrives before the first key set is cached fetches JWKS itself: one GET on a
+healthy load, or at most two GETs within the same 4 s budget if the first fails transiently.
 
 ### GitHub Actions callers
 

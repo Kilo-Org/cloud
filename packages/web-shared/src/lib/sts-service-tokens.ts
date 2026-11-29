@@ -57,10 +57,7 @@ export function stsServiceToken(
  * The token for `request` from one explicit issuer: the loopback issuer a local run's `sts-local`
  * serves, which a local web build names in its own `STS_URL`.
  */
-export function stsServiceTokenFrom(
-  issuer: string,
-  request: ServiceTokenRequest
-): Promise<string> {
+export function stsServiceTokenFrom(issuer: string, request: ServiceTokenRequest): Promise<string> {
   return clientFor(issuer).get(request, lifetime);
 }
 

@@ -1003,17 +1003,21 @@ describe('STS headers from the installed Bouncer auth', () => {
       expect(headers.get('x-kilo-caller')).toBe('kilocode-app');
     });
 
-    it('sends neither credential after a token miss', async () => {
+    it('does not send a credit event after a token miss and lets the outbox retry', async () => {
       headersOf.mockResolvedValue({ 'x-kilo-caller': 'kilocode-app' });
-      await deliverCreditEvent({
+      const result = await deliverCreditEvent({
         type: 'charge.failed',
         eventId: 'evt-sts-miss',
         userId: 'user-1',
       });
-      const { headers } = sent();
-      expect(headers.get('authorization')).toBeNull();
-      expect(headers.get('x-internal-api-key')).toBeNull();
-      expect(headers.get('x-kilo-caller')).toBe('kilocode-app');
+      expect(mockFetch).not.toHaveBeenCalled();
+      expect(globalThis.__kilocodeInternalApiSecretRead).not.toHaveBeenCalled();
+      expect(result).toEqual({
+        delivered: false,
+        permanent: false,
+        status: null,
+        error: 'sts_token_unavailable',
+      });
     });
 
     it.each([

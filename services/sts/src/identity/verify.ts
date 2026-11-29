@@ -64,20 +64,27 @@ export type VerifyOutcome =
     }
   | { status: 'denied'; reason: DeniedReason; subject?: VerifiedSubject }
   /** A provider's discovery document or key set could not be fetched; the caller retries. */
-  | { status: 'unavailable' };
+  | { status: 'unavailable'; stage: 'discovery' | 'jwks'; outcome: 'timeout' | 'unavailable' };
 
 const FLY_ISSUER_PREFIX = 'https://oidc.fly.io/';
 const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
-/** Every provider signs with RS256; their discovery documents say so. */
+/** Every supported provider signs workload tokens with RS256. */
 const ALGORITHMS = ['RS256'];
 const CLOCK_TOLERANCE_SECONDS = 60;
 /** A Fly org slug or a Vercel team slug; Vercel's team id issuer form (`team_...`) is refused. */
 const ISSUER_SLUG = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
+// Leave room for the 5 s signer hop inside the HTTP client's 10 s request timeout.
+const VERCEL_JWKS_BUDGET_MS = 4_000;
+const VERCEL_JWKS_FIRST_ATTEMPT_MS = 1_500;
+
 /** A provider endpoint failed: network error, timeout, non-200, or a body that is not JSON. */
 class ProviderUnavailableError extends Error {
-  constructor(detail: string) {
-    super(detail);
+  constructor(
+    readonly outcome: 'timeout' | 'unavailable' = 'unavailable',
+    readonly retryable = false
+  ) {
+    super('provider key lookup failed');
     this.name = 'ProviderUnavailableError';
   }
 }
@@ -298,8 +305,8 @@ function isDependencyFailure(error: unknown): boolean {
  * Verifies provider workload tokens and maps them to a policy. Each policy's own fields decide the
  * issuer and the claim bindings, so an unlisted identity can never match. The audience is the one
  * the verifier is built with: this STS's issuer for every route, and the migration proxy's own
- * audience for `attestGithubRun` alone. Discovery and key sets are cached for the isolate; a fetch
- * that fails is not cached, and it makes the answer `unavailable`, never a rejection (design 7).
+ * audience for `attestGithubRun` alone. Discovery (where used) and key sets are cached for the
+ * isolate; a failed fetch makes the answer `unavailable`, never a rejection (design 7).
  *
  * Only a finished discovery is cached, never its promise: workerd ties a promise to the request
  * that created it, so a request awaiting another request's pending discovery stalls when that
@@ -321,44 +328,90 @@ export class IdentityVerifier {
     }
   ) {}
 
-  private async providerFetch(url: string, init?: RequestInit): Promise<Response> {
-    const timeout = AbortSignal.timeout(PROVIDER_FETCH_TIMEOUT_MS);
+  private async providerFetch(url: string, init: RequestInit): Promise<Response> {
     let response: Response;
     try {
-      response = await this.options.fetch(url, {
-        ...init,
-        signal: init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout,
-      });
+      response = await this.options.fetch(url, init);
     } catch {
-      throw new ProviderUnavailableError('provider request failed');
+      throw new ProviderUnavailableError(init.signal?.aborted ? 'timeout' : 'unavailable', true);
     }
-    if (response.status !== 200) {
-      await response.body?.cancel();
-      throw new ProviderUnavailableError(`provider answered ${response.status}`);
+    const status = response.status;
+    if (status !== 200) {
+      void response.body?.cancel().catch(() => undefined);
+      throw new ProviderUnavailableError(
+        'unavailable',
+        status === 502 || status === 503 || status === 504
+      );
     }
-    const text = await response.text();
+    let text: string;
+    try {
+      text = await response.text();
+    } catch {
+      throw new ProviderUnavailableError(init.signal?.aborted ? 'timeout' : 'unavailable', true);
+    }
     try {
       JSON.parse(text);
     } catch {
-      throw new ProviderUnavailableError('provider answered with a body that is not JSON');
+      throw new ProviderUnavailableError();
     }
     return new Response(text, { status: 200, headers: { 'content-type': 'application/json' } });
   }
 
-  /** A request that finds no key set for the issuer discovers it itself and stores the result. */
-  private async jwksFor(issuer: string): Promise<RemoteJWKSet> {
+  private async vercelJwksAttempt(
+    url: string,
+    init: RequestInit,
+    timeoutMs: number
+  ): Promise<Response> {
+    const controller = new AbortController();
+    const expiry = Promise.withResolvers<never>();
+    const timer = setTimeout(() => {
+      expiry.reject(new ProviderUnavailableError('timeout', true));
+      controller.abort();
+    }, timeoutMs);
+    try {
+      // Fetch can resolve at headers. Race the full read as well as aborting the outbound request.
+      return await Promise.race([
+        expiry.promise,
+        this.providerFetch(url, { ...init, signal: controller.signal }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async vercelJwksFetch(url: string, init: RequestInit): Promise<Response> {
+    const deadline = performance.now() + VERCEL_JWKS_BUDGET_MS;
+    try {
+      return await this.vercelJwksAttempt(url, init, VERCEL_JWKS_FIRST_ATTEMPT_MS);
+    } catch (error) {
+      if (!(error instanceof ProviderUnavailableError) || !error.retryable) throw error;
+      const remaining = Math.floor(deadline - performance.now());
+      if (remaining <= 0) throw new ProviderUnavailableError('timeout');
+      return await this.vercelJwksAttempt(url, init, remaining);
+    }
+  }
+
+  private async discoverJwks(issuer: string): Promise<string> {
+    const response = await this.providerFetch(`${issuer}/.well-known/openid-configuration`, {
+      signal: AbortSignal.timeout(PROVIDER_FETCH_TIMEOUT_MS),
+    });
+    const document = DiscoverySchema.safeParse(await response.json());
+    if (!document.success || document.data.issuer !== issuer) throw new ProviderUnavailableError();
+    return document.data.jwks_uri;
+  }
+
+  private async jwksFor(issuer: string, provider: IdentityProvider): Promise<RemoteJWKSet> {
     const existing = this.jwks.get(issuer);
     if (existing) return existing;
 
-    const response = await this.providerFetch(`${issuer}/.well-known/openid-configuration`);
-    const document = DiscoverySchema.safeParse(await response.json());
-    if (!document.success) throw new ProviderUnavailableError('discovery document is invalid');
-    if (document.data.issuer !== issuer) {
-      throw new ProviderUnavailableError('discovery issuer does not match');
-    }
-    const created = createRemoteJWKSet(new URL(document.data.jwks_uri), {
+    // The issuer already exactly matched policy. Vercel documents a team issuer's JWKS at this
+    // fixed HTTPS path; JOSE fetches it without following redirects. https://vercel.com/docs/oidc/api
+    const vercel = provider === 'vercel';
+    const url = vercel ? `${issuer}/.well-known/jwks` : await this.discoverJwks(issuer);
+    const created = createRemoteJWKSet(new URL(url), {
       timeoutDuration: PROVIDER_FETCH_TIMEOUT_MS,
-      [customFetch]: (url, init) => this.providerFetch(url, init),
+      [customFetch]: (url, init) =>
+        vercel ? this.vercelJwksFetch(url, init) : this.providerFetch(url, init),
     });
     this.jwks.set(issuer, created);
     return created;
@@ -384,9 +437,13 @@ export class IdentityVerifier {
       };
     }
 
+    const provider = providerFor(issuer);
+    let stage: 'discovery' | 'jwks' = 'discovery';
     let payload: JWTPayload;
     try {
-      const result = await jwtVerify(token, await this.jwksFor(issuer), {
+      const jwks = await this.jwksFor(issuer, provider);
+      stage = 'jwks';
+      const result = await jwtVerify(token, jwks, {
         issuer,
         audience: this.options.audience,
         algorithms: ALGORITHMS,
@@ -394,11 +451,21 @@ export class IdentityVerifier {
       });
       payload = result.payload;
     } catch (error) {
-      if (isDependencyFailure(error)) return { status: 'unavailable' };
+      if (isDependencyFailure(error)) {
+        return {
+          status: 'unavailable',
+          stage,
+          outcome:
+            error instanceof ProviderUnavailableError
+              ? error.outcome
+              : error instanceof errors.JWKSTimeout
+                ? 'timeout'
+                : 'unavailable',
+        };
+      }
       return { status: 'denied', reason: 'identity_rejected' };
     }
 
-    const provider = providerFor(issuer);
     const { exp, iat } = payload;
     // jose checks `exp` and `nbf` but not a future `iat`; both times must be present.
     if (exp === undefined || iat === undefined) {

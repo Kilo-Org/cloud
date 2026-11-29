@@ -21,10 +21,8 @@ Worker.
   and answers with the bundle. A provider whose discovery document or key set cannot be fetched
   gets `503` with `Retry-After: 30` (`unavailable`, reason `internal`), never a rejection. A
   failed bundle object call answers the same way, over RPC and HTTP. Each isolate caches a
-  provider's discovery and key set once a request has fetched them; requests share only that
-  result, never a pending fetch, so a cold isolate makes one discovery fetch per issuer for each
-  request that arrives before the first lands (today the Vercel callers `web` and `ai-gateway`, which
-  share team `kilocode`'s issuer).
+  provider's completed key set and, for Fly and GitHub, its discovery result. Cold concurrent
+  requests may each fetch keys: they never share a pending provider fetch across requests.
 - STS waits at most 20 seconds for the bundle object (a fill attempt takes at most 16), then answers
   `unavailable` with `Retry-After: 30`: a caller cannot cancel an RPC, and a Durable Object waiting
   on one stays in memory until it completes. A fill still running at the deadline finishes inside
@@ -79,6 +77,10 @@ The body is read only after the token verified, through a 4 KB budget like `/v1/
   `invalid_request` (400: not JSON, not the schema, more than 8 tokens, a repeated audience; 413
   past the body budget, same body), `identity_rejected` (401) or `unavailable` (503 with
   `Retry-After`). Every answer is `Cache-Control: no-store`.
+- **Availability.** An unavailable provider key lookup returns 503 with `Retry-After: 30`, before
+  reading the mint body or calling the signer. The signer keeps its independent 5 s deadline and
+  10 s retry hint. Dependency failures log only the stage (`discovery`, `jwks` or `signer`),
+  outcome, elapsed milliseconds and selected retry hint.
 - **Per-token decision**, in this order: no policy for the caller in this environment
   (`unknown_workload`), a scope `STS_SCOPE_REGISTRY` does not list (`unknown_scope`), an audience
   the policy does not list (`audience_not_allowed`), a scope the policy does not list
@@ -820,6 +822,17 @@ https://github.com/vercel/vercel/blob/main/packages/oidc/src/exchange-vercel-oid
 1 recorded these claims). The base token is therefore a bearer credential for STS through the
 exchange: the client reads it inside the request handler, never at module scope, and sends it only
 to the exchange.
+
+STS reads `https://oidc.vercel.com/<team slug>/.well-known/jwks`, the fixed team-issuer endpoint
+[documented by Vercel](https://vercel.com/docs/oidc/api#validate-the-tokens). It uses the exact issuer
+named in policy, not a URL from a token or redirect. It does not fetch discovery for Vercel tokens.
+The JWKS read, including the response body, has one 4 s budget across both attempts. The first
+attempt has up to 1.5 s; only a timeout, transport failure, or HTTP 502/503/504 permits one retry
+in the remaining time. Invalid responses and rejected tokens do not trigger a retry. The key-set
+cache lifetime and unknown-key cooldown are unchanged; a failure does not extend key freshness.
+Warm verification makes no provider request; a healthy cold load makes one GET; a transient or
+terminal fault makes at most two. The 4 s provider and 5 s signer bounds leave roughly 1 s for
+processing and transit within the service-token client's 10 s HTTP timeout.
 
 The exchange allows about 100 exchanges per burst, refilling within about 65 seconds (proof runs 1
 and 2). The budget is per project or per team, not per deployment: two fresh deployments fired

@@ -406,7 +406,7 @@ describe('worker-binding mint', () => {
   });
 
   it('answers unavailable and returns no token when the signer call fails', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     const namespace = env.STS_TOKEN_SIGNER_DO;
     const get = namespace.get.bind(namespace);
     vi.spyOn(namespace, 'get').mockImplementation(
@@ -424,6 +424,15 @@ describe('worker-binding mint', () => {
     const response = mintResponse(result);
     expect(response.status).toBe(503);
     expect(response.headers.get('retry-after')).toBe(String(TOKEN_SIGNER_RETRY_AFTER_SECONDS));
+    expect(log).toHaveBeenCalledExactlyOnceWith(
+      'sts: token signer call failed; no token is returned',
+      {
+        stage: 'signer',
+        outcome: 'unavailable',
+        elapsedMs: expect.any(Number),
+        retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
+      }
+    );
   });
 
   it('refuses a binding without valid props', async () => {

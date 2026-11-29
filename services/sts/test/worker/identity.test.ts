@@ -547,25 +547,35 @@ describe('provider outages', () => {
     const { verify, provider, local } = await fixture('production');
     const token = await signToken(provider(FLY_ISSUER), FLY_CLAIMS);
     local.faults.discovery = 'error';
-    expect(await verify(token)).toEqual({ status: 'unavailable' });
+    expect(await verify(token)).toEqual({
+      status: 'unavailable',
+      stage: 'discovery',
+      outcome: 'unavailable',
+    });
     local.faults.discovery = 'unreachable';
-    expect(await verify(token)).toEqual({ status: 'unavailable' });
+    expect(await verify(token)).toMatchObject({ status: 'unavailable', stage: 'discovery' });
+    expect(local.calls.get(`${FLY_ISSUER}/.well-known/openid-configuration`)).toBe(2);
   });
 
   it('answers unavailable when the key set cannot be fetched', async () => {
     const { verify, provider, local } = await fixture('production');
     const token = await signToken(provider(FLY_ISSUER), FLY_CLAIMS);
     local.faults.jwks = 'error';
-    expect(await verify(token)).toEqual({ status: 'unavailable' });
+    expect(await verify(token)).toEqual({
+      status: 'unavailable',
+      stage: 'jwks',
+      outcome: 'unavailable',
+    });
     local.faults.jwks = 'unreachable';
-    expect(await verify(token)).toEqual({ status: 'unavailable' });
+    expect(await verify(token)).toMatchObject({ status: 'unavailable', stage: 'jwks' });
+    expect(local.calls.get(`${FLY_ISSUER}/.well-known/jwks`)).toBe(2);
   });
 
   it('does not cache a failed discovery, so the next request recovers', async () => {
     const { verify, provider, local } = await fixture('production');
     const token = await signToken(provider(FLY_ISSUER), FLY_CLAIMS);
     local.faults.discovery = 'error';
-    expect(await verify(token)).toEqual({ status: 'unavailable' });
+    expect(await verify(token)).toMatchObject({ status: 'unavailable', stage: 'discovery' });
     local.faults.discovery = 'none';
     expect((await verify(token)).status).toBe('verified');
   });

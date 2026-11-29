@@ -425,11 +425,12 @@ export class StreamDO extends DurableObject<Env> {
       // Before any archive, page or hot-copy I/O, keep a watchdog wake while rows are held: the
       // alarm that woke this run is already consumed, and a kill mid-run must not depend on the
       // runtime's own retries or on the constructor once those are exhausted. Dead-letter backup
-      // rows that still owe their R2 write keep the same watchdog.
+      // rows that still owe their R2 write, or a parked-row page the window held back, keep the
+      // same watchdog.
       const retained = await this.ctx.storage.get<backup.BackupCounters>(
         backup.DEAD_LETTER_BACKUP_COUNTERS_KEY
       );
-      if ((await this.pendingHeld()) || backup.hasActiveRows(retained)) {
+      if ((await this.pendingHeld()) || backup.needsWake(retained)) {
         await this.armAt(Date.now() + PENDING_WATCHDOG_MS);
       }
 

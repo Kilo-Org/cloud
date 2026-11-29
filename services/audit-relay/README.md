@@ -330,9 +330,11 @@ the alarm for its first retry in one atomic write, and only then answers `held`.
 handoff is a no-op `held` only when the stored row, active or parked, is intact (its bytes still
 hash to its digest under its own key and object) and holds the same bytes byte for byte;
 anything else for that key is refused and nothing is replaced. The rows never touch the head,
-pending custody or the hot copy. Cost: an ordinary batch pays no extra I/O; the backup counters
-are one record read once when an object starts cold (with the pending counters, to re-arm a lost
-wake) and once per alarm run.
+pending custody or the hot copy. Cost: warm admission of an ordinary batch does no backup I/O at
+all. The backup counters are one initial record read when an object starts cold (with the
+pending counters, to re-arm a lost wake) and one at the start of each alarm run; beyond those,
+backup I/O happens only on a row's own transitions (handoff, write, retry, park) and page
+updates.
 
 - **Draining.** The shared alarm runs the backup lane after the archive lanes, even when one of
   them threw. Per wake it reads only rows that are due, earliest deadline first, from the due

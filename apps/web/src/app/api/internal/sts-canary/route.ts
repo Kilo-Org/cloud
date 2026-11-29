@@ -9,6 +9,7 @@ import { STS_URL, USAGE_INGEST_URL } from '@kilocode/web-shared/lib/config.serve
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { usageIngestSiblingUrl } from '@kilocode/web-shared/lib/ai-gateway/usage-publisher';
 import { createStsCanaryHandler } from '@/lib/sts-canary';
+import { stsCanaryResourceMetadataUrl } from '@/lib/sts-canary-metadata';
 
 /**
  * The web side of the STS canary pair (decision D6c, services/usage-ingest README "STS canary"):
@@ -50,7 +51,8 @@ function canaryHandler(): ((request: Request) => Promise<Response>) | null {
   if (handler !== null) return handler;
   const verifyUrl = usageIngestSiblingUrl(USAGE_INGEST_URL, STS_CANARY_VERIFY_PATH);
   const environment = STS_ENVIRONMENTS.find(name => STS_ISSUERS[name] === STS_URL);
-  if (verifyUrl === undefined || environment === undefined) return null;
+  const metadataUrl = stsCanaryResourceMetadataUrl(APP_URL);
+  if (verifyUrl === undefined || environment === undefined || metadataUrl === null) return null;
   const waitUntil = (promise: Promise<unknown>) => after(promise);
   try {
     const getIdentityToken = vercelIdentity({
@@ -62,9 +64,9 @@ function canaryHandler(): ((request: Request) => Promise<Response>) | null {
       verifier: createVerifier({
         audience: 'web',
         environment,
-        // RFC 9728 metadata URL of this app, from configuration, never from a request's Host; it
-        // appears only in 401 challenges.
-        resourceMetadataUrl: `${new URL(APP_URL).origin}/.well-known/oauth-protected-resource`,
+        // RFC 9728 metadata URL of this route's own resource, from configuration, never from a
+        // request's Host; it appears only in 401 challenges.
+        resourceMetadataUrl: metadataUrl,
         sts: { issuer: STS_URL, jwks: httpJwksSource(STS_URL) },
       }),
       tokens: createHttpServiceTokens({ stsUrl: STS_URL, getIdentityToken }),
@@ -88,7 +90,7 @@ export async function POST(request: NextRequest): Promise<Response> {
     return NextResponse.json(
       {
         error:
-          'sts canary is not configured: USAGE_INGEST_URL and an STS_URL from STS_ISSUERS are required',
+          'sts canary is not configured: USAGE_INGEST_URL, an STS_URL from STS_ISSUERS and a usable APP_URL are required',
       },
       { status: 503, headers: { 'cache-control': 'no-store' } }
     );

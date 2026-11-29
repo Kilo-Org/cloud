@@ -78,11 +78,12 @@ jobs:
       id-token: write
 
     steps:
-      # Only for the script: no LFS objects, no dependencies.
+      # Load the helper from this workflow's revision; the selected target may
+      # predate it. No LFS objects or dependencies are needed.
       - name: Checkout code
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
         with:
-          ref: ${{ needs.check-changes.outputs.target_sha }}
+          ref: ${{ github.workflow_sha }}
           persist-credentials: false
 
       - name: Apply migrations through the migration proxy

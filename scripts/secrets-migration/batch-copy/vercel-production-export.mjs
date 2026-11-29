@@ -65,12 +65,14 @@ async function ensureFolders({ project, accessToken, fetchImpl }) {
  * Copy every listed name of one Vercel project's production build environment to
  * `/migration-temp/vercel/<project>/production/<NAME>`: one Create per name through the shared
  * writer (never an update, then one read-back compared in memory), one row at a time. A failed row
- * never stops the next, and a name that reaches the deadline is failed without a request. The
- * returned receipts carry names, outcomes and a reason code only.
+ * never stops the next; a name that reaches the deadline is failed without a request, and a row
+ * whose request is still in flight at the deadline is failed with the same reason. The returned
+ * receipts carry names, outcomes, a reason code and the shared origin only.
  */
 export async function runVercelProductionExport({
   project,
   names,
+  sharedNames,
   env,
   accessToken,
   fetchImpl,
@@ -87,29 +89,43 @@ export async function runVercelProductionExport({
     return { folders: 'skipped', receipts: [] };
   }
   const list = Array.isArray(names) ? names : [];
+  const shared = new Set(Array.isArray(sharedNames) ? sharedNames : []);
   if (list.length === 0) return { folders: 'skipped', receipts: [] };
+
+  const receipts = [];
+  const record = (name, outcome, reason) => {
+    const receipt = { name, outcome };
+    if (reason !== undefined) receipt.reason = reason;
+    if (shared.has(name)) receipt.origin = 'shared';
+    receipts.push(receipt);
+  };
+  const failed = (name, reason) => record(name, 'failed', reason);
+
+  // Nothing starts once the deadline has passed, the folder creation included.
+  if (now() >= deadlineAt) {
+    for (const name of list) failed(name, 'deadline');
+    return { folders: 'skipped', receipts };
+  }
 
   const folders = await ensureFolders({ project, accessToken, fetchImpl });
   const secretPath = secretFolder(project);
-  const receipts = [];
   for (const name of list) {
-    const failed = reason => receipts.push({ name, outcome: 'failed', reason });
     if (now() >= deadlineAt) {
-      failed('deadline');
+      failed(name, 'deadline');
       continue;
     }
     if (typeof name !== 'string' || !SECRET_NAME.test(name)) {
-      failed('unsupported_name');
+      failed(name, 'unsupported_name');
       continue;
     }
     const value = ownData(env, name);
     // A listed name the build environment does not carry has no value to copy: never a skip.
     if (typeof value !== 'string') {
-      failed('missing_source');
+      failed(name, 'missing_source');
       continue;
     }
     if (folders === 'failed') {
-      failed('folder_unavailable');
+      failed(name, 'folder_unavailable');
       continue;
     }
     let outcome = 'failed';
@@ -124,8 +140,9 @@ export async function runVercelProductionExport({
     } catch {
       outcome = 'failed';
     }
-    if (outcome === 'failed') failed('writer');
-    else receipts.push({ name, outcome });
+    // A request that was still in flight when the deadline aborted it is a deadline failure.
+    if (outcome === 'failed') failed(name, now() >= deadlineAt ? 'deadline' : 'writer');
+    else record(name, outcome);
   }
   return { folders, receipts };
 }
@@ -156,7 +173,8 @@ export function receiptLines(receipts) {
   const lines = receipts.map(
     receipt =>
       `${RECEIPT_PREFIX} receipt ${receipt.name} ${receipt.outcome}` +
-      (receipt.reason === undefined ? '' : ` reason=${receipt.reason}`)
+      (receipt.reason === undefined ? '' : ` reason=${receipt.reason}`) +
+      (receipt.origin === undefined ? '' : ` origin=${receipt.origin}`)
   );
   lines.push(
     `${RECEIPT_PREFIX} summary complete=${complete} counts=` +

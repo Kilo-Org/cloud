@@ -37,11 +37,12 @@ function outcomes(result) {
   return result.receipts.map(receipt => [receipt.name, receipt.outcome]);
 }
 
-function run({ infisical, names, env = ENV, now, deadlineAt } = {}) {
+function run({ infisical, names, sharedNames, env = ENV, now, deadlineAt } = {}) {
   const fixture = infisical ?? fakeInfisical();
   return runVercelProductionExport({
     project: PROJECT,
     names,
+    sharedNames,
     env,
     accessToken: TOKEN,
     fetchImpl: fixture.fetchImpl,
@@ -76,6 +77,42 @@ test('a run copies exactly the listed names, never another name of the build', a
     .filter(request => request.method === 'POST')
     .map(request => request.name);
   assert.deepEqual(written.sort(), ['DATABASE_URL', 'STRIPE_SECRET_KEY']);
+});
+
+test('a shared name is reported as shared and copied once', async () => {
+  const { result } = await run({
+    names: ['DATABASE_URL', 'SHARED_KEY'],
+    sharedNames: ['SHARED_KEY'],
+    env: { ...ENV, SHARED_KEY: 'fixture-shared-value' },
+  });
+
+  const shared = result.receipts.find(receipt => receipt.name === 'SHARED_KEY');
+  assert.equal(shared.outcome, 'created_equal');
+  assert.equal(shared.origin, 'shared');
+  assert.equal(result.receipts.find(receipt => receipt.name === 'DATABASE_URL').origin, undefined);
+  assert.ok(
+    receiptLines(result.receipts).includes(
+      '[vercel-export] receipt SHARED_KEY created_equal origin=shared'
+    )
+  );
+});
+
+test('a deadline that has already passed creates no folder and copies nothing', async () => {
+  const fixture = fakeInfisical();
+  const { result } = await run({
+    infisical: fixture,
+    names: ['DATABASE_URL', 'STRIPE_SECRET_KEY'],
+    deadlineAt: 1,
+    now: () => 2,
+  });
+
+  assert.equal(result.folders, 'skipped');
+  assert.deepEqual(outcomes(result), [
+    ['DATABASE_URL', 'failed'],
+    ['STRIPE_SECRET_KEY', 'failed'],
+  ]);
+  for (const receipt of result.receipts) assert.equal(receipt.reason, 'deadline');
+  assert.deepEqual(fixture.requests, []);
 });
 
 test('a listed name the build environment does not carry fails, it is never skipped', async () => {
@@ -114,7 +151,7 @@ test('the deadline fails every remaining name without a request', async () => {
     env,
     // One millisecond per read: the first name runs, the rest reach the deadline.
     now: () => (clock += 1),
-    deadlineAt: 2,
+    deadlineAt: 3,
   });
 
   assert.deepEqual(outcomes(result), [

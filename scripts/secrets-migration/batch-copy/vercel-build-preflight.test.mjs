@@ -22,7 +22,7 @@ function fakeApi(status, body) {
 }
 
 test('a live project that runs its package build script is admitted', () => {
-  for (const buildCommand of ['pnpm run build', 'pnpm build', 'npm run build', 'yarn run build']) {
+  for (const buildCommand of ['pnpm run build', 'pnpm build', 'npm run build']) {
     assert.deepEqual(admitProjectConfig({ project: PROJECT, config: project({ buildCommand }) }), {
       outcome: 'admitted',
       project: PROJECT,
@@ -43,18 +43,28 @@ test('an unset command is the framework default and is admitted', () => {
   }
 });
 
-test('a dashboard override that bypasses the build script refuses before any deployment', () => {
-  for (const [buildCommand, value] of [
-    ['next build', 'next build'],
-    ['pnpm --filter web build', 'pnpm --filter web build'],
-    ['vite build', 'vite build'],
-    ['deploy', 'deploy'],
+test('anything but the exact package script refuses, and the command is never echoed', () => {
+  // A command that merely starts with the script can suppress the hook's failure, and one that
+  // chains another command can too: only an exact allowlisted string is admitted.
+  for (const buildCommand of [
+    'next build',
+    'pnpm --filter web build',
+    'vite build',
+    'deploy',
+    'yarn run build',
+    'yarn build',
+    'pnpm run build && true',
+    'pnpm run build; true',
+    'pnpm run build || true',
+    '(pnpm run build)',
+    'pnpm run build --silent',
+    ' pnpm run build',
+    'pnpm run build ',
+    'bash -c "pnpm run build"',
   ]) {
-    assert.deepEqual(
-      admitProjectConfig({ project: PROJECT, config: project({ buildCommand }) }),
-      { outcome: 'bypasses_build_script', buildCommand: value },
-      String(buildCommand)
-    );
+    const result = admitProjectConfig({ project: PROJECT, config: project({ buildCommand }) });
+    assert.deepEqual(result, { outcome: 'bypasses_build_script' }, String(buildCommand));
+    assert.deepEqual(Object.keys(result), ['outcome'], 'the refusal carries no command text');
   }
 });
 
@@ -100,7 +110,7 @@ test('the API read names the project, sends the token, and fails closed on any r
       token: 'fixture-token',
       fetchImpl: bypass.fetchImpl,
     }),
-    { outcome: 'bypasses_build_script', buildCommand: 'next build' }
+    { outcome: 'bypasses_build_script' }
   );
 
   for (const [status, body] of [
@@ -183,7 +193,8 @@ test('the step exits 0 only when admitted and never prints the token', async () 
     write,
   });
   assert.equal(exit, 1);
-  assert.deepEqual(lines, [`preflight\t${PROJECT}\tbypasses_build_script\tnext build`]);
+  assert.deepEqual(lines, [`build command override refused for ${PROJECT}`]);
+  assert.equal(lines.join('\n').includes('next build'), false);
   assert.equal(lines.join('\n').includes('fixture-token'), false);
 
   // Without a token there is nothing to prove, so the step refuses rather than passing silently.

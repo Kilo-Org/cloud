@@ -1,7 +1,7 @@
 // D82/S1: which names one Vercel project's production environment exports. The export workflow
-// reads them from the live project (metadata only: the value is never requested or decrypted), so
-// the copy list is the project's configured production names — not whatever a build environment
-// happens to contain, which also holds platform and builder variables the cutover does not own.
+// reads them from the live project (metadata only: a value is never requested or decrypted), plus
+// the team's shared variables linked to that project, so the copy list is the project's configured
+// production environment — not whatever a build environment happens to contain.
 import { fileURLToPath } from 'node:url';
 
 // The export deployment's own build-time variables. They are never a migration source.
@@ -9,11 +9,8 @@ const CONTROL_NAMES = Object.freeze([
   'STEP1_WRITER_TOKEN',
   'STEP1_EXPORT_RUN',
   'STEP1_EXPORT_NAMES',
+  'STEP1_SHARED_NAMES',
 ]);
-
-// Vercel system variables and the build-system variables a Vercel build injects. None of them is
-// project configuration, so none is copied even if the project lists it.
-const SYSTEM_PREFIXES = Object.freeze(['VERCEL_', 'NEXT_PUBLIC_VERCEL_', 'NX_', 'TURBO_']);
 
 // The token-service cutovers (STS, UTS) own every name under their prefixes.
 const TOKEN_SERVICE_PREFIXES = Object.freeze(['STS_', 'UTS_']);
@@ -30,39 +27,62 @@ function targets(row) {
   return [];
 }
 
-/** Why a configured row is not an export source, or undefined when it is. */
-function exclusionReason(row) {
-  try {
-    const name = row?.key;
-    if (typeof name !== 'string' || name === '') return 'unreadable';
-    // Vercel-managed system variables arrive with type `system`.
-    if (row?.system === true || row?.type === 'system') return 'system';
-    if (!targets(row).includes('production')) return 'not_production';
-    if (CONTROL_NAMES.includes(name)) return 'control';
-    for (const prefix of SYSTEM_PREFIXES) if (name.startsWith(prefix)) return 'system';
-    for (const prefix of TOKEN_SERVICE_PREFIXES) {
-      if (name.startsWith(prefix)) return 'token_service';
-    }
-    return undefined;
-  } catch {
-    return 'unreadable';
+/**
+ * The name of one row that applies to production, or why the row is malformed. Every row the API
+ * returns is either a production source, a deliberate exclusion, or a broken reply: the last one
+ * must fail the run rather than shrink the copy.
+ */
+function productionRow(row) {
+  if (row === null || typeof row !== 'object') return { malformed: 'row' };
+  const name = row.key;
+  if (typeof name !== 'string' || name === '') return { malformed: 'key' };
+  if (!Array.isArray(row.target)) return { malformed: 'target' };
+  if (!targets(row).includes('production')) return { skip: true };
+  if (CONTROL_NAMES.includes(name)) return { excluded: 'control' };
+  for (const prefix of TOKEN_SERVICE_PREFIXES) {
+    if (name.startsWith(prefix)) return { excluded: 'token_service' };
   }
-}
-
-/** The names one project's production environment exports, sorted, with every exclusion reason. */
-export function selectExportNames(rows) {
-  const names = new Set();
-  const excluded = [];
-  for (const row of Array.isArray(rows) ? rows : []) {
-    const reason = exclusionReason(row);
-    if (reason === undefined) names.add(row.key);
-    else excluded.push({ name: text(row?.key), reason });
-  }
-  return { names: [...names].sort(), excluded };
+  return { name };
 }
 
 /**
- * Read one project's environment variables and select the production names to export. Any
+ * The names one project's production environment exports, and which of them come from a shared
+ * variable. A project row wins over a shared row of the same name; a malformed row is an error.
+ */
+export function selectExportNames({ projectRows, sharedRows }) {
+  if (!Array.isArray(projectRows) || !Array.isArray(sharedRows)) {
+    return { outcome: 'invalid_input' };
+  }
+  const project = new Set();
+  const shared = new Set();
+  for (const [rows, into] of [
+    [projectRows, project],
+    [sharedRows, shared],
+  ]) {
+    for (const row of rows) {
+      const selected = productionRow(row);
+      if (selected.malformed !== undefined) {
+        return { outcome: 'malformed_row', field: selected.malformed };
+      }
+      if (selected.name !== undefined) into.add(selected.name);
+    }
+  }
+  // A value the project defines itself is the one the build reads, so it is not a shared name.
+  const sharedNames = [...shared].filter(name => !project.has(name)).sort();
+  return { outcome: 'ok', names: [...project, ...sharedNames].sort(), sharedNames };
+}
+
+/** The shared variables of one project, from the team-wide store filtered by project. */
+function sharedRowsOf(body, projectId) {
+  if (!Array.isArray(body?.envs)) return undefined;
+  return body.envs.filter(row => {
+    const rowProject = row?.projectId;
+    return typeof rowProject !== 'string' || rowProject === '' || rowProject === projectId;
+  });
+}
+
+/**
+ * Read one project's environment variables and the team's shared variables linked to it. Any
  * refusal, fault or unreadable body is an error: the caller must not deploy without a list.
  */
 export async function readProductionNames({
@@ -81,24 +101,45 @@ export async function readProductionNames({
   ) {
     return { outcome: 'invalid_input' };
   }
+  const read = async path => {
+    const response = await fetchImpl(`https://api.vercel.com${path}`, {
+      headers: { authorization: `Bearer ${token}` },
+      redirect: 'manual',
+      signal: AbortSignal.timeout(fetchTimeoutMs),
+    });
+    if (response.status !== 200) return { status: response.status };
+    return { body: await response.json() };
+  };
+  const query = new URLSearchParams();
+  if (teamId) query.set('teamId', teamId);
+
   try {
-    const query = new URLSearchParams();
-    if (typeof teamId === 'string' && teamId !== '') query.set('teamId', teamId);
-    query.set('decrypt', 'false');
-    const response = await fetchImpl(
-      `https://api.vercel.com/v9/projects/${encodeURIComponent(projectId)}/env?${query}`,
-      {
-        headers: { authorization: `Bearer ${token}` },
-        redirect: 'manual',
-        signal: AbortSignal.timeout(fetchTimeoutMs),
-      }
+    // Values are never requested: the project list is metadata only.
+    const projectQuery = new URLSearchParams(query);
+    projectQuery.set('decrypt', 'false');
+    const projectReply = await read(
+      `/v9/projects/${encodeURIComponent(projectId)}/env?${projectQuery}`
     );
-    if (response.status !== 200) return { outcome: 'unreadable', status: response.status };
-    const body = await response.json();
-    const rows = Array.isArray(body?.envs) ? body.envs : undefined;
-    if (rows === undefined) return { outcome: 'unreadable' };
-    const { names, excluded } = selectExportNames(rows);
-    return { outcome: 'ok', names, excluded };
+    if (projectReply.body === undefined || !Array.isArray(projectReply.body?.envs)) {
+      return {
+        outcome: 'unreadable',
+        ...(projectReply.status ? { status: projectReply.status } : {}),
+      };
+    }
+    const sharedQuery = new URLSearchParams(query);
+    sharedQuery.set('projectId', projectId);
+    const sharedReply = await read(`/v1/env?${sharedQuery}`);
+    const sharedRows = sharedRowsOf(sharedReply.body, projectId);
+    if (sharedRows === undefined) {
+      return {
+        outcome: 'unreadable',
+        ...(sharedReply.status ? { status: sharedReply.status } : {}),
+      };
+    }
+    return selectExportNames({
+      projectRows: projectReply.body.envs,
+      sharedRows,
+    });
   } catch {
     // A wrong project id, an expired token, a broken body and a network fault all land here.
     return { outcome: 'unreadable' };
@@ -123,9 +164,8 @@ async function main(args) {
     );
     return 1;
   }
-  // stdout is the comma-separated list and nothing else: the workflow stores it in GITHUB_ENV.
   console.error(
-    `[vercel-export] ${project} names=${result.names.length} excluded=${result.excluded.length}`
+    `[vercel-export] ${project} names=${result.names.length} shared=${result.sharedNames.length}`
   );
   console.log(result.names.join(','));
   return 0;

@@ -3,16 +3,21 @@ import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { RECEIPT_PREFIX, runBuildExport } from './vercel-export-build.mjs';
-import { EXPORT_NAMES_ENV, EXPORT_RUN_ENV, WRITER_TOKEN_ENV } from './vercel-production-export.mjs';
+import { runBuildExport } from './vercel-export-build.mjs';
+import {
+  EXPORT_NAMES_ENV,
+  EXPORT_RUN_ENV,
+  RECEIPT_PREFIX,
+  WRITER_TOKEN_ENV,
+} from './vercel-production-export.mjs';
 import { fakeInfisical } from './vercel-export-fakes.mjs';
 
 const PROJECT = 'kilocode-app';
 const TOKEN = 'fixture-writer-token';
 const RUN = '1234567890';
 const ENV = {
-  DATABASE_URL: 'postgres://fixture-user:fixture-pass@fixture-host/fixture',
-  STRIPE_SECRET_KEY: 'sk_fixture_value_stripe',
+  DATABASE_URL: 'fixture-database-url-value',
+  STRIPE_SECRET_KEY: 'fixture-stripe-secret-value',
   UNLISTED_NAME: 'fixture-unlisted-value',
 };
 const HOOK = fileURLToPath(new URL('./vercel-export-build.mjs', import.meta.url));
@@ -177,7 +182,7 @@ test('no line ever carries the token or a value', async () => {
   });
 
   for (const line of rec.lines) {
-    for (const forbidden of [TOKEN, 'sk_fixture_value_stripe', 'postgres://fixture-user']) {
+    for (const forbidden of [TOKEN, 'fixture-stripe-secret-value', 'fixture-database-url-value']) {
       assert.doesNotMatch(line, new RegExp(forbidden.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
     }
   }

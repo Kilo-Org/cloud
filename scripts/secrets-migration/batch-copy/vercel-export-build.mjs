@@ -21,8 +21,6 @@ import {
   runVercelProductionExport,
 } from './vercel-production-export.mjs';
 
-export { RECEIPT_PREFIX };
-
 // A build may not run for longer than this to finish an export: the deployment is waiting for it,
 // and a stuck request must not hold it open indefinitely.
 const DEADLINE_MS = 10 * 60 * 1000;

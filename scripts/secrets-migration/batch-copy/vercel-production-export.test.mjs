@@ -2,8 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  FAILURE_REASONS,
-  destinationFor,
   parseExportNames,
   receiptLines,
   runVercelProductionExport,
@@ -19,8 +17,8 @@ const TOKEN = 'fixture-writer-token';
 // A build environment as a Vercel export deployment presents it: the listed names, plus names the
 // workflow did not list (a platform variable, a builder variable) that must never be a source.
 const ENV = {
-  DATABASE_URL: 'postgres://fixture-user:fixture-pass@fixture-host/fixture',
-  STRIPE_SECRET_KEY: 'sk_fixture_value_stripe',
+  DATABASE_URL: 'fixture-database-url-value',
+  STRIPE_SECRET_KEY: 'fixture-stripe-secret-value',
   VERCEL_GIT_COMMIT_SHA: 'fixture-sha',
   UNLISTED_NAME: 'fixture-unlisted-value',
 };
@@ -58,9 +56,8 @@ test('the name list is comma-separated, sorted, deduplicated, and empty is empty
   assert.deepEqual(parseExportNames(undefined), []);
 });
 
-test('the destination is the project production folder and the name verbatim', () => {
+test('the destination folder is the authoritative one for the project', () => {
   assert.equal(FOLDER, '/migration-temp/vercel/kilocode-app/production');
-  assert.equal(destinationFor(PROJECT, 'DATABASE_URL'), `${FOLDER}/DATABASE_URL`);
 });
 
 test('a run copies exactly the listed names, never another name of the build', async () => {
@@ -186,9 +183,16 @@ test('a value the writer refuses stays failed with a reason and is never altered
   assert.equal(fixture.store.size, 0);
 });
 
-test('every failure carries one of the declared reason codes', async () => {
+test('every failure carries one of the reason codes the finish step can see', async () => {
   const { result } = await run({ names: ['MISSING_ONE', 'lower-case'].sort() });
-  for (const receipt of result.receipts) assert.ok(FAILURE_REASONS.includes(receipt.reason));
+  const reasons = new Set([
+    'missing_source',
+    'unsupported_name',
+    'folder_unavailable',
+    'writer',
+    'deadline',
+  ]);
+  for (const receipt of result.receipts) assert.ok(reasons.has(receipt.reason));
 });
 
 test('a complete run prints one receipt per name and exactly one strict summary', async () => {
@@ -227,5 +231,6 @@ test('an unequal or failed copy is never complete, and every line stays names-on
     lines.find(line => line.includes('MISSING_ONE')),
     /failed reason=missing_source$/
   );
-  for (const line of lines) assert.doesNotMatch(line, /sk_fixture|postgres:\/\/|fixture-different/);
+  for (const line of lines)
+    assert.doesNotMatch(line, /fixture-stripe|fixture-database|fixture-different/);
 });

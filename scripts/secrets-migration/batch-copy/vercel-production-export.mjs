@@ -25,15 +25,6 @@ export const EXPORT_NAMES_ENV = 'STEP1_EXPORT_NAMES';
 // output and nothing else in the build log.
 export const RECEIPT_PREFIX = '[vercel-export]';
 
-/** Why a listed name has no equal copy at its destination. */
-export const FAILURE_REASONS = Object.freeze([
-  'missing_source',
-  'unsupported_name',
-  'folder_unavailable',
-  'writer',
-  'deadline',
-]);
-
 function ownData(record, key) {
   if (record === null || typeof record !== 'object') return undefined;
   const field = Object.getOwnPropertyDescriptor(record, key);
@@ -51,11 +42,6 @@ export function parseExportNames(text) {
 /** The Infisical folder of one Vercel project's production variables. */
 export function secretFolder(project) {
   return `/migration-temp/vercel/${project}/${INFISICAL_ENVIRONMENT}`;
-}
-
-/** The Create-only destination of one source name, verbatim name included. */
-export function destinationFor(project, name) {
-  return `${secretFolder(project)}/${name}`;
 }
 
 /**

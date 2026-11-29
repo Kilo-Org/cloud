@@ -5,7 +5,7 @@
 import { fileURLToPath } from 'node:url';
 
 // The export deployment's own build-time variables. They are never a migration source.
-export const CONTROL_NAMES = Object.freeze([
+const CONTROL_NAMES = Object.freeze([
   'STEP1_WRITER_TOKEN',
   'STEP1_EXPORT_RUN',
   'STEP1_EXPORT_NAMES',
@@ -13,10 +13,10 @@ export const CONTROL_NAMES = Object.freeze([
 
 // Vercel system variables and the build-system variables a Vercel build injects. None of them is
 // project configuration, so none is copied even if the project lists it.
-export const SYSTEM_PREFIXES = Object.freeze(['VERCEL_', 'NEXT_PUBLIC_VERCEL_', 'NX_', 'TURBO_']);
+const SYSTEM_PREFIXES = Object.freeze(['VERCEL_', 'NEXT_PUBLIC_VERCEL_', 'NX_', 'TURBO_']);
 
 // The token-service cutovers (STS, UTS) own every name under their prefixes.
-export const TOKEN_SERVICE_PREFIXES = Object.freeze(['STS_', 'UTS_']);
+const TOKEN_SERVICE_PREFIXES = Object.freeze(['STS_', 'UTS_']);
 
 function text(value) {
   return typeof value === 'string' ? value : '';
@@ -31,7 +31,7 @@ function targets(row) {
 }
 
 /** Why a configured row is not an export source, or undefined when it is. */
-export function exclusionReason(row) {
+function exclusionReason(row) {
   try {
     const name = row?.key;
     if (typeof name !== 'string' || name === '') return 'unreadable';

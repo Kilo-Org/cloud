@@ -1,12 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import {
-  CONTROL_NAMES,
-  exclusionReason,
-  readProductionNames,
-  selectExportNames,
-} from './vercel-export-names.mjs';
+import { readProductionNames, selectExportNames } from './vercel-export-names.mjs';
 
 const PRODUCTION = ['production'];
 const TOKEN = 'fixture-vercel-token';
@@ -52,14 +47,26 @@ test('every production name is a source except a system, control or token-servic
 });
 
 test('the control names the export deployment carries are never a source', () => {
-  for (const name of CONTROL_NAMES) assert.equal(exclusionReason(row(name)), 'control');
+  const { names, excluded } = selectExportNames([
+    row('STEP1_WRITER_TOKEN'),
+    row('STEP1_EXPORT_RUN'),
+    row('STEP1_EXPORT_NAMES'),
+  ]);
+  assert.deepEqual(names, []);
+  assert.deepEqual(
+    excluded.map(entry => entry.reason),
+    ['control', 'control', 'control']
+  );
 });
 
 test('malformed rows are excluded, never a source and never a throw', () => {
-  for (const value of [null, undefined, 'x', 1, { key: 7 }]) {
-    assert.doesNotThrow(() => exclusionReason(value));
-    assert.equal(exclusionReason(value), 'unreadable');
-  }
+  const malformed = [null, undefined, 'x', 1, { key: 7 }];
+  const { names, excluded } = selectExportNames(malformed);
+  assert.deepEqual(names, []);
+  assert.deepEqual(
+    excluded.map(entry => entry.reason),
+    malformed.map(() => 'unreadable')
+  );
   assert.deepEqual(selectExportNames(undefined), { names: [], excluded: [] });
 });
 

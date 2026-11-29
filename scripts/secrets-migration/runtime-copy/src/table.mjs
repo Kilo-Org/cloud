@@ -11,8 +11,8 @@
 // batch is a replacement table, never a second row in this one. Re-adding any other row requires
 // Cutover's exact source and destination approval and a fresh target-absent readback. kilo-ops
 // binds the shared O11Y_CF_AE_API_TOKEN entry as CF_ANALYTICS_API_KEY but has no row for it: Auto
-// Routing owns that Create, so the alias is a same-Store parity read (checks.mjs `sharedBinders`),
-// not a second copy row.
+// Routing owns that Create, this batch copies no analytics row, and the serving same-Store parity
+// is verified separately.
 //
 // Not here (M142): /shared/OPENROUTER_API_KEY, created by a separate reviewed copy; the
 // Notifications Expo token, its own one-shot run; the per-script Worker secrets, which have no

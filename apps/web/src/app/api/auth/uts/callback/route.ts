@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { NextRequest } from 'next/server';
 import {
   browserSessionResponse,
@@ -12,6 +13,7 @@ import {
   ownsBrowserReservation,
   publishBrowserAuthority,
   readBrowserAuthority,
+  readBrowserContinuation,
   releaseBrowserAuthority,
   type BrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
@@ -28,19 +30,30 @@ export async function GET(request: NextRequest): Promise<Response> {
   if (setup === null) return browserSessionResponse({ status: 404 });
   const secure = setup.appOrigin.startsWith('https://');
   const cookieHeader = request.headers.get('cookie');
-  const attempt: { reservation?: { state: string; authority: BrowserAuthority } } = {};
-  const reserve = async (state: string) => {
+  const attempt: { reservation?: { operation: string; authority: BrowserAuthority } } = {};
+  const reserve = async (state: string, code: string) => {
     const selected = await readBrowserAuthority(cookieHeader, secure);
-    if (selected.kind === 'unavailable' || selected.kind === 'unbound') return null;
-    const { authority } = selected;
-    if (selected.kind === 'ended' && authority.state === 'live') return null;
+    if (selected.kind === 'unavailable') return { kind: 'retry' as const };
     if (
-      !ownsBrowserReservation(authority, state, 'issue') &&
-      !(await consumeBrowserContinuation(state, authority, 'uts_start', 'issue'))
+      selected.kind === 'unbound' ||
+      selected.kind === 'recoverable' ||
+      selected.kind === 'missing_credential'
     )
-      return null;
-    attempt.reservation = { state, authority };
+      return { kind: 'stale' as const };
+    const { authority } = selected;
+    const operation = createHash('sha256').update(state).update('\0').update(code).digest('hex');
+    if (
+      !ownsBrowserReservation(authority, operation, 'issue') &&
+      !(await consumeBrowserContinuation(state, authority, 'uts_start', 'issue', operation))
+    )
+      return (await readBrowserContinuation(state, 'uts_start'))?.generation ===
+        authority.generation
+        ? { kind: 'retry' as const }
+        : { kind: 'stale' as const };
+    attempt.reservation = { operation, authority };
     return {
+      kind: 'ready' as const,
+      scoped: selected.kind === 'current' && authority.family === 'uts',
       priorCookieHeader:
         selected.kind === 'current'
           ? authority.family === 'uts'
@@ -67,7 +80,7 @@ export async function GET(request: NextRequest): Promise<Response> {
         claim && credential
           ? await publishBrowserAuthority(
               claim.authority,
-              claim.state,
+              claim.operation,
               {
                 generation: crypto.randomUUID(),
                 family: 'uts',
@@ -93,7 +106,7 @@ export async function GET(request: NextRequest): Promise<Response> {
       return browserSessionResponse({
         status: 303,
         location: outcome.location,
-        setCookies,
+        setCookies: [...setCookies, ...outcome.setCookies.slice(1, 2)],
       });
     }
     case 'retry':
@@ -112,11 +125,12 @@ export async function GET(request: NextRequest): Promise<Response> {
       return browserSessionResponse({
         status: 400,
         text: 'This sign-in can no longer finish. Start the sign-in again.',
+        setCookies: outcome.setCookies,
       });
     case 'failed':
-      if (claim !== undefined && outcome.reason === 'account_refused') {
+      if (claim !== undefined) {
         try {
-          await releaseBrowserAuthority(claim.authority, claim.state);
+          await releaseBrowserAuthority(claim.authority, claim.operation);
         } catch {
           return browserSessionResponse({
             status: 503,
@@ -133,6 +147,7 @@ export async function GET(request: NextRequest): Promise<Response> {
       });
       return browserSessionResponse({
         status: outcome.reason === 'account_refused' ? 403 : 400,
+        setCookies: outcome.setCookies,
         text:
           outcome.reason === 'account_refused'
             ? 'This account cannot sign in here.'

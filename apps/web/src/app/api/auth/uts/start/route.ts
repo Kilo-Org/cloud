@@ -2,12 +2,15 @@ import type { NextRequest } from 'next/server';
 import {
   browserSessionResponse,
   browserSessionSetup,
+  isAppOriginSubmission,
   startBrowserSignIn,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { isSameOriginNavigation } from '@/lib/auth/same-origin';
 import {
+  browserReservationIsLive,
   createBrowserBinding,
   readBrowserAuthority,
+  recoverBrowserAuthority,
   storeBrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 
@@ -35,7 +38,21 @@ export async function GET(request: NextRequest): Promise<Response> {
         setCookies: [await createBrowserBinding(secure)],
       });
     }
-    if (selected.kind !== 'unavailable' && selected.authority.reservation_hash === null) {
+    if (selected.kind === 'missing_credential') {
+      return browserSessionResponse({
+        status: 409,
+        text: 'The prior browser session cannot yet be retired.',
+      });
+    }
+    const authority =
+      selected.kind === 'unavailable'
+        ? undefined
+        : selected.kind === 'recoverable'
+          ? isAppOriginSubmission(setup, request)
+            ? await recoverBrowserAuthority(selected)
+            : undefined
+          : selected.authority;
+    if (authority !== undefined && !browserReservationIsLive(authority)) {
       const returnTo = request.nextUrl.searchParams.getAll('callbackPath');
       const { location, setCookie } = startBrowserSignIn(
         setup,
@@ -43,7 +60,7 @@ export async function GET(request: NextRequest): Promise<Response> {
       );
       const state = new URL(location).searchParams.get('state');
       if (state !== null) {
-        await storeBrowserContinuation(state, selected.authority, { kind: 'uts_start' }, 600);
+        await storeBrowserContinuation(state, authority, { kind: 'uts_start' }, 600);
         return browserSessionResponse({ status: 303, location, setCookies: [setCookie] });
       }
     }

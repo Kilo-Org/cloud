@@ -1,15 +1,20 @@
 'use client';
 
-import { createContext, useContext, useEffect, type PropsWithChildren } from 'react';
+import { createContext, useContext, useEffect, useState, type PropsWithChildren } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { SessionContext } from 'next-auth/react';
 import { useUser } from '@/hooks/useUser';
 import type { ClientUser } from '@/lib/user/client-user';
 import { z } from 'zod';
-import { isPeerSignOutNotice, retryAfterSeconds } from '@/lib/auth/browser-sign-out';
+import {
+  BrowserSessionModeContext,
+  isPeerSignOutNotice,
+  retryAfterSeconds,
+} from '@/lib/auth/browser-sign-out';
 
 const SESSION_PATH = '/api/auth/uts/session';
 const QUERY_KEY = ['browser-session'] as const;
+const ScopedMarkerSchema = z.strictObject({ browserAuthority: z.literal('scoped') });
 /** When the server names no `Retry-After`, and the most a named one may delay a check. */
 const DEFAULT_RETRY_SECONDS = 5;
 const MAX_RETRY_SECONDS = 60;
@@ -118,10 +123,27 @@ function retryDelayMs(check: BrowserSessionCheck | undefined): number | false {
   return Math.min(Math.max(seconds, 1), MAX_RETRY_SECONDS) * 1000;
 }
 
-export function UtsSessionProvider({ children }: PropsWithChildren) {
+export function UtsSessionProvider({
+  children,
+  discoverLegacy = false,
+}: PropsWithChildren<{ discoverLegacy?: boolean }>) {
+  const legacy = useContext(SessionContext);
+  const scopedMarker = ScopedMarkerSchema.safeParse(legacy?.data).success;
+  const [scopedSeen, setScopedSeen] = useState(false);
+  if (scopedMarker && !scopedSeen) setScopedSeen(true);
+  // NextAuth reports both a failed fetch and an empty reply as null. Neither is evidence that
+  // a legacy sign-out is safe, and a later failed fetch cannot undo scoped discovery.
+  const mode =
+    !discoverLegacy || scopedMarker || scopedSeen
+      ? 'uts'
+      : legacy?.status === 'authenticated'
+        ? 'nextauth'
+        : 'unresolved';
+  const enabled = mode === 'uts';
   const queryClient = useQueryClient();
   const { data, fetchStatus, refetch } = useQuery({
     queryKey: QUERY_KEY,
+    enabled,
     queryFn: async ({ signal }): Promise<BrowserStatusAttempt> => ({
       check: await checkBrowserSession(
         queryClient.getQueryData<BrowserStatusAttempt>(QUERY_KEY)?.check,
@@ -134,6 +156,7 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
   });
 
   useEffect(() => {
+    if (!enabled) return;
     const onStorage = (event: StorageEvent) => {
       if (event.storageArea && event.storageArea !== window.localStorage) return;
       if (!isPeerSignOutNotice(event.key, event.newValue)) return;
@@ -147,7 +170,7 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
     };
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
-  }, [queryClient, refetch]);
+  }, [enabled, queryClient, refetch]);
 
   const check = data?.check;
   const signedIn = check?.kind === 'signed_out' ? null : (check?.signedIn ?? null);
@@ -162,26 +185,30 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
     viewerAttempt:
       check?.kind === 'signed_in' && fetchStatus === 'idle' ? (data?.attempt ?? null) : null,
   };
-  const viewer = useUser(value.viewerAttempt);
+  const viewer = useUser(enabled ? value.viewerAttempt : null);
 
   return (
-    <UtsBrowserStatusContext.Provider value={value}>
-      {check?.kind === 'unavailable' && (
-        <div
-          role="status"
-          className="bg-muted text-foreground flex items-center justify-center gap-3 px-4 py-2 text-sm"
-        >
-          <span>We couldn&apos;t check your sign-in. Nothing was signed out.</span>
-          <button type="button" className="underline" onClick={() => void refetch()}>
-            Try again
-          </button>
-        </div>
-      )}
-      <UtsBrowserViewerContext.Provider
-        value={value.viewerAttempt === null ? null : (viewer.data ?? null)}
-      >
-        {children}
-      </UtsBrowserViewerContext.Provider>
-    </UtsBrowserStatusContext.Provider>
+    <BrowserSessionModeContext.Provider value={mode}>
+      <SessionContext.Provider value={enabled ? undefined : legacy}>
+        <UtsBrowserStatusContext.Provider value={enabled ? value : null}>
+          {enabled && check?.kind === 'unavailable' && (
+            <div
+              role="status"
+              className="bg-muted text-foreground flex items-center justify-center gap-3 px-4 py-2 text-sm"
+            >
+              <span>We couldn&apos;t check your sign-in. Nothing was signed out.</span>
+              <button type="button" className="underline" onClick={() => void refetch()}>
+                Try again
+              </button>
+            </div>
+          )}
+          <UtsBrowserViewerContext.Provider
+            value={!enabled || value.viewerAttempt === null ? null : (viewer.data ?? null)}
+          >
+            {children}
+          </UtsBrowserViewerContext.Provider>
+        </UtsBrowserStatusContext.Provider>
+      </SessionContext.Provider>
+    </BrowserSessionModeContext.Provider>
   );
 }

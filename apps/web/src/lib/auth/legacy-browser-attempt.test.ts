@@ -1,9 +1,13 @@
 import { NextRequest } from 'next/server';
+import AppleProvider from 'next-auth/providers/apple';
+import { decode, encode } from 'next-auth/jwt';
 import {
   LEGACY_BROWSER_CONFIRM_PATH,
   LEGACY_OAUTH_PKCE_COOKIE,
   legacyBrowserAttempt,
+  legacyOAuthAttemptOptions,
   parkLegacyBrowserVerification,
+  pendingLegacyBrowserProof,
   withLegacyBrowserAttempt,
   type LegacyBrowserFacts,
 } from './legacy-browser-attempt';
@@ -13,19 +17,12 @@ import {
   replaceOAuthStartWithVerification,
   storeBrowserContinuation,
   type BrowserAuthority,
+  type BrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 
-const mockFrameworkCookie = jest.fn<string | undefined, [string]>();
-
-jest.mock('next/headers', () => ({
-  cookies: () => ({
-    get(name: string) {
-      const value = mockFrameworkCookie(name);
-      return value === undefined ? undefined : { name, value };
-    },
-  }),
-}));
+jest.mock('next/headers', () => ({ cookies: () => ({ get: () => undefined }) }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),
   readBrowserAuthority: jest.fn(),
   readBrowserContinuation: jest.fn(),
   replaceOAuthStartWithVerification: jest.fn(),
@@ -38,13 +35,54 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
 
 const app = 'https://app.example.test';
 const authorization = 'https://issuer.example.test/authorize';
-const sealedPkce = 'sealed.pkce.fixture';
-const checkedState = 'checked-state-fixture';
+const secret = 'synthetic-signed-cookie-fixture';
 const authority = {
   binding_hash: 'binding-fixture',
   generation: 'd1d235bd-0ca4-46b0-bc85-074fcacbb2f3',
   reservation_hash: null,
+  reservation_action: null,
+  reservation_expires_at: null,
+  reservation_rotated: false,
 } as BrowserAuthority;
+const base = {
+  providers: [AppleProvider({ clientId: 'synthetic', clientSecret: 'synthetic' })],
+  cookies: {
+    pkceCodeVerifier: {
+      name: LEGACY_OAUTH_PKCE_COOKIE,
+      options: { sameSite: 'none' as const, secure: true },
+    },
+  },
+};
+
+let stored: Map<string, BrowserContinuation>;
+beforeEach(() => {
+  jest.resetAllMocks();
+  stored = new Map();
+  jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'initial', authority });
+  jest
+    .mocked(storeBrowserContinuation)
+    .mockImplementation(async (key, original, init, lifetime = 120) => {
+      stored.set(key, {
+        proof_hash: 'fixture',
+        binding_hash: original.binding_hash,
+        generation: original.generation,
+        user_id: null,
+        captcha_guid: null,
+        facts: null,
+        expires_at: new Date(Date.now() + lifetime * 1000).toISOString(),
+        ...init,
+      });
+    });
+  jest.mocked(readBrowserContinuation).mockImplementation(async (key, kind) => {
+    const pending = stored.get(key);
+    return pending?.kind === kind && Date.parse(pending.expires_at) > Date.now()
+      ? pending
+      : undefined;
+  });
+  jest
+    .mocked(replaceOAuthStartWithVerification)
+    .mockImplementation(async key => stored.delete(key));
+});
 
 function request(path: string, headers: Record<string, string> = {}, body?: URLSearchParams) {
   return new NextRequest(`${app}/api/auth/${path}`, {
@@ -54,15 +92,8 @@ function request(path: string, headers: Record<string, string> = {}, body?: URLS
   });
 }
 
-function providerStart(location: string, setCookie?: string, json = false): Response {
-  const headers = new Headers();
-  if (setCookie) headers.set('set-cookie', setCookie);
-  if (json) return Response.json({ url: location }, { headers });
-  headers.set('location', location);
-  return new Response(null, { status: 302, headers });
-}
-
-function verifiedFacts(provider: LegacyBrowserFacts['account']['provider']): LegacyBrowserFacts {
+type Provider = Exclude<LegacyBrowserFacts['account']['provider'], 'email' | 'fake-login'>;
+function verifiedFacts(provider: Provider): LegacyBrowserFacts {
   return {
     account: {
       provider,
@@ -74,134 +105,164 @@ function verifiedFacts(provider: LegacyBrowserFacts['account']['provider']): Leg
     },
     verifiedEmail: true,
     githubMailboxProof: null,
-    returnPath: '/profile',
+    returnPath: '/users/after-sign-in',
   };
 }
 
-function afterFrameworkVerification(provider: LegacyBrowserFacts['account']['provider']) {
-  return async () => {
-    const location = await parkLegacyBrowserVerification(verifiedFacts(provider), null, null);
-    return new Response(null, {
-      status: 302,
-      headers: { location: location ?? '/users/sign_in?error=SIGN-IN-UNFINISHED' },
-    });
-  };
-}
+const pair = (cookie: string) => cookie.split(';')[0];
+const name = (cookie: string) => cookie.split('=')[0];
 
-beforeEach(() => {
-  jest.resetAllMocks();
-  jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'initial', authority });
-  jest.mocked(replaceOAuthStartWithVerification).mockResolvedValue(true);
-});
-
-function startWasSavedFor(provider: string): string {
-  const [key] = jest.mocked(storeBrowserContinuation).mock.calls[0];
-  jest.mocked(readBrowserContinuation).mockImplementation(async supplied =>
-    supplied === key
-      ? {
-          proof_hash: 'stored-digest-fixture',
-          binding_hash: authority.binding_hash,
-          generation: authority.generation,
-          kind: 'oauth_start',
-          facts: provider,
-          user_id: null,
-          captcha_guid: null,
-          expires_at: '2026-12-31T00:00:00.000Z',
-        }
-      : undefined
-  );
-  return key;
-}
-
-test('Apple correlates the exact checked PKCE cookie without the Lax browser binder or a state parameter', async () => {
-  const pkce = `${LEGACY_OAUTH_PKCE_COOKIE}=${sealedPkce}; Path=/; HttpOnly; Secure; SameSite=None`;
-  const redirected = await withLegacyBrowserAttempt(
-    request('signin/apple'),
-    ['signin', 'apple'],
-    async () =>
-      providerStart(
-        `${authorization}?code_challenge=fixture&code_challenge_method=S256`,
-        pkce,
-        true
-      )
-  );
-  expect(redirected.headers.getSetCookie()).toEqual([pkce]);
-  const correlation = startWasSavedFor('apple');
-  expect(correlation).toMatch(/^[a-f0-9]{64}$/);
-  expect(JSON.stringify(jest.mocked(storeBrowserContinuation).mock.calls)).not.toContain(
-    sealedPkce
-  );
-  jest.mocked(readBrowserAuthority).mockClear();
-  mockFrameworkCookie.mockImplementation(name =>
-    name === LEGACY_OAUTH_PKCE_COOKIE ? sealedPkce : undefined
-  );
-
+async function start(provider: Provider, state: string) {
   const response = await withLegacyBrowserAttempt(
-    request(
-      'callback/apple',
-      {
-        origin: 'https://issuer.example.test',
-        cookie: `${LEGACY_OAUTH_PKCE_COOKIE}=${sealedPkce}`,
-        'sec-fetch-site': 'cross-site',
-      },
-      new URLSearchParams({ code: 'fixture' })
-    ),
-    ['callback', 'apple'],
-    afterFrameworkVerification('apple')
+    request(`signin/${provider}`),
+    ['signin', provider],
+    async (attempt, secure = false) => {
+      if (!attempt) throw new Error('No checked framework attempt');
+      const options = legacyOAuthAttemptOptions(base, attempt, secure);
+      const stateCookie = options.cookies?.state;
+      const pkce = options.cookies?.pkceCodeVerifier;
+      if (!stateCookie || !pkce) throw new Error('Missing attempt cookie options');
+      const headers = new Headers();
+      for (const option of provider === 'apple' ? [stateCookie, pkce] : [stateCookie]) {
+        const sealed = await encode({
+          secret,
+          salt: option.name,
+          token: { value: state, provider },
+        });
+        headers.append(
+          'set-cookie',
+          `${option.name}=${sealed}; Path=/; HttpOnly; Secure; SameSite=${option.options.sameSite}; Max-Age=${option.options.maxAge}`
+        );
+      }
+      if (provider === 'apple') {
+        expect(options.providers[0]).toMatchObject({ checks: ['pkce', 'state'] });
+        expect(base.providers[0]).toMatchObject({ checks: ['pkce'] });
+        expect(stateCookie.name).toMatch(/^__Host-kilo-web-oauth-.*-state$/);
+        expect(stateCookie.options).toMatchObject({
+          sameSite: 'none',
+          secure: true,
+          httpOnly: true,
+          path: '/',
+          maxAge: 600,
+        });
+        expect(options.cookies?.callbackUrl?.options.sameSite).toBe('lax');
+      } else expect(stateCookie.options.sameSite).toBe('lax');
+      return Response.json({ url: `${authorization}?state=${state}` }, { headers });
+    }
   );
-  expect(response.headers.get('location')).toBe(LEGACY_BROWSER_CONFIRM_PATH);
-  expect(jest.mocked(readBrowserAuthority)).not.toHaveBeenCalled();
-  expect(readBrowserContinuation).toHaveBeenCalledWith(correlation, 'oauth_start');
-  expect(replaceOAuthStartWithVerification).toHaveBeenCalledWith(
-    correlation,
-    expect.any(String),
-    expect.objectContaining({
-      binding_hash: authority.binding_hash,
-      generation: authority.generation,
-    }),
-    verifiedFacts('apple'),
-    null,
-    null
-  );
-  expect(response.headers.getSetCookie()).toHaveLength(1);
-  expect(response.headers.getSetCookie()[0]).toContain(
-    'Max-Age=120; HttpOnly; SameSite=Lax; Secure'
-  );
-  expect(response.headers.getSetCookie()[0]).not.toContain(sealedPkce);
-});
+  expect(response.status).toBe(200);
+  return response;
+}
 
-test.each(['unknown', 'duplicate', 'different-framework-value'])(
-  'Apple does not park a %s PKCE cookie',
-  async reason => {
-    const pkce = `${LEGACY_OAUTH_PKCE_COOKIE}=${sealedPkce}`;
-    await withLegacyBrowserAttempt(request('signin/apple'), ['signin', 'apple'], async () =>
-      providerStart(
-        `${authorization}?code_challenge=fixture&code_challenge_method=S256`,
-        `${pkce}; Path=/; Secure`
-      )
+function finish(provider: Provider, state: string, cookie: string, verified = true) {
+  const params = new URLSearchParams({ state, code: 'synthetic-code' });
+  const bounced =
+    provider === 'apple'
+      ? request(
+          'callback/apple',
+          { cookie, origin: 'https://issuer.example.test', 'sec-fetch-site': 'cross-site' },
+          params
+        )
+      : request(`callback/${provider}?${params}`, { cookie });
+  return withLegacyBrowserAttempt(
+    bounced,
+    ['callback', provider],
+    async (attempt, secure = false) => {
+      if (!attempt || !verified)
+        return new Response(null, { status: 302, headers: { location: '/api/auth/error' } });
+      const options = legacyOAuthAttemptOptions(base, attempt, secure);
+      const stateName = options.cookies?.state?.name;
+      if (!stateName) throw new Error('Missing selected check');
+      const stateValue = bounced.cookies.get(stateName)?.value;
+      const check = await decode({ secret, salt: stateName, token: stateValue }).catch(() => null);
+      if (check?.value !== state || check.provider !== provider)
+        return new Response(null, { status: 403 });
+      if (provider === 'apple') {
+        const pkceName = options.cookies?.pkceCodeVerifier?.name;
+        if (!pkceName) throw new Error('Missing selected PKCE check');
+        const pkce = await decode({
+          secret,
+          salt: pkceName,
+          token: bounced.cookies.get(pkceName)?.value,
+        }).catch(() => null);
+        if (pkce?.value !== state || pkce.provider !== provider)
+          return new Response(null, { status: 403 });
+      }
+      expect(legacyBrowserAttempt()?.savedStart).toMatchObject({
+        binding_hash: authority.binding_hash,
+        generation: authority.generation,
+      });
+      const location = await parkLegacyBrowserVerification(verifiedFacts(provider), null, null);
+      return new Response(null, { status: 302, headers: location === null ? {} : { location } });
+    }
+  );
+}
+
+test.each(['old first', 'old last'])(
+  'Apple signed state/PKCE and completion proofs survive both starts: %s',
+  async order => {
+    const oldState = 'old-synthetic-state';
+    const newState = 'new-synthetic-state';
+    const old = await start('apple', oldState);
+    const next = await start('apple', newState);
+    const jar = new Map<string, string>();
+    for (const response of order === 'old first' ? [old, next] : [next, old]) {
+      for (const header of response.headers.getSetCookie()) jar.set(name(header), pair(header));
+    }
+    expect(jar.size).toBe(4);
+    expect([...stored.values()].map(row => row.facts)).toEqual([
+      { id: expect.any(String), provider: 'apple' },
+      { id: expect.any(String), provider: 'apple' },
+    ]);
+    const cookie = [...jar.values()].join('; ');
+    const proofs = await Promise.all([
+      finish('apple', oldState, cookie),
+      finish('apple', newState, cookie),
+    ]);
+    expect(proofs.map(reply => reply.status)).toEqual([302, 302]);
+    expect(name(proofs[0].headers.getSetCookie()[0])).not.toBe(
+      name(proofs[1].headers.getSetCookie()[0])
     );
-    startWasSavedFor('apple');
-    const cookie =
-      reason === 'unknown'
-        ? `${LEGACY_OAUTH_PKCE_COOKIE}=other.fixture`
-        : reason === 'duplicate'
-          ? `${pkce}; ${pkce}`
-          : pkce;
-    mockFrameworkCookie.mockReturnValue(reason === 'duplicate' ? sealedPkce : 'other.fixture');
-    const response = await withLegacyBrowserAttempt(
-      request(
-        'callback/apple?state=not-a-fallback',
-        { cookie },
-        new URLSearchParams({ code: 'fixture' })
-      ),
-      ['callback', 'apple'],
-      afterFrameworkVerification('apple')
-    );
-    expect(response.headers.get('location')).not.toBe(LEGACY_BROWSER_CONFIRM_PATH);
-    expect(response.headers.getSetCookie()).toEqual([]);
-    expect(replaceOAuthStartWithVerification).not.toHaveBeenCalled();
+    for (const reply of order === 'old first' ? proofs : [...proofs].reverse()) {
+      const header = reply.headers.getSetCookie()[0];
+      expect(header).toContain('Max-Age=120; HttpOnly; SameSite=Lax; Secure');
+      jar.set(name(header), pair(header));
+    }
+    for (const reply of proofs) {
+      const location = new URL(reply.headers.get('location') ?? '', app);
+      expect(location.pathname).toBe(LEGACY_BROWSER_CONFIRM_PATH);
+      expect(
+        pendingLegacyBrowserProof(
+          [...jar.values()].join('; '),
+          true,
+          authority.generation,
+          location.searchParams.get('attempt')
+        )
+      ).toBe(pair(reply.headers.getSetCookie()[0]).split('=')[1]);
+    }
+    const replay = await finish('apple', oldState, cookie);
+    expect(replay.status).toBe(503);
+    expect(replay.headers.getSetCookie()).toEqual([]);
+    expect(replaceOAuthStartWithVerification).toHaveBeenCalledTimes(2);
   }
 );
+
+test('Apple refuses expired, mismatched and duplicated state without parking', async () => {
+  const first = await start('apple', 'first-synthetic-state');
+  const second = await start('apple', 'second-synthetic-state');
+  const cookies = (reply: Response) => reply.headers.getSetCookie().map(pair).join('; ');
+  expect((await finish('apple', 'first-synthetic-state', cookies(second))).status).toBe(503);
+  expect(
+    (await finish('apple', 'first-synthetic-state', `${cookies(first)}; ${cookies(first)}`)).status
+  ).toBe(503);
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 601_000);
+  try {
+    expect((await finish('apple', 'first-synthetic-state', cookies(first))).status).toBe(503);
+  } finally {
+    clock.mockRestore();
+  }
+  expect(replaceOAuthStartWithVerification).not.toHaveBeenCalled();
+});
 
 test.each([
   'google',
@@ -212,69 +273,60 @@ test.each([
   'discord',
   'linkedin',
   'workos',
-] as const)(
-  '%s binds the checked state and parks only after framework verification',
-  async provider => {
-    const start = await withLegacyBrowserAttempt(
-      request(`signin/${provider}`),
-      ['signin', provider],
-      async () => providerStart(`${authorization}?state=${checkedState}`)
-    );
-    expect(start.status).toBe(302);
-    const correlation = startWasSavedFor(provider);
-    expect(correlation).not.toBe(checkedState);
-    const bounced = request(`callback/${provider}?state=${checkedState}`);
-    const refused = await withLegacyBrowserAttempt(bounced, ['callback', provider], async () => {
-      expect(legacyBrowserAttempt()?.savedStart?.correlation).toBe(correlation);
-      return new Response(null, { status: 302, headers: { location: '/api/auth/error' } });
-    });
-    expect(refused.headers.getSetCookie()).toEqual([]);
-    expect(replaceOAuthStartWithVerification).not.toHaveBeenCalled();
-    const verified = await withLegacyBrowserAttempt(
-      bounced,
-      ['callback', provider],
-      afterFrameworkVerification(provider)
-    );
-    expect(verified.headers.get('location')).toBe(LEGACY_BROWSER_CONFIRM_PATH);
-  }
-);
-
-test('a state from another preset or a duplicate state cannot become a saved attempt', async () => {
-  await withLegacyBrowserAttempt(request('signin/github'), ['signin', 'github'], async () =>
-    providerStart(`${authorization}?state=${checkedState}`)
+] as const)('%s parks only after its own framework check', async provider => {
+  const state = 'valid-synthetic-state';
+  const started = await start(provider, state);
+  const cookie = started.headers.getSetCookie().map(pair).join('; ');
+  expect((await finish(provider, state, cookie, false)).headers.get('location')).toBe(
+    '/api/auth/error'
   );
-  startWasSavedFor('github');
-  for (const [provider, state] of [
-    ['discord', checkedState],
-    ['github', `${checkedState}&state=other`],
-  ]) {
-    await withLegacyBrowserAttempt(
-      request(`callback/${provider}?state=${state}`),
-      ['callback', provider],
-      async () => {
-        expect(legacyBrowserAttempt()?.savedStart).toBeNull();
-        return new Response(null, { status: 302 });
-      }
-    );
-  }
   expect(replaceOAuthStartWithVerification).not.toHaveBeenCalled();
+  expect((await finish('apple', state, cookie)).status).toBe(503);
+  expect((await finish(provider, state, cookie)).headers.get('location')).toContain(
+    `${LEGACY_BROWSER_CONFIRM_PATH}?attempt=`
+  );
+  expect(replaceOAuthStartWithVerification).toHaveBeenCalledTimes(1);
 });
 
 test('missing correlation and unexpected raw session issuance emit no cookies', async () => {
-  const unboundStart = await withLegacyBrowserAttempt(
+  const uncorrelatedStart = await withLegacyBrowserAttempt(
     request('signin/github'),
     ['signin', 'github'],
-    async () => providerStart(authorization, 'next-auth.csrf-token=fixture; Path=/')
+    async () => Response.redirect(authorization)
   );
-  expect(unboundStart.status).toBe(503);
-  expect(unboundStart.headers.getSetCookie()).toEqual([]);
+  expect(uncorrelatedStart.status).toBe(503);
+  expect(uncorrelatedStart.headers.getSetCookie()).toEqual([]);
   expect(storeBrowserContinuation).not.toHaveBeenCalled();
 
+  const started = await start('github', 'valid-synthetic-state');
   const issued = await withLegacyBrowserAttempt(
-    request('callback/github'),
+    request('callback/github?state=valid-synthetic-state', {
+      cookie: started.headers.getSetCookie().map(pair).join('; '),
+    }),
     ['callback', 'github'],
-    async () => providerStart('/profile', 'next-auth.session-token=fixture; Path=/; HttpOnly')
+    async () =>
+      new Response(null, {
+        status: 302,
+        headers: { 'set-cookie': 'next-auth.session-token=fixture; Path=/; HttpOnly' },
+      })
   );
   expect(issued.status).toBe(503);
   expect(issued.headers.getSetCookie()).toEqual([]);
+});
+
+test('an inconsistent reservation refuses the provider start before calling the framework', async () => {
+  jest.mocked(readBrowserAuthority).mockResolvedValueOnce({
+    kind: 'initial',
+    authority: { ...authority, reservation_action: 'issue' },
+  });
+  const handle = jest.fn(async () => Response.redirect(authorization));
+  const response = await withLegacyBrowserAttempt(
+    request('signin/apple'),
+    ['signin', 'apple'],
+    handle
+  );
+  expect(response.status).toBe(503);
+  expect(response.headers.getSetCookie()).toEqual([]);
+  expect(handle).not.toHaveBeenCalled();
+  expect(storeBrowserContinuation).not.toHaveBeenCalled();
 });

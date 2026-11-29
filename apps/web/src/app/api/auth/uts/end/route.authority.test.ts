@@ -43,6 +43,11 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   endBrowserSession: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),
+  browserReservationIsLive: (row: BrowserAuthority) =>
+    row.reservation_hash !== null && Date.parse(row.reservation_expires_at ?? '') > Date.now(),
+  hasBrowserBinding: jest.fn(() => true),
+  hasScopedBrowserAuthority: jest.fn(() => false),
   readBrowserAuthority: jest.fn(),
   storeBrowserContinuation: jest.fn(),
   readBrowserContinuation: jest.fn(),
@@ -111,6 +116,7 @@ beforeEach(() => {
     reservation_hash: null,
     reservation_action: null,
     reservation_rotated: false,
+    reservation_expires_at: null,
   } as BrowserAuthority;
   jest.mocked(readBrowserAuthority).mockImplementation(async () => ({
     kind: 'current',
@@ -138,7 +144,8 @@ beforeEach(() => {
         stored?.generation !== expected.generation ||
         stored.binding_hash !== expected.binding_hash ||
         stored.user_id !== expected.user_id ||
-        authority.reservation_hash !== null
+        (authority.reservation_hash !== null &&
+          !(scope === 'end' && Date.parse(authority.reservation_expires_at ?? '') <= Date.now()))
       )
         return undefined;
       pending.delete(receipt);
@@ -209,7 +216,8 @@ test('a lost commit reply never clears or revokes a newer generation on replay',
   expect(revokeWebSessions).toHaveBeenCalledWith(oldUser.id, expect.anything());
   expect(endBrowserSession).toHaveBeenCalledWith(
     expect.anything(),
-    '__Host-kilo-web-session=old-generation-opaque'
+    '__Host-kilo-web-session=old-generation-opaque',
+    true
   );
   replaceBrowser();
   const repeated = await call(commit, 'binding=fixture; selected=new');
@@ -255,6 +263,21 @@ test('an expired receipt is refused even while its completed result is retained'
   }
 });
 
+test('an expired or locally recoverable original generation can end without redoing other-browser revocation', async () => {
+  jest.mocked(readBrowserAuthority).mockImplementation(async () => ({
+    kind: 'recoverable',
+    retirement: 'expired',
+    authority,
+  }));
+  expect((await call({ action: 'prepare', revokeAllBrowsers: true })).status).toBe(409);
+  const prepared = await call({ action: 'prepare', revokeAllBrowsers: false });
+  expect(prepared.status).toBe(200);
+  const { receipt } = await prepared.json();
+  expect((await call({ action: 'commit', receipt })).status).toBe(200);
+  expect(revokeWebSessions).not.toHaveBeenCalled();
+  expect(endBrowserSession).not.toHaveBeenCalled();
+});
+
 test('a foreign-origin request cannot prepare or end a session', async () => {
   expect(
     (await call({ action: 'prepare', revokeAllBrowsers: true }, '', 'https://foreign.example.test'))
@@ -262,4 +285,23 @@ test('a foreign-origin request cannot prepare or end a session', async () => {
   ).toBe(403);
   expect(storeBrowserContinuation).not.toHaveBeenCalled();
   expect(revokeWebSessions).not.toHaveBeenCalled();
+});
+
+test('an abandoned rotated end can be freshly settled without rotating the subject again', async () => {
+  authority = {
+    ...authority,
+    reservation_action: 'end_all',
+    reservation_hash: 'expired-original',
+    reservation_expires_at: '2000-01-01T00:00:00Z',
+    reservation_rotated: true,
+  };
+  const commit = await prepare();
+  expect(storeBrowserContinuation).toHaveBeenCalledWith(
+    commit.receipt,
+    authority,
+    expect.objectContaining({ facts: 'end' })
+  );
+  expect((await call(commit)).status).toBe(200);
+  expect(revokeWebSessions).not.toHaveBeenCalled();
+  expect(endBrowserSession).toHaveBeenCalledTimes(1);
 });

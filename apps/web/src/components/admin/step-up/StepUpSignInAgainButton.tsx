@@ -3,6 +3,7 @@
 import React from 'react';
 import { useState } from 'react';
 import {
+  SignOutUnfinishedError,
   signOutBrowser,
   useBrowserSessionMode,
   type BrowserSessionMode,
@@ -29,16 +30,19 @@ export async function performStepUpReauth(deps: {
   signOut: (options: BrowserSignOutOptions) => Promise<unknown>;
 }): Promise<void> {
   const callbackUrl = stepUpReauthCallbackUrl(deps.pathname);
-  if (deps.mode === 'uts') {
+  if (deps.mode !== 'nextauth') {
     await deps.signOut({ callbackUrl, revokeAllBrowsers: true });
     return;
   }
+  let scoped = false;
   try {
-    await deps.revoke();
+    const result = await deps.revoke();
+    scoped = result instanceof Response && result.status === 409;
   } catch {
     // The sign-out below still clears this browser; the pepper rotation is
     // only needed to invalidate other sessions.
   }
+  if (scoped) throw new SignOutUnfinishedError(null);
   await deps.signOut({ callbackUrl });
 }
 

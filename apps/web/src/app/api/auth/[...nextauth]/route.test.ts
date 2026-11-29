@@ -16,8 +16,14 @@ jest.mock('@/lib/auth/auth-audit', () => ({
   recordAuthEvent: jest.fn(),
 }));
 
+jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),
+  readBrowserAuthority: jest.fn(),
+}));
+
 import { NextRequest } from 'next/server';
 import { claimWebSignInDevice } from '@/lib/auth/web-sign-in-device';
+import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { GET, POST } from './route';
 
 const originalUtsEnvironment = {
@@ -204,6 +210,32 @@ describe('session reads where UTS browser sessions are on', () => {
   });
 });
 
+test('flag-off binding-only discovery does not renew or fall back to an old unscoped session', async () => {
+  jest.replaceProperty(process, 'env', { ...process.env, UTS_BROWSER_SESSIONS: 'off' });
+  try {
+    jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'unavailable' });
+    const cookie = 'kilo-web-binding-fixture=fixture; next-auth.session-token=old';
+    const response = await GET(
+      new NextRequest('https://app.kilo.ai/api/auth/session', { headers: { cookie } }),
+      { params: Promise.resolve({ nextauth: ['session'] }) }
+    );
+    expect(await response.json()).toEqual({ browserAuthority: 'scoped' });
+    expect(response.headers.getSetCookie()).toEqual([]);
+    const signout = await POST(
+      new NextRequest('https://app.kilo.ai/api/auth/signout', {
+        method: 'POST',
+        headers: { cookie },
+      }),
+      { params: Promise.resolve({ nextauth: ['signout'] }) }
+    );
+    expect(signout.status).toBe(409);
+    expect(signout.headers.getSetCookie()).toEqual([]);
+    expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
+  } finally {
+    jest.restoreAllMocks();
+  }
+});
+
 describe('POST /api/auth/[...nextauth]', () => {
   test.each(['email', 'passkey'])('delegates credentials callback %s unchanged', async provider => {
     const request = new NextRequest(`https://app.kilo.ai/api/auth/callback/${provider}`, {
@@ -243,6 +275,8 @@ describe('browser device cookie', () => {
     mockNextAuthHttpHandler.mockImplementation(async () => {
       claimed = claimWebSignInDevice();
       const response = new Headers(headers);
+      if (!response.has('set-cookie'))
+        response.append('set-cookie', 'next-auth.session-token=synthetic; Path=/; HttpOnly');
       response.set('Location', 'https://app.kilo.ai/users/after-sign-in');
       return new Response(null, { status: 302, headers: response });
     });
@@ -256,7 +290,8 @@ describe('browser device cookie', () => {
 
     expect(response.status).toBe(302);
     expect(response.headers.get('Location')).toBe('https://app.kilo.ai/users/after-sign-in');
-    const setCookie = response.headers.get('set-cookie') ?? '';
+    const setCookie =
+      response.headers.getSetCookie().find(value => value.startsWith('__Host-kilo-device=')) ?? '';
     const value = /__Host-kilo-device=([^;]+)/.exec(setCookie)?.[1];
     expect(value).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(claimed()?.device).toEqual({ kind: 'browser_cookie', secret: value });
@@ -328,6 +363,16 @@ describe('browser device cookie', () => {
 
     const device = claimed()?.device;
     expect(device?.kind === 'browser_cookie' && device.secret).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  });
+
+  test('a claimed device is not appended if the final response never issues a session', async () => {
+    mockNextAuthHttpHandler.mockImplementation(async () => {
+      claimWebSignInDevice();
+      return new Response(null, { status: 503 });
+    });
+    const response = await GET(signInRequest(), context);
+    expect(response.status).toBe(503);
+    expect(response.headers.getSetCookie()).toEqual([]);
   });
 
   test('a request that signs nobody in leaves the cookie alone', async () => {

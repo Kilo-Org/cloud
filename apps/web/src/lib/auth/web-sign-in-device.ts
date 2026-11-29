@@ -68,7 +68,8 @@ function deviceCookie(secret: string): string {
  */
 export async function withWebSignInDevice(
   request: NextRequest,
-  handler: () => Promise<Response>
+  handler: () => Promise<Response>,
+  issued: (response: Response) => boolean = () => true
 ): Promise<Response> {
   const state: WebSignInScope = {
     current: readWebSignInDeviceCookie(request),
@@ -76,7 +77,7 @@ export async function withWebSignInDevice(
     claimed: null,
   };
   const response = await scope.run(state, handler);
-  if (state.claimed === null) return response;
+  if (state.claimed === null || !issued(response)) return response;
 
   const headers = new Headers(response.headers);
   headers.append('set-cookie', deviceCookie(state.claimed));

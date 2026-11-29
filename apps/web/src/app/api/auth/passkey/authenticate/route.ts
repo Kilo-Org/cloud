@@ -25,16 +25,14 @@ import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { publishLegacyBrowserSignIn } from '@/lib/auth/legacy-browser-publication';
 import {
-  browserSessionCookieNames,
   cookieValues,
   utsBrowserSessionEnvironment,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { randomBytes } from 'node:crypto';
 import {
-  hasBrowserBinding,
   consumeBrowserContinuation,
-  hasScopedBrowserAuthority,
   readBrowserAuthority,
+  releaseBrowserAuthority,
   readBrowserContinuation,
   storeBrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
@@ -87,79 +85,17 @@ export async function POST(request: NextRequest) {
   const environment =
     request.headers.get(PASSKEY_WEB_SIGN_IN_HEADER) === '1' ? utsBrowserSessionEnvironment() : null;
   const cookieHeader = environment === null ? null : request.headers.get('cookie');
-  const web =
-    environment === null
-      ? null
-      : {
-          cookieHeader,
-          untrackedUtsCookie:
-            !hasBrowserBinding(cookieHeader) &&
-            !hasScopedBrowserAuthority(cookieHeader) &&
-            cookieValues(cookieHeader, browserSessionCookieNames(environment).session).length > 0
-              ? cookieHeader
-              : null,
-        };
+  const web = environment !== null;
   const attempt: AuthAuditAttempt = {
     action: 'auth.sign_in',
     method: 'passkey',
     skipSuccessRow: true,
   };
   return auditAuthRoute(
-    web === null ? authAuditRequestFromHeaders(request.headers, route) : { route, ip: null },
+    web ? { route, ip: null } : authAuditRequestFromHeaders(request.headers, route),
     attempt,
-    () => authenticate(request, attempt, web)
+    () => authenticate(request, attempt, web ? { cookieHeader } : null)
   );
-}
-
-async function verifyBrowserSession(
-  request: NextRequest,
-  cookieHeader: string,
-  verifyOwner: (appOrigin: string) => Promise<string>
-): Promise<Response> {
-  if (request.headers.has('authorization')) {
-    return NextResponse.json({ error: 'INVALID_REQUEST' }, { status: 403 });
-  }
-  // Keep the UTS client and signing-key reader out of flag-off and native submissions.
-  const bff = await import('@kilocode/web-shared/lib/uts-bff/browser-session');
-  const refuse = (error: PasskeyBrowserSessionError, retryAfterSeconds?: number | null) =>
-    bff.browserSessionResponse({
-      status: PASSKEY_BROWSER_SESSION_STATUS[error],
-      json: { error },
-      retryAfterSeconds,
-    });
-
-  try {
-    const setup = bff.browserSessionSetup();
-    if (setup === null) return refuse('browser_session_unavailable');
-    const fetchSite = request.headers.get('sec-fetch-site');
-    if (
-      (fetchSite !== null && fetchSite !== 'same-origin') ||
-      !bff.isAppOriginSubmission(setup, request)
-    ) {
-      return NextResponse.json({ error: 'INVALID_REQUEST' }, { status: 403 });
-    }
-    const verifiedUserId = await verifyOwner(setup.appOrigin);
-    const current = await bff.readBoundBrowserSubject(setup, cookieHeader);
-    if (current.status === 'unavailable') {
-      return refuse('browser_session_unavailable', current.retryAfterSeconds);
-    }
-    if (current.status === 'ended') return refuse('browser_session_ended');
-    if (current.status === 'refused') return refuse('browser_session_refused');
-    if (current.status === 'admitted' && current.userId === verifiedUserId) {
-      return bff.browserSessionResponse({
-        status: 200,
-        json: { outcome: PASSKEY_BROWSER_SESSION_CURRENT },
-      });
-    }
-    // The passkey attests its owner, not that the owner still has an account.
-    if (!(await findUserById(verifiedUserId))) return refuse('browser_session_refused');
-    return refuse(
-      current.status === 'missing_account' ? 'browser_session_ended' : 'different_browser_account'
-    );
-  } catch (error) {
-    if (error instanceof PasskeyVerificationError) throw error;
-    return refuse('browser_session_unavailable');
-  }
 }
 
 async function scopedPasskeyRequest(
@@ -190,7 +126,8 @@ async function scopedPasskeyRequest(
     if (selected.kind === 'unavailable') return refuse('browser_session_unavailable');
     if (
       selected.kind === 'unbound' ||
-      (selected.kind === 'ended' && selected.authority.state === 'live')
+      selected.kind === 'recoverable' ||
+      selected.kind === 'missing_credential'
     ) {
       return refuse('browser_session_ended');
     }
@@ -261,17 +198,20 @@ async function scopedPasskeyRequest(
       if (!(await consumeBrowserContinuation(body.receipt, authority, 'legacy_sign_in', 'issue'))) {
         return refuse('browser_session_ended');
       }
-      return await publishLegacyBrowserSignIn(
-        request,
-        authority,
-        body.receipt,
-        {
-          user,
-          method: 'passkey',
-          isNewUser: false,
-        },
-        secure
-      );
+      let published = false;
+      try {
+        const response = await publishLegacyBrowserSignIn(
+          request,
+          authority,
+          body.receipt,
+          { user, method: 'passkey', isNewUser: false },
+          secure
+        );
+        published = response.ok;
+        return response;
+      } finally {
+        if (!published) await releaseBrowserAuthority(authority, body.receipt);
+      }
     }
     if (selected.kind !== 'current' || authority.family !== 'uts' || subject === null) {
       return refuse('browser_session_ended');
@@ -283,6 +223,13 @@ async function scopedPasskeyRequest(
     if (current.status === 'unavailable')
       return refuse('browser_session_unavailable', current.retryAfterSeconds);
     if (current.status === 'refused') return refuse('browser_session_refused');
+    if (
+      current.status === 'missing_account' &&
+      verifiedOwner !== null &&
+      !(await findUserById(verifiedOwner, db))
+    ) {
+      return refuse('browser_session_refused');
+    }
     if (current.status !== 'admitted' || current.userId !== subject)
       return refuse('browser_session_ended');
     if (verifiedOwner !== null && verifiedOwner !== current.userId) {
@@ -319,7 +266,7 @@ async function scopedPasskeyRequest(
 async function authenticate(
   request: NextRequest,
   attempt: AuthAuditAttempt,
-  web: { cookieHeader: string | null; untrackedUtsCookie: string | null } | null
+  web: { cookieHeader: string | null } | null
 ): Promise<Response> {
   const body = await request.json().catch(() => undefined);
   const parsed = requestSchema.safeParse(body);
@@ -327,7 +274,6 @@ async function authenticate(
     return NextResponse.json({ error: 'INVALID_REQUEST' }, { status: 400 });
   }
 
-  const rawUtsCookie = web?.untrackedUtsCookie ?? null;
   attempt.metadata = { step: parsed.data.action };
   try {
     if (parsed.data.action === 'options') {
@@ -339,7 +285,7 @@ async function authenticate(
       const refusal = firewallRateLimitRefusal(limit);
       if (refusal) return refusal;
 
-      if (web !== null && rawUtsCookie === null) {
+      if (web !== null) {
         return await scopedPasskeyRequest(request, web.cookieHeader, parsed.data);
       }
       const { challengeId, options } = await createAuthenticationOptions();
@@ -353,7 +299,7 @@ async function authenticate(
     });
     const refusal = firewallRateLimitRefusal(limit);
     if (refusal) return refusal;
-    if (web !== null && rawUtsCookie === null) {
+    if (web !== null) {
       return await scopedPasskeyRequest(request, web.cookieHeader, parsed.data);
     }
     if (parsed.data.action === 'continue') {
@@ -361,11 +307,6 @@ async function authenticate(
     }
 
     const { challengeId, response } = parsed.data;
-    if (rawUtsCookie !== null) {
-      return await verifyBrowserSession(request, rawUtsCookie, appOrigin =>
-        verifyAuthenticationOwner(challengeId, response, appOrigin)
-      );
-    }
     const onOwner = (kiloUserId: string) => {
       attempt.userId = kiloUserId;
     };

@@ -98,6 +98,23 @@ describe('NextAuth mode keeps the sign-out of before', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
     expect(mockSignOut).toHaveBeenCalledWith({ callbackUrl: '/users/sign_in' });
   });
+
+  test('before supported browser mode is settled, no sign-out or revocation is submitted', async () => {
+    await expect(
+      signOutBrowser('unresolved', { callbackUrl: '/', revokeAllBrowsers: true })
+    ).rejects.toBeInstanceOf(SignOutUnfinishedError);
+    expect(mockSignOut).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  test('a late scoped revocation refusal does not fall through to raw NextAuth sign-out', async () => {
+    fetchSpy.mockResolvedValueOnce(answer(409));
+    await expect(
+      signOutBrowser('nextauth', { callbackUrl: '/', revokeAllBrowsers: true })
+    ).rejects.toBeInstanceOf(SignOutUnfinishedError);
+    expect(postedPaths()).toEqual([REVOKE]);
+    expect(mockSignOut).not.toHaveBeenCalled();
+  });
 });
 
 describe('UTS mode signs out only what the server confirmed', () => {

@@ -4,11 +4,14 @@ import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
+  cleanupExpiredBrowserAuthorityRows,
+  deleteUserBrowserAuthorities,
   createBrowserBinding,
   hasBrowserBinding,
   hasScopedBrowserAuthority,
   publishBrowserAuthority,
   readBrowserAuthority,
+  recoverBrowserAuthority,
   type BrowserAuthority,
 } from './web-browser-authority';
 
@@ -353,3 +356,92 @@ describe('scoped browser binding selection', () => {
     expect(mockLimit).toHaveBeenCalledTimes(3);
   });
 });
+
+test('issuer hard expiry, not cookie maximum, can settle the original UTS authority', async () => {
+  const { result, row } = await bootstrap();
+  const binding = responsePair(result);
+  const issuerExpiry = now + 40 * DAY;
+  mockReturning.mockResolvedValueOnce([{ generation: NEW_GENERATION }]);
+  const cookies = await publishBrowserAuthority(
+    row,
+    'issue',
+    {
+      ...publication(NEW_GENERATION),
+      family: 'uts',
+      expiresAt: new Date(issuerExpiry).toISOString(),
+    },
+    true,
+    binding
+  );
+  expect(cookies?.[0]).toContain(`Max-Age=${(30 * DAY) / 1000}`);
+  const live = { ...row, ...mockUpdate.mock.lastCall?.[0] };
+  expect(live.expires_at).toBe(new Date(issuerExpiry + 1000).toISOString());
+  now = issuerExpiry + 999;
+  mockLimit.mockResolvedValueOnce([live]);
+  expect(await readBrowserAuthority(`${binding}; ${LEGACY}`, true)).toEqual({
+    kind: 'missing_credential',
+    authority: live,
+  });
+  now++;
+  mockLimit.mockResolvedValueOnce([live]);
+  const selected = await readBrowserAuthority(`${binding}; ${LEGACY}`, true);
+  if (selected.kind !== 'recoverable') throw new Error('Expected issuer hard-expiry proof');
+  expect(selected.retirement).toBe('expired');
+  mockReturning.mockResolvedValueOnce([]);
+  expect(await recoverBrowserAuthority(selected)).toBeUndefined();
+  const where = mockUpdateWhere.mock.lastCall?.[0];
+  if (where === undefined) throw new Error('Expected a fenced recovery update');
+  const condition = new PgDialect().sqlToQuery(where);
+  expect(condition.sql).toMatch(/"expires_at" <= now\(\)/);
+  expect(condition.params).toEqual(
+    expect.arrayContaining([row.binding_hash, NEW_GENERATION, 'live'])
+  );
+  expect(mockUpdate.mock.lastCall?.[0]).toMatchObject({
+    state: 'ended',
+    family: null,
+    credential_hash: null,
+  });
+});
+
+test('a missing local JWT can only settle through the binding/generation fence', async () => {
+  const { result, row } = await bootstrap();
+  const binding = responsePair(result);
+  const live = await publish(row, NEW_GENERATION, binding);
+  mockLimit.mockResolvedValueOnce([live.row]);
+  const selected = await readBrowserAuthority(`${binding}; ${LEGACY}`, true);
+  expect(selected).toEqual({ kind: 'recoverable', authority: live.row, retirement: 'local' });
+});
+
+test.each(['absent', 'present', 'probe failure'])(
+  'cleanup and deletion use the owning connection: %s',
+  async stage => {
+    const predicate = jest.fn();
+    const transaction = {
+      execute: jest.fn(async () => {
+        if (stage === 'probe failure') throw new Error('synthetic catalog outage');
+        return { rows: [{ absent: stage === 'absent' }] };
+      }),
+      delete: jest.fn(() => ({ where: predicate })),
+    };
+    jest
+      .spyOn(db, 'transaction')
+      .mockImplementation((async (run: (tx: typeof transaction) => Promise<unknown>) =>
+        run(transaction)) as never);
+    const globalExecute = jest.spyOn(db, 'execute').mockImplementation((() => {
+      throw new Error('Must use the owning transaction');
+    }) as never);
+    const expire = cleanupExpiredBrowserAuthorityRows(new Date(now));
+    const remove = deleteUserBrowserAuthorities(transaction as never, 'synthetic-user');
+    if (stage === 'probe failure') {
+      await Promise.all([
+        expect(expire).rejects.toThrow('synthetic catalog outage'),
+        expect(remove).rejects.toThrow('synthetic catalog outage'),
+      ]);
+    } else {
+      await Promise.all([expire, remove]);
+    }
+    expect(globalExecute).not.toHaveBeenCalled();
+    expect(transaction.execute).toHaveBeenCalledTimes(2);
+    expect(transaction.delete).toHaveBeenCalledTimes(stage === 'present' ? 4 : 0);
+  }
+);

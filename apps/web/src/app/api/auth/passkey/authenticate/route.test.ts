@@ -64,6 +64,13 @@ import {
 } from '@kilocode/web-shared/tests/helpers/uts-kilo-web.helper';
 import { PASSKEY_WEB_SIGN_IN_HEADER } from '@/lib/auth/passkey-browser-session';
 import {
+  createBrowserBinding,
+  publishBrowserAuthority,
+  readBrowserAuthority,
+  reserveBrowserAuthority,
+  storeBrowserContinuation,
+} from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import {
   buildAuthenticationResponse,
   createTestAuthenticator,
 } from '@/tests/helpers/webauthn-test-authenticator';
@@ -311,13 +318,15 @@ describe('Web passkey browser-session check', () => {
   const environment = jest.mocked(utsBrowserSessionEnvironment);
   const configured = jest.mocked(browserSessionSetup);
   const origin = 'http://localhost:3000';
-  const verifyBody = { action: 'verify', challengeId, response: assertion };
+  let verifyBody: { action: 'verify'; challengeId: string; response: typeof assertion };
   const optIn = { [PASSKEY_WEB_SIGN_IN_HEADER]: '1' };
   const cookie = 'kilo-web-session=malformed';
   let selectedEvents: AuthActionEvent[];
 
   beforeEach(() => {
     jest.clearAllMocks();
+    configured.mockReset();
+    verifyBody = { action: 'verify', challengeId: randomUUID(), response: assertion };
     mockCheckRateLimit.mockResolvedValue({ rateLimited: false });
     environment.mockReturnValue('development');
     mockVerifyAuthentication.mockResolvedValue({ ticket: 'one-time-ticket' });
@@ -335,9 +344,15 @@ describe('Web passkey browser-session check', () => {
     const key = await generateKiloWebTestKey();
     const issuer = createFakeUts(key);
     // Invoke the same setup that the route will use, with only the in-process issuer substituted.
-    const setup = browserSessionSetup({ UTS_KILO_WEB_CLIENT_KEY: key.privateJwk }, issuer.fetch);
+    const actual = jest.requireActual<typeof BrowserSession>(
+      '@kilocode/web-shared/lib/uts-bff/browser-session'
+    );
+    const setup = actual.browserSessionSetup(
+      { UTS_KILO_WEB_CLIENT_KEY: key.privateJwk },
+      issuer.fetch
+    );
     if (setup === null) throw new Error('Missing fixture setup');
-    configured.mockClear().mockReturnValueOnce(setup);
+    configured.mockReturnValue(setup);
     const handle = 'a'.repeat(43);
     const now = Math.floor(Date.now() / 1000);
     issuer.sessions.set(handle, {
@@ -350,8 +365,45 @@ describe('Web passkey browser-session check', () => {
       expires_at: now + 86400 * 20,
       ended: false,
     });
-    const cookie = `${setup.cookies.session}=${handle}.${browserSessionPepperBinding(pepper)}`;
-    return { issuer, cookie };
+    const bindingCookie = (await createBrowserBinding(false)).split(';')[0];
+    const initial = await readBrowserAuthority(bindingCookie, false);
+    if (initial.kind !== 'initial') throw new Error('Missing fixture binding');
+    const operation = randomUUID();
+    const generation = randomUUID();
+    expect(
+      await reserveBrowserAuthority(
+        initial.authority.binding_hash,
+        initial.authority.generation,
+        operation,
+        'issue'
+      )
+    ).toBe(true);
+    const session = await publishBrowserAuthority(
+      initial.authority,
+      operation,
+      {
+        generation,
+        family: 'uts',
+        userId: subject,
+        credential: `${handle}.${browserSessionPepperBinding(pepper)}`,
+        expiresAt: new Date((now + 86400 * 20) * 1000).toISOString(),
+      },
+      false,
+      bindingCookie
+    );
+    if (session === null) throw new Error('Missing fixture authority');
+    const cookie = session.map(header => header.split(';')[0]).join('; ');
+    const storeChallenge = (id: string) =>
+      storeBrowserContinuation(
+        id,
+        {
+          binding_hash: initial.authority.binding_hash,
+          generation,
+        },
+        { kind: 'passkey_start', user_id: subject }
+      );
+    await storeChallenge(verifyBody.challengeId);
+    return { issuer, cookie, storeChallenge };
   }
 
   async function checkReply(response: Response, status: number, error: string) {
@@ -361,24 +413,21 @@ describe('Web passkey browser-session check', () => {
     expect(response.headers.get('location')).toBeNull();
   }
 
-  it.each(['flag off', 'no opt-in', 'no UTS cookie'])(
-    'leaves the ticket contract untouched with %s',
-    async arm => {
-      if (arm === 'flag off') environment.mockReturnValue(null);
-      const response = await POST(
-        createRequest(verifyBody, {
-          origin,
-          ...(arm === 'no opt-in' ? {} : optIn),
-          ...(arm === 'no UTS cookie' ? {} : { cookie }),
-        })
-      );
-      expect(configured).not.toHaveBeenCalled();
-      expect(mockVerifyAuthenticationOwner).not.toHaveBeenCalled();
-      expect(mockVerifyAuthentication).toHaveBeenCalledTimes(1);
-      expect(response.status).toBe(200);
-      expect(await response.json()).toEqual({ ticket: 'one-time-ticket' });
-    }
-  );
+  it.each(['flag off', 'no opt-in'])('leaves the ticket contract untouched with %s', async arm => {
+    if (arm === 'flag off') environment.mockReturnValue(null);
+    const response = await POST(
+      createRequest(verifyBody, {
+        origin,
+        ...(arm === 'no opt-in' ? {} : optIn),
+        cookie,
+      })
+    );
+    expect(configured).not.toHaveBeenCalled();
+    expect(mockVerifyAuthenticationOwner).not.toHaveBeenCalled();
+    expect(mockVerifyAuthentication).toHaveBeenCalledTimes(1);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ticket: 'one-time-ticket' });
+  });
 
   it.each([
     ['no origin signal', {}, origin],
@@ -411,7 +460,11 @@ describe('Web passkey browser-session check', () => {
     await checkReply(response, 401, 'VERIFICATION_FAILED');
     expect(issuer.calls).toEqual([]);
     expect(mockVerifyAuthentication).not.toHaveBeenCalled();
-    expect(mockVerifyAuthenticationOwner).toHaveBeenCalledWith(challengeId, assertion, origin);
+    expect(mockVerifyAuthenticationOwner).toHaveBeenCalledWith(
+      verifyBody.challengeId,
+      assertion,
+      origin
+    );
     expect(selectedEvents).toEqual([
       expect.objectContaining({
         method: 'passkey',
@@ -464,7 +517,7 @@ describe('Web passkey browser-session check', () => {
     'does not mint a ticket for a signed assertion from %s',
     async (_reason, assertionOrigin, status, counter) => {
       const current = await insertTestUser({ google_user_email: `uts-${randomUUID()}@gmail.com` });
-      const { issuer, cookie } = await installIssuer(current.id);
+      const { issuer, cookie, storeChallenge } = await installIssuer(current.id);
       const actual = jest.requireActual<typeof Passkey>('@/lib/auth/passkey');
       const authenticator = createTestAuthenticator();
       await db.insert(passkey_credentials).values({
@@ -474,6 +527,7 @@ describe('Web passkey browser-session check', () => {
         sign_count: 1,
       });
       const { challengeId, options } = await actual.createAuthenticationOptions();
+      await storeChallenge(challengeId);
       const assertion = buildAuthenticationResponse(authenticator, {
         challenge: options.challenge,
         counter: 2,
@@ -490,11 +544,26 @@ describe('Web passkey browser-session check', () => {
 
       if (status === 200) {
         expect(response.status).toBe(200);
-        expect(await response.json()).toEqual({ outcome: 'browser_session_current' });
+        const reply = await response.json();
+        expect(reply).toEqual({
+          outcome: 'browser_session_current',
+          receipt: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
+        });
+        const continued = await POST(
+          createRequest(
+            { action: 'continue', receipt: reply.receipt },
+            { ...optIn, cookie, origin }
+          )
+        );
+        expect(continued.status).toBe(200);
+        expect(await continued.json()).toEqual({ outcome: 'browser_session_current' });
         expect(response.headers.get('cache-control')).toBe('no-store');
         expect(response.headers.get('set-cookie')).toBeNull();
         expect(response.headers.get('location')).toBeNull();
-        expect(issuer.calls).toEqual([{ path: '/account/browser-sessions/read', status: 200 }]);
+        expect(issuer.calls).toEqual([
+          { path: '/account/browser-sessions/read', status: 200 },
+          { path: '/account/browser-sessions/read', status: 200 },
+        ]);
       } else {
         await checkReply(response, 401, 'VERIFICATION_FAILED');
         expect(issuer.calls).toEqual([]);

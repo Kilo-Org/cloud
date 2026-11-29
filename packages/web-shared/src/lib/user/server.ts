@@ -83,6 +83,7 @@ import {
   isBrowserSessionBindingCurrent,
   throwIfSessionCheckUnavailable,
   utsBrowserSessionEnvironment,
+  utsBrowserSessionServingEnvironment,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import type { BrowserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
@@ -250,7 +251,10 @@ async function resolveUtsBrowserSession(
   scopedCredential?: string
 ): Promise<UtsBrowserSessionResolution | null> {
   if (!acceptsBrowserSessions()) return null;
-  const environment = utsBrowserSessionEnvironment();
+  const environment =
+    scopedCredential === undefined
+      ? utsBrowserSessionEnvironment()
+      : utsBrowserSessionServingEnvironment();
   if (environment === null) return null;
   const cookieHeader =
     scopedCredential === undefined
@@ -277,12 +281,15 @@ async function resolveUtsBrowserSession(
       authError(403, 'Access denied (UTS browser session)', '?', { authorizationRefused: true })
     );
   }
-  // Loaded only for a request with the cookie where the switch is on, so the AI gateway and a
-  // deployment with the switch off never load the UTS client or its key reader.
+  // Load the issuer client only for a UTS cookie the deployment still serves.
   const bff = await import('@kilocode/web-shared/lib/uts-bff/browser-session');
   let setup: BrowserSessionSetup | null;
   try {
-    setup = bff.browserSessionSetup();
+    setup = bff.browserSessionSetup(
+      undefined,
+      undefined,
+      scopedCredential === undefined ? 'issue' : 'existing'
+    );
   } catch {
     setup = null;
   }
@@ -361,9 +368,8 @@ async function resolveScopedBrowserSession(
 ): Promise<ScopedBrowserSession | null> {
   if (!acceptsBrowserSessions()) return null;
   const secure = NEXTAUTH_URL.startsWith('https://');
-  const utsEnabled = utsBrowserSessionEnvironment() !== null;
   const tagged = hasScopedBrowserAuthority(cookieHeader);
-  if (!tagged && (!utsEnabled || !hasBrowserBinding(cookieHeader))) {
+  if (!tagged && !hasBrowserBinding(cookieHeader)) {
     return null;
   }
   const authority = await readBrowserAuthority(cookieHeader, secure);
@@ -502,9 +508,13 @@ function refusedOrUnavailable(auth: GetAuthResponse): BrowserSessionState {
 export async function getUserFromSession(): Promise<{ id: string } | null> {
   if (acceptsBrowserSessions()) {
     const cookieHeader = (await headers()).get('cookie');
-    if (hasScopedBrowserAuthority(cookieHeader)) {
+    if (hasScopedBrowserAuthority(cookieHeader) || hasBrowserBinding(cookieHeader)) {
       const scoped = await resolveScopedBrowserSession({ adminOnly: false }, db, cookieHeader);
-      return scoped?.family === 'nextauth' && scoped.auth.user ? { id: scoped.auth.user.id } : null;
+      if (scoped !== null) {
+        return scoped.family === 'nextauth' && scoped.auth.user
+          ? { id: scoped.auth.user.id }
+          : null;
+      }
     }
   }
   const session = await readSession();

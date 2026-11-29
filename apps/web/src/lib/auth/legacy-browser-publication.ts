@@ -10,7 +10,7 @@ import {
   publishBrowserAuthority,
   type BrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import { authAuditRequestFromHeaders, recordAuthEvent } from '@/lib/auth/auth-audit';
+import { recordAuthEvent } from '@/lib/auth/auth-audit';
 import { scheduleNewSignInCheck } from '@/lib/auth/new-sign-in-check';
 import { readWebSignInDeviceCookie } from '@/lib/auth/web-sign-in-device';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -69,13 +69,14 @@ export async function publishLegacyBrowserSignIn(
   if (setCookies === null)
     return browserSessionResponse({ status: 503, json: { error: 'browser_session_unavailable' } });
 
-  await recordAuthEvent(authAuditRequestFromHeaders(request.headers, request.nextUrl.pathname), {
-    action: 'auth.sign_in',
-    outcome: 'success',
-    method,
-    userId: user.id,
-    email: user.google_user_email,
-  }).catch(() => warnExceptInTest('Could not schedule the Web bridge sign-in audit'));
+  await recordAuthEvent(
+    { ip: null, route: request.nextUrl.pathname },
+    {
+      action: 'auth.sign_in',
+      outcome: 'success',
+      method,
+    }
+  ).catch(() => warnExceptInTest('Could not schedule the Web bridge sign-in audit'));
   if (method !== 'fake-login') {
     const deviceSecret =
       readWebSignInDeviceCookie(request) ?? `web-authority:${authority.binding_hash}`;

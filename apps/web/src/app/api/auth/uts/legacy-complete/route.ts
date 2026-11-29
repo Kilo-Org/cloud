@@ -18,10 +18,13 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
+  ownsBrowserReservation,
   consumeBrowserContinuation,
   readBrowserAuthority,
   readBrowserContinuation,
   releaseBrowserAuthority,
+  reserveBrowserAuthority,
+  type BrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import {
   legacyBrowserFactsSchema,
@@ -62,17 +65,25 @@ export async function POST(request: NextRequest): Promise<Response> {
     });
   const secure = setup.appOrigin.startsWith('https://');
   const cookieHeader = request.headers.get('cookie');
+  let claim: { authority: BrowserAuthority; receipt: string } | undefined;
   try {
     const selected = await readBrowserAuthority(cookieHeader, secure);
     if (selected.kind === 'unavailable') return unavailable();
     if (
       selected.kind === 'unbound' ||
-      (selected.kind === 'ended' && selected.authority.state === 'live')
+      selected.kind === 'missing_credential' ||
+      selected.kind === 'recoverable'
     ) {
       return refused(409, 'fresh_sign_in_required');
     }
     const { authority } = selected;
-    const receipt = pendingLegacyBrowserProof(cookieHeader, secure, authority.generation);
+    const [attempt, duplicate] = request.nextUrl.searchParams.getAll('attempt');
+    const receipt = pendingLegacyBrowserProof(
+      cookieHeader,
+      secure,
+      authority.generation,
+      duplicate === undefined ? (attempt ?? null) : null
+    );
     if (receipt === null) return refused(409, 'fresh_sign_in_required');
     const proof = await readBrowserContinuation(receipt, 'legacy_sign_in');
     if (
@@ -115,9 +126,17 @@ export async function POST(request: NextRequest): Promise<Response> {
       }
       return browserSessionResponse({ status: 200, json: { status: 'current', location } });
     }
-    if (authority.family === 'uts' && browserState.status !== 'signed_in') {
+    const prior =
+      selected.kind === 'current' && authority.family === 'uts'
+        ? `${setup.cookies.session}=${selected.credential}`
+        : selected.kind === 'initial' && cookieUts
+          ? cookieHeader
+          : null;
+    if (
+      authority.family === 'uts' &&
+      (prior === null || browserState.status !== 'ended' || browserState.retirement !== 'pending')
+    )
       return refused(409, 'browser_session_ended');
-    }
     if (
       (existing && isBlockedAccount(existing)) ||
       (await isEmailBlacklisted(account.google_user_email))
@@ -145,13 +164,53 @@ export async function POST(request: NextRequest): Promise<Response> {
     ) {
       return refused(403, 'INVALID_VERIFICATION');
     }
-    if (!(await consumeBrowserContinuation(receipt, authority, 'legacy_sign_in', 'issue'))) {
+    const retirement = `legacy-retirement:${receipt}`;
+    const ownsRetirement = ownsBrowserReservation(authority, retirement, 'issue');
+    if (
+      prior !== null &&
+      browserState.status === 'ended' &&
+      browserState.retirement === 'pending'
+    ) {
+      if (
+        !ownsRetirement &&
+        !(await reserveBrowserAuthority(
+          authority.binding_hash,
+          authority.generation,
+          retirement,
+          'issue',
+          db,
+          proof.expires_at
+        ))
+      )
+        return refused(409, 'fresh_sign_in_required');
+      const end = await endBrowserSession(setup, prior, authority.family === 'uts');
+      if (end.kind !== 'ended') return unavailable(end.retryAfterSeconds);
+      if (
+        !(await consumeBrowserContinuation(
+          receipt,
+          authority,
+          'legacy_sign_in',
+          'issue',
+          receipt,
+          retirement
+        ))
+      )
+        return refused(409, 'fresh_sign_in_required');
+    } else if (
+      !(ownsRetirement
+        ? await consumeBrowserContinuation(
+            receipt,
+            authority,
+            'legacy_sign_in',
+            'issue',
+            receipt,
+            retirement
+          )
+        : await consumeBrowserContinuation(receipt, authority, 'legacy_sign_in', 'issue'))
+    ) {
       return refused(409, 'fresh_sign_in_required');
     }
-    if (cookieUts && browserState.status === 'ended' && browserState.retirement === 'pending') {
-      const end = await endBrowserSession(setup, cookieHeader);
-      if (end.kind !== 'ended') return unavailable(end.retryAfterSeconds);
-    }
+    claim = { authority, receipt };
 
     const { affiliateTrackingId, trackingContext } = await getImpactTrackingContextFromAuthFlow(
       request.headers
@@ -168,12 +227,12 @@ export async function POST(request: NextRequest): Promise<Response> {
         return refused(403, 'SSO-REFUSED', legacyBrowserReturnPath(result, setup.appOrigin));
       const id = await findUserIdByAuthProvider(provider, account.provider_account_id);
       const user = id ? await findUserById(id, db) : null;
-      if (!user || isBlockedAccount(user)) return unavailable();
+      if (!user || isBlockedAccount(user)) return refused(409, 'fresh_sign_in_required');
       const primaryDomain = getLowerDomainFromEmail(user.google_user_email);
-      if (!primaryDomain) return unavailable();
+      if (!primaryDomain) return refused(409, 'fresh_sign_in_required');
       const sso = await resolveSsoAuthorityForDomain(primaryDomain);
-      if (sso.status !== 'required') return unavailable();
-      return await publishLegacyBrowserSignIn(
+      if (sso.status !== 'required') return refused(409, 'fresh_sign_in_required');
+      const response = await publishLegacyBrowserSignIn(
         request,
         authority,
         receipt,
@@ -186,6 +245,9 @@ export async function POST(request: NextRequest): Promise<Response> {
         },
         secure
       );
+      if (!response.ok) return refused(409, 'fresh_sign_in_required');
+      claim = undefined;
+      return response;
     }
     const result = await createOrUpdateUser(
       account,
@@ -209,7 +271,6 @@ export async function POST(request: NextRequest): Promise<Response> {
               new URL(location, setup.appOrigin).searchParams.get('callbackPath')
             )
           : null;
-      await releaseBrowserAuthority(authority, receipt);
       if (pending) {
         await setPendingLinkCookie(pending.secret);
         return refused(409, result.error, pendingLinkPageUrl);
@@ -234,7 +295,9 @@ export async function POST(request: NextRequest): Promise<Response> {
       },
       secure
     );
-    if (response.ok && result.deferredSignInEvent) {
+    if (!response.ok) return refused(409, 'fresh_sign_in_required');
+    claim = undefined;
+    if (result.deferredSignInEvent) {
       try {
         PostHogClient().capture(result.deferredSignInEvent);
       } catch {
@@ -243,6 +306,12 @@ export async function POST(request: NextRequest): Promise<Response> {
     }
     return response;
   } catch {
-    return unavailable();
+    return claim === undefined ? unavailable() : refused(409, 'fresh_sign_in_required');
+  } finally {
+    if (claim !== undefined) {
+      await releaseBrowserAuthority(claim.authority, claim.receipt).catch(() =>
+        warnExceptInTest('Could not release the original Web sign-in claim')
+      );
+    }
   }
 }

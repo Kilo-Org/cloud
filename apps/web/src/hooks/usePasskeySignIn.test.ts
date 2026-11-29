@@ -82,6 +82,17 @@ describe('runPasskeySignIn', () => {
   });
 
   it.each([
+    [409, 'browser_session_ended'],
+    [503, 'browser_session_unavailable'],
+  ])('stops before a passkey ceremony when binding returns %s', async (status, failure) => {
+    mockFetch.mockResolvedValueOnce(new Response(null, { status: Number(status) }));
+    await expect(runPasskeySignIn('/next', true)).rejects.toMatchObject({ failure });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockStartAuthentication).not.toHaveBeenCalled();
+    expect(mockSignIn).not.toHaveBeenCalled();
+  });
+
+  it.each([
     [true, 409, 'different_browser_account', 'different_browser_account'],
     [true, 409, 'browser_session_ended', 'browser_session_ended'],
     [true, 403, 'browser_session_ended', 'expired'],

@@ -10,7 +10,7 @@ import { z } from 'zod';
  * `UTS_BROWSER_SESSIONS`: `nextauth`, NextAuth's own client as before; `uts`, the session the
  * server decides for either family, which never renews a NextAuth cookie.
  */
-export type BrowserSessionMode = 'nextauth' | 'uts';
+export type BrowserSessionMode = 'nextauth' | 'uts' | 'unresolved';
 
 export const BrowserSessionModeContext = createContext<BrowserSessionMode>('nextauth');
 
@@ -136,16 +136,19 @@ export async function signOutBrowser(
   mode: BrowserSessionMode,
   { callbackUrl, revokeAllBrowsers = false }: BrowserSignOutOptions
 ): Promise<void> {
+  if (mode === 'unresolved') throw new SignOutUnfinishedError(null);
   if (mode === 'nextauth') {
     if (!revokeAllBrowsers) {
       await signOut({ callbackUrl });
       return;
     }
+    let scoped = false;
     try {
-      await fetch(REVOKE_PATH, { method: 'POST' });
+      scoped = (await fetch(REVOKE_PATH, { method: 'POST' })).status === 409;
     } finally {
-      await signOut({ callbackUrl });
+      if (!scoped) await signOut({ callbackUrl });
     }
+    if (scoped) throw new SignOutUnfinishedError(null);
     return;
   }
   const response = await postEnd({ action: 'prepare', revokeAllBrowsers }).catch(() => null);

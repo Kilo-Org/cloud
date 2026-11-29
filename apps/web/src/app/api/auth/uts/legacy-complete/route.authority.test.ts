@@ -16,6 +16,9 @@ import {
   readBrowserAuthority,
   readBrowserContinuation,
   consumeBrowserContinuation,
+  ownsBrowserReservation,
+  releaseBrowserAuthority,
+  reserveBrowserAuthority,
   publishBrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 
@@ -60,6 +63,8 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   readBrowserAuthority: jest.fn(),
   readBrowserContinuation: jest.fn(),
+  ownsBrowserReservation: jest.fn(),
+  reserveBrowserAuthority: jest.fn(),
   consumeBrowserContinuation: jest.fn(),
   publishBrowserAuthority: jest.fn(),
   releaseBrowserAuthority: jest.fn(),
@@ -78,12 +83,14 @@ const authority = {
   reservation_hash: null,
 } as BrowserAuthority;
 const receipt = 'r'.repeat(43);
-const cookie = `binding-marker=fixture; __Host-kilo-web-sign-in-proof-${authority.generation}-test=${receipt}`;
+const attempt = '8351b4fe-fa96-47d5-ab13-d449828c8e38';
+const cookie = `binding-marker=fixture; __Host-kilo-web-sign-in-proof-${authority.generation}-${attempt}=${receipt}`;
 const captchaGuid = 'fc3f7d41-7a71-4d3b-bebc-2bb8a50b792f';
 const proof = {
   binding_hash: authority.binding_hash,
   generation: authority.generation,
   kind: 'legacy_sign_in',
+  expires_at: '2099-01-01T00:00:00Z',
   user_id: account.id,
   captcha_guid: captchaGuid,
   facts: {
@@ -107,7 +114,7 @@ const publishedCookies = [
 
 function complete(header = cookie, sourceOrigin = origin) {
   return POST(
-    new NextRequest(`${origin}/api/auth/uts/legacy-complete`, {
+    new NextRequest(`${origin}/api/auth/uts/legacy-complete?attempt=${attempt}`, {
       method: 'POST',
       headers: { origin: sourceOrigin, cookie: header },
     })
@@ -125,6 +132,9 @@ beforeEach(() => {
   jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'initial', authority });
   jest.mocked(readBrowserContinuation).mockResolvedValue(proof);
   jest.mocked(consumeBrowserContinuation).mockResolvedValue(proof);
+  jest.mocked(reserveBrowserAuthority).mockResolvedValue(true);
+  jest.mocked(releaseBrowserAuthority).mockResolvedValue(undefined);
+  jest.mocked(ownsBrowserReservation).mockReturnValue(false);
   jest.mocked(findUserIdByAuthProvider).mockResolvedValue(account.id);
   jest.mocked(findUserById).mockResolvedValue(account);
   jest.mocked(getBrowserSessionState).mockResolvedValue({ status: 'signed_out' });
@@ -189,6 +199,10 @@ test('post-publication audit and posture errors cannot discard the committed coo
   const response = await complete();
   expect(response.status).toBe(200);
   expect(response.headers.getSetCookie()).toEqual(publishedCookies);
+  expect(recordAuthEvent).toHaveBeenCalledWith(
+    { route: '/api/auth/uts/legacy-complete', ip: null },
+    { action: 'auth.sign_in', method: 'apple', outcome: 'success' }
+  );
 });
 
 test('an issuer outage or an unconfirmed prior retirement gives a cookie-free 503', async () => {
@@ -213,6 +227,28 @@ test('an issuer outage or an unconfirmed prior retirement gives a cookie-free 50
   expect(pending.headers.getSetCookie()).toEqual([]);
   expect(createOrUpdateUser).not.toHaveBeenCalled();
   expect(publishBrowserAuthority).not.toHaveBeenCalled();
+  expect(consumeBrowserContinuation).not.toHaveBeenCalled();
+  expect(releaseBrowserAuthority).not.toHaveBeenCalled();
+
+  jest.mocked(getBrowserSessionState).mockResolvedValue({ status: 'ended', retirement: 'pending' });
+  jest.mocked(ownsBrowserReservation).mockReturnValue(true);
+  jest
+    .mocked(endBrowserSession)
+    .mockResolvedValueOnce({ kind: 'ended', setCookies: ['unscoped-must-not-forward'] });
+  const retried = await complete(`${cookie}; __Host-kilo-web-session=fixture`);
+  expect(retried.status).toBe(200);
+  expect(retried.headers.getSetCookie()).toEqual(publishedCookies);
+  expect(reserveBrowserAuthority).toHaveBeenCalledTimes(1);
+  expect(consumeBrowserContinuation).toHaveBeenCalledWith(
+    receipt,
+    authority,
+    'legacy_sign_in',
+    'issue',
+    receipt,
+    `legacy-retirement:${receipt}`
+  );
+  expect(createOrUpdateUser).toHaveBeenCalledTimes(1);
+  expect(publishBrowserAuthority).toHaveBeenCalledTimes(1);
 });
 
 test.each([true, false])(
@@ -249,3 +285,21 @@ test.each([true, false])(
     expect(publishBrowserAuthority).not.toHaveBeenCalled();
   }
 );
+
+test('a terminal publication failure cannot replay the consumed account effect', async () => {
+  jest.mocked(consumeBrowserContinuation).mockImplementationOnce(async () => {
+    jest.mocked(readBrowserContinuation).mockResolvedValue(undefined);
+    return proof;
+  });
+  jest.mocked(publishBrowserAuthority).mockResolvedValueOnce(null);
+  const failed = await complete();
+  expect(failed.status).toBe(409);
+  expect(await failed.json()).toEqual({ status: 'refused', error: 'fresh_sign_in_required' });
+  expect(failed.headers.getSetCookie()).toEqual([]);
+  expect((await complete()).status).toBe(409);
+  expect(consumeBrowserContinuation).toHaveBeenCalledTimes(1);
+  expect(releaseBrowserAuthority).toHaveBeenCalledTimes(1);
+  expect(releaseBrowserAuthority).toHaveBeenCalledWith(authority, receipt);
+  expect(createOrUpdateUser).toHaveBeenCalledTimes(1);
+  expect(publishBrowserAuthority).toHaveBeenCalledTimes(1);
+});

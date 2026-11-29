@@ -76,6 +76,19 @@ describe('performStepUpReauth', () => {
       revokeAllBrowsers: true,
     });
   });
+
+  it('does not use raw sign-out after a newly scoped browser refuses legacy revocation', async () => {
+    const signOut = jest.fn(async (_options: BrowserSignOutOptions) => {});
+    await expect(
+      performStepUpReauth({
+        mode: 'nextauth',
+        pathname: '/admin',
+        revoke: () => Promise.resolve(new Response(null, { status: 409 })),
+        signOut,
+      })
+    ).rejects.toThrow('The sign-out did not finish');
+    expect(signOut).not.toHaveBeenCalled();
+  });
 });
 
 // The button mounted with the real `signOutBrowser` into a linkedom document; only `fetch`,
@@ -101,6 +114,7 @@ const DOM_GLOBALS = [
 
 const REVOKE = '/api/auth/revoke-web-session';
 const END = '/api/auth/uts/end';
+const END_RECEIPT = 'r'.repeat(43);
 const CALLBACK = '/users/sign_in?callbackPath=%2Fadmin%2Fusers';
 
 describe('StepUpSignInAgainButton', () => {
@@ -154,9 +168,27 @@ describe('StepUpSignInAgainButton', () => {
 
     let answered = 0;
     fetchSpy = jest.spyOn(globalThis, 'fetch');
-    fetchSpy.mockImplementation(async () => {
+    fetchSpy.mockImplementation(async (input, init) => {
       const status = answers[Math.min(answered++, answers.length - 1)];
-      return new Response('{}', { status, headers: status === 503 ? { 'Retry-After': '5' } : {} });
+      if (status !== 200) {
+        return new Response('{}', {
+          status,
+          headers: status === 503 ? { 'Retry-After': '5' } : {},
+        });
+      }
+      const path =
+        typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url;
+      const body =
+        typeof init?.body === 'string' ? (JSON.parse(init.body) as { action?: string }) : null;
+      if (path === END && body?.action === 'prepare') {
+        return new Response(JSON.stringify({ status: 'prepared', receipt: END_RECEIPT }), {
+          status: 200,
+        });
+      }
+      if (path === END && body?.action === 'commit') {
+        return new Response(JSON.stringify({ status: 'ended' }), { status: 200 });
+      }
+      return new Response('{}', { status: 200 });
     });
 
     // A static import would load `react-dom/client` before the linkedom globals above exist.
@@ -192,19 +224,19 @@ describe('StepUpSignInAgainButton', () => {
   }
 
   it('under UTS a revocation UTS did not confirm keeps the page, its session and a working retry', async () => {
-    const button = await mount('uts', [503, 200]);
+    const button = await mount('uts', [503, 200, 200]);
 
     await press(button);
-    expect(posted()).toEqual([REVOKE]);
+    expect(posted()).toEqual([END]);
     expect(assign).not.toHaveBeenCalled();
     expect(setItem).not.toHaveBeenCalled();
     expect(mockNextAuthSignOut).not.toHaveBeenCalled();
     expect(button.disabled).toBe(false);
     expect(button.textContent).toBe('Sign out and sign in again');
 
-    // The same control tries again, and this time the revocation and the end are confirmed.
+    // The same control repeats the scoped end, and this time prepare and commit are confirmed.
     await press(button);
-    expect(posted()).toEqual([REVOKE, REVOKE, END]);
+    expect(posted()).toEqual([END, END, END]);
     expect(setItem).toHaveBeenCalledTimes(1);
     expect(assign).toHaveBeenCalledWith(CALLBACK);
     expect(mockNextAuthSignOut).not.toHaveBeenCalled();
@@ -214,7 +246,7 @@ describe('StepUpSignInAgainButton', () => {
     const button = await mount('uts', [200, 503]);
 
     await press(button);
-    expect(posted()).toEqual([REVOKE, END]);
+    expect(posted()).toEqual([END, END]);
     expect(assign).not.toHaveBeenCalled();
     expect(setItem).not.toHaveBeenCalled();
     expect(button.disabled).toBe(false);

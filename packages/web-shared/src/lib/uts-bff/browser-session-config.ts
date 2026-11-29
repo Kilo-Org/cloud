@@ -8,19 +8,26 @@ import { SESSION_CHECK_UNAVAILABLE_DIGEST } from '@kilocode/web-shared/lib/uts-b
  * module stays light, so the session read can ask whether the deployment serves UTS browser
  * sessions, and whether the request carries their cookie, without loading the UTS client.
  *
- * `UTS_BROWSER_SESSIONS=on` turns the routes and the session read on, and only in the three
+ * `UTS_BROWSER_SESSIONS=on` enables issuance and the unscoped transition read, and only in the three
  * deployments UTS registers a `kilo-web` callback for: Vercel production, the `staging` custom
  * environment, and a process outside Vercel (local development and tests: `VERCEL` unset, and
  * `VERCEL_ENV` and `VERCEL_TARGET_ENV` each unset or `development`, the value the tracked
  * `apps/web/.env.test` carries; `adminNetworkDecision` reads it the same way). A deployment is
  * `production` or `preview`, so a Vercel build with a missing variable never gets cookies without
  * the `__Host-` prefix. Any other value, and every other deployment (a preview), leaves them off:
- * the routes answer 404 and the NextAuth session is read exactly as before.
+ * untagged NextAuth session is read as before. Scoped read and end still use their registered deployment.
  */
 export function utsBrowserSessionEnvironment(
   runtime: Readonly<Record<string, string | undefined>> = process.env
 ): UtsEnvironment | null {
-  if (runtime.UTS_BROWSER_SESSIONS !== 'on') return null;
+  return runtime.UTS_BROWSER_SESSIONS === 'on'
+    ? utsBrowserSessionServingEnvironment(runtime)
+    : null;
+}
+
+export function utsBrowserSessionServingEnvironment(
+  runtime: Readonly<Record<string, string | undefined>> = process.env
+): UtsEnvironment | null {
   const { VERCEL: vercel, VERCEL_ENV: environment, VERCEL_TARGET_ENV: target } = runtime;
   if (environment === 'production' && target === 'production') return 'production';
   if (environment === 'preview' && target === 'staging') return 'staging';

@@ -174,7 +174,7 @@ describe('UTS browser session routes', () => {
     expect(location.searchParams.get('client_id')).toBe('kilo-web');
     expect(response.headers.getSetCookie()).toHaveLength(1);
     expect(response.headers.getSetCookie()[0]).toMatch(
-      /^kilo-web-tx=[A-Za-z0-9_-]+; Path=\/; Max-Age=600; HttpOnly; SameSite=Lax$/
+      /^kilo-web-tx-[A-Za-z0-9_-]{43}=[A-Za-z0-9_-]+; Path=\/; Max-Age=600; HttpOnly; SameSite=Lax$/
     );
   });
 
@@ -192,9 +192,10 @@ describe('UTS browser session routes', () => {
     expect(completed.status).toBe(303);
     expect(completed.headers.get('Location')).toBe(`${APP}/profile`);
     const cookies = completed.headers.getSetCookie();
-    expect(cookies).toHaveLength(2);
+    expect(cookies).toHaveLength(3);
     expect(firstPair(cookies[0] ?? '')).toBe(authority);
     expect(firstPair(cookies[1] ?? '')).toBe(binding);
+    expect(cookies[2]).toBe(`${pairName(transaction)}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`);
     expect(cookies[0]).toContain('HttpOnly');
     expect(cookies[0]).toContain('SameSite=Lax');
 

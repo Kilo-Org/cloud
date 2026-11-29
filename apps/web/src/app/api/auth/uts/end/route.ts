@@ -16,8 +16,12 @@ import {
   isAppOriginSubmission,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
+  browserReservation,
+  browserReservationIsLive,
   completedBrowserEnd,
   consumeBrowserContinuation,
+  hasBrowserBinding,
+  hasScopedBrowserAuthority,
   markBrowserEndRotation,
   ownsBrowserReservation,
   readBrowserAuthority,
@@ -47,7 +51,9 @@ function receiptIsLive(receipt: string): boolean {
 }
 
 export async function POST(request: Request): Promise<Response> {
-  const setup = browserSessionSetup();
+  const cookieHeader = request.headers.get('cookie');
+  const scoped = hasBrowserBinding(cookieHeader) || hasScopedBrowserAuthority(cookieHeader);
+  const setup = browserSessionSetup(undefined, undefined, scoped ? 'existing' : 'issue');
   if (setup === null) return browserSessionResponse({ status: 404 });
   if (request.headers.has('authorization') || !isAppOriginSubmission(setup, request)) {
     return browserSessionResponse({ status: 403, json: { status: 'forbidden' } });
@@ -57,7 +63,6 @@ export async function POST(request: Request): Promise<Response> {
     return browserSessionResponse({ status: 400, json: { status: 'invalid_request' } });
 
   const secure = setup.appOrigin.startsWith('https://');
-  const cookieHeader = request.headers.get('cookie');
   const ended = (setCookie?: string) =>
     browserSessionResponse({
       status: 200,
@@ -81,11 +86,17 @@ export async function POST(request: Request): Promise<Response> {
     if (selected.kind === 'unavailable') return retry();
     if (selected.kind === 'unbound') return refused();
     const { authority } = selected;
+    const reservation = browserReservation(authority);
     if (body.data.action === 'prepare') {
+      // If the original operation already rotated the account pepper, finish only its browser end.
+      const revokeAll =
+        body.data.revokeAllBrowsers &&
+        !(reservation.kind === 'end_all' && reservation.phase === 'retire');
       if (
-        selected.kind !== 'current' ||
+        (selected.kind !== 'current' && (selected.kind !== 'recoverable' || revokeAll)) ||
         authority.user_id === null ||
-        authority.reservation_hash !== null
+        browserReservationIsLive(authority) ||
+        (revokeAll && reservation.kind === 'end')
       ) {
         return refused();
       }
@@ -93,23 +104,21 @@ export async function POST(request: Request): Promise<Response> {
       await storeBrowserContinuation(receipt, authority, {
         kind: 'sign_out',
         user_id: authority.user_id,
-        facts: body.data.revokeAllBrowsers ? 'end_all' : 'end',
+        facts: revokeAll ? 'end_all' : 'end',
       });
       return browserSessionResponse({ status: 200, json: { status: 'prepared', receipt } });
     }
 
     const { receipt } = body.data;
     if (completedBrowserEnd(authority, receipt)) return ended();
-    if (selected.kind !== 'current' || authority.user_id === null) return refused();
-    const resumed = scopeSchema.safeParse(authority.reservation_action);
+    if (
+      (selected.kind !== 'current' && selected.kind !== 'recoverable') ||
+      authority.user_id === null
+    )
+      return refused();
+    const resumed = scopeSchema.safeParse(reservation.kind);
     let action: z.infer<typeof scopeSchema>;
     if (resumed.success && ownsBrowserReservation(authority, receipt, resumed.data)) {
-      if (
-        authority.reservation_expires_at === null ||
-        Date.parse(authority.reservation_expires_at) <= Date.now()
-      ) {
-        return refused();
-      }
       action = resumed.data;
     } else {
       const proof = await readBrowserContinuation(receipt, 'sign_out');
@@ -126,7 +135,9 @@ export async function POST(request: Request): Promise<Response> {
         return refused();
     }
 
-    if (action === 'end_all' && !authority.reservation_rotated) {
+    const rotatedEarlier = reservation.kind === 'end_all' && reservation.phase === 'retire';
+    if (action === 'end_all' && selected.kind !== 'current' && !rotatedEarlier) return refused();
+    if (action === 'end_all' && !rotatedEarlier) {
       const auth = await getUserFromAuth({
         adminOnly: false,
         allowRefusedAccountSelfCleanup: true,
@@ -151,10 +162,11 @@ export async function POST(request: Request): Promise<Response> {
       if (!rotated) return retry();
     }
 
-    if (authority.family === 'uts') {
+    if (authority.family === 'uts' && selected.kind === 'current') {
       const outcome = await endBrowserSession(
         setup,
-        `${setup.cookies.session}=${selected.credential}`
+        `${setup.cookies.session}=${selected.credential}`,
+        true
       );
       if (outcome.kind === 'retry') {
         await recordAuthEvent(audit, {
@@ -166,7 +178,12 @@ export async function POST(request: Request): Promise<Response> {
         return retry(outcome.retryAfterSeconds);
       }
     }
-    const setCookie = await retireBrowserAuthority(authority, receipt, secure);
+    const setCookie = await retireBrowserAuthority(
+      authority,
+      receipt,
+      secure,
+      authority.family === 'uts' && selected.kind === 'recoverable' ? 'issuer_expiry' : 'confirmed'
+    );
     if (setCookie === null) return retry();
     await recordAuthEvent(audit, {
       action: 'auth.sign_out',

@@ -18,11 +18,17 @@ export default function FinishLegacySignInPage() {
   const signOut = useBrowserSignOut();
 
   async function complete() {
-    if (inFlight.current || state !== 'ready') return;
+    if (inFlight.current || (state !== 'ready' && state !== 'unavailable')) return;
     inFlight.current = true;
     setState('pending');
     try {
-      const response = await fetch('/api/auth/uts/legacy-complete', {
+      const [attempt, duplicate] = new URL(window.location.href).searchParams.getAll('attempt');
+      if (attempt === undefined || duplicate !== undefined) {
+        setState('fresh_sign_in_required');
+        return;
+      }
+      const query = new URLSearchParams({ attempt });
+      const response = await fetch(`/api/auth/uts/legacy-complete?${query}`, {
         method: 'POST',
         mode: 'same-origin',
         redirect: 'error',
@@ -56,6 +62,8 @@ export default function FinishLegacySignInPage() {
       );
     } catch {
       setState('unavailable');
+    } finally {
+      inFlight.current = false;
     }
   }
 
@@ -81,6 +89,7 @@ export default function FinishLegacySignInPage() {
               ? 'Sign-in could not be confirmed. No new session was delivered to this page.'
               : 'This sign-in cannot continue. Start a new sign-in.'}
           </p>
+          {state === 'unavailable' && <Button onClick={() => void complete()}>Try again</Button>}
           <Link href="/users/sign_in">Back to sign-in</Link>
         </>
       )}

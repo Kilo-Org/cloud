@@ -110,7 +110,7 @@ async function signIn(subject = SUBJECT, cookieHeader = '') {
   );
   if (outcome.kind !== 'signed_in') throw new Error(`expected signed_in, got ${outcome.kind}`);
   const session = parseSetCookie(outcome.setCookies[0]);
-  return { outcome, sessionCookie: `${session.name}=${session.value}`, session };
+  return { outcome, sessionCookie: `${session.name}=${session.value}`, session, pending };
 }
 
 describe('setup', () => {
@@ -190,9 +190,9 @@ describe('startBrowserSignIn', () => {
   });
 
   test('the transaction cookie is HTTP-only, Lax, 10 minutes; __Host- and Secure when deployed', () => {
-    const { setCookie } = startBrowserSignIn(setup, '/profile');
+    const { setCookie, location } = startBrowserSignIn(setup, '/profile');
     expect(parseSetCookie(setCookie)).toMatchObject({
-      name: 'kilo-web-tx',
+      name: `kilo-web-tx-${new URL(location).searchParams.get('state')}`,
       attributes: ['Path=/', 'Max-Age=600', 'HttpOnly', 'SameSite=Lax'],
     });
     const production = browserSessionSetup({
@@ -201,8 +201,9 @@ describe('startBrowserSignIn', () => {
       VERCEL_TARGET_ENV: 'production',
     });
     if (production === null) throw new Error('expected a production setup');
-    expect(parseSetCookie(startBrowserSignIn(production, null).setCookie)).toMatchObject({
-      name: '__Host-kilo-web-tx',
+    const deployed = startBrowserSignIn(production, null);
+    expect(parseSetCookie(deployed.setCookie)).toMatchObject({
+      name: `__Host-kilo-web-tx-${new URL(deployed.location).searchParams.get('state')}`,
       attributes: ['Path=/', 'Max-Age=600', 'HttpOnly', 'Secure', 'SameSite=Lax'],
     });
   });
@@ -223,7 +224,7 @@ describe('startBrowserSignIn', () => {
 
 describe('completeBrowserSignIn', () => {
   test('exchanges the code and sets only an HTTP-only session cookie with the pepper binding', async () => {
-    const { outcome, session } = await signIn();
+    const { outcome, session, pending } = await signIn();
     expect(outcome.location).toBe('http://localhost:3000/profile');
     expect(outcome.userId).toBe(SUBJECT);
     const [handle, binding] = session.value.split('.');
@@ -235,7 +236,7 @@ describe('completeBrowserSignIn', () => {
     const maxAge = Number(session.attributes.find(a => a.startsWith('Max-Age='))?.slice(8));
     expect(maxAge).toBeGreaterThan(30 * 24 * 3600 - 60);
     expect(parseSetCookie(outcome.setCookies[1])).toMatchObject({
-      name: 'kilo-web-tx',
+      name: `kilo-web-tx-${pending.state}`,
       value: '',
       attributes: expect.arrayContaining(['Max-Age=0']),
     });
@@ -248,7 +249,7 @@ describe('completeBrowserSignIn', () => {
     const code = codeFor(pending);
     const cases: Array<[Record<string, string>, string, string]> = [
       [{ code, state: pending.state, iss: uts.issuer }, '', 'no_transaction'],
-      [{ code, state: 'x'.repeat(43), iss: uts.issuer }, pending.cookieHeader, 'state_mismatch'],
+      [{ code, state: 'x'.repeat(43), iss: uts.issuer }, pending.cookieHeader, 'no_transaction'],
       [{ code, state: pending.state }, pending.cookieHeader, 'issuer_mismatch'],
       [
         { code, state: pending.state, iss: 'https://uts.kiloapps.io' },
@@ -266,6 +267,55 @@ describe('completeBrowserSignIn', () => {
     }
     expect(uts.calls).toEqual([]);
   });
+
+  test.each(['older first', 'older last'])(
+    'overlapping starts, %s, expire only their own attempt',
+    async order => {
+      const old = start('/old');
+      const fresh = start('/fresh');
+      const staleValue = Buffer.from(
+        JSON.stringify({
+          v: 1,
+          state: old.state,
+          verifier: old.verifier,
+          return_to: '/old',
+          exp: Math.floor(Date.now() / 1000) - 1,
+        })
+      ).toString('base64url');
+      const stalePair = `kilo-web-tx-${old.state}=${staleValue}`;
+      const jar = new Map<string, string>();
+      for (const pair of order === 'older first'
+        ? [stalePair, fresh.cookieHeader]
+        : [fresh.cookieHeader, stalePair]) {
+        jar.set(pair.split('=')[0], pair);
+      }
+      const finish = (pending: Pending) =>
+        completeBrowserSignIn(
+          setup,
+          callbackRequest({
+            requestUrl: callbackUrl({
+              code: codeFor(pending),
+              state: pending.state,
+              iss: uts.issuer,
+            }),
+            cookieHeader: [...jar.values()].join('; '),
+          }),
+          admitAll
+        );
+      const expired = await finish(old);
+      expect(expired).toMatchObject({ kind: 'restart', reason: 'transaction_expired' });
+      expect(expired.setCookies.map(cookie => parseSetCookie(cookie).name)).toEqual([
+        `kilo-web-tx-${old.state}`,
+      ]);
+      expect(uts.calls).toEqual([]);
+      jar.delete(parseSetCookie(expired.setCookies[0]).name);
+      expect(await finish(fresh)).toMatchObject({
+        kind: 'signed_in',
+        location: 'http://localhost:3000/fresh',
+      });
+      expect(uts.calls).toEqual([{ path: '/token', status: 200 }]);
+    }
+  );
 
   test('a repeated parameter, another path or two transaction cookies never reach UTS', async () => {
     const pending = start();
@@ -439,7 +489,7 @@ describe('completeBrowserSignIn', () => {
       setup,
       callbackRequest({
         requestUrl: callbackUrl({ code: codeFor(pending), state: pending.state, iss: uts.issuer }),
-        cookieHeader: `kilo-web-tx=${stale}`,
+        cookieHeader: `kilo-web-tx-${pending.state}=${stale}`,
       }),
       admitAll
     );
@@ -462,7 +512,9 @@ describe('completeBrowserSignIn', () => {
       reason: 'authorization_refused',
       code: 'access_denied',
     });
-    expect(outcome.setCookies.map(value => parseSetCookie(value).name)).toEqual(['kilo-web-tx']);
+    expect(outcome.setCookies.map(value => parseSetCookie(value).name)).toEqual([
+      `kilo-web-tx-${pending.state}`,
+    ]);
   });
 
   test('a UTS 503 keeps the transaction for a reload; the reload gets the same handle', async () => {
@@ -549,7 +601,12 @@ describe('completeBrowserSignIn', () => {
       reason: 'account_refused',
       code: 'account_blocked',
     });
-    expect(outcome.setCookies.map(value => parseSetCookie(value).name)).toEqual(['kilo-web-tx']);
+    const attemptName = parseSetCookie(pending.cookieHeader).name;
+    expect(attemptName).toMatch(/^kilo-web-tx-[A-Za-z0-9_-]{43}$/);
+    const cleared = outcome.setCookies.map(value => parseSetCookie(value));
+    expect(cleared).toHaveLength(1);
+    expect(cleared[0]).toMatchObject({ name: attemptName, value: '' });
+    expect(cleared[0].attributes).toContain('Max-Age=0');
     expect([...uts.sessions.values()].every(session => session.ended)).toBe(true);
     expect(uts.calls.map(call => call.path)).toEqual(['/token', '/account/browser-sessions/end']);
   });

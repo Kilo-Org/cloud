@@ -23,6 +23,7 @@ import {
   cookieValues,
   isBrowserSessionBindingCurrent,
   utsBrowserSessionEnvironment,
+  utsBrowserSessionServingEnvironment,
   type BrowserSessionCookieNames,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
@@ -105,9 +106,13 @@ export type BrowserSessionSetup = {
 
 export function browserSessionSetup(
   runtime: Readonly<Record<string, string | undefined>> = process.env,
-  fetchImpl?: typeof fetch
+  fetchImpl?: typeof fetch,
+  mode: 'issue' | 'existing' = 'issue'
 ): BrowserSessionSetup | null {
-  const environment = utsBrowserSessionEnvironment(runtime);
+  const environment =
+    mode === 'issue'
+      ? utsBrowserSessionEnvironment(runtime)
+      : utsBrowserSessionServingEnvironment(runtime);
   if (environment === null) return null;
   const registered = firstPartyClient(KILO_WEB_CLIENT_ID);
   if (registered?.kind !== 'confidential_web') return null;
@@ -138,7 +143,11 @@ const DEVELOPMENT_BIND_HOSTNAME = '0.0.0.0';
  * builds the URL from its bind address, so a URL on `0.0.0.0` with the registered scheme and port
  * counts when a host signal names the registered loopback host.
  */
-function isAppOriginRequest(setup: BrowserSessionSetup, request: Request, url: URL): boolean {
+export function isAppOriginRequest(
+  setup: BrowserSessionSetup,
+  request: Request,
+  url: URL
+): boolean {
   const app = new URL(setup.appOrigin);
   const exact = url.origin === setup.appOrigin;
   const developmentBind =
@@ -296,6 +305,10 @@ function single(params: URLSearchParams, name: string): string | null {
   return values.length === 1 ? values[0] : null;
 }
 
+function transactionCookieName(setup: BrowserSessionSetup, state: string): string {
+  return `${setup.cookies.transaction}-${state}`;
+}
+
 /** Redirect to the UTS authorization endpoint with a new transaction cookie. */
 export function startBrowserSignIn(
   setup: BrowserSessionSetup,
@@ -322,7 +335,7 @@ export function startBrowserSignIn(
     location: `${setup.issuer}${UTS_AUTHORIZE_PATH}?${query}`,
     setCookie: cookie(
       setup,
-      setup.cookies.transaction,
+      transactionCookieName(setup, transaction.state),
       Buffer.from(JSON.stringify(transaction)).toString('base64url'),
       TRANSACTION_LIFETIME_SECONDS
     ),
@@ -389,6 +402,7 @@ export type BrowserCallbackOutcome =
   | {
       kind: 'restart';
       reason:
+        | 'stale_authority'
         | 'no_transaction'
         | 'transaction_expired'
         | 'state_mismatch'
@@ -447,9 +461,15 @@ export async function completeBrowserSignIn(
   setup: BrowserSessionSetup,
   request: Request,
   admit: (session: BrowserSession) => Promise<BrowserSessionAdmission> = admitSubject,
-  reserve?: (state: string) => Promise<{ priorCookieHeader: string | null } | null>
+  reserve?: (
+    state: string,
+    code: string
+  ) => Promise<
+    | { kind: 'ready'; priorCookieHeader: string | null; scoped?: boolean }
+    | { kind: 'retry' }
+    | { kind: 'stale' }
+  >
 ): Promise<BrowserCallbackOutcome> {
-  const clearTransaction = clearedCookie(setup, setup.cookies.transaction);
   const restart = (
     reason: Extract<BrowserCallbackOutcome, { kind: 'restart' }>['reason'],
     setCookies: string[] = []
@@ -473,7 +493,12 @@ export async function completeBrowserSignIn(
   const params = url.searchParams;
   const cookieHeader = request.headers.get('cookie');
 
-  const stored = cookieValues(cookieHeader, setup.cookies.transaction);
+  const state = single(params, 'state');
+  if (!RandomValueSchema.safeParse(state).success || state === null)
+    return restart('state_mismatch');
+  const name = transactionCookieName(setup, state);
+  const clearTransaction = clearedCookie(setup, name);
+  const stored = cookieValues(cookieHeader, name);
   if (stored.length === 0) return restart('no_transaction');
   const transaction = stored.length === 1 ? decodeTransaction(stored[0]) : null;
   if (transaction === null) return restart('no_transaction', [clearTransaction]);
@@ -481,8 +506,7 @@ export async function completeBrowserSignIn(
     return restart('transaction_expired', [clearTransaction]);
   }
 
-  const state = single(params, 'state');
-  if (state === null || !sameValue(state, transaction.state)) return restart('state_mismatch');
+  if (!sameValue(state, transaction.state)) return restart('state_mismatch');
   // RFC 9207: the response names its issuer; any other issuer is a mix-up.
   if (single(params, 'iss') !== setup.issuer) return restart('issuer_mismatch');
 
@@ -500,8 +524,9 @@ export async function completeBrowserSignIn(
     return restart('malformed_callback');
   }
 
-  const reservation = reserve === undefined ? undefined : await reserve(state);
-  if (reservation === null) return retry('browser_authority_unavailable', null);
+  const reservation = reserve === undefined ? undefined : await reserve(state, code);
+  if (reservation?.kind === 'retry') return retry('browser_authority_unavailable', null);
+  if (reservation?.kind === 'stale') return restart('stale_authority');
 
   const exchange = await setup.client.exchangeCode({
     code,
@@ -551,6 +576,7 @@ export async function completeBrowserSignIn(
     setup,
     reservation === undefined ? cookieHeader : reservation.priorCookieHeader
   );
+  if (reservation?.scoped && prior.status !== 'one') return retry('missing_original_handle', null);
   const priorHandles =
     prior.status === 'one'
       ? [prior.cookie.handle]
@@ -570,7 +596,12 @@ export async function completeBrowserSignIn(
 
   const maxAge = session.expires_at - Math.floor(Date.now() / 1000);
   if (maxAge <= 0) {
-    return { kind: 'failed', reason: 'exchange_failed', code: 'session_expired', setCookies: [] };
+    return {
+      kind: 'failed',
+      reason: 'exchange_failed',
+      code: 'session_expired',
+      setCookies: [clearTransaction],
+    };
   }
   return {
     kind: 'signed_in',
@@ -689,12 +720,15 @@ export async function touchBrowserSession(
  */
 export async function endBrowserSession(
   setup: BrowserSessionSetup,
-  cookieHeader: string | null
+  cookieHeader: string | null,
+  requireScopedHandle = false
 ): Promise<
   | { kind: 'ended'; setCookies: string[] }
   | { kind: 'retry'; reason: string; retryAfterSeconds: number | null }
 > {
   const stored = requestSessionCookies(setup, cookieHeader);
+  if (requireScopedHandle && stored.status !== 'one')
+    return { kind: 'retry', reason: 'missing_original_handle', retryAfterSeconds: null };
   const handles =
     stored.status === 'one'
       ? [stored.cookie.handle]

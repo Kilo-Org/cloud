@@ -1,10 +1,23 @@
-import { nextAuthHttpHandler } from '@/lib/user/next-auth-options';
+import NextAuth from 'next-auth';
+import { authOptions, nextAuthHttpHandler } from '@/lib/user/next-auth-options';
 import { withWebSignInDevice } from '@/lib/auth/web-sign-in-device';
+import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { authAuditRequestFromHeaders, recordAuthEvent } from '@/lib/auth/auth-audit';
-import { withLegacyBrowserAttempt } from '@/lib/auth/legacy-browser-attempt';
+import {
+  hasScopedOAuthAttempt,
+  legacyOAuthAttemptOptions,
+  withLegacyBrowserAttempt,
+} from '@/lib/auth/legacy-browser-attempt';
 import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
-import type { BrowserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import { hasScopedBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import {
+  nextAuthSessionCookieWrite,
+  type BrowserSessionSetup,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import {
+  hasBrowserBinding,
+  hasScopedBrowserAuthority,
+  readBrowserAuthority,
+} from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import {
   browserSessionCookieNames,
   cookieValues,
@@ -134,15 +147,44 @@ async function replacingStaleUtsSession(
 
 async function handler(request: NextRequest, context: { params: Promise<{ nextauth: string[] }> }) {
   const environment = utsBrowserSessionEnvironment();
-  if (environment !== null || hasScopedBrowserAuthority(request.headers.get('cookie'))) {
-    const { nextauth } = await context.params;
-    if (nextauth.length === 1 && nextauth[0] === 'session') return nonRenewingSession();
+  const cookie = request.headers.get('cookie');
+  const binding = hasBrowserBinding(cookie);
+  const scoped =
+    hasScopedBrowserAuthority(cookie) ||
+    (binding &&
+      (environment !== null ||
+        (await readBrowserAuthority(cookie, NEXTAUTH_URL.startsWith('https://'))).kind !==
+          'initial'));
+  const { nextauth } = await context.params;
+  const [action, provider] = nextauth;
+  if (nextauth.length === 1 && action === 'session') {
+    if (environment === null && scoped) {
+      return NextResponse.json(
+        { browserAuthority: 'scoped' },
+        { headers: { 'Cache-Control': 'no-store' } }
+      );
+    }
+    if (environment !== null) return nonRenewingSession();
+  }
+  if (
+    environment === null &&
+    action === 'callback' &&
+    provider !== 'openai' &&
+    hasScopedOAuthAttempt(cookie)
+  ) {
+    return NextResponse.json({ error: 'browser_action_unavailable' }, { status: 409 });
+  }
+  if (
+    scoped &&
+    (action === 'signout' ||
+      (environment === null &&
+        provider !== 'openai' &&
+        (action === 'signin' || action === 'callback')))
+  ) {
+    return NextResponse.json({ error: 'browser_action_unavailable' }, { status: 409 });
   }
 
   if (request.method === 'GET') {
-    const { nextauth } = await context.params;
-    const [action, provider] = nextauth;
-
     // NextAuth v4 returns 500 for unsupported GET callbacks to credentials providers.
     if (action === 'callback' && (provider === 'email' || provider === 'passkey')) {
       return new Response('Method Not Allowed', { status: 405, headers: { Allow: 'POST' } });
@@ -151,20 +193,30 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
 
   // A sign-in completed by this request sets the browser device cookie on
   // the response NextAuth builds.
-  const legacyHandler = () => nextAuthHttpHandler(stripGitHubIssParam(request), context);
-  const response = await withWebSignInDevice(request, async () => {
-    if (environment === null) return legacyHandler();
-    const { nextauth } = await context.params;
-    return withLegacyBrowserAttempt(request, nextauth, legacyHandler);
-  });
-  if (
-    environment === null ||
-    cookieValues(request.headers.get('cookie'), browserSessionCookieNames(environment).session)
-      .length === 0
-  ) {
-    return response;
-  }
-  return replacingStaleUtsSession(request, response);
+  const authRequest = stripGitHubIssParam(request);
+  return withWebSignInDevice(
+    request,
+    async () => {
+      if (environment === null) return nextAuthHttpHandler(authRequest, context);
+      const response = await withLegacyBrowserAttempt(
+        request,
+        nextauth,
+        async (attempt, secure = false) => {
+          if (attempt === undefined) return nextAuthHttpHandler(authRequest, context);
+          return NextAuth(legacyOAuthAttemptOptions(authOptions, attempt, secure))(
+            authRequest,
+            context
+          );
+        }
+      );
+      return cookieValues(cookie, browserSessionCookieNames(environment).session).length === 0
+        ? response
+        : replacingStaleUtsSession(request, response);
+    },
+    response =>
+      response.status < 400 &&
+      response.headers.getSetCookie().some(value => nextAuthSessionCookieWrite(value) === 'issue')
+  );
 }
 
 export { handler as GET, handler as POST };

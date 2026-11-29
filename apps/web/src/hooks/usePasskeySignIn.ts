@@ -110,6 +110,7 @@ export async function runPasskeySignIn(
         redirect: 'error',
         cache: 'no-store',
       });
+      if (binding.status === 409) throw new PasskeySignInError('browser_session_ended');
       if (!binding.ok) throw new PasskeySignInError('browser_session_unavailable');
     }
     const { challengeId, options } = await requestAuthenticationOptions(checkBrowserSession);

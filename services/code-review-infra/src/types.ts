@@ -179,6 +179,12 @@ export interface Env {
   BACKEND_AUTH_TOKEN?: string;
   SECRETS_SOURCE?: string;
   /**
+   * `true` turns on the once-per-isolate comparison of each runtime secret between the two
+   * sources after a review request is admitted with the legacy shared secret
+   * (`src/secrets-compare.ts`). Any other value reads nothing.
+   */
+  SECRETS_COMPARE_ENABLED?: string;
+  /**
    * STS `SecretsBroker`, `props.caller` `kilo-code-review-worker`: one binding serves both entry
    * points, the bundle read (`BundleBinding`) and the status-write token mint (`MintBinding`).
    */

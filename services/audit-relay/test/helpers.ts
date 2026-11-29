@@ -162,6 +162,44 @@ export async function pendingRows(stub: DurableObjectStub<StreamDO>): Promise<Pe
   ]);
 }
 
+/** A dead-letter backup row as a test reads it back, bytes included. */
+export type BackupRowView = {
+  key: string;
+  bytes: Uint8Array;
+  retry: { attempts: number; notBefore: number; stage: string | null; stuck: boolean };
+};
+
+/** An object's dead-letter backup rows that still owe their R2 write, in key order. */
+export async function backupRows(stub: DurableObjectStub<StreamDO>): Promise<BackupRowView[]> {
+  return runInDurableObject(stub, async (_instance, state) => [
+    ...(await state.storage.list<BackupRowView>({ prefix: 'dead_letter_backup:' })).values(),
+  ]);
+}
+
+/**
+ * Records every console line the Worker and its objects write while a test runs (they share the
+ * test's isolate), with the `event` names of the structured ones.
+ */
+export function captureLogs(): { lines: string[]; events: () => string[] } {
+  const lines: string[] = [];
+  for (const level of ['log', 'warn', 'error'] as const) {
+    vi.spyOn(console, level).mockImplementation((...args: unknown[]) => {
+      lines.push(args.map(String).join(' '));
+    });
+  }
+  const EventLine = z.object({ event: z.string() });
+  const events = () =>
+    lines.flatMap(line => {
+      try {
+        const parsed = EventLine.safeParse(JSON.parse(line));
+        return parsed.success ? [parsed.data.event] : [];
+      } catch {
+        return [];
+      }
+    });
+  return { lines, events };
+}
+
 /**
  * Fills a stream's pending store to `rows` batches, as a long outage would, so a test can exercise
  * the caps without sending that many messages. The writes are chunked; the counters match them.

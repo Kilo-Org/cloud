@@ -1,6 +1,6 @@
 import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
 import { createServiceTokens } from './client';
-import type { ServiceTokens } from './types';
+import type { InvalidatableServiceTokens } from './types';
 
 /**
  * STS answers a mint over the binding within its 5 s signer deadline; the rest is transit and a
@@ -17,7 +17,7 @@ export type MintBinding = {
 };
 
 /** Mints service tokens over the account-internal service binding (identity `worker-binding`). */
-export function createWorkerServiceTokens(binding: MintBinding): ServiceTokens {
+export function createWorkerServiceTokens(binding: MintBinding): InvalidatableServiceTokens {
   return createServiceTokens(
     async request => {
       const result = await binding.mintTokens(request);

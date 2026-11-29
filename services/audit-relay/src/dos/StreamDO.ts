@@ -14,6 +14,7 @@ import {
   NEXT_STEP_CUSTODY_PRESSURE,
   NEXT_STEP_CUSTODY_RETRY,
   NEXT_STEP_CUSTODY_STOP,
+  NEXT_STEP_DEAD_LETTER_BACKUP,
   NEXT_STEP_GAP,
   NEXT_STEP_HOT_COPY,
   NEXT_STEP_HOT_COPY_PARKED,
@@ -36,6 +37,7 @@ import { GENESIS_HASH, chainHash } from '../relay/chain';
 import { errorName } from '../relay/error-name';
 import { secretsFor } from '../secrets';
 import { getRegistryDOStub } from './RegistryDO';
+import * as backup from './stream/dead-letter-backup';
 
 export type StreamHead = { seq: number; hash: string };
 
@@ -427,11 +429,19 @@ export class StreamDO extends DurableObject<Env> {
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    // A held batch must keep a wake across eviction: the alarm that would drain it may have been
-    // consumed by an unrelated run before this instance was evicted.
+    // A held batch, a dead-letter backup row that still owes its R2 write, or a parked backup row
+    // whose page the hourly window held back must keep a wake across eviction: the alarm that
+    // would serve it may have been consumed by an unrelated run before this instance was evicted.
+    // One read per counter record, on cold initialisation only.
     void ctx.blockConcurrencyWhile(async () => {
-      const counters = await this.ctx.storage.get<PendingCounters>(PENDING_COUNTERS_KEY);
-      if (counters?.rows && (await this.ctx.storage.getAlarm()) === null) {
+      const [pending, retained] = await Promise.all([
+        this.ctx.storage.get<PendingCounters>(PENDING_COUNTERS_KEY),
+        this.ctx.storage.get<backup.BackupCounters>(backup.DEAD_LETTER_BACKUP_COUNTERS_KEY),
+      ]);
+      if (
+        (pending?.rows || backup.needsWake(retained)) &&
+        (await this.ctx.storage.getAlarm()) === null
+      ) {
         await this.ctx.storage.setAlarm(Date.now());
       }
     });
@@ -454,24 +464,40 @@ export class StreamDO extends DurableObject<Env> {
     await this.serialised(async () => {
       // Before any archive, page or hot-copy I/O, keep a watchdog wake while rows are held: the
       // alarm that woke this run is already consumed, and a kill mid-run must not depend on the
-      // runtime's own retries or on the constructor once those are exhausted.
-      if (await this.pendingHeld()) await this.armAt(Date.now() + PENDING_WATCHDOG_MS);
+      // runtime's own retries or on the constructor once those are exhausted. Dead-letter backup
+      // rows that still owe their R2 write, or a parked-row page the window held back, keep the
+      // same watchdog.
+      const retained = await this.ctx.storage.get<backup.BackupCounters>(
+        backup.DEAD_LETTER_BACKUP_COUNTERS_KEY
+      );
+      if ((await this.pendingHeld()) || backup.needsWake(retained)) {
+        await this.armAt(Date.now() + PENDING_WATCHDOG_MS);
+      }
 
       // Archive work first: custody is the evidence path. Each lane returns (or persists) its own
       // next attempt, and the one wake is the earliest of them plus the watchdog: a wake for one
       // lane never retries the other ahead of its deadline.
-      const pending = await this.drainPending();
-      await this.drainHotCopy();
-      // After both lanes: a wake that drained the last held row may have ended the episode, and
-      // one that left pressure must not page or resolve it.
-      const episode = await this.settleGapEpisode();
-      const hot = await this.ctx.storage.get<HotCopyState>(HOT_STATE_KEY);
-      const dues: number[] = [];
-      if (pending !== null) dues.push(pending);
-      if (episode !== null) dues.push(episode);
-      if (hot?.notBefore != null) dues.push(hot.notBefore);
-      if (await this.pendingHeld()) dues.push(Date.now() + PENDING_WATCHDOG_MS);
-      if (dues.length > 0) await this.armAt(Math.min(...dues));
+      try {
+        const pending = await this.drainPending();
+        await this.drainHotCopy();
+        // After both lanes: a wake that drained the last held row may have ended the episode, and
+        // one that left pressure must not page or resolve it.
+        const episode = await this.settleGapEpisode();
+        const hot = await this.ctx.storage.get<HotCopyState>(HOT_STATE_KEY);
+        const dues: number[] = [];
+        if (pending !== null) dues.push(pending);
+        if (episode !== null) dues.push(episode);
+        if (hot?.notBefore != null) dues.push(hot.notBefore);
+        if (await this.pendingHeld()) dues.push(Date.now() + PENDING_WATCHDOG_MS);
+        if (dues.length > 0) await this.armAt(Math.min(...dues));
+      } finally {
+        // The backup lane is retention only and runs after the archive lanes even when one of
+        // them threw, so a stuck stream never holds a dead letter's bytes back from R2. It only
+        // ever moves the one wake earlier. Only `retainDeadLetter` changes its counters, and that
+        // is serialised with this run, so the counters read above are still current.
+        const due = await backup.drain(this.backupContext(), retained);
+        if (due !== null) await this.armAt(due);
+      }
     });
   }
 
@@ -485,6 +511,30 @@ export class StreamDO extends DurableObject<Env> {
     if (last !== undefined && now - last < PAGE_CLAIM_INTERVAL_MS) return false;
     await this.ctx.storage.put(key, now);
     return true;
+  }
+
+  /**
+   * Takes the exact bytes of a dead letter whose R2 write failed into this object's backup
+   * custody, with its wake, before answering `held` (src/dos/stream/dead-letter-backup.ts). It
+   * never touches the head, pending custody or the hot copy.
+   */
+  retainDeadLetter(input: backup.DeadLetterBackupInput): Promise<backup.DeadLetterBackupReceipt> {
+    return this.serialised(() => backup.retain(this.backupContext(), input));
+  }
+
+  private backupContext(): backup.BackupContext {
+    return {
+      storage: this.ctx.storage,
+      bucket: this.env.AUDIT_ARCHIVE,
+      ownsStream: name => this.ownsStream(name),
+      page: async text => {
+        await pageOperator(this.env, text, NEXT_STEP_DEAD_LETTER_BACKUP, {
+          anchor: 'dead-letter-backup-custody',
+          ctx: this.ctx,
+        });
+      },
+      backoffMs,
+    };
   }
 
   private serialised<T>(work: () => Promise<T>): Promise<T> {

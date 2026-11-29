@@ -453,3 +453,202 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
     expect(message.retry).not.toHaveBeenCalled();
   });
 });
+
+const scheduledClaim = {
+  id: queueRowId,
+  finding_id: findingId,
+  claim_token: 'scheduled-claim-token',
+  attempt_count: 0,
+  owned_by_organization_id: null,
+  owned_by_user_id: userId,
+};
+
+const secondClaim = {
+  ...scheduledClaim,
+  id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+  finding_id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+  claim_token: 'second-claim-token',
+};
+
+function claimedRows(rows: readonly unknown[]) {
+  return {
+    rows,
+    config: {
+      analysis_mode: 'auto',
+      auto_analysis_enabled: true,
+      auto_analysis_min_severity: 'high',
+      auto_analysis_include_existing: true,
+    },
+    isAgentEnabled: true,
+    autoAnalysisEnabledAt: '2026-05-19T08:00:00.000Z',
+    blocked: false,
+  } as never;
+}
+
+function ownerMessage(dispatchId: string) {
+  return {
+    body: {
+      ownerType: 'user',
+      ownerId: userId,
+      dispatchId,
+      enqueuedAt: '2026-05-19T08:00:00.000Z',
+    },
+    attempts: 1,
+    ack: vi.fn(),
+    retry: vi.fn(),
+  };
+}
+
+function healthyBundle() {
+  return {
+    status: 'ok' as const,
+    workload: 'security-auto-analysis',
+    environment: 'production' as const,
+    etag: '"0123456789abcdef"',
+    stale: false,
+    fetchedAt: '2026-11-28T00:00:00.000Z',
+    secrets: {
+      NEXTAUTH_SECRET: { value: 'next-auth-secret', version: 1 },
+      INTERNAL_API_SECRET: { value: 'internal-api-secret', version: 1 },
+      CALLBACK_TOKEN_SECRET: { value: 'callback-token-secret', version: 1 },
+    },
+    missing: [],
+  };
+}
+
+function stsEnv(getBundle: () => Promise<unknown>): CloudflareEnv {
+  return {
+    HYPERDRIVE: { connectionString: 'postgres://example' },
+    ENVIRONMENT: 'production',
+    SECRETS_SOURCE: 'sts',
+    STS: { getBundle },
+    GIT_TOKEN_SERVICE: {
+      getTokenForRepo: async () => ({ success: true, token: 'github-token' }),
+    },
+  } as unknown as CloudflareEnv;
+}
+
+describe('consumeOwnerBatch claim release', () => {
+  it('releases a claim whose secret read failed and launches on redelivery without reconciliation', async () => {
+    // The queue row itself: the claim marks it pending, the release marks it queued again.
+    let queueStatus: 'queued' | 'pending' = 'queued';
+    vi.mocked(claimRowsForOwner).mockImplementation(async () => {
+      if (queueStatus !== 'queued') return claimedRows([]);
+      queueStatus = 'pending';
+      return claimedRows([scheduledClaim]);
+    });
+    vi.mocked(updateQueueFromPending).mockImplementation(async (_db, params) => {
+      if (
+        queueStatus !== 'pending' ||
+        params.rowId !== queueRowId ||
+        params.claimToken !== 'scheduled-claim-token' ||
+        params.status !== 'queued'
+      ) {
+        return { updated: false, attemptCount: null };
+      }
+      queueStatus = 'queued';
+      return { updated: true, attemptCount: 0 };
+    });
+    const failingBundle = {
+      status: 'denied' as const,
+      reason: 'unknown_workload' as const,
+    };
+
+    const first = ownerMessage('dispatch-claim-release');
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [first] } as never,
+      stsEnv(async () => failingBundle)
+    );
+
+    expect(queueStatus).toBe('queued');
+    expect(updateQueueFromPending).toHaveBeenCalledTimes(1);
+    expect(updateQueueFromPending).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        rowId: queueRowId,
+        claimToken: 'scheduled-claim-token',
+        status: 'queued',
+        failureCode: null,
+        incrementAttempt: false,
+        nextRetryAt: null,
+      })
+    );
+    expect(startSecurityAnalysis).not.toHaveBeenCalled();
+    expect(first.ack).not.toHaveBeenCalled();
+    expect(first.retry).toHaveBeenCalledTimes(1);
+
+    // The retry is a new delivery of the same owner message: the released row is claimable again.
+    const redelivery = ownerMessage('dispatch-claim-release');
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [redelivery] } as never,
+      stsEnv(async () => healthyBundle())
+    );
+
+    expect(claimRowsForOwner).toHaveBeenCalledTimes(2);
+    expect(startSecurityAnalysis).toHaveBeenCalledTimes(1);
+    expect(startSecurityAnalysis).toHaveBeenCalledWith(
+      expect.objectContaining({
+        lifecycleClaim: {
+          source: 'scheduled',
+          findingId,
+          queueRowId,
+          claimToken: 'scheduled-claim-token',
+        },
+      })
+    );
+    // The launch path settles through its own lifecycle, not this batch's claim release.
+    expect(updateQueueFromPending).toHaveBeenCalledTimes(1);
+    expect(redelivery.ack).toHaveBeenCalledTimes(1);
+    expect(redelivery.retry).not.toHaveBeenCalled();
+  });
+
+  it('releases every row the failed batch still holds, not only the first', async () => {
+    vi.mocked(claimRowsForOwner).mockResolvedValue(claimedRows([scheduledClaim, secondClaim]));
+    const message = ownerMessage('dispatch-release-all');
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [message] } as never,
+      stsEnv(async () => ({ status: 'denied' as const, reason: 'unknown_workload' as const }))
+    );
+
+    expect(updateQueueFromPending).toHaveBeenCalledTimes(2);
+    expect(updateQueueFromPending).toHaveBeenNthCalledWith(
+      1,
+      expect.anything(),
+      expect.objectContaining({
+        rowId: queueRowId,
+        claimToken: 'scheduled-claim-token',
+        status: 'queued',
+        incrementAttempt: false,
+      })
+    );
+    expect(updateQueueFromPending).toHaveBeenNthCalledWith(
+      2,
+      expect.anything(),
+      expect.objectContaining({
+        rowId: secondClaim.id,
+        claimToken: 'second-claim-token',
+        status: 'queued',
+        incrementAttempt: false,
+      })
+    );
+    expect(startSecurityAnalysis).not.toHaveBeenCalled();
+    expect(message.ack).not.toHaveBeenCalled();
+    expect(message.retry).toHaveBeenCalledTimes(1);
+  });
+
+  it('acks a message with no due rows without reading any secret', async () => {
+    vi.mocked(claimRowsForOwner).mockResolvedValue(claimedRows([]));
+    const message = ownerMessage('dispatch-no-work');
+
+    await consumeOwnerBatch(
+      { queue: 'security-auto-analysis-owner', messages: [message] } as never,
+      { HYPERDRIVE: { connectionString: 'postgres://example' } } as unknown as CloudflareEnv
+    );
+
+    expect(updateQueueFromPending).not.toHaveBeenCalled();
+    expect(startSecurityAnalysis).not.toHaveBeenCalled();
+    expect(message.ack).toHaveBeenCalledTimes(1);
+    expect(message.retry).not.toHaveBeenCalled();
+  });
+});

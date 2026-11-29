@@ -160,14 +160,12 @@ what the on-call engineer must do, and where the exact steps are. Nothing else g
   isolate's bundle cache but can never post late. A failure is logged as
   `audit_relay.page_undelivered` (the webhook did not accept it, `deadline` says whether the page
   deadline cut it) or `audit_relay.page_failed` (the secret could not be read), and the caller keeps
-  its own outcome. A broken, slow or backlogged Slack or STS cannot hold back an archive write, an
-  acknowledgement or a verification slice.
-- **Retried, not lost; at-least-once, never exactly-once.** `pageOperator` answers whether the
-  webhook accepted the page. An episode keeps an undelivered page and retries the identical text
-  after `PAGE_RETRY_MS` (5 minutes), so a Slack outage repairs itself instead of silencing the
-  episode. An ambiguous answer (a timeout, or a response lost after Slack accepted the message) is
-  recorded as undelivered, so the channel can receive the same page twice; nothing here promises
-  exactly-once delivery.
+  its own outcome. The deadline bounds how long archive or verification work waits on a page.
+- **Retry depends on the sender.** `pageOperator` reports whether Slack accepted the page. A gap
+  episode retries the same text after `PAGE_RETRY_MS` (5 minutes). The verifier and checkpoint
+  senders retry on their next eligible work. Queue pages and parked backup summaries log delivery
+  failures without scheduling a retry. When Slack accepts a post before its response is lost, a
+  sender that retries can post the same page twice.
 - **One page per episode.** A stream's `gap_episode` record lists the issues already delivered: a
   moving head, a re-formed gap or a second missing sequence inside the same stall pages nothing.
   After 10 quiet minutes (`GAP_EPISODE_SETTLE_MS`) the episode owes one resolution. The hourly
@@ -335,19 +333,105 @@ Every other message has its raw bytes written to
 (create-only, 400-day lock rule). A batch still behind a gap is retried after 30 s while its
 stream's head has advanced within the last minute (a backlog that is draining), for its first 60
 deliveries; otherwise, and after an R2 failure, every 15 minutes, up to the Queues maximum of 100
-retries. A message that cannot
-recover is paged and acked: a duplicate that disagrees with the archive (`duplicate_content`,
+retries. When that write fails, the bytes go to backup custody (below) and the message is still
+retried after 15 minutes, held or not: retention never replaces delivery. A create-only write
+that finds its key taken proves only that the key is taken, so before an ack (a final delivery, or
+a fate that is never offered again) the object is read back, bounded by the expected size, and
+compared byte for byte; other bytes, no object or a failed read go to backup custody exactly like
+a failed write (`stage: readback`). A waiting retry and a fresh write keep today's path with no
+extra read. A message that cannot recover is paged, and acked only once its bytes are proven in
+R2 or held by backup custody: a duplicate that disagrees with the archive (`duplicate_content`,
 `duplicate_unaligned`, `duplicate_corrupt`), an archive conflict, an undecodable body (main
-queue or DLQ), or a batch still waiting at its final delivery, including one whose bytes could
-not be stored by then (`store_failed`). Pages carry the stream, sequence range, reason, attempt
-count and key (never the payload) plus the re-send step and the runbook section. Each stream
-claims one such page an hour (`page_claim:dead_letter`; bodies with no readable stream share the
-`~unknown` object's claim), so a burst of lost messages pages once; every message is still logged,
-and an undelivered page is retried after `PAGE_RETRY_MS`.
+queue or DLQ), or a batch still waiting at its final delivery. A final delivery whose bytes are
+in neither place (`store_failed`) is logged (`dead_letter_write_failed`, then
+`dead_letter_given_up` with `acked: false`), paged and retried instead of acked; Queues deletes it
+after that delivery anyway (`max_retries: 100` is the Queues maximum and the DLQs have no
+dead-letter queue of their own), so it is a real loss and is counted as one. Pages name the
+stream, sequence range, reason, attempt count, and storage outcome. They include the key only
+when R2 holds the bytes, and never include the payload. Each stream claims one page an hour from
+the owner's StreamDO (`page_claim:dead_letter`). Bodies with no readable stream share the
+`~unknown` object's claim. Every message is logged. If the claim call fails, the message pages
+nothing (`pageClaimFailed` on its `dead_letter_given_up` line, `paged: false`). Its queue disposition
+is unchanged. When Slack does not accept the summary, `audit_relay.page_undelivered` records it.
 
-A batch lost at its final delivery stalls its stream: every later batch gap-retries behind it.
-To recover, re-send the stored object's bytes to the main queue as a `bytes` message; the
-StreamDO archives the missing batch and dedupes the rest.
+A batch lost at its final delivery stalls its stream. Every later batch gap-retries behind it.
+If R2 holds the bytes, give the key to the producing service owner, who re-sends the stored bytes.
+If the copy is not proven, open an incident with the audit-relay owners. Do not replay or rewrite
+production bytes.
+
+<a id="dead-letter-backup-custody"></a>
+### Dead-letter backup custody
+
+Retention of a dead letter's bytes, separate from its delivery. When the create-only write of
+`dead-letter/<stream or unknown>/<enqueue time>-<message id>.gz` throws, or (before an ack) its
+taken key does not read back as exactly these bytes, the DLQ consumer hands
+the exact raw bytes, that key and the message's disposition (fate, reason, attempts, range) to
+the StreamDO of the key's owner: the stream's own object, or `~unknown` for undecodable bodies and
+refused batches, which never reach a stream's object. The object checks that the key is
+`deadLetterKey(owner, enqueue time, message id)` and that it is that owner's object, then writes
+the row (`dead_letter_backup:<key>`, with a SHA-256 of the bytes), its due-index entry
+(`dead_letter_backup_due:<deadline>:<key>`), its counters and, when nothing earlier is scheduled,
+the alarm for its first retry in one atomic write, and only then answers `held`. A repeated
+handoff is a no-op `held` only when the stored row, active or parked, is intact (its bytes still
+hash to its digest under its own key and object) and holds the same bytes byte for byte;
+anything else for that key is refused and nothing is replaced. The rows never touch the head,
+pending custody or the hot copy. Cost: warm admission of an ordinary batch does no backup I/O at
+all. The backup counters are one initial record read when an object starts cold (with the
+pending counters, to re-arm a lost wake) and one at the start of each alarm run. An alarm run
+with a row still to write also reads the due index (the due batch, then the next deadline), and a
+run of an object that holds any backup row reads the page-state record; every wake it arms reads
+the current alarm, so it only ever moves that one wake earlier. Beyond those, backup I/O happens
+only on a row's own transitions (handoff, write, retry, park) and page updates.
+
+- **Draining.** The shared alarm runs the backup lane after the archive lanes, even when one of
+  them threw. Per wake it reads only rows that are due, earliest deadline first, from the due
+  index (so rows still backing off never hide a due one, whatever their keys), writes at most 8,
+  and stops starting rows after 3 s. A row is checked against its own digest, key and object
+  first. A write is create-only with R2's SHA-256 upload check; a taken key, or a write that
+  threw, is read back bounded by the expected size and released only when its bytes equal the
+  row's byte for byte (`audit_relay.dead_letter_backup_written`, `archive: written|existing`).
+  An R2 failure keeps the row and backs off 30 s doubling to 15 minutes with jitter, moving its
+  due entry in the same write (`dead_letter_backup_retry`, with the stage `put` or `readback` and
+  an error class, never a key or message text). The next wake is the earliest due entry (at once
+  when more rows are already due); while any row still owes its write the alarm also keeps a
+  5-minute watchdog, and the constructor re-arms a missing alarm after a restart. Wakes only ever
+  move the one alarm earlier.
+- **Parked rows.** Two kinds leave the drain for good, keep their bytes under
+  `dead_letter_backup_conflict:`, still count against the caps, and are logged as
+  `dead_letter_backup_conflict`: an **R2 conflict** (the key already holds different bytes,
+  `detail: size|content`) and an **invalid custody row** (the retained row no longer matches its
+  own digest, key or object, `detail: row_integrity`; it is never written). They page one summary
+  per object at most once an hour, with the counts of each kind, the first row's stream, range and
+  kind (never its key or message id), and a link to this section. A summary the window holds back
+  stays owed in the counters (`unpaged`), so a restart that lost the alarm re-arms it.
+- **Incident escalation for parked rows.** Open an audit-relay incident for the audit-relay
+  owners with the page's stream, range, kind and time. Do not delete, overwrite or export the R2
+  object or the custody row, and do not replay anything, without the owners' explicit approval:
+  the 400-day lock already prevents an overwrite, and the custody row is the only copy of the bytes
+  the queue delivered. The owners find the row through the `dead_letter_backup_conflict` log
+  line's stream and range. This build has no export or release path for parked rows: a resolution
+  is a reviewed change that adds one, approved by the owners. An R2 conflict means a second
+  writer or a rewritten object under a dead-letter key; an invalid row means Durable Object
+  storage returned bytes that no longer match what was stored. Treat either as a possible
+  integrity incident.
+- **Stuck rows.** A row still failing an hour after its handoff is logged once as
+  `dead_letter_backup_stuck` and keeps retrying on its own. It does not page: there is no on-call
+  action beyond R2's own status, and the loss guard reads the log.
+- **Bounds.** At most 256 rows and 16 MiB of charged bytes per object (the body plus 512 bytes per
+  row), conflict rows included; a body above 256 KiB is refused (a queue message is at most
+  128 KB). A full store, a refusal or a handoff that cannot be proven keeps today's path: the
+  message is logged as `dead_letter_write_failed` (with the `backup` reason) and retried, and at
+  its final delivery it is not acked. `~unknown` shares one store for every undecodable or refused
+  body of all producers.
+- **Signals.** `dead_letter_backup_held` (warn) and `dead_letter_backup_retry` (warn) are retained,
+  not lost. `dead_letter_write_failed` now means the bytes are in neither R2 nor custody;
+  `dead_letter_backup_conflict` (parked, terminal) and `dead_letter_backup_stuck` (unsafe, still
+  retrying) are counted apart from both.
+- **Limits.** Custody keeps bytes, not delivery: a batch still waiting at its 101st DLQ delivery
+  is given up and stalls its stream exactly as before, even with its bytes held. Rows live in the
+  object's SQLite-backed key-value store, so no schema or migration tag is involved; reverting
+  past this change while rows are held strands their bytes in Durable Object storage, so roll
+  forward or back only to a build that drains `dead_letter_backup:` rows.
 
 ## STS token events
 
@@ -839,7 +923,18 @@ from a forged redelivery, Axiom status classification, create-only writes with t
 different and an undecodable object, dead-lettered batches that archive themselves once the cause
 is gone, a batch still behind a gap retried and paged once an hour at its final delivery, a
 dead letter that disagrees with the archive, an undecodable main-queue body kept and paged, a
-failed dead-letter write retried, the archive retry delay, checkpoint signing verified with the
+failed dead-letter write retried, a failed dead-letter write held in backup custody and written
+once R2 recovers (with a transient failure that keeps the row, a duplicate handoff, a different
+body for the same key, a restart that re-arms its wake, a full store that keeps the message
+unacked at its final delivery, a 101st delivery acked only with its bytes held, a key that holds
+other bytes parked and paged once, a retained row whose bytes changed parked and never
+acknowledged, due rows written behind more than a wake of earlier keys still backing off, a stuck
+row logged once without a page, a held-back page still owed after a restart, and a key that
+already holds the same bytes released), a final delivery onto a key holding other bytes of the
+same length acked only once custody holds its exact bytes and left unacked when custody is full,
+a waiting retry onto such a key unchanged, a final delivery settled and logged when R2 and both
+StreamDO calls fail, the
+archive retry delay, checkpoint signing verified with the
 published key, the bounded chain walk (object and byte budgets, `startAfter` the anchor, a
 checkpoint inside an object or with another hash, an archive short of the head), killed slices
 that fail their pass, and one verifier scenario across slices: the first daily pass from genesis,

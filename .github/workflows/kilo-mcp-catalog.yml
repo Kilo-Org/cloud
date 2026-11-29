@@ -671,15 +671,17 @@ jobs:
           fi
 
   # The Vectorize upsert of a verified main catalog, in one of two twins that the repository
-  # variable DEPLOY_TOKEN_SOURCE picks (services/sts/README.md, "Cloudflare deploy tokens"): unset
-  # or `secret` runs catalog-index with the stored CLOUDFLARE_API_TOKEN; `sts` runs
-  # catalog-index-sts with a token STS mints for the job over GitHub OIDC (policy
-  # ci-deploy-cloud-mcp-catalog: Vectorize Write and Workers AI Read only). Both run after
-  # catalog-merge passed on the same commit, so the index never takes a stale catalog.
+  # variable DEPLOY_TOKEN_SOURCE_PRODUCTION picks (services/sts/README.md, "Cloudflare deploy
+  # tokens"), falling back to the repo-wide DEPLOY_TOKEN_SOURCE while it is unset: unset or `secret`
+  # runs catalog-index with the stored CLOUDFLARE_API_TOKEN; `sts` runs catalog-index-sts with a
+  # token STS mints for the job over GitHub OIDC (policy ci-deploy-cloud-mcp-catalog: Vectorize
+  # Write and Workers AI Read only). This index is production-only, so it reads the production
+  # variable alone. Both run after catalog-merge passed on the same commit, so the index never
+  # takes a stale catalog.
   catalog-index:
     name: catalog Vectorize index (main)
     needs: catalog-merge
-    if: needs.catalog-merge.outputs.catalog == 'true' && vars.DEPLOY_TOKEN_SOURCE != 'sts'
+    if: needs.catalog-merge.outputs.catalog == 'true' && (vars.DEPLOY_TOKEN_SOURCE_PRODUCTION || vars.DEPLOY_TOKEN_SOURCE) != 'sts'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 10
     permissions:
@@ -724,7 +726,7 @@ jobs:
   catalog-index-sts:
     name: catalog Vectorize index (main)
     needs: catalog-merge
-    if: needs.catalog-merge.outputs.catalog == 'true' && vars.DEPLOY_TOKEN_SOURCE == 'sts'
+    if: needs.catalog-merge.outputs.catalog == 'true' && (vars.DEPLOY_TOKEN_SOURCE_PRODUCTION || vars.DEPLOY_TOKEN_SOURCE) == 'sts'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 10
     # The policy binds this GitHub environment, which admits main only.
@@ -736,7 +738,7 @@ jobs:
       # Exactly `sts`: job conditions compare without case, so `STS` passes them and stops here.
       - name: Check DEPLOY_TOKEN_SOURCE
         env:
-          DEPLOY_TOKEN_SOURCE: ${{ vars.DEPLOY_TOKEN_SOURCE }}
+          DEPLOY_TOKEN_SOURCE: ${{ vars.DEPLOY_TOKEN_SOURCE_PRODUCTION || vars.DEPLOY_TOKEN_SOURCE }}
         run: |
           if [[ $DEPLOY_TOKEN_SOURCE != sts ]]; then
             echo "::error::DEPLOY_TOKEN_SOURCE must be unset, secret or sts"
@@ -772,7 +774,8 @@ jobs:
           echo "file=$out" >> "$GITHUB_OUTPUT"
 
       # Masks the token and hands it on only as a step output. A refusal fails the job: it never
-      # falls back to the secret; rolling back means setting DEPLOY_TOKEN_SOURCE to `secret`.
+      # falls back to the secret; rolling back means setting DEPLOY_TOKEN_SOURCE_PRODUCTION to
+      # `secret`.
       - name: Get a deploy token from STS
         id: sts
         env:

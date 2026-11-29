@@ -273,6 +273,16 @@ describe('POST /v1/runs', () => {
       };
       const limited = await post(proxy, head);
       expect(limited.body.retryAfterSeconds).toBeGreaterThan(500);
+      // A direct GitHub 503 ignores Retry-After; only a relayed read honours it.
+      proxy.github.outage = { status: 503, headers: { 'retry-after': '120' } };
+      const busy = await post(proxy, head);
+      expect(busy.status).toBe(503);
+      expect(busy.body).toMatchObject({
+        status: 'unavailable',
+        reason: 'github_unavailable',
+        retryAfterSeconds: 30,
+      });
+      expect(busy.headers.get('Retry-After')).toBe('30');
     });
   });
 

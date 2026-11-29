@@ -12,6 +12,7 @@ const ANCHORS: readonly RunbookAnchor[] = [
   'on-call-runbook-hot-copy',
   'on-call-runbook-archive',
   'on-call-runbook-dead-letter',
+  'dead-letter-backup-custody',
   'on-call-runbook-verification',
   'on-call-runbook-resolution',
 ];

@@ -1709,9 +1709,13 @@ window-checked. The caller's own run attempt never counts against `maxActive` or
 Decided by Igor 2026-11-27 (W5): this reads the design's §3 limits per run for these policies.
 
 **Kilo-Org/cloud's own deploys** (repository id `1145038391`, owner id `201822503`, each workflow
-pinned to `@refs/heads/main`; the repository variable `DEPLOY_TOKEN_SOURCE` set to `sts` runs each
-deploy job's `-sts` twin, which reads no stored Cloudflare or R2 secret; unset or `secret` keeps
-the stored-secret jobs as the rollback):
+pinned to `@refs/heads/main`; the repository variable `DEPLOY_TOKEN_SOURCE_STAGING` decides the
+`deploy-workers.yml` jobs whose target environment is `staging`, and
+`DEPLOY_TOKEN_SOURCE_PRODUCTION` the production ones — including `cloud-agent-runtime-publish.yml`
+and `kilo-mcp-catalog.yml`, which publish production only. Each falls back to the repo-wide
+`DEPLOY_TOKEN_SOURCE` while it is unset, so with both unset the old single switch is unchanged.
+`sts` runs each deploy job's `-sts` twin, which reads no stored Cloudflare or R2 secret; unset or
+`secret` keeps the stored-secret jobs as the rollback):
 
 | Workload | STS environment | GitHub environment | Workflow file | Events | Permission groups | Limits |
 |---|---|---|---|---|---|---|
@@ -1736,14 +1740,14 @@ the stored-secret jobs as the rollback):
   uploaded version and fails unless every committed `secrets_store_secrets` binding is there
   unchanged, then rewrites them as `{ type: inherit }` `unsafe.bindings`, which Cloudflare copies
   from that version. A new or changed Secrets Store binding, or a new Worker with one, therefore
-  deploys with `DEPLOY_TOKEN_SOURCE` `secret`.
+  deploys with that environment's switch set to `secret`.
 - **R2.** The Cloud Agent runtime jobs take temporary S3 credentials for the runtime bucket from
   the token (`scripts/ci/r2-temp-credentials.sh`, `POST /accounts/<account>/r2/temp-access-credentials`,
   prefix `runtime-artifacts/v1/`, 1 hour), derived from the R2 API token whose access key id is
   the repository variable `CLOUD_AGENT_RUNTIME_R2_PARENT_ACCESS_KEY_ID`. R2 Storage Write reaches
   every bucket for the token's hour, as a Worker binding deployed with Workers Scripts Write already
   does (Q65).
-- **Before `DEPLOY_TOKEN_SOURCE` becomes `sts`:** the repository variable
+- **Before a switch becomes `sts`:** the repository variable
   `CLOUD_AGENT_RUNTIME_R2_PARENT_ACCESS_KEY_ID` is set, and the `cloud-agent-runtime-publication`
   GitHub environment admits `main` only. Done 2026-11-27: the five new group ids match Cloudflare's
   list; the `kiloapps.ai` zone, `1417bcc629d528e478b1da6615ea3799`, is pinned for production and in
@@ -1751,13 +1755,16 @@ the stored-secret jobs as the rollback):
   new groups and the zone to `sts-minting-production` (17:40-17:42Z). Setup step 2 lists only the
   bouncer groups, so a recreated minting token needs these again. A STS deploy rides the sts path
   too: if a broken STS cannot mint, set the variable to `secret`.
-- **Rollout and its limits.** The first production run on `sts` must deploy a Worker with a
+- **Rollout and its limits.** Staging moves first: `DEPLOY_TOKEN_SOURCE_STAGING` `sts` runs the
+  staging deploy jobs' twins while production keeps the stored secret, so the trial costs
+  production nothing; rollback is unsetting that variable (or setting it to `secret`). The first
+  production run on `sts` must deploy a Worker with a
   Custom Domain on `kilosessions.ai` (for example `git-token-service`) and one on
   `kilousercontent.com` (`nteract-pages-outputs`): their zones are in no grant, and Cloudflare
   documents Workers Scripts Write as enough for a Custom Domain, which only such a run proves. A
   direct dispatch of `deploy-workers.yml` from a ref other than `main` (the policies admit `main`
   alone), and a redeploy of a commit from before this change (it lacks `scripts/ci/`), need
-  `DEPLOY_TOKEN_SOURCE` `secret`.
+  `DEPLOY_TOKEN_SOURCE_PRODUCTION` `secret`.
 - **cloud-agent-next's two tokens.** Its runtime preparation can wait up to 45 minutes for the
   runtime handoff, so it gets a token of its own (revoked right after it) and read-only R2
   credentials, and the job mints its deploy token after the wait. Only the runtime publisher's

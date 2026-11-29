@@ -4,7 +4,8 @@
 // Usage: node scripts/affected-workspaces.mjs <base-sha> [--worktree]
 //        node scripts/affected-workspaces.mjs --groups
 // Prints JSON: { base, base_valid, full, reasons, full_checks, dirs, packages,
-// test_only_dirs, test_only_packages, test_only_files }, where `base` is the
+// test_only_dirs, test_only_packages, test_only_files, own_test_only_dirs },
+// where `base` is the
 // revision the selection was computed for and `base_valid` is false when the
 // checkout could not read it, so the selection widened to every workspace
 // instead of attributing the change. `dirs` is also the selection the test
@@ -14,7 +15,12 @@
 // reuses it within one CI run, and typecheck-all.sh's incremental run and its CI
 // groups both decide from it. With `--worktree` the comparison covers the
 // working tree instead of the committed head, so a local run selects edits that
-// are not committed yet.
+// are not committed yet. `own_test_only_dirs` names the workspaces whose own
+// change is test files alone and that no reader closure reached: a consumer that
+// builds those workspaces can skip them, while `dirs` still lists them for the
+// checks that run their tests.
+// The diff runs with `--no-renames`, so both sides of a move count: a file
+// moved out of a workspace still changed that workspace.
 // With --groups it instead prints the CI matrix groups for the selection JSON on
 // standard input.
 //
@@ -425,8 +431,11 @@ export function selectAffected({ items, changedFiles, dependencyDirs, references
     affected.add(dir);
     queue.push(...readers.get(dir));
   }
-  // A narrowed workspace that the closure reached anyway already fans out: it
-  // reads another changed workspace, so its readers see that change through it.
+  // A narrowed workspace that the reader closure reached anyway already fans
+  // out: it reads another changed workspace, so its readers see that change
+  // through it. One the closure did not reach changed nothing but its own test
+  // files: its built output is unchanged, so a build consumer may skip it.
+  const ownTestOnly = narrowed.filter(dir => !affected.has(dir));
   for (const dir of narrowed) affected.add(dir);
   // Workspaces that only need their tests run, with the test files that read
   // changed data.
@@ -450,6 +459,10 @@ export function selectAffected({ items, changedFiles, dependencyDirs, references
     test_only_dirs: [...testOnly.keys()].sort(),
     test_only_packages: [...testOnly.keys()].map(dir => nameOf.get(dir)).sort(),
     test_only_files: [...testOnly.values()].flatMap(files => [...files]).sort(),
+    // Workspaces whose own change is test files alone and that no reader
+    // closure reached: a consumer that builds the workspace, rather than
+    // typechecking or linting it, can skip them.
+    own_test_only_dirs: ownTestOnly.sort(),
   };
 }
 
@@ -513,7 +526,7 @@ function detect(base, worktree) {
       }
     })();
   const changedFiles = valid
-    ? git('diff', '--name-only', ...(worktree ? [base] : [base, 'HEAD']))
+    ? git('diff', '--no-renames', '--name-only', ...(worktree ? [base] : [base, 'HEAD']))
         .split('\n')
         .filter(Boolean)
     : ['<no base revision>'];

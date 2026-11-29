@@ -1,4 +1,5 @@
 import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
+import { STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
   encodeBase64Url,
   feedListHash,
@@ -119,7 +120,7 @@ afterEach(() => {
 
 describe('the HTTPS feed switch', () => {
   it.each(['production', 'staging'])(
-    'answers 503 with Retry-After in %s as deployed (switch unset), before any token check or read',
+    'answers 503 with Retry-After in %s while the switch is unset, before any token check or read',
     async environment => {
       const { fetched } = await serveStsKeySet();
       const reads = feedReads();
@@ -279,6 +280,66 @@ describe('the caller check', () => {
       expect(fetched).toEqual([`${TEST_STS_ISSUER}/.well-known/jwks.json`]);
     }
   );
+});
+
+describe('the staging feed as deployed', () => {
+  /** The staging block of wrangler.jsonc; services/uts/test/repo checks the file holds these. */
+  const stagingEnv = (reads: FeedReadsBinding) =>
+    envOf(
+      { UTS_ENVIRONMENT: 'staging', FEED_HTTPS_ENABLED: 'true', STS_URL: STS_ISSUERS.staging },
+      reads
+    );
+  const stagingBearer = (options: Parameters<typeof stsToken>[0] = {}) =>
+    bearer({ issuer: STS_ISSUERS.staging, environment: 'staging', ...options });
+
+  it('verifies against the staging STS and admits web and ai-gateway', async () => {
+    expect(readConfig(stagingEnv(feedReads().binding)).https).toEqual({
+      status: 'on',
+      stsIssuer: STS_ISSUERS.staging,
+      workloads: ['web', 'ai-gateway'],
+    });
+    for (const workload of ['web', 'ai-gateway']) {
+      resetFeedVerifier();
+      const { fetched } = await serveStsKeySet({ issuer: STS_ISSUERS.staging });
+      const response = await get(
+        '/revocation/head',
+        stagingEnv(feedReads().binding),
+        await stagingBearer({ workload })
+      );
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe(head);
+      expect(fetched).toEqual([`${STS_ISSUERS.staging}/.well-known/jwks.json`]);
+      vi.mocked(globalThis.fetch).mockRestore();
+    }
+  });
+
+  it('answers 401 without a token, and reads nothing', async () => {
+    await serveStsKeySet({ issuer: STS_ISSUERS.staging });
+    const reads = feedReads();
+    for (const path of PATHS) {
+      const response = await get(pathOf(path), stagingEnv(reads.binding));
+      expect(response.status).toBe(401);
+      expect(response.headers.get('WWW-Authenticate')).toMatch(/^Bearer resource_metadata="/);
+    }
+    expect(reads.calls).toEqual([]);
+  });
+
+  it.each([
+    ['a staging token of another audience', { audience: 'uts' }, 403],
+    ['a staging token of a workload staging does not admit', { workload: 'o11y' }, 403],
+    ['a production token', { issuer: STS_ISSUERS.production, environment: 'production' }, 401],
+    ['a development token', { issuer: TEST_STS_ISSUER, environment: 'development' }, 401],
+  ] as const)('refuses %s with 401 or 403 and reads nothing', async (_name, options, status) => {
+    await serveStsKeySet({ issuer: STS_ISSUERS.staging });
+    const reads = feedReads();
+    const response = await get(
+      '/revocation/head',
+      stagingEnv(reads.binding),
+      await stagingBearer(options)
+    );
+    expect(response.status).toBe(status);
+    expect(reads.calls).toEqual([]);
+  });
 });
 
 describe('conditional answers', () => {

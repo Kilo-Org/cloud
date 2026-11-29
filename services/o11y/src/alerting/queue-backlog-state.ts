@@ -1,10 +1,17 @@
 import { z } from 'zod';
 import type { AlertSeverity } from './slo-config';
-import { QUEUE_BACKLOG_PAGE_INTERVAL, QUEUE_BACKLOG_THRESHOLDS } from './queue-backlog';
-
-export type QueueBacklogPagePolicy = 'escalate' | 'once-until-resolved';
+import { QUEUE_BACKLOG_THRESHOLDS } from './queue-backlog';
 
 const CONSECUTIVE_BELOW_TO_RESOLVE = 3;
+
+/**
+ * The last release before the episode rework required an active page state to
+ * carry `nextThresholdCount` and re-paged at each band above the page
+ * threshold. The new code writes the field so a rollback can read the state,
+ * but paging here never consults it: a rollback resumes band paging from the
+ * band that was current when this code last paged.
+ */
+const LEGACY_PAGE_ESCALATION_INTERVAL = 100_000;
 
 const InactiveTierStateSchema = z.object({
   active: z.literal(false),
@@ -28,13 +35,13 @@ const TierStateSchema = z.discriminatedUnion('active', [
 const PageStateSchema = z.discriminatedUnion('active', [
   InactiveTierStateSchema,
   ActiveTierStateSchema.extend({
-    nextThresholdCount: z
-      .number()
-      .int()
-      .min(QUEUE_BACKLOG_THRESHOLDS.page + QUEUE_BACKLOG_PAGE_INTERVAL),
+    nextThresholdCount: z.number().int().optional(),
   }),
 ]);
 
+// A page state written before this change also carried `nextThresholdCount`
+// and any other unknown keys; `z.object` drops them, so persisted values still
+// read as an open page episode.
 const QueueBacklogStateSchema = z
   .object({
     ticket: TierStateSchema,
@@ -42,7 +49,7 @@ const QueueBacklogStateSchema = z
   })
   .refine(state => !state.page.active || state.ticket.active);
 
-type TierState = z.infer<typeof TierStateSchema>;
+type QueueBacklogTierState = z.infer<typeof TierStateSchema>;
 type PageState = z.infer<typeof PageStateSchema>;
 export type QueueBacklogState = z.infer<typeof QueueBacklogStateSchema>;
 
@@ -52,25 +59,34 @@ type QueueBacklogTransition = {
   stateChanged: boolean;
 };
 
-function inactiveTierState(): TierState {
-  return { active: false, consecutiveBelowCount: 0 };
-}
-
-function inactivePageState(): PageState {
+function inactiveTierState(): QueueBacklogTierState {
   return { active: false, consecutiveBelowCount: 0 };
 }
 
 function inactiveQueueBacklogState(): QueueBacklogState {
   return {
     ticket: inactiveTierState(),
-    page: inactivePageState(),
+    page: inactiveTierState(),
   };
 }
 
-function transitionTicket(
-  state: TierState,
+function legacyNextThresholdCount(backlogCount: number): number {
+  const bandsAbovePage = Math.floor(
+    (Math.max(backlogCount, QUEUE_BACKLOG_THRESHOLDS.page) - QUEUE_BACKLOG_THRESHOLDS.page) /
+      LEGACY_PAGE_ESCALATION_INTERVAL
+  );
+  return QUEUE_BACKLOG_THRESHOLDS.page + (bandsAbovePage + 1) * LEGACY_PAGE_ESCALATION_INTERVAL;
+}
+
+/**
+ * One tier pages when it crosses its threshold and stays silent until three
+ * consecutive observations below the threshold close it. A tick that is above
+ * threshold while recovering resets the streak without paging.
+ */
+function transitionTier(
+  state: QueueBacklogTierState,
   aboveThreshold: boolean
-): { state: TierState; crossedThreshold: boolean } {
+): { state: QueueBacklogTierState; crossedThreshold: boolean } {
   if (aboveThreshold) {
     if (!state.active) {
       return {
@@ -102,73 +118,65 @@ function transitionTicket(
   };
 }
 
-function pageThresholdAtOrBelow(backlogCount: number): number {
-  const intervalsAbovePage = Math.floor(
-    (backlogCount - QUEUE_BACKLOG_THRESHOLDS.page) / QUEUE_BACKLOG_PAGE_INTERVAL
-  );
-  return QUEUE_BACKLOG_THRESHOLDS.page + intervalsAbovePage * QUEUE_BACKLOG_PAGE_INTERVAL;
-}
-
-function activePageState(backlogCount: number): PageState {
-  return {
-    active: true,
-    consecutiveBelowCount: 0,
-    nextThresholdCount: pageThresholdAtOrBelow(backlogCount) + QUEUE_BACKLOG_PAGE_INTERVAL,
-  };
-}
-
+/**
+ * A larger backlog needs the same read of backlog age, consumer concurrency
+ * and DeleteMessage outcomes, so growth never pages again inside an episode.
+ * The rollback-only band field is stamped when the episode opens.
+ */
 function transitionPage(
   state: PageState,
-  backlogCount: number,
-  pagePolicy: QueueBacklogPagePolicy
-): { state: PageState; thresholdCount: number | null } {
+  backlogCount: number
+): { state: PageState; crossedThreshold: boolean } {
   if (backlogCount >= QUEUE_BACKLOG_THRESHOLDS.page) {
-    const escalate = pagePolicy === 'escalate';
-    // Keep the persisted page shape; once-only checks honor active state but ignore its next threshold.
-    if (!state.active || (escalate && backlogCount >= state.nextThresholdCount)) {
+    if (!state.active) {
       return {
-        state: activePageState(escalate ? backlogCount : QUEUE_BACKLOG_THRESHOLDS.page),
-        thresholdCount: escalate
-          ? pageThresholdAtOrBelow(backlogCount)
-          : QUEUE_BACKLOG_THRESHOLDS.page,
+        state: {
+          active: true,
+          consecutiveBelowCount: 0,
+          nextThresholdCount: legacyNextThresholdCount(backlogCount),
+        },
+        crossedThreshold: true,
       };
     }
 
     if (state.consecutiveBelowCount > 0) {
       return {
-        state: { ...state, consecutiveBelowCount: 0 },
-        thresholdCount: null,
+        state: {
+          ...state,
+          consecutiveBelowCount: 0,
+          nextThresholdCount: state.nextThresholdCount ?? legacyNextThresholdCount(backlogCount),
+        },
+        crossedThreshold: false,
       };
     }
 
-    return { state, thresholdCount: null };
+    return { state, crossedThreshold: false };
   }
 
-  if (!state.active) return { state, thresholdCount: null };
+  if (!state.active) return { state, crossedThreshold: false };
 
   const consecutiveBelowCount = state.consecutiveBelowCount + 1;
   if (consecutiveBelowCount >= CONSECUTIVE_BELOW_TO_RESOLVE) {
-    return { state: inactivePageState(), thresholdCount: null };
+    return { state: inactiveTierState(), crossedThreshold: false };
   }
 
   return {
     state: { ...state, consecutiveBelowCount },
-    thresholdCount: null,
+    crossedThreshold: false,
   };
 }
 
 export function transitionQueueBacklogState(
   state: QueueBacklogState,
-  backlogCount: number,
-  pagePolicy: QueueBacklogPagePolicy = 'escalate'
+  backlogCount: number
 ): QueueBacklogTransition {
-  const ticket = transitionTicket(state.ticket, backlogCount >= QUEUE_BACKLOG_THRESHOLDS.ticket);
-  const page = transitionPage(state.page, backlogCount, pagePolicy);
+  const ticket = transitionTier(state.ticket, backlogCount >= QUEUE_BACKLOG_THRESHOLDS.ticket);
+  const page = transitionPage(state.page, backlogCount);
   const stateChanged = ticket.state !== state.ticket || page.state !== state.page;
   let alert: QueueBacklogTransition['alert'] = null;
 
-  if (page.thresholdCount !== null) {
-    alert = { severity: 'page', thresholdCount: page.thresholdCount };
+  if (page.crossedThreshold) {
+    alert = { severity: 'page', thresholdCount: QUEUE_BACKLOG_THRESHOLDS.page };
   } else if (ticket.crossedThreshold) {
     alert = { severity: 'ticket', thresholdCount: QUEUE_BACKLOG_THRESHOLDS.ticket };
   }

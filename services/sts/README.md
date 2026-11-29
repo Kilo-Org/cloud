@@ -1154,7 +1154,7 @@ through the lease object to the caller once.
 
 | Grant | Who may hold it | Infisical dynamic secret | Ceiling | The role | Target STS returns |
 |---|---|---|---|---|---|
-| `replica-read` | A `worker-binding` policy (bouncer-watch) | `replica-read` in `/dynamic/replica-read` | 8 hours, 4 active | Member of `kilo_lease_replica_read`: `SELECT` on `public`, plus what PostgreSQL grants to every role (see Risks) | None: the consumer keeps its own replica host |
+| `replica-read` | A `worker-binding` policy (bouncer-watch) | `replica-read` in `/dynamic/replica-read` | 8 hours, 4 active | Member of `kilo_lease_replica_read`: explicit `SELECT` grants on approved `public` relations, plus any effective access from role membership or `PUBLIC` (see Risks) | None: the consumer keeps its own replica host |
 
 Each dynamic secret sits alone in its folder because an Infisical `dynamic-secrets` permission is
 scoped by environment and folder and cannot name a secret.
@@ -1466,8 +1466,10 @@ psql "<primary direct URL>" -v ON_ERROR_STOP=1 \
 
 Generate the password into the break-glass owner's session only (or into a variable) and enter it
 into the dynamic secret below. `setup.sql` ends with `report.sql`, one row per finding and a
-`summary` row; every count in the summary must be 0 (Risks lists the rows that remain by design).
-Run `report.sql` again after a migration adds a function or an extension.
+`summary` row. Every count in the summary must be 0 (Risks lists the rows that remain by design).
+The report also lists the `public` relations the lease role can read. A zero summary does not prove
+the browser-table denials in step 6. Run the report again after a migration adds a function or an
+extension.
 
 What the setup guarantees. `postgres` owns the `kilo_lease` schema, its table and its functions
 and administers the replica login, so whoever holds `postgres` could change them; no lease acts as
@@ -1528,8 +1530,22 @@ the STS role's `lease` rule for that folder.
    revocation succeeds (confirmed on staging on 2026-11-26: the successful revoke's 200 still
    carried `Failed to delete`, and the next revoke got the 404; STS reads that 404 as `gone`).
 6. STS: set `MANAGER_PROJECT_SLUG` (Infisical → project settings) in that environment's block of
-   `wrangler.jsonc`, deploy, then add the policy grants. Grant no `replica-read` until the replica
-   sweep below runs in that environment.
+   `wrangler.jsonc` and deploy. Do not add a `replica-read` policy grant until the replica sweep
+   runs and the database owner records the access readback for that environment.
+
+   Both `public.web_browser_authorities` and `public.web_browser_continuations` must exist. For
+   each table, check `has_table_privilege` and `has_any_column_privilege` for
+   `kilo_lease_replica_read` with `SELECT`. Both results must be false. These checks include
+   inherited grants and grants to `PUBLIC`. A missing table or missing result blocks enablement.
+
+   If setup, bootstrap, or restore reapplies a broad lease grant, keep `replica-read` disabled.
+   Require approval to restore the two-table denial, then repeat the access readback before
+   enablement.
+
+   When a new table needs approved lease access, put the explicit, reviewed `SELECT` grant in the
+   versioned migration that creates the table. Guard the grant on `kilo_lease_replica_read`
+   existing. First-time setup handles eligible relations that already exist. Do not replay setup
+   or add a default grant to give the lease role access to a new table.
 
 **Replica sweep setup, per environment (staging first).** After `setup-replica-sweeper.sql`:
 

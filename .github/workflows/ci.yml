@@ -792,6 +792,9 @@ jobs:
       - name: Phase 4 verifier inventory
         run: node --test scripts/verifier-inventory.test.mjs
 
+      - name: Browser ACL inventory
+        run: node --test scripts/browser-acl-inventory.test.mjs
+
   # One producer for the tRPC declarations. Both matrices used to run the
   # trpc-declarations action behind `matrix.group == 'trpc'`, so a cache miss
   # compiled the same declaration program in two 4 vCPU jobs that started

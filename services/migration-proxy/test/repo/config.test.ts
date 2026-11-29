@@ -173,9 +173,7 @@ describe('the real wrangler.jsonc', () => {
       MIGRATION_PROXY_LOCAL: '1',
       MIGRATION_PROXY_GITHUB_RELAY_URL: 'http://127.0.0.1:8790/migration-proxy',
     });
-    expect(local.ok && local.config.github.relayUrl).toBe(
-      'http://127.0.0.1:8790/migration-proxy'
-    );
+    expect(local.ok && local.config.github.relayUrl).toBe('http://127.0.0.1:8790/migration-proxy');
   });
 
   it('refuses port 6543 and a target without a port', () => {

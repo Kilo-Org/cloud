@@ -480,8 +480,7 @@ describe('addressing the object (§1)', () => {
             {
               sha: head,
               environment: 'staging',
-              jobWorkflowRef:
-                'Kilo-Org/cloud/.github/workflows/deploy-staging.yml@refs/heads/main',
+              jobWorkflowRef: 'Kilo-Org/cloud/.github/workflows/deploy-staging.yml@refs/heads/main',
             },
             'ci-db-migrate-staging'
           )

@@ -255,9 +255,8 @@ describe('the caller check', () => {
     const reads = feedReads().binding;
     for (const environment of ['development', 'staging'] as const) {
       expect(
-        readConfig(
-          envOf({ UTS_ENVIRONMENT: environment, STS_URL: STS_ISSUERS.staging }, reads)
-        ).https
+        readConfig(envOf({ UTS_ENVIRONMENT: environment, STS_URL: STS_ISSUERS.staging }, reads))
+          .https
       ).toEqual({
         status: 'on',
         stsIssuer: STS_ISSUERS.staging,
@@ -266,9 +265,7 @@ describe('the caller check', () => {
     }
     for (const environment of ['development', 'staging', 'production'] as const) {
       expect(
-        readConfig(
-          envOf({ UTS_ENVIRONMENT: environment, STS_URL: TEST_STS_ISSUER }, reads)
-        ).https
+        readConfig(envOf({ UTS_ENVIRONMENT: environment, STS_URL: TEST_STS_ISSUER }, reads)).https
       ).toEqual({
         status: 'on',
         stsIssuer: TEST_STS_ISSUER,

@@ -140,11 +140,7 @@ export function readConfig(vars: Record<string, unknown>): ConfigResult {
   }
   // The installation token travels to the relay, so a deployed proxy names only the real one.
   const relayUrl = v.MIGRATION_PROXY_GITHUB_RELAY_URL || null;
-  if (
-    relayUrl !== null &&
-    relayUrl !== GITHUB_RELAY_URL &&
-    !(local && isLoopbackUrl(relayUrl))
-  ) {
+  if (relayUrl !== null && relayUrl !== GITHUB_RELAY_URL && !(local && isLoopbackUrl(relayUrl))) {
     problems.push(
       `MIGRATION_PROXY_GITHUB_RELAY_URL: only empty, ${GITHUB_RELAY_URL} or a loopback fake on the local stack`
     );

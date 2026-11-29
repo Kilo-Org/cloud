@@ -341,11 +341,9 @@ describe.each(['legacy-and-sts', 'sts-only'])('mode %s', mode => {
     );
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     // A fresh guard holds its own verifier, so no key set held from another test serves it.
-    const guard = createInvalidateAuth<{ Bindings: InvalidateCredentialEnv }>(
-      async (_c, next) => {
-        await next();
-      }
-    );
+    const guard = createInvalidateAuth<{ Bindings: InvalidateCredentialEnv }>(async (_c, next) => {
+      await next();
+    });
     const fresh = new Hono<{ Bindings: InvalidateCredentialEnv }>();
     fresh.post(ROUTE, guard, c => c.json({ ok: true }));
     const { env } = makeEnv({

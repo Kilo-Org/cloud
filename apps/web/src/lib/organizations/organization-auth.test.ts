@@ -29,12 +29,13 @@ import {
 let mockRequestHeaders = new Headers();
 jest.mock('next/headers', () => ({ headers: async () => mockRequestHeaders }));
 
-// Records what the org-auth logger sends to Sentry; `sentryLogger` writes the same message to
-// the console outside tests, with no other arguments here.
+// Records the exact per-event capture arguments for the legacy and UTS warnings.
 const mockCaptureMessage = jest.fn();
+const mockCaptureEvent = jest.fn();
 jest.mock('@sentry/nextjs', () => ({
   ...jest.requireActual<Record<string, unknown>>('@sentry/nextjs'),
   captureMessage: (...args: unknown[]) => mockCaptureMessage(...args),
+  captureEvent: (...args: unknown[]) => mockCaptureEvent(...args),
 }));
 
 function enableSupportAccess(enabled: boolean) {
@@ -937,7 +938,14 @@ describe('getAuthorizedOrgContext', () => {
 
     beforeEach(() => {
       mockCaptureMessage.mockClear();
+      mockCaptureEvent.mockClear();
     });
+
+    const denialEvent = {
+      message: 'UTS bearer refused: no qualifying organization membership',
+      level: 'warning',
+      tags: { source: 'org_auth', uts_org_auth_denial: 'true' },
+    };
 
     test('a membership the replica admitted but the primary refuses gets 404 with a fixed reason', async () => {
       // The gate's replica check passed (the override); the primary holds no membership row.
@@ -946,6 +954,7 @@ describe('getAuthorizedOrgContext', () => {
       const result = await getAuthorizedOrgContext(testOrganizationId, undefined, {
         getUserFromAuthOverride: utsBearerAuth(user),
         uts: 'kilo-api:organizations.read',
+        supportKey: '/api/organizations/[id]/defaults',
       });
 
       expect(result.success).toBe(false);
@@ -953,12 +962,19 @@ describe('getAuthorizedOrgContext', () => {
         expect(result.nextResponse.status).toBe(404);
         expect(await result.nextResponse.json()).toEqual({ error: 'Organization not found' });
       }
-      expect(mockCaptureMessage).toHaveBeenCalledTimes(1);
-      expect(mockCaptureMessage).toHaveBeenCalledWith(
-        'UTS bearer refused: no qualifying organization membership',
-        { level: 'warning', tags: { source: 'org_auth' }, extra: undefined }
-      );
-      const sent = JSON.stringify(mockCaptureMessage.mock.calls);
+      expect(mockCaptureEvent.mock.calls).toStrictEqual([
+        [
+          denialEvent,
+          {
+            data: {
+              utsOrgMembershipDenial: expect.any(Symbol),
+              routeTemplate: '/api/organizations/[id]/defaults',
+            },
+          },
+        ],
+      ]);
+      expect(mockCaptureMessage).not.toHaveBeenCalled();
+      const sent = JSON.stringify(mockCaptureEvent.mock.calls);
       expect(sent).not.toContain(user.id);
       expect(sent).not.toContain(testOrganizationId);
     });
@@ -979,8 +995,11 @@ describe('getAuthorizedOrgContext', () => {
 
       expect(result.success).toBe(false);
       if (!result.success) expect(result.nextResponse.status).toBe(404);
-      const sent = JSON.stringify(mockCaptureMessage.mock.calls);
-      expect(sent).toContain('UTS bearer refused: no qualifying organization membership');
+      expect(mockCaptureEvent.mock.calls).toStrictEqual([
+        [denialEvent, { data: { utsOrgMembershipDenial: expect.any(Symbol) } }],
+      ]);
+      expect(mockCaptureMessage).not.toHaveBeenCalled();
+      const sent = JSON.stringify(mockCaptureEvent.mock.calls);
       expect(sent).not.toContain(user.id);
       expect(sent).not.toContain(testOrganizationId);
     });
@@ -994,10 +1013,13 @@ describe('getAuthorizedOrgContext', () => {
 
       expect(result.success).toBe(false);
       if (!result.success) expect(result.nextResponse.status).toBe(404);
-      expect(mockCaptureMessage).toHaveBeenCalledWith(
-        `User ${user.id} attempted to access organization ${testOrganizationId} without sufficient permissions`,
-        expect.anything()
-      );
+      expect(mockCaptureEvent).not.toHaveBeenCalled();
+      expect(mockCaptureMessage.mock.calls).toStrictEqual([
+        [
+          `User ${user.id} attempted to access organization ${testOrganizationId} without sufficient permissions`,
+          { level: 'warning', tags: { source: 'org_auth' }, extra: undefined },
+        ],
+      ]);
     });
   });
 });

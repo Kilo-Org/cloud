@@ -56,6 +56,7 @@ export const JobWorkflowRefSchema = z
  * run was, so a policy that accepts it accepts nothing else and grants no production.
  */
 export const GITHUB_EVENTS = ['push', 'schedule', 'workflow_dispatch', 'workflow_run'] as const;
+const GithubEventListSchema = z.array(z.enum(GITHUB_EVENTS)).min(1).max(GITHUB_EVENTS.length);
 
 /** A production GitHub policy accepts only jobs that run on this ref (design 4.2). */
 export const GITHUB_PRODUCTION_REF = 'refs/heads/main';
@@ -128,7 +129,9 @@ export const GithubIdentitySchema = z.strictObject({
   environment: GithubEnvironmentSchema.optional(),
   refs: z.array(RefSchema).min(1).max(32).default([GITHUB_PRODUCTION_REF]),
   jobWorkflowRefs: z.array(JobWorkflowRefSchema).min(1).max(32),
-  events: z.array(z.enum(GITHUB_EVENTS)).min(1).max(GITHUB_EVENTS.length),
+  events: GithubEventListSchema,
+  /** Replaces `events` for the named entries in `jobWorkflowRefs`. */
+  jobWorkflowEvents: z.record(JobWorkflowRefSchema, GithubEventListSchema).optional(),
   /** Accept GitHub's default (name-only) subject too; see `GITHUB_LEGACY_SUBJECT_REPOSITORY`. */
   legacySubject: z.literal(true).optional(),
 });
@@ -809,6 +812,24 @@ function githubProblems(policy: Policy, identity: GithubIdentity): string[] {
     problems.push('identity.jobWorkflowRefs contains a duplicate');
   }
   if (hasDuplicates(identity.events)) problems.push('identity.events contains a duplicate');
+  if (identity.jobWorkflowEvents !== undefined) {
+    const overrides = Object.entries(identity.jobWorkflowEvents);
+    if (overrides.length === 0) problems.push('identity.jobWorkflowEvents contains no overrides');
+    if (
+      identity.events.includes('workflow_run') ||
+      overrides.some(([, events]) => events.includes('workflow_run'))
+    ) {
+      problems.push('identity.jobWorkflowEvents is not allowed with workflow_run');
+    }
+    for (const [workflow, events] of overrides) {
+      if (!identity.jobWorkflowRefs.includes(workflow)) {
+        problems.push(`identity.jobWorkflowEvents names an unlisted job workflow ${workflow}`);
+      }
+      if (hasDuplicates(events)) {
+        problems.push(`identity.jobWorkflowEvents for ${workflow} contains a duplicate event`);
+      }
+    }
+  }
   // Q71 carve-out (Igor, 2026-11-27): a trigger-only policy holds nothing a token could read; its
   // job only asks the migration proxy to apply what is on `main`, which the proxy checks itself
   // (design Q64a). So it alone may list workflow_run with other events and grant production.
@@ -859,6 +880,7 @@ function githubProblems(policy: Policy, identity: GithubIdentity): string[] {
         sameList(identity.refs, exception.refs) &&
         sameList(identity.jobWorkflowRefs, exception.jobWorkflowRefs) &&
         sameList(identity.events, exception.events) &&
+        identity.jobWorkflowEvents === undefined &&
         sameList(policy.environments, exception.environments) &&
         sameList(policy.secrets, exception.secrets) &&
         policy.audiences.length === 0 &&

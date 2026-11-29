@@ -4,17 +4,18 @@ import {
   StsEnvironmentSchema,
 } from '@kilocode/sts-contracts';
 import { createVerifier, httpJwksSource } from '@kilocode/verify';
+import { postMintProof } from './mint-proof';
 import { createRelay, type StsVerifier } from './relay';
 import { createRelayServer } from './server';
 
 /**
- * The relay process (deploy/github-relay.service). Its whole configuration is three environment
- * variables, none of them secret:
+ * The relay process (deploy/github-relay.service). Its configuration is non-secret:
  * - `RELAY_STS_ENVIRONMENTS`: the STS environments whose tokens it accepts, comma-separated
  *   (default `staging,production`); the first answers a token of no known issuer.
  * - `RELAY_PUBLIC_URL`: its public origin, for the RFC 9728 challenge (default
  *   `https://github-relay.kiloapps.io`).
  * - `RELAY_PORT`: the loopback port Caddy proxies to (default 8080).
+ * - `RELAY_MIGRATION_PROXY_MINT_PROOF`: only `staging` opts in to the separate mint control.
  */
 
 const environments = (process.env.RELAY_STS_ENVIRONMENTS ?? 'staging,production')
@@ -37,6 +38,8 @@ const verifiers: StsVerifier[] = environments.map(environment => ({
 const relay = createRelay({
   verifiers,
   fetch: (url, init) => fetch(url, init),
+  migrationProxyMintProofPost:
+    process.env.RELAY_MIGRATION_PROXY_MINT_PROOF === 'staging' ? postMintProof : undefined,
   log: line =>
     process.stdout.write(`${JSON.stringify({ at: new Date().toISOString(), ...line })}\n`),
   // The process outlives every request, so a background refresh only needs to stay referenced.

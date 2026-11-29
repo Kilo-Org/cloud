@@ -40,7 +40,12 @@ import { eq, and, isNotNull, or } from 'drizzle-orm';
 import { SECURITY_SYNC_OWNER_BUDGET_MS, releaseOwnerSyncLease, syncOwner } from './sync';
 import { processSecurityFindingDismissal } from './dismiss';
 import { runSecurityNotificationSweep } from './notifications/sweep';
-import { readStsInternalApiSecret, secretsSource, type StsReadFailure } from './secrets';
+import {
+  readStsInternalApiSecret,
+  secretsSource,
+  type StsReadFailure,
+  type StsReadResult,
+} from './secrets';
 
 const SecuritySyncOwnerSchema = z
   .object({
@@ -206,21 +211,59 @@ type ExpectedInternalApiKey = { key: string | undefined } | { refused: InternalK
 type InternalKeyPath = '/internal/manual-sync' | '/internal/dismiss-finding';
 
 /**
+ * How long an ingress request may wait for its STS bundle. The web caller bounds the whole call at
+ * 8 s (`CONTROL_PLANE_UPSTREAM_BUDGET_MS` in apps/web/src/lib/bounded-service-fetch.ts), while a
+ * cold first load can keep a reader for up to 25 s (`FIRST_LOAD_DEADLINE_MS` in
+ * packages/secrets-client). Refusing at 5 s leaves that caller about 3 s for the request, body and
+ * response instead of spending its budget on a read that cannot answer in time.
+ */
+const STS_INGRESS_KEY_BUDGET_MS = 5_000;
+
+/**
+ * The ingress read of the STS bundle, bounded by `STS_INGRESS_KEY_BUDGET_MS`. A read that outlives
+ * the bound is handed to `ctx.waitUntil`, so an answer that arrives late still fills the shared
+ * cache for later requests. This request never sees that answer: it cannot admit the request whose
+ * read it missed.
+ */
+async function readIngressStsInternalApiSecret(
+  env: CloudflareEnv,
+  ctx: ExecutionContext | undefined
+): Promise<StsReadResult> {
+  const read = readStsInternalApiSecret(env);
+  const expired = Promise.withResolvers<StsReadResult>();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    expired.resolve({ ok: false, reason: 'unavailable' });
+  }, STS_INGRESS_KEY_BUDGET_MS);
+  try {
+    return await Promise.race([read, expired.promise]);
+  } finally {
+    clearTimeout(timer);
+    // The response never waits for the late answer; only the shared cache does.
+    if (timedOut) ctx?.waitUntil(read.then(() => undefined));
+  }
+}
+
+/**
  * The value an inbound `x-internal-api-key` must equal. The `secrets-store` source reads the
  * binding for every request, as before, and returns or throws exactly what `get()` does. The `sts`
  * source reads the bundle only for a request that presents a key, so a keyless request costs no
- * bundle load, and it never falls back. A failed bundle read, and an unrecognised
+ * bundle load, and it never falls back. That ingress read is bounded by
+ * `STS_INGRESS_KEY_BUDGET_MS`, so a load that cannot answer inside the caller's budget refuses
+ * here instead of holding the route open. A failed or expired bundle read, and an unrecognised
  * `SECRETS_SOURCE`, return a fixed refusal instead of throwing.
  */
 async function expectedInternalApiKey(
   env: CloudflareEnv,
-  presented: string | null
+  presented: string | null,
+  ctx: ExecutionContext | undefined
 ): Promise<ExpectedInternalApiKey> {
   const source = secretsSource(env);
   if (source === 'secrets-store') return { key: await env.INTERNAL_API_SECRET.get() };
   if (source === undefined) return { refused: 'invalid_source' };
   if (!presented) return { key: undefined };
-  const read = await readStsInternalApiSecret(env);
+  const read = await readIngressStsInternalApiSecret(env, ctx);
   return read.ok ? { key: read.value } : { refused: read.reason };
 }
 
@@ -877,10 +920,11 @@ const receiver = createInternalServiceReceiver({
 async function legacyRefusal(
   request: Request,
   env: CloudflareEnv,
-  route: WebRoute
+  route: WebRoute,
+  ctx: ExecutionContext | undefined
 ): Promise<Response | null> {
   const authHeader = request.headers.get('x-internal-api-key');
-  const expected = await expectedInternalApiKey(env, authHeader);
+  const expected = await expectedInternalApiKey(env, authHeader, ctx);
   if ('refused' in expected) {
     return internalKeyUnavailable(route.path, expected.refused);
   }
@@ -905,9 +949,15 @@ function webInternalRefusal(
   route: WebRoute
 ): Promise<Response | null> {
   const receiverEnv: CloudflareEnv & InternalReceiverEnv = env;
-  return receiver.admit(request, receiverEnv, route, () => legacyRefusal(request, env, route), {
-    waitUntil: promise => ctx?.waitUntil(promise),
-  });
+  return receiver.admit(
+    request,
+    receiverEnv,
+    route,
+    () => legacyRefusal(request, env, route, ctx),
+    {
+      waitUntil: promise => ctx?.waitUntil(promise),
+    }
+  );
 }
 
 export default {

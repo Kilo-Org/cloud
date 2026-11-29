@@ -11,7 +11,6 @@ import {
 } from './db/queries.js';
 import { InsufficientCreditsError, startSecurityAnalysis } from './launch.js';
 import { consumeOwnerBatch } from './consumer.js';
-import { SECRETS_COMPARE_EVENT } from './secrets-compare.js';
 
 vi.mock('@kilocode/db/client', () => ({
   getWorkerDb: vi.fn(),
@@ -80,7 +79,7 @@ beforeEach(() => {
 });
 
 describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
-  it.each([false, true])('keeps the launch handoff unchanged (compare=%s)', async compare => {
+  it('keeps the launch handoff unchanged', async () => {
     const getTokenForRepo = vi.fn(async () => ({ success: true, token: 'github-token' }));
     const message = {
       body: {
@@ -108,15 +107,12 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
       missing: [],
     }));
     const waitUntil = vi.fn<(work: Promise<unknown>) => void>();
-    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
 
     await consumeOwnerBatch(
       { queue: 'security-auto-analysis-owner', messages: [message] } as never,
       {
         HYPERDRIVE: { connectionString: 'postgres://example' },
         ENVIRONMENT: 'production',
-        SECRETS_SOURCE: 'secrets-store',
-        SECRETS_COMPARE_ENABLED: String(compare),
         STS: { getBundle },
         NEXTAUTH_SECRET: { get: async () => 'next-auth-secret' },
         INTERNAL_API_SECRET: { get: async () => 'internal-api-secret' },
@@ -147,28 +143,8 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
     expect(updateQueueFromPending).not.toHaveBeenCalled();
     expect(message.ack).toHaveBeenCalledTimes(1);
     expect(message.retry).not.toHaveBeenCalled();
-    if (compare) {
-      expect(waitUntil).toHaveBeenCalledOnce();
-      await waitUntil.mock.calls[0]?.[0];
-      expect(getBundle).toHaveBeenCalledOnce();
-      expect(log.mock.calls.filter(([event]) => event === SECRETS_COMPARE_EVENT)).toEqual([
-        [
-          SECRETS_COMPARE_EVENT,
-          {
-            route: 'scheduled_analysis_launch',
-            source: 'secrets-store',
-            INTERNAL_API_SECRET: 'match',
-            CALLBACK_TOKEN_SECRET: 'match',
-            NEXTAUTH_SECRET: 'match',
-          },
-        ],
-      ]);
-    } else {
-      expect(waitUntil).not.toHaveBeenCalled();
-      expect(getBundle).not.toHaveBeenCalled();
-      expect(log.mock.calls.some(([event]) => event === SECRETS_COMPARE_EVENT)).toBe(false);
-    }
-    log.mockRestore();
+    expect(getBundle).toHaveBeenCalledOnce();
+    expect(waitUntil).not.toHaveBeenCalled();
   });
 
   it('settles retryable scheduled start failures through lifecycle instead of queue-only updates', async () => {
@@ -193,6 +169,7 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
       { queue: 'security-auto-analysis-owner', messages: [message] } as never,
       {
         HYPERDRIVE: { connectionString: 'postgres://example' },
+        ENVIRONMENT: 'development',
         NEXTAUTH_SECRET: { get: async () => 'next-auth-secret' },
         INTERNAL_API_SECRET: { get: async () => 'internal-api-secret' },
         CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
@@ -249,6 +226,7 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
       { queue: 'security-auto-analysis-owner', messages: [message] } as never,
       {
         HYPERDRIVE: { connectionString: 'postgres://example' },
+        ENVIRONMENT: 'development',
         NEXTAUTH_SECRET: { get: async () => 'next-auth-secret' },
         INTERNAL_API_SECRET: { get: async () => 'internal-api-secret' },
         CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
@@ -306,6 +284,7 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
       { queue: 'security-auto-analysis-owner', messages: [message] } as never,
       {
         HYPERDRIVE: { connectionString: 'postgres://example' },
+        ENVIRONMENT: 'development',
         NEXTAUTH_SECRET: { get: async () => 'next-auth-secret' },
         INTERNAL_API_SECRET: { get: async () => 'internal-api-secret' },
         CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
@@ -360,6 +339,7 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
       { queue: 'security-auto-analysis-owner', messages: [message] } as never,
       {
         HYPERDRIVE: { connectionString: 'postgres://example' },
+        ENVIRONMENT: 'development',
         NEXTAUTH_SECRET: { get: async () => 'next-auth-secret' },
         INTERNAL_API_SECRET: { get: async () => 'internal-api-secret' },
         CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
@@ -438,6 +418,7 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
       { queue: 'security-auto-analysis-owner', messages: [message] } as never,
       {
         HYPERDRIVE: { connectionString: 'postgres://example' },
+        ENVIRONMENT: 'development',
         NEXTAUTH_SECRET: { get: async () => 'next-auth-secret' },
         INTERNAL_API_SECRET: { get: async () => 'internal-api-secret' },
         CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
@@ -520,7 +501,6 @@ function stsEnv(getBundle: () => Promise<unknown>): CloudflareEnv {
   return {
     HYPERDRIVE: { connectionString: 'postgres://example' },
     ENVIRONMENT: 'production',
-    SECRETS_SOURCE: 'sts',
     STS: { getBundle },
     GIT_TOKEN_SERVICE: {
       getTokenForRepo: async () => ({ success: true, token: 'github-token' }),

@@ -14,7 +14,6 @@ import {
 import { transitionAnalysisStartLifecycle } from './analysis-start-lifecycle.js';
 import { logger, sanitizedExceptionName } from './logger.js';
 import { readSecurityAutoAnalysisSecret } from './secrets';
-import { secretsComparison } from './secrets-compare';
 import {
   InsufficientCreditsError,
   startSecurityAnalysis,
@@ -556,11 +555,6 @@ async function processOwnerMessage(params: {
         if (startResult.triageOnly) {
           counters.completed += 1;
         } else {
-          secretsComparison.accepted(params.env, params.ctx, {
-            INTERNAL_API_SECRET: internalApiSecret,
-            CALLBACK_TOKEN_SECRET: callbackTokenSecret,
-            NEXTAUTH_SECRET: nextAuthSecret,
-          });
           counters.launched += 1;
         }
         continue;

@@ -112,6 +112,106 @@ export async function putImmutable(
 }
 
 /**
+ * Where an exact create-only write stopped: `put` (the write itself failed and the read-back
+ * found no object) or `readback` (the read-back failed, or an object the precondition reported
+ * could not be read whole). `error` is an error class name, never message text.
+ */
+export type ExactWriteStage = 'put' | 'readback';
+
+/**
+ * What an exact create-only write proved: `written` (R2 stored these bytes, checksum-verified),
+ * `existing` (the key already holds exactly these bytes), `conflict` (the key holds other bytes:
+ * `size` from the object's size alone, `content` after a full bounded compare) or `failed`.
+ */
+export type ExactWrite =
+  | { kind: 'written' }
+  | { kind: 'existing' }
+  | { kind: 'conflict'; detail: 'size' | 'content' }
+  | { kind: 'failed'; stage: ExactWriteStage; error: string };
+
+/**
+ * What an exact read-back proved about a key: it holds exactly the expected bytes (`existing`),
+ * holds other bytes (`conflict`), holds nothing (`missing`), or could not be read (`failed`).
+ */
+export type ExactReadBack =
+  | { kind: 'existing' }
+  | { kind: 'missing' }
+  | { kind: 'conflict'; detail: 'size' | 'content' }
+  | { kind: 'failed'; stage: 'readback'; error: string };
+
+/**
+ * Reads a key back and compares it with `body` byte for byte. The read is bounded by the expected
+ * size: an object of another size is a conflict without reading its body. Nothing here throws.
+ */
+export async function readBackExact(
+  bucket: ArchiveBucket,
+  key: string,
+  body: Uint8Array
+): Promise<ExactReadBack> {
+  let object: R2ObjectBody | null;
+  try {
+    object = await bucket.get(key);
+  } catch (error) {
+    return { kind: 'failed', stage: 'readback', error: errorName(error) };
+  }
+  if (!object) return { kind: 'missing' };
+  if (object.size !== body.byteLength) {
+    try {
+      await object.body.cancel();
+    } catch {
+      // The size already decided; an unread body that cannot be cancelled changes nothing.
+    }
+    return { kind: 'conflict', detail: 'size' };
+  }
+  let stored: Uint8Array | null;
+  try {
+    stored = await readAtMost(object.body, body.byteLength);
+  } catch (error) {
+    return { kind: 'failed', stage: 'readback', error: errorName(error) };
+  }
+  // More bytes than the reported size is a conflict; fewer is a short read, retried.
+  if (stored === null) return { kind: 'conflict', detail: 'size' };
+  if (stored.byteLength !== body.byteLength) {
+    return { kind: 'failed', stage: 'readback', error: 'short_read' };
+  }
+  for (let index = 0; index < body.byteLength; index += 1) {
+    if (stored[index] !== body[index]) return { kind: 'conflict', detail: 'content' };
+  }
+  return { kind: 'existing' };
+}
+
+/**
+ * The dead-letter backup's write: create-only like `putImmutable`, with the SHA-256 R2 checks on
+ * upload, and an existing key is released only after `readBackExact` proves its bytes.
+ */
+export async function putImmutableExact(
+  bucket: ArchiveBucket,
+  key: string,
+  body: Uint8Array,
+  sha256: string,
+  contentType: string
+): Promise<ExactWrite> {
+  let putError: unknown = null;
+  try {
+    const stored = await bucket.put(key, body, {
+      onlyIf: new Headers({ 'if-none-match': '*' }),
+      httpMetadata: { contentType },
+      sha256,
+    });
+    if (stored !== null) return { kind: 'written' };
+  } catch (error) {
+    // A lost response, a lock-rule refusal or a checksum mismatch: the read-back decides.
+    putError = error;
+  }
+  const proof = await readBackExact(bucket, key, body);
+  if (proof.kind !== 'missing') return proof;
+  // A precondition that reported the key taken, then no object, is a read anomaly, not a free key.
+  return putError === null
+    ? { kind: 'failed', stage: 'readback', error: 'missing' }
+    : { kind: 'failed', stage: 'put', error: errorName(putError) };
+}
+
+/**
  * Custody's read bounds: one archive object wraps one batch, so its compressed body is the batch
  * envelope plus a small JSON/gzip wrapper, and its inflated body is the batch JSON plus that
  * wrapper. Both are checked before and while reading, so a corrupt object cannot inflate without

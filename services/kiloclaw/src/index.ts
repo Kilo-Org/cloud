@@ -23,6 +23,7 @@ import type { SnapshotRestoreMessage } from './schemas/snapshot-restore';
 import { accessGatewayRoutes, publicRoutes, api, kiloclaw, platform, controller } from './routes';
 import { handleSnapshotRestoreQueue } from './queue/snapshot-restore';
 import { runScheduledActionNoticesSweep } from './scheduled/scheduled-action-notices';
+import { compareScheduledSecrets } from './secrets-compare';
 import { redactSensitiveParams } from './utils/logging';
 import { authMiddleware, internalApiMiddleware } from './auth';
 import { deriveGatewayToken } from './auth/gateway-token';
@@ -1124,6 +1125,7 @@ export default class extends WorkerEntrypoint<KiloClawEnv> {
    * crons or any other handler running on this entrypoint.
    */
   async scheduled(_event: ScheduledController): Promise<void> {
+    compareScheduledSecrets(this.env, this.ctx);
     try {
       const result = await runScheduledActionNoticesSweep(this.env);
       if (result.processed > 0 || result.recovered > 0 || result.voidedStale > 0) {

@@ -5,7 +5,6 @@
 const mockSwitches: Record<string, string | undefined> = {};
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
-  INTERNAL_API_SECRET: 'legacy-internal-secret',
   AUTO_ROUTING_WORKER_URL: 'https://auto-routing.kiloapps.io',
   AUTO_ROUTING_BENCHMARK_WORKER_URL: 'https://auto-routing-benchmark.kiloapps.io',
   get AUTO_ROUTING_DECIDE_SENDER_AUTH() {
@@ -118,11 +117,17 @@ function governedRoute(method: string, url: URL): AutoRoutingSenderRoute | undef
 const fetchMock = jest.fn<Promise<Response>, [string, RequestInit?]>();
 const nativeFetch = globalThis.fetch;
 
+// `readInternalApiSecret` reads the name per request, so the synthetic value lives in the
+// environment for the test and the process value is restored afterwards.
+const LEGACY_SECRET = 'legacy-internal-secret';
+const savedInternalApiSecret = process.env.INTERNAL_API_SECRET;
+
 beforeEach(() => {
   for (const key of Object.keys(mockSwitches)) delete mockSwitches[key];
   fetchMock.mockReset();
   fetchMock.mockImplementation(async () => Response.json({ error: 'x' }, { status: 404 }));
   globalThis.fetch = fetchMock as unknown as typeof fetch;
+  process.env.INTERNAL_API_SECRET = LEGACY_SECRET;
   jest.spyOn(console, 'error').mockImplementation(() => {});
   jest.spyOn(console, 'warn').mockImplementation(() => {});
 });
@@ -130,6 +135,8 @@ beforeEach(() => {
 afterEach(() => {
   globalThis.fetch = nativeFetch;
   globalThis.__kilocodeAutoRoutingSender = undefined;
+  if (savedInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
+  else process.env.INTERNAL_API_SECRET = savedInternalApiSecret;
   jest.restoreAllMocks();
 });
 

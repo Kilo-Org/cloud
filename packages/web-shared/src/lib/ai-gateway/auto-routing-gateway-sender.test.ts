@@ -5,7 +5,6 @@
 const mockSwitches: Record<string, string | undefined> = {};
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
-  INTERNAL_API_SECRET: 'legacy-internal-secret',
   AUTO_ROUTING_WORKER_URL: 'https://auto-routing.kiloapps.io',
   AUTO_ROUTING_BENCHMARK_WORKER_URL: 'https://auto-routing-benchmark.kiloapps.io',
   // Read at each call, so a test sets a switch through `mockSwitches`.
@@ -153,6 +152,11 @@ function sentAuthorization(index = 0): string | null {
   return new Headers(workerCalls()[index]?.[1]?.headers).get('authorization');
 }
 
+// `readInternalApiSecret` reads the name per request, so the synthetic value lives in the
+// environment for the test and the process value is restored afterwards.
+const LEGACY_SECRET = 'legacy-internal-secret';
+const savedInternalApiSecret = process.env.INTERNAL_API_SECRET;
+
 beforeEach(() => {
   for (const key of Object.keys(mockSwitches)) delete mockSwitches[key];
   mintAnswer = 'issue';
@@ -163,6 +167,7 @@ beforeEach(() => {
   );
   globalThis.fetch = fetchMock as unknown as typeof fetch;
   process.env.KILO_STS_WORKLOAD = 'ai-gateway';
+  process.env.INTERNAL_API_SECRET = LEGACY_SECRET;
   jest.spyOn(console, 'warn').mockImplementation(() => {});
 });
 
@@ -170,6 +175,8 @@ afterEach(() => {
   globalThis.fetch = nativeFetch;
   globalThis.__kilocodeAutoRoutingSender = undefined;
   delete process.env.KILO_STS_WORKLOAD;
+  if (savedInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
+  else process.env.INTERNAL_API_SECRET = savedInternalApiSecret;
   jest.restoreAllMocks();
 });
 

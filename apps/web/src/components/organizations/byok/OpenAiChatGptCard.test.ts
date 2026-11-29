@@ -481,7 +481,7 @@ describe('startOpenAiChatGptConnect', () => {
     expect(createLinkingSession).toHaveBeenCalledTimes(1);
     expect(signIn).toHaveBeenCalledWith(
       'openai',
-      { callbackUrl: '/byok' },
+      { callbackUrl: '/byok', openAiIntent: 'connect' },
       { scope: OPENAI_TOKEN_SHARING_SCOPE, force_reconsent: 'true' }
     );
     expect(createLinkingSession.mock.invocationCallOrder[0]).toBeLessThan(
@@ -497,7 +497,10 @@ describe('startOpenAiChatGptConnect', () => {
 
     expect(signIn).toHaveBeenCalledWith(
       'openai',
-      { callbackUrl: '/organizations/00000000-0000-4000-8000-000000000001/byok' },
+      {
+        callbackUrl: '/organizations/00000000-0000-4000-8000-000000000001/byok',
+        openAiIntent: 'connect',
+      },
       { scope: OPENAI_TOKEN_SHARING_SCOPE, force_reconsent: 'true' }
     );
   });

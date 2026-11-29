@@ -40,6 +40,7 @@ jest.mock('next-auth', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   NEXTAUTH_SECRET: 'fixture-only-web-cloud-agent-secret',
+  NEXTAUTH_URL: 'http://localhost:3000',
   isResourceTokenIssuanceEnabled: () => resourceMigrationEnabled,
 }));
 jest.mock('@kilocode/web-shared/lib/dotenvx', () => ({ getEnvVariable: jest.fn() }));

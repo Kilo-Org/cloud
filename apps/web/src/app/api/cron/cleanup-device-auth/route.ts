@@ -14,6 +14,7 @@ import { cleanupExpiredAccessCodes } from '@/lib/kiloclaw/access-codes';
 import { cleanupExpiredSessionStepUpRows } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { cleanupExpiredInstallStates } from '@/lib/integrations/github/install-state';
 import { cleanupExpiredAppShellHandoffTokens } from '@/lib/app-shell/handoff-token';
+import { cleanupExpiredBrowserAuthorityRows } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 
 const CRON_SECRET = process.env['CRON_SECRET'];
@@ -60,6 +61,7 @@ export async function GET(request: Request) {
       'info'
     )(`Cleaned up ${pendingAuthLinksDeleted} expired pending auth links`);
 
+    await cleanupExpiredBrowserAuthorityRows(new Date());
     const passkeyRowsDeleted = await cleanupExpiredPasskeyRows();
     sentryLogger(
       'cron',

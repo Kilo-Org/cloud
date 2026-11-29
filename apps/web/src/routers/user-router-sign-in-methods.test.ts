@@ -528,6 +528,48 @@ describe('user.linkAuthProvider', () => {
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
   });
 
+  it.each([
+    { flag: 'on', choice: undefined, expected: 'link' },
+    { flag: 'on', choice: 'connect', expected: 'connect' },
+    { flag: 'off', choice: 'connect', expected: undefined },
+  ] as const)(
+    'ChatGPT link start signs only the selected intent ($flag, $choice)',
+    async ({ flag, choice, expected }) => {
+      const prior = process.env;
+      process.env = {
+        ...prior,
+        UTS_BROWSER_SESSIONS: flag,
+        VERCEL_ENV: 'development',
+        VERCEL_TARGET_ENV: 'development',
+      };
+      delete process.env.VERCEL;
+      try {
+        const user = await insertUser();
+        await setSessionCookie(user, { webSessionId: 'web-session-chatgpt-link-start' });
+        const caller = await createSessionCallerForUser(user.id);
+        const { code, challengeId } = await requestCode(caller, 'link', 'openai');
+        await expect(
+          caller.user.linkAuthProvider({
+            provider: 'openai',
+            openAiIntent: choice,
+            code,
+            challengeId,
+          })
+        ).resolves.toEqual({ success: true });
+        expect(mockCreateLinkingSession).toHaveBeenCalledWith({
+          existingUserId: user.id,
+          webSessionId: 'web-session-chatgpt-link-start',
+          targetProvider: 'openai',
+          organizationId: undefined,
+          chatGptScope: undefined,
+          ...(expected === undefined ? {} : { openAiIntent: expected }),
+        });
+      } finally {
+        process.env = prior;
+      }
+    }
+  );
+
   it('refuses a link for an SSO domain whose organization does not allow other methods', async () => {
     const { member, organization } = await insertSsoMember();
     await setSessionCookie(member, {

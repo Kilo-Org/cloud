@@ -1221,6 +1221,10 @@ describe('getUserFromAuth', () => {
 });
 
 describe('getUserFromSession', () => {
+  beforeEach(() => {
+    mockHeaders.mockResolvedValue(new Headers());
+  });
+
   test('returns the session user id for a valid session', async () => {
     mockGetServerSession.mockResolvedValue({ kiloUserId: 'session-user-id' });
 
@@ -1359,6 +1363,46 @@ describe('credential issuance authentication guards', () => {
     expect(result.user?.id).toBe(user.id);
     expect(result.webSessionId).toBe('per-session-id');
     expect(result.webSessionPepper).toBe('current-web-session-pepper');
+  });
+
+  test('returns the presented token expiry, not the renewed session expiry, when requested', async () => {
+    const user = await insertTestUser({ web_session_pepper: 'current-web-session-pepper' });
+    mockHeaders.mockResolvedValue(new Headers());
+    const exp = Math.floor(Date.now() / 1000) + 60;
+    mockGetServerSession.mockImplementationOnce(async (opts: typeof sessionAuthOptions) =>
+      opts.callbacks.session({
+        session: {
+          user: { id: user.id, name: user.google_user_name, email: user.google_user_email },
+          expires: new Date((exp + 3600) * 1000).toISOString(),
+          kiloUserId: user.id,
+          isNewUser: false,
+          isAdmin: false,
+        },
+        token: {
+          sub: user.id,
+          kiloUserId: user.id,
+          webSessionId: 'per-session-id',
+          webSessionPepper: 'current-web-session-pepper',
+          exp,
+          iat: exp - 60,
+          isAdmin: false,
+          version: KILO_TOKEN_VERSION,
+        },
+        user: { id: user.id, email: user.google_user_email, emailVerified: null },
+        trigger: 'update',
+        newSession: {},
+      })
+    );
+
+    await expect(
+      getUserFromSessionForCredentialIssuance({ includeVerifiedExpiry: true })
+    ).resolves.toMatchObject({
+      user: { id: user.id },
+      webSessionId: 'per-session-id',
+      webSessionPepper: 'current-web-session-pepper',
+      verifiedExpiresAt: new Date(exp * 1000).toISOString(),
+    });
+    expect(mockGetServerSession).toHaveBeenCalledTimes(1);
   });
 
   test('a bearer credential carries no webSessionId', async () => {

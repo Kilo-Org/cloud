@@ -3,7 +3,7 @@ import type { WebhookBodySchema } from '@kilocode/worker-utils/webhook-body-vali
 import { BodyValidationField } from './BodyValidationField';
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useSession } from 'next-auth/react';
+import { useBrowserViewer } from '@/components/auth/UtsSessionProvider';
 import {
   sandboxAllocationSchema,
   getSandboxAllocationRequest,
@@ -191,7 +191,7 @@ export function TriggerForm({
   onRetryCapabilities,
   inboundUrl,
 }: TriggerFormProps) {
-  const { data: session } = useSession();
+  const viewer = useBrowserViewer();
   const isEditMode = formMode === 'edit';
   const [targetType, setTargetType] = useState<CloudAgentTarget>(
     initialData?.targetType ?? 'cloud_agent'
@@ -202,12 +202,10 @@ export function TriggerForm({
   const isExistingChat = targetType === 'cloud_agent_chat';
   const [runAsCreator, setRunAsCreator] = useState(!!initialData?.executionUserId);
   const isOtherCreator =
-    isEditMode &&
-    !!initialData?.executionUserId &&
-    initialData.executionUserId !== session?.user?.id;
+    isEditMode && !!initialData?.executionUserId && initialData.executionUserId !== viewer.id;
   const creatorLabel = isOtherCreator
     ? 'Webhook creator'
-    : session?.user?.name || session?.user?.email || 'Your account';
+    : viewer.name || viewer.email || 'Your account';
 
   // Form state
   const [activationMode, setActivationMode] = useState<'webhook' | 'scheduled'>(

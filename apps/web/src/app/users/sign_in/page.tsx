@@ -1,4 +1,5 @@
 import { allow_fake_login } from '@kilocode/web-shared/lib/constants';
+import { utsBrowserSessionEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { getAuthPageProps } from '@/lib/auth/auth-page-wrapper';
 import { AuthPageLayout } from '@/components/auth/AuthPageLayout';
 import { SignInForm } from '@/components/auth/SignInForm';
@@ -12,6 +13,12 @@ export default async function SignInPage({
   const { params, error, accountMismatch } = await getAuthPageProps(searchParams);
   const ssoMode = params['sso'] === 'true' || !!params['domain'];
   const isSignUp = params['signup'] === 'true';
+  const checkPasskeyBrowserSession =
+    !ssoMode &&
+    !isSignUp &&
+    params['callbackPath'] === undefined &&
+    params['source'] === undefined &&
+    utsBrowserSessionEnvironment() !== null;
 
   return (
     <AuthPageLayout>
@@ -32,6 +39,7 @@ export default async function SignInPage({
           ssoMode={ssoMode}
           emailOnly={ssoMode}
           accountMismatch={accountMismatch}
+          checkPasskeyBrowserSession={checkPasskeyBrowserSession}
         />
       </div>
     </AuthPageLayout>

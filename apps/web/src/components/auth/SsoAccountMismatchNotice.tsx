@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { signOut } from 'next-auth/react';
+import { signOutBrowser, useBrowserSessionMode } from '@/lib/auth/browser-sign-out';
 import { Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { buildSsoAccountSwitchHref } from '@/lib/auth/sign-in-navigation';
@@ -23,6 +23,7 @@ export function SsoAccountMismatchNotice({
   mismatch,
   searchParams,
 }: SsoAccountMismatchNoticeProps) {
+  const mode = useBrowserSessionMode();
   const [isSigningOut, setIsSigningOut] = useState(false);
   const [signOutFailed, setSignOutFailed] = useState(false);
 
@@ -31,18 +32,15 @@ export function SsoAccountMismatchNotice({
     setSignOutFailed(false);
 
     try {
-      // Signing out and continuing is the action that fixes the mismatch, so it
-      // runs in `finally` even if revoking the web session fails. A failure of
-      // either call (a transient network error) must not strand the visitor on
-      // a disabled "Signing out…" button, so the catch below clears the loading
+      // Signing out and continuing is the action that fixes the mismatch. With NextAuth sessions
+      // it runs even if revoking the web session fails; with UTS sessions an unconfirmed step
+      // keeps the session. A failure of either call (a transient network error) must not strand
+      // the visitor on a disabled "Signing out…" button, so the catch below clears the loading
       // state and shows the retryable inline error instead.
-      try {
-        await fetch('/api/auth/revoke-web-session', { method: 'POST' });
-      } finally {
-        await signOut({
-          callbackUrl: buildSsoAccountSwitchHref(searchParams, mismatch.expectedEmail),
-        });
-      }
+      await signOutBrowser(mode, {
+        callbackUrl: buildSsoAccountSwitchHref(searchParams, mismatch.expectedEmail),
+        revokeAllBrowsers: true,
+      });
     } catch {
       setIsSigningOut(false);
       setSignOutFailed(true);

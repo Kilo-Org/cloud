@@ -130,42 +130,31 @@ export type ExactWrite =
   | { kind: 'failed'; stage: ExactWriteStage; error: string };
 
 /**
- * The dead-letter backup's write: create-only like `putImmutable`, with the SHA-256 R2 checks on
- * upload, and an existing key is released only after its bytes are read back and compared
- * byte for byte. The read is bounded by the expected size: an object of another size is a
- * conflict without reading its body. Nothing here throws; every failure is staged.
+ * What an exact read-back proved about a key: it holds exactly the expected bytes (`existing`),
+ * holds other bytes (`conflict`), holds nothing (`missing`), or could not be read (`failed`).
  */
-export async function putImmutableExact(
+export type ExactReadBack =
+  | { kind: 'existing' }
+  | { kind: 'missing' }
+  | { kind: 'conflict'; detail: 'size' | 'content' }
+  | { kind: 'failed'; stage: 'readback'; error: string };
+
+/**
+ * Reads a key back and compares it with `body` byte for byte. The read is bounded by the expected
+ * size: an object of another size is a conflict without reading its body. Nothing here throws.
+ */
+export async function readBackExact(
   bucket: ArchiveBucket,
   key: string,
-  body: Uint8Array,
-  sha256: string,
-  contentType: string
-): Promise<ExactWrite> {
-  let putError: unknown = null;
-  try {
-    const stored = await bucket.put(key, body, {
-      onlyIf: new Headers({ 'if-none-match': '*' }),
-      httpMetadata: { contentType },
-      sha256,
-    });
-    if (stored !== null) return { kind: 'written' };
-  } catch (error) {
-    // A lost response, a lock-rule refusal or a checksum mismatch: the read-back decides.
-    putError = error;
-  }
+  body: Uint8Array
+): Promise<ExactReadBack> {
   let object: R2ObjectBody | null;
   try {
     object = await bucket.get(key);
   } catch (error) {
     return { kind: 'failed', stage: 'readback', error: errorName(error) };
   }
-  if (!object) {
-    // A precondition that reported the key taken, then no object, is a read anomaly, not a free key.
-    return putError === null
-      ? { kind: 'failed', stage: 'readback', error: 'missing' }
-      : { kind: 'failed', stage: 'put', error: errorName(putError) };
-  }
+  if (!object) return { kind: 'missing' };
   if (object.size !== body.byteLength) {
     try {
       await object.body.cancel();
@@ -189,6 +178,37 @@ export async function putImmutableExact(
     if (stored[index] !== body[index]) return { kind: 'conflict', detail: 'content' };
   }
   return { kind: 'existing' };
+}
+
+/**
+ * The dead-letter backup's write: create-only like `putImmutable`, with the SHA-256 R2 checks on
+ * upload, and an existing key is released only after `readBackExact` proves its bytes.
+ */
+export async function putImmutableExact(
+  bucket: ArchiveBucket,
+  key: string,
+  body: Uint8Array,
+  sha256: string,
+  contentType: string
+): Promise<ExactWrite> {
+  let putError: unknown = null;
+  try {
+    const stored = await bucket.put(key, body, {
+      onlyIf: new Headers({ 'if-none-match': '*' }),
+      httpMetadata: { contentType },
+      sha256,
+    });
+    if (stored !== null) return { kind: 'written' };
+  } catch (error) {
+    // A lost response, a lock-rule refusal or a checksum mismatch: the read-back decides.
+    putError = error;
+  }
+  const proof = await readBackExact(bucket, key, body);
+  if (proof.kind !== 'missing') return proof;
+  // A precondition that reported the key taken, then no object, is a read anomaly, not a free key.
+  return putError === null
+    ? { kind: 'failed', stage: 'readback', error: 'missing' }
+    : { kind: 'failed', stage: 'put', error: errorName(putError) };
 }
 
 /**

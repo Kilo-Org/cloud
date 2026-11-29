@@ -105,8 +105,12 @@ type ParkDetail = 'size' | 'content' | 'row_integrity';
 
 type ConflictRow = BackupRow & { conflict: { detail: ParkDetail; at: number } };
 
-/** Rows (parked rows included) and bytes the caps charge; `conflicts` are rows never retried. */
-export type BackupCounters = { rows: number; bytes: number; conflicts: number };
+/**
+ * Rows (parked rows included) and bytes the caps charge; `conflicts` are parked rows, never
+ * retried; `unpaged` are parked rows whose summary page has not gone out yet. One read of this
+ * record tells the constructor and the alarm whether the object needs a wake.
+ */
+export type BackupCounters = { rows: number; bytes: number; conflicts: number; unpaged: number };
 
 /** The first parked row since the last page: stream, range and class only, never a key or id. */
 type PageSample = {
@@ -159,6 +163,7 @@ async function readCounters(storage: DurableObjectStorage): Promise<BackupCounte
       rows: 0,
       bytes: 0,
       conflicts: 0,
+      unpaged: 0,
     }
   );
 }
@@ -179,9 +184,17 @@ async function sha256Bytes(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
-/** True while any row still owes its R2 write; one read, safe for the constructor and alarm. */
+/** True while any row still owes its R2 write. */
 export function hasActiveRows(counters: BackupCounters | undefined): boolean {
   return counters !== undefined && counters.rows > counters.conflicts;
+}
+
+/**
+ * True while the object owes work to a future wake: an R2 write, or a parked-row page that the
+ * hourly window held back. The constructor re-arms a lost alarm from this one read.
+ */
+export function needsWake(counters: BackupCounters | undefined): boolean {
+  return hasActiveRows(counters) || (counters?.unpaged ?? 0) > 0;
 }
 
 /** The object and key a handoff must name: the owner's own prefix, in the owner's own object. */
@@ -268,6 +281,7 @@ export async function retain(
     rows: counters.rows + 1,
     bytes: counters.bytes + bytes.byteLength,
     conflicts: counters.conflicts,
+    unpaged: counters.unpaged,
   };
   if (after.rows > DEAD_LETTER_BACKUP_MAX_ROWS || charged(after) > DEAD_LETTER_BACKUP_MAX_BYTES) {
     return { kind: 'refused', reason: 'full' };
@@ -352,6 +366,7 @@ async function park(
     storage.put<BackupCounters>(DEAD_LETTER_BACKUP_COUNTERS_KEY, {
       ...counters,
       conflicts: counters.conflicts + 1,
+      unpaged: counters.unpaged + 1,
     }),
     storage.put<BackupPageState>(PAGE_KEY, noted),
   ]);
@@ -385,6 +400,7 @@ async function settleRow(ctx: BackupContext, indexKey: string, row: BackupRow): 
         rows: Math.max(0, counters.rows - 1),
         bytes: Math.max(0, counters.bytes - row.size),
         conflicts: counters.conflicts,
+        unpaged: counters.unpaged,
       }),
     ]);
     console.log(
@@ -512,13 +528,18 @@ export async function drain(
     const openAt =
       page.lastPageAt === null ? now : page.lastPageAt + DEAD_LETTER_BACKUP_PAGE_INTERVAL_MS;
     if (openAt <= now) {
-      // The window is written before the page goes out, so a retried run cannot page twice.
-      await storage.put<BackupPageState>(PAGE_KEY, {
-        lastPageAt: now,
-        conflicts: 0,
-        invalid: 0,
-        sample: null,
-      });
+      // The window and the cleared page debt are written before the page goes out, so a retried
+      // run cannot page twice.
+      const counted = await readCounters(storage);
+      await Promise.all([
+        storage.put<BackupPageState>(PAGE_KEY, {
+          lastPageAt: now,
+          conflicts: 0,
+          invalid: 0,
+          sample: null,
+        }),
+        storage.put<BackupCounters>(DEAD_LETTER_BACKUP_COUNTERS_KEY, { ...counted, unpaged: 0 }),
+      ]);
       await ctx.page(pageText(page));
     } else {
       dues.push(openAt);

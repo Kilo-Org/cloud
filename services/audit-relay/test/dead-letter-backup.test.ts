@@ -4,6 +4,7 @@ import { getStreamDOStub } from '../src/dos/StreamDO';
 import type { StreamDO } from '../src/dos/StreamDO';
 import {
   DEAD_LETTER_BACKUP_MAX_ROWS,
+  DEAD_LETTER_BACKUP_PAGE_INTERVAL_MS,
   DEAD_LETTER_BACKUP_RUNBOOK,
   DEAD_LETTER_BACKUP_STUCK_AFTER_MS,
   UNKNOWN_STREAM_OBJECT,
@@ -215,7 +216,7 @@ describe('dead-letter backup custody', () => {
     expect(await storedText(input.key)).toBe('exact body');
     const released = await backupState(stub);
     expect(released.active).toEqual([]);
-    expect(released.counters).toEqual({ rows: 0, bytes: 0, conflicts: 0 });
+    expect(released.counters).toEqual({ rows: 0, bytes: 0, conflicts: 0, unpaged: 0 });
     expect(logs.events()).toEqual(
       expect.arrayContaining([
         'audit_relay.dead_letter_backup_retry',
@@ -287,6 +288,7 @@ describe('dead-letter backup custody', () => {
         rows: DEAD_LETTER_BACKUP_MAX_ROWS,
         bytes: 0,
         conflicts: DEAD_LETTER_BACKUP_MAX_ROWS,
+        unpaged: 0,
       })
     );
     expect(await stub.retainDeadLetter(handoff(stream, bodyOf('x')))).toEqual({
@@ -327,7 +329,8 @@ describe('dead-letter backup custody', () => {
     const stream = uniqueStream('backup-conflict');
     const stub = getStreamDOStub(env, stream);
     const input = handoff(stream, bodyOf('ours'));
-    await env.AUDIT_ARCHIVE.put(input.key, bodyOf('theirs'));
+    // Same length, other content: only the byte-for-byte compare can tell them apart.
+    await env.AUDIT_ARCHIVE.put(input.key, bodyOf('mine'));
     await stub.retainDeadLetter(input);
     const write = vi.spyOn(archive, 'putImmutableExact');
 
@@ -337,8 +340,8 @@ describe('dead-letter backup custody', () => {
     expect(parked.conflicts).toHaveLength(1);
     expect(parked.conflicts[0].conflict.detail).toBe('content');
     expect(new TextDecoder().decode(parked.conflicts[0].bytes)).toBe('ours');
-    expect(parked.counters).toEqual({ rows: 1, bytes: 4, conflicts: 1 });
-    expect(await storedText(input.key)).toBe('theirs');
+    expect(parked.counters).toEqual({ rows: 1, bytes: 4, conflicts: 1, unpaged: 0 });
+    expect(await storedText(input.key)).toBe('mine');
     expect(pageTexts(http.requests)).toEqual([
       `bot: audit-relay dead-letter backup custody parked dead letter(s): 1 whose R2 key already holds different bytes (R2 conflict). First: ${stream} seq 3..4 (R2 conflict, content). Parked rows are kept unchanged and never retried. Next step: open an audit-relay incident for the audit-relay owners with the stream, range and page time; do not delete, overwrite or export the R2 object or the custody row. Runbook: ${DEAD_LETTER_BACKUP_RUNBOOK}`,
     ]);
@@ -352,6 +355,36 @@ describe('dead-letter backup custody', () => {
     expect(write).toHaveBeenCalledTimes(1);
     expect(pageTexts(http.requests)).toHaveLength(1);
     expect((await backupState(stub)).alarm).toBeNull();
+  });
+
+  it('keeps a held-back parked-row page owed across a restart that lost its alarm', async () => {
+    const http = recordingFetch(axiomOk);
+    vi.stubGlobal('fetch', http.impl);
+    const stream = uniqueStream('backup-page-restart');
+    const stub = getStreamDOStub(env, stream);
+    const first = handoff(stream, bodyOf('ours'));
+    await env.AUDIT_ARCHIVE.put(first.key, bodyOf('mine'));
+    await stub.retainDeadLetter(first);
+    expect(await runAtBackupDeadline(stub)).toBe(true);
+    expect(pageTexts(http.requests)).toHaveLength(1);
+    const pagedAt = Date.now();
+
+    // A second conflict inside the hour is parked, and its page is held back by the window.
+    const second = handoff(stream, bodyOf('ours'));
+    await env.AUDIT_ARCHIVE.put(second.key, bodyOf('mine'));
+    await stub.retainDeadLetter(second);
+    expect(await runAtBackupDeadline(stub)).toBe(true);
+    expect(pageTexts(http.requests)).toHaveLength(1);
+    expect((await backupState(stub)).counters).toMatchObject({ conflicts: 2, unpaged: 1 });
+
+    await runInDurableObject(stub, (_instance, state) => state.storage.deleteAlarm());
+    await abortAllDurableObjects();
+    const restarted = getStreamDOStub(env, stream);
+    expect((await backupState(restarted)).alarm).not.toBeNull();
+    vi.setSystemTime(pagedAt + DEAD_LETTER_BACKUP_PAGE_INTERVAL_MS + 1);
+    expect(await runDurableObjectAlarm(restarted)).toBe(true);
+    expect(pageTexts(http.requests)).toHaveLength(2);
+    expect((await backupState(restarted)).counters).toMatchObject({ unpaged: 0 });
   });
 
   it('parks a retained row whose own bytes changed, and never writes or acknowledges it', async () => {

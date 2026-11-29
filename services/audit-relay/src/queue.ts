@@ -10,7 +10,8 @@ import type {
 } from './dos/stream/dead-letter-backup';
 import type { Env } from './env';
 import { pageOperator } from './page';
-import { deadLetterKey, putImmutable } from './relay/archive';
+import { deadLetterKey, putImmutable, readBackExact } from './relay/archive';
+import type { ExactWriteStage } from './relay/archive';
 import { errorName } from './relay/error-name';
 import { streamRefusal } from './relay/stream-producer';
 
@@ -204,9 +205,25 @@ async function settleDeadLetter(
   let where = `at ${key}`;
   // The bytes are in R2 or held by backup custody; a dead letter is acked only then.
   let durable = true;
+  // Why the bytes are not proven in R2: null once written, or once read back exactly when the
+  // message may be acked. `put` covers `putImmutable` itself (the write and its existence probe).
+  let unproven: { stage: ExactWriteStage; error: string } | null = null;
   try {
-    await putImmutable(env.AUDIT_ARCHIVE, key, bytes, 'application/octet-stream');
+    const stored = await putImmutable(env.AUDIT_ARCHIVE, key, bytes, 'application/octet-stream');
+    // `existing` proves only that the key is taken. Before an ack (a final delivery, or a fate
+    // that is never offered again) the object must hold exactly these bytes; a waiting retry
+    // keeps today's path and proves nothing extra.
+    if (stored === 'existing' && (final || fate.kind !== 'waiting')) {
+      const proof = await readBackExact(env.AUDIT_ARCHIVE, key, bytes);
+      if (proof.kind === 'failed') unproven = { stage: 'readback', error: proof.error };
+      else if (proof.kind === 'conflict') {
+        unproven = { stage: 'readback', error: `conflict_${proof.detail}` };
+      } else if (proof.kind === 'missing') unproven = { stage: 'readback', error: 'missing' };
+    }
   } catch (error) {
+    unproven = { stage: 'put', error: errorName(error) };
+  }
+  if (unproven !== null) {
     const receipt = await handOffToBackup(env, {
       key,
       owner,
@@ -231,12 +248,13 @@ async function settleDeadLetter(
           event: 'audit_relay.dead_letter_backup_held',
           ...log,
           attempts: message.attempts,
-          error: errorName(error),
+          stage: unproven.stage,
+          error: unproven.error,
           held: receipt.held,
           rows: receipt.rows,
         })
       );
-      where = 'with its bytes held in backup custody (R2 write pending)';
+      where = 'with its bytes held in backup custody (R2 copy not yet proven)';
     } else {
       console.error(
         JSON.stringify({
@@ -244,15 +262,16 @@ async function settleDeadLetter(
           ...log,
           key,
           attempts: message.attempts,
-          error: errorName(error),
+          stage: unproven.stage,
+          error: unproven.error,
           backup: receipt.reason,
         })
       );
       durable = false;
     }
     if (!final) {
-      // Delivery is unchanged by the handoff: after a failed write the message is offered again
-      // in 15 minutes, so a waiting batch still gets its next chance to reach its stream.
+      // Delivery is unchanged by the handoff: after a failed or unproven write the message is
+      // offered again in 15 minutes, so a waiting batch still gets its next chance at its stream.
       message.retry({ delaySeconds: DEAD_LETTER_RETRY_SECONDS });
       return null;
     }
@@ -277,8 +296,16 @@ async function settleDeadLetter(
     return null;
   }
 
-  const stub = getStreamDOStub(env, owner ?? UNKNOWN_STREAM_OBJECT);
-  const page = await stub.claimDeadLetterPage();
+  // The hourly page budget lives in the owner's object. A claim that fails (the object
+  // unreachable) pages nothing, so the budget is never bypassed, and never stops the log or the
+  // settlement below: the given-up line is the record the loss guard counts.
+  let page = false;
+  let pageClaim: string | null = null;
+  try {
+    page = await getStreamDOStub(env, owner ?? UNKNOWN_STREAM_OBJECT).claimDeadLetterPage();
+  } catch (error) {
+    pageClaim = errorName(error);
+  }
   console.error(
     JSON.stringify({
       event: 'audit_relay.dead_letter_given_up',
@@ -288,6 +315,7 @@ async function settleDeadLetter(
       reason,
       attempts: message.attempts,
       paged: page,
+      ...(pageClaim === null ? {} : { pageClaimFailed: pageClaim }),
       acked: durable,
     })
   );

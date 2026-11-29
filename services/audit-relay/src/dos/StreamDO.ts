@@ -389,16 +389,17 @@ export class StreamDO extends DurableObject<Env> {
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    // A held batch, or a dead-letter backup row that still owes its R2 write, must keep a wake
-    // across eviction: the alarm that would drain it may have been consumed by an unrelated run
-    // before this instance was evicted.
+    // A held batch, a dead-letter backup row that still owes its R2 write, or a parked backup row
+    // whose page the hourly window held back must keep a wake across eviction: the alarm that
+    // would serve it may have been consumed by an unrelated run before this instance was evicted.
+    // One read per counter record, on cold initialisation only.
     void ctx.blockConcurrencyWhile(async () => {
       const [pending, retained] = await Promise.all([
         this.ctx.storage.get<PendingCounters>(PENDING_COUNTERS_KEY),
         this.ctx.storage.get<backup.BackupCounters>(backup.DEAD_LETTER_BACKUP_COUNTERS_KEY),
       ]);
       if (
-        (pending?.rows || backup.hasActiveRows(retained)) &&
+        (pending?.rows || backup.needsWake(retained)) &&
         (await this.ctx.storage.getAlarm()) === null
       ) {
         await this.ctx.storage.setAlarm(Date.now());

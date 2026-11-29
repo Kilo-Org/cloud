@@ -15,6 +15,7 @@ import {
   GAP_PAGE_AFTER_MS,
   GAP_PAGE_ATTEMPTS,
   PENDING_MAX_ROWS,
+  StreamDO,
   getStreamDOStub,
 } from '../src/dos/StreamDO';
 import {
@@ -22,6 +23,7 @@ import {
   UNKNOWN_STREAM_OBJECT,
 } from '../src/dos/stream/dead-letter-backup';
 import { archiveObjectKey, deadLetterKey, writeArchivedBatch } from '../src/relay/archive';
+import * as archive from '../src/relay/archive';
 import { GENESIS_HASH, chainHash } from '../src/relay/chain';
 import {
   SLACK_WEBHOOK,
@@ -60,23 +62,10 @@ async function runQueue(queue: string, bodies: unknown[], attempts = 1) {
   return { batch, result: await getQueueResult(batch, ctx) };
 }
 
-/**
- * Runs DLQ messages with the Worker's own R2 writes failing, as during an outage. The StreamDOs
- * keep their real bucket, so backup custody can later write what the Worker could not.
- */
-async function runFailingDlq(
-  messages: { body: unknown; attempts: number; id?: string; timestamp?: Date }[]
-) {
-  const failingEnv = {
-    ...env,
-    AUDIT_ARCHIVE: {
-      ...env.AUDIT_ARCHIVE,
-      put: async () => {
-        throw new Error('r2 unavailable');
-      },
-      head: async () => null,
-    },
-  };
+type DlqMessage = { body: unknown; attempts: number; id?: string; timestamp?: Date };
+
+/** Runs DLQ messages against `target`: the test env, or one whose archive binding fails. */
+async function runDlq(target: Env, messages: DlqMessage[]) {
   const batch = createMessageBatch(
     'kilo-audit-dlq',
     messages.map(message => ({
@@ -87,9 +76,41 @@ async function runFailingDlq(
     }))
   );
   const ctx = createExecutionContext();
-  await worker.queue?.(batch, failingEnv);
+  await worker.queue?.(batch, target);
   await waitOnExecutionContext(ctx);
   return { batch, result: await getQueueResult(batch, ctx) };
+}
+
+/**
+ * Runs DLQ messages with the Worker's own R2 writes failing, as during an outage. The StreamDOs
+ * keep their real bucket, so backup custody can later write what the Worker could not.
+ */
+async function runFailingDlq(messages: DlqMessage[]) {
+  return runDlq(
+    {
+      ...env,
+      AUDIT_ARCHIVE: {
+        ...env.AUDIT_ARCHIVE,
+        put: async () => {
+          throw new Error('r2 unavailable');
+        },
+        head: async () => null,
+      },
+    },
+    messages
+  );
+}
+
+/** A DLQ message of `stream` whose dead-letter key already holds other bytes of the same length. */
+async function occupiedDelivery(stream: string, attempts: number) {
+  const body = await encodeAuditBatch(auditBatch(3, 4, stream));
+  const message = { id: crypto.randomUUID(), timestamp: new Date(), attempts, body: body.buffer };
+  const key = deadLetterKey(stream, message.timestamp, message.id);
+  // One byte different: only the exact read-back can tell the two apart.
+  const other = body.slice();
+  other.set([(body.at(-1) ?? 0) ^ 0xff], other.length - 1);
+  await env.AUDIT_ARCHIVE.put(key, other);
+  return { message, key, other };
 }
 
 async function encoded(stream: string) {
@@ -720,7 +741,7 @@ describe('queue handler', () => {
     expect(result.retryMessages).toEqual([]);
     // Custody keeps the bytes, not the delivery: the batch is still given up and paged.
     expect(pageTexts(http.requests)).toEqual([
-      `${DLQ_PAGE_HEAD}\n${stream} seq 3..4 (gap) after 101 attempts with its bytes held in backup custody (R2 write pending)`,
+      `${DLQ_PAGE_HEAD}\n${stream} seq 3..4 (gap) after 101 attempts with its bytes held in backup custody (R2 copy not yet proven)`,
     ]);
     expect((await backupRows(stub)).map(row => row.key)).toEqual([key]);
   });
@@ -737,6 +758,7 @@ describe('queue handler', () => {
         rows: DEAD_LETTER_BACKUP_MAX_ROWS,
         bytes: 0,
         conflicts: DEAD_LETTER_BACKUP_MAX_ROWS,
+        unpaged: 0,
       })
     );
     const body = (await encodeAuditBatch(auditBatch(3, 4, stream))).buffer;
@@ -761,6 +783,96 @@ describe('queue handler', () => {
     expect(logs.lines.find(line => line.includes('dead_letter_given_up'))).toContain(
       '"acked":false'
     );
+  });
+
+  it('acks a final delivery onto an occupied key only once custody holds the exact bytes', async () => {
+    const http = recordingFetch(axiomOk);
+    vi.stubGlobal('fetch', http.impl);
+    const logs = captureLogs();
+    const stream = uniqueStream('queue-dlq-occupied');
+    const stub = getStreamDOStub(env, stream);
+    await seedPendingRows(stub, stream, PENDING_MAX_ROWS);
+    const { message, key, other } = await occupiedDelivery(stream, 101);
+
+    const { result } = await runDlq(env, [message]);
+    expect(result.explicitAcks).toEqual([message.id]);
+    expect(pageTexts(http.requests)).toEqual([
+      `${DLQ_PAGE_HEAD}\n${stream} seq 3..4 (gap) after 101 attempts with its bytes held in backup custody (R2 copy not yet proven)`,
+    ]);
+    const held = logs.lines.find(line => line.includes('dead_letter_backup_held'));
+    expect(held).toContain('"stage":"readback"');
+    expect(held).toContain('"error":"conflict_content"');
+    expect(await storedBytes(key)).toEqual(other);
+    expect((await backupRows(stub)).map(row => row.key)).toEqual([key]);
+  });
+
+  it('does not ack a final delivery onto an occupied key when custody cannot hold it', async () => {
+    const http = recordingFetch(axiomOk);
+    vi.stubGlobal('fetch', http.impl);
+    const logs = captureLogs();
+    const stream = uniqueStream('queue-dlq-occupied-full');
+    const stub = getStreamDOStub(env, stream);
+    await seedPendingRows(stub, stream, PENDING_MAX_ROWS);
+    await runInDurableObject(stub, (_instance, state) =>
+      state.storage.put('dead_letter_backup_counters', {
+        rows: DEAD_LETTER_BACKUP_MAX_ROWS,
+        bytes: 0,
+        conflicts: DEAD_LETTER_BACKUP_MAX_ROWS,
+        unpaged: 0,
+      })
+    );
+    const { message } = await occupiedDelivery(stream, 101);
+
+    const { result } = await runDlq(env, [message]);
+    expect(result.explicitAcks).toEqual([]);
+    expect(result.retryMessages).toEqual([expect.objectContaining({ msgId: message.id })]);
+    expect(pageTexts(http.requests)).toEqual([
+      `${DLQ_PAGE_HEAD}\n${stream} seq 3..4 (gap, store_failed) after 101 attempts and its bytes could not be stored`,
+    ]);
+    const failed = logs.lines.find(line => line.includes('dead_letter_write_failed'));
+    expect(failed).toContain('"stage":"readback"');
+    expect(failed).toContain('"backup":"full"');
+  });
+
+  it('keeps a waiting retry onto an occupied key on its unchanged path', async () => {
+    const logs = captureLogs();
+    const stream = uniqueStream('queue-dlq-occupied-waiting');
+    await seedPendingRows(getStreamDOStub(env, stream), stream, PENDING_MAX_ROWS);
+    const { message } = await occupiedDelivery(stream, 1);
+    const readBack = vi.spyOn(archive, 'readBackExact');
+
+    const { result } = await runDlq(env, [message]);
+    expect(result.explicitAcks).toEqual([]);
+    expect(result.retryMessages).toEqual([
+      expect.objectContaining({ msgId: message.id, delaySeconds: 900 }),
+    ]);
+    expect(readBack).not.toHaveBeenCalled();
+    expect(logs.events()).toContain('audit_relay.dead_letter_waiting');
+    expect(logs.events()).not.toContain('audit_relay.dead_letter_backup_held');
+  });
+
+  it('logs and settles a final delivery when R2 and both StreamDO calls fail', async () => {
+    const http = recordingFetch(axiomOk);
+    vi.stubGlobal('fetch', http.impl);
+    const logs = captureLogs();
+    vi.spyOn(StreamDO.prototype, 'retainDeadLetter').mockRejectedValue(new Error('object down'));
+    vi.spyOn(StreamDO.prototype, 'claimDeadLetterPage').mockRejectedValue(
+      new Error('object down')
+    );
+
+    const { batch, result } = await runFailingDlq([{ body: 'lost', attempts: 101 }]);
+    expect(result.explicitAcks).toEqual([]);
+    expect(result.retryMessages).toEqual([
+      expect.objectContaining({ msgId: batch.messages[0].id }),
+    ]);
+    expect(pageTexts(http.requests)).toEqual([]);
+    expect(logs.lines.find(line => line.includes('dead_letter_write_failed'))).toContain(
+      '"backup":"unavailable"'
+    );
+    const givenUp = logs.lines.find(line => line.includes('dead_letter_given_up'));
+    expect(givenUp).toContain('"paged":false');
+    expect(givenUp).toContain('"pageClaimFailed":"Error"');
+    expect(givenUp).toContain('"acked":false');
   });
 
   it('acks batches archived without the hot copy and leaves the paging to the alarm', async () => {

@@ -53,7 +53,8 @@ jobs:
     # waits for it (busy) and then finds it applied.
     timeout-minutes: 15
     environment: staging
-    # The only job in this workflow that may mint an OIDC token.
+    # The migration proxy call mints this job's OIDC token for the proxy
+    # audience. detect-workers and deploy-workers below mint deploy tokens too.
     permissions:
       contents: read
       id-token: write

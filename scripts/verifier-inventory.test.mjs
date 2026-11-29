@@ -458,6 +458,15 @@ const EXCEPTIONS = {
     signals: { primitive: 1, 'auth-library-import': 1 },
     pins: ['.cloudflareaccess.com', '/cdn-cgi/access/certs'],
   },
+  'services/sts/src/bundle/settings-column.ts': {
+    reason:
+      'STS: HMAC binds stored settings payload bytes to the bundle row ETag, not a request credential',
+    signals: { primitive: 1 },
+    pins: [
+      "JSON.stringify(['bundle-settings-v1', etag, payload])",
+      "crypto.subtle.verify('HMAC', key, base64url.decode(mac), material(etag, payload))",
+    ],
+  },
   'services/sts/src/identity/verify.ts': {
     reason: 'STS workload identity: Fly, GitHub Actions and Vercel OIDC tokens',
     signals: { primitive: 1, 'auth-library-import': 1 },

@@ -119,6 +119,7 @@ export async function serveMint(
     if (outcome.status !== 'answered' || outcome.value.status === 'unavailable') {
       console.error('sts: token signer call failed; no token is returned', {
         stage: 'signer',
+        workload: caller.workload,
         outcome: outcome.status === 'answered' ? 'unavailable' : outcome.status,
         elapsedMs: signerElapsedMs,
         retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
@@ -146,6 +147,7 @@ export async function serveMint(
     if (issued === undefined) {
       console.error('sts: token signer answered without a requested token', {
         stage: 'signer',
+        workload: caller.workload,
         outcome: 'incomplete',
         elapsedMs: signerElapsedMs,
         retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,

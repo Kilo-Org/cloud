@@ -39,10 +39,7 @@ export class TokenSignerDO extends StsTokenSignerDO {
   override async mint(...args: Parameters<StsTokenSignerDO['mint']>) {
     if (vercelMintProbe !== null) {
       vercelMintProbe.signerCalls += 1;
-      if (vercelMintProbe.signerTimeout) {
-        await scheduler.wait(5_500);
-        return { status: 'unavailable' } as const;
-      }
+      if (vercelMintProbe.signerDelayMs > 0) await scheduler.wait(vercelMintProbe.signerDelayMs);
     }
     return await super.mint(...args);
   }
@@ -96,6 +93,12 @@ const SLOW_CALL_MS = 500;
 
 /** How long the refresher takes to build a bundle for an empty bundle object. */
 const SLOW_FILL_MS = 1_000;
+
+/**
+ * A delayed mint answers with a real token this long after it starts: 1 s past the 5 s signer
+ * deadline, so the deadline answers first and, without it, the route issues the token.
+ */
+const DELAYED_SIGNER_MS = 6_000;
 
 const FLY_ISSUER = 'https://oidc.fly.io/acme';
 
@@ -352,7 +355,7 @@ const VERCEL_ISSUER = 'https://oidc.vercel.com/runtime-team';
 let vercelMintProbe: {
   authority: MintAuthority;
   signerCalls: number;
-  signerTimeout: boolean;
+  signerDelayMs: number;
 } | null = null;
 
 /** Only the provider and optional signer failure are stood in for; SELF uses the actual route. */
@@ -398,7 +401,7 @@ scopes: ['runtime-target:probe.read']
       ),
     },
     signerCalls: 0,
-    signerTimeout: fault === 'signer-timeout',
+    signerDelayMs: fault === 'signer-timeout' ? DELAYED_SIGNER_MS : 0,
   };
   const calls = { discovery: 0, jwks: 0, aborted: 0, other: 0 };
   const originalFetch = globalThis.fetch;

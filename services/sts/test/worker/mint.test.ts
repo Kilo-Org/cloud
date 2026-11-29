@@ -405,35 +405,46 @@ describe('worker-binding mint', () => {
     expect(denials[0].data.attributes.audience).toBeUndefined();
   });
 
-  it('answers unavailable and returns no token when the signer call fails', async () => {
-    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const namespace = env.STS_TOKEN_SIGNER_DO;
-    const get = namespace.get.bind(namespace);
-    vi.spyOn(namespace, 'get').mockImplementation(
-      id =>
-        ({
-          id: get(id).id,
-          mint: async () => ({ status: 'unavailable' }),
-        }) as unknown as DurableObjectStub<TokenSignerDO>
-    );
-    const result = await mint('probe', { tokens: entries(2) });
-    expect(result).toEqual({
-      status: 'unavailable',
-      retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
-    });
-    const response = mintResponse(result);
-    expect(response.status).toBe(503);
-    expect(response.headers.get('retry-after')).toBe(String(TOKEN_SIGNER_RETRY_AFTER_SECONDS));
-    expect(log).toHaveBeenCalledExactlyOnceWith(
-      'sts: token signer call failed; no token is returned',
-      {
-        stage: 'signer',
-        outcome: 'unavailable',
-        elapsedMs: expect.any(Number),
+  it.each(['unavailable', 'failed', 'incomplete'] as const)(
+    'answers unavailable and returns no token for a %s signer outcome',
+    async outcome => {
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const namespace = env.STS_TOKEN_SIGNER_DO;
+      const get = namespace.get.bind(namespace);
+      vi.spyOn(namespace, 'get').mockImplementation(
+        id =>
+          ({
+            id: get(id).id,
+            mint: async () => {
+              if (outcome === 'failed') throw new TypeError('signer RPC rejected');
+              return outcome === 'unavailable'
+                ? { status: 'unavailable' }
+                : { status: 'signed', tokens: [] };
+            },
+          }) as unknown as DurableObjectStub<TokenSignerDO>
+      );
+      const result = await mint('probe', { tokens: entries(2) });
+      expect(result).toEqual({
+        status: 'unavailable',
         retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
-      }
-    );
-  });
+      });
+      const response = mintResponse(result);
+      expect(response.status).toBe(503);
+      expect(response.headers.get('retry-after')).toBe(String(TOKEN_SIGNER_RETRY_AFTER_SECONDS));
+      expect(log).toHaveBeenCalledExactlyOnceWith(
+        outcome === 'incomplete'
+          ? 'sts: token signer answered without a requested token'
+          : 'sts: token signer call failed; no token is returned',
+        {
+          stage: 'signer',
+          workload: 'probe',
+          outcome,
+          elapsedMs: expect.any(Number),
+          retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
+        }
+      );
+    }
+  );
 
   it('refuses a binding without valid props', async () => {
     const ctx = { props: {}, waitUntil: () => undefined, passThroughOnException: () => undefined };

@@ -89,6 +89,15 @@ class ProviderUnavailableError extends Error {
   }
 }
 
+function providerJsonResponse(text: string): Response {
+  try {
+    JSON.parse(text);
+  } catch {
+    throw new ProviderUnavailableError();
+  }
+  return new Response(text, { status: 200, headers: { 'content-type': 'application/json' } });
+}
+
 function issuerFor(identity: PolicyIdentity): string | null {
   switch (identity.kind) {
     case 'worker-binding':
@@ -306,7 +315,7 @@ function isDependencyFailure(error: unknown): boolean {
  * issuer and the claim bindings, so an unlisted identity can never match. The audience is the one
  * the verifier is built with: this STS's issuer for every route, and the migration proxy's own
  * audience for `attestGithubRun` alone. Discovery (where used) and key sets are cached for the
- * isolate; a failed fetch makes the answer `unavailable`, never a rejection (design 7).
+ * isolate; a failed lookup is not cached (design 7).
  *
  * Only a finished discovery is cached, never its promise: workerd ties a promise to the request
  * that created it, so a request awaiting another request's pending discovery stalls when that
@@ -328,7 +337,24 @@ export class IdentityVerifier {
     }
   ) {}
 
-  private async providerFetch(url: string, init: RequestInit): Promise<Response> {
+  private async flyGithubFetch(url: string, init?: RequestInit): Promise<Response> {
+    const timeout = AbortSignal.timeout(PROVIDER_FETCH_TIMEOUT_MS);
+    const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+    let response: Response;
+    try {
+      response = await this.options.fetch(url, { ...init, signal });
+    } catch {
+      throw new ProviderUnavailableError(signal.aborted ? 'timeout' : 'unavailable');
+    }
+    if (response.status !== 200) {
+      await response.body?.cancel();
+      throw new ProviderUnavailableError();
+    }
+    // Preserve Fly and GitHub's rejection on a body-stream TypeError after 200 headers.
+    return providerJsonResponse(await response.text());
+  }
+
+  private async vercelJwksResponse(url: string, init: RequestInit): Promise<Response> {
     let response: Response;
     try {
       response = await this.options.fetch(url, init);
@@ -349,12 +375,7 @@ export class IdentityVerifier {
     } catch {
       throw new ProviderUnavailableError(init.signal?.aborted ? 'timeout' : 'unavailable', true);
     }
-    try {
-      JSON.parse(text);
-    } catch {
-      throw new ProviderUnavailableError();
-    }
-    return new Response(text, { status: 200, headers: { 'content-type': 'application/json' } });
+    return providerJsonResponse(text);
   }
 
   private async vercelJwksAttempt(
@@ -372,7 +393,7 @@ export class IdentityVerifier {
       // Fetch can resolve at headers. Race the full read as well as aborting the outbound request.
       return await Promise.race([
         expiry.promise,
-        this.providerFetch(url, { ...init, signal: controller.signal }),
+        this.vercelJwksResponse(url, { ...init, signal: controller.signal }),
       ]);
     } finally {
       clearTimeout(timer);
@@ -392,9 +413,7 @@ export class IdentityVerifier {
   }
 
   private async discoverJwks(issuer: string): Promise<string> {
-    const response = await this.providerFetch(`${issuer}/.well-known/openid-configuration`, {
-      signal: AbortSignal.timeout(PROVIDER_FETCH_TIMEOUT_MS),
-    });
+    const response = await this.flyGithubFetch(`${issuer}/.well-known/openid-configuration`);
     const document = DiscoverySchema.safeParse(await response.json());
     if (!document.success || document.data.issuer !== issuer) throw new ProviderUnavailableError();
     return document.data.jwks_uri;
@@ -411,7 +430,7 @@ export class IdentityVerifier {
     const created = createRemoteJWKSet(new URL(url), {
       timeoutDuration: PROVIDER_FETCH_TIMEOUT_MS,
       [customFetch]: (url, init) =>
-        vercel ? this.vercelJwksFetch(url, init) : this.providerFetch(url, init),
+        vercel ? this.vercelJwksFetch(url, init) : this.flyGithubFetch(url, init),
     });
     this.jwks.set(issuer, created);
     return created;

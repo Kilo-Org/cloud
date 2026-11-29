@@ -201,7 +201,9 @@ it('bounds the Vercel provider path at the real token route and fails closed', a
     issued: false,
     calls: { jwks: 1, signer: 1 },
   });
+  // The delayed mint would issue its token at 6 s; a response before then, and this unavailable
+  // result, is the 5 s deadline. Without the deadline the route issues at 6 s instead.
   expect(signer.elapsedMs).toBeGreaterThanOrEqual(4_900);
-  expect(signer.elapsedMs).toBeLessThan(5_700);
+  expect(signer.elapsedMs).toBeLessThan(5_500);
   expect(logs.filter(message => CROSS_REQUEST_WARNING.test(message))).toEqual([]);
 }, 60_000);

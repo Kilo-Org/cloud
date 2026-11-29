@@ -1,6 +1,11 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
-import { readUserDataExportSecret, secretsSource, type UserDataExportSecretName } from './secrets';
+import {
+  compareUserDataExportSecrets,
+  readUserDataExportSecret,
+  secretsSource,
+  type UserDataExportSecretName,
+} from './secrets';
 
 const NAMES: UserDataExportSecretName[] = [
   'INTERNAL_API_SECRET',
@@ -143,5 +148,43 @@ describe('readUserDataExportSecret', () => {
     expect(
       await readUserDataExportSecret({ STS: sts.binding, SECRETS_SOURCE: 'sts' }, 'NEXTAUTH_SECRET')
     ).toBe('');
+  });
+});
+
+describe('Export secret comparison', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each([
+    ['export-id', 'export-signing-key', 'match'],
+    ['other-id', 'export-signing-key', 'mismatch'],
+    ['export-id', undefined, 'unproven'],
+  ] as const)('qualifies only the Export R2 pair (%s)', async (id, key, result) => {
+    const sts = stsBinding(
+      okBundle({ R2_ACCESS_KEY_ID: id, ...(key ? { R2_SECRET_ACCESS_KEY: key } : {}) })
+    );
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const ctx = { waitUntil: vi.fn<(work: Promise<unknown>) => void>() };
+    const env = { STS: sts.binding };
+    const read = {
+      route: 'download_signing',
+      selected: ['export-id', 'export-signing-key'],
+    } as const;
+    compareUserDataExportSecrets(env, ctx, read);
+    compareUserDataExportSecrets({ ...env, SECRETS_COMPARE_ENABLED: 'TRUE' }, ctx, read);
+    expect(ctx.waitUntil).not.toHaveBeenCalled();
+    compareUserDataExportSecrets({ ...env, SECRETS_COMPARE_ENABLED: 'true' }, ctx, read);
+    await Promise.all(ctx.waitUntil.mock.calls.map(([work]) => work));
+    expect(sts.getBundle).toHaveBeenCalledOnce();
+    expect(log.mock.calls).toEqual([
+      [
+        'user_data_export_secrets_compare',
+        {
+          route: 'download_signing',
+          secret: 'R2_ACCESS_KEY_ID+R2_SECRET_ACCESS_KEY',
+          source: 'secrets-store',
+          result,
+        },
+      ],
+    ]);
   });
 });

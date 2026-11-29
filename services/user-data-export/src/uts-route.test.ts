@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import type { BundleBinding } from '@kilocode/secrets-client';
 import { createUtsUserGate, type UtsUserGate } from '@kilocode/worker-uts-auth';
 import {
   FIXTURE_BLOCKED_SUBJECT,
@@ -182,6 +183,64 @@ describe('user-data-export authentication', () => {
       status: 'authenticated',
       userId: 'legacy-user',
     });
+  });
+
+  it('compares the API key after UTS admission and NEXTAUTH only after a legacy assertion', async () => {
+    const { env, gate, mint } = await setup('legacy-and-uts');
+    const getBundle = vi.fn<BundleBinding['getBundle']>().mockResolvedValue({
+      status: 'ok',
+      workload: 'user-data-export',
+      environment: 'production',
+      etag: '"0123456789abcdef"',
+      stale: false,
+      fetchedAt: '2026-11-27T00:00:00.000Z',
+      secrets: {
+        INTERNAL_API_SECRET: { value: INTERNAL_KEY, version: 1 },
+        NEXTAUTH_SECRET: { value: NEXTAUTH_SECRET, version: 1 },
+      },
+      missing: [],
+    });
+    const mintTokens = vi.fn(async () => {
+      throw new Error('no service token mint expected');
+    });
+    env.STS = { getBundle, mintTokens };
+    env.SECRETS_COMPARE_ENABLED = 'true';
+    const waitUntil = vi.fn<(work: Promise<unknown>) => void>();
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const results = () =>
+      log.mock.calls.filter(([event]) => event === 'user_data_export_secrets_compare');
+    const auth = (req: Request) => __test__.authenticatedUserId(req, env, { waitUntil }, gate);
+    try {
+      await expect(auth(request(DISPATCH, await mint()))).resolves.toMatchObject({
+        status: 'authenticated',
+      });
+      await Promise.all(waitUntil.mock.calls.map(([work]) => work));
+      expect(results()).toEqual([
+        [
+          'user_data_export_secrets_compare',
+          {
+            route: 'dispatch',
+            secret: 'INTERNAL_API_SECRET',
+            source: 'secrets-store',
+            result: 'match',
+          },
+        ],
+      ]);
+
+      await expect(auth(request(DOWNLOAD, await legacyAssertion()))).resolves.toMatchObject({
+        status: 'authenticated',
+      });
+      await Promise.all(waitUntil.mock.calls.map(([work]) => work));
+      expect(results()).toHaveLength(2);
+      expect(results()[1]).toEqual([
+        'user_data_export_secrets_compare',
+        { route: 'download', secret: 'NEXTAUTH_SECRET', source: 'secrets-store', result: 'match' },
+      ]);
+      expect(getBundle).toHaveBeenCalledOnce();
+      expect(mintTokens).not.toHaveBeenCalled();
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it('checks the internal API key first, whatever the bearer', async () => {

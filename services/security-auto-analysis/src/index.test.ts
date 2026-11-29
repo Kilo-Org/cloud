@@ -185,6 +185,7 @@ describe('manual remediation ingress', () => {
     });
 
     const response = await worker.fetch(manualRemediationRequest(), {
+      ENVIRONMENT: 'development',
       INTERNAL_API_SECRET: { get: async () => 'worker-secret' },
     } as CloudflareEnv);
 
@@ -204,6 +205,7 @@ describe('manual remediation ingress', () => {
     });
 
     const response = await worker.fetch(manualRemediationRequest(), {
+      ENVIRONMENT: 'development',
       INTERNAL_API_SECRET: { get: async () => 'worker-secret' },
     } as CloudflareEnv);
 
@@ -223,6 +225,7 @@ describe('manual remediation ingress', () => {
     });
 
     const response = await worker.fetch(manualRemediationRequest(), {
+      ENVIRONMENT: 'development',
       INTERNAL_API_SECRET: { get: async () => 'worker-secret' },
     } as CloudflareEnv);
 
@@ -241,6 +244,7 @@ describe('manual remediation ingress', () => {
 describe('security analysis callback ingress', () => {
   it('rejects callback traffic without a scoped callback token', async () => {
     const response = await worker.fetch(callbackRequest(), {
+      ENVIRONMENT: 'development',
       CALLBACK_TOKEN_SECRET: { get: async () => CALLBACK_SECRET },
     } as CloudflareEnv);
 
@@ -249,6 +253,7 @@ describe('security analysis callback ingress', () => {
 
   it('rejects callback traffic with the raw internal secret alone', async () => {
     const response = await worker.fetch(callbackRequest({ 'X-Internal-Secret': 'worker-secret' }), {
+      ENVIRONMENT: 'development',
       CALLBACK_TOKEN_SECRET: { get: async () => CALLBACK_SECRET },
       INTERNAL_API_SECRET: { get: async () => 'worker-secret' },
     } as CloudflareEnv);
@@ -259,7 +264,10 @@ describe('security analysis callback ingress', () => {
   it('rejects callback traffic with a callback token scoped to another finding', async () => {
     const response = await worker.fetch(
       callbackRequest({ 'X-Callback-Token': await callbackTokenFor(OTHER_FINDING_ID) }),
-      { CALLBACK_TOKEN_SECRET: { get: async () => CALLBACK_SECRET } } as CloudflareEnv
+      {
+        ENVIRONMENT: 'development',
+        CALLBACK_TOKEN_SECRET: { get: async () => CALLBACK_SECRET },
+      } as CloudflareEnv
     );
 
     expect(response.status).toBe(401);
@@ -282,6 +290,7 @@ describe('security analysis callback ingress', () => {
     const response = await worker.fetch(
       callbackRequest({ 'X-Callback-Token': await callbackTokenFor() }),
       {
+        ENVIRONMENT: 'development',
         CALLBACK_TOKEN_SECRET: { get: async () => CALLBACK_SECRET },
         CALLBACK_QUEUE: {
           sendBatch: async batch => {
@@ -320,6 +329,7 @@ describe('security analysis callback ingress', () => {
       }
     );
     const response = await worker.fetch(request, {
+      ENVIRONMENT: 'development',
       CALLBACK_TOKEN_SECRET: { get: async () => CALLBACK_SECRET },
       CALLBACK_QUEUE: {
         sendBatch: async batch => {
@@ -364,6 +374,7 @@ describe('security analysis callback ingress', () => {
           }),
         }),
         {
+          ENVIRONMENT: 'development',
           INTERNAL_API_SECRET: { get: async () => 'worker-secret' },
           HYPERDRIVE: { connectionString: 'postgres://worker' },
           MANUAL_ANALYSIS_QUEUE: {
@@ -400,6 +411,7 @@ describe('security analysis callback ingress', () => {
         }),
       }),
       {
+        ENVIRONMENT: 'development',
         INTERNAL_API_SECRET: { get: async () => 'worker-secret' },
         HYPERDRIVE: { connectionString: 'postgres://worker' },
         MANUAL_ANALYSIS_QUEUE: {
@@ -442,6 +454,7 @@ describe('security analysis callback ingress', () => {
         }),
       }),
       {
+        ENVIRONMENT: 'development',
         INTERNAL_API_SECRET: { get: async () => 'worker-secret' },
         REMEDIATION_COMMAND_QUEUE: {
           sendBatch: async batch => {
@@ -485,6 +498,7 @@ describe('security analysis callback ingress', () => {
         }
       ),
       {
+        ENVIRONMENT: 'development',
         CALLBACK_TOKEN_SECRET: { get: async () => CALLBACK_SECRET },
         REMEDIATION_CALLBACK_QUEUE: {
           sendBatch: async batch => {

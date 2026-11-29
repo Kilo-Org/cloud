@@ -195,23 +195,19 @@ Do not clear the block until credits are restored. After top-up, clear the block
 ### Rollback and kill-switch
 
 **Runtime secrets:** Production reads its runtime secrets from the STS bundle over the `STS`
-binding (`SECRETS_SOURCE=sts`, caller `security-auto-analysis`); `INTERNAL_API_SECRET`,
-`CALLBACK_TOKEN_SECRET` and `NEXTAUTH_SECRET` resolve from production `/shared`. The Secrets Store
-bindings stay deployed under their `_PROD` names, so the rollback is this one variable back to
-`secrets-store` for this Worker alone. `dev` sets no source and keeps reading its own `_DEV` names.
-The `sts` source never falls back to the Secrets Store.
-
-The switch rests on same-object provenance: all three effective bundle entries resolve from
-production `/shared` (a same-named entry under `/workloads/security-auto-analysis` takes
-precedence), which `services/sts/policy/security-auto-analysis.yaml` grants and
-`services/sts/test/repo` reads. The optional comparison (`SECRETS_COMPARE_ENABLED=true`) samples
-only while production serves `secrets-store`, so it is inert under `sts` and stays off. When
-enabled, it takes one sample per isolate after a successful scheduled analysis launch with a Cloud
-Agent session, compares the three serving values with the corresponding STS bundle entries, and
-`security_auto_analysis_secrets_compare` records only each name's `match`, `mismatch` or `unproven`
-result. It never changes the serving source; set `SECRETS_COMPARE_ENABLED=false` or remove the
-variable to stop it. Neither rollback changes auth modes, callback routing, queue controls,
+binding (caller `security-auto-analysis`); `INTERNAL_API_SECRET`, `CALLBACK_TOKEN_SECRET` and
+`NEXTAUTH_SECRET` resolve from production `/shared`. `ENVIRONMENT` fixes the source: `production`
+reads the bundle only and never falls back to the Secrets Store, `development` reads its own
+`_DEV` bindings, and any other value refuses every read. The `_PROD` Secrets Store bindings stay
+configured with their values but production no longer reads them, so a rollback is a revert of this
+change, not a variable flip. Neither path changes auth modes, callback routing, queue controls,
 Logpush, or bindings.
+
+The switch rested on same-object provenance: all three bundle entries resolve from production
+`/shared` (a same-named entry under `/workloads/security-auto-analysis` takes precedence), which
+`services/sts/policy/security-auto-analysis.yaml` grants and `services/sts/test/repo` reads. The
+optional STS comparison went with the production legacy read path; nothing samples or changes the
+serving source anymore.
 
 **Global stop** (fastest):
 

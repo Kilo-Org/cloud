@@ -506,6 +506,7 @@ function stubFetch({
   attempt1 = {},
   attempts = {},
   lastRun = scheduleRow(),
+  successRows = null,
   currentAttempt = 1,
   previousAttempt = null,
   ledger = [],
@@ -623,7 +624,9 @@ function stubFetch({
     if (url.includes('sts-deployment-watch.yml/runs') && url.includes('event=schedule'))
       return respond(200, { workflow_runs: scheduleRows });
     if (url.includes('sts-deployment-watch.yml/runs'))
-      return respond(200, { workflow_runs: lastRun ? [lastRun] : [] });
+      return respond(200, {
+        workflow_runs: successRows ?? (lastRun ? [lastRun] : []),
+      });
     if (url.endsWith('/workflows/sts-deployment-watch.yml'))
       return respond(200, { created_at: workflowCreatedAt });
     if (url.includes('/runs?created=')) return respond(200, { workflow_runs: deployRuns });
@@ -747,6 +750,19 @@ test('a re-run after a failed attempt covers that attempt window again', async (
     ]),
   });
   assert.equal((await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW })).found, '1');
+});
+
+test('a late rerun of an older run supplies the receipt by its attempt time', async () => {
+  const stub = stubFetch({
+    successRows: [
+      scheduleRow({ id: 50, run_started_at: '2026-11-27T11:50:00Z' }),
+      scheduleRow({ id: 41, run_attempt: 2, run_started_at: '2026-11-27T11:59:00Z' }),
+    ],
+    ledger: [{ key: 'production:A', outcome: 'reported' }],
+    cloudflare: deploymentsOf([deployment('production', '2026-11-27T11:41:00Z', 'A').deployment]),
+  });
+  assert.equal((await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW })).found, '0');
+  assert.ok(stub.calls.some(url => url.includes('/actions/runs/41/attempts/2/jobs')));
 });
 
 test('the receipt removes only deployments it handled, including acknowledged ones', async () => {
@@ -1014,11 +1030,26 @@ test('one coverage page per blind interval, even across manual checks', async ()
     fetch: stubFetch({
       scheduleRows: [],
       workflowCreatedAt: created,
-      coverageLines: [`2026-11-27T11:45:00.0000000Z ${COVERAGE_PREFIX}${JSON.stringify({ key })}`],
+      coverageLines: [
+        `2026-11-27T11:45:00.0000000Z ${COVERAGE_PREFIX}${JSON.stringify({ key, checkedThrough: NOW })}`,
+      ],
     }).fetchImpl,
     now: NOW,
   });
   assert.equal(second.clamped, 'false');
+  // The same key without continuity (the check ended before this window opened) pages again.
+  const uncovered = await watch({
+    env: ENV,
+    fetch: stubFetch({
+      scheduleRows: [],
+      workflowCreatedAt: created,
+      coverageLines: [
+        `2026-11-27T11:45:00.0000000Z ${COVERAGE_PREFIX}${JSON.stringify({ key, checkedThrough: NOW - 2 * 86_400_000 })}`,
+      ],
+    }).fetchImpl,
+    now: NOW,
+  });
+  assert.equal(uncovered.clamped, 'true');
 });
 
 test('a delivered receipt survives a failed middle attempt', async () => {
@@ -1086,6 +1117,119 @@ test('a newly observed scheduled success resets a failed health receipt', async 
     healthNotify: 'success',
   });
   assert.equal((await healthFailure({ env: ENV, fetch: stub.fetchImpl })).notify, 'true');
+});
+
+test('the inline fallback script decides from stubs with the schedule lane and a bounded fetch', async () => {
+  const script = healthWorkflow.jobs.health.steps.find(step => step.id === 'receipt').with.script;
+  const rerun = scheduleRow({ id: 41, run_attempt: 2, status: 'in_progress', conclusion: null });
+  const older = scheduleRow({ id: 40, run_started_at: '2026-11-27T10:00:00Z' });
+  const receipt = { watermark: '41', outcome: 'paged', verified: true };
+  const line = `2026-11-27T11:41:00.0000000Z ${healthReceiptLine(receipt)}`;
+  const blob = bytes => ({
+    ok: true,
+    status: 200,
+    headers: { get: () => null },
+    body: {
+      getReader: () => {
+        let done = false;
+        return {
+          read: async () => {
+            if (done) return { done: true };
+            done = true;
+            return { done: false, value: Buffer.from(bytes) };
+          },
+          cancel: async () => {},
+        };
+      },
+    },
+  });
+  const execute = async ({ attempt1Fails = false, location = LOG_URL } = {}) => {
+    const outputs = {};
+    const calls = [];
+    const fetches = [];
+    const github = {
+      rest: {
+        actions: {
+          listWorkflowRuns: async args => {
+            calls.push(['list', args]);
+            return {
+              data: {
+                workflow_runs:
+                  args.workflow_id === 'sts-deployment-watch.yml' ? [rerun, older] : [healthRow()],
+              },
+            };
+          },
+          getWorkflowRunAttempt: async args => {
+            calls.push(['attempt', args]);
+            if (attempt1Fails) throw new Error('unreadable');
+            return {
+              data: {
+                conclusion: 'success',
+                run_started_at: '2026-11-27T11:45:00Z',
+                run_attempt: args.attempt_number,
+              },
+            };
+          },
+          listJobsForWorkflowRunAttempt: async () => ({
+            data: {
+              jobs: [
+                {
+                  id: 201,
+                  name: 'health',
+                  steps: [{ name: HEALTH_NOTIFY_STEP, conclusion: 'success' }],
+                },
+              ],
+            },
+          }),
+        },
+      },
+      request: async () => ({ headers: { location } }),
+    };
+    const core = { setOutput: (key, value) => (outputs[key] = value), warning: () => {} };
+    const context = {
+      repo: { owner: 'Kilo-Org', repo: 'cloud' },
+      serverUrl: 'https://github.com',
+      runId: 9,
+      runAttempt: 2,
+    };
+    const runner = new Function(
+      'github',
+      'context',
+      'core',
+      'fetch',
+      'Buffer',
+      'AbortSignal',
+      'URL',
+      'console',
+      `return (async () => { ${script} })();`
+    );
+    await runner(
+      github,
+      context,
+      core,
+      async (url, init) => {
+        fetches.push({ url, init });
+        return blob(line);
+      },
+      Buffer,
+      AbortSignal,
+      URL,
+      { log: () => {} }
+    );
+    return { outputs, calls, fetches };
+  };
+  const ok = await execute();
+  assert.equal(ok.outputs.alreadyPaged, 'true');
+  assert.ok(ok.calls.some(([kind, args]) => kind === 'list' && args.event === 'schedule'));
+  assert.equal(ok.fetches[0].init.redirect, 'error');
+  assert.equal(ok.fetches[0].init.headers, undefined);
+  // An unreadable attempt 1 is an unknown watermark: the older row is never read or used.
+  const failed = await execute({ attempt1Fails: true });
+  assert.ok(!failed.calls.some(([kind, args]) => kind === 'attempt' && args.run_id === 40));
+  assert.equal(failed.outputs.alreadyPaged, 'true');
+  const evil = await execute({ location: 'https://evil.example.com/log.txt' });
+  assert.equal(evil.fetches.length, 0);
+  assert.equal(evil.outputs.notify, 'true');
 });
 
 test('health skips a cancelled prior run and uses the next completed one', async () => {

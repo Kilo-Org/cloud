@@ -408,7 +408,12 @@ export async function scheduledWatermark(fetchImpl, gh) {
       // A rerun row, even in progress, keeps its completed attempt 1 as the scheduled record.
       if (reads >= SCHEDULE_ATTEMPT_READS) return { exhausted: true, rows: rows.length };
       reads += 1;
-      automatic = await attemptOf(fetchImpl, gh, run.id, 1);
+      try {
+        automatic = await attemptOf(fetchImpl, gh, run.id, 1);
+      } catch {
+        // An unreadable attempt 1 is an unknown watermark, never an older row's success.
+        return { exhausted: true, rows: rows.length };
+      }
     }
     if (automatic?.conclusion === 'success')
       return { id: String(run.id), startedAt: automatic.run_started_at, rows: rows.length };
@@ -510,7 +515,7 @@ export function coverageKey({ clampReason, previousStart, workflowCreatedAt }) {
   return null;
 }
 
-/** The key of one coverage line, or null when it is not the exact shape the script writes. */
+/** The key and covered-up-to time of one coverage line, or null when it is not that exact shape. */
 function coverageEntry(line) {
   const match = COVERAGE_LINE.exec(line);
   if (!match) return null;
@@ -521,9 +526,11 @@ function coverageEntry(line) {
     return null;
   }
   if (entry === null || typeof entry !== 'object') return null;
-  if (Object.keys(entry).length !== 1) return null;
+  if (Object.keys(entry).length !== 2) return null;
   if (typeof entry.key !== 'string' || !COVERAGE_KEY.test(entry.key)) return null;
-  return entry.key;
+  if (typeof entry.checkedThrough !== 'number' || !Number.isFinite(entry.checkedThrough))
+    return null;
+  return { key: entry.key, checkedThrough: entry.checkedThrough };
 }
 
 /**
@@ -538,13 +545,13 @@ async function checkReceipt(fetchImpl, gh, jobsUrl) {
     const text = await getLogText(fetchImpl, gh, `${gh.api}/actions/jobs/${job.id}/logs`);
     if (text === null) return null;
     const keys = new Set();
-    const coverage = new Set();
+    const coverage = [];
     for (const raw of text.split('\n')) {
       const line = raw.replace(/\r$/, '');
       const key = ledgerEntry(line);
       if (key !== null) keys.add(key);
       const blind = coverageEntry(line);
-      if (blind !== null) coverage.add(blind);
+      if (blind !== null) coverage.push(blind);
     }
     return { keys, coverage };
   } catch {
@@ -562,36 +569,50 @@ export function ledgerEntries(candidates, found) {
 }
 
 /**
- * The receipt source: the newest successful check by start time, among a succeeded earlier attempt
- * of this run (a re-run) and the newest successful run of any event. A later delivery therefore
- * always wins over an older attempt. `null` when there is none; a read failure also yields null.
+ * The receipt source: the newest successful attempt by its own start time, among this run's
+ * earlier successful attempts (past failed middle ones) and the newest successful rows, so a late
+ * rerun of an older run can supply it too. Bounded reads, deduped, newest first; a read failure
+ * yields no receipt.
  */
 async function lastCheck(env, fetchImpl, gh) {
   const candidates = [];
   const run = await getJson(fetchImpl, `${gh.api}/actions/runs/${env.GITHUB_RUN_ID}`, gh.headers);
-  if ((run.run_attempt ?? 1) > 1) {
-    const earlier = await attemptOf(fetchImpl, gh, run.id, run.run_attempt - 1);
-    if (earlier.conclusion === 'success')
-      candidates.push({
-        id: run.id,
-        attempt: earlier.run_attempt,
-        startedAt: earlier.run_started_at,
-      });
+  const attempt = run.run_attempt ?? 1;
+  for (let number = attempt - 1; number >= 1; number -= 1) {
+    if (candidates.length >= MAX_RECEIPT_CHECKS) break;
+    try {
+      const earlier = await attemptOf(fetchImpl, gh, run.id, number);
+      if (earlier.conclusion === 'success')
+        candidates.push({
+          id: run.id,
+          attempt: earlier.run_attempt,
+          startedAt: earlier.run_started_at,
+        });
+    } catch {
+      // An unreadable attempt is skipped; the newest successful delivery still wins.
+    }
   }
-  const last = await lastRun(fetchImpl, gh, WATCH_WORKFLOW, LAST_SUCCESS);
-  if (last)
-    candidates.push({
-      id: last.id,
-      attempt: last.run_attempt ?? 1,
-      startedAt: last.run_started_at,
-    });
-  if (candidates.length === 0) return null;
-  candidates.sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
-  const chosen = candidates[0];
-  return {
-    startedAt: chosen.startedAt,
-    jobsUrl: jobsUrlFor(gh, chosen.id, chosen.attempt),
-  };
+  const body = await getJson(
+    fetchImpl,
+    `${gh.api}/actions/workflows/${WATCH_WORKFLOW}/runs?status=success&branch=main&per_page=20`,
+    gh.headers
+  );
+  for (const row of body.workflow_runs ?? []) {
+    if (candidates.length >= MAX_RECEIPT_CHECKS * 2) break;
+    candidates.push({ id: row.id, attempt: row.run_attempt ?? 1, startedAt: row.run_started_at });
+  }
+  const seen = new Set();
+  const unique = candidates.filter(item => {
+    const key = `${item.id}:${item.attempt}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  unique.sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
+  const chosen = unique[0];
+  return chosen
+    ? { startedAt: chosen.startedAt, jobsUrl: jobsUrlFor(gh, chosen.id, chosen.attempt) }
+    : null;
 }
 
 /**
@@ -600,19 +621,21 @@ async function lastCheck(env, fetchImpl, gh) {
  * after it.
  */
 async function priorHealthChecks(env, fetchImpl, gh) {
-  const checks = [];
+  const candidates = [];
+  let attemptReads = 0;
+  let rowReads = 0;
   if (env.GITHUB_RUN_ID) {
     const run = await getJson(fetchImpl, `${gh.api}/actions/runs/${env.GITHUB_RUN_ID}`, gh.headers);
     const attempt = run.run_attempt ?? 1;
-    for (let number = attempt - 1; number >= 1 && checks.length < MAX_RECEIPT_CHECKS; number -= 1) {
-      let earlier;
+    for (let number = attempt - 1; number >= 1 && attemptReads < MAX_RECEIPT_CHECKS; number -= 1) {
+      attemptReads += 1;
       try {
-        earlier = await attemptOf(fetchImpl, gh, run.id, number);
+        const earlier = await attemptOf(fetchImpl, gh, run.id, number);
+        if (earlier.conclusion === 'success' || earlier.conclusion === 'failure')
+          candidates.push({ id: run.id, attempt: number, startedAt: earlier.run_started_at });
       } catch {
-        continue;
+        // An unreadable attempt is skipped; an older delivery may still be found.
       }
-      if (earlier.conclusion === 'success' || earlier.conclusion === 'failure')
-        checks.push({ id: run.id, attempt: number, startedAt: earlier.run_started_at });
     }
   }
   const body = await getJson(
@@ -621,12 +644,20 @@ async function priorHealthChecks(env, fetchImpl, gh) {
     gh.headers
   );
   for (const row of body.workflow_runs ?? []) {
-    if (checks.length >= MAX_RECEIPT_CHECKS) break;
+    if (rowReads >= MAX_RECEIPT_CHECKS) break;
     if (row.conclusion !== 'success' && row.conclusion !== 'failure') continue;
-    checks.push({ id: row.id, attempt: row.run_attempt ?? 1, startedAt: row.run_started_at });
+    rowReads += 1;
+    candidates.push({ id: row.id, attempt: row.run_attempt ?? 1, startedAt: row.run_started_at });
   }
-  checks.sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
-  return checks.slice(0, MAX_RECEIPT_CHECKS);
+  const seen = new Set();
+  const unique = candidates.filter(item => {
+    const key = `${item.id}:${item.attempt}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  unique.sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
+  return unique.slice(0, MAX_RECEIPT_CHECKS);
 }
 
 /** One check's attempt-scoped job: its strict receipt and whether a Slack step delivered it. */
@@ -719,7 +750,10 @@ export async function watch({ env, fetch: fetchImpl, now }) {
 
   const candidates = unexpectedDeployments(deployments, deployJobSpans(runs, now), since);
   const coverage = base.clamped
-    ? coverageKey({ clampReason: base.clampReason, previousStart, workflowCreatedAt })
+    ? {
+        key: coverageKey({ clampReason: base.clampReason, previousStart, workflowCreatedAt }),
+        checkedThrough: now,
+      }
     : null;
 
   let check = null;
@@ -740,8 +774,13 @@ export async function watch({ env, fetch: fetchImpl, now }) {
     console.log(
       'the previous check log could not be read; a deployment in the overlap may be reported twice'
     );
-  const clamped = clampedByWindow && !(coverage !== null && receipt?.coverage?.has(coverage));
-  if (coverage !== null) console.log(`${COVERAGE_PREFIX}${JSON.stringify({ key: coverage })}`);
+  const clamped =
+    clampedByWindow &&
+    !(
+      coverage !== null &&
+      receipt?.coverage?.some(entry => entry.key === coverage.key && entry.checkedThrough >= since)
+    );
+  if (coverage !== null) console.log(`${COVERAGE_PREFIX}${JSON.stringify(coverage)}`);
   const handled = receipt?.keys ?? null;
   const found = candidates.filter(item => {
     const key = deploymentKey(item);

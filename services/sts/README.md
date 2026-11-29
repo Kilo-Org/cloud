@@ -2120,17 +2120,19 @@ first; the production deploy policy (step 5) follows the staging proof.
    receipt still holds and the failed read is not retried first. Cancelled health runs are skipped.
    A run that cannot even start reads and writes the same strict receipt with the pinned
    `actions/github-script` action, so consecutive failures page once; an unreadable history pages.
-   A healthy run leaves no receipt, which re-arms the next episode, and a concurrency group
+   A healthy run writes an `armed` reset receipt, which re-arms the next episode, and a
+   concurrency group
    serializes overlapping dispatches. Both pages name the first action and link the runbooks
-   below. Budget: a watch run that needs a
-   receipt sends 1 schedule list, 1 success list, 1 current run, 1 previous jobs call, 1 job-log
-   read (plus one Blob fetch), 3 deploy-workflow lists and 1 jobs call per deploy run inside the
-   window (about 1 to 3), plus up to 5 attempt-1 reads when rerun rows are in the list, so about
-   600 to 1,000 GitHub API calls a day; a run with no candidate and no clamp skips the receipt
-   reads entirely. Cloudflare gets 2 calls per watch run, 200 a day. The health job sends 2 calls
-   on a healthy run and up to 9 on a stale one (the walk-back reads at most three checks), about
-   190 to 700 a day. Together they use about 4,300 GitHub Actions minutes a month (96 and 48
-   one-minute runs a day).
+   below. Budget: a watch run that needs a receipt touches six GitHub endpoint paths (schedule runs,
+   success runs, one run, attempt jobs, run-level jobs, job logs) and sends at least 10 Actions
+   calls before any attempt-1 history: 1 schedule list, 1 success list, 1 current run, 1
+   attempt-jobs read, 3 deploy-workflow lists, 1 run-jobs read per deploy run inside the window
+   (about 1 to 3) and 1 job-log redirect, plus the extra signed-Blob fetch that is not an Actions
+   call; up to 5 attempt-1 reads join when rerun rows are listed. That is about 600 to 1,000 GitHub
+   API calls a day; a run with no candidate and no clamp skips the receipt reads entirely.
+   Cloudflare gets 2 calls per watch run, 200 a day. The health job sends 2 calls on a healthy run
+   and up to 9 on a stale one (the walk-back reads at most three checks), about 190 to 700 a day.
+   Together they use about 4,300 GitHub Actions minutes a month (96 and 48 one-minute runs a day).
 
 **Rotation (every 90 days, or at once on a leak).** A Super Administrator creates the new minting
 token as in step 2, puts it into `/ci/minting`, and waits 5 minutes (STS reads it within 4). Then
@@ -2227,14 +2229,16 @@ unchecked.
    run prints its error. A rotated, deleted or expired `STS_WATCH_CLOUDFLARE_TOKEN` is the usual
    cause; if the credential may be lost or unknown, escalate to the STS incident owner. Do not
    restore or rotate it from this page alone. If the token is known good, check the schedule and
-   that the workflow file parses, then dispatch the watch by hand.
+   that the workflow file parses, then dispatch the watch by hand; a manual dispatch completes one
+   check but does not restore the schedule lane or advance the automatic watermark.
 2. **Cover the gap by hand while it is broken:** list the deployments of `sts` and `sts-staging` in
    the Cloudflare dashboard and compare them with the `Deploy services/sts` jobs of the window.
 3. **Confirm the episode ended.** A successful run ends it: this health job then skips its `Notify
    Slack` step, and the next outage pages again. Re-running or dispatching the watch is safe: its
    window opens at the last successful scheduled run, so a success covers the failed window.
-4. **If the page repeats anyway**, the previous page did not reach Slack (its step did not
-   succeed); fix the webhook secret and the runner, not the watch.
+4. **If the page repeats anyway**, a repeat is not proof the earlier page failed to reach Slack:
+   read that run's `Notify Slack` step and log first. Fix the webhook or the receipt chain only
+   when they show no delivery.
 
 ## Infisical setup, per environment
 

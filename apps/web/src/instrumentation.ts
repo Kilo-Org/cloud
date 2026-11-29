@@ -15,6 +15,13 @@ export async function register() {
     // `BOUNCER_APP_SCOPES`, which a test keeps equal to the production grant of `web.yaml`.
     const { installBouncerAuth } = await import('@kilocode/web-shared/lib/bouncer/sts-auth');
     installBouncerAuth('kilocode-app');
+    // The credential of the shared auto-routing clients: only this app's switches
+    // (`src/lib/auto-routing-sender.ts`), resolved once here, when the sender is built.
+    const [{ installAutoRoutingSender }, { createWebAutoRoutingSender }] = await Promise.all([
+      import('@kilocode/web-shared/lib/ai-gateway/auto-routing-sender'),
+      import('./lib/auto-routing-sender'),
+    ]);
+    installAutoRoutingSender(createWebAutoRoutingSender());
   }
 
   if (process.env.NEXT_RUNTIME === 'edge') {

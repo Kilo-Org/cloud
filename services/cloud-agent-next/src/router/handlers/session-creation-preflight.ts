@@ -57,7 +57,8 @@ import {
 } from '../../cloud-agent-authority.js';
 import { withDORetry } from '../../utils/do-retry.js';
 import { validateBalanceOnly } from '../../balance-validation.js';
-import { timingSafeEqual } from '@kilocode/encryption';
+import { SKIP_BALANCE_CHECK_HEADER, decideBalanceBypass } from '../../internal-service-auth.js';
+import { callerLabel, observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
 import { isRepositoryAgentOrigin } from '../../shared/agent-modes.js';
 import { logger } from '../../logger.js';
 import { NETWORK_SECRET_LIMITS } from '@kilocode/worker-utils/network-secrets';
@@ -572,7 +573,12 @@ export type SessionCreationPolicyOptions = {
 
 type SessionCreationContext = Pick<
   TRPCContext,
-  'env' | 'userId' | 'authToken' | 'cloudAgentAuthority'
+  | 'env'
+  | 'userId'
+  | 'authToken'
+  | 'cloudAgentAuthority'
+  | 'executionCtx'
+  | 'internalServiceWorkload'
 > &
   Partial<Pick<TRPCContext, 'request'>>;
 type EndpointValidator = (request: SessionCreateRequest) => void | Promise<void>;
@@ -695,18 +701,38 @@ export async function preflightSessionCreation(
       ...request.options,
       createdOnPlatform: parentCreatedOnPlatform,
     };
-    const internalApiKey = ctx.request?.headers.get('x-internal-api-key');
-    const skipBalance =
-      ctx.request?.headers.get('x-skip-balance-check') === 'true' &&
-      typeof ctx.env.INTERNAL_API_SECRET === 'string' &&
-      internalApiKey !== undefined &&
-      internalApiKey !== null &&
-      timingSafeEqual(internalApiKey, ctx.env.INTERNAL_API_SECRET);
+    // Only the trusted internal caller may let the parent skip its balance check: the shared
+    // secret by default, or under an STS mode a `balance.bypass` token for the workload that
+    // admitted this prepareSession (internal-service-auth.ts).
+    let skipBalance = false;
+    if (ctx.request?.headers.get(SKIP_BALANCE_CHECK_HEADER) === 'true') {
+      const bypass = await decideBalanceBypass({
+        site: 'authority_preflight',
+        request: ctx.request,
+        env: ctx.env,
+        executionCtx: ctx.executionCtx,
+        userId: ctx.userId,
+        authToken: ctx.authToken,
+        // This branch runs only under a Cloud Agent authority.
+        delegatedAuthority: true,
+        actionWorkload: ctx.internalServiceWorkload,
+      });
+      if (bypass.kind === 'sts') {
+        observeInternalAuth(
+          'cloud-agent-next',
+          'authority_balance_bypass',
+          'sts',
+          callerLabel(bypass.workload)
+        );
+      }
+      skipBalance = bypass.kind === 'sts' || (bypass.kind === 'legacy' && bypass.admitted);
+    }
     if (!skipBalance) {
       const balance = await validateBalanceOnly(
         token,
         authority.organizationId ?? undefined,
-        ctx.env
+        ctx.env,
+        ctx.executionCtx
       );
       if (!balance.success)
         throw new TRPCError({
@@ -816,6 +842,7 @@ export async function preflightSessionCreation(
   if (resolvedRequest.initialTurn?.type === 'prompt' && !isPolicyBearingAuthToken(ctx.authToken)) {
     await assertKiloModelAvailable({
       env: ctx.env,
+      ctx: ctx.executionCtx,
       submittedModel: resolvedRequest.agent.model,
       originalToken: ctx.authToken,
       originalOrganizationId: resolvedRequest.options?.kilocodeOrganizationId,

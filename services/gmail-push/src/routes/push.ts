@@ -3,7 +3,7 @@ import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { z } from 'zod';
 import type { HonoContext } from '../types';
 import { validateOidcToken } from '../auth/oidc';
-import { readGmailPushSecret } from '../secrets';
+import { readGmailPushSecret, secretsSource } from '../secrets';
 
 const PubSubMessageIdSchema = z.looseObject({
   message: z.looseObject({
@@ -28,9 +28,10 @@ function requestContext(c: {
   }
 }
 
-// Always return 200 to Pub/Sub — a non-2xx would cause redelivery, but we handle
+// Return 200 to Pub/Sub — a non-2xx would cause redelivery, but we handle
 // retries ourselves via the CF Queue consumer with custom exponential backoff.
 // Returning 200 on auth failures, bad payloads, etc. just means "stop retrying".
+// The one exception is KiloClaw refusing the STS-served key, below.
 pushRoute.post('/user/:userId', async c => {
   const userId = c.req.param('userId');
 
@@ -48,6 +49,12 @@ pushRoute.post('/user/:userId', async c => {
 
   if (!emailRes.ok) {
     console.error(`[gmail-push] OIDC email lookup failed for user ${userId}: ${emailRes.status}`);
+    // KiloClaw answers 403 to a key it does not hold. In production that is the STS bundle's key,
+    // so answer non-2xx and let Pub/Sub redeliver the push instead of dropping it; the read never
+    // falls back to the Secrets Store. Every other lookup failure is still acknowledged.
+    if (emailRes.status === 403 && secretsSource(c.env) === 'sts') {
+      return c.json({ ok: false }, 503);
+    }
     return c.json({ ok: true }, 200);
   }
 

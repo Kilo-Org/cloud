@@ -39,8 +39,24 @@ scopes:
 # (bouncer:decide for decide, charge-decide and release; bouncer:usage.write for usage and credit
 # events; bouncer:signup.decide for signup), beside the legacy key while Bouncer runs
 # STS_AUTH=dual. The web app makes no signup-history call, so it holds no bouncer:signup.history.
+# The web app's calls to the Code Review Worker (code-review: dispatch, status read, cancel, fresh
+# retry), its session access invalidation at Session Ingest (session-ingest), its manual sync and
+# finding dismissal enqueues at Security Sync (security-sync), its calls to the web-called
+# /internal/* routes of Security Auto Analysis, Model Eval Ingest, Webhook Agent Ingest, Session
+# Sync and the Notifications Worker (one internal.call scope each), its Auto Routing admin reads
+# and writes (auto-routing), its Auto Routing Benchmark admin reads, writes and routing-table reads
+# (auto-routing-benchmark), and its posts into a user's bot conversation at Kilo Chat
+# (kilo-chat:messages.post-as-user) are a production grant, like every phase 2 C1 grant; another
+# environment gets them by adding its key.
 # INTERNAL_API_SECRET, staging and production only: the internal API secret read under
 # SECRETS_SOURCE=sts (packages/web-shared/src/lib/sts-secret-reader.ts); previews keep `env`.
+# The four database URLs, staging and production only (decision D67): POSTGRES_URL, the primary
+# (packages/db/src/database-url.ts), and the three read replica URLs of
+# packages/web-shared/src/lib/read-replicas.ts, which packages/web-shared/src/lib/drizzle.ts
+# connects with, for their read under SECRETS_SOURCE=sts; that reader change is in the
+# secrets-cutover PR. A granted name that comes back `missing` is a configuration error for the
+# reader to report: a missing EU replica keeps today's behaviour and never routes EU reads to the
+# primary. Previews keep `env`.
 environmentGrants:
   development:
     audiences:
@@ -57,12 +73,49 @@ environmentGrants:
   staging:
     secrets:
       - INTERNAL_API_SECRET
+      - POSTGRES_URL
+      - POSTGRES_REPLICA_US_URL
+      - POSTGRES_REPLICA_EU_URL
+      - POSTGRES_REPLICA_EU_URL_2
   production:
     audiences:
       - bouncer
+      - code-review
+      - session-ingest
+      - security-sync
+      - security-auto-analysis
+      - model-eval-ingest
+      - webhook-agent-ingest
+      - session-sync
+      - notifications
+      - auto-routing
+      - auto-routing-benchmark
+      - kilo-chat
     scopes:
       - bouncer:decide
       - bouncer:usage.write
       - bouncer:signup.decide
+      - code-review:review.dispatch
+      - code-review:review.status-read
+      - code-review:review.cancel
+      - code-review:review.retry-fresh
+      - session-ingest:session-access.invalidate
+      - security-sync:manual-sync.enqueue
+      - security-sync:dismiss-finding.enqueue
+      - security-auto-analysis:internal.call
+      - model-eval-ingest:internal.call
+      - webhook-agent-ingest:internal.call
+      - session-sync:internal.call
+      - notifications:internal.call
+      - auto-routing:admin.read
+      - auto-routing:admin.write
+      - auto-routing-benchmark:admin.read
+      - auto-routing-benchmark:admin.write
+      - auto-routing-benchmark:routing-tables.read
+      - kilo-chat:messages.post-as-user
     secrets:
       - INTERNAL_API_SECRET
+      - POSTGRES_URL
+      - POSTGRES_REPLICA_US_URL
+      - POSTGRES_REPLICA_EU_URL
+      - POSTGRES_REPLICA_EU_URL_2

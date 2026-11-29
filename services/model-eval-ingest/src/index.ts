@@ -46,7 +46,7 @@ async function handleFetch(
   }
 
   // Read the secret only for a request that presents a key: the Worker is reachable on its
-  // workers.dev host, so a keyless request costs no bundle load under `sts`.
+  // workers.dev host, so a keyless request costs no production bundle load.
   const authHeader = request.headers.get('x-internal-api-key');
   if (!authHeader) {
     return Response.json({ error: 'Unauthorized' }, { status: 401 });

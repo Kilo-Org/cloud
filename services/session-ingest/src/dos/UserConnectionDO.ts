@@ -13,6 +13,7 @@ import {
 } from '../services/session-access';
 import { refreshGlanceableSessions } from '../remote-session-notifications';
 import { prUrlMatchesGitUrl } from '../ingest/metadata';
+import { errorClass } from '../util/error-class';
 import {
   CLIOutboundMessageSchema,
   heartbeatSessionCount,
@@ -1037,9 +1038,7 @@ export class UserConnectionDO extends DurableObject<Env> {
         prefix: READY_PUSH_KEY_PREFIX,
       });
     } catch (error: unknown) {
-      console.error('Failed to list readyPush entries', {
-        error: error instanceof Error ? error.message : String(error),
-      });
+      console.error('Failed to list readyPush entries', { errorClass: errorClass(error) });
       return;
     }
 
@@ -1067,19 +1066,17 @@ export class UserConnectionDO extends DurableObject<Env> {
           await this.ctx.storage.delete(key);
           this.readyPushFireAt.delete(sessionId);
           console.error('Dropping session-ready push after max attempts', {
-            sessionId,
             attempts,
-            error: error instanceof Error ? error.message : String(error),
+            errorClass: errorClass(error),
           });
         } else {
           const fireAt = now + READY_PUSH_RETRY_BACKOFF_MS;
           await this.ctx.storage.put(key, { ...entry, attempts, fireAt });
           this.readyPushFireAt.set(sessionId, fireAt);
           console.error('Session-ready push claim failed; will retry', {
-            sessionId,
             attempts,
             fireAt,
-            error: error instanceof Error ? error.message : String(error),
+            errorClass: errorClass(error),
           });
         }
       }
@@ -2266,9 +2263,7 @@ export class UserConnectionDO extends DurableObject<Env> {
         prefix: ATTENTION_RESET_KEY_PREFIX,
       });
     } catch (error: unknown) {
-      console.error('Failed to list held attention resets', {
-        error: error instanceof Error ? error.message : String(error),
-      });
+      console.error('Failed to list held attention resets', { errorClass: errorClass(error) });
       return;
     }
 
@@ -2299,8 +2294,8 @@ export class UserConnectionDO extends DurableObject<Env> {
         await this.ctx.storage.put(key, { ...entry, dueAt });
         this.pendingAttentionResetAt.set(sessionId, dueAt);
         console.error('Failed to reset attention status after the CLI absence window', {
-          sessionId,
-          error: error instanceof Error ? error.message : String(error),
+          dueAt,
+          errorClass: errorClass(error),
         });
       }
     }
@@ -3308,13 +3303,12 @@ export class UserConnectionDO extends DurableObject<Env> {
                 state: 'done',
                 error: COMMAND_EXPIRED_ERROR,
               });
-            } catch (_error: unknown) {
+            } catch (error: unknown) {
               // On storage failure: release the claim so a retry or another
               // concurrent path can deliver.
               this.completedCorrelationIds.delete(correlationId);
               console.error('Failed to persist expirePendingCommands terminal outcome', {
-                correlationId,
-                error: _error instanceof Error ? _error.message : String(_error),
+                errorClass: errorClass(error),
               });
               continue;
             }
@@ -3340,7 +3334,7 @@ export class UserConnectionDO extends DurableObject<Env> {
         }
       })().catch((error: unknown) => {
         console.error('Failed to sweep durable pending commands', {
-          error: error instanceof Error ? error.message : String(error),
+          errorClass: errorClass(error),
         });
       })
     );
@@ -3365,9 +3359,7 @@ export class UserConnectionDO extends DurableObject<Env> {
             this.scheduleNextAlarm(Date.now());
           } catch (error: unknown) {
             // Leave readyPushRebuilt false so the next schedule retries.
-            console.error('Failed to rebuild readyPush mirror', {
-              error: error instanceof Error ? error.message : String(error),
-            });
+            console.error('Failed to rebuild readyPush mirror', { errorClass: errorClass(error) });
           }
         })()
       );
@@ -3393,7 +3385,7 @@ export class UserConnectionDO extends DurableObject<Env> {
           } catch (error: unknown) {
             // Leave attentionResetsRebuilt false so the next schedule retries.
             console.error('Failed to rebuild held attention reset mirror', {
-              error: error instanceof Error ? error.message : String(error),
+              errorClass: errorClass(error),
             });
           }
         })()

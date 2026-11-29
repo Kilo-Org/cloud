@@ -312,6 +312,26 @@ describe('the UTS configs themselves', () => {
   ];
   const mintWith = (edit: (raw: Record<string, unknown>) => Record<string, unknown>) =>
     configWith(MINT_CONFIG, edit);
+  /**
+   * Synthetic production client ids: the client id rule is tested on these, so the real config
+   * passes with its client ids under `sts` and without them, the rollback state.
+   */
+  const CLIENT_IDS = {
+    SIGNIN_DISCORD_CLIENT_ID: 'discord-client',
+    SIGNIN_GITHUB_CLIENT_ID: 'github-client',
+    SIGNIN_GOOGLE_CLIENT_ID: 'google-client',
+    SIGNIN_GITLAB_CLIENT_ID: 'gitlab-client',
+    SIGNIN_LINKEDIN_CLIENT_ID: 'linkedin-client',
+  };
+  const withoutClientIds = (vars: unknown) =>
+    Object.fromEntries(
+      Object.entries(z.record(z.string(), z.unknown()).parse(vars)).filter(
+        ([name]) => !name.endsWith('_CLIENT_ID')
+      )
+    );
+  /** The repository's configs with `vars` over production's vars, minus its real client ids. */
+  const productionWith = (vars: Record<string, unknown>) =>
+    mintWith(raw => ({ ...raw, vars: { ...withoutClientIds(raw.vars), ...vars } }));
 
   it('fail traces enabled in any block', () => {
     const problems = utsConfigProblems(
@@ -365,7 +385,7 @@ describe('the UTS configs themselves', () => {
     const problems = utsConfigProblems(
       mintWith(raw => ({
         ...raw,
-        vars: { UTS_ENVIRONMENT: 'production', DO_JURISDICTION: 'none' },
+        vars: { UTS_ENVIRONMENT: 'production', DO_JURISDICTION: 'none', SECRETS_SOURCE: 'worker' },
         placement: { mode: 'smart' },
       }))
     );
@@ -385,9 +405,111 @@ describe('the UTS configs themselves', () => {
 
   it('fail a mint config whose deployments drift from the deployment list', () => {
     const problems = utsConfigProblems(
-      mintWith(raw => ({ ...raw, vars: { UTS_ENVIRONMENT: 'staging', DO_JURISDICTION: 'eu' } }))
+      mintWith(raw => ({
+        ...raw,
+        vars: { UTS_ENVIRONMENT: 'staging', DO_JURISDICTION: 'eu', SECRETS_SOURCE: 'worker' },
+      }))
     );
     expect(problems).toEqual([expect.stringContaining('deploys uts-staging=staging, uts=staging')]);
+  });
+
+  it('fail a deployed mint block without a secrets source or with another STS binding', () => {
+    const problems = utsConfigProblems(
+      mintWith(raw => {
+        const { SECRETS_SOURCE: _source, ...vars } = withoutClientIds(raw.vars);
+        return {
+          ...raw,
+          vars: { ...vars, ...CLIENT_IDS },
+          services: [
+            {
+              binding: 'STS',
+              service: 'sts-staging',
+              entrypoint: 'SecretsBroker',
+              props: { caller: 'uts' },
+            },
+          ],
+        };
+      })
+    );
+    expect(problems).toEqual([
+      expect.stringContaining('(top level): SECRETS_SOURCE resolves to undefined'),
+      expect.stringContaining(
+        '(top level): binds STS as sts-staging/SecretsBroker/uts; expected sts/SecretsBroker/uts'
+      ),
+      expect.stringContaining('(top level): sets SIGNIN_DISCORD_CLIENT_ID'),
+    ]);
+  });
+
+  describe('production sign-in client ids', () => {
+    const NAMES =
+      'SIGNIN_DISCORD_CLIENT_ID, SIGNIN_GITHUB_CLIENT_ID, SIGNIN_GITLAB_CLIENT_ID, SIGNIN_GOOGLE_CLIENT_ID, SIGNIN_LINKEDIN_CLIENT_ID';
+
+    it('keep a production Discord client id, when set, on the production registration', () => {
+      // Unset is the rollback state; a set id must not be the staging registration's.
+      const vars = z.record(z.string(), z.unknown()).parse(configAt(MINT_CONFIG).config.vars);
+      expect([undefined, '1576007028156006440']).toContain(vars.SIGNIN_DISCORD_CLIENT_ID);
+    });
+
+    it('accept production client ids under the sts source, which holds their client secrets', () => {
+      expect(utsConfigProblems(productionWith({ ...CLIENT_IDS, SECRETS_SOURCE: 'sts' }))).toEqual(
+        []
+      );
+    });
+
+    it('fail a production client id under the worker source, which holds no client secret there', () => {
+      for (const source of ['worker', 'secrets-store']) {
+        expect(
+          utsConfigProblems(productionWith({ ...CLIENT_IDS, SECRETS_SOURCE: source }))
+        ).toEqual([
+          `${MINT_CONFIG} (top level): sets ${NAMES} with SECRETS_SOURCE ${source}; production holds the client secrets only in its STS bundle, so it sets a sign-in client id only under sts`,
+        ]);
+      }
+      expect(
+        utsConfigProblems(
+          productionWith({ SECRETS_SOURCE: 'worker', SIGNIN_WORKOS_CLIENT_ID: 'client' })
+        )
+      ).toEqual([
+        expect.stringContaining(
+          '(top level): sets SIGNIN_WORKOS_CLIENT_ID with SECRETS_SOURCE worker'
+        ),
+      ]);
+    });
+
+    it('accept the worker source in production once the client ids are gone, the rollback order', () => {
+      expect(utsConfigProblems(productionWith({ SECRETS_SOURCE: 'worker' }))).toEqual([]);
+    });
+
+    it('leave staging client ids on the worker source, where the Worker secrets are set', () => {
+      const staging = mintWith(raw => {
+        const env = z.record(z.string(), z.record(z.string(), z.unknown())).parse(raw.env);
+        const vars = z.record(z.string(), z.unknown()).parse(env.staging?.vars);
+        const production = z.record(z.string(), z.unknown()).parse(raw.vars);
+        return {
+          ...raw,
+          vars: { ...production, SECRETS_SOURCE: 'sts' },
+          env: {
+            ...env,
+            staging: {
+              ...env.staging,
+              vars: { ...vars, SECRETS_SOURCE: 'worker', SIGNIN_ANACONDA_CLIENT_ID: 'client' },
+            },
+          },
+        };
+      });
+      expect(utsConfigProblems(staging)).toEqual([]);
+    });
+  });
+
+  it('accept secrets-store, the shared rollback value, and fail an unknown source', () => {
+    // Production sets no sign-in client id here, so the source is the only thing the rule reads.
+    const withSource = (source: string) =>
+      utsConfigProblems(productionWith({ SECRETS_SOURCE: source }));
+    expect(withSource('secrets-store')).toEqual([]);
+    expect(withSource('foo')).toEqual([
+      expect.stringContaining(
+        '(top level): SECRETS_SOURCE resolves to foo; it must be one of worker, secrets-store, sts'
+      ),
+    ]);
   });
 
   it('fail the development entry in any config but the development config', () => {

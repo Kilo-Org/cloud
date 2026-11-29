@@ -30,6 +30,12 @@ const workers = workflow('deploy-workers');
 const ci = workflow('ci');
 const extensionCi = workflow('extension-ci');
 
+// The upload's predeploy, skipped when the bundle gate already built the entry
+// (a Pages Worker's `predeploy` is its `build`, so a repeat would double it).
+const PREDEPLOY =
+  'if [ "$(jq -r \'.scripts.predeploy // empty\' package.json)" != "" ] && ' +
+  '[ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi';
+
 test('Cloud Agent source-map uploads are best-effort without masking build or deploy failures', () => {
   for (const [job, selector] of [
     ['deploy-manual', 'inputs.worker'],
@@ -53,10 +59,7 @@ test('Cloud Agent source-map uploads are best-effort without masking build or de
     assert.equal(retry.with.command, deploy.with.command);
     for (const upload of [deploy, retry]) {
       assert.equal(upload.env.CLOUD_AGENT_DEPLOY_ENVIRONMENT, '${{ inputs.target_environment }}');
-      assert.equal(
-        upload.with.preCommands.trim(),
-        'if [ "$(jq -r \'.scripts.predeploy // empty\' package.json)" != "" ]; then pnpm run predeploy; fi'
-      );
+      assert.equal(upload.with.preCommands.trim(), PREDEPLOY);
     }
   }
 });
@@ -112,6 +115,7 @@ test('both Worker deployment paths prepare usage queues before direct consumer d
     assert.equal(
       steps[consumerIndex].with.command,
       `\${{ ${selector} == 'services/cloud-agent-next' && format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) || (steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) }} ` +
+        "${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }} " +
         "${{ steps.usage_queues.outputs.queues_required == 'true' && '--experimental-provision=false' || '' }}"
     );
   }
@@ -1511,8 +1515,7 @@ test('production deploys cloud-agent-next after the session-ingest job', () => {
   assert.ok(prepare >= 0 && prepare < deploy);
 
   // A source SHA may not define `predeploy`; an unguarded call fails the deploy.
-  const guardedPredeploy =
-    'if [ "$(jq -r \'.scripts.predeploy // empty\' package.json)" != "" ]; then pnpm run predeploy; fi\n';
+  const guardedPredeploy = `${PREDEPLOY}\n`;
   assert.equal(ordered.steps[deploy].with.preCommands, guardedPredeploy);
   assert.equal(ordered.steps[deploy + 1].with.preCommands, guardedPredeploy);
 });
@@ -1627,7 +1630,7 @@ test('the UTS feed Worker deploys after the UTS mint Worker job when both change
       assert.equal(step.with.workingDirectory, dir);
       assert.equal(
         step.with.command,
-        "${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }}"
+        "${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }} ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}"
       );
     }
   }
@@ -1908,7 +1911,9 @@ test('only the Worker deploy calls may hold an OIDC token in a deploy workflow',
       ].sort(),
       `${name} jobs with id-token`
     );
-    for (const id of ['deploy-workers', 'detect-workers']) {
+    // Both calls must grant what every job of the called workflow requests, even
+    // the jobs a detection-only call skips: GitHub validates the whole workflow.
+    for (const id of ['detect-workers', 'deploy-workers']) {
       assert.deepEqual(deployment.jobs[id].permissions, {
         contents: 'read',
         actions: 'read',
@@ -1978,6 +1983,7 @@ test('each STS twin is its deploy job plus only the token steps', () => {
     assert.ok(twin, `${id} has an STS twin`);
     const legacy = structuredClone(job);
     delete legacy.if;
+    delete legacy.permissions;
     assert.deepEqual(asSecretJob(twin), legacy, `${id}-sts must stay in step with ${id}`);
     // The same condition, with the switch flipped and the ordered predecessor's twin.
     assert.match(job.if, / && \s*vars\.DEPLOY_TOKEN_SOURCE != 'sts'$/, `${id} condition`);
@@ -2196,5 +2202,195 @@ test('every zone route a production Worker deploys is in ci-deploy-cloud zones a
     assert.ok(grant.intendedRoutes.includes(pattern), `${pattern} is an intended route`);
     assert.ok(ROUTE_ZONE_IDS[zone], `${zone} (${pattern}) has a known zone id`);
     assert.ok(grant.zones.includes(ROUTE_ZONE_IDS[zone]), `${zone} (${pattern}) is a policy zone`);
+  }
+});
+
+const WORKER_DEPLOY_JOBS = [
+  'deploy-manual',
+  'deploy-changed',
+  'deploy-session-ingest',
+  'deploy-cloud-agent-after-session-ingest',
+  'deploy-uts',
+  'deploy-uts-feed-after-uts',
+].flatMap(id => [id, `${id}-sts`]);
+
+test('every Worker deploy path gates its upload on the built bundle hash', () => {
+  // The matrix selects candidates by source change; most of them would upload a
+  // byte-identical bundle and restart the Worker's containers for nothing. The
+  // gate compares the hash of what this job would upload with the tag of the
+  // version Cloudflare serves (scripts/deploy-bundle.mjs), and the upload runs
+  // unless the gate printed an explicit `deploy=false`, so a crash in the gate
+  // can only add an upload.
+  for (const id of WORKER_DEPLOY_JOBS) {
+    const job = workers.jobs[id];
+    const steps = job.steps;
+    const at = predicate => steps.findIndex(predicate);
+    const gateIndex = at(step => step.id === 'bundle');
+    assert.ok(gateIndex >= 0, `${id} gates its upload`);
+    const gate = steps[gateIndex];
+    assert.equal(gate['continue-on-error'], true, `${id} never fails on the gate`);
+    assert.equal(gate.if, undefined, `${id} computes the hash unconditionally`);
+    assert.match(gate.run, /node scripts\/deploy-bundle\.mjs decide/, id);
+    assert.match(gate.run, /--worker "\$DEPLOY_WORKER"/, id);
+    assert.match(gate.run, /--environment "\$DEPLOY_ENVIRONMENT"/, id);
+    // The upload's wrangler arguments have one definition, shared by every gate
+    // and kept beside the deploy step's own command. A missing or failing helper
+    // must fail this step (its silence is a deploy), never pass `--args ""`.
+    assert.match(
+      gate.run,
+      /args="\$\(bash "\$GITHUB_WORKSPACE\/scripts\/ci\/deploy-bundle-args\.sh" "\$DEPLOY_WORKER" "\$DEPLOY_ENVIRONMENT"\)" \|\| exit 1/,
+      id
+    );
+    assert.match(gate.run, /\[ -n "\$args" \] \|\| exit 1/, id);
+    assert.ok(
+      gate.run.indexOf('[ -n "$args" ]') <
+        gate.run.indexOf('node scripts/deploy-bundle.mjs decide'),
+      `${id} checks the arguments before deciding`
+    );
+    assert.match(gate.run, /--args "\$args"/, id);
+    assert.doesNotMatch(gate.run, /--sha/, `${id} needs no commit to read the live tag`);
+    assert.equal(gate.env.DEPLOY_ENVIRONMENT, '${{ inputs.target_environment }}', id);
+    assert.ok(String(gate.env.DEPLOY_WORKER).length > 0, `${id} names the Worker it hashes`);
+    assert.equal(gate.env.GH_TOKEN, undefined, `${id} reads no GitHub state`);
+    // The live read uses the token that deploys, so no new grant is needed.
+    assert.equal(
+      gate.env.CLOUDFLARE_API_TOKEN,
+      id.endsWith('-sts')
+        ? '${{ steps.sts.outputs.token }}'
+        : '${{ secrets.CLOUDFLARE_API_TOKEN }}',
+      `${id} reads the live version with the deploy token`
+    );
+    // The bundle it hashes is the installed one: the gate follows the install.
+    const install = at(step => (step.run ?? '').includes('pnpm install'));
+    assert.ok(install >= 0 && install < gateIndex, `${id} hashes after installing`);
+    // A manual dispatch always deploys; only the automatic paths may skip.
+    if (id.startsWith('deploy-manual')) {
+      assert.match(gate.run, /--manual true/, `${id} always deploys a requested Worker`);
+    } else {
+      assert.doesNotMatch(gate.run, /--manual/, id);
+    }
+
+    const isUpload = step =>
+      step.uses?.startsWith('cloudflare/wrangler-action@') || step.run === 'pnpm run deploy';
+    const uploads = steps.map((step, index) => [step, index]).filter(([step]) => isUpload(step));
+    assert.ok(uploads.length > 0, `${id} uploads`);
+    for (const [step, index] of uploads) {
+      assert.ok(index > gateIndex, `${id}: ${step.name} runs after the gate`);
+      // Every upload stamps the version it creates, so the next gate reads back
+      // the hash of exactly this bundle. The benchmark's own script reads the
+      // same value from WRANGLER_DEPLOY_TAG.
+      if (step.uses) {
+        assert.match(
+          String(step.with?.command),
+          /steps\.bundle\.outputs\.hash != '' && format\('--tag \{0\}', steps\.bundle\.outputs\.hash\)/,
+          `${id}: ${step.name} tags the version it uploads`
+        );
+      } else {
+        assert.equal(
+          step.env?.WRANGLER_DEPLOY_TAG,
+          '${{ steps.bundle.outputs.hash }}',
+          `${id}: ${step.name} passes the hash to its deploy script`
+        );
+      }
+      // A retry follows its own failed attempt, so it carries no second gate;
+      // its first attempt is checked below.
+      if (/^steps\.[\w-]+\.outcome == 'failure'$/.test(String(step.if))) continue;
+      assert.ok(
+        String(step.if).startsWith("steps.bundle.outputs.deploy != 'false'"),
+        `${id}: ${step.name} runs unless the gate proved the bundle is live`
+      );
+      // Fail open: an absent output (a crashed gate) is not a skip.
+      assert.doesNotMatch(String(step.if), /steps\.bundle\.outputs\.deploy == 'true'/, id);
+    }
+    // Every retry belongs to a gated first attempt.
+    for (const step of uploads.map(([step]) => step)) {
+      const dependency = /^steps\.([\w-]+)\.outcome == 'failure'$/.exec(String(step.if));
+      if (!dependency) continue;
+      const first = steps.find(candidate => candidate.id === dependency[1]);
+      assert.ok(first, `${id}: ${step.name} retries a known step`);
+      assert.ok(
+        String(first.if).startsWith("steps.bundle.outputs.deploy != 'false'"),
+        `${id}: the retried ${first.name} is gated`
+      );
+    }
+
+    // A build the gate ran must not run again: the gate reports `prebuilt` and
+    // the upload's preCommands skip the same script. (Pages Workers build their
+    // entry in `predeploy`, so a repeat would double the job's build.)
+    for (const [step] of uploads) {
+      if (!step.with?.preCommands) continue;
+      assert.match(
+        String(step.with.preCommands),
+        /\$\{\{ steps\.bundle\.outputs\.prebuilt \}\}/,
+        `${id}: ${step.name} skips a build the gate ran`
+      );
+    }
+
+    // Everything that writes the live script sits behind the same gate: a skip
+    // must not run the Secrets Store inheritance either.
+    for (const step of steps) {
+      if (step.name !== 'Inherit Secrets Store bindings') continue;
+      assert.equal(
+        step.if,
+        "steps.bundle.outputs.deploy != 'false'",
+        `${id}: ${step.name} runs only when the Worker deploys`
+      );
+      assert.ok(steps.indexOf(step) > gateIndex, `${id}: ${step.name} runs after the gate`);
+    }
+    if (id.endsWith('-sts')) {
+      assert.ok(
+        steps.some(step => step.name === 'Inherit Secrets Store bindings'),
+        `${id} has the inheritance step it gates`
+      );
+    }
+
+    // The live tag is the only previous state: no step writes one.
+    assert.equal(
+      steps.some(step => String(step.run ?? '').includes('deploy-bundle.mjs record')),
+      false,
+      `${id} writes no record`
+    );
+    assert.equal(job.permissions?.deployments, undefined, `${id} needs no deployments grant`);
+
+    if (id.endsWith('-sts')) {
+      // The gate reads Cloudflare with the job's own token, so the mint comes
+      // first; a skip still revokes it, because that step is `always()`.
+      const mint = at(step => step.id === 'sts');
+      assert.ok(mint >= 0 && mint < gateIndex, `${id} mints before reading the live tag`);
+      const revoke = steps.find(step => step.name === 'Revoke the deploy token');
+      assert.match(String(revoke?.if), /^always\(\)/, `${id} revokes even when the gate skips`);
+    }
+  }
+  // Detection deploys nothing, so it never hashes a bundle.
+  assert.equal(
+    workers.jobs['detect-changes'].steps.some(step => step.id === 'bundle'),
+    false
+  );
+});
+
+test('the gate and the upload receive one definition of the deploy arguments', () => {
+  const script = fileURLToPath(new URL('../scripts/ci/deploy-bundle-args.sh', import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), 'deploy-bundle-args-'));
+  const run = (worker, environment) =>
+    spawnSync('bash', [script, worker, environment], { cwd: dir, encoding: 'utf8' }).stdout;
+  try {
+    mkdirSync(join(dir, 'worker'));
+    assert.equal(run('worker', 'production'), 'deploy');
+    assert.equal(run('worker', 'staging'), 'deploy --env staging');
+    // The runtime preparation writes this config; the upload deploys with it.
+    writeFileSync(join(dir, 'worker/wrangler.runtime-generated.json'), '{}');
+    assert.equal(run('worker', 'production'), 'deploy --config wrangler.runtime-generated.json');
+    assert.equal(
+      run('worker', 'staging'),
+      'deploy --env staging --config wrangler.runtime-generated.json'
+    );
+    // cloud-agent-next uploads its prebuilt entry, not the config's source main.
+    mkdirSync(join(dir, 'services/cloud-agent-next'), { recursive: true });
+    assert.equal(
+      run('services/cloud-agent-next', 'production'),
+      'deploy dist/worker/index.js --no-bundle'
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

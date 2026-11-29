@@ -484,6 +484,17 @@ export const WEBHOOK_AGENT_URL = resolveProductionDefaultedUrl(
 // Model eval ingest Worker
 export const MODEL_EVAL_INGEST_URL = getEnvVariable('MODEL_EVAL_INGEST_URL') || '';
 
+// The credential switch of each web -> Worker `/internal` edge (service-sender-auth.ts): absent,
+// empty or `legacy` sends the internal API secret; `sts` only an STS service token.
+export const SECURITY_SYNC_SENDER_AUTH = getEnvVariable('SECURITY_SYNC_SENDER_AUTH');
+export const SECURITY_AUTO_ANALYSIS_SENDER_AUTH = getEnvVariable(
+  'SECURITY_AUTO_ANALYSIS_SENDER_AUTH'
+);
+export const MODEL_EVAL_INGEST_SENDER_AUTH = getEnvVariable('MODEL_EVAL_INGEST_SENDER_AUTH');
+export const WEBHOOK_AGENT_INGEST_SENDER_AUTH = getEnvVariable('WEBHOOK_AGENT_INGEST_SENDER_AUTH');
+export const SESSION_SYNC_SENDER_AUTH = getEnvVariable('SESSION_SYNC_SENDER_AUTH');
+export const NOTIFICATIONS_SENDER_AUTH = getEnvVariable('NOTIFICATIONS_SENDER_AUTH');
+
 // Session ingest worker (public share proxy)
 export const SESSION_INGEST_WORKER_URL = getEnvVariable('SESSION_INGEST_WORKER_URL') || '';
 export const SESSION_INGEST_SENDER_AUTH = getEnvVariable('SESSION_INGEST_SENDER_AUTH');
@@ -501,6 +512,21 @@ export const AUTO_ROUTING_BENCHMARK_WORKER_URL = resolveProductionDefaultedUrl(
   'https://auto-routing-benchmark.kiloapps.io',
   deploymentEnvironment
 );
+// The credential switches of the auto-routing and benchmark Worker senders
+// (ai-gateway/auto-routing-sender.ts), one per sender app and edge: absent, empty or `legacy`
+// sends the internal secret; `sts` an STS service token. `kilocode-ai-gateway` reads only
+// AUTO_ROUTING_DECIDE_SENDER_AUTH and GATEWAY_ROUTING_TABLES_SENDER_AUTH
+// (ai-gateway/auto-routing-gateway-sender.ts); `kilocode-app` only the other three
+// (apps/web/src/lib/auto-routing-sender.ts).
+export const AUTO_ROUTING_DECIDE_SENDER_AUTH = getEnvVariable('AUTO_ROUTING_DECIDE_SENDER_AUTH');
+export const GATEWAY_ROUTING_TABLES_SENDER_AUTH = getEnvVariable(
+  'GATEWAY_ROUTING_TABLES_SENDER_AUTH'
+);
+export const AUTO_ROUTING_ADMIN_SENDER_AUTH = getEnvVariable('AUTO_ROUTING_ADMIN_SENDER_AUTH');
+export const AUTO_ROUTING_BENCHMARK_ADMIN_SENDER_AUTH = getEnvVariable(
+  'AUTO_ROUTING_BENCHMARK_ADMIN_SENDER_AUTH'
+);
+export const WEB_ROUTING_TABLES_SENDER_AUTH = getEnvVariable('WEB_ROUTING_TABLES_SENDER_AUTH');
 
 // Security Agent sync Worker command ingress
 export const SECURITY_SYNC_WORKER_URL = getEnvVariable('SECURITY_SYNC_WORKER_URL') || '';
@@ -521,6 +547,14 @@ export const O11Y_SERVICE_URL = getEnvVariable('O11Y_SERVICE_URL') || '';
 export const O11Y_KILO_GATEWAY_CLIENT_SECRET = getEnvVariable('O11Y_KILO_GATEWAY_CLIENT_SECRET');
 export const O11Y_API_METRICS_SENDER_AUTH = getEnvVariable('O11Y_API_METRICS_SENDER_AUTH');
 export const O11Y_ALERTING_SENDER_AUTH = getEnvVariable('O11Y_ALERTING_SENDER_AUTH');
+// The credential the AI Gateway presents to the Secure Proxy (providers/secure-proxy-sender.ts):
+// absent, empty or `legacy` sends the custom LLM credential's proxy secret; `sts` an STS service
+// token for `ai-gateway-secure-proxy:request.forward`.
+export const SECURE_PROXY_SENDER_AUTH = getEnvVariable('SECURE_PROXY_SENDER_AUTH');
+// Under `sts`, the only proxy origin that may receive that token: the proxy's own
+// KILO_AI_GATEWAY_SECURE_PROXY_ORIGIN. Unset or another origin refuses the forward before any
+// token read.
+export const SECURE_PROXY_EXPECTED_ORIGIN = getEnvVariable('SECURE_PROXY_EXPECTED_ORIGIN');
 // The credential the AI Gateway's US-region senders present to the web app's own /api/internal/*
 // routes (web-internal-sts.ts): absent, empty or `legacy` sends the internal secret; `sts` an STS
 // service token.

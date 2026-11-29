@@ -11,6 +11,7 @@
   "compatibility_date": "2026-10-01",
   "workers_dev": false,
   "preview_urls": false,
+  "logpush": true,
   // Traces stay off: a trace keeps outbound URLs and Durable Object SQL bindings.
   "observability": {
     "enabled": true,
@@ -79,6 +80,7 @@
   },
   "env": {
     "staging": {
+      "logpush": true,
       "routes": [
         {
           "pattern": "migration-proxy-staging.kiloapps.io",

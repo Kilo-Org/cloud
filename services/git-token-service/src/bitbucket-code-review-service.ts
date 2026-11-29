@@ -269,15 +269,34 @@ function defaultFetch(input: Parameters<typeof fetch>[0], init?: Parameters<type
   return globalThis.fetch(input, init);
 }
 
+type ProviderTransportFailure = {
+  method: 'GET' | 'POST' | 'PUT' | 'other';
+  errorClass: 'AbortError' | 'TimeoutError' | 'TypeError' | 'other';
+  signalAborted: boolean;
+};
+
 class BitbucketCodeReviewProviderError extends Error {
   constructor(
     readonly code: ProviderErrorCode,
     readonly status?: number,
-    readonly context?: Record<string, unknown>
+    readonly transportFailure?: ProviderTransportFailure
   ) {
     super(code);
     this.name = 'BitbucketCodeReviewProviderError';
   }
+}
+
+function providerRequestMethod(method: string | undefined): ProviderTransportFailure['method'] {
+  const normalized = (method ?? 'GET').toUpperCase();
+  return normalized === 'GET' || normalized === 'POST' || normalized === 'PUT'
+    ? normalized
+    : 'other';
+}
+
+function providerTransportErrorClass(error: unknown): ProviderTransportFailure['errorClass'] {
+  if (!(error instanceof Error)) return 'other';
+  const name = error.name;
+  return name === 'AbortError' || name === 'TimeoutError' || name === 'TypeError' ? name : 'other';
 }
 
 function hasNonVisibleAscii(value: string): boolean {
@@ -869,11 +888,8 @@ export class BitbucketCodeReviewService {
       });
     } catch (error) {
       throw new BitbucketCodeReviewProviderError('request_failed', undefined, {
-        endpointPath: url.pathname,
-        endpointSearch: url.search,
-        method: init.method ?? 'GET',
-        errorName: error instanceof Error ? error.name : typeof error,
-        errorMessage: error instanceof Error ? error.message : null,
+        method: providerRequestMethod(init.method),
+        errorClass: providerTransportErrorClass(error),
         signalAborted: signal.aborted,
       });
     }
@@ -940,7 +956,7 @@ export class BitbucketCodeReviewService {
       providerErrorCode: error.code,
       providerStatus: error.status ?? null,
       mappedReason,
-      providerContext: error.context ?? null,
+      providerTransportFailure: error.transportFailure ?? null,
     });
     if (error.code === 'authentication_rejected') {
       await this.authorizationService.invalidateAuthorization(authorization, 'provider_rejected');

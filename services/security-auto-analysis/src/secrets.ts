@@ -66,12 +66,7 @@ export async function readSecurityAutoAnalysisSecret(
     if (binding === undefined) {
       throw new Error('SECRETS_SOURCE is "sts" but the STS service binding is missing');
     }
-    let client = stsClients.get(binding);
-    if (client === undefined) {
-      client = createWorkerSecrets(binding);
-      stsClients.set(binding, client);
-    }
-    return client.get(name, ctx);
+    return readBundleSecret(binding, name, ctx);
   }
   const bindingName = BINDINGS[name];
   const value = env[bindingName];
@@ -79,4 +74,18 @@ export async function readSecurityAutoAnalysisSecret(
     throw new Error(`${bindingName} is not configured`);
   }
   return typeof value === 'string' ? value : value.get();
+}
+
+/** Reads the bundle without choosing the serving source; the comparator shares the same client. */
+export function readBundleSecret(
+  binding: BundleBinding,
+  name: SecurityAutoAnalysisSecretName,
+  ctx?: SecretsExecutionContext
+): Promise<string> {
+  let client = stsClients.get(binding);
+  if (client === undefined) {
+    client = createWorkerSecrets(binding);
+    stsClients.set(binding, client);
+  }
+  return client.get(name, ctx);
 }

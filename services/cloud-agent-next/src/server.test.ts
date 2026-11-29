@@ -175,6 +175,9 @@ type MockEnv = {
     idFromName: ReturnType<typeof vi.fn>;
     get: ReturnType<typeof vi.fn>;
   };
+  INTERNAL_CREDENTIAL_ACCEPT?: Env['INTERNAL_CREDENTIAL_ACCEPT'];
+  INTERNAL_ROUTES_CREDENTIAL_ACCEPT?: Env['INTERNAL_ROUTES_CREDENTIAL_ACCEPT'];
+  STS_ENVIRONMENT?: Env['STS_ENVIRONMENT'];
 };
 
 function createEnv(): MockEnv {
@@ -2287,6 +2290,117 @@ describe('server /kilo facade route', () => {
     expect(request.headers.get('cookie')).toBe('session=secret');
     expect(request.headers.get('x-kilo-facade-user-id')).toBe('usr_attacker');
     expect(request.headers.get('x-kilo-facade-auth-token')).toBe('attacker-token');
+  });
+});
+
+describe('server /internal/* credential mode', () => {
+  const routes: Array<[string, string]> = [
+    ['GET', '/internal/code-review/billing/user/usr_1'],
+    ['GET', '/internal/containers/billing/user/usr_1/standard-1'],
+    ['GET', '/internal/byoc/vercel-enrollment/123e4567-e89b-12d3-a456-426614174000'],
+    ['GET', '/internal/byoc/vercel-enrollment/user/usr_1'],
+    ['GET', '/internal/byoc/vercel-runtime-identity'],
+    ['POST', '/internal/byoc/vercel-snapshot-build/start'],
+    ['POST', '/internal/byoc/vercel-snapshot-build/cleanup'],
+    ['POST', '/internal/streams/close'],
+    ['POST', '/internal/widgets/approval-key'],
+  ];
+
+  it.each(routes)('%s %s refuses the shared secret under sts-only', async (method, path) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const env = {
+      ...createEnv(),
+      INTERNAL_ROUTES_CREDENTIAL_ACCEPT: 'sts-only',
+      STS_ENVIRONMENT: 'production',
+    };
+    const response = await fetchWorker(
+      new Request(`http://worker.test${path}`, {
+        method,
+        headers: { 'x-internal-api-key': 'test-internal-secret' },
+      }),
+      env
+    );
+
+    expect(response.status).toBe(401);
+    expect(response.headers.get('www-authenticate')).toContain(
+      'resource_metadata="https://cloud-agent-next.kilosessions.ai/.well-known/oauth-protected-resource/internal"'
+    );
+    expect(getPgDbMock).not.toHaveBeenCalled();
+  });
+
+  it('routes the challenge metadata URL to the scoped STS metadata of the enabled guards', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const env = {
+      ...createEnv(),
+      INTERNAL_ROUTES_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+      STS_ENVIRONMENT: 'production',
+    };
+    const challenge = await fetchWorker(
+      new Request('http://worker.test/internal/streams/close', {
+        method: 'POST',
+        headers: { 'x-kilo-service-authorization': 'Bearer not-a-token' },
+      }),
+      env
+    );
+    const metadataUrl = /resource_metadata="([^"]+)"/.exec(
+      challenge.headers.get('www-authenticate') ?? ''
+    )?.[1];
+    expect(metadataUrl).toBe(
+      'https://cloud-agent-next.kilosessions.ai/.well-known/oauth-protected-resource/internal'
+    );
+
+    const routesOnly = await fetchWorker(new Request(metadataUrl ?? ''), env);
+    expect(routesOnly.status).toBe(200);
+    expect(routesOnly.headers.get('cache-control')).toBe('public, max-age=300');
+    await expect(routesOnly.json()).resolves.toEqual({
+      resource: 'https://cloud-agent-next.kilosessions.ai/internal',
+      authorization_servers: ['https://sts.kiloapps.io'],
+      scopes_supported: [
+        'cloud-agent-next:code-review-billing.read',
+        'cloud-agent-next:container-billing.read',
+        'cloud-agent-next:byoc-enrollment.read',
+        'cloud-agent-next:byoc-runtime-identity.read',
+        'cloud-agent-next:byoc-snapshot-build.start',
+        'cloud-agent-next:byoc-snapshot-build.cleanup',
+        'cloud-agent-next:streams.close',
+        'cloud-agent-next:widget-approval-key.read',
+      ],
+    });
+
+    const both = await fetchWorker(new Request(metadataUrl ?? ''), {
+      ...env,
+      INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+    });
+    const body = (await both.json()) as { scopes_supported: string[] };
+    expect(body.scopes_supported).toHaveLength(12);
+    expect(body.scopes_supported).toEqual(
+      expect.arrayContaining([
+        'cloud-agent-next:session.prepare',
+        'cloud-agent-next:session.update',
+        'cloud-agent-next:session.cleanup',
+        'cloud-agent-next:balance.bypass',
+      ])
+    );
+  });
+
+  it('serves no STS metadata by default, without an origin, or at the root user-metadata path', async () => {
+    const metadata =
+      'https://cloud-agent-next.kilosessions.ai/.well-known/oauth-protected-resource';
+    const legacy = await fetchWorker(new Request(`${metadata}/internal`), createEnv());
+    expect(legacy.status).toBe(404);
+    const staging = await fetchWorker(new Request(`${metadata}/internal`), {
+      ...createEnv(),
+      INTERNAL_ROUTES_CREDENTIAL_ACCEPT: 'sts-only',
+      STS_ENVIRONMENT: 'staging',
+    });
+    expect(staging.status).toBe(404);
+    const root = await fetchWorker(new Request(metadata), {
+      ...createEnv(),
+      INTERNAL_ROUTES_CREDENTIAL_ACCEPT: 'sts-only',
+      INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
+      STS_ENVIRONMENT: 'production',
+    });
+    expect(root.status).toBe(404);
   });
 });
 

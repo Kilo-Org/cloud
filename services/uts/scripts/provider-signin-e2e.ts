@@ -726,10 +726,19 @@ async function run(admin: pg.Client) {
     check(statuses.join() === '400,400,400,400,403', `wrong entries ${statuses.join()}`);
     check(right.status === 400, 'the right code is refused once the code is locked');
     check(!jar.has('__Host-uts_session'), 'no session after the lock');
-    // Wrong entries by someone else do not lock the owner out: the email's link still works.
+    // Wrong entries by someone else do not lock the owner out: the email's link still works. The
+    // token rides in the link's fragment, which `fetch` (like a browser) never sends; the landing
+    // page's script posts it, as `linkTokenOf` and the `step` fields do here.
+    const linkTokenOf = (link: string) =>
+      new URLSearchParams(new URL(link).hash.slice(1)).get('t') ?? '';
     const linkPage = await browse(first.link);
-    const token = new URL(first.link).searchParams.get('token') ?? '';
-    const lockedCodeLink = await browse('/signin/email/link', formPost({ token }));
+    const token = linkTokenOf(first.link);
+    const landingText = await linkPage.text();
+    check(
+      new URL(first.link).search === '' && !landingText.includes(token),
+      'the link carries its token in the fragment and the landing page shows none'
+    );
+    const lockedCodeLink = await browse('/signin/email/link', formPost({ step: 'confirm', token }));
     check(lockedCodeLink.status === 303 && jar.has('__Host-uts_session'), 'link after the lock');
     log('3a email code wrong 5 times locks', {
       wrongEntries: statuses,
@@ -758,24 +767,52 @@ async function run(admin: pg.Client) {
     jar.clear();
     await browse('/signin/email/start', formPost({ email }));
     const third = await mail();
-    const confirm = await browse(third.link);
-    const linkToken = new URL(third.link).searchParams.get('token') ?? '';
+    const landing = await browse(third.link);
+    const linkToken = linkTokenOf(third.link);
+    const confirm = await browse(
+      '/signin/email/link',
+      formPost({ step: 'review', token: linkToken })
+    );
     const confirmText = await confirm.text();
     check(confirmText.includes(`Sign in as ${email.slice(0, 1)}…@`), 'link page names the address');
+    // A link with the token in the query, the form before the fragment, is refused unread.
+    const queryForm = await browse(`/signin/email/link?token=${linkToken}`);
+    const queryText = await queryForm.text();
+    check(
+      queryForm.status === 400 &&
+        queryText.includes('This link has expired. Request a new link.') &&
+        !queryText.includes(linkToken) &&
+        queryForm.headers.get('Referrer-Policy') === 'no-referrer',
+      'query-form link refused without the token'
+    );
     // The same link opened in another browser (no binder cookie) needs a second confirmation.
     const binders = [...jar.entries()];
     jar.clear();
-    const otherPage = await (await browse(third.link)).text();
-    const otherUnconfirmed = await browse('/signin/email/link', formPost({ token: linkToken }));
+    const otherPage = await (
+      await browse('/signin/email/link', formPost({ step: 'review', token: linkToken }))
+    ).text();
+    const otherUnconfirmed = await browse(
+      '/signin/email/link',
+      formPost({ step: 'confirm', token: linkToken })
+    );
     check(
       otherPage.includes('another browser') && otherUnconfirmed.status === 409,
       'another browser must confirm'
     );
     for (const [name, value] of binders) jar.set(name, value);
-    const viaLink = await browse('/signin/email/link', formPost({ token: linkToken }));
-    const reuse = await browse('/signin/email/link', formPost({ token: linkToken }));
+    const viaLink = await browse(
+      '/signin/email/link',
+      formPost({ step: 'confirm', token: linkToken })
+    );
+    const reuse = await browse(
+      '/signin/email/link',
+      formPost({ step: 'confirm', token: linkToken })
+    );
     check(
-      confirm.status === 200 && viaLink.status === 303 && reuse.status === 400,
+      landing.status === 200 &&
+        confirm.status === 200 &&
+        viaLink.status === 303 &&
+        reuse.status === 400,
       'email link once'
     );
     const foreign = await browse(
@@ -786,7 +823,9 @@ async function run(admin: pg.Client) {
     log('3b email code and link sign in', {
       code: signedIn.status,
       tokens: tokens.count,
+      linkLandingPage: landing.status,
       linkConfirmPage: confirm.status,
+      queryFormLink: queryForm.status,
       otherBrowserUnconfirmed: otherUnconfirmed.status,
       link: viaLink.status,
       linkReuse: reuse.status,

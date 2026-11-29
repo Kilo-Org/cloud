@@ -458,13 +458,13 @@ async function collectTtfbWindow(
 async function applyPageCrossings(
   env: Env,
   alertType: 'error_rate' | 'ttfb',
-  evidence: PageEvidence,
+  outcome: WindowOutcome,
   errors: unknown[],
   pagedThisTick: Set<string>,
   deliveredPages: Set<string>,
   episodeReads: EpisodeReadCache
 ): Promise<void> {
-  for (const [key, sample] of evidence.samples) {
+  for (const [key, sample] of outcome) {
     // Error rate and TTFB share dimension keys, so the in-tick guard is scoped
     // by alert type as well.
     const guard = `${alertType}:${key}`;
@@ -483,6 +483,10 @@ async function applyPageCrossings(
       const transition = transitionAlertEpisode(current.state, 'above');
 
       if (!transition.page) {
+        // The page was delivered by an earlier tick. Record that before any
+        // recovery-count reset, so a failed write cannot let an alternate
+        // ticket repeat a page on-call already received.
+        deliveredPages.add(guard);
         if (transition.stateChanged) {
           await writeAlertEpisodeState(
             env.O11Y_ALERT_STATE,
@@ -501,9 +505,6 @@ async function applyPageCrossings(
             transition.state
           );
         }
-        // The page was delivered by an earlier tick; the ticket tier is
-        // already accounted for.
-        deliveredPages.add(guard);
         continue;
       }
 
@@ -778,7 +779,7 @@ export async function evaluateAlerts(env: Env, ctx?: SecretsExecutionContext): P
     await applyPageCrossings(
       env,
       alertType,
-      evidence,
+      outcome,
       errors,
       pagedThisTick,
       deliveredPages,
@@ -807,37 +808,9 @@ export async function evaluateAlerts(env: Env, ctx?: SecretsExecutionContext): P
   const errorRatePageBreaches = pageBreachKeys(errorRatePages);
   const ttfbPageBreaches = pageBreachKeys(ttfbPages);
 
-  for (const window of ticketWindows) {
-    try {
-      const outcome: WindowOutcome = new Map();
-      await collectErrorRateWindow(window, configByModel, env, ctx, errors, async collected => {
-        for (const [key, sample] of collected) outcome.set(key, sample);
-      });
-      await fireWindowAlerts(
-        outcome,
-        'error_rate',
-        env,
-        errorRatePageBreaches,
-        deliveredPages,
-        errors
-      );
-    } catch (err) {
-      errors.push(new Error(`error_rate window (${window.longWindowMinutes}m)`, { cause: err }));
-    }
-
-    try {
-      const outcome: WindowOutcome = new Map();
-      await collectTtfbWindow(window, ttfbConfigByModel, env, ctx, errors, async collected => {
-        for (const [key, sample] of collected) outcome.set(key, sample);
-      });
-      await fireWindowAlerts(outcome, 'ttfb', env, ttfbPageBreaches, deliveredPages, errors);
-    } catch (err) {
-      errors.push(new Error(`ttfb window (${window.longWindowMinutes}m)`, { cause: err }));
-    }
-  }
-
-  // Infrastructure evaluations run once per cron tick, independent of burn-rate windows. Each
-  // query gets the cron run's ctx, which keeps a bundle revalidation it starts alive.
+  // Infrastructure page evaluators run before ticket queries, so a stalled
+  // lower tier cannot delay a capacity, backlog or dead-letter page. Each runs
+  // once per cron tick; the cron run's ctx keeps a bundle revalidation alive.
   try {
     await evaluateContainerAllocations(env, e => queryContainerAllocations(e, fetch, ctx));
   } catch (err) {
@@ -874,6 +847,33 @@ export async function evaluateAlerts(env: Env, ctx?: SecretsExecutionContext): P
     );
   } catch (err) {
     errors.push(new Error('enkrypt_dead_letter_queue evaluation', { cause: err }));
+  }
+
+  for (const window of ticketWindows) {
+    try {
+      await collectErrorRateWindow(window, configByModel, env, ctx, errors, collected =>
+        fireWindowAlerts(
+          collected,
+          'error_rate',
+          env,
+          errorRatePageBreaches,
+          deliveredPages,
+          errors
+        )
+      );
+    } catch (err) {
+      errors.push(new Error(`error_rate window (${window.longWindowMinutes}m)`, { cause: err }));
+    }
+
+    try {
+      // Each threshold group's ticket is delivered in its own callback, so a
+      // stalled short query in another group cannot hold it.
+      await collectTtfbWindow(window, ttfbConfigByModel, env, ctx, errors, collected =>
+        fireWindowAlerts(collected, 'ttfb', env, ttfbPageBreaches, deliveredPages, errors)
+      );
+    } catch (err) {
+      errors.push(new Error(`ttfb window (${window.longWindowMinutes}m)`, { cause: err }));
+    }
   }
 
   // Healthy KV recovery runs after every page evaluator, so a slow or stalled

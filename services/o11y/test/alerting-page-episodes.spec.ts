@@ -229,15 +229,19 @@ function makeFetch(state: {
   fail?: (sql: string) => boolean;
   rows?: (sql: string) => unknown[];
   failSlack?: (body: string) => boolean;
-  hold?: { match: (sql: string) => boolean; gate: Promise<void> };
+  hold?: { match: (sql: string) => boolean; gate: Promise<void>; skip?: number };
 }) {
   const slackMessages: Array<{ webhook: string; body: unknown }> = [];
+  let heldMatches = 0;
   const fetchFn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
 
     if (url.endsWith('/analytics_engine/sql')) {
       const sql = requestBody(init);
-      if (state.hold?.match(sql)) await state.hold.gate;
+      if (state.hold?.match(sql)) {
+        if (heldMatches < (state.hold.skip ?? 0)) heldMatches += 1;
+        else await state.hold.gate;
+      }
       if (state.fail?.(sql)) return new Response('upstream failed', { status: 500 });
       return Response.json({ data: state.rows?.(sql) ?? analyticsEngineRows(sql, state.mode) });
     }
@@ -811,6 +815,73 @@ describe('evaluateAlerts SLO page episodes', () => {
 
     await evaluateAlerts(env);
     expect(kv.gets.get(ERROR_EPISODE_KEY)).toBe(2);
+  });
+
+  it('delivers a TTFB ticket group before an unrelated ticket short query resumes', async () => {
+    const kv = makeKv();
+    const slowModel: TtfbAlertingConfig = { ...ttfbConfig, model: 'gpt-4', ttfbThresholdMs: 2000 };
+    const fastModel: TtfbAlertingConfig = { ...ttfbConfig, model: 'gpt-4o', ttfbThresholdMs: 1000 };
+    let release: () => void = () => {};
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const above = (model: string) => ({
+      provider: 'openai',
+      model,
+      client_name: 'kilo-gateway',
+      weighted_slow: 9_000,
+      weighted_total: 10_000,
+    });
+    const below = (model: string) => ({ ...above(model), weighted_slow: 0 });
+    const state = {
+      mode: 'empty' as SampleMode,
+      backlog: 0,
+      // The ticket short window (30m) and the 30m page-window long query share
+      // SQL. The first call is the page window; hold the second, ticket one.
+      hold: {
+        match: (sql: string) => sql.includes('double1 > 1000') && /INTERVAL '30' MINUTE/.test(sql),
+        gate,
+        skip: 1,
+      },
+      rows: (sql: string) => {
+        if (!sql.includes('double1 >')) return [];
+        const models = sql.includes('double1 > 1000') ? ['gpt-4o'] : ['gpt-4'];
+        if (/INTERVAL '[15]' MINUTE/.test(sql)) return [];
+        if (sql.includes("INTERVAL '3' MINUTE")) return models.map(below);
+        return models.map(above);
+      },
+    };
+    const { fetchFn, slackMessages } = makeFetch(state);
+    vi.stubGlobal('fetch', fetchFn);
+    const env = makeEnv(kv, makeConfigNamespace([], [slowModel, fastModel]));
+
+    const run = evaluateAlerts(env);
+    await vi.waitFor(() => {
+      expect(slackMessages.filter(message => message.webhook === TICKET_WEBHOOK)).toHaveLength(1);
+    });
+    expect(JSON.stringify(slackMessages[0].body)).toContain('gpt-4');
+    expect(slackMessages.filter(message => message.webhook === PAGE_WEBHOOK)).toHaveLength(0);
+
+    release();
+    await run;
+    expect(slackMessages.filter(message => message.webhook === TICKET_WEBHOOK)).toHaveLength(2);
+  });
+
+  it('does not repeat an already-active page as a ticket when its recovery reset write fails', async () => {
+    const kv = makeKv();
+    kv.store.set(ERROR_EPISODE_KEY, JSON.stringify({ active: true, consecutiveBelowCount: 1 }));
+    kv.failPuts.add(ERROR_EPISODE_KEY);
+    const state: { mode: SampleMode; backlog: number } = { mode: 'above', backlog: 0 };
+    const { fetchFn, slackMessages } = makeFetch(state);
+    vi.stubGlobal('fetch', fetchFn);
+    const env = makeEnv(kv, makeConfigNamespace([errorConfig], []));
+
+    await expect(evaluateAlerts(env)).rejects.toThrow(/error_rate page episode/);
+
+    expect(slackMessages).toHaveLength(0);
+    expect(kv.store.get(ERROR_EPISODE_KEY)).toBe(
+      JSON.stringify({ active: true, consecutiveBelowCount: 1 })
+    );
   });
 
   it('records a delivered page before storage writes, so a failed write does not repeat it as a ticket', async () => {

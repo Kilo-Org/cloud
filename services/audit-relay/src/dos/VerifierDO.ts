@@ -127,13 +127,14 @@ type FullPassOverdue = { paged: boolean; attemptAt: number | null };
  * itself happens outside this object), so only the holder may finalize its delivery and a newer
  * success can win without being overwritten by the late result.
  */
-type CheckpointState = {
-  at: number;
-  outcome: 'failure' | 'success';
-  message: string;
-  delivered: boolean;
-  claim: { token: string; at: number } | null;
-};
+type CheckpointDelivery =
+  | { kind: 'pending' }
+  | { kind: 'posting'; token: string; at: number }
+  | { kind: 'delivered' };
+
+type CheckpointState =
+  | { at: number; outcome: 'success' }
+  | { at: number; outcome: 'failure'; message: string; delivery: CheckpointDelivery };
 
 /** A page attempt the caller must post; the token proves it still owns the outcome. */
 export type CheckpointPage = { token: string; message: string };
@@ -234,26 +235,25 @@ export class VerifierDO extends DurableObject<Env> {
       ) {
         return { page: null };
       }
-      const run: CheckpointState =
-        state?.outcome === 'failure' && state.at <= input.at
+      const run =
+        state?.outcome === 'failure'
           ? { ...state, at: input.at }
-          : {
+          : ({
               at: input.at,
               outcome: 'failure',
               message: `audit-relay could not write the hourly checkpoint ${input.hourKey} (${input.error}); that hour's checkpoint stays missing and is not backfilled: the next hourly run signs a new hour`,
-              delivered: false,
-              claim: null,
-            };
+              delivery: { kind: 'pending' },
+            } satisfies CheckpointState);
       const now = Date.now();
-      const claimLive = run.claim !== null && now - run.claim.at < PAGE_RETRY_MS;
-      if (run.delivered || claimLive) {
+      const claimLive = run.delivery.kind === 'posting' && now - run.delivery.at < PAGE_RETRY_MS;
+      if (run.delivery.kind === 'delivered' || claimLive) {
         await this.ctx.storage.put<CheckpointState>(CHECKPOINT_STATE_KEY, run);
         return { page: null };
       }
       const token = crypto.randomUUID();
       await this.ctx.storage.put<CheckpointState>(CHECKPOINT_STATE_KEY, {
         ...run,
-        claim: { token, at: now },
+        delivery: { kind: 'posting', token, at: now },
       });
       return { page: { token, message: run.message } };
     });
@@ -266,11 +266,16 @@ export class VerifierDO extends DurableObject<Env> {
   finalizeCheckpointPage(input: { token: string; delivered: boolean }): Promise<void> {
     return this.serialisedCheckpoint(async () => {
       const state = await this.ctx.storage.get<CheckpointState>(CHECKPOINT_STATE_KEY);
-      if (state?.outcome !== 'failure' || state.claim?.token !== input.token) return;
+      if (
+        state?.outcome !== 'failure' ||
+        state.delivery.kind !== 'posting' ||
+        state.delivery.token !== input.token
+      ) {
+        return;
+      }
       await this.ctx.storage.put<CheckpointState>(CHECKPOINT_STATE_KEY, {
         ...state,
-        delivered: state.delivered || input.delivered,
-        claim: null,
+        delivery: { kind: input.delivered ? 'delivered' : 'pending' },
       });
     });
   }
@@ -286,9 +291,6 @@ export class VerifierDO extends DurableObject<Env> {
       await this.ctx.storage.put<CheckpointState>(CHECKPOINT_STATE_KEY, {
         at,
         outcome: 'success',
-        message: '',
-        delivered: true,
-        claim: null,
       });
     });
   }

@@ -97,12 +97,24 @@ export function operatorPageText(
  * response after Slack accepted the message) is recorded as undelivered and the episode retries
  * it, so the channel can receive the same page twice. The page text stays byte-identical across
  * retries so a reader can recognise the repeat.
+ *
+ * The secret read awaits outside the caller's lock, so a caller whose claim can be superseded in
+ * the meantime passes `beforePost`: it runs synchronously the instant before the post, and a page
+ * whose claim is gone is dropped without a delivery log. A request already sent is not recalled.
  */
 export async function pageOperator(
   env: SecretsEnv,
   message: string,
   nextStep: string,
-  options: { anchor?: RunbookAnchor; ctx?: SecretsExecutionContext } = {}
+  options: {
+    anchor?: RunbookAnchor;
+    ctx?: SecretsExecutionContext;
+    /**
+     * Re-checks the caller's ownership of the page after the secret read resolves and before the
+     * post starts. False drops the page and answers `false` without recording a failure.
+     */
+    beforePost?: () => boolean;
+  } = {}
 ): Promise<boolean> {
   const text = operatorPageText(message, nextStep, options.anchor);
   const controller = new AbortController();
@@ -114,11 +126,16 @@ export async function pageOperator(
       resolve({ kind: 'deadline' });
     }, PAGE_DEADLINE_MS);
   });
-  const attempt = (async (): Promise<{ kind: 'result'; delivered: boolean; error?: string }> => {
+  const attempt = (async (): Promise<
+    { kind: 'result'; delivered: boolean; error?: string } | { kind: 'skipped' }
+  > => {
     try {
       const webhook = await secretsFor(env).get('AUDIT_RELAY_SLACK_WEBHOOK_PAGE', options.ctx);
       // The deadline may have passed while the secret read was pending: never post after it.
       if (controller.signal.aborted) return { kind: 'result', delivered: false };
+      // No await runs between this check and the post, so a claim that holds here holds at the
+      // post. A lost claim is not a delivery failure: drop the page without a log.
+      if (options.beforePost !== undefined && !options.beforePost()) return { kind: 'skipped' };
       const delivered = await pageSlack(webhook, text, fetch, {
         signal: controller.signal,
         timeoutMs: deadlineAt - Date.now(),
@@ -130,6 +147,7 @@ export async function pageOperator(
   })();
   const outcome = await Promise.race([attempt, deadline]);
   if (timer !== undefined) clearTimeout(timer);
+  if (outcome.kind === 'skipped') return false;
   if (outcome.kind === 'deadline') {
     console.error(
       JSON.stringify({

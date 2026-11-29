@@ -188,7 +188,7 @@ export class VerifierDO extends DurableObject<Env> {
   private checkpointTail: Promise<unknown> = Promise.resolve();
 
   async startPass(kind: VerifyPassKind, now: number = Date.now()): Promise<StartPassResult> {
-    await this.retryVerificationResolutions();
+    await this.retryVerificationResolutions(now);
     if (kind === 'daily') await this.pageIfFullPassOverdue(now);
     const storage = this.ctx.storage.kv;
     if (storage.get<VerifyPass>(passKey(kind))) {
@@ -487,7 +487,7 @@ export class VerifierDO extends DurableObject<Env> {
         durationMs: now - pass.startedAt,
       })
     );
-    await this.retryVerificationResolutions();
+    await this.retryVerificationResolutions(now);
     return { kind: 'completed', pass: pass.kind, objects, targetKey: pass.targetKey };
   }
 
@@ -634,8 +634,12 @@ export class VerifierDO extends DurableObject<Env> {
     if (kind === 'full') storage.delete(verificationResolutionKey(kind, 'overdue'));
   }
 
-  /** A pass can owe one resolution per slot. Retry each once per start or completion. */
-  private async retryVerificationResolutions(): Promise<void> {
+  /**
+   * A pass can owe one resolution per slot. Retry each once per start or completion, after
+   * retiring a deadline notice a newly overdue episode has already made untrue.
+   */
+  private async retryVerificationResolutions(now: number): Promise<void> {
+    this.retireObsoleteOverdueResolution(now);
     const posts: Promise<void>[] = [];
     for (const { kind, slot } of RESOLUTION_SLOTS) {
       const key = verificationResolutionKey(kind, slot);
@@ -653,6 +657,16 @@ export class VerifierDO extends DurableObject<Env> {
     if (debt === undefined) return;
     const page = this.reserveVerificationPage(key, debt);
     if (page !== null) await this.postVerificationPage(page, 'resolution');
+  }
+
+  /** Whether this claim still owns its slot, read synchronously so no state can change first. */
+  private holdsClaim(page: VerificationPageClaim): boolean {
+    const current = this.ctx.storage.kv.get<VerificationPage>(page.key);
+    return (
+      current !== undefined &&
+      current.delivery.kind === 'posting' &&
+      current.delivery.token === page.token
+    );
   }
 
   /** Read and claim the episode in one storage turn; Slack never holds a storage lock. */
@@ -674,6 +688,10 @@ export class VerifierDO extends DurableObject<Env> {
     const delivered = await pageOperator(this.env, page.message, VERIFICATION_PAGE_ACTION[kind], {
       anchor: resolution ? 'on-call-runbook-resolution' : 'on-call-runbook-verification',
       ctx: this.ctx,
+      // The secret read runs outside this object, so a newer failure or deadline can delete the
+      // slot while it is pending. Re-read the token with no await before the post: a resolution
+      // whose slot is gone or re-claimed must not go out, and it is not a delivery failure.
+      beforePost: resolution ? () => this.holdsClaim(page) : undefined,
     });
     // The whole finalize is one storage turn after the post: an episode a completion deleted
     // stays deleted, and only the matching claim may turn its late answer into (one) debt.
@@ -732,6 +750,29 @@ export class VerifierDO extends DurableObject<Env> {
     return file;
   }
 
+  /** The instant the current full-pass deadline counts from; the first cron observes the start. */
+  private fullPassWindowStart(now: number): number {
+    const storage = this.ctx.storage.kv;
+    const since =
+      storage.get<number>(FULL_COMPLETED_AT_KEY) ?? storage.get<number>(FULL_BASELINE_AT_KEY);
+    if (since !== undefined) return since;
+    storage.put(FULL_BASELINE_AT_KEY, now);
+    return now;
+  }
+
+  /**
+   * A new overdue episode makes an owed "the deadline is met" resolution untrue, so it is retired
+   * before any retry can post it; the daily cron pages the overdue episode right after. Only the
+   * overdue slot is retired, failure slots keep their own debt, and the deadline is read only
+   * while that debt exists.
+   */
+  private retireObsoleteOverdueResolution(now: number): void {
+    const key = verificationResolutionKey('full', 'overdue');
+    if (this.ctx.storage.kv.get<VerificationPage>(key) === undefined) return;
+    if (now - this.fullPassWindowStart(now) <= FULL_PASS_DEADLINE_MS) return;
+    this.ctx.storage.kv.delete(key);
+  }
+
   /**
    * Pages the overdue full pass once per episode: the first daily cron after the deadline pages,
    * later ones stay quiet until the episode's page failed to deliver (retried after
@@ -739,12 +780,7 @@ export class VerifierDO extends DurableObject<Env> {
    */
   private async pageIfFullPassOverdue(now: number): Promise<void> {
     const storage = this.ctx.storage.kv;
-    const since =
-      storage.get<number>(FULL_COMPLETED_AT_KEY) ?? storage.get<number>(FULL_BASELINE_AT_KEY);
-    if (since === undefined) {
-      storage.put(FULL_BASELINE_AT_KEY, now);
-      return;
-    }
+    const since = this.fullPassWindowStart(now);
     if (now - since <= FULL_PASS_DEADLINE_MS) return;
     const days = Math.floor((now - since) / (24 * 60 * 60 * 1000));
     console.error(JSON.stringify({ event: 'audit_relay.full_verification_overdue', days }));

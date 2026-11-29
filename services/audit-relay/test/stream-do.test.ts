@@ -998,6 +998,68 @@ describe('StreamDO', () => {
     expect(pages.every(text => text.includes('has been missing'))).toBe(true);
   });
 
+  it('keeps the gap page cooldown through a partial advance with no held row', async () => {
+    const stream = uniqueStream('gap-page-blocked');
+    let slackDown = true;
+    const http = recordingFetch(request => {
+      if (request.url !== SLACK_WEBHOOK) return axiomOk();
+      return slackDown ? new Response('unavailable', { status: 503 }) : axiomOk();
+    });
+    vi.stubGlobal('fetch', http.impl);
+    const stub = getStreamDOStub(env, stream);
+
+    // Enough turned-away batches past an aged watch make the seq-1 page due; Slack rejects it.
+    expect(await stub.acceptBatch(auditBatch(3, 5, stream))).toMatchObject({ kind: 'retry' });
+    await ageGapWatch(stub);
+    for (let attempt = 2; attempt < GAP_PAGE_ATTEMPTS; attempt += 1) {
+      expect(await stub.acceptBatch(auditBatch(3, 5, stream))).toMatchObject({ kind: 'retry' });
+    }
+    expect(await stub.acceptBatch(auditBatch(3, 5, stream))).toMatchObject({
+      kind: 'gap_stalled',
+    });
+    expect(pageTexts(http.requests)).toEqual([expect.stringContaining('sequence 1 has waited')]);
+    const failedAt = await runInDurableObject(stub, async (_instance, state) => {
+      const episode = await state.storage.get<{ attempts: Record<string, { at: number }> }>(
+        'gap_episode'
+      );
+      return episode?.attempts['missing_sequence']?.at ?? null;
+    });
+    if (failedAt === null) throw new Error('failed page not recorded');
+
+    // Seq 1-2 arrive and no new batch arrives for the turned-away range: the head is at 2, the old
+    // watch still names seq 1, and only the episode's turned-away range proves a gap remains. The
+    // early wake pages nothing, keeps the deadline, and replaces the text with a page that names
+    // the missing sequence and the range without inventing a count.
+    accepted(await stub.acceptBatch(auditBatch(1, 2, stream)));
+    vi.setSystemTime(failedAt + 1_000);
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.setAlarm(Date.now() - 1_000);
+    });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(pageTexts(http.requests)).toHaveLength(1);
+    const retargeted = await runInDurableObject(stub, async (_instance, state) =>
+      state.storage.get<{
+        attempts: Record<string, { at: number; seq?: number; page: { message: string } }>;
+      }>('gap_episode')
+    );
+    expect(retargeted?.attempts['missing_sequence']).toMatchObject({ at: failedAt, seq: 3 });
+    expect(retargeted?.attempts['missing_sequence']?.page.message).toBe(
+      `audit stream ${stream}: sequence 3 is missing and the stream already turned away batches up to seq 5`
+    );
+    expect(
+      await runInDurableObject(stub, async (_instance, state) => state.storage.getAlarm())
+    ).toBe(failedAt + PAGE_RETRY_MS);
+
+    // The original deadline sends exactly one page, the retargeted text, never a stale resend.
+    slackDown = false;
+    vi.setSystemTime(failedAt + PAGE_RETRY_MS);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    const pages = pageTexts(http.requests);
+    expect(pages).toHaveLength(2);
+    expect(pages[1]).toContain('sequence 3 is missing');
+    expect(pages[1]).not.toContain('sequence 1');
+  });
+
   it('adopts a live legacy gap page when the first post-upgrade archive covers it', async () => {
     const stream = uniqueStream('gap-legacy-adopt');
     const http = recordingFetch(axiomOk);
@@ -2352,6 +2414,103 @@ describe('StreamDO pending custody', () => {
       await runInDurableObject(stub, async (_instance, state) => state.storage.get('gap_episode'))
     ).toMatchObject({ attempts: {}, paged: ['missing_sequence'] });
     errors.mockRestore();
+  });
+
+  it('keeps the missing page cooldown when the drain archives the sequence it named', async () => {
+    const stream = uniqueStream('custody-page-drain');
+    let slackDown = true;
+    const http = recordingFetch(request => {
+      if (request.url !== SLACK_WEBHOOK) return axiomOk();
+      return slackDown ? new Response('unavailable', { status: 503 }) : axiomOk();
+    });
+    vi.stubGlobal('fetch', http.impl);
+    const stub = getStreamDOStub(env, stream);
+
+    // Rows 3 and 5 wait for seq 1, whose page Slack rejects at the aged episode's threshold.
+    expect(await hold(stub, auditBatch(3, 3, stream))).toMatchObject({ kind: 'pending' });
+    expect(await hold(stub, auditBatch(5, 5, stream))).toMatchObject({ kind: 'pending' });
+    await ageEpisode(stub);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(pageTexts(http.requests)).toEqual([
+      expect.stringContaining('sequence 1 has been missing'),
+    ]);
+    const failedAt = await runInDurableObject(stub, async (_instance, state) => {
+      const episode = await state.storage.get<{ attempts: Record<string, { at: number }> }>(
+        'gap_episode'
+      );
+      return episode?.attempts['missing_sequence']?.at ?? null;
+    });
+    if (failedAt === null) throw new Error('failed page not recorded');
+
+    // Seq 1-2 arrive, so the alarm's drain archives held seq 3 and the stream waits for seq 4,
+    // which row 5 still keeps missing. The stored text names seq 1, which the archive now has,
+    // but the issue is unchanged: the early wake pages nothing, keeps the deadline, and replaces
+    // the text with the sequence the post-drain head waits for.
+    accepted(await stub.acceptBatch(auditBatch(1, 2, stream)));
+    vi.setSystemTime(failedAt + 1_000);
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.setAlarm(Date.now() - 1_000);
+    });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(pageTexts(http.requests)).toHaveLength(1);
+    const retargeted = await runInDurableObject(stub, async (_instance, state) =>
+      state.storage.get<{
+        attempts: Record<string, { at: number; seq?: number; page: { message: string } }>;
+      }>('gap_episode')
+    );
+    expect(retargeted?.attempts['missing_sequence']).toMatchObject({ at: failedAt, seq: 4 });
+    expect(retargeted?.attempts['missing_sequence']?.page.message).toContain(
+      'sequence 4 has been missing'
+    );
+    expect(retargeted?.attempts['missing_sequence']?.page.message).toContain(
+      'from seq 5) wait in custody'
+    );
+    expect(
+      await runInDurableObject(stub, async (_instance, state) => state.storage.getAlarm())
+    ).toBe(failedAt + PAGE_RETRY_MS);
+
+    // The original deadline sends exactly one page, for seq 4, never the stale seq-1 text.
+    slackDown = false;
+    vi.setSystemTime(failedAt + PAGE_RETRY_MS);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    const pages = pageTexts(http.requests);
+    expect(pages).toHaveLength(2);
+    expect(pages[1]).toContain('sequence 4 has been missing');
+    expect(pages[1]).not.toContain('sequence 1');
+  });
+
+  it('drops the missing page instead of resending it when the held row fills the sequence', async () => {
+    const stream = uniqueStream('custody-page-eligible');
+    const http = recordingFetch(request => {
+      if (request.url !== SLACK_WEBHOOK) return axiomOk();
+      return new Response('unavailable', { status: 503 });
+    });
+    vi.stubGlobal('fetch', http.impl);
+    const stub = getStreamDOStub(env, stream);
+
+    expect(await hold(stub, auditBatch(3, 3, stream))).toMatchObject({ kind: 'pending' });
+    await ageEpisode(stub);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(pageTexts(http.requests)).toEqual([
+      expect.stringContaining('sequence 1 has been missing'),
+    ]);
+
+    // The archive rejects the held row, so the drain leaves it in place: the head waits for a row
+    // that is already held, which is no missing range, and the owed page must not be resent.
+    const write = archive.writeArchivedBatch;
+    vi.spyOn(archive, 'writeArchivedBatch').mockImplementation(async (bucket, object, strict) => {
+      if (strict) throw new Error('R2 unavailable');
+      return write(bucket, object, strict);
+    });
+    accepted(await stub.acceptBatch(auditBatch(1, 2, stream)));
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(pageTexts(http.requests)).toHaveLength(1);
+    const episode = await runInDurableObject(stub, async (_instance, state) =>
+      state.storage.get<{ attempts: Record<string, unknown> }>('gap_episode')
+    );
+    expect(episode?.attempts).toEqual({});
+    expect(await pendingRows(stub)).toMatchObject([{ fromSeq: 3, toSeq: 3 }]);
+    expect(await pendingRetry(stub)).not.toBeNull();
   });
 
   it('pages a sequence missing for an hour with no new traffic and keeps the bytes', async () => {

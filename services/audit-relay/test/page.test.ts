@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { BundleBinding } from '@kilocode/secrets-client';
+import type { BundleResult } from '@kilocode/sts-contracts';
 import readme from '../README.md?raw';
 import { PAGE_DEADLINE_MS, pageOperator, runbookUrl, type RunbookAnchor } from '../src/page';
 import { SLACK_PAGE_TIMEOUT_MS, pageSlack } from '../src/relay/slack';
+import type { SecretsEnv } from '../src/secrets';
 import { SLACK_WEBHOOK, axiomOk, env, page, pageTexts, recordingFetch } from './helpers';
 
 /** Every anchor a page can link to; the README must carry each one, explicitly. */
@@ -48,6 +51,35 @@ describe('pageOperator', () => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
+
+  /**
+   * An STS whose first bundle waits for the test, so the secret read is a real pending await: the
+   * only stretch in which the caller's claim can be superseded before the post.
+   */
+  function pendingSecrets(): { env: SecretsEnv; reached: Promise<void>; release: () => void } {
+    const reached = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const binding: BundleBinding = {
+      getBundle: () => {
+        reached.resolve();
+        return release.promise.then((): BundleResult => ({
+          status: 'ok',
+          workload: 'audit-relay',
+          environment: 'production',
+          etag: `"${'a'.repeat(20)}"`,
+          stale: false,
+          fetchedAt: new Date().toISOString(),
+          secrets: { AUDIT_RELAY_SLACK_WEBHOOK_PAGE: { value: SLACK_WEBHOOK, version: 1 } },
+          missing: [],
+        }));
+      },
+    };
+    return {
+      env: { AUDIT_ENVIRONMENT: 'production', STS: binding },
+      reached: reached.promise,
+      release: () => release.resolve(),
+    };
+  }
 
   it('posts the issue with its next step and runbook link, and reports delivery', async () => {
     const http = recordingFetch(axiomOk);
@@ -147,4 +179,41 @@ describe('pageOperator', () => {
     },
     SLACK_PAGE_TIMEOUT_MS + 10_000
   );
+
+  it('drops a page whose claim was superseded while its secret read was pending', async () => {
+    const http = recordingFetch(axiomOk);
+    vi.stubGlobal('fetch', http.impl);
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const secrets = pendingSecrets();
+    let claimHolds = true;
+    const pending = pageOperator(secrets.env, 'test page', 'do the thing', {
+      beforePost: () => claimHolds,
+    });
+
+    // The read is pending: supersede the claim now, then release inside the page deadline.
+    await secrets.reached;
+    claimHolds = false;
+    secrets.release();
+
+    await expect(pending).resolves.toBe(false);
+    expect(http.requests).toEqual([]);
+    expect(errors).not.toHaveBeenCalled();
+  });
+
+  it('posts a page whose claim still holds once the secret read resolves', async () => {
+    const http = recordingFetch(axiomOk);
+    vi.stubGlobal('fetch', http.impl);
+    const secrets = pendingSecrets();
+    const pending = pageOperator(secrets.env, 'test page', 'do the thing', {
+      beforePost: () => true,
+    });
+
+    await secrets.reached;
+    secrets.release();
+
+    await expect(pending).resolves.toBe(true);
+    expect(pageTexts(http.requests)).toEqual([
+      page('test page', 'do the thing', 'on-call-runbook'),
+    ]);
+  });
 });

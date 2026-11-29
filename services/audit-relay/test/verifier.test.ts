@@ -1,5 +1,7 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { BundleBinding } from '@kilocode/secrets-client';
+import type { BundleResult } from '@kilocode/sts-contracts';
 import { checkpointKey, createHourlyCheckpoint, readCheckpointFile } from '../src/checkpoint';
 import { getStreamDOStub } from '../src/dos/StreamDO';
 import {
@@ -117,6 +119,49 @@ async function settled(): Promise<VerifierState> {
     },
     { timeout: 10_000, interval: 20 }
   );
+}
+
+/** A pass record that makes a start skip its preflight, so a test drives only the page paths. */
+function runningDailyPass(at: number) {
+  return {
+    kind: 'daily' as const,
+    startedAt: at,
+    anchorKey: null,
+    targetKey: null,
+    from: {},
+    checkpoint: {},
+    cursor: null,
+    objects: 0,
+    errors: 0,
+  };
+}
+
+/**
+ * A fake STS whose first bundle waits for the test, so a page's secret read is a real pending
+ * await. The bundle is plain data, so any request may resume it.
+ */
+function heldSecrets(): { binding: BundleBinding; reached: Promise<void>; release: () => void } {
+  const reached = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  return {
+    binding: {
+      getBundle: () => {
+        reached.resolve();
+        return release.promise.then((): BundleResult => ({
+          status: 'ok',
+          workload: 'audit-relay',
+          environment: 'production',
+          etag: `"${'b'.repeat(20)}"`,
+          stale: false,
+          fetchedAt: new Date().toISOString(),
+          secrets: { AUDIT_RELAY_SLACK_WEBHOOK_PAGE: { value: SLACK_WEBHOOK, version: 1 } },
+          missing: [],
+        }));
+      },
+    },
+    reached: reached.promise,
+    release: () => release.resolve(),
+  };
 }
 
 describe('VerifierDO', () => {
@@ -679,6 +724,127 @@ describe('VerifierDO page ownership', () => {
     expect(pageTexts(http.requests)).toEqual([]);
     await runInDurableObject(stub, async (_, state) => {
       expect(await state.storage.get('failure_episode:daily')).toBeUndefined();
+    });
+  });
+
+  it('drops a resolution whose slot was retired while its secret read was pending', async () => {
+    freezeClock();
+    const stub = env.AUDIT_VERIFIER.getByName('resolution-claim-retired');
+    const http = recordingFetch(axiomOk);
+    vi.stubGlobal('fetch', http.impl);
+    const day = 24 * 60 * 60 * 1000;
+    const now = Date.now();
+    const completedAt = now - 60 * 60 * 1000;
+    const deadlineMet =
+      'audit-relay full chain verification completed again, so the monthly deadline is met';
+    const secrets = heldSecrets();
+
+    await runInDurableObject(stub, async (instance, state) => {
+      const host = instance as unknown as { env: Env };
+      const real = host.env;
+      // This instance reads its secret over the held STS, so the claim can be superseded while
+      // its read is pending; the real bindings stay in place for the archive and alarms.
+      Object.defineProperty(host, 'env', {
+        value: new Proxy(real, {
+          get(target, property) {
+            if (property === 'AUDIT_ENVIRONMENT') return 'production';
+            if (property === 'AUDIT_RELAY_LOCAL_SECRETS') return undefined;
+            if (property === 'STS') return secrets.binding;
+            const value = Reflect.get(target, property, target);
+            return typeof value === 'function' ? value.bind(target) : value;
+          },
+        }),
+        configurable: true,
+      });
+      await state.storage.put('full_completed_at', completedAt);
+      await state.storage.put('verification_resolution:full:overdue', {
+        message: deadlineMet,
+        delivery: { kind: 'pending', at: now - PAGE_RETRY_MS },
+      });
+      await state.storage.put('pass:daily', runningDailyPass(now));
+
+      const claimed = instance.startPass('daily', now);
+      await secrets.reached;
+      expect(await state.storage.get('verification_resolution:full:overdue')).toMatchObject({
+        delivery: { kind: 'posting', token: expect.any(String) },
+      });
+
+      // The next deadline passes while that secret read is still pending: the daily start retires
+      // the now-false notice and pages the overdue episode, which waits on the same read.
+      const overdue = instance.startPass('daily', completedAt + FULL_PASS_DEADLINE_MS + day);
+      expect(await state.storage.get('verification_resolution:full:overdue')).toBeUndefined();
+      secrets.release();
+
+      await expect(claimed).resolves.toEqual({ kind: 'running', pass: 'daily' });
+      await expect(overdue).resolves.toEqual({ kind: 'running', pass: 'daily' });
+    });
+
+    // The retired notice never reached Slack; the overdue episode is the only page.
+    expect(pageTexts(http.requests)).toEqual([
+      page(
+        'audit-relay full chain verification has not completed for 36 days',
+        NEXT_STEP_VERIFY_OVERDUE,
+        'on-call-runbook-verification'
+      ),
+    ]);
+  });
+
+  it('retires an owed deadline-met resolution before the new overdue episode pages', async () => {
+    freezeClock();
+    const stub = env.AUDIT_VERIFIER.getByName('overdue-resolution-deadline');
+    const http = recordingFetch(request =>
+      request.body?.includes('completed again')
+        ? new Response('unavailable', { status: 503 })
+        : axiomOk()
+    );
+    vi.stubGlobal('fetch', http.impl);
+    const day = 24 * 60 * 60 * 1000;
+    const now = Date.now();
+    const completedAt = now - 60 * 60 * 1000;
+    const deadlineMet = page(
+      'audit-relay full chain verification completed again, so the monthly deadline is met',
+      NEXT_STEP_VERIFY_RESOLVED,
+      'on-call-runbook-resolution'
+    );
+    const overdueNotice = page(
+      'audit-relay full chain verification has not completed for 36 days',
+      NEXT_STEP_VERIFY_OVERDUE,
+      'on-call-runbook-verification'
+    );
+
+    await runInDurableObject(stub, async (_, state) => {
+      await state.storage.put('full_completed_at', completedAt);
+      await state.storage.put('verification_resolution:full:overdue', {
+        message:
+          'audit-relay full chain verification completed again, so the monthly deadline is met',
+        delivery: { kind: 'pending', at: now - PAGE_RETRY_MS },
+      });
+      await state.storage.put('pass:daily', runningDailyPass(now));
+    });
+
+    // Inside the deadline the notice is still true, so the daily start retries it.
+    await expect(stub.startPass('daily', completedAt + FULL_PASS_DEADLINE_MS)).resolves.toEqual({
+      kind: 'running',
+      pass: 'daily',
+    });
+    expect(pageTexts(http.requests)).toEqual([deadlineMet]);
+
+    // The next deadline passes with that rejected notice still owed and its retry window over.
+    vi.setSystemTime(now + PAGE_RETRY_MS);
+    await runInDurableObject(stub, async (_, state) => {
+      await state.storage.put('verification_resolution:daily:failure', {
+        message: 'audit-relay daily chain verification failed (chain): untouched',
+        delivery: { kind: 'pending', at: Date.now() },
+      });
+    });
+    await expect(
+      stub.startPass('daily', completedAt + FULL_PASS_DEADLINE_MS + day)
+    ).resolves.toEqual({ kind: 'running', pass: 'daily' });
+
+    expect(pageTexts(http.requests)).toEqual([deadlineMet, overdueNotice]);
+    await runInDurableObject(stub, async (_, state) => {
+      expect(await state.storage.get('verification_resolution:full:overdue')).toBeUndefined();
+      expect(await state.storage.get('verification_resolution:daily:failure')).toBeDefined();
     });
   });
 });

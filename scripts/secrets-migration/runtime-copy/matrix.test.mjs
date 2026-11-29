@@ -1,5 +1,5 @@
-// The row table and the per-Worker matrix (M122): the checked-in table (the M122/M122b handoff's
-// workload rows), a multi-Worker, multi-row synthetic table through `validateTable` and
+// The row table and the per-Worker matrix (M122): the checked-in table (the current D69 batch
+// row), a multi-Worker, multi-row synthetic table through `validateTable` and
 // `batchesOf`, every table refusal, one copier run per Worker batch with the writer token's rows +
 // 1 uses, the preflight's per-Worker writer scope, the reviewed source entry of every table Worker,
 // and the `source_not_on_main` refusal. The table-bound paths run against the fixture table.
@@ -71,7 +71,7 @@ const SYNTHETIC = [
   row('alpha-worker', 'ALPHA_THREE', 'ALPHA_THREE_STORE', '/workloads/alpha/ALPHA_THREE'),
 ];
 // The M142 shared-row machinery (two reviewed Workers, the exact /shared targets) is proved on this
-// table: the checked-in table carries only the one-shot session-ingest row (M348).
+// table: the checked-in table carries only the one-shot kilo-ai-attribution row (D69).
 const M142 = tableOf([
   row(
     'auto-routing',
@@ -96,17 +96,17 @@ const scratch = () => {
   return d;
 };
 
-test('the checked-in table: the one session-ingest row (M348), no Expo row', () => {
+test('the checked-in table: the one kilo-ai-attribution row (D69), no Expo row', () => {
   assert.deepEqual(TABLE.problems, []);
-  assert.deepEqual(TABLE.workers, ['session-ingest']);
+  assert.deepEqual(TABLE.workers, ['kilo-ai-attribution']);
   assert.deepEqual(
     TABLE.rows.map(r => [r.worker, r.binding, r.secretName, r.target]),
     [
       [
-        'session-ingest',
-        'SESSION_SHARE_JWT_SECRET_PROD',
-        'SESSION_SHARE_JWT_SECRET_PROD',
-        '/workloads/session-ingest/SESSION_SHARE_JWT_SECRET',
+        'kilo-ai-attribution',
+        'ADMIN_SECRET',
+        'AI_ATTRIBUTION_ADMIN_SECRET_PROD',
+        '/workloads/kilo-ai-attribution/ADMIN_SECRET',
       ],
     ]
   );

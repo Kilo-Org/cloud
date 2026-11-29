@@ -1,8 +1,9 @@
 // Synthetic proof for the runtime copier driver (../runtime-copy-run.mjs) and its matrix
-// workflow, for the checked-in table's Notifications entry. A simulated account (scripts,
-// deployments, versions, store, copier, cron ticks) drives every branch. Each tick runs the real
-// core `runTick` against the fake Infisical, so the receipts are the copier's own, and every gate
-// is the real core gate. No provider, credential or real value is involved.
+// workflow, for the fixture Notifications entry and the checked-in table's current batch. A
+// simulated account (scripts, deployments, versions, store, copier, cron ticks) drives every
+// branch. Each tick runs the real core `runTick` against the fake Infisical, so the receipts are
+// the copier's own, and every gate is the real core gate. No provider, credential or real value
+// is involved.
 
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -665,18 +666,18 @@ test('happy path: unarmed preflight, then arm, one copy, cleanup; Cloudflare hal
   assert.deepEqual(leaked, []);
 });
 
-test('the confirmed Session Ingest table reaches the real copy core with one Create-only row', async () => {
-  const target = targetOf('session-ingest', TABLE);
+test('the confirmed kilo-ai-attribution table reaches the real copy core with one Create-only row', async () => {
+  const target = targetOf('kilo-ai-attribution', TABLE);
   const { world, report, leaked } = await drive(
     { table: TABLE, worker: target.worker },
     { COPY_WORKER: target.worker, [OPERATOR_META]: JSON.stringify(operatorMeta({}, target)) }
   );
   assert.equal(exitCode(report), 0, JSON.stringify(report));
-  assert.deepEqual(report.monitoredWorkers, ['session-ingest']);
-  assert.deepEqual(world.readLog, ['SESSION_SHARE_JWT_SECRET_PROD']);
+  assert.deepEqual(report.monitoredWorkers, ['kilo-ai-attribution']);
+  assert.deepEqual(world.readLog, ['ADMIN_SECRET']);
   assert.deepEqual(report.rowResults, [
     {
-      target: '/workloads/session-ingest/SESSION_SHARE_JWT_SECRET',
+      target: '/workloads/kilo-ai-attribution/ADMIN_SECRET',
       created: 'yes',
       bytesParity: true,
       serializationParity: true,
@@ -685,10 +686,7 @@ test('the confirmed Session Ingest table reaches the real copy core with one Cre
     },
   ]);
   assert.deepEqual([...world.infisical.store.keys()], target.targets);
-  assert.equal(
-    world.infisical.store.get(target.targets[0]),
-    world.values.SESSION_SHARE_JWT_SECRET_PROD
-  );
+  assert.equal(world.infisical.store.get(target.targets[0]), world.values.ADMIN_SECRET);
   assert.deepEqual(leaked, []);
 });
 

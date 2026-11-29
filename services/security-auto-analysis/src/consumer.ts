@@ -12,7 +12,7 @@ import {
   type ClaimedQueueRow,
 } from './db/queries.js';
 import { transitionAnalysisStartLifecycle } from './analysis-start-lifecycle.js';
-import { logger } from './logger.js';
+import { logger, sanitizedExceptionName } from './logger.js';
 import { readSecurityAutoAnalysisSecret } from './secrets';
 import { secretsComparison } from './secrets-compare';
 import {
@@ -233,6 +233,44 @@ async function markQueuePendingState(params: TransitionParams): Promise<void> {
   }
 }
 
+/**
+ * Returns every claim this message still owns to `queued`, so the message retry can claim the
+ * rows again. The claim token fences each write: a row the loop already settled keeps its
+ * outcome. A released claim is not a business attempt, so it neither increments `attempt_count`
+ * nor records a failure code, matching what reconciliation does for stale pending rows.
+ */
+async function releasePendingClaims(params: {
+  db: WorkerDb;
+  rows: readonly ClaimedQueueRow[];
+  jobId: string;
+  owner: QueueOwner;
+}): Promise<void> {
+  for (const row of params.rows) {
+    try {
+      await markQueuePendingState({
+        db: params.db,
+        rowId: row.id,
+        claimToken: row.claim_token,
+        status: 'queued',
+        logContext: {
+          jobId: params.jobId,
+          owner: params.owner,
+          findingId: row.finding_id,
+          attemptCount: row.attempt_count,
+        },
+      });
+    } catch (error) {
+      // Keep releasing the rest and let the caller rethrow the original failure.
+      logger.warn('Failed to release an auto-analysis claim after an aborted batch', {
+        job_id: params.jobId,
+        finding_id: row.finding_id,
+        queue_id: row.id,
+        exception_name: sanitizedExceptionName(error),
+      });
+    }
+  }
+}
+
 async function resolveGitHubToken(params: {
   env: CloudflareEnv;
   owner: QueueOwner;
@@ -299,11 +337,27 @@ async function processOwnerMessage(params: {
     return counters;
   }
 
-  const [nextAuthSecret, internalApiSecret, callbackTokenSecret] = await Promise.all([
-    readSecurityAutoAnalysisSecret(params.env, 'NEXTAUTH_SECRET', params.ctx),
-    readSecurityAutoAnalysisSecret(params.env, 'INTERNAL_API_SECRET', params.ctx),
-    readSecurityAutoAnalysisSecret(params.env, 'CALLBACK_TOKEN_SECRET', params.ctx),
-  ]);
+  // The claim above marked every row `pending`; `claimRowsForOwner` only reads `queued`, so a
+  // rejected read here would strand the rows until the 15 minute reconciliation. Release them for
+  // this message's retry before rethrowing.
+  let servingSecrets: [string, string, string];
+  try {
+    servingSecrets = await Promise.all([
+      readSecurityAutoAnalysisSecret(params.env, 'NEXTAUTH_SECRET', params.ctx),
+      readSecurityAutoAnalysisSecret(params.env, 'INTERNAL_API_SECRET', params.ctx),
+      readSecurityAutoAnalysisSecret(params.env, 'CALLBACK_TOKEN_SECRET', params.ctx),
+    ]);
+  } catch (error) {
+    await releasePendingClaims({
+      db,
+      rows: claim.rows,
+      jobId,
+      owner: params.owner,
+    });
+    throw error;
+  }
+
+  const [nextAuthSecret, internalApiSecret, callbackTokenSecret] = servingSecrets;
 
   ownerLoop: for (const [rowIndex, row] of claim.rows.entries()) {
     counters.processed += 1;

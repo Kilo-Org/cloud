@@ -194,20 +194,24 @@ Do not clear the block until credits are restored. After top-up, clear the block
 
 ### Rollback and kill-switch
 
-**Runtime secrets:** Production serves the Secrets Store bindings (`SECRETS_SOURCE=secrets-store`).
-The optional comparison (`SECRETS_COMPARE_ENABLED=true`) takes one sample per isolate after a
-successful scheduled analysis launch with a Cloud Agent session. It compares the three serving
-values with the corresponding STS bundle entries; `security_auto_analysis_secrets_compare` records
-only each name's `match`, `mismatch` or `unproven` result. The comparison defaults off and never
-changes the serving source. Roll it back independently by setting `SECRETS_COMPARE_ENABLED=false`
-or removing that variable. If a separate future rollout sets `SECRETS_SOURCE=sts`, restore
-`SECRETS_SOURCE=secrets-store` for this Worker alone to roll back. Neither rollback changes auth
-modes, callback routing, queue controls, Logpush, or bindings.
+**Runtime secrets:** Production reads its runtime secrets from the STS bundle over the `STS`
+binding (`SECRETS_SOURCE=sts`, caller `security-auto-analysis`); `INTERNAL_API_SECRET`,
+`CALLBACK_TOKEN_SECRET` and `NEXTAUTH_SECRET` resolve from production `/shared`. The Secrets Store
+bindings stay deployed under their `_PROD` names, so the rollback is this one variable back to
+`secrets-store` for this Worker alone. `dev` sets no source and keeps reading its own `_DEV` names.
+The `sts` source never falls back to the Secrets Store.
 
-Before any source switch, verify all three effective bundle entries come from production
-`/shared` (a same-named entry under `/workloads/security-auto-analysis` takes precedence) and
-require three `match` results on a pinned serving version if parity cannot be established by
-same-object provenance.
+The switch rests on same-object provenance: all three effective bundle entries resolve from
+production `/shared` (a same-named entry under `/workloads/security-auto-analysis` takes
+precedence), which `services/sts/policy/security-auto-analysis.yaml` grants and
+`services/sts/test/repo` reads. The optional comparison (`SECRETS_COMPARE_ENABLED=true`) samples
+only while production serves `secrets-store`, so it is inert under `sts` and stays off. When
+enabled, it takes one sample per isolate after a successful scheduled analysis launch with a Cloud
+Agent session, compares the three serving values with the corresponding STS bundle entries, and
+`security_auto_analysis_secrets_compare` records only each name's `match`, `mismatch` or `unproven`
+result. It never changes the serving source; set `SECRETS_COMPARE_ENABLED=false` or remove the
+variable to stop it. Neither rollback changes auth modes, callback routing, queue controls,
+Logpush, or bindings.
 
 **Global stop** (fastest):
 

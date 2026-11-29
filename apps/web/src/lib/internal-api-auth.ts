@@ -62,8 +62,13 @@ const LOOPBACK_HOSTNAMES: Record<string, true> = {
 
 const NO_STORE = { 'cache-control': 'no-store' };
 
-/** The RFC 9728 path of the app origin's own document; challenges name it (as `sts-canary`). */
-const PROTECTED_RESOURCE_PATH = '/.well-known/oauth-protected-resource';
+/**
+ * The STS-protected resource every receiver edge of this module lives under, and its RFC 9728
+ * document (section 3.1), which their challenges name. The origin's own document describes the UTS
+ * `kilo-api` resource, so an STS challenge must never name that one.
+ */
+const INTERNAL_RESOURCE_PATH = '/api/internal';
+const INTERNAL_RESOURCE_METADATA_PATH = `/.well-known/oauth-protected-resource${INTERNAL_RESOURCE_PATH}`;
 
 export type WebStsDeployment = { environment: StsEnvironment; issuer: string; origin: string };
 
@@ -101,8 +106,8 @@ export async function webStsDeployment(): Promise<WebStsDeployment | null> {
   return canonical ? { environment, issuer, origin: app.origin } : null;
 }
 
-function originMetadataUrl(origin: string): string {
-  return `${origin}${PROTECTED_RESOURCE_PATH}`;
+function internalMetadataUrl(origin: string): string {
+  return `${origin}${INTERNAL_RESOURCE_METADATA_PATH}`;
 }
 
 /**
@@ -119,7 +124,7 @@ function verifierFor(deployment: WebStsDeployment): Verifier<false> {
       instance: createVerifier({
         audience: 'web',
         environment: deployment.environment,
-        resourceMetadataUrl: originMetadataUrl(deployment.origin),
+        resourceMetadataUrl: internalMetadataUrl(deployment.origin),
         sts: { issuer: deployment.issuer, jwks: httpJwksSource(deployment.issuer) },
       }),
     };
@@ -153,7 +158,7 @@ export function insufficientScope(scope: string, resourceMetadataUrl: string): R
 }
 
 function failureResponseFor(failure: VerifyFailure, origin: string, metadata: string): Response {
-  const shared = `resource_metadata="${originMetadataUrl(origin)}"`;
+  const shared = `resource_metadata="${internalMetadataUrl(origin)}"`;
   const routed = `resource_metadata="${metadata}"`;
   const headers: Record<string, string> = { ...failure.headers };
   const challenge = headers['www-authenticate'];
@@ -472,7 +477,7 @@ export async function authorizeInternalServiceRequest(
         status: 401,
         headers: {
           ...NO_STORE,
-          'www-authenticate': `Bearer resource_metadata="${originMetadataUrl(deployment.origin)}"`,
+          'www-authenticate': `Bearer resource_metadata="${internalMetadataUrl(deployment.origin)}"`,
         },
       }
     );
@@ -489,7 +494,7 @@ export async function authorizeInternalServiceRequest(
     request,
     deployment,
     config.grants,
-    originMetadataUrl(deployment.origin)
+    internalMetadataUrl(deployment.origin)
   );
   if (!checked.ok) {
     log('internal_service_auth_refused', {
@@ -515,5 +520,32 @@ export function authorizeInternalRouteRequest(
 ): Promise<NextResponse | InternalServiceCaller> {
   return authorizeInternalServiceRequest(request, edge, route, () =>
     authorizeInternalApiRequest(request, route)
+  );
+}
+
+/**
+ * The RFC 9728 metadata of `<origin>/api/internal`, the document every receiver edge's challenge
+ * names: this deployment's STS issuer and the scopes of the edges whose switch is `dual` or `sts`.
+ * A plain 404 while no edge accepts STS tokens or the deployment has no STS environment, issuer and
+ * canonical origin. It reads configuration only: no request value, secret or key set.
+ */
+export async function internalServiceResourceMetadata(): Promise<Response> {
+  const notFound = new Response(null, { status: 404 });
+  const scopes = new Set<string>();
+  for (const edge of Object.values<ReceiverEdge>(RECEIVER_EDGES)) {
+    const mode = receiverMode(edge);
+    if (mode === 'dual' || mode === 'sts') for (const grant of edge.grants) scopes.add(grant.scope);
+  }
+  if (scopes.size === 0) return notFound;
+  const deployment = await webStsDeployment();
+  if (deployment === null) return notFound;
+  return Response.json(
+    {
+      resource: `${deployment.origin}${INTERNAL_RESOURCE_PATH}`,
+      authorization_servers: [deployment.issuer],
+      scopes_supported: [...scopes],
+      bearer_methods_supported: ['header'],
+    },
+    { headers: NO_STORE }
   );
 }

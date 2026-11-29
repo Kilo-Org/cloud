@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach } from '@jest/globals';
 import { NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { captureException } from '@sentry/nextjs';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
 import type { User } from '@kilocode/db/schema';
 import {
@@ -39,6 +40,15 @@ function setUserAuth(id = 'user-123') {
     user: { id } as User,
     authFailedResponse: null,
     organizationId: 'org-456',
+  });
+}
+
+// A verified personal UTS bearer: the gate admits it with no organization.
+function setUtsUserAuth(id: string) {
+  mockedGetUserFromAuth.mockResolvedValue({
+    user: { id } as User,
+    authFailedResponse: null,
+    userBearerFamily: 'uts',
   });
 }
 
@@ -268,6 +278,134 @@ describe('POST /api/shell-security/analyze', () => {
         grade: 'A',
         score: 100,
       })
+    );
+  });
+
+  it('logs the account id for a scan without a UTS bearer', async () => {
+    setUserAuth();
+    setRateLimitAllowed();
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    const { POST } = await import('./route');
+
+    await POST(makeRequest() as never);
+
+    expect(log).toHaveBeenCalledWith('[ShellSecurity] scan', {
+      userId: 'user-123',
+      pluginVersion: '1.0.0',
+      openclawVersion: undefined,
+      sourcePlatform: 'openclaw',
+      sourceMethod: 'plugin',
+    });
+    log.mockRestore();
+  });
+
+  it('keeps the account id and public IP out of a UTS scan log, analytics and Sentry', async () => {
+    const subject = 'uts-subject-789';
+    setUtsUserAuth(subject);
+    setRateLimitAllowed();
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    const { POST } = await import('./route');
+
+    // Version strings are caller text: a dotted number can be an IP address or a numeric id.
+    const pluginVersion = '4815162342.0.0';
+    const openclawVersion = '203.0.113.7';
+    const response = await POST(
+      makeRequest({
+        ...VALID_BODY,
+        source: { ...VALID_BODY.source, pluginVersion, openclawVersion },
+      }) as never
+    );
+    expect(response.status).toBe(200);
+
+    // No PostHog event is queued: its distinct id and payload carry the identifiers.
+    expect(afterCallbacks).toHaveLength(0);
+    await flushAfterCallbacks();
+    expect(mockedTrackScan).not.toHaveBeenCalled();
+    expect(captureException).not.toHaveBeenCalled();
+
+    expect(log).toHaveBeenCalledWith('[ShellSecurity] scan', {
+      sourcePlatform: 'openclaw',
+      sourceMethod: 'plugin',
+    });
+    const logged = JSON.stringify(log.mock.calls);
+    for (const value of [subject, VALID_BODY.publicIp, pluginVersion, openclawVersion]) {
+      expect(logged).not.toContain(value);
+    }
+    log.mockRestore();
+
+    // The private rate limit and scan ledger still key on the account.
+    expect(mockedCheckRateLimit).toHaveBeenCalledWith(subject);
+    expect(mockedRecordScan).toHaveBeenCalledWith(
+      subject,
+      undefined,
+      expect.objectContaining({ publicIp: VALID_BODY.publicIp })
+    );
+  });
+
+  describe('when the scan store fails', () => {
+    const subject = 'uts-subject-789';
+    // A Drizzle query error names the statement's bound parameters.
+    const storeError = new Error(
+      `Failed query: insert into "security_advisor_scans" params: ${subject},${VALID_BODY.publicIp}`
+    );
+
+    function failPhase(phase: 'rate_limit' | 'record') {
+      if (phase === 'rate_limit') {
+        mockedCheckRateLimit.mockRejectedValue(storeError);
+      } else {
+        setRateLimitAllowed();
+        mockedRecordScan.mockRejectedValue(storeError);
+      }
+    }
+
+    it.each(['rate_limit', 'record'] as const)(
+      'answers a UTS request with the fixed internal_error when the %s step fails',
+      async phase => {
+        setUtsUserAuth(subject);
+        failPhase(phase);
+        const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+        const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+        const { POST } = await import('./route');
+
+        const response = await POST(makeRequest() as never);
+
+        expect(response.status).toBe(500);
+        expect(response.headers.get('cache-control')).toBe('no-store');
+        const text = await response.text();
+        expect(JSON.parse(text)).toEqual({
+          apiVersion: '2026-04-01',
+          status: 'error',
+          error: {
+            code: 'internal_error',
+            message: 'The security checkup is temporarily unavailable.',
+          },
+        });
+        expect(error).toHaveBeenCalledTimes(1);
+        expect(error).toHaveBeenCalledWith('[ShellSecurity] scan store failed', { phase });
+        const output = JSON.stringify([text, log.mock.calls, error.mock.calls]);
+        expect(output).not.toContain(subject);
+        expect(output).not.toContain(VALID_BODY.publicIp);
+        log.mockRestore();
+        error.mockRestore();
+
+        expect(afterCallbacks).toHaveLength(0);
+        expect(mockedTrackScan).not.toHaveBeenCalled();
+        expect(captureException).not.toHaveBeenCalled();
+        expect(mockedRecordScan).toHaveBeenCalledTimes(phase === 'rate_limit' ? 0 : 1);
+      }
+    );
+
+    it.each(['rate_limit', 'record'] as const)(
+      'rethrows the %s error unchanged without a UTS bearer',
+      async phase => {
+        setUserAuth(subject);
+        failPhase(phase);
+        const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+        const { POST } = await import('./route');
+
+        await expect(POST(makeRequest() as never)).rejects.toBe(storeError);
+        log.mockRestore();
+      }
     );
   });
 });

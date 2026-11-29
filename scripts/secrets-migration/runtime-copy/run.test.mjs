@@ -793,6 +793,13 @@ test('context and operator refusals make no provider, GitHub or process call', a
     [{ GITHUB_REF: 'refs/heads/feature' }, 'ref'],
     [{ COPY_WORKER: 'not-in-table' }, 'worker'],
     [{ COPY_WORKER: '__proto__' }, 'worker'],
+    [{ COPY_WORKER: '' }, 'worker'],
+    [{ COPY_WORKER: 'notifications,notifications' }, 'worker'],
+    [{ COPY_WORKER: 'notifications notifications' }, 'worker'],
+    [{ COPY_WORKER: ' notifications' }, 'worker'],
+    [{ COPY_WORKER: 'Notifications' }, 'worker'],
+    [{ COPY_WORKER: ['notifications'] }, 'worker'],
+    [{ COPY_WORKER: ['notifications', 'notifications'] }, 'worker'],
     [{ GITHUB_RUN_ID: 'wrong' }, 'run_id'],
     [{ CLOUDFLARE_API_TOKEN: '' }, 'cloudflare_token'],
     [{ GITHUB_REPOSITORY: 'someone/cloud' }, 'repository'],
@@ -2052,11 +2059,17 @@ test('workflow: one guarded copy job with credentials only in the driver', () =>
   );
   const wf = load(text);
   assert.deepEqual(Object.keys(wf.on), ['workflow_dispatch']);
-  assert.deepEqual(Object.keys(wf.on.workflow_dispatch.inputs), ['expected_commit']);
+  assert.deepEqual(Object.keys(wf.on.workflow_dispatch.inputs), ['expected_commit', 'worker']);
+  assert.deepEqual(wf.on.workflow_dispatch.inputs.worker, {
+    description: 'Exact reviewed Worker in the row table, one name only',
+    required: true,
+    type: 'string',
+  });
   assert.deepEqual(wf.permissions, {});
   // M124: Wrangler writes no log file anywhere in the workflow.
   assert.deepEqual(wf.env, { WRANGLER_WRITE_LOGS: 'false', WRANGLER_SEND_METRICS: 'false' });
-  assert.deepEqual(wf.concurrency, { group: 'runtime-copy', 'cancel-in-progress': false });
+  // The lock belongs to the protected copy job, never to the whole workflow.
+  assert.equal(wf.concurrency, undefined);
   assert.deepEqual(Object.keys(wf.jobs), ['plan', 'copy']);
   const guardIf =
     "github.repository == 'Kilo-Org/cloud' && github.repository_id == '1145038391' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.actor_id == '4062236' && github.run_attempt == '1'";
@@ -2066,16 +2079,24 @@ test('workflow: one guarded copy job with credentials only in the driver', () =>
   assert.equal(plan.environment, undefined);
   assert.deepEqual(plan.permissions, { contents: 'read' });
   assert.ok(!JSON.stringify(plan).includes('secrets.'));
-  assert.deepEqual(plan.outputs, { worker: '${{ steps.plan.outputs.worker }}' });
+  assert.deepEqual(plan.outputs, {
+    worker: '${{ steps.plan.outputs.worker }}',
+    lock: '${{ steps.plan.outputs.lock }}',
+  });
   const planStep = plan.steps.at(-1);
   assert.equal(planStep.id, 'plan');
   assert.equal(planStep.run, 'node scripts/secrets-migration/runtime-copy-run.mjs --plan');
-  assert.deepEqual(Object.keys(planStep.env), ['EXPECTED_COMMIT']);
+  assert.deepEqual(Object.keys(planStep.env), ['EXPECTED_COMMIT', 'COPY_WORKER']);
+  assert.equal(planStep.env.COPY_WORKER, '${{ inputs.worker }}');
 
   const job = wf.jobs.copy;
   assert.equal(job.needs, 'plan');
   assert.equal(job.if, guardIf);
   assert.equal(job.strategy, undefined);
+  assert.deepEqual(job.concurrency, {
+    group: '${{ needs.plan.outputs.lock }}',
+    'cancel-in-progress': false,
+  });
   assert.equal(job.environment, 'runtime-copy-${{ needs.plan.outputs.worker }}');
   assert.equal(job['runs-on'], 'ubuntu-24.04');
   assert.deepEqual(job.permissions, { contents: 'read', actions: 'read', 'id-token': 'write' });
@@ -2116,7 +2137,7 @@ test('workflow: one guarded copy job with credentials only in the driver', () =>
     [driver]
   );
   assert.ok(!/DEPLOY_TOKEN_SOURCE|sts-deploy-token|INFISICAL_CLIENT_/.test(JSON.stringify(job)));
-  assert.ok(!/deploy-workers-|deploy-production/.test(JSON.stringify(wf.concurrency)));
+  assert.ok(!/deploy-workers-|deploy-production/.test(JSON.stringify(job.concurrency)));
   assert.ok(!text.includes('upload-artifact'));
 });
 
@@ -2173,7 +2194,7 @@ test('the workflow delegates environment readback to the operator, not the job t
   }
 });
 
-test('plan job: admits exactly one Worker and refuses dispatch drift offline', async t => {
+test('plan job: admits one selected Worker and refuses dispatch drift offline', async t => {
   const realFetch = globalThis.fetch;
   globalThis.fetch = () => assert.fail('the plan makes no network call');
   t.after(() => {
@@ -2187,14 +2208,18 @@ test('plan job: admits exactly one Worker and refuses dispatch drift offline', a
     ok: true,
     failures: [],
     worker: 'notifications',
+    lock: 'runtime-copy-notifications',
   });
+  // A table that carries several Workers admits the one selected key: the dispatch names a Worker,
+  // not a one-Worker table.
   const multiple = tableOf([...TABLE.rows, ...FIXTURE.rows]);
   assert.deepEqual(multiple.problems, []);
   assert.deepEqual(planDispatch({ env, headSha: SHA, table: multiple }), {
     gate: 'plan',
-    ok: false,
-    failures: ['dispatch_requires_one_worker'],
-    worker: null,
+    ok: true,
+    failures: [],
+    worker: 'notifications',
+    lock: 'runtime-copy-notifications',
   });
   const offline = planDispatch({
     env: { ...env, GITHUB_REF: 'refs/heads/feature' },

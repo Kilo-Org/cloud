@@ -29,15 +29,16 @@ Production secrets are set with `wrangler secret put`; public URLs are configure
 ### Secret source comparison (`SECRETS_COMPARE_ENABLED`)
 
 While `SECRETS_SOURCE` is `secrets-store`, `SECRETS_COMPARE_ENABLED: "true"` makes the first review
-request admitted with the shared secret in each isolate compare the legacy `BACKEND_AUTH_TOKEN`
-binding with the bundle copy from `/workloads/kilo-code-review-worker` (`src/secrets-compare.ts`).
-The comparison starts after that request's handler runs, under the request's `waitUntil`: it adds
-no await to the request, changes neither the source nor an answer, and reads nothing on a refused
-request, on `/health`, or while the flag is unset or not exactly `true`. It logs one
-`code_review_infra_secrets_compare` line with `route`, `secret`, `source` and `result` (`match`,
-`mismatch` or `unproven`), never a value. `INTERNAL_API_SECRET` and `CALLBACK_TOKEN_SECRET` are not
-compared: they are shared names already covered by the M321 same-object proof. Rollback is a
-redeploy with `false`.
+request admitted with the shared secret in each isolate compare each legacy binding,
+`INTERNAL_API_SECRET`, `CALLBACK_TOKEN_SECRET` and `BACKEND_AUTH_TOKEN`, with its bundle copy
+(`src/secrets-compare.ts`). These bindings are per-script Worker secrets, not the Secrets Store
+objects that other Workers' comparisons proved for the shared names, so each one needs its own
+equality. The three names share one bundle fetch and one 25 s bound. The comparison starts after
+that request's handler runs, under the request's `waitUntil`: it adds no await to the request,
+changes neither the source nor an answer, and reads nothing on a refused request, on `/health`, or
+while the flag is unset or not exactly `true`. It logs one `code_review_infra_secrets_compare` line
+per name with `route`, `secret`, `source` and `result` (`match`, `mismatch` or `unproven`; a name
+still unsettled at the bound is `unproven`), never a value. Rollback is a redeploy with `false`.
 
 ### Status writes (`CODE_REVIEW_STATUS_CALLBACK_AUTH`)
 

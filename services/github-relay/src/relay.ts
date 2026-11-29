@@ -241,13 +241,7 @@ export function createRelay(deps: RelayDeps): (request: RelayRequest) => Promise
     const reader =
       body === null || [204, 205, 304].includes(upstream.status) ? null : body.getReader();
     let controller: ReadableStreamDefaultController<Uint8Array> | null = null;
-    let released = false;
     let settled = false;
-    function release(): void {
-      if (released) return;
-      released = true;
-      inFlight -= 1;
-    }
     /** Ends the exchange once: the slot, the deadline and both abort listeners go together. */
     function settle(): boolean {
       if (settled) return false;
@@ -255,7 +249,7 @@ export function createRelay(deps: RelayDeps): (request: RelayRequest) => Promise
       cancelDeadline();
       stop.signal.removeEventListener('abort', terminate);
       request.signal.removeEventListener('abort', forwardRequestAbort);
-      release();
+      inFlight -= 1;
       return true;
     }
     /**

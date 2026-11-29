@@ -1,8 +1,13 @@
 name: STS deployment watch health
 
 # Posts to Slack when the STS deployment watch (sts-deployment-watch.yml) has had no successful
-# scheduled run on main for 45 minutes. It uses only the job's GitHub token, so it keeps working
-# when the watch's Cloudflare token is revoked or rolled, its schedule stops, or its workflow breaks.
+# scheduled run on main for 45 minutes, or when this check fails, once per episode. It uses only
+# the job's GitHub token, so it keeps working when the watch's Cloudflare token is revoked or
+# rolled, its schedule stops, or its workflow breaks. A run that pages leaves the Notify Slack
+# step; a run that finds a page outstanding leaves the marker step and stays quiet; a healthy run
+# leaves neither, which re-arms the next episode. The steps are the receipt because the jobs API
+# exposes a step's conclusion but not its outputs, and the concurrency group keeps two runs from
+# deciding one episode at once.
 on:
   schedule:
     - cron: '7,37 * * * *'
@@ -11,6 +16,10 @@ on:
 permissions:
   actions: read
   contents: read
+
+concurrency:
+  group: sts-deployment-watch-health
+  cancel-in-progress: false
 
 jobs:
   health:
@@ -36,12 +45,30 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/sts-deployment-watch.mjs health
 
+      # The script decides whether this episode is already paged and writes the payload with its
+      # first action and runbook.
       - name: Notify Slack
-        if: steps.health.outputs.stale == 'true' || failure()
+        if: (success() || failure()) && steps.health.outputs.notify == 'true'
+        uses: slackapi/slack-github-action@91efab103c0de0a537f72a35f6b8cda0ee76bf0a # v2.1.1
+        with:
+          errors: true
+          webhook: ${{ secrets.DEPLOY_NOTIFY_SLACK_WEBHOOK_URL }}
+          webhook-type: incoming-webhook
+          payload: ${{ steps.health.outputs.payload }}
+
+      # A quiet run still records that the episode is paged, so the next one stays quiet.
+      - name: Keep the page outstanding
+        if: (success() || failure()) && steps.health.outputs.alreadyPaged == 'true'
+        run: echo "this episode is already paged"
+
+      # Plain text only: a check that died before it could decide still pages, and a decided
+      # "already paged" (marker or page step) stays quiet.
+      - name: Notify Slack of a failed check
+        if: failure() && steps.health.outputs.notify == '' && steps.health.outputs.alreadyPaged == ''
         uses: slackapi/slack-github-action@91efab103c0de0a537f72a35f6b8cda0ee76bf0a # v2.1.1
         with:
           errors: true
           webhook: ${{ secrets.DEPLOY_NOTIFY_SLACK_WEBHOOK_URL }}
           webhook-type: incoming-webhook
           payload: |
-            {"text": "STS deployment watch has had no successful scheduled run on main for 45 minutes (or its health check failed); STS deployments are unchecked: ${{ github.server_url }}/${{ github.repository }}/actions/workflows/sts-deployment-watch.yml"}
+            {"text": "bot: STS deployment watch health check failed before it could decide whether to page, so STS deployments may be unchecked: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}. First action: open this run, fix its error, and re-run it. Runbook: https://github.com/Kilo-Org/cloud/blob/main/services/sts/README.md#sts-deployment-watch-stale-runbook"}

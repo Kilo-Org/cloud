@@ -15,11 +15,8 @@ import { requestContext } from './request-context.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { consumeStreamTicketNonce } from './persistence/StreamTicketNonceDO.js';
 import { createNotFoundHandler } from '@kilocode/worker-utils';
-import {
-  INTERNAL_CALLER_HEADER,
-  callerLabel,
-  observeInternalAuth,
-} from '@kilocode/worker-utils/internal-auth-observation';
+import { internalResourceMetadata, requireInternalApi } from './internal-route-auth.js';
+import { INTERNAL_RESOURCE_METADATA_PATH } from './internal-service-auth.js';
 import { createWorkerErrorHandler } from './error-handler.js';
 import { createCallbackQueueConsumer } from './callbacks/index.js';
 import type { CallbackQueueJob } from './callbacks/types.js';
@@ -34,7 +31,6 @@ import { authMiddleware } from './middleware/auth.js';
 import { balanceMiddleware } from './middleware/balance.js';
 import { requestMethodAllowsBody } from './shared/http-proxy.js';
 import { projectSessionAccessHttpError, requireCurrentSessionAccess } from './session-access.js';
-import { timingSafeEqual } from '@kilocode/encryption';
 import { and, eq, isNotNull } from 'drizzle-orm';
 import { cli_sessions_v2 } from '@kilocode/db/schema';
 import { getPgDb } from './db/pg.js';
@@ -308,6 +304,12 @@ app.use('*', async (c: Context<HonoContext>, next: Next) => {
 
 registerVercelEgressRoute(app);
 
+// RFC 9728 metadata of the STS service-token resource; 404 unless some guard admits STS.
+app.get(
+  INTERNAL_RESOURCE_METADATA_PATH,
+  (c: Context<HonoContext>) => internalResourceMetadata(c.env) ?? c.notFound()
+);
+
 app.get('/health', (c: Context<HonoContext>) => {
   return c.json({
     status: 'ok',
@@ -319,41 +321,6 @@ app.get('/health', (c: Context<HonoContext>) => {
 // nor an upstream authority. Register before the broad facade routes.
 app.all('/api/runtime-credential-proxy/:route/*', routeRuntimeCredentialProxy);
 
-/**
- * The internal route families `requireInternalApi` guards. Registered literals only, so a request
- * path can never introduce a label outside this set.
- */
-const INTERNAL_ROUTE_FAMILIES: Readonly<Record<string, true>> = {
-  byoc: true,
-  'code-review': true,
-  containers: true,
-  streams: true,
-  widgets: true,
-};
-
-async function requireInternalApi(c: Context<HonoContext>): Promise<Response | null> {
-  const expected = await readCloudAgentNextSecret(
-    c.env,
-    'INTERNAL_API_SECRET',
-    requestContext(c)
-  ).catch(() => undefined);
-  if (!expected) {
-    return c.text('Internal API secret not configured', 500);
-  }
-  const internalApiKey = c.req.header('x-internal-api-key');
-  if (!internalApiKey || !timingSafeEqual(internalApiKey, expected)) {
-    return c.text('Invalid or missing internal API key', 401);
-  }
-  const family = c.req.path.split('/')[2] ?? '';
-  observeInternalAuth(
-    'cloud-agent-next',
-    INTERNAL_ROUTE_FAMILIES[family] === true ? family : 'other',
-    'legacy_shared_secret',
-    callerLabel(c.req.header(INTERNAL_CALLER_HEADER) ?? null)
-  );
-  return null;
-}
-
 registerControlLogRoutes(app);
 registerWorkspaceArtifactRoutes(app);
 registerRuntimeArtifactRoutes(app);
@@ -361,7 +328,7 @@ registerStartupFailureRoute(app);
 registerEnvironmentBuildRoutes(app);
 
 app.get('/internal/code-review/billing/:type/:id', async (c: Context<HonoContext>) => {
-  const unauthorized = await requireInternalApi(c);
+  const unauthorized = await requireInternalApi(c, 'codeReviewBillingRead');
   if (unauthorized) return unauthorized;
   const subject = billingSubjectSchema.safeParse({
     type: c.req.param('type'),
@@ -376,7 +343,7 @@ app.get('/internal/code-review/billing/:type/:id', async (c: Context<HonoContext
 });
 
 app.get('/internal/containers/billing/:type/:id/:instance', async (c: Context<HonoContext>) => {
-  const unauthorized = await requireInternalApi(c);
+  const unauthorized = await requireInternalApi(c, 'containerBillingRead');
   if (unauthorized) return unauthorized;
   const subject = billingSubjectSchema.safeParse({
     type: c.req.param('type'),
@@ -393,7 +360,7 @@ app.get('/internal/containers/billing/:type/:id/:instance', async (c: Context<Ho
 });
 
 app.get('/internal/byoc/vercel-enrollment/:organizationId', async (c: Context<HonoContext>) => {
-  const unauthorized = await requireInternalApi(c);
+  const unauthorized = await requireInternalApi(c, 'byocEnrollmentOrganizationRead');
   if (unauthorized) return unauthorized;
 
   const organizationId = z.uuid().safeParse(c.req.param('organizationId'));
@@ -405,7 +372,7 @@ app.get('/internal/byoc/vercel-enrollment/:organizationId', async (c: Context<Ho
 });
 
 app.get('/internal/byoc/vercel-enrollment/user/:userId', async (c: Context<HonoContext>) => {
-  const unauthorized = await requireInternalApi(c);
+  const unauthorized = await requireInternalApi(c, 'byocEnrollmentUserRead');
   if (unauthorized) return unauthorized;
 
   const userId = z.string().min(1).safeParse(c.req.param('userId'));
@@ -417,7 +384,7 @@ app.get('/internal/byoc/vercel-enrollment/user/:userId', async (c: Context<HonoC
 });
 
 app.get('/internal/byoc/vercel-runtime-identity', async (c: Context<HonoContext>) => {
-  const unauthorized = await requireInternalApi(c);
+  const unauthorized = await requireInternalApi(c, 'byocRuntimeIdentityRead');
   if (unauthorized) return unauthorized;
 
   try {
@@ -428,7 +395,7 @@ app.get('/internal/byoc/vercel-runtime-identity', async (c: Context<HonoContext>
 });
 
 app.post('/internal/byoc/vercel-snapshot-build/start', async (c: Context<HonoContext>) => {
-  const unauthorized = await requireInternalApi(c);
+  const unauthorized = await requireInternalApi(c, 'byocSnapshotBuildStart');
   if (unauthorized) return unauthorized;
 
   const input = SnapshotBuildStartInputSchema.safeParse(await c.req.json().catch(() => null));
@@ -450,7 +417,7 @@ app.post('/internal/byoc/vercel-snapshot-build/start', async (c: Context<HonoCon
 });
 
 app.post('/internal/byoc/vercel-snapshot-build/cleanup', async (c: Context<HonoContext>) => {
-  const unauthorized = await requireInternalApi(c);
+  const unauthorized = await requireInternalApi(c, 'byocSnapshotBuildCleanup');
   if (unauthorized) return unauthorized;
 
   const input = SnapshotBuildCleanupInputSchema.safeParse(await c.req.json().catch(() => null));
@@ -960,7 +927,7 @@ app.get('/terminal', async (c: Context<HonoContext>) => {
 const ORG_STREAM_CLOSE_CONCURRENCY = 8;
 
 app.post('/internal/streams/close', async (c: Context<HonoContext>) => {
-  const unauthorized = await requireInternalApi(c);
+  const unauthorized = await requireInternalApi(c, 'streamsClose');
   if (unauthorized) return unauthorized;
 
   const body = (await c.req.json().catch(() => null)) as {
@@ -1029,7 +996,7 @@ app.post('/internal/streams/close', async (c: Context<HonoContext>) => {
 // carries a one-way binding plus the pending request's command as one trimmed
 // line, never the raw permission or any mutation authority.
 app.post('/internal/widgets/approval-key', async (c: Context<HonoContext>) => {
-  const unauthorized = await requireInternalApi(c);
+  const unauthorized = await requireInternalApi(c, 'widgetApprovalKeyRead');
   if (unauthorized) return unauthorized;
 
   const parsed = widgetApprovalKeyRequestSchema.safeParse(await c.req.json().catch(() => null));

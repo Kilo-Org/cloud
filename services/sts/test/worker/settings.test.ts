@@ -185,6 +185,56 @@ async function withPolicyAuditFailure(run: () => Promise<void>): Promise<void> {
 }
 
 describe('settings delivery', () => {
+  it('rearms a lost refresher alarm when reading a warm bundle with settings', async () => {
+    installManager({ secrets: BASE });
+    await refresh();
+    const stub = getRefresherStub(env, config);
+    const alarm = () => runInDurableObject(stub, (_instance, state) => state.storage.getAlarm());
+    await runInDurableObject(stub, (_instance, state) => state.storage.deleteAlarm());
+    expect(await alarm()).toBeNull();
+
+    expect((await readOk('o11y', { settings: true })).settings).toEqual({
+      ADMIN_CREDENTIAL_ACCEPT: { state: 'absent' },
+      API_METRICS_CREDENTIAL_ACCEPT: { state: 'absent' },
+    });
+    await vi.waitFor(async () => expect(await alarm()).not.toBeNull());
+  });
+
+  it('withholds settings and serves secrets when the warm grant lookup rejects', async () => {
+    installManager({
+      secrets: [...BASE, secret(SETTINGS_PATH, 'ADMIN_CREDENTIAL_ACCEPT', 'sts-only')],
+    });
+    await refresh();
+    const prior = await readOk('o11y', { settings: true });
+    expect(prior.settings?.ADMIN_CREDENTIAL_ACCEPT).toMatchObject({
+      state: 'delivered',
+      value: 'sts-only',
+    });
+    const stub = getRefresherStub(env, config);
+    const snapshot = await runInDurableObject(stub, (_instance, state) => {
+      const { snapshot } = state.storage.sql
+        .exec<{ snapshot: string }>('SELECT snapshot FROM policy_state WHERE id = 1')
+        .one();
+      state.storage.sql.exec('UPDATE policy_state SET snapshot = ? WHERE id = 1', '{');
+      return snapshot;
+    });
+    try {
+      await expect(stub.committedSettings('o11y')).rejects.toThrow();
+      const result = await read('o11y', { settings: true, ifNoneMatch: prior.etag });
+      if (result.status !== 'ok') throw new Error(`expected ok, got ${result.status}`);
+      expect(result.etag).not.toBe(prior.etag);
+      expect(result.secrets).toEqual(prior.secrets);
+      expect(result.settings).toEqual({
+        ADMIN_CREDENTIAL_ACCEPT: { state: 'unavailable' },
+        API_METRICS_CREDENTIAL_ACCEPT: { state: 'unavailable' },
+      });
+    } finally {
+      await runInDurableObject(getRefresherStub(env, config), (_instance, state) => {
+        state.storage.sql.exec('UPDATE policy_state SET snapshot = ? WHERE id = 1', snapshot);
+      });
+    }
+  });
+
   it('delivers listed settings only to a client that asks, and never as secrets', async () => {
     installManager({
       secrets: [

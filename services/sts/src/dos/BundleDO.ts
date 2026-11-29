@@ -156,10 +156,11 @@ export class BundleDO extends DurableObject<Env> {
       };
     }
     const includeSettings = parsedRequest.settings === true && policy.settings.length > 0;
-    // Opted-in settings reads use read-only admission; the scheduled worker starts the loop.
-    if (!includeSettings) this.#checkRefresher();
+    if (!includeSettings) this.#checkRefresher(false);
 
-    const row = this.#readBundle() ?? (await this.#fill(target.workload));
+    const stored = this.#readBundle();
+    if (includeSettings && stored !== null) this.#checkRefresher(true);
+    const row = stored ?? (await this.#fill(target.workload));
     if (row === null) {
       return {
         status: 'unavailable',
@@ -180,7 +181,7 @@ export class BundleDO extends DurableObject<Env> {
     let etag = served.kind === 'stored' ? row.etag : served.etag;
     if (includeSettings) {
       if (served.kind === 'stored') {
-        const decoded = await this.#servedSettings(row, policy.settings);
+        const decoded = await this.#servedSettings(row, policy.workload, policy.settings);
         settings = decoded.served;
         // A 304 must not renew a formerly valid setting after its stored entry becomes unreadable.
         if (!decoded.confirmed) {
@@ -307,14 +308,14 @@ export class BundleDO extends DurableObject<Env> {
    * Asks the refresher to confirm its alarm loop, at most once a minute and off the read path, so
    * a refresher that lost its alarm restarts within a minute of the next read.
    */
-  #checkRefresher(): void {
+  #checkRefresher(alarmOnly: boolean): void {
     const now = Date.now();
     if (now - this.#refresherCheckedAt < REFRESHER_CHECK_INTERVAL_MS) return;
     this.#refresherCheckedAt = now;
     this.ctx.waitUntil(
       withDORetry(
         () => getRefresherStub(this.env, this.#config),
-        stub => stub.ensureStarted(),
+        stub => (alarmOnly ? stub.ensureStarted('alarm-only') : stub.ensureStarted()),
         'sts.ensureStarted'
       ).catch((error: unknown) => {
         console.warn('sts: refresher check failed', { reason: errorName(error) });
@@ -369,7 +370,7 @@ export class BundleDO extends DurableObject<Env> {
       else secrets[name] = secret;
     }
     const settings = includeSettings
-      ? (await this.#servedSettings(row, policy.settings)).served
+      ? (await this.#servedSettings(row, policy.workload, policy.settings)).served
       : {};
     const etag = await computeBundleEtag(
       (await this.#bundleKeys()).etagKey,
@@ -381,9 +382,9 @@ export class BundleDO extends DurableObject<Env> {
     return { kind: 'narrowed', row, etag, secrets, missing, settings };
   }
 
-  async #servedSettings(row: BundleRow, listed: readonly SettingName[]) {
+  async #servedSettings(row: BundleRow, workload: string, listed: readonly SettingName[]) {
     const admission = await callWithDeadline(
-      async () => await getRefresherStub(this.env, this.#config).committedSettings(row.workload),
+      async () => await getRefresherStub(this.env, this.#config).committedSettings(workload),
       SETTINGS_GRANT_DEADLINE_MS
     );
     const audited = admission.status === 'answered' ? admission.value.settings : [];
@@ -395,7 +396,7 @@ export class BundleDO extends DurableObject<Env> {
     const decoded = servedSettings(values, listed, allowed);
     if (decoded.corrupt || (row.settings !== null && values === null && allowed.length > 0)) {
       console.error('sts: stored bundle settings could not be read in full', {
-        workload: row.workload,
+        workload,
       });
     }
     return {

@@ -161,7 +161,12 @@ export class RefresherDO extends DurableObject<Env> {
    * Makes sure the alarm loop runs and records a policy change the last deploy introduced. Bundle
    * objects call it in the background at most once a minute; it never sits on a read.
    */
-  async ensureStarted(): Promise<void> {
+  async ensureStarted(mode?: 'alarm-only'): Promise<void> {
+    if (mode === 'alarm-only') {
+      // A settings read uses the committed audit snapshot, not a policy update on its behalf.
+      await this.#scheduleAlarm(Date.now(), false);
+      return;
+    }
     this.#webhookSecretValue();
     const now = Date.now();
     this.#state(now);

@@ -1017,7 +1017,8 @@ export class StreamDO extends DurableObject<Env> {
           seq - archived.batch.fromSeq,
           end - archived.batch.fromSeq + 1
         );
-        if (canonicalJson(ours) !== canonicalJson(theirs)) return { kind: 'fail', reason: 'content' };
+        if (canonicalJson(ours) !== canonicalJson(theirs))
+          return { kind: 'fail', reason: 'content' };
       }
       seq = archived.batch.toSeq + 1;
       previousHash = archived.hash;
@@ -1164,10 +1165,7 @@ export class StreamDO extends DurableObject<Env> {
   }
 
   /** One cap warning; the caller persisted `pressureAt` (the window) before sending it. */
-  private async pagePendingPressure(
-    state: PendingState,
-    counters: PendingCounters
-  ): Promise<void> {
+  private async pagePendingPressure(state: PendingState, counters: PendingCounters): Promise<void> {
     const percent = pressurePercent(counters);
     console.error(
       JSON.stringify({
@@ -1190,11 +1188,7 @@ export class StreamDO extends DurableObject<Env> {
    * the earliest of the missing-sequence and cap-pressure windows. A retry deadline is carried by
    * the state and honoured by the drain gate, not by waking earlier than a page needs.
    */
-  private pendingDue(
-    state: PendingState,
-    eligible: boolean,
-    counters: PendingCounters
-  ): number {
+  private pendingDue(state: PendingState, eligible: boolean, counters: PendingCounters): number {
     if (eligible) return Date.now();
     const now = Date.now();
     const missingAt = Math.max(

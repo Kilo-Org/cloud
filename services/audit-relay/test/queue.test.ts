@@ -486,7 +486,7 @@ describe('queue handler', () => {
     expect(pageTexts(http.requests)).toEqual([]);
   });
 
-  it("holds every batch of a stream that arrives ahead of its head and acks all of them", async () => {
+  it('holds every batch of a stream that arrives ahead of its head and acks all of them', async () => {
     vi.stubGlobal('fetch', recordingFetch(axiomOk).impl);
     const stream = uniqueStream('queue-dlq-blocked');
     const bodies = await Promise.all(

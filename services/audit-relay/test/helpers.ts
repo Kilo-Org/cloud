@@ -136,9 +136,9 @@ type PendingRowView = {
 
 /** A stream's held out-of-order batches, oldest first, straight from the pending rows. */
 export async function pendingRows(stub: DurableObjectStub<StreamDO>): Promise<PendingRowView[]> {
-  return runInDurableObject(stub, async (_instance, state) =>
-    [...(await state.storage.list<PendingRowView>({ prefix: 'pending:' })).values()]
-  );
+  return runInDurableObject(stub, async (_instance, state) => [
+    ...(await state.storage.list<PendingRowView>({ prefix: 'pending:' })).values(),
+  ]);
 }
 
 /**

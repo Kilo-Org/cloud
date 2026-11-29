@@ -30,6 +30,7 @@ const appGate = workflow('decide-vercel-apps');
 // A sha256-shaped fingerprint for the stage workflow stamp tests.
 const WORKFLOW_FINGERPRINT = 'f00dface'.repeat(8);
 const workers = workflow('deploy-workers');
+const workerExport = workflow('deploy-d82-worker-export');
 const ci = workflow('ci');
 const extensionCi = workflow('extension-ci');
 
@@ -3149,4 +3150,112 @@ test('the gate and the upload receive one definition of the deploy arguments', (
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('the D82 export dispatch is default-off and reaches no other trigger', () => {
+  assert.deepEqual(Object.keys(workerExport.on), ['workflow_dispatch']);
+  const inputs = workerExport.on.workflow_dispatch.inputs;
+  assert.equal(inputs.mode.required, true);
+  assert.equal(inputs.mode.default, 'off');
+  assert.deepEqual(inputs.mode.options, ['off', 'export', 'clean']);
+  assert.equal(inputs.delete_claim_host.default, false);
+  assert.equal(workerExport.env.WRANGLER_WRITE_LOGS, 'false');
+
+  for (const id of ['plan', 'claim-host', 'deploy']) {
+    const condition = String(workerExport.jobs[id].if);
+    assert.match(condition, /inputs\.mode != 'off'/);
+    assert.match(condition, /github\.repository == 'Kilo-Org\/cloud'/);
+    assert.match(condition, /github\.ref == 'refs\/heads\/main'/);
+  }
+});
+
+test('the D82 plan job owns the reviewed list and the window', () => {
+  const plan = workerExport.jobs.plan;
+  const steps = plan.steps;
+  const step = steps.find(item => item.id === 'plan');
+  assert.equal(step.run, 'node scripts/secrets-migration/batch-copy/export-activation.mjs --plan');
+  assert.deepEqual(step.env, {
+    MODE: '${{ inputs.mode }}',
+    BATCH_ID: '${{ inputs.batch_id }}',
+    START_UTC: '${{ inputs.start_utc }}',
+    WINDOW_MINUTES: '${{ inputs.window_minutes }}',
+  });
+  for (const output of ['matrix', 'batch_id', 'not_before', 'expires_at']) {
+    assert.equal(plan.outputs[output], `\${{ steps.plan.outputs.${output} }}`);
+  }
+  // The list is checked into the module, not written into the workflow.
+  assert.doesNotMatch(JSON.stringify(workerExport), /kilo-code-review-worker/);
+});
+
+test('the D82 deploy matrix arms only in export and restores in clean', () => {
+  const deploy = workerExport.jobs.deploy;
+  assert.deepEqual(deploy.needs, 'claim-host');
+  assert.equal(deploy.environment, 'd82-export');
+  assert.equal(deploy.strategy.matrix, '${{ fromJSON(needs.plan.outputs.matrix) }}');
+  assert.equal(deploy.strategy['fail-fast'], false);
+  const steps = deploy.steps;
+  const at = matcher => steps.findIndex(matcher);
+  const render = steps[at(step => step.name === 'Render the reviewed export overlay')];
+  const select = steps[at(step => step.id === 'command')];
+  const uploads = steps.filter(step => step.name.startsWith('Deploy to Cloudflare Workers'));
+  const put = steps[at(step => step.name === 'Set the one-shot writer secret')];
+  const remove = steps[at(step => step.name === 'Remove the one-shot writer secret')];
+
+  assert.equal(render.if, "inputs.mode == 'export'");
+  assert.match(render.run, /render-worker-export-config\.mjs "\$CONFIG"/);
+  assert.equal(render.env.CONFIG, '${{ matrix.config }}');
+  assert.equal(render.env.BATCH_ID, '${{ needs.plan.outputs.batch_id }}');
+  assert.equal(render['working-directory'], '${{ matrix.folder }}');
+
+  assert.equal(
+    select.run,
+    'node scripts/secrets-migration/batch-copy/export-activation.mjs --command'
+  );
+  assert.equal(select.env.MODE, '${{ inputs.mode }}');
+  assert.equal(select.env.SERVICE, '${{ matrix.service }}');
+  assert.equal(select.env.RUNTIME_COMMAND, '${{ steps.runtime.outputs.command }}');
+
+  assert.equal(uploads.length, 2);
+  for (const upload of uploads) {
+    assert.equal(upload.with.command, '${{ steps.command.outputs.command }}');
+    assert.equal(upload.with.workingDirectory, '${{ matrix.folder }}');
+    assert.doesNotMatch(upload.with.command, /wrangler\.worker-export\.jsonc/);
+  }
+  assert.equal(steps.find(step => step.id === 'deploy')['continue-on-error'], true);
+  assert.equal(steps.at(-1).name, 'Remove the one-shot writer secret');
+
+  assert.equal(put.if, "inputs.mode == 'export' && steps.deploy.outcome == 'success'");
+  assert.equal(put.env.WRITER_TOKEN, '${{ secrets.D82_WRITER_TOKEN }}');
+  assert.match(put.run, /MIGRATION_EXPORT_TOKEN/);
+  assert.match(
+    put.run,
+    /wrangler secret put MIGRATION_EXPORT_TOKEN --config wrangler\.worker-export\.jsonc/
+  );
+  assert.equal(remove.if, "inputs.mode == 'clean' && steps.deploy.outcome == 'success'");
+  assert.match(remove.run, /wrangler secret delete MIGRATION_EXPORT_TOKEN/);
+  assert.doesNotMatch(remove.run, /wrangler\.worker-export\.jsonc/);
+  assert.equal(remove.env.WRITER_TOKEN, undefined);
+
+  // The token is read only by the export arm: the presence check and the put.
+  const references = JSON.stringify(workerExport).match(/secrets\.D82_WRITER_TOKEN/g) ?? [];
+  assert.equal(references.length, 2);
+});
+
+test('the D82 claim host is deployed before the matrix and deleted only on request', () => {
+  const claim = workerExport.jobs['claim-host'];
+  const steps = claim.steps;
+  const deployStep = steps.find(step => step.name === 'Deploy the claim host');
+  const noop = steps.find(step => step.name === 'Nothing to deploy');
+  assert.equal(deployStep.if, "inputs.mode == 'export'");
+  assert.match(deployStep.run, /wrangler deploy --config wrangler\.worker-claim-host\.jsonc/);
+  assert.equal(noop.if, "inputs.mode != 'export'");
+  // The job itself is not mode-gated, so a skipped claim-host never skips the matrix behind it.
+  assert.doesNotMatch(String(claim.if), /inputs\.mode ==/);
+
+  const cleanup = workerExport.jobs['claim-host-cleanup'];
+  assert.deepEqual(cleanup.needs, ['plan', 'deploy']);
+  assert.match(String(cleanup.if), /inputs\.delete_claim_host/);
+  assert.match(String(cleanup.if), /inputs\.mode == 'clean'/);
+  const remove = cleanup.steps.find(step => step.name === 'Delete the claim host');
+  assert.match(remove.run, /wrangler delete --config wrangler\.worker-claim-host\.jsonc/);
 });

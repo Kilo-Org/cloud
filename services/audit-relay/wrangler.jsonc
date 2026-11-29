@@ -61,6 +61,8 @@
         // in one run, so the overlap with STS at 5 s lasts only until the STS deploy job
         // finishes. Rollback: revert this first and confirm the queue consumer setting changed
         // (a Worker version rollback does not change it), then STS's delay (README "Rollback").
+        // Each delivery applies its streams in parallel, each stream's messages in delivery
+        // order (src/queue.ts), so the one consumer serves up to max_batch_size streams at once.
         "max_concurrency": 1,
         "dead_letter_queue": "kilo-audit-dlq",
       },

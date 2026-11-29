@@ -62,7 +62,7 @@ const ANDROID_SESSION_SEND: AndroidSessionSend = {
 };
 const OPEN_GATES: [string, { WORKER_ENV: string; NOTIFICATIONS_PUSH_ENABLED: string }][] = [
   ['staging, switch true', { WORKER_ENV: 'staging', NOTIFICATIONS_PUSH_ENABLED: 'true' }],
-  ['production, switch false', { WORKER_ENV: 'production', NOTIFICATIONS_PUSH_ENABLED: 'false' }],
+  ['development, switch false', { WORKER_ENV: 'development', NOTIFICATIONS_PUSH_ENABLED: 'false' }],
 ];
 
 function fakeEnv(vars: Record<string, unknown>) {
@@ -97,7 +97,6 @@ describe('glanceableDeliveryDeps staging push gate', () => {
   it.each([
     ['absent', {}],
     ['false', { NOTIFICATIONS_PUSH_ENABLED: 'false' }],
-    ['absent under the STS source', { SECRETS_SOURCE: 'sts' }],
   ])('sends nothing in staging when the switch is %s', async (_label, vars) => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);

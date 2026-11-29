@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { BundleBinding } from '@kilocode/secrets-client';
+import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
 import {
   clearSecretCacheForTest,
   EVENT_SERVICE_AUDIENCE,
@@ -14,14 +14,43 @@ import {
   fixtureScopeRegistry,
 } from '@kilocode/worker-uts-auth/testing';
 import { type AuthEnv, authenticateBearer, authenticateToken } from '../auth';
-import { SECRET_UNAVAILABLE_EVENT } from '../secrets';
+import {
+  resetStsReadMarkerForTest,
+  SECRET_UNAVAILABLE_EVENT,
+  STS_SOURCE_READ_EVENT,
+} from '../secrets';
 
 const TEST_JWT_SECRET = 'test-secret-that-is-long-enough-for-hs256';
 const currentPepperByUserId = new Map<string, KiloUserPepperResult>();
 
+/** A fresh STS binding whose bundle serves `value` as NEXTAUTH_SECRET. */
+function stsServing(value: string): BundleBinding {
+  return {
+    getBundle: async () => ({
+      status: 'ok',
+      workload: 'event-service',
+      environment: 'production',
+      etag: '"0123456789abcdef"',
+      stale: false,
+      fetchedAt: '2026-11-27T00:00:00.000Z',
+      secrets: { NEXTAUTH_SECRET: { value, version: 1 } },
+      missing: [],
+    }),
+  };
+}
+
+const STS_DENIED = {
+  getBundle: async () => ({ status: 'denied', reason: 'unknown_workload' }) as const,
+} satisfies BundleBinding;
+
+/**
+ * Production as deployed: the bundle serves the signer, and the Secrets Store binding stays bound
+ * with another value, so a fallback to it would refuse every valid token.
+ */
 function makeEnv(): AuthEnv {
   return {
-    NEXTAUTH_SECRET: { get: async () => TEST_JWT_SECRET },
+    STS: stsServing(TEST_JWT_SECRET),
+    NEXTAUTH_SECRET: { get: async () => 'legacy-signer-production-never-reads' },
     HYPERDRIVE: { connectionString: 'postgres://test' },
     WORKER_ENV: 'production',
   };
@@ -240,15 +269,8 @@ describe('authenticateToken', () => {
     const { token } = await signEventServiceToken({ pepper: 'pepper-current', env: 'production' });
 
     await expect(
-      authenticateToken(
-        token,
-        {
-          ...makeEnv(),
-          NEXTAUTH_SECRET: { get: async () => Promise.reject(new Error('secret unavailable')) },
-        },
-        { getUserPepper }
-      )
-    ).rejects.toThrow('secret unavailable');
+      authenticateToken(token, { ...makeEnv(), STS: STS_DENIED }, { getUserPepper })
+    ).rejects.toBeInstanceOf(SecretUnavailableError);
     clearSecretCacheForTest();
     await expect(
       authenticateToken(token, makeEnv(), {
@@ -362,7 +384,7 @@ describe('authenticateToken signer-read labels', () => {
   const labels = {
     route: 'connect_ticket',
     secret: 'NEXTAUTH_SECRET',
-    source: 'secrets-store',
+    source: 'sts',
   } as const;
 
   function captureLabels() {
@@ -372,6 +394,7 @@ describe('authenticateToken signer-read labels', () => {
     return {
       unavailable: () =>
         error.mock.calls.filter(call => call[0] === SECRET_UNAVAILABLE_EVENT).map(call => call[1]),
+      markers: () => log.mock.calls.filter(call => call[0] === STS_SOURCE_READ_EVENT),
       count: () => log.mock.calls.length + warn.mock.calls.length + error.mock.calls.length,
       text: () => JSON.stringify([log.mock.calls, warn.mock.calls, error.mock.calls]),
     };
@@ -379,6 +402,7 @@ describe('authenticateToken signer-read labels', () => {
 
   beforeEach(() => {
     clearSecretCacheForTest();
+    resetStsReadMarkerForTest();
     currentPepperByUserId.clear();
     currentPepperByUserId.set('user-xyz-789', { pepper: 'pepper-current', blocked: false });
   });
@@ -387,7 +411,7 @@ describe('authenticateToken signer-read labels', () => {
     vi.restoreAllMocks();
   });
 
-  it('logs nothing for a missing, refused or accepted bearer', async () => {
+  it('logs only the source marker for a missing, refused or accepted bearer', async () => {
     const logs = captureLabels();
     const [stale, current] = await Promise.all([
       signEventServiceToken({ pepper: 'pepper-stale', env: 'production' }),
@@ -400,17 +424,14 @@ describe('authenticateToken signer-read labels', () => {
       userId: 'user-xyz-789',
     });
 
-    expect(logs.count()).toBe(0);
+    expect(logs.markers()).toEqual([[STS_SOURCE_READ_EVENT, { source: 'sts' }]]);
+    expect(logs.count()).toBe(1);
+    expect(logs.text()).not.toContain(TEST_JWT_SECRET);
   });
 
   it.each<[string, Partial<AuthEnv>, string | RegExp]>([
-    [
-      'read_failed',
-      { NEXTAUTH_SECRET: { get: async () => Promise.reject(new Error('store down')) } },
-      'store down',
-    ],
-    ['binding_missing', { NEXTAUTH_SECRET: undefined }, /NEXTAUTH_SECRET is not configured/],
-    ['empty', { NEXTAUTH_SECRET: { get: async () => '' } }, /not configured/],
+    ['binding_missing', { STS: undefined }, /STS service binding is missing/],
+    ['empty', { STS: stsServing('') }, /not configured/],
   ])('labels a %s signer read and keeps its error', async (reason, override, error) => {
     const logs = captureLabels();
     const { token } = await signEventServiceToken({ pepper: 'pepper-current', env: 'production' });
@@ -425,37 +446,20 @@ describe('authenticateToken signer-read labels', () => {
     expect(logs.text()).not.toContain(token);
   });
 
-  it('labels an unknown source as invalid without echoing its value', async () => {
-    const logs = captureLabels();
-    const { token } = await signEventServiceToken({ pepper: 'pepper-current', env: 'production' });
-
-    await expect(
-      authenticateToken(token, { ...makeEnv(), SECRETS_SOURCE: 'infisical' }, { getUserPepper })
-    ).rejects.toThrow(/SECRETS_SOURCE/);
-
-    expect(logs.unavailable()).toEqual([
-      { ...labels, source: 'invalid', reason: 'invalid_source' },
-    ]);
-    expect(logs.text()).not.toContain('infisical');
-  });
-
   it('labels an STS denial with the client reason and never reads the legacy binding', async () => {
     const logs = captureLabels();
     const get = vi.fn(async () => TEST_JWT_SECRET);
-    const sts = {
-      getBundle: async () => ({ status: 'denied', reason: 'unknown_workload' }) as const,
-    } satisfies BundleBinding;
     const { token } = await signEventServiceToken({ pepper: 'pepper-current', env: 'production' });
 
     await expect(
       authenticateToken(
         token,
-        { ...makeEnv(), SECRETS_SOURCE: 'sts', STS: sts, NEXTAUTH_SECRET: { get } },
+        { ...makeEnv(), STS: STS_DENIED, NEXTAUTH_SECRET: { get } },
         { getUserPepper }
       )
-    ).rejects.toThrow();
+    ).rejects.toBeInstanceOf(SecretUnavailableError);
 
     expect(get).not.toHaveBeenCalled();
-    expect(logs.unavailable()).toEqual([{ ...labels, source: 'sts', reason: 'denied' }]);
+    expect(logs.unavailable()).toEqual([{ ...labels, reason: 'denied' }]);
   });
 });

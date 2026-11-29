@@ -9,9 +9,10 @@ import {
 import { createVerifier, failureResponse, httpJwksSource, type Verifier } from '@kilocode/verify';
 import { backendAuthMiddleware } from '@kilocode/worker-utils';
 import { callerLabel, observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
-import type { Context, MiddlewareHandler } from 'hono';
+import type { Context, MiddlewareHandler, Next } from 'hono';
 import type { HonoEnv } from './hono-env';
 import { readAutoRoutingSecret, requestContext } from './secrets';
+import { secretsComparison } from './secrets-compare';
 
 /**
  * Which credentials the internal routes (`/admin/*` and `POST /decide`) accept (design 6.5,
@@ -187,6 +188,19 @@ export function createAuthMiddleware(): MiddlewareHandler<HonoEnv> {
     // The guard covers the admin pages and the decision route.
     { receiver: RECEIVER, route: c => counterRoute(c.req.path) }
   );
+
+  // Only an admitted request to a registered route family can trigger the comparison. Start it
+  // after the handler produces the response, and don't wait for it. The /health path uses the
+  // unwrapped guard; an unregistered path keeps its admission and response and starts nothing.
+  async function admitted(c: Context<HonoEnv>, next: Next): Promise<void> {
+    await next();
+    if (routeFamily(c.req.method, c.req.path) === null) return;
+    secretsComparison.admitted(c.env, () => requestContext(c));
+  }
+
+  /** The shared-secret check for the switch's routes; only an accepted secret reaches `admitted`. */
+  const legacyAdmitted: MiddlewareHandler<HonoEnv> = (c, next) =>
+    legacy(c, () => admitted(c, next));
   const verifiers = new Map<StsEnvironment, Verifier<false>>();
 
   function verifierFor({ environment, origin }: StsRouteConfig): Verifier<false> {
@@ -249,7 +263,7 @@ export function createAuthMiddleware(): MiddlewareHandler<HonoEnv> {
     const acceptance = internalCredentialAcceptance(env.INTERNAL_CREDENTIAL_ACCEPT);
     if (acceptance === null) return misconfigured('accept_mode');
     // The default: exactly the shared-secret path. No verifier, key set or new header read.
-    if (acceptance.legacy && !acceptance.sts) return legacy(c, next);
+    if (acceptance.legacy && !acceptance.sts) return legacyAdmitted(c, next);
     if (!acceptance.legacy && !acceptance.sts) return unauthorized(c);
 
     const authorization = c.req.header('Authorization') ?? null;
@@ -261,7 +275,7 @@ export function createAuthMiddleware(): MiddlewareHandler<HonoEnv> {
     }
     // Under `legacy-and-sts`, a bearer that is not a compact JWS is the shared secret or nothing.
     if (acceptance.legacy && (authorization === null || !JWS_BEARER.test(authorization))) {
-      return legacy(c, next);
+      return legacyAdmitted(c, next);
     }
 
     const family = routeFamily(c.req.method, c.req.path);
@@ -271,7 +285,9 @@ export function createAuthMiddleware(): MiddlewareHandler<HonoEnv> {
     }
     const config = stsRouteConfig(env);
     if ('error' in config) return misconfigured(config.error);
-    return (await stsCheck(c, family, config, authorization)) ?? (await next());
+    const refused = await stsCheck(c, family, config, authorization);
+    if (refused !== null) return refused;
+    await admitted(c, next);
   };
 }
 

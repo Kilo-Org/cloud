@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
 import {
-  readBundleSecret,
   readModelEvalIngestSecret,
   resetStsReadMarkerForTest,
   secretsSource,
@@ -39,55 +38,48 @@ function storeSecret(value: string) {
 }
 
 describe('secretsSource', () => {
-  it('defaults to the legacy binding source', () => {
-    expect(secretsSource({})).toBe('secrets-store');
+  it('fixes production on STS and development on the Secrets Store', () => {
+    expect(secretsSource({ ENVIRONMENT: 'production' })).toBe('sts');
+    expect(secretsSource({ ENVIRONMENT: 'development' })).toBe('secrets-store');
   });
 
-  it.each(['secrets-store', 'sts'] as const)('accepts %s', source => {
-    expect(secretsSource({ SECRETS_SOURCE: source })).toBe(source);
-  });
-
-  it('fails closed on an unknown source', () => {
-    expect(() => secretsSource({ SECRETS_SOURCE: 'infisical' })).toThrow(/SECRETS_SOURCE/);
+  it.each([undefined, '', 'staging', 'Production'])('has no source for %j', value => {
+    expect(secretsSource({ ENVIRONMENT: value })).toBeUndefined();
   });
 });
 
 describe('readModelEvalIngestSecret', () => {
   it.each(NAMES)(
-    'reads %s from its binding by default and from the bundle under sts',
+    'reads %s from the bundle in production and its binding in development',
     async name => {
       const store = storeSecret('legacy-value');
       const sts = stsBinding(okBundle({ [name]: 'bundle-value' }));
       const env = { INTERNAL_API_SECRET: store.secret, STS: sts.binding };
 
-      expect(await readModelEvalIngestSecret(env, name)).toBe('legacy-value');
-      expect(sts.getBundle).not.toHaveBeenCalled();
-
-      expect(await readModelEvalIngestSecret({ ...env, SECRETS_SOURCE: 'sts' }, name)).toBe(
+      expect(await readModelEvalIngestSecret({ ...env, ENVIRONMENT: 'production' }, name)).toBe(
         'bundle-value'
       );
-      expect(store.get).toHaveBeenCalledOnce();
+      expect(store.get).not.toHaveBeenCalled();
       expect(sts.getBundle).toHaveBeenCalledOnce();
 
-      // Flipping the variable back reads the legacy binding again.
-      expect(
-        await readModelEvalIngestSecret({ ...env, SECRETS_SOURCE: 'secrets-store' }, name)
-      ).toBe('legacy-value');
-      expect(store.get).toHaveBeenCalledTimes(2);
+      expect(await readModelEvalIngestSecret({ ...env, ENVIRONMENT: 'development' }, name)).toBe(
+        'legacy-value'
+      );
+      expect(store.get).toHaveBeenCalledOnce();
       expect(sts.getBundle).toHaveBeenCalledOnce();
     }
   );
 
-  it('reads a plain Worker secret, which arrives as a string', async () => {
-    expect(
-      await readModelEvalIngestSecret({ INTERNAL_API_SECRET: 'plain-value' }, 'INTERNAL_API_SECRET')
-    ).toBe('plain-value');
+  it('reads a plain .dev.vars string in development', async () => {
+    const env = { ENVIRONMENT: 'development', INTERNAL_API_SECRET: 'plain-value' };
+
+    expect(await readModelEvalIngestSecret(env, 'INTERNAL_API_SECRET')).toBe('plain-value');
   });
 
   it('refuses a name the bundle does not serve without reading the legacy binding', async () => {
     const store = storeSecret('legacy-value');
     const sts = stsBinding(okBundle({}, ['INTERNAL_API_SECRET']));
-    const env = { INTERNAL_API_SECRET: store.secret, STS: sts.binding, SECRETS_SOURCE: 'sts' };
+    const env = { INTERNAL_API_SECRET: store.secret, STS: sts.binding, ENVIRONMENT: 'production' };
 
     await expect(readModelEvalIngestSecret(env, 'INTERNAL_API_SECRET')).rejects.toBeInstanceOf(
       SecretUnavailableError
@@ -95,28 +87,40 @@ describe('readModelEvalIngestSecret', () => {
     expect(store.get).not.toHaveBeenCalled();
   });
 
-  it('refuses every read without the STS binding or on an unknown source', async () => {
+  it('refuses production without the STS binding, never reading the legacy one', async () => {
     const store = storeSecret('legacy-value');
-    const env = { INTERNAL_API_SECRET: store.secret, SECRETS_SOURCE: 'sts' };
+    const env = { INTERNAL_API_SECRET: store.secret, ENVIRONMENT: 'production' };
 
     await expect(readModelEvalIngestSecret(env, 'INTERNAL_API_SECRET')).rejects.toThrow(
       /STS service binding is missing/
     );
-    await expect(
-      readModelEvalIngestSecret({ ...env, SECRETS_SOURCE: 'infisical' }, 'INTERNAL_API_SECRET')
-    ).rejects.toThrow(/SECRETS_SOURCE/);
     expect(store.get).not.toHaveBeenCalled();
   });
 
-  it('fails closed when the legacy binding is absent', async () => {
-    await expect(readModelEvalIngestSecret({}, 'INTERNAL_API_SECRET')).rejects.toThrow(
-      /INTERNAL_API_SECRET is not configured/
-    );
+  it.each([undefined, 'staging'])(
+    'refuses ENVIRONMENT %j without reading either binding',
+    async ENVIRONMENT => {
+      const store = storeSecret('legacy-value');
+      const sts = stsBinding();
+      const env = { INTERNAL_API_SECRET: store.secret, STS: sts.binding, ENVIRONMENT };
+
+      await expect(readModelEvalIngestSecret(env, 'INTERNAL_API_SECRET')).rejects.toThrow(
+        /ENVIRONMENT must be/
+      );
+      expect(store.get).not.toHaveBeenCalled();
+      expect(sts.getBundle).not.toHaveBeenCalled();
+    }
+  );
+
+  it('fails closed when the development binding is absent', async () => {
+    await expect(
+      readModelEvalIngestSecret({ ENVIRONMENT: 'development' }, 'INTERNAL_API_SECRET')
+    ).rejects.toThrow(/INTERNAL_API_SECRET is not configured/);
   });
 
   it('serves every read in an isolate from one bundle call', async () => {
     const sts = stsBinding(okBundle({ INTERNAL_API_SECRET: 'bundle-internal' }));
-    const env = { STS: sts.binding, SECRETS_SOURCE: 'sts' };
+    const env = { STS: sts.binding, ENVIRONMENT: 'production' };
 
     expect(await readModelEvalIngestSecret(env, 'INTERNAL_API_SECRET')).toBe('bundle-internal');
     expect(await readModelEvalIngestSecret(env, 'INTERNAL_API_SECRET')).toBe('bundle-internal');
@@ -137,18 +141,18 @@ describe('the selected STS read marker', () => {
     return log.mock.calls.filter(call => call[0] === STS_SOURCE_READ_EVENT);
   }
 
-  it('logs once, on the first non-empty value the sts source serves', async () => {
+  it('logs once, on the first non-empty value production serves', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const empty = stsBinding(okBundle({ INTERNAL_API_SECRET: '' }));
     const served = stsBinding(okBundle({ INTERNAL_API_SECRET: 'bundle-internal' }));
 
     await readModelEvalIngestSecret(
-      { STS: empty.binding, SECRETS_SOURCE: 'sts' },
+      { STS: empty.binding, ENVIRONMENT: 'production' },
       'INTERNAL_API_SECRET'
     );
     expect(markerLines(log)).toEqual([]);
 
-    const env = { STS: served.binding, SECRETS_SOURCE: 'sts' };
+    const env = { STS: served.binding, ENVIRONMENT: 'production' };
     await readModelEvalIngestSecret(env, 'INTERNAL_API_SECRET');
     await readModelEvalIngestSecret(env, 'INTERNAL_API_SECRET');
 
@@ -156,23 +160,23 @@ describe('the selected STS read marker', () => {
     expect(JSON.stringify(log.mock.calls)).not.toContain('bundle-internal');
   });
 
-  it('is never logged by the legacy source, a refused bundle read or a raw bundle read', async () => {
+  it('is never logged by a development read or a refused bundle read', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const sts = stsBinding(okBundle({ INTERNAL_API_SECRET: 'bundle-internal' }));
     const refusing = stsBinding(okBundle({}, ['INTERNAL_API_SECRET']));
 
     await readModelEvalIngestSecret(
-      { INTERNAL_API_SECRET: 'legacy-value', STS: sts.binding },
+      { INTERNAL_API_SECRET: 'legacy-value', STS: sts.binding, ENVIRONMENT: 'development' },
       'INTERNAL_API_SECRET'
     );
     await expect(
       readModelEvalIngestSecret(
-        { STS: refusing.binding, SECRETS_SOURCE: 'sts' },
+        { STS: refusing.binding, ENVIRONMENT: 'production' },
         'INTERNAL_API_SECRET'
       )
     ).rejects.toBeInstanceOf(SecretUnavailableError);
-    expect(await readBundleSecret(sts.binding, 'INTERNAL_API_SECRET')).toBe('bundle-internal');
 
+    expect(sts.getBundle).not.toHaveBeenCalled();
     expect(markerLines(log)).toEqual([]);
   });
 });

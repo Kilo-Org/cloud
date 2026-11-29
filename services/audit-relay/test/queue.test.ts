@@ -9,9 +9,11 @@ import {
 } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import worker from '../src';
+import type { Env } from '../src/env';
 import { archiveRetryDelaySeconds, deadLetterRetrySeconds } from '../src/queue';
 import { GAP_PAGE_AFTER_MS, GAP_PAGE_ATTEMPTS, getStreamDOStub } from '../src/dos/StreamDO';
-import { archiveObjectKey, deadLetterKey } from '../src/relay/archive';
+import { archiveObjectKey, deadLetterKey, writeArchivedBatch } from '../src/relay/archive';
+import { GENESIS_HASH, chainHash } from '../src/relay/chain';
 import {
   SLACK_WEBHOOK,
   auditBatch,
@@ -21,6 +23,7 @@ import {
   listObjectKeys,
   pageTexts,
   recordingFetch,
+  readArchived,
   uniqueStream,
 } from './helpers';
 
@@ -83,6 +86,164 @@ describe('queue handler', () => {
     expect(result.retryBatch.retry).toBe(false);
     expect(result.retryMessages).toEqual([{ msgId: batch.messages[0].id }]);
     expect(await listObjectKeys(`streams/${stream}/`)).toEqual([]);
+  });
+
+  it('applies the streams of one delivery concurrently', async () => {
+    const first = uniqueStream('queue-parallel-a');
+    const second = uniqueStream('queue-parallel-b');
+    // Each ingest waits until both streams have started one, or 1 s at most. Run one after the
+    // other, the first would wait out the 1 s alone and two would never be open at once.
+    let started = 0;
+    let open = 0;
+    let mostOpen = 0;
+    const http = recordingFetch(async request => {
+      if (!request.url.startsWith('https://api.axiom.co/')) return axiomOk();
+      started += 1;
+      open += 1;
+      mostOpen = Math.max(mostOpen, open);
+      const deadline = Date.now() + 1_000;
+      while (started < 2 && Date.now() < deadline) await scheduler.wait(10);
+      open -= 1;
+      return axiomOk();
+    });
+    vi.stubGlobal('fetch', http.impl);
+
+    const { result } = await runQueue('kilo-audit', [await encoded(first), await encoded(second)]);
+
+    expect(mostOpen).toBe(2);
+    expect(result.explicitAcks).toHaveLength(2);
+    expect(result.retryMessages).toEqual([]);
+    expect(await listObjectKeys(`streams/${first}/`)).toEqual([archiveObjectKey(first, 2)]);
+    expect(await listObjectKeys(`streams/${second}/`)).toEqual([archiveObjectKey(second, 2)]);
+  });
+
+  it("recovers a stream's archive object the stale head missed, in delivery order", async () => {
+    const stream = uniqueStream('queue-existing-object');
+    vi.stubGlobal('fetch', recordingFetch(axiomOk).impl);
+    // An earlier attempt stored 1..2 but never committed the head (head still 0).
+    const first = auditBatch(1, 2, stream);
+    const firstHash = await chainHash(GENESIS_HASH, first);
+    await writeArchivedBatch(env.AUDIT_ARCHIVE, {
+      batch: first,
+      prevHash: GENESIS_HASH,
+      hash: firstHash,
+    });
+    const existing = await env.AUDIT_ARCHIVE.head(archiveObjectKey(stream, 2));
+
+    const { result } = await runQueue('kilo-audit', [
+      (await encodeAuditBatch(first)).buffer,
+      (await encodeAuditBatch(auditBatch(3, 4, stream))).buffer,
+    ]);
+
+    expect(result.explicitAcks).toHaveLength(2);
+    expect(result.retryMessages).toEqual([]);
+    expect(await listObjectKeys(`streams/${stream}/`)).toEqual([
+      archiveObjectKey(stream, 2),
+      archiveObjectKey(stream, 4),
+    ]);
+    // The stored object is kept as it was, and the next batch chains onto it.
+    expect((await env.AUDIT_ARCHIVE.head(archiveObjectKey(stream, 2)))?.etag).toBe(existing?.etag);
+    expect((await readArchived(stream, 4)).prevHash).toBe(firstHash);
+    await runInDurableObject(getStreamDOStub(env, stream), async (_instance, state) => {
+      expect(await state.storage.get('head')).toMatchObject({ seq: 4 });
+    });
+  });
+
+  it('settles a mixed delivery per message, keeping each stream in delivery order', async () => {
+    const healthy = uniqueStream('queue-mixed-healthy');
+    const reversed = uniqueStream('queue-mixed-reversed');
+    vi.stubGlobal('fetch', recordingFetch(axiomOk).impl);
+    const body = async (stream: string, from: number) =>
+      (await encodeAuditBatch(auditBatch(from, from + 1, stream))).buffer;
+    // The undecodable body pages through the shared unknown-stream budget (once an hour);
+    // restore it afterwards so later tests still see their own page.
+    const unknownPages = getStreamDOStub(env, '~unknown');
+    const pagedAt = await runInDurableObject(unknownPages, (_instance, state) =>
+      state.storage.get<number>('dead_letter_paged_at')
+    );
+
+    // The reversed stream's later batch comes first and is offered first, so it gap-retries
+    // as it would one message at a time; the earlier batch behind it still archives.
+    const { batch, result } = await runQueue('kilo-audit', [
+      await body(reversed, 3),
+      await body(healthy, 1),
+      new TextEncoder().encode('not a gzip frame').buffer,
+      await body(reversed, 1),
+    ]);
+
+    expect(result.explicitAcks.toSorted()).toEqual(
+      [batch.messages[1].id, batch.messages[2].id, batch.messages[3].id].toSorted()
+    );
+    expect(result.retryMessages).toEqual([
+      expect.objectContaining({ msgId: batch.messages[0].id }),
+    ]);
+    expect(await listObjectKeys(`streams/${healthy}/`)).toEqual([archiveObjectKey(healthy, 2)]);
+    expect(await listObjectKeys(`streams/${reversed}/`)).toEqual([archiveObjectKey(reversed, 2)]);
+    expect(await listObjectKeys('dead-letter/unknown/')).toContain(
+      deadLetterKey(null, batch.messages[2].timestamp, batch.messages[2].id)
+    );
+    await runInDurableObject(unknownPages, async (_instance, state) => {
+      if (pagedAt === undefined) await state.storage.delete('dead_letter_paged_at');
+      else await state.storage.put('dead_letter_paged_at', pagedAt);
+    });
+  });
+
+  it("settles every other stream's messages when one stream's StreamDO call throws", async () => {
+    const broken = uniqueStream('queue-broken');
+    const healthy = uniqueStream('queue-healthy');
+    vi.stubGlobal('fetch', recordingFetch(axiomOk).impl);
+    const brokenId = env.AUDIT_STREAM.idFromName(broken);
+    let brokenCalls = 0;
+    const failingEnv = {
+      ...env,
+      AUDIT_STREAM: {
+        idFromName: (name: string) => env.AUDIT_STREAM.idFromName(name),
+        get: (id: DurableObjectId) =>
+          id.equals(brokenId)
+            ? {
+                acceptBatch: () => {
+                  brokenCalls += 1;
+                  return Promise.reject(new Error('stream object unavailable'));
+                },
+              }
+            : env.AUDIT_STREAM.get(id),
+      },
+    } as unknown as Env;
+    const body = async (stream: string, from: number) =>
+      (await encodeAuditBatch(auditBatch(from, from + 1, stream))).buffer;
+    const batch = createMessageBatch(
+      'kilo-audit',
+      [
+        await body(broken, 1),
+        await body(healthy, 1),
+        await body(broken, 3),
+        await body(healthy, 3),
+      ].map(payload => ({
+        id: crypto.randomUUID(),
+        timestamp: new Date(),
+        attempts: 1,
+        body: payload,
+      }))
+    );
+    const ctx = createExecutionContext();
+
+    await expect(worker.queue?.(batch, failingEnv)).rejects.toThrow('stream object unavailable');
+    await waitOnExecutionContext(ctx);
+    const result = await getQueueResult(batch, ctx);
+
+    // The healthy stream archived both batches and acked them, so the failed handler cannot
+    // retry them; only the broken stream's two messages are left for Queues to retry.
+    expect(result.explicitAcks.toSorted()).toEqual(
+      [batch.messages[1].id, batch.messages[3].id].toSorted()
+    );
+    expect(result.retryMessages).toEqual([]);
+    expect(await listObjectKeys(`streams/${healthy}/`)).toEqual([
+      archiveObjectKey(healthy, 2),
+      archiveObjectKey(healthy, 4),
+    ]);
+    // The broken stream stopped at its first batch.
+    expect(brokenCalls).toBe(1);
+    expect(await listObjectKeys(`streams/${broken}/`)).toEqual([]);
   });
 
   it('keeps a body that cannot be decoded under dead-letter/unknown instead of dropping it', async () => {

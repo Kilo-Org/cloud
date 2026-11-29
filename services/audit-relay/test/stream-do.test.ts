@@ -4,6 +4,7 @@ import {
   GAP_PAGE_AFTER_MS,
   GAP_PAGE_ATTEMPTS,
   HOT_COPY_DRAIN_BUDGET_MS,
+  StreamDO,
   getStreamDOStub,
 } from '../src/dos/StreamDO';
 import { AXIOM_INGEST_TIMEOUT_MS } from '../src/relay/axiom';
@@ -549,16 +550,35 @@ describe('StreamDO', () => {
 
   /**
    * A fake clock that each Axiom ingest advances by `postMs`, so a catch-up's duration is exact.
-   * Every ingest fails while `failing` is set.
+   * Every ingest fails while `failing` is set. `posts` counts the ingests, and `holdNextPost()`
+   * keeps the next one open until the test releases it.
    */
   function slowAxiom(postMs: number) {
     let clock = Date.now();
     vi.spyOn(Date, 'now').mockImplementation(() => clock);
-    const control = { failing: true, now: () => clock };
+    let held: { started: () => void; released: Promise<void> } | null = null;
+    const control = {
+      failing: true,
+      posts: 0,
+      now: () => clock,
+      holdNextPost() {
+        const started = Promise.withResolvers<void>();
+        const released = Promise.withResolvers<void>();
+        held = { started: started.resolve, released: released.promise };
+        return { started: started.promise, release: released.resolve };
+      },
+    };
+    const answer = () =>
+      control.failing ? new Response('unavailable', { status: 503 }) : axiomOk();
     const http = recordingFetch(request => {
       if (!request.url.startsWith('https://api.axiom.co/')) return axiomOk();
       clock += postMs;
-      return control.failing ? new Response('unavailable', { status: 503 }) : axiomOk();
+      control.posts += 1;
+      const hold = held;
+      held = null;
+      if (hold === null) return answer();
+      hold.started();
+      return hold.released.then(answer);
     });
     vi.stubGlobal('fetch', http.impl);
     return control;
@@ -605,22 +625,40 @@ describe('StreamDO', () => {
     }
     axiom.failing = false;
 
-    // The alarm run reaches the object first and holds the stream; the batch queues behind it.
-    const sentAt = axiom.now();
-    let answeredAt: number | null = null;
-    const run = runDurableObjectAlarm(stub);
-    const batch = stub.acceptBatch(auditBatch(21, 21, stream)).then(outcome => {
-      answeredAt = axiom.now();
+    // The run holds its first ingest open; the batch enters the object only once that ingest has
+    // started, so the run provably holds the stream, and the ingest finishes only once the batch
+    // has queued behind the run. Both hand-offs happen inside the object, not in the test.
+    const firstPost = axiom.holdNextPost();
+    const postsBefore = axiom.posts;
+    let postsWhenAnswered: number | null = null;
+    const acceptBatch = StreamDO.prototype.acceptBatch;
+    vi.spyOn(StreamDO.prototype, 'acceptBatch').mockImplementation(async function (
+      this: StreamDO,
+      next
+    ) {
+      await firstPost.started;
+      const outcome = acceptBatch.call(this, next);
+      firstPost.release();
+      const answered = () => {
+        postsWhenAnswered = axiom.posts - postsBefore;
+      };
+      void outcome.then(answered, answered);
       return outcome;
     });
+    const run = runDurableObjectAlarm(stub);
+    const batch = stub.acceptBatch(auditBatch(21, 21, stream));
 
     expect(await run).toBe(true);
     expect(await batch).toMatchObject({ kind: 'accepted', fromSeq: 21, toSeq: 21 });
-    // It waited behind the rows the run started in its first 5 s, not behind all 20 (40 s).
-    const waited = (answeredAt ?? Number.NaN) - sentAt;
-    expect(waited).toBeGreaterThanOrEqual(postMs);
-    expect(waited).toBeLessThanOrEqual(HOT_COPY_DRAIN_BUDGET_MS + postMs);
-    expect(await hotRows(stub)).toHaveLength(21 - Math.ceil(HOT_COPY_DRAIN_BUDGET_MS / postMs));
+    // It was answered after the rows the run started in its first 5 s (0 s, 2 s and 4 s in), not
+    // after all 20 (40 s), and before the catch-up resumes: the run re-armed at once, but no
+    // later run has delivered a row yet.
+    const perRun = Math.ceil(HOT_COPY_DRAIN_BUDGET_MS / postMs);
+    expect(postsWhenAnswered).toBe(perRun);
+    expect(await hotRows(stub)).toHaveLength(21 - perRun);
+    const alarm = await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm());
+    expect(alarm).not.toBeNull();
+    expect(alarm).toBeLessThanOrEqual(axiom.now());
   });
 
   it('probes the next row after a slow rejection past 5 s, and parks the reject', async () => {

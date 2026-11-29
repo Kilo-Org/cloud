@@ -954,10 +954,14 @@ for the related-origin check.
 | `GET /signin/oauth/<provider>/callback` (`POST` for Apple, `form_post`) | Exchanges the code, checks the identity, then consumes the flow and signs in or links | `uts.complete_provider_sign_in` |
 | `POST /signin/sso/start` | The address's domain picks the org's one active WorkOS connection | `uts.start_sign_in_flow` |
 | `GET /signin/sso/callback` | Buys the WorkOS profile; its connection and domain must be the flow's | `uts.complete_provider_sign_in` |
-| `POST /signin/email/start` | With Mailgun: refuses an address outside the recipient rule, then checks the Turnstile token; stores the email (link hash, keyed code hash), then sends it through the mail port | `uts.start_email_sign_in` |
+| `POST /signin/email/start` | With Mailgun: refuses an address outside the recipient rule, then checks the Turnstile token; stores the email (link hash, keyed code hash), then sends it through the mail port. From the device page's sign-in, the tab's device code (`device_code`, a body field) is stored sealed (AES-256-GCM under a key derived from `SIGNIN_EMAIL_HASH_KEY`) in the email's return path, so the code or link returns to a filled device page in whichever tab or browser finishes the sign-in | `uts.start_email_sign_in` |
 | `POST /signin/email/code` | Checks the newest code for the address; the fifth wrong entry exhausts it; a network past 30 wrong codes an hour is refused | `uts.verify_email_code` |
-| `GET /signin/email/link` | A confirmation page only, so a mail scanner changes nothing | none |
-| `POST /signin/email/link` | Signs in with the link, once | `uts.complete_email_link` |
+| `GET /signin/email/link` | The emailed link's landing page; the token is in the fragment (`#t=`), which the browser never sends. Its script posts the token with `step=review`, or says the link is incomplete when the fragment is missing. A link pasted into a tab already on this path changes only the fragment and loads nothing, so the script does the same on `hashchange`. A link with `?token=` (the form before the fragment) is answered "This link has expired. Request a new link." without the token. A mail scanner changes nothing | none |
+| `POST /signin/email/link` `step=review` | The confirmation page (the masked address; another browser must confirm); reads only | one `SELECT` of `uts.email_codes` by link hash |
+| `POST /signin/email/link` `step=confirm` | Signs in with the link, once | `uts.complete_email_link` |
+| `GET /device` | `verification_uri_complete` is `/device#user_code=XXXX-XXXX`: the script keeps the code in the tab's `sessionStorage` (10 minutes) and fills the entry field from it, before and after a sign-in, so each tab keeps its own code. `?flow=<32 hex>` names a continuation: a `__Host-uts_device_<id>` cookie (10 minutes, `HttpOnly`, `Secure`, `SameSite=Lax`) whose code this response hands to the tab, and ends; the script drops the id from the address bar only once the code is handed over, so a reload after a 503 still finds it, and on a page without the handoff it leaves no query but one well-formed id (a 503 that came before the query link's 303 keeps no `user_code`). A link of the query form (`?user_code=`, issued before the fragment form) gets a 303 that starts a continuation only when `Sec-Fetch-Site` is `none` or `same-origin`, else a 303 to the empty `/device`. A provider, SSO or email sign-in whose stored return path is of that query form finishes with a continuation instead | `uts.read_browser_session` |
+| `POST /device` | Looks the posted code up (and counts a wrong one); the page it answers ends the tab's code | `uts.read_device_code` |
+| `GET /signin/assets/signin.js` | The pages' one script. Pages load it as `?v=<hash of the script>`; that version is cached as immutable for a year, any other `v` is answered with `no-store` | none |
 
 Every provider callback makes one SQL statement, after the provider calls. A flow's `state` and
 binder are 32 random bytes each; the identity store keeps only their SHA-256, and the binder lives
@@ -966,6 +970,34 @@ own site) of the browser that started the flow. The PKCE verifier and the OpenID
 HMAC-SHA-256 values of the binder (`src/signin/flows.ts`), so no flow secret is stored. The sign-in
 forms post only from the issuer's own pages (`Origin`), so another site cannot sign a visitor into
 an account it chose.
+
+**Secrets in request URLs.** A request URL can reach request logs (Logpush keeps the full URL of
+each request), so no sign-in route asks for a reusable secret in one: the email link's token
+rides in the fragment and the form body, and `verification_uri_complete` puts the device user
+code in the fragment (RFC 8628 section 3.3.1 allows any URI). A continuation's `flow` id is in a
+URL but is not a secret: it only names a cookie that the browser holds. These values still
+arrive in a URL:
+
+* A provider or SSO callback's `code` and `state`, by protocol. A callback `code` is single-use
+  and redeemable only with UTS's client authentication (client secret, client secret JWT, private
+  key JWT or API key), which a log reader does not hold, and with the flow's PKCE verifier (S256)
+  where the provider offers PKCE; the callback consumes the flow's `state` in its one statement
+  and needs the flow's binder cookie.
+* `/authorize`'s `state`, the client's own value (RFC 6749 section 4.1.1), which UTS only returns
+  to the client's redirect URI.
+* The user code of a `verification_uri_complete` issued in the query form (`/device?user_code=`)
+  before the fragment form, in the first request of that link only, which reaches Logpush once.
+  RFC 8628 section 3.3.1 puts the code in the URI, so this is the residual of links already
+  issued; they live 10 minutes. The 303 stops the code from spreading: the next URL, every return
+  path and every `Referer` hold no code. A sign-in page rendered from such a link before the
+  fragment form named `/device?user_code=` as its return path; its provider link's first request
+  carries it once, and a return path accepted now keeps a query only for `/authorize`. A flow or
+  email row that stored that path finishes with a continuation (`/device?flow=`), never with the
+  stored path.
+* The token of an emailed link in the query form (`/signin/email/link?token=`, issued before the
+  fragment form), in that link's first request only. UTS answers it as expired and reads nothing,
+  but the token stays redeemable by POST (`step=confirm`) for the rest of its 10-minute life. No
+  such link exists in production or staging.
 
 ### Protocols
 

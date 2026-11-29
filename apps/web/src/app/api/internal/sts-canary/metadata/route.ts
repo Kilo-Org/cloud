@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { STS_URL } from '@kilocode/web-shared/lib/config.server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
-import { stsCanaryProtectedResourceMetadata } from '@/lib/sts-canary-metadata';
+import { resolveStsCanaryDiscovery } from '@/lib/sts-canary-metadata';
 
 /**
  * RFC 9728 §3.1 protected-resource metadata for the STS canary route, served at
@@ -13,15 +13,17 @@ import { stsCanaryProtectedResourceMetadata } from '@/lib/sts-canary-metadata';
 export const dynamic = 'force-dynamic';
 
 export function GET(): Response {
-  const document = stsCanaryProtectedResourceMetadata(APP_URL, STS_URL);
-  if (document === null) {
+  const discovery = resolveStsCanaryDiscovery(APP_URL, STS_URL);
+  if (discovery === null) {
     return NextResponse.json(
       {
         error:
-          'sts canary metadata is not configured: an STS_URL from STS_ISSUERS and a usable APP_URL are required',
+          'sts canary metadata is not configured: an HTTPS APP_URL and a known HTTPS STS_URL are required',
       },
       { status: 503, headers: { 'cache-control': 'no-store' } }
     );
   }
-  return NextResponse.json(document, { headers: { 'cache-control': 'public, max-age=300' } });
+  return NextResponse.json(discovery.document, {
+    headers: { 'cache-control': 'public, max-age=300' },
+  });
 }

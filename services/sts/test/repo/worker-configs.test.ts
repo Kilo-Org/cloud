@@ -799,9 +799,12 @@ describe('worker config rules', () => {
         },
       });
     expect(workerConfigProblems([uts()], shippedPolicies())).toEqual([]);
-    // sts-local serves staging too, so the uts policy now admits a local block that binds it.
+    // sts-local serves staging, so the uts policy now admits a local block that binds it; the
+    // deployment-name rule still refuses a local block in the deployable uts config.
     const withLocal = uts({ local: { services: [utsBinding('sts-local')] } });
-    expect(workerConfigProblems([withLocal], shippedPolicies())).toEqual([]);
+    expect(workerConfigProblems([withLocal], shippedPolicies())).toEqual([
+      'services/uts/wrangler.jsonc (env.local) deploys as uts-local, which only the uts-local config deploys',
+    ]);
   });
 
   it('refuses a producer on an audit queue outside its own producer and environment', () => {

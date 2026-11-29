@@ -1,6 +1,6 @@
 'use client';
 
-import { createContext, useCallback, useContext } from 'react';
+import { createContext, useCallback, useContext, useRef } from 'react';
 import { signOut } from 'next-auth/react';
 import { toast } from 'sonner';
 import { z } from 'zod';
@@ -30,6 +30,17 @@ export type BrowserSignOutOptions = {
   callbackUrl: string;
   /** End every browser session of the account first (`/api/auth/revoke-web-session`). */
   revokeAllBrowsers?: boolean;
+};
+
+/**
+ * What a control needs beyond the sign-out itself: where its pending state starts, and where it
+ * ends without a confirmation. `signOutBrowser` ignores both.
+ */
+export type BrowserSignOutAttemptOptions = BrowserSignOutOptions & {
+  /** Called once an attempt is admitted, before its first request. */
+  onStart?: () => void;
+  /** Called when an admitted attempt stops without a confirmed sign-out. */
+  onUnfinished?: () => void;
 };
 
 const REVOKE_PATH = '/api/auth/revoke-web-session';
@@ -126,15 +137,31 @@ export async function signOutBrowser(
  * is not confirmed and offers to try again. It claims neither state: a half-finished sign-out may
  * already have revoked the session this browser holds while UTS has not confirmed its end. A
  * NextAuth sign-out never resolves false.
+ *
+ * Each instance admits one UTS sign-out at a time. An attempt made while one is in flight resolves
+ * false before its first request, without a toast: the sign-out is neither confirmed by it nor
+ * started by it, so no caller may read that false as a second end, peer notice or navigation. A
+ * finished sign-out keeps its admission until the page leaves.
  */
-export function useBrowserSignOut(): (options: BrowserSignOutOptions) => Promise<boolean> {
+export function useBrowserSignOut(): (options: BrowserSignOutAttemptOptions) => Promise<boolean> {
   const mode = useBrowserSessionMode();
+  // A UTS sign-out ends a server session and tells peers, so a second control in this instance
+  // must not start another one. Recorded before the first await; React state would flush too late.
+  const utsSignOutInFlight = useRef(false);
   return useCallback(
-    async function attempt(options: BrowserSignOutOptions): Promise<boolean> {
+    async function attempt(options: BrowserSignOutAttemptOptions): Promise<boolean> {
+      if (mode === 'uts') {
+        if (utsSignOutInFlight.current) return false;
+        utsSignOutInFlight.current = true;
+      }
       try {
+        options.onStart?.();
         await signOutBrowser(mode, options);
         return true;
       } catch (error) {
+        // A real stop frees the shared control and the toast's retry to start once more.
+        if (mode === 'uts') utsSignOutInFlight.current = false;
+        options.onUnfinished?.();
         if (!(error instanceof SignOutUnfinishedError)) throw error;
         toast.error("Sign-out isn't confirmed yet. Try again.", {
           action: { label: 'Try again', onClick: () => void attempt(options) },

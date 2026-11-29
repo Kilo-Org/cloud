@@ -2,7 +2,7 @@
 
 import { KeyRound } from 'lucide-react';
 import Link from 'next/link';
-import React from 'react';
+import React, { useState } from 'react';
 
 import { SignInButton } from '@/components/auth/SigninButton';
 import { INLINE_LINK_TOUCH_TARGET } from '@/components/auth/touch-targets';
@@ -45,6 +45,22 @@ type PasskeySignInButtonProps = {
   checkBrowserSession?: boolean;
 };
 
+const AFTER_SIGN_IN_PATH = '/users/after-sign-in';
+
+/**
+ * Where "Continue" goes once this browser is already signed in: the passkey's own destination
+ * when it is the canonical after-sign-in URL the sign-in page builds with
+ * `getSignInCallbackUrl` (so its sign-in tracking params survive), and the bare route otherwise,
+ * such as the pending-link redemption URL that only completes a link.
+ */
+function alreadyCurrentHref(callbackUrl: string | undefined): string {
+  if (callbackUrl === undefined) return AFTER_SIGN_IN_PATH;
+  const canonical =
+    callbackUrl === AFTER_SIGN_IN_PATH ||
+    (callbackUrl.startsWith(`${AFTER_SIGN_IN_PATH}?`) && !callbackUrl.includes('#'));
+  return canonical ? callbackUrl : AFTER_SIGN_IN_PATH;
+}
+
 /**
  * "Sign in with a passkey", offered beside the existing providers.
  *
@@ -67,6 +83,7 @@ export function PasskeySignInButton({
     checkBrowserSession,
   });
   const signOutBrowser = useBrowserSignOut();
+  const [isSigningOut, setIsSigningOut] = useState(false);
 
   // Loading state: reserved slot, same height as the button it may become.
   if (isSupported === null)
@@ -82,7 +99,7 @@ export function PasskeySignInButton({
           This browser is already signed in to this Kilo account.
         </p>
         <Link
-          href="/users/after-sign-in"
+          href={alreadyCurrentHref(callbackUrl)}
           prefetch={false}
           className={`text-brand-primary font-medium underline underline-offset-4 ${INLINE_LINK_TOUCH_TARGET}`}
         >
@@ -95,6 +112,7 @@ export function PasskeySignInButton({
   if (failure === 'different_browser_account' || failure === 'browser_session_ended') {
     if (!checkBrowserSession) return null;
     const differentAccount = failure === 'different_browser_account';
+    const signOutLabel = differentAccount ? 'Sign out' : 'Sign out of this browser';
     return (
       <div className="space-y-2">
         <div role="alert" aria-atomic="true">
@@ -107,8 +125,18 @@ export function PasskeySignInButton({
               : 'The previous sign-in is no longer valid. This action signs out whichever account is currently signed in to this browser, even if it changed in another tab.'}
           </p>
         </div>
-        <SignInButton onClick={() => void signOutBrowser({ callbackUrl: '/users/sign_in' })}>
-          {differentAccount ? 'Sign out' : 'Sign out of this browser'}
+        {/* The toast retries this same sign-out, so it shares the notice's pending state. */}
+        <SignInButton
+          onClick={() =>
+            void signOutBrowser({
+              callbackUrl: '/users/sign_in',
+              onStart: () => setIsSigningOut(true),
+              onUnfinished: () => setIsSigningOut(false),
+            })
+          }
+          disabled={isSigningOut}
+        >
+          {isSigningOut ? 'Signing out…' : signOutLabel}
         </SignInButton>
       </div>
     );

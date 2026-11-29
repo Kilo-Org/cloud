@@ -618,12 +618,16 @@ export async function readBrowserSession(
   };
 }
 
-/** The current admitted subject, without touching the idle clock or retiring any cookie. */
+/**
+ * Checks the current subject without touching the idle clock or retiring any cookie.
+ * A live issuer session with no app account is distinct from an app policy refusal.
+ */
 export async function readBoundBrowserSubject(
   setup: BrowserSessionSetup,
   cookieHeader: string | null
 ): Promise<
   | { status: 'admitted'; userId: string }
+  | { status: 'missing_account' }
   | { status: 'refused' }
   | Extract<BrowserSessionRead, { status: 'ended' | 'unavailable' }>
 > {
@@ -631,7 +635,9 @@ export async function readBoundBrowserSubject(
   if (read.status === 'ended' || read.status === 'unavailable') return read;
   if (read.status !== 'active') return { status: 'refused' };
   const admission = await admitSubject(read.session);
-  if (admission.decision !== 'admit') return { status: 'refused' };
+  if (admission.decision === 'refuse') {
+    return { status: admission.reason === 'no_account' ? 'missing_account' : 'refused' };
+  }
   if (!isBrowserSessionBindingCurrent(read.binding, admission.pepper)) {
     return { status: 'ended', wellFormedHandle: true };
   }

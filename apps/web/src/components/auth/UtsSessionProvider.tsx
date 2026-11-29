@@ -14,7 +14,7 @@ import { isPeerSignOutNotice, retryAfterSeconds } from '@/lib/auth/browser-sign-
  * `/api/auth/session`, so no NextAuth cookie is renewed. A check the server could not make keeps
  * the identity already shown (or stays `loading` before the first answer), never signs the page
  * out, and checks again after its `Retry-After`. A sign-out another tab of this origin announces
- * checks at once, however fresh the last answer is.
+ * checks at once, however fresh the last answer is, replacing a check already in flight.
  */
 
 const SESSION_PATH = '/api/auth/uts/session';
@@ -87,7 +87,10 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
   const queryClient = useQueryClient();
   const { data: check, refetch } = useQuery({
     queryKey: QUERY_KEY,
-    queryFn: () => checkBrowserSession(queryClient.getQueryData<BrowserSessionCheck>(QUERY_KEY)),
+    queryFn: ({ signal }) =>
+      checkBrowserSession(queryClient.getQueryData<BrowserSessionCheck>(QUERY_KEY), (input, init) =>
+        fetch(input, { ...init, signal })
+      ),
     retry: false,
     refetchInterval: query => retryDelayMs(query.state.data),
   });
@@ -95,11 +98,18 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
       if (event.storageArea && event.storageArea !== window.localStorage) return;
-      if (isPeerSignOutNotice(event.key, event.newValue)) void refetch();
+      if (!isPeerSignOutNotice(event.key, event.newValue)) return;
+      // TanStack's `Query.fetch` reuses an in-flight request while the query has no data, so
+      // `refetch()` alone would drop this check until the mount answer arrived. Cancel the exact
+      // query first: that ends the in-flight retryer (and aborts its request through the signal
+      // above), so the check below always issues its own request. `cancelQueries` cancels
+      // synchronously, so the refetch after it already sees an idle query.
+      void queryClient.cancelQueries({ queryKey: QUERY_KEY, exact: true });
+      void refetch();
     };
     window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
-  }, [refetch]);
+  }, [queryClient, refetch]);
 
   const update = useCallback(async () => {
     const { data } = await refetch();

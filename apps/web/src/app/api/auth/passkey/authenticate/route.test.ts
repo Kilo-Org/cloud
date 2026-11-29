@@ -490,21 +490,28 @@ describe('Web passkey browser-session check', () => {
     }
   );
 
-  it.each(['missing incoming', 'missing current', 'blocked current'])(
+  it.each([
+    ['missing incoming', 403, 'browser_session_refused'],
+    ['missing current', 409, 'browser_session_ended'],
+    ['both missing', 403, 'browser_session_refused'],
+    ['blocked current', 403, 'browser_session_refused'],
+  ] as const)(
     'does not claim a difference when the subject proof is %s',
-    async arm => {
+    async (arm, status, error) => {
       const user = await insertTestUser({
         google_user_email: `uts-${randomUUID()}@gmail.com`,
         ...(arm === 'blocked current' ? { blocked_reason: 'test refusal' } : {}),
       });
       const { issuer, cookie } = await installIssuer(
-        arm === 'missing current' ? 'missing-browser-user' : user.id
+        arm === 'missing current' || arm === 'both missing' ? 'missing-browser-user' : user.id
       );
-      if (arm !== 'missing incoming') {
+      if (arm === 'missing current' || arm === 'blocked current') {
         mockVerifyAuthenticationOwner.mockResolvedValue(user.id);
       }
       const response = await POST(createRequest(verifyBody, { ...optIn, cookie, origin }));
-      await checkReply(response, 403, 'browser_session_refused');
+      await checkReply(response, status, error);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(mockVerifyAuthentication).not.toHaveBeenCalled();
       expect(issuer.calls).toEqual([{ path: '/account/browser-sessions/read', status: 200 }]);
     }
   );

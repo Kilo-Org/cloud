@@ -142,6 +142,10 @@ type SignInScenario = {
   workosHint?: boolean;
   recoveryControl?: 'Sign out' | 'Sign out of this browser';
   nextAuthCallback?: string;
+  /** The Continue link's destination, when the sign-in page's callback carries tracking. */
+  continueHref?: string;
+  /** The notice's sign-out end stays in flight, so the toast's retry can overlap it. */
+  overlap?: boolean;
 };
 
 const signInScenarios: SignInScenario[] = [
@@ -156,6 +160,17 @@ const signInScenarios: SignInScenario[] = [
     recoveryControl: 'Sign out',
   },
   {
+    name: 'overlapping notice and retry-toast sign-out',
+    query: { error: 'SIGN-OUT-REQUIRED' },
+    status: 409,
+    reply: { error: 'different_browser_account' },
+    outcome: 'Signed In to Another Account',
+    enabled: true,
+    optIn: true,
+    recoveryControl: 'Sign out',
+    overlap: true,
+  },
+  {
     name: 'typed already-current outcome',
     query: { error: 'browser_session_current' },
     status: 200,
@@ -163,6 +178,16 @@ const signInScenarios: SignInScenario[] = [
     outcome: 'This browser is already signed in to this Kilo account.',
     enabled: true,
     optIn: true,
+  },
+  {
+    name: 'typed already-current outcome carrying sign-in tracking',
+    query: { error: 'browser_session_current', utm_campaign: 'launch' },
+    status: 200,
+    reply: { outcome: 'browser_session_current' },
+    outcome: 'This browser is already signed in to this Kilo account.',
+    enabled: true,
+    optIn: true,
+    continueHref: '/users/after-sign-in?utm_campaign=launch',
   },
   {
     name: 'stale browser while the normal form uses a WorkOS hint',
@@ -246,7 +271,8 @@ const signInScenarios: SignInScenario[] = [
 
 test.each(signInScenarios)('normal sign-in form: $name', async scenario => {
   const { query, status, reply, outcome, enabled, optIn } = scenario;
-  const { workosHint, recoveryControl, nextAuthCallback } = scenario;
+  const { workosHint, recoveryControl, nextAuthCallback, overlap } = scenario;
+  const continueHref = scenario.continueHref ?? '/users/after-sign-in';
   const requireFromHere = createRequire(__filename);
   const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
   const { parseHTML } = requireFromNext('linkedom') as {
@@ -270,6 +296,8 @@ test.each(signInScenarios)('normal sign-in form: $name', async scenario => {
     name => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const
   );
   const end = ['/api/auth/uts/end', { method: 'POST' }];
+  const pendingEnd = overlap ? Promise.withResolvers<Response>() : undefined;
+  const setItem = jest.fn();
   let root: Root | undefined;
   let restoreFetch: (() => void) | undefined;
 
@@ -285,6 +313,7 @@ test.each(signInScenarios)('normal sign-in form: $name', async scenario => {
     document.oninput = null;
     Object.assign(globalThis, globals);
     Object.defineProperty(window, 'location', { configurable: true, value: { assign } });
+    Object.defineProperty(window, 'localStorage', { configurable: true, value: { setItem } });
     mockSignOut.mockClear();
     mockSignIn.mockClear();
     mockBrowserSessions.mockReturnValue(enabled ? 'development' : null);
@@ -303,7 +332,9 @@ test.each(signInScenarios)('normal sign-in form: $name', async scenario => {
       .mockResolvedValueOnce(Response.json({ challengeId: 'challenge', options: {} }))
       .mockResolvedValueOnce(Response.json(reply, { status }))
       .mockResolvedValueOnce(new Response(null, { status: 503, headers: { 'Retry-After': '7' } }))
-      .mockResolvedValueOnce(new Response(null, { status: 200 }));
+      .mockImplementationOnce(() =>
+        pendingEnd ? pendingEnd.promise : Promise.resolve(new Response(null, { status: 200 }))
+      );
 
     // Load React DOM after installing linkedom's globals.
     const { createRoot } = await import('react-dom/client');
@@ -350,7 +381,7 @@ test.each(signInScenarios)('normal sign-in form: $name', async scenario => {
     expect(mockSignOut).not.toHaveBeenCalled();
     expect(assign).not.toHaveBeenCalled();
     expect(container.textContent).toContain(outcome);
-    const continueLink = container.querySelector('a[href="/users/after-sign-in"]');
+    const continueLink = container.querySelector(`a[href="${continueHref}"]`);
     if ('outcome' in reply) {
       expect(continueLink?.textContent?.trim()).toBe('Continue');
       expect(container.textContent).not.toContain('Signed In to Another Account');
@@ -384,10 +415,40 @@ test.each(signInScenarios)('normal sign-in form: $name', async scenario => {
       expect.objectContaining({ action: expect.objectContaining({ label: 'Try again' }) })
     );
 
+    if (overlap) {
+      // A failed attempt frees the notice again, so the user is not left on a dead control.
+      expect(button('Signing out…')).toBeUndefined();
+      expect(button(recoveryControl)?.disabled).toBe(false);
+
+      // The failed attempt released both controls; the toast's retry is admitted and the notice
+      // shows that same attempt, so neither offers a second one while it is in flight.
+      const retry = mockToastError.mock.calls[0]?.[1]?.action?.onClick;
+      if (!retry) throw new Error('Expected the sign-out toast to offer a retry');
+      await act(async () => retry());
+      expect(fetchSpy.mock.calls).toEqual([end, end]);
+      expect(button('Signing out…')?.disabled).toBe(true);
+      expect(button(recoveryControl)).toBeUndefined();
+
+      // The same retry pressed again ends nothing a second time, so no second peer notice either.
+      await act(async () => retry());
+      expect(fetchSpy.mock.calls).toEqual([end, end]);
+      expect(assign).not.toHaveBeenCalled();
+
+      if (!pendingEnd) throw new Error('The overlap end request was not deferred');
+      await act(async () => pendingEnd.resolve(new Response(null, { status: 200 })));
+      expect(assign).toHaveBeenCalledTimes(1);
+      expect(assign).toHaveBeenCalledWith('/users/sign_in');
+      expect(setItem).toHaveBeenCalledTimes(1);
+      expect(mockSignOut).not.toHaveBeenCalled();
+      expect(button('Signing out…')?.disabled).toBe(true);
+      return;
+    }
+
     await act(async () => click(recoveryControl));
     expect(fetchSpy.mock.calls).toEqual([end, end]);
     expect(assign).toHaveBeenCalledTimes(1);
     expect(assign).toHaveBeenCalledWith('/users/sign_in');
+    expect(setItem).toHaveBeenCalledTimes(1);
     expect(mockSignOut).not.toHaveBeenCalled();
   } finally {
     try {

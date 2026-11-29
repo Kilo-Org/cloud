@@ -158,7 +158,7 @@ describe('UtsSessionProvider revalidation', () => {
     dom = undefined;
   });
 
-  function answerInOrder(...answers: Array<() => Response>) {
+  function answerInOrder(...answers: Array<() => Response | Promise<Response>>) {
     requested = [];
     mockFetch = jest.spyOn(globalThis, 'fetch');
     mockFetch.mockImplementation(async input => {
@@ -187,7 +187,7 @@ describe('UtsSessionProvider revalidation', () => {
     throw new Error(`Did not reach ${what}`);
   }
 
-  async function mount() {
+  async function render() {
     if (!dom) throw new Error('Install the DOM before mounting');
     // A static import would evaluate `react-dom/client` before the linkedom globals above
     // exist, so the DOM must be installed first and the module loaded here.
@@ -208,6 +208,10 @@ describe('UtsSessionProvider revalidation', () => {
         )
       );
     });
+  }
+
+  async function mount() {
+    await render();
     await settle(() => probe().status === 'authenticated', 'the first session answer');
   }
 
@@ -308,6 +312,63 @@ describe('UtsSessionProvider revalidation', () => {
     await settle(() => probe().status === 'unauthenticated', 'the signed-out answer');
 
     expect(requested).toEqual([SESSION_PATH, SESSION_PATH]);
+    expect(probe()).toEqual({ status: 'unauthenticated', text: 'no identity' });
+    expect(dom.document.querySelector('[role="status"]')).toBeNull();
+  });
+
+  test('a peer sign-out checks at once even before the first answer', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    const mountAnswer = Promise.withResolvers<Response>();
+    answerInOrder(() => mountAnswer.promise, endedAnswer);
+    await render();
+    await settle(() => requested.length === 1, 'the mount request');
+
+    // The first check is still in flight and the query has no data yet.
+    await act(async () => {
+      dispatchStorage('nextauth.message', PEER_SIGN_OUT);
+    });
+    await settle(() => probe().status === 'unauthenticated', 'the peer check to sign out');
+    expect(requested).toEqual([SESSION_PATH, SESSION_PATH]);
+
+    // The replaced mount check settles afterwards with a stale signed-in answer. The stub never
+    // reads `init.signal`, so only the query layer can discard that reply.
+    await act(async () => {
+      mountAnswer.resolve(signedInAnswer());
+      await jest.advanceTimersByTimeAsync(25);
+    });
+    expect(probe()).toEqual({ status: 'unauthenticated', text: 'no identity' });
+    expect(dom.document.querySelector('[role="status"]')).toBeNull();
+  });
+
+  test('a peer sign-out replaces a stale check already in flight and wins', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    const staleCheck = Promise.withResolvers<Response>();
+    answerInOrder(signedInAnswer, () => staleCheck.promise, endedAnswer);
+    await mount();
+
+    await act(async () => {
+      jest.advanceTimersByTime(61_000);
+    });
+    await act(async () => {
+      focusManager.setFocused(false);
+    });
+    await act(async () => {
+      focusManager.setFocused(true);
+    });
+    await settle(() => requested.length === 2, 'the stale focus refetch');
+
+    await act(async () => {
+      dispatchStorage('nextauth.message', PEER_SIGN_OUT);
+    });
+    await settle(() => probe().status === 'unauthenticated', 'the peer check to sign out');
+    expect(requested).toHaveLength(3);
+
+    await act(async () => {
+      staleCheck.resolve(signedInAnswer());
+      await jest.advanceTimersByTimeAsync(25);
+    });
     expect(probe()).toEqual({ status: 'unauthenticated', text: 'no identity' });
     expect(dom.document.querySelector('[role="status"]')).toBeNull();
   });

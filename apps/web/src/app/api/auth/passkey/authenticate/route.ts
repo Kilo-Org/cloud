@@ -118,7 +118,7 @@ async function verifyBrowserSession(
     }
     if (current.status === 'ended') return refuse('browser_session_ended');
     if (current.status === 'refused') return refuse('browser_session_refused');
-    if (current.userId === verifiedUserId) {
+    if (current.status === 'admitted' && current.userId === verifiedUserId) {
       return bff.browserSessionResponse({
         status: 200,
         json: { outcome: PASSKEY_BROWSER_SESSION_CURRENT },
@@ -126,7 +126,9 @@ async function verifyBrowserSession(
     }
     // The passkey attests its owner, not that the owner still has an account.
     if (!(await findUserById(verifiedUserId))) return refuse('browser_session_refused');
-    return refuse('different_browser_account');
+    return refuse(
+      current.status === 'missing_account' ? 'browser_session_ended' : 'different_browser_account'
+    );
   } catch (error) {
     if (error instanceof PasskeyVerificationError) throw error;
     captureException(error, { tags: { operation: 'passkey_browser_session_check' } });

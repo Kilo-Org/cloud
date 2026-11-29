@@ -140,15 +140,13 @@ export function DeviceAuthClient({
 
   const signOutBrowser = useBrowserSignOut();
 
-  const handleSignOut = async () => {
-    setIsSigningOut(true);
-
-    const signedOut = await signOutBrowser({
+  const handleSignOut = () =>
+    signOutBrowser({
       callbackUrl: getDeviceAuthSignInUrl(code, { app: isAppMode }),
       revokeAllBrowsers: true,
+      onStart: () => setIsSigningOut(true),
+      onUnfinished: () => setIsSigningOut(false),
     });
-    if (!signedOut) setIsSigningOut(false);
-  };
 
   const redirectToSignIn = () => {
     window.location.assign(getDeviceAuthSignInUrl(code, { app: isAppMode }));

@@ -1022,6 +1022,19 @@ const storeMeta = async (cf, batch) => ({
 });
 
 /**
+ * Serving versions of the other table Workers that bind one of this batch's shared targets (M142
+ * live parity), keyed by Worker, each read once. The early source gate and the full preflight use
+ * the same read, and the deployment snapshots use the same Worker names.
+ */
+export async function sharedBinderMeta(cf, target, table = TABLE) {
+  const binders = {};
+  for (const { worker } of sharedBinders(target.batch, table)) {
+    binders[worker] ??= await servingVersion(cf, worker);
+  }
+  return binders;
+}
+
+/**
  * Copier, source and store metadata in the shape the core preflight reads, plus the serving
  * version of every other table Worker that binds one of this batch's shared targets (M142 live
  * parity).
@@ -1030,14 +1043,10 @@ export async function cloudflareMeta(cf, target, table = TABLE) {
   const { copier: name } = target;
   const source = await servingVersion(cf, target.source);
   const copier = await servingVersion(cf, name);
-  const binders = {};
-  for (const { worker } of sharedBinders(target.batch, table)) {
-    binders[worker] ??= await servingVersion(cf, worker);
-  }
   return {
     source,
     store: await storeMeta(cf, target.batch),
-    sharedBinders: binders,
+    sharedBinders: await sharedBinderMeta(cf, target, table),
     copier: {
       doNamespaces: await cf.doNamespaces(name),
       deployments: copier.deployments,
@@ -1404,9 +1413,12 @@ export async function run(io) {
   const bound = deadline => boundBy(clock, deadline);
   const waitFor = (matches, deadline) =>
     awaitReceipt(tail, plan.runId, matches, deadline, stats, signal, batch);
-  // The in-run deployment snapshots cover this dispatch's source Worker only: a transient read is
-  // read once more.
-  const monitored = target ? [target.source] : [];
+  // The deployment snapshots cover this dispatch's source Worker plus the actual binders of its
+  // shared targets, each once: Auto Routing pins Kilo Ops through the pre-arm guard and cleanup
+  // without scanning unrelated Workers.
+  const monitored = target
+    ? [target.source, ...new Set(sharedBinders(target.batch, table).map(b => b.worker))]
+    : [];
   const snapshotInRun = () =>
     readBack(io, () => snapshot(cf, { names: monitored, now: () => clock.now() }));
 
@@ -1546,8 +1558,14 @@ export async function run(io) {
       version: await cf.version(target.source, servingSource[0].version_id),
     };
     const sourceGate = evaluateSourcePreflight(
-      { source, store: await storeMeta(cf, batch) },
-      batch
+      {
+        source,
+        store: await storeMeta(cf, batch),
+        sharedBinders: await sharedBinderMeta(cf, target, table),
+      },
+      batch,
+      WORKER_SOURCES,
+      table
     );
     report.gates.push(verdictOf(sourceGate));
     if (!sourceGate.ok) throw new StopError('source_preflight_failed');

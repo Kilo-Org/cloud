@@ -50,6 +50,10 @@ function secretRequests(infisical) {
   return infisical.requests.filter(request => request.route === 'secret');
 }
 
+function outcomes(result) {
+  return result.receipts.map(receipt => [receipt.name, receipt.outcome]);
+}
+
 test('the production slug is the project environment every destination and request names', () => {
   assert.equal(INFISICAL_ENVIRONMENT, 'production');
   assert.equal(destinationFor(PROJECT, 'STRIPE_SECRET_KEY'), `${FOLDER}/STRIPE_SECRET_KEY`);
@@ -125,7 +129,7 @@ test('STS/UTS credentials and customer secrets are listed as exclusions, never c
   ]);
 });
 
-test('a run creates the folders shallowest-first, then creates and verifies each name', async () => {
+test('a run creates the project folder, then copies every name into it', async () => {
   const infisical = fakeInfisical();
   const result = await runVercelProductionExport({
     project: PROJECT,
@@ -141,51 +145,25 @@ test('a run creates the folders shallowest-first, then creates and verifies each
       .filter(request => request.route === 'folder')
       .map(request => [request.path, request.name]),
     [
-      ['/', 'migration-temp'],
       ['/migration-temp', 'vercel'],
       ['/migration-temp/vercel', 'kilocode-app'],
       ['/migration-temp/vercel/kilocode-app', 'production'],
     ]
   );
-  assert.deepEqual(result.receipts, [
-    {
-      source: 'vercel',
-      scope: 'vercel/kilocode-app/production',
-      name: 'EMAIL_FROM',
-      outcome: 'created_equal',
-    },
-    {
-      source: 'vercel',
-      scope: 'vercel/kilocode-app/production',
-      name: 'NEXT_PUBLIC_APP_URL',
-      outcome: 'created_equal',
-    },
-    {
-      source: 'vercel',
-      scope: 'vercel/kilocode-app/production',
-      name: 'STRIPE_SECRET_KEY',
-      outcome: 'created_equal',
-    },
+  assert.deepEqual(outcomes(result), [
+    ['EMAIL_FROM', 'created_equal'],
+    ['NEXT_PUBLIC_APP_URL', 'created_equal'],
+    ['STRIPE_SECRET_KEY', 'created_equal'],
   ]);
-  assert.equal(infisical.store.get(`${FOLDER}/STRIPE_SECRET_KEY`), BUILD_ENV.STRIPE_SECRET_KEY);
-  // One create per name, then one read-back; nothing is updated.
-  assert.deepEqual(
-    secretRequests(infisical).map(request => request.method),
-    ['GET', 'POST', 'GET', 'GET', 'POST', 'GET', 'GET', 'POST', 'GET']
-  );
-  const create = JSON.parse(
-    secretRequests(infisical).find(request => request.method === 'POST').body
-  );
-  assert.deepEqual(create, {
-    projectId: '8cf601df-1c5a-4c8f-9e21-7e9af6728b06',
-    environment: 'production',
-    secretPath: FOLDER,
-    secretValue: BUILD_ENV.EMAIL_FROM,
-    type: 'shared',
-  });
+  for (const name of ['EMAIL_FROM', 'NEXT_PUBLIC_APP_URL', 'STRIPE_SECRET_KEY']) {
+    assert.equal(infisical.store.get(`${FOLDER}/${name}`), BUILD_ENV[name]);
+  }
+  for (const request of secretRequests(infisical)) {
+    assert.equal(request.secretPath, FOLDER, 'every request names the project folder');
+  }
 });
 
-test('a second run reports the folders and targets that already exist', async () => {
+test('a second run reports the folder and targets that already exist', async () => {
   const infisical = fakeInfisical();
   const env = { STRIPE_SECRET_KEY: BUILD_ENV.STRIPE_SECRET_KEY };
   await runVercelProductionExport({
@@ -201,10 +179,7 @@ test('a second run reports the folders and targets that already exist', async ()
     fetchImpl: infisical.fetchImpl,
   });
   assert.equal(again.folders, 'exists');
-  assert.deepEqual(
-    again.receipts.map(receipt => receipt.outcome),
-    ['exists_equal']
-  );
+  assert.deepEqual(outcomes(again), [['STRIPE_SECRET_KEY', 'exists_equal']]);
 });
 
 test('an existing equal target is reported and never overwritten', async () => {
@@ -217,14 +192,8 @@ test('an existing equal target is reported and never overwritten', async () => {
     accessToken: TOKEN,
     fetchImpl: infisical.fetchImpl,
   });
-  assert.deepEqual(
-    result.receipts.map(receipt => receipt.outcome),
-    ['exists_equal']
-  );
-  assert.deepEqual(
-    secretRequests(infisical).map(request => request.method),
-    ['GET']
-  );
+  assert.deepEqual(outcomes(result), [['STRIPE_SECRET_KEY', 'exists_equal']]);
+  assert.equal(infisical.store.get(`${FOLDER}/STRIPE_SECRET_KEY`), BUILD_ENV.STRIPE_SECRET_KEY);
 });
 
 test('an existing different target is reported and left untouched', async () => {
@@ -237,40 +206,8 @@ test('an existing different target is reported and left untouched', async () => 
     accessToken: TOKEN,
     fetchImpl: infisical.fetchImpl,
   });
-  assert.deepEqual(
-    result.receipts.map(receipt => receipt.outcome),
-    ['exists_differs']
-  );
+  assert.deepEqual(outcomes(result), [['STRIPE_SECRET_KEY', 'exists_differs']]);
   assert.equal(infisical.store.get(`${FOLDER}/STRIPE_SECRET_KEY`), 'value-from-an-earlier-run');
-  assert.deepEqual(
-    secretRequests(infisical).map(request => request.method),
-    ['GET']
-  );
-});
-
-test('a Create that loses a race reports the target that was already there', async () => {
-  const infisical = fakeInfisical({
-    initial: { [`${FOLDER}/EMAIL_FROM`]: BUILD_ENV.EMAIL_FROM },
-    getStatus: (_name, requests) =>
-      requests.filter(request => request.route === 'secret' && request.method === 'GET').length ===
-      1
-        ? 404
-        : 200,
-  });
-  const result = await runVercelProductionExport({
-    project: PROJECT,
-    env: { EMAIL_FROM: BUILD_ENV.EMAIL_FROM },
-    accessToken: TOKEN,
-    fetchImpl: infisical.fetchImpl,
-  });
-  assert.deepEqual(
-    result.receipts.map(receipt => receipt.outcome),
-    ['exists_equal']
-  );
-  assert.deepEqual(
-    secretRequests(infisical).map(request => request.method),
-    ['GET', 'POST', 'GET']
-  );
 });
 
 test('a refused read or write is a failure for that row alone', async () => {
@@ -281,13 +218,10 @@ test('a refused read or write is a failure for that row alone', async () => {
     accessToken: TOKEN,
     fetchImpl: refusedRead.fetchImpl,
   });
-  assert.deepEqual(
-    read.receipts.map(receipt => [receipt.name, receipt.outcome]),
-    [
-      ['EMAIL_FROM', 'failed'],
-      ['STRIPE_SECRET_KEY', 'created_equal'],
-    ]
-  );
+  assert.deepEqual(outcomes(read), [
+    ['EMAIL_FROM', 'failed'],
+    ['STRIPE_SECRET_KEY', 'created_equal'],
+  ]);
 
   const refusedWrite = fakeInfisical({ postStatus: name => (name === 'EMAIL_FROM' ? 422 : 200) });
   const write = await runVercelProductionExport({
@@ -296,14 +230,11 @@ test('a refused read or write is a failure for that row alone', async () => {
     accessToken: TOKEN,
     fetchImpl: refusedWrite.fetchImpl,
   });
-  assert.deepEqual(
-    write.receipts.map(receipt => receipt.outcome),
-    ['failed']
-  );
+  assert.deepEqual(outcomes(write), [['EMAIL_FROM', 'failed']]);
   assert.equal(refusedWrite.store.size, 0);
 });
 
-test('a value the server would alter is a failure, never a stored approximation', async () => {
+test('a read-back the server altered is a failure, never an accepted approximation', async () => {
   const tampered = fakeInfisical({ tamper: (_name, value) => `${value}\n` });
   const result = await runVercelProductionExport({
     project: PROJECT,
@@ -311,10 +242,7 @@ test('a value the server would alter is a failure, never a stored approximation'
     accessToken: TOKEN,
     fetchImpl: tampered.fetchImpl,
   });
-  assert.deepEqual(
-    result.receipts.map(receipt => receipt.outcome),
-    ['failed']
-  );
+  assert.deepEqual(outcomes(result), [['STRIPE_SECRET_KEY', 'failed']]);
 });
 
 test('values Infisical would normalize or expand are refused before any request', async () => {
@@ -331,19 +259,16 @@ test('values Infisical would normalize or expand are refused before any request'
     accessToken: TOKEN,
     fetchImpl: infisical.fetchImpl,
   });
-  assert.deepEqual(
-    new Map(result.receipts.map(receipt => [receipt.name, receipt.outcome])),
-    new Map([
-      ['BLANK_LINES', 'failed'],
-      ['EMPTY', 'failed'],
-      ['ORDINARY', 'created_equal'],
-      ['REFERENCE', 'failed'],
-      ['TRAILING_SPACE', 'failed'],
-    ])
-  );
+  assert.deepEqual(outcomes(result), [
+    ['BLANK_LINES', 'failed'],
+    ['EMPTY', 'failed'],
+    ['ORDINARY', 'created_equal'],
+    ['REFERENCE', 'failed'],
+    ['TRAILING_SPACE', 'failed'],
+  ]);
   assert.deepEqual(
     secretRequests(infisical).map(request => request.name),
-    ['ORDINARY', 'ORDINARY', 'ORDINARY']
+    ['ORDINARY', 'ORDINARY']
   );
 });
 
@@ -356,10 +281,7 @@ test('a folder that cannot be created fails every row without writing a secret',
     fetchImpl: infisical.fetchImpl,
   });
   assert.equal(result.folders, 'failed');
-  assert.deepEqual(
-    result.receipts.map(receipt => receipt.outcome),
-    ['failed']
-  );
+  assert.deepEqual(outcomes(result), [['STRIPE_SECRET_KEY', 'failed']]);
   assert.deepEqual(secretRequests(infisical), []);
   assert.equal(infisical.store.size, 0);
 });
@@ -368,7 +290,7 @@ test('receipts carry names and outcomes only, never a value', async () => {
   const infisical = fakeInfisical({
     initial: { [`${FOLDER}/EMAIL_FROM`]: 'an-existing-different-value' },
   });
-  const env = { ...BUILD_ENV, UNREADABLE: 'a'.repeat(70_000) };
+  const env = { ...BUILD_ENV, MULTILINE: `line one\nline two\n` };
   const result = await runVercelProductionExport({
     project: PROJECT,
     env,
@@ -383,16 +305,17 @@ test('receipts carry names and outcomes only, never a value', async () => {
     BUILD_ENV.EMAIL_FROM,
     BUILD_ENV[WRITER_TOKEN_ENV],
     'an-existing-different-value',
+    'line one',
     TOKEN,
   ]) {
     assert.equal(text.includes(value), false, 'a receipt must not contain a value');
   }
   assert.deepEqual(
     new Set(result.receipts.map(receipt => receipt.outcome)),
-    new Set(['created_equal', 'exists_differs', 'failed'])
+    new Set(['created_equal', 'exists_differs'])
   );
   for (const receipt of result.receipts) assert.ok(OUTCOMES.includes(receipt.outcome));
-  assert.equal(lines[0], 'folders\tvercel/kilocode-app/production\tcreated');
+  assert.equal(lines[0], `folders\tvercel/kilocode-app/production\tcreated`);
   assert.equal(lines.filter(line => line.startsWith('receipt\t')).length, 4);
   assert.ok(
     lines.includes(`excluded\tvercel/kilocode-app/production\t${WRITER_TOKEN_ENV}\twriter_token`)
@@ -403,10 +326,10 @@ test('receipts carry names and outcomes only, never a value', async () => {
       'summary',
       'vercel/kilocode-app/production',
       'names=4',
-      'created_equal=2',
+      'created_equal=3',
       'exists_equal=0',
       'exists_differs=1',
-      'failed=1',
+      'failed=0',
       `excluded=${result.excluded.length}`,
     ].join('\t')
   );

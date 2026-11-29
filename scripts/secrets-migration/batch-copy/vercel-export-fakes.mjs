@@ -38,8 +38,9 @@ export function fakeInfisical({ initial = {}, getStatus, postStatus, folderStatu
     }
 
     const name = decodeURIComponent(pathname.slice('/api/v4/secrets/'.length));
-    const secretPath = searchParams.get('secretPath');
-    requests.push({ route: 'secret', method, name, secretPath, body: init.body });
+    const body = init.body === undefined ? undefined : JSON.parse(init.body);
+    const secretPath = method === 'POST' ? body.secretPath : searchParams.get('secretPath');
+    requests.push({ route: 'secret', method, name, secretPath, body });
 
     if (method === 'GET') {
       const key = `${secretPath}/${name}`;
@@ -63,7 +64,6 @@ export function fakeInfisical({ initial = {}, getStatus, postStatus, folderStatu
     if (method === 'POST') {
       const status = postStatus?.(name) ?? 200;
       if (status !== 200) return json({ statusCode: status, error: 'Fixture' }, status);
-      const body = JSON.parse(init.body);
       const key = `${body.secretPath}/${name}`;
       if (store.has(key)) {
         return json(

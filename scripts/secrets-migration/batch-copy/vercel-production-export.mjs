@@ -1,28 +1,15 @@
 import {
-  API_BASE,
-  PROJECT_ID,
-  INFISICAL_REFERENCE,
-  infisicalStoredForm,
-  serializationParity,
-  utf8Parity,
-  bytesEqual,
-} from '../runtime-copy/src/core.mjs';
+  EXPORT_OUTCOMES,
+  INFISICAL_ENVIRONMENT,
+  createFolders,
+  exportSecret,
+} from './infisical-writer.mjs';
 
-// The one environment slug both the destination path and every Infisical request name. The
-// project's environments are `development`, `staging` and `production`; `prod` is not a slug.
-export const INFISICAL_ENVIRONMENT = 'production';
+// The shared writer owns the request shape, the environment slug and the outcome vocabulary; this
+// module owns only what a Vercel build environment means.
+export { EXPORT_OUTCOMES as OUTCOMES, INFISICAL_ENVIRONMENT };
 export const WRITER_TOKEN_ENV = 'STEP1_WRITER_TOKEN';
 
-export const OUTCOMES = Object.freeze([
-  'created_equal',
-  'exists_equal',
-  'exists_differs',
-  'failed',
-]);
-
-const MAX_VALUE_BYTES = 65_536;
-const MAX_RESPONSE_BYTES = 1_048_576;
-const FETCH_TIMEOUT_MS = 15_000;
 const NAME = /^[A-Z][A-Z0-9_]{0,127}$/;
 
 // Vercel's build environment. Every name here is injected by the platform or by the builder's
@@ -74,8 +61,7 @@ const PLATFORM_NAMES = new Set([
 ]);
 
 // The STS cutover provisions its own signing, login and bootstrap credentials, and a secret a
-// customer supplied is never ours to copy. Either one is listed as an exclusion, never written;
-// login and bootstrap credentials belong to the STS/UTS cutover, which owns those values.
+// customer supplied is never ours to copy. Either one is listed as an exclusion, never written.
 const STS_UTS_CREDENTIAL = /^(?:STS|UTS)_[A-Z0-9_]*?(?:KEY|TOKEN|SECRET|PASSWORD|PRIVATE_KEY)$/;
 const CUSTOMER_SECRET = /^CUSTOMER_/;
 
@@ -83,45 +69,6 @@ function ownData(record, key) {
   if (record === null || typeof record !== 'object') return undefined;
   const field = Object.getOwnPropertyDescriptor(record, key);
   return field?.enumerable && Object.hasOwn(field, 'value') ? field.value : undefined;
-}
-
-function cancel(stream) {
-  // Do not let a stalled cancellation delay the verdict.
-  void stream?.cancel().catch(() => {});
-}
-
-// Bounded body read. Too large, reset, timed out or otherwise unreadable -> undefined, never a
-// thrown parser error that could quote a value.
-async function readBoundedJson(body) {
-  if (!body) return undefined;
-  const decoder = new TextDecoder('utf-8', { fatal: true });
-  const reader = body.getReader();
-  let text = '';
-  let size = 0;
-  let complete = false;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) {
-        complete = true;
-        try {
-          return JSON.parse(text + decoder.decode());
-        } catch {
-          return undefined;
-        }
-      }
-      try {
-        size += value.byteLength;
-        if (size > MAX_RESPONSE_BYTES) return undefined;
-        text += decoder.decode(value, { stream: true });
-      } finally {
-        value.fill(0);
-      }
-    }
-  } finally {
-    if (!complete) cancel(reader);
-    reader.releaseLock();
-  }
 }
 
 /** Why a build-environment name is not a source, or undefined when the export copies it. */
@@ -160,175 +107,28 @@ export function destinationFor(project, name) {
   return `${secretFolder(project)}/${name}`;
 }
 
-function sameValue(left, right) {
-  if (typeof left !== 'string' || typeof right !== 'string') return false;
-  const a = utf8Parity(left);
-  const b = utf8Parity(right);
-  try {
-    return a.ok && b.ok && bytesEqual(a.bytes, b.bytes);
-  } finally {
-    a.bytes.fill(0);
-    b.bytes.fill(0);
-  }
-}
-
-// Infisical normalizes on create and expands references at create time. A value either of those
-// would change is refused rather than stored altered.
-function storable(value) {
-  if (value.length === 0 || value.length > MAX_VALUE_BYTES) return false;
-  if (infisicalStoredForm(value) !== value) return false;
-  if (INFISICAL_REFERENCE.test(value)) return false;
-  return utf8Parity(value).ok;
-}
-
-async function requestJson({ fetchImpl, accessToken, method, url, body, statuses }) {
-  const signal = AbortSignal.timeout(FETCH_TIMEOUT_MS);
-  const headers = { authorization: `Bearer ${accessToken}` };
-  if (body !== undefined) headers['content-type'] = 'application/json';
-  const response = await fetchImpl(url, {
-    method,
-    headers,
-    ...(body === undefined ? {} : { body }),
-    redirect: 'manual',
-    signal,
-  });
-  const { status } = response;
-  if (response.redirected || signal.aborted || !statuses.includes(status)) {
-    cancel(response.body);
-    return { status: 0 };
-  }
-  const reply = await readBoundedJson(response.body);
-  if (signal.aborted) return { status: 0 };
-  return { status, reply: reply === null || typeof reply !== 'object' ? undefined : reply };
-}
-
-function secretValueOf(reply) {
-  const secret = ownData(reply, 'secret');
-  const record = secret !== null && typeof secret === 'object' ? secret : reply;
-  const value = ownData(record, 'secretValue');
-  return typeof value === 'string' ? value : undefined;
-}
-
-async function readSecret(context, name) {
-  const query = new URLSearchParams({
-    projectId: PROJECT_ID,
-    environment: INFISICAL_ENVIRONMENT,
-    secretPath: secretFolder(context.project),
-    type: 'shared',
-    viewSecretValue: 'true',
-    expandSecretReferences: 'false',
-    includeImports: 'false',
-  });
-  const reply = await requestJson({
-    fetchImpl: context.fetchImpl,
-    accessToken: context.accessToken,
-    method: 'GET',
-    url: `${API_BASE}/api/v4/secrets/${encodeURIComponent(name)}?${query}`,
-    statuses: [200, 404],
-  });
-  if (reply.status === 404) return { kind: 'absent' };
-  if (reply.status !== 200) return { kind: 'error' };
-  const value = secretValueOf(reply.reply);
-  return value === undefined ? { kind: 'error' } : { kind: 'value', value };
-}
-
-async function createSecret(context, name, value) {
-  const secretPath = secretFolder(context.project);
-  const bytes = utf8Parity(value).bytes;
-  try {
-    const body = JSON.stringify({
-      projectId: PROJECT_ID,
-      environment: INFISICAL_ENVIRONMENT,
-      secretPath,
-      secretValue: value,
-      type: 'shared',
-    });
-    if (!serializationParity(body, bytes)) return 'error';
-    const reply = await requestJson({
-      fetchImpl: context.fetchImpl,
-      accessToken: context.accessToken,
-      method: 'POST',
-      url: `${API_BASE}/api/v4/secrets/${encodeURIComponent(name)}`,
-      body,
-      statuses: [200, 400],
-    });
-    if (reply.status === 200) return 'created';
-    if (reply.status !== 400) return 'error';
-    // Infisical refuses a Create over an existing name with one exact message. Any other 400
-    // (validation, reference, permission) is a failure, not an existing target.
-    const duplicate = `Secret '${name}' already exists in path '${secretPath}' of environment '${INFISICAL_ENVIRONMENT}'`;
-    return ownData(reply.reply, 'message') === duplicate ? 'exists' : 'error';
-  } finally {
-    bytes.fill(0);
-  }
-}
-
-async function createFolder(context, path, name) {
-  const reply = await requestJson({
-    fetchImpl: context.fetchImpl,
-    accessToken: context.accessToken,
-    method: 'POST',
-    url: `${API_BASE}/api/v2/folders`,
-    body: JSON.stringify({
-      workspaceId: PROJECT_ID,
-      environment: INFISICAL_ENVIRONMENT,
-      name,
-      path,
-    }),
-    statuses: [200, 201, 400, 409, 422],
-  });
-  if (reply.status === 200 || reply.status === 201) return 'created';
-  if (reply.status === 0) return 'error';
-  const message = ownData(reply.reply, 'message');
-  // A folder that already exists is the expected state of every run after the first.
-  return typeof message === 'string' && /already exists/i.test(message) ? 'exists' : 'error';
-}
-
 /**
- * Create the destination folders, shallowest first. Infisical does not create them implicitly for
- * a secret, and the temporary identity's Create permission on /migration-temp covers them.
+ * Create the destination folder of one project, parents first, below the operator-created
+ * `/migration-temp`. The shared writer throws when Infisical refuses a folder.
  */
-async function ensureFolders(context) {
-  const target = secretFolder(context.project);
-  const parts = target.slice(1).split('/');
-  let path = '/';
-  let state = 'exists';
-  for (const name of parts) {
-    const created = await createFolder(context, path, name);
-    if (created === 'error') return 'failed';
-    if (created === 'created') state = 'created';
-    path = path === '/' ? `/${name}` : `${path}/${name}`;
+async function ensureFolders({ project, accessToken, fetchImpl }) {
+  try {
+    const created = await createFolders({
+      paths: [secretFolder(project)],
+      accessToken,
+      fetchImpl,
+    });
+    return [...created.values()].includes('created') ? 'created' : 'exists';
+  } catch {
+    return 'failed';
   }
-  return state;
-}
-
-async function exportOne(context, name) {
-  const value = ownData(context.env, name);
-  if (typeof value !== 'string' || !storable(value)) return 'failed';
-
-  const existing = await readSecret(context, name);
-  if (existing.kind === 'error') return 'failed';
-  if (existing.kind === 'value') {
-    return sameValue(existing.value, value) ? 'exists_equal' : 'exists_differs';
-  }
-
-  const created = await createSecret(context, name, value);
-  if (created === 'error') return 'failed';
-  if (created === 'exists') {
-    const raced = await readSecret(context, name);
-    if (raced.kind !== 'value') return 'failed';
-    return sameValue(raced.value, value) ? 'exists_equal' : 'exists_differs';
-  }
-  const readBack = await readSecret(context, name);
-  if (readBack.kind !== 'value') return 'failed';
-  return sameValue(readBack.value, value) ? 'created_equal' : 'failed';
 }
 
 /**
  * Copy every user-defined variable of one Vercel project's production build environment to
- * `/migration-temp/vercel/<project>/production/<NAME>`: one Create per absent name, never an
- * update, then one read-back compared to the source value in memory. A row never stops the next.
- * The returned receipts carry names and outcomes only.
+ * `/migration-temp/vercel/<project>/production/<NAME>`: one Create per name through the shared
+ * writer (never an update, then one read-back compared in memory), one row at a time. A failed row
+ * never stops the next. The returned receipts carry names and outcomes only.
  */
 export async function runVercelProductionExport({ project, env, accessToken, fetchImpl }) {
   if (
@@ -342,18 +142,26 @@ export async function runVercelProductionExport({ project, env, accessToken, fet
   }
   const { names, excluded } = enumerateExportNames(env);
   if (names.length === 0)
-    return { outcome: 'complete', folders: 'skipped', receipts: [], excluded };
+    return { outcome: 'complete', folders: 'skipped', receipts: [], excluded: [] };
 
-  const context = { project, env, accessToken, fetchImpl };
-  const folders = await ensureFolders(context);
+  const folders = await ensureFolders({ project, accessToken, fetchImpl });
+  const secretPath = secretFolder(project);
   const scope = `vercel/${project}/${INFISICAL_ENVIRONMENT}`;
   const receipts = [];
   for (const name of names) {
-    let outcome;
-    try {
-      outcome = folders === 'failed' ? 'failed' : await exportOne(context, name);
-    } catch {
-      outcome = 'failed';
+    let outcome = 'failed';
+    if (folders !== 'failed') {
+      try {
+        outcome = await exportSecret({
+          name,
+          secretPath,
+          value: ownData(env, name),
+          accessToken,
+          fetchImpl,
+        });
+      } catch {
+        outcome = 'failed';
+      }
     }
     receipts.push({ source: 'vercel', scope, name, outcome });
   }

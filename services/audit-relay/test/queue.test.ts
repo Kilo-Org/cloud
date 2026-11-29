@@ -47,7 +47,7 @@ import {
 } from './helpers';
 
 const DLQ_PAGE_HEAD =
-  'bot: audit-relay gave up on message(s) from kilo-audit-dlq (at most one page per stream an hour; the rest are in the logs). A stream behind a lost batch stalls until it is re-sent:';
+  'bot: audit-relay gave up on message(s) from kilo-audit-dlq (at most one page per stream an hour; the rest are in the logs):';
 
 async function runQueue(queue: string, bodies: unknown[], attempts = 1) {
   const batch = createMessageBatch(
@@ -482,25 +482,34 @@ describe('queue handler', () => {
         ...forged,
         events: forged.events.map(event => ({ ...event, source })),
       });
+      // Each case must page even if an earlier delivery used the shared unknown claim.
+      await runInDurableObject(getStreamDOStub(env, UNKNOWN_STREAM_OBJECT), (_instance, state) =>
+        state.storage.delete('page_claim:dead_letter')
+      );
 
       const { batch, result } = await runQueue(queue, [body.buffer]);
 
       expect(result.retryMessages).toEqual([]);
-      expect(result.explicitAcks).toHaveLength(1);
       expect(await listObjectKeys(`streams/${stream}/`)).toEqual([]);
       const [message] = batch.messages;
+      expect(result.explicitAcks).toEqual([message.id]);
       const key = deadLetterKey(null, message.timestamp, message.id);
       expect(await storedBytes(key)).toEqual(body);
-      // Refused batches share the unknown bucket's hourly page with every other test here, so the
-      // log line, which every refusal writes, is what this checks; a page carries the same text.
       const given = errors.mock.calls
         .map(([line]) => String(line))
         .filter(line => line.startsWith('{"event":"audit_relay.dead_letter_given_up"'))
         .map(line => JSON.parse(line));
       expect(given).toEqual([expect.objectContaining({ queue, stream, key, reason, toSeq: 2 })]);
-      for (const page of pageTexts(http.requests)) {
-        expect(page).toContain(`\n${stream} seq 1..2 (${reason}) after 1 attempts at ${key}`);
-      }
+      const pages = pageTexts(http.requests);
+      expect(pages).toHaveLength(1);
+      expect(pages[0]).toContain(`\nunknown stream (${reason}) after 1 attempts at ${key}`);
+      expect(pages[0]).not.toContain(stream);
+      expect(pages[0]).toContain(
+        'preserve any retained copies and open an incident with the audit-relay owners'
+      );
+      expect(pages[0]).toContain('R2 retention does not authorize a resend');
+      expect(pages[0]).toContain('Do not replay, rewrite or disclose retained bytes');
+      expect(pages[0]).not.toMatch(/give the key|until it is re-sent/i);
       errors.mockRestore();
     }
   );

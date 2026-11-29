@@ -59,11 +59,11 @@ export const NEXT_STEP_ARCHIVE_CONFLICT =
 export const NEXT_STEP_DUPLICATE_MISMATCH =
   'the archived object stays authoritative: do not overwrite it, and escalate the re-sent range to the producing service owner (Runbook: archive integrity)';
 export const NEXT_STEP_DEAD_LETTER =
-  'check the reported storage outcome. If R2 holds the bytes, give the key to the producing service owner. Otherwise open an incident with the audit-relay owners. Do not replay or rewrite production bytes (Runbook: dead letters)';
+  'read-only: preserve any retained copies and open an incident with the audit-relay owners. R2 retention does not authorize a resend. Do not replay, rewrite or disclose retained bytes (Runbook: dead letters)';
 export const NEXT_STEP_DEAD_LETTER_BACKUP =
-  'read-only: open an audit-relay incident for the audit-relay owners with the stream, range and page time; do not delete, overwrite or export the R2 object or the custody row (Runbook: dead-letter backup custody)';
+  'read-only: preserve any copies and open an incident for the audit-relay owners with the page time and reported details. Treat the reported stream and range as unverified. Do not delete, overwrite, export or replay either copy (Runbook: dead-letter backup custody)';
 export const NEXT_STEP_CHECKPOINT =
-  'read-only: check the SignerDO health and the checkpoints/ prefix in R2, then hand the failing hour to the audit-relay owners; the missed hour is not backfilled (Runbook: checkpoints and verification)';
+  'read-only: check the SignerDO health and the checkpoints/ prefix in R2, then hand the failing hour to the audit-relay owners. The next regular run signs a new hour and cannot repair the missed hour. Do not replay prior invocations or rewrite checkpoints (Runbook: checkpoints and verification)';
 export const NEXT_STEP_VERIFY =
   'inspect the named stream and object read-only; if it changed, escalate to security and the audit-relay owners to restore it, then re-run the pass (Runbook: checkpoints and verification)';
 export const NEXT_STEP_VERIFY_OVERDUE =

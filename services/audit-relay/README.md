@@ -27,11 +27,11 @@ it. Before any stream sees a batch, the consumer checks it against its queue
 | `kilo-audit-migration-proxy[-staging\|-local]` (design Q66) | `migration-proxy:<env>:<rest>` | `kilo:migration-proxy:<env>` |
 
 `<env>` is `production`, `staging` or `development` (for `-local`). A batch that fails is refused
-like an undecodable body: its bytes go to `dead-letter/unknown/`, it pages
+like an undecodable body: its bytes go to `dead-letter/unknown/`, and it pages
 (`refused_queue_not_allowed`, `refused_stream_not_allowed` or `refused_source_mismatch`) through
-the unknown bucket's hourly budget, and it is acked, never filed or paged under the stream it
-claims. So no producer can write another producer's stream, its dead-letter prefix or its hourly
-page.
+the unknown bucket's hourly budget. It is acked only with proven R2 retention or backup custody,
+never filed or paged under the stream it claims. So no producer can write another producer's
+stream, its dead-letter prefix or its hourly page.
 
 One `StreamDO` per audit stream (`idFromName(stream)`) is the single writer for that stream. It
 holds the head `{ seq, hash }` and decides what a batch means before any sink is touched:
@@ -161,17 +161,17 @@ what the on-call engineer must do, and where the exact steps are. Nothing else g
   `audit_relay.page_undelivered` (the webhook did not accept it, `deadline` says whether the page
   deadline cut it) or `audit_relay.page_failed` (the secret could not be read), and the caller keeps
   its own outcome. The deadline bounds how long archive or verification work waits on a page.
-- **Retry depends on the sender.** `pageOperator` reports whether Slack accepted the page. A gap
-  episode retries the same text after `PAGE_RETRY_MS` (5 minutes). The verifier and checkpoint
-  senders retry on their next eligible work. Queue pages and parked backup summaries log delivery
-  failures without scheduling a retry. When Slack accepts a post before its response is lost, a
-  sender that retries can post the same page twice.
+- **Retry depends on the sender.** The relay keeps a deadline and the original text for each gap
+  issue. It retries after `PAGE_RETRY_MS` (5 minutes) only while the issue still needs action. It
+  drops the retry if the named range has been archived. The verifier and checkpoint senders
+  retry on their next eligible work. Queue pages and parked backup summaries log delivery failures
+  without a retry. A lost Slack response can lead to a duplicate delivery.
 - **One page per episode.** A stream's `gap_episode` record lists the issues already delivered: a
   moving head, a re-formed gap or a second missing sequence inside the same stall pages nothing.
-  After 10 quiet minutes (`GAP_EPISODE_SETTLE_MS`) the episode owes one resolution. The hourly
-  checkpoint is its own episode in the verifier: the first failed hour of a continuous run pages,
-  later failures of that run stay quiet, and a successful fresh checkpoint re-arms it for the next
-  new failure (no resolution page).
+  The settle window starts when the relay observes no gap, held row, or turned-away range above
+  the head. After 10 gap-free minutes, a confirmed page gets one resolution. An episode with no
+  confirmed page closes silently. The first checkpoint failure in a continuous run pages, later
+  failures stay quiet after delivery, and a successful checkpoint re-arms it.
 - **Resolution owed until sent.** The settled episode stores the owed resolution (its open time and
   the settled head) before sending, keeps it when the webhook rejects it, and deletes the episode
   only on a confirmed send; a retry sends the same text. Renewed gap or custody pressure clears the
@@ -260,9 +260,9 @@ any custody archive I/O for that row, whatever woke the object.
   the stream's episode began, the episode pages even with no new traffic. The age is measured from
   the episode's first evidence, not from the latest expected sequence, so a head that advances
   through a backlog does not restart it, and the episode pages the missing sequence once however
-  many gaps it crosses. The cap warning at 80 % keeps its own durable hourly window that survives
-  an empty store, and a page the window holds back is delivered before the next drain does
-  anything else, so neither starves the other.
+  many gaps it crosses. A rejected page keeps its own retry deadline rather than reusing the
+  missing-sequence deadline. The relay drops a retry if the head passes the sequence it names.
+  The 80 % cap warning cannot send while a missing-sequence page is confirmed or still owed.
 - **A lone failing row.** A row that keeps failing its own archive write (and therefore never
   looks like a missing sequence) pages on its own failure age once the retry has persisted for the
   documented hour, once per episode and once per stopped row; its bytes and retry deadline stay
@@ -306,11 +306,9 @@ batch) routinely delivers a burst of later batches first, which reaches the coun
 one stuck batch retried every 30 s reaches both together after about 5 minutes, well before its
 `max_retries: 24` (about 12 minutes) send it to the DLQ.
 
-Closing one gap (the head advances) starts the next gap's count from zero, but it does **not**
-start a new page episode: while a gap or custody pressure remains, the stream is still in the same
-episode and pages nothing more. Only a settle window with no gap and no held batch closes it, and
-that closure pages one resolution. A stream that stalls again later is a new episode and pages
-again.
+An advancing head starts a new gap count, but does not by itself start a new page episode. The
+same episode stays open while a gap, held row, or turned-away range above the head remains. It
+closes only after the gap-free settle window. A later stall then opens a new episode.
 
 ### Dead letters
 
@@ -320,11 +318,11 @@ cap, about 5.25 hours) or when custody could not take it (above a cap, a same-ke
 caller that supplied no envelope) and it stayed behind the gap for its 24 retries (about 12
 minutes). The DLQ has **one** consumer (`max_batch_size: 100`,
 `max_concurrency: 1`): it groups each batch of messages by stream, runs the streams in parallel
-and each stream in sequence order, and offers each decodable batch to its stream again, so
-batches an R2 outage or a gap dead-lettered archive themselves once the cause is gone, with no
-manual step: an `accepted` batch, a `duplicate` that matches the archive, or a batch the stream
-takes into pending custody is acked with nothing kept. Once one batch of a stream is still
-waiting, its later batches in the same delivery are not offered (they would only gap). Several
+and each stream in sequence order, and offers each decodable batch allowed by its queue to its
+stream again, so batches an R2 outage or a gap dead-lettered archive themselves once the cause is
+gone, with no manual step: an `accepted` batch, a `duplicate` that matches the archive, or a batch
+the stream takes into pending custody is acked with nothing kept. Once one batch of a stream is
+still waiting, its later batches in the same delivery are not offered (they would only gap). Several
 consumers would hold later chunks of a stream while an earlier one is still archiving and push
 them all back behind its gap, so there is one.
 
@@ -341,23 +339,26 @@ compared byte for byte; other bytes, no object or a failed read go to backup cus
 a failed write (`stage: readback`). A waiting retry and a fresh write keep today's path with no
 extra read. A message that cannot recover is paged, and acked only once its bytes are proven in
 R2 or held by backup custody: a duplicate that disagrees with the archive (`duplicate_content`,
-`duplicate_unaligned`, `duplicate_corrupt`), an archive conflict, an undecodable body (main
-queue or DLQ), or a batch still waiting at its final delivery. A final delivery whose bytes are
-in neither place (`store_failed`) is logged (`dead_letter_write_failed`, then
+`duplicate_unaligned`, `duplicate_corrupt`), an archive conflict, an undecodable or refused body
+(main queue or DLQ), or a batch still waiting at its final delivery. A final delivery whose bytes
+are in neither place (`store_failed`) is logged (`dead_letter_write_failed`, then
 `dead_letter_given_up` with `acked: false`), paged and retried instead of acked; Queues deletes it
 after that delivery anyway (`max_retries: 100` is the Queues maximum and the DLQs have no
 dead-letter queue of their own), so it is a real loss and is counted as one. Pages name the
-stream, sequence range, reason, attempt count, and storage outcome. They include the key only
-when R2 holds the bytes, and never include the payload. Each stream claims one page an hour from
-the owner's StreamDO (`page_claim:dead_letter`). Bodies with no readable stream share the
-`~unknown` object's claim. Every message is logged. If the claim call fails, the message pages
-nothing (`pageClaimFailed` on its `dead_letter_given_up` line, `paged: false`). Its queue disposition
-is unchanged. When Slack does not accept the summary, `audit_relay.page_undelivered` records it.
+stream and sequence range when known and allowed by the source queue, plus reason, attempt count,
+and storage outcome. They include the key only when R2 holds the bytes, and never include the
+payload. Each stream claims one page an hour from its StreamDO (`page_claim:dead_letter`).
+The first deployment with this key also honors a current claim under `dead_letter_paged_at`.
+Refused and undecodable messages share the `~unknown` object's claim. Every message is logged.
+If the claim call fails, the message pages nothing (`pageClaimFailed` on its
+`dead_letter_given_up` line, `paged: false`). Its queue disposition is unchanged. When Slack does
+not accept the summary, `audit_relay.page_undelivered` records it.
 
-A batch lost at its final delivery stalls its stream. Every later batch gap-retries behind it.
-If R2 holds the bytes, give the key to the producing service owner, who re-sends the stored bytes.
-If the copy is not proven, open an incident with the audit-relay owners. Do not replay or rewrite
-production bytes.
+A missing range can stall its stream. A dead-letter page reports custody, not permission to
+re-send. Preserve any retained copies and open an incident with the audit-relay owners. Do not
+replay, rewrite or disclose retained bytes. The owners must independently verify the authorized
+producer and disposition before any confirmed recoverable range may be re-sent. See the
+[dead-letter runbook](#on-call-runbook-dead-letter).
 
 <a id="dead-letter-backup-custody"></a>
 ### Dead-letter backup custody
@@ -404,16 +405,12 @@ only on a row's own transitions (handoff, write, retry, park) and page updates.
   per object at most once an hour, with the counts of each kind, the first row's stream, range and
   kind (never its key or message id), and a link to this section. A summary the window holds back
   stays owed in the counters (`unpaged`), so a restart that lost the alarm re-arms it.
-- **Incident escalation for parked rows.** Open an audit-relay incident for the audit-relay
-  owners with the page's stream, range, kind and time. Do not delete, overwrite or export the R2
-  object or the custody row, and do not replay anything, without the owners' explicit approval:
-  the 400-day lock already prevents an overwrite, and the custody row is the only copy of the bytes
-  the queue delivered. The owners find the row through the `dead_letter_backup_conflict` log
-  line's stream and range. This build has no export or release path for parked rows: a resolution
-  is a reviewed change that adds one, approved by the owners. An R2 conflict means a second
-  writer or a rewritten object under a dead-letter key; an invalid row means Durable Object
-  storage returned bytes that no longer match what was stored. Treat either as a possible
-  integrity incident.
+- **Incident escalation for parked rows.** Preserve any copies and open an incident for the
+  audit-relay owners with the page time and reported details. Treat the reported stream and range
+  as unverified. Do not delete, overwrite, export or replay either copy. The owners can locate
+  the row through the `dead_letter_backup_conflict` log. This build has no export or release
+  path for parked rows. An R2 conflict means the key holds different bytes; an invalid row means
+  the stored row fails an integrity check. Treat either as a possible integrity incident.
 - **Stuck rows.** A row still failing an hour after its handoff is logged once as
   `dead_letter_backup_stuck` and keeps retrying on its own. It does not page: there is no on-call
   action beyond R2's own status, and the loss guard reads the log.
@@ -473,13 +470,13 @@ count() by bin(_time, 5m), workload = tostring(['data.attributes.workload'])`.
   The private key is generated in the Durable Object, kept in its storage as PKCS#8, and never
   returned by an RPC method. The checkpoint is written create-only; a repeated run in the same hour
   finds the existing file and accepts it only when its signature equals the new one (Ed25519 is
-  deterministic, so unchanged heads sign identically). The hour key is immutable, so a failed hour
-  stays missing and **is never backfilled**: the next hourly run signs a new hour. A run that
-  cannot write its checkpoint fails, and the verifier admits the failure as one continuous
-  episode: its first miss pages (`could not write the hourly checkpoint`, naming the hour key and
-  saying it is not backfilled), later failures of the same run only log, and a successful fresh
-  checkpoint deletes the episode so the next new miss pages again. A stale invocation (an older
-  scheduled hour arriving after a newer outcome) is ignored and cannot reopen or clear that state.
+  deterministic, so unchanged heads sign identically). The next regular hourly run signs a new
+  hour and cannot repair a missed hour. Do not replay prior invocations or rewrite checkpoints.
+  A run that cannot write its checkpoint fails, and the verifier admits the failure as one
+  continuous episode: its first miss pages (`could not write the hourly checkpoint`, naming the
+  hour key), later failures of the same run only log, and a successful fresh checkpoint deletes
+  the episode so the next new miss pages again. The verifier ignores an outcome from an older
+  scheduled hour after a newer outcome; the older outcome cannot reopen or clear paging state.
 - The public key set is served at `GET /.well-known/audit-checkpoint-keys.json`
   (`https://audit-relay.kiloapps.io/.well-known/audit-checkpoint-keys.json`). `kid` is the RFC 7638
   thumbprint of the JWK.
@@ -638,12 +635,12 @@ archived; those later batches wait in pending custody, and the paged range is th
    object is the head, and the missing range is `head.seq + 1` up to the lowest held `fromSeq` the
    page names. The bucket dashboard shows the objects; `pnpm exec wrangler r2 bucket info
    kilo-audit-archive -J eu` confirms the bucket itself.
-2. Name the producer from the stream prefix and have its owner re-send the missing range to that
-   producer's queue: `sts:<env>:...` → `kilo-audit`, `uts:<env>:...` → `kilo-audit-uts`,
-   `migration-proxy:<env>:...` → `kilo-audit-migration-proxy`. STS keeps relayed rows for 7 days
-   and re-sends every row above its watermark on its next alarm, so a batch whose send threw is
-   already being retried there; a batch the queue accepted and then lost has to be re-sent from its
-   stored object (see [Dead letters](#on-call-runbook-dead-letter)).
+2. Verify the authorized producer from the queue ownership configuration and confirm the missing
+   range before asking that producer to re-send it: `sts:<env>:...` → `kilo-audit`,
+   `uts:<env>:...` → `kilo-audit-uts`, `migration-proxy:<env>:...` → `kilo-audit-migration-proxy`.
+   STS keeps relayed rows for 7 days and re-sends every row above its watermark on its next alarm,
+   so a batch whose send threw is already being retried there. If a dead letter is involved,
+   follow the [dead-letter runbook](#on-call-runbook-dead-letter) before requesting a resend.
 3. If the queue itself is backed up, check the consumer is attached and draining rather than
    changing the relay: `pnpm exec wrangler queues info kilo-audit` (and `kilo-audit-uts`,
    `kilo-audit-migration-proxy`, with `-staging` in staging).
@@ -725,22 +722,24 @@ was replaced; that range is re-sendable once the object is restored.
 <a id="on-call-runbook-dead-letter"></a>
 ### Dead letters
 
-A page from the dead-letter path names each lost batch (stream, sequence range, reason, attempts)
-and the object key that holds its exact bytes under
-`dead-letter/<stream or unknown>/<enqueue time>-<message id>.gz` (create-only, 400-day lock rule).
+A dead-letter page names the queue, reason, attempts and storage outcome. It shows the stream and
+range only for a batch allowed by that queue and includes the object key only when R2 holds the
+exact bytes under `dead-letter/<stream or unknown>/<enqueue time>-<message id>.gz`.
 
-1. Read only: record the object key and confirm it still exists in the archive bucket. The bytes
-   are the original gzip `AuditBatch`; on-call does not copy, rewrite or replay them.
-2. Hand the key to the stream's producing-service owner, who re-sends the bytes to the stream's main
-   queue as a `bytes` message (`queue.send(bytes, { contentType: 'bytes' })` from a Worker or the
-   Queues API bound to that queue; a dashboard text message is JSON and will not decode). The
-   stream archives it or answers `duplicate` if the range is already archived, so a repeated send
-   is safe.
-3. A batch that was lost behind a gap only needs the missing range re-sent first: the stream's
-   later batches are already archived or held.
+1. Read only: preserve any retained copies and open an incident with the audit-relay owners. Use
+   the page time, queue, reason and storage outcome to locate the delivery. Do not replay, copy,
+   disclose, delete or rewrite any retained bytes. R2 retention proves custody, not authenticity
+   or permission to re-send.
+2. Refused, undecodable, conflicting or unproven copies are evidence to preserve, never replay
+   material. Do not infer a producer from a claimed stream name.
+3. Before a range can be re-sent, the audit-relay owners must independently verify the authorized
+   producer from queue ownership configuration and confirm the range is missing and recoverable
+   against authoritative producer records and relay state. Only the verified producer may then
+   re-send the confirmed range.
 
-**Done when** the logs show `audit_relay.dead_letter_recovered` or `batch_archived` for that range
-and the stream's head passes it (`audit_relay.pending_drained`, `pending_cleared`).
+**Done when** the audit-relay owners have recorded the disposition. For a recovered range, confirm
+`audit_relay.dead_letter_recovered` or `audit_relay.batch_archived` and that the stream's head
+passes the range (`audit_relay.pending_drained` and `audit_relay.pending_cleared` if applicable).
 
 <a id="on-call-runbook-verification"></a>
 ### Checkpoints and verification
@@ -750,9 +749,11 @@ since the last verified checkpoint, and the monthly full pass verifies from gene
 pages once for the reason it names and keeps the anchor where it was.
 
 1. `could not write the hourly checkpoint <hour key>`: read only — check the SignerDO's health and
-   the `checkpoints/` prefix in R2, and hand the failing hour to the audit-relay owners; the missed
-   hour is never backfilled, and a new `audit_relay.checkpoint` for a later hour is the recovery
-   signal. One page covers the whole continuous failing run.
+   the `checkpoints/` prefix in R2, and hand the failing hour to the audit-relay owners. The next
+   regular run signs a new hour and cannot repair the missed hour. Do not replay prior invocations
+   or rewrite checkpoints. A new `audit_relay.checkpoint` for a later hour is the recovery signal
+   for the hourly job, not proof that the missing hour was repaired. One page covers the whole
+   continuous failing run.
 2. `chain verification failed (<reason>)`: the page names the stream and the object or checkpoint.
    Read only: inspect the named object and compare it with the off-account copy
    ([Archive integrity](#on-call-runbook-archive)). If it changed, security and the audit-relay
@@ -900,10 +901,9 @@ duplicates (matching, a matching suffix, forged content, an unaligned range), ou
 custody (hold and ack, drain once the gap fills, an identical reoffer, a divergent same-key retry,
 overlapping held rows, eviction and restart, the row and byte caps, an archive conflict and an
 undecodable row that stop the stream, the missing-sequence page with no new traffic, and the cap
-warning), the gap fallback, a stalled gap that pages once and keeps that page while the head moves
-to a new gap, the episode's one resolution after it settles, that resolution kept while a webhook
-fails and sent once when it recovers, a new episode that pages again, a custody missing page
-suppressed while a moving head keeps the episode open, the existing
+warning), the gap fallback, cooldown after a rejected page, partial head progress across
+dead-letter retries, the gap-free settle window, silent close without a stale resend request,
+legacy paging state, and a failed resolution sent once after Slack recovers. It also covers the
 partial-overlap trim, a held row that disagrees with the archive kept and paged, an Axiom outage
 that acks every archived batch and delivers it from the alarm (paging the start after two failed
 runs, logging the recovery without a page, and nothing for a second failure inside the hour), an

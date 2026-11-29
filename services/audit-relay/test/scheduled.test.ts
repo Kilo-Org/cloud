@@ -2,8 +2,9 @@ import { createScheduledController } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import worker from '../src';
 import type { Env } from '../src/env';
+import { PAGE_RETRY_MS } from '../src/page';
 import { CRONS } from '../src/schedule';
-import { axiomOk, env, pageTexts, recordingFetch } from './helpers';
+import { axiomOk, env, freezeClock, pageTexts, recordingFetch } from './helpers';
 
 const HOUR = (h: number) => Date.UTC(2026, 10, 25, h, 0, 0);
 const KEY = (h: number) => `checkpoints/2026-11-25T${String(h).padStart(2, '0')}:00:00.000Z.json`;
@@ -24,6 +25,7 @@ function failingEnv(): Env {
 
 describe('scheduled handler', () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
@@ -52,7 +54,8 @@ describe('scheduled handler', () => {
     const failing = run(8);
     await vi.waitFor(() => expect(held).toHaveLength(1));
     expect(posts[0]).toContain(KEY(8));
-    expect(posts[0]).toContain('not backfilled');
+    expect(posts[0]).toContain('the next routine hourly run signs its own hour, not this one');
+    expect(posts[0]).not.toContain('not backfilled');
 
     // A newer checkpoint succeeds while the post is still in flight: it owns the state now.
     await expect(run(9, env)).resolves.toBeUndefined();
@@ -75,7 +78,8 @@ describe('scheduled handler', () => {
     expect(posts).toHaveLength(2);
   });
 
-  it('retries an undelivered page on the next failure of the same run, then stays quiet', async () => {
+  it('keeps a rejected checkpoint page quiet for five minutes, even on the same hour', async () => {
+    freezeClock();
     let slackDown = true;
     const http = recordingFetch(request => {
       if (request.url !== 'https://hooks.slack.test/audit-relay') return axiomOk();
@@ -98,15 +102,20 @@ describe('scheduled handler', () => {
     await expect(run(20)).rejects.toThrow('r2 unavailable');
     expect(pageTexts(http.requests)).toHaveLength(1);
 
-    // The next failure of the same run retries the identical first-miss page and delivers it.
+    // A rejection releases the token, not the five-minute cooldown for the same scheduled hour.
     slackDown = false;
-    await expect(run(21)).rejects.toThrow('r2 unavailable');
+    await expect(run(20)).rejects.toThrow('r2 unavailable');
+    expect(pageTexts(http.requests)).toHaveLength(1);
+    vi.setSystemTime(Date.now() + PAGE_RETRY_MS);
+
+    // Retry the same first-miss text once the cooldown expires.
+    await expect(run(20)).rejects.toThrow('r2 unavailable');
     const pages = pageTexts(http.requests);
     expect(pages).toHaveLength(2);
     expect(pages[1]).toBe(pages[0]);
 
     // Delivered once: the next failure of the run is quiet.
-    await expect(run(22)).rejects.toThrow('r2 unavailable');
+    await expect(run(21)).rejects.toThrow('r2 unavailable');
     expect(pageTexts(http.requests)).toHaveLength(2);
   });
 });

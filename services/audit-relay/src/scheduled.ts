@@ -15,8 +15,8 @@ import { CRONS } from './schedule';
 export async function handleScheduled(controller: ScheduledController, env: Env): Promise<void> {
   switch (controller.cron) {
     case CRONS.hourlyCheckpoint: {
-      // The hour key is immutable: a failed hour stays missing, and a retry in the same hour can
-      // only write that key if its content is unchanged. Nothing backfills a missed hour.
+      // A routine invocation signs its own scheduled hour. Outcome ordering below does not fence
+      // archive writes: an old invocation still attempts its scheduled key.
       const hourKey = checkpointKey(checkpointHour(new Date(controller.scheduledTime)));
       try {
         const result = await createHourlyCheckpoint(env, controller.scheduledTime);

@@ -179,7 +179,7 @@ async function keepDeadLetters(
 
   await pageOperator(
     env,
-    `audit-relay gave up on message(s) from ${queue} (at most one page per stream an hour; the rest are in the logs). A stream behind a lost batch stalls until it is re-sent:\n${paged.join('\n')}`,
+    `audit-relay gave up on message(s) from ${queue} (at most one page per stream an hour; the rest are in the logs):\n${paged.join('\n')}`,
     NEXT_STEP_DEAD_LETTER,
     { anchor: 'on-call-runbook-dead-letter' }
   );
@@ -322,8 +322,9 @@ async function settleDeadLetter(
   if (durable) message.ack();
   else message.retry({ delaySeconds: DEAD_LETTER_RETRY_SECONDS });
   if (!claim.claimed) return null;
-  const range = auditBatch ? ` seq ${auditBatch.fromSeq}..${auditBatch.toSeq}` : '';
-  return `${auditBatch?.stream ?? 'unknown stream'}${range} (${reason}) after ${message.attempts} attempts ${where}`;
+  const range =
+    owner !== null && auditBatch ? ` seq ${auditBatch.fromSeq}..${auditBatch.toSeq}` : '';
+  return `${owner ?? 'unknown stream'}${range} (${reason}) after ${message.attempts} attempts ${where}`;
 }
 
 /** One claim on a stream's hourly page budget; `failure` says why an unreadable claim pages nothing. */

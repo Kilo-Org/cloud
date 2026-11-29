@@ -7,17 +7,25 @@ import {
   FULL_PASS_DEADLINE_MS,
   MAX_SLICE_ERRORS,
   getVerifierDOStub,
+  type VerifierDO,
 } from '../src/dos/VerifierDO';
 import { archiveObjectKey, gzipJson } from '../src/relay/archive';
-import { NEXT_STEP_VERIFY, NEXT_STEP_VERIFY_OVERDUE } from '../src/page';
+import {
+  NEXT_STEP_VERIFY,
+  NEXT_STEP_VERIFY_OVERDUE,
+  NEXT_STEP_VERIFY_RESOLVED,
+  PAGE_RETRY_MS,
+} from '../src/page';
 import {
   auditBatch,
   axiomOk,
   env,
+  freezeClock,
   page,
   pageTexts,
   readArchived,
   recordingFetch,
+  SLACK_WEBHOOK,
   uniqueStream,
   verifierStatus,
   type VerifierState,
@@ -234,5 +242,189 @@ describe('VerifierDO slices', () => {
         'on-call-runbook-verification'
       )
     );
+  });
+});
+
+describe('VerifierDO page ownership', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  async function finishPass(stub: DurableObjectStub<VerifierDO>): Promise<VerifierState> {
+    for (let slices = 0; slices < 20; slices += 1) {
+      const status = await verifierStatus(stub);
+      if (status.running.length === 0) return status;
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+    }
+    throw new Error('verification did not finish within twenty slices');
+  }
+
+  it('reserves one same-reason page before Slack and discards its reply after recovery', async () => {
+    freezeClock();
+    const stub = env.AUDIT_VERIFIER.getByName('same-failure-page');
+    const held = Promise.withResolvers<Response>();
+    let firstPost = true;
+    const http = recordingFetch(request => {
+      if (request.url !== SLACK_WEBHOOK || !firstPost) return axiomOk();
+      firstPost = false;
+      return held.promise;
+    });
+    vi.stubGlobal('fetch', http.impl);
+    await createHourlyCheckpoint(env, hour(6));
+
+    const first = stub.startPass('daily', hour(9));
+    try {
+      await vi.waitFor(() => expect(pageTexts(http.requests)).toHaveLength(1));
+      await runInDurableObject(stub, async (_, state) => {
+        expect(await state.storage.get('failure_episode:daily')).toMatchObject({
+          reason: 'checkpoint_stale',
+          delivery: { kind: 'posting', token: expect.any(String) },
+        });
+      });
+      const overlap = env.AUDIT_VERIFIER.getByName('same-failure-page');
+      await expect(overlap.startPass('daily', hour(9))).resolves.toMatchObject({
+        kind: 'failed',
+        reason: 'checkpoint_stale',
+      });
+      expect(pageTexts(http.requests)).toHaveLength(1);
+
+      await createHourlyCheckpoint(env, hour(9));
+      await expect(overlap.startPass('daily', hour(9) + HALF_HOUR)).resolves.toMatchObject({
+        kind: 'started',
+      });
+      expect((await finishPass(overlap)).daily).toMatchObject({ outcome: 'completed' });
+    } finally {
+      held.resolve(axiomOk());
+      await first;
+    }
+    await runInDurableObject(stub, async (_, state) => {
+      expect(await state.storage.get('failure_episode:daily')).toBeUndefined();
+    });
+    expect(pageTexts(http.requests)).toHaveLength(1);
+
+    await expect(stub.startPass('daily', hour(12))).resolves.toMatchObject({ kind: 'failed' });
+    expect(pageTexts(http.requests)).toHaveLength(2);
+  });
+
+  it('does not restore an overdue episode after a full pass clears its in-flight page', async () => {
+    freezeClock();
+    const stub = env.AUDIT_VERIFIER.getByName('overdue-page-recovery');
+    const held = Promise.withResolvers<Response>();
+    let firstOverdue = true;
+    const http = recordingFetch(request => {
+      if (request.url !== SLACK_WEBHOOK || !request.body?.includes('has not completed')) {
+        return axiomOk();
+      }
+      if (!firstOverdue) return axiomOk();
+      firstOverdue = false;
+      return held.promise;
+    });
+    vi.stubGlobal('fetch', http.impl);
+    await createHourlyCheckpoint(env, hour(10));
+    const day = 24 * 60 * 60 * 1000;
+    const firstDue = hour(13);
+    const overduePages = () =>
+      pageTexts(http.requests).filter(text => text.includes('has not completed'));
+    await runInDurableObject(stub, async (_, state) => {
+      await state.storage.put('full_completed_at', firstDue - FULL_PASS_DEADLINE_MS - day);
+    });
+
+    const daily = stub.startPass('daily', firstDue);
+    try {
+      await vi.waitFor(() => expect(overduePages()).toHaveLength(1));
+      await runInDurableObject(stub, async (_, state) => {
+        expect(await state.storage.get('full_pass_overdue')).toMatchObject({
+          delivery: { kind: 'posting', token: expect.any(String) },
+        });
+      });
+      const overlap = env.AUDIT_VERIFIER.getByName('overdue-page-recovery');
+      await expect(overlap.startPass('daily', firstDue)).resolves.toMatchObject({ kind: 'failed' });
+      expect(overduePages()).toHaveLength(1);
+      await expect(overlap.startPass('full')).resolves.toMatchObject({ kind: 'started' });
+      expect((await finishPass(overlap)).full).toMatchObject({ outcome: 'completed' });
+    } finally {
+      held.resolve(axiomOk());
+      await daily;
+    }
+
+    await runInDurableObject(stub, async (_, state) => {
+      expect(await state.storage.get('full_pass_overdue')).toBeUndefined();
+    });
+    const completed = (await verifierStatus(stub)).full;
+    if (completed?.outcome !== 'completed') throw new Error('full pass did not complete');
+    await stub.startPass('daily', completed.at + FULL_PASS_DEADLINE_MS);
+    expect(overduePages()).toHaveLength(1);
+    await stub.startPass('daily', completed.at + FULL_PASS_DEADLINE_MS + day);
+    expect(overduePages()).toHaveLength(2);
+  });
+
+  it('persists resolution before Slack, retries a 503 with the same text and deletes on delivery', async () => {
+    freezeClock();
+    const stub = env.AUDIT_VERIFIER.getByName('resolution-retry');
+    const held = Promise.withResolvers<Response>();
+    let firstResolution = true;
+    const http = recordingFetch(request => {
+      if (!firstResolution || !request.body?.includes('passed again after failing')) {
+        return axiomOk();
+      }
+      firstResolution = false;
+      return held.promise;
+    });
+    vi.stubGlobal('fetch', http.impl);
+    const since = Date.now();
+    const resolution = page(
+      `audit-relay daily chain verification passed again after failing since ${new Date(since).toISOString()} (checkpoint_stale)`,
+      NEXT_STEP_VERIFY_RESOLVED,
+      'on-call-runbook-resolution'
+    );
+    const resolutions = () =>
+      pageTexts(http.requests).filter(text => text.includes('passed again after failing'));
+    type Debt = { delivery: { kind: 'pending' | 'posting'; at: number; token?: string } };
+    const debts = () =>
+      runInDurableObject(stub, async (_, state) =>
+        Array.from(
+          (await state.storage.list<Debt>({ prefix: 'verification_resolution:' })).values()
+        )
+      );
+
+    await createHourlyCheckpoint(env, hour(15));
+    await expect(stub.startPass('daily', hour(18))).resolves.toMatchObject({ kind: 'failed' });
+    expect(pageTexts(http.requests)).toHaveLength(1);
+    await createHourlyCheckpoint(env, hour(18));
+    const now = hour(18) + HALF_HOUR;
+    await expect(stub.startPass('daily', now)).resolves.toMatchObject({ kind: 'started' });
+
+    const completion = finishPass(stub);
+    let claimedAt: number;
+    try {
+      await vi.waitFor(() => expect(resolutions()).toEqual([resolution]));
+      const [claim] = await debts();
+      if (claim?.delivery.kind !== 'posting') throw new Error('resolution claim not found');
+      expect(claim.delivery.token).toEqual(expect.any(String));
+      claimedAt = claim.delivery.at;
+    } finally {
+      held.resolve(new Response('unavailable', { status: 503 }));
+      await completion;
+    }
+    expect(await debts()).toEqual([
+      expect.objectContaining({ delivery: { kind: 'pending', at: claimedAt } }),
+    ]);
+
+    vi.setSystemTime(claimedAt + PAGE_RETRY_MS - 1);
+    await stub.startPass('daily', now);
+    await finishPass(stub);
+    expect(resolutions()).toEqual([resolution]);
+
+    vi.setSystemTime(claimedAt + PAGE_RETRY_MS);
+    await stub.startPass('daily', now);
+    await finishPass(stub);
+    expect(resolutions()).toEqual([resolution, resolution]);
+    expect(await debts()).toEqual([]);
+
+    vi.setSystemTime(claimedAt + 2 * PAGE_RETRY_MS);
+    await stub.startPass('daily', now);
+    await finishPass(stub);
+    expect(resolutions()).toEqual([resolution, resolution]);
   });
 });

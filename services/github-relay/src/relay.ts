@@ -71,6 +71,11 @@ export type RelayDeps = {
   callers?: readonly Caller[];
   maxInFlight?: number;
   timeoutMs?: number;
+  /**
+   * Arms the per-request upstream deadline and returns its cancel. A test fires it by hand
+   * instead of waiting for the timer.
+   */
+  armDeadline?: (ms: number, fire: () => void) => () => void;
 };
 
 /** The unverified `iss` of a bearer JWT, only to pick the verifier, which checks it again. */
@@ -100,6 +105,14 @@ export function createRelay(deps: RelayDeps): (request: RelayRequest) => Promise
   const callers = deps.callers ?? CALLERS;
   const maxInFlight = deps.maxInFlight ?? MAX_IN_FLIGHT;
   const timeoutMs = deps.timeoutMs ?? UPSTREAM_TIMEOUT_MS;
+  const armDeadline =
+    deps.armDeadline ??
+    ((ms: number, fire: () => void): (() => void) => {
+      const handle = setTimeout(fire, ms);
+      // Like AbortSignal.timeout: the deadline alone never keeps the process alive.
+      handle.unref();
+      return () => clearTimeout(handle);
+    });
   const waitUntil = deps.waitUntil;
   let inFlight = 0;
 
@@ -192,15 +205,27 @@ export function createRelay(deps: RelayDeps): (request: RelayRequest) => Promise
       if (value !== null) headers.set(name, value);
     }
     inFlight += 1;
+    const stop = new AbortController();
+    const abortUpstream = (reason: unknown): void => {
+      if (!stop.signal.aborted) stop.abort(reason);
+    };
+    const forwardRequestAbort = (): void => abortUpstream(request.signal.reason);
+    if (request.signal.aborted) forwardRequestAbort();
+    else request.signal.addEventListener('abort', forwardRequestAbort, { once: true });
+    const cancelDeadline = armDeadline(timeoutMs, () =>
+      abortUpstream(new Error('upstream_deadline'))
+    );
     let upstream: Response;
     try {
       upstream = await deps.fetch(`${GITHUB_ORIGIN}${match.upstreamPath}`, {
         method: 'GET',
         headers,
         redirect: 'manual',
-        signal: AbortSignal.any([request.signal, AbortSignal.timeout(timeoutMs)]),
+        signal: stop.signal,
       });
     } catch {
+      cancelDeadline();
+      request.signal.removeEventListener('abort', forwardRequestAbort);
       inFlight -= 1;
       return finish(refusal(502, 'upstream_unavailable'), 'upstream_unavailable');
     }
@@ -210,38 +235,78 @@ export function createRelay(deps: RelayDeps): (request: RelayRequest) => Promise
       const value = upstream.headers.get(name);
       if (value !== null) answer.set(name, value);
     }
-    // The slot frees when the body has been read to its end, failed, or been cancelled.
+    // The slot frees when the body has been read to its end, failed, been cancelled, or when the
+    // deadline or the caller's departure ends the exchange without another pull.
     const body = upstream.body;
-    if (body === null || [204, 205, 304].includes(upstream.status)) {
-      inFlight -= 1;
-      if (body !== null) waitUntil(body.cancel().catch(() => undefined));
-      return finish(new Response(null, { status: upstream.status, headers: answer }));
-    }
+    const reader =
+      body === null || [204, 205, 304].includes(upstream.status) ? null : body.getReader();
+    let controller: ReadableStreamDefaultController<Uint8Array> | null = null;
     let released = false;
-    const release = () => {
+    let settled = false;
+    function release(): void {
       if (released) return;
       released = true;
       inFlight -= 1;
-    };
-    const reader = body.getReader();
+    }
+    /** Ends the exchange once: the slot, the deadline and both abort listeners go together. */
+    function settle(): boolean {
+      if (settled) return false;
+      settled = true;
+      cancelDeadline();
+      stop.signal.removeEventListener('abort', terminate);
+      request.signal.removeEventListener('abort', forwardRequestAbort);
+      release();
+      return true;
+    }
+    /**
+     * A deadline or a caller that went away ends the exchange even when nothing pulls the body:
+     * the slot frees now, GitHub's body is cancelled, and the caller's pending read fails.
+     */
+    function terminate(): void {
+      if (!settle()) return;
+      if (controller !== null) {
+        try {
+          controller.error(stop.signal.reason);
+        } catch {
+          // A concurrent terminal action already closed or errored the stream.
+        }
+      }
+      if (reader !== null) waitUntil(reader.cancel(stop.signal.reason).catch(() => undefined));
+    }
+    stop.signal.addEventListener('abort', terminate, { once: true });
+
+    if (reader === null) {
+      settle();
+      if (body !== null) waitUntil(body.cancel().catch(() => undefined));
+      return finish(new Response(null, { status: upstream.status, headers: answer }));
+    }
+    if (stop.signal.aborted) {
+      // The caller or the deadline ended the call between the answer and here.
+      settle();
+      waitUntil(reader.cancel(stop.signal.reason).catch(() => undefined));
+      return finish(refusal(502, 'upstream_unavailable'), 'upstream_aborted');
+    }
     const stream = new ReadableStream<Uint8Array>({
-      async pull(controller) {
+      start(streamController) {
+        controller = streamController;
+      },
+      async pull(streamController) {
         try {
           const chunk = await reader.read();
           if (chunk.done) {
-            release();
-            controller.close();
+            if (!settle()) return;
+            streamController.close();
           } else {
             // Node types a fetch body's chunks as `any`; they are always bytes.
-            controller.enqueue(chunk.value as Uint8Array);
+            streamController.enqueue(chunk.value as Uint8Array);
           }
         } catch (error) {
-          release();
-          controller.error(error);
+          if (!settle()) return;
+          streamController.error(error);
         }
       },
       async cancel(reason) {
-        release();
+        if (!settle()) return;
         await reader.cancel(reason);
       },
     });

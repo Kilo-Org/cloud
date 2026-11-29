@@ -366,6 +366,129 @@ describe('the relay', () => {
     expect((await relay(request(TREE, auth))).status).toBe(200);
   });
 
+  it('frees the slot on the deadline with the body unread, and a late terminal action frees nothing more', async () => {
+    const auth = {
+      [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsToken(production)}`,
+      authorization: `token ${INSTALLATION_TOKEN}`,
+    };
+    const deadlines: Array<{ ms: number; fire: () => void }> = [];
+    const { relay } = setup(async () => githubTree(), {
+      maxInFlight: 1,
+      timeoutMs: 20,
+      armDeadline: (ms, fire) => {
+        deadlines.push({ ms, fire });
+        return () => undefined;
+      },
+    });
+    const abort = new AbortController();
+    const first = await relay(request(TREE, auth, { signal: abort.signal }));
+    expect(first.status).toBe(200);
+    expect(deadlines).toEqual([{ ms: 20, fire: expect.any(Function) }]);
+    // The unread body holds the one slot until the deadline passes.
+    expect((await relay(request(TREE, auth))).status).toBe(503);
+
+    deadlines[0].fire();
+
+    // No further pull of the first body is needed to free the slot.
+    const second = await relay(request(TREE, auth));
+    expect(second.status).toBe(200);
+    expect(deadlines).toHaveLength(2);
+
+    // Late terminal actions on the expired response must not release the second request's slot.
+    abort.abort();
+    await first.body?.cancel().catch(() => undefined);
+    await expect(first.text()).rejects.toThrow('upstream_deadline');
+    expect((await relay(request(TREE, auth))).status).toBe(503);
+  });
+
+  it('ends a pending body read and frees the slot when the deadline passes', async () => {
+    const auth = {
+      [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsToken(production)}`,
+      authorization: `token ${INSTALLATION_TOKEN}`,
+    };
+    const deadlines: Array<() => void> = [];
+    const pulled = Promise.withResolvers<void>();
+    const { relay } = setup(
+      async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            pull() {
+              pulled.resolve();
+              // GitHub sent no chunk yet: this read stays pending until the deadline cancels it.
+              return new Promise<void>(() => undefined);
+            },
+          }),
+          { status: 200 }
+        ),
+      {
+        maxInFlight: 1,
+        armDeadline: (_ms, fire) => {
+          deadlines.push(fire);
+          return () => undefined;
+        },
+      }
+    );
+    const first = await relay(request(TREE, auth));
+    const read = first.body!.getReader().read();
+    await pulled.promise;
+    deadlines[0]();
+    await expect(read).rejects.toThrow('upstream_deadline');
+    expect((await relay(request(TREE, auth))).status).toBe(200);
+  });
+
+  it('frees the slot when the caller goes away with the body unread', async () => {
+    const auth = {
+      [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsToken(production)}`,
+      authorization: `token ${INSTALLATION_TOKEN}`,
+    };
+    const { relay } = setup(async () => githubTree(), {
+      maxInFlight: 1,
+      armDeadline: () => () => undefined,
+    });
+    const abort = new AbortController();
+    const first = await relay(request(TREE, auth, { signal: abort.signal }));
+    expect(first.status).toBe(200);
+    expect((await relay(request(TREE, auth))).status).toBe(503);
+
+    abort.abort();
+
+    const second = await relay(request(TREE, auth));
+    expect(second.status).toBe(200);
+    await first.body?.cancel().catch(() => undefined);
+    expect((await relay(request(TREE, auth))).status).toBe(503);
+  });
+
+  it('streams every chunk through unchanged and frees the slot at the end', async () => {
+    const auth = {
+      [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsToken(production)}`,
+      authorization: `token ${INSTALLATION_TOKEN}`,
+    };
+    const chunks = [new TextEncoder().encode('{"a":'), new TextEncoder().encode('1}')];
+    const { relay } = setup(
+      async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              for (const chunk of chunks) controller.enqueue(chunk);
+              controller.close();
+            },
+          }),
+          { status: 200 }
+        ),
+      { maxInFlight: 1, armDeadline: () => () => undefined }
+    );
+    const first = await relay(request(TREE, auth));
+    const reader = first.body!.getReader();
+    const seen: Uint8Array[] = [];
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      seen.push(value);
+    }
+    expect(seen).toEqual(chunks);
+    expect((await relay(request(TREE, auth))).status).toBe(200);
+  });
+
   it('answers /healthz without credentials or a log line', async () => {
     const { relay, logs } = setup(async () => githubTree());
     const response = await relay(request('/healthz', {}));

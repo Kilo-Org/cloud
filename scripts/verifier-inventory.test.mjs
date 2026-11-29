@@ -458,6 +458,16 @@ const EXCEPTIONS = {
     signals: { primitive: 1, 'auth-library-import': 1 },
     pins: ['.cloudflareaccess.com', '/cdn-cgi/access/certs'],
   },
+  'services/kilo-ops/src/secrets.ts': {
+    reason: 'post-admission parity diagnostic',
+    signals: { primitive: 1 },
+    pins: [
+      'ctx.waitUntil(work)',
+      'readLegacySecret(env, name)',
+      'readBundleSecret(env.STS, name)',
+      "timingSafeEqual(left, right) ? 'match' : 'mismatch'",
+    ],
+  },
   'services/scim-sync/src/secrets.ts': {
     reason:
       'SCIM Sync: post-admission parity diagnostic comparing legacy and STS WorkOS credentials after a successful alarm poll page, not a request credential check',

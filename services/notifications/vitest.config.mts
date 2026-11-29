@@ -17,7 +17,11 @@ export default defineConfig({
         // they read the Secrets Store bindings they spy on, not the STS bundle
         // that `production` (the wrangler.jsonc value) reads; a production test
         // passes its own env and binding.
-        bindings: { PUSH_SINK_MODE: '', WORKER_ENV: 'development' },
+        bindings: {
+          PUSH_SINK_MODE: '',
+          WORKER_ENV: 'development',
+          INTERNAL_CREDENTIAL_ACCEPT: 'legacy-only',
+        },
         // Worker unit tests resolve the STS binding to a local stub, never the
         // deployed broker. The binding mirrors wrangler.jsonc: the named
         // `SecretsBroker` entrypoint with `props.caller`. The stub refuses every

@@ -291,17 +291,70 @@ Every other message has its raw bytes written to
 (create-only, 400-day lock rule). A batch still behind a gap is retried after 30 s while its
 stream's head has advanced within the last minute (a backlog that is draining), for its first 60
 deliveries; otherwise, and after an R2 failure, every 15 minutes, up to the Queues maximum of 100
-retries. A message that cannot
-recover is paged and acked: a duplicate that disagrees with the archive (`duplicate_content`,
-`duplicate_unaligned`, `duplicate_corrupt`), an archive conflict, an undecodable body (main
-queue or DLQ), or a batch still waiting at its final delivery, including one whose bytes could
-not be stored by then (`store_failed`). Pages carry the stream, sequence range, reason, attempt
-count and key (never the payload), and each stream pages at most once an hour (bodies with no
-readable stream share one budget); every message is still logged.
+retries. When that write fails, the bytes go to backup custody (below) and the message is still
+retried after 15 minutes, held or not: retention never replaces delivery. A message that cannot
+recover is paged, and acked only once its bytes are in R2 or held by backup custody: a duplicate
+that disagrees with the archive (`duplicate_content`, `duplicate_unaligned`, `duplicate_corrupt`),
+an archive conflict, an undecodable body (main queue or DLQ), or a batch still waiting at its
+final delivery. A final delivery whose bytes are in neither place (`store_failed`) is logged
+(`dead_letter_write_failed`, then `dead_letter_given_up` with `acked: false`), paged and retried
+instead of acked; Queues deletes it after that delivery anyway (`max_retries: 100` is the Queues
+maximum and the DLQs have no dead-letter queue of their own), so it is a real loss and is
+counted as one. Pages carry the stream, sequence range, reason, attempt count and key (never the
+payload), and each stream pages at most once an hour (bodies with no readable stream share one
+budget); every message is still logged.
 
 A batch lost at its final delivery stalls its stream: every later batch gap-retries behind it.
 To recover, re-send the stored object's bytes to the main queue as a `bytes` message; the
 StreamDO archives the missing batch and dedupes the rest.
+
+### Dead-letter backup custody
+
+Retention of a dead letter's bytes, separate from its delivery. When the create-only write of
+`dead-letter/<stream or unknown>/<enqueue time>-<message id>.gz` throws, the DLQ consumer hands
+the exact raw bytes, that key and the message's disposition (fate, reason, attempts, range) to
+the StreamDO of the key's owner: the stream's own object, or `~unknown` for undecodable bodies and
+refused batches, which never reach a stream's object. The object checks that the key is
+`deadLetterKey(owner, enqueue time, message id)` and that it is that owner's object, then writes
+the row (`dead_letter_backup:<key>`, with a SHA-256 of the bytes), its counters and, when nothing
+earlier is scheduled, the alarm for its first retry in one atomic write, and only then answers
+`held`. The same key with the same bytes is a no-op `held`; with other bytes it is refused and
+nothing is replaced. The rows never touch the head, pending custody or the hot copy, and an
+ordinary batch pays no extra I/O: only the alarm reads the backup counters.
+
+- **Draining.** The shared alarm runs the backup lane after the archive lanes, even when one of
+  them threw. Per wake it looks at the first 32 rows and writes at most 8 due ones, stopping new
+  rows after 3 s. A write is create-only with R2's SHA-256 upload check; a taken key, or a write
+  that threw, is read back bounded by the expected size and released only when its bytes equal
+  the row's byte for byte (`audit_relay.dead_letter_backup_written`, `archive: written|existing`).
+  An R2 failure keeps the row and backs off 30 s doubling to 15 minutes with jitter
+  (`dead_letter_backup_retry`, with the stage `put` or `readback` and an error class, never a key
+  or message text). While any row still owes its write the alarm keeps a 5-minute watchdog, and
+  the constructor re-arms a missing alarm after a restart. Wakes only ever move the one alarm
+  earlier.
+- **Terminal rows.** A key that holds other bytes (`detail: size|content`), or a row whose own
+  bytes, digest or key no longer agree (`row_integrity`), moves to `dead_letter_backup_conflict:`
+  with its bytes, is logged (`dead_letter_backup_conflict`) and is never retried. A row still
+  failing an hour after its handoff is logged once as `dead_letter_backup_stuck` and keeps
+  retrying. Both page as one summary per object at most once an hour, naming the first key.
+  Operator next step: do not delete or rewrite that R2 key; compare its object with the message's
+  enqueue time and id, and escalate to the audit-relay owners. The custody bytes have no export
+  path yet, so a conflict row stays in the object until a build that releases it.
+- **Bounds.** At most 256 rows and 16 MiB of charged bytes per object (the body plus 512 bytes per
+  row), conflict rows included; a body above 256 KiB is refused (a queue message is at most
+  128 KB). A full store, a refusal or a handoff that cannot be proven keeps today's path: the
+  message is logged as `dead_letter_write_failed` (with the `backup` reason) and retried, and at
+  its final delivery it is not acked. `~unknown` shares one store for every undecodable or refused
+  body of all producers.
+- **Signals.** `dead_letter_backup_held` (warn) and `dead_letter_backup_retry` (warn) are retained,
+  not lost. `dead_letter_write_failed` now means the bytes are in neither R2 nor custody;
+  `dead_letter_backup_conflict` and `dead_letter_backup_stuck` are terminal or unsafe and are
+  counted apart from both.
+- **Limits.** Custody keeps bytes, not delivery: a batch still waiting at its 101st DLQ delivery
+  is given up and stalls its stream exactly as before, even with its bytes held. Rows live in the
+  object's SQLite-backed key-value store, so no schema or migration tag is involved; reverting
+  past this change while rows are held strands their bytes in Durable Object storage, so roll
+  forward or back only to a build that drains `dead_letter_backup:` rows.
 
 ## STS token events
 
@@ -598,7 +651,12 @@ from a forged redelivery, Axiom status classification, create-only writes with t
 different and an undecodable object, dead-lettered batches that archive themselves once the cause
 is gone, a batch still behind a gap retried and paged once an hour at its final delivery, a
 dead letter that disagrees with the archive, an undecodable main-queue body kept and paged, a
-failed dead-letter write retried, the archive retry delay, checkpoint signing verified with the
+failed dead-letter write retried, a failed dead-letter write held in backup custody and written
+once R2 recovers (with a transient failure that keeps the row, a duplicate handoff, a different
+body for the same key, a restart that re-arms its wake, a full store that keeps the message
+unacked at its final delivery, a 101st delivery acked only with its bytes held, a key that holds
+other bytes parked and paged once, and a key that already holds the same bytes released), the
+archive retry delay, checkpoint signing verified with the
 published key, the bounded chain walk (object and byte budgets, `startAfter` the anchor, a
 checkpoint inside an object or with another hash, an archive short of the head), killed slices
 that fail their pass, and one verifier scenario across slices: the first daily pass from genesis,

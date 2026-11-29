@@ -156,8 +156,9 @@ jobs:
     needs: check-changes
     # Guard: privileged workflow — only the canonical repo may run it.
     if: github.repository == 'Kilo-Org/cloud' && needs.check-changes.outputs.should_deploy == 'true'
-    # Ceiling of the called workflow: GitHub checks every job in it, and its `-sts` deploy
-    # jobs request id-token (they are skipped here; only detect-changes runs).
+    # Ceiling of the called workflow: GitHub validates every job in it, including the
+    # ones this call skips (only detect-changes runs). Its `-sts` deploy jobs request
+    # id-token, so it must be granted here too.
     permissions:
       contents: read
       actions: read

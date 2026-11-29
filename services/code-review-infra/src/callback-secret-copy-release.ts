@@ -6,11 +6,11 @@ import {
   CALLBACK_COPY_MAX_WINDOW_MS,
   CALLBACK_COPY_PROJECT,
   CALLBACK_COPY_SOURCE,
+  CALLBACK_COPY_STORE,
   CALLBACK_COPY_TARGET,
   CALLBACK_COPY_TOKEN_TTL_SECONDS,
   callbackCopyArm,
   callbackCopyMarker,
-  callbackCopyMetadataUrl,
   callbackCopyRequest,
   copyRun,
   copyTimestamp,
@@ -23,6 +23,7 @@ import {
 const ACCOUNT = 'e115e769bcdd4c3d66af59d3332cb394';
 const SCRIPT = 'kilo-code-review-worker';
 const CF_SCRIPT_URL = `https://api.cloudflare.com/client/v4/accounts/${ACCOUNT}/workers/scripts/${SCRIPT}`;
+const INHERIT_UPLOAD_PATH = `/accounts/${ACCOUNT}/workers/workers/${SCRIPT}/versions`;
 export const CALLBACK_COPY_BUCKET = 'kilo-code-review-callback-copy-control';
 const RELEASE_URL = `https://${ACCOUNT}.r2.cloudflarestorage.com/${CALLBACK_COPY_BUCKET}/${CALLBACK_COPY_ARM_KEY}`;
 const REPOSITORY = 'Kilo-Org/cloud';
@@ -54,11 +55,26 @@ const ReviewReadback = z.strictObject({
     dispatcherId: z.literal('4062236'),
     reviewerId: githubId.refine(id => id !== '4062236'),
   }),
+  inheritance: z.strictObject({
+    reviewerId: githubId,
+    verifiedAt: copyTimestamp,
+    previousDeploymentId: copyUuid,
+    enabledDeploymentId: copyUuid,
+    upload: z.strictObject({
+      method: z.literal('POST'),
+      path: z.literal(INHERIT_UPLOAD_PATH),
+      resultVersionId: copyUuid,
+      binding: z.strictObject({
+        type: z.literal('inherit'),
+        name: z.literal(CALLBACK_COPY_SOURCE),
+        version_id: copyUuid,
+      }),
+    }),
+  }),
   target: z.strictObject({
     path: z.literal(CALLBACK_COPY_TARGET),
     project: z.literal(CALLBACK_COPY_PROJECT),
     environment: z.literal('production'),
-    describeVerified: z.literal(true),
     readersVerified: z.literal(true),
     noApplicableImportSyncOrApprovalPolicy: z.literal(true),
   }),
@@ -113,17 +129,16 @@ type ReleaseCredentials = {
 type ReleaseIO = { now: () => number; fetch: typeof fetch };
 const defaultIO: ReleaseIO = { now: Date.now, fetch: (url, init) => fetch(url, init) };
 
+const deployment = z.object({
+  id: copyUuid,
+  created_on: z.iso.datetime({ offset: true }),
+  versions: z.tuple([z.object({ version_id: copyUuid, percentage: z.literal(100) })]),
+});
+type Deployment = z.infer<typeof deployment>;
+
 const servingDeployment = z.object({
   success: z.literal(true),
-  result: z.object({
-    deployments: z
-      .array(
-        z.object({
-          versions: z.tuple([z.object({ version_id: copyUuid, percentage: z.literal(100) })]),
-        })
-      )
-      .min(1),
-  }),
+  result: z.object({ deployments: z.array(deployment).min(1) }),
 });
 
 const servingVersion = z.object({
@@ -150,22 +165,48 @@ const schedulesResult = z.object({
   result: z.object({ schedules: z.tuple([z.object({ cron: z.literal(CALLBACK_COPY_CRON) })]) }),
 });
 
-const targetList = z.object({
-  secrets: z.array(
-    z.object({
-      secretKey: z.string(),
-      secretPath: z.literal(CALLBACK_COPY_FOLDER).optional(),
-      workspace: z.literal(CALLBACK_COPY_PROJECT),
-      environment: z.literal('production'),
-      type: z.literal('shared'),
-      version: z.number().int().positive(),
-      secretComment: z.string(),
-      secretValueHidden: z.literal(true),
-      secretValue: z.literal('').optional(),
-    })
-  ),
-  imports: z.tuple([]).optional(),
+const targetProject = z.object({
+  project: z.object({ id: z.literal(CALLBACK_COPY_PROJECT), version: z.literal(3) }),
 });
+
+const missingTarget = z.object({
+  reqId: z.string().min(1),
+  statusCode: z.literal(404),
+  error: z.literal('NotFound'),
+  message: z.literal(`Secret with name '${CALLBACK_COPY_SOURCE}' not found`),
+});
+
+const targetRecord = z.object({
+  secret: z.object({
+    secretKey: z.literal(CALLBACK_COPY_SOURCE),
+    secretPath: z.literal(CALLBACK_COPY_FOLDER),
+    workspace: z.literal(CALLBACK_COPY_PROJECT),
+    environment: z.literal('production'),
+    type: z.literal('shared'),
+    version: z.number().int().positive(),
+    secretComment: z.string(),
+    secretValueHidden: z.literal(true),
+    secretValue: z.literal('<hidden-by-infisical>').optional(),
+  }),
+});
+
+const describeTokenClaims = z.object({
+  authTokenType: z.literal('identityAccessToken'),
+  identityId: copyUuid,
+  identityAccessTokenId: copyUuid,
+});
+
+function isMachineIdentityToken(token: string): boolean {
+  if (token.length > 8192 || token.startsWith('st.') || !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(token)) {
+    return false;
+  }
+  try {
+    const decoded = atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'));
+    return describeTokenClaims.safeParse(JSON.parse(decoded)).success;
+  } catch {
+    return false;
+  }
+}
 
 async function getJson(url: string, token: string, fetchImpl: typeof fetch): Promise<unknown> {
   const response = await callbackCopyRequest(fetchImpl, url, {
@@ -176,25 +217,72 @@ async function getJson(url: string, token: string, fetchImpl: typeof fetch): Pro
   return undefined;
 }
 
-async function currentVersion(token: string, fetchImpl: typeof fetch) {
-  const data = servingDeployment.safeParse(
-    await getJson(`${CF_SCRIPT_URL}/deployments?per_page=1`, token, fetchImpl)
+async function getTargetMetadata(token: string, fetchImpl: typeof fetch) {
+  // Legacy service tokens can rewrite the request's literal tuple, and legacy projects ignore
+  // viewSecretValue on an exact-name GET. The provider validates this same bearer on both reads.
+  if (!isMachineIdentityToken(token)) return undefined;
+  const project = await getJson(
+    `${CALLBACK_COPY_STORE}/api/v1/projects/${CALLBACK_COPY_PROJECT}`,
+    token,
+    fetchImpl
   );
-  return data.success ? data.data.result.deployments[0].versions[0].version_id : null;
+  if (!targetProject.safeParse(project).success) return undefined;
+
+  const query = new URLSearchParams({
+    projectId: CALLBACK_COPY_PROJECT,
+    environment: 'production',
+    secretPath: CALLBACK_COPY_FOLDER,
+    type: 'shared',
+    viewSecretValue: 'false',
+    expandSecretReferences: 'false',
+    includeImports: 'false',
+  });
+  const response = await callbackCopyRequest(
+    fetchImpl,
+    `${CALLBACK_COPY_STORE}/api/v4/secrets/${CALLBACK_COPY_SOURCE}?${query.toString()}`,
+    { headers: { authorization: `Bearer ${token}` } }
+  );
+  if (response.status === 404) {
+    // The V3 handler checks Describe on this name even when the row is missing. A folder,
+    // project, or route error is a different response and cannot authorize the copy.
+    const parsed = missingTarget.safeParse(await readCallbackCopyJson(response, 8192));
+    return parsed.success ? ('absent' as const) : undefined;
+  }
+  if (response.status !== 200) {
+    await discardCopyResponse(response);
+    return undefined;
+  }
+  const parsed = targetRecord.safeParse(await readCallbackCopyJson(response, 256 * 1024));
+  if (!parsed.success) return undefined;
+  const { version, secretComment } = parsed.data.secret;
+  return { version, secretComment };
+}
+
+async function getDeployments(token: string, fetchImpl: typeof fetch, count: 1 | 2) {
+  const data = servingDeployment.safeParse(
+    await getJson(`${CF_SCRIPT_URL}/deployments?per_page=${count}`, token, fetchImpl)
+  );
+  return data.success ? data.data.result.deployments : [];
+}
+
+function namesOnlyBindings(data: unknown, versionId: string) {
+  const version = servingVersion.safeParse(data);
+  if (!version.success || version.data.result.id !== versionId) return undefined;
+  const { bindings, script } = version.data.result.resources;
+  const byName = new Map(bindings.map(binding => [binding.name, binding]));
+  return byName.size === bindings.length ? { byName, script } : undefined;
 }
 
 function versionMatches(data: unknown, review: z.infer<typeof ReviewReadback>): boolean {
-  const version = servingVersion.safeParse(data);
-  if (!version.success || version.data.result.id !== review.versionId) return false;
-  const { bindings, script } = version.data.result.resources;
+  const version = namesOnlyBindings(data, review.versionId);
+  if (!version) return false;
+  const { byName, script } = version;
   if (script.etag !== review.scriptEtag || !script.handlers.includes('scheduled')) return false;
-  const bindingsByName = new Map(bindings.map(binding => [binding.name, binding]));
-  if (bindingsByName.size !== bindings.length) return false;
   const isBinding = (name: string, type: string, text?: string) => {
-    const binding = bindingsByName.get(name);
+    const binding = byName.get(name);
     return binding?.type === type && binding.text === text;
   };
-  const control = bindingsByName.get('CALLBACK_COPY_CONTROL');
+  const control = byName.get('CALLBACK_COPY_CONTROL');
   return (
     isBinding('CF_VERSION_METADATA', 'version_metadata') &&
     isBinding(CALLBACK_COPY_SOURCE, 'secret_text') &&
@@ -206,6 +294,41 @@ function versionMatches(data: unknown, review: z.infer<typeof ReviewReadback>): 
     isBinding('CALLBACK_COPY_CONTROL', 'r2_bucket') &&
     control?.bucket_name === CALLBACK_COPY_BUCKET &&
     (control.jurisdiction === undefined || control.jurisdiction === 'default')
+  );
+}
+
+function previousSourceMatches(data: unknown, versionId: string): boolean {
+  const previous = namesOnlyBindings(data, versionId);
+  const bindings = previous?.byName;
+  if (!bindings) return false;
+  const source = bindings.get(CALLBACK_COPY_SOURCE);
+  const selector = bindings.get('SECRETS_SOURCE');
+  const environment = bindings.get('ENVIRONMENT');
+  return (
+    source?.type === 'secret_text' &&
+    source.text === undefined &&
+    selector?.type === 'plain_text' &&
+    selector.text === 'secrets-store' &&
+    environment?.type === 'plain_text' &&
+    environment.text === 'production' &&
+    ![...bindings.keys()].some(name => name.startsWith('CALLBACK_COPY_'))
+  );
+}
+
+function inheritanceMatches(
+  deployments: readonly Deployment[],
+  review: z.infer<typeof ReviewReadback>
+): boolean {
+  const [active, previous] = deployments;
+  const { inheritance, versionId } = review;
+  return (
+    deployments.length === 2 &&
+    active.id === inheritance.enabledDeploymentId &&
+    active.versions[0].version_id === versionId &&
+    previous.id === inheritance.previousDeploymentId &&
+    previous.versions[0].version_id === inheritance.upload.binding.version_id &&
+    Date.parse(previous.created_on) <= Date.parse(active.created_on) &&
+    Date.parse(active.created_on) <= inheritance.verifiedAt
   );
 }
 
@@ -256,6 +379,8 @@ function releaseTimeValid(review: z.infer<typeof ReviewReadback>, now: number): 
   return (
     now >= review.readAt &&
     now - review.readAt <= READBACK_MAX_AGE_MS &&
+    review.inheritance.verifiedAt <= review.readAt &&
+    now - review.inheritance.verifiedAt <= READBACK_MAX_AGE_MS &&
     expiresAt + WRITER_CLEANUP_MS < review.exclusiveUntil &&
     expiresAt + WRITER_CLEANUP_MS < review.writer.expiresAt &&
     review.writer.expiresAt - now <= CALLBACK_COPY_TOKEN_TTL_SECONDS * 1000
@@ -270,7 +395,8 @@ export async function releaseCallbackSecretCopy(
   const parsed = ReviewReadback.safeParse(input);
   if (!parsed.success) return { outcome: 'refused', reason: 'readback_scope' } as const;
   const review = parsed.data;
-  const { approval, writer, versionId, challenge } = review;
+  const { approval, inheritance, writer, versionId, challenge } = review;
+  const previousVersionId = inheritance.upload.binding.version_id;
   const result = (outcome: 'refused' | 'released' | 'reconciliation_required', reason: string) => ({
     outcome,
     reason,
@@ -285,6 +411,14 @@ export async function releaseCallbackSecretCopy(
   ) {
     return result('refused', 'writer_run_scope');
   }
+  if (
+    inheritance.reviewerId !== approval.reviewerId ||
+    inheritance.upload.resultVersionId !== versionId ||
+    previousVersionId === versionId ||
+    inheritance.previousDeploymentId === inheritance.enabledDeploymentId
+  ) {
+    return result('refused', 'inheritance_scope');
+  }
   const { cloudflareMetadata, infisicalDescribe, armPutUrl } = credentials;
   try {
     if (
@@ -295,23 +429,22 @@ export async function releaseCallbackSecretCopy(
     ) {
       return result('refused', 'release_scope');
     }
-    const [version, schedules, target] = await Promise.all([
+    const [version, previous, schedules, target] = await Promise.all([
       getJson(`${CF_SCRIPT_URL}/versions/${versionId}`, cloudflareMetadata, io.fetch),
+      getJson(`${CF_SCRIPT_URL}/versions/${previousVersionId}`, cloudflareMetadata, io.fetch),
       getJson(`${CF_SCRIPT_URL}/schedules`, cloudflareMetadata, io.fetch),
-      getJson(callbackCopyMetadataUrl(), infisicalDescribe, io.fetch),
+      getTargetMetadata(infisicalDescribe, io.fetch),
     ]);
-    if (
-      !versionMatches(version, review) ||
-      !schedulesResult.safeParse(schedules).success ||
-      (await currentVersion(cloudflareMetadata, io.fetch)) !== versionId
-    ) {
+    if (!versionMatches(version, review) || !schedulesResult.safeParse(schedules).success) {
       return result('refused', 'serving_version_unproved');
     }
-    const names = targetList.safeParse(target);
     if (
-      !names.success ||
-      names.data.secrets.some(secret => secret.secretKey === CALLBACK_COPY_SOURCE)
+      !previousSourceMatches(previous, previousVersionId) ||
+      !inheritanceMatches(await getDeployments(cloudflareMetadata, io.fetch, 2), review)
     ) {
+      return result('refused', 'inheritance_unproved');
+    }
+    if (target !== 'absent') {
       return result('refused', 'target_not_proved_absent');
     }
   } catch {
@@ -362,17 +495,14 @@ export async function readBackCallbackSecretCopy(
     target: CALLBACK_COPY_TARGET,
   };
   try {
-    const names = targetList.safeParse(
-      await getJson(callbackCopyMetadataUrl(), credentials.infisicalDescribe, io.fetch)
-    );
-    const matches = names.success
-      ? names.data.secrets.filter(secret => secret.secretKey === CALLBACK_COPY_SOURCE)
-      : [];
+    const target = await getTargetMetadata(credentials.infisicalDescribe, io.fetch);
     if (
-      matches.length === 1 &&
-      matches[0].version === 1 &&
-      matches[0].secretComment === callbackCopyMarker(arm) &&
-      (await currentVersion(credentials.cloudflareMetadata, io.fetch)) === arm.versionId
+      target &&
+      target !== 'absent' &&
+      target.version === 1 &&
+      target.secretComment === callbackCopyMarker(arm) &&
+      (await getDeployments(credentials.cloudflareMetadata, io.fetch, 1))[0]?.versions[0]
+        .version_id === arm.versionId
     ) {
       return { ...receipt, outcome: 'matched', targetVersion: 1 } as const;
     }

@@ -62,10 +62,25 @@ permissions, sole OIDC authentication method and exact single live token. The op
 those against the provider rather than accepting them from the dispatcher. The OIDC claim contract
 names a distinct future enablement workflow; this change adds no workflow or production credentials.
 
+The independent reviewer must attest the names-only upload request and response: the Workers
+version API `POST /accounts/{account}/workers/workers/kilo-code-review-worker/versions`, an
+`inherit` binding for `CALLBACK_TOKEN_SECRET` from the explicit pre-enablement serving version
+UUID, and the returned enabled version ID. The standard script upload's `latest` inheritance is
+not equivalent. Bind the attestation to both exact deployment IDs; the CLI re-reads the current
+and immediately preceding sole-100% deployments and the named binding types on both versions.
+Cloudflare version metadata does not compare secret values: continuity comes from the independently
+verified inheritance record, not from two matching binding names. Do not read, export, or hash the
+binding to establish continuity.
+
 `pnpm exec tsx services/code-review-infra/scripts/callback-secret-copy.ts arm` reads that names-only
 JSON from stdin. It takes short-lived readback credentials from `CALLBACK_COPY_CF_METADATA_TOKEN`
-and `CALLBACK_COPY_INFISICAL_DESCRIBE_TOKEN`, and re-reads the exact version, schedule, sole 100%
-deployment and literal target's metadata. It PUTs `arm` only using `CALLBACK_COPY_ARM_PUT_URL`, a
+and `CALLBACK_COPY_INFISICAL_DESCRIBE_TOKEN`, and re-reads the exact versions, schedule and
+deployments. The Describe credential must be a machine identity with existing exact target Describe
+access. The same bearer first proves project V3, then requests only the literal shared secret's
+metadata with value, imports and reference expansion disabled. Only the V3 provider's specific
+name-not-found response, emitted after authorization, admits release; a missing folder, denied
+request, generic 404 or present record does not. Readback accepts only the exact redacted metadata
+and redaction flag. The CLI PUTs `arm` only using `CALLBACK_COPY_ARM_PUT_URL`, a
 private, short-lived presigned PUT for the single key with `If-None-Match: *` signed. The operator
 gets neither a bucket credential nor a capability on `claim`. The URL issuer must use a credential
 limited to the dedicated private bucket. Never put URLs or credentials in arguments, checked-in

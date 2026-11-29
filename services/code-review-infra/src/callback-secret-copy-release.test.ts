@@ -10,6 +10,11 @@ const differentVersion = '22222222-2222-4222-8222-222222222222';
 const challenge = '33333333-3333-4333-8333-333333333333';
 const identityId = '44444444-4444-4444-8444-444444444444';
 const tokenId = '55555555-5555-4555-8555-555555555555';
+const previousVersion = '66666666-6666-4666-8666-666666666666';
+const previousDeployment = '77777777-7777-4777-8777-777777777777';
+const enabledDeployment = '88888888-8888-4888-8888-888888888888';
+const readerIdentityId = '99999999-9999-4999-8999-999999999999';
+const readerTokenId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const project = '8cf601df-1c5a-4c8f-9e21-7e9af6728b06';
 const folder = '/workloads/kilo-code-review-worker';
 const source = 'CALLBACK_TOKEN_SECRET';
@@ -19,6 +24,9 @@ const bucket = 'kilo-code-review-callback-copy-control';
 const account = 'e115e769bcdd4c3d66af59d3332cb394';
 const workflow = 'Kilo-Org/cloud/.github/workflows/code-review-callback-copy.yml@refs/heads/main';
 const scriptUrl = `https://api.cloudflare.com/client/v4/accounts/${account}/workers/scripts/${script}`;
+const deploymentUrl = `${scriptUrl}/deployments`;
+const targetUrl = `https://eu.infisical.com/api/v4/secrets/${source}`;
+const projectUrl = `https://eu.infisical.com/api/v1/projects/${project}`;
 const armUrl = `https://${account}.r2.cloudflarestorage.com/${bucket}/arm`;
 const issuer = 'https://token.actions.githubusercontent.com';
 const environment = 'runtime-copy-kilo-code-review-worker';
@@ -42,11 +50,22 @@ function readback() {
       dispatcherId: '4062236',
       reviewerId: '1234567',
     },
+    inheritance: {
+      reviewerId: '1234567',
+      verifiedAt: now - 5000,
+      previousDeploymentId: previousDeployment,
+      enabledDeploymentId: enabledDeployment,
+      upload: {
+        method: 'POST',
+        path: `/accounts/${account}/workers/workers/${script}/versions`,
+        resultVersionId: versionId,
+        binding: { type: 'inherit', name: source, version_id: previousVersion },
+      },
+    },
     target: {
       path: target,
       project,
       environment: 'production',
-      describeVerified: true,
       readersVerified: true,
       noApplicableImportSyncOrApprovalPolicy: true,
     },
@@ -98,7 +117,13 @@ function credentials() {
   }).toString();
   return {
     cloudflareMetadata: 'synthetic-cf-metadata',
-    infisicalDescribe: 'synthetic-infisical-describe',
+    infisicalDescribe: `header.${btoa(
+      JSON.stringify({
+        authTokenType: 'identityAccessToken',
+        identityId: readerIdentityId,
+        identityAccessTokenId: readerTokenId,
+      })
+    ).replace(/=+$/, '')}.signature`,
     armPutUrl: put.toString(),
   };
 }
@@ -112,7 +137,14 @@ const targetMetadata = {
   version: 1,
   secretComment: `code-review-callback-copy:${run}:${versionId}:${challenge}`,
   secretValueHidden: true,
-  secretValue: '',
+  secretValue: '<hidden-by-infisical>',
+};
+
+const absentTarget = {
+  reqId: 'synthetic-request',
+  statusCode: 404,
+  error: 'NotFound',
+  message: `Secret with name '${source}' not found`,
 };
 
 function fixture(
@@ -122,7 +154,11 @@ function fixture(
     losePutResponse?: boolean;
     servingVersion?: string;
     versionBindings?: 'source_drift' | 'control_drift';
-    names?: readonly object[];
+    previousBindingType?: string;
+    precedingVersion?: string;
+    projectVersion?: number;
+    targetRecord?: object;
+    targetError?: { status: number; body: object };
     afterPreflight?: number;
   } = {}
 ) {
@@ -161,25 +197,73 @@ function fixture(
         },
       });
     }
+    if (url.href === `${scriptUrl}/versions/${previousVersion}`) {
+      return Response.json({
+        success: true,
+        result: {
+          id: previousVersion,
+          resources: {
+            script: { etag: 'old-etag', handlers: ['fetch'] },
+            bindings: [
+              { name: source, type: options.previousBindingType ?? 'secret_text' },
+              { name: 'ENVIRONMENT', type: 'plain_text', text: 'production' },
+              { name: 'SECRETS_SOURCE', type: 'plain_text', text: 'secrets-store' },
+            ],
+          },
+        },
+      });
+    }
     if (url.href === `${scriptUrl}/schedules`) {
       return Response.json({ success: true, result: { schedules: [{ cron: '* * * * *' }] } });
     }
-    if (url.href === `${scriptUrl}/deployments?per_page=1`) {
+    if (url.href === `${deploymentUrl}?per_page=1` || url.href === `${deploymentUrl}?per_page=2`) {
       clock = options.afterPreflight ?? now;
       return Response.json({
         success: true,
         result: {
           deployments: [
-            { versions: [{ version_id: options.servingVersion ?? versionId, percentage: 100 }] },
+            {
+              id: enabledDeployment,
+              created_on: '2026-11-29T09:55:00Z',
+              versions: [{ version_id: options.servingVersion ?? versionId, percentage: 100 }],
+            },
+            ...(url.searchParams.get('per_page') === '2'
+              ? [
+                  {
+                    id: previousDeployment,
+                    created_on: '2026-11-29T09:05:00Z',
+                    versions: [
+                      { version_id: options.precedingVersion ?? previousVersion, percentage: 100 },
+                    ],
+                  },
+                ]
+              : []),
           ],
         },
       });
     }
-    if (`${url.origin}${url.pathname}` === 'https://eu.infisical.com/api/v4/secrets') {
-      expect(url.searchParams.get('viewSecretValue')).toBe('false');
-      expect(url.searchParams.get('includeImports')).toBe('false');
-      expect(url.searchParams.get('secretPath')).toBe(folder);
-      return Response.json({ secrets: options.names ?? [] });
+    if (url.href === projectUrl) {
+      expect(new Headers(init?.headers).get('authorization')).toBe(
+        `Bearer ${credentials().infisicalDescribe}`
+      );
+      return Response.json({ project: { id: project, version: options.projectVersion ?? 3 } });
+    }
+    if (`${url.origin}${url.pathname}` === targetUrl) {
+      expect(new Headers(init?.headers).get('authorization')).toBe(
+        `Bearer ${credentials().infisicalDescribe}`
+      );
+      expect(Object.fromEntries(url.searchParams)).toEqual({
+        projectId: project,
+        environment: 'production',
+        secretPath: folder,
+        type: 'shared',
+        viewSecretValue: 'false',
+        includeImports: 'false',
+        expandSecretReferences: 'false',
+      });
+      if (options.targetRecord) return Response.json({ secret: options.targetRecord });
+      const { status, body } = options.targetError ?? { status: 404, body: absentTarget };
+      return Response.json(body, { status });
     }
     if (`${url.origin}${url.pathname}` === armUrl && init?.method === 'PUT') {
       if (options.losePutResponse) throw new Error('synthetic transport failure');
@@ -226,6 +310,12 @@ describe('independent callback copy release', () => {
     'writer_run',
     'writer_auth',
     'extra_writer_token',
+    'missing_inheritance',
+    'stale_inheritance',
+    'wrong_inheritance_reviewer',
+    'same_inherited_version',
+    'inherit_latest',
+    'wrong_inheritance_result',
     'self_approval',
     'wrong_target',
     'wrong_key',
@@ -239,6 +329,14 @@ describe('independent callback copy release', () => {
     if (defect === 'writer_auth') review.writer.authMethods.push('universal-auth');
     if (defect === 'extra_writer_token') review.writer.activeTokenIds.push(differentVersion);
     if (defect === 'self_approval') review.approval.reviewerId = review.approval.dispatcherId;
+    if (defect === 'missing_inheritance') Reflect.deleteProperty(review, 'inheritance');
+    if (defect === 'stale_inheritance') review.inheritance.verifiedAt = now - 61_000;
+    if (defect === 'wrong_inheritance_reviewer') review.inheritance.reviewerId = '9876543';
+    if (defect === 'same_inherited_version')
+      review.inheritance.upload.binding.version_id = versionId;
+    if (defect === 'inherit_latest') review.inheritance.upload.binding.version_id = 'latest';
+    if (defect === 'wrong_inheritance_result')
+      review.inheritance.upload.resultVersionId = differentVersion;
     if (defect === 'wrong_target') review.target.path = `/shared/${source}`;
     if (defect === 'wrong_key') tokens.armPutUrl = tokens.armPutUrl.replace('/arm?', '/claim?');
     if (defect === 'unsigned_condition')
@@ -251,10 +349,24 @@ describe('independent callback copy release', () => {
   });
 
   it.each([
-    [{ servingVersion: differentVersion }, 'serving_version_unproved'],
+    [{ servingVersion: differentVersion }, 'inheritance_unproved'],
     [{ versionBindings: 'source_drift' as const }, 'serving_version_unproved'],
     [{ versionBindings: 'control_drift' as const }, 'serving_version_unproved'],
-    [{ names: [targetMetadata] }, 'target_not_proved_absent'],
+    [{ previousBindingType: 'plain_text' }, 'inheritance_unproved'],
+    [{ precedingVersion: differentVersion }, 'inheritance_unproved'],
+    [{ targetRecord: targetMetadata }, 'target_not_proved_absent'],
+    [{ targetError: { status: 403, body: absentTarget } }, 'target_not_proved_absent'],
+    [{ targetError: { status: 401, body: {} } }, 'target_not_proved_absent'],
+    [{ targetError: { status: 404, body: {} } }, 'target_not_proved_absent'],
+    [
+      {
+        targetError: {
+          status: 404,
+          body: { ...absentTarget, error: 'GetSecretByName', message: 'Target folder not found' },
+        },
+      },
+      'target_not_proved_absent',
+    ],
     [{ afterPreflight: now + 60_000 }, 'release_scope'],
   ] as const)('refuses drift before publishing the arm (%o)', async (options, reason) => {
     const io = fixture(options);
@@ -264,6 +376,24 @@ describe('independent callback copy release', () => {
     });
     expect(io.fetch.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false);
   });
+
+  it.each(['legacy_project', 'legacy_service_token', 'unrecognized_bearer'])(
+    'refuses %s without sending an exact-name request',
+    async defect => {
+      const io = fixture({ projectVersion: defect === 'legacy_project' ? 2 : 3 });
+      const tokens = credentials();
+      if (defect === 'legacy_service_token') tokens.infisicalDescribe = 'st.synthetic.fixture';
+      if (defect === 'unrecognized_bearer') tokens.infisicalDescribe = 'synthetic-other-bearer';
+      await expect(releaseCallbackSecretCopy(readback(), tokens, io)).resolves.toMatchObject({
+        outcome: 'refused',
+        reason: 'target_not_proved_absent',
+      });
+      expect(io.fetch.mock.calls.map(([input]) => input)).not.toContainEqual(
+        expect.stringContaining(targetUrl)
+      );
+      expect(io.fetch.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false);
+    }
+  );
 
   it.each([
     [{ putStatus: 412 }, 'refused', 'arm_exists'],
@@ -289,7 +419,7 @@ describe('independent callback copy release', () => {
       reason: 'arm_put_unproved',
     });
     expect(cancel).toHaveBeenCalledOnce();
-    expect(io.fetch).toHaveBeenCalledTimes(5);
+    expect(io.fetch).toHaveBeenCalledTimes(7);
     expect(io.fetch.mock.calls.at(-1)?.[1]).toMatchObject({ method: 'PUT', redirect: 'manual' });
   });
 
@@ -308,7 +438,7 @@ describe('independent callback copy release', () => {
       writerExpiresAt: readback().writer.expiresAt,
     };
     await expect(
-      readBackCallbackSecretCopy(arm, credentials(), fixture({ names: [targetMetadata] }))
+      readBackCallbackSecretCopy(arm, credentials(), fixture({ targetRecord: targetMetadata }))
     ).resolves.toMatchObject({
       outcome: 'matched',
       versionId,
@@ -319,7 +449,7 @@ describe('independent callback copy release', () => {
         arm,
         credentials(),
         fixture({
-          names: [{ ...targetMetadata, secretComment: 'different run' }],
+          targetRecord: { ...targetMetadata, secretComment: 'different run' },
         })
       )
     ).resolves.toMatchObject({ outcome: 'unproved' });
@@ -328,10 +458,23 @@ describe('independent callback copy release', () => {
         arm,
         credentials(),
         fixture({
-          names: [targetMetadata],
+          targetRecord: targetMetadata,
           servingVersion: differentVersion,
         })
       )
     ).resolves.toMatchObject({ outcome: 'unproved' });
+    const withoutValue = { ...targetMetadata, secretValue: undefined };
+    await expect(
+      readBackCallbackSecretCopy(arm, credentials(), fixture({ targetRecord: withoutValue }))
+    ).resolves.toMatchObject({ outcome: 'matched', targetVersion: 1 });
+    for (const targetRecord of [
+      { ...targetMetadata, secretValue: 'synthetic-unmasked-value' },
+      { ...targetMetadata, secretValueHidden: false },
+      { ...targetMetadata, secretPath: '/shared' },
+    ]) {
+      await expect(
+        readBackCallbackSecretCopy(arm, credentials(), fixture({ targetRecord }))
+      ).resolves.toMatchObject({ outcome: 'unproved' });
+    }
   });
 });

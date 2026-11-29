@@ -1,13 +1,13 @@
 name: STS deployment watch health
 
-# Posts to Slack when the STS deployment watch (sts-deployment-watch.yml) has had no successful
-# scheduled run on main for 45 minutes, or when this check fails, once per episode. It uses only
-# the job's GitHub token, so it keeps working when the watch's Cloudflare token is revoked or
-# rolled, its schedule stops, or its workflow breaks. A run that pages leaves the Notify Slack
-# step; a run that finds a page outstanding leaves the marker step and stays quiet; a healthy run
-# leaves neither, which re-arms the next episode. The steps are the receipt because the jobs API
-# exposes a step's conclusion but not its outputs, and the concurrency group keeps two runs from
-# deciding one episode at once.
+# Posts to Slack when the STS deployment watch (sts-deployment-watch.yml) has had no automatic
+# scheduled success on main for 45 minutes, or when this check fails, once per episode. It uses
+# only the job's GitHub token, so it keeps working when the watch's Cloudflare token is revoked or
+# rolled, its schedule stops, or its workflow breaks. The script prints a receipt line tied to the
+# scheduled-success id it observed; the next run trusts `paged` only with that attempt's Notify
+# Slack step success and `quiet` only when the receipt was verified. A run that cannot even start
+# (checkout failure) reads the prior receipt with the same token, so consecutive failures post
+# once. The concurrency group keeps two runs from deciding one episode at once.
 on:
   schedule:
     - cron: '7,37 * * * *'
@@ -56,19 +56,82 @@ jobs:
           webhook-type: incoming-webhook
           payload: ${{ steps.health.outputs.payload }}
 
+      # The script could not even start (checkout or import failed). Read the prior receipt with
+      # the same actions:read token, attempt-scoped, so three failures cannot alternate.
+      - name: Read the prior health receipt
+        id: receipt
+        if: failure() && steps.health.outputs.notify == '' && steps.health.outputs.alreadyPaged == ''
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with:
+          github-token: ${{ github.token }}
+          script: |
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const runbook = 'https://github.com/Kilo-Org/cloud/blob/main/services/sts/README.md#sts-deployment-watch-stale-runbook';
+            let delivered = false;
+            try {
+              const runs = await github.rest.actions.listWorkflowRuns({
+                ...context.repo,
+                workflow_id: 'sts-deployment-watch-health.yml',
+                branch: 'main',
+                status: 'completed',
+                per_page: 5,
+              });
+              const prior = runs.data.workflow_runs.find(
+                run => run.conclusion === 'success' || run.conclusion === 'failure'
+              );
+              if (prior) {
+                const jobs = await github.rest.actions.listJobsForWorkflowRunAttempt({
+                  ...context.repo,
+                  run_id: prior.id,
+                  attempt_number: prior.run_attempt ?? 1,
+                  per_page: 100,
+                });
+                const job = jobs.data.jobs.find(item => item.name === 'health');
+                const receiptSteps = [
+                  'Notify Slack',
+                  'Notify Slack of a failed check',
+                  'Keep the page outstanding',
+                ];
+                delivered = (job?.steps ?? []).some(
+                  step => receiptSteps.includes(step.name) && step.conclusion === 'success'
+                );
+              }
+            } catch (error) {
+              core.warning(`reading the prior health receipt failed: ${error.message}`);
+            }
+            core.setOutput('alreadyPaged', delivered ? 'true' : 'false');
+            if (!delivered) {
+              core.setOutput('notify', 'true');
+              core.setOutput(
+                'payload',
+                JSON.stringify({
+                  text: `bot: STS deployment watch health check failed before it could decide whether to page, so STS deployments may be unchecked: ${runUrl}. First action: open this run, fix its error, and re-run it. Runbook: ${runbook}`,
+                })
+              );
+            }
+
       # A quiet run still records that the episode is paged, so the next one stays quiet.
       - name: Keep the page outstanding
-        if: (success() || failure()) && steps.health.outputs.alreadyPaged == 'true'
+        if: (success() || failure()) && (steps.health.outputs.alreadyPaged == 'true' || steps.receipt.outputs.alreadyPaged == 'true')
         run: echo "this episode is already paged"
 
-      # Plain text only: a check that died before it could decide still pages, and a decided
-      # "already paged" (marker or page step) stays quiet.
       - name: Notify Slack of a failed check
-        if: failure() && steps.health.outputs.notify == '' && steps.health.outputs.alreadyPaged == ''
+        if: failure() && steps.receipt.outputs.notify == 'true'
+        uses: slackapi/slack-github-action@91efab103c0de0a537f72a35f6b8cda0ee76bf0a # v2.1.1
+        with:
+          errors: true
+          webhook: ${{ secrets.DEPLOY_NOTIFY_SLACK_WEBHOOK_URL }}
+          webhook-type: incoming-webhook
+          payload: ${{ steps.receipt.outputs.payload }}
+
+      # Plain text only, and only when the receipt step itself produced no decision: a check that
+      # cannot read its history still pages, because a missing receipt must not stay silent.
+      - name: Notify Slack of an undecided check
+        if: failure() && steps.receipt.outputs.notify == '' && steps.receipt.outputs.alreadyPaged == ''
         uses: slackapi/slack-github-action@91efab103c0de0a537f72a35f6b8cda0ee76bf0a # v2.1.1
         with:
           errors: true
           webhook: ${{ secrets.DEPLOY_NOTIFY_SLACK_WEBHOOK_URL }}
           webhook-type: incoming-webhook
           payload: |
-            {"text": "bot: STS deployment watch health check failed before it could decide whether to page, so STS deployments may be unchecked: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}. First action: open this run, fix its error, and re-run it. Runbook: https://github.com/Kilo-Org/cloud/blob/main/services/sts/README.md#sts-deployment-watch-stale-runbook"}
+            {"text": "bot: STS deployment watch health check failed before it could read its receipt, so STS deployments may be unchecked: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}. First action: open this run, fix its error, and re-run it. Runbook: https://github.com/Kilo-Org/cloud/blob/main/services/sts/README.md#sts-deployment-watch-stale-runbook"}

@@ -2072,9 +2072,11 @@ first; the production deploy policy (step 5) follows the staging proof.
    rollback, a secret change or a dashboard edit is reported even inside a job. A `wrangler deploy`
    with any other credential inside a span of a deploy job run on `main` is hidden: Cloudflare
    records no author for an API token, so nothing tells it apart. A run on another branch or from a
-   fork makes no span. Outside a span it is reported. The window opens at the previous successful
-   scheduled run's start less 5 minutes, so a dispatch or a re-run never shortens it. One
-   deployment is reported once: each run logs every deployment it handled as
+   fork makes no span. Outside a span it is reported. The window opens at the newest **automatic**
+   scheduled success (attempt 1) less 5 minutes, so a dispatch or a re-run never shortens it. The
+   selector reads 20 completed scheduled runs and at most 5 attempt-1 documents; when none of them
+   succeeded it posts the blind interval instead of assuming a baseline. One deployment is reported
+   once: each run logs every deployment it handled as
    `sts-watch-ledger: {"key":"<environment>:<id>","outcome":"reported"|"acknowledged"}`, and the
    next run reads that ledger from the newest successful check's job log (any event, or the same
    run's earlier succeeded attempt after a re-run) and skips exactly those keys. A quiet run logs
@@ -2086,34 +2088,39 @@ first; the production deploy policy (step 5) follows the staging proof.
    with `GET /actions/jobs/<id>/logs`, only when the redirect stays on GitHub's log hosts (a signed
    Azure Blob, which gets no credential) and the file is at most 4 MB; otherwise, and when the log
    is gone (retention) or the token lost `actions: read`, the run reports the whole overlap again:
-   a repeated page is possible, a skipped deployment is not. A re-run reads its own earlier
-   attempt's ledger, so it does not repeat a page.
-   A window clamped to 7 days (no successful scheduled run for a week, and no successful check in
-   that week) is posted too, once: the run that posts it succeeds, and the next scheduled run opens
-   from that check. It reads Cloudflare
+   a repeated page is possible, a skipped deployment is not. Receipt reads are skipped when the
+   window holds no candidate and nothing is clamped, and a failed receipt read only repeats the
+   overlap; it never fails the run. A re-run reads its own earlier attempt's ledger, and a newer
+   delivery wins over that attempt, so it does not repeat a page.
+   A clamped window is posted too, once: the 7-day floor (no successful automatic run for a week
+   and no successful check in it), a first run with no earlier baseline older than the window, or a
+   selector that found no automatic success in its bounded history. The run that posts it succeeds,
+   and the next scheduled run opens from that check. It reads Cloudflare
    with `STS_WATCH_CLOUDFLARE_TOKEN`, a repository secret holding an account token
    (`sts-deployment-watch`, only `Workers Scripts Read`, expires 2027-11-27), and GitHub with the
    job's own token (`actions: read`, which also reads the previous check's job log). A run that
    cannot check fails and posts nothing: the next run repeats its window, and the health workflow
-   owns the outage page, so one transient poll does not page.
+   owns the outage page, so the first failed poll waits for that 45-minute gate instead of paging
+   immediately.
    `.github/workflows/sts-deployment-watch-health.yml` runs twice an hour with only the GitHub
-   token and posts when the watch has had no successful scheduled run on `main` for 45 minutes (a
+   token and posts when the watch has had no automatic scheduled success on `main` for 45 minutes (a
    dispatch or a re-run does not keep that lane alive), so a revoked or rolled Cloudflare token, a
-   stopped schedule or a broken workflow cannot silence the watch. It pages once per episode: it
-   reads the previous completed health run's `Notify Slack`, plain-text fallback and `Keep the page
-   outstanding` steps from the jobs API (`actions: read`). The last is what a quiet run leaves, so
-   the receipt survives every suppressed run; when none of the three succeeded, delivery is
-   unproved and it pages. A healthy run leaves all three skipped, which re-arms the next episode. A
-   scheduled watch success after the checked run started ends that episode, so its page does not
-   cover a newer one. Its own failure pages the same way unless a page is outstanding, and a health
-   run that dies before it can decide pages from the workflow's plain-text fallback. A concurrency
-   group serializes overlapping dispatches. Both pages name the first action and link the runbooks
-   below. Budget: per watch run 2 runs lists, 1 current run, 1 previous jobs call, 1 previous
-   job-log download, 3 Actions list calls and 1 jobs call per deploy run updated inside the window
-   (about 1 to 3), so about 960 GitHub API calls a day; the health job adds 3 GitHub calls per run,
-   96 a day, and 2 more while an episode is open, about 290 a day. Cloudflare gets 2 calls per
-   watch run, 200 a day. Together they use about 4,300 GitHub Actions minutes a month (96 and 48
-   one-minute runs a day).
+   stopped schedule or a broken workflow cannot silence the watch. It pages once per episode and
+   ties its receipt to the automatic success it observed: it reads the previous completed health
+   run's `sts-health-receipt` log line and its attempt-scoped `Notify Slack` step
+   (`actions: read`). A `paged` receipt is trusted only with that same attempt's `Notify Slack`
+   success; a `quiet` receipt only when it recorded that it verified its predecessor; the watermark
+   id must equal the current automatic success. With no readable success, a verified receipt still
+   holds and the failed read is not retried first. Cancelled health runs are skipped. A run that
+   cannot even start reads the same receipt with the pinned `actions/github-script` action, so
+   consecutive failures page once; an unreadable history pages. A healthy run leaves no receipt,
+   which re-arms the next episode, and a concurrency group serializes overlapping dispatches. Both
+   pages name the first action and link the runbooks below. Budget: per watch run 2 runs lists, 1
+   current run, 1 previous jobs call, 1 previous job-log download, 3 Actions list calls and 1 jobs
+   call per deploy run updated inside the window (about 1 to 3), so about 960 GitHub API calls a
+   day; the health job adds 3 GitHub calls per run, 96 a day, and 3 more while an episode is open,
+   about 290 a day. Cloudflare gets 2 calls per watch run, 200 a day. Together they use about 4,300
+   GitHub Actions minutes a month (96 and 48 one-minute runs a day).
 
 **Rotation (every 90 days, or at once on a leak).** A Super Administrator creates the new minting
 token as in step 2, puts it into `/ci/minting`, and waits 5 minutes (STS reads it within 4). Then
@@ -2187,7 +2194,9 @@ one STS page to treat as a possible leak.
    They deploy under the `ci-deploy-cloud` (production) or `ci-deploy-cloud-staging` (staging)
    policy, with `DEPLOY_TOKEN_SOURCE` set to `sts`; a `wrangler deploy` with the stored token runs
    the same job name, so compare the deployment's time with the job's span in the watch run. A
-   dashboard edit, a rollback and a secret change are never a deploy job.
+   dashboard edit, a rollback and a secret change are never a deploy job. A later successful
+   deploy of the same script does not prove the earlier deployment was harmless: a replaced Worker
+   can read bundles before it is replaced, so compare each version and timestamp.
 3. **Read what changed.** For the window, read the `ai.kilo.sts.*` audit rows and the Worker's
    version and secret bindings in the dashboard: what the replaced bundle could read, and whether
    a minted token was used. If rows for the window are missing, the audit stream is stalled (its
@@ -2206,9 +2215,9 @@ unchecked.
 
 1. **Open the newest `STS deployment watch` run on `main`** (the page links the workflow). A failed
    run prints its error. A rotated, deleted or expired `STS_WATCH_CLOUDFLARE_TOKEN` is the usual
-   cause: create the account token `sts-deployment-watch` with only `Workers Scripts Read` and set
-   the repository secret. If the token is valid, check the schedule and that the workflow file
-   parses, then dispatch the watch by hand.
+   cause; if the credential may be lost or unknown, escalate to the STS incident owner. Do not
+   restore or rotate it from this page alone. If the token is known good, check the schedule and
+   that the workflow file parses, then dispatch the watch by hand.
 2. **Cover the gap by hand while it is broken:** list the deployments of `sts` and `sts-staging` in
    the Cloudflare dashboard and compare them with the `Deploy services/sts` jobs of the window.
 3. **Confirm the episode ended.** A successful run ends it: this health job then skips its `Notify

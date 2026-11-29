@@ -74,8 +74,10 @@ function handoff(owner: string | null, bytes: Uint8Array): DeadLetterBackupInput
   };
 }
 
-function bodyOf(text: string): Uint8Array {
-  return new TextEncoder().encode(text);
+function bodyOf(text: string): Uint8Array<ArrayBuffer> {
+  // `TextEncoder#encode` is typed `ArrayBufferLike`; a copy gives the fresh `ArrayBuffer` that
+  // the exact write helpers take.
+  return new Uint8Array(new TextEncoder().encode(text));
 }
 
 async function storedText(key: string): Promise<string | null> {

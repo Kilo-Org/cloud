@@ -63,8 +63,37 @@ async function runQueue(queue: string, bodies: unknown[], attempts = 1) {
 }
 
 type DlqMessage = { body: unknown; attempts: number; id?: string; timestamp?: Date };
+type DlqBatchMessage = Message<unknown>;
+type RetryRecord = { msgId: string; delaySeconds: number | undefined };
 
-/** Runs DLQ messages against `target`: the test env, or one whose archive binding fails. */
+/**
+ * Records the options of the real `message.retry(options)` call, then forwards to the pool's own
+ * message, which keeps the ack and retry marks `getQueueResult` reads on the original batch.
+ */
+function forwardingMessage(message: DlqBatchMessage, retries: RetryRecord[]): DlqBatchMessage {
+  return new Proxy(message, {
+    get(inner, property) {
+      if (property === 'ack') return () => inner.ack();
+      if (property === 'retry') {
+        return (options?: { delaySeconds?: number }) => {
+          retries.push({ msgId: inner.id, delaySeconds: options?.delaySeconds });
+          inner.retry(options);
+        };
+      }
+      const value = Reflect.get(inner, property, inner);
+      return typeof value === 'function' ? value.bind(inner) : value;
+    },
+  });
+}
+
+/**
+ * Runs DLQ messages against `target`: the test env, or one whose archive binding fails.
+ *
+ * The pinned pool's `getQueueResult` records a retry as the message id alone, so it cannot show
+ * the retry delay. The worker gets a forwarding view of the batch that notes the options at the
+ * real `message.retry(options)` call and then forwards to the pool's own message, which still
+ * owns the ack and retry marks `getQueueResult` reads on the untouched batch.
+ */
 async function runDlq(target: Env, messages: DlqMessage[]) {
   const batch = createMessageBatch(
     'kilo-audit-dlq',
@@ -75,10 +104,19 @@ async function runDlq(target: Env, messages: DlqMessage[]) {
       body: message.body,
     }))
   );
+  const retries: RetryRecord[] = [];
+  const forwarded = batch.messages.map(message => forwardingMessage(message, retries));
+  const forwarding = new Proxy(batch, {
+    get(inner, property) {
+      if (property === 'messages') return forwarded;
+      const value = Reflect.get(inner, property, inner);
+      return typeof value === 'function' ? value.bind(inner) : value;
+    },
+  });
   const ctx = createExecutionContext();
-  await worker.queue?.(batch, target);
+  await worker.queue?.(forwarding, target);
   await waitOnExecutionContext(ctx);
-  return { batch, result: await getQueueResult(batch, ctx) };
+  return { batch, result: await getQueueResult(batch, ctx), retries };
 }
 
 /**
@@ -681,12 +719,13 @@ describe('queue handler', () => {
     const http = recordingFetch(axiomOk);
     vi.stubGlobal('fetch', http.impl);
     const logs = captureLogs();
-    const { batch, result } = await runFailingDlq([{ body: 'lost', attempts: 3 }]);
+    const { batch, result, retries } = await runFailingDlq([{ body: 'lost', attempts: 3 }]);
 
     expect(result.explicitAcks).toEqual([]);
     expect(result.retryMessages).toEqual([
-      expect.objectContaining({ msgId: batch.messages[0].id, delaySeconds: 900 }),
+      expect.objectContaining({ msgId: batch.messages[0].id }),
     ]);
+    expect(retries).toEqual([{ msgId: batch.messages[0].id, delaySeconds: 900 }]);
     expect(pageTexts(http.requests)).toEqual([]);
     expect(logs.events()).toContain('audit_relay.dead_letter_backup_held');
     expect(logs.events()).not.toContain('audit_relay.dead_letter_write_failed');
@@ -714,11 +753,10 @@ describe('queue handler', () => {
 
     const first = await runFailingDlq([message]);
     const again = await runFailingDlq([{ ...message, attempts: 2 }]);
-    for (const { result } of [first, again]) {
+    for (const { result, retries } of [first, again]) {
       expect(result.explicitAcks).toEqual([]);
-      expect(result.retryMessages).toEqual([
-        expect.objectContaining({ msgId: message.id, delaySeconds: 900 }),
-      ]);
+      expect(result.retryMessages).toEqual([expect.objectContaining({ msgId: message.id })]);
+      expect(retries).toEqual([{ msgId: message.id, delaySeconds: 900 }]);
     }
     expect((await backupRows(stub)).map(row => row.key)).toEqual([
       deadLetterKey(stream, message.timestamp, message.id),
@@ -841,11 +879,10 @@ describe('queue handler', () => {
     const { message } = await occupiedDelivery(stream, 1);
     const readBack = vi.spyOn(archive, 'readBackExact');
 
-    const { result } = await runDlq(env, [message]);
+    const { result, retries } = await runDlq(env, [message]);
     expect(result.explicitAcks).toEqual([]);
-    expect(result.retryMessages).toEqual([
-      expect.objectContaining({ msgId: message.id, delaySeconds: 900 }),
-    ]);
+    expect(result.retryMessages).toEqual([expect.objectContaining({ msgId: message.id })]);
+    expect(retries).toEqual([{ msgId: message.id, delaySeconds: 900 }]);
     expect(readBack).not.toHaveBeenCalled();
     expect(logs.events()).toContain('audit_relay.dead_letter_waiting');
     expect(logs.events()).not.toContain('audit_relay.dead_letter_backup_held');

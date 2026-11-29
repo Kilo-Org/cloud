@@ -80,6 +80,11 @@ export const STS_GITHUB_RELAY_MIGRATION_PROXY_READ = {
   scope: 'github-relay:migration-proxy.read',
 } as const;
 
+export const STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF = {
+  audience: 'github-relay',
+  scope: 'github-relay:migration-proxy.mint-proof',
+} as const;
+
 /**
  * The web app and the AI gateway call Bouncer (repo Kilo-Org/bouncer) for verdicts: `decide`,
  * `charge-decide` and `release`. Bouncer's `ROUTE_SCOPES` (`src/api-auth.ts`) names the scope of
@@ -727,7 +732,10 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
     scopes: [STS_SECURITY_SYNC_MANUAL_SYNC.scope, STS_SECURITY_SYNC_DISMISS_FINDING.scope],
   },
   [STS_GITHUB_RELAY_MIGRATION_PROXY_READ.audience]: {
-    scopes: [STS_GITHUB_RELAY_MIGRATION_PROXY_READ.scope],
+    scopes: [
+      STS_GITHUB_RELAY_MIGRATION_PROXY_READ.scope,
+      STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF.scope,
+    ],
   },
   [STS_BOUNCER_DECIDE.audience]: {
     scopes: [

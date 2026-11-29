@@ -3,12 +3,12 @@
 A small Node service on one VM with a fixed public address. It forwards a short list of read-only
 GitHub REST calls for Cloudflare Workers whose own egress the Kilo-Org IP allow list refuses.
 
-The migration proxy (`services/migration-proxy`) is its only caller. Its installation-token mint
-(`POST /app/installations/<id>/access_tokens`) is not refused from Cloudflare and stays on
-`api.github.com`; its repository reads go through the relay when
-`MIGRATION_PROXY_GITHUB_RELAY_URL` is set.
+The migration proxy (`services/migration-proxy`) is its only caller. The normal migration flow still
+mints its installation token directly at `api.github.com`; its repository reads go through the relay
+when `MIGRATION_PROXY_GITHUB_RELAY_URL` is set. The separate contents-only mint proof below is off by
+default and is not part of the normal migration flow.
 
-## What it relays
+## Data routes
 
 `GET` requests under a caller prefix, to the fixed origin `https://api.github.com`. It never takes
 a host, scheme or port from the request. The allow-list is `src/callers.ts`:
@@ -34,7 +34,7 @@ every call it makes is on the list.
   and a nonblank credential, passed to GitHub unchanged. The relay holds no GitHub credential and
   stores no token.
 
-## What it refuses
+## What the data routes refuse
 
 | Request | Answer |
 |---|---|
@@ -55,6 +55,39 @@ Only `authorization`, `accept` and `x-github-api-version` reach GitHub, with the
 `Location` and never followed. The migration proxy also never follows redirects on relayed reads:
 it treats a 3xx response as unavailable. Only relayed reads honor `Retry-After` on a 503.
 
+## Optional staging mint proof
+
+`POST https://github-relay.kiloapps.io/migration-proxy/mint-proof` is a separate control route. The
+exact path takes no query or body. With proof disabled it returns the same 403 as an unlisted path.
+When enabled, it requires a staging STS service token for workload `migration-proxy`, audience
+`github-relay` and scope `github-relay:migration-proxy.mint-proof` in `Kilo-Relay-Authorization`.
+The existing read scope cannot authorize this POST; the proof scope cannot authorize data GETs.
+
+`Authorization` must be a short-lived RS256 App assertion naming App `5952011`. Local checks are
+structural only; GitHub verifies the signature and whether the App owns installation `186479258`.
+The relay makes one HTTPS POST to that installation at `api.github.com`. It sends the assertion and
+fixed headers, but never the STS token or other caller headers. The fixed body is
+`{"repository_ids":[1145038391],"permissions":{"contents":"read"}}`. It never retries or follows
+redirects. The control accepts at most 4 KiB per authorization header and admits one proof request
+at a time, starting before STS verification. Its 10-second deadline covers verification and the
+GitHub response, which is capped at 32 KiB. If the deadline elapses or the caller disconnects during
+verification, the slot stays occupied until verification settles, and no GitHub request is sent.
+
+Only a GitHub 201 explicitly reporting the selected `Kilo-Org/cloud` repository (ID `1145038391`)
+and `contents:read`, with at most implicit `metadata:read`, can yield a 201. The response is
+`Cache-Control: no-store` and contains only `token` and `expires_at`. Provider failures and invalid
+replies get a generic 502. Logs contain an outcome, never the assertion, token, headers or body.
+
+**Hold:** The scope is registered but not granted by this change, and no deployment opts in. Keep
+the flag unset pending review, merge, and separate authorization for the exact proof execution path.
+For that proof only, verify the relay still uses its approved allowlisted egress and verify the
+comparison host is outside the allowlist. A pass requires this exact mint through the relay, one
+GET via an existing Git blob data route for a pinned, verified public-equivalent file, and an explicit
+IP allowlist refusal of the same contents-only mint from the confirmed off-list host. A generic
+transport failure is not that refusal. Record outcomes only, not credentials or file contents. This
+proof does not activate staging migrations or alter their normal mint permissions; leave the proof
+off outside the separately approved execution.
+
 ## Logs
 
 One JSON line per request on stdout (journald): time, method, route name (`tree`, `compare`, ...),
@@ -68,13 +101,14 @@ sudo journalctl -u github-relay --since -1h
 
 ## Configuration
 
-Three environment variables, none secret, set in `deploy/github-relay.service`:
+Non-secret environment variables (the proof flag is not set by `deploy/github-relay.service`):
 
 | Variable | Default | Meaning |
 |---|---|---|
 | `RELAY_STS_ENVIRONMENTS` | `staging,production` | STS environments whose tokens it accepts (the unit sets `staging`) |
 | `RELAY_PUBLIC_URL` | `https://github-relay.kiloapps.io` | Its public origin, for the 401 challenge |
 | `RELAY_PORT` | `8080` | The loopback port Caddy proxies to |
+| `RELAY_MIGRATION_PROXY_MINT_PROOF` | unset (off) | Only the exact value `staging` opts in, and only when a staging STS verifier is configured. Requires a separately approved proof and STS grant. |
 
 ## Checks
 

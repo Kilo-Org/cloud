@@ -847,4 +847,94 @@ describe('VerifierDO page ownership', () => {
       expect(await state.storage.get('verification_resolution:daily:failure')).toBeDefined();
     });
   });
+
+  it('drops an overdue page a completion retired before its secret read resolved', async () => {
+    freezeClock();
+    const stub = env.AUDIT_VERIFIER.getByName('overdue-page-unissued');
+    const http = recordingFetch(axiomOk);
+    vi.stubGlobal('fetch', http.impl);
+    const logs: string[] = [];
+    const errors = vi.spyOn(console, 'error').mockImplementation((...args: unknown[]) => {
+      logs.push(args.map(String).join(' '));
+    });
+    try {
+      const day = 24 * 60 * 60 * 1000;
+      const now = Date.now();
+      const completedAt = now - 60 * 60 * 1000;
+      const secrets = heldSecrets();
+      const pass = runningDailyPass(now);
+      // An empty archive and registry complete the full pass in one slice that walks no stream,
+      // so the retirement lands well inside the unissued page's deadline.
+      const emptyArchive = {
+        list: async () => ({ objects: [], truncated: false, delimitedPrefixes: [] }),
+      };
+      const emptyRegistry = {
+        idFromName: () => 'registry',
+        get: () => ({ listStreams: async () => [] }),
+      };
+
+      await runInDurableObject(stub, async (instance, state) => {
+        const host = instance as unknown as { env: Env };
+        const real = host.env;
+        Object.defineProperty(host, 'env', {
+          value: new Proxy(real, {
+            get(target, property) {
+              if (property === 'AUDIT_ENVIRONMENT') return 'production';
+              if (property === 'AUDIT_RELAY_LOCAL_SECRETS') return undefined;
+              if (property === 'STS') return secrets.binding;
+              if (property === 'AUDIT_ARCHIVE') return emptyArchive;
+              if (property === 'AUDIT_REGISTRY') return emptyRegistry;
+              const value = Reflect.get(target, property, target);
+              return typeof value === 'function' ? value.bind(target) : value;
+            },
+          }),
+          configurable: true,
+        });
+        await state.storage.put('full_completed_at', completedAt);
+        await state.storage.put('pass:daily', pass);
+
+        // The daily cron claims the overdue page, but its secret read is still pending: nothing
+        // has reached Slack, so a completion can still retire it.
+        const daily = instance.startPass('daily', completedAt + FULL_PASS_DEADLINE_MS + day);
+        await secrets.reached;
+        expect(await state.storage.get('full_pass_overdue')).toMatchObject({
+          delivery: { kind: 'posting', token: expect.any(String) },
+        });
+
+        // A full pass completes while that read is pending and retires the unissued page.
+        await state.storage.delete('pass:daily');
+        await expect(instance.startPass('full', Date.now())).resolves.toEqual({
+          kind: 'started',
+          pass: 'full',
+          anchorKey: null,
+          targetKey: null,
+        });
+        await instance.alarm();
+        expect(await state.storage.get('pass:full')).toBeUndefined();
+        expect(await state.storage.get('full_pass_overdue')).toBeUndefined();
+        expect(await state.storage.get('retired_episode:full_pass_overdue')).toMatchObject({
+          token: expect.any(String),
+        });
+
+        // Released inside the deadline, the retired page is dropped before it can post, and a
+        // page that was never issued owes no "completed again" resolution.
+        await state.storage.put('pass:daily', pass);
+        secrets.release();
+        await expect(daily).resolves.toEqual({ kind: 'running', pass: 'daily' });
+      });
+
+      await runInDurableObject(stub, async (_, state) => {
+        expect(await state.storage.get('retired_episode:full_pass_overdue')).toBeUndefined();
+        expect(
+          Array.from((await state.storage.list({ prefix: 'verification_resolution:' })).keys())
+        ).toEqual([]);
+      });
+      expect(pageTexts(http.requests)).toEqual([]);
+      expect(
+        logs.filter(line => line.includes('page_undelivered') || line.includes('page_failed'))
+      ).toEqual([]);
+    } finally {
+      errors.mockRestore();
+    }
+  });
 });

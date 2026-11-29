@@ -659,7 +659,11 @@ export class VerifierDO extends DurableObject<Env> {
     if (page !== null) await this.postVerificationPage(page, 'resolution');
   }
 
-  /** Whether this claim still owns its slot, read synchronously so no state can change first. */
+  /**
+   * Whether this claim still owns its slot, read synchronously so no state can change first. It
+   * covers both a posted episode and a resolution debt: either key is deleted or re-claimed when
+   * the page stops speaking for the object's current state.
+   */
   private holdsClaim(page: VerificationPageClaim): boolean {
     const current = this.ctx.storage.kv.get<VerificationPage>(page.key);
     return (
@@ -688,10 +692,11 @@ export class VerifierDO extends DurableObject<Env> {
     const delivered = await pageOperator(this.env, page.message, VERIFICATION_PAGE_ACTION[kind], {
       anchor: resolution ? 'on-call-runbook-resolution' : 'on-call-runbook-verification',
       ctx: this.ctx,
-      // The secret read runs outside this object, so a newer failure or deadline can delete the
-      // slot while it is pending. Re-read the token with no await before the post: a resolution
-      // whose slot is gone or re-claimed must not go out, and it is not a delivery failure.
-      beforePost: resolution ? () => this.holdsClaim(page) : undefined,
+      // The secret read runs outside this object, so a newer failure, deadline or completion can
+      // retire the slot while it is pending. Re-read the token with no await before the post: a
+      // page whose slot is gone or re-claimed is dropped, so only a post that was actually issued
+      // reaches Slack and can settle into its resolution afterwards.
+      beforePost: () => this.holdsClaim(page),
     });
     // The whole finalize is one storage turn after the post: an episode a completion deleted
     // stays deleted, and only the matching claim may turn its late answer into (one) debt.

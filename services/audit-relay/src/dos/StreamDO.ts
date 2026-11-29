@@ -221,6 +221,12 @@ type GapEpisode = {
   /** Undelivered attempts by issue; a delivered issue moves to `paged` instead. */
   attempts: Record<string, EpisodeAttempt>;
   /**
+   * The earliest time the missing-sequence issue may post again after Slack rejected it. It
+   * survives a text the current stream cannot send (a held row fills the sequence), so a gap that
+   * re-exposes later honours the cooldown the issue already served instead of a fresh threshold.
+   */
+  missingNotBefore: number | null;
+  /**
    * The high end of a range this episode turned away past the head: the episode stays open until
    * the archive covers it, so a head that moved part of the way cannot claim recovery.
    */
@@ -234,10 +240,14 @@ type GapEpisode = {
 };
 
 /** The episode shape a previous build persisted, with its single undelivered attempt. */
-type StoredGapEpisode = Omit<GapEpisode, 'clearSince' | 'attempts' | 'blockedToSeq'> & {
+type StoredGapEpisode = Omit<
+  GapEpisode,
+  'clearSince' | 'attempts' | 'blockedToSeq' | 'missingNotBefore'
+> & {
   clearSince?: number | null;
   attempts?: Record<string, EpisodeAttempt>;
   blockedToSeq?: number;
+  missingNotBefore?: number | null;
   attempt?: { issue: string; at: number; page: EpisodePage } | null;
 };
 
@@ -259,6 +269,7 @@ function normalizeEpisode(stored: StoredGapEpisode): GapEpisode {
     clearSince: stored.clearSince ?? null,
     paged,
     attempts,
+    missingNotBefore: stored.missingNotBefore ?? null,
     blockedToSeq: stored.blockedToSeq ?? 0,
     closing: stored.closing ?? null,
   };
@@ -668,6 +679,7 @@ export class StreamDO extends DurableObject<Env> {
       clearSince: null,
       paged: prior?.paged ?? [],
       attempts: {},
+      missingNotBefore: null,
       blockedToSeq,
       closing: null,
     };
@@ -684,9 +696,13 @@ export class StreamDO extends DurableObject<Env> {
   /** The deadline of the missing-sequence page: its own retry, else the episode's age threshold. */
   private missingPageDue(episode: GapEpisode, state: PendingState): number {
     const attempt = episode.attempts['missing_sequence'];
-    return attempt !== undefined && attempt.seq === state.expectedSeq
-      ? attempt.at + PAGE_RETRY_MS
-      : Math.min(episode.openedAt, state.since) + PENDING_MISSING_PAGE_AFTER_MS;
+    if (attempt !== undefined && attempt.seq === state.expectedSeq) {
+      return attempt.at + PAGE_RETRY_MS;
+    }
+    // A suppressed issue keeps the cooldown it already served: a fresh age threshold would post
+    // the moment a held row drains and re-exposes the gap, inside the original five minutes.
+    if (episode.missingNotBefore !== null) return episode.missingNotBefore;
+    return Math.min(episode.openedAt, state.since) + PENDING_MISSING_PAGE_AFTER_MS;
   }
 
   /**
@@ -720,6 +736,7 @@ export class StreamDO extends DurableObject<Env> {
       clearSince: null,
       paged: ['missing_sequence'],
       attempts: {},
+      missingNotBefore: null,
       blockedToSeq: 0,
       closing: null,
     };
@@ -757,6 +774,15 @@ export class StreamDO extends DurableObject<Env> {
       ...episode,
       attempts: capAttempts(attempts),
       paged: delivered ? [...episode.paged, issue] : episode.paged,
+      // The missing issue's cooldown follows its own send, not the presence of its text: a
+      // delivered page clears it with the attempt, and a rejected one keeps it for a retry whose
+      // text a later drain may have to retarget.
+      missingNotBefore:
+        issue === 'missing_sequence'
+          ? delivered
+            ? null
+            : now + PAGE_RETRY_MS
+          : episode.missingNotBefore,
     };
     await this.ctx.storage.put<GapEpisode>(GAP_EPISODE_KEY, next);
     // An undelivered page gets its own wake: the episode would otherwise wait for the settle wake
@@ -828,19 +854,47 @@ export class StreamDO extends DurableObject<Env> {
 
   /**
    * Moves an undelivered missing-sequence page onto the sequence the post-drain stream waits for,
-   * or drops it once nothing is missing. The attempt keeps its stored time, so a drain that moved
-   * the head neither resets the cooldown to a fresh threshold nor spends it early on text about a
-   * sequence the archive now has.
+   * or holds it back once nothing is missing. The attempt keeps its stored time, so a drain that
+   * moved the head neither resets the cooldown to a fresh threshold nor spends it early on text
+   * about a sequence the archive now has. A held row that fills the sequence makes the text stale,
+   * but the issue keeps the cooldown it already served in `missingNotBefore`; when that row drains
+   * and re-exposes a gap, the page is rebuilt for the new sequence at that same deadline.
    */
   private async alignMissingPage(episode: GapEpisode): Promise<GapEpisode> {
-    if (episode.attempts['missing_sequence'] === undefined) return episode;
+    const attempt = episode.attempts['missing_sequence'];
+    // The issue's own cooldown, from a live attempt or from the record kept while its text was
+    // ineligible; without either there is nothing to honour.
+    let owedAt: number | null = attempt?.at ?? null;
+    if (owedAt === null && episode.missingNotBefore !== null) {
+      owedAt = episode.missingNotBefore - PAGE_RETRY_MS;
+    }
+    if (owedAt === null) return episode;
     const evidence = await this.missingPageEvidence(episode);
     if (evidence === null) {
+      if (attempt === undefined) return episode;
+      // The head waits for a row that is already held: the text no longer describes a gap, but
+      // its rate limit belongs to the issue, not to the text. Keeping it here (instead of an
+      // attempt) also keeps an expired deadline out of the episode's next wake.
       const attempts = { ...episode.attempts };
       delete attempts['missing_sequence'];
-      return { ...episode, attempts };
+      return { ...episode, attempts, missingNotBefore: attempt.at + PAGE_RETRY_MS };
     }
-    return this.retargetMissingPage(episode, evidence.seq, evidence.page);
+    if (attempt !== undefined) {
+      return this.retargetMissingPage(episode, evidence.seq, evidence.page);
+    }
+    // The held row drained and the gap is back: rebuild the page for the sequence the stream waits
+    // for now, at the deadline the issue already served.
+    return this.retargetMissingPage(
+      {
+        ...episode,
+        attempts: {
+          ...episode.attempts,
+          missing_sequence: { at: owedAt, page: evidence.page, seq: evidence.seq },
+        },
+      },
+      evidence.seq,
+      evidence.page
+    );
   }
 
   /**
@@ -888,11 +942,13 @@ export class StreamDO extends DurableObject<Env> {
    */
   private async pageStillOwed(episode: GapEpisode, issue: string): Promise<boolean> {
     if (issue === 'custody_pressure') {
-      // The missing page is the stronger action: while it is delivered or still owed, the cap
-      // warning neither pages nor retries, so the two issues never race for the operator.
+      // The missing page is the stronger action: while it is delivered or still owed (including a
+      // cooldown it is holding until its text fits again), the cap warning neither pages nor
+      // retries, so the two issues never race for the operator.
       if (
         episode.paged.includes('missing_sequence') ||
-        episode.attempts['missing_sequence'] !== undefined
+        episode.attempts['missing_sequence'] !== undefined ||
+        episode.missingNotBefore !== null
       ) {
         return false;
       }
@@ -948,8 +1004,13 @@ export class StreamDO extends DurableObject<Env> {
     }
     if (episode.clearSince === null) {
       // First observation with no pressure: the gap-free window starts now, and a page Slack did
-      // not accept is dropped because its gap is over.
-      const cleared: GapEpisode = { ...episode, clearSince: now, attempts: {} };
+      // not accept is dropped because its gap is over, including the cooldown it was keeping.
+      const cleared: GapEpisode = {
+        ...episode,
+        clearSince: now,
+        attempts: {},
+        missingNotBefore: null,
+      };
       await this.ctx.storage.put<GapEpisode>(GAP_EPISODE_KEY, cleared);
       return now + GAP_EPISODE_SETTLE_MS;
     }
@@ -1139,13 +1200,15 @@ export class StreamDO extends DurableObject<Env> {
     // delivered page and no attempt, and no wake. The episode is the authority for this build: while
     // it holds neither, the page is still owed. A watch carried over from the previous build is
     // history only until a new episode exists, so an existing pageless episode proves the
-    // interrupted checkpoint and the page is tried again.
+    // interrupted checkpoint and the page is tried again. An issue holding its cooldown is not that
+    // checkpoint: its last post was rejected, so another page must wait for the deadline it served.
     const checkpoint =
       !stalled &&
       watch.paged &&
       episode !== null &&
       !episode.paged.includes('missing_sequence') &&
-      episode.attempts['missing_sequence'] === undefined;
+      episode.attempts['missing_sequence'] === undefined &&
+      episode.missingNotBefore === null;
     await Promise.all([
       this.ctx.storage.put<GapWatch>(GAP_KEY, { ...watch, paged: watch.paged || stalled }),
       this.ctx.storage.put<GapEpisode>(GAP_EPISODE_KEY, nextEpisode),
@@ -1898,8 +1961,9 @@ export class StreamDO extends DurableObject<Env> {
   /**
    * One cap warning per episode, and never while the stream's missing-sequence page is delivered
    * or still owed: the operator already has the stronger action, and a warning must not replace
-   * the missing page's own attempt. Every observation is logged, whether it pages or is
-   * suppressed, and a suppressed warning writes nothing that could re-arm the alarm.
+   * the missing page's own attempt or the cooldown that issue is holding. Every observation is
+   * logged, whether it pages or is suppressed, and a suppressed warning writes nothing that could
+   * re-arm the alarm.
    */
   private async pageCustodyPressure(
     episode: GapEpisode,
@@ -1908,7 +1972,8 @@ export class StreamDO extends DurableObject<Env> {
     const percent = pressurePercent(counters);
     const missingOwed =
       episode.paged.includes('missing_sequence') ||
-      episode.attempts['missing_sequence'] !== undefined;
+      episode.attempts['missing_sequence'] !== undefined ||
+      episode.missingNotBefore !== null;
     const suppressed = missingOwed
       ? 'missing_sequence'
       : episode.paged.includes('custody_pressure')

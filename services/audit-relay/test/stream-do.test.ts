@@ -2479,7 +2479,7 @@ describe('StreamDO pending custody', () => {
     expect(pages[1]).not.toContain('sequence 1');
   });
 
-  it('drops the missing page instead of resending it when the held row fills the sequence', async () => {
+  it('keeps the missing page cooldown while a held row makes its text ineligible', async () => {
     const stream = uniqueStream('custody-page-eligible');
     const http = recordingFetch(request => {
       if (request.url !== SLACK_WEBHOOK) return axiomOk();
@@ -2489,28 +2489,79 @@ describe('StreamDO pending custody', () => {
     const stub = getStreamDOStub(env, stream);
 
     expect(await hold(stub, auditBatch(3, 3, stream))).toMatchObject({ kind: 'pending' });
+    expect(await hold(stub, auditBatch(5, 5, stream))).toMatchObject({ kind: 'pending' });
     await ageEpisode(stub);
     expect(await runDurableObjectAlarm(stub)).toBe(true);
     expect(pageTexts(http.requests)).toEqual([
       expect.stringContaining('sequence 1 has been missing'),
     ]);
+    const failedAt = await runInDurableObject(stub, async (_instance, state) => {
+      const episode = await state.storage.get<{ attempts: Record<string, { at: number }> }>(
+        'gap_episode'
+      );
+      return episode?.attempts['missing_sequence']?.at ?? null;
+    });
+    if (failedAt === null) throw new Error('failed page not recorded');
 
-    // The archive rejects the held row, so the drain leaves it in place: the head waits for a row
-    // that is already held, which is no missing range, and the owed page must not be resent.
+    // The first custody write of seq 3 fails, so the row that fills the expected sequence stays
+    // held: no range is missing and the stale page must not be resent, but the issue keeps the
+    // cooldown it already served instead of falling back to the episode's age threshold.
     const write = archive.writeArchivedBatch;
+    let failed = false;
     vi.spyOn(archive, 'writeArchivedBatch').mockImplementation(async (bucket, object, strict) => {
-      if (strict) throw new Error('R2 unavailable');
+      if (strict && !failed) {
+        failed = true;
+        throw new Error('R2 unavailable');
+      }
       return write(bucket, object, strict);
     });
     accepted(await stub.acceptBatch(auditBatch(1, 2, stream)));
     expect(await runDurableObjectAlarm(stub)).toBe(true);
     expect(pageTexts(http.requests)).toHaveLength(1);
-    const episode = await runInDurableObject(stub, async (_instance, state) =>
-      state.storage.get<{ attempts: Record<string, unknown> }>('gap_episode')
+    const blocked = await runInDurableObject(stub, async (_instance, state) =>
+      state.storage.get<{ attempts: Record<string, unknown>; missingNotBefore: number | null }>(
+        'gap_episode'
+      )
     );
-    expect(episode?.attempts).toEqual({});
-    expect(await pendingRows(stub)).toMatchObject([{ fromSeq: 3, toSeq: 3 }]);
-    expect(await pendingRetry(stub)).not.toBeNull();
+    expect(blocked?.attempts).toEqual({});
+    expect(blocked?.missingNotBefore).toBe(failedAt + PAGE_RETRY_MS);
+    expect(await pendingRows(stub)).toMatchObject([
+      { fromSeq: 3, toSeq: 3 },
+      { fromSeq: 5, toSeq: 5 },
+    ]);
+    const retry = await pendingRetry(stub);
+    if (retry === null) throw new Error('held row has no retry');
+    expect(retry.notBefore - failedAt).toBeLessThanOrEqual(30_000);
+    // The held row's own retry is the next wake, never the suppressed page's earlier deadline.
+    expect(
+      await runInDurableObject(stub, async (_instance, state) => state.storage.getAlarm())
+    ).toBe(retry.notBefore);
+
+    // The retry archives seq 3 and exposes seq 4, held back by row 5. The page is rebuilt for
+    // seq 4 at the deadline the issue already served, and nothing posts before that deadline.
+    vi.setSystemTime(retry.notBefore);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(pageTexts(http.requests)).toHaveLength(1);
+    const restored = await runInDurableObject(stub, async (_instance, state) =>
+      state.storage.get<{
+        attempts: Record<string, { at: number; seq?: number }>;
+        missingNotBefore: number | null;
+      }>('gap_episode')
+    );
+    expect(restored?.attempts['missing_sequence']).toMatchObject({ at: failedAt, seq: 4 });
+    expect(restored?.missingNotBefore).toBe(failedAt + PAGE_RETRY_MS);
+    expect(
+      await runInDurableObject(stub, async (_instance, state) => state.storage.getAlarm())
+    ).toBe(failedAt + PAGE_RETRY_MS);
+    expect(await pendingRows(stub)).toMatchObject([{ fromSeq: 5, toSeq: 5 }]);
+
+    // The original five minutes post exactly one page, for the sequence the stream waits for now.
+    vi.setSystemTime(failedAt + PAGE_RETRY_MS);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    const pages = pageTexts(http.requests);
+    expect(pages).toHaveLength(2);
+    expect(pages[1]).toContain('sequence 4 has been missing');
+    expect(pages[1]).not.toContain('sequence 1');
   });
 
   it('pages a sequence missing for an hour with no new traffic and keeps the bytes', async () => {

@@ -1338,7 +1338,7 @@ services/session-sync/test/integration/rate-limit.test.ts	5d70c4764b8c798d7957e5
 services/session-sync/test/integration/session-sync.test.ts	c53c1f8d928a87d4749a0f069a8f7fcbe9e878cb21112b621cc73dfa5862af7d	none
 services/session-sync/test/postgres/exchange.test.ts	def25ba26087d9e0b991e20a80844940940e8a0c9af6f4fd23229ad10fb73d7b	none
 services/session-sync/wrangler.jsonc	ef36be1297e1483bdbff1ab9feeb339c6575a3772c02ec610915f4d0455c4285	none
-services/sts/README.md	dc3fb02163e9daa97727c497b5f17f821ab200f719a4ef457d868eb78553a996	none
+services/sts/README.md	8740d9f18d38ea77bf1f65e756f6776ae0820393171184b9645f8b3473ed3a49	none
 services/sts/drizzle.lease/0000_mighty_miss_america.sql	121377b59120fe388236ee84c77a6ec3c910d59f82bac077967c2a04b0ffde2a	none
 services/sts/drizzle.lease/meta/0000_snapshot.json	f79b3b3319e503d4f0b82c5826fc11eb44ab6654f79a93d597f405e12e965a74	none
 services/sts/drizzle.lease/meta/0001_snapshot.json	60179a47565d6c02aa9610fc21673afbccbd6be661357633c616db103f8e0ac1	none
@@ -1397,7 +1397,8 @@ services/sts/test/repo/secrets-copier.test.ts	80b11be4fbbcb8ecda97924729c917531d
 services/sts/test/repo/worker-configs.ts	3f9cf0f7083cf39c80175f4a479b508955ab9cae58631b3145bf89b40a6b9418	none
 services/sts/test/worker/attest.test.ts	ca837fb70107e2d948dd029b3b5ef875b98e03b155cf0f5786fe40fa7552f22f	none
 services/sts/test/worker/bundle-do.test.ts	afaef980ff345dc051192409ddcf1fb3c3943b36c4404db75de4c4a4ccfcc0be	none
-services/sts/test/worker/ci-cloud-policies.test.ts	2fcf6adc3a54804bc7ad38f4e1e609fb2076894613b9e4e5aaf992d68a23b3dd	none
+services/sts/test/worker/ci-cloud-agent-e2e-policy.test.ts	c24f40f6f8d7cf204403a9616c4446b111612b23efe6b452e10d5563dd439a98	none
+services/sts/test/worker/ci-cloud-policies.test.ts	4bf8c92f5e554d1b07bee1d9f3352a6c154a9c189eb0610705bcd3de035b3574	none
 services/sts/test/worker/ci-kilocode-policies.test.ts	1f5bee6720eb79bc7dfd097485fd428afdcd2b40b1199dd6a5ed6f65b08f9be6	none
 services/sts/test/worker/cloud-deploy-policy.test.ts	e825abbb5e94a300c0a18c9849e8f436fd88f2c5da5e4e3680909b631912af74	none
 services/sts/test/worker/deploy-token.test.ts	30628bb7571708508bd381e873f2d6a76cd1fa5421c34d2cce0d6ef5ff63038a	none

@@ -1707,6 +1707,7 @@ scopes: ['gateway:models.read']
           { customEnvironmentId: 'env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b' },
         ],
       },
+      settings: [],
       environmentGrants: {},
     };
     expect(policyFor('development', 'web')).toEqual({

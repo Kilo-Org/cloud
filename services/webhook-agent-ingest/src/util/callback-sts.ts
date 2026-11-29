@@ -61,12 +61,11 @@ const OBSERVATION_ROUTE = 'webhook-execution-callback';
 /**
  * This Worker's origin per STS environment, the base of the metadata URL the verifier's challenges
  * name (the verifier requires one; this Worker serves no metadata route). Fixed here, never read
- * from the request. The Worker has no staging deployment, so staging has none and an STS mode there
- * answers 500.
+ * from the request. The Worker has a production deployment only, so staging has none and an STS
+ * mode there answers 500.
  */
 const RESOURCE_ORIGINS: Readonly<Partial<Record<StsEnvironment, string>>> = {
   production: 'https://hooks.kilosessions.ai',
-  development: 'http://localhost:8793',
 };
 
 const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';

@@ -45,23 +45,39 @@ export function archiveRetryDelaySeconds(attempts: number): number {
   );
 }
 
+/**
+ * Applies the streams in one delivery concurrently. Each stream's messages keep their delivery
+ * order and go to its StreamDO one at a time, exactly as a serial handler would offer them.
+ */
 export async function handleQueue(batch: MessageBatch<unknown>, env: Env): Promise<void> {
   if (batch.queue.endsWith(DLQ_SUFFIX)) {
     await keepDeadLetters(batch.messages, batch.queue, env);
     return;
   }
 
+  const streams = new Map<string, { message: Message<unknown>; auditBatch: AuditBatch }[]>();
   const kept: Message<unknown>[] = [];
   for (const message of batch.messages) {
     const auditBatch = await decodeMessage(message.body);
-    if (auditBatch && streamRefusal(auditBatch, batch.queue) === null)
-      await handleBatch(auditBatch, message, env);
-    else kept.push(message);
+    if (auditBatch && streamRefusal(auditBatch, batch.queue) === null) {
+      const group = streams.get(auditBatch.stream) ?? [];
+      group.push({ message, auditBatch });
+      streams.set(auditBatch.stream, group);
+    } else kept.push(message);
   }
-  // A body `encodeAuditBatch` did not produce never decodes, and a batch that is not its queue's
-  // producer's (`streamRefusal`) is refused; a retry cannot help either, so each is kept like a
-  // dead letter rather than dropped, and never reaches a stream.
-  if (kept.length > 0) await keepDeadLetters(kept, batch.queue, env);
+
+  const work = Array.from(streams.values(), async group => {
+    for (const { message, auditBatch } of group) await handleBatch(auditBatch, message, env);
+  });
+  // Undecodable and refused messages are kept like dead letters and never offered to a stream.
+  if (kept.length > 0) work.push(keepDeadLetters(kept, batch.queue, env));
+
+  // A thrown RPC leaves its stream's remaining messages unsettled. Wait for every other
+  // stream to finish: explicit acknowledgements survive a failed handler, so throwing here
+  // lets Queues retry the unsettled messages without redelivering the acknowledged ones.
+  const results = await Promise.allSettled(work);
+  const failure = results.find(result => result.status === 'rejected');
+  if (failure) throw failure.reason;
 }
 
 async function handleBatch(

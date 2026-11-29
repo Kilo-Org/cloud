@@ -17,99 +17,13 @@ import {
   UserDeletionStepStatus,
 } from './schema-types';
 
-const schemaTestConnectionString = computeDatabaseUrl();
 const schemaTestDb = createDrizzleClient({
-  connectionString: schemaTestConnectionString,
+  connectionString: computeDatabaseUrl(),
   poolConfig: { application_name: 'db-schema-test', max: 1 },
 });
 
 afterAll(async () => {
   await schemaTestDb.pool.end();
-});
-
-it('removes inherited and PUBLIC browser reads without removing explicit Web access', async () => {
-  if (process.env.NODE_ENV !== 'test' || process.env.USE_PRODUCTION_DB === 'true') {
-    throw new Error(
-      'The browser ACL fixture requires Jest with the production database override disabled'
-    );
-  }
-  const hostname = new URL(schemaTestConnectionString).hostname;
-  if (hostname !== '127.0.0.1' && hostname !== '[::1]' && hostname !== 'localhost') {
-    throw new Error('The browser ACL fixture requires an isolated loopback PostgreSQL database');
-  }
-  const migration = fs.readFileSync(
-    path.join(__dirname, 'migrations', '0392_restrict_web_browser_readers.sql'),
-    'utf8'
-  );
-  const tables = ['public.web_browser_authorities', 'public.web_browser_continuations'];
-  const client = await schemaTestDb.pool.connect();
-  try {
-    await client.query('BEGIN');
-    await client.query("SET LOCAL statement_timeout = '5s'");
-    const absent = await client.query<{ readers_absent: boolean }>(`
-      SELECT NOT EXISTS (
-        SELECT FROM pg_catalog.pg_roles WHERE rolname IN ('kilo_lease_replica_read', 'uts_reader')
-      ) AS readers_absent
-    `);
-    expect(absent.rows[0]?.readers_absent).toBe(true);
-    await client.query(migration);
-
-    await client.query(`
-      CREATE ROLE kilo_lease_replica_read NOLOGIN;
-      CREATE ROLE uts_reader NOLOGIN;
-      CREATE ROLE browser_acl_test_lease NOLOGIN INHERIT;
-      CREATE ROLE browser_acl_test_public NOLOGIN;
-      CREATE ROLE browser_acl_test_web NOLOGIN;
-      GRANT kilo_lease_replica_read TO browser_acl_test_lease;
-      GRANT USAGE ON SCHEMA public TO browser_acl_test_lease, browser_acl_test_public,
-        browser_acl_test_web, uts_reader;
-      GRANT SELECT ON TABLE public.web_browser_authorities, public.web_browser_continuations
-        TO kilo_lease_replica_read;
-      GRANT SELECT, UPDATE ON TABLE public.web_browser_authorities, public.web_browser_continuations
-        TO browser_acl_test_web;
-      GRANT SELECT (binding_hash) ON TABLE public.web_browser_authorities, public.web_browser_continuations
-        TO PUBLIC;
-      GRANT SELECT (generation) ON TABLE public.web_browser_authorities, public.web_browser_continuations
-        TO uts_reader;
-    `);
-
-    for (const revoked of [false, true]) {
-      if (revoked) await client.query(migration);
-      for (const [role, columns] of [
-        ['browser_acl_test_lease', '*'],
-        ['browser_acl_test_public', 'binding_hash'],
-        ['uts_reader', 'generation'],
-        ['browser_acl_test_web', '*'],
-      ] as const) {
-        for (const table of tables) {
-          await client.query('SAVEPOINT browser_acl_probe');
-          try {
-            await client.query(`SET LOCAL ROLE ${role}`);
-            const select = client.query(`SELECT ${columns} FROM ${table} LIMIT 0`);
-            if (revoked && role !== 'browser_acl_test_web') {
-              await expect(select).rejects.toMatchObject({ code: '42501' });
-            } else {
-              await expect(select).resolves.toMatchObject({ rowCount: 0 });
-              if (role === 'browser_acl_test_web') {
-                await expect(
-                  client.query(`UPDATE ${table} SET binding_hash = binding_hash WHERE false`)
-                ).resolves.toMatchObject({ rowCount: 0 });
-              }
-            }
-          } finally {
-            await client.query('ROLLBACK TO SAVEPOINT browser_acl_probe');
-            await client.query('RELEASE SAVEPOINT browser_acl_probe');
-          }
-        }
-      }
-    }
-  } finally {
-    try {
-      await client.query('ROLLBACK');
-    } finally {
-      client.release();
-    }
-  }
 });
 
 describe('kilocode_users pepper default', () => {

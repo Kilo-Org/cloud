@@ -650,6 +650,7 @@ describe('queue handler', () => {
     const http = recordingFetch(axiomOk);
     vi.stubGlobal('fetch', http.impl);
     const stream = uniqueStream('queue-dlq-store-failed');
+    await seedPendingRows(getStreamDOStub(env, stream), stream, PENDING_MAX_ROWS);
     const failingEnv = {
       ...env,
       AUDIT_ARCHIVE: {

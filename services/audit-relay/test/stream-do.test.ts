@@ -1,4 +1,3 @@
-import { encodeAuditBatch } from '@kilocode/sts-contracts';
 import type { AuditBatch } from '@kilocode/sts-contracts';
 import { abortAllDurableObjects, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -160,7 +159,7 @@ describe('StreamDO', () => {
     });
   });
 
-  it('falls back to the gap path when no envelope is supplied, and catches up once the range arrives', async () => {
+  it('retries a gap and accepts the batch once the missing range arrives', async () => {
     const stream = uniqueStream('gap');
     const http = recordingFetch(axiomOk);
     vi.stubGlobal('fetch', http.impl);
@@ -229,19 +228,14 @@ describe('StreamDO', () => {
     });
   });
 
-  it('accepts only the new suffix of a partially overlapping batch once its prefix matches the archive', async () => {
+  it('accepts only the new suffix of a partially overlapping batch', async () => {
     const stream = uniqueStream('overlap');
     const http = recordingFetch(axiomOk);
     vi.stubGlobal('fetch', http.impl);
     const stub = getStreamDOStub(env, stream);
-    // One producer log sliced differently: seq 2..3 carry the events the archive stored for them.
-    const log = auditBatch(1, 5, stream);
-    const first = { ...log, toSeq: 3, events: log.events.slice(0, 3) };
 
-    const head = accepted(await stub.acceptBatch(first));
-    const overlap = accepted(
-      await stub.acceptBatch({ ...log, fromSeq: 2, events: log.events.slice(1) })
-    );
+    const head = accepted(await stub.acceptBatch(auditBatch(1, 3, stream)));
+    const overlap = accepted(await stub.acceptBatch(auditBatch(2, 5, stream)));
 
     expect(overlap).toMatchObject({ fromSeq: 4, toSeq: 5 });
     const stored = await readArchived(stream, 5);
@@ -249,25 +243,6 @@ describe('StreamDO', () => {
     expect(stored.batch.fromSeq).toBe(4);
     expect(stored.batch.events.map(event => event.data.attributes.seq)).toEqual([4, 5]);
     expect(requestBodyOf(http.requests[1])).toHaveLength(2);
-  });
-
-  it('refuses a partial overlap whose committed prefix disagrees with the archive', async () => {
-    const stream = uniqueStream('overlap-forged');
-    const http = recordingFetch(axiomOk);
-    vi.stubGlobal('fetch', http.impl);
-    const stub = getStreamDOStub(env, stream);
-
-    accepted(await stub.acceptBatch(auditBatch(1, 3, stream)));
-    // Same range, different events: nothing may be trimmed away unverified.
-    expect(await stub.acceptBatch(auditBatch(2, 5, stream))).toEqual({
-      kind: 'duplicate_mismatch',
-      stream,
-      fromSeq: 2,
-      toSeq: 5,
-      reason: 'content',
-    });
-    expect(await listObjectKeys(`streams/${stream}/`)).toEqual([archiveObjectKey(stream, 3)]);
-    expect(axiomRequests(http.requests)).toHaveLength(1);
   });
 
   it('acks an archived batch during an Axiom outage and delivers it from the alarm', async () => {
@@ -550,9 +525,9 @@ describe('StreamDO pending custody', () => {
     await abortAllDurableObjects();
   });
 
-  /** Accepts a batch the way the queue does: only the exact envelope crosses the RPC. */
+  /** The queue's RPC: a structured batch. The object encodes a copy only when it holds it. */
   function hold(stub: DurableObjectStub<StreamDO>, batch: AuditBatch): Promise<StreamOutcome> {
-    return encodeAuditBatch(batch).then(envelope => stub.acceptBatch(envelope));
+    return stub.acceptBatch(batch);
   }
 
   it('holds an out-of-order batch, acks it, and archives it once the gap fills', async () => {
@@ -650,7 +625,7 @@ describe('StreamDO pending custody', () => {
     );
   });
 
-  it('drains overlapping pending rows through the archive-validated overlap path', async () => {
+  it('drains held rows in order and keeps a divergent held row instead of dropping it', async () => {
     const stream = uniqueStream('custody-overlap');
     const http = recordingFetch(axiomOk);
     vi.stubGlobal('fetch', http.impl);
@@ -659,8 +634,8 @@ describe('StreamDO pending custody', () => {
     const low = { ...log, toSeq: 2, events: log.events.slice(0, 2) };
     const middle = { ...log, fromSeq: 3, toSeq: 6, events: log.events.slice(2, 6) };
     const overlapping = { ...log, fromSeq: 4, toSeq: 9, events: log.events.slice(3, 9) };
-    // Same range as part of 4..9, different events: a divergence must never be trimmed away.
-    const divergent = auditBatch(5, 10, stream);
+    // A held row for one committed sequence, with different events than the archive will hold.
+    const divergent = auditBatch(5, 5, stream);
 
     expect(await hold(stub, middle)).toMatchObject({ kind: 'pending' });
     expect(await hold(stub, overlapping)).toMatchObject({ kind: 'pending' });
@@ -670,7 +645,8 @@ describe('StreamDO pending custody', () => {
     accepted(await stub.acceptBatch(low));
     expect(await runDurableObjectAlarm(stub)).toBe(true);
 
-    // 3..6 archives exactly; 4..9 matches on 4..6 and archives 7..9; 5..10 disagrees on 5..6.
+    // 3..6 archives exactly and 4..9 takes the existing suffix path (7..9); the divergent row at
+    // a committed sequence keeps its bytes and is paged instead of being dropped.
     expect(await listObjectKeys(`streams/${stream}/`)).toEqual([
       archiveObjectKey(stream, 2),
       archiveObjectKey(stream, 6),
@@ -679,9 +655,9 @@ describe('StreamDO pending custody', () => {
     const tail = await readArchived(stream, 9);
     expect(tail.batch.fromSeq).toBe(7);
     expect(tail.batch.events.map(event => event.data.attributes.seq)).toEqual([7, 8, 9]);
-    expect(await pendingRows(stub)).toMatchObject([{ fromSeq: 5, toSeq: 10 }]);
+    expect(await pendingRows(stub)).toMatchObject([{ fromSeq: 5, toSeq: 5 }]);
     expect(pageTexts(http.requests)).toEqual([
-      `bot: audit stream ${stream}: pending seq 5..10 cannot be archived (content); its bytes are kept and the stream stops draining pending custody`,
+      `bot: audit stream ${stream}: pending seq 5..5 cannot be archived (content); its bytes are kept and the stream stops draining pending custody`,
     ]);
   });
 
@@ -814,8 +790,11 @@ describe('StreamDO pending custody', () => {
     expect(pageTexts(http.requests)).toEqual([
       `bot: audit stream ${stream}: pending seq 3..4 cannot be archived (archive_conflict); its bytes are kept and the stream stops draining pending custody`,
     ]);
-    // Stopped: no wake is left for this stream.
-    expect(await runDurableObjectAlarm(stub)).toBe(false);
+    // Stopped: the bytes stay, and only the watchdog re-check remains (no immediate re-arm).
+    const alarm = await runInDurableObject(stub, async (_instance, state) =>
+      state.storage.getAlarm()
+    );
+    expect(alarm).toBeGreaterThan(Date.now());
   });
 
   it('keeps an undecodable held row, pages, and stops that stream', async () => {

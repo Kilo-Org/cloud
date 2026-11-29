@@ -52,8 +52,8 @@ export async function handleQueue(batch: MessageBatch<unknown>, env: Env): Promi
 
   const unreadable: Message<unknown>[] = [];
   for (const message of batch.messages) {
-    const decoded = await decodeMessage(message.body);
-    if (decoded) await handleBatch(decoded.batch, decoded.bytes, message, env);
+    const auditBatch = await decodeMessage(message.body);
+    if (auditBatch) await handleBatch(auditBatch, message, env);
     else unreadable.push(message);
   }
   // A body `encodeAuditBatch` did not produce never decodes, so a retry cannot help: it is kept
@@ -63,13 +63,12 @@ export async function handleQueue(batch: MessageBatch<unknown>, env: Env): Promi
 
 async function handleBatch(
   auditBatch: AuditBatch,
-  bytes: Uint8Array,
   message: Message<unknown>,
   env: Env
 ): Promise<void> {
   const outcome = await withDORetry<DurableObjectStub<StreamDO>, StreamOutcome>(
     () => getStreamDOStub(env, auditBatch.stream),
-    stub => stub.acceptBatch(bytes),
+    stub => stub.acceptBatch(auditBatch),
     'acceptBatch'
   );
   await applyOutcome(outcome, env, message);
@@ -110,29 +109,29 @@ async function keepDeadLetters(
   queue: string,
   env: Env
 ): Promise<void> {
-  const groups = new Map<string, { message: Message<unknown>; decoded: Decoded | null }[]>();
+  const groups = new Map<string, { message: Message<unknown>; auditBatch: AuditBatch | null }[]>();
   for (const message of messages) {
-    const decoded = await decodeMessage(message.body);
-    const stream = decoded?.batch.stream ?? UNKNOWN_STREAM_OBJECT;
+    const auditBatch = await decodeMessage(message.body);
+    const stream = auditBatch?.stream ?? UNKNOWN_STREAM_OBJECT;
     const group = groups.get(stream) ?? [];
-    group.push({ message, decoded });
+    group.push({ message, auditBatch });
     groups.set(stream, group);
   }
 
   const lines = await Promise.all(
     [...groups.values()].map(async group => {
       group.sort(
-        (left, right) => (left.decoded?.batch.fromSeq ?? 0) - (right.decoded?.batch.fromSeq ?? 0)
+        (left, right) => (left.auditBatch?.fromSeq ?? 0) - (right.auditBatch?.fromSeq ?? 0)
       );
       const groupLines: string[] = [];
       let blocked: DeadLetterFate | null = null;
-      for (const { message, decoded } of group) {
+      for (const { message, auditBatch } of group) {
         let fate: DeadLetterFate;
-        if (!decoded) fate = { kind: 'lost', reason: 'undecodable' };
+        if (!auditBatch) fate = { kind: 'lost', reason: 'undecodable' };
         else if (blocked) fate = blocked;
-        else fate = await offerAgain(decoded.batch, decoded.bytes, env);
+        else fate = await offerAgain(auditBatch, env);
         if (fate.kind === 'waiting') blocked = fate;
-        const line = await settleDeadLetter(message, decoded?.batch ?? null, fate, queue, env);
+        const line = await settleDeadLetter(message, auditBatch, fate, queue, env);
         if (line) groupLines.push(line);
       }
       return groupLines;
@@ -223,21 +222,17 @@ async function settleDeadLetter(
 }
 
 /** Offers a dead-lettered batch to its stream again; the archive decides what it is now. */
-async function offerAgain(
-  auditBatch: AuditBatch,
-  bytes: Uint8Array,
-  env: Env
-): Promise<DeadLetterFate> {
+async function offerAgain(auditBatch: AuditBatch, env: Env): Promise<DeadLetterFate> {
   const outcome = await withDORetry<DurableObjectStub<StreamDO>, StreamOutcome>(
     () => getStreamDOStub(env, auditBatch.stream),
-    stub => stub.acceptBatch(bytes),
+    stub => stub.acceptBatch(auditBatch),
     'acceptBatch'
   );
   switch (outcome.kind) {
     case 'accepted':
     case 'duplicate':
     case 'pending':
-      // Custody is as good as an ack: the exact envelope is stored and the wake is armed.
+      // Custody is as good as an ack: the canonical batch is stored and the wake is armed.
       return { kind: 'recovered', outcome: outcome.kind };
     case 'retry':
     case 'gap_stalled': {
@@ -257,13 +252,11 @@ async function offerAgain(
   }
 }
 
-type Decoded = { batch: AuditBatch; bytes: Uint8Array };
-
-async function decodeMessage(body: unknown): Promise<Decoded | null> {
+async function decodeMessage(body: unknown): Promise<AuditBatch | null> {
   const bytes = toBytes(body);
   if (!bytes) return null;
   try {
-    return { batch: await decodeAuditBatch(bytes), bytes };
+    return await decodeAuditBatch(bytes);
   } catch {
     return null;
   }

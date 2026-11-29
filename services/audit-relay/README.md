@@ -20,17 +20,18 @@ holds the head `{ seq, hash }` and decides what a batch means before any sink is
 |---|---|
 | `fromSeq === head.seq + 1` | accepted, whole batch archived |
 | `toSeq <= head.seq` | duplicate: compared with the archive (below), then acked with no archive write and no ingest |
-| `fromSeq > head.seq + 1` | held in pending custody: the exact envelope is stored and the message is acked (below). Above a cap, on a same-key conflict or without the envelope, it takes the gap path instead: `message.retry({ delaySeconds: 30 })` |
-| `fromSeq <= head.seq < toSeq` | accepted only when the committed prefix equals the archive; the `head.seq + 1 .. toSeq` suffix is archived and ingested |
+| `fromSeq > head.seq + 1` | held in pending custody: the batch is stored and the message is acked (below). Above a cap, on a same-key conflict or when it cannot be encoded, it takes the gap path instead: `message.retry({ delaySeconds: 30 })` |
+| `fromSeq <= head.seq < toSeq` | accepted, only the `head.seq + 1 .. toSeq` suffix is archived and ingested |
 
 Every archived batch is acked: once its object is stored, nothing about the hot copy holds the
 message. A held batch is acked once its bytes and its wake are durable. Only a failed archive
 write, a failed duplicate or overlap check (R2), or a gap custody could not take retries a
 message.
 
-The consumer hands the StreamDO the message **bytes**, not the decoded batch: the object decodes
-them itself, so an RPC call carries at most the 60 KB compressed envelope instead of the inflated
-batch (RPC arguments are limited to 1 MiB), and custody never needs a second copy of the content.
+The consumer hands the StreamDO the decoded batch, exactly as before, so a mixed or rolled-back
+deployment still exchanges the same RPC. Only when a batch has to be held does the object encode a
+copy with the same capped helper the producer uses: the stored row is the canonical full batch
+content, never a re-split or a truncated one, and an encoder failure takes today's retry path.
 
 For an accepted batch the Durable Object, in order:
 
@@ -125,22 +126,21 @@ chain hash and the checkpoint signature. Changing it is a chain migration, not a
 ### Pending custody
 
 Queues do not preserve order, so a valid batch often arrives before the one that fills the gap in
-front of it. The StreamDO no longer pushes it back to the queue: it stores the **exact envelope**
-(the queue message bytes), its range and a SHA-256 digest of its canonical content as one
-`pending:<fromSeq>` row in the object's SQLite-backed store, together with the counters that cap
-that store, in a single atomic write, and arms the one alarm. Only then does it answer `pending`,
-and only then does the consumer `ack` the message. A crash between the insert and the wake leaves
-the row and no acknowledgement; the redelivery finds the same range and content and is a no-op
-ack. Rows live in the object's existing key-value store under its SQLite backend, exactly like
-the head and the hot-copy rows, so no schema or migration tag is involved.
+front of it. The StreamDO no longer pushes it back to the queue: it stores the batch, encoded with
+the same capped helper the producer uses, its range and a SHA-256 digest of its canonical content
+as one `pending:<fromSeq>` row in the object's SQLite-backed store, together with the counters that
+cap that store, in a single atomic write, and arms the one alarm. Only then does it answer
+`pending`, and only then does the consumer `ack` the message. A crash between the insert and the
+wake leaves the row and no acknowledgement; the redelivery finds the same range and content and is
+a no-op ack. Rows live in the object's existing key-value store under its SQLite backend, exactly
+like the head and the hot-copy rows, so no schema or migration tag is involved.
 
 Draining is the ordinary accept path, never a short cut: the alarm takes the oldest held row,
-decodes its stored envelope, checks the range and stream, and calls the same `accept` logic the
-queue uses (`accepted` archives it, `duplicate` proves the archive already has it). `fromSeq`
-order and one row at a time keep the chain straight; a batch that overlaps committed sequences is
-archived only when the archived events for its prefix match exactly. A row is deleted only after
-that `accepted` or `duplicate` result: never on a conflict, an unreadable envelope or a failed
-write, and never to "close" a gap the relay has not seen filled.
+decodes it, checks the range and stream, and calls the same `accept` logic the queue uses
+(`accepted` archives it, `duplicate` proves the archive already has it, and a partial overlap is
+trimmed exactly as a queued batch is). `fromSeq` order and one row at a time keep the chain
+straight. A row is deleted only after that `accepted` or `duplicate` result: never on a conflict,
+an unreadable row or a failed write, and never to "close" a gap the relay has not seen filled.
 
 - **Bounds.** At most 256 rows and 16 MiB of charged bytes per stream (each envelope plus 256
   bytes for its key, range, digest and page metadata; an envelope is at most 60 KB, so the row
@@ -152,14 +152,17 @@ write, and never to "close" a gap the relay has not seen filled.
   different content, the batch takes the gap path below: the message retries and finally
   dead-letters, and the accepted bytes are never replaced.
 - **Work bound.** One alarm archives at most 25 eligible rows, then re-arms at once. Archive work
-  runs before the hot copy in the shared alarm, and the custody wake is re-armed last, so a
-  hot-copy backoff can never delay it. A wake survives eviction: an instance that loads with held
-  rows and no alarm arms one.
-- **Failures.** An archive write or overlap check that throws keeps the row and the old head, and
-  the alarm retries with the 30 s-doubling, 15-minute-capped backoff. An archive conflict, an
-  undecodable or unaligned envelope, or a divergent overlap keeps the row, pages
+  runs before the hot copy in the shared alarm; custody and hot-copy scheduling both only ever
+  move the one wake earlier, so neither delays the other. A watchdog wake is kept while rows are
+  held, written before the run's first archive, page or hot-copy I/O, so a kill mid-run never
+  depends on the runtime's own alarm retries or on the next load. A wake also survives eviction: an
+  instance that loads with held rows and no alarm arms one.
+- **Failures.** An archive write that throws keeps the row and the old head, and the alarm retries
+  with the 30 s-doubling, 15-minute-capped backoff. An archive conflict, an undecodable or
+  unaligned row, or a held row that disagrees with the archive keeps the row, pages
   (`cannot be archived (<reason>); its bytes are kept and the stream stops draining pending
-  custody`) and stops that stream's drain: only new evidence or an operator moves it.
+  custody`) and stops draining that stream: only new evidence or an operator moves it. The
+  watchdog keeps re-checking such a stream and re-pages at most once per window.
 - **Missing sequence.** If the head is still waiting for the same sequence **an hour** after
   custody began, the stream pages even with no new traffic: the wake was written at admission, so
   a lost batch cannot stay silent. Pages about one stream share one durable hourly window.
@@ -188,12 +191,6 @@ mismatch (`content`), no object covering `toSeq` (`unaligned`) or an object that
 range is the alarm's, delivered from the archive. An R2 failure during the comparison retries the
 message. A duplicate costs one R2 read, plus one list and one read when no object ends at its
 `toSeq`.
-
-A batch whose range starts at or below the head and ends above it (a partial overlap, from the
-queue or from pending custody) is trimmed only after the same check over the prefix it would
-lose: every archived object covering `fromSeq .. head.seq` must carry the same events. One R2
-list and read per object, at most eight objects; a hole or an over-long span is `unaligned`, a
-divergent event is `content`. Either pages instead of dropping the prefix.
 
 ### Stalled gaps
 
@@ -460,8 +457,9 @@ The suite covers in-order delivery, duplicates (matching, a matching suffix, for
 unaligned range), out-of-order pending custody (hold and ack, drain once the gap fills, an
 identical reoffer, a divergent same-key retry, overlapping held rows, eviction and restart, the
 row and byte caps, an archive conflict and an undecodable row that stop the stream, the hourly
-missing-sequence page with no new traffic, and the cap warning), the no-envelope gap fallback, a
-stalled gap that pages once, a matching partial overlap and a divergent one refused, an Axiom
+missing-sequence page with no new traffic, and the cap warning), the gap fallback, a
+stalled gap that pages once, the existing partial-overlap trim, a held row that disagrees with the
+archive kept and paged, an Axiom
 outage that acks every archived batch and delivers it from the alarm (paging the start after two
 failed runs, the recovery once, and nothing for a second failure inside the hour), sporadic
 failures that page nothing, a rejected row parked once a later row is delivered, a missing

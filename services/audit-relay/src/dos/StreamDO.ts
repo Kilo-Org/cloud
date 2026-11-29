@@ -1,5 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
-import { decodeAuditBatch } from '@kilocode/sts-contracts';
+import { decodeAuditBatch, encodeAuditBatch } from '@kilocode/sts-contracts';
 import type { AuditBatch, AuditEvent } from '@kilocode/sts-contracts';
 import { SecretUnavailableError } from '@kilocode/secrets-client';
 import { withDORetry } from '@kilocode/worker-utils';
@@ -88,10 +88,11 @@ export const PENDING_MISSING_PAGE_AFTER_MS = 60 * 60 * 1000;
 /** Eligible pending rows one alarm archives before it re-arms; each is one R2 put and one POST. */
 export const PENDING_ROWS_PER_ALARM = 25;
 /**
- * Archived objects one overlap check may read. A pending batch covers at most 500 sequences; a
- * prefix that spans more objects than this is treated as unaligned rather than read unbounded.
+ * The watchdog wake a running alarm keeps while rows are held, so a native alarm retry that
+ * exhausts after a kill mid-run cannot strand custody. It is moved earlier by any due custody
+ * wake and never delays the hot copy.
  */
-export const PENDING_OVERLAP_OBJECTS = 8;
+export const PENDING_WATCHDOG_MS = 5 * 60 * 1000;
 
 const HEAD_KEY = 'head';
 const HEAD_ADVANCED_KEY = 'head_advanced_at';
@@ -309,8 +310,8 @@ type Delivery = { kind: 'delivered' } | { kind: 'failed'; reason: HotCopyFailure
  * owes the range to Axiom land in one storage write, the batch tries the ingest once, and a
  * failure leaves the row to the alarm, which retries with backoff and pages once per failure.
  *
- * A batch that arrives ahead of a missing range is not pushed back to the queue: its exact
- * envelope lands in the SQLite-backed store as one `pending:<fromSeq>` row and the message is
+ * A batch that arrives ahead of a missing range is not pushed back to the queue: it is encoded
+ * once and lands in the SQLite-backed store as one `pending:<fromSeq>` row, and the message is
  * acked, so a gap costs neither a retry nor the bytes. The same alarm archives every eligible
  * pending row in sequence order through the ordinary accept path once the missing range closes
  * the gap.
@@ -334,25 +335,28 @@ export class StreamDO extends DurableObject<Env> {
   }
 
   /**
-   * Accepts one message. The queue passes the **exact envelope bytes**, the same value it stored
-   * and the only form that may enter pending custody; decoding here keeps the RPC payload at the
-   * compressed size (at most 60 KB) instead of the inflated batch. The decoded form exists for
-   * tests and internal callers and never enters custody.
+   * Accepts one batch, the RPC shape every relay build already uses: the consumer sends the
+   * decoded batch. A batch that has to be held is re-encoded here with the same capped helper the
+   * producer uses, so the stored row is the canonical full batch content and an older object (or
+   * one from a rollback) still receives a structured batch, not bytes.
    */
-  acceptBatch(input: Uint8Array | AuditBatch): Promise<StreamOutcome> {
-    return this.serialised(async () => {
-      if (!(input instanceof Uint8Array)) return this.applyBatch(input);
-      return this.applyBatch(await decodeAuditBatch(input), input);
-    });
+  acceptBatch(batch: AuditBatch): Promise<StreamOutcome> {
+    return this.serialised(() => this.applyBatch(batch));
   }
 
   async alarm(): Promise<void> {
     await this.serialised(async () => {
+      // Before any archive, page or hot-copy I/O, keep a watchdog wake while rows are held: the
+      // alarm that woke this run is already consumed, and a kill mid-run must not depend on the
+      // runtime's own retries or on the constructor once those are exhausted.
+      if (await this.pendingHeld()) await this.armAt(Date.now() + PENDING_WATCHDOG_MS);
+
       // Archive work first: custody is the evidence path. Hot-copy scheduling runs after it, and
       // custody re-arms last so a hot-copy backoff can never delay a due pending wake.
       const pending = await this.drainPending();
       await this.drainHotCopy();
       if (pending !== null) await this.armAt(pending);
+      else if (await this.pendingHeld()) await this.armAt(Date.now() + PENDING_WATCHDOG_MS);
     });
   }
 
@@ -373,47 +377,10 @@ export class StreamDO extends DurableObject<Env> {
     return run;
   }
 
-  private async applyBatch(batch: AuditBatch, envelope?: Uint8Array): Promise<StreamOutcome> {
+  private async applyBatch(batch: AuditBatch, fromCustody = false): Promise<StreamOutcome> {
     const head = await this.readHead();
     if (batch.toSeq <= head.seq) return this.checkDuplicate(batch, head);
-    if (batch.fromSeq > head.seq + 1) return this.holdBatch(batch, head, envelope);
-
-    // A batch that starts at or below the head overlaps committed sequences. Nothing may drop
-    // that prefix without proving it equals the archive: a divergence is an integrity failure,
-    // not a trim.
-    if (batch.fromSeq <= head.seq) {
-      let agreement: 'match' | DuplicateMismatchReason;
-      try {
-        agreement = await this.comparePrefix(batch, head.seq);
-      } catch (error) {
-        console.error(
-          JSON.stringify({
-            event: 'audit_relay.prefix_check_failed',
-            stream: batch.stream,
-            fromSeq: batch.fromSeq,
-            toSeq: batch.toSeq,
-            error: errorName(error),
-          })
-        );
-        return {
-          kind: 'retry',
-          stream: batch.stream,
-          fromSeq: batch.fromSeq,
-          reason: 'archive',
-          delaySeconds: ARCHIVE_RETRY_SECONDS,
-          headAdvancedAt: null,
-        };
-      }
-      if (agreement !== 'match') {
-        return {
-          kind: 'duplicate_mismatch',
-          stream: batch.stream,
-          fromSeq: batch.fromSeq,
-          toSeq: batch.toSeq,
-          reason: agreement,
-        };
-      }
-    }
+    if (batch.fromSeq > head.seq + 1) return this.holdBatch(batch, head);
 
     const fromSeq = Math.max(batch.fromSeq, head.seq + 1);
     const trimmed: AuditBatch =
@@ -477,8 +444,12 @@ export class StreamDO extends DurableObject<Env> {
     if (alarm === null) commit.push(this.ctx.storage.setAlarm(Date.now() + PENDING_ROW_ALARM_MS));
     await Promise.all(commit);
 
-    // The head just moved: any pending row that is now eligible must be archived by the alarm.
-    if (await this.pendingEligible({ seq: trimmed.toSeq, hash })) await this.armAt(Date.now());
+    // The head just moved: a held row that is now eligible must be archived by the alarm. A
+    // drain does not re-arm here: its loop decides the next wake, so the row it is working on
+    // cannot defeat the retry backoff or a stopped stream.
+    if (!fromCustody && (await this.pendingEligible({ seq: trimmed.toSeq, hash }))) {
+      await this.armAt(Date.now());
+    }
 
     // While the whole hot copy is failing, a batch leaves its row to the alarm's backoff instead
     // of adding one more doomed call per batch.
@@ -538,22 +509,20 @@ export class StreamDO extends DurableObject<Env> {
   }
 
   /**
-   * Holds a valid out-of-order batch until the missing range arrives. The exact envelope, its
-   * range and a digest of its canonical content become one pending row, and the alarm is armed
+   * Holds a valid out-of-order batch until the missing range arrives. The batch is encoded once,
+   * and its range and a digest of its canonical content become one pending row; the alarm is armed
    * before this call returns, so the caller acks only after durable storage plus a durable wake.
-   * A reoffer of the same range and content writes nothing. Anything that cannot be held (no
-   * envelope, either cap, a different batch for the same key, a storage failure) takes today's
-   * gap path: the message retries and finally dead-letters, and is never skipped.
+   * A reoffer of the same range and content writes nothing. Anything that cannot be held (an
+   * encode failure, either cap, a different batch for the same key, a storage failure) takes
+   * today's gap path: the message retries and finally dead-letters, and is never skipped.
    */
-  private async holdBatch(
-    batch: AuditBatch,
-    head: StreamHead,
-    envelope: Uint8Array | undefined
-  ): Promise<StreamOutcome> {
-    if (!envelope) return this.gapRetry(batch, head);
+  private async holdBatch(batch: AuditBatch, head: StreamHead): Promise<StreamOutcome> {
     const stream = batch.stream;
     const expectedSeq = head.seq + 1;
     try {
+      // The stored row is the canonical full batch: the same capped encoder the producer uses, so
+      // a row can never exceed the queue limits, and a re-encode that fails takes today's retry.
+      const envelope = await encodeAuditBatch(batch);
       const digest = await sha256Hex(canonicalJson(batch));
       const existing = await this.pendingRow(batch.fromSeq);
       if (existing) {
@@ -749,7 +718,7 @@ export class StreamDO extends DurableObject<Env> {
     if (batch.stream !== row.stream || batch.fromSeq !== row.fromSeq || batch.toSeq !== row.toSeq) {
       return { kind: 'blocked', reason: 'unaligned' };
     }
-    const outcome = await this.applyBatch(batch);
+    const outcome = await this.applyBatch(batch, true);
     switch (outcome.kind) {
       case 'accepted':
       case 'duplicate':
@@ -928,7 +897,7 @@ export class StreamDO extends DurableObject<Env> {
 
   /** True when the oldest held row is the sequence the head is waiting for. */
   private async pendingEligible(head: StreamHead): Promise<boolean> {
-    if ((await this.readPendingCounters()).rows === 0) return false;
+    if (!(await this.pendingHeld())) return false;
     const lowest = await this.pendingLowest();
     return lowest !== null && lowest.fromSeq <= head.seq + 1;
   }
@@ -961,6 +930,11 @@ export class StreamDO extends DurableObject<Env> {
     return (
       (await this.ctx.storage.get<PendingCounters>(PENDING_COUNTERS_KEY)) ?? { rows: 0, bytes: 0 }
     );
+  }
+
+  /** True while any batch is held, read from the counters rather than a listing. */
+  private async pendingHeld(): Promise<boolean> {
+    return (await this.readPendingCounters()).rows > 0;
   }
 
   /**
@@ -1057,43 +1031,6 @@ export class StreamDO extends DurableObject<Env> {
     if (covering.kind === 'corrupt') return 'corrupt';
     if (covering.object.batch.fromSeq > batch.toSeq) return 'unaligned';
     return overlapMatches(batch, covering.object.batch);
-  }
-
-  /**
-   * Proves a batch's committed prefix equals the archive before the caller trims it away: every
-   * archived object overlapping `batch.fromSeq .. headSeq` must carry the same events. Throws on
-   * an R2 failure, which a retry fixes; `unaligned` is a hole or a boundary that cannot be
-   * reconciled, `corrupt` an object that does not decode. A prefix spanning more than
-   * `PENDING_OVERLAP_OBJECTS` objects is `unaligned` rather than read without a bound.
-   */
-  private async comparePrefix(
-    batch: AuditBatch,
-    headSeq: number
-  ): Promise<'match' | DuplicateMismatchReason> {
-    const bucket = this.env.AUDIT_ARCHIVE;
-    const last = Math.min(batch.toSeq, headSeq);
-    let seq = batch.fromSeq;
-    for (let objects = 0; seq <= last; objects += 1) {
-      if (objects >= PENDING_OVERLAP_OBJECTS) return 'unaligned';
-      const listed = await bucket.list({
-        prefix: archiveStreamPrefix(batch.stream),
-        startAfter: archiveObjectKey(batch.stream, seq - 1),
-        limit: 1,
-      });
-      const key = listed.objects[0]?.key;
-      if (!key) return 'unaligned';
-      const read = await readArchivedObject(bucket, key);
-      if (read.kind === 'missing') return 'unaligned';
-      if (read.kind === 'corrupt') return 'corrupt';
-      const archived = read.object.batch;
-      if (archived.fromSeq > seq || archived.toSeq < seq) return 'unaligned';
-      const end = Math.min(archived.toSeq, last);
-      const ours = batch.events.slice(seq - batch.fromSeq, end - batch.fromSeq + 1);
-      const theirs = archived.events.slice(seq - archived.fromSeq, end - archived.fromSeq + 1);
-      if (canonicalJson(ours) !== canonicalJson(theirs)) return 'content';
-      seq = end + 1;
-    }
-    return 'match';
   }
 
   /**

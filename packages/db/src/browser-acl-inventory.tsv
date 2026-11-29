@@ -1069,7 +1069,7 @@ services/cloud-agent-next/src/scm-broker/vercel-route.ts	fa158acc3be24650ac21389
 services/cloud-agent-next/src/secrets.ts	d18cfea20f2fe671b8a1a77b7282a2baa20c80855843552211f0dc83cdf88902	none
 services/cloud-agent-next/src/server-vercel-egress.test.ts	cafc07d347da1e7cc7aa1fac188cc82199c680b84fdf0b0f7e83fcffaa55a742	none
 services/cloud-agent-next/src/server.test.ts	a2a598b291e4f0a95e5b83f510aab7d3204e9cd0223bba7671a906e7a26d19ea	none
-services/cloud-agent-next/src/server.ts	9b7346c1d191b7cd19ab9e5122447bea561b6424e6f51ccc937d6064713a32a5	none
+services/cloud-agent-next/src/server.ts	7a6481658f7fcff9f92d8a3335a50bc57143e643b9e738a7cdccc139f5dccc69	none
 services/cloud-agent-next/src/session-prepare.test.ts	9701765cc56813c133a66544ce67eb0088a9275a7966ff6de6df2006b57d5d93	none
 services/cloud-agent-next/src/session-sync-authorization.ts	3e7e2722e42c01feac93bc118f63ffd7978761681e34cc454fc886cdda36c6a0	none
 services/cloud-agent-next/src/session/runtime-authorization-diagnostics.ts	4365b792885059ebacfa40ec436bb5f74e3d1774110eb360839d917f50fc6ed7	none
@@ -1181,7 +1181,7 @@ services/git-token-service/src/github-user-authorization-service.ts	2200be240aa0
 services/git-token-service/src/gitlab-oauth-credential-refresher.test.ts	e1bdfc276c8beedf3dffc743f308c12649860c02affb866a8238432e6707668e	none
 services/git-token-service/src/gitlab-oauth-credential-refresher.ts	2e532cbc8d22da38f91e9eb0b9862a04cf446bbd0d7d2be3a0f215b87ccd12a8	none
 services/git-token-service/src/index.test.ts	15b4cc09017a291dfc6831642c00afb9e9060ab958d3d0db697c40f34f9c3b5b	none
-services/git-token-service/src/index.ts	c1fcee6f2240e3984ab702f66c83da1dfd51c095e689769da3663a0c9b8c9659	none
+services/git-token-service/src/index.ts	9d785a65d0b0a3567598661544e0886042fa78bc4d70426d3689c3b96e7f39ff	none
 services/git-token-service/src/secrets.ts	b8d2da77487b3e5dc65a2fd403d94da635c6cabdfb84d9b8d50e8102b3dc9853	none
 services/git-token-service/wrangler.jsonc	239d3dffd79392e8ed8302c1acc111df50a50afa0298327a6badf8f5bfe90127	none
 services/github-relay/README.md	74d9a60135f018bb1c60dcca965e87e2affbdb22df8f73256ec0bb41f85dc258	none

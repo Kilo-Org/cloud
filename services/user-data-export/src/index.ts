@@ -30,6 +30,10 @@ import {
   withinExportAssertionBounds,
   type UserDataExportUtsRouteName,
 } from './uts-route';
+import {
+  isWorkerExportSchedule,
+  runWorkerExporter,
+} from '../../../scripts/secrets-migration/batch-copy/worker-exporter.mjs';
 
 const DOWNLOAD_EXPIRES_SECONDS = 300;
 const DOWNLOAD_CONTENT_DISPOSITION = 'attachment; filename="kilo-data-export.jsonl.gz"';
@@ -345,10 +349,15 @@ export default {
     else await consumeExportBatch(batch, env);
   },
   async scheduled(
-    _controller: ScheduledController,
+    controller: ScheduledController,
     env: ExportEnv,
     ctx?: ExecutionContext
   ): Promise<void> {
+    if (isWorkerExportSchedule(controller)) {
+      await runWorkerExporter(controller, env, 'user-data-export');
+      return;
+    }
+
     const { reconcile } = await import('./worker');
     const startedAt = Date.now();
     logExportEvent('info', 'export_reconcile_started');

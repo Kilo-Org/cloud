@@ -107,6 +107,10 @@ import {
   registerVercelEgressRoute,
 } from './egress/vercel-egress-route.js';
 import { isAllowedStreamWebSocketOrigin, isAllowedWebSocketOrigin } from './ws-origin.js';
+import {
+  isWorkerExportSchedule,
+  runWorkerExporter,
+} from '../../../scripts/secrets-migration/batch-copy/worker-exporter.mjs';
 
 const app = new Hono<HonoContext>();
 
@@ -1118,6 +1122,10 @@ const worker = {
     env: Env,
     _ctx: ExecutionContext
   ): Promise<void> {
+    if (isWorkerExportSchedule(controller)) {
+      await runWorkerExporter(controller, env, 'cloud-agent-next');
+      return;
+    }
     if (controller.cron === REPORT_RETENTION_CRON) {
       await removeExpiredCloudAgentReportData(env);
       return;

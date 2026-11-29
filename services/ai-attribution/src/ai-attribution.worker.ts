@@ -319,4 +319,11 @@ app.onError((err, c) => {
   return c.json({ success: false, error: 'Internal server error' }, 500);
 });
 
-export default app;
+export default Object.assign(app, {
+  async scheduled(controller: ScheduledController, env: Env): Promise<void> {
+    // The CommonJS Jest transform cannot load the ESM exporter during route tests.
+    const { runWorkerExporter } =
+      await import('../../../scripts/secrets-migration/batch-copy/worker-exporter.mjs');
+    await runWorkerExporter(controller, env, 'kilo-ai-attribution');
+  },
+});

@@ -19,6 +19,10 @@ import {
   evalResultHandler,
   publicDecideHandler,
 } from './public-routes';
+import {
+  isWorkerExportSchedule,
+  runWorkerExporter,
+} from '../../../scripts/secrets-migration/batch-copy/worker-exporter.mjs';
 
 export { AutoRoutingDecisionCacheDO } from './decision-cache';
 export { AutoRoutingModeConfigDO } from './routing-mode';
@@ -65,4 +69,10 @@ app.post(CUSTOM_ROUTER_EVAL_RESULT_PATH, evalResultHandler);
 app.notFound(createNotFoundHandler());
 app.onError(createErrorHandler());
 
-export default app;
+export default Object.assign(app, {
+  async scheduled(controller: ScheduledController, env: Env): Promise<void> {
+    if (isWorkerExportSchedule(controller)) {
+      await runWorkerExporter(controller, env, 'auto-routing');
+    }
+  },
+});

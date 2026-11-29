@@ -251,7 +251,7 @@ describe('the caller check', () => {
     ).toEqual({ status: 'on', stsIssuer: 'https://sts.kiloapps.io', workloads: [] });
   });
 
-  it('accepts the STS issuer of its own STS environment, and a loopback stand-in, whatever the UTS environment', () => {
+  it('accepts the STS issuer of its own STS environment, and a loopback stand-in outside production', () => {
     const reads = feedReads().binding;
     for (const environment of ['development', 'staging'] as const) {
       expect(
@@ -263,15 +263,18 @@ describe('the caller check', () => {
         workloads: ['web', 'ai-gateway'],
       });
     }
-    for (const environment of ['development', 'staging', 'production'] as const) {
+    for (const environment of ['development', 'staging'] as const) {
       expect(
         readConfig(envOf({ UTS_ENVIRONMENT: environment, STS_URL: TEST_STS_ISSUER }, reads)).https
       ).toEqual({
         status: 'on',
         stsIssuer: TEST_STS_ISSUER,
-        workloads: environment === 'production' ? [] : ['web', 'ai-gateway'],
+        workloads: ['web', 'ai-gateway'],
       });
     }
+    expect(
+      readConfig(envOf({ UTS_ENVIRONMENT: 'production', STS_URL: TEST_STS_ISSUER }, reads)).https
+    ).toEqual({ status: 'unconfigured' });
   });
 
   it('answers 503 with Retry-After when the STS key set cannot be fetched', async () => {

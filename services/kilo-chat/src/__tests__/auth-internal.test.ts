@@ -86,7 +86,7 @@ describe('post-as-user resource metadata', () => {
       { ...STS_MODE, INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'sts' },
       { INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'sts-only' },
       { INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'sts-only', STS_ENVIRONMENT: 'prod' },
-      { INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'legacy-and-sts', STS_ENVIRONMENT: 'staging' },
+      { INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'legacy-and-sts', STS_ENVIRONMENT: 'development' },
     ];
     const hono = app();
     for (const vars of configs) {
@@ -101,18 +101,34 @@ describe('post-as-user resource metadata', () => {
     expect(urls).toEqual([]);
   });
 
-  it('serves an STS resource only for production: the local stack runs as staging and gets the 404', async () => {
+  it('serves the local resource for staging, the local run', async () => {
     const urls = stubFetch();
     const { env, reads } = makeEnv({
       INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'legacy-and-sts',
       STS_ENVIRONMENT: 'staging',
     });
     const res = await app().request(`https://other.test${METADATA_PATH}`, {}, env);
-    const notFound = await app().request('/not-registered', {}, env);
-    expect(res.status).toBe(404);
-    expect(await res.text()).toBe(await notFound.text());
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      resource: `http://localhost:8808${ROUTE}`,
+      authorization_servers: [STS_ISSUERS.staging],
+    });
     expect(reads()).toBe(0);
     expect(urls).toEqual([]);
+  });
+
+  it('names the local issuer when the deployment names the local STS', async () => {
+    const { env } = makeEnv({
+      INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+      STS_ENVIRONMENT: 'staging',
+      STS_ISSUER: 'http://localhost:8825',
+    });
+    const res = await app().request(`https://other.test${METADATA_PATH}`, {}, env);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({
+      resource: `http://localhost:8808${ROUTE}`,
+      authorization_servers: ['http://localhost:8825'],
+    });
   });
 });
 
@@ -252,7 +268,7 @@ describe('internal auth, configuration', () => {
     const varSets: Record<string, string>[] = [
       {},
       { STS_ENVIRONMENT: 'prod' },
-      { STS_ENVIRONMENT: 'staging' },
+      { STS_ENVIRONMENT: 'development' },
     ];
     for (const vars of varSets) {
       const { env } = makeEnv({ INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'sts-only', ...vars });

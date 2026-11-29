@@ -101,11 +101,11 @@
       "workers_dev": false,
       "routes": [],
       "version_metadata": { "binding": "CF_VERSION_METADATA" },
-      // The local end-to-end runs replace STS_URL with their own stand-in STS on loopback.
+      // `sts-local`: the staging environment on loopback, signing with its own keys.
       "vars": {
         "UTS_ENVIRONMENT": "development",
         "FEED_HTTPS_ENABLED": "true",
-        "STS_URL": "https://sts-staging.kiloapps.io",
+        "STS_URL": "http://localhost:8825",
       },
       "services": [
         {

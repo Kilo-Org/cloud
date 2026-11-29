@@ -155,14 +155,14 @@ describe('POST /sts-canary/verify', () => {
     }
   });
 
-  it('accepts an unlisted loopback issuer whatever the environment', async () => {
+  it('accepts an unlisted loopback issuer outside production, and refuses it in production', async () => {
     const loopback = 'http://127.0.0.1:8825';
     stubFetch(url =>
       url === `${loopback}/.well-known/jwks.json`
         ? Response.json(signer.jwks)
         : new Response('unexpected', { status: 599 })
     );
-    for (const environment of ['staging', 'production'] as const) {
+    for (const environment of ['staging'] as const) {
       const token = await signToken(signer, ingestClaims({ iss: loopback, env: environment }));
       const response = await handleStsCanaryVerify(
         new Request(VERIFY_URL, { method: 'POST', headers: { authorization: `Bearer ${token}` } }),
@@ -170,6 +170,18 @@ describe('POST /sts-canary/verify', () => {
       );
       expect(response.status).toBe(204);
     }
+    const productionToken = await signToken(
+      signer,
+      ingestClaims({ iss: loopback, env: 'production' })
+    );
+    const refused = await handleStsCanaryVerify(
+      new Request(VERIFY_URL, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${productionToken}` },
+      }),
+      { STS_URL: loopback, STS_ENVIRONMENT: 'production' }
+    );
+    expect(refused.status).toBe(503);
   });
 });
 

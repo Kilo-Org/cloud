@@ -367,10 +367,10 @@ describe.each(['legacy-and-sts', 'sts-only'])('mode %s', mode => {
     expect(invalidateOrganization).not.toHaveBeenCalled();
   });
 
-  it('answers 500 when STS_ENVIRONMENT is missing or has no deployment', async () => {
+  it('answers 500 when STS_ENVIRONMENT is missing or outside the set', async () => {
     stubFetch();
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    for (const environment of [undefined, 'prod', 'staging', 'development']) {
+    for (const environment of [undefined, 'prod', 'development']) {
       const { env } = makeEnv({
         SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT: mode,
         STS_ENVIRONMENT: environment,
@@ -403,6 +403,24 @@ describe.each(['legacy-and-sts', 'sts-only'])('mode %s', mode => {
     expect(challenge.headers.get('www-authenticate')).toContain(
       `resource_metadata="${METADATA_URL}"`
     );
+  });
+
+  it('names the local origin and issuer when the deployment names the local STS', async () => {
+    const { env } = makeEnv({
+      ...vars,
+      STS_ENVIRONMENT: 'staging',
+      STS_ISSUER: 'http://localhost:8825',
+    });
+    const metadata = await app.request(
+      'https://attacker.example/.well-known/oauth-protected-resource',
+      {},
+      env
+    );
+    expect(metadata.status).toBe(200);
+    expect(await metadata.json()).toMatchObject({
+      resource: 'http://localhost:8800',
+      authorization_servers: ['http://localhost:8825'],
+    });
   });
 
   it('leaves the other internal routes on the shared secret', async () => {

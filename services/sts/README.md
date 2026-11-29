@@ -2378,12 +2378,22 @@ pnpm --filter cloudflare-sts dev     # wrangler dev --env local
 
 The local block serves `http://localhost:8825` with `DO_JURISDICTION=none` (workerd enforces no data
 residency) and the local queue `kilo-audit-local`. It runs the staging environment: `STS_ENVIRONMENT`
-and `MANAGER_ENVIRONMENT_SLUG` are `staging`, it logs in as the `sts-staging` identity, and its
-`STS_ISSUER` is `https://sts-staging.kiloapps.io`. The manager login key set is served at
-`http://localhost:8825/manager-auth/.well-known/jwks.json`, but the login JWT carries the staging
-issuer. Infisical Cloud cannot fetch a key set from `localhost`, so a local manager login needs a
-public tunnel and an identity configured with its URL; without one, a bundle read reports
-`manager_unreachable_no_copy`.
+and `MANAGER_ENVIRONMENT_SLUG` are `staging`, and it logs in as the `sts-staging` identity. Its
+`STS_ISSUER` is its own loopback address, `http://localhost:8825`: the tokens it mints carry that
+issuer and its own key set, served at `http://localhost:8825/.well-known/jwks.json`, so a local
+receiver loads the keys it actually signed with.
+
+A local manager (Infisical) login has one real limitation. The `sts-staging` identity's JWT Auth
+trusts only the hosted staging key set
+(`https://sts-staging.kiloapps.io/manager-auth/.well-known/jwks.json`), while the local `SignerDO`
+generates a different key and serves it at
+`http://localhost:8825/manager-auth/.well-known/jwks.json`. Infisical Cloud cannot fetch a key set
+from `localhost`, and pointing the shared staging identity at a tunnel would change hosted staging
+for every deployment that uses it. A local cold bundle read therefore needs a developer-scoped
+identity whose JWT Auth names a route that developer serves from their own machine (for example a
+local tunnel to this Worker's login key set); without one, it reports
+`manager_unreachable_no_copy`. This is a documented limit, not a regression: the former development
+identity had no auth method at all.
 
 Local Durable Object state from a revision before the KV key storage cannot move its keys (the
 `0001` migrations drop the old key tables), so wipe it once: `rm -rf services/sts/.wrangler/state`.

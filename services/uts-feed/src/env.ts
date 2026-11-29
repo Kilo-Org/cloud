@@ -76,12 +76,13 @@ export function stsEnvironmentOf(environment: UtsEnvironment): StsEnvironment {
 
 /**
  * The STS issuer `stsUrl` names for `environment`, or null: exactly its STS environment's
- * `STS_ISSUERS` entry, or a bare loopback `http:` origin (no path or trailing slash), which the
- * local end-to-end runs use and the verification library accepts as an issuer.
+ * `STS_ISSUERS` entry, or, outside production, a bare loopback `http:` origin (no path or trailing
+ * slash) for the local end-to-end runs, whose `sts-local` signs with its own keys.
  */
 function stsIssuerOf(environment: UtsEnvironment, stsUrl: string | undefined): string | null {
   if (stsUrl === undefined) return null;
   if (stsUrl === STS_ISSUERS[stsEnvironmentOf(environment)]) return stsUrl;
+  if (environment === 'production') return null;
   const loopback = LoopbackUrlSchema.safeParse(stsUrl);
   return loopback.success && new URL(loopback.data).origin === stsUrl ? stsUrl : null;
 }

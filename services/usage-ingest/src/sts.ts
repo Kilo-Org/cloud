@@ -39,8 +39,8 @@ type PublishVerifyConfig = { stsUrl: string; environment: StsEnvironment };
 
 /**
  * The issuer and environment the publish routes accept: `STS_ENVIRONMENT` when `STS_ISSUERS` names
- * `STS_URL` under it, or `STS_URL` on a loopback host whatever the environment (the tests'
- * stand-in). `null`: STS verification is not configured.
+ * `STS_URL` under it, or, outside production, `STS_URL` on a loopback host (the local run and the
+ * tests' stand-in). `null`: STS verification is not configured.
  */
 export function publishVerifyConfig(
   env: Pick<StsEnv, 'STS_URL' | 'STS_ENVIRONMENT'>
@@ -50,6 +50,8 @@ export function publishVerifyConfig(
   if (STS_ISSUERS[environment.data] === env.STS_URL) {
     return { stsUrl: env.STS_URL, environment: environment.data };
   }
+  // Production names its own issuer: a deployed block never accepts a loopback stand-in.
+  if (environment.data === 'production') return null;
   let hostname: string;
   try {
     hostname = new URL(env.STS_URL).hostname;

@@ -526,8 +526,8 @@ describe('queue handler', () => {
     },
     {
       queue: 'kilo-audit-uts-local',
-      stream: 'uts:staging:5',
-      source: 'kilo:uts:staging',
+      stream: 'uts:development:5',
+      source: 'kilo:uts:development',
       type: UTS_TOKEN_ISSUED,
     },
     {

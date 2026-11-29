@@ -28,7 +28,9 @@ const QUEUE_PRODUCERS: ReadonlyMap<string, Producer> = new Map([
   ['kilo-audit-local', { kind: 'sts', environment: 'staging' }],
   ['kilo-audit-uts', { kind: 'uts', environment: 'production' }],
   ['kilo-audit-uts-staging', { kind: 'uts', environment: 'staging' }],
-  ['kilo-audit-uts-local', { kind: 'uts', environment: 'staging' }],
+  // The local UTS runs as `development` (`services/uts/wrangler.dev.jsonc`) and names that
+  // environment in its streams and sources.
+  ['kilo-audit-uts-local', { kind: 'uts', environment: 'development' }],
   ['kilo-audit-migration-proxy', { kind: 'migration-proxy', environment: 'production' }],
   ['kilo-audit-migration-proxy-staging', { kind: 'migration-proxy', environment: 'staging' }],
   ['kilo-audit-migration-proxy-local', { kind: 'migration-proxy', environment: 'staging' }],

@@ -561,6 +561,10 @@ describe('worker config rules', () => {
     expect(stsVarProblems([sts({ ...vars, STS_ISSUER: 'https://sts.kiloapps.io' })])).toEqual([
       'services/sts/wrangler.jsonc (top level): STS_ISSUER is https://sts.kiloapps.io, expected https://sts-staging.kiloapps.io',
     ]);
+    // Only the local block names the loopback issuer; a deployed block never does.
+    expect(stsVarProblems([sts({ ...vars, STS_ISSUER: 'http://localhost:8825' })])).toEqual([
+      'services/sts/wrangler.jsonc (top level): STS_ISSUER is http://localhost:8825, expected https://sts-staging.kiloapps.io',
+    ]);
   });
 
   it('refuses an STS block that sweeps a replica it has no Hyperdrive binding for', () => {

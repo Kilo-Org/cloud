@@ -2384,7 +2384,7 @@ describe('server /internal/* credential mode', () => {
     );
   });
 
-  it('serves no STS metadata by default, without an origin, or at the root user-metadata path', async () => {
+  it('serves STS metadata only for a configured environment, and never at the root user-metadata path', async () => {
     const metadata =
       'https://cloud-agent-next.kilosessions.ai/.well-known/oauth-protected-resource';
     const legacy = await fetchWorker(new Request(`${metadata}/internal`), createEnv());
@@ -2394,7 +2394,9 @@ describe('server /internal/* credential mode', () => {
       INTERNAL_ROUTES_CREDENTIAL_ACCEPT: 'sts-only',
       STS_ENVIRONMENT: 'staging',
     });
-    expect(staging.status).toBe(404);
+    // The staging name is the local run: the document names its loopback resource.
+    expect(staging.status).toBe(200);
+    expect(await staging.json()).toMatchObject({ resource: 'http://localhost:8794/internal' });
     const root = await fetchWorker(new Request(metadata), {
       ...createEnv(),
       INTERNAL_ROUTES_CREDENTIAL_ACCEPT: 'sts-only',

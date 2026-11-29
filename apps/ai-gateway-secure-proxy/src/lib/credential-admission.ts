@@ -1,4 +1,5 @@
 import {
+  LOCAL_STS_ISSUER,
   STS_ISSUERS,
   STS_SECURE_PROXY_FORWARD,
   type StsEnvironment,
@@ -43,9 +44,10 @@ export function credentialAcceptance(value: string | undefined): CredentialAccep
 }
 
 /**
- * Set to `1` only for a local fixture, off Vercel: the proxy then verifies against the staging
- * STS issuer (`STS_ISSUERS.staging`). On Vercel its presence refuses every service token, so a
- * deployment can never select the fixture's environment.
+ * Set to `1` only for a local fixture, off Vercel: the proxy then verifies against the local
+ * issuer `sts-local` serves (`LOCAL_STS_ISSUER`, the staging environment on loopback). On Vercel
+ * its presence refuses every service token, so a deployment can never select the fixture's
+ * environment.
  */
 export const LOCAL_STS_FIXTURE_ENV = 'KILO_AI_GATEWAY_SECURE_PROXY_LOCAL_STS_FIXTURE';
 
@@ -67,8 +69,8 @@ type DeploymentEnv = Partial<
   >
 >;
 
-/** The STS environment this deployment verifies against, and its canonical origin. */
-export type StsDeployment = { environment: StsEnvironment; origin: string };
+/** The STS environment this deployment verifies against, its issuer, and its canonical origin. */
+export type StsDeployment = { environment: StsEnvironment; issuer: string; origin: string };
 
 /** The `next dev` origin of this app (`package.json`): the fixture's origin when none is set. */
 const LOCAL_ORIGIN = 'http://localhost:3020';
@@ -115,11 +117,14 @@ export function stsDeployment(): StsDeployment | null {
   const origin = configured === undefined ? null : canonicalOrigin(configured);
   if (env[LOCAL_STS_FIXTURE_ENV] !== undefined) {
     if (onVercel || env[LOCAL_STS_FIXTURE_ENV] !== '1') return null;
-    if (configured === undefined) return { environment: 'staging', origin: LOCAL_ORIGIN };
-    return origin === null ? null : { environment: 'staging', origin };
+    const local = { environment: 'staging' as const, issuer: LOCAL_STS_ISSUER };
+    if (configured === undefined) return { ...local, origin: LOCAL_ORIGIN };
+    return origin === null ? null : { ...local, origin };
   }
   const environment = vercelEnvironment(env);
-  return environment === null || origin === null ? null : { environment, origin };
+  return environment === null || origin === null
+    ? null
+    : { environment, issuer: STS_ISSUERS[environment], origin };
 }
 
 /**
@@ -134,7 +139,7 @@ export function protectedResourceMetadata(): Response {
   return Response.json(
     {
       resource: deployment.origin,
-      authorization_servers: [STS_ISSUERS[deployment.environment]],
+      authorization_servers: [deployment.issuer],
       scopes_supported: [STS_SECURE_PROXY_FORWARD.scope],
       bearer_methods_supported: ['header'],
     },
@@ -169,11 +174,10 @@ export function createServiceTokenAdmission(
 ): (request: Request) => Promise<Response | null> {
   const verifiers = new Map<string, Verifier<false>>();
 
-  function verifierFor({ environment, origin }: StsDeployment): Verifier<false> {
-    const key = `${environment}|${origin}`;
+  function verifierFor({ environment, issuer, origin }: StsDeployment): Verifier<false> {
+    const key = `${environment}|${issuer}|${origin}`;
     const held = verifiers.get(key);
     if (held !== undefined) return held;
-    const issuer = STS_ISSUERS[environment];
     const verifier = createVerifier({
       audience: STS_SECURE_PROXY_FORWARD.audience,
       environment,

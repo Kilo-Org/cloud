@@ -208,7 +208,7 @@ export function internalResourceMetadata(env: Env): Response | null {
     scopes.add(BALANCE_BYPASS.scope);
   }
   if (scopes.size === 0) return null;
-  const config = stsResource(env.STS_ENVIRONMENT);
+  const config = stsResource(env.STS_ENVIRONMENT, env.STS_ISSUER);
   if ('error' in config) return null;
   return Response.json(
     {

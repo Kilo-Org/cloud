@@ -2,7 +2,8 @@ import { createMiddleware } from 'hono/factory';
 import type { Context, MiddlewareHandler } from 'hono';
 import { timingSafeEqual } from '@kilocode/encryption';
 import {
-  STS_ISSUERS,
+  LOCAL_STS_ISSUER,
+  stsIssuerOf,
   STS_KILO_CHAT_MESSAGES_POST_AS_USER,
   StsEnvironmentSchema,
   type StsEnvironment,
@@ -68,19 +69,30 @@ export function postAsUserAcceptance(mode: string | undefined): Acceptance | nul
 
 export const POST_AS_USER_RESOURCE_METADATA_PATH = `/.well-known/oauth-protected-resource${POST_AS_USER_PATH}`;
 
-type StsResource = { environment: StsEnvironment; origin: string };
+type StsResource = { environment: StsEnvironment; issuer: string; origin: string };
 
 // Staging shares production data and has no STS resource. The origin is never request-derived.
-const STS_RESOURCES: Readonly<Partial<Record<StsEnvironment, StsResource>>> = {
-  production: { environment: 'production', origin: 'https://chat.kiloapps.io' },
+const STS_RESOURCES: Readonly<Partial<Record<StsEnvironment, string>>> = {
+  production: 'https://chat.kiloapps.io',
+  // The local run: this route has no staging deployment.
+  staging: 'http://localhost:8808',
 };
 
+/** The local run's origin: `wrangler dev` on its fixed port, never a deployment. */
+const LOCAL_ORIGIN = 'http://localhost:8808';
+
 function resolveStsResource(
-  value: string | undefined
-): StsResource | 'sts_environment' | 'resource_origin' {
+  value: string | undefined,
+  configured?: string
+): StsResource | 'sts_environment' | 'sts_issuer' | 'resource_origin' {
   const environment = StsEnvironmentSchema.safeParse(value);
   if (!environment.success) return 'sts_environment';
-  return STS_RESOURCES[environment.data] ?? 'resource_origin';
+  const issuer = stsIssuerOf(environment.data, configured);
+  if (issuer === null) return 'sts_issuer';
+  const origin =
+    issuer === LOCAL_STS_ISSUER ? LOCAL_ORIGIN : STS_RESOURCES[environment.data];
+  if (origin === undefined) return 'resource_origin';
+  return { environment: environment.data, issuer, origin };
 }
 
 function resourceMetadataUrl(origin: string): string {
@@ -90,8 +102,10 @@ function resourceMetadataUrl(origin: string): string {
 /** The Worker's own configuration the route reads; neither is set in wrangler.jsonc yet. */
 export type PostAsUserCredentialEnv = {
   INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT?: string;
-  /** The one STS environment (`env` claim and `STS_ISSUERS` issuer) accepted. */
+  /** The one STS environment (`env` claim) accepted. */
   STS_ENVIRONMENT?: string;
+  /** This deployment's STS issuer; absent, `STS_ISSUERS` of the environment. */
+  STS_ISSUER?: string;
 };
 
 type InternalEnv = { Bindings: Env; Variables: AuthContext };
@@ -103,12 +117,12 @@ const NO_STORE = { 'cache-control': 'no-store' };
 export function postAsUserResourceMetadata(c: InternalContext): Response | Promise<Response> {
   const env: Env & PostAsUserCredentialEnv = c.env;
   if (!postAsUserAcceptance(env.INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT)?.sts) return c.notFound();
-  const resource = resolveStsResource(env.STS_ENVIRONMENT);
+  const resource = resolveStsResource(env.STS_ENVIRONMENT, env.STS_ISSUER);
   if (typeof resource === 'string') return c.notFound();
   return c.json(
     {
       resource: `${resource.origin}${POST_AS_USER_PATH}`,
-      authorization_servers: [STS_ISSUERS[resource.environment]],
+      authorization_servers: [resource.issuer],
       scopes_supported: [POST_AS_USER_STS.scope],
     },
     200,
@@ -183,12 +197,12 @@ export const internalApiMiddleware = createMiddleware<InternalEnv>(async (c, nex
  * request, so its key set serves every later request of the isolate.
  */
 export function createPostMessageAsUserAuth(): MiddlewareHandler<InternalEnv> {
-  const verifiers = new Map<StsEnvironment, Verifier<false>>();
+  const verifiers = new Map<string, Verifier<false>>();
 
-  function verifierFor(environment: StsEnvironment, origin: string): Verifier<false> {
-    const held = verifiers.get(environment);
+  function verifierFor({ environment, issuer, origin }: StsResource): Verifier<false> {
+    const key = `${environment}|${issuer}`;
+    const held = verifiers.get(key);
     if (held !== undefined) return held;
-    const issuer = STS_ISSUERS[environment];
     const verifier = createVerifier({
       audience: POST_AS_USER_STS.audience,
       environment,
@@ -196,16 +210,13 @@ export function createPostMessageAsUserAuth(): MiddlewareHandler<InternalEnv> {
       // No registry override: the default `STS_SCOPE_REGISTRY` decides which scopes exist.
       sts: { issuer, jwks: httpJwksSource(issuer) },
     });
-    verifiers.set(environment, verifier);
+    verifiers.set(key, verifier);
     return verifier;
   }
 
   /** The STS check alone; a refusal here is final and never reaches the shared secret. */
-  async function stsCheck(
-    c: InternalContext,
-    environment: StsEnvironment,
-    origin: string
-  ): Promise<Response | null> {
+  async function stsCheck(c: InternalContext, resource: StsResource): Promise<Response | null> {
+    const { origin } = resource;
     const metadata = `resource_metadata="${resourceMetadataUrl(origin)}"`;
     const authorization = c.req.header('Authorization') ?? null;
     if (authorization !== null && c.req.header('x-internal-api-key') !== undefined) {
@@ -223,7 +234,7 @@ export function createPostMessageAsUserAuth(): MiddlewareHandler<InternalEnv> {
       );
     }
     const { scope } = POST_AS_USER_STS;
-    const result = await verifierFor(environment, origin).verify(
+    const result = await verifierFor(resource).verify(
       authorization,
       { issuer: 'sts', scope },
       { waitUntil: promise => c.executionCtx.waitUntil(promise) }
@@ -267,9 +278,9 @@ export function createPostMessageAsUserAuth(): MiddlewareHandler<InternalEnv> {
       return (await legacyCheck(c, POST_AS_USER_ROUTE_LABEL)) ?? (await next());
     }
 
-    const resource = resolveStsResource(env.STS_ENVIRONMENT);
+    const resource = resolveStsResource(env.STS_ENVIRONMENT, env.STS_ISSUER);
     if (typeof resource === 'string') return misconfigured(resource);
-    const refused = await stsCheck(c, resource.environment, resource.origin);
+    const refused = await stsCheck(c, resource);
     if (refused) return refused;
     logger.setTags({ source: 'internal-api' });
     return next();

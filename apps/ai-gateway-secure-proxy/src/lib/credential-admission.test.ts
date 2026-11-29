@@ -1,4 +1,8 @@
-import { STS_ISSUERS, STS_SECURE_PROXY_FORWARD } from '@kilocode/sts-contracts';
+import {
+  LOCAL_STS_ISSUER,
+  STS_ISSUERS,
+  STS_SECURE_PROXY_FORWARD,
+} from '@kilocode/sts-contracts';
 import { generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -426,19 +430,22 @@ describe('the STS environment comes from the deployment labels', () => {
     expect(network.forwarded()).toEqual([FORWARDED]);
   });
 
-  it('the local fixture switch off Vercel accepts only staging tokens', async () => {
+  it('the local fixture switch off Vercel accepts staging tokens signed by the local STS', async () => {
     stubEnv({ ...OFF_VERCEL, [LOCAL_STS_FIXTURE_ENV]: '1' });
     const network = mockNetwork();
     const handler = newHandler();
 
-    const staging = await handler(
+    const local = await handler(
+      proxyRequest(`Bearer ${serviceToken({ iss: LOCAL_STS_ISSUER, env: 'staging' })}`)
+    );
+    const hosted = await handler(
       proxyRequest(`Bearer ${serviceToken({ iss: STS_ISSUERS.staging, env: 'staging' })}`)
     );
     const production = await handler(proxyRequest(`Bearer ${serviceToken()}`));
     const missing = await handler(proxyRequest(null));
 
-    expect([staging.status, production.status]).toEqual([200, 401]);
-    expect(network.keySetUrls()).toEqual([`${STS_ISSUERS.staging}${JWKS_PATH}`]);
+    expect([local.status, hosted.status, production.status]).toEqual([200, 401, 401]);
+    expect(network.keySetUrls()).toEqual([`${LOCAL_STS_ISSUER}${JWKS_PATH}`]);
     expect(missing.headers.get('www-authenticate')).toBe(
       `Bearer resource_metadata="http://localhost:3020${PROTECTED_RESOURCE_PATH}"`
     );
@@ -490,6 +497,19 @@ describe('protected-resource metadata', () => {
     await expect(protectedResourceMetadata().json()).resolves.toMatchObject({
       resource: ORIGIN,
       authorization_servers: [STS_ISSUERS.staging],
+    });
+  });
+
+  it('names the local issuer on the local fixture', async () => {
+    stubEnv({
+      [CREDENTIAL_ACCEPT_ENV]: 'legacy-and-sts',
+      ...OFF_VERCEL,
+      [LOCAL_STS_FIXTURE_ENV]: '1',
+    });
+
+    await expect(protectedResourceMetadata().json()).resolves.toMatchObject({
+      resource: 'http://localhost:3020',
+      authorization_servers: [LOCAL_STS_ISSUER],
     });
   });
 

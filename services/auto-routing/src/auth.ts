@@ -2,7 +2,8 @@ import {
   STS_AUTO_ROUTING_ADMIN_READ,
   STS_AUTO_ROUTING_ADMIN_WRITE,
   STS_AUTO_ROUTING_DECIDE,
-  STS_ISSUERS,
+  LOCAL_STS_ISSUER,
+  stsIssuerOf,
   StsEnvironmentSchema,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
@@ -110,8 +111,12 @@ export function routeFamily(method: string, path: string): RouteFamily | null {
  */
 const RESOURCE_ORIGINS: Readonly<Partial<Record<StsEnvironment, string>>> = {
   production: 'https://auto-routing.kiloapps.io',
+  // The local run: auto-routing has no staging deployment.
   staging: 'http://localhost:8810',
 };
+
+/** The local run's origin: `wrangler dev` on its fixed port, never a deployment. */
+const LOCAL_ORIGIN = 'http://localhost:8810';
 
 /** RFC 9728 protected-resource metadata path; every STS 401 challenge names it. */
 export const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
@@ -124,16 +129,21 @@ export const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
 export type InternalCredentialEnv = {
   INTERNAL_CREDENTIAL_ACCEPT?: string;
   STS_ENVIRONMENT?: string;
+  /** This deployment's STS issuer; absent, `STS_ISSUERS` of the environment. */
+  STS_ISSUER?: string;
 };
 
-type StsRouteConfig = { environment: StsEnvironment; origin: string };
+type StsRouteConfig = { environment: StsEnvironment; issuer: string; origin: string };
 
 function stsRouteConfig(env: InternalCredentialEnv): StsRouteConfig | { error: string } {
   const environment = StsEnvironmentSchema.safeParse(env.STS_ENVIRONMENT);
   if (!environment.success) return { error: 'sts_environment' };
-  const origin = RESOURCE_ORIGINS[environment.data];
+  const issuer = stsIssuerOf(environment.data, env.STS_ISSUER);
+  if (issuer === null) return { error: 'sts_issuer' };
+  const origin =
+    issuer === LOCAL_STS_ISSUER ? LOCAL_ORIGIN : RESOURCE_ORIGINS[environment.data];
   if (origin === undefined) return { error: 'resource_origin' };
-  return { environment: environment.data, origin };
+  return { environment: environment.data, issuer, origin };
 }
 
 /**
@@ -147,7 +157,7 @@ export function protectedResourceMetadata(env: Env & InternalCredentialEnv): Res
   return Response.json(
     {
       resource: config.origin,
-      authorization_servers: [STS_ISSUERS[config.environment]],
+      authorization_servers: [config.issuer],
       bearer_methods_supported: ['header'],
       scopes_supported: Object.values(ROUTE_CONTRACTS).map(contract => contract.scope),
     },
@@ -201,12 +211,12 @@ export function createAuthMiddleware(): MiddlewareHandler<HonoEnv> {
   /** The shared-secret check for the switch's routes; only an accepted secret reaches `admitted`. */
   const legacyAdmitted: MiddlewareHandler<HonoEnv> = (c, next) =>
     legacy(c, () => admitted(c, next));
-  const verifiers = new Map<StsEnvironment, Verifier<false>>();
+  const verifiers = new Map<string, Verifier<false>>();
 
-  function verifierFor({ environment, origin }: StsRouteConfig): Verifier<false> {
-    const held = verifiers.get(environment);
+  function verifierFor({ environment, issuer, origin }: StsRouteConfig): Verifier<false> {
+    const key = `${environment}|${issuer}`;
+    const held = verifiers.get(key);
     if (held !== undefined) return held;
-    const issuer = STS_ISSUERS[environment];
     // The key set comes from the issuer's own origin: STS exposes only `SecretsBroker` to other
     // Workers over a binding, which serves no key set.
     const verifier = createVerifier({
@@ -216,7 +226,7 @@ export function createAuthMiddleware(): MiddlewareHandler<HonoEnv> {
       // The default registry, `STS_SCOPE_REGISTRY`, where the three auto-routing scopes live.
       sts: { issuer, jwks: httpJwksSource(issuer) },
     });
-    verifiers.set(environment, verifier);
+    verifiers.set(key, verifier);
     return verifier;
   }
 

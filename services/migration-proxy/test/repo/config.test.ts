@@ -133,6 +133,13 @@ describe('the real wrangler.jsonc', () => {
     expect(deployed.ok && deployed.config.local).toBe(false);
   });
 
+  it('refuses the local marker in production', () => {
+    expect(readConfig({ ...topLevelVars(), ...SET_BY_E, MIGRATION_PROXY_LOCAL: '1' })).toEqual({
+      ok: false,
+      problems: ['MIGRATION_PROXY_LOCAL: only a non-production environment may set it'],
+    });
+  });
+
   it('ships the relay off in production and on in staging, and accepts only the real relay or the local stack fake', () => {
     expect(topLevelVars().MIGRATION_PROXY_GITHUB_RELAY_URL).toBe('');
     expect(stagingVars().MIGRATION_PROXY_GITHUB_RELAY_URL).toBe(

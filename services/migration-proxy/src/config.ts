@@ -134,6 +134,9 @@ export function readConfig(vars: Record<string, unknown>): ConfigResult {
   }
   // A fake GitHub is for the local stack only; a deployed proxy always reads api.github.com.
   const local = v.MIGRATION_PROXY_LOCAL === '1';
+  if (local && environment === 'production') {
+    problems.push('MIGRATION_PROXY_LOCAL: only a non-production environment may set it');
+  }
   const apiUrl = v.MIGRATION_PROXY_GITHUB_API_URL ?? GITHUB_API;
   if (apiUrl !== GITHUB_API && !(local && isLoopbackUrl(apiUrl))) {
     problems.push('MIGRATION_PROXY_GITHUB_API_URL: only the local stack may set a loopback fake');

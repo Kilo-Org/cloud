@@ -538,6 +538,19 @@ describe('GET /.well-known/oauth-protected-resource on the Worker', () => {
     expect(bundleCalls()).toBe(0);
     expect(fetches).toEqual([]);
   });
+
+  it('names the local origin and issuer when the deployment names the local STS', async () => {
+    const { response } = await get(METADATA_URL, {
+      ADMIN_CREDENTIAL_ACCEPT: 'sts-only',
+      STS_ENVIRONMENT: 'staging',
+      STS_ISSUER: 'http://localhost:8825',
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      resource: 'http://localhost:8801',
+      authorization_servers: ['http://localhost:8825'],
+    });
+  });
 });
 
 const METRICS_SCOPE = ADMIN_ROUTES.apiMetricsWrite.scope;

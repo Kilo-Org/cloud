@@ -36,6 +36,7 @@ function choices(
     providers: [],
     email: methods.email,
     sso: false,
+    device: null,
   };
 }
 
@@ -145,5 +146,22 @@ describe('passkey fallback markup', () => {
     const html = await deviceCodeEntryPage(null, null).text();
     expect(html).not.toContain('data-rp-id');
     expect(html).not.toContain('passkey-unavailable');
+  });
+});
+
+describe('device sign-in markup', () => {
+  it("gives only the device page's email form the tab's code field, and returns to /device", async () => {
+    const device = await signInPage({
+      ...choices({ email: RECORDING_EMAIL }),
+      returnTo: '/device',
+      device: { handoff: 'BCDF-GHJK' },
+    }).text();
+    expect(device).toContain(
+      '<input type="hidden" name="return_to" value="/device">\n<input type="hidden" id="email-device-code" name="device_code" value="">'
+    );
+    expect(device).toContain('<div id="device-code-handoff" data-code="BCDF-GHJK" hidden></div>');
+    const other = await signInPage(choices({ email: RECORDING_EMAIL })).text();
+    expect(other).not.toContain('device_code');
+    expect(other).not.toContain('device-code-handoff');
   });
 });

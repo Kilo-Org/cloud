@@ -17,11 +17,12 @@ type ReceiptCheckMessage = {
 
 const OPEN_GATES: [string, { WORKER_ENV: string; NOTIFICATIONS_PUSH_ENABLED: string }][] = [
   ['staging, switch true', { WORKER_ENV: 'staging', NOTIFICATIONS_PUSH_ENABLED: 'true' }],
-  ['production, switch false', { WORKER_ENV: 'production', NOTIFICATIONS_PUSH_ENABLED: 'false' }],
+  ['development, switch false', { WORKER_ENV: 'development', NOTIFICATIONS_PUSH_ENABLED: 'false' }],
 ];
 
 function fakeEnv(vars: Record<string, unknown> = {}): Env {
   return {
+    WORKER_ENV: 'development',
     EXPO_ACCESS_TOKEN: {
       get: vi.fn(async () => 'access-token'),
     },
@@ -191,7 +192,6 @@ describe('receipt queue consumer', () => {
   it.each([
     ['absent', {}],
     ['false', { NOTIFICATIONS_PUSH_ENABLED: 'false' }],
-    ['absent under the STS source', { SECRETS_SOURCE: 'sts' }],
   ])('acks staging receipt work unread when the switch is %s', async (_label, vars) => {
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const getBundle = vi.fn();

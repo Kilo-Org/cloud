@@ -731,6 +731,20 @@ Copy and configure `.dev.vars`:
 cp .dev.vars.example .dev.vars
 ```
 
+The Hono `/internal/*` routes (billing, BYOC, `streams/close`, `widgets/approval-key`) read
+`INTERNAL_ROUTES_CREDENTIAL_ACCEPT`; `prepareSession`, `updateSession`, `cleanupSession` and both
+`x-skip-balance-check` bypasses read `INTERNAL_CREDENTIAL_ACCEPT`. Unset or `legacy-only` keeps
+`x-internal-api-key`. `legacy-and-sts` and `sts-only` also need `STS_ENVIRONMENT` and take an STS
+service token of audience `cloud-agent-next` with the action's one scope in
+`x-kilo-service-authorization: Bearer <jwt>` (`src/internal-service-auth.ts`); the user stays in
+`Authorization`. A balance bypass then needs a separate `cloud-agent-next:balance.bypass` token in
+`x-kilo-balance-bypass-authorization`: with an admitted action it must name the same workload;
+without one, the request must carry an authenticated user that is not a delegated Cloud Agent
+authority. Both credentials together are refused, an STS refusal never falls back to the shared
+secret, and a refused bypass runs the normal balance check. STS challenges name
+`/.well-known/oauth-protected-resource/internal` (resource `<origin>/internal`), which answers
+only while a guard admits STS and lists exactly those guards' scopes; otherwise it is a 404.
+
 #### Running
 
 ```bash

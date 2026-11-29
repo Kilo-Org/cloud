@@ -157,6 +157,11 @@ async function benchmarkAdmissionStsToken(workerUrl: string): Promise<string | n
  *
  * An unreachable callback is `admission_unavailable`: nothing was sent upstream, but the
  * Worker's admit may have committed, so the request must be fenced rather than replayed.
+ *
+ * Not one of the shared auto-routing senders: `/internal/case-admit` is the benchmark Worker's own
+ * `caseAdmit` route family and this callback has its own switch,
+ * `AUTO_ROUTING_BENCHMARK_CASE_INFERENCE_SENDER_AUTH` (ENVIRONMENT.md): `legacy` or unset sends the
+ * internal secret, `sts` the `auto-routing-benchmark:case-inference` token.
  */
 export async function requestBenchmarkAdmission(
   assignment: BenchmarkGatewayAssignment,

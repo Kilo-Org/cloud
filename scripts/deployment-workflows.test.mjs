@@ -1201,8 +1201,10 @@ test('one database gate per deployment: staging runs the proxy, production insta
     assert.equal(job.steps.length, 2);
     const [checkout, run] = job.steps;
     assert.match(checkout.uses, /^useblacksmith\/checkout@[0-9a-f]{40}$/);
+    // The helper comes from this workflow's own revision, which may run ahead of the selected
+    // target; the proxy still receives that target through TARGET_SHA below.
     assert.deepEqual(checkout.with, {
-      ref: '${{ needs.check-changes.outputs.target_sha }}',
+      ref: '${{ github.workflow_sha }}',
       'persist-credentials': false,
     });
     // It builds nothing, so it must not pay for the LFS objects only the web build reads.
@@ -1362,7 +1364,7 @@ function failedView(id, failure) {
   });
 }
 
-async function runMigrationScript({ posts, gets = {}, env = {} }) {
+async function runMigrationScript({ posts, gets = {}, env = {}, oidcHangsAfter = Infinity }) {
   const issued = [];
   const requests = [];
   const problems = [];
@@ -1382,6 +1384,9 @@ async function runMigrationScript({ posts, gets = {}, env = {} }) {
         if (url.searchParams.get('audience') !== PROXY_AUDIENCE) {
           problems.push(`audience ${url.searchParams.get('audience')}`);
         }
+        // A token endpoint that stops answering: the script's capped wait must end the job at its
+        // budget, never with another proxy request.
+        if (issued.length >= oidcHangsAfter) return;
         const token = `${OIDC_SENTINEL}-${issued.length}`;
         issued.push(token);
         return reply(200, { count: issued.length, value: token });
@@ -1398,6 +1403,9 @@ async function runMigrationScript({ posts, gets = {}, env = {} }) {
         problems.push(`unexpected ${request.method} ${url.pathname}`);
         return reply(599, {});
       }
+      // The proxy keeps the connection open: the script's capped wait must end the job at its
+      // budget, without a retry.
+      if (next.hang) return;
       return reply(next.status, next.body);
     });
   });
@@ -1715,6 +1723,62 @@ test('the db-gate script stops before a wait that would pass the job budget', as
       name
     );
   }
+});
+
+test('the db-gate script ends at the budget instead of starting a request after it', async () => {
+  // A retryable failure wants one more POST; the OIDC call for it hangs. That call's max-time is
+  // the budget left, so the job stops at the budget with the exhaustion error and sends no POST.
+  // A fixed 30 s token timeout would instead wait 30 s and report a token failure.
+  const startedAt = Date.now();
+  const retry = await runMigrationScript({
+    posts: [
+      accepted(
+        failedView(RUN_A, {
+          code: 'probe_failed',
+          reason: 'connect_timeout',
+          retryable: true,
+        })
+      ),
+    ],
+    oidcHangsAfter: 1,
+    env: { MIGRATION_PROXY_BUDGET_SECONDS: '2' },
+  });
+  const elapsed = Date.now() - startedAt;
+  assert.equal(retry.code, 1, retry.output);
+  assert.equal(postCount(retry.requests), 1, 'the exhausted budget must not allow another POST');
+  assert.match(retry.output, /::error::the job's wait budget is exhausted/);
+  assert.doesNotMatch(retry.output, /could not get a GitHub OIDC token/);
+  assert.ok(elapsed < 10_000, `the token wait must stop at the budget, not 30 s: ${elapsed} ms`);
+
+  // The same cap covers the first token: no proxy request is attempted once the budget is spent.
+  const firstToken = await runMigrationScript({
+    posts: [],
+    oidcHangsAfter: 0,
+    env: { MIGRATION_PROXY_BUDGET_SECONDS: '2' },
+  });
+  assert.equal(firstToken.code, 1, firstToken.output);
+  assert.equal(postCount(firstToken.requests), 0);
+  assert.match(firstToken.output, /::error::the job's wait budget is exhausted/);
+});
+
+test('the db-gate script ends at the budget when the proxy never answers', async () => {
+  // The proxy takes the POST and never answers. The request's max-time is the budget left, so the
+  // job stops at the budget with the exhaustion error and sends no retry.
+  const startedAt = Date.now();
+  const run = await runMigrationScript({
+    posts: [{ hang: true }],
+    env: { MIGRATION_PROXY_BUDGET_SECONDS: '2' },
+  });
+  const elapsed = Date.now() - startedAt;
+  assert.equal(run.code, 1, run.output);
+  assert.equal(postCount(run.requests), 1, 'the hung POST must not be retried');
+  assert.doesNotMatch(run.output, /starting one more run/);
+  assert.match(
+    run.output,
+    /^::error::the job's wait budget is exhausted while waiting for the POST \/v1\/runs response; re-run the job, or let the next deploy pick it up$/m
+  );
+  assert.doesNotMatch(run.output, /migration proxy request failed/);
+  assert.ok(elapsed < 10_000, `the POST wait must stop at the budget, not 60 s: ${elapsed} ms`);
 });
 
 test('the db-gate script reads again after a 503 while polling, without another poll interval', async () => {

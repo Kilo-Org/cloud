@@ -55,7 +55,11 @@ function fakeInfisical({ exists = {}, folders = [], fail = {} } = {}) {
       const full = body.path === '/' ? `/${body.name}` : `${body.path}/${body.name}`;
       if (createdFolders.has(full)) {
         return Response.json(
-          { statusCode: 400, error: 'BadRequest', message: `Folder with name '${body.name}' already exists in path '${body.path}'` },
+          {
+            statusCode: 400,
+            error: 'BadRequest',
+            message: `Folder with name '${body.name}' already exists in path '${body.path}'`,
+          },
           { status: 400 }
         );
       }
@@ -178,7 +182,10 @@ test('maskCommands redacts each line of each value', () => {
 
 test('the folder chain is created root first and an existing folder is tolerated', async () => {
   const { fetchImpl, folders } = fakeInfisical({ folders: ['/migration-temp'] });
-  assert.equal(await ensureFolders({ secretPath: SCOPE_PATH, accessToken: TOKEN, fetchImpl }), true);
+  assert.equal(
+    await ensureFolders({ secretPath: SCOPE_PATH, accessToken: TOKEN, fetchImpl }),
+    true
+  );
   assert.deepEqual([...folders].sort(), [
     '/migration-temp',
     '/migration-temp/ci',
@@ -189,7 +196,10 @@ test('the folder chain is created root first and an existing folder is tolerated
 
 test('a folder that cannot be created fails the chain', async () => {
   const { fetchImpl } = fakeInfisical({ fail: { 'POST folders': 500 } });
-  assert.equal(await ensureFolders({ secretPath: SCOPE_PATH, accessToken: TOKEN, fetchImpl }), false);
+  assert.equal(
+    await ensureFolders({ secretPath: SCOPE_PATH, accessToken: TOKEN, fetchImpl }),
+    false
+  );
 });
 
 test('a new name is created at the contract path and reads back equal', async () => {
@@ -213,10 +223,30 @@ test('a new name is created at the contract path and reads back equal', async ()
   assert.deepEqual(
     folderCalls(calls).map(call => JSON.parse(call.body)),
     [
-      { projectId: PROJECT_ID, environment: INFISICAL_ENVIRONMENT, name: 'migration-temp', path: '/' },
-      { projectId: PROJECT_ID, environment: INFISICAL_ENVIRONMENT, name: 'ci', path: '/migration-temp' },
-      { projectId: PROJECT_ID, environment: INFISICAL_ENVIRONMENT, name: 'cloud', path: '/migration-temp/ci' },
-      { projectId: PROJECT_ID, environment: INFISICAL_ENVIRONMENT, name: 'repo', path: '/migration-temp/ci/cloud' },
+      {
+        projectId: PROJECT_ID,
+        environment: INFISICAL_ENVIRONMENT,
+        name: 'migration-temp',
+        path: '/',
+      },
+      {
+        projectId: PROJECT_ID,
+        environment: INFISICAL_ENVIRONMENT,
+        name: 'ci',
+        path: '/migration-temp',
+      },
+      {
+        projectId: PROJECT_ID,
+        environment: INFISICAL_ENVIRONMENT,
+        name: 'cloud',
+        path: '/migration-temp/ci',
+      },
+      {
+        projectId: PROJECT_ID,
+        environment: INFISICAL_ENVIRONMENT,
+        name: 'repo',
+        path: '/migration-temp/ci/cloud',
+      },
     ]
   );
   assert.deepEqual(
@@ -285,7 +315,8 @@ test('an existing different value is reported as exists_differs and left alone',
 test('a created value that reads back different is failed, not created_equal', async () => {
   const fetchImpl = async (url, init = {}) => {
     if (new URL(url).pathname === '/api/v2/folders') return Response.json({ folder: { id: 'f' } });
-    if (init.method === 'POST') return Response.json({ secret: { secretKey: 'DELTA', version: 1 } });
+    if (init.method === 'POST')
+      return Response.json({ secret: { secretKey: 'DELTA', version: 1 } });
     return Response.json({
       secret: {
         secretKey: 'DELTA',

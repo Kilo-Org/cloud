@@ -401,7 +401,12 @@ function summary(receipts, skipped, scope) {
     lines.push(`| \`${receipt.name}\` | ${receipt.outcome} | ${receipt.reason ?? ''} |`);
   }
   if (skipped.length > 0) {
-    lines.push('', 'Copied by the repository-scope job, not here:', '', skipped.map(name => `\`${name}\``).join(', '));
+    lines.push(
+      '',
+      'Copied by the repository-scope job, not here:',
+      '',
+      skipped.map(name => `\`${name}\``).join(', ')
+    );
   }
   return `${lines.join('\n')}\n`;
 }
@@ -411,7 +416,8 @@ async function main(env = process.env) {
   let secrets;
   try {
     secrets = JSON.parse(env.SECRETS_JSON ?? '');
-    if (secrets === null || typeof secrets !== 'object' || Array.isArray(secrets)) throw new Error();
+    if (secrets === null || typeof secrets !== 'object' || Array.isArray(secrets))
+      throw new Error();
     for (const value of Object.values(secrets)) {
       if (typeof value !== 'string') throw new Error();
     }
@@ -428,7 +434,9 @@ async function main(env = process.env) {
   }
 
   const environment =
-    env.SCOPE_ENVIRONMENT === undefined || env.SCOPE_ENVIRONMENT === '' ? null : env.SCOPE_ENVIRONMENT;
+    env.SCOPE_ENVIRONMENT === undefined || env.SCOPE_ENVIRONMENT === ''
+      ? null
+      : env.SCOPE_ENVIRONMENT;
   let scope;
   try {
     scope = scopePath({ repo: env.SCOPE_REPO ?? '', environment });

@@ -748,9 +748,10 @@ only (read back 2026-11-27), and the five `*-vercel-*` environments must be crea
 
 Exceptions that stay outside STS on purpose (criterion 2): `sts-deployment-watch.yml` and
 `sts-deployment-watch-health.yml` (the watcher of STS's own deployments, with its own Cloudflare
-read token), and `notify-main-failure.yml` and `notify-production-deploy-failure.yml` (manager
-ruling M112b). All four post with the `DEPLOY_NOTIFY_SLACK_WEBHOOK_URL` GitHub secret, because
-each alert must still reach Slack when STS is down.
+read token) post with the `DEPLOY_NOTIFY_SLACK_WEBHOOK_URL` GitHub secret to `#kilo-on-call`,
+while `notify-main-failure.yml` and `notify-production-deploy-failure.yml` (manager ruling M112b)
+post with `DEPLOY_NOTIFY_SLACK_WEBHOOK_CI_URL` to `#kilo-ci`. The webhooks cannot depend on STS,
+because each alert must still reach Slack when STS is down.
 
 A Worker whose config lives in another repository is listed in `EXTERNAL_WORKLOADS` in
 `test/repo/worker-configs.ts`. The config check below cannot read that config, so that repository's

@@ -14,6 +14,7 @@ import {
   updateAutoRoutingMode,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-admin-client';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
+import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
 import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import {
   getUserFromAuth,
@@ -23,7 +24,7 @@ import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organ
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { TRPCError } from '@trpc/server';
 import { eq } from 'drizzle-orm';
-import { NextRequest } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { addUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { staffStepUpRefusal } from '@/tests/helpers/staff-refusal.helper';
 import { GET, PUT } from './route';
@@ -86,6 +87,32 @@ describe('/api/auto-routing/mode', () => {
     mockedGetUserFromAuth.mockResolvedValue({ user: null, authFailedResponse: null } as never);
     expect((await GET(request())).status).toBe(401);
     expect((await PUT(request('', { mode: 'best_accuracy' }))).status).toBe(401);
+    expect(mockedGetMode).not.toHaveBeenCalled();
+    expect(mockedUpdateMode).not.toHaveBeenCalled();
+  });
+
+  test('passes the selected bearer refusal through without reading or changing routing mode', async () => {
+    const refused = NextResponse.json(failureResult('temporarily_unavailable'), {
+      status: 503,
+      headers: { 'retry-after': '11', 'cache-control': 'no-store' },
+    });
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: null,
+      authFailedResponse: refused,
+      utsRefusal: true,
+    });
+    const organizationId = crypto.randomUUID();
+    const query = `?organizationId=${organizationId}`;
+    expect(await GET(request(query))).toBe(refused);
+    expect(mockedGetUserFromAuth).toHaveBeenLastCalledWith({
+      adminOnly: false,
+      uts: { scope: 'kilo-api:auto-routing.read', organizationId },
+    });
+    expect(await PUT(request(query, { mode: 'best_accuracy' }))).toBe(refused);
+    expect(mockedGetUserFromAuth).toHaveBeenLastCalledWith({
+      adminOnly: false,
+      uts: { scope: 'kilo-api:auto-routing.write', organizationId },
+    });
     expect(mockedGetMode).not.toHaveBeenCalled();
     expect(mockedUpdateMode).not.toHaveBeenCalled();
   });

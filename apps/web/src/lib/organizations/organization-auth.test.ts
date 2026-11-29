@@ -868,4 +868,24 @@ describe('getAuthorizedOrgContext', () => {
       }
     });
   });
+
+  describe('UTS bearer', () => {
+    test('passes the route scope and the path organization to the bearer gate', async () => {
+      const member = await insertTestUser();
+      const calls: Parameters<typeof getUserFromAuth>[0][] = [];
+
+      await getAuthorizedOrgContext(testOrganizationId, undefined, {
+        getUserFromAuthOverride: async opts => {
+          calls.push(opts);
+          return { user: member, authFailedResponse: null };
+        },
+        uts: 'kilo-api:organizations.read',
+      });
+
+      expect(calls[0]?.uts).toEqual({
+        scope: 'kilo-api:organizations.read',
+        organizationId: testOrganizationId,
+      });
+    });
+  });
 });

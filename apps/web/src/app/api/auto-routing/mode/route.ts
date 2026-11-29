@@ -11,6 +11,10 @@ import {
   updateAutoRoutingMode,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-admin-client';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import {
+  KILO_API_UTS_SCOPES,
+  type KiloApiUtsScope,
+} from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import {
   ensureOrganizationAccess,
@@ -50,15 +54,21 @@ function trpcErrorResponse(error: unknown): NextResponse | null {
 
 async function resolveOwner(
   request: NextRequest,
+  utsScope: KiloApiUtsScope,
   roles?: Parameters<typeof ensureOrganizationAccess>[2]
 ): Promise<{ owner: AutoRoutingModeOwnerQuery; user: User } | { response: NextResponse }> {
-  const auth = await getUserFromAuth({ adminOnly: false });
+  const organizationId = request.nextUrl.searchParams.get('organizationId');
+  const auth = await getUserFromAuth({
+    adminOnly: false,
+    uts: { scope: utsScope, ...(organizationId !== null && { organizationId }) },
+  });
+  // The UTS gate's answer keeps its status and challenge; a 503 must not become a 401.
+  if (auth.authFailedResponse && auth.utsRefusal) return { response: auth.authFailedResponse };
   if (!auth.user || auth.authFailedResponse) {
     return { response: NextResponse.json({ error: 'Authentication required' }, { status: 401 }) };
   }
   const { user } = auth;
 
-  const organizationId = request.nextUrl.searchParams.get('organizationId');
   if (organizationId === null) {
     return { owner: { ownerType: 'user', ownerId: user.id }, user };
   }
@@ -83,14 +93,18 @@ async function resolveOwner(
 }
 
 export async function GET(request: NextRequest): Promise<NextResponse> {
-  const resolved = await resolveOwner(request);
+  const resolved = await resolveOwner(request, KILO_API_UTS_SCOPES.autoRoutingRead);
   if ('response' in resolved) return resolved.response;
 
   return workerResultResponse(await getAutoRoutingMode(resolved.owner));
 }
 
 export async function PUT(request: NextRequest): Promise<NextResponse> {
-  const resolved = await resolveOwner(request, ORGANIZATION_BILLING_ROLES);
+  const resolved = await resolveOwner(
+    request,
+    KILO_API_UTS_SCOPES.autoRoutingWrite,
+    ORGANIZATION_BILLING_ROLES
+  );
   if ('response' in resolved) return resolved.response;
   const { owner, user } = resolved;
   if (owner.ownerType === 'user') return setMode(request, owner);

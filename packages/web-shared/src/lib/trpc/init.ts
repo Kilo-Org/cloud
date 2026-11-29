@@ -2,6 +2,7 @@ import 'server-only';
 import { headers } from 'next/headers';
 import { accountBlockedRefusalReason, isSelfCleanupProcedureCall } from '@kilocode/app-shared/auth';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import type { KiloApiUtsPolicy } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { SessionCheckUnavailableError } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { initTRPC, TRPCError } from '@trpc/server';
 import type { ProcedureType } from '@trpc/server';
@@ -59,6 +60,7 @@ import { captureMessage, setTag, trpcMiddleware } from '@sentry/nextjs';
 import {
   AccountBlockedError,
   AuthContextError,
+  KiloApiUtsRefusal,
   trpcErrorFormatter,
 } from '@kilocode/web-shared/lib/trpc/transport';
 import {
@@ -197,7 +199,26 @@ export type CreateTRPCContextOpts = {
   info?: ControlPlaneRequestInfo;
   /** Sets `TRPCContext.fromDb`; the gateway's REST facet passes `readDb`. */
   fromDb?: ModelStatsLoadClient;
+  /** Derived from the parsed calls or an explicit REST scope, never a request header. */
+  uts?: KiloApiUtsPolicy;
 };
+
+function utsRefusalCode(status: number): TRPCError['code'] {
+  switch (status) {
+    case 400:
+      return 'BAD_REQUEST';
+    case 401:
+      return 'UNAUTHORIZED';
+    case 403:
+      return 'FORBIDDEN';
+    case 429:
+      return 'TOO_MANY_REQUESTS';
+    case 503:
+      return 'SERVICE_UNAVAILABLE';
+    default:
+      return 'INTERNAL_SERVER_ERROR';
+  }
+}
 
 /**
  * The context's refusal for an authentication result without a usable user,
@@ -267,6 +288,7 @@ export function readContextAuth(opts: {
   requestPathname: string | undefined;
   info?: ControlPlaneRequestInfo;
   startedAt?: number;
+  uts?: KiloApiUtsPolicy;
 }) {
   return withControlPlaneBudget({
     path: controlPlanePathFromInfo(opts.info),
@@ -282,6 +304,7 @@ export function readContextAuth(opts: {
         // admitsRefusedAccount), so every other call keeps the block refusal
         // in contextAuthRefusal.
         allowRefusedAccountSelfCleanup: admitsRefusedAccount(opts.info),
+        ...(opts.uts !== undefined && { uts: opts.uts }),
       }),
     startedAt: opts.startedAt,
     surface: 'context',
@@ -311,12 +334,22 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     refusalReason,
     sessionCheckUnavailable,
     browserSessionFamily,
+    authFailedResponse,
+    utsRefusal,
   } = await readContextAuth({
     headersList,
     requestPathname: opts?.req ? new URL(opts.req.url).pathname : undefined,
     info: opts?.info,
     startedAt,
+    uts: opts?.uts,
   });
+  if (utsRefusal === true) {
+    throw new TRPCError({
+      code: utsRefusalCode(authFailedResponse.status),
+      message: 'Bearer credential refused',
+      cause: new KiloApiUtsRefusal(authFailedResponse),
+    });
+  }
   // Non-null whenever `user` is null, so the second test only narrows `user`.
   const refusal = contextAuthRefusal({ user, refusalReason, sessionCheckUnavailable }, headersList);
   if (refusal !== null || !user) throw refusal;

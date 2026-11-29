@@ -1,18 +1,22 @@
 import type { KiloNotification } from '@/lib/notifications';
 import { generateUserNotifications, reauthenticateNotification } from '@/lib/notifications';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { isLegacyKiloExtensionNotificationsUserAgent } from '@kilocode/web-shared/lib/userAgent';
 import { type NextRequest, NextResponse } from 'next/server';
 
 export async function GET(
   request: NextRequest
 ): Promise<NextResponse<{ error: string } | { notifications: KiloNotification[] }>> {
-  const { user, authFailedResponse, credentialsRejected } = await getUserFromAuth({
+  const { user, authFailedResponse, credentialsRejected, utsRefusal } = await getUserFromAuth({
     adminOnly: false,
+    uts: { scope: KILO_API_UTS_SCOPES.notificationsRead },
   });
 
   if (authFailedResponse) {
-    if (authFailedResponse.status === 401) {
+    // The bearer gate's answers (`utsRefusal`), a verified token's missing account included, go
+    // out unchanged with their challenge; the re-sign-in notice is for every other 401.
+    if (authFailedResponse.status === 401 && !utsRefusal) {
       console.warn('[notifications] returning reauthenticate notification after auth failure', {
         credentialsRejected: credentialsRejected ?? false,
         userAgent: request.headers.get('user-agent'),

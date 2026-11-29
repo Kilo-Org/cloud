@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getAuthorizedOrgContextOrSupport } from '@/lib/organizations/organization-auth';
+import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import type { NextRequest } from 'next/server';
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
 import { getEnhancedOpenRouterModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
@@ -32,7 +33,7 @@ export async function GET(
     organizationId,
     '/api/organizations/[id]/defaults',
     undefined,
-    { requestMethod: request.method }
+    { requestMethod: request.method, uts: KILO_API_UTS_SCOPES.organizationsRead }
   );
   if (!success) {
     return nextResponse;

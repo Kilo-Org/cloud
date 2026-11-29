@@ -1,4 +1,5 @@
 import type { TRPCDefaultErrorShape, TRPCErrorFormatter } from '@trpc/server';
+import type { NextResponse } from 'next/server';
 import {
   ACCOUNT_BLOCKED_REFUSAL_REASONS,
   type AccountBlockedRefusalReason,
@@ -46,6 +47,23 @@ export class AuthContextError extends Error {
     this.name = 'AuthContextError';
   }
 }
+
+/**
+ * The UTS bearer gate's own answer for a request that reached tRPC: its status, its
+ * `WWW-Authenticate` challenge, `Retry-After` and `Cache-Control: no-store`. The tRPC adapters send
+ * that answer unchanged (`responseMeta` on `/api/trpc`, `handleTRPCRequest` for REST wrappers). It
+ * is never an `AuthContextError`, so no client signs out on it: a 503 asks for a retry, and a 401
+ * asks a UTS client to renew its token.
+ */
+export class KiloApiUtsRefusal extends Error {
+  constructor(readonly response: NextResponse<{ error: string }>) {
+    super('kilo_api_uts_refusal');
+    this.name = 'KiloApiUtsRefusal';
+  }
+}
+
+/** The headers of a UTS refusal that the client must receive. */
+export const KILO_API_UTS_REFUSAL_HEADERS = ['cache-control', 'retry-after', 'www-authenticate'];
 
 /**
  * Marker for the context-level FORBIDDEN raised when authorization refused a

@@ -96,6 +96,13 @@ import {
   type KiloCredentialExchangeEligibilityPolicy,
   type KiloTokenPolicyClaims,
 } from '@kilocode/worker-utils/kilo-token-policy';
+import { waitUntil } from '@vercel/functions';
+import {
+  KILO_API_BEARER_ACCEPT_ENV,
+  KILO_API_RESOURCE_METADATA_PATH,
+  kiloApiBearerAcceptance,
+  type KiloApiUtsPolicy,
+} from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 
 // NextAuth calls a user-provided `debug` logger regardless of the `debug` option,
 // and its debug payloads contain sensitive data (tokens, secrets, provider config).
@@ -355,6 +362,8 @@ export type RequiredPermissions = {
    * or a different kind fails closed as STEP_UP_UNAVAILABLE.
    */
   requestTarget?: (currentUser: User) => Promise<PrivilegedTarget>;
+  /** Server-selected Kilo API bearer policy. Absent on non-opted-in routes. */
+  uts?: KiloApiUtsPolicy;
 };
 
 type GetAuthResponse =
@@ -419,6 +428,8 @@ type GetAuthResponse =
        */
       sessionCheckUnavailable?: { retryAfterSeconds: number | null };
       browserSessionFamily?: undefined;
+      /** The selected bearer gate's final response; never interpret it as a missing session. */
+      utsRefusal?: true;
     }
   | {
       user: User;
@@ -455,6 +466,7 @@ type GetAuthResponse =
       sessionCheckUnavailable?: undefined;
       /** `uts` when a UTS browser session (`kilo-web`) authenticated the request. */
       browserSessionFamily?: 'uts';
+      utsRefusal?: undefined;
     };
 
 export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAuthResponse> {
@@ -873,6 +885,208 @@ export async function getUserFromAccountBearer(requestHeaders: Headers): Promise
   return { ...result, organizationId };
 }
 
+const KILO_API_UTS_ACCOUNT_PERMISSIONS: RequiredPermissions = { adminOnly: false };
+
+/** Seconds a client waits before it retries while this instance cannot verify UTS tokens. */
+const UTS_UNCONFIGURED_RETRY_AFTER_SECONDS = 60;
+
+/**
+ * An answer of the `kilo-api` bearer gate. `utsRefusal` types it: routes and the tRPC context send
+ * it unchanged, with its status, challenge and `Retry-After`, and never read it as a missing
+ * session, so no client signs out or gets a re-sign-in notice for it. It is never cached. The
+ * request presented a credential, so it is never answered as anonymous.
+ */
+function bearerGateRefusal(
+  status: number,
+  reason: string,
+  body: { error: string; scope?: string },
+  headers: Record<string, string>,
+  kiloUserId = '?'
+): GetAuthResponse {
+  console.warn(`AUTH-FAIL ${status} (${kiloUserId}): uts ${reason}`);
+  return {
+    user: null,
+    authFailedResponse: NextResponse.json(
+      { ...failureResult(body.error), ...(body.scope !== undefined && { scope: body.scope }) },
+      { status, headers: { ...headers, 'cache-control': 'no-store' } }
+    ),
+    credentialsRejected: true,
+    authorizationRefused: false,
+    utsRefusal: true,
+  };
+}
+
+/**
+ * A Bearer challenge (RFC 6750, RFC 9728). It names the resource metadata only when this instance
+ * serves it, that is while it accepts UTS tokens and its verifier is configured.
+ */
+function bearerChallenge(params: string, resource: string | null): string {
+  return resource === null
+    ? `Bearer ${params}`
+    : `Bearer ${params}, resource_metadata="${resource}${KILO_API_RESOURCE_METADATA_PATH}"`;
+}
+
+/** A bearer of a family the mode refuses: 401 `invalid_token`, whatever the request's scopes. */
+function familyRefused(resource: string | null): GetAuthResponse {
+  return bearerGateRefusal(
+    401,
+    'family_not_accepted',
+    { error: 'invalid_token' },
+    { 'www-authenticate': bearerChallenge('error="invalid_token"', resource) }
+  );
+}
+
+/** 403 `insufficient_scope`, naming the required scope when there is one. */
+function utsInsufficientScope(
+  reason: string,
+  resource: string,
+  requiredScope: string | null
+): GetAuthResponse {
+  const scope = requiredScope === null ? '' : `, scope="${requiredScope}"`;
+  return bearerGateRefusal(
+    403,
+    reason,
+    { error: 'insufficient_scope', ...(requiredScope !== null && { scope: requiredScope }) },
+    { 'www-authenticate': bearerChallenge(`error="insufficient_scope"${scope}`, resource) }
+  );
+}
+
+/**
+ * The bearer of a route that opted in to UTS. Answers `'legacy'` when the legacy path must run
+ * unchanged when the mode admits the legacy family. It is never called on a cookie-only request. A bearer of a family the mode refuses gets 401 on every opted-in
+ * request, so a request needing more than one scope cannot pass a legacy bearer under `uts-only`
+ * or `disabled`. A UTS bearer reaches only the UTS verifier, loaded on first use; no route accepts
+ * a delegated token, so any actor is refused. A UTS request's only organization is the one the
+ * route names: a personal route refuses a token bound to an organization and any organization
+ * header.
+ */
+async function resolveKiloApiBearer(
+  opts: RequiredPermissions,
+  uts: KiloApiUtsPolicy,
+  headersList: Headers,
+  authorization: string | null
+): Promise<GetAuthResponse | 'legacy'> {
+  if (opts.adminOnly) throw new Error('an admin route cannot accept UTS tokens');
+  if (opts.expectedAudience !== undefined && opts.expectedAudience !== KILO_API_AUDIENCE) {
+    throw new Error(`a UTS route serves ${KILO_API_AUDIENCE} only`);
+  }
+  const acceptance = kiloApiBearerAcceptance();
+  if (acceptance === null) {
+    console.error(`kilo-api bearer: ${KILO_API_BEARER_ACCEPT_ENV} is outside the closed set`);
+    return bearerGateRefusal(
+      500,
+      'acceptance_misconfigured',
+      { error: 'Bearer acceptance is misconfigured' },
+      {}
+    );
+  }
+  if (acceptance.legacy && !acceptance.uts) return 'legacy';
+
+  // `disabled`: no family is accepted, and no metadata is served.
+  if (!acceptance.uts) return familyRefused(null);
+  const token = extractBearerToken(authorization);
+
+  // Loaded here, not statically: the verifier, key-set, feed and STS client code stay out of
+  // every route that imports this module until a mode admits UTS, so the default mode pays none.
+  const transport = await import('@kilocode/web-shared/lib/user/kilo-api-uts-transport');
+  if (
+    authorization === null ||
+    token === null ||
+    transport.kiloApiBearerFamily(token) === 'legacy'
+  ) {
+    if (acceptance.legacy) return 'legacy';
+    const state = transport.kiloApiUserVerifier();
+    return familyRefused(state.status === 'ready' ? state.resource : null);
+  }
+
+  const verifierState = transport.kiloApiUserVerifier();
+  if (verifierState.status === 'unconfigured') {
+    return bearerGateRefusal(
+      503,
+      'verifier_unconfigured',
+      { error: 'temporarily_unavailable' },
+      { 'retry-after': String(UTS_UNCONFIGURED_RETRY_AFTER_SECONDS) }
+    );
+  }
+  if ('refusal' in uts) return utsInsufficientScope('mixed_scopes', verifierState.resource, null);
+  // Read the feed's workload token alongside verification, so a cold feed or bootstrap call does
+  // not spend its deadline minting it. Scheduling only: the verifier below decides.
+  if (transport.prewarmsFeedToken(token)) verifierState.prewarmFeedToken(waitUntil);
+  const verified = await transport.verifyKiloApiUtsBearer(
+    verifierState.verifier,
+    authorization,
+    uts,
+    waitUntil
+  );
+  if (!verified.ok) {
+    return bearerGateRefusal(
+      verified.status,
+      verified.reason,
+      { error: verified.error ?? 'invalid_token', scope: verified.body?.scope },
+      verified.headers
+    );
+  }
+  // The verifier has no STS issuer and no PAT port, so a success is a UTS user token.
+  if (verified.caller.kind !== 'user') {
+    return bearerGateRefusal(
+      401,
+      'caller_kind',
+      { error: 'invalid_token' },
+      { 'www-authenticate': bearerChallenge('error="invalid_token"', verifierState.resource) }
+    );
+  }
+  const { subject, org, actor } = verified.caller;
+  if (actor !== null) {
+    return utsInsufficientScope('actor_not_allowed', verifierState.resource, uts.scope);
+  }
+  // The route's own organization is the only organization context. A signed `org` must equal it,
+  // so an org-bound token never reaches a personal route, and an organization header may only
+  // repeat it, so a header never upgrades a personal route. Refused before any database read.
+  const routeOrganizationId = uts.organizationId ?? null;
+  const headerOrganizationId = headersList.get(ORGANIZATION_ID_HEADER);
+  if (
+    org !== routeOrganizationId ||
+    (headerOrganizationId !== null && headerOrganizationId !== routeOrganizationId)
+  ) {
+    return bearerGateRefusal(403, 'org_mismatch', { error: 'org_mismatch' }, {}, subject);
+  }
+
+  const user = await findUserById(subject, readDb);
+  const result = await validateUserAuthorization({
+    kiloUserId: subject,
+    user,
+    opts: KILO_API_UTS_ACCOUNT_PERMISSIONS,
+    isNewUser: false,
+    organizationId: routeOrganizationId ?? undefined,
+    fromDb: readDb,
+  });
+  if (!result.user) {
+    // A verified token whose account or membership was refused: the gate's answer too, so a
+    // route sends it unchanged rather than as a missing session.
+    result.authFailedResponse.headers.set('cache-control', 'no-store');
+    if (result.authFailedResponse.status === 401) {
+      result.authFailedResponse.headers.set(
+        'www-authenticate',
+        bearerChallenge('error="invalid_token"', verifierState.resource)
+      );
+    }
+    return { ...result, utsRefusal: true };
+  }
+  // Staff access is a browser-session matter (design 5.12): a UTS bearer carries no Kilo staff
+  // permission, so no admin elevation or support grant stands in for membership on its request.
+  return {
+    ...result,
+    user: {
+      ...result.user,
+      is_admin: false,
+      is_super_admin: false,
+      can_view_sessions: false,
+      can_manage_credits: false,
+      can_export_api_request_logs: false,
+    },
+  };
+}
+
 async function resolveUserFromAuth(
   opts: RequiredPermissions,
   headersList: Awaited<ReturnType<typeof headers>>
@@ -882,6 +1096,10 @@ async function resolveUserFromAuth(
   // also val.town and other blessed API users who are given their own custom JWTs use this path
   if (authViaTokenFromHeaders(headersList)) {
     const rawAuthorization = headersList.get('Authorization');
+    if (opts.uts !== undefined) {
+      const resolved = await resolveKiloApiBearer(opts, opts.uts, headersList, rawAuthorization);
+      if (resolved !== 'legacy') return resolved;
+    }
     const bearer = extractBearerToken(rawAuthorization);
     let decoded: ReturnType<typeof jwt.decode>;
     try {

@@ -1,6 +1,7 @@
 import 'server-only';
 import { headers } from 'next/headers';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import type { KiloApiUtsScope } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import type { Organization, User } from '@kilocode/db/schema';
 import { NextResponse } from 'next/server';
 import type { AdminAccessSurface } from '@kilocode/web-shared/lib/admin/admin-access-log';
@@ -127,6 +128,11 @@ export async function getAuthorizedOrgContext(
      * a role gets the ordinary 404. Credential issuers use it.
      */
     membershipOnly?: boolean;
+    /**
+     * The UTS scope this REST route accepts for the organization in its path. A UTS caller carries
+     * no Kilo staff permission (`getUserFromAuth`), so only membership authorizes it.
+     */
+    uts?: KiloApiUtsScope;
   } = {}
 ): Promise<DataOrNextError<AuthorizedOrgData>> {
   const { getUserFromAuthOverride, surface, requestMethod } = options;
@@ -141,6 +147,7 @@ export async function getAuthorizedOrgContext(
     adminOnly: false,
     requestMethod,
     requestHeaders: options.requestHeaders,
+    ...(options.uts !== undefined && { uts: { scope: options.uts, organizationId: id } }),
   });
   if (auth.authFailedResponse) {
     return { success: false, nextResponse: auth.authFailedResponse };

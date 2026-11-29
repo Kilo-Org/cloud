@@ -2,6 +2,8 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
 import { createTRPCContext, type TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import { KiloApiUtsRefusal } from '@kilocode/web-shared/lib/trpc/transport';
+import type { KiloApiUtsRoute } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { TRPCError } from '@trpc/server';
 import { StepUpRequiredError } from '@kilocode/web-shared/lib/admin/privileged-access';
 import { stepUpRefusalPayload } from '@kilocode/web-shared/lib/admin/step-up-guard';
@@ -23,20 +25,29 @@ export function createTRPCRouteHandler<TCaller>(
    * Wraps a tRPC procedure call with standard error handling for Next.js API routes
    * @param request - The Next.js request object
    * @param handler - A function that receives the tRPC caller and returns the result
+   * @param uts - The UTS route scope this REST route accepts, from route code only; absent, the
+   *   route takes the legacy bearer only
    * @returns A NextResponse with either the result or an error
    */
   return async function handleTRPCRequest<TResult>(
     request: NextRequest,
-    handler: (caller: TCaller) => Promise<TResult>
+    handler: (caller: TCaller) => Promise<TResult>,
+    uts?: KiloApiUtsRoute
   ): Promise<NextResponse<ErrorResponse | TResult>> {
     try {
-      const ctx = await createTRPCContext({ req: request, fromDb: options?.fromDb });
+      const ctx = await createTRPCContext({
+        req: request,
+        fromDb: options?.fromDb,
+        ...(uts !== undefined && { uts }),
+      });
       const caller = createCaller(ctx);
 
       const result = await handler(caller);
       return NextResponse.json(result);
     } catch (error) {
       if (error instanceof TRPCError) {
+        // The UTS gate's answer goes out as it is, with its challenge and Retry-After.
+        if (error.cause instanceof KiloApiUtsRefusal) return error.cause.response;
         if (error.cause instanceof StepUpRequiredError) {
           return NextResponse.json(
             {

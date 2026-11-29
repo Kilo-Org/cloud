@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server';
 import { after } from 'next/server';
 import * as z from 'zod';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { captureException } from '@sentry/nextjs';
 import {
   ShellSecurityRequestSchema,
@@ -69,6 +70,7 @@ export async function POST(request: NextRequest) {
   // 1. Auth
   const { user, authFailedResponse, organizationId } = await getUserFromAuth({
     adminOnly: false,
+    uts: { scope: KILO_API_UTS_SCOPES.shellSecurityAnalyze },
   });
   if (authFailedResponse) return authFailedResponse;
 

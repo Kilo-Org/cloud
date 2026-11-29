@@ -1,6 +1,7 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { timedUsageQuery } from '@/lib/usage-query';
 import { microdollar_usage } from '@kilocode/db/schema';
@@ -10,17 +11,22 @@ import { getDateThreshold, type Period } from '@/routers/user-router';
 const VALID_PERIODS = new Set(['week', 'month', 'year', 'all']);
 
 export async function GET(request: NextRequest) {
-  const { user, authFailedResponse } = await getUserFromAuth({
-    adminOnly: false,
-  });
-
-  if (authFailedResponse) return authFailedResponse;
-
   const { searchParams } = new URL(request.url);
   const groupByModel = searchParams.get('groupByModel') === 'true';
   const viewType = searchParams.get('viewType') || 'personal'; // 'personal', 'all', or organization ID
   const periodParam = searchParams.get('period') || 'week';
   const period: Period = VALID_PERIODS.has(periodParam) ? (periodParam as Period) : 'week';
+
+  const { user, authFailedResponse } = await getUserFromAuth({
+    adminOnly: false,
+    uts: {
+      scope: KILO_API_UTS_SCOPES.profileRead,
+      // An organization view acts in that organization, so an org-bound token must name it.
+      ...(viewType !== 'personal' && viewType !== 'all' && { organizationId: viewType }),
+    },
+  });
+
+  if (authFailedResponse) return authFailedResponse;
 
   const userId = user.id;
 

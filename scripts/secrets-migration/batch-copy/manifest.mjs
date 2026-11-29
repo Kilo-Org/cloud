@@ -12,6 +12,7 @@ const RESERVED_NAMES = new Set([
   'GITHUB_ENTERPRISE_TOKEN',
   'GH_TOKEN',
   'GH_ENTERPRISE_TOKEN',
+  'MIGRATION_EXPORT_TOKEN',
 ]);
 
 function dataField(record, key, error) {

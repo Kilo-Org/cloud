@@ -125,6 +125,7 @@ test('refuses exporter and platform credential binding names regardless of runti
       'CF_API_TOKEN',
       'CF_VERSION_METADATA',
       'CRON_SECRET',
+      'MIGRATION_EXPORT_TOKEN',
       'GITHUB_TOKEN',
       'GH_TOKEN',
     ]) {

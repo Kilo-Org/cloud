@@ -11,10 +11,11 @@ import {
   PENDING_MISSING_PAGE_AFTER_MS,
   PENDING_ROW_OVERHEAD_BYTES,
   PENDING_WARN_PERCENT,
+  StreamDO,
   getStreamDOStub,
 } from '../src/dos/StreamDO';
 import { AXIOM_INGEST_TIMEOUT_MS } from '../src/relay/axiom';
-import type { StreamDO, StreamOutcome } from '../src/dos/StreamDO';
+import type { StreamOutcome } from '../src/dos/StreamDO';
 import { archiveObjectKey, writeArchivedBatch } from '../src/relay/archive';
 import { GENESIS_HASH, chainHash } from '../src/relay/chain';
 import {
@@ -38,6 +39,27 @@ import {
 function accepted(outcome: StreamOutcome): Extract<StreamOutcome, { kind: 'accepted' }> {
   if (outcome.kind !== 'accepted') throw new Error(`expected accepted, got ${outcome.kind}`);
   return outcome;
+}
+
+/**
+ * Runs the next alarm at the persisted hot-copy deadline, so a retry the test means to happen is
+ * not refused as early by the lane gate. Tests of an early wake call runDurableObjectAlarm itself.
+ */
+async function runAtHotDeadline(stub: DurableObjectStub<StreamDO>): Promise<boolean> {
+  const hot = await runInDurableObject(stub, async (_instance, state) =>
+    state.storage.get<{ notBefore: number | null }>('hot_state')
+  );
+  if (hot?.notBefore != null) vi.spyOn(Date, 'now').mockReturnValue(hot.notBefore + 1);
+  return runDurableObjectAlarm(stub);
+}
+
+/** The persisted hot-copy retry deadline, which an intended retry run has to start at. */
+async function hotDeadline(stub: DurableObjectStub<StreamDO>): Promise<number> {
+  const hot = await runInDurableObject(stub, async (_instance, state) =>
+    state.storage.get<{ notBefore: number | null }>('hot_state')
+  );
+  if (hot?.notBefore == null) throw new Error('hot copy has no retry deadline');
+  return hot.notBefore;
 }
 
 describe('StreamDO', () => {
@@ -275,15 +297,15 @@ describe('StreamDO', () => {
     ]);
 
     // Still down for two alarm runs in a row: that is a real failure, so the second run pages.
-    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await runAtHotDeadline(stub)).toBe(true);
     expect(axiomRequests(http.requests)).toHaveLength(2);
     expect(pageTexts(http.requests)).toEqual([]);
-    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await runAtHotDeadline(stub)).toBe(true);
     expect(axiomRequests(http.requests)).toHaveLength(3);
     expect(await hotRows(stub)).toHaveLength(2);
 
     failing = false;
-    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await runAtHotDeadline(stub)).toBe(true);
     expect(await hotRows(stub)).toEqual([]);
     const delivered = axiomRequests(http.requests).slice(-2).map(eventIds);
     expect(delivered).toEqual([first.events.map(e => e.id), second.events.map(e => e.id)]);
@@ -305,10 +327,10 @@ describe('StreamDO', () => {
     // A second real failure inside the hour is retried and logged, but pages nothing.
     failing = true;
     expect(await stub.acceptBatch(auditBatch(6, 7, stream))).toMatchObject({ hotCopy: 'owed' });
-    expect(await runDurableObjectAlarm(stub)).toBe(true);
-    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await runAtHotDeadline(stub)).toBe(true);
+    expect(await runAtHotDeadline(stub)).toBe(true);
     failing = false;
-    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await runAtHotDeadline(stub)).toBe(true);
     expect(await hotRows(stub)).toEqual([]);
     expect(pageTexts(http.requests)).toHaveLength(2);
   });
@@ -328,7 +350,7 @@ describe('StreamDO', () => {
       const batch = auditBatch(round * 2 + 1, round * 2 + 2, stream);
       expect(await stub.acceptBatch(batch)).toMatchObject({ hotCopy: 'owed' });
       failing = false;
-      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      expect(await runAtHotDeadline(stub)).toBe(true);
       expect(await hotRows(stub)).toEqual([]);
     }
     expect(axiomRequests(http.requests)).toHaveLength(6);
@@ -352,7 +374,7 @@ describe('StreamDO', () => {
     expect(axiomRequests(http.requests)).toHaveLength(1);
 
     // The run rejects 1..2 again, delivers 3..5 after it, and only then parks 1..2.
-    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await runAtHotDeadline(stub)).toBe(true);
     expect(axiomRequests(http.requests)).toHaveLength(3);
     expect((await hotRows(stub)).map(row => [row.fromSeq, row.reason])).toEqual([
       [1, 'axiom_rejected'],
@@ -390,15 +412,15 @@ describe('StreamDO', () => {
       for (const batch of batches) {
         expect(await stub.acceptBatch(batch)).toMatchObject({ hotCopy: 'owed' });
       }
-      expect(await runDurableObjectAlarm(stub)).toBe(true);
-      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      expect(await runAtHotDeadline(stub)).toBe(true);
+      expect(await runAtHotDeadline(stub)).toBe(true);
       expect((await hotRows(stub)).map(row => row.fromSeq)).toEqual([1, 3, 5]);
       expect(pageTexts(http.requests)).toEqual([
         expect.stringContaining('the Axiom hot copy is failing'),
       ]);
 
       broken = false;
-      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      expect(await runAtHotDeadline(stub)).toBe(true);
       expect(await hotRows(stub)).toEqual([]);
       expect(axiomRequests(http.requests).slice(-3).map(eventIds)).toEqual(
         batches.map(batch => batch.events.map(event => event.id))
@@ -569,6 +591,9 @@ describe('StreamDO', () => {
       failing: true,
       posts: 0,
       now: () => clock,
+      advanceTo(ms: number) {
+        clock = ms;
+      },
       holdNextPost() {
         const started = Promise.withResolvers<void>();
         const released = Promise.withResolvers<void>();
@@ -604,6 +629,8 @@ describe('StreamDO', () => {
       });
     }
     axiom.failing = false;
+    // The inline failure saved a hot-copy retry deadline: the run has to start at it.
+    axiom.advanceTo(await hotDeadline(stub));
 
     // A run starts rows until about 5 s have passed: 0 s, 2 s and 4 s in, then it stops.
     const perRun = Math.ceil(HOT_COPY_DRAIN_BUDGET_MS / postMs);
@@ -613,12 +640,11 @@ describe('StreamDO', () => {
     expect(alarm).not.toBeNull();
     expect(alarm).toBeLessThanOrEqual(axiom.now());
 
-    let runs = 1;
-    while ((await hotRows(stub)).length > 0) {
+    const expectedRuns = Math.ceil(10 / perRun);
+    for (let runs = 1; runs < expectedRuns; runs += 1) {
       expect(await runDurableObjectAlarm(stub)).toBe(true);
-      runs += 1;
     }
-    expect(runs).toBe(Math.ceil(10 / perRun));
+    expect(await hotRows(stub)).toEqual([]);
   });
 
   it('stops starting new rows after about 5 s, so a waiting batch goes first', async () => {
@@ -632,6 +658,9 @@ describe('StreamDO', () => {
       });
     }
     axiom.failing = false;
+    // The run can only start at the saved deadline, so advance it before the held handshake:
+    // otherwise no ingest starts and the handshake never completes.
+    axiom.advanceTo(await hotDeadline(stub));
 
     // The run holds its first ingest open; the batch enters the object only once that ingest has
     // started, so the run provably holds the stream, and the ingest finishes only once the batch
@@ -692,6 +721,8 @@ describe('StreamDO', () => {
     expect(await stub.acceptBatch(bad)).toMatchObject({ hotCopy: 'owed' });
     expect(await stub.acceptBatch(healthy)).toMatchObject({ hotCopy: 'owed' });
     failing = false;
+    // The inline failure saved a hot-copy retry deadline: the run has to start at it.
+    clock = await hotDeadline(stub);
 
     // One run: the reject is probed with the next row, which is delivered, so only the reject
     // is parked; the healthy row is never held behind it.
@@ -787,7 +818,11 @@ describe('StreamDO pending custody', () => {
       await runInDurableObject(stub, async (_instance, state) => {
         const pending = await state.storage.get<Record<string, unknown>>('pending_state');
         if (!pending) throw new Error('pending state missing');
-        await state.storage.put('pending_state', { ...pending, notBefore });
+        await state.storage.put('pending_state', {
+          ...pending,
+          expectedSeq: 3,
+          notBefore,
+        });
         await state.storage.setAlarm(Date.now() - 1_000);
       });
     };
@@ -805,6 +840,167 @@ describe('StreamDO pending custody', () => {
       archiveObjectKey(stream, 4),
     ]);
     expect(await pendingRows(stub)).toEqual([]);
+  });
+
+  it('keeps a held row when a self-hashed object is not linked to the committed head', async () => {
+    const stream = uniqueStream('custody-orphan');
+    const http = recordingFetch(axiomOk);
+    vi.stubGlobal('fetch', http.impl);
+    const stub = getStreamDOStub(env, stream);
+    const log = auditBatch(1, 2, stream);
+    const held = { ...log, fromSeq: 2, toSeq: 2, events: log.events.slice(1) };
+
+    expect(await hold(stub, held)).toMatchObject({ kind: 'pending' });
+    accepted(await stub.acceptBatch(log));
+    // Replace the committed object with one whose own hash is valid but whose predecessor is not
+    // the chain the head commits to: only anchoring at head.hash can refuse it.
+    await env.AUDIT_ARCHIVE.delete(archiveObjectKey(stream, 2));
+    const orphanPrev = 'f'.repeat(64);
+    await writeArchivedBatch(env.AUDIT_ARCHIVE, {
+      batch: log,
+      prevHash: orphanPrev,
+      hash: await chainHash(orphanPrev, log),
+    });
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await pendingRows(stub)).toHaveLength(1);
+    expect(pageTexts(http.requests)).toEqual([
+      `bot: audit stream ${stream}: pending seq 2..2 cannot be archived (content); its bytes are kept and the stream stops draining pending custody`,
+    ]);
+    const head = await runInDurableObject(stub, async (_instance, state) =>
+      state.storage.get<{ seq: number }>('head')
+    );
+    expect(head).toMatchObject({ seq: 2 });
+  });
+
+  it('delivers a due cap warning while a gap and a retry deadline hold the drain', async () => {
+    const stream = uniqueStream('custody-pressure-gap');
+    const http = recordingFetch(axiomOk);
+    vi.stubGlobal('fetch', http.impl);
+    const stub = getStreamDOStub(env, stream);
+    expect(await hold(stub, auditBatch(3, 4, stream))).toMatchObject({ kind: 'pending' });
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      const pending = await state.storage.get<Record<string, unknown>>('pending_state');
+      if (!pending) throw new Error('pending state missing');
+      await state.storage.put('pending_state', {
+        ...pending,
+        attempts: 4,
+        notBefore: Date.now() + 60_000,
+        notBeforeSeq: 1,
+        // The pressure window is open; the gap's missing page is not due yet.
+        pressureAt: Date.now() - 2 * 60 * 60 * 1000,
+      });
+      await state.storage.put('pending_counters', {
+        rows: Math.ceil((PENDING_MAX_ROWS * PENDING_WARN_PERCENT) / 100) + 1,
+        bytes: 0,
+      });
+      await state.storage.setAlarm(Date.now() - 1_000);
+    });
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(pageTexts(http.requests)).toEqual([expect.stringContaining('pending custody holds')]);
+    expect(await listObjectKeys(`streams/${stream}/`)).toEqual([]);
+    expect(await pendingRows(stub)).toHaveLength(1);
+  });
+
+  it('does not retry the hot copy ahead of its backoff when a custody wake fires', async () => {
+    const stream = uniqueStream('custody-hot-backoff');
+    const http = recordingFetch(axiomOk);
+    vi.stubGlobal('fetch', http.impl);
+    const stub = getStreamDOStub(env, stream);
+    expect(await hold(stub, auditBatch(3, 4, stream))).toMatchObject({ kind: 'pending' });
+
+    const recordedAt = new Date().toISOString();
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.put('hot_copy:000000000004', {
+        stream,
+        fromSeq: 3,
+        toSeq: 4,
+        reason: 'axiom_unavailable',
+        recordedAt,
+      });
+      await state.storage.put('hot_state', {
+        stream,
+        attempts: 3,
+        failing: { reason: 'axiom_unavailable', since: recordedAt, paged: false, agePaged: false },
+        lastPageAt: null,
+        notBefore: Date.now() + 10 * 60_000,
+      });
+      await state.storage.setAlarm(Date.now() - 1_000);
+    });
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(axiomRequests(http.requests)).toHaveLength(0);
+    expect(await hotRows(stub)).toHaveLength(1);
+    expect(await pendingRows(stub)).toHaveLength(1);
+  });
+
+  it('keeps the earliest hot-copy retry when ordinary ingress keeps failing', async () => {
+    const stream = uniqueStream('hot-inline-repeat');
+    const http = recordingFetch(() => new Response('unavailable', { status: 503 }));
+    vi.stubGlobal('fetch', http.impl);
+    const stub = getStreamDOStub(env, stream);
+    const earlier = Date.now() + 10 * 60_000;
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.put('hot_state', {
+        stream,
+        attempts: 0,
+        failing: null,
+        lastPageAt: null,
+        notBefore: earlier,
+      });
+    });
+
+    // An ordinary accepted batch whose inline ingest fails must leave the earlier gate in place.
+    expect(await stub.acceptBatch(auditBatch(1, 2, stream))).toMatchObject({ hotCopy: 'owed' });
+    const gate = await runInDurableObject(stub, async (_instance, state) =>
+      state.storage.get<{ notBefore: number | null }>('hot_state')
+    );
+    expect(gate?.notBefore).toBe(earlier);
+
+    // The alarm gate therefore still blocks the retry before that due.
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(axiomRequests(http.requests)).toHaveLength(1);
+  });
+
+  it('proves a duplicate many objects behind the head over bounded slices', async () => {
+    const stream = uniqueStream('custody-cursor');
+    const http = recordingFetch(axiomOk);
+    vi.stubGlobal('fetch', http.impl);
+    const stub = getStreamDOStub(env, stream);
+    const log = auditBatch(1, 30, stream);
+    const duplicate = { ...log, fromSeq: 2, toSeq: 3, events: log.events.slice(1, 3) };
+    const later = { ...log, fromSeq: 21, toSeq: 22, events: log.events.slice(20, 22) };
+
+    expect(await hold(stub, duplicate)).toMatchObject({ kind: 'pending' });
+    expect(await hold(stub, later)).toMatchObject({ kind: 'pending' });
+    // Ten objects put the head at least nine objects past the held row's start.
+    for (let from = 1; from <= 19; from += 2) {
+      accepted(
+        await stub.acceptBatch({
+          ...log,
+          fromSeq: from,
+          toSeq: from + 1,
+          events: log.events.slice(from - 1, from + 1),
+        })
+      );
+    }
+    const before = await listObjectKeys(`streams/${stream}/`);
+    expect(before).toHaveLength(10);
+
+    // The first alarm proves one bounded slice and keeps both rows: no deletion and no rewrite.
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect((await pendingRows(stub)).map(row => row.fromSeq)).toEqual([2, 21]);
+    expect(await listObjectKeys(`streams/${stream}/`)).toEqual(before);
+
+    // The next wake finishes the fixed target, releases the duplicate, then drains the later row.
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await pendingRows(stub)).toEqual([]);
+    const after = await listObjectKeys(`streams/${stream}/`);
+    expect(after).toHaveLength(11);
+    expect(after).toContain(archiveObjectKey(stream, 22));
+    expect(pageTexts(http.requests)).toEqual([]);
   });
 
   it('holds an out-of-order batch, acks it, and archives it once the gap fills', async () => {

@@ -159,16 +159,26 @@ a no-op ack. Rows live in the object's existing key-value store under its SQLite
 like the head and the hot-copy rows, so no schema or migration tag is involved.
 
 Draining is the ordinary accept path, never a short cut: the alarm takes the oldest held row,
-re-checks that its stored bytes still hash to the digest written with it, and only then calls the
-same `accept` logic the queue uses (`accepted` archives it, `duplicate` proves the archive already
-has it). Before the accept path may trim anything, a held row that overlaps committed sequences
-is verified against every archive object covering `fromSeq .. min(head.seq, toSeq)`: each object
-is hash-checked from its own predecessor and batch, must start at or before the next needed
-sequence, and its events must serialise like the row's. A matching split across several objects
-is coverage; a missing, divergent, corrupt or over-budget (more than 8 objects) coverage keeps the
-row and the head where they are and pages. `fromSeq` order and one row at a time keep the chain
-straight; a row is deleted only after `accepted` or `duplicate`, never on a conflict, an
-unreadable row or a failed write, and never to "close" a gap the relay has not seen filled.
+re-checks that its stored bytes still hash to the digest written with it, and delivers any due
+page **before** it can retry, stop or re-arm (the cap warning first, then the missing-sequence
+page; each has its own durable hourly window, so a missing page cannot starve pressure). Only then
+does it call the same `accept` logic the queue uses (`accepted` archives it, `duplicate` proves the
+archive already has it). Before the accept path may trim anything, a held row that overlaps
+committed sequences is proven against the archive from `fromSeq` to the committed `head.seq`: each
+object is read size-bounded (compressed and inflated caps), must belong to this stream and to its
+key-derived `toSeq`, must tile the sequence, must hash to its own predecessor and batch, must link
+to the previous walked object, and the walk must end at `head.seq + 1` with the last hash equal to
+`head.hash`. Each wake proves at most 8 objects; a custody-only cursor records the fixed target and
+how far the proof has advanced, so a duplicate many objects behind the head is proven over several
+immediate wakes and then removed directly as a duplicate (never through the single-object check).
+The target is kept while the row is wholly inside it even if the head moves, and extended to the
+current head only when the row still extends past it; a head regression, a mismatched object, link,
+digest or hash fails closed and keeps the row. A missing, orphan, mis-keyed, divergent or corrupt
+coverage keeps the row and the head where they are and pages. A durable retry-not-before, pinned to
+the expected sequence, is honoured before any custody archive I/O whatever woke the object.
+`fromSeq` order and one row at a time keep the chain straight; a row is deleted only after
+`accepted` or `duplicate`, never on a conflict, an unreadable row or a failed write, and never to
+"close" a gap the relay has not seen filled.
 
 - **Capability.** `acceptBatch(batch, custody?)` keeps the historical RPC: only this build's main
   and DLQ consumers pass `true`. An older caller omits it and gets the previous gap outcomes, an
@@ -187,15 +197,18 @@ unreadable row or a failed write, and never to "close" a gap the relay has not s
   and the accepted bytes are never replaced.
 - **Work bound.** One custody slice archives at most 10 rows and stops starting rows after 5 s,
   then re-arms at once for the next eligible slice. A custody drain leaves the hot copy owed (no
-  inline ingest), so the bounded hot-copy slice does that work afterwards. Before any custody
-  archive I/O the drain honours a durable retry-not-before, whatever woke it; pages still happen.
-  Archive work runs first in the shared alarm, and custody and hot-copy scheduling only ever move
-  the one wake earlier. A watchdog wake is kept while rows are held, written before the run's
-  first archive, page or hot-copy I/O, so a kill mid-run never depends on the runtime's own alarm
-  retries or on the next load; a wake also survives eviction.
-- **Adoption.** A custody append that finds its key taken adopts the object only when its stream,
-  range, predecessor and canonical events equal the row's and its chain hash recomputes from
-  them; the ordinary path keeps its single stored-hash check and pays no extra read on a
+  inline ingest), so the bounded hot-copy slice does that work afterwards. Each lane persists its
+  own next attempt (custody's retry-not-before, pinned to the expected sequence, and the hot copy's
+  backoff), the drain gate honours it whatever woke the object, and the one alarm is moved to the
+  earliest of those deadlines plus the watchdog: a wake for one lane never retries the other early,
+  and pages still go out while a retry waits. Archive work runs first in the shared alarm, and both
+  lanes only ever move the one wake earlier. A watchdog wake is kept while rows are held, written
+  before the run's first archive, page or hot-copy I/O, so a kill mid-run never depends on the
+  runtime's own alarm retries or on the next load; a wake also survives eviction.
+- **Adoption and reads.** A custody append that finds its key taken reads it back size-bounded
+  (compressed and inflated caps; the ordinary reader is unchanged), and adopts it only when its
+  stream, range, predecessor and canonical events equal the row's and its chain hash recomputes
+  from them; the ordinary path keeps its single stored-hash check and pays no extra read on a
   successful put.
 - **Failures.** An archive write that throws keeps the row and the old head and sets the durable
   retry deadline (30 s doubling to 15 minutes, capped). A failed overlap verification, a changed
@@ -204,9 +217,11 @@ unreadable row or a failed write, and never to "close" a gap the relay has not s
   stream stops draining pending custody`) and stops draining that stream: only new evidence or an
   operator moves it. The watchdog keeps re-checking such a stream and re-pages at most once per
   window.
-- **Missing sequence.** If the head is still waiting for the same sequence **an hour** after
-  custody began, the stream pages even with no new traffic. Pages about one stream share one
-  durable hourly window that survives an empty store.
+- **Missing sequence and pressure.** If the head is still waiting for the same sequence **an hour**
+  after custody began, the stream pages even with no new traffic. The cap warning at 80 % and the
+  missing-sequence page have independent durable hourly windows that survive an empty store, and a
+  page the window holds back is delivered before the next drain does anything else, so neither
+  starves the other.
 - **Page text** carries the stream, range, counts and reason, never an event payload.
 
 **Deployment and rollback.** The rows need no schema: they live in the object's existing

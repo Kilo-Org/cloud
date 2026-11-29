@@ -683,8 +683,10 @@ while the backlog stays high does not trigger more pages. There is no manual
 reset UI or incident-system integration. Tickets retain their existing
 25,000 threshold and three-below-threshold re-arm policy. State is isolated by
 queue ID, and failed notifications leave state unchanged so the next tick retries.
-The generic ingest-queue monitor retains its existing 100,000-message page
-escalations; this once-per-episode page policy applies only to the main usage queue.
+The generic ingest-queue monitor (`session-ingest-processing`) follows the same
+once-per-episode policy: its 50,000 page threshold and 25,000 ticket threshold
+are unchanged, a larger backlog no longer re-pages at 100,000-message bands, and
+its persisted state keeps the legacy band field so a rollback can still read it.
 These are count thresholds, not a backlog growth-rate detector or accounting SLO.
 The existing ingest-queue monitor and usage DLQ alert remain separate.
 

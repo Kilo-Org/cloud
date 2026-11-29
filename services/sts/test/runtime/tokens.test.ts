@@ -114,3 +114,96 @@ it('does not let a bound caller read the mint authority over RPC', async () => {
   // The method does not exist on the entrypoint (not a failure to serialize its answer).
   expect(answer.error).toBe('The RPC receiver does not implement the method "mintAuthority".');
 }, 60_000);
+
+it('bounds the Vercel provider path at the real token route and fails closed', async () => {
+  const logs: string[] = [];
+  const worker = await start(false, logs);
+  type MintObservation = {
+    status: number;
+    retryAfter: string | null;
+    bodyRetryAfter: number | null;
+    result: string;
+    issued: boolean;
+    elapsedMs: number;
+    calls: { discovery: number; jwks: number; aborted: number; other: number; signer: number };
+  };
+  const probe = async (fault: string) => {
+    const response = await worker.fetch(`http://probe.test/vercel-mint?fault=${fault}`);
+    const observations = (await response.json()) as MintObservation[];
+    console.info('vercel mint fixture', fault, JSON.stringify(observations));
+    for (const observation of observations) {
+      expect(observation.calls).toMatchObject({ discovery: 0, other: 0 });
+    }
+    return observations;
+  };
+  const issued = { status: 200, result: 'ok', retryAfter: null, issued: true };
+
+  const [cold, warm] = await probe('discovery-slow');
+  expect(cold).toMatchObject({ ...issued, calls: { jwks: 1, signer: 1 } });
+  expect(warm).toMatchObject({ ...issued, calls: { jwks: 1, signer: 2 } });
+  const [discoveryUnavailable] = await probe('discovery-unavailable');
+  expect(discoveryUnavailable).toMatchObject({ ...issued, calls: { jwks: 1, signer: 1 } });
+
+  for (const fault of ['jwks-503', 'jwks-network']) {
+    const [recovered] = await probe(fault);
+    expect(recovered).toMatchObject({ ...issued, calls: { jwks: 2, aborted: 0, signer: 1 } });
+  }
+  for (const fault of ['jwks-slow-headers', 'jwks-slow-body']) {
+    const [slow] = await probe(fault);
+    expect(slow).toMatchObject({ ...issued, calls: { jwks: 2, aborted: 1, signer: 1 } });
+    expect(slow.elapsedMs).toBeGreaterThanOrEqual(1_400);
+    expect(slow.elapsedMs).toBeLessThan(4_000);
+  }
+
+  const [terminal] = await probe('jwks-timeout');
+  expect(terminal).toMatchObject({
+    status: 503,
+    result: 'unavailable',
+    retryAfter: '30',
+    bodyRetryAfter: 30,
+    issued: false,
+    calls: { jwks: 2, aborted: 2, signer: 0 },
+  });
+  expect(terminal.elapsedMs).toBeGreaterThanOrEqual(3_900);
+  expect(terminal.elapsedMs).toBeLessThan(4_700);
+
+  const [networkTerminal] = await probe('jwks-network-terminal');
+  expect(networkTerminal).toMatchObject({
+    status: 503,
+    result: 'unavailable',
+    retryAfter: '30',
+    bodyRetryAfter: 30,
+    issued: false,
+    calls: { jwks: 2, aborted: 0, signer: 0 },
+  });
+  expect(networkTerminal.elapsedMs).toBeLessThan(4_000);
+
+  for (const [fault, jwks] of [
+    ['bad-signature', 1],
+    ['bad-issuer', 0],
+  ] as const) {
+    const [refused] = await probe(fault);
+    expect(refused).toMatchObject({
+      status: 401,
+      result: 'identity_rejected',
+      retryAfter: null,
+      issued: false,
+      calls: { jwks, signer: 0 },
+    });
+  }
+
+  const [signer] = await probe('signer-timeout');
+  expect(signer).toMatchObject({
+    status: 503,
+    result: 'unavailable',
+    retryAfter: '10',
+    bodyRetryAfter: 10,
+    issued: false,
+    calls: { jwks: 1, signer: 1 },
+  });
+  // The delayed mint would issue its token at 6 s; a response before then, and this unavailable
+  // result, is the 5 s deadline. Without the deadline the route issues at 6 s instead.
+  expect(signer.elapsedMs).toBeGreaterThanOrEqual(4_900);
+  expect(signer.elapsedMs).toBeLessThan(5_500);
+  expect(logs.filter(message => CROSS_REQUEST_WARNING.test(message))).toEqual([]);
+}, 60_000);

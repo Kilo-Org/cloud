@@ -76,8 +76,7 @@ const PUBLISHED_PATHS: Record<string, string> = {
   'auto-routing|OPENROUTER_API_KEY': '/shared/OPENROUTER_API_KEY',
   'auto-routing|O11Y_CF_AE_API_TOKEN': '/shared/O11Y_CF_AE_API_TOKEN',
   'auto-routing|NEXTAUTH_SECRET': '/shared/NEXTAUTH_SECRET',
-  'auto-routing|AUTO_ROUTING_DECISION_SECRET':
-    '/workloads/auto-routing/AUTO_ROUTING_DECISION_SECRET',
+  'auto-routing|AUTO_ROUTING_DECISION_SECRET': '/shared/AUTO_ROUTING_DECISION_SECRET',
   'auto-routing-benchmark|INTERNAL_API_SECRET': '/shared/INTERNAL_API_SECRET',
   'auto-routing-benchmark|BOT_TOKEN_MINT_SECRET': '/shared/BOT_TOKEN_MINT_SECRET',
   'auto-routing-benchmark|OPENROUTER_API_KEY': '/shared/OPENROUTER_API_KEY',

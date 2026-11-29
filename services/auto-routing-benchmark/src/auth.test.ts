@@ -1,4 +1,7 @@
-import { PAID_BENCHMARK_ADMIN_ROUTING_TABLE_PATH } from '@kilocode/auto-routing-contracts';
+import {
+  BENCHMARK_CASE_ADMIT_PATH,
+  PAID_BENCHMARK_ADMIN_ROUTING_TABLE_PATH,
+} from '@kilocode/auto-routing-contracts';
 import { STS_ISSUERS, STS_SCOPE_REGISTRY } from '@kilocode/sts-contracts';
 import { resetInternalAuthObservation } from '@kilocode/worker-utils/internal-auth-observation';
 import { Hono } from 'hono';
@@ -32,13 +35,15 @@ const FAMILY_ROUTE: Record<RouteFamily, { method: string; path: string }> = {
   routingTablesRead: { method: 'GET', path: '/admin/routing-table' },
   adminRead: { method: 'GET', path: '/admin/runs/run-1/summaries' },
   adminWrite: { method: 'POST', path: '/admin/runs/run-1/cancel' },
+  caseAdmit: { method: 'POST', path: BENCHMARK_CASE_ADMIT_PATH },
 };
 const FAMILY_WORKLOAD: Record<RouteFamily, string> = {
   routingTablesRead: 'auto-routing',
   adminRead: 'web',
   adminWrite: 'web',
+  caseAdmit: 'ai-gateway',
 };
-const FAMILIES = Object.keys(FAMILY_ROUTE) as RouteFamily[];
+const FAMILIES = ['routingTablesRead', 'adminRead', 'adminWrite'] as const;
 const CLIENT_ROUTE = { method: 'POST', path: '/v1/eval/plan' };
 
 let signer: TestSigner;
@@ -91,6 +96,8 @@ function makeEnv(vars: Record<string, string | undefined> = {}) {
 
 const DUAL = { ADMIN_CREDENTIAL_ACCEPT: 'legacy-and-sts', STS_ENVIRONMENT: 'production' };
 const STS_ONLY = { ADMIN_CREDENTIAL_ACCEPT: 'sts-only', STS_ENVIRONMENT: 'production' };
+const CASE_DUAL = { CASE_ADMIT_CREDENTIAL_ACCEPT: 'legacy-and-sts', STS_ENVIRONMENT: 'production' };
+const CASE_ONLY = { CASE_ADMIT_CREDENTIAL_ACCEPT: 'sts-only', STS_ENVIRONMENT: 'production' };
 
 /** Every governed route and one client route behind a fresh guard. */
 function testApp() {
@@ -153,6 +160,122 @@ function counterLines() {
     .filter(line => line.includes('"kilo_internal_auth"'))
     .map(line => JSON.parse(line) as Record<string, unknown>);
 }
+
+describe('POST /internal/case-admit', () => {
+  it('uses only this exact method and path', () => {
+    expect(routeFamily('POST', BENCHMARK_CASE_ADMIT_PATH)).toBe('caseAdmit');
+    expect(routeFamily('GET', BENCHMARK_CASE_ADMIT_PATH)).toBeNull();
+    expect(routeFamily('POST', `${BENCHMARK_CASE_ADMIT_PATH}/extra`)).toBeNull();
+  });
+
+  it('keeps the old authorization and response shape on the real route by default', async () => {
+    for (const headers of [{}, bearer('wrong'), bearer(await token('caseAdmit'))]) {
+      const { env, secretReads } = makeEnv(STS_ONLY);
+      const refused = await call(workerApp, 'caseAdmit', env, headers);
+      expect(refused.status).toBe(401);
+      await expect(refused.json()).resolves.toEqual({
+        error: { code: 'unauthorized', message: 'Not authorized.' },
+      });
+      expect(secretReads()).toBe(1);
+    }
+    const { env } = makeEnv(STS_ONLY);
+    const admitted = await call(workerApp, 'caseAdmit', env, bearer(LEGACY_SECRET));
+    expect(admitted.status).toBe(400); // Reached the body check without any body.
+    await expect(admitted.json()).resolves.toMatchObject({ error: { code: 'invalid_admit' } });
+    expect(fetches).toEqual([]);
+  });
+
+  it('admits only the scoped gateway identity alongside, not instead of, the assignment checks', async () => {
+    const { env, secretReads } = makeEnv(CASE_ONLY);
+    const response = await call(workerApp, 'caseAdmit', env, bearer(await token('caseAdmit')));
+    expect(response.status).toBe(400); // Service auth passed; the body still needs validation.
+    await expect(response.json()).resolves.toMatchObject({ error: { code: 'invalid_admit' } });
+    expect(secretReads()).toBe(0);
+    expect(counterLines()).toContainEqual(
+      expect.objectContaining({ route: 'case_admit', auth: 'sts', caller: 'ai-gateway' })
+    );
+  });
+
+  it('admits the legacy secret alone in dual mode and refuses it in strict mode', async () => {
+    const dual = makeEnv(CASE_DUAL);
+    const strict = makeEnv(CASE_ONLY);
+    expect((await call(testApp(), 'caseAdmit', dual.env, bearer(LEGACY_SECRET))).status).toBe(200);
+    expect((await call(testApp(), 'caseAdmit', strict.env, bearer(LEGACY_SECRET))).status).toBe(
+      401
+    );
+    expect(dual.secretReads()).toBe(1);
+    expect(strict.secretReads()).toBe(0);
+    expect(fetches).toEqual([]);
+  });
+
+  const wrongTokens: [string, () => Promise<string>, number][] = [
+    ['caller', () => token('caseAdmit', {}, 'web'), 403],
+    ['scope', () => token('adminRead'), 403],
+    ['audience', () => token('caseAdmit', { aud: 'auto-routing' }), 403],
+    ['malformed compact token', async () => 'aaaa.bbbb.cccc', 401],
+  ];
+  it.each(wrongTokens)(
+    'refuses the wrong %s without legacy fallback',
+    async (_name, make, status) => {
+      const { env, secretReads } = makeEnv(CASE_DUAL);
+      expect((await call(testApp(), 'caseAdmit', env, bearer(await make()))).status).toBe(status);
+      expect(secretReads()).toBe(0);
+      expect(counterLines()).toEqual([]);
+    }
+  );
+
+  it('refuses legacy and STS bearers together before reading either credential', async () => {
+    const { env, secretReads } = makeEnv(CASE_DUAL);
+    const sts = await token('caseAdmit');
+    for (const pair of [
+      [LEGACY_SECRET, sts],
+      [sts, LEGACY_SECRET],
+    ]) {
+      const headers = new Headers();
+      for (const value of pair) headers.append('authorization', `Bearer ${value}`);
+      expect((await call(testApp(), 'caseAdmit', env, headers)).status).toBe(400);
+    }
+    expect(secretReads()).toBe(0);
+    expect(fetches).toEqual([]);
+  });
+
+  it('does not admit a case scope on an admin route', async () => {
+    const { env } = makeEnv(DUAL);
+    const response = await call(testApp(), 'adminRead', env, bearer(await token('caseAdmit')));
+    expect(response.status).toBe(403);
+  });
+
+  it.each([
+    ['disabled', 'production', 401],
+    ['dual', 'production', 500],
+    ['sts-only', 'development', 500],
+    ['sts-only', undefined, 500],
+  ] as const)(
+    'fails closed with mode %s and STS environment %s',
+    async (mode, environment, status) => {
+      const { env, secretReads } = makeEnv({
+        CASE_ADMIT_CREDENTIAL_ACCEPT: mode,
+        STS_ENVIRONMENT: environment,
+      });
+      const response = await call(testApp(), 'caseAdmit', env, bearer(await token('caseAdmit')));
+      expect(response.status).toBe(status);
+      expect(secretReads()).toBe(0);
+      expect(fetches).toEqual([]);
+    }
+  );
+
+  it('publishes just the case scope when only case-admit accepts STS', async () => {
+    const { env } = makeEnv(CASE_DUAL);
+    const response = await call(
+      workerApp,
+      { method: 'GET', path: '/.well-known/oauth-protected-resource' },
+      env
+    );
+    await expect(response.json()).resolves.toMatchObject({
+      scopes_supported: [ROUTE_CONTRACTS.caseAdmit.scope],
+    });
+  });
+});
 
 describe('adminCredentialAcceptance', () => {
   it('reads unset and empty as legacy-only and refuses a value outside the set', () => {
@@ -412,12 +535,16 @@ describe('switch values', () => {
 });
 
 describe('route table', () => {
-  it('names every registered /admin route of the worker, and nothing else', () => {
+  it('names every registered admin route and the case-admit callback, and nothing else', () => {
     // Hono lists one entry per handler, so a route with a validator appears twice.
     const registered = [
       ...new Set(
         workerApp.routes
-          .filter(r => r.method !== 'ALL' && r.path.startsWith('/admin/'))
+          .filter(
+            r =>
+              r.method !== 'ALL' &&
+              (r.path.startsWith('/admin/') || r.path === BENCHMARK_CASE_ADMIT_PATH)
+          )
           .map(r => `${r.method} ${r.path}`)
       ),
     ].sort();

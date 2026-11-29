@@ -18,13 +18,12 @@ Worker.
   Worker may bind them, and the repo check in `test/repo/` fails a config that does.
 - A caller outside the account posts a provider OIDC token to `POST /v1/bundle`. STS verifies the
   token against the provider's published keys, maps the claims to the one policy that declares them,
-  and answers with the bundle. A provider whose discovery document or key set cannot be fetched
-  gets `503` with `Retry-After: 30` (`unavailable`, reason `internal`), never a rejection. A
-  failed bundle object call answers the same way, over RPC and HTTP. Each isolate caches a
-  provider's discovery and key set once a request has fetched them; requests share only that
-  result, never a pending fetch, so a cold isolate makes one discovery fetch per issuer for each
-  request that arrives before the first lands (today the Vercel callers `web` and `ai-gateway`, which
-  share team `kilocode`'s issuer).
+  and answers with the bundle. A provider lookup classified as unavailable, or a failed bundle object
+  call, returns `503` with `Retry-After: 30` (`unavailable`, reason `internal`). Fly and GitHub keep
+  their discovery and JWKS requests, with a 5 s fetch timeout per request and no retry. A body-stream
+  `TypeError` after a 200 response still rejects verification. Vercel fetches its fixed JWKS endpoint
+  directly (see [Vercel callers](#vercel-callers)). Each isolate caches completed key sets and, for
+  Fly and GitHub, discovery results. Concurrent cold requests never share a pending provider fetch.
 - STS waits at most 20 seconds for the bundle object (a fill attempt takes at most 16), then answers
   `unavailable` with `Retry-After: 30`: a caller cannot cancel an RPC, and a Durable Object waiting
   on one stays in memory until it completes. A fill still running at the deadline finishes inside
@@ -79,6 +78,12 @@ The body is read only after the token verified, through a 4 KB budget like `/v1/
   `invalid_request` (400: not JSON, not the schema, more than 8 tokens, a repeated audience; 413
   past the body budget, same body), `identity_rejected` (401) or `unavailable` (503 with
   `Retry-After`). Every answer is `Cache-Control: no-store`.
+- **Availability.** An unavailable provider key lookup returns 503 with `Retry-After: 30`, before
+  reading the mint body or calling the signer. The signer keeps its independent 5 s deadline and
+  10 s retry hint. Provider lookup failures log only the stage (`discovery` or `jwks`), outcome,
+  elapsed milliseconds and retry hint. Failed or incomplete signer calls log the same fields with
+  stage `signer`, plus the workload whose policy allowed the mint. Neither log includes a token
+  or raw error.
 - **Per-token decision**, in this order: no policy for the caller in this environment
   (`unknown_workload`), a scope `STS_SCOPE_REGISTRY` does not list (`unknown_scope`), an audience
   the policy does not list (`audience_not_allowed`), a scope the policy does not list
@@ -222,28 +227,44 @@ runbook below for the rollout of the list itself).
 
 - **Mint call:** one Worker request (or RPC call), one signer call when a token passed the policy
   (none when all are denied), one SQL row written for the audit row, at most one KV row written per
-  key per minute (the latest `exp`), at most one `setAlarm` per 5-second relay window (the object
+  key per minute (the latest `exp`), at most one `setAlarm` per 30-second relay window (the object
   keeps its alarm time in memory, so a mint reads no alarm), and one denial-object call per
   distinct denial per isolate per minute. No row is read on the mint path (the ring is held in
   memory).
-- **Relay and pruning:** each shard sends its unsent rows every 5 seconds, 500 rows per queue
-  message, then writes one watermark row. The audit queue is the record once a row is relayed, so a
-  token signer deletes relayed rows 1 hour after they were written (other objects keep 7 days),
-  checked every 5 minutes; an unrelayed row is never deleted. A delete counts as a row written.
+- **Relay and pruning:** each shard sends its unsent rows every 30 seconds (`RELAY_DELAY_MS`, as
+  every other audit-writing object; 5 seconds until the audit relay's retry spiral of 2026-11-28),
+  at most 20 reads of 500 rows per alarm (a split batch adds sends), then writes one watermark
+  row. The audit queue is the record once a row is relayed, so a token signer deletes relayed rows
+  1 hour after they were written (other objects keep 7 days), checked every 5 minutes; an
+  unrelayed row is never deleted. A delete counts as a row written.
 - **Per minute** (one mint call per caller instance per 4 minutes, plus about 2,200 Vercel
   instances; shards share calls evenly because the shard is random per call):
 
-  | Caller instances | Calls (= audit rows) per second, total / per shard | Rows per shard per 5 s | Queue messages per minute, per shard / total | Rows kept per shard (1 h + 5 min) | Table size per shard (0.6–1 KB a row) |
+  | Caller instances | Calls (= audit rows) per second, total / per shard | Rows per shard per 30 s | Queue messages per minute, per shard / total | Rows kept per shard (1 h + 5 min) | Table size per shard (0.6–1 KB a row) |
   |---|---|---|---|---|---|
-  | 10,000 | 51 / 13 | 64 | 12 / 48 | about 50,000 | about 30–50 MB |
-  | 50,000 | 218 / 54 | 272 | 12 / 48 | about 212,000 | about 130–210 MB |
-  | 200,000 | 843 / 211 | 1,053 | 36 / 144 | about 821,000 | about 0.5–0.8 GB |
+  | 10,000 | 51 / 13 | 384 | 2 / 8 | about 50,000 | about 30–50 MB |
+  | 50,000 | 218 / 54 | 1,632 | 8 / 32 | about 212,000 | about 130–210 MB |
+  | 200,000 | 843 / 211 | 6,318 | 26 / 104 | about 821,000 | about 0.5–0.8 GB |
 
-  A Durable Object holds 10 GB, so the busiest case uses under a tenth of it. Queue writes stay
-  under 2.5 messages a second in total. A batch of 500 rows is about 300–500 KB of JSON before
-  compression; the relay refuses to send a message over `AUDIT_BATCH_MAX_COMPRESSED_BYTES` (60 KB,
-  under the 128 KB queue message limit) or 1 MB decompressed and splits that batch in two, so at
-  worst the message counts above double (288 a minute in total at 200,000).
+  A Durable Object holds 10 GB, so the busiest case uses under a tenth of it. The table counts
+  unsplit messages of 500 rows and is the baseline: queue writes stay under 2 messages a second in
+  total. The relay splits a batch that compresses past `AUDIT_BATCH_MAX_COMPRESSED_BYTES` (60 KB,
+  under the 128 KB queue message limit) or inflates past 1 MB, recursively, and each split adds
+  sends. At today's event sizes (about 0.8–1 KB of JSON an event, about 28–30 KB gzipped per 500
+  events) the 500-event cap binds before 60 KB, so splits are not expected. Move more workloads to
+  STS only after checking the observed split rate and the audit relay's service time per message.
+  One alarm reads at most 20 batches of 500 rows (10,000 rows), so a shard relays at most about
+  330 rows a second; the busiest case is 211. A row reaches the queue within about 30 seconds of
+  its append (about 90 seconds when that relay fails), plus however long the audit relay takes to
+  archive and ingest it.
+
+  The audit relay's main consumer runs one active delivery at a time (`max_concurrency: 1`) and
+  handles a delivery's messages in series. Modelled at about 0.88 s per message (an R2 write, a
+  registry call, a storage commit and the inline Axiom post), it archives about 68 messages a
+  minute in total, for every STS stream together. The largest modelled case above (104 a minute
+  from the token signers alone) exceeds that, so the relay's per-stream concurrency follow-up
+  (apply the streams of one delivery in parallel, each still in sequence order) must land before
+  more Workers or the Vercel apps move to STS.
 - **Key set:** a cold isolate, or one whose copy expired, makes one call to the key-set object
   (no row written, except one KV row on the first read after each build, which records that the
   document is read so the refresh survives an eviction); every other request is served from
@@ -501,10 +522,12 @@ Token and secret grants (secrets of the Worker-binding workloads are in their fi
 | `usage-ingest` | `web`: `web:sts.canary`, `web:usage.record` | none | development, staging, production |
 | `web` | `usage-ingest`: `usage-ingest:sts.canary`, `usage-ingest:usage.publish` | none | development, staging, production |
 | `web` | `o11y`: `o11y:api-metrics.write`, `o11y:alerting.read`, `o11y:alerting.write` | none | development, staging, production |
-| `web` | `uts-feed`: `uts-feed:revocation.read` | | development only (`environmentGrants`) |
+| `web` | `uts-feed`: `uts-feed:revocation.read` | | development and staging (`environmentGrants`) |
 | `web` | `uts`: `uts:subjects.revoke`, `uts:browser-sessions.end`, `uts:api-credentials.revoke` | | development only (`environmentGrants`) |
-| `web` | | `UTS_KILO_WEB_CLIENT_KEY`, `UTS_KILO_WEB_CLIENT_KEY_NEXT` (present only during a rotation) | development only (`environmentGrants`) |
+| `web` | | `UTS_KILO_WEB_CLIENT_KEY` | development and staging (`environmentGrants`) |
+| `web` | | `UTS_KILO_WEB_CLIENT_KEY_NEXT` (present only during a rotation) | development only (`environmentGrants`) |
 | `web` | | `INTERNAL_API_SECRET` | staging and production only (`environmentGrants`) |
+| `web` | | `POSTGRES_URL`, `POSTGRES_REPLICA_US_URL`, `POSTGRES_REPLICA_EU_URL`, `POSTGRES_REPLICA_EU_URL_2` | staging and production only (`environmentGrants`) |
 | `web` | `bouncer`: `bouncer:decide`, `bouncer:usage.write`, `bouncer:signup.decide` | | production only (`environmentGrants`) |
 | `web` | `code-review`: `code-review:review.dispatch`, `code-review:review.status-read`, `code-review:review.cancel`, `code-review:review.retry-fresh`; `session-ingest`: `session-ingest:session-access.invalidate` | | production only (`environmentGrants`) |
 | `web` | `security-sync`: `security-sync:manual-sync.enqueue`, `security-sync:dismiss-finding.enqueue`; `security-auto-analysis`: `security-auto-analysis:internal.call`; `model-eval-ingest`: `model-eval-ingest:internal.call`; `webhook-agent-ingest`: `webhook-agent-ingest:internal.call`; `session-sync`: `session-sync:internal.call`; `notifications`: `notifications:internal.call` | | production only (`environmentGrants`) |
@@ -514,9 +537,10 @@ Token and secret grants (secrets of the Worker-binding workloads are in their fi
 | `ai-gateway` | `usage-ingest`: `usage-ingest:usage.publish`; `o11y`: `o11y:api-metrics.write`; `ai-gateway-secure-proxy`: `ai-gateway-secure-proxy:request.forward` | none | development, staging, production |
 | `ai-gateway` | `uts-feed`: `uts-feed:revocation.read` | none | development only (`environmentGrants`) |
 | `ai-gateway` | | `INTERNAL_API_SECRET` | staging and production only (`environmentGrants`) |
+| `ai-gateway` | | `POSTGRES_URL`, `POSTGRES_REPLICA_US_URL`, `POSTGRES_REPLICA_EU_URL`, `POSTGRES_REPLICA_EU_URL_2` | staging and production only (`environmentGrants`) |
 | `ai-gateway` | `bouncer`: `bouncer:decide`, `bouncer:usage.write` | none | production only (`environmentGrants`) |
-| `ai-gateway` | `web`: `web:usage.region-handoff.record`, `web:claude-billing.payer-state.read` | none | production only (`environmentGrants`) |
-| `ai-gateway` | `auto-routing`: `auto-routing:decide`; `auto-routing-benchmark`: `auto-routing-benchmark:routing-tables.read` | none | production only (`environmentGrants`) |
+| `ai-gateway` | `web`: `web:usage.region-handoff.record`, `web:claude-billing.payer-state.read` | none | staging and production only (`environmentGrants`) |
+| `ai-gateway` | `auto-routing`: `auto-routing:decide`; `auto-routing-benchmark`: `auto-routing-benchmark:routing-tables.read`, `auto-routing-benchmark:case-inference` | none | production only (`environmentGrants`) |
 | `ai-gateway` | `notifications`: `notifications:low-balance.dispatch` | none | production only (`environmentGrants`) |
 | `notifications` | `web`: `web:glanceable-snapshot.read` | in its file | production |
 | `container-usage-meter` | `web`: `web:compute-balance-alert.send` | in its file | production |
@@ -528,10 +552,12 @@ Token and secret grants (secrets of the Worker-binding workloads are in their fi
 | `cloud-agent-next` | `web`: `web:byoc-credentials.read`, `web:byoc-credentials.write`, `web:hosted-workspace-pull-requests.refresh`, `web:bot-session.callback`, `web:security-analysis.callback`, `web:code-review.agent-callback`; `webhook-agent-ingest`: `webhook-agent-ingest:execution.callback`; `security-auto-analysis`: `security-auto-analysis:analysis.callback`, `security-auto-analysis:remediation.callback` | in its file | production |
 | `kilo-code-review-worker` | `web`: `web:code-review.status-callback` | in its file | production |
 
-Staging and production get the `web` UTS grants with phase 4's activation go. The `bouncer` grants
-are production only because Bouncer (`Kilo-Org/bouncer`) runs in production only and accepts only
-production STS tokens. `bouncer:signup.history` is registered for the signup-history import job,
-and no policy grants it yet. The phase 2 C1 grants are production only. Each scope's docblock in
+For the Web proof, staging grants `web` only the UTS feed read scope and the current client key.
+Production has no `web` UTS grants. The `bouncer` grants are production only because Bouncer
+(`Kilo-Org/bouncer`) runs in production only and accepts only production STS tokens.
+`bouncer:signup.history` is registered for the signup-history import job,
+and no policy grants it yet. The phase 2 C1 grants are production only except the two AI gateway
+scopes for the web app, which run in staging too. Each scope's docblock in
 `packages/sts-contracts/src/scopes.ts` names its senders, and the policy tests pin them. Every C1
 scope has exactly one sender except `auto-routing-benchmark:routing-tables.read`, which has
 three (`web`, `ai-gateway` and `auto-routing`): all three read the same read-only tables, and the
@@ -594,6 +620,17 @@ previews are ever enabled on that project, these grants need a review first.
 in staging and production only: previews read development STS and keep `env`, so no preview build
 can read the key; a preview flip adds a `development` key.
 
+`web` and `ai-gateway` also hold the four database URLs (decision D67): `POSTGRES_URL`, the
+primary (`packages/db/src/database-url.ts`), and `POSTGRES_REPLICA_US_URL`,
+`POSTGRES_REPLICA_EU_URL` and `POSTGRES_REPLICA_EU_URL_2`, the read replicas of
+`packages/web-shared/src/lib/read-replicas.ts` that `packages/web-shared/src/lib/drizzle.ts`
+connects with. They are regular secrets of each workload's own bundle, granted in staging and
+production only for the read under `SECRETS_SOURCE=sts`; that reader change is in the
+secrets-cutover PR, and previews keep `env`. A granted name that comes back `missing` is a
+configuration error for the reader to report: a missing EU replica keeps today's behaviour and
+never routes EU reads to the primary. No other workload holds them: Workers reach the database
+through their Hyperdrive bindings.
+
 Workloads with a policy, all over `worker-binding`:
 
 | Workload | Environments | Worker config |
@@ -615,7 +652,7 @@ Workloads with a policy, all over `worker-binding`:
 | `model-eval-ingest` | production | `services/model-eval-ingest/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts` |
 | `container-usage-meter` | production | `services/container-usage-meter/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts` |
 | `cloudflare-webhook-agent-ingest` | production | `services/webhook-agent-ingest/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts` |
-| `security-auto-analysis` | production | `services/security-auto-analysis/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts` |
+| `security-auto-analysis` | production | `services/security-auto-analysis/wrangler.jsonc`; production reads the STS bundle only; the `_PROD` Secrets Store bindings stay retained |
 | `session-ingest` | production | `services/session-ingest/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts` |
 | `kilo-chat` | production | `services/kilo-chat/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts` |
 | `git-token-service` | production | `services/git-token-service/wrangler.jsonc`; reads stay on the Secrets Store and legacy Worker secrets until `SECRETS_SOURCE` is `sts` |
@@ -711,9 +748,10 @@ only (read back 2026-11-27), and the five `*-vercel-*` environments must be crea
 
 Exceptions that stay outside STS on purpose (criterion 2): `sts-deployment-watch.yml` and
 `sts-deployment-watch-health.yml` (the watcher of STS's own deployments, with its own Cloudflare
-read token), and `notify-main-failure.yml` and `notify-production-deploy-failure.yml` (manager
-ruling M112b). All four post with the `DEPLOY_NOTIFY_SLACK_WEBHOOK_URL` GitHub secret, because
-each alert must still reach Slack when STS is down.
+read token) post with the `DEPLOY_NOTIFY_SLACK_WEBHOOK_URL` GitHub secret to `#kilo-on-call`,
+while `notify-main-failure.yml` and `notify-production-deploy-failure.yml` (manager ruling M112b)
+post with `DEPLOY_NOTIFY_SLACK_WEBHOOK_CI_URL` to `#kilo-ci`. The webhooks cannot depend on STS,
+because each alert must still reach Slack when STS is down.
 
 A Worker whose config lives in another repository is listed in `EXTERNAL_WORKLOADS` in
 `test/repo/worker-configs.ts`. The config check below cannot read that config, so that repository's
@@ -791,6 +829,18 @@ https://github.com/vercel/vercel/blob/main/packages/oidc/src/exchange-vercel-oid
 exchange: the client reads it inside the request handler, never at module scope, and sends it only
 to the exchange.
 
+STS reads `https://oidc.vercel.com/<team slug>/.well-known/jwks`, the fixed team-issuer endpoint
+[documented by Vercel](https://vercel.com/docs/oidc/api#validate-the-tokens). It uses the exact issuer
+named in policy, not a URL from a token or redirect. It does not fetch discovery for Vercel tokens.
+The JWKS read, including the response body, has one 4 s budget across both attempts. The first
+attempt has up to 1.5 s; only a timeout, transport failure (including an interrupted response body),
+or HTTP 502/503/504 permits one retry in the remaining time. Invalid responses and rejected tokens
+do not trigger a retry. The key-set cache lifetime and unknown-key cooldown are unchanged; a failure
+does not extend key freshness. The 4 s provider and 5 s signer bounds leave roughly 1 s for
+processing and transit against the client's nominal 10 s HTTP request cap. The client clips that
+cap to the remaining time in the mint attempt after obtaining the caller's identity token, so it
+can stop waiting earlier.
+
 The exchange allows about 100 exchanges per burst, refilling within about 65 seconds (proof runs 1
 and 2). The budget is per project or per team, not per deployment: two fresh deployments fired
 together got 42 + 58 = 100 tokens, then 429 (proof run 3, run e; project versus team was not
@@ -827,7 +877,7 @@ exchanges once and fails at once on a 429: about 100 requests per 65 seconds get
 rest of a cold wave fail fast until the cache is back.
 
 STS verifies the exchanged token against the team slug issuer `https://oidc.vercel.com/<teamSlug>`
-(discovery, then the key set it names, each with a 5-second timeout); the team id issuer form
+using that issuer's fixed JWKS endpoint. The team id issuer form
 (`https://oidc.vercel.com/team_...`) is refused. Then: RS256 only, a 60-second clock skew, `aud`
 exactly the STS issuer as a single string, `iat` and `exp` present and `iat` no later than now plus
 the skew, and `act` an object whose `aud` is `https://vercel.com/<teamSlug>` with no nested `act`
@@ -903,11 +953,11 @@ is 4 reads and 1 to 2 writes, then 2 reads per poll step. Proof run 2's single-k
 about 1 read per instance, so about 2,200 to 3,000 reads per wave and region (worst case about
 120,000 if every instance polls to the deadline) and about 100,000 to 130,000 per day. The client
 count (10,000, 50,000 or 200,000) does
-not change any row: the instance count drives it. On the STS side each isolate fetches the Vercel
-issuer's discovery once and its key set at most once per 10 minutes (jose's default `cacheMaxAge`),
-plus at most once per 30 seconds after an unknown `kid` (its cooldown). Requests share only the
-finished key set, so a cold isolate makes one fetch pair per request that arrives before the first
-pair lands; each fetch gives up after 5 seconds, so that window lasts at most 10 seconds.
+not change any row: the instance count drives it. On the STS side each isolate caches the Vercel
+key set for up to 10 minutes (jose's default `cacheMaxAge`) and may reload on an unknown `kid`
+after a 30 s cooldown. A warm verification makes no provider request unless a reload is due. Each
+cold request that arrives before the first key set is cached fetches JWKS itself: one GET on a
+healthy load, or at most two GETs within the same 4 s budget if the first fails transiently.
 
 ### GitHub Actions callers
 
@@ -1679,9 +1729,13 @@ window-checked. The caller's own run attempt never counts against `maxActive` or
 Decided by Igor 2026-11-27 (W5): this reads the design's §3 limits per run for these policies.
 
 **Kilo-Org/cloud's own deploys** (repository id `1145038391`, owner id `201822503`, each workflow
-pinned to `@refs/heads/main`; the repository variable `DEPLOY_TOKEN_SOURCE` set to `sts` runs each
-deploy job's `-sts` twin, which reads no stored Cloudflare or R2 secret; unset or `secret` keeps
-the stored-secret jobs as the rollback):
+pinned to `@refs/heads/main`; the repository variable `DEPLOY_TOKEN_SOURCE_STAGING` decides the
+`deploy-workers.yml` jobs whose target environment is `staging`, and
+`DEPLOY_TOKEN_SOURCE_PRODUCTION` the production ones — including `cloud-agent-runtime-publish.yml`
+and `kilo-mcp-catalog.yml`, which publish production only. Each falls back to the repo-wide
+`DEPLOY_TOKEN_SOURCE` while it is unset, so with both unset the old single switch is unchanged.
+`sts` runs each deploy job's `-sts` twin, which reads no stored Cloudflare or R2 secret; unset or
+`secret` keeps the stored-secret jobs as the rollback):
 
 | Workload | STS environment | GitHub environment | Workflow file | Events | Permission groups | Limits |
 |---|---|---|---|---|---|---|
@@ -1706,14 +1760,14 @@ the stored-secret jobs as the rollback):
   uploaded version and fails unless every committed `secrets_store_secrets` binding is there
   unchanged, then rewrites them as `{ type: inherit }` `unsafe.bindings`, which Cloudflare copies
   from that version. A new or changed Secrets Store binding, or a new Worker with one, therefore
-  deploys with `DEPLOY_TOKEN_SOURCE` `secret`.
+  deploys with that environment's switch set to `secret`.
 - **R2.** The Cloud Agent runtime jobs take temporary S3 credentials for the runtime bucket from
   the token (`scripts/ci/r2-temp-credentials.sh`, `POST /accounts/<account>/r2/temp-access-credentials`,
   prefix `runtime-artifacts/v1/`, 1 hour), derived from the R2 API token whose access key id is
   the repository variable `CLOUD_AGENT_RUNTIME_R2_PARENT_ACCESS_KEY_ID`. R2 Storage Write reaches
   every bucket for the token's hour, as a Worker binding deployed with Workers Scripts Write already
   does (Q65).
-- **Before `DEPLOY_TOKEN_SOURCE` becomes `sts`:** the repository variable
+- **Before a switch becomes `sts`:** the repository variable
   `CLOUD_AGENT_RUNTIME_R2_PARENT_ACCESS_KEY_ID` is set, and the `cloud-agent-runtime-publication`
   GitHub environment admits `main` only. Done 2026-11-27: the five new group ids match Cloudflare's
   list; the `kiloapps.ai` zone, `1417bcc629d528e478b1da6615ea3799`, is pinned for production and in
@@ -1721,13 +1775,16 @@ the stored-secret jobs as the rollback):
   new groups and the zone to `sts-minting-production` (17:40-17:42Z). Setup step 2 lists only the
   bouncer groups, so a recreated minting token needs these again. A STS deploy rides the sts path
   too: if a broken STS cannot mint, set the variable to `secret`.
-- **Rollout and its limits.** The first production run on `sts` must deploy a Worker with a
+- **Rollout and its limits.** Staging moves first: `DEPLOY_TOKEN_SOURCE_STAGING` `sts` runs the
+  staging deploy jobs' twins while production keeps the stored secret, so the trial costs
+  production nothing; rollback is unsetting that variable (or setting it to `secret`). The first
+  production run on `sts` must deploy a Worker with a
   Custom Domain on `kilosessions.ai` (for example `git-token-service`) and one on
   `kilousercontent.com` (`nteract-pages-outputs`): their zones are in no grant, and Cloudflare
   documents Workers Scripts Write as enough for a Custom Domain, which only such a run proves. A
   direct dispatch of `deploy-workers.yml` from a ref other than `main` (the policies admit `main`
   alone), and a redeploy of a commit from before this change (it lacks `scripts/ci/`), need
-  `DEPLOY_TOKEN_SOURCE` `secret`.
+  `DEPLOY_TOKEN_SOURCE_PRODUCTION` `secret`.
 - **cloud-agent-next's two tokens.** Its runtime preparation can wait up to 45 minutes for the
   runtime handoff, so it gets a token of its own (revoked right after it) and read-only R2
   credentials, and the job mints its deploy token after the wait. Only the runtime publisher's
@@ -2035,28 +2092,75 @@ first; the production deploy policy (step 5) follows the staging proof.
    `sts-staging` (`GET /accounts/<account>/workers/scripts/<script>/deployments`) and the jobs named
    `Deploy services/sts` of `deploy-production.yml` (production), `deploy-staging.yml` (staging) and
    `deploy-workers.yml` (either), and posts to Slack (`DEPLOY_NOTIFY_SLACK_WEBHOOK_URL`) each
-   deployment made since the previous successful scheduled run on `main` started (less 5 minutes)
-   that is not a `wrangler deploy` (source `wrangler`, `workers/triggered_by` `deployment`, as every
-   CI deploy of STS records) inside a span of a deploy job run on `main` of this repository, from a
-   push, schedule, dispatch or workflow event, for its environment (from 1 minute before the job
-   started to 2 minutes after it ended). A rollback, a secret change or a dashboard edit is
-   reported even inside a job. A `wrangler deploy` with any other credential inside a span of a
-   deploy job run on `main` is hidden: Cloudflare records no author for an API token, so nothing
-   tells it apart. A run on another branch or from a fork makes no span. Outside a span it is
-   reported. A window clamped to 7 days (no successful run for a week) is posted too. It reads
-   Cloudflare with `STS_WATCH_CLOUDFLARE_TOKEN`, a repository secret holding an account token
+   deployment in the window (below) that is not a `wrangler deploy` (source
+   `wrangler`, `workers/triggered_by` `deployment`, as every CI deploy of STS records) inside a span
+   of a deploy job run on `main` of this repository, from a push, schedule, dispatch or workflow
+   event, for its environment (from 1 minute before the job started to 2 minutes after it ended). A
+   rollback, a secret change or a dashboard edit is reported even inside a job. A `wrangler deploy`
+   with any other credential inside a span of a deploy job run on `main` is hidden: Cloudflare
+   records no author for an API token, so nothing tells it apart. A run on another branch or from a
+   fork makes no span. Outside a span it is reported. The window opens at the newest **automatic**
+   scheduled success (attempt 1) less 5 minutes, so a dispatch or a re-run never shortens it. The
+   selector reads 20 scheduled runs of any status (an in-progress rerun row still keeps its
+   completed attempt 1, while an in-progress first attempt cannot be a baseline) and at most 5
+   attempt-1 documents; exhausted history is searched to the 7-day floor, and a workflow younger
+   than the window keeps the default. Deploy spans read the run-level `filter=all` job history;
+   only receipts are attempt-scoped. A clamped window's blind interval is recorded as
+   `sts-watch-coverage: {"key":…}` and the next check with the same key stays quiet, so manual runs
+   do not repeat the page. One deployment is reported once: each run logs every deployment it handled as
+   `sts-watch-ledger: {"key":"<environment>:<id>","outcome":"reported"|"acknowledged"}`, and the
+   next run reads that ledger from the newest successful check's job log (any event, or the same
+   run's earlier succeeded attempt after a re-run) and skips exactly those keys. A quiet run logs
+   its receipts as `acknowledged`, so the next run in the same window still suppresses them. A
+   deployment that check did not list (Cloudflare listed it late, or its `created_on` is behind the
+   runner's clock) is not in the ledger, so the overlap still reports it: the ledger only removes a
+   page that was already delivered, it never removes coverage. The lines are JSON and the key must
+   match `production|staging:<id>`, so a Cloudflare-supplied id cannot forge one. The log is read
+   with `GET /actions/jobs/<id>/logs`, only when the redirect stays on GitHub's log hosts (a signed
+   Azure Blob, which gets no credential) and the file is at most 4 MB; otherwise, and when the log
+   is gone (retention) or the token lost `actions: read`, the run reports the whole overlap again:
+   a repeated page is possible, a skipped deployment is not. Receipt reads are skipped when the
+   window holds no candidate and nothing is clamped, and a failed receipt read only repeats the
+   overlap; it never fails the run. A re-run reads its own earlier attempt's ledger, and a newer
+   delivery wins over that attempt, so it does not repeat a page.
+   A clamped window is posted too, once: the 7-day floor (no successful automatic run for a week
+   and no successful check in it), a first run with no earlier baseline older than the window, or a
+   selector that found no automatic success in its bounded history. The run that posts it succeeds,
+   and the next scheduled run opens from that check. It reads Cloudflare
+   with `STS_WATCH_CLOUDFLARE_TOKEN`, a repository secret holding an account token
    (`sts-deployment-watch`, only `Workers Scripts Read`, expires 2027-11-27), and GitHub with the
-   job's own token (`actions: read`). A run that cannot check fails, posts that it failed (plain
-   text), and the next run covers its window. A flood of watch-failure alerts means the watch
-   cannot read Cloudflare or GitHub: fix `STS_WATCH_CLOUDFLARE_TOKEN` (a rolled, deleted or expired
-   token) before anything else, since STS deployments go unchecked meanwhile.
+   job's own token (`actions: read`, which also reads the previous check's job log). A run that
+   cannot check fails and posts nothing: the next run repeats its window, and the health workflow
+   owns the outage page, so the first failed poll waits for that 45-minute gate instead of paging
+   immediately.
    `.github/workflows/sts-deployment-watch-health.yml` runs twice an hour with only the GitHub
-   token and posts when the watch has had no successful scheduled run on `main` for 45 minutes, so
-   a revoked or rolled Cloudflare token, a stopped schedule or a broken workflow cannot silence the
-   watch. Budget: per watch run 2 Cloudflare calls, 4 Actions list calls and 1 jobs call per deploy
-   run updated inside the window (about 1 to 3), so about 700 GitHub API calls and 200 Cloudflare
-   calls a day; the health job adds 2 GitHub calls per run, 96 a day. Together they use about 4,300
-   GitHub Actions minutes a month (96 and 48 one-minute runs a day).
+   token and posts when the watch has had no automatic scheduled success on `main` for 45 minutes (a
+   dispatch or a re-run does not keep that lane alive), so a revoked or rolled Cloudflare token, a
+   stopped schedule or a broken workflow cannot silence the watch. It pages once per episode and
+   ties its receipt to the automatic success it observed: it reads the previous completed health
+   run's `sts-health-receipt` log line and its attempt-scoped `Notify Slack` step
+   (`actions: read`). A `paged` receipt is trusted only with that same attempt's delivered Slack
+   step (primary or fallback); a `quiet` receipt only when it recorded that it verified its
+   predecessor; the watermark id must equal the current automatic success. Up to three previous
+   checks are walked back, so an earlier delivered receipt survives a failed middle attempt, while
+   an armed receipt or a different watermark id stops it. With no readable success, a verified
+   receipt still holds and the failed read is not retried first. Cancelled health runs are skipped.
+   A run that cannot even start reads and writes the same strict receipt with the pinned
+   `actions/github-script` action, so consecutive failures page once; an unreadable history pages.
+   A healthy run writes an `armed` reset receipt, which re-arms the next episode, and a
+   concurrency group
+   serializes overlapping dispatches. Both pages name the first action and link the runbooks
+   below. A watch that needs a receipt uses eight Actions calls plus one job-list read per deploy
+   run in the window. That is usually nine to eleven calls before attempt history. The watch can
+   also read up to five scheduled attempt-1 records and three earlier attempts of its own run.
+   A window with no candidate and no clamp skips the receipt reads. Each watch uses two Cloudflare
+   calls.
+
+   When the watch is healthy, the health check uses two Actions calls, or up to seven for scheduled
+   reruns. A stale check can use up to ten before attempt history, including up to three job-list
+   reads and three log redirects. Scheduled attempt-1 reads and earlier health-run attempts add up
+   to eight more. Signed Blob fetches are separate from Actions calls. The fallback runs only when
+   the main health step fails before deciding whether to page.
 
 **Rotation (every 90 days, or at once on a leak).** A Super Administrator creates the new minting
 token as in step 2, puts it into `/ci/minting`, and waits 5 minutes (STS reads it within 4). Then
@@ -2113,6 +2217,58 @@ first hour, then 1 an
 hour) until someone replaces it. STS holds at most `maxActive` unexpired tokens per policy (3 at
 most), so the 500-token cap is out of reach while the reaper runs. Volume does not grow with
 clients or Vercel instances: only GitHub deploy jobs with this grant mint.
+
+### Unexpected STS deployment (runbook)
+
+The watch pages when `sts` or `sts-staging` gained a Cloudflare deployment that no `Deploy
+services/sts` job made (source `wrangler` and `workers/triggered_by` `deployment` inside a job
+span). A replaced Worker can read every bundle and the Cloudflare minting token, so this is the
+one STS page to treat as a possible leak.
+
+1. **Compare before anything else.** Open the deployment's version and `created_on` and the
+   `Deploy services/sts` job of that environment in the same watch run: the version must be the one
+   that job built, and the time inside its span. If either does not match, contact the STS incident
+   owner immediately; this page is not authority for containment.
+2. **Confirm it was unexpected.** Only three workflows may deploy STS: `deploy-production.yml` and
+   `deploy-staging.yml` (each calling `deploy-workers.yml`) and a `deploy-workers.yml` dispatch.
+   They deploy under the `ci-deploy-cloud` (production) or `ci-deploy-cloud-staging` (staging)
+   policy, with `DEPLOY_TOKEN_SOURCE` set to `sts`; a `wrangler deploy` with the stored token runs
+   the same job name, so compare the deployment's time with the job's span in the watch run. A
+   dashboard edit, a rollback and a secret change are never a deploy job. A later successful
+   deploy of the same script does not prove the earlier deployment was harmless: a replaced Worker
+   can read bundles before it is replaced, so compare each version and timestamp.
+3. **Read what changed.** For the window, read the `ai.kilo.sts.*` audit rows and the Worker's
+   version and secret bindings in the dashboard: what the replaced bundle could read, and whether
+   a minted token was used. If rows for the window are missing, the audit stream is stalled (its
+   own page) and the trail is incomplete; say so in the review.
+4. **Keep the evidence.** Do not delete the deployment or the replaced version; the history is what
+   the incident review reads. Put an untracked emergency change through the workflow afterwards so
+   the next watch run sees a job, and record who made it. Authorized containment (rolling the
+   minting credential, deleting tokens) is the STS incident owner's decision, under **Rotation**
+   above; the watch does not direct one.
+
+### STS deployment watch stale (runbook)
+
+`sts-deployment-watch-health.yml` pages once when the watch has had no successful scheduled run on
+`main` for 45 minutes, or when its own check fails. Until a run succeeds, STS deployments are
+unchecked.
+
+1. **Open the newest `STS deployment watch` run on `main`** (the page links the workflow). A failed
+   run prints its error. A rotated, deleted or expired `STS_WATCH_CLOUDFLARE_TOKEN` is the usual
+   cause; if the credential may be lost or unknown, escalate to the STS incident owner. Do not
+   restore or rotate it from this page alone. If the token is known good, check the schedule and
+   that the workflow file parses, then dispatch the watch by hand; a manual dispatch completes one
+   check but does not restore the schedule lane or advance the automatic watermark.
+2. **Cover the gap by hand while it is broken:** list the deployments of `sts` and `sts-staging` in
+   the Cloudflare dashboard and compare them with the `Deploy services/sts` jobs of the window.
+3. **Confirm the episode ended.** Only a successful **automatic** scheduled run resets it; a manual
+   dispatch completes one check but does not restore the schedule or reset the episode. This health
+   job then skips its `Notify Slack` step, and the next outage pages again. Re-running or
+   dispatching the watch is safe for coverage: its window opens at the last successful scheduled
+   run, so a success covers the failed window.
+4. **If the page repeats anyway**, a repeat is not proof the earlier page failed to reach Slack:
+   read that run's `Notify Slack` step and log first. Fix the webhook or the receipt chain only
+   when they show no delivery.
 
 ## Infisical setup, per environment
 

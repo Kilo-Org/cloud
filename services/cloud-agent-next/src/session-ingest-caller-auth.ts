@@ -7,9 +7,8 @@ import { z } from 'zod';
  * `SESSION_INGEST` service binding (the scoped session proxy and the history export), and its
  * rollback (D59):
  * - absent, empty or `legacy`: the internal API secret in `X-Internal-Secret`, exactly as before;
- * - `binding`: no credential header. The binding declares `props.caller` (this Worker's deployed
- *   name), and Session Ingest's `SessionIngestRPC` entrypoint authorizes on it (design 6.4: a
- *   Worker-to-Worker call inside the account needs no bearer token). The secret is never read.
+ * - `binding`: no credential header or secret read. The binding declares this Worker's logical
+ *   name in `props.caller`; Session Ingest's scoped HTTP routes authorize on it.
  * Any other value fails every call. Session Ingest must accept the binding caller before this
  * moves to `binding`; rollback is this switch back to `legacy`.
  *

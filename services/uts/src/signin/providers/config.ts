@@ -16,8 +16,8 @@ import {
 
 /**
  * Sign-in configuration from the Worker's vars and the runtime secrets (names only here; the values
- * are set per environment, README "Sign-in providers"). The secrets come from the source
- * `SECRETS_SOURCE` selects (src/secrets.ts), never from the Worker env directly. A provider is
+ * are set per environment, README "Sign-in providers"). The secrets come from the UTS STS bundle
+ * (src/secrets.ts), never from the Worker env directly. A provider is
  * offered only when every value it needs is set. A provider with some values set and others
  * missing is `misconfigured`: it is not offered, and its routes answer 500, a deploy error that no
  * retry fixes. A provider whose vars are set while STS gives no usable bundle is `unavailable`: it
@@ -485,8 +485,8 @@ const configs = new WeakMap<object, { secrets: UtsSecrets; settings: SignInConfi
 
 /**
  * The sign-in configuration of one `env` and one secrets read. It is parsed again only when the
- * secrets change: an isolate keeps one `env` object, and the `worker` source hands it the same
- * values object, while the `sts` source changes them only when a revalidation brings a new bundle.
+ * secrets change: an isolate keeps one `env` object, and the bundle client changes the values only
+ * when a revalidation brings a new bundle.
  */
 export function signInConfigFor(
   env: SignInEnv,

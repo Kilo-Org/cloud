@@ -6,11 +6,10 @@ import {
   type SecretsExecutionContext,
   type SecretUnavailableReason,
 } from '@kilocode/secrets-client';
-import { z } from 'zod';
 
 /**
  * Every secret Notifications reads, by its manager and STS bundle name (design 4.7), mapped to the
- * Secrets Store binding the `secrets-store` source reads instead. STS resolves the two
+ * Secrets Store binding that staging and local development read instead. STS resolves the two
  * `NOTIFICATIONS_` names from `/workloads/notifications` and the two shared names from `/shared`.
  */
 const SECRETS_STORE_BINDINGS = {
@@ -27,47 +26,47 @@ type SecretsStoreBindingName = (typeof SECRETS_STORE_BINDINGS)[NotificationsSecr
 type SecretsStoreBindings = Partial<Record<SecretsStoreBindingName, SecretsStoreSecret>>;
 
 /**
- * `SECRETS_SOURCE` selects where every read goes: `secrets-store` reads the Secrets Store bindings,
- * `sts` reads the bundle over the `STS` service binding. An absent variable means `secrets-store`.
- * The `sts` source never falls back to the Secrets Store: a failed bundle read fails the read.
+ * `WORKER_ENV` fixes where every read goes. `production` (the deployed Worker) reads the bundle
+ * over the `STS` service binding and never falls back to the Secrets Store: a failed bundle read
+ * fails the read. `staging` and `development` (local `wrangler dev`, which `.dev.vars` sets) read
+ * the Secrets Store bindings; the closed staging environment binds none, so every read there is
+ * refused. Any other value, an absent one included, reads neither and refuses.
  */
 export type NotificationsSecretsEnv = SecretsStoreBindings & {
-  SECRETS_SOURCE?: string;
+  WORKER_ENV?: string;
   STS?: BundleBinding;
 };
 
-const SecretsSourceSchema = z.enum(['secrets-store', 'sts']);
+export type NotificationsSecretsSource = 'secrets-store' | 'sts';
 
-export type NotificationsSecretsSource = z.infer<typeof SecretsSourceSchema>;
-
-/** The selected source as a fixed log label: an unrecognised value is `invalid`, never its text. */
+/** The source as a fixed log label: an unsupported environment is `invalid`, never its text. */
 export type SecretsSourceLabel = NotificationsSecretsSource | 'invalid';
 
 /** One client per binding keeps one bundle per isolate across requests. */
 const stsClients = new WeakMap<BundleBinding, Secrets>();
 
-export function secretsSourceLabel(
-  env: Pick<NotificationsSecretsEnv, 'SECRETS_SOURCE'>
-): SecretsSourceLabel {
-  const parsed = SecretsSourceSchema.safeParse(env.SECRETS_SOURCE ?? 'secrets-store');
-  return parsed.success ? parsed.data : 'invalid';
-}
-
-/** Fails closed: an unrecognised value refuses every read instead of guessing a source. */
+/** The source `WORKER_ENV` fixes, or `undefined` for an environment this Worker does not run in. */
 export function secretsSource(
-  env: Pick<NotificationsSecretsEnv, 'SECRETS_SOURCE'>
-): NotificationsSecretsSource {
-  const source = secretsSourceLabel(env);
-  if (source === 'invalid') {
-    throw new Error('SECRETS_SOURCE must be either "secrets-store" or "sts"');
+  env: Pick<NotificationsSecretsEnv, 'WORKER_ENV'>
+): NotificationsSecretsSource | undefined {
+  switch (env.WORKER_ENV) {
+    case 'production':
+      return 'sts';
+    case 'staging':
+    case 'development':
+      return 'secrets-store';
+    default:
+      return undefined;
   }
-  return source;
 }
 
-/**
- * The fixed event the first non-empty value the `sts` source serves in an isolate logs, once. Only
- * `readNotificationsSecret` logs it; the source comparison's own bundle reads never do.
- */
+export function secretsSourceLabel(
+  env: Pick<NotificationsSecretsEnv, 'WORKER_ENV'>
+): SecretsSourceLabel {
+  return secretsSource(env) ?? 'invalid';
+}
+
+/** The fixed event the first non-empty value production serves in an isolate logs, once. */
 export const STS_SOURCE_READ_EVENT = 'notifications_secret_source_read';
 
 let stsReadLogged = false;
@@ -79,47 +78,36 @@ function logStsReadOnce(value: string): void {
 }
 
 /**
- * Reads one secret from the selected source and returns it as stored, empty included, so every
- * caller keeps its own empty-value handling. `ctx` belongs to the invocation doing the read (the
- * Worker request, queue batch, or Durable Object): a bundle revalidation it starts runs under that
- * invocation's `waitUntil`.
+ * Reads one secret from the source `WORKER_ENV` fixes and returns it as stored, empty included, so
+ * every caller keeps its own empty-value handling. `ctx` belongs to the invocation doing the read
+ * (the Worker request, queue batch, or Durable Object): a bundle revalidation it starts runs under
+ * that invocation's `waitUntil`.
  */
 export async function readNotificationsSecret(
   env: NotificationsSecretsEnv,
   name: NotificationsSecretName,
   ctx: SecretsExecutionContext
 ): Promise<string> {
-  if (secretsSource(env) === 'sts') {
-    const binding = env.STS;
-    if (binding === undefined) {
-      throw new Error('SECRETS_SOURCE is "sts" but the STS service binding is missing');
-    }
-    const value = await readBundleSecret(binding, name, ctx);
-    logStsReadOnce(value);
-    return value;
+  const source = secretsSource(env);
+  if (source === undefined) {
+    throw new Error('WORKER_ENV must be "production", "staging" or "development"');
   }
-  return readSecretsStoreSecret(env, name);
-}
-
-/**
- * Reads one secret from the STS bundle over `binding`, whatever `SECRETS_SOURCE` selects, through
- * the isolate's one client for that binding.
- */
-export async function readBundleSecret(
-  binding: BundleBinding,
-  name: NotificationsSecretName,
-  ctx: SecretsExecutionContext
-): Promise<string> {
+  if (source === 'secrets-store') return readSecretsStoreSecret(env, name);
+  const binding = env.STS;
+  if (binding === undefined) {
+    throw new Error('WORKER_ENV is "production" but the STS service binding is missing');
+  }
   let client = stsClients.get(binding);
   if (client === undefined) {
     client = createWorkerSecrets(binding);
     stsClients.set(binding, client);
   }
-  return client.get(name, ctx);
+  const value = await client.get(name, ctx);
+  logStsReadOnce(value);
+  return value;
 }
 
-/** Reads one secret from its Secrets Store binding, whatever `SECRETS_SOURCE` selects. */
-export async function readSecretsStoreSecret(
+async function readSecretsStoreSecret(
   env: SecretsStoreBindings,
   name: NotificationsSecretName
 ): Promise<string> {
@@ -141,7 +129,7 @@ export type GuardRoute =
 
 /** Why a guard had no expected value. Every value is fixed here; none comes from an error. */
 export type SecretRefusal =
-  | 'invalid_source'
+  | 'unsupported_environment'
   | 'binding_missing'
   | SecretUnavailableReason
   | 'empty'
@@ -160,8 +148,8 @@ export function secretRefusal(
   name: NotificationsSecretName,
   error: unknown
 ): SecretRefusal {
-  const source = secretsSourceLabel(env);
-  if (source === 'invalid') return 'invalid_source';
+  const source = secretsSource(env);
+  if (source === undefined) return 'unsupported_environment';
   const binding = source === 'sts' ? env.STS : env[SECRETS_STORE_BINDINGS[name]];
   if (binding === undefined) return 'binding_missing';
   return error instanceof SecretUnavailableError && Object.hasOwn(CLIENT_REASONS, error.reason)

@@ -36,6 +36,24 @@ jobs:
     with:
       workflow_file: deploy-staging.yml
 
+  # The app decision is its own job beside the database gate: it reads the
+  # deployment each app serves in the custom environment with that project's own
+  # token and decides from the diff to this candidate. It is advisory — a failed,
+  # cancelled or timed-out decision publishes no output, which the deploy jobs
+  # below read as "stage", and the Worker deploy and the release record never
+  # wait for it.
+  decide-apps:
+    needs: check-changes
+    # Guard: privileged workflow — only the canonical repo may run it.
+    if: github.repository == 'Kilo-Org/cloud' && needs.check-changes.outputs.should_deploy == 'true'
+    uses: ./.github/workflows/decide-vercel-apps.yml
+    with:
+      target_environment: staging
+      source_sha: ${{ needs.check-changes.outputs.target_sha }}
+    secrets:
+      VERCEL_APP_TOKEN: ${{ secrets.VERCEL_TOKEN_APP }}
+      VERCEL_AI_GATEWAY_TOKEN: ${{ secrets.VERCEL_TOKEN_AI_GATEWAY }}
+
   # One checkout and one install gate both database checks: the startup probe
   # runs first, so an unreachable database fails here before the migrations try
   # the same connection.
@@ -58,6 +76,7 @@ jobs:
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
         with:
           ref: ${{ needs.check-changes.outputs.target_sha }}
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
@@ -93,11 +112,21 @@ jobs:
   # far longer than the gate, so the gate normally finishes first; the window
   # exists only while a migration outlasts the deploy, bounded by the gate's
   # timeout. A failed migration still fails db-gate, which stops the Worker
-  # deploy and the release record below.
+  # deploy, and the release record below.
+  #
+  # Each app deploys only when its own build inputs changed (the `app` /
+  # `ai_gateway` outputs of decide-vercel-apps.yml); a skipped leg leaves the live
+  # staging deployment alone, and record-deployment below still records the
+  # release. The condition names `!cancelled()` so a failed decision job (empty
+  # output, never `false`) still deploys the app.
   deploy-app:
-    needs: check-changes
+    needs: [check-changes, decide-apps]
     # Guard: privileged workflow — only the canonical repo may run it.
-    if: github.repository == 'Kilo-Org/cloud' && needs.check-changes.outputs.should_deploy == 'true'
+    if: >-
+      github.repository == 'Kilo-Org/cloud' &&
+      !cancelled() &&
+      needs.check-changes.outputs.should_deploy == 'true' &&
+      needs.decide-apps.outputs.app != 'false'
     uses: ./.github/workflows/stage-vercel-deployment.yml
     with:
       target_environment: staging
@@ -107,9 +136,13 @@ jobs:
       VERCEL_PROJECT_TOKEN: ${{ secrets.VERCEL_TOKEN_APP }}
 
   deploy-ai-gateway:
-    needs: check-changes
+    needs: [check-changes, decide-apps]
     # Guard: privileged workflow — only the canonical repo may run it.
-    if: github.repository == 'Kilo-Org/cloud' && needs.check-changes.outputs.should_deploy == 'true'
+    if: >-
+      github.repository == 'Kilo-Org/cloud' &&
+      !cancelled() &&
+      needs.check-changes.outputs.should_deploy == 'true' &&
+      needs.decide-apps.outputs.ai_gateway != 'false'
     uses: ./.github/workflows/stage-vercel-deployment.yml
     with:
       target_environment: staging
@@ -125,8 +158,9 @@ jobs:
     needs: check-changes
     # Guard: privileged workflow — only the canonical repo may run it.
     if: github.repository == 'Kilo-Org/cloud' && needs.check-changes.outputs.should_deploy == 'true'
-    # Ceiling of the called workflow: GitHub checks every job in it, and its `-sts` deploy
-    # jobs request id-token (they are skipped here; only detect-changes runs).
+    # Ceiling of the called workflow: GitHub validates every job in it, including the
+    # ones this call skips (only detect-changes runs). Its `-sts` deploy jobs request
+    # id-token, so it must be granted here too.
     permissions:
       contents: read
       actions: read
@@ -162,15 +196,15 @@ jobs:
     secrets: inherit
 
   record-deployment:
-    needs: [check-changes, db-gate, deploy-app, deploy-ai-gateway, deploy-workers]
+    needs: [check-changes, decide-apps, db-gate, deploy-app, deploy-ai-gateway, deploy-workers]
     if: >-
       ${{
         github.repository == 'Kilo-Org/cloud' &&
         !cancelled() &&
         needs.check-changes.outputs.should_deploy == 'true' &&
         needs.db-gate.result == 'success' &&
-        needs.deploy-app.result == 'success' &&
-        needs.deploy-ai-gateway.result == 'success' &&
+        (needs.deploy-app.result == 'success' || needs.deploy-app.result == 'skipped') &&
+        (needs.deploy-ai-gateway.result == 'success' || needs.deploy-ai-gateway.result == 'skipped') &&
         needs.deploy-workers.result == 'success'
       }}
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}

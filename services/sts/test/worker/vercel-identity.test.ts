@@ -1,6 +1,6 @@
 import type { StsEnvironment } from '@kilocode/sts-contracts';
 import { generateKeyPair, SignJWT, type JWTPayload } from 'jose';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { IdentityVerifier, type VerifyOutcome } from '../../src/identity/verify';
 import { policyIndex } from '../../src/policy';
 import { loadPolicies } from '../../src/policy/load';
@@ -347,33 +347,87 @@ describe('Vercel token rejection', () => {
 });
 
 describe('Vercel provider outages', () => {
-  it('answers unavailable, not a rejection, when the key set cannot be fetched', async () => {
+  it('retries a failed key-set lookup once and does not cache the failures', async () => {
     const { verify, slug, local } = await fixture('production');
     const token = await signToken(slug, vercelClaims('production'));
+    const jwksUrl = `${SLUG_ISSUER}/.well-known/jwks`;
     local.faults.jwks = 'error';
-    expect(await verify(token)).toEqual({ status: 'unavailable' });
+    expect(await verify(token)).toEqual({
+      status: 'unavailable',
+      stage: 'jwks',
+      outcome: 'unavailable',
+    });
+    expect(local.calls.get(jwksUrl)).toBe(2);
     local.faults.jwks = 'unreachable';
-    expect(await verify(token)).toEqual({ status: 'unavailable' });
-  });
-
-  it('answers unavailable when discovery fails and recovers once it answers', async () => {
-    const { verify, slug, local } = await fixture('production');
-    const token = await signToken(slug, vercelClaims('production'));
-    local.faults.discovery = 'error';
-    expect(await verify(token)).toEqual({ status: 'unavailable' });
-    local.faults.discovery = 'unreachable';
-    expect(await verify(token)).toEqual({ status: 'unavailable' });
-    local.faults.discovery = 'none';
+    expect(await verify(token)).toMatchObject({ status: 'unavailable', stage: 'jwks' });
+    expect(local.calls.get(jwksUrl)).toBe(4);
+    local.faults.jwks = 'none';
     expect((await verify(token)).status).toBe('verified');
+    expect(local.calls.get(jwksUrl)).toBe(5);
   });
 
-  it('discovers the team issuer once and reuses its key set', async () => {
+  it('does not serve an expired cached key set when refresh fails', async () => {
     const { verify, slug, local } = await fixture('production');
-    const token = await signToken(slug, vercelClaims('production'));
-    await verify(token);
-    await verify(token);
-    expect(local.calls.get(`${SLUG_ISSUER}/.well-known/openid-configuration`)).toBe(1);
-    expect(local.calls.get(`${SLUG_ISSUER}/.well-known/jwks`)).toBe(1);
+    const at = Date.now();
+    const token = await signToken(slug, vercelClaims('production'), {
+      expiresAt: Math.floor(at / 1000) + 1_200,
+    });
+    const jwksUrl = `${SLUG_ISSUER}/.well-known/jwks`;
+    expect((await verify(token)).status).toBe('verified');
+    local.faults.jwks = 'error';
+    expect((await verify(token)).status).toBe('verified');
+    expect(local.calls.get(jwksUrl)).toBe(1);
+    const now = vi.spyOn(Date, 'now').mockReturnValue(at + 601_000);
+    try {
+      expect(await verify(token)).toMatchObject({ status: 'unavailable', stage: 'jwks' });
+      expect(local.calls.get(jwksUrl)).toBe(3);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it.each([302, 404, 429, 500, 200, 'bad schema'] as const)(
+    'does not retry a non-transient JWKS response (%s)',
+    async status => {
+      const key = await createProvider(SLUG_ISSUER, STS_ISSUER);
+      const token = await signToken(key, vercelClaims('production'));
+      let calls = 0;
+      const verifier = new IdentityVerifier({
+        policies: policies.all(),
+        environment: 'production',
+        audience: STS_ISSUER,
+        fetch: async (url, init) => {
+          expect(url).toBe(`${SLUG_ISSUER}/.well-known/jwks`);
+          expect(init?.redirect).toBe('manual');
+          calls += 1;
+          return status === 'bad schema'
+            ? Response.json({ notKeys: [] })
+            : new Response('not JSON', {
+                status,
+                headers: { location: 'https://redirect.invalid' },
+              });
+        },
+      });
+      expect(await verifier.verify(token)).toEqual({
+        status: 'unavailable',
+        stage: 'jwks',
+        outcome: 'unavailable',
+      });
+      expect(calls).toBe(1);
+    }
+  );
+
+  it('does not retry for an unknown kid or take a key URL from the JWT', async () => {
+    const { verify, slug, local } = await fixture('production');
+    const token = await new SignJWT(vercelClaims('production'))
+      .setProtectedHeader({ alg: 'RS256', kid: 'unknown', jku: 'https://untrusted.invalid' })
+      .setIssuer(SLUG_ISSUER)
+      .setAudience(STS_ISSUER)
+      .setIssuedAt()
+      .setExpirationTime('10m')
+      .sign(slug.privateKey);
+    expect(await verify(token)).toEqual({ status: 'denied', reason: 'identity_rejected' });
+    expect([...local.calls]).toEqual([[`${SLUG_ISSUER}/.well-known/jwks`, 1]]);
   });
 });
 

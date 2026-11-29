@@ -275,9 +275,15 @@ async function tokenKeySet(env: Env, config: StsConfig): Promise<Response> {
       });
       return unavailableResponse();
     }
-    const { builtAt } = outcome.value;
-    // A set past its period on arrival (it aged in transit) counts as stale here too.
-    const stale = outcome.value.stale || builtAt + TOKEN_JWKS_CACHE_MS <= Date.now();
+    const { builtAt, stale } = outcome.value;
+    // A set past its period on arrival (it aged in transit) is no set: answer as if none came.
+    if (builtAt + TOKEN_JWKS_CACHE_MS <= Date.now()) {
+      console.warn('sts: token key set could not be loaded', {
+        outcome: 'expired_on_arrival',
+        reason: 'none',
+      });
+      return unavailableResponse();
+    }
     keys = outcome.value.keys.map(key => ({ ...key }));
     // A stale set answers this request only; whatever copy the isolate holds stays as it is.
     if (!stale) {
@@ -314,8 +320,15 @@ async function tokenRequest(
   const token = bearerToken(request);
   if (token.length === 0) return mintResponse({ status: 'identity_rejected' });
 
+  const started = performance.now();
   const outcome = await identityVerifier(config, authority.policies).verify(token);
   if (outcome.status === 'unavailable') {
+    console.warn('sts: token provider lookup failed; no token is returned', {
+      stage: outcome.stage,
+      outcome: outcome.outcome,
+      elapsedMs: Math.round(performance.now() - started),
+      retryAfterSeconds: VERIFIER_RETRY_AFTER_SECONDS,
+    });
     return mintResponse({ status: 'unavailable', retryAfterSeconds: VERIFIER_RETRY_AFTER_SECONDS });
   }
   if (outcome.status === 'denied') {

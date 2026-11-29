@@ -1292,11 +1292,14 @@ test('production manual and automatic benchmark paths alone select the guarded p
     ['deploy-changed', 'matrix.worker'],
   ]) {
     const steps = workflow.jobs[job].steps;
+    // Every upload sits behind the bundle gate: a skip runs neither the
+    // benchmark's own deploy nor the standard one.
+    const gate = "steps.bundle.outputs.deploy != 'false'";
     const guarded = steps.filter(step => step.name === 'Drain and deploy benchmark');
     assert.equal(guarded.length, 1);
     assert.equal(
       guarded[0].if,
-      `${variable} == 'services/auto-routing-benchmark' && inputs.target_environment == 'production'`
+      `${gate} && (${variable} == 'services/auto-routing-benchmark' && inputs.target_environment == 'production')`
     );
     assert.equal(guarded[0].run, 'pnpm run deploy');
     assert.equal(guarded[0]['working-directory'], `\${{ ${variable} }}`);
@@ -1308,7 +1311,7 @@ test('production manual and automatic benchmark paths alone select the guarded p
     const standard = steps.find(step => step.name === 'Deploy to Cloudflare Workers');
     assert.equal(
       standard.if,
-      `${variable} != 'services/auto-routing-benchmark' || inputs.target_environment != 'production'`
+      `${gate} && (${variable} != 'services/auto-routing-benchmark' || inputs.target_environment != 'production')`
     );
     assert.match(standard.with.preCommands, /pnpm run predeploy/);
     assert.match(standard.with.command, /deploy --env/);

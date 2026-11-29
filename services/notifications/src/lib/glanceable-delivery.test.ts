@@ -345,6 +345,7 @@ describe('NotificationsService.refreshGlanceableSessions', () => {
     });
     const objectPrefix = crypto.randomUUID();
     const serviceEnv = {
+      WORKER_ENV: 'development',
       HYPERDRIVE: { connectionString: 'postgres://unused' },
       KILO_WEB_API_BASE_URL: 'https://snapshot.test',
       INTERNAL_API_SECRET: { get: async () => 'test-internal-secret' },
@@ -2006,6 +2007,7 @@ describe('NotificationsService.refreshGlanceableSessions', () => {
       );
       const ctx = createExecutionContext();
       const service = new NotificationsService(ctx, {
+        WORKER_ENV: 'development',
         HYPERDRIVE: { connectionString: 'postgres://unused' },
         KILO_WEB_API_BASE_URL: 'https://snapshot.test',
         INTERNAL_API_SECRET: { get: async () => 'test-internal-secret' },

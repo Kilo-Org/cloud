@@ -6,7 +6,7 @@ import { emailSignIn, noticeEmailTransport } from '../../src/signin/email/delive
 import { handleEmailRequest } from '../../src/signin/email/routes';
 import { type SignInMethods, signInChoices } from '../../src/signin/flows';
 import { readSignInConfig } from '../../src/signin/providers/config';
-import { type FlatSettings, signInInput } from '../secrets-support';
+import { type FlatSettings, envSettings, signInInput } from '../secrets-support';
 import type { ProviderSignInStore } from '../../src/signin/providers/store';
 import { config, env } from './test-env';
 import { noticeStep } from '../../src/scheduled';
@@ -146,7 +146,8 @@ describe('email start with Turnstile and Mailgun', () => {
     expect(message.get('subject')).toBe('Sign in to Kilo');
     expect(message.get('o:tracking')).toBe('no');
     const text = String(message.get('text'));
-    expect(text).toMatch(new RegExp(`${ISSUER}/signin/email/link\\?token=[A-Za-z0-9_-]{43}`));
+    expect(text).toMatch(new RegExp(`${ISSUER}/signin/email/link#t=[A-Za-z0-9_-]{43}\\n`));
+    expect(text).not.toContain('?token=');
     expect(text).toMatch(/enter this code on the sign-in page: \d{6}\n/);
     expect(text).toContain('until 12:10 UTC');
   });
@@ -498,7 +499,7 @@ describe('switching the email sign-in on', () => {
         headers: { Origin: ISSUER, 'Content-Type': 'application/x-www-form-urlencoded' },
         body: 'email=a%40example.com',
       }),
-      { ...env, ...vars },
+      { ...env, ...envSettings(vars) },
       createExecutionContext()
     );
   }

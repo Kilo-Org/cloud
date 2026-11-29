@@ -5,7 +5,7 @@ import { classifyFailure } from '../../oauth/errors';
 import { readForm } from '../../oauth/params';
 import { jsonResponse } from '../../responses';
 import { sha256 } from '../../token/credentials';
-import { returnPathOf, signInChoices } from '../flows';
+import { signInChoices } from '../flows';
 import { requestSession } from '../handoff';
 import { requestNetwork } from '../network';
 import {
@@ -19,17 +19,21 @@ import { isSameOriginPost, readSameOriginJson } from '../requests';
 import { sessionCookieValue } from '../session';
 import type { UserCodeSource } from '../store';
 import type { DeviceDeps } from './authorization';
+import { continuationOf, newContinuation } from './continuation';
 import { formatUserCode, importUserCodeKey, normalizeUserCode, userCodeHash } from './user-code';
 
 /**
  * The device verification page (RFC 8628 section 3.3) and its decision. The user signs in on the
- * page if needed and enters the code; a code in the URL's `user_code` only fills the field. The
- * page posts the code back to itself from this origin, and only that POST looks the code up and
- * counts a wrong one, so a link from another site cannot use up the account's wrong codes. The
- * approval page shows what asks and from where (section 5.4); the user approves or denies. An
- * approval needs the tier B check (design 5.11): a passkey step-up of the session within 10
- * minutes, or, for a code the user typed, a sign-in within 10 minutes; otherwise the page asks
- * for the step-up and sends the decision again.
+ * page if needed and enters the code. A code from a link reaches the page in the tab's
+ * `sessionStorage`, from the fragment of `verification_uri_complete` or from a continuation
+ * (src/signin/device/continuation.ts); the page script fills the field from it, before and after
+ * a sign-in, and no URL, return path or `Referer` after the first request holds the code. The page
+ * posts the code back to itself from this origin, and only that POST looks the code up and counts
+ * a wrong one, so a link from another site cannot use up the account's wrong codes. The approval
+ * page shows what asks and from where (section 5.4); the user approves or denies. An approval
+ * needs the tier B check (design 5.11): a passkey step-up of the session within 10 minutes, or,
+ * for a code the user typed, a sign-in within 10 minutes; otherwise the page asks for the step-up
+ * and sends the decision again.
  */
 
 const DecisionSchema = z.strictObject({
@@ -48,27 +52,68 @@ export async function handleDevicePage(request: Request, deps: DeviceDeps): Prom
   return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET, POST' });
 }
 
-/** The sign-in page, or the entry page with the URL's code filled in. One statement. */
+/**
+ * A link of the query form (`?user_code=`), issued before the fragment form: a 303 that takes the
+ * code out of the URL. It starts a continuation only for a navigation from no site or this origin;
+ * from another site, or with a malformed code, the 303 goes to the empty page.
+ */
+function queryLinkRedirect(request: Request, fromUrl: string): Response {
+  const normalized = normalizeUserCode(fromUrl);
+  // A navigation the user started outside any site (address bar, another app) or on this origin.
+  const site = request.headers.get('Sec-Fetch-Site');
+  const continuation =
+    normalized !== null && (site === 'none' || site === 'same-origin')
+      ? newContinuation(normalized)
+      : null;
+  const headers = new Headers({
+    Location: new URL(
+      continuation?.location ?? UTS_DEVICE_VERIFICATION_PATH,
+      request.url
+    ).toString(),
+    'Cache-Control': 'no-store',
+    'Referrer-Policy': 'no-referrer',
+  });
+  if (continuation !== null) headers.set('Set-Cookie', continuation.cookie);
+  return new Response(null, { status: 303, headers });
+}
+
+/**
+ * The 303 of a query link, or the sign-in page, or the entry page. A continuation's code goes to
+ * the page's script, and the response ends its cookie; a store failure keeps it for the retry.
+ * One statement.
+ */
 async function showEntryPage(request: Request, deps: DeviceDeps): Promise<Response> {
-  const url = new URL(request.url);
-  // A provider, SSO or email sign-in returns to this device page.
+  const fromUrl = new URL(request.url).searchParams.get('user_code');
+  if (fromUrl !== null) return queryLinkRedirect(request, fromUrl);
+  const continuation = continuationOf(request);
+  const handoff = continuation?.code ?? null;
+  const ended = (response: Response) => {
+    if (continuation !== null) response.headers.append('Set-Cookie', continuation.endCookie);
+    return response;
+  };
+  // A provider, SSO or email sign-in returns to this device page; the tab keeps the code.
   const signIn = () =>
-    signInPage(signInChoices(deps.methods, returnPathOf(`${url.pathname}${url.search}`)));
+    ended(
+      signInPage({
+        ...signInChoices(deps.methods, UTS_DEVICE_VERIFICATION_PATH),
+        device: { handoff },
+      })
+    );
   if (sessionCookieValue(request) === null) return signIn();
-  const linked = normalizeUserCode(url.searchParams.get('user_code') ?? '');
   try {
     const session = await requestSession(request, deps);
     if (session === null) return signIn();
-    return deviceCodeEntryPage(null, linked === null ? null : formatUserCode(linked));
+    return ended(deviceCodeEntryPage(null, handoff));
   } catch (error) {
     return unavailablePage(classifyFailure(error, 'device_page') === 'retryable');
   }
 }
 
 /**
- * The entry page's POST: `user_code`, and `linked_code` when the URL filled the field. The code
- * counts as typed unless it is the linked one. Without a live session the browser goes back to
- * the entry page, which signs the user in first. One statement.
+ * The entry page's POST: `user_code`, and `linked_code` when the tab's code from a link filled the
+ * field. The code counts as typed unless it is the linked one. Without a live session the browser
+ * goes back to the entry page, which signs the user in first; the tab keeps its code. One
+ * statement. Every page this answers after a lookup ends the tab's code (src/signin/script.ts).
  */
 async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response> {
   if (!isSameOriginPost(request)) return deviceMessagePage('Open this page again.', 403);

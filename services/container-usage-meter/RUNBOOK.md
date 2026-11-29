@@ -143,19 +143,16 @@ An organization top-up does not restore a member's allowance. An owner or admin 
 One heartbeat per running container can exceed the remaining wallet or member allowance before compute stops.
 
 Deploy the web internal balance-alert endpoint before the meter, then deploy the native producer.
-The meter uses `KILOCODE_BACKEND_BASE_URL` and reads `INTERNAL_API_SECRET` from the source `SECRETS_SOURCE` selects.
-Production selects `sts`: the `/shared` value from the STS bundle over the `STS` binding, with no fallback to the
-`INTERNAL_API_SECRET_PROD` Secrets Store binding. A refused bundle read sends no alert and logs the failure below.
-The first non-empty `sts` read in an isolate logs one `container_usage_meter_secret_source_read` line with
-`source: "sts"`, never a value. Rollback is one redeploy with `SECRETS_SOURCE` set to `secrets-store`; the binding
-stays configured for it.
+The meter uses `KILOCODE_BACKEND_BASE_URL` and reads `INTERNAL_API_SECRET` from the source `WORKER_ENV` fixes.
+Production (`WORKER_ENV=production`) reads only the `/shared` value from the STS bundle over the `STS` binding, with no
+fallback to the `INTERNAL_API_SECRET_PROD` Secrets Store binding. A refused bundle read sends no alert and logs the
+failure below. The first non-empty read in an isolate logs one `container_usage_meter_secret_source_read` line with
+`source: "sts"`, never a value. Local development (`WORKER_ENV=development`, pinned in `.dev.vars.example`) reads the
+Secrets Store binding; any other `WORKER_ENV` refuses every read. The binding stays configured, so reverting the change
+that fixed production on STS needs no binding change.
 After commit, a minimum-balance crossing sends one best-effort authenticated request with a three-second HTTP timeout.
 The endpoint uses existing configured email and push recipients. Segment replay sends no additional request.
 Monitor `organization_compute_balance_alert_failed`; delivery has no durable outbox or automatic retry.
-While `SECRETS_COMPARE_ENABLED` is `true`, the first balance alert Web accepts in an isolate also starts one background
-comparison of the `INTERNAL_API_SECRET` it sent with the other source. It logs one
-`container_usage_meter_secrets_compare` line with `secret`, `source` and `match`, `mismatch` or `unproven`, never a
-value. It does not change the request, the source or the alert outcome. Production sets it to `false`.
 
 Before organization enrollment, stop old native bot sessions and create newly registered sessions with acting-member attribution.
 Restarting only their containers or sending a new message does not upgrade their persisted billing selection.

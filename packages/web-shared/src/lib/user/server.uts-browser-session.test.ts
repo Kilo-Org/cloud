@@ -176,6 +176,7 @@ describe('switch off and NextAuth-only browsers', () => {
     const result = await getUserFromAuth({ adminOnly: false });
     expect(result.user?.id).toBe(legacyUser.id);
     expect(result.credential).toBe('session');
+    expect(result.utsBrowserRefusal).toBeUndefined();
     // The flag-off read passes the shared options unchanged.
     expect(mockGetServerSession.mock.calls).toEqual([[sessionAuthOptions]]);
     expect(mockGetServerSession.mock.calls[0][0]).toBe(sessionAuthOptions);
@@ -255,6 +256,8 @@ describe('one session family per browser', () => {
     expect(result.credential).toBe('uts_session');
     expect(result.browserSessionFamily).toBe('uts');
     expect(result.webSessionId).toMatch(/^[0-9a-f-]{36}$/);
+    expect(result.utsBrowserRefusal).toBeUndefined();
+    expect(result.userBearerFamily).toBeUndefined();
     expect(mockGetServerSession).not.toHaveBeenCalled();
   });
 
@@ -299,6 +302,8 @@ describe('one session family per browser', () => {
     expect(result.user).toBeNull();
     expect(result.authFailedResponse?.status).toBe(401);
     expect(result.credentialsRejected).toBe(true);
+    expect(result.utsBrowserRefusal).toBe(true);
+    expect(result.authFailedResponse?.headers.get('cache-control')).toBe('no-store');
     expect(mockGetServerSession).not.toHaveBeenCalled();
     expect(await getBrowserSessionState()).toEqual({ status: 'ended', retirement });
   });
@@ -313,6 +318,7 @@ describe('one session family per browser', () => {
     const result = await getUserFromAuth({ adminOnly: false });
     expect(result.user).toBeNull();
     expect(result.authFailedResponse?.status).toBe(401);
+    expect(result.utsBrowserRefusal).toBe(true);
     expect(mockGetServerSession).not.toHaveBeenCalled();
     // UTS still holds the session: its cookie must be ended there before it is cleared.
     expect(await getBrowserSessionState()).toEqual({ status: 'ended', retirement: 'pending' });
@@ -377,6 +383,8 @@ describe('outage', () => {
     expect(result.authFailedResponse?.headers.get('Retry-After')).toBe('7');
     expect(result.sessionCheckUnavailable).toEqual({ retryAfterSeconds: 7 });
     expect(result.credentialsRejected).toBe(false);
+    expect(result.utsBrowserRefusal).toBe(true);
+    expect(result.authFailedResponse?.headers.get('cache-control')).toBe('no-store');
     expect(mockGetServerSession).not.toHaveBeenCalled();
 
     uts.failNext(READ_PATH, 503, { error: 'temporarily_unavailable' }, { 'Retry-After': '7' });
@@ -427,6 +435,7 @@ describe('staff authority', () => {
       error: 'Access denied (UTS browser session)',
     });
     expect(fetchSpy).not.toHaveBeenCalled();
+    expect(result.utsBrowserRefusal).toBe(true);
     expect(mockGetServerSession).not.toHaveBeenCalled();
   });
 
@@ -470,8 +479,12 @@ describe('account and SSO policy', () => {
     const refused = await getUserFromAuth({ adminOnly: false });
     expect(refused.user).toBeNull();
     expect(refused.authFailedResponse?.status).toBe(403);
+    expect(refused.refusalReason).toBe('account_blocked');
+    expect(refused.utsBrowserRefusal).toBe(true);
+    expect(refused.authFailedResponse?.headers.get('cache-control')).toBe('no-store');
     const allowed = await getUserFromAuth({ adminOnly: false, DANGEROUS_allowBlockedUsers: true });
     expect(allowed.user?.id).toBe(user.id);
+    expect(allowed.utsBrowserRefusal).toBeUndefined();
     expect(uts.touches()).toBe(0);
   });
 

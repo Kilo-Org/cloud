@@ -29,6 +29,7 @@ import {
   grantIdOfCode,
   randomCredential,
 } from '../../src/token/credentials';
+import { envSettings } from '../secrets-support';
 import { keySet } from './support';
 import {
   INTROSPECT_URL,
@@ -1302,7 +1303,10 @@ describe('mint Worker wiring', () => {
     ).toBe(404);
 
     const withDevice = await metadata(
-      await fetchMint(metadataRequest(), { ...env, DEVICE_USER_CODE_KEY: 'A'.repeat(43) })
+      await fetchMint(metadataRequest(), {
+        ...env,
+        ...envSettings({ DEVICE_USER_CODE_KEY: 'A'.repeat(43) }),
+      })
     );
     expect(withDevice).toMatchObject({
       device_authorization_endpoint: `${config.endpoints.issuer}/device_authorization`,
@@ -1318,7 +1322,7 @@ describe('mint Worker wiring', () => {
   it('serves every other route, without the device grant, while the user-code secret is malformed', async () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     try {
-      const malformed: Env = { ...env, DEVICE_USER_CODE_KEY: 'not a key' };
+      const malformed: Env = { ...env, ...envSettings({ DEVICE_USER_CODE_KEY: 'not a key' }) };
       const response = await fetchMint(metadataRequest(), malformed);
       expect(response.status).toBe(200);
       const document = await metadata(response);

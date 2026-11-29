@@ -102,6 +102,7 @@ describe('session-ingest wrangler.jsonc', () => {
     expect(production.vars).toEqual({
       ...VARS,
       SECRETS_SOURCE: 'secrets-store',
+      SECRETS_COMPARE_ENABLED: 'true',
       KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED: 'true',
     });
     expect(boundKinds(production)).toEqual([

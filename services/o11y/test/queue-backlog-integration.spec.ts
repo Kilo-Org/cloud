@@ -69,6 +69,9 @@ function makeKv() {
     put: async (key: string, value: string) => {
       store.set(key, value);
     },
+    delete: async (key: string) => {
+      store.delete(key);
+    },
     store,
   } as unknown as KVNamespace & { store: Map<string, string> };
 }

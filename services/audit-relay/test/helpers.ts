@@ -1,10 +1,12 @@
 import type { AuditBatch, AuditEvent } from '@kilocode/sts-contracts';
 import { runInDurableObject } from 'cloudflare:test';
 import { env as bindings } from 'cloudflare:workers';
+import { vi } from 'vitest';
 import { z } from 'zod';
 import type { HotStoreGap, StreamDO } from '../src/dos/StreamDO';
 import type { PassResult, VerifierDO, VerifyPassKind } from '../src/dos/VerifierDO';
 import type { Env } from '../src/env';
+import { operatorPageText, runbookUrl, type RunbookAnchor } from '../src/page';
 import { archiveObjectKey, readArchivedObject, type ArchivedBatch } from '../src/relay/archive';
 
 export const env = bindings as unknown as Env;
@@ -92,8 +94,27 @@ export async function listObjectKeys(prefix: string): Promise<string[]> {
 /** The paging webhook the test config's local secrets name. */
 export const SLACK_WEBHOOK = 'https://hooks.slack.test/audit-relay';
 
+/**
+ * Freezes only the JS Date clock ahead of the native clock. Workerd then keeps even immediate
+ * alarms in the future while a test explicitly drives the real handler with
+ * `runDurableObjectAlarm`. Timer-based assertions and fetch deadlines still use real timers.
+ */
+export function freezeClock(offsetMs = 60 * 60 * 1000): void {
+  vi.useFakeTimers({ now: Date.now() + offsetMs, toFake: ['Date'] });
+}
+
 const PageSchema = z.object({ text: z.string() });
 const IngestSchema = z.array(z.object({ id: z.string() }));
+
+/** The exact `bot: ` text a page posts for an issue, its next step and its runbook anchor. */
+export function page(message: string, nextStep: string, anchor: RunbookAnchor): string {
+  return `bot: ${operatorPageText(message, nextStep, anchor)}`;
+}
+
+/** The exact suffix every page must carry: its next step and the runbook section for it. */
+export function pageAction(nextStep: string, anchor: RunbookAnchor): string {
+  return ` — next: ${nextStep} — runbook: ${runbookUrl(anchor)}`;
+}
 
 /** The text of every page posted, in order. */
 export function pageTexts(requests: CapturedRequest[]): string[] {
@@ -122,6 +143,89 @@ export async function hotRows(
       state.storage.list<HotStoreGap>({ prefix: 'hot_copy_parked:', limit }),
     ]);
     return [...owed.values(), ...parked.values()];
+  });
+}
+
+/** A held out-of-order batch as the test reads it back; the envelope bytes stay in storage. */
+type PendingRowView = {
+  fromSeq: number;
+  toSeq: number;
+  stream: string;
+  digest: string;
+  admittedAt: number;
+};
+
+/** A stream's held out-of-order batches, oldest first, straight from the pending rows. */
+export async function pendingRows(stub: DurableObjectStub<StreamDO>): Promise<PendingRowView[]> {
+  return runInDurableObject(stub, async (_instance, state) => [
+    ...(await state.storage.list<PendingRowView>({ prefix: 'pending:' })).values(),
+  ]);
+}
+
+/** A dead-letter backup row as a test reads it back, bytes included. */
+export type BackupRowView = {
+  key: string;
+  bytes: Uint8Array;
+  retry: { attempts: number; notBefore: number; stage: string | null; stuck: boolean };
+};
+
+/** An object's dead-letter backup rows that still owe their R2 write, in key order. */
+export async function backupRows(stub: DurableObjectStub<StreamDO>): Promise<BackupRowView[]> {
+  return runInDurableObject(stub, async (_instance, state) => [
+    ...(await state.storage.list<BackupRowView>({ prefix: 'dead_letter_backup:' })).values(),
+  ]);
+}
+
+/**
+ * Records every console line the Worker and its objects write while a test runs (they share the
+ * test's isolate), with the `event` names of the structured ones.
+ */
+export function captureLogs(): { lines: string[]; events: () => string[] } {
+  const lines: string[] = [];
+  for (const level of ['log', 'warn', 'error'] as const) {
+    vi.spyOn(console, level).mockImplementation((...args: unknown[]) => {
+      lines.push(args.map(String).join(' '));
+    });
+  }
+  const EventLine = z.object({ event: z.string() });
+  const events = () =>
+    lines.flatMap(line => {
+      try {
+        const parsed = EventLine.safeParse(JSON.parse(line));
+        return parsed.success ? [parsed.data.event] : [];
+      } catch {
+        return [];
+      }
+    });
+  return { lines, events };
+}
+
+/**
+ * Fills a stream's pending store to `rows` batches, as a long outage would, so a test can exercise
+ * the caps without sending that many messages. The writes are chunked; the counters match them.
+ */
+export async function seedPendingRows(
+  stub: DurableObjectStub<StreamDO>,
+  stream: string,
+  rows: number
+): Promise<void> {
+  await runInDurableObject(stub, async (_instance, state) => {
+    for (let start = 0; start < rows; start += 100) {
+      const entries: Record<string, unknown> = {};
+      for (let index = start; index < Math.min(start + 100, rows); index += 1) {
+        const fromSeq = 10_000 + index;
+        entries[`pending:${String(fromSeq).padStart(12, '0')}`] = {
+          stream,
+          fromSeq,
+          toSeq: fromSeq,
+          digest: 'seed',
+          envelope: new Uint8Array([1]),
+          admittedAt: Date.now(),
+        };
+      }
+      await state.storage.put(entries);
+    }
+    await state.storage.put('pending_counters', { rows, bytes: rows });
   });
 }
 

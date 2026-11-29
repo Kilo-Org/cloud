@@ -3,7 +3,7 @@ import { STS_ISSUERS } from '@kilocode/sts-contracts';
 import { resetInternalAuthObservation } from '@kilocode/worker-utils/internal-auth-observation';
 import { Hono } from 'hono';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import app from '../../src/index';
+import { app } from '../../src/index';
 import {
   CODE_REVIEW_STS_AUDIENCE,
   REVIEW_ROUTES,
@@ -12,6 +12,7 @@ import {
   type ReviewRouteName,
 } from '../../src/backend-auth';
 import type { Env } from '../../src/types';
+import { secretsComparison } from '../../src/secrets-compare';
 import { serviceClaims, signToken, testSigner, type TestSigner } from './sts-token-fixture';
 
 const ISSUER = STS_ISSUERS.production;
@@ -448,6 +449,66 @@ describe('sts-only', () => {
     expect(response.status).toBe(401);
     expect(await response.json()).toMatchObject({ error: 'invalid_token' });
     expect(reads()).toBe(0);
+  });
+});
+
+describe('secrets comparison hook', () => {
+  it('starts a comparison only after a review request is admitted with the shared secret', async () => {
+    const admitted = vi.spyOn(secretsComparison, 'admitted').mockImplementation(() => {});
+    const { env: testEnv } = makeEnv({
+      BACKEND_CREDENTIAL_ACCEPT: 'legacy-only',
+      SECRETS_COMPARE_ENABLED: 'true',
+    });
+
+    const health = await app.request(
+      '/health',
+      { headers: { Authorization: `Bearer ${SECRET}` } },
+      testEnv
+    );
+    expect(health.status).toBe(200);
+    expect(admitted).not.toHaveBeenCalled();
+
+    const refused = await call(app, 'dispatch', testEnv, { Authorization: 'Bearer wrong' });
+    expect(refused.status).toBe(401);
+    expect(admitted).not.toHaveBeenCalled();
+
+    const response = await call(app, 'dispatch', testEnv, {
+      Authorization: `Bearer ${SECRET}`,
+    });
+    expect(response.status).toBe(REQUESTS.dispatch.admitted);
+    expect(admitted).toHaveBeenCalledExactlyOnceWith(testEnv, expect.any(Function));
+  });
+
+  it('starts a comparison for a shared-secret admission under legacy-and-sts', async () => {
+    stubFetch();
+    const admitted = vi.spyOn(secretsComparison, 'admitted').mockImplementation(() => {});
+    const { env: testEnv } = makeEnv({
+      BACKEND_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+      STS_ENVIRONMENT: 'production',
+      SECRETS_COMPARE_ENABLED: 'true',
+    });
+
+    const response = await call(app, 'dispatch', testEnv, {
+      Authorization: `Bearer ${SECRET}`,
+    });
+    expect(response.status).toBe(REQUESTS.dispatch.admitted);
+    expect(admitted).toHaveBeenCalledExactlyOnceWith(testEnv, expect.any(Function));
+  });
+
+  it('starts no comparison for an STS admission under legacy-and-sts', async () => {
+    stubFetch();
+    const admitted = vi.spyOn(secretsComparison, 'admitted').mockImplementation(() => {});
+    const { env: testEnv } = makeEnv({
+      BACKEND_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+      STS_ENVIRONMENT: 'production',
+      SECRETS_COMPARE_ENABLED: 'true',
+    });
+
+    const response = await call(app, 'dispatch', testEnv, {
+      Authorization: `Bearer ${await token()}`,
+    });
+    expect(response.status).toBe(REQUESTS.dispatch.admitted);
+    expect(admitted).not.toHaveBeenCalled();
   });
 });
 

@@ -4,6 +4,8 @@ import type { SessionCheckUnavailableError as SessionCheckUnavailableErrorClass 
 
 jest.mock('@kilocode/web-shared/lib/trpc/init', () => ({
   createTRPCContext: () => ({}),
+  // No context here refuses, so nothing is ever one.
+  UtsBrowserSessionRefusal: class UtsBrowserSessionRefusal {},
 }));
 
 jest.mock('@/routers/root-router', () => {

@@ -547,27 +547,85 @@ describe('provider outages', () => {
     const { verify, provider, local } = await fixture('production');
     const token = await signToken(provider(FLY_ISSUER), FLY_CLAIMS);
     local.faults.discovery = 'error';
-    expect(await verify(token)).toEqual({ status: 'unavailable' });
+    expect(await verify(token)).toEqual({
+      status: 'unavailable',
+      stage: 'discovery',
+      outcome: 'unavailable',
+    });
     local.faults.discovery = 'unreachable';
-    expect(await verify(token)).toEqual({ status: 'unavailable' });
+    expect(await verify(token)).toMatchObject({ status: 'unavailable', stage: 'discovery' });
+    expect(local.calls.get(`${FLY_ISSUER}/.well-known/openid-configuration`)).toBe(2);
   });
 
   it('answers unavailable when the key set cannot be fetched', async () => {
     const { verify, provider, local } = await fixture('production');
     const token = await signToken(provider(FLY_ISSUER), FLY_CLAIMS);
     local.faults.jwks = 'error';
-    expect(await verify(token)).toEqual({ status: 'unavailable' });
+    expect(await verify(token)).toEqual({
+      status: 'unavailable',
+      stage: 'jwks',
+      outcome: 'unavailable',
+    });
     local.faults.jwks = 'unreachable';
-    expect(await verify(token)).toEqual({ status: 'unavailable' });
+    expect(await verify(token)).toMatchObject({ status: 'unavailable', stage: 'jwks' });
+    expect(local.calls.get(`${FLY_ISSUER}/.well-known/jwks`)).toBe(2);
   });
 
   it('does not cache a failed discovery, so the next request recovers', async () => {
     const { verify, provider, local } = await fixture('production');
     const token = await signToken(provider(FLY_ISSUER), FLY_CLAIMS);
     local.faults.discovery = 'error';
-    expect(await verify(token)).toEqual({ status: 'unavailable' });
+    expect(await verify(token)).toMatchObject({ status: 'unavailable', stage: 'discovery' });
     local.faults.discovery = 'none';
     expect((await verify(token)).status).toBe('verified');
+  });
+
+  describe.each([
+    { issuer: FLY_ISSUER, claims: FLY_CLAIMS, workload: 'fly-app' },
+    { issuer: GITHUB_ISSUER, claims: GITHUB_CLAIMS, workload: 'ci-release' },
+  ])('$workload', ({ issuer, claims, workload }) => {
+    it.each(['openid-configuration', 'jwks'])(
+      'rejects an interrupted 200 %s body without retrying',
+      async endpoint => {
+        const provider = await createProvider(issuer, STS_ISSUER);
+        const token = await signToken(provider, claims);
+        const local = providerFetch([provider]);
+        const interruptedUrl = `${issuer}/.well-known/${endpoint}`;
+        let interrupt = true;
+        let interruptedRequests = 0;
+        let readFailures = 0;
+        const verifier = new IdentityVerifier({
+          policies: policies.all(),
+          environment: 'production',
+          audience: STS_ISSUER,
+          fetch: async (url, init) => {
+            if (!interrupt || url !== interruptedUrl) return local.fetch(url, init);
+            interruptedRequests += 1;
+            const body = new ReadableStream<Uint8Array>({
+              start(controller) {
+                controller.enqueue(new TextEncoder().encode('{'));
+              },
+              pull(controller) {
+                readFailures += 1;
+                controller.error(new TypeError('provider connection lost'));
+              },
+            });
+            return new Response(body, {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            });
+          },
+        });
+        expect(await verifier.verify(token)).toEqual({
+          status: 'denied',
+          reason: 'identity_rejected',
+        });
+        expect(interruptedRequests).toBe(1);
+        expect(readFailures).toBe(1);
+        interrupt = false;
+        expect(await verifier.verify(token)).toMatchObject({ status: 'verified', workload });
+      }
+    );
   });
 });
 

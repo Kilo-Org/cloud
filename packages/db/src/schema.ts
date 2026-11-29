@@ -5895,6 +5895,60 @@ export const passkey_sign_in_tickets = pgTable(
 export type PasskeySignInTicket = typeof passkey_sign_in_tickets.$inferSelect;
 export type NewPasskeySignInTicket = typeof passkey_sign_in_tickets.$inferInsert;
 
+export const web_browser_authorities = pgTable(
+  'web_browser_authorities',
+  {
+    binding_hash: text().primaryKey(),
+    generation: uuid().notNull(),
+    state: text({ enum: ['initial', 'live', 'ended'] }).notNull(),
+    family: text({ enum: ['uts', 'nextauth'] }),
+    credential_hash: text(),
+    user_id: text(),
+    expires_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+    binding_expires_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+    reservation_hash: text(),
+    reservation_action: text({ enum: ['issue', 'end', 'end_all'] }),
+    reservation_rotated: boolean().default(false).notNull(),
+    reservation_expires_at: timestamp({ withTimezone: true, mode: 'string' }),
+    last_end_hash: text(),
+  },
+  table => [
+    index('idx_web_browser_authorities_binding_expiry').on(table.binding_expires_at),
+    index('idx_web_browser_authorities_user_id').on(table.user_id),
+  ]
+);
+
+export const web_browser_continuations = pgTable(
+  'web_browser_continuations',
+  {
+    proof_hash: text().primaryKey(),
+    binding_hash: text()
+      .notNull()
+      .references(() => web_browser_authorities.binding_hash, { onDelete: 'cascade' }),
+    generation: uuid().notNull(),
+    kind: text({
+      enum: [
+        'oauth_start',
+        'uts_start',
+        'legacy_sign_in',
+        'passkey_start',
+        'passkey_current',
+        'sign_out',
+      ],
+    }).notNull(),
+    user_id: text(),
+    captcha_guid: uuid(),
+    facts: jsonb(),
+    expires_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
+  },
+  table => [
+    index('idx_web_browser_continuations_binding').on(table.binding_hash),
+    index('idx_web_browser_continuations_expires_at').on(table.expires_at),
+    index('idx_web_browser_continuations_user_id').on(table.user_id),
+    index('idx_web_browser_continuations_captcha_guid').on(table.captcha_guid),
+  ]
+);
+
 /**
  * A one-time WebAuthn challenge for session-bound MFA step-up.
  *

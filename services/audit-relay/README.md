@@ -40,11 +40,18 @@ holds the head `{ seq, hash }` and decides what a batch means before any sink is
 |---|---|
 | `fromSeq === head.seq + 1` | accepted, whole batch archived |
 | `toSeq <= head.seq` | duplicate: compared with the archive (below), then acked with no archive write and no ingest |
-| `fromSeq > head.seq + 1` | gap: `message.retry({ delaySeconds: 30 })`, because queues do not preserve order; pages once if the gap persists (below) |
+| `fromSeq > head.seq + 1` | held in pending custody: the batch is stored and the message is acked (below). Above a cap, on a same-key conflict or when it cannot be encoded, it takes the gap path instead: `message.retry({ delaySeconds: 30 })` |
 | `fromSeq <= head.seq < toSeq` | accepted, only the `head.seq + 1 .. toSeq` suffix is archived and ingested |
 
 Every archived batch is acked: once its object is stored, nothing about the hot copy holds the
-message. Only a gap and a failed archive write or duplicate check (R2) retry it.
+message. A held batch is acked once its bytes and its wake are durable. Only a failed archive
+write, a failed duplicate or overlap check (R2), or a gap custody could not take retries a
+message.
+
+The consumer hands the StreamDO the decoded batch, exactly as before, so a mixed or rolled-back
+deployment still exchanges the same RPC. Only when a batch has to be held does the object encode a
+copy with the same capped helper the producer uses: the stored row is the canonical full batch
+content, never a re-split or a truncated one, and an encoder failure takes today's retry path.
 
 For an accepted batch the Durable Object, in order:
 
@@ -139,6 +146,100 @@ pages an event payload, a token, or a head value other than sequence and hash.
 `canonicalJson` (sorted keys, no insignificant whitespace) is the one serialisation for both the
 chain hash and the checkpoint signature. Changing it is a chain migration, not a refactor.
 
+### Pending custody
+
+Queues do not preserve order, so a valid batch often arrives before the one that fills the gap in
+front of it. The StreamDO no longer pushes it back to the queue: it stores the batch, encoded with
+the same capped helper the producer uses, its range and a SHA-256 digest of its canonical content
+as one `pending:<fromSeq>` row in the object's SQLite-backed store, together with the counters that
+cap that store, in a single atomic write, and arms the one alarm. Only then does it answer
+`pending`, and only then does the consumer `ack` the message. A crash between the insert and the
+wake leaves the row and no acknowledgement; the redelivery finds the same range and content and is
+a no-op ack. Rows live in the object's existing key-value store under its SQLite backend, exactly
+like the head and the hot-copy rows, so no schema or migration tag is involved.
+
+Draining is the ordinary accept path, never a short cut: the alarm takes the oldest held row,
+re-checks that its stored bytes still hash to the digest written with it, and delivers any due
+page **before** it can retry, stop or re-arm (the cap warning first, then the missing-sequence
+page; each has its own durable hourly window, so a missing page cannot starve pressure). Only then
+does it call the same `accept` logic the queue uses (`accepted` archives it, `duplicate` proves the
+archive already has it). Before the accept path may trim anything, a held row that overlaps
+committed sequences is proven against the archive from `fromSeq` to the committed `head.seq`: each
+object is read size-bounded (compressed and inflated caps), must belong to this stream and to its
+key-derived `toSeq`, must tile the sequence, must hash to its own predecessor and batch, must link
+to the previous walked object, and the walk must end at `head.seq + 1` with the last hash equal to
+`head.hash`. Each wake proves at most 8 objects **in total** and stops at the same 5 s row-start
+deadline; a custody-only cursor records the fixed target and how far the proof has advanced, so a
+duplicate many objects behind the head is proven over several immediate wakes and then removed
+directly as a duplicate (never through the single-object check).
+The target is kept while the row is wholly inside it even if the head moves, and extended to the
+current head only from a verified terminal hash when the row still extends past it. A head
+regression, impossible cursor, or mismatched object, link, digest or hash keeps the row and the
+head where they are and pages. The durable retry deadline, failure age and attempt count belong
+to the exact held row (`fromSeq` and digest), not the moving head. The deadline is honoured before
+any custody archive I/O for that row, whatever woke the object.
+`fromSeq` order and one row at a time keep the chain straight; a row is deleted only after
+`accepted` or `duplicate`, never on a conflict, an unreadable row or a failed write, and never to
+"close" a gap the relay has not seen filled.
+
+- **Capability.** `acceptBatch(batch, custody?)` keeps the historical RPC: only this build's main
+  and DLQ consumers pass `true`. An older caller omits it and gets the previous gap outcomes, an
+  older object ignores the extra argument and answers with an outcome every caller knows, and the
+  internal drain never sets it, so it can never newly admit a row.
+- **Bounds.** At most 256 rows and 16 MiB of charged bytes per stream (the encoded batch plus 256
+  bytes for its key, range, digest and page metadata; a batch is at most 60 KB, so the row cap
+  binds first and the byte cap guards a future batch-size change). A sequence above the 12-digit
+  key range is refused to the gap path, because its key would not sort. Limits are checked before
+  the write, and the row and its counters are one atomic write. At **80 %** of either cap a stream
+  pages at most once per durable hourly window; a warning the window holds back is emitted at the
+  next wake with no new arrival needed.
+- **Fallbacks.** Above a cap, an encode or storage failure, a sequence above the key range, or the
+  same `fromSeq` already holding different content (including a row whose stored bytes no longer
+  hash to their digest) takes the gap path below: the message retries and finally dead-letters,
+  and the accepted bytes are never replaced.
+- **Work bound.** One custody slice archives at most 10 rows and stops starting rows after 5 s,
+  then re-arms at once for the next eligible slice. A custody drain leaves the hot copy owed (no
+  inline ingest), so the bounded hot-copy slice does that work afterwards. Each lane persists its
+  own next attempt (custody's retry-not-before, pinned to the held row, and the hot copy's
+  backoff), the drain gate honours it whatever woke the object, and the one alarm is moved to the
+  earliest of those deadlines plus the watchdog: a wake for one lane never retries the other early,
+  and pages still go out while a retry waits. Archive work runs first in the shared alarm, and both
+  lanes only ever move the one wake earlier; an accepted batch also always leaves a five-minute
+  hot-copy safety wake, even when a later custody wake already exists. A watchdog wake is kept
+  while rows are held, written before the run's first archive, page or hot-copy I/O, so a kill
+  mid-run never depends on the runtime's own alarm retries or on the next load; a wake also
+  survives eviction.
+- **Adoption and reads.** A custody append that finds its key taken reads it back size-bounded
+  (compressed and inflated caps; the ordinary reader is unchanged), and adopts it only when its
+  stream, range, predecessor and canonical events equal the row's and its chain hash recomputes
+  from them; the ordinary path keeps its single stored-hash check and pays no extra read on a
+  successful put.
+- **Failures.** An archive write that throws keeps the row and the old head and sets the durable
+  retry deadline (30 s doubling to 15 minutes, capped). A failed overlap verification, a changed
+  payload, an archive conflict, an undecodable or unaligned row, or a held row that disagrees with
+  the archive keeps the row, pages (`cannot be archived (<reason>); its bytes are kept and the
+  stream stops draining pending custody`) and stops draining that stream: only new evidence or an
+  operator moves it. The watchdog keeps re-checking such a stream and re-pages at most once per
+  window.
+- **Missing sequence and pressure.** If the head is still waiting for the same sequence **an hour**
+  after custody began, the stream pages even with no new traffic. The cap warning at 80 % and the
+  missing-sequence page have independent durable hourly windows that survive an empty store, and a
+  page the window holds back is delivered before the next drain does anything else, so neither
+  starves the other.
+- **A lone failing row.** A row that keeps failing its own archive write (and therefore never
+  looks like a missing sequence) pages on its own failure age once the retry has persisted for the
+  documented hour, bounded by the stop window to once an hour; its bytes and retry deadline stay
+  untouched, and progress on a later row clears the stale age.
+- **Page text** carries the stream, range, counts and reason, never an event payload.
+
+**Deployment and rollback.** The rows need no schema: they live in the object's existing
+SQLite-backed key-value store, with no migration tag, binding or setting. A binary older than this
+change does not know the `pending:` rows: it keeps acking batches it cannot archive and never
+drains held rows, so **reverting past this change while rows are held strands their bytes in
+Durable Object storage**. Roll back only to a version that drains `pending:` rows; otherwise roll
+forward. Turning custody off (new rows taking the gap path again) is safe only with a binary that
+still drains held rows, because custody already accepted those messages.
+
 ### Duplicates
 
 A redelivered batch is byte-identical to the one archived, so the StreamDO compares a duplicate
@@ -157,29 +258,33 @@ message. A duplicate costs one R2 read, plus one list and one read when no objec
 
 ### Stalled gaps
 
-The StreamDO keeps one record per stream of the sequence it waits for (`head.seq + 1`), when it
-first turned a batch away for it, and how many batches it turned away. When the same gap has
-turned away **10** batches **and** is **5 minutes** old, the next batch is retried as usual and also
-pages, once per gap. Both thresholds must hold: out-of-order delivery (several consumers, or a
-retried batch) routinely delivers a burst of later batches first, which reaches the count in
-seconds, while one stuck batch retried every
+Pending custody takes every valid out-of-order batch, so the gap record below now describes the
+fallback: a batch above a custody cap, a same-key conflict, a storage failure, or a caller that
+did not opt in. The StreamDO keeps one record per stream of the sequence it waits for
+(`head.seq + 1`), when it first turned a batch away for it, and how many batches it turned away.
+When the same gap has turned away **10** batches **and** is **5 minutes** old, the next batch is
+retried as usual and also pages, once per gap. Both thresholds must hold: out-of-order delivery
+(several consumers, or a retried batch) routinely delivers a burst of later batches first, which
+reaches the count in seconds, while one stuck batch retried every
 30 s reaches both together after about 5 minutes, well before its `max_retries: 24` (about 12
 minutes) send it to the DLQ. Closing the
 gap (the head advances) starts the next gap's count from zero.
 
 ### Dead letters
 
-Since an archived batch is always acked, a message reaches the DLQ only when it stayed behind a
-gap for its 24 retries (about 12 minutes) or its archive write kept failing (60 s doubling to a
-15-minute cap, about 5.25 hours). The DLQ has **one** consumer (`max_batch_size: 100`,
+Since an archived batch is always acked, and a batch ahead of a gap now enters pending custody,
+a message reaches the DLQ only when its archive write kept failing (60 s doubling to a 15-minute
+cap, about 5.25 hours) or when custody could not take it (above a cap, a same-key conflict, or a
+caller that supplied no envelope) and it stayed behind the gap for its 24 retries (about 12
+minutes). The DLQ has **one** consumer (`max_batch_size: 100`,
 `max_concurrency: 1`): it groups each batch of messages by stream, runs the streams in parallel
 and each stream in sequence order, and offers each decodable batch to its stream again, so
 batches an R2 outage or a gap dead-lettered archive themselves once the cause is gone, with no
-manual step: an `accepted` batch, or a `duplicate` that matches the archive, is acked with
-nothing kept. Once one batch of a stream is still waiting, its later batches in the same
-delivery are not offered (they would only gap). Several consumers would hold later chunks of a
-stream while an earlier one is still archiving and push them all back behind its gap, so there
-is one.
+manual step: an `accepted` batch, a `duplicate` that matches the archive, or a batch the stream
+takes into pending custody is acked with nothing kept. Once one batch of a stream is still
+waiting, its later batches in the same delivery are not offered (they would only gap). Several
+consumers would hold later chunks of a stream while an earlier one is still archiving and push
+them all back behind its gap, so there is one.
 
 Every other message has its raw bytes written to
 `dead-letter/<stream or unknown>/<enqueue time>-<message id>.gz` in the archive bucket
@@ -360,6 +465,11 @@ a green main CI run starts Deploy to Production, which deploys every changed Wor
 included. Do each step for production and for staging. `wrangler` is the workspace pin
 (`pnpm exec wrangler` from this directory).
 
+Pending custody adds no new prerequisite: the `pending:` rows live in the object's existing
+SQLite-backed store, with no migration tag, binding or setting. Its rollback floor is different,
+though: a build older than this change cannot drain held rows (see Pending custody), so roll back
+only to a build that does, or roll forward.
+
 Steps 1 and 2 are required for the Worker to work at all: without the queues the deploy fails, and
 without the EU bucket and its lock rules the archive is missing or not immutable. Steps 3, 4 and 5
 are required for full function. Without the Axiom dataset and token, or while STS does not serve
@@ -465,21 +575,24 @@ pnpm lint
 The suite covers in-order delivery, concurrent application across streams, a stream's messages
 offered in delivery order (an archive object a stale head missed is recovered, and a mixed
 delivery acks, keeps and retries each message on its own), isolation when one stream throws,
-duplicates (matching, a matching suffix,
-forged content, an unaligned range), gap-then-fill, a stalled gap that pages once, partial overlap,
-an Axiom outage that acks every archived batch and delivers it from the alarm (paging the start
-after two failed runs, the recovery once, and nothing for a second failure inside the hour), an
-ingest that times out after 3 s counted as unavailable, a hot-copy catch-up that stops starting
-new rows after about 5 s and re-arms, a batch that arrives during it answered before the rest of
-the backlog, a
+duplicates (matching, a matching suffix, forged content, an unaligned range), out-of-order pending
+custody (hold and ack, drain once the gap fills, an identical reoffer, a divergent same-key retry,
+overlapping held rows, eviction and restart, the row and byte caps, an archive conflict and an
+undecodable row that stop the stream, the hourly missing-sequence page with no new traffic, and
+the cap warning), the gap fallback, a stalled gap that pages once, the existing partial-overlap
+trim, a held row that disagrees with the archive kept and paged, an Axiom outage that acks every
+archived batch and delivers it from the alarm (paging the start after two failed runs, the recovery
+once, and nothing for a second failure inside the hour), an ingest that times out after 3 s
+counted as unavailable, a hot-copy catch-up that stops starting new rows after about 5 s and
+re-arms, a batch that arrives during it answered before the rest of the backlog, a
 slow rejected row still probed with the next row and parked with no stream-wide failure,
 a hung paging webhook given up after 3 s and logged, sporadic failures
 that page nothing, a rejected row parked once a later row is delivered, a missing dataset and a
 payload every row fails that keep all rows owed and deliver them once fixed, 60 unreadable rows
 parked without starving the row behind them and paged at once and then once a summary is due, a
 stream's later dead letters not offered behind a gap, a backlog spread over several deliveries
-drained in a few rounds, the short and long dead-letter retry delays, two streams' dead letters
-archived in one parallel pass, a dead
+drained from custody in one alarm, the short and long dead-letter retry delays, two streams' dead
+letters archived in one parallel pass, a dead
 letter that cannot be stored at its final delivery, an owed row re-ingested from the archive and never
 from a forged redelivery, Axiom status classification, create-only writes with the same, a
 different and an undecodable object, dead-lettered batches that archive themselves once the cause

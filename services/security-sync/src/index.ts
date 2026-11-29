@@ -4,6 +4,15 @@ import {
   callerLabel,
   observeInternalAuth,
 } from '@kilocode/worker-utils/internal-auth-observation';
+import {
+  STS_SECURITY_SYNC_DISMISS_FINDING,
+  STS_SECURITY_SYNC_MANUAL_SYNC,
+} from '@kilocode/sts-contracts';
+import {
+  createInternalServiceReceiver,
+  type InternalReceiverEnv,
+  type InternalRouteContract,
+} from '@kilocode/worker-utils/internal-service-receiver';
 import { z } from 'zod';
 import {
   createOrFindSecurityAgentCommandByOperationKey,
@@ -193,6 +202,9 @@ type InternalKeyRefusal = StsReadFailure | 'invalid_source';
 
 type ExpectedInternalApiKey = { key: string | undefined } | { refused: InternalKeyRefusal };
 
+/** The two routes that take the `x-internal-api-key` shared secret. */
+type InternalKeyPath = '/internal/manual-sync' | '/internal/dismiss-finding';
+
 /**
  * The value an inbound `x-internal-api-key` must equal. The `secrets-store` source reads the
  * binding for every request, as before, and returns or throws exactly what `get()` does. The `sts`
@@ -217,10 +229,7 @@ async function expectedInternalApiKey(
  * carries only fixed fields. The web client treats this 503 as ambiguous transport and retries,
  * as it does a failed request today; the body matches no disabled-routing error.
  */
-function internalKeyUnavailable(
-  route: '/internal/manual-sync' | '/internal/dismiss-finding',
-  reason: InternalKeyRefusal
-): Response {
+function internalKeyUnavailable(route: InternalKeyPath, reason: InternalKeyRefusal): Response {
   console.error('Security Sync internal key unavailable', { route, reason });
   return new Response(JSON.stringify({ success: false, error: 'Internal key unavailable' }), {
     status: 503,
@@ -837,8 +846,72 @@ async function processSecuritySyncMessage(
   message.ack();
 }
 
+/** The web app's two routes here, each with its registered scope, sent only by `web`. */
+const WEB_ROUTES = {
+  manualSync: {
+    path: '/internal/manual-sync',
+    label: 'manual_sync',
+    scope: STS_SECURITY_SYNC_MANUAL_SYNC.scope,
+    workloads: ['web'],
+    legacyHeader: 'x-internal-api-key',
+  },
+  dismissFinding: {
+    path: '/internal/dismiss-finding',
+    label: 'dismiss_finding',
+    scope: STS_SECURITY_SYNC_DISMISS_FINDING.scope,
+    workloads: ['web'],
+    legacyHeader: 'x-internal-api-key',
+  },
+} as const satisfies Record<string, InternalRouteContract & { path: InternalKeyPath }>;
+
+type WebRoute = (typeof WEB_ROUTES)[keyof typeof WEB_ROUTES];
+
+const receiver = createInternalServiceReceiver({
+  receiver: 'security-sync',
+  audience: STS_SECURITY_SYNC_MANUAL_SYNC.audience,
+  routes: Object.values(WEB_ROUTES),
+});
+
+/** The legacy check of both routes: the shared secret in `x-internal-api-key`, read per
+ * `SECRETS_SOURCE` (src/secrets.ts), exactly as main's routes read it. */
+async function legacyRefusal(
+  request: Request,
+  env: CloudflareEnv,
+  route: WebRoute
+): Promise<Response | null> {
+  const authHeader = request.headers.get('x-internal-api-key');
+  const expected = await expectedInternalApiKey(env, authHeader);
+  if ('refused' in expected) {
+    return internalKeyUnavailable(route.path, expected.refused);
+  }
+  const internalSecret = expected.key;
+  if (!authHeader || !internalSecret || !timingSafeEqual(authHeader, internalSecret)) {
+    return jsonResponse({ success: false, error: 'Unauthorized' }, 401);
+  }
+  observeInternalAuth(
+    'security-sync',
+    route.label,
+    'legacy_shared_secret',
+    callerLabel(request.headers.get(INTERNAL_CALLER_HEADER))
+  );
+  return null;
+}
+
+/** `INTERNAL_CREDENTIAL_ACCEPT` selects the shared secret, an STS token or either. */
+function webInternalRefusal(
+  request: Request,
+  env: CloudflareEnv,
+  ctx: ExecutionContext | undefined,
+  route: WebRoute
+): Promise<Response | null> {
+  const receiverEnv: CloudflareEnv & InternalReceiverEnv = env;
+  return receiver.admit(request, receiverEnv, route, () => legacyRefusal(request, env, route), {
+    waitUntil: promise => ctx?.waitUntil(promise),
+  });
+}
+
 export default {
-  async fetch(request: Request, env: CloudflareEnv): Promise<Response> {
+  async fetch(request: Request, env: CloudflareEnv, ctx?: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
 
     if (request.method === 'GET' && url.pathname === '/health') {
@@ -849,6 +922,12 @@ export default {
       });
     }
 
+    if (request.method === 'GET' && url.pathname === '/.well-known/oauth-protected-resource') {
+      const receiverEnv: CloudflareEnv & InternalReceiverEnv = env;
+      const metadata = receiver.protectedResourceMetadata(receiverEnv);
+      if (metadata !== null) return metadata;
+    }
+
     if (request.method === 'POST' && url.pathname === '/internal/manual-sync') {
       if (env.MANUAL_SYNC_COMMAND_ROUTING_ENABLED === 'false') {
         return jsonResponse(
@@ -856,22 +935,8 @@ export default {
           503
         );
       }
-      const authHeader = request.headers.get('x-internal-api-key');
-      const expected = await expectedInternalApiKey(env, authHeader);
-      if ('refused' in expected) {
-        return internalKeyUnavailable('/internal/manual-sync', expected.refused);
-      }
-      const internalSecret = expected.key;
-
-      if (!authHeader || !internalSecret || !timingSafeEqual(authHeader, internalSecret)) {
-        return jsonResponse({ success: false, error: 'Unauthorized' }, 401);
-      }
-      observeInternalAuth(
-        'security-sync',
-        'manual_sync',
-        'legacy_shared_secret',
-        callerLabel(request.headers.get(INTERNAL_CALLER_HEADER))
-      );
+      const refusal = await webInternalRefusal(request, env, ctx, WEB_ROUTES.manualSync);
+      if (refusal !== null) return refusal;
 
       let payload: unknown;
       try {
@@ -900,22 +965,8 @@ export default {
           503
         );
       }
-      const authHeader = request.headers.get('x-internal-api-key');
-      const expected = await expectedInternalApiKey(env, authHeader);
-      if ('refused' in expected) {
-        return internalKeyUnavailable('/internal/dismiss-finding', expected.refused);
-      }
-      const internalSecret = expected.key;
-
-      if (!authHeader || !internalSecret || !timingSafeEqual(authHeader, internalSecret)) {
-        return jsonResponse({ success: false, error: 'Unauthorized' }, 401);
-      }
-      observeInternalAuth(
-        'security-sync',
-        'dismiss_finding',
-        'legacy_shared_secret',
-        callerLabel(request.headers.get(INTERNAL_CALLER_HEADER))
-      );
+      const refusal = await webInternalRefusal(request, env, ctx, WEB_ROUTES.dismissFinding);
+      if (refusal !== null) return refusal;
 
       let payload: unknown;
       try {

@@ -1,5 +1,11 @@
-import { AuditBatchSchema } from '@kilocode/sts-contracts';
+import {
+  AUDIT_BATCH_MAX_COMPRESSED_BYTES,
+  AUDIT_BATCH_MAX_DECOMPRESSED_BYTES,
+  AuditBatchSchema,
+} from '@kilocode/sts-contracts';
 import { z } from 'zod';
+import { canonicalJson } from './canonical';
+import { chainHash } from './chain';
 import { errorName } from './error-name';
 
 /** The slice of the R2 bucket binding the archive, checkpoint and verify code needs. */
@@ -105,20 +111,127 @@ export async function putImmutable(
   return stored === null ? 'existing' : 'written';
 }
 
+/**
+ * Custody's read bounds: one archive object wraps one batch, so its compressed body is the batch
+ * envelope plus a small JSON/gzip wrapper, and its inflated body is the batch JSON plus that
+ * wrapper. Both are checked before and while reading, so a corrupt object cannot inflate without
+ * a bound. The ordinary reader below keeps its existing behaviour.
+ */
+export const ARCHIVE_READ_MAX_COMPRESSED_BYTES = AUDIT_BATCH_MAX_COMPRESSED_BYTES + 1024;
+export const ARCHIVE_READ_MAX_INFLATED_BYTES = AUDIT_BATCH_MAX_DECOMPRESSED_BYTES + 4096;
+
+/**
+ * Reads a byte stream to the end, or returns null once it passes `limit` bytes. The parameter is
+ * `ReadableStream<unknown>` because platform bodies are typed as that at the boundary; a chunk that
+ * is not a `Uint8Array` is a contract violation and throws instead of being coerced.
+ */
+async function readAtMost(
+  stream: ReadableStream<unknown>,
+  limit: number
+): Promise<Uint8Array<ArrayBuffer> | null> {
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!(value instanceof Uint8Array)) {
+      await reader.cancel();
+      throw new TypeError('archive body yielded a non-byte chunk');
+    }
+    total += value.byteLength;
+    if (total > limit) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  const joined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    joined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return joined;
+}
+
+/**
+ * A size-bounded archive read for the custody path only: the compressed body and the inflated
+ * bytes are both capped, so an oversized or expansion-heavy object is reported as `corrupt`
+ * instead of being downloaded whole or inflated without a bound.
+ */
+export async function readArchivedObjectBounded(
+  bucket: ArchiveBucket,
+  key: string
+): Promise<ArchivedRead> {
+  const object = await bucket.get(key);
+  if (!object) return { kind: 'missing' };
+  if (object.size > ARCHIVE_READ_MAX_COMPRESSED_BYTES) {
+    return { kind: 'corrupt', detail: 'compressed_size' };
+  }
+  const compressed = await readAtMost(object.body, ARCHIVE_READ_MAX_COMPRESSED_BYTES);
+  if (compressed === null) return { kind: 'corrupt', detail: 'compressed_size' };
+  // Decompression and parsing are about the bytes, not about R2: an undecodable body is
+  // `corrupt`, like readArchivedObject, while a get/stream failure above stays thrown (retryable).
+  try {
+    const source = new ReadableStream<BufferSource>({
+      start(controller) {
+        controller.enqueue(compressed);
+        controller.close();
+      },
+    });
+    const inflated = await readAtMost(
+      source.pipeThrough(new DecompressionStream('gzip')),
+      ARCHIVE_READ_MAX_INFLATED_BYTES
+    );
+    if (inflated === null) return { kind: 'corrupt', detail: 'inflated_size' };
+    const parsed = ArchivedBatchSchema.safeParse(
+      JSON.parse(
+        new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(inflated)
+      ) as unknown
+    );
+    if (!parsed.success) return { kind: 'corrupt', detail: 'schema' };
+    return { kind: 'ok', object: parsed.data, bytes: inflated.byteLength };
+  } catch (error) {
+    return { kind: 'corrupt', detail: errorName(error) };
+  }
+}
+
+/**
+ * Writes an object only if the key is free. `strictExisting` adds the checks a custody append
+ * needs before it may adopt an existing object: the stored stream, range, predecessor and
+ * contents must equal the object being written, the stored chain hash must recompute from them,
+ * and the readback is size-bounded. The ordinary path keeps the single stored-hash comparison and
+ * its unbounded read, so a successful put still costs no extra read.
+ */
 export async function writeArchivedBatch(
   bucket: ArchiveBucket,
-  object: ArchivedBatch
+  object: ArchivedBatch,
+  strictExisting = false
 ): Promise<'written' | 'existing'> {
   const key = archiveObjectKey(object.batch.stream, object.batch.toSeq);
   const outcome = await putImmutable(bucket, key, await gzipJson(object), 'application/gzip');
   if (outcome === 'written') return outcome;
 
-  const stored = await readArchivedObject(bucket, key);
+  const stored = strictExisting
+    ? await readArchivedObjectBounded(bucket, key)
+    : await readArchivedObject(bucket, key);
   if (stored.kind === 'missing') {
     throw new Error(`archive object ${key} disappeared between write and read`);
   }
-  const storedHash = stored.kind === 'ok' ? stored.object.hash : 'unreadable';
-  if (storedHash !== object.hash) throw new ArchiveConflictError(key, storedHash, object.hash);
+  if (stored.kind !== 'ok') throw new ArchiveConflictError(key, 'unreadable', object.hash);
+  const found = stored.object;
+  if (found.hash !== object.hash) throw new ArchiveConflictError(key, found.hash, object.hash);
+  if (strictExisting) {
+    const sameShape =
+      found.batch.stream === object.batch.stream &&
+      found.batch.fromSeq === object.batch.fromSeq &&
+      found.batch.toSeq === object.batch.toSeq &&
+      found.prevHash === object.prevHash &&
+      canonicalJson(found.batch) === canonicalJson(object.batch) &&
+      (await chainHash(found.prevHash, found.batch)) === found.hash;
+    if (!sameShape) throw new ArchiveConflictError(key, found.hash, object.hash);
+  }
   return 'existing';
 }
 

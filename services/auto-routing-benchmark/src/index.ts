@@ -148,9 +148,9 @@ app.post('/container/case-result', async c => {
   return c.body(null, accepted ? 204 : 404);
 });
 // The same is true of inference: the case capability (an HMAC over the exact paid
-// generation) is its credential, so these routes also precede the backend-secret middleware.
+// generation) is its credential. The case-admit route installs its own guard there.
 registerCaseInferenceRoutes(app);
-// The RFC 9728 document the STS challenge names, public while the admin switch admits STS.
+// The RFC 9728 document the STS challenge names, public while an STS receiver is configured.
 // Otherwise the request continues to the guard below, exactly as before this route existed.
 app.use(RESOURCE_METADATA_PATH, async (c, next) => {
   const metadata = c.req.method === 'GET' ? protectedResourceMetadata(c.env) : null;

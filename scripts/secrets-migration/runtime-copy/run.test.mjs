@@ -1,20 +1,18 @@
-// Synthetic proof for the M84 driver (../m84-notifications-run.mjs) and its workflow. A simulated
-// account (scripts, deployments, versions, store, copier, cron ticks) drives every branch. Each
-// tick runs the real core `runTick` against the fake Infisical, so the receipts are the copier's
-// own, and every gate is the real core gate. No provider, credential or real value is involved.
+// Synthetic proof for the runtime copier driver (../runtime-copy-run.mjs) and its matrix
+// workflow, for the checked-in table's Notifications entry. A simulated account (scripts,
+// deployments, versions, store, copier, cron ticks) drives every branch. Each tick runs the real
+// core `runTick` against the fake Infisical, so the receipts are the copier's own, and every gate
+// is the real core gate. No provider, credential or real value is involved.
 
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import {
-  BATCH_TARGETS,
-  COPIER,
-  ENVIRONMENT,
   OPERATOR_META,
   OPERATOR_SCHEMA,
   RENDER_CONFIG,
@@ -28,66 +26,147 @@ import {
   exitCode,
   github,
   jsonObjectSplitter,
+  planDispatch,
   planRun,
   receiptsOf,
   rolloutRunsDuring,
   run,
   runChild,
   stopChild,
-} from '../m84-notifications-run.mjs';
-import { NAME_MAP, moduleHashes } from './checks.mjs';
+  targetOf,
+} from '../runtime-copy-run.mjs';
 import {
-  CLIENT_ID,
-  CLIENT_SECRET,
+  OIDC_AUDIENCE,
+  OIDC_CLAIMS,
+  WORKER_SOURCES,
+  copyEnvironment,
+  moduleHashes,
+  oidcBinding,
+} from './checks.mjs';
+import {
+  BATCH,
+  DISPATCH_SHA,
+  DISPATCH_RUN_ID,
+  IDENTITY_ID,
+  JWT,
+  OIDC_REQUEST_TOKEN,
+  OIDC_URL,
+  FIXTURE,
   armedCopierBindings,
   copierSettingsResult,
   fakeGateNamespace,
   fakeInfisical,
+  fakeJwt,
+  fakeOidc,
+  fakeProviders,
   iso,
   leakForms,
   makeEnv,
   syntheticValues,
   unarmedCopierBindings,
 } from './fakes.mjs';
-import { CRON, RECEIPT_SCHEMA, WRITER_SECRET, runTick } from './src/core.mjs';
-import { BATCH } from './src/manifest.mjs';
+import { CRON, RECEIPT_SCHEMA, WRITER_SECRET, runTick, tableOf } from './src/core.mjs';
+import { TABLE } from './src/table.mjs';
+
+const NAME_MAP = WORKER_SOURCES.notifications.names;
+const TARGET = targetOf('notifications', FIXTURE);
+const { copier: COPIER, targets: BATCH_TARGETS } = TARGET;
 
 const T0 = Date.parse('2026-11-27T18:00:00Z');
-const SHA = 'c'.repeat(40);
+const SHA = DISPATCH_SHA;
 const STORE_ID = BATCH.rows[0].storeId;
 const PRINCIPAL = 'synthetic-reader-principal';
 const ns = () => randomUUID().replaceAll('-', '');
+const CF_TOKEN_ID = 'b'.repeat(32);
+const CF_EXPIRES = iso(T0 + 90 * 60_000);
+const SOURCE_VERSION = 'e5a46300-3e14-47b2-a801-1d4df9dd4845';
+const ENVIRONMENT_ID = 68;
+const APPROVAL_PATH = `/repos/Kilo-Org/cloud/actions/runs/${DISPATCH_RUN_ID}/approvals`;
+const ACCOUNT_RESOURCE = `com.cloudflare.api.account.${BATCH.accountId}`;
 
-function operatorMeta(overrides = {}) {
+const approval = (worker = TARGET.worker) => ({
+  state: 'approved',
+  user: { id: 42, type: 'User' },
+  environments: [{ id: ENVIRONMENT_ID, name: copyEnvironment(worker) }],
+});
+
+const environmentReadback = worker => ({
+  id: String(ENVIRONMENT_ID),
+  name: copyEnvironment(worker),
+  canAdminsBypass: false,
+  protectedBranches: false,
+  customBranchPolicies: true,
+  branchPolicies: ['branch:main'],
+  reviewerRules: [{ reviewerIds: [OIDC_CLAIMS.actor_id, '42'], preventSelfReview: true }],
+  secretNames: [
+    'RUNTIME_COPY_CLOUDFLARE_API_TOKEN',
+    'RUNTIME_COPY_OIDC_IDENTITY_ID',
+    'RUNTIME_COPY_OPERATOR_PREFLIGHT',
+  ],
+  shadowedSecretNames: [],
+});
+
+const cloudflareReadback = () => ({
+  approval: {
+    reference: 'operator/approved-policy-1',
+    tokenId: CF_TOKEN_ID,
+    expiresAt: CF_EXPIRES,
+  },
+  effectivePolicy: {
+    tokenId: CF_TOKEN_ID,
+    expiresAt: CF_EXPIRES,
+    policies: [
+      {
+        effect: 'allow',
+        resources: { [ACCOUNT_RESOURCE]: '*' },
+        permissionGroups: ['Workers Scripts Write', 'Secrets Store Write'],
+      },
+      {
+        effect: 'allow',
+        resources: { [ACCOUNT_RESOURCE]: { 'com.cloudflare.api.account.zone.*': '*' } },
+        permissionGroups: ['Zone Read', 'Workers Routes Read'],
+      },
+    ],
+  },
+  exclusiveWindowEndsAt: CF_EXPIRES,
+  sourceVersionId: SOURCE_VERSION,
+});
+
+function operatorMeta(overrides = {}, target = TARGET) {
+  const { batch } = target;
   return {
     schema: OPERATOR_SCHEMA,
-    batch: BATCH.id,
+    batch: batch.id,
     commit: SHA,
-    sourceScript: BATCH.sourceScript,
-    targets: [...BATCH_TARGETS],
+    githubRunId: DISPATCH_RUN_ID,
+    githubEnvironment: environmentReadback(batch.sourceScript),
+    cloudflare: cloudflareReadback(),
+    sourceScript: batch.sourceScript,
+    targets: [...target.targets],
     readAt: iso(T0 - 5 * 60_000),
     allowedReaders: [PRINCIPAL],
     infisical: {
-      names: { '/workloads/notifications': [] },
+      names: Object.fromEntries(batch.rows.map(row => [row.secretPath, []])),
       syncs: [],
       imports: [],
       readers: [{ principal: PRINCIPAL, environment: 'production', paths: ['/shared'] }],
       approvalPolicies: [],
     },
     writer: {
-      clientId: CLIENT_ID,
-      permissions: BATCH.rows.map(r => ({
+      identityId: IDENTITY_ID,
+      authMethod: 'oidc-auth',
+      universalAuthPresent: false,
+      oidc: oidcBinding(batch.sourceScript, SHA, DISPATCH_RUN_ID),
+      permissions: batch.rows.map(r => ({
         action: 'create',
         environment: 'production',
         secretPath: r.secretPath,
         secretName: r.secretKey,
       })),
       auth: {
-        accessTokenTTL: 300,
-        accessTokenMaxTTL: 300,
-        accessTokenNumUsesLimit: BATCH.rows.length + 1,
-        clientSecretNumUsesLimit: 1,
-        clientSecretExpiresAt: iso(T0 + 41 * 60_000 + 30_000),
+        accessTokenTTL: 2700,
+        accessTokenMaxTTL: 2700,
+        accessTokenNumUsesLimit: batch.rows.length + 1,
       },
     },
     ...overrides,
@@ -97,17 +176,21 @@ function operatorMeta(overrides = {}) {
 function baseEnv(overrides = {}) {
   return {
     GITHUB_REPOSITORY: 'Kilo-Org/cloud',
+    GITHUB_REPOSITORY_ID: OIDC_CLAIMS.repository_id,
+    GITHUB_ACTOR_ID: OIDC_CLAIMS.actor_id,
     GITHUB_REF: 'refs/heads/main',
     GITHUB_EVENT_NAME: 'workflow_dispatch',
     GITHUB_SHA: SHA,
     EXPECTED_COMMIT: SHA,
-    GITHUB_RUN_ID: '4242',
+    GITHUB_RUN_ID: DISPATCH_RUN_ID,
     GITHUB_RUN_ATTEMPT: '1',
     RUNNER_TEMP: '/tmp/runner-temp',
+    COPY_WORKER: 'notifications',
     GITHUB_TOKEN: 'synthetic-github-token',
     CLOUDFLARE_API_TOKEN: 'synthetic-cloudflare-token',
-    M65_INFISICAL_CLIENT_ID: CLIENT_ID,
-    [WRITER_SECRET]: CLIENT_SECRET,
+    M65_INFISICAL_IDENTITY_ID: IDENTITY_ID,
+    ACTIONS_ID_TOKEN_REQUEST_URL: OIDC_URL,
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN: OIDC_REQUEST_TOKEN,
     [OPERATOR_META]: JSON.stringify(operatorMeta()),
     PATH: '/usr/bin:/bin',
     HOME: '/tmp',
@@ -115,8 +198,8 @@ function baseEnv(overrides = {}) {
   };
 }
 
-const sourceBindings = () => [
-  ...NAME_MAP.map(r => ({
+const sourceBindings = (names = NAME_MAP) => [
+  ...names.map(r => ({
     name: r.binding,
     type: 'secrets_store_secret',
     store_id: r.storeId,
@@ -130,16 +213,29 @@ const sourceBindings = () => [
  * versions keep their own bindings, as `GET .../versions/<id>` returns them.
  */
 function makeWorld(o = {}) {
-  const values = syntheticValues();
-  const infisical = fakeInfisical();
+  const table = o.table ?? FIXTURE;
+  const { batch, copier: copierScript, source } = targetOf(o.worker ?? 'notifications', table);
+  const sourceNames = WORKER_SOURCES[source].names;
+  const values = syntheticValues(batch);
+  const infisical = fakeInfisical({ batch, ...o.infisical });
+  const oidcCalls = o.oidcCalls ?? [];
+  const oidc = fakeOidc({
+    jwt: o.jwt ?? fakeJwt({}, source),
+    status: o.oidcStatus,
+    calls: oidcCalls,
+  });
+  const fetchImpl = fakeProviders(infisical, oidc);
   const gate = fakeGateNamespace();
   const clock = { t: T0, now: () => clock.t };
   const calls = [];
   const readLog = [];
   const scripts = new Map([
     [
-      'notifications',
-      { versions: [{ version_id: randomUUID(), percentage: 100 }], bindings: sourceBindings() },
+      source,
+      {
+        versions: [{ version_id: SOURCE_VERSION, percentage: 100 }],
+        bindings: sourceBindings(sourceNames),
+      },
     ],
     ['other-a', { versions: [{ version_id: randomUUID(), percentage: 100 }], bindings: [] }],
     [
@@ -154,12 +250,12 @@ function makeWorld(o = {}) {
     ],
   ]);
   if (o.copierPreexists)
-    scripts.set(COPIER, {
+    scripts.set(copierScript, {
       versions: [{ version_id: randomUUID(), percentage: 100 }],
       bindings: [],
     });
   o.setup?.(scripts);
-  const storeSecrets = NAME_MAP.map(r => ({
+  const storeSecrets = sourceNames.map(r => ({
     id: ns(),
     name: r.secretName,
     status: 'active',
@@ -167,7 +263,27 @@ function makeWorld(o = {}) {
   }));
   let copier = null;
   let snapshots = 0;
-  const world = { values, infisical, gate, clock, calls, readLog, scripts, o, secretInputs: [] };
+  let sourceReads = 0;
+  let storeReads = 0;
+  const world = {
+    values,
+    infisical,
+    oidc,
+    oidcCalls,
+    fetch: (url, init) => {
+      calls.push(['provider', new URL(url).pathname]);
+      return fetchImpl(url, init);
+    },
+    masked: [],
+    gate,
+    clock,
+    calls,
+    readLog,
+    scripts,
+    table,
+    o,
+    secretInputs: [],
+  };
 
   const fail = name => {
     if (o.cfFail?.[name]) throw new StopError(o.cfFail[name]);
@@ -179,43 +295,47 @@ function makeWorld(o = {}) {
   };
 
   world.cf = {
-    async scriptNames() {
-      calls.push(['cf', 'scriptNames']);
-      snapshots += 1;
-      o.onSnapshot?.(world, snapshots);
-      fail('scriptNames');
-      return [...scripts.keys(), ...(copier ? [COPIER] : [])].sort();
+    async verifyAccountToken() {
+      calls.push(['cf', 'verifyAccountToken']);
+      return { id: CF_TOKEN_ID, status: 'active', expires_on: CF_EXPIRES, ...o.tokenVerify };
     },
-    async deploymentVersions(name) {
+    async deploymentVersions(name, opts) {
+      if (name === source && opts?.timeoutMs !== undefined) {
+        calls.push(['cf', 'snapshot']);
+        o.onSnapshot?.(world, ++snapshots);
+      }
       fail('deploymentVersions');
       o.onDeploymentVersions?.(world, name);
       const versions =
-        name === COPIER && copier
+        name === copierScript && copier
           ? [{ version_id: copier.version, percentage: 100 }]
           : structuredClone(scripts.get(name)?.versions ?? null);
       return versions?.sort((a, b) => a.version_id.localeCompare(b.version_id)) ?? null;
     },
     async version(name, versionId) {
       calls.push(['cf', 'version', name]);
-      if (name === COPIER && copier?.versions.has(versionId)) {
+      if (name === copierScript && copier?.versions.has(versionId)) {
         return { id: versionId, bindings: structuredClone(copier.versions.get(versionId)) };
       }
       const s = scripts.get(name);
       if (!s?.versions.some(v => v.version_id === versionId)) {
         throw new StopError('cloudflare_api_error');
       }
-      const bindings = name === 'notifications' && o.sourceVersionBindings;
-      return { id: versionId, bindings: structuredClone(bindings || s.bindings) };
+      const bindings =
+        name === source
+          ? (o.onSourceVersion?.(++sourceReads, s.bindings) ?? s.bindings)
+          : s.bindings;
+      return { id: versionId, bindings: structuredClone(bindings) };
     },
     async scriptSettings(name) {
       fail('scriptSettings');
-      if (name === COPIER && copier) return { ...copierSettingsResult(), ...o.settingsPatch };
+      if (name === copierScript && copier) return { ...copierSettingsResult(), ...o.settingsPatch };
       // The source's settings always look right; the gates must read its serving version.
       const s = scripts.get(name);
-      return s ? { bindings: name === 'notifications' ? sourceBindings() : [] } : null;
+      return s ? { bindings: s.bindings } : null;
     },
     async scriptStatus(name) {
-      return (name === COPIER && copier) || scripts.has(name) ? 200 : 404;
+      return (name === copierScript && copier) || scripts.has(name) ? 200 : 404;
     },
     async schedules() {
       return [CRON];
@@ -227,8 +347,8 @@ function makeWorld(o = {}) {
       return moduleHashes();
     },
     async doNamespaces(name) {
-      return copier && name === COPIER
-        ? [{ id: copier.namespace, script: COPIER, class: 'M65Gate' }]
+      return copier && name === copierScript
+        ? [{ id: copier.namespace, script: copierScript, class: 'M65Gate' }]
         : [];
     },
     async domains() {
@@ -246,17 +366,22 @@ function makeWorld(o = {}) {
     async storeSecrets(storeId) {
       fail('storeSecrets');
       assert.equal(storeId, STORE_ID);
-      return structuredClone(storeSecrets);
+      return structuredClone(o.onStoreSecrets?.(++storeReads, storeSecrets) ?? storeSecrets);
     },
     async deleteScript(name) {
       calls.push(['cf', 'deleteScript', name]);
-      assert.equal(name, COPIER);
+      assert.equal(name, copierScript);
       fail('deleteScript');
       copier = null;
     },
   };
 
   world.gh = {
+    async reviewHistory(runId) {
+      calls.push(['gh', 'reviewHistory', runId]);
+      assert.equal(runId, DISPATCH_RUN_ID);
+      return [approval(source)];
+    },
     async activeRuns(workflow) {
       calls.push(['gh', 'activeRuns', workflow]);
       return o.activeRuns?.(workflow, world) ?? 0;
@@ -277,9 +402,11 @@ function makeWorld(o = {}) {
     );
     world.pins = {
       M65_RUN_ID: flags['--run-id'],
+      M65_BATCH: flags['--batch'],
       M65_NOT_BEFORE: flags['--not-before'],
       M65_NOT_AFTER: flags['--not-after'],
-      M65_INFISICAL_CLIENT_ID: flags['--client-id'],
+      M65_INFISICAL_IDENTITY_ID: flags['--identity-id'],
+      M65_TOKEN_EXPIRES_AT: flags['--token-expires-at'],
     };
     world.out = flags['--out'];
     return {
@@ -287,7 +414,7 @@ function makeWorld(o = {}) {
       output: `${JSON.stringify({
         configPath: flags['--out'],
         configSha256: 'f'.repeat(64),
-        name: COPIER,
+        name: copierScript,
         cron: CRON,
         notBefore: flags['--not-before'],
         notAfter: flags['--not-after'],
@@ -307,7 +434,7 @@ function makeWorld(o = {}) {
       const { code = 0, lands = true, pins = world.pins } = o.deploy ?? {};
       if (lands) {
         copier = { deployedAt: clock.t, pins: world.pins, namespace: ns(), versions: new Map() };
-        newCopierVersion(unarmedCopierBindings(pins, copier.namespace));
+        newCopierVersion(unarmedCopierBindings(pins, copier.namespace, batch));
       }
       return { code, output: code ? 'X [code: 10021]' : '' };
     }
@@ -317,7 +444,7 @@ function makeWorld(o = {}) {
       const { code = 0, lands = true, extra = [] } = o.put ?? {};
       if (lands) {
         copier.armedAt = clock.t;
-        newCopierVersion([...armedCopierBindings(copier.pins, copier.namespace), ...extra]);
+        newCopierVersion([...armedCopierBindings(copier.pins, copier.namespace, batch), ...extra]);
       }
       return { code, output: '' };
     }
@@ -348,10 +475,13 @@ function makeWorld(o = {}) {
         notBefore: copier.pins.M65_NOT_BEFORE,
         notAfter: copier.pins.M65_NOT_AFTER,
         armed: copier.armed,
+        token: world.secretInputs.at(-1),
+        batch,
         readLog,
         extra: {
           M65_RUN_ID: copier.pins.M65_RUN_ID,
-          M65_INFISICAL_CLIENT_ID: copier.pins.M65_INFISICAL_CLIENT_ID,
+          M65_INFISICAL_IDENTITY_ID: copier.pins.M65_INFISICAL_IDENTITY_ID,
+          M65_TOKEN_EXPIRES_AT: copier.pins.M65_TOKEN_EXPIRES_AT,
           CF_VERSION_METADATA: { id: copier.version, tag: '', timestamp: iso(copier.deployedAt) },
         },
       });
@@ -361,11 +491,11 @@ function makeWorld(o = {}) {
         scheduledTime: t,
         now: () => clock.t,
         fetchImpl: infisical.fetch,
-        batch: BATCH,
+        batch,
       });
       return {
         outcome: 'ok',
-        scriptName: COPIER,
+        scriptName: copierScript,
         event: { cron: CRON, scheduledTime: t },
         logs: [{ message: [JSON.stringify(receipt)], level: 'log', timestamp: clock.t }],
         exceptions: o.exceptions ? [{ name: 'Error', message: 'synthetic' }] : [],
@@ -388,10 +518,13 @@ function ioOf(world, o = {}, env = baseEnv()) {
     node: world.node,
     wrangler: world.wrangler,
     startTail: world.startTail,
+    fetchImpl: world.fetch,
+    mask: line => world.masked.push(line),
     headSha: o.headSha ?? SHA,
     log: () => {},
     printTable: world.printTable,
     nameTable: o.nameTable,
+    table: world.table,
     signal: o.signal,
     sleep: async () => {},
   };
@@ -407,8 +540,9 @@ async function drive(o = {}, envOverrides = {}) {
   });
   const text = JSON.stringify(report) + logs.join('\n') + world.printed.join('\n');
   const leaked = leakForms(world.values, [
+    ...world.oidcCalls.map(c => c.auth ?? ''),
     ...world.infisical.issued,
-    PRINCIPAL,
+    OIDC_REQUEST_TOKEN,
     'synthetic-github-token',
     'synthetic-cloudflare-token',
   ]).filter(f => text.includes(f));
@@ -424,11 +558,11 @@ const wranglerVerbs = world =>
 const callIndex = (world, ...match) =>
   world.calls.findIndex(c => match.every((m, i) => c[i] === m));
 
-/** Nothing was armed: no `secret put`, no Infisical call, no source read. */
+/** Nothing was armed: no `secret put`, no Infisical create, no source read. */
 function assertNeverArmed(world) {
   assert.ok(!wranglerVerbs(world).includes('secret'));
   assert.deepEqual(world.secretInputs, []);
-  assert.equal(world.infisical.calls.length, 0);
+  assert.equal(world.infisical.creates, 0);
   assert.equal(world.readLog.length, 0);
 }
 
@@ -437,11 +571,26 @@ test('happy path: unarmed preflight, then arm, one copy, cleanup; Cloudflare hal
   assert.equal(report.status, 'cloudflare_complete', JSON.stringify(report.gates));
   assert.equal(exitCode(report), 0);
   assert.deepEqual(wranglerVerbs(world), ['deploy', 'secret', 'delete']);
-  assert.deepEqual(world.secretInputs, [CLIENT_SECRET]);
-  for (const c of world.calls) assert.ok(!c.some(a => String(a).includes(CLIENT_SECRET)));
+  assert.deepEqual(world.secretInputs, world.infisical.issued);
+  assert.deepEqual(world.masked, [JWT, ...world.infisical.issued]);
+  assert.ok(world.calls.every(c => !c.includes(world.infisical.issued[0])));
   assert.equal(env[WRITER_SECRET], undefined);
   assert.equal(env[OPERATOR_META], undefined);
-  assert.equal(world.infisical.clientSecretUses, 1);
+  assert.equal(env.ACTIONS_ID_TOKEN_REQUEST_TOKEN, undefined);
+  assert.equal(env.ACTIONS_ID_TOKEN_REQUEST_URL, undefined);
+  assert.equal(world.oidcCalls[0].audience, OIDC_AUDIENCE);
+  assert.equal(world.infisical.logins, 1);
+  assert.deepEqual(report.driverRevoke, { revoke: 200, status: 401, revoked: true });
+  assert.deepEqual(report.rowResults, [
+    {
+      target: BATCH_TARGETS[0],
+      created: 'yes',
+      bytesParity: true,
+      serializationParity: true,
+      echo: 'equal',
+      reason: null,
+    },
+  ]);
   assert.equal(world.infisical.creates, 1);
   assert.deepEqual([...world.infisical.store.keys()], [...BATCH_TARGETS]);
   assert.deepEqual(report.batchTargets, [
@@ -463,8 +612,11 @@ test('happy path: unarmed preflight, then arm, one copy, cleanup; Cloudflare hal
     report.phases.map(p => p.name),
     [
       'name_table',
+      'verify_environment_approval',
       'github_guards',
+      'verify_cloudflare_token',
       'snapshot_before',
+      'verify_source',
       'render',
       'deploy_unarmed',
       'await_unarmed_readiness',
@@ -481,6 +633,7 @@ test('happy path: unarmed preflight, then arm, one copy, cleanup; Cloudflare hal
     report.gates.map(g => [g.gate, g.ok]),
     [
       ['table', true],
+      ['source-preflight', true],
       ['preflight', true],
       ['preflight-armed', true],
       ['postrun-cloudflare', true],
@@ -512,8 +665,62 @@ test('happy path: unarmed preflight, then arm, one copy, cleanup; Cloudflare hal
   assert.deepEqual(leaked, []);
 });
 
+test('the confirmed Session Ingest table reaches the real copy core with one Create-only row', async () => {
+  const target = targetOf('session-ingest', TABLE);
+  const { world, report, leaked } = await drive(
+    { table: TABLE, worker: target.worker },
+    { COPY_WORKER: target.worker, [OPERATOR_META]: JSON.stringify(operatorMeta({}, target)) }
+  );
+  assert.equal(exitCode(report), 0, JSON.stringify(report));
+  assert.deepEqual(report.monitoredWorkers, ['session-ingest']);
+  assert.deepEqual(world.readLog, ['SESSION_SHARE_JWT_SECRET_PROD']);
+  assert.deepEqual(report.rowResults, [
+    {
+      target: '/workloads/session-ingest/SESSION_SHARE_JWT_SECRET',
+      created: 'yes',
+      bytesParity: true,
+      serializationParity: true,
+      echo: 'equal',
+      reason: null,
+    },
+  ]);
+  assert.deepEqual([...world.infisical.store.keys()], target.targets);
+  assert.equal(
+    world.infisical.store.get(target.targets[0]),
+    world.values.SESSION_SHARE_JWT_SECRET_PROD
+  );
+  assert.deepEqual(leaked, []);
+});
+
+test('a declined or parity-failed Create is reported by target, without retry or successful exit', async () => {
+  for (const [infisical, created, echo, reason] of [
+    [{ preexisting: BATCH_TARGETS }, 'no', null, 'create_http_400'],
+    [{ normalize: v => v.toUpperCase() }, 'yes', 'differs', 'stored_echo_mismatch'],
+  ]) {
+    const { world, report, leaked } = await drive({ infisical });
+    assert.deepEqual(
+      [report.status, exitCode(report), world.infisical.creates],
+      ['incomplete', 1, 1]
+    );
+    assert.deepEqual(report.rowResults, [
+      {
+        target: BATCH_TARGETS[0],
+        created,
+        bytesParity: true,
+        serializationParity: true,
+        echo,
+        reason,
+      },
+    ]);
+    assert.deepEqual(report.driverRevoke, { revoke: 200, status: 401, revoked: true });
+    if (created === 'no')
+      assert.equal(world.infisical.store.get(BATCH_TARGETS[0]), 'pre-existing-synthetic');
+    assert.deepEqual(leaked, []);
+  }
+});
+
 test('whole run with the real GitHub client never requests environment settings', async t => {
-  // The copy job's token cannot read environments; the operator reads them back before dispatch.
+  // The only job-token reads are the exact-run approval and the rollout guard.
   const scenarios = {
     happy: [{}, 'cloudflare_complete'],
     // Drift also lists rollout runs during cleanup, so every GitHub read of the driver is covered.
@@ -521,7 +728,9 @@ test('whole run with the real GitHub client never requests environment settings'
       {
         onSnapshot: (w, n) => {
           if (n === 2)
-            w.scripts.get('other-a').versions = [{ version_id: randomUUID(), percentage: 100 }];
+            w.scripts.get('notifications').versions = [
+              { version_id: randomUUID(), percentage: 100 },
+            ];
         },
       },
       null,
@@ -532,6 +741,7 @@ test('whole run with the real GitHub client never requests environment settings'
       const urls = [];
       const fetchImpl = async url => {
         urls.push(new URL(url));
+        if (new URL(url).pathname === APPROVAL_PATH) return Response.json([approval()]);
         return new Response(JSON.stringify({ total_count: 0, workflow_runs: [] }), {
           status: 200,
         });
@@ -542,20 +752,21 @@ test('whole run with the real GitHub client never requests environment settings'
       if (status) assert.equal(report.status, status, JSON.stringify(report.gates));
       else assert.equal(report.stopReason, 'drift_before_arm');
       assert.ok(urls.length >= ROLLOUT_WORKFLOWS.length);
+      assert.equal(urls[0].pathname, APPROVAL_PATH);
       if (name === 'drift') assert.ok(urls.some(u => u.searchParams.has('created')));
       for (const u of urls) {
         assert.ok(!/\/environments\b|deployment-branch-policies/.test(u.pathname), u.pathname);
+        if (u.pathname === APPROVAL_PATH) continue;
         assert.match(u.pathname, /^\/repos\/Kilo-Org\/cloud\/actions\/workflows\/[\w.-]+\/runs$/);
       }
+      assert.equal(urls.filter(u => u.pathname === APPROVAL_PATH).length, 1);
     });
   }
 });
 
-test('window: the earliest minute tick that both the lead and the writer expiry allow', () => {
-  const env = baseEnv();
-  const at = (expiresMs, nowMs = T0) =>
-    planRun(env, { writer: { auth: { clientSecretExpiresAt: iso(expiresMs) } } }, nowMs);
-  const lead = at(T0 + 41 * 60_000 + 30_000);
+test('window: the earliest minute tick that both the lead and the token expiry allow', () => {
+  const at = (expiresMs, nowMs = T0) => planRun(baseEnv(), nowMs, expiresMs);
+  const lead = at(T0 + 45 * 60_000);
   assert.equal(lead.notBefore, T0 + 24 * 60_000);
   assert.equal(lead.notAfter, T0 + 39 * 60_000);
   const byExpiry = at(T0 + 60 * 60_000);
@@ -569,27 +780,39 @@ test('window: the earliest minute tick that both the lead and the writer expiry 
   assert.deepEqual(at(T0 + 61 * 60_000, T0 + 60_000).notBefore, T0 + 31 * 60_000);
   assert.deepEqual(at(T0 + 60 * 60_000 + 1_000), { problem: 'writer_expiry_too_far' });
   assert.deepEqual(at(T0 + 75 * 60_000), { problem: 'writer_expiry_too_far' });
+  assert.deepEqual(at(NaN), { problem: 'writer_expiry_unreadable' });
   for (const p of [lead, byExpiry]) {
     assert.ok(p.armDeadline < p.putDeadline && p.putDeadline < p.armedReadyDeadline);
     assert.ok(p.armedReadyDeadline < p.notBefore);
+    assert.equal(p.cleanupDeadline, T0 + TIMING.stepLimitMs - TIMING.cleanupSlackMs);
   }
 });
 
 test('context and operator refusals make no provider, GitHub or process call', async t => {
   const cases = [
     [{ GITHUB_REF: 'refs/heads/feature' }, 'ref'],
+    [{ COPY_WORKER: 'not-in-table' }, 'worker'],
+    [{ COPY_WORKER: '__proto__' }, 'worker'],
+    [{ GITHUB_RUN_ID: 'wrong' }, 'run_id'],
+    [{ CLOUDFLARE_API_TOKEN: '' }, 'cloudflare_token'],
     [{ GITHUB_REPOSITORY: 'someone/cloud' }, 'repository'],
+    [{ GITHUB_REPOSITORY_ID: '1' }, 'repository'],
+    [{ GITHUB_ACTOR_ID: '1' }, 'actor_id'],
+    [{ GITHUB_RUN_ATTEMPT: '2' }, 'run_attempt'],
     [{ GITHUB_EVENT_NAME: 'push' }, 'event'],
     [{ EXPECTED_COMMIT: 'd'.repeat(40) }, 'expected_commit'],
     [{ GITHUB_TOKEN: '' }, 'github_token'],
-    [{ [WRITER_SECRET]: '' }, 'writer_secret'],
+    [{ ACTIONS_ID_TOKEN_REQUEST_TOKEN: '' }, 'oidc_request'],
+    [{ ACTIONS_ID_TOKEN_REQUEST_URL: '' }, 'oidc_request'],
     [{ [OPERATOR_META]: '' }, 'operator_meta'],
-    [{ M65_INFISICAL_CLIENT_ID: 'not-a-uuid' }, 'client_id'],
+    [{ M65_INFISICAL_IDENTITY_ID: 'not-a-uuid' }, 'identity_id'],
+    [{ M65_INFISICAL_IDENTITY_ID: '' }, 'identity_id'],
     [{ [OPERATOR_META]: JSON.stringify(operatorMeta(), null, 2) }, 'operator_meta_not_compact'],
     [
       { [OPERATOR_META]: JSON.stringify(operatorMeta({ commit: 'e'.repeat(40) })) },
       'operator_meta_commit',
     ],
+    [{ GITHUB_RUN_ID: '4243' }, 'operator_meta_run'],
     [
       { [OPERATOR_META]: JSON.stringify(operatorMeta({ readAt: iso(T0 - 31 * 60_000) })) },
       'operator_meta_stale',
@@ -602,36 +825,20 @@ test('context and operator refusals make no provider, GitHub or process call', a
     [
       {
         [OPERATOR_META]: JSON.stringify(
-          operatorMeta({ writer: { ...operatorMeta().writer, clientId: randomUUID() } })
+          operatorMeta({ writer: { ...operatorMeta().writer, identityId: randomUUID() } })
         ),
       },
-      'operator_meta_client',
+      'operator_meta_identity',
     ],
     [
       {
         [OPERATOR_META]: JSON.stringify(
           operatorMeta({
-            writer: {
-              ...operatorMeta().writer,
-              auth: { clientSecretExpiresAt: iso(T0 + 20 * 60_000) },
-            },
+            writer: { ...operatorMeta().writer, oidc: { subject: 'repo:x' } },
           })
         ),
       },
-      'writer_expiry_too_soon',
-    ],
-    [
-      {
-        [OPERATOR_META]: JSON.stringify(
-          operatorMeta({
-            writer: {
-              ...operatorMeta().writer,
-              auth: { clientSecretExpiresAt: iso(T0 + 3 * 3_600_000) },
-            },
-          })
-        ),
-      },
-      'writer_expiry_too_far',
+      'operator_meta_shape',
     ],
   ];
   for (const [env, problem] of cases) {
@@ -640,6 +847,8 @@ test('context and operator refusals make no provider, GitHub or process call', a
       assert.equal(report.status, 'refused');
       assert.deepEqual(report.problems, [problem]);
       assert.deepEqual(world.calls, []);
+      assert.deepEqual(world.oidcCalls, []);
+      assert.deepEqual(world.infisical.calls, []);
       assert.equal(exitCode(report), 1);
     });
   }
@@ -650,6 +859,132 @@ test('context and operator refusals make no provider, GitHub or process call', a
   });
 });
 
+test('missing or weak environment protection and cloud grants refuse before mint', async () => {
+  const env = environmentReadback(TARGET.worker);
+  const review = env.reviewerRules[0];
+  for (const githubEnvironment of [
+    null,
+    { ...env, id: null },
+    { ...env, name: 'production' },
+    { ...env, canAdminsBypass: true },
+    { ...env, protectedBranches: true },
+    { ...env, customBranchPolicies: false },
+    { ...env, branchPolicies: ['branch:*'] },
+    { ...env, reviewerRules: [] },
+    { ...env, reviewerRules: [review, review] },
+    { ...env, reviewerRules: [{ ...review, preventSelfReview: false }] },
+    { ...env, reviewerRules: [{ ...review, reviewerIds: [OIDC_CLAIMS.actor_id] }] },
+    { ...env, reviewerRules: [{ ...review, reviewerIds: ['42', '43'] }] },
+    { ...env, secretNames: env.secretNames.slice(1) },
+    { ...env, shadowedSecretNames: [env.secretNames[0]] },
+  ]) {
+    const meta = operatorMeta({ githubEnvironment });
+    const { world, report } = await drive({}, { [OPERATOR_META]: JSON.stringify(meta) });
+    assert.deepEqual(report.problems, ['operator_environment_unproved']);
+    assert.deepEqual(world.calls, []);
+  }
+  const correct = cloudflareReadback();
+  const [account, zone] = correct.effectivePolicy.policies;
+  for (const change of [
+    c => (c.approval.reference = ''),
+    c => (c.approval.tokenId = null),
+    c => (c.effectivePolicy.tokenId = 'a'.repeat(32)),
+    c => (c.effectivePolicy.expiresAt = null),
+    c => (c.effectivePolicy.expiresAt = iso(T0 + 80 * 60_000)),
+    c => (c.effectivePolicy.policies = [account]),
+    c => (c.effectivePolicy.policies[0].permissionGroups = ['Workers Scripts Write']),
+    c => c.effectivePolicy.policies[0].permissionGroups.push('Account API Tokens Read'),
+    c => c.effectivePolicy.policies[0].permissionGroups.push('Workers Scripts Write'),
+    c => (c.effectivePolicy.policies[1].permissionGroups = ['Zone Read']),
+    c => (c.effectivePolicy.policies = [account, zone, zone]),
+    c => (c.effectivePolicy.policies[0].resources = { 'com.cloudflare.api.account.*': '*' }),
+    c => (c.effectivePolicy.policies[1].resources = { 'com.cloudflare.api.account.zone.*': '*' }),
+    c => (c.effectivePolicy.policies[1].effect = 'deny'),
+    c => (c.approval.expiresAt = c.effectivePolicy.expiresAt = iso(T0 + 60 * 60_000)),
+    c => (c.approval.expiresAt = c.effectivePolicy.expiresAt = iso(T0 + 91 * 60_000)),
+    c => (c.exclusiveWindowEndsAt = iso(T0 + 60 * 60_000)),
+    c => (c.sourceVersionId = null),
+  ]) {
+    const cloudflare = cloudflareReadback();
+    change(cloudflare);
+    const { world, report } = await drive(
+      {},
+      { [OPERATOR_META]: JSON.stringify(operatorMeta({ cloudflare })) }
+    );
+    assert.deepEqual(report.problems, ['operator_cloudflare_unproved']);
+    assert.deepEqual(world.calls, []);
+  }
+});
+
+test('only an exact-run approval from an eligible independent human reaches OIDC', async () => {
+  const allow = approval();
+  const env = allow.environments[0];
+  const cases = [
+    [[]],
+    [[allow, allow]],
+    [[{ ...allow, state: 'pending' }]],
+    [[{ ...allow, state: 'rejected' }]],
+    [[{ ...allow, user: { id: Number(OIDC_CLAIMS.actor_id), type: 'User' } }]],
+    [[{ ...allow, user: { id: 43, type: 'User' } }]],
+    [[{ ...allow, user: { id: 42, type: 'Bot' } }]],
+    [[{ ...allow, environments: [{ ...env, id: env.id + 1 }] }]],
+    [[{ ...allow, environments: [{ ...env, name: 'production' }] }]],
+    [[{ ...allow, environments: [env, env] }]],
+    [null],
+    [new Response(null, { status: 403 }), 'environment_approval_unreadable', 'http_403'],
+    [new Response(null, { status: 404 }), 'environment_approval_unreadable', 'http_404'],
+    [new Response('{'), 'environment_approval_unreadable', 'body'],
+    [new Error('synthetic transport'), 'environment_approval_unreadable', 'transport'],
+  ];
+  for (const [body, reason = 'environment_approval_unproved', cause] of cases) {
+    const world = makeWorld();
+    const requests = [];
+    const gh = github({
+      token: 'synthetic-job-token',
+      async fetchImpl(url, init) {
+        requests.push(new URL(url).pathname);
+        assert.equal(init.redirect, 'manual');
+        assert.equal(init.headers.authorization, 'Bearer synthetic-job-token');
+        if (body instanceof Error) throw body;
+        return body instanceof Response ? body : Response.json(body);
+      },
+    });
+    const report = await run({ ...ioOf(world), gh });
+    assert.deepEqual(requests, [APPROVAL_PATH]);
+    assert.equal(report.stopReason, reason);
+    assert.deepEqual(report.stopDetail, cause ? { cause } : undefined);
+    assert.deepEqual(world.calls, [], 'no OIDC, Cloudflare or process call');
+  }
+});
+
+test('Cloudflare must verify the exact active token and source deployment before any deploy', async () => {
+  for (const tokenVerify of [
+    { status: 'disabled' },
+    { id: 'a'.repeat(32) },
+    { expires_on: undefined },
+    { expires_on: iso(T0 + 89 * 60_000) },
+  ]) {
+    const { world, report } = await drive({ tokenVerify });
+    assert.equal(report.stopReason, 'cloudflare_token_unproved');
+    assert.deepEqual(wranglerVerbs(world), []);
+    assert.equal(report.driverRevoke.revoked, true);
+  }
+  for (const versions of [
+    [{ version_id: randomUUID(), percentage: 100 }],
+    [
+      { version_id: SOURCE_VERSION, percentage: 50 },
+      { version_id: randomUUID(), percentage: 50 },
+    ],
+    [],
+  ]) {
+    const { world, report } = await drive({
+      setup: scripts => (scripts.get('notifications').versions = versions),
+    });
+    assert.equal(report.stopReason, 'source_version_unproved');
+    assert.deepEqual(wranglerVerbs(world), []);
+    assert.equal(report.driverRevoke.revoked, true);
+  }
+});
 test('an active rollout at start stops before deploy; one before arming deletes the unarmed copier', async () => {
   const atStart = await drive({ activeRuns: w => (w === 'deploy-production.yml' ? 1 : 0) });
   assert.equal(atStart.report.stopReason, 'rollout_active');
@@ -665,6 +1000,7 @@ test('an active rollout at start stops before deploy; one before arming deletes 
     beforeArm.report.gates.map(g => [g.gate, g.ok]),
     [
       ['table', true],
+      ['source-preflight', true],
       ['preflight', true],
     ]
   );
@@ -688,10 +1024,41 @@ test('no readiness tick before the arm deadline: never armed, closed copier dele
   assert.equal(report.cleanup.beforeNotBefore, true);
 });
 
-test('a refused metadata read in the unarmed preflight deletes the copier without arming', async () => {
+test('the copier never deploys when the Store read is denied', async () => {
   const { world, report } = await drive({ cfFail: { storeSecrets: 'cloudflare_unauthorized' } });
   assert.equal(report.stopReason, 'cloudflare_unauthorized');
-  assert.equal(report.phases.at(-1).name, 'preflight_gate');
+  assert.equal(report.phases.at(-1).name, 'verify_source');
+  assert.deepEqual(wranglerVerbs(world), []);
+  assertNeverArmed(world);
+});
+
+test('the copier never deploys with wrong live bindings or an ineligible Store entry', async () => {
+  for (const [opts, code] of [
+    [{ onSourceVersion: (_n, bindings) => bindings.slice(1) }, 'source_live_bindings_differ'],
+    [{ onStoreSecrets: () => [] }, 'store_secret_EXPO_ACCESS_TOKEN'],
+    [
+      { onStoreSecrets: (_n, items) => items.map(item => ({ ...item, status: 'inactive' })) },
+      'store_secret_EXPO_ACCESS_TOKEN',
+    ],
+    [
+      { onStoreSecrets: (_n, items) => items.map(item => ({ ...item, scopes: ['ai-gateway'] })) },
+      'store_secret_EXPO_ACCESS_TOKEN',
+    ],
+    [{ onStoreSecrets: (_n, items) => [...items, ...items] }, 'store_secret_EXPO_ACCESS_TOKEN'],
+  ]) {
+    const { world, report } = await drive(opts);
+    assert.equal(report.stopReason, 'source_preflight_failed');
+    assert.deepEqual(report.gates.at(-1).failures, [code]);
+    assert.deepEqual(wranglerVerbs(world), []);
+    assert.equal(report.driverRevoke.revoked, true);
+  }
+});
+
+test('an active Store entry replaced after deploy never reaches arm', async () => {
+  const { world, report } = await drive({
+    onStoreSecrets: (n, items) => (n === 2 ? items.map(item => ({ ...item, id: ns() })) : items),
+  });
+  assert.equal(report.stopReason, 'source_or_store_changed_before_arm');
   assert.deepEqual(wranglerVerbs(world), ['deploy', 'delete']);
   assertNeverArmed(world);
 });
@@ -700,14 +1067,14 @@ test('deployment drift before arming stops without arming; drift lists rollout r
   const { world, report } = await drive({
     onSnapshot: (w, n) => {
       if (n === 2)
-        w.scripts.get('other-a').versions = [{ version_id: randomUUID(), percentage: 100 }];
+        w.scripts.get('notifications').versions = [{ version_id: randomUUID(), percentage: 100 }];
     },
   });
   assert.equal(report.stopReason, 'drift_before_arm');
-  assert.deepEqual(report.drift, ['other-a']);
+  assert.deepEqual(report.drift, ['notifications']);
   assert.deepEqual(wranglerVerbs(world), ['deploy', 'delete']);
   assertNeverArmed(world);
-  assert.deepEqual(report.cleanup.drift, ['other-a']);
+  assert.deepEqual(report.cleanup.drift, ['notifications']);
   assert.equal(report.cleanup.gate.ok, false);
   assert.deepEqual(
     report.cleanup.rolloutRuns.map(r => r.workflow),
@@ -722,17 +1089,26 @@ test('deployment drift before arming stops without arming; drift lists rollout r
   assert.equal(exitCode(report), 1);
 });
 
+test('an unrelated Worker may deploy without holding the copier or failing cleanup', async () => {
+  const { report, world } = await drive({
+    onSnapshot(w, n) {
+      if (n === 2 || n === 3)
+        w.scripts.get('other-a').versions = [{ version_id: randomUUID(), percentage: 100 }];
+    },
+    onDeploymentVersions(_world, name) {
+      assert.ok(!name.startsWith('other-'), 'no unrelated deployment read');
+    },
+  });
+  assert.equal(exitCode(report), 0);
+  assert.deepEqual(report.cleanup.drift, []);
+  assert.deepEqual(wranglerVerbs(world), ['deploy', 'secret', 'delete']);
+});
+
 test('every unarmed preflight refusal stops before `secret put` and deletes the copier', async t => {
   const meta = mutate => {
     const m = operatorMeta();
     mutate(m);
     return { [OPERATOR_META]: JSON.stringify(m) };
-  };
-  const twoSourceVersions = scripts => {
-    scripts.get('notifications').versions = [
-      { version_id: randomUUID(), percentage: 50 },
-      { version_id: randomUUID(), percentage: 50 },
-    ];
   };
   const cases = [
     [
@@ -773,14 +1149,8 @@ test('every unarmed preflight refusal stops before `secret put` and deletes the 
       f => f.some(x => x.startsWith('target_present_or_unread_')),
     ],
     [
-      'mixed source serving versions',
-      { setup: twoSourceVersions },
-      {},
-      f => f.includes('source_serving_version_not_single'),
-    ],
-    [
       'source serving version bindings differ while its settings look right',
-      { sourceVersionBindings: sourceBindings().slice(1) },
+      { onSourceVersion: (n, bindings) => (n === 2 ? bindings.slice(1) : bindings) },
       {},
       f => f.some(x => x.startsWith('source_')),
     ],
@@ -806,7 +1176,8 @@ test('every unarmed preflight refusal stops before `secret put` and deletes the 
       assert.ok(expected(failures), JSON.stringify(failures));
       assert.deepEqual(wranglerVerbs(world), ['deploy', 'delete']);
       assertNeverArmed(world);
-      assert.equal(world.infisical.clientSecretUses, 0);
+      assert.equal(world.infisical.logins, 1);
+      assert.equal(report.driverRevoke.revoked, true);
       assert.equal(report.cleanup.beforeNotBefore, true);
       assert.equal(report.cleanup.scriptStatus, 404);
       assert.ok(!text.includes('synthetic-unlisted-reader'));
@@ -831,8 +1202,7 @@ test('a preflight refusal never arms, even when the cleanup delete is refused', 
   assert.equal(report.cleanup.scriptStatus, 200);
   assert.equal(report.armWrite, undefined);
   assert.deepEqual(report.unresolved, ['copier_not_proved_deleted']);
-  // Before not-before nothing can have been copied yet: revoking the writer prevents any copy.
-  assert.equal(report.operatorAction, 'REVOKE THE WRITER NOW');
+  assert.equal(report.operatorAction, 'read_back_copier_then_reconcile');
   assert.equal(exitCode(report), 1);
 });
 
@@ -866,11 +1236,11 @@ test('a put that fails after landing is unproved: the attributed armed copier is
   assert.equal(report.stopReason, 'secret_put_unproved');
   assert.equal(report.armWrite, 'unproved');
   assert.ok(report.armedVersion);
-  assert.deepEqual(world.secretInputs, [CLIENT_SECRET]);
+  assert.deepEqual(world.secretInputs, world.infisical.issued);
   assert.deepEqual(wranglerVerbs(world), ['deploy', 'secret', 'delete']);
   assert.equal(report.cleanup.scriptStatus, 404);
   assert.deepEqual(report.unresolved, ['secret_put_unproved']);
-  assert.equal(report.operatorAction, 'REVOKE THE WRITER NOW');
+  assert.equal(report.operatorAction, 'read_back_copier_then_reconcile');
   assert.equal(world.readLog.length, 0);
   assert.equal(exitCode(report), 1);
 });
@@ -896,14 +1266,14 @@ test('a landed put whose armed readback fails is still deleted by cleanup when i
   assert.equal(report.armedVersion, undefined, 'never counted as armed');
   assert.equal(report.preflightPins, undefined, 'never pins the post-run gate');
   assert.ok(report.cleanupAttributedVersion);
-  assert.deepEqual(world.secretInputs, [CLIENT_SECRET]);
+  assert.deepEqual(world.secretInputs, world.infisical.issued);
   assert.deepEqual(wranglerVerbs(world), ['deploy', 'secret', 'delete']);
   assert.equal(report.cleanup.scriptStatus, 404);
   assert.equal(report.cleanup.gate.ok, true);
   assert.deepEqual(report.unresolved, ['secret_put_unproved']);
-  assert.equal(report.operatorAction, 'REVOKE THE WRITER NOW');
+  assert.equal(report.operatorAction, 'read_back_copier_then_reconcile');
   assert.equal(world.readLog.length, 0);
-  assert.equal(world.infisical.calls.length, 0);
+  assert.equal(world.infisical.creates, 0);
   assert.equal(exitCode(report), 1);
 });
 
@@ -917,7 +1287,7 @@ test('a post-put version without exactly this run pins is never deleted', async 
   assert.ok(!wranglerVerbs(world).includes('delete'));
   assert.equal(report.cleanup.note, 'unattributable_versions');
   assert.deepEqual(report.unresolved, ['secret_put_unproved', 'copier_not_proved_deleted']);
-  assert.equal(report.operatorAction, 'REVOKE THE WRITER NOW');
+  assert.equal(report.operatorAction, 'read_back_copier_then_reconcile');
   assert.equal(world.readLog.length, 0);
 });
 
@@ -948,7 +1318,8 @@ test('a deployed version without the pins of this run is never recorded or delet
         M65_RUN_ID: 'm65-gh-someone-else-1',
         M65_NOT_BEFORE: iso(T0 + 24 * 60_000),
         M65_NOT_AFTER: iso(T0 + 39 * 60_000),
-        M65_INFISICAL_CLIENT_ID: CLIENT_ID,
+        M65_INFISICAL_IDENTITY_ID: IDENTITY_ID,
+        M65_TOKEN_EXPIRES_AT: String(T0 + 45 * 60_000),
       },
     },
   });
@@ -1002,17 +1373,70 @@ test('a refused cleanup delete is reported and fails the run; it is never forced
   assert.equal(report.cleanup.scriptStatus, 200);
   assert.equal(report.cleanup.gate.ok, false);
   assert.equal(world.calls.filter(c => c[1] === 'deleteScript').length, 1);
-  // After not-before a copy may have run: revoke, then read the copier back.
+  // The token was already revoked, but copier deletion is still not established.
   assert.equal(report.cleanup.beforeNotBefore, false);
-  assert.equal(report.operatorAction, 'revoke_writer_then_read_back_copier');
+  assert.equal(report.operatorAction, 'read_back_copier_then_reconcile');
   assert.deepEqual(report.unresolved, ['copier_not_proved_deleted']);
   assert.equal(exitCode(report), 1);
+});
+
+test('a concurrent tick cannot end the wait while the winning tick is still creating', async () => {
+  const entered = Promise.withResolvers();
+  const continueCreate = Promise.withResolvers();
+  const world = makeWorld({
+    infisical: {
+      async onCreate() {
+        entered.resolve();
+        await continueCreate.promise;
+      },
+    },
+  });
+  const startTail = world.startTail;
+  let winner;
+  let sawPending = false;
+  world.startTail = clock => {
+    const tail = startTail(clock);
+    return {
+      stop: tail.stop,
+      async next(deadline) {
+        if (winner) {
+          assert.equal(callIndex(world, 'provider', '/api/v1/auth/token/revoke'), -1);
+          assert.equal(callIndex(world, 'cf', 'deleteScript'), -1);
+          continueCreate.resolve();
+          return winner;
+        }
+        const tick = tail.next(deadline);
+        const result = await Promise.race([
+          tick.then(event => ({ event })),
+          entered.promise.then(() => ({ creating: true })),
+        ]);
+        if (!result.creating) return result.event;
+        winner = tick;
+        const noisy = await tail.next(deadline);
+        const [pending] = receiptsOf(noisy, world.pins.M65_RUN_ID, BATCH).receipts;
+        assert.deepEqual([pending.gate, pending.prior], ['already_consumed', null]);
+        sawPending = true;
+        return noisy;
+      },
+    };
+  };
+  try {
+    const report = await run(ioOf(world));
+    assert.equal(sawPending, true);
+    assert.equal(report.finalReceipt?.gate, 'consumed_now');
+    assert.equal(report.rowResults?.[0]?.echo, 'equal');
+    assert.equal(exitCode(report), 0);
+  } finally {
+    continueCreate.resolve();
+    await winner;
+  }
 });
 
 test('the complete receipt seen only as a later idle marker is not accepted as proof', async () => {
   const world = makeWorld();
   const startTail = world.startTail;
   let dropped = false;
+  let sawPrior = false;
   world.startTail = clock => {
     const tail = startTail(clock);
     return {
@@ -1020,20 +1444,20 @@ test('the complete receipt seen only as a later idle marker is not accepted as p
       async next(deadline) {
         const event = await tail.next(deadline);
         const line = event?.logs[0].message[0];
-        if (!dropped && line && JSON.parse(line).gate === 'consumed_now') {
+        const receipt = line && JSON.parse(line);
+        if (receipt?.prior === 'complete') sawPrior = true;
+        if (!dropped && receipt?.gate === 'consumed_now') {
           dropped = true;
-          return tail.next(deadline);
+          return this.next(deadline);
         }
         return event;
       },
     };
   };
   const report = await run(ioOf(world));
-  assert.equal(report.finalReceipt.outcome, 'idle');
-  assert.equal(report.finalReceipt.prior, 'complete');
-  assert.equal(report.status, 'incomplete');
-  assert.equal(report.gates.at(-1).gate, 'postrun-cloudflare');
-  assert.equal(report.gates.at(-1).ok, false);
+  assert.equal(sawPrior, true);
+  assert.equal(report.stopReason, 'result_unobserved');
+  assert.equal(report.finalReceipt, undefined);
   assert.equal(report.cleanup.scriptStatus, 404);
   assert.equal(exitCode(report), 1);
 });
@@ -1062,10 +1486,15 @@ test('a stop signal ends the readiness wait, refuses arming, and cleans up befor
   assert.equal(report.cleanup.aborted, true);
   assert.deepEqual([report.cleanup.drift, report.cleanup.gateNamespacePresent], [null, undefined]);
   const afterDelete = world.calls.slice(callIndex(world, 'cf', 'deleteScript') + 1);
-  assert.ok(!afterDelete.some(c => c[1] === 'scriptNames' || c[1] === 'runsCreated'));
+  assert.ok(!afterDelete.some(c => c[1] === 'snapshot' || c[1] === 'runsCreated'));
   assert.equal(report.cleanup.gate.ok, false, 'an aborted cleanup never passes the gate');
   assert.deepEqual(report.unresolved, ['copier_not_proved_deleted', 'stopped_by_signal']);
-  assert.equal(report.operatorAction, 'REVOKE THE WRITER NOW');
+  assert.equal(report.operatorAction, 'read_back_copier_then_reconcile');
+  assert.equal(report.driverRevoke.revoked, true);
+  assert.ok(
+    callIndex(world, 'provider', '/api/v1/auth/token/revoke') <
+      callIndex(world, 'cf', 'deleteScript')
+  );
   assert.equal(exitCode(report), 1);
 });
 
@@ -1108,7 +1537,8 @@ test('a stop during secret put reads the put result once with the short timeout,
   ]);
   assert.equal(world.readLog.length, 0);
   assert.deepEqual(report.unresolved, ['copier_not_proved_deleted', 'stopped_by_signal']);
-  assert.equal(report.operatorAction, 'REVOKE THE WRITER NOW');
+  assert.equal(report.operatorAction, 'read_back_copier_then_reconcile');
+  assert.equal(report.driverRevoke.revoked, true);
 });
 
 test('a stop signal before the first phase admits nothing', async () => {
@@ -1118,9 +1548,9 @@ test('a stop signal before the first phase admits nothing', async () => {
   const report = await run(ioOf(world, { signal: controller.signal }));
   assert.equal(report.stopReason, 'stopped_by_signal');
   assert.deepEqual(world.calls, []);
-  assert.equal(report.cleanup.note, 'not_created');
-  assert.equal(report.cleanup.beforeNotBefore, true);
-  assert.equal(report.operatorAction, 'REVOKE THE WRITER NOW');
+  assert.deepEqual(world.oidcCalls, []);
+  assert.deepEqual(world.infisical.calls, []);
+  assert.equal(report.operatorAction, undefined);
 });
 
 test('an aborted cleanup reads once with the short timeout, never retries, and skips status', async () => {
@@ -1133,7 +1563,15 @@ test('an aborted cleanup reads once with the short timeout, never retries, and s
     clock: { now: () => T0 },
     sleep: async () => seen.push(['sleep']),
   });
-  const state = { created: true, recorded: new Set([id]), before: {}, since: T0, aborted: true };
+  const state = {
+    created: true,
+    recorded: new Set([id]),
+    before: {},
+    since: T0,
+    aborted: true,
+    copier: COPIER,
+    source: 'notifications',
+  };
   const flaky = await cleanup(
     io({
       async deploymentVersions(_name, opts) {
@@ -1166,10 +1604,6 @@ test('an aborted cleanup reads once with the short timeout, never retries, and s
         seen.push(['namespaces']);
         return [];
       },
-      async scriptNames() {
-        seen.push(['snapshot']);
-        return [];
-      },
     }),
     { ...state, plan: { notBefore: T0 + 60_000 } }
   );
@@ -1198,9 +1632,6 @@ test('cleanup survives malformed provider data, reports it, and never deletes on
     async deleteScript() {
       calls.push('delete');
     },
-    async scriptNames() {
-      return [];
-    },
   };
   const result = await cleanup(
     { cf, gh: {}, clock: { now: () => T0 }, sleep: async () => {} },
@@ -1210,6 +1641,8 @@ test('cleanup survives malformed provider data, reports it, and never deletes on
       before: {},
       plan: { notBefore: T0 + 60_000 },
       since: T0,
+      copier: COPIER,
+      source: 'notifications',
     }
   );
   assert.deepEqual(calls, ['read']);
@@ -1239,13 +1672,18 @@ test('a transient cleanup read is read once more; the delete itself is never rep
     async doNamespaces() {
       return [];
     },
-    async scriptNames() {
-      return [];
-    },
   };
   const result = await cleanup(
     { cf, gh: {}, clock: { now: () => T0 }, sleep: async () => {} },
-    { created: true, recorded: new Set([id]), before: {}, plan: { notBefore: T0 }, since: T0 }
+    {
+      created: true,
+      recorded: new Set([id]),
+      before: {},
+      plan: { notBefore: T0 },
+      since: T0,
+      copier: COPIER,
+      source: 'notifications',
+    }
   );
   assert.deepEqual(calls, ['delete']);
   assert.equal(result.deleted, true);
@@ -1286,13 +1724,13 @@ test('receipts are filtered by run id and exact schema; exceptions are only coun
     logs: [{ message: [line, 'plain text', JSON.stringify({ ...receipt, extra: 1 })] }],
     exceptions: [{ message: 'synthetic' }],
   };
-  const mine = receiptsOf(event, receipt.runId);
+  const mine = receiptsOf(event, receipt.runId, BATCH);
   assert.equal(mine.receipts.length, 1);
   assert.equal(mine.exceptions, 1);
-  assert.equal(receiptsOf(event, 'm65-another-run-0001').receipts.length, 0);
+  assert.equal(receiptsOf(event, 'm65-another-run-0001', BATCH).receipts.length, 0);
 });
 
-test('child processes inherit no writer secret, operator readback or GitHub token', () => {
+test('child processes inherit no writer secret, operator readback or GitHub token; no Wrangler log', () => {
   const env = baseEnv();
   const plain = childEnv(env);
   const wrangler = childEnv(env, { cloudflare: true });
@@ -1301,6 +1739,7 @@ test('child processes inherit no writer secret, operator readback or GitHub toke
     'HOME',
     'PATH',
     'WRANGLER_SEND_METRICS',
+    'WRANGLER_WRITE_LOGS',
     'XDG_CONFIG_HOME',
   ]);
   assert.deepEqual(Object.keys(wrangler).sort(), [
@@ -1310,10 +1749,14 @@ test('child processes inherit no writer secret, operator readback or GitHub toke
     'HOME',
     'PATH',
     'WRANGLER_SEND_METRICS',
+    'WRANGLER_WRITE_LOGS',
     'XDG_CONFIG_HOME',
   ]);
+  // M124: every Wrangler child (deploy, secret put, tail) runs with log files off.
+  assert.equal(wrangler.WRANGLER_WRITE_LOGS, 'false');
+  assert.equal(plain.WRANGLER_WRITE_LOGS, 'false');
   assert.equal(wrangler.CLOUDFLARE_ACCOUNT_ID, BATCH.accountId);
-  assert.equal(wrangler.HOME, '/tmp/runner-temp/m84-isolated-home');
+  assert.equal(wrangler.HOME, '/tmp/runner-temp/runtime-copy-isolated-home');
   assert.notEqual(wrangler.HOME, env.HOME);
   assert.ok(wrangler.XDG_CONFIG_HOME.startsWith(wrangler.HOME));
 });
@@ -1346,7 +1789,7 @@ test('Cloudflare client: denials, absence, versions, pages, module hashes and an
   const parts = {
     'worker.mjs': ['file', 'export default {};\n// lf only\n'],
     'core.mjs': ['field', 'export const synthetic = "ü";\nexport const two = 2;\n'],
-    'manifest.mjs': ['file', 'export const mixed = 1;\r\n// crlf then lf\n'],
+    'table.mjs': ['file', 'export const mixed = 1;\r\n// crlf then lf\n'],
     metadata: ['field', '{"synthetic":true}'],
   };
   const boundary = 'm84-synthetic-boundary';
@@ -1370,8 +1813,10 @@ test('Cloudflare client: denials, absence, versions, pages, module hashes and an
       assert.equal(u.searchParams.get('force'), 'false');
       return new Response(null, { status: 200 });
     }
-    if (u.pathname.endsWith('/workers/scripts')) return json([{ id: 'b' }, { id: 'a' }]);
     if (u.pathname.endsWith('/missing/deployments')) return new Response('{}', { status: 404 });
+    if (u.pathname === `/client/v4/accounts/${BATCH.accountId}/tokens/verify`) {
+      return json({ id: CF_TOKEN_ID, status: 'active', expires_on: CF_EXPIRES });
+    }
     if (u.pathname.endsWith('/x/deployments')) {
       return json({
         deployments: [
@@ -1409,7 +1854,11 @@ test('Cloudflare client: denials, absence, versions, pages, module hashes and an
     return new Response('{}', { status: 500 });
   };
   const cf = cloudflare({ token: 'synthetic', accountId: BATCH.accountId, fetchImpl });
-  assert.deepEqual(await cf.scriptNames(), ['a', 'b']);
+  assert.deepEqual(await cf.verifyAccountToken(), {
+    id: CF_TOKEN_ID,
+    status: 'active',
+    expires_on: CF_EXPIRES,
+  });
   assert.equal(await cf.deploymentVersions('missing'), null);
   assert.deepEqual(await cf.deploymentVersions('x'), [
     { version_id: 'v1', percentage: 90 },
@@ -1422,13 +1871,8 @@ test('Cloudflare client: denials, absence, versions, pages, module hashes and an
   });
   assert.deepEqual(await cf.doNamespaces(COPIER), [{ id: 'n2', script: COPIER, class: 'M65Gate' }]);
   const hashes = await cf.moduleHashes(COPIER);
-  assert.deepEqual(Object.keys(hashes).sort(), [
-    'core.mjs',
-    'manifest.mjs',
-    'metadata',
-    'worker.mjs',
-  ]);
-  for (const m of ['worker.mjs', 'core.mjs', 'manifest.mjs']) {
+  assert.deepEqual(Object.keys(hashes).sort(), ['core.mjs', 'metadata', 'table.mjs', 'worker.mjs']);
+  for (const m of ['worker.mjs', 'core.mjs', 'table.mjs']) {
     assert.equal(hashes[m], sha(parts[m][1]), `${m}: digest of the exact uploaded bytes`);
   }
   assert.equal(hashes.metadata, 'unexpected');
@@ -1487,11 +1931,10 @@ test('GitHub client: a missing rollout workflow is unreadable, never zero; run l
     return new Response(JSON.stringify({ total_count: 0, workflow_runs: [] }), { status: 200 });
   };
   const gh = github({ token: 'synthetic', fetchImpl });
-  await assert.rejects(activeRollouts(gh), e => {
-    assert.equal(e.reason, 'rollout_workflow_unreadable');
-    assert.deepEqual(e.detail, { workflow: 'deploy-staging.yml', cause: 'not_found' });
-    return true;
-  });
+  await assert.rejects(
+    activeRollouts(gh),
+    e => e.reason === 'rollout_workflow_unreadable: deploy-staging.yml: http_404'
+  );
   assert.deepEqual(await gh.runsCreated('deploy-production.yml', 'A', 'B'), {
     total: 1,
     runs: [
@@ -1510,85 +1953,54 @@ test('GitHub client: a missing rollout workflow is unreadable, never zero; run l
   assert.equal(await rolloutRunsDuring(gh, T0, T0 + 60_000), 'unreadable');
 });
 
-test('every rollout workflow exists in .github/workflows', () => {
-  const files = new Set(
-    readdirSync(new URL('../../../.github/workflows/', import.meta.url)).filter(f =>
-      /\.ya?ml$/.test(f)
-    )
-  );
-  for (const workflow of ROLLOUT_WORKFLOWS) assert.ok(files.has(workflow), workflow);
-});
-
-test('GitHub client: any non-200 rollout read fails closed and names the workflow', async t => {
-  for (const [name, respond, detail] of [
-    ['403', () => new Response('{}', { status: 403 }), { cause: 'github_unreadable', status: 403 }],
-    ['500', () => new Response('{}', { status: 500 }), { cause: 'github_unreadable', status: 500 }],
-    ['404', () => new Response('{}', { status: 404 }), { cause: 'not_found' }],
-    [
-      'unparsable 200',
-      () => new Response('not json', { status: 200 }),
-      { cause: 'github_unreadable', status: 200 },
-    ],
-    ['malformed 200', () => new Response('{}', { status: 200 }), { cause: 'malformed' }],
-    [
-      'transport',
-      () => {
-        throw new TypeError('synthetic network failure');
+test('rollout guard: every listed workflow exists, and a non-200 answer refuses naming the workflow', async () => {
+  for (const workflow of ROLLOUT_WORKFLOWS) {
+    assert.ok(
+      existsSync(new URL(`../../../.github/workflows/${workflow}`, import.meta.url)),
+      `${workflow} is not in .github/workflows`
+    );
+  }
+  const answer = (status, text = JSON.stringify({ total_count: 0, workflow_runs: [] })) =>
+    github({
+      token: 'synthetic',
+      fetchImpl: async url => {
+        const path = new URL(url).pathname;
+        if (path === APPROVAL_PATH) return Response.json([approval()]);
+        return path.endsWith(`/${ROLLOUT_WORKFLOWS[1]}/runs`)
+          ? new Response(text, { status })
+          : Response.json({ total_count: 0, workflow_runs: [] });
       },
-      { cause: 'github_transport' },
-    ],
-  ]) {
-    await t.test(name, async () => {
-      const fetchImpl = async url =>
-        new URL(url).pathname.endsWith('/cloud-agent-e2e.yml/runs')
-          ? respond()
-          : new Response(JSON.stringify({ total_count: 0, workflow_runs: [] }), { status: 200 });
-      const world = makeWorld();
-      world.gh = github({ token: 'synthetic-github-token', fetchImpl });
-      const report = await run({ ...ioOf(world, {}, baseEnv()), log: () => {} });
-      assert.equal(report.status, 'stopped');
-      assert.equal(report.stopReason, 'rollout_workflow_unreadable');
-      assert.deepEqual(report.stopDetail, { workflow: 'cloud-agent-e2e.yml', ...detail });
-      assert.equal(world.calls.filter(c => c[0] === 'cf' || c[0] === 'wrangler').length, 0);
-      assert.equal(report.cleanup.note, 'not_created');
     });
+  for (const [gh, detail] of [
+    [answer(403), 'http_403'],
+    [answer(500), 'http_500'],
+    [answer(301), 'http_301'],
+    [answer(200, 'not json'), 'body'],
+    [answer(200, '{}'), 'body'],
+  ]) {
+    await assert.rejects(
+      gh.activeRuns(ROLLOUT_WORKFLOWS[1]),
+      e => e.reason === `rollout_workflow_unreadable: ${ROLLOUT_WORKFLOWS[1]}: ${detail}`
+    );
   }
-});
-
-test('GitHub client: reads only Actions workflow runs, never environment settings', async () => {
-  const seen = [];
-  const fetchImpl = async url => {
-    seen.push(new URL(url).pathname);
-    return new Response(JSON.stringify({ total_count: 0, workflow_runs: [] }), { status: 200 });
-  };
-  const gh = github({ token: 'synthetic', fetchImpl });
-  assert.deepEqual(Object.keys(gh).sort(), ['activeRuns', 'runsCreated']);
-  await activeRollouts(gh);
-  await gh.runsCreated('deploy-production.yml', 'A', 'B');
-  assert.ok(seen.length > 0);
-  for (const path of seen) {
-    assert.match(path, /^\/repos\/Kilo-Org\/cloud\/actions\/workflows\/[\w.-]+\/runs$/);
-  }
-  // The job token cannot read environment settings; only the operator's admin readback does.
-  const driver = readFileSync(new URL('../m84-notifications-run.mjs', import.meta.url), 'utf8');
-  assert.ok(!/\/environments\b|deployment-branch-policies/.test(driver));
-});
-
-test('dispatch guard: needs no token and refuses a wrong dispatch', async () => {
-  const child = spawn(
-    process.execPath,
-    [fileURLToPath(new URL('../m84-notifications-run.mjs', import.meta.url)), '--dispatch-guard'],
-    { env: { PATH: process.env.PATH }, stdio: ['ignore', 'pipe', 'inherit'] }
-  );
-  let out = '';
-  child.stdout.on('data', d => (out += d));
-  const code = await new Promise(r => child.on('close', r));
-  assert.equal(code, 1);
-  assert.deepEqual(JSON.parse(out), {
-    gate: 'dispatch',
-    ok: false,
-    failures: ['repository', 'ref', 'event', 'sha', 'run_id', 'run_attempt'],
+  const offline = github({
+    token: 'synthetic',
+    fetchImpl: async () => {
+      throw new TypeError('synthetic transport failure');
+    },
   });
+  await assert.rejects(
+    offline.activeRuns(ROLLOUT_WORKFLOWS[0]),
+    e => e.reason === `rollout_workflow_unreadable: ${ROLLOUT_WORKFLOWS[0]}: transport`
+  );
+
+  // In the driver: a 403 for one workflow stops the entry by that name before any Cloudflare call.
+  const world = makeWorld();
+  const report = await run({ ...ioOf(world), gh: answer(403), log: () => {} });
+  const expected = `rollout_workflow_unreadable: ${ROLLOUT_WORKFLOWS[1]}: http_403`;
+  assert.equal(report.stopReason, expected);
+  assert.equal(world.calls.filter(c => c[0] === 'cf' || c[0] === 'wrangler').length, 0);
+  assert.equal(report.cleanup.note, 'not_created');
 });
 
 test('a child that ignores its stop signal is killed within the bound', async () => {
@@ -1632,51 +2044,47 @@ test('a child that ignores its stop signal is killed within the bound', async ()
   assert.deepEqual(ok, { code: 0, output: 'echo' });
 });
 
-test('workflow: dispatch-only, exact guards, pinned actions, secrets only in the driver step', () => {
+test('workflow: one guarded copy job with credentials only in the driver', () => {
   const { load } = createRequire(import.meta.url)('js-yaml');
   const text = readFileSync(
-    new URL('../../../.github/workflows/notifications-runtime-copy.yml', import.meta.url),
+    new URL('../../../.github/workflows/runtime-copy.yml', import.meta.url),
     'utf8'
   );
   const wf = load(text);
   assert.deepEqual(Object.keys(wf.on), ['workflow_dispatch']);
   assert.deepEqual(Object.keys(wf.on.workflow_dispatch.inputs), ['expected_commit']);
   assert.deepEqual(wf.permissions, {});
-  assert.deepEqual(wf.concurrency, {
-    group: 'notifications-runtime-copy',
-    'cancel-in-progress': false,
-  });
-  assert.deepEqual(Object.keys(wf.jobs), ['dispatch-guard', 'copy']);
-  const guard = wf.jobs['dispatch-guard'];
-  assert.equal(guard.environment, undefined);
-  assert.deepEqual(guard.permissions, { contents: 'read' });
-  assert.ok(!JSON.stringify(guard).includes('secrets.'));
-  assert.ok(!JSON.stringify(guard).includes('github.token'));
-  assert.equal(
-    guard.steps.at(-1).run,
-    'node scripts/secrets-migration/m84-notifications-run.mjs --dispatch-guard'
-  );
-  assert.deepEqual(Object.keys(guard.steps.at(-1).env), ['EXPECTED_COMMIT']);
-  assert.equal(guard.if, wf.jobs.copy.if);
-  // No job reads the environment with its token: the job token cannot get the administration
-  // permission. The operator reads it back with an admin login before dispatch.
-  const jobsText = JSON.stringify(wf.jobs);
-  assert.ok(!/\/environments\b|deployment-branch-policies|\bgh api\b|\bcurl\b/.test(jobsText));
-  for (const j of Object.values(wf.jobs)) assert.ok(!('administration' in j.permissions));
+  // M124: Wrangler writes no log file anywhere in the workflow.
+  assert.deepEqual(wf.env, { WRANGLER_WRITE_LOGS: 'false', WRANGLER_SEND_METRICS: 'false' });
+  assert.deepEqual(wf.concurrency, { group: 'runtime-copy', 'cancel-in-progress': false });
+  assert.deepEqual(Object.keys(wf.jobs), ['plan', 'copy']);
+  const guardIf =
+    "github.repository == 'Kilo-Org/cloud' && github.repository_id == '1145038391' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.actor_id == '4062236' && github.run_attempt == '1'";
+
+  const plan = wf.jobs.plan;
+  assert.equal(plan.if, guardIf);
+  assert.equal(plan.environment, undefined);
+  assert.deepEqual(plan.permissions, { contents: 'read' });
+  assert.ok(!JSON.stringify(plan).includes('secrets.'));
+  assert.deepEqual(plan.outputs, { worker: '${{ steps.plan.outputs.worker }}' });
+  const planStep = plan.steps.at(-1);
+  assert.equal(planStep.id, 'plan');
+  assert.equal(planStep.run, 'node scripts/secrets-migration/runtime-copy-run.mjs --plan');
+  assert.deepEqual(Object.keys(planStep.env), ['EXPECTED_COMMIT']);
+
   const job = wf.jobs.copy;
-  assert.equal(job.needs, 'dispatch-guard');
-  assert.equal(
-    job.if,
-    "github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'"
-  );
-  assert.equal(job.environment, ENVIRONMENT);
+  assert.equal(job.needs, 'plan');
+  assert.equal(job.if, guardIf);
+  assert.equal(job.strategy, undefined);
+  assert.equal(job.environment, 'runtime-copy-${{ needs.plan.outputs.worker }}');
   assert.equal(job['runs-on'], 'ubuntu-24.04');
-  assert.deepEqual(job.permissions, { contents: 'read', actions: 'read' });
+  assert.deepEqual(job.permissions, { contents: 'read', actions: 'read', 'id-token': 'write' });
   for (const step of job.steps) {
     if (step.uses) assert.match(step.uses, /^[\w./-]+@[0-9a-f]{40}$/);
     if (step.run) assert.ok(!step.run.includes('${{'), `${step.name} interpolates into run`);
   }
-  assert.equal(job.steps[0].with['persist-credentials'], false);
+  const checkout = job.steps.find(s => String(s.uses).startsWith('actions/checkout@'));
+  assert.equal(checkout.with['persist-credentials'], false);
   // The install restores setup-node's pnpm cache first (scripts/typecheck-ci.test.mjs rule).
   const install = job.steps.findIndex(s => /\bpnpm\b.*\binstall\b/.test(s.run ?? ''));
   const warm = job.steps.findIndex(
@@ -1685,24 +2093,340 @@ test('workflow: dispatch-only, exact guards, pinned actions, secrets only in the
   assert.ok(warm >= 0 && warm < install, 'pnpm cache restored before the install');
   assert.equal(
     job.steps[install].run,
-    "pnpm install --frozen-lockfile --ignore-scripts --filter '{.}...' --filter kilocode-monorepo",
-    'no lifecycle scripts in the protected job'
+    "pnpm install --frozen-lockfile --ignore-scripts --filter '{.}'",
+    'no install lifecycle scripts in the copy job'
   );
-  const withSecrets = job.steps.filter(s => JSON.stringify(s).includes('secrets.'));
+
+  const driver = job.steps.at(-1);
+  assert.deepEqual(driver, {
+    name: 'Run the copier',
+    env: {
+      EXPECTED_COMMIT: '${{ inputs.expected_commit }}',
+      GITHUB_TOKEN: '${{ github.token }}',
+      COPY_WORKER: '${{ needs.plan.outputs.worker }}',
+      CLOUDFLARE_API_TOKEN: '${{ secrets.RUNTIME_COPY_CLOUDFLARE_API_TOKEN }}',
+      M65_INFISICAL_IDENTITY_ID: '${{ secrets.RUNTIME_COPY_OIDC_IDENTITY_ID }}',
+      M65_OPERATOR_PREFLIGHT: '${{ secrets.RUNTIME_COPY_OPERATOR_PREFLIGHT }}',
+    },
+    run: 'node scripts/secrets-migration/runtime-copy-run.mjs',
+  });
+  assert.equal(job['timeout-minutes'], 80);
   assert.deepEqual(
-    withSecrets.map(s => s.name),
-    ['Run the copier']
+    job.steps.filter(s => JSON.stringify(s).includes('secrets.')),
+    [driver]
   );
-  const driver = withSecrets[0];
-  assert.equal(driver.run, 'node scripts/secrets-migration/m84-notifications-run.mjs');
-  assert.deepEqual(Object.keys(driver.env).sort(), [
-    'CLOUDFLARE_API_TOKEN',
-    'EXPECTED_COMMIT',
-    'GITHUB_TOKEN',
-    'M65_INFISICAL_CLIENT_ID',
-    'M65_INFISICAL_CLIENT_SECRET',
-    'M65_OPERATOR_PREFLIGHT',
-  ]);
+  assert.ok(!/DEPLOY_TOKEN_SOURCE|sts-deploy-token|INFISICAL_CLIENT_/.test(JSON.stringify(job)));
   assert.ok(!/deploy-workers-|deploy-production/.test(JSON.stringify(wf.concurrency)));
   assert.ok(!text.includes('upload-artifact'));
+});
+
+test('the workflow delegates environment readback to the operator, not the job token', async () => {
+  const text = readFileSync(
+    new URL('../../../.github/workflows/runtime-copy.yml', import.meta.url),
+    'utf8'
+  );
+  const driver = readFileSync(new URL('../runtime-copy-run.mjs', import.meta.url), 'utf8');
+  for (const source of [text, driver]) {
+    assert.ok(!/\/environments\b/.test(source), 'no environments API path');
+    assert.ok(!source.includes('deployment-branch-policies'));
+  }
+  // Only the copy driver holds the GitHub job token, for approval evidence and rollout checks.
+  const { load } = createRequire(import.meta.url)('js-yaml');
+  const wf = load(text);
+  assert.ok(!JSON.stringify(wf.jobs.plan).includes('github.token'));
+  assert.deepEqual(
+    wf.jobs.copy.steps.filter(s => JSON.stringify(s).includes('github.token')).map(s => s.name),
+    ['Run the copier']
+  );
+
+  // The real adapter reads only review history and workflow runs. The plan is offline.
+  const seen = [];
+  const recordingFetch = async url => {
+    seen.push(new URL(url).pathname);
+    if (seen.at(-1) === APPROVAL_PATH) return Response.json([approval()]);
+    return new Response(JSON.stringify({ total_count: 0, workflow_runs: [] }), { status: 200 });
+  };
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = recordingFetch;
+  try {
+    const plan = planDispatch({ env: baseEnv(), headSha: SHA, table: FIXTURE });
+    assert.equal(plan.ok, true, JSON.stringify(plan.failures));
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  assert.deepEqual(seen, [], 'the plan makes no request');
+
+  const gh = github({ token: 'synthetic-github-token', fetchImpl: recordingFetch });
+  assert.deepEqual(Object.keys(gh).sort(), ['activeRuns', 'reviewHistory', 'runsCreated']);
+  const world = makeWorld();
+  const report = await run({ ...ioOf(world), gh, log: () => {} });
+  assert.equal(report.status, 'cloudflare_complete', JSON.stringify(report.gates));
+  assert.deepEqual(
+    await rolloutRunsDuring(gh, T0, T0 + 60_000),
+    ROLLOUT_WORKFLOWS.map(workflow => ({ workflow, total: 0, runs: [] }))
+  );
+  assert.equal(seen[0], APPROVAL_PATH);
+  for (const path of seen) {
+    assert.ok(!/\/environments\b|deployment-branch-policies/.test(path), path);
+    if (path === APPROVAL_PATH) continue;
+    assert.match(path, /^\/repos\/Kilo-Org\/cloud\/actions\/workflows\/[\w.-]+\.yml\/runs$/);
+  }
+});
+
+test('plan job: admits exactly one Worker and refuses dispatch drift offline', async t => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = () => assert.fail('the plan makes no network call');
+  t.after(() => {
+    globalThis.fetch = realFetch;
+  });
+  // The plan job holds no token.
+  const env = baseEnv();
+  delete env.GITHUB_TOKEN;
+  assert.deepEqual(planDispatch({ env, headSha: SHA, table: FIXTURE }), {
+    gate: 'plan',
+    ok: true,
+    failures: [],
+    worker: 'notifications',
+  });
+  const multiple = tableOf([...TABLE.rows, ...FIXTURE.rows]);
+  assert.deepEqual(multiple.problems, []);
+  assert.deepEqual(planDispatch({ env, headSha: SHA, table: multiple }), {
+    gate: 'plan',
+    ok: false,
+    failures: ['dispatch_requires_one_worker'],
+    worker: null,
+  });
+  const offline = planDispatch({
+    env: { ...env, GITHUB_REF: 'refs/heads/feature' },
+    headSha: SHA,
+    table: FIXTURE,
+  });
+  assert.deepEqual([offline.ok, offline.failures, offline.worker], [false, ['ref'], null]);
+  const commit = planDispatch({
+    env: { ...env, EXPECTED_COMMIT: 'd'.repeat(40) },
+    headSha: SHA,
+    table: FIXTURE,
+  });
+  assert.deepEqual([commit.ok, commit.failures, commit.worker], [false, ['expected_commit'], null]);
+});
+
+test('operator writer policy refuses mismatched or non-scalar claims before requesting a JWT', async () => {
+  for (const [mutate, problem] of [
+    [w => (w.oidc.claims.workflow_sha = 'd'.repeat(40)), 'writer_identity_not_bound'],
+    [w => (w.oidc.claims.actor_id = [OIDC_CLAIMS.actor_id]), 'writer_identity_not_bound'],
+    [w => delete w.oidc.claims.run_attempt, 'writer_identity_not_bound'],
+    [w => delete w.oidc.claims.run_id, 'writer_identity_not_bound'],
+    [w => (w.oidc.claims.run_id = '4243'), 'writer_identity_not_bound'],
+    [w => (w.oidc.claims.environment = 'production'), 'writer_identity_not_bound'],
+    [w => (w.permissions[0].secretName = '*'), 'writer_permissions_not_exact'],
+    [w => (w.auth.accessTokenNumUsesLimit = 0), 'writer_auth_not_bounded'],
+  ]) {
+    const operator = operatorMeta();
+    mutate(operator.writer);
+    const { world, report } = await drive({}, { [OPERATOR_META]: JSON.stringify(operator) });
+    assert.deepEqual([report.status, report.problems], ['refused', [problem]]);
+    assert.deepEqual(world.calls, []);
+  }
+});
+
+test('refused or unreadable OIDC requests never reach Cloudflare', async () => {
+  for (const [opts, env, problem, loginCalls] of [
+    [
+      {},
+      {
+        ACTIONS_ID_TOKEN_REQUEST_URL:
+          'https://pipelines.actions.githubusercontent.com.bad.invalid/',
+      },
+      'oidc_request',
+      0,
+    ],
+    [{ oidcStatus: 403 }, {}, 'oidc_jwt_http_403', 0],
+    [{ oidcStatus: 307 }, {}, 'oidc_jwt_http_307', 0],
+    [{ jwt: 'synthetic.invalid.signature' }, {}, 'oidc_jwt_unreadable', 0],
+    [{ infisical: { loginStatus: 401 } }, {}, 'oidc_login_http_401', 1],
+    [{ infisical: { loginBody: {} } }, {}, 'oidc_login_token_malformed', 1],
+  ]) {
+    const { report, world } = await drive(opts, env);
+    assert.deepEqual([report.status, report.problems], ['refused', [problem]]);
+    assert.ok(world.calls.slice(1).every(c => c[0] === 'provider'));
+    assert.equal(world.infisical.calls.length, loginCalls);
+  }
+});
+
+test('uncertain login response requires disabling the writer and reconciling issuance', async () => {
+  for (const [infisical, problem] of [
+    [{ lostLoginResponse: true }, 'oidc_login_unreadable'],
+    [{ loginStatus: 401 }, 'oidc_login_http_401'],
+    [{ loginStatus: 503 }, 'oidc_login_http_503'],
+    [{ loginBody: {} }, 'oidc_login_token_malformed'],
+  ]) {
+    const { world, report, leaked } = await drive({ infisical });
+    assert.deepEqual(report.problems, [problem]);
+    assert.deepEqual(report.unresolved, ['writer_issuance_unproved']);
+    assert.equal(report.operatorAction, 'disable_writer_and_reconcile_issuance_before_retry');
+    assert.equal(report.identityId, IDENTITY_ID);
+    assert.ok(
+      world.calls.slice(1).every(c => c[0] === 'provider'),
+      'no Cloudflare action'
+    );
+    assert.equal(world.infisical.calls.length, 1, 'no retry of the exchange');
+    assert.deepEqual(leaked, []);
+  }
+});
+
+test('every bound JWT claim, the commit, and the run ID are mandatory and exact', async () => {
+  const claims = [
+    ...Object.keys(OIDC_CLAIMS),
+    'iss',
+    'sub',
+    'aud',
+    'environment',
+    'sha',
+    'workflow_sha',
+    'run_id',
+  ];
+  for (const key of claims) {
+    for (const value of [undefined, '*', ['1']]) {
+      const { world, report } = await drive({ jwt: fakeJwt({ [key]: value }) });
+      assert.deepEqual(report.problems, ['oidc_jwt_claims_mismatch'], key);
+      assert.equal(world.oidcCalls.length, 1);
+      assert.deepEqual(world.infisical.calls, []);
+      assert.ok(world.calls.slice(1).every(c => c[0] === 'provider'));
+    }
+  }
+});
+
+test('a token returned with wrong TTL bounds or type is revoked before any Cloudflare call', async () => {
+  for (const [infisical, problem] of [
+    [{ ttl: 2699 }, 'oidc_login_ttl_unbounded'],
+    [{ ttl: 2701 }, 'oidc_login_ttl_unbounded'],
+    [{ ttl: '2700' }, 'oidc_login_ttl_unbounded'],
+    [{ maxTtl: 0 }, 'oidc_login_ttl_unbounded'],
+    [{ maxTtl: 3600 }, 'oidc_login_ttl_unbounded'],
+    [{ tokenType: 'unknown' }, 'oidc_login_token_type'],
+  ]) {
+    const { world, report, leaked } = await drive({ infisical });
+    assert.deepEqual([report.status, report.problems], ['refused', [problem]]);
+    assert.deepEqual(report.driverRevoke, { revoke: 200, status: 401, revoked: true });
+    assert.ok(world.calls.slice(1).every(c => c[0] === 'provider'));
+    assert.equal(world.infisical.tokens.get(world.infisical.issued[0]).revoked, true);
+    assert.deepEqual(leaked, []);
+  }
+});
+
+test('an exhausted token is denied but cannot masquerade as a confirmed revoke', async () => {
+  const { world, report } = await drive({ infisical: { revokeStatus: 500 } });
+  assert.equal(world.infisical.creates, 1);
+  assert.equal(report.finalReceipt.outcome, 'copied_revoke_unproven');
+  assert.deepEqual(report.driverRevoke, { revoke: 500, status: 401, revoked: false });
+  assert.deepEqual(report.unresolved, ['driver_revoke_unproved']);
+  assert.equal(exitCode(report), 1);
+});
+
+test('cleanup deadline: the snapshot stops reading, drift is not_read_by_deadline, the gate fails', async () => {
+  const id = randomUUID();
+  const names = Array.from({ length: 30 }, (_, i) => `w-${String(i).padStart(2, '0')}`);
+  const world = (startMs, deadlineMs) => {
+    const clock = { t: startMs, now: () => clock.t };
+    const reads = [];
+    let present = true;
+    const cf = {
+      async deploymentVersions(name, opts) {
+        reads.push([name, opts?.timeoutMs]);
+        if (name === COPIER) return present ? [{ version_id: id, percentage: 100 }] : null;
+        clock.t += 10_000;
+        return [{ version_id: randomUUID(), percentage: 100 }];
+      },
+      async deleteScript(_name, opts) {
+        reads.push(['delete', opts?.timeoutMs]);
+        present = false;
+      },
+      async scriptStatus() {
+        return present ? 200 : 404;
+      },
+      async doNamespaces() {
+        return [];
+      },
+    };
+    const state = {
+      created: true,
+      recorded: new Set([id]),
+      before: Object.fromEntries(names.map(name => [name, null])),
+      plan: { notBefore: T0 - 1, cleanupDeadline: deadlineMs },
+      since: T0,
+      copier: COPIER,
+      source: 'notifications',
+    };
+    return { io: { cf, gh: {}, clock, sleep: async () => {} }, state, reads };
+  };
+
+  // The deadline falls inside the snapshot: the copier is deleted, the snapshot stops reading.
+  const mid = world(T0, T0 + 60_000);
+  const cut = await cleanup(mid.io, mid.state);
+  assert.deepEqual(
+    [cut.deleted, cut.scriptStatus, cut.drift, cut.deadlineReached, cut.gate.ok],
+    [true, 404, 'not_read_by_deadline', true, false]
+  );
+  assert.deepEqual(cut.errors, ['snapshot:deadline']);
+  const scanned = mid.reads.filter(([n]) => n.startsWith('w-'));
+  assert.ok(scanned.length > 0 && scanned.length < names.length, `${scanned.length} reads`);
+  assert.ok(
+    mid.reads.every(([, t]) => t <= 60_000),
+    'every read capped at the time left'
+  );
+
+  // Already past the deadline: one read and one delete with the short timeout, nothing else.
+  const late = world(T0 + 2 * 60_000, T0 + 60_000);
+  const after = await cleanup(late.io, late.state);
+  const q = TIMING.abortCallTimeoutMs;
+  assert.deepEqual(late.reads, [
+    [COPIER, q],
+    ['delete', q],
+  ]);
+  assert.deepEqual(
+    [after.deleted, after.drift, after.deadlineReached, after.errors, after.gate.ok],
+    [true, 'not_read_by_deadline', true, ['status:deadline', 'snapshot:deadline'], false]
+  );
+});
+
+test('a cleanup deadline retains the copy result but fails the entry', async () => {
+  const { world, report } = await drive({
+    onSnapshot: (w, n) => {
+      if (n === 3) w.clock.t = T0 + TIMING.stepLimitMs;
+    },
+  });
+  assert.ok(report.finalReceipt, 'the copy itself completed');
+  assert.deepEqual(
+    [report.status, report.stopReason, report.firstStopReason],
+    ['stopped', 'cleanup_deadline', undefined]
+  );
+  assert.deepEqual(
+    [report.cleanup.scriptStatus, report.cleanup.drift, report.cleanup.gate.ok],
+    [404, 'not_read_by_deadline', false]
+  );
+  assert.deepEqual(wranglerVerbs(world), ['deploy', 'secret', 'delete']);
+  assert.equal(JSON.parse(JSON.stringify(report)).stopReason, 'cleanup_deadline');
+  assert.equal(exitCode(report), 1);
+});
+
+test('the in-run snapshots (before, and the pre-arm drift check) read one transient error again', async () => {
+  // Scan 1 is the before snapshot and 2 the pre-arm one; a failing scan's retry takes the next
+  // number, so either way the run makes four scans (cleanup included).
+  for (const failing of [1, 2]) {
+    const { world, report } = await drive({
+      onSnapshot: (_w, n) => {
+        if (n === failing) throw new StopError('cloudflare_transport');
+      },
+    });
+    assert.equal(report.status, 'cloudflare_complete', `${failing}: ${report.stopReason}`);
+    assert.equal(exitCode(report), 0);
+    assert.equal(world.calls.filter(c => c[1] === 'snapshot').length, 4, `${failing}`);
+  }
+  // A second failure of the same scan is not retried again.
+  const { report } = await drive({
+    onSnapshot: (_w, n) => {
+      if (n === 1 || n === 2) throw new StopError('cloudflare_transport');
+    },
+  });
+  assert.deepEqual([report.status, report.stopReason], ['stopped', 'cloudflare_transport']);
 });

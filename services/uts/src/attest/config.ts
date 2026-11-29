@@ -26,7 +26,7 @@ import {
  * `ATTEST_PLAY_INTEGRITY_PACKAGE_NAME`, `ATTEST_PLAY_INTEGRITY_CERT_DIGESTS` (comma-separated
  * SHA-256 digests of the accepted app signing certificates).
  * Secret: `ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY` (the service account's JSON key file), from
- * the source `SECRETS_SOURCE` selects (src/secrets.ts).
+ * the UTS STS bundle (src/secrets.ts).
  * Development only: `ATTEST_DEV_ENDPOINTS`, a stand-in App Attest root and Play Integrity origin.
  */
 

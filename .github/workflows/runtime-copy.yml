@@ -1,0 +1,119 @@
+name: Runtime copy (temporary)
+
+# One-shot copy of production Secrets Store values into Create-only Infisical production targets,
+# for one reviewed source Worker (M122; M348 writer). The plan admits exactly one Worker because
+# this dispatch has one batch-specific readback and identity. The driver deploys one temporary
+# cron-only copier, copies that Worker's reviewed rows, and removes the copier.
+#
+# It takes no input except the exact commit the dispatcher approved, and runs only from
+# Kilo-Org/cloud main, by the approved dispatcher on the first attempt.
+#
+# Before dispatch, the operator reads back the existing runtime-copy-<worker> environment:
+# main-only custom branch policy, no admin bypass, one required-reviewers rule with at least two
+# reviewers including the dispatcher, and no self-review. The job token cannot read those
+# settings. An absent environment can be auto-created unprotected, so do not dispatch if it
+# does not exist. Use only environment-scoped setup secrets; no org or repo fallback.
+#
+# After the workflow is waiting for review, bind the writer to this exact run ID, reviewed SHA,
+# workflow_ref, environment, and the other literal GitHub OIDC claims. Before the independent
+# reviewer approves, record the fresh names-only readback, the account-scoped temporary Cloudflare
+# token's exact effective policy/expiry and the source version. The job confirms that approval
+# through GitHub's exact-run history before requesting OIDC or contacting Cloudflare.
+# The Infisical token is Create-only on the reviewed destinations, bounded to 2700 seconds with
+# one use per row plus the denial probe. Limits are per token, not a one-time-login control.
+# Remove OIDC Auth and project membership immediately after any attempt, including after runner loss.
+#
+# Each row gets its own result within the admitted Worker's batch.
+# Concurrency has its own group and never replaces or cancels a pending rollout.
+#
+# Credentials only in the driver step. WRANGLER_WRITE_LOGS=false keeps Wrangler from persisting
+# credential-bearing log files.
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_commit:
+        description: 'Exact main commit SHA the run was approved for'
+        required: true
+        type: string
+
+permissions: {}
+
+env:
+  WRANGLER_WRITE_LOGS: 'false'
+  WRANGLER_SEND_METRICS: 'false'
+
+concurrency:
+  group: runtime-copy
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    if: github.repository == 'Kilo-Org/cloud' && github.repository_id == '1145038391' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.actor_id == '4062236' && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      worker: ${{ steps.plan.outputs.worker }}
+    steps:
+      - name: Checkout the dispatched commit
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: '.nvmrc'
+
+      - name: Validate the table and the sources
+        id: plan
+        env:
+          EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+        run: node scripts/secrets-migration/runtime-copy-run.mjs --plan
+
+  copy:
+    needs: plan
+    if: github.repository == 'Kilo-Org/cloud' && github.repository_id == '1145038391' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.actor_id == '4062236' && github.run_attempt == '1'
+    name: Copy ${{ needs.plan.outputs.worker }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 80
+    environment: runtime-copy-${{ needs.plan.outputs.worker }}
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - name: Checkout the dispatched commit
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'pnpm'
+
+      - name: Install the pinned Wrangler
+        working-directory: services/notifications
+        # Only this package's own dependencies (the pinned Wrangler; the driver imports nothing
+        # else) and no lifecycle scripts: Wrangler runs from its optional-dependency binaries
+        # alone (checked with this exact install and a closed `wrangler deploy --dry-run`).
+        run: pnpm install --frozen-lockfile --ignore-scripts --filter '{.}'
+
+      - name: Run the copier
+        env:
+          EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+          GITHUB_TOKEN: ${{ github.token }}
+          COPY_WORKER: ${{ needs.plan.outputs.worker }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.RUNTIME_COPY_CLOUDFLARE_API_TOKEN }}
+          M65_INFISICAL_IDENTITY_ID: ${{ secrets.RUNTIME_COPY_OIDC_IDENTITY_ID }}
+          M65_OPERATOR_PREFLIGHT: ${{ secrets.RUNTIME_COPY_OPERATOR_PREFLIGHT }}
+        run: node scripts/secrets-migration/runtime-copy-run.mjs

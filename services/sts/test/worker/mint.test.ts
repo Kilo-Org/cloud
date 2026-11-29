@@ -4,6 +4,7 @@ import {
   STS_AUTO_ROUTING_ADMIN_WRITE,
   STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ,
   STS_AUTO_ROUTING_BENCHMARK_ADMIN_WRITE,
+  STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE,
   STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ,
   STS_AUTO_ROUTING_DECIDE,
   STS_BOUNCER_DECIDE,
@@ -19,6 +20,7 @@ import {
   STS_DENIED_PROBE_WORKLOAD,
   STS_COMMUNITY_CONTRIBUTIONS_DASHBOARD_OPENCODE_SYNC,
   STS_ENVIRONMENTS,
+  STS_GITHUB_RELAY_MIGRATION_PROXY_READ,
   STS_KILO_CHAT_MESSAGES_POST_AS_USER,
   STS_MODEL_EVAL_INGEST_INTERNAL_CALL,
   STS_NOTIFICATIONS_INTERNAL_CALL,
@@ -1052,8 +1054,8 @@ describe('phase 4 service scopes and CI scopes under the shipped policies', () =
         {
           workload: 'ai-gateway',
           entry: STS_USAGE_RECORD,
-          // In production the gateway holds audience web for its region handoff and payer reads.
-          reason: environment === 'production' ? 'scope_not_allowed' : 'audience_not_allowed',
+          // In staging and production the gateway holds audience web, but not the queue scope.
+          reason: environment === 'development' ? 'audience_not_allowed' : 'scope_not_allowed',
         },
         { workload: 'o11y', entry: STS_O11Y_API_METRICS_WRITE, reason: 'audience_not_allowed' },
         {
@@ -1142,6 +1144,7 @@ describe('phase 2 C1 grants under the shipped policies', () => {
     [STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ, 'web'],
     [STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ, 'ai-gateway'],
     [STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ, 'auto-routing'],
+    [STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE, 'ai-gateway'],
   ] as const;
   const production = defaultMintAuthority.policies
     .forEnvironment('production')
@@ -1159,21 +1162,49 @@ describe('phase 2 C1 grants under the shipped policies', () => {
     expect(await flushedDenials()).toEqual([]);
   });
 
-  it.each(SENDERS)('refuses %o to its sender %s outside production', async (entry, workload) => {
-    for (const environment of ['development', 'staging'] as const) {
-      expect(await mintAsShipped(environment, workload, entry)).toEqual({
+  it.each(SENDERS)(
+    'refuses %o to its sender %s outside its granted environments',
+    async (entry, workload) => {
+      const environments =
+        workload === 'ai-gateway' && entry.audience === 'web'
+          ? (['development'] as const)
+          : (['development', 'staging'] as const);
+      for (const environment of environments) {
+        expect(await mintAsShipped(environment, workload, entry)).toEqual({
+          status: 'ok',
+          tokens: [
+            {
+              status: 'denied',
+              ...entry,
+              reason: refusalReason(environment, workload, entry.audience),
+            },
+          ],
+        });
+      }
+      expect(await issuedRows()).toEqual([]);
+    }
+  );
+
+  it.each([STS_WEB_USAGE_RECORD_REGION_HANDOFF, STS_WEB_CLAUDE_BILLING_PAYER_STATE_READ])(
+    'lets only ai-gateway mint %o in staging',
+    async entry => {
+      expect(await mintAsShipped('staging', 'ai-gateway', entry)).toEqual({
+        status: 'unavailable',
+        retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
+      });
+      expect(await flushedDenials()).toEqual([]);
+      expect(await mintAsShipped('staging', 'web', entry)).toEqual({
         status: 'ok',
         tokens: [
           {
             status: 'denied',
             ...entry,
-            reason: refusalReason(environment, workload, entry.audience),
+            reason: refusalReason('staging', 'web', entry.audience),
           },
         ],
       });
     }
-    expect(await issuedRows()).toEqual([]);
-  });
+  );
 
   it.each(production)(
     'refuses $workload in production every phase 2 C1 scope it is not granted, never as unknown_scope',
@@ -1198,6 +1229,43 @@ describe('phase 2 C1 grants under the shipped policies', () => {
       }
     }
   );
+
+  it('hands the migration proxy its GitHub relay read only in staging', async () => {
+    const entry = STS_GITHUB_RELAY_MIGRATION_PROXY_READ;
+    const signed: Array<Parameters<TokenSignerDO['mint']>[0]> = [];
+    const spy = vi.spyOn(env.STS_TOKEN_SIGNER_DO, 'get').mockImplementation(
+      id =>
+        ({
+          id,
+          mint: async (request: Parameters<TokenSignerDO['mint']>[0]) => {
+            signed.push(request);
+            return { status: 'unavailable' };
+          },
+        }) as unknown as DurableObjectStub<TokenSignerDO>
+    );
+    try {
+      await mintAsShipped('staging', 'migration-proxy', entry);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(signed).toEqual([
+      expect.objectContaining({
+        environment: 'staging',
+        workload: 'migration-proxy',
+        request: { tokens: [{ audience: entry.audience, scope: entry.scope }] },
+      }),
+    ]);
+    for (const [environment, workload] of [
+      ['production', 'migration-proxy'],
+      ['staging', 'web'],
+      ['staging', 'ai-gateway'],
+    ] as const) {
+      expect(await mintAsShipped(environment, workload, entry)).toEqual({
+        status: 'ok',
+        tokens: [{ status: 'denied', ...entry, reason: 'audience_not_allowed' }],
+      });
+    }
+  });
 });
 
 describe('canary denied probe', () => {

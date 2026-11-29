@@ -1,5 +1,5 @@
 // Phase 4 surface inventory. SURFACES below is design section 9.6 (decision Q1,
-// updated 2026-11-26), in its order: 25 entries, without the retired
+// updated 2026-11-28), in its order: 26 entries, without the retired
 // `services/images-mcp` and `services/db-proxy`. The scan (verifier-inventory.mjs)
 // reads the tracked production source of every workspace; a credential check outside the
 // listed surfaces fails the test until a decision lists it or an exact file
@@ -103,6 +103,16 @@ const SURFACES = [
     entry: 'services/git-token-service',
     dir: 'services/git-token-service',
     evidence: [['services/git-token-service/src/index.ts', 'helper-call']],
+  },
+  {
+    entry: 'services/github-relay',
+    dir: 'services/github-relay',
+    // Verifies the migration proxy's STS service token for the github-relay
+    // audience (its only caller); it holds no GitHub credential of its own.
+    evidence: [
+      ['services/github-relay/src/main.ts', 'verify-library'],
+      ['services/github-relay/src/relay.ts', 'verify-library'],
+    ],
   },
   {
     entry: 'services/kilo-chat',
@@ -370,6 +380,12 @@ const EXCEPTIONS = {
     reason: sharedWorker,
     signals: { 'helper-call': 1 },
   },
+  'packages/worker-utils/src/internal-service-receiver.ts': {
+    reason:
+      'The shared internal-route STS receiver (design section 6.5, decision D59), gated by INTERNAL_CREDENTIAL_ACCEPT; its adopting Workers (session-sync, notifications, model-eval-ingest, security-auto-analysis, security-sync, webhook-agent-ingest) are the surfaces',
+    signals: { 'verify-library': 1 },
+    pins: ['export function createInternalServiceReceiver(', 'INTERNAL_CREDENTIAL_ACCEPT_MODES'],
+  },
   'packages/worker-utils/src/kilo-token-auth.ts': {
     reason: sharedWorker,
     signals: { 'helper-call': 4 },
@@ -410,6 +426,17 @@ const EXCEPTIONS = {
       'Outside decision Q1: the review routes take the BACKEND_AUTH_TOKEN bearer, a Kilo shared secret, through backendAuthMiddleware (moved here from src/index.ts), or an STS service token for the code-review audience under BACKEND_CREDENTIAL_ACCEPT; recorded for a decision',
     signals: { 'helper-call': 1, 'helper-import': 1, primitive: 1, 'verify-library': 1 },
     pins: ['BACKEND_AUTH_TOKEN', 'audience: CODE_REVIEW_STS_AUDIENCE,'],
+  },
+  'services/code-review-infra/src/secrets-compare.ts': {
+    reason:
+      'Code Review: post-admission parity diagnostic comparing the legacy and STS copies of BACKEND_AUTH_TOKEN, not a request credential check',
+    signals: { primitive: 1 },
+    pins: [
+      "const COMPARED_NAME = 'BACKEND_AUTH_TOKEN'",
+      'readSecretsStoreSecret(env, COMPARED_NAME)',
+      'readBundleSecret(binding, COMPARED_NAME)',
+      "timingSafeEqual(stored, bundled) ? 'match' : 'mismatch'",
+    ],
   },
   'services/gmail-push/src/auth/oidc.ts': {
     reason: 'Third party (section 9.6): Google OIDC push token',

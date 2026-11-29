@@ -3,7 +3,7 @@ import { STS_ISSUERS } from '@kilocode/sts-contracts';
 import { resetInternalAuthObservation } from '@kilocode/worker-utils/internal-auth-observation';
 import { Hono } from 'hono';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import app from '../../src/index';
+import { app } from '../../src/index';
 import {
   CODE_REVIEW_STS_AUDIENCE,
   REVIEW_ROUTES,

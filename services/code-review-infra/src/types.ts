@@ -14,6 +14,7 @@ import type { MintBinding } from '@kilocode/service-token-client';
 import { CLOUD_AGENT_TERMINAL_REASONS } from '@kilocode/worker-utils/cloud-agent-next-client';
 import type { GateThreshold } from '@kilocode/app-shared/code-review';
 import * as z from 'zod';
+import type { CallbackCopyBindings } from './callback-secret-copy';
 
 export type { Owner, MCPServerConfig };
 export type { ReviewAgentSelection, ReviewAgentsConfig };
@@ -163,7 +164,7 @@ export interface CodeReviewResponse {
 /**
  * Environment bindings for the worker
  */
-export interface Env {
+export interface Env extends CallbackCopyBindings {
   // Durable Object bindings
   CODE_REVIEW_ORCHESTRATOR: DurableObjectNamespace<CodeReviewOrchestrator>;
 
@@ -201,7 +202,4 @@ export interface Env {
 
   // Optional Sentry
   SENTRY_DSN?: string;
-  CF_VERSION_METADATA?: {
-    id: string;
-  };
 }

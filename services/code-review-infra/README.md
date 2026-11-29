@@ -40,6 +40,54 @@ while the flag is unset or not exactly `true`. It logs one `code_review_infra_se
 per name with `route`, `secret`, `source` and `result` (`match`, `mismatch` or `unproven`; a name
 still unsettled at the bound is `unproven`), never a value. Rollback is a redeploy with `false`.
 
+### One-shot callback secret copy
+
+The scheduled handler is off in the checked-in deployment: no cron, control bucket, run pins, or
+writer binding are configured. There is no copy HTTP or RPC endpoint. An independently approved
+run must preserve `SECRETS_SOURCE=secrets-store` and the existing `CALLBACK_TOKEN_SECRET`
+`secret_text` binding. The copy never changes the selector or `/shared`.
+
+The separately reviewed enablement must hold an exclusive window against deployments, target
+writes and writer-policy changes. Configure the exact run, fresh challenge, dedicated private
+control bucket and short-lived Create-only writer on a temporary version of this same Worker;
+never grant the Worker an Infisical read or edit capability. The writer's original issuer retains
+the token only in memory for emergency revocation. Verify both control keys are absent before
+enablement. A cron tick against the empty bucket cannot read the source.
+
+The independent release operator supplies fresh privileged readback in the strict shape in
+`src/callback-secret-copy-release.ts`: exact first-attempt main run and independent reviewer,
+approved version and script ETag, an exclusive window, verified effective target readers and
+absence of applicable imports, syncs and approvals, and the exact run-bound Infisical writer's
+permissions, sole OIDC authentication method and exact single live token. The operator verifies
+those against the provider rather than accepting them from the dispatcher. The OIDC claim contract
+names a distinct future enablement workflow; this change adds no workflow or production credentials.
+
+`pnpm exec tsx services/code-review-infra/scripts/callback-secret-copy.ts arm` reads that names-only
+JSON from stdin. It takes short-lived readback credentials from `CALLBACK_COPY_CF_METADATA_TOKEN`
+and `CALLBACK_COPY_INFISICAL_DESCRIBE_TOKEN`, and re-reads the exact version, schedule, sole 100%
+deployment and literal target's metadata. It PUTs `arm` only using `CALLBACK_COPY_ARM_PUT_URL`, a
+private, short-lived presigned PUT for the single key with `If-None-Match: *` signed. The operator
+gets neither a bucket credential nor a capability on `claim`. The URL issuer must use a credential
+limited to the dedicated private bucket. Never put URLs or credentials in arguments, checked-in
+configuration or receipts.
+
+Cron requires the exact provider version ID, run, challenge, source, target, writer issuance and
+open window, then uses R2's atomic conditional write to consume the attempt via `claim`. Its only
+secret write is Create on `/workloads/kilo-code-review-worker/CALLBACK_TOKEN_SECRET`; there is no
+retry, update, delete, or value readback. The Worker checks the Create response in memory and always
+attempts explicit revoke and a metadata-only denial probe after winning the claim. Receipts carry
+names, version, fixed statuses and cleanup booleans, never a value, hash or raw provider text.
+
+Accept only the winning exact-version receipt with Create, revoke and 401 denial all proved, plus
+the script's `readback` mode against the private arm record for the attributable version-1 target.
+A missing result or uncertain arm/Create/revoke is a reconciliation stop, not a reason to try
+again. If the Worker cannot prove cleanup, the original writer issuer can use `revoke` with the
+same short-lived token and private arm record; a 401 alone may be use exhaustion. If the arm or
+issuance itself is unproved, reconcile it before cleanup. Disable future writer logins, remove
+the schedule and temporary writer binding, and read those removals back before clearing control
+state. Do not delete or edit the target on an uncertain result. Cutover still requires organic
+comparison and fresh bundle evidence for all three names.
+
 ### Status writes (`CODE_REVIEW_STATUS_CALLBACK_AUTH`)
 
 The review Durable Object writes `running` and failure status to the web app's

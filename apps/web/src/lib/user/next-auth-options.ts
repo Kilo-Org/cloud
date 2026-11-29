@@ -48,7 +48,11 @@ import {
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { canManageOrganization } from '@kilocode/app-shared/organizations';
 import type { AccountLinkingSession } from '@/lib/account-linking-session';
-import { getAccountLinkingSession, isLinkingWebSession } from '@/lib/account-linking-session';
+import {
+  getAccountLinkingSession,
+  isLinkingWebSession,
+  peekAccountLinkingSession,
+} from '@/lib/account-linking-session';
 import {
   findUserIdByAuthProvider,
   findUserByEmail,
@@ -143,6 +147,7 @@ import {
 import { isBlockedTLD } from '@kilocode/web-shared/lib/user/domain-gates';
 import { isEmailBlacklisted } from '@kilocode/web-shared/lib/blacklist-domains-config';
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import { logScopedOpenAiNextAuth } from '@kilocode/web-shared/lib/auth/next-auth-logger';
 
 export type TurnstileJwtPayload = {
   /**
@@ -381,6 +386,10 @@ async function persistOpenAiChatGptConnection(
       });
     }
   } catch (error) {
+    if (scopedOwner !== undefined) {
+      warnInSentry('Scoped ChatGPT connection could not be persisted');
+      return;
+    }
     captureException(error, {
       tags: { operation: 'openai_chatgpt_connection_persist' },
     });
@@ -1090,6 +1099,7 @@ export const authOptions: NextAuthOptions = {
   logger: {
     ...sessionAuthOptions.logger,
     error(code, metadata) {
+      if (logScopedOpenAiNextAuth('error', code)) return;
       sessionAuthOptions.logger.error(code, metadata);
       recordOAuthCallbackRefusal(code, metadata);
     },
@@ -1403,12 +1413,29 @@ export const authOptions: NextAuthOptions = {
           }
           if (openAiLink) {
             isAccountLinking = true;
-            linkingSession = await getAccountLinkingSession(openAiLink.fingerprint);
+            if (openAiLink.kind === 'connect') {
+              const pending = await peekAccountLinkingSession();
+              if (
+                pending?.fingerprint === openAiLink.fingerprint &&
+                pending.session.openAiIntentId === openAiLink.intentId
+              )
+                linkingSession = pending.session;
+            } else {
+              linkingSession = await getAccountLinkingSession(openAiLink.fingerprint);
+            }
             if (
               linkingSession?.targetProvider !== 'openai' ||
               linkingSession.openAiIntent !== openAiLink.kind
             )
               return redirectUrlForCode('LINKING-FAILED');
+            if (
+              openAiLink.kind === 'connect' &&
+              !(await claimOpenAiLink(browserAttempt, linkingSession.existingUserId))
+            ) {
+              const redirect = redirectUrlForCode('LINKING-FAILED');
+              decision = null;
+              return redirect;
+            }
           }
         } else {
           linkingSession = await getAccountLinkingSession();
@@ -1506,7 +1533,10 @@ export const authOptions: NextAuthOptions = {
               ).catch(() => null);
               if (allowed === null) return redirectUrlForCode('LINKING-FAILED');
             }
-            if (!(await claimOpenAiLink(browserAttempt)))
+            if (
+              openAiLink.kind === 'link' &&
+              !(await claimOpenAiLink(browserAttempt, linkingPrincipal.id))
+            )
               return redirectUrlForCode('LINKING-FAILED');
           }
         }
@@ -1937,6 +1967,12 @@ export const authOptions: NextAuthOptions = {
         decision = { outcome: 'success' };
         return true;
       } catch (error) {
+        if (scopedOpenAi) {
+          warnInSentry('Scoped ChatGPT callback failed');
+          const redirect = redirectUrlForCode('UNKNOWN-ERROR');
+          refuse('unexpected_error');
+          return redirect;
+        }
         const operation = isAccountLinking ? 'account_linking' : 'user_creation';
         console.error(`[AUTH][${operation}] Unexpected error:`, error);
         captureException(error, {

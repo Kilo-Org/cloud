@@ -20,6 +20,7 @@ import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import type { NextAuthOptions, JWT, LoggerInstance, Session } from 'next-auth';
 import { getServerSession } from 'next-auth';
 import { decode as decodeNextAuthToken } from 'next-auth/jwt';
+import { guardNextAuthLogger } from '@kilocode/web-shared/lib/auth/next-auth-logger';
 import { IS_DEVELOPMENT, ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import { redirect } from 'next/navigation';
 import type { Organization, User } from '@kilocode/db/schema';
@@ -111,11 +112,11 @@ import {
 // and its debug payloads contain sensitive data (tokens, secrets, provider config).
 // Only wire up the debug logger in local development.
 // https://next-auth.js.org/configuration/options
-const logger: LoggerInstance = {
+const logger: LoggerInstance = guardNextAuthLogger({
   debug: IS_DEVELOPMENT ? logExceptInTest : () => {},
   warn: sentryLogger('NEXTAUTH', 'warning'),
   error: sentryLogger('NEXTAUTH', 'error'),
-};
+});
 
 /**
  * The NextAuth options a session read uses. `getServerSession` drops the

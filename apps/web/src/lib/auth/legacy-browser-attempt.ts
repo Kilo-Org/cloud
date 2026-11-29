@@ -15,9 +15,11 @@ import {
 import {
   browserReservationIsLive,
   consumeBrowserContinuation,
+  consumeOpenAiConnectIntent,
   createBrowserBinding,
   readBrowserAuthority,
   readBrowserContinuation,
+  readOpenAiConnectIntent,
   replaceOAuthStartWithVerification,
   recoverBrowserAuthority,
   releaseBrowserAuthority,
@@ -36,6 +38,12 @@ import {
   OPENAI_TOKEN_SHARING_SCOPE,
 } from '@kilocode/web-shared/lib/auth/openai/config';
 import { isLinkingWebSession, peekAccountLinkingSession } from '@/lib/account-linking-session';
+import {
+  guardNextAuthLogger,
+  withScopedOpenAiNextAuthLogging,
+} from '@kilocode/web-shared/lib/auth/next-auth-logger';
+import { authAuditRequestFromCurrentRequest, recordAuthEvent } from '@/lib/auth/auth-audit';
+import { runAfterResponse } from '@/lib/after-response';
 
 export const LEGACY_BROWSER_CONFIRM_PATH = '/users/sign_in/finish';
 export const LEGACY_OAUTH_PKCE_COOKIE = `${NEXTAUTH_URL?.startsWith('https://') ? '__Secure-' : ''}next-auth.pkce.code_verifier`;
@@ -58,10 +66,15 @@ const pendingCookie = 'kilo-web-sign-in-proof';
 const receiptPattern = /^[A-Za-z0-9_-]{43}$/;
 const attemptIdSchema = z.uuid();
 const openAiLinkKind = z.enum(['link', 'connect']);
-const openAiLinkSchema = z.strictObject({
-  kind: openAiLinkKind,
-  fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
-});
+const fingerprintSchema = z.string().regex(/^[0-9a-f]{64}$/);
+const openAiLinkSchema = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('link'), fingerprint: fingerprintSchema }),
+  z.strictObject({
+    kind: z.literal('connect'),
+    fingerprint: fingerprintSchema,
+    intentId: z.uuid(),
+  }),
+]);
 const oauthStartSchema = z.strictObject({
   provider: oauthProviders,
   id: attemptIdSchema,
@@ -107,8 +120,16 @@ export function legacyBrowserAttempt(): AttemptContext | undefined {
   return attempts.getStore();
 }
 
-export async function claimOpenAiLink(attempt: AttemptContext): Promise<boolean> {
+export async function claimOpenAiLink(attempt: AttemptContext, userId: string): Promise<boolean> {
   if (!attempt.openAiLink || !attempt.original || !attempt.savedStart) return false;
+  if (attempt.openAiLink.kind === 'connect') {
+    return consumeOpenAiConnectIntent(
+      attempt.savedStart.correlation,
+      attempt.original,
+      attempt.openAiLink.intentId,
+      userId
+    );
+  }
   return Boolean(
     await consumeBrowserContinuation(
       attempt.savedStart.correlation,
@@ -236,6 +257,9 @@ export function legacyOAuthAttemptOptions(
   });
   return {
     ...base,
+    ...(attempt.provider === 'openai'
+      ? { debug: false, logger: guardNextAuthLogger(base.logger ?? {}) }
+      : {}),
     providers:
       apple || attempt.provider === 'openai'
         ? base.providers.map<NextAuthOptions['providers'][number]>(provider => {
@@ -289,7 +313,30 @@ export async function withLegacyBrowserAttempt(
   mode: OAuthStart['mode'] = 'issue'
 ): Promise<Response> {
   const settlement: RecoverySettlement = {};
-  const response = await runLegacyBrowserAttempt(request, path, handle, mode, settlement);
+  const run = () => runLegacyBrowserAttempt(request, path, handle, mode, settlement);
+  let recordedCallbackFailure = false;
+  const response = await (path[1] === 'openai'
+    ? withScopedOpenAiNextAuthLogging(run, code => {
+        if (path[0] !== 'callback' || recordedCallbackFailure) return;
+        const failureReason =
+          code === 'OAUTH_CALLBACK_HANDLER_ERROR'
+            ? 'provider_error'
+            : code === 'OAUTH_CALLBACK_ERROR' || code === 'OAUTH_PARSE_PROFILE_ERROR'
+              ? 'oauth_callback_error'
+              : null;
+        if (failureReason === null) return;
+        recordedCallbackFailure = true;
+        const attribution = authAuditRequestFromCurrentRequest();
+        void runAfterResponse(async () => {
+          await recordAuthEvent(await attribution, {
+            action: 'auth.sign_in',
+            outcome: 'failure',
+            method: 'openai',
+            failureReason,
+          });
+        });
+      })
+    : run());
   const { recovered } = settlement;
   if (recovered === undefined) return withCookies(response, settlement.readCookies ?? []);
   const { handoff, setCookies } = recovered;
@@ -363,6 +410,7 @@ async function runLegacyBrowserAttempt(
         setup.appOrigin
       );
       let openAiLink: OAuthStart['openAiLink'];
+      let connectUserId: string | undefined;
       if (openai) {
         if (body === null || request.nextUrl.pathname !== '/api/auth/signin/openai')
           return unavailable();
@@ -385,8 +433,19 @@ async function runLegacyBrowserAttempt(
             !isLinkingWebSession(session, principal.webSessionId)
           )
             return unavailable();
-          openAiLink = { kind: kind.data, fingerprint };
-          if (kind.data === 'connect') {
+          if (kind.data === 'link') {
+            openAiLink = { kind: 'link', fingerprint };
+          } else {
+            if (session.openAiIntentId === undefined) return unavailable();
+            const intent = await readOpenAiConnectIntent(session.openAiIntentId);
+            if (
+              intent?.user_id !== session.existingUserId ||
+              intent.binding_hash !== authority.binding_hash ||
+              intent.generation !== authority.generation
+            )
+              return unavailable();
+            openAiLink = { kind: 'connect', fingerprint, intentId: session.openAiIntentId };
+            connectUserId = session.existingUserId;
             returnPath = session.organizationId
               ? `/organizations/${session.organizationId}/byok`
               : '/byok';
@@ -432,7 +491,11 @@ async function runLegacyBrowserAttempt(
           await storeBrowserContinuation(
             key,
             authority,
-            { kind: 'oauth_start', facts: started },
+            {
+              kind: 'oauth_start',
+              facts: started,
+              ...(connectUserId === undefined ? {} : { user_id: connectUserId }),
+            },
             OAUTH_LIFETIME_SECONDS
           );
           if (settlement.recovered !== undefined) settlement.recovered.handoff = { response };

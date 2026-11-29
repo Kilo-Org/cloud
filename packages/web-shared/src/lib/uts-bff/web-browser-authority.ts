@@ -81,21 +81,25 @@ export function hasScopedBrowserAuthority(cookieHeader: string | null): boolean 
   return cookieHeader !== null && SESSION_MARKER.test(cookieHeader);
 }
 
-export async function createBrowserBinding(secure: boolean): Promise<string> {
+function initialBrowserBinding(lifetimeSeconds = INITIAL_BINDING_LIFETIME_SECONDS) {
   const binding = randomBytes(32).toString('base64url');
   const bindingHash = hash(binding);
-  const expiry = new Date(
-    (Math.floor(Date.now() / 1000) + INITIAL_BINDING_LIFETIME_SECONDS) * 1000
-  );
-  await db.insert(web_browser_authorities).values({
+  const expiry = new Date((Math.floor(Date.now() / 1000) + lifetimeSeconds) * 1000);
+  const authority = {
     binding_hash: bindingHash,
     generation: randomUUID(),
     state: 'initial',
     expires_at: expiry.toISOString(),
     binding_expires_at: expiry.toISOString(),
-  });
+  } as const;
+  return { authority, binding, expiry };
+}
+
+export async function createBrowserBinding(secure: boolean): Promise<string> {
+  const { authority, binding, expiry } = initialBrowserBinding();
+  await db.insert(web_browser_authorities).values(authority);
   // An absolute deadline prevents late delivery from restarting an inert browser cookie's TTL.
-  return bindingCookie(secure, bindingHash, binding, expiry);
+  return bindingCookie(secure, authority.binding_hash, binding, expiry);
 }
 
 function parseBrowserAuthorityCookies(cookieHeader: string, secure: boolean) {
@@ -236,6 +240,65 @@ export async function storeBrowserContinuation(
   });
 }
 
+// `oauth_start` already has the right retention and deletion policy. Domain separation
+// keeps the connect intent's key distinct from any provider state correlation.
+function openAiConnectIntentProof(intentId: string): string {
+  return `kilo-web:openai-connect:${intentId}`;
+}
+
+export async function registerOpenAiConnectIntent(input: {
+  intentId: string;
+  userId: string;
+  cookieHeader: string | null;
+  secure: boolean;
+  lifetimeSeconds: number;
+}): Promise<{ name: string; value: string; expires: Date } | null> {
+  const { intentId, userId, cookieHeader, secure, lifetimeSeconds } = input;
+  const selected = await readBrowserAuthority(cookieHeader, secure);
+  const proof = openAiConnectIntentProof(intentId);
+  if (
+    selected.kind === 'initial' ||
+    (selected.kind === 'current' && selected.authority.user_id === userId)
+  ) {
+    await storeBrowserContinuation(
+      proof,
+      selected.authority,
+      { kind: 'oauth_start', user_id: userId },
+      lifetimeSeconds
+    );
+    return null;
+  }
+  if (selected.kind !== 'unbound' || hasScopedBrowserAuthority(cookieHeader)) {
+    throw new Error('ChatGPT connection needs a current browser binding');
+  }
+
+  // An old NextAuth session may not yet have entered the scoped browser flow.
+  const { authority, binding, expiry } = initialBrowserBinding(lifetimeSeconds);
+  await db.transaction(async tx => {
+    if (!(await continuationSubjectsAvailable(tx, userId))) {
+      throw new Error('ChatGPT connection owner is no longer available');
+    }
+    await tx.insert(web_browser_authorities).values(authority);
+    await tx.insert(web_browser_continuations).values({
+      proof_hash: hash(proof),
+      binding_hash: authority.binding_hash,
+      generation: authority.generation,
+      kind: 'oauth_start',
+      user_id: userId,
+      expires_at: deadline(lifetimeSeconds),
+    });
+  });
+  return {
+    name: `${secure ? '__Host-' : ''}${BINDING_COOKIE_PREFIX}${authority.binding_hash}`,
+    value: binding,
+    expires: expiry,
+  };
+}
+
+export async function readOpenAiConnectIntent(intentId: string) {
+  return readBrowserContinuation(openAiConnectIntentProof(intentId), 'oauth_start');
+}
+
 async function continuationSubjectsAvailable(
   connection: DrizzleConnection,
   userId?: string | null,
@@ -257,7 +320,8 @@ async function continuationSubjectsAvailable(
 
 async function lockContinuationAuthority(
   connection: DrizzleConnection,
-  expected: Pick<BrowserAuthority, 'binding_hash' | 'generation'>
+  expected: Pick<BrowserAuthority, 'binding_hash' | 'generation'>,
+  linkingUserId?: string
 ): Promise<boolean> {
   const [matched] = await connection
     .select({ generation: web_browser_authorities.generation })
@@ -266,7 +330,19 @@ async function lockContinuationAuthority(
       and(
         eq(web_browser_authorities.binding_hash, expected.binding_hash),
         eq(web_browser_authorities.generation, expected.generation),
-        gt(web_browser_authorities.binding_expires_at, sql`now()`)
+        gt(web_browser_authorities.binding_expires_at, sql`now()`),
+        linkingUserId === undefined
+          ? undefined
+          : and(
+              claimableReservation('issue'),
+              or(
+                eq(web_browser_authorities.state, 'initial'),
+                and(
+                  eq(web_browser_authorities.state, 'live'),
+                  eq(web_browser_authorities.user_id, linkingUserId)
+                )
+              )
+            )
       )
     )
     .for('no key update');
@@ -466,6 +542,44 @@ export async function reserveBrowserAuthority(
 }
 
 const claimLost = Symbol('browser continuation has no claimable generation');
+
+export async function consumeOpenAiConnectIntent(
+  stateCorrelation: string,
+  expected: BrowserAuthority,
+  intentId: string,
+  userId: string
+): Promise<boolean> {
+  return db
+    .transaction(async tx => {
+      if (!(await lockContinuationAuthority(tx, expected, userId))) return false;
+      const rows = await tx
+        .delete(web_browser_continuations)
+        .where(
+          and(
+            eq(web_browser_continuations.binding_hash, expected.binding_hash),
+            eq(web_browser_continuations.generation, expected.generation),
+            eq(web_browser_continuations.kind, 'oauth_start'),
+            eq(web_browser_continuations.user_id, userId),
+            gt(web_browser_continuations.expires_at, sql`now()`),
+            or(
+              eq(web_browser_continuations.proof_hash, hash(openAiConnectIntentProof(intentId))),
+              and(
+                eq(web_browser_continuations.proof_hash, hash(stateCorrelation)),
+                sql`${web_browser_continuations.facts}->'openAiLink'->>'intentId' = ${intentId}`
+              )
+            )
+          )
+        )
+        .returning({ proof: web_browser_continuations.proof_hash });
+      // A partial claim must not consume either row or open a replay window.
+      if (rows.length !== 2) throw claimLost;
+      return true;
+    })
+    .catch((error: unknown) => {
+      if (error === claimLost) return false;
+      throw error;
+    });
+}
 
 export async function consumeBrowserContinuation(
   proof: string,

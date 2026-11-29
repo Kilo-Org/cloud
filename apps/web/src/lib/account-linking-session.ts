@@ -1,10 +1,12 @@
 import 'server-only';
-import { cookies } from 'next/headers';
-import { createHash } from 'node:crypto';
+import { cookies, headers } from 'next/headers';
+import { createHash, randomUUID } from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import { z } from 'zod';
 import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
 import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
+import { browserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { registerOpenAiConnectIntent } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 
 const LINKING_COOKIE_NAME = 'account-linking-session';
 const LINKING_COOKIE_MAX_AGE = 60 * 15; // 15 minutes
@@ -26,6 +28,7 @@ const claimsSchema = z
     organizationId: z.uuid().optional(),
     chatGptScope: z.literal('shared_services').optional(),
     openAiIntent: z.enum(['link', 'connect']).optional(),
+    openAiIntentId: z.uuid().optional(),
     createdAt: z.number().int().nonnegative(),
     tokenPurpose: z.literal(LINKING_TOKEN_PURPOSE),
     iat: z.number().int().nonnegative(),
@@ -43,6 +46,7 @@ export type AccountLinkingSession = Pick<
   | 'organizationId'
   | 'chatGptScope'
   | 'openAiIntent'
+  | 'openAiIntentId'
   | 'createdAt'
 >;
 
@@ -56,6 +60,7 @@ export async function createAccountLinkingSession(params: {
   openAiIntent?: AccountLinkingSession['openAiIntent'];
 }): Promise<void> {
   const { existingUserId, targetProvider, organizationId, chatGptScope, openAiIntent } = params;
+  const openAiIntentId = openAiIntent === 'connect' ? randomUUID() : undefined;
   const session: AccountLinkingSession = {
     existingUserId,
     webSessionIdHash: hashWebSessionId(params.webSessionId),
@@ -63,6 +68,7 @@ export async function createAccountLinkingSession(params: {
     ...(organizationId ? { organizationId } : {}),
     ...(chatGptScope ? { chatGptScope } : {}),
     ...(openAiIntent ? { openAiIntent } : {}),
+    ...(openAiIntentId ? { openAiIntentId } : {}),
     createdAt: Date.now(),
   };
 
@@ -76,6 +82,25 @@ export async function createAccountLinkingSession(params: {
   );
 
   const cookieStore = await cookies();
+  if (openAiIntentId !== undefined) {
+    const setup = browserSessionSetup();
+    if (targetProvider !== 'openai' || setup === null)
+      throw new Error('ChatGPT connect is unavailable');
+    const secure = setup.appOrigin.startsWith('https://');
+    const binding = await registerOpenAiConnectIntent({
+      intentId: openAiIntentId,
+      userId: existingUserId,
+      cookieHeader: (await headers()).get('cookie'),
+      secure,
+      lifetimeSeconds: LINKING_COOKIE_MAX_AGE,
+    }).catch(() => {
+      throw new Error('ChatGPT connect authority unavailable');
+    });
+    if (binding !== null) {
+      const { name, value, expires } = binding;
+      cookieStore.set(name, value, { httpOnly: true, sameSite: 'lax', path: '/', secure, expires });
+    }
+  }
   // For OAuth round-trips we prefer SameSite=None; Secure so cookies are sent on cross-site redirects.
   // However, on local http development, browsers may drop Secure cookies. Fall back to lax in dev.
   const isDev = process.env.NODE_ENV === 'development';
@@ -91,7 +116,9 @@ export async function createAccountLinkingSession(params: {
 export async function getAccountLinkingSession(
   expectedFingerprint?: string
 ): Promise<AccountLinkingSession | null> {
-  return (await readAccountLinkingSession(false, expectedFingerprint))?.session ?? null;
+  const result = await readAccountLinkingSession(false, expectedFingerprint);
+  // A scoped connect is authorized only by its stored, single-use intent.
+  return result?.session.openAiIntentId === undefined ? (result?.session ?? null) : null;
 }
 
 export async function peekAccountLinkingSession() {
@@ -131,6 +158,8 @@ async function readAccountLinkingSession(peek: boolean, expectedFingerprint?: st
     console.error('[ACCOUNT-LINKING] Refused an account linking session with unexpected claims');
     return null;
   }
+  if (claims.data.openAiIntentId !== undefined && claims.data.openAiIntent !== 'connect')
+    return null;
 
   // Extra check beyond the JWT expiry: a linking session is spent quickly.
   if (Date.now() - claims.data.createdAt > LINKING_COOKIE_MAX_AGE * 1000) {
@@ -144,6 +173,7 @@ async function readAccountLinkingSession(peek: boolean, expectedFingerprint?: st
     ...(claims.data.organizationId ? { organizationId: claims.data.organizationId } : {}),
     ...(claims.data.chatGptScope ? { chatGptScope: claims.data.chatGptScope } : {}),
     ...(claims.data.openAiIntent ? { openAiIntent: claims.data.openAiIntent } : {}),
+    ...(claims.data.openAiIntentId ? { openAiIntentId: claims.data.openAiIntentId } : {}),
     createdAt: claims.data.createdAt,
   };
   return { session, fingerprint };

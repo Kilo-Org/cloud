@@ -2,6 +2,7 @@
 // without a request context.
 const mockCookieStore = new Map<string, string>();
 jest.mock('next/headers', () => ({
+  headers: async () => new Headers(),
   cookies: async () => ({
     set: (name: string, value: string) => mockCookieStore.set(name, value),
     get: (name: string) =>
@@ -9,11 +10,18 @@ jest.mock('next/headers', () => ({
     delete: (name: string) => mockCookieStore.delete(name),
   }),
 }));
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
+  browserSessionSetup: () => ({ appOrigin: 'https://app.example.test' }),
+}));
+jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
+  registerOpenAiConnectIntent: jest.fn(async () => null),
+}));
 
 import { describe, expect, it } from '@jest/globals';
 import jwt from 'jsonwebtoken';
 import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
 import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
+import { registerOpenAiConnectIntent } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import {
   createAccountLinkingSession,
   getAccountLinkingSession,
@@ -69,6 +77,8 @@ describe('account linking session', () => {
   });
 
   it('peeks a signed connect intent without consuming it and refuses a different linking cookie', async () => {
+    const register = jest.mocked(registerOpenAiConnectIntent);
+    register.mockClear();
     await createAccountLinkingSession({
       existingUserId: 'user-1',
       webSessionId: WEB_SESSION_ID,
@@ -76,8 +86,15 @@ describe('account linking session', () => {
       openAiIntent: 'connect',
     });
     const original = await peekAccountLinkingSession();
-    if (original === null) throw new Error('Expected a signed connect intent');
+    if (!original?.session.openAiIntentId) throw new Error('Expected a signed connect intent ID');
     expect(original.session.openAiIntent).toBe('connect');
+    expect(register).toHaveBeenCalledWith({
+      intentId: original.session.openAiIntentId,
+      userId: 'user-1',
+      secure: true,
+      cookieHeader: null,
+      lifetimeSeconds: 900,
+    });
     expect(mockCookieStore.has(COOKIE_NAME)).toBe(true);
 
     await createAccountLinkingSession({
@@ -93,6 +110,7 @@ describe('account linking session', () => {
     await expect(getAccountLinkingSession(current.fingerprint)).resolves.toMatchObject({
       openAiIntent: 'link',
     });
+    expect(register).toHaveBeenCalledTimes(1);
     expect(mockCookieStore.has(COOKIE_NAME)).toBe(false);
   });
 

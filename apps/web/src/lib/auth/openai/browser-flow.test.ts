@@ -1,5 +1,7 @@
 import { NextRequest } from 'next/server';
-import type { Account, NextAuthOptions } from 'next-auth';
+import { dirname, join } from 'node:path';
+import { inspect } from 'node:util';
+import type { Account, LoggerInstance, NextAuthOptions } from 'next-auth';
 import jwt from 'jsonwebtoken';
 import { defineTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { NEXTAUTH_SECRET } from '@/lib/web-config.server';
@@ -22,6 +24,7 @@ import type * as Sessions from '@kilocode/web-shared/lib/user/server';
 import type { findUserById as FindUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import type { ensureMemberOrganizationAccess as EnsureMember } from '@kilocode/web-shared/routers/organizations/utils';
 import type * as Connections from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
+import type { recordAuthEvent as RecordAuthEvent } from '@/lib/auth/auth-audit';
 import type { probeOpenAiChatGptEligibility as Eligibility } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/eligibility';
 
 const app = 'https://app.kilo.ai';
@@ -62,6 +65,9 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   readBrowserContinuation: jest.fn(),
   replaceOAuthStartWithVerification: jest.fn(),
   consumeBrowserContinuation: jest.fn(),
+  consumeOpenAiConnectIntent: jest.fn(),
+  readOpenAiConnectIntent: jest.fn(),
+  registerOpenAiConnectIntent: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/user/server'),
@@ -102,6 +108,22 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/eligibility', () =
   probeOpenAiChatGptEligibility: jest.fn(),
 }));
 
+const mockSentryMessage = jest.fn();
+const mockDebugLog = jest.fn();
+jest.mock('@sentry/nextjs', () => ({
+  ...jest.requireActual('@sentry/nextjs'),
+  captureMessage: (...args: unknown[]) => mockSentryMessage(...args),
+  captureException: (...args: unknown[]) => mockSentryMessage(...args),
+}));
+jest.mock('@kilocode/web-shared/lib/constants', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/constants'),
+  IS_DEVELOPMENT: true,
+}));
+jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/utils.server'),
+  logExceptInTest: (...args: unknown[]) => mockDebugLog(...args),
+}));
+
 // The fixture hands the real application callbacks a verified OIDC profile. It never
 // calls a provider or replaces a security assertion that is made by the app itself.
 const mockFramework = jest.fn<Promise<Response>, [NextAuthOptions, NextRequest]>();
@@ -117,6 +139,11 @@ let findUserById: jest.MockedFunction<typeof FindUserById>;
 let ensureMember: jest.MockedFunction<typeof EnsureMember>;
 let connections: jest.Mocked<typeof Connections>;
 let eligibility: jest.MockedFunction<typeof Eligibility>;
+let recordAuthEvent: jest.MockedFunction<typeof RecordAuthEvent>;
+let nextStateNumber: number;
+const continuations = new Map<string, BrowserContinuation>();
+const intents = new Map<string, BrowserContinuation>();
+const stateByResponse = new WeakMap<Response, string>();
 let continuation: BrowserContinuation | undefined;
 const originalEnv = process.env;
 
@@ -139,6 +166,7 @@ beforeAll(async () => {
   ({ authOptions } = await import('@/lib/user/next-auth-options'));
   ({ POST: startRoute, GET: directCallback } = await import('@/app/api/auth/[...nextauth]/route'));
   ({ GET: callbackRoute } = await import('@/app/auth/openai/callback/route'));
+  ({ recordAuthEvent } = jest.mocked(await import('@/lib/auth/auth-audit')));
 });
 
 const signInContext = { params: Promise.resolve({ nextauth: ['signin', 'openai'] }) };
@@ -178,6 +206,9 @@ beforeEach(() => {
   };
   cookieStore.clear();
   continuation = undefined;
+  nextStateNumber = 0;
+  continuations.clear();
+  intents.clear();
   verifiedAccount = openAiAccount;
   browser.readBrowserAuthority.mockResolvedValue({ kind: 'initial', authority });
   browser.storeBrowserContinuation.mockImplementation(async (key, original, init) => {
@@ -191,15 +222,49 @@ beforeEach(() => {
       facts: null,
       ...init,
     };
+    continuations.set(key, continuation);
   });
-  browser.readBrowserContinuation.mockImplementation(async (key, kind) =>
-    continuation?.kind === kind && continuation.proof_hash === key ? continuation : undefined
-  );
+  browser.readBrowserContinuation.mockImplementation(async (key, kind) => {
+    const row = continuations.get(key);
+    return row?.kind === kind ? row : undefined;
+  });
   browser.replaceOAuthStartWithVerification.mockResolvedValue(true);
-  browser.consumeBrowserContinuation.mockImplementation(async () => {
-    const consumed = continuation;
-    continuation = undefined;
+  browser.consumeBrowserContinuation.mockImplementation(async key => {
+    const consumed = continuations.get(key);
+    continuations.delete(key);
     return consumed;
+  });
+  browser.registerOpenAiConnectIntent.mockImplementation(async ({ intentId, userId }) => {
+    intents.set(intentId, {
+      binding_hash: authority.binding_hash,
+      generation: authority.generation,
+      kind: 'oauth_start',
+      user_id: userId,
+      proof_hash: intentId,
+      captcha_guid: null,
+      facts: null,
+      expires_at: '2099-01-01T00:00:00Z',
+    });
+    return null;
+  });
+  browser.readOpenAiConnectIntent.mockImplementation(async id => intents.get(id));
+  browser.consumeOpenAiConnectIntent.mockImplementation(async (key, expected, id, userId) => {
+    const intent = intents.get(id);
+    const start = continuations.get(key);
+    if (
+      !intent ||
+      !start ||
+      intent.user_id !== userId ||
+      start.user_id !== userId ||
+      intent.binding_hash !== expected.binding_hash ||
+      start.binding_hash !== expected.binding_hash ||
+      intent.generation !== expected.generation ||
+      start.generation !== expected.generation
+    )
+      return false;
+    intents.delete(id);
+    continuations.delete(key);
+    return true;
   });
   findUserById.mockResolvedValue(user);
   accounts.findAndSyncExistingUser.mockResolvedValue(user);
@@ -213,7 +278,9 @@ beforeEach(() => {
   eligibility.mockResolvedValue(true);
   mockFramework.mockImplementation(async (options, request) => {
     if (request.nextUrl.pathname.endsWith('/signin/openai')) {
-      const params = new URLSearchParams({ state });
+      const params = new URLSearchParams({
+        state: nextStateNumber++ === 0 ? state : `${state}-${nextStateNumber}`,
+      });
       const provider = options.providers.find(provider => provider.id === 'openai');
       if (provider?.type !== 'oauth' || typeof provider.authorization !== 'object')
         throw new Error('Expected the OpenAI provider');
@@ -248,8 +315,8 @@ afterEach(() => {
   process.env = originalEnv;
 });
 
-function start(body: URLSearchParams, query = '', origin = app) {
-  return startRoute(
+async function start(body: URLSearchParams, query = '', origin = app) {
+  const response = await startRoute(
     new NextRequest(`${app}/api/auth/signin/openai${query}`, {
       method: 'POST',
       headers: { origin },
@@ -257,6 +324,10 @@ function start(body: URLSearchParams, query = '', origin = app) {
     }),
     signInContext
   );
+  const result = response.ok ? await response.clone().json() : null;
+  const returnedState = result?.url && URL.parse(result.url)?.searchParams.get('state');
+  if (typeof returnedState === 'string') stateByResponse.set(response, returnedState);
+  return response;
 }
 
 function authorizationCookies(response: Response) {
@@ -266,9 +337,12 @@ function authorizationCookies(response: Response) {
 function finish(response: Response, extra = '', headers: Record<string, string> = {}) {
   const cookie = authorizationCookies(response).join('; ');
   return callbackRoute(
-    new NextRequest(`${callback}?code=fixture-code&state=${state}${extra}`, {
-      headers: { cookie, 'x-vercel-forwarded-for': ip, ...headers },
-    }),
+    new NextRequest(
+      `${callback}?code=fixture-code&state=${stateByResponse.get(response) ?? state}${extra}`,
+      {
+        headers: { cookie, 'x-vercel-forwarded-for': ip, ...headers },
+      }
+    ),
     {}
   );
 }
@@ -384,7 +458,7 @@ test.each([undefined, org])(
       }),
       user.id
     );
-    expect(browser.consumeBrowserContinuation.mock.invocationCallOrder[0]).toBeLessThan(
+    expect(browser.consumeOpenAiConnectIntent.mock.invocationCallOrder[0]).toBeLessThan(
       connections.saveOpenAiChatGptConnection.mock.invocationCallOrder[0]
     );
     expect(eligibility).toHaveBeenCalledWith(openAiAccount.access_token);
@@ -393,6 +467,178 @@ test.each([undefined, org])(
     expect(connections.saveOpenAiChatGptConnection).toHaveBeenCalledTimes(1);
   }
 );
+
+test('two distinct OAuth states under one signed intent permit only one account link and connection', async () => {
+  await authorizeLink('connect');
+  const originalCookie = cookieStore.get('account-linking-session');
+  const connect = () => start(new URLSearchParams({ openAiIntent: 'connect' }));
+  const first = await connect();
+  const second = await connect();
+  expect(first.status).toBe(200);
+  expect(second.status).toBe(200);
+  expect(stateByResponse.get(first)).not.toBe(stateByResponse.get(second));
+  expect(browser.registerOpenAiConnectIntent).toHaveBeenCalledTimes(1);
+  connections.saveOpenAiChatGptConnection.mockResolvedValue({ credentialKeyId: 'fixture-key' });
+
+  const replies = await Promise.all([finish(first), finish(second)]);
+  expect(replies.map(reply => reply.headers.get('location')).sort()).toEqual([
+    '/byok',
+    '/byok?openai_error=LINKING-FAILED',
+  ]);
+  const [one, two] = browser.consumeOpenAiConnectIntent.mock.calls;
+  expect(one[0]).not.toBe(two[0]);
+  expect(one.slice(1)).toEqual(two.slice(1));
+  expect(accounts.linkAccountToExistingUser).toHaveBeenCalledTimes(1);
+  expect(accounts.createOrUpdateUser).not.toHaveBeenCalled();
+  expect(connections.saveOpenAiChatGptConnection).toHaveBeenCalledTimes(1);
+  expect(eligibility).toHaveBeenCalledTimes(1);
+  expect(cookieStore.get('account-linking-session')).toBe(originalCookie);
+  expect((await connect()).status).toBe(503);
+  expect(browser.registerOpenAiConnectIntent).toHaveBeenCalledTimes(1);
+  expect(browser.storeBrowserContinuation).toHaveBeenCalledTimes(2);
+});
+
+test('a missing or cancelled DB intent cannot be restored by a still signed cookie', async () => {
+  await authorizeLink('connect');
+  intents.clear();
+  mockFramework.mockClear();
+  const refused = await start(new URLSearchParams({ openAiIntent: 'connect' }));
+  expect(refused.status).toBe(503);
+  expect(mockFramework).not.toHaveBeenCalled();
+  expect(browser.storeBrowserContinuation).not.toHaveBeenCalled();
+  expect(browser.registerOpenAiConnectIntent).toHaveBeenCalledTimes(1);
+  assertNoConnectionEffects();
+});
+
+test('scoped OpenAI framework logging drops payloads across overlapping logger registrations', async () => {
+  const entry = dirname(require.resolve('next-auth'));
+  const { default: logger, setLogger } = jest.requireActual<{
+    default: LoggerInstance;
+    setLogger: (options: Partial<LoggerInstance>, debug?: boolean) => void;
+  }>(join(entry, 'utils', 'logger.js'));
+  const original = { ...logger };
+  const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+  const debug = jest.replaceProperty(authOptions, 'debug', true);
+  const { promise: entered, resolve: enter } = Promise.withResolvers<void>();
+  const { promise: sharedEmitted, resolve: markSharedEmitted } = Promise.withResolvers<void>();
+  const { promise: resumed, resolve: resume } = Promise.withResolvers<void>();
+  const { promise: webRegistered, resolve: resumeWithWeb } = Promise.withResolvers<void>();
+  let finishing: Promise<Response> | undefined;
+  const secrets = [
+    'synthetic-issuer-id-logger',
+    'synthetic-access-logger',
+    'synthetic-refresh-logger',
+  ];
+  const metadata = {
+    error: new Error(secrets.join(' ')),
+    providerId: secrets[0],
+    id_token: secrets[0],
+    access_token: secrets[1],
+    refresh_token: secrets[2],
+    account: { providerAccountId: secrets[0] },
+    callbackUrl: `https://fixture.invalid/${secrets[1]}`,
+  };
+  function emit() {
+    logger.debug('OAUTH_CALLBACK_RESPONSE', metadata);
+    Reflect.apply(logger.warn, logger, ['NEXTAUTH_URL', metadata]);
+    Reflect.apply(logger.warn, logger, [secrets[1], metadata]);
+    logger.error('OAUTH_CALLBACK_ERROR', metadata);
+    logger.error(secrets[2], metadata);
+  }
+
+  try {
+    const started = await start(new URLSearchParams());
+    expect(started.status).toBe(200);
+    expect(mockFramework.mock.calls[0][0].debug).toBe(false);
+    mockFramework.mockImplementationOnce(async options => {
+      setLogger(options.logger ?? {}, options.debug);
+      expect(options.debug).toBe(false);
+      emit();
+      enter();
+      await resumed;
+      emit();
+      markSharedEmitted();
+      await webRegistered;
+      emit();
+      return new Response(null, { status: 302, headers: { location: '/api/auth/error' } });
+    });
+    finishing = finish(started);
+    await Promise.race([
+      entered,
+      finishing.then(() => {
+        throw new Error('Scoped callback did not reach the framework');
+      }),
+    ]);
+
+    setLogger(sessions.sessionAuthOptions.logger, true);
+    const legacyControl = { error: new Error('public legacy control') };
+    logger.debug('LEGACY_DEBUG_CONTROL', { public: true });
+    logger.error('LEGACY_ERROR_CONTROL', legacyControl);
+    expect(mockDebugLog).toHaveBeenCalledWith('LEGACY_DEBUG_CONTROL', { public: true });
+    expect(mockSentryMessage).toHaveBeenCalledWith(
+      'LEGACY_ERROR_CONTROL',
+      expect.objectContaining({
+        level: 'error',
+        extra: { args: [legacyControl] },
+      })
+    );
+    resume();
+    await Promise.race([
+      sharedEmitted,
+      finishing.then(() => {
+        throw new Error('Scoped callback did not use the shared registration');
+      }),
+    ]);
+    setLogger(authOptions.logger ?? {}, true);
+    resumeWithWeb();
+    expect((await finishing).status).toBe(302);
+
+    expect(
+      mockSentryMessage.mock.calls.filter(([code]) => code === 'OAUTH_CALLBACK_ERROR')
+    ).toEqual(
+      Array.from({ length: 3 }, () => [
+        'OAUTH_CALLBACK_ERROR',
+        expect.objectContaining({
+          level: 'error',
+          extra: { args: [{ providerId: 'openai' }] },
+        }),
+      ])
+    );
+    expect(mockSentryMessage.mock.calls.filter(([code]) => code === 'NEXTAUTH_URL')).toHaveLength(
+      3
+    );
+    expect(recordAuthEvent).toHaveBeenCalledTimes(1);
+    expect(recordAuthEvent).toHaveBeenCalledWith(expect.anything(), {
+      action: 'auth.sign_in',
+      outcome: 'failure',
+      method: 'openai',
+      failureReason: 'oauth_callback_error',
+    });
+    const emitted = inspect(
+      [
+        mockSentryMessage.mock.calls,
+        mockDebugLog.mock.calls,
+        recordAuthEvent.mock.calls,
+        log.mock.calls,
+        warn.mock.calls,
+        error.mock.calls,
+      ],
+      { depth: null }
+    );
+    for (const sentinel of secrets) expect(emitted.includes(sentinel)).toBe(false);
+  } finally {
+    resume();
+    resumeWithWeb();
+    await finishing?.catch(() => undefined);
+    setLogger(original, true);
+    debug.restore();
+    log.mockRestore();
+    warn.mockRestore();
+    error.mockRestore();
+  }
+});
 
 test('an ordinary identity link retains the session and cannot turn a returned grant into BYOK', async () => {
   await authorizeLink('link');
@@ -444,7 +690,7 @@ test.each([
   if (fault === 'expired or absent linking cookie') cookieStore.delete('account-linking-session');
   if (fault === 'membership lost')
     ensureMember.mockRejectedValue(new Error('fixture membership denied'));
-  if (fault === 'proof claim lost') browser.consumeBrowserContinuation.mockResolvedValue(undefined);
+  if (fault === 'proof claim lost') browser.consumeOpenAiConnectIntent.mockResolvedValue(false);
   if (fault === 'subject already linked')
     accounts.linkAccountToExistingUser.mockResolvedValue({
       success: false,

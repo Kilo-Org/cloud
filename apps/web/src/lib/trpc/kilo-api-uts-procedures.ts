@@ -1,5 +1,7 @@
+import type { TRPCError } from '@trpc/server';
 import type { ControlPlaneRequestInfo } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
 import {
+  AuthContextError,
   KILO_API_UTS_REFUSAL_HEADERS,
   KiloApiUtsRefusal,
 } from '@kilocode/web-shared/lib/trpc/transport';
@@ -49,18 +51,23 @@ export function kiloApiUtsProcedurePolicy(
 }
 
 /**
- * `responseMeta` for `/api/trpc`: when the UTS gate refused the request in context creation, the
- * response carries the gate's status and its challenge, `Retry-After` and `no-store` headers.
+ * `responseMeta` for `/api/trpc`, from the error context creation threw for this request (the
+ * JSONL adapter calls `responseMeta` with `errors: []` even then). A UTS gate refusal sets the
+ * gate's status and its challenge, `Retry-After` and `no-store` headers; an anonymous request to
+ * an opted-in UTS route keeps its 401 and adds the discovery challenge. Null otherwise.
  */
 export function kiloApiUtsResponseMeta(
-  errors: readonly { cause?: unknown }[]
-): { status: number; headers: Record<string, string> } | null {
-  const refusal = errors.find(error => error.cause instanceof KiloApiUtsRefusal)?.cause;
-  if (!(refusal instanceof KiloApiUtsRefusal)) return null;
+  contextError: TRPCError | null
+): { status?: number; headers: Record<string, string> } | null {
+  const cause = contextError?.cause;
+  if (cause instanceof AuthContextError && cause.challenge !== undefined) {
+    return { headers: { 'www-authenticate': cause.challenge, 'cache-control': 'no-store' } };
+  }
+  if (!(cause instanceof KiloApiUtsRefusal)) return null;
   const headers: Record<string, string> = {};
   for (const name of KILO_API_UTS_REFUSAL_HEADERS) {
-    const value = refusal.response.headers.get(name);
+    const value = cause.response.headers.get(name);
     if (value !== null) headers[name] = value;
   }
-  return { status: refusal.response.status, headers };
+  return { status: cause.response.status, headers };
 }

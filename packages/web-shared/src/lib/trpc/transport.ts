@@ -39,24 +39,36 @@ export class UpstreamApiError extends Error {
  * mobile client sign the user out ONLY on a genuine session failure — and not
  * on a procedure-level UNAUTHORIZED (e.g. org-access denial via
  * ensureOrganizationAccess), which must be handled in-screen as a permission
- * error rather than logging the whole app out.
+ * error rather than logging the whole app out. `challenge` is the Bearer
+ * challenge of a request that carried no credential to a UTS-enabled route
+ * that opted in, which the route adapters send as `WWW-Authenticate`.
  */
 export class AuthContextError extends Error {
-  constructor() {
+  constructor(readonly challenge?: string) {
     super('auth_context');
     this.name = 'AuthContextError';
   }
 }
 
 /**
+ * What a client may learn from a refusal of the `kilo-api` bearer gate: an RFC 6750 or verifier
+ * error code and, for `insufficient_scope`, the scope the route requires. Never a message.
+ */
+export type KiloApiUtsRefusalCode = { error: string; scope?: string };
+
+/**
  * The UTS bearer gate's own answer for a request that reached tRPC: its status, its
- * `WWW-Authenticate` challenge, `Retry-After` and `Cache-Control: no-store`. The tRPC adapters send
- * that answer unchanged (`responseMeta` on `/api/trpc`, `handleTRPCRequest` for REST wrappers). It
- * is never an `AuthContextError`, so no client signs out on it: a 503 asks for a retry, and a 401
- * asks a UTS client to renew its token.
+ * `WWW-Authenticate` challenge, `Retry-After` and `Cache-Control: no-store`, and the sanitized code
+ * the error data carries as `bearerRefusal`. The tRPC adapters send that answer unchanged
+ * (`responseMeta` on `/api/trpc`, `handleTRPCRequest` for REST wrappers). It is never an
+ * `AuthContextError`, so no client signs out on it: a 503 asks for a retry, and a 401 asks a UTS
+ * client to renew its token.
  */
 export class KiloApiUtsRefusal extends Error {
-  constructor(readonly response: NextResponse<{ error: string }>) {
+  constructor(
+    readonly response: NextResponse<{ error: string }>,
+    readonly code: KiloApiUtsRefusalCode
+  ) {
     super('kilo_api_uts_refusal');
     this.name = 'KiloApiUtsRefusal';
   }
@@ -123,6 +135,7 @@ export const TrpcErrorDataSchema = z
       })
       .optional(),
     billingFailure: customerBillingFailureSchema.optional(),
+    bearerRefusal: z.object({ error: z.string(), scope: z.string().optional() }).optional(),
     supportAccessReason: z.string().optional(),
   })
   .passthrough();
@@ -190,6 +203,7 @@ export const trpcErrorFormatter = (({ shape, error }) => {
       accountBlocked: error.cause instanceof AccountBlockedError ? true : undefined,
       accountBlockedReason:
         error.cause instanceof AccountBlockedError ? error.cause.reason : undefined,
+      bearerRefusal: error.cause instanceof KiloApiUtsRefusal ? error.cause.code : undefined,
       stepUp:
         error.cause instanceof StepUpRequiredError
           ? {

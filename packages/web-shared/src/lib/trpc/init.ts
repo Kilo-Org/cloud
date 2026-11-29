@@ -230,6 +230,8 @@ export function contextAuthRefusal(
     user: unknown;
     refusalReason?: unknown;
     sessionCheckUnavailable?: { retryAfterSeconds: number | null };
+    /** The Bearer challenge of an anonymous request to an opted-in UTS route; see AuthContextError. */
+    discoveryChallenge?: string | null;
   },
   headersList: Pick<Headers, 'get'> | null | undefined
 ): TRPCError | null {
@@ -274,7 +276,7 @@ export function contextAuthRefusal(
     // Marks this as a genuine session failure (vs a procedure-level
     // UNAUTHORIZED like org-access denial) so the mobile client signs out
     // only here — see AuthContextError / data.authRequired.
-    cause: new AuthContextError(),
+    cause: new AuthContextError(auth.discoveryChallenge ?? undefined),
   });
 }
 
@@ -343,15 +345,26 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     startedAt,
     uts: opts?.uts,
   });
-  if (utsRefusal === true) {
+  if (utsRefusal !== undefined && authFailedResponse !== null) {
     throw new TRPCError({
       code: utsRefusalCode(authFailedResponse.status),
       message: 'Bearer credential refused',
-      cause: new KiloApiUtsRefusal(authFailedResponse),
+      cause: new KiloApiUtsRefusal(authFailedResponse, utsRefusal),
     });
   }
   // Non-null whenever `user` is null, so the second test only narrows `user`.
-  const refusal = contextAuthRefusal({ user, refusalReason, sessionCheckUnavailable }, headersList);
+  const refusal = contextAuthRefusal(
+    {
+      user,
+      refusalReason,
+      sessionCheckUnavailable,
+      discoveryChallenge:
+        opts?.uts === undefined
+          ? null
+          : (authFailedResponse?.headers.get('www-authenticate') ?? null),
+    },
+    headersList
+  );
   if (refusal !== null || !user) throw refusal;
   setTag('userId', user.id);
   const authViaToken = authViaTokenFromHeaders(headersList);

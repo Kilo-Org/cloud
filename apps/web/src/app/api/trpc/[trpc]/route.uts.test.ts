@@ -15,6 +15,13 @@ jest.mock('@kilocode/web-shared/lib/user/kilo-api-uts-transport', () => ({
   kiloApiUserVerifier: () => mockVerifierState(),
 }));
 
+// No browser session: the anonymous cases reach NextAuth, which finds none.
+jest.mock('next-auth', () => ({
+  __esModule: true,
+  ...jest.requireActual<Record<string, unknown>>('next-auth'),
+  getServerSession: async () => null,
+}));
+
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
 import { NextRequest } from 'next/server';
 import { GET as trpcGet } from './route';
@@ -66,15 +73,38 @@ afterEach(() => {
 });
 
 /** A real `/api/trpc` batch GET through `fetchRequestHandler`. */
-function trpcBatch(paths: string[], token: string): Promise<Response> {
+function trpcBatch(
+  paths: string[],
+  token: string | null,
+  headers: Record<string, string> = {}
+): Promise<Response> {
   const input = Object.fromEntries(paths.map((_path, index) => [String(index), null]));
   const url = new URL(`http://localhost:3000/api/trpc/${paths.join(',')}`);
   url.searchParams.set('batch', '1');
   url.searchParams.set('input', JSON.stringify(input));
-  return trpcGet(new Request(url, { headers: { authorization: `Bearer ${token}` } }));
+  return trpcGet(
+    new Request(url, {
+      headers: { ...headers, ...(token !== null && { authorization: `Bearer ${token}` }) },
+    })
+  );
 }
 
-type BatchItem = { result?: { data: unknown }; error?: { data?: { authRequired?: boolean } } };
+/** `httpBatchStreamLink`'s request: the JSONL adapter answers before any procedure settles. */
+const JSONL = { 'trpc-accept': 'application/jsonl' };
+
+const METADATA_URL = `${UTS_FIXTURE_RESOURCE}/.well-known/oauth-protected-resource`;
+
+type BatchItem = {
+  result?: { data: unknown };
+  error?: {
+    message?: string;
+    data?: {
+      code?: string;
+      authRequired?: boolean;
+      bearerRefusal?: { error: string; scope?: string };
+    };
+  };
+};
 
 describe('/api/trpc with a UTS token', () => {
   test('an approved procedure answers for the token subject', async () => {
@@ -98,6 +128,45 @@ describe('/api/trpc with a UTS token', () => {
       `Bearer error="insufficient_scope", resource_metadata="${UTS_FIXTURE_RESOURCE}/.well-known/oauth-protected-resource"`
     );
     expect(response.headers.get('cache-control')).toBe('no-store');
+    const items = (await response.json()) as BatchItem[];
+    expect(items.map(item => item.error?.data?.bearerRefusal)).toEqual([
+      { error: 'insufficient_scope' },
+      { error: 'insufficient_scope' },
+    ]);
+  });
+
+  test('an organization-bound token on a personal procedure names org_mismatch', async () => {
+    const user = await insertTestUser();
+    const organization = await createTestOrganization(`uts-${crypto.randomUUID()}`, user.id, 0);
+
+    const response = await trpcBatch(
+      ['user.getMe'],
+      await fixture.token({ sub: user.id, org: organization.id })
+    );
+
+    expect(response.status).toBe(403);
+    const [item] = (await response.json()) as BatchItem[];
+    expect(item?.error?.message).toBe('Bearer credential refused');
+    expect(item?.error?.data?.code).toBe('FORBIDDEN');
+    expect(item?.error?.data?.bearerRefusal).toEqual({ error: 'org_mismatch' });
+    expect(item?.error?.data?.authRequired).toBeUndefined();
+  });
+
+  test('a token for another scope names the scope the procedure requires', async () => {
+    const user = await insertTestUser();
+    const token = await fixture.token({
+      sub: user.id,
+      scope: KILO_API_UTS_SCOPES.notificationsRead,
+    });
+
+    const response = await trpcBatch(['user.getMe'], token);
+
+    expect(response.status).toBe(403);
+    const [item] = (await response.json()) as BatchItem[];
+    expect(item?.error?.data?.bearerRefusal).toEqual({
+      error: 'insufficient_scope',
+      scope: KILO_API_UTS_SCOPES.profileRead,
+    });
   });
 
   test('an unreachable feed answers 503 with Retry-After and no sign-out', async () => {
@@ -111,6 +180,58 @@ describe('/api/trpc with a UTS token', () => {
     expect(response.headers.get('cache-control')).toBe('no-store');
     const [item] = (await response.json()) as BatchItem[];
     expect(item?.error?.data?.authRequired).toBeUndefined();
+    expect(item?.error?.data?.bearerRefusal).toEqual({ error: 'temporarily_unavailable' });
+  });
+
+  test('a JSONL batch keeps the refusal status, Retry-After and no-store', async () => {
+    const user = await insertTestUser();
+    feed.available = false;
+
+    const response = await trpcBatch(['user.getMe'], await fixture.token({ sub: user.id }), JSONL);
+
+    expect(response.status).toBe(503);
+    expect(Number(response.headers.get('retry-after'))).toBeGreaterThan(0);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    const body = await response.text();
+    expect(body).toContain('"SERVICE_UNAVAILABLE"');
+    expect(body).toContain('"temporarily_unavailable"');
+    expect(body).not.toContain('"authRequired":true');
+  });
+});
+
+describe('/api/trpc without any credential', () => {
+  test('an opted-in procedure adds the discovery challenge to its 401', async () => {
+    const response = await trpcBatch(['user.getMe'], null);
+
+    expect(response.status).toBe(401);
+    expect(response.headers.get('www-authenticate')).toBe(
+      `Bearer resource_metadata="${METADATA_URL}"`
+    );
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    const [item] = (await response.json()) as BatchItem[];
+    expect(item?.error?.data?.authRequired).toBe(true);
+    expect(item?.error?.data?.bearerRefusal).toBeUndefined();
+  });
+
+  test('a JSONL batch adds the same challenge', async () => {
+    const response = await trpcBatch(['user.getMe'], null, JSONL);
+
+    expect(response.headers.get('www-authenticate')).toBe(
+      `Bearer resource_metadata="${METADATA_URL}"`
+    );
+  });
+
+  test.each([
+    ['the default mode', 'legacy-only', 'user.getMe'],
+    ['a procedure that did not opt in', 'legacy-and-uts', 'user.getProfileLinks'],
+  ])('%s keeps the 401 without a challenge', async (_label, mode, path) => {
+    process.env[KILO_API_BEARER_ACCEPT_ENV] = mode;
+
+    const response = await trpcBatch([path], null);
+
+    expect(response.status).toBe(401);
+    expect(response.headers.get('www-authenticate')).toBeNull();
+    expect(mockVerifierState).not.toHaveBeenCalled();
   });
 });
 
@@ -125,6 +246,18 @@ describe('/api/trpc with a legacy token', () => {
     const response = await trpcBatch(['user.getMe', 'organizations.list'], legacyToken(user));
 
     expect(response.status).toBe(200);
+    expect(mockVerifierState).not.toHaveBeenCalled();
+  });
+
+  test('a JSONL batch runs as before without bearer refusal headers', async () => {
+    const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
+
+    const response = await trpcBatch(['user.getMe'], legacyToken(user), JSONL);
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('www-authenticate')).toBeNull();
+    expect(response.headers.get('retry-after')).toBeNull();
+    expect(await response.text()).toContain(user.id);
     expect(mockVerifierState).not.toHaveBeenCalled();
   });
 
@@ -176,14 +309,24 @@ describe('GET /api/users/notifications with a UTS token', () => {
 });
 
 describe('GET /api/organizations/[id] through handleTRPCRequest', () => {
-  function organizationRequest(id: string, token: string) {
+  function organizationRequest(id: string, token: string | null) {
     return organizationGet(
       new NextRequest(`http://localhost:3000/api/organizations/${id}`, {
-        headers: { authorization: `Bearer ${token}` },
+        headers: token === null ? {} : { authorization: `Bearer ${token}` },
       }),
       { params: Promise.resolve({ id }) }
     );
   }
+
+  test('a request without any credential gets the discovery challenge', async () => {
+    const response = await organizationRequest(crypto.randomUUID(), null);
+
+    expect(response.status).toBe(401);
+    expect(response.headers.get('www-authenticate')).toBe(
+      `Bearer resource_metadata="${METADATA_URL}"`
+    );
+    expect(response.headers.get('cache-control')).toBe('no-store');
+  });
 
   test('a member token bound to the organization reads it with organizations.read', async () => {
     const user = await insertTestUser();

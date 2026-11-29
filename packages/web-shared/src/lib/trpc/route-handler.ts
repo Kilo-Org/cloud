@@ -2,7 +2,7 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
 import { createTRPCContext, type TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
-import { KiloApiUtsRefusal } from '@kilocode/web-shared/lib/trpc/transport';
+import { AuthContextError, KiloApiUtsRefusal } from '@kilocode/web-shared/lib/trpc/transport';
 import type { KiloApiUtsRoute } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { TRPCError } from '@trpc/server';
 import { StepUpRequiredError } from '@kilocode/web-shared/lib/admin/privileged-access';
@@ -65,9 +65,16 @@ export function createTRPCRouteHandler<TCaller>(
           },
         });
         const statusCode = getHTTPStatusCodeFromError(error);
+        const challenge =
+          error.cause instanceof AuthContextError ? error.cause.challenge : undefined;
         return NextResponse.json(
           { error: error.message, message: error.message },
-          { status: statusCode }
+          {
+            status: statusCode,
+            ...(challenge !== undefined && {
+              headers: { 'www-authenticate': challenge, 'cache-control': 'no-store' },
+            }),
+          }
         );
       } else {
         captureException(error);

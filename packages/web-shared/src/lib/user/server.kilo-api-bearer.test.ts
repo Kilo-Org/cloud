@@ -2,6 +2,7 @@ const mockHeaders = jest.fn<Promise<Headers>, []>();
 const mockGetServerSession = jest.fn();
 const mockVerifierState = jest.fn();
 const mockPrewarm = jest.fn();
+const mockReadBrowserSession = jest.fn();
 
 jest.mock('next/headers', () => ({
   headers: () => mockHeaders(),
@@ -21,6 +22,15 @@ jest.mock('@kilocode/web-shared/lib/user/kilo-api-uts-transport', () => ({
     '@kilocode/web-shared/lib/user/kilo-api-uts-transport'
   ),
   kiloApiUserVerifier: () => mockVerifierState(),
+}));
+
+// Reached only by the one test that sets `UTS_BROWSER_SESSIONS` and sends its cookie.
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
+  ...jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/lib/uts-bff/browser-session'
+  ),
+  browserSessionSetup: () => ({}),
+  readBrowserSession: (...args: unknown[]) => mockReadBrowserSession(...args),
 }));
 
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
@@ -49,6 +59,7 @@ import {
 import { signTestApiToken } from '@kilocode/web-shared/tests/helpers/api-token.helper';
 import { KILO_TOKEN_MAX_LIFETIME_SECONDS } from '@kilocode/worker-utils/kilo-token';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
+import { browserSessionCookieNames } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 
 const UTS_ISSUER = UTS_FIXTURE_ISSUER;
 const APP_ORIGIN = UTS_FIXTURE_RESOURCE;
@@ -64,7 +75,7 @@ const RESOURCE_METADATA = `resource_metadata="${APP_ORIGIN}/.well-known/oauth-pr
 /** The parts of an auth result an organization refusal is read from. */
 type RefusalView = {
   user: unknown;
-  utsRefusal?: boolean;
+  utsRefusal?: unknown;
   authFailedResponse: Response | null;
 };
 
@@ -184,7 +195,7 @@ describe('kilo-api bearer acceptance: legacy-and-uts', () => {
 
     const result = await getUserFromAuth(ROUTE);
 
-    expect(result.utsRefusal).toBe(true);
+    expect(result.utsRefusal).toEqual({ error: 'insufficient_scope', scope: PROFILE_READ });
   });
 
   test('a session-bound route refuses a token without a session', async () => {
@@ -299,7 +310,7 @@ describe('kilo-api bearer acceptance: legacy-and-uts', () => {
     const result = await getUserFromAuth({ adminOnly: false, uts: KILO_API_UTS_MIXED_SCOPES });
 
     expect(result.user).toBeNull();
-    expect(result.utsRefusal).toBe(true);
+    expect(result.utsRefusal).toEqual({ error: 'insufficient_scope' });
     expect(result.authFailedResponse?.status).toBe(403);
     expect(result.authFailedResponse?.headers.get('www-authenticate')).toBe(
       `Bearer error="insufficient_scope", ${RESOURCE_METADATA}`
@@ -319,7 +330,7 @@ describe('kilo-api bearer acceptance: legacy-and-uts', () => {
       const result = await getUserFromAuth(ROUTE);
 
       expect(result.user).toBeNull();
-      expect(result.utsRefusal).toBe(true);
+      expect(result.utsRefusal).toEqual({ error: 'insufficient_scope', scope: PROFILE_READ });
       expect(result.authFailedResponse?.status).toBe(403);
       expect(result.authFailedResponse?.headers.get('www-authenticate')).toContain(
         `scope="${PROFILE_READ}"`
@@ -417,7 +428,7 @@ describe('kilo-api bearer acceptance: legacy-and-uts', () => {
 
     async function expectOrgMismatch(result: RefusalView): Promise<void> {
       expect(result.user).toBeNull();
-      expect(result.utsRefusal).toBe(true);
+      expect(result.utsRefusal).toEqual({ error: 'org_mismatch' });
       expect(result.authFailedResponse?.status).toBe(403);
       expect(result.authFailedResponse?.headers.get('cache-control')).toBe('no-store');
       expect(await result.authFailedResponse?.json()).toEqual({
@@ -514,7 +525,7 @@ describe('kilo-api bearer acceptance: legacy-and-uts', () => {
       expect(result.user).toBeNull();
       expect(result.authFailedResponse?.status).toBe(403);
       expect(result.authorizationRefused).toBe(true);
-      expect(result.utsRefusal).toBe(true);
+      expect(result.utsRefusal).toEqual({ error: 'access_denied' });
     });
 
     test('a legacy token keeps selecting its organization with the header', async () => {
@@ -536,7 +547,7 @@ describe('kilo-api bearer acceptance: legacy-and-uts', () => {
     const result = await getUserFromAuth(ROUTE);
 
     expect(result.authFailedResponse?.status).toBe(401);
-    expect(result.utsRefusal).toBe(true);
+    expect(result.utsRefusal).toEqual({ error: 'invalid_token' });
   });
 
   test('an Authorization header over 8 KB gets 401', async () => {
@@ -584,7 +595,7 @@ describe('kilo-api bearer acceptance: uts-only', () => {
     const result = await getUserFromAuth(ROUTE);
 
     expect(result.user).toBeNull();
-    expect(result.utsRefusal).toBe(true);
+    expect(result.utsRefusal).toEqual({ error: 'invalid_token' });
     expect(result.credentialsRejected).toBe(true);
     expect(result.authFailedResponse?.status).toBe(401);
     expect(result.authFailedResponse?.headers.get('www-authenticate')).toBe(
@@ -612,7 +623,7 @@ describe('kilo-api bearer acceptance: disabled and misconfigured', () => {
 
     for (const result of [legacy, uts]) {
       expect(result.user).toBeNull();
-      expect(result.utsRefusal).toBe(true);
+      expect(result.utsRefusal).toEqual({ error: 'invalid_token' });
       expect(result.authFailedResponse?.status).toBe(401);
       expect(result.authFailedResponse?.headers.get('www-authenticate')).toBe(
         'Bearer error="invalid_token"'
@@ -632,6 +643,7 @@ describe('kilo-api bearer acceptance: disabled and misconfigured', () => {
     expect(result.user).toBeNull();
     expect(result.authFailedResponse?.status).toBe(500);
     expect(result.credentialsRejected).toBe(true);
+    expect(result.utsRefusal).toEqual({ error: 'server_error' });
   });
 
   test('a mode outside the closed set leaves routes that did not opt in unchanged', async () => {
@@ -668,7 +680,7 @@ describe('requests needing more than one scope, per mode', () => {
     const result = await getUserFromAuth(MIXED);
 
     expect(result.user).toBeNull();
-    expect(result.utsRefusal).toBe(true);
+    expect(result.utsRefusal).toEqual({ error: 'invalid_token' });
     expect(result.authFailedResponse?.status).toBe(401);
     expect(result.authFailedResponse?.headers.get('cache-control')).toBe('no-store');
     expect(result.authFailedResponse?.headers.get('www-authenticate')).toMatch(
@@ -683,7 +695,7 @@ describe('requests needing more than one scope, per mode', () => {
 
     const result = await getUserFromAuth(MIXED);
 
-    expect(result.utsRefusal).toBe(true);
+    expect(result.utsRefusal).toEqual({ error: 'insufficient_scope' });
     expect(result.authFailedResponse?.status).toBe(403);
   });
 
@@ -708,7 +720,7 @@ describe('a verified UTS token whose account is refused', () => {
     const result = await getUserFromAuth(ROUTE);
 
     expect(result.user).toBeNull();
-    expect(result.utsRefusal).toBe(true);
+    expect(result.utsRefusal).toEqual({ error: 'invalid_token' });
     expect(result.authFailedResponse?.status).toBe(401);
     expect(result.authFailedResponse?.headers.get('cache-control')).toBe('no-store');
     expect(result.authFailedResponse?.headers.get('www-authenticate')).toBe(
@@ -722,7 +734,7 @@ describe('a verified UTS token whose account is refused', () => {
 
     const result = await getUserFromAuth(ROUTE);
 
-    expect(result.utsRefusal).toBe(true);
+    expect(result.utsRefusal).toEqual({ error: 'access_denied' });
     expect(result.refusalReason).toBe('account_blocked');
     expect(result.authFailedResponse?.status).toBe(403);
     expect(result.authFailedResponse?.headers.get('cache-control')).toBe('no-store');
@@ -799,8 +811,82 @@ describe('Authorization presence outranks a browser cookie', () => {
 
     const result = await getUserFromAuth(ROUTE);
 
-    expect(result.utsRefusal).toBe(true);
+    expect(result.utsRefusal).toEqual({ error: 'invalid_token' });
     expect(result.authFailedResponse?.status).toBe(401);
     expect(mockGetServerSession).not.toHaveBeenCalled();
+  });
+});
+
+describe('an opted-in request without any credential', () => {
+  function anonymous(cookie?: string): void {
+    mockHeaders.mockResolvedValue(new Headers(cookie === undefined ? {} : { cookie }));
+    mockGetServerSession.mockResolvedValue(null);
+  }
+
+  test('gets the discovery challenge while UTS tokens are accepted', async () => {
+    setMode('legacy-and-uts');
+    anonymous();
+
+    const result = await getUserFromAuth(ROUTE);
+
+    expect(result.user).toBeNull();
+    expect(result.utsRefusal).toBeUndefined();
+    expect(result.credentialsRejected).toBe(false);
+    expect(result.authFailedResponse?.status).toBe(401);
+    expect(result.authFailedResponse?.headers.get('www-authenticate')).toBe(
+      `Bearer ${RESOURCE_METADATA}`
+    );
+    expect(result.authFailedResponse?.headers.get('cache-control')).toBe('no-store');
+  });
+
+  test.each<[string, string | undefined, RequiredPermissions]>([
+    ['the default mode', undefined, ROUTE],
+    ['disabled', 'disabled', ROUTE],
+    ['a mode outside the closed set', 'both', ROUTE],
+    ['a route that did not opt in', 'legacy-and-uts', { adminOnly: false }],
+  ])('%s keeps the plain 401 and builds no verifier', async (_label, mode, route) => {
+    setMode(mode);
+    anonymous();
+
+    const result = await getUserFromAuth(route);
+
+    expect(result.authFailedResponse?.status).toBe(401);
+    expect(result.authFailedResponse?.headers.get('www-authenticate')).toBeNull();
+    expect(mockVerifierState).not.toHaveBeenCalled();
+  });
+
+  test('an unconfigured verifier publishes no challenge', async () => {
+    setMode('legacy-and-uts');
+    mockVerifierState.mockReturnValue({ status: 'unconfigured', reason: 'fixture' });
+    anonymous();
+
+    const result = await getUserFromAuth(ROUTE);
+
+    expect(result.authFailedResponse?.status).toBe(401);
+    expect(result.authFailedResponse?.headers.get('www-authenticate')).toBeNull();
+  });
+
+  test('a browser session that could not be checked keeps its retryable 503', async () => {
+    setMode('legacy-and-uts');
+    process.env.UTS_BROWSER_SESSIONS = 'on';
+    mockReadBrowserSession.mockResolvedValue({
+      status: 'unavailable',
+      reason: 'fixture',
+      retryAfterSeconds: 7,
+    });
+    try {
+      anonymous(`${browserSessionCookieNames('development').session}=fixture`);
+
+      const result = await getUserFromAuth(ROUTE);
+
+      expect(result.sessionCheckUnavailable).toEqual({ retryAfterSeconds: 7 });
+      expect(result.authFailedResponse?.status).toBe(503);
+      expect(result.authFailedResponse?.headers.get('retry-after')).toBe('7');
+      expect(result.authFailedResponse?.headers.get('www-authenticate')).toBeNull();
+      expect(mockGetServerSession).not.toHaveBeenCalled();
+      expect(mockVerifierState).not.toHaveBeenCalled();
+    } finally {
+      delete process.env.UTS_BROWSER_SESSIONS;
+    }
   });
 });

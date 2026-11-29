@@ -1,3 +1,4 @@
+import { TRPCError } from '@trpc/server';
 import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
 import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { sessionCheckResponseHeaders } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
@@ -9,16 +10,23 @@ import {
 
 export const maxDuration = 800;
 
-const handler = (req: Request) =>
-  fetchRequestHandler({
+const handler = (req: Request) => {
+  let contextError: TRPCError | null = null;
+  return fetchRequestHandler({
     endpoint: '/api/trpc',
     req,
     router: rootRouter,
-    createContext: opts =>
-      createTRPCContext({ ...opts, uts: kiloApiUtsProcedurePolicy(opts.info) }),
+    createContext: async opts => {
+      try {
+        return await createTRPCContext({ ...opts, uts: kiloApiUtsProcedurePolicy(opts.info) });
+      } catch (error) {
+        if (error instanceof TRPCError) contextError = error;
+        throw error;
+      }
+    },
     // Keep the browser session's Retry-After as well as selected bearer refusals.
     responseMeta: ({ errors }) =>
-      kiloApiUtsResponseMeta(errors) ?? { headers: sessionCheckResponseHeaders(errors) },
+      kiloApiUtsResponseMeta(contextError) ?? { headers: sessionCheckResponseHeaders(errors) },
     allowMethodOverride: true,
     // A batched call answers 207 when one procedure fails, and folds the failure
     // into the response body. Without this the server log shows only the 207, so
@@ -31,5 +39,6 @@ const handler = (req: Request) =>
           }
         : undefined,
   });
+};
 
 export { handler as GET, handler as POST };

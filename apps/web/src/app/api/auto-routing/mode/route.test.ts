@@ -99,7 +99,7 @@ describe('/api/auto-routing/mode', () => {
     mockedGetUserFromAuth.mockResolvedValue({
       user: null,
       authFailedResponse: refused,
-      utsRefusal: true,
+      utsRefusal: { error: 'temporarily_unavailable' },
     });
     const organizationId = crypto.randomUUID();
     const query = `?organizationId=${organizationId}`;

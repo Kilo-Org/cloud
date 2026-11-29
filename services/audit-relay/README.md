@@ -136,36 +136,54 @@ a no-op ack. Rows live in the object's existing key-value store under its SQLite
 like the head and the hot-copy rows, so no schema or migration tag is involved.
 
 Draining is the ordinary accept path, never a short cut: the alarm takes the oldest held row,
-decodes it, checks the range and stream, and calls the same `accept` logic the queue uses
-(`accepted` archives it, `duplicate` proves the archive already has it, and a partial overlap is
-trimmed exactly as a queued batch is). `fromSeq` order and one row at a time keep the chain
-straight. A row is deleted only after that `accepted` or `duplicate` result: never on a conflict,
-an unreadable row or a failed write, and never to "close" a gap the relay has not seen filled.
+re-checks that its stored bytes still hash to the digest written with it, and only then calls the
+same `accept` logic the queue uses (`accepted` archives it, `duplicate` proves the archive already
+has it). Before the accept path may trim anything, a held row that overlaps committed sequences
+is verified against every archive object covering `fromSeq .. min(head.seq, toSeq)`: each object
+is hash-checked from its own predecessor and batch, must start at or before the next needed
+sequence, and its events must serialise like the row's. A matching split across several objects
+is coverage; a missing, divergent, corrupt or over-budget (more than 8 objects) coverage keeps the
+row and the head where they are and pages. `fromSeq` order and one row at a time keep the chain
+straight; a row is deleted only after `accepted` or `duplicate`, never on a conflict, an
+unreadable row or a failed write, and never to "close" a gap the relay has not seen filled.
 
-- **Bounds.** At most 256 rows and 16 MiB of charged bytes per stream (each envelope plus 256
-  bytes for its key, range, digest and page metadata; an envelope is at most 60 KB, so the row
-  cap binds first and the byte cap guards a future envelope-size change). Limits are checked
-  before the write, and the row and its counters are never counted twice or forgotten. At **80 %**
-  of either cap a stream pages once per hour; the warning re-arms only after pressure drops below
-  **60 %**.
-- **Fallbacks.** Above a cap, on a storage failure, or when the same `fromSeq` already holds
-  different content, the batch takes the gap path below: the message retries and finally
-  dead-letters, and the accepted bytes are never replaced.
-- **Work bound.** One alarm archives at most 25 eligible rows, then re-arms at once. Archive work
-  runs before the hot copy in the shared alarm; custody and hot-copy scheduling both only ever
-  move the one wake earlier, so neither delays the other. A watchdog wake is kept while rows are
-  held, written before the run's first archive, page or hot-copy I/O, so a kill mid-run never
-  depends on the runtime's own alarm retries or on the next load. A wake also survives eviction: an
-  instance that loads with held rows and no alarm arms one.
-- **Failures.** An archive write that throws keeps the row and the old head, and the alarm retries
-  with the 30 s-doubling, 15-minute-capped backoff. An archive conflict, an undecodable or
-  unaligned row, or a held row that disagrees with the archive keeps the row, pages
-  (`cannot be archived (<reason>); its bytes are kept and the stream stops draining pending
-  custody`) and stops draining that stream: only new evidence or an operator moves it. The
-  watchdog keeps re-checking such a stream and re-pages at most once per window.
+- **Capability.** `acceptBatch(batch, custody?)` keeps the historical RPC: only this build's main
+  and DLQ consumers pass `true`. An older caller omits it and gets the previous gap outcomes, an
+  older object ignores the extra argument and answers with an outcome every caller knows, and the
+  internal drain never sets it, so it can never newly admit a row.
+- **Bounds.** At most 256 rows and 16 MiB of charged bytes per stream (the encoded batch plus 256
+  bytes for its key, range, digest and page metadata; a batch is at most 60 KB, so the row cap
+  binds first and the byte cap guards a future batch-size change). A sequence above the 12-digit
+  key range is refused to the gap path, because its key would not sort. Limits are checked before
+  the write, and the row and its counters are one atomic write. At **80 %** of either cap a stream
+  pages at most once per durable hourly window; a warning the window holds back is emitted at the
+  next wake with no new arrival needed.
+- **Fallbacks.** Above a cap, an encode or storage failure, a sequence above the key range, or the
+  same `fromSeq` already holding different content (including a row whose stored bytes no longer
+  hash to their digest) takes the gap path below: the message retries and finally dead-letters,
+  and the accepted bytes are never replaced.
+- **Work bound.** One custody slice archives at most 10 rows and stops starting rows after 5 s,
+  then re-arms at once for the next eligible slice. A custody drain leaves the hot copy owed (no
+  inline ingest), so the bounded hot-copy slice does that work afterwards. Before any custody
+  archive I/O the drain honours a durable retry-not-before, whatever woke it; pages still happen.
+  Archive work runs first in the shared alarm, and custody and hot-copy scheduling only ever move
+  the one wake earlier. A watchdog wake is kept while rows are held, written before the run's
+  first archive, page or hot-copy I/O, so a kill mid-run never depends on the runtime's own alarm
+  retries or on the next load; a wake also survives eviction.
+- **Adoption.** A custody append that finds its key taken adopts the object only when its stream,
+  range, predecessor and canonical events equal the row's and its chain hash recomputes from
+  them; the ordinary path keeps its single stored-hash check and pays no extra read on a
+  successful put.
+- **Failures.** An archive write that throws keeps the row and the old head and sets the durable
+  retry deadline (30 s doubling to 15 minutes, capped). A failed overlap verification, a changed
+  payload, an archive conflict, an undecodable or unaligned row, or a held row that disagrees with
+  the archive keeps the row, pages (`cannot be archived (<reason>); its bytes are kept and the
+  stream stops draining pending custody`) and stops draining that stream: only new evidence or an
+  operator moves it. The watchdog keeps re-checking such a stream and re-pages at most once per
+  window.
 - **Missing sequence.** If the head is still waiting for the same sequence **an hour** after
-  custody began, the stream pages even with no new traffic: the wake was written at admission, so
-  a lost batch cannot stay silent. Pages about one stream share one durable hourly window.
+  custody began, the stream pages even with no new traffic. Pages about one stream share one
+  durable hourly window that survives an empty store.
 - **Page text** carries the stream, range, counts and reason, never an event payload.
 
 **Deployment and rollback.** The rows need no schema: they live in the object's existing

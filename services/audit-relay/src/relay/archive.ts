@@ -79,35 +79,15 @@ export function gzipJson(value: unknown): Promise<Uint8Array<ArrayBuffer>> {
 
 /**
  * Writes an object only if the key is free, so immutability does not rest on the lock rule alone.
- * The put carries `If-None-Match: *` (R2 accepts RFC 7232 conditional headers in `onlyIf` and
- * returns null when the precondition fails, without storing:
- * https://developers.cloudflare.com/r2/api/workers/workers-api-reference/#conditional-operations).
- * A bucket-lock rule can also reject the write to an existing key. Either way the key is taken,
- * and the caller confirms what it holds by reading it back.
+ * `strictExisting` adds the checks a custody append needs before it may adopt an existing object:
+ * the stored stream, range, predecessor and contents must equal the object being written, and the
+ * stored chain hash must recompute from them. The ordinary path keeps the single stored-hash
+ * comparison, so a successful put still costs no extra read.
  */
-export async function putImmutable(
-  bucket: ArchiveBucket,
-  key: string,
-  body: Uint8Array,
-  contentType: string
-): Promise<'written' | 'existing'> {
-  let stored: R2Object | null;
-  try {
-    stored = await bucket.put(key, body, {
-      onlyIf: new Headers({ 'if-none-match': '*' }),
-      httpMetadata: { contentType },
-    });
-  } catch (error) {
-    const existing = await bucket.head(key);
-    if (!existing) throw error;
-    return 'existing';
-  }
-  return stored === null ? 'existing' : 'written';
-}
-
 export async function writeArchivedBatch(
   bucket: ArchiveBucket,
-  object: ArchivedBatch
+  object: ArchivedBatch,
+  strictExisting = false
 ): Promise<'written' | 'existing'> {
   const key = archiveObjectKey(object.batch.stream, object.batch.toSeq);
   const outcome = await putImmutable(bucket, key, await gzipJson(object), 'application/gzip');
@@ -117,8 +97,19 @@ export async function writeArchivedBatch(
   if (stored.kind === 'missing') {
     throw new Error(`archive object ${key} disappeared between write and read`);
   }
-  const storedHash = stored.kind === 'ok' ? stored.object.hash : 'unreadable';
-  if (storedHash !== object.hash) throw new ArchiveConflictError(key, storedHash, object.hash);
+  if (stored.kind !== 'ok') throw new ArchiveConflictError(key, 'unreadable', object.hash);
+  const found = stored.object;
+  if (found.hash !== object.hash) throw new ArchiveConflictError(key, found.hash, object.hash);
+  if (strictExisting) {
+    const sameShape =
+      found.batch.stream === object.batch.stream &&
+      found.batch.fromSeq === object.batch.fromSeq &&
+      found.batch.toSeq === object.batch.toSeq &&
+      found.prevHash === object.prevHash &&
+      canonicalJson(found.batch) === canonicalJson(object.batch) &&
+      (await chainHash(found.prevHash, found.batch)) === found.hash;
+    if (!sameShape) throw new ArchiveConflictError(key, found.hash, object.hash);
+  }
   return 'existing';
 }
 

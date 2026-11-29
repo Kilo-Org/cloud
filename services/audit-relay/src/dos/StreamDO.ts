@@ -75,9 +75,8 @@ export const UNREADABLE_PAGE_INTERVAL_MS = 10 * 60 * 1000;
 export const PENDING_MAX_ROWS = 256;
 export const PENDING_MAX_BYTES = 16 * 1024 * 1024;
 export const PENDING_ROW_OVERHEAD_BYTES = 256;
-/** Custody warns and pages at this share of either cap, and re-arms only below the clear share. */
+/** Custody warns and pages at this share of either cap; the durable window bounds repeats. */
 export const PENDING_WARN_PERCENT = 80;
-export const PENDING_CLEAR_PERCENT = 60;
 /** Pages about one stream's custody share this durable window, whatever the reason. */
 export const PENDING_PAGE_INTERVAL_MS = 60 * 60 * 1000;
 /**
@@ -85,14 +84,26 @@ export const PENDING_PAGE_INTERVAL_MS = 60 * 60 * 1000;
  * admission writes the wake, so a lost batch cannot hide behind quiet traffic.
  */
 export const PENDING_MISSING_PAGE_AFTER_MS = 60 * 60 * 1000;
-/** Eligible pending rows one alarm archives before it re-arms; each is one R2 put and one POST. */
-export const PENDING_ROWS_PER_ALARM = 25;
+/**
+ * Eligible pending rows one alarm archives before it re-arms. Lower than the hot copy's page: a
+ * custody row costs an R2 put, a registry call and a storage commit, and the hot copy owes the
+ * ingest afterwards.
+ */
+export const PENDING_ROWS_PER_ALARM = 10;
+/** The custody slice stops starting rows after this long and re-arms at once, like a capped page. */
+export const PENDING_SLICE_BUDGET_MS = 5_000;
 /**
  * The watchdog wake a running alarm keeps while rows are held, so a native alarm retry that
  * exhausts after a kill mid-run cannot strand custody. It is moved earlier by any due custody
  * wake and never delays the hot copy.
  */
 export const PENDING_WATCHDOG_MS = 5 * 60 * 1000;
+/**
+ * Archived objects the custody-only overlap walk may read for one held row. A batch covers at
+ * most 500 sequences; a coverage that needs more objects than this is unverifiable, so the row is
+ * kept and paged instead of read without a bound.
+ */
+export const PENDING_OVERLAP_OBJECTS = 8;
 
 const HEAD_KEY = 'head';
 const HEAD_ADVANCED_KEY = 'head_advanced_at';
@@ -105,6 +116,8 @@ const PARKED_PREFIX = 'hot_copy_parked:';
 const PENDING_STATE_KEY = 'pending_state';
 const PENDING_COUNTERS_KEY = 'pending_counters';
 const PENDING_PREFIX = 'pending:';
+/** The pending key is zero-padded to 12 digits, like the archive keys; a larger seq sorts wrong. */
+const PENDING_KEY_MAX_SEQ = 999_999_999_999;
 
 /**
  * One held out-of-order batch, keyed `pending:<fromSeq, 12 digits>` so a listing is sequence
@@ -124,8 +137,8 @@ type PendingCounters = { rows: number; bytes: number };
 
 /**
  * Custody bookkeeping for one stream: the sequence the head is waiting for, since when, how many
- * drain runs have failed in a row (the retry backoff), and the last custody page. `pressurePaged`
- * keeps the cap warning from repeating until pressure has cleared below the hysteresis bound.
+ * drain runs have failed in a row (the retry backoff), and the last custody page. `pageAt` lives
+ * here so it survives an empty store: a page limit is per stream, not per episode.
  */
 type PendingState = {
   stream: string;
@@ -133,7 +146,8 @@ type PendingState = {
   since: number;
   attempts: number;
   pageAt: number | null;
-  pressurePaged: boolean;
+  /** No custody archive I/O before this time, whatever woke the object. */
+  notBefore: number | null;
 };
 
 /** What one pending row's turn in the drain produced. */
@@ -336,12 +350,15 @@ export class StreamDO extends DurableObject<Env> {
 
   /**
    * Accepts one batch, the RPC shape every relay build already uses: the consumer sends the
-   * decoded batch. A batch that has to be held is re-encoded here with the same capped helper the
-   * producer uses, so the stored row is the canonical full batch content and an older object (or
-   * one from a rollback) still receives a structured batch, not bytes.
+   * decoded batch. `custody` is an opt-in capability: only a caller that can handle the
+   * `pending` outcome (this deployment's main and DLQ consumers) sets it. An older caller omits
+   * it and gets exactly the previous gap outcomes, and an older object ignores the extra argument
+   * and answers with an outcome every caller knows, so neither direction of a mixed deployment
+   * breaks. A batch that has to be held is re-encoded here with the same capped helper the
+   * producer uses, so the stored row is the canonical full batch content.
    */
-  acceptBatch(batch: AuditBatch): Promise<StreamOutcome> {
-    return this.serialised(() => this.applyBatch(batch));
+  acceptBatch(batch: AuditBatch, custody = false): Promise<StreamOutcome> {
+    return this.serialised(() => this.applyBatch(batch, custody, false));
   }
 
   async alarm(): Promise<void> {
@@ -377,10 +394,18 @@ export class StreamDO extends DurableObject<Env> {
     return run;
   }
 
-  private async applyBatch(batch: AuditBatch, fromCustody = false): Promise<StreamOutcome> {
+  private async applyBatch(
+    batch: AuditBatch,
+    custody: boolean,
+    fromCustody: boolean
+  ): Promise<StreamOutcome> {
     const head = await this.readHead();
     if (batch.toSeq <= head.seq) return this.checkDuplicate(batch, head);
-    if (batch.fromSeq > head.seq + 1) return this.holdBatch(batch, head);
+    if (batch.fromSeq > head.seq + 1) {
+      // Custody is a caller capability. The internal drain never admits a new row either: it
+      // only removes rows that are already held.
+      return custody && !fromCustody ? this.holdBatch(batch, head) : this.gapRetry(batch, head);
+    }
 
     const fromSeq = Math.max(batch.fromSeq, head.seq + 1);
     const trimmed: AuditBatch =
@@ -391,11 +416,11 @@ export class StreamDO extends DurableObject<Env> {
 
     let archive: 'written' | 'existing';
     try {
-      archive = await writeArchivedBatch(this.env.AUDIT_ARCHIVE, {
-        batch: trimmed,
-        prevHash: head.hash,
-        hash,
-      });
+      archive = await writeArchivedBatch(
+        this.env.AUDIT_ARCHIVE,
+        { batch: trimmed, prevHash: head.hash, hash },
+        fromCustody
+      );
     } catch (error) {
       if (error instanceof ArchiveConflictError) {
         return { kind: 'dropped', stream: trimmed.stream, fromSeq, reason: 'archive_conflict' };
@@ -452,9 +477,10 @@ export class StreamDO extends DurableObject<Env> {
     }
 
     // While the whole hot copy is failing, a batch leaves its row to the alarm's backoff instead
-    // of adding one more doomed call per batch.
+    // of adding one more doomed call per batch. A custody drain never ingests inline: its rows are
+    // owed to the hot-copy slice, so a custody slice stays bounded to archive work.
     let hotCopy: 'delivered' | 'owed' = 'owed';
-    if (!state.failing) {
+    if (!fromCustody && !state.failing) {
       const delivery = await this.deliverRow(owed, trimmed.events);
       if (delivery.kind === 'delivered') hotCopy = 'delivered';
       else await this.noteFailure(state, delivery.reason, false, owed);
@@ -517,6 +543,11 @@ export class StreamDO extends DurableObject<Env> {
    * today's gap path: the message retries and finally dead-letters, and is never skipped.
    */
   private async holdBatch(batch: AuditBatch, head: StreamHead): Promise<StreamOutcome> {
+    // The zero-padded key is 12 digits, so a larger sequence would break the drain's key order.
+    // Such a batch keeps today's gap retry instead of being held under a misleading key.
+    if (batch.fromSeq > PENDING_KEY_MAX_SEQ || batch.toSeq > PENDING_KEY_MAX_SEQ) {
+      return this.gapRetry(batch, head);
+    }
     const stream = batch.stream;
     const expectedSeq = head.seq + 1;
     try {
@@ -526,10 +557,19 @@ export class StreamDO extends DurableObject<Env> {
       const digest = await sha256Hex(canonicalJson(batch));
       const existing = await this.pendingRow(batch.fromSeq);
       if (existing) {
+        // The stored metadata is not enough: a row whose bytes no longer decode to the same
+        // canonical content is never acknowledged as the same batch.
+        let storedDigest: string | null = null;
+        try {
+          storedDigest = await sha256Hex(canonicalJson(await decodeAuditBatch(existing.envelope)));
+        } catch {
+          storedDigest = null;
+        }
         if (
           existing.stream !== stream ||
           existing.toSeq !== batch.toSeq ||
-          existing.digest !== digest
+          existing.digest !== digest ||
+          storedDigest !== digest
         ) {
           console.error(
             JSON.stringify({
@@ -607,7 +647,7 @@ export class StreamDO extends DurableObject<Env> {
         this.ctx.storage.put<PendingState>(PENDING_STATE_KEY, state),
       ]);
       await this.armAt(this.pendingDue(state, await this.pendingEligible(head)));
-      if (state.pressurePaged && !stored.pressurePaged) {
+      if (state.pageAt !== stored.pageAt) {
         await this.pagePendingPressure(state, after);
       }
       return {
@@ -655,9 +695,18 @@ export class StreamDO extends DurableObject<Env> {
       await this.ctx.storage.put<PendingState>(PENDING_STATE_KEY, state);
     }
     state = await this.noteMissingSequence(state, head, row);
+    // The durable retry deadline is checked before any custody archive I/O, whatever woke this
+    // run (hot copy, ingress or the watchdog). Pages above still happen: only the retry waits.
+    if (state.notBefore !== null && state.notBefore > Date.now()) return state.notBefore;
 
+    const startedAt = Date.now();
     let drained = 0;
-    while (row && row.fromSeq <= head.seq + 1 && drained < PENDING_ROWS_PER_ALARM) {
+    while (
+      row &&
+      row.fromSeq <= head.seq + 1 &&
+      drained < PENDING_ROWS_PER_ALARM &&
+      Date.now() - startedAt < PENDING_SLICE_BUDGET_MS
+    ) {
       const step = await this.drainPendingRow(row);
       if (step.kind === 'blocked') {
         await this.pagePendingStop(state, row, step.reason);
@@ -665,7 +714,12 @@ export class StreamDO extends DurableObject<Env> {
       }
       if (step.kind === 'retry') {
         const attempts = state.attempts + 1;
-        await this.ctx.storage.put<PendingState>(PENDING_STATE_KEY, { ...state, attempts });
+        const due = Date.now() + backoffMs(attempts);
+        await this.ctx.storage.put<PendingState>(PENDING_STATE_KEY, {
+          ...state,
+          attempts,
+          notBefore: due,
+        });
         console.error(
           JSON.stringify({
             event: 'audit_relay.pending_retry',
@@ -676,7 +730,7 @@ export class StreamDO extends DurableObject<Env> {
             attempts,
           })
         );
-        return Date.now() + backoffMs(attempts);
+        return due;
       }
       drained += 1;
       row = await this.pendingLowest();
@@ -692,9 +746,20 @@ export class StreamDO extends DurableObject<Env> {
       return null;
     }
     let next = state;
-    if (drained > 0 && next.attempts !== 0) next = { ...next, attempts: 0 };
-    next = this.pendingPressureState(next, await this.readPendingCounters());
-    if (next !== state) await this.ctx.storage.put<PendingState>(PENDING_STATE_KEY, next);
+    if (drained > 0 && (next.attempts !== 0 || next.notBefore !== null)) {
+      next = { ...next, attempts: 0, notBefore: null };
+    }
+    const counters = await this.readPendingCounters();
+    const warned = this.pendingPressureState(next, counters);
+    if (warned !== next) {
+      // The window held a cap warning back when it was first due; it is due now, with no new
+      // arrival, and the window is durable before the page leaves.
+      next = warned;
+      await this.ctx.storage.put<PendingState>(PENDING_STATE_KEY, next);
+      await this.pagePendingPressure(next, counters);
+    } else if (next !== state) {
+      await this.ctx.storage.put<PendingState>(PENDING_STATE_KEY, next);
+    }
     return this.pendingDue(next, remaining.fromSeq <= head.seq + 1);
   }
 
@@ -718,7 +783,34 @@ export class StreamDO extends DurableObject<Env> {
     if (batch.stream !== row.stream || batch.fromSeq !== row.fromSeq || batch.toSeq !== row.toSeq) {
       return { kind: 'blocked', reason: 'unaligned' };
     }
-    const outcome = await this.applyBatch(batch, true);
+    // A stored payload that no longer hashes to the digest written with it was changed or
+    // replaced: keep it and page, never hand it to the archive path.
+    if ((await sha256Hex(canonicalJson(batch))) !== row.digest) {
+      return { kind: 'blocked', reason: 'payload' };
+    }
+    // Before the accept path may trim anything: a held row that overlaps committed sequences is
+    // verified against every archive object covering [fromSeq, min(head, toSeq)]. Only a full
+    // match proceeds; anything else keeps the row and the head where they are.
+    const head = await this.readHead();
+    if (batch.fromSeq <= head.seq) {
+      let coverage: 'match' | DuplicateMismatchReason;
+      try {
+        coverage = await this.heldCoverage(batch, Math.min(head.seq, batch.toSeq));
+      } catch (error) {
+        console.error(
+          JSON.stringify({
+            event: 'audit_relay.pending_coverage_failed',
+            stream: row.stream,
+            fromSeq: row.fromSeq,
+            toSeq: row.toSeq,
+            error: errorName(error),
+          })
+        );
+        return { kind: 'retry', reason: 'archive' };
+      }
+      if (coverage !== 'match') return { kind: 'blocked', reason: coverage };
+    }
+    const outcome = await this.applyBatch(batch, false, true);
     switch (outcome.kind) {
       case 'accepted':
       case 'duplicate':
@@ -743,6 +835,47 @@ export class StreamDO extends DurableObject<Env> {
       case 'pending':
         return { kind: 'retry', reason: 'gap' };
     }
+  }
+
+  /**
+   * Custody-only: proves every event of `batch.fromSeq .. last` equals the archive before the
+   * ordinary path may trim a prefix away. Each archived object is hash-checked against its own
+   * predecessor and batch, must start at or before the next needed sequence, and its events must
+   * serialise like the held row's. A matching split across several objects is coverage, not a
+   * conflict. Bounded by `PENDING_OVERLAP_OBJECTS`; over budget, a hole or a missing object is
+   * `unaligned`, so the caller keeps the row instead of guessing.
+   */
+  private async heldCoverage(
+    batch: AuditBatch,
+    last: number
+  ): Promise<'match' | DuplicateMismatchReason> {
+    const bucket = this.env.AUDIT_ARCHIVE;
+    let seq = batch.fromSeq;
+    for (let objects = 0; seq <= last; objects += 1) {
+      if (objects >= PENDING_OVERLAP_OBJECTS) return 'unaligned';
+      const listed = await bucket.list({
+        prefix: archiveStreamPrefix(batch.stream),
+        startAfter: archiveObjectKey(batch.stream, seq - 1),
+        limit: 1,
+      });
+      const key = listed.objects[0]?.key;
+      if (!key) return 'unaligned';
+      const read = await readArchivedObject(bucket, key);
+      if (read.kind === 'missing') return 'unaligned';
+      if (read.kind === 'corrupt') return 'corrupt';
+      const archived = read.object;
+      if ((await chainHash(archived.prevHash, archived.batch)) !== archived.hash) return 'content';
+      if (archived.batch.fromSeq > seq || archived.batch.toSeq < seq) return 'unaligned';
+      const end = Math.min(archived.batch.toSeq, last);
+      const ours = batch.events.slice(seq - batch.fromSeq, end - batch.fromSeq + 1);
+      const theirs = archived.batch.events.slice(
+        seq - archived.batch.fromSeq,
+        end - archived.batch.fromSeq + 1
+      );
+      if (canonicalJson(ours) !== canonicalJson(theirs)) return 'content';
+      seq = end + 1;
+    }
+    return 'match';
   }
 
   /**
@@ -794,7 +927,7 @@ export class StreamDO extends DurableObject<Env> {
       since: now,
       attempts: 0,
       pageAt: stored.pageAt,
-      pressurePaged: stored.pressurePaged,
+      notBefore: null,
     };
   }
 
@@ -806,7 +939,7 @@ export class StreamDO extends DurableObject<Env> {
         since: 0,
         attempts: 0,
         pageAt: null,
-        pressurePaged: false,
+        notBefore: null,
       }
     );
   }
@@ -848,20 +981,16 @@ export class StreamDO extends DurableObject<Env> {
   }
 
   /**
-   * Sets or clears the cap warning for the given occupancy: page at `PENDING_WARN_PERCENT`, rearm
-   * only below `PENDING_CLEAR_PERCENT`, and never inside the per-stream page window. Pure: a
-   * caller that sends the page persists the result first, so a crash neither repeats it inside
-   * the window nor forgets the window.
+   * Decides whether a cap warning is due now: at `PENDING_WARN_PERCENT` of either cap and outside
+   * the per-stream page window. It records the window in the state it returns, so the caller can
+   * write it atomically with the row that caused it; a warning the window holds back is due again
+   * at the next wake, with no new arrival needed.
    */
   private pendingPressureState(state: PendingState, counters: PendingCounters): PendingState {
-    const percent = pressurePercent(counters);
-    if (state.pressurePaged) {
-      return percent < PENDING_CLEAR_PERCENT ? { ...state, pressurePaged: false } : state;
-    }
-    if (percent < PENDING_WARN_PERCENT) return state;
+    if (pressurePercent(counters) < PENDING_WARN_PERCENT) return state;
     const now = Date.now();
     if (state.pageAt !== null && now - state.pageAt < PENDING_PAGE_INTERVAL_MS) return state;
-    return { ...state, pressurePaged: true, pageAt: now };
+    return { ...state, pageAt: now };
   }
 
   /** One cap warning; the caller persisted `pressurePaged` and the window before sending it. */
@@ -909,9 +1038,21 @@ export class StreamDO extends DurableObject<Env> {
   }
 
   private async clearPendingState(): Promise<void> {
-    if ((await this.ctx.storage.get<PendingState>(PENDING_STATE_KEY)) !== undefined) {
+    const stored = await this.ctx.storage.get<PendingState>(PENDING_STATE_KEY);
+    if (stored === undefined) return;
+    if (stored.pageAt === null) {
       await this.ctx.storage.delete(PENDING_STATE_KEY);
+      return;
     }
+    // The page window is per stream, not per episode: an empty store must not reset it.
+    await this.ctx.storage.put<PendingState>(PENDING_STATE_KEY, {
+      stream: stored.stream,
+      expectedSeq: 0,
+      since: 0,
+      attempts: 0,
+      pageAt: stored.pageAt,
+      notBefore: null,
+    });
   }
 
   /** The oldest held row; the zero-padded key makes a one-entry listing sequence order. */

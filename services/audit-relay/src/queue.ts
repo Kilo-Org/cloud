@@ -68,7 +68,7 @@ async function handleBatch(
 ): Promise<void> {
   const outcome = await withDORetry<DurableObjectStub<StreamDO>, StreamOutcome>(
     () => getStreamDOStub(env, auditBatch.stream),
-    stub => stub.acceptBatch(auditBatch),
+    stub => stub.acceptBatch(auditBatch, true),
     'acceptBatch'
   );
   await applyOutcome(outcome, env, message);
@@ -225,7 +225,7 @@ async function settleDeadLetter(
 async function offerAgain(auditBatch: AuditBatch, env: Env): Promise<DeadLetterFate> {
   const outcome = await withDORetry<DurableObjectStub<StreamDO>, StreamOutcome>(
     () => getStreamDOStub(env, auditBatch.stream),
-    stub => stub.acceptBatch(auditBatch),
+    stub => stub.acceptBatch(auditBatch, true),
     'acceptBatch'
   );
   switch (outcome.kind) {

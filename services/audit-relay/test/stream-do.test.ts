@@ -1,3 +1,4 @@
+import { encodeAuditBatch } from '@kilocode/sts-contracts';
 import type { AuditBatch } from '@kilocode/sts-contracts';
 import { abortAllDurableObjects, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -525,10 +526,96 @@ describe('StreamDO pending custody', () => {
     await abortAllDurableObjects();
   });
 
-  /** The queue's RPC: a structured batch. The object encodes a copy only when it holds it. */
+  /** The queue's RPC when this build's consumer opts into custody. */
   function hold(stub: DurableObjectStub<StreamDO>, batch: AuditBatch): Promise<StreamOutcome> {
-    return stub.acceptBatch(batch);
+    return stub.acceptBatch(batch, true);
   }
+
+  it('admits custody only for a caller that opts in, and keeps the old gap outcome otherwise', async () => {
+    const stream = uniqueStream('custody-opt-in');
+    vi.stubGlobal('fetch', recordingFetch(axiomOk).impl);
+    const stub = getStreamDOStub(env, stream);
+    const later = auditBatch(3, 5, stream);
+
+    // An older caller (no capability argument) gets exactly the previous gap retry.
+    expect(await stub.acceptBatch(later)).toMatchObject({
+      kind: 'retry',
+      reason: 'gap',
+      delaySeconds: 30,
+    });
+    expect(await pendingRows(stub)).toEqual([]);
+
+    // This deployment's consumer opts in and gets custody.
+    expect(await stub.acceptBatch(later, true)).toMatchObject({ kind: 'pending', held: 'new' });
+    expect(await pendingRows(stub)).toMatchObject([{ fromSeq: 3, toSeq: 5 }]);
+  });
+
+  it('refuses custody for a sequence the zero-padded key cannot order', async () => {
+    const stream = uniqueStream('custody-seq-bound');
+    vi.stubGlobal('fetch', recordingFetch(axiomOk).impl);
+    const stub = getStreamDOStub(env, stream);
+
+    expect(
+      await hold(stub, auditBatch(1_000_000_000_000, 1_000_000_000_000, stream))
+    ).toMatchObject({ kind: 'retry', reason: 'gap' });
+    expect(await pendingRows(stub)).toEqual([]);
+  });
+
+  it('does not ack a reoffer as held when the stored bytes no longer match their metadata', async () => {
+    const stream = uniqueStream('custody-bytes');
+    vi.stubGlobal('fetch', recordingFetch(axiomOk).impl);
+    const stub = getStreamDOStub(env, stream);
+    const later = auditBatch(3, 4, stream);
+    expect(await hold(stub, later)).toMatchObject({ kind: 'pending', held: 'new' });
+    // Keep the metadata digest, replace the bytes with another valid batch of the same range.
+    await runInDurableObject(stub, async (_instance, state) => {
+      const key = 'pending:000000000003';
+      const stored = await state.storage.get<Record<string, unknown>>(key);
+      if (!stored) throw new Error('row missing');
+      await state.storage.put(key, {
+        ...stored,
+        envelope: await encodeAuditBatch(auditBatch(3, 4, stream)),
+      });
+    });
+
+    expect(await hold(stub, later)).toMatchObject({ kind: 'retry', reason: 'gap' });
+    expect(await pendingRows(stub)).toHaveLength(1);
+  });
+
+  it('waits for the durable retry deadline before custody archive work, whatever woke it', async () => {
+    const stream = uniqueStream('custody-not-before');
+    const http = recordingFetch(axiomOk);
+    vi.stubGlobal('fetch', http.impl);
+    const stub = getStreamDOStub(env, stream);
+    const log = auditBatch(1, 4, stream);
+    const low = { ...log, toSeq: 2, events: log.events.slice(0, 2) };
+    const high = { ...log, fromSeq: 3, events: log.events.slice(2) };
+
+    expect(await hold(stub, high)).toMatchObject({ kind: 'pending' });
+    accepted(await stub.acceptBatch(low));
+    const rewind = async (notBefore: number) => {
+      await runInDurableObject(stub, async (_instance, state) => {
+        const pending = await state.storage.get<Record<string, unknown>>('pending_state');
+        if (!pending) throw new Error('pending state missing');
+        await state.storage.put('pending_state', { ...pending, notBefore });
+        await state.storage.setAlarm(Date.now() - 1_000);
+      });
+    };
+
+    // A wake that is not the custody retry must not do its archive work early.
+    await rewind(Date.now() + 60_000);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await listObjectKeys(`streams/${stream}/`)).toEqual([archiveObjectKey(stream, 2)]);
+    expect(await pendingRows(stub)).toHaveLength(1);
+
+    await rewind(Date.now() - 1_000);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await listObjectKeys(`streams/${stream}/`)).toEqual([
+      archiveObjectKey(stream, 2),
+      archiveObjectKey(stream, 4),
+    ]);
+    expect(await pendingRows(stub)).toEqual([]);
+  });
 
   it('holds an out-of-order batch, acks it, and archives it once the gap fills', async () => {
     const stream = uniqueStream('custody-fill');

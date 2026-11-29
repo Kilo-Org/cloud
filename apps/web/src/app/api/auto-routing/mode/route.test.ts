@@ -281,6 +281,59 @@ describe('/api/auto-routing/mode', () => {
     }
   );
 
+  test('a UTS organization request uses the canonical owner for reads and writes despite another case in the URL', async () => {
+    const organization = await createTestOrganization('UTS canonical owner', user.id, 0);
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      userBearerFamily: 'uts',
+      organizationId: organization.id,
+    } as never);
+    const query = `?organizationId=${organization.id.toUpperCase()}`;
+
+    const read = await GET(request(query));
+    expect(read.status).toBe(200);
+    expect(mockedGetMode).toHaveBeenCalledWith({ ownerType: 'org', ownerId: organization.id });
+
+    const write = await PUT(request(query, { mode: 'best_accuracy' }));
+    expect(write.status).toBe(200);
+    expect(mockedUpdateMode).toHaveBeenCalledWith({
+      ownerType: 'org',
+      ownerId: organization.id,
+      mode: 'best_accuracy',
+    });
+    expect(mockedRequireActiveSubscription).toHaveBeenCalledWith(organization.id);
+  });
+
+  test('a UTS organization request without a trusted organization fails closed before the Worker', async () => {
+    const organization = await createTestOrganization('UTS missing owner', user.id, 0);
+    mockedGetUserFromAuth.mockResolvedValue({
+      user,
+      authFailedResponse: null,
+      userBearerFamily: 'uts',
+    } as never);
+    const query = `?organizationId=${organization.id}`;
+
+    for (const response of [
+      await GET(request(query)),
+      await PUT(request(query, { mode: 'best_accuracy' })),
+    ]) {
+      expect(response.status).toBe(400);
+      await expect(response.json()).resolves.toEqual({ error: 'Invalid organization ID' });
+    }
+    expect(mockedGetMode).not.toHaveBeenCalled();
+    expect(mockedUpdateMode).not.toHaveBeenCalled();
+  });
+
+  test('a legacy organization request keeps the raw URL id for the owner', async () => {
+    const organization = await createTestOrganization('Legacy raw owner', user.id, 0);
+    const upper = organization.id.toUpperCase();
+    const query = `?organizationId=${upper}`;
+
+    expect((await GET(request(query))).status).toBe(200);
+    expect(mockedGetMode).toHaveBeenCalledWith({ ownerType: 'org', ownerId: upper });
+  });
+
   test('lets ordinary members read organization modes but not change them', async () => {
     const organization = await createTestOrganization('Read-only mode', user.id, 0);
     const member = await insertTestUser();

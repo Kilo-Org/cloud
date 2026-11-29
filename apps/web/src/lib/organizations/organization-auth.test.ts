@@ -896,6 +896,32 @@ describe('getAuthorizedOrgContext', () => {
       });
     });
 
+    test('carries the UTS marker on a membership success, and only there', async () => {
+      const member = await insertTestUser();
+      await db.insert(organization_memberships).values({
+        organization_id: testOrganizationId,
+        kilo_user_id: member.id,
+        role: 'member',
+      });
+
+      const uts = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+        getUserFromAuthOverride: async () => ({
+          user: member,
+          authFailedResponse: null,
+          userBearerFamily: 'uts',
+        }),
+        uts: 'kilo-api:organizations.read',
+      });
+      expect(uts.success).toBe(true);
+      if (uts.success) expect(uts.data.userBearerFamily).toBe('uts');
+
+      const legacy = await getAuthorizedOrgContext(testOrganizationId, undefined, {
+        getUserFromAuthOverride: async () => ({ user: member, authFailedResponse: null }),
+      });
+      expect(legacy.success).toBe(true);
+      if (legacy.success) expect(legacy.data.userBearerFamily).toBeUndefined();
+    });
+
     /**
      * What the bearer gate answers for a UTS user token whose membership the replica admitted:
      * the account without any staff permission, marked as a UTS bearer.

@@ -59,6 +59,8 @@ type AuthorizedOrgData = {
   user: UserWithRole;
   organization: Organization;
   access: OrganizationAccess;
+  /** Internal: a UTS bearer authorized this request. Callers then trust the row's canonical id. */
+  userBearerFamily?: 'uts';
 };
 const UUIDSchema = z.uuid();
 
@@ -153,6 +155,8 @@ export async function getAuthorizedOrgContext(
     return { success: false, nextResponse: auth.authFailedResponse };
   }
   const { user } = auth;
+  // Only the UTS branch carries this marker; every other result shape stays exactly as before.
+  const utsBearer = auth.userBearerFamily === 'uts' ? ({ userBearerFamily: 'uts' } as const) : {};
   const { success, data, error } = UUIDSchema.safeParse(id);
   if (!success) {
     return {
@@ -174,6 +178,7 @@ export async function getAuthorizedOrgContext(
           user: { ...user, role: memberRole },
           organization,
           access: { kind: 'member', role: memberRole },
+          ...utsBearer,
         },
       });
     }
@@ -260,6 +265,7 @@ export async function getAuthorizedOrgContext(
       user: { ...resolved.user, role: roleForAccess(access, supportSurface, options.supportKey) },
       organization,
       access,
+      ...utsBearer,
     },
   });
 }

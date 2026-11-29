@@ -40,13 +40,17 @@ export async function GET(
   }
 
   const { organization, user } = data;
+  // A UTS caller's organization is the row the gate authorized; the path may spell the same UUID
+  // in another case, and the policy context refuses an organization that disagrees with its id
+  // argument. Legacy callers keep the raw path value exactly as before.
+  const policyOrganizationId = data.userBearerFamily === 'uts' ? organization.id : organizationId;
 
   // Get organization's default model setting
   let defaultModel = organization.settings?.default_model;
 
   const policy = evaluateEffectiveModelAccessPolicy(
     await getOrganizationGroupPolicyContext({
-      organizationId,
+      organizationId: policyOrganizationId,
       // `getAuthorizedOrgContext` also authorizes Kilo admins and parent-organization
       // owners, who hold no membership row here. They belong to no group, so they
       // resolve against organization-level policy rather than being rejected.

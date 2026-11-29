@@ -81,7 +81,17 @@ async function resolveOwner(
   if (organizationId === null) {
     return { owner: { ownerType: 'user', ownerId: user.id }, user };
   }
-  if (!z.uuid().safeParse(organizationId).success) {
+  // A UTS caller's organization is the one the gate bound to its token; the URL may spell the
+  // same UUID in another case. A UTS request whose trusted organization is absent or malformed
+  // fails closed here, before any Worker read or write, never falling back to the raw URL value.
+  // Legacy requests keep the raw URL value exactly as before.
+  const trustedOrganizationId =
+    auth.userBearerFamily === 'uts' ? auth.organizationId : organizationId;
+  if (
+    trustedOrganizationId === undefined ||
+    trustedOrganizationId === null ||
+    !z.uuid().safeParse(trustedOrganizationId).success
+  ) {
     return { response: NextResponse.json({ error: 'Invalid organization ID' }, { status: 400 }) };
   }
 
@@ -90,7 +100,7 @@ async function resolveOwner(
     // request's real credential, method and headers.
     await ensureOrganizationAccess(
       organizationRestAccessContext(auth, { headers: request.headers, method: request.method }),
-      organizationId,
+      trustedOrganizationId,
       roles
     );
   } catch (error) {
@@ -98,7 +108,7 @@ async function resolveOwner(
     if (response) return { response };
     throw error;
   }
-  return { owner: { ownerType: 'org', ownerId: organizationId }, user };
+  return { owner: { ownerType: 'org', ownerId: trustedOrganizationId }, user };
 }
 
 export async function GET(request: NextRequest): Promise<NextResponse> {

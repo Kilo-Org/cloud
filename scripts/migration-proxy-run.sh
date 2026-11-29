@@ -56,12 +56,13 @@ body_file="$(mktemp)"
 trap 'rm -f "$body_file"' EXIT
 
 # clean: printable (control characters become ?, so a value cannot start a log line or a workflow
-# command). text: a string field, else empty. retry_seconds: a documented delay (whole 1..3600).
-# seconds: a poll interval with a default.
+# command). text: a string with no control character, else empty — a shell substitution strips a
+# trailing LF and cannot hold a NUL, so such a value must never become a documented status or id.
+# retry_seconds: a documented delay (whole 1..3600). seconds: a poll interval with a default.
 # shellcheck disable=SC2016 # $default is jq's, not the shell's
 readonly JQ_DEFS='
   def clean: tostring | explode | map(if . < 32 or . == 127 then 63 else . end) | implode;
-  def text: if type == "string" then . else "" end;
+  def text: if type == "string" and . == clean then . else "" end;
   def retry_seconds: if type == "number" and . == floor and . >= 1 and . <= 3600 then . else empty end;
   def seconds($default): if type == "number" and . >= 1 and . <= 3600 then floor else $default end;
 '

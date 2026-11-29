@@ -2089,6 +2089,55 @@ test('the db-gate script never replays an answer that is not exactly one JSON ob
   }
 });
 
+test('the db-gate script never reads a control character as a documented answer', async () => {
+  // A shell substitution strips a trailing LF and cannot carry a NUL, so such a value must never
+  // normalize into a documented status, reason or id: it authorizes no replay, no read and no
+  // success.
+  for (const [name, status, body] of [
+    [
+      'a 503 status with a trailing newline',
+      503,
+      { status: 'unavailable\n', reason: 'sts_unavailable', retryAfterSeconds: 15 },
+    ],
+    [
+      'a 503 reason with a trailing newline',
+      503,
+      { status: 'unavailable', reason: 'sts_unavailable\n', retryAfterSeconds: 15 },
+    ],
+    [
+      'a 503 status with a NUL',
+      503,
+      { status: 'unavailable\u0000', reason: 'sts_unavailable', retryAfterSeconds: 15 },
+    ],
+    [
+      'a 429 reason with a trailing newline',
+      429,
+      { status: 'limited', reason: 'rate_limited\n', retryAfterSeconds: 30 },
+    ],
+    [
+      'a busy id with a trailing newline',
+      409,
+      { status: 'busy', activeRunId: `${RUN_C}\n`, retryAfterSeconds: 30 },
+    ],
+    [
+      'an already_applied status with a trailing newline',
+      200,
+      { status: 'already_applied\n', run: runView(RUN_A, 'succeeded') },
+    ],
+  ]) {
+    const run = await runMigrationScript({ posts: [{ status, body }] });
+    assert.equal(run.code, 1, `${name}: ${run.output}`);
+    assert.equal(postCount(run.requests), 1, `${name} must not be re-POSTed`);
+    assert.deepEqual(run.sleeps, [], `${name} must not wait`);
+    assert.deepEqual(
+      run.requests.filter(request => request.method === 'GET'),
+      [],
+      `${name} must not read a run`
+    );
+    assert.match(run.output, /undocumented POST \/v1\/runs: HTTP \d+/, name);
+  }
+});
+
 test('the db-gate script rejects a view that contradicts its own fields', async () => {
   const shape = /invalid run view for accepted/;
   const without = (view, key) => {

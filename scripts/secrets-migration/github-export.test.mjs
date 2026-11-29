@@ -30,7 +30,11 @@ const ENV_PATH = `/migration-temp/ci/repo-${REPOSITORY_ID}-env-${ENVIRONMENT_ID}
 const LIST = readScopeList(
   JSON.stringify({
     repository: ['ALPHA', 'BAD', 'STS_WATCH_CLOUDFLARE_TOKEN'],
-    environments: { production: ['BETA', 'SHARED_WITH_REPO'], release: [] },
+    environments: {
+      production: ['BETA', 'SHARED_WITH_REPO'],
+      release: [],
+      'scheduled-deploy-production': [],
+    },
     nonProduction: ['staging'],
     org: ['ORG_ONE'],
   })
@@ -108,7 +112,11 @@ test('exclusionReason refuses control names and STS_/UTS_ keys, with the committ
 test('readScopeList accepts only the reviewed shape, including the org list', () => {
   assert.deepEqual(LIST, {
     repository: ['ALPHA', 'BAD', 'STS_WATCH_CLOUDFLARE_TOKEN'],
-    environments: { production: ['BETA', 'SHARED_WITH_REPO'], release: [] },
+    environments: {
+      production: ['BETA', 'SHARED_WITH_REPO'],
+      release: [],
+      'scheduled-deploy-production': [],
+    },
     nonProduction: ['staging'],
     org: ['ORG_ONE'],
   });
@@ -479,4 +487,19 @@ test('a non-production environment is ignored and an unknown one with a secret f
     },
   });
   assert.deepEqual(capture(() => checkScopes(LIST, extra)).lines, ['EXTRA env:step1-export OTHER']);
+});
+
+test('a production environment with an empty list fails when a new secret appears', () => {
+  const observed = observedFile({
+    repo: LIST.repository,
+    org: LIST.org,
+    envs: {
+      production: LIST.environments.production,
+      release: [],
+      'scheduled-deploy-production': ['NEW'],
+    },
+  });
+  assert.deepEqual(capture(() => checkScopes(LIST, observed)).lines, [
+    'EXTRA env:scheduled-deploy-production NEW',
+  ]);
 });

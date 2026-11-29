@@ -52,8 +52,8 @@ export async function handleQueue(batch: MessageBatch<unknown>, env: Env): Promi
 
   const unreadable: Message<unknown>[] = [];
   for (const message of batch.messages) {
-    const auditBatch = await decodeMessage(message.body);
-    if (auditBatch) await handleBatch(auditBatch, message, env);
+    const decoded = await decodeMessage(message.body);
+    if (decoded) await handleBatch(decoded.batch, decoded.bytes, message, env);
     else unreadable.push(message);
   }
   // A body `encodeAuditBatch` did not produce never decodes, so a retry cannot help: it is kept
@@ -63,19 +63,20 @@ export async function handleQueue(batch: MessageBatch<unknown>, env: Env): Promi
 
 async function handleBatch(
   auditBatch: AuditBatch,
+  bytes: Uint8Array,
   message: Message<unknown>,
   env: Env
 ): Promise<void> {
   const outcome = await withDORetry<DurableObjectStub<StreamDO>, StreamOutcome>(
     () => getStreamDOStub(env, auditBatch.stream),
-    stub => stub.acceptBatch(auditBatch),
+    stub => stub.acceptBatch(bytes),
     'acceptBatch'
   );
   await applyOutcome(outcome, env, message);
 }
 
 type DeadLetterFate =
-  | { kind: 'recovered'; outcome: 'accepted' | 'duplicate' }
+  | { kind: 'recovered'; outcome: 'accepted' | 'duplicate' | 'pending' }
   | { kind: 'waiting'; reason: string; progressing: boolean }
   | { kind: 'lost'; reason: string };
 
@@ -94,9 +95,10 @@ export function deadLetterRetrySeconds(
  *
  * The messages are grouped by stream; streams run in parallel and each stream's batches run in
  * sequence order, so the batches an R2 outage or a gap dead-lettered archive themselves in one
- * pass once the cause is gone: an `accepted` or (archive-checked) `duplicate` batch is acked with
- * nothing kept. Once one batch of a stream is still waiting, the later ones are not offered
- * (they would only gap). Every other message has its raw bytes stored under
+ * pass once the cause is gone: an `accepted` or (archive-checked) `duplicate` batch, or one the
+ * stream takes into pending custody (`pending`), is acked with nothing kept. Once one batch of a
+ * stream is still waiting, the later ones are not offered (they would only gap). Every other
+ * message has its raw bytes stored under
  * `dead-letter/<stream or unknown>/<enqueue time>-<id>.gz` (create-only, so a retry rewrites
  * nothing) and a waiting one is retried: after 30 s while its stream's head is advancing, else
  * after 15 minutes. A message that cannot recover (a forged or conflicting copy, an undecodable
@@ -108,29 +110,29 @@ async function keepDeadLetters(
   queue: string,
   env: Env
 ): Promise<void> {
-  const groups = new Map<string, { message: Message<unknown>; auditBatch: AuditBatch | null }[]>();
+  const groups = new Map<string, { message: Message<unknown>; decoded: Decoded | null }[]>();
   for (const message of messages) {
-    const auditBatch = await decodeMessage(message.body);
-    const stream = auditBatch?.stream ?? UNKNOWN_STREAM_OBJECT;
+    const decoded = await decodeMessage(message.body);
+    const stream = decoded?.batch.stream ?? UNKNOWN_STREAM_OBJECT;
     const group = groups.get(stream) ?? [];
-    group.push({ message, auditBatch });
+    group.push({ message, decoded });
     groups.set(stream, group);
   }
 
   const lines = await Promise.all(
     [...groups.values()].map(async group => {
       group.sort(
-        (left, right) => (left.auditBatch?.fromSeq ?? 0) - (right.auditBatch?.fromSeq ?? 0)
+        (left, right) => (left.decoded?.batch.fromSeq ?? 0) - (right.decoded?.batch.fromSeq ?? 0)
       );
       const groupLines: string[] = [];
       let blocked: DeadLetterFate | null = null;
-      for (const { message, auditBatch } of group) {
+      for (const { message, decoded } of group) {
         let fate: DeadLetterFate;
-        if (!auditBatch) fate = { kind: 'lost', reason: 'undecodable' };
+        if (!decoded) fate = { kind: 'lost', reason: 'undecodable' };
         else if (blocked) fate = blocked;
-        else fate = await offerAgain(auditBatch, env);
+        else fate = await offerAgain(decoded.batch, decoded.bytes, env);
         if (fate.kind === 'waiting') blocked = fate;
-        const line = await settleDeadLetter(message, auditBatch, fate, queue, env);
+        const line = await settleDeadLetter(message, decoded?.batch ?? null, fate, queue, env);
         if (line) groupLines.push(line);
       }
       return groupLines;
@@ -221,15 +223,21 @@ async function settleDeadLetter(
 }
 
 /** Offers a dead-lettered batch to its stream again; the archive decides what it is now. */
-async function offerAgain(auditBatch: AuditBatch, env: Env): Promise<DeadLetterFate> {
+async function offerAgain(
+  auditBatch: AuditBatch,
+  bytes: Uint8Array,
+  env: Env
+): Promise<DeadLetterFate> {
   const outcome = await withDORetry<DurableObjectStub<StreamDO>, StreamOutcome>(
     () => getStreamDOStub(env, auditBatch.stream),
-    stub => stub.acceptBatch(auditBatch),
+    stub => stub.acceptBatch(bytes),
     'acceptBatch'
   );
   switch (outcome.kind) {
     case 'accepted':
     case 'duplicate':
+    case 'pending':
+      // Custody is as good as an ack: the exact envelope is stored and the wake is armed.
       return { kind: 'recovered', outcome: outcome.kind };
     case 'retry':
     case 'gap_stalled': {
@@ -249,11 +257,13 @@ async function offerAgain(auditBatch: AuditBatch, env: Env): Promise<DeadLetterF
   }
 }
 
-async function decodeMessage(body: unknown): Promise<AuditBatch | null> {
+type Decoded = { batch: AuditBatch; bytes: Uint8Array };
+
+async function decodeMessage(body: unknown): Promise<Decoded | null> {
   const bytes = toBytes(body);
   if (!bytes) return null;
   try {
-    return await decodeAuditBatch(bytes);
+    return { batch: await decodeAuditBatch(bytes), bytes };
   } catch {
     return null;
   }
@@ -297,6 +307,21 @@ async function applyOutcome(
           stream: outcome.stream,
           toSeq: outcome.toSeq,
           headSeq: outcome.headSeq,
+        })
+      );
+      message.ack();
+      return;
+    case 'pending':
+      console.log(
+        JSON.stringify({
+          event: 'audit_relay.batch_pending',
+          stream: outcome.stream,
+          fromSeq: outcome.fromSeq,
+          toSeq: outcome.toSeq,
+          expectedSeq: outcome.expectedSeq,
+          held: outcome.held,
+          rows: outcome.rows,
+          bytes: outcome.bytes,
         })
       );
       message.ack();

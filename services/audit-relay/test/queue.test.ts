@@ -4,13 +4,19 @@ import {
   createExecutionContext,
   createMessageBatch,
   getQueueResult,
+  runDurableObjectAlarm,
   runInDurableObject,
   waitOnExecutionContext,
 } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import worker from '../src';
 import { archiveRetryDelaySeconds, deadLetterRetrySeconds } from '../src/queue';
-import { GAP_PAGE_AFTER_MS, GAP_PAGE_ATTEMPTS, getStreamDOStub } from '../src/dos/StreamDO';
+import {
+  GAP_PAGE_AFTER_MS,
+  GAP_PAGE_ATTEMPTS,
+  PENDING_MAX_ROWS,
+  getStreamDOStub,
+} from '../src/dos/StreamDO';
 import { archiveObjectKey, deadLetterKey } from '../src/relay/archive';
 import {
   SLACK_WEBHOOK,
@@ -20,7 +26,9 @@ import {
   env,
   listObjectKeys,
   pageTexts,
+  pendingRows,
   recordingFetch,
+  seedPendingRows,
   uniqueStream,
 } from './helpers';
 
@@ -71,7 +79,7 @@ describe('queue handler', () => {
     expect(await listObjectKeys(`streams/${stream}/`)).toEqual([archiveObjectKey(stream, 2)]);
   });
 
-  it('retries a gap message with a delay', async () => {
+  it('holds an out-of-order message in custody and acks it instead of retrying', async () => {
     const stream = uniqueStream('queue-gap');
     const http = recordingFetch(axiomOk);
     vi.stubGlobal('fetch', http.impl);
@@ -81,8 +89,23 @@ describe('queue handler', () => {
     ]);
 
     expect(result.retryBatch.retry).toBe(false);
-    expect(result.retryMessages).toEqual([{ msgId: batch.messages[0].id }]);
+    expect(result.retryMessages).toEqual([]);
+    expect(result.explicitAcks).toEqual([batch.messages[0].id]);
     expect(await listObjectKeys(`streams/${stream}/`)).toEqual([]);
+    expect(await pendingRows(getStreamDOStub(env, stream))).toMatchObject([
+      { fromSeq: 3, toSeq: 5 },
+    ]);
+
+    // The missing range arrives and the alarm archives the held batch in sequence order.
+    const filled = await runQueue('kilo-audit', [
+      (await encodeAuditBatch(auditBatch(1, 2, stream))).buffer,
+    ]);
+    expect(filled.result.explicitAcks).toHaveLength(1);
+    expect(await runDurableObjectAlarm(getStreamDOStub(env, stream))).toBe(true);
+    expect(await listObjectKeys(`streams/${stream}/`)).toEqual([
+      archiveObjectKey(stream, 2),
+      archiveObjectKey(stream, 5),
+    ]);
   });
 
   it('keeps a body that cannot be decoded under dead-letter/unknown instead of dropping it', async () => {
@@ -144,7 +167,7 @@ describe('queue handler', () => {
     expect(pageTexts(http.requests)).toEqual([]);
   });
 
-  it("offers only the first of a stream's batches behind a gap and keeps the rest waiting", async () => {
+  it("holds every batch of a stream that arrives ahead of its head and acks all of them", async () => {
     vi.stubGlobal('fetch', recordingFetch(axiomOk).impl);
     const stream = uniqueStream('queue-dlq-blocked');
     const bodies = await Promise.all(
@@ -155,14 +178,15 @@ describe('queue handler', () => {
 
     const { result } = await runQueue('kilo-audit-dlq', bodies);
 
-    expect(result.retryMessages).toHaveLength(3);
-    expect(await listObjectKeys(`dead-letter/${stream}/`)).toHaveLength(3);
-    await runInDurableObject(getStreamDOStub(env, stream), async (_instance, state) => {
-      expect(await state.storage.get('gap')).toMatchObject({ expectedSeq: 1, attempts: 1 });
-    });
+    expect(result.retryMessages).toEqual([]);
+    expect(result.explicitAcks).toHaveLength(3);
+    expect(await listObjectKeys(`dead-letter/${stream}/`)).toEqual([]);
+    expect((await pendingRows(getStreamDOStub(env, stream))).map(row => row.fromSeq)).toEqual([
+      3, 5, 7,
+    ]);
   });
 
-  it('drains a backlog spread over several deliveries in a few rounds', async () => {
+  it('drains a backlog spread over several deliveries from custody in one alarm', async () => {
     vi.stubGlobal('fetch', recordingFetch(axiomOk).impl);
     const stream = uniqueStream('queue-dlq-rounds');
     const chunk = async (from: number, to: number) => {
@@ -174,14 +198,15 @@ describe('queue handler', () => {
     };
     const [first, second, third] = await Promise.all([chunk(1, 6), chunk(7, 12), chunk(13, 18)]);
 
-    // The later chunks arrive first: they wait, and nothing has advanced, so they wait long.
+    // The later chunks arrive first: they are held in custody and acked, not retried.
     const early = await runQueue('kilo-audit-dlq', [...third, ...second]);
-    expect(early.result.retryMessages).toHaveLength(6);
-    // The first chunk archives; the others come back and archive in one more round.
+    expect(early.result.explicitAcks).toHaveLength(6);
+    expect(early.result.retryMessages).toEqual([]);
+    // The first chunk archives; the alarm then drains the six held batches in sequence order.
     expect((await runQueue('kilo-audit-dlq', first)).result.explicitAcks).toHaveLength(3);
-    const rest = await runQueue('kilo-audit-dlq', [...third, ...second], 2);
-    expect(rest.result.explicitAcks).toHaveLength(6);
+    expect(await runDurableObjectAlarm(getStreamDOStub(env, stream))).toBe(true);
     expect(await listObjectKeys(`streams/${stream}/`)).toHaveLength(9);
+    expect(await pendingRows(getStreamDOStub(env, stream))).toEqual([]);
   });
 
   it('retries a gap after 30 s while its head advances, else after 15 minutes', () => {
@@ -208,6 +233,8 @@ describe('queue handler', () => {
     const stream = uniqueStream('queue-dlq');
     const bytes = await encodeAuditBatch(auditBatch(3, 5, stream));
     const later = await encodeAuditBatch(auditBatch(6, 7, stream));
+    // Custody is unavailable above its cap, which is the one way a later batch still waits today.
+    await seedPendingRows(getStreamDOStub(env, stream), stream, PENDING_MAX_ROWS);
 
     const waiting = await runQueue('kilo-audit-dlq', [bytes.buffer]);
     expect(waiting.result.explicitAcks).toEqual([]);
@@ -373,6 +400,8 @@ describe('queue handler', () => {
     const stream = uniqueStream('queue-stalled');
     const http = recordingFetch(axiomOk);
     vi.stubGlobal('fetch', http.impl);
+    // Above the custody cap, so the batch takes the gap path and the gap watch can stall.
+    await seedPendingRows(getStreamDOStub(env, stream), stream, PENDING_MAX_ROWS);
     await runInDurableObject(getStreamDOStub(env, stream), async (_instance, state) => {
       await state.storage.put('gap', {
         expectedSeq: 1,

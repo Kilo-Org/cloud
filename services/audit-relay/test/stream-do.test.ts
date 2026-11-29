@@ -1,7 +1,18 @@
+import { encodeAuditBatch } from '@kilocode/sts-contracts';
+import type { AuditBatch } from '@kilocode/sts-contracts';
 import { abortAllDurableObjects, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { GAP_PAGE_AFTER_MS, GAP_PAGE_ATTEMPTS, getStreamDOStub } from '../src/dos/StreamDO';
-import type { StreamOutcome } from '../src/dos/StreamDO';
+import {
+  GAP_PAGE_AFTER_MS,
+  GAP_PAGE_ATTEMPTS,
+  PENDING_MAX_BYTES,
+  PENDING_MAX_ROWS,
+  PENDING_MISSING_PAGE_AFTER_MS,
+  PENDING_ROW_OVERHEAD_BYTES,
+  PENDING_WARN_PERCENT,
+  getStreamDOStub,
+} from '../src/dos/StreamDO';
+import type { StreamDO, StreamOutcome } from '../src/dos/StreamDO';
 import { archiveObjectKey, writeArchivedBatch } from '../src/relay/archive';
 import { GENESIS_HASH, chainHash } from '../src/relay/chain';
 import {
@@ -14,9 +25,11 @@ import {
   listObjectKeys,
   hotRows,
   pageTexts,
+  pendingRows,
   readArchived,
   recordingFetch,
   requestBodyOf,
+  seedPendingRows,
   uniqueStream,
 } from './helpers';
 
@@ -147,7 +160,7 @@ describe('StreamDO', () => {
     });
   });
 
-  it('retries a gap and accepts the batch once the missing range arrives', async () => {
+  it('falls back to the gap path when no envelope is supplied, and catches up once the range arrives', async () => {
     const stream = uniqueStream('gap');
     const http = recordingFetch(axiomOk);
     vi.stubGlobal('fetch', http.impl);
@@ -216,14 +229,19 @@ describe('StreamDO', () => {
     });
   });
 
-  it('accepts only the new suffix of a partially overlapping batch', async () => {
+  it('accepts only the new suffix of a partially overlapping batch once its prefix matches the archive', async () => {
     const stream = uniqueStream('overlap');
     const http = recordingFetch(axiomOk);
     vi.stubGlobal('fetch', http.impl);
     const stub = getStreamDOStub(env, stream);
+    // One producer log sliced differently: seq 2..3 carry the events the archive stored for them.
+    const log = auditBatch(1, 5, stream);
+    const first = { ...log, toSeq: 3, events: log.events.slice(0, 3) };
 
-    const head = accepted(await stub.acceptBatch(auditBatch(1, 3, stream)));
-    const overlap = accepted(await stub.acceptBatch(auditBatch(2, 5, stream)));
+    const head = accepted(await stub.acceptBatch(first));
+    const overlap = accepted(
+      await stub.acceptBatch({ ...log, fromSeq: 2, events: log.events.slice(1) })
+    );
 
     expect(overlap).toMatchObject({ fromSeq: 4, toSeq: 5 });
     const stored = await readArchived(stream, 5);
@@ -231,6 +249,25 @@ describe('StreamDO', () => {
     expect(stored.batch.fromSeq).toBe(4);
     expect(stored.batch.events.map(event => event.data.attributes.seq)).toEqual([4, 5]);
     expect(requestBodyOf(http.requests[1])).toHaveLength(2);
+  });
+
+  it('refuses a partial overlap whose committed prefix disagrees with the archive', async () => {
+    const stream = uniqueStream('overlap-forged');
+    const http = recordingFetch(axiomOk);
+    vi.stubGlobal('fetch', http.impl);
+    const stub = getStreamDOStub(env, stream);
+
+    accepted(await stub.acceptBatch(auditBatch(1, 3, stream)));
+    // Same range, different events: nothing may be trimmed away unverified.
+    expect(await stub.acceptBatch(auditBatch(2, 5, stream))).toEqual({
+      kind: 'duplicate_mismatch',
+      stream,
+      fromSeq: 2,
+      toSeq: 5,
+      reason: 'content',
+    });
+    expect(await listObjectKeys(`streams/${stream}/`)).toEqual([archiveObjectKey(stream, 3)]);
+    expect(axiomRequests(http.requests)).toHaveLength(1);
   });
 
   it('acks an archived batch during an Axiom outage and delivers it from the alarm', async () => {
@@ -504,5 +541,361 @@ describe('StreamDO', () => {
     expect(axiomRequests(http.requests).map(eventIds)).toEqual([low.events.map(e => e.id)]);
     expect(http.requests[0].url).toBe('https://api.axiom.co/v1/datasets/kilo-audit-test/ingest');
     expect(await hotRows(stub)).toEqual([]);
+  });
+});
+
+describe('StreamDO pending custody', () => {
+  afterEach(async () => {
+    vi.unstubAllGlobals();
+    await abortAllDurableObjects();
+  });
+
+  /** Accepts a batch the way the queue does: only the exact envelope crosses the RPC. */
+  function hold(stub: DurableObjectStub<StreamDO>, batch: AuditBatch): Promise<StreamOutcome> {
+    return encodeAuditBatch(batch).then(envelope => stub.acceptBatch(envelope));
+  }
+
+  it('holds an out-of-order batch, acks it, and archives it once the gap fills', async () => {
+    const stream = uniqueStream('custody-fill');
+    const http = recordingFetch(axiomOk);
+    vi.stubGlobal('fetch', http.impl);
+    const stub = getStreamDOStub(env, stream);
+    const log = auditBatch(1, 5, stream);
+    const low = { ...log, toSeq: 2, events: log.events.slice(0, 2) };
+    const high = { ...log, fromSeq: 3, events: log.events.slice(2) };
+
+    expect(await hold(stub, high)).toMatchObject({
+      kind: 'pending',
+      fromSeq: 3,
+      toSeq: 5,
+      expectedSeq: 1,
+      held: 'new',
+      rows: 1,
+    });
+    expect(await pendingRows(stub)).toMatchObject([{ fromSeq: 3, toSeq: 5, stream }]);
+    expect(await listObjectKeys(`streams/${stream}/`)).toEqual([]);
+    // The wake is durable before the ack: the missing sequence's page is due an hour out.
+    const alarm = await runInDurableObject(stub, async (_instance, state) =>
+      state.storage.getAlarm()
+    );
+    expect(alarm).toBeGreaterThanOrEqual(Date.now() + PENDING_MISSING_PAGE_AFTER_MS - 5_000);
+
+    // No new traffic: the alarm runs, but with seq 1 still missing it archives nothing.
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await listObjectKeys(`streams/${stream}/`)).toEqual([]);
+    expect(await pendingRows(stub)).toHaveLength(1);
+
+    const first = accepted(await stub.acceptBatch(low));
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+
+    expect(await listObjectKeys(`streams/${stream}/`)).toEqual([
+      archiveObjectKey(stream, 2),
+      archiveObjectKey(stream, 5),
+    ]);
+    const stored = await readArchived(stream, 5);
+    expect(stored.prevHash).toBe(first.hash);
+    expect(stored.batch.fromSeq).toBe(3);
+    expect(await pendingRows(stub)).toEqual([]);
+    expect(await hotRows(stub)).toEqual([]);
+    expect(axiomRequests(http.requests).map(eventIds)).toEqual([
+      low.events.map(event => event.id),
+      high.events.map(event => event.id),
+    ]);
+  });
+
+  it('acks an identical reoffer without a second row or a second ingest', async () => {
+    const stream = uniqueStream('custody-reoffer');
+    const http = recordingFetch(axiomOk);
+    vi.stubGlobal('fetch', http.impl);
+    const stub = getStreamDOStub(env, stream);
+    const log = auditBatch(1, 6, stream);
+    const low = { ...log, toSeq: 2, events: log.events.slice(0, 2) };
+    const high = { ...log, fromSeq: 3, events: log.events.slice(2) };
+
+    expect(await hold(stub, high)).toMatchObject({ kind: 'pending', held: 'new' });
+    expect(await hold(stub, high)).toMatchObject({ kind: 'pending', held: 'existing' });
+    expect(await pendingRows(stub)).toHaveLength(1);
+
+    accepted(await stub.acceptBatch(low));
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await pendingRows(stub)).toEqual([]);
+    expect(axiomRequests(http.requests).map(eventIds)).toEqual([
+      low.events.map(event => event.id),
+      high.events.map(event => event.id),
+    ]);
+  });
+
+  it('never replaces accepted bytes when the same key arrives with different content', async () => {
+    const stream = uniqueStream('custody-conflict');
+    const http = recordingFetch(axiomOk);
+    vi.stubGlobal('fetch', http.impl);
+    const stub = getStreamDOStub(env, stream);
+    const original = auditBatch(3, 4, stream);
+    expect(await hold(stub, original)).toMatchObject({ kind: 'pending', held: 'new' });
+    const digest = (await pendingRows(stub))[0]?.digest;
+
+    // Same key, different events: no custody, today's gap path, and the stored bytes stand.
+    expect(await hold(stub, auditBatch(3, 4, stream))).toMatchObject({
+      kind: 'retry',
+      reason: 'gap',
+      delaySeconds: 30,
+    });
+    expect(await pendingRows(stub)).toMatchObject([{ fromSeq: 3, toSeq: 4, digest }]);
+
+    accepted(await stub.acceptBatch(auditBatch(1, 2, stream)));
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    const stored = await readArchived(stream, 4);
+    expect(stored.batch.events.map(event => event.id)).toEqual(
+      original.events.map(event => event.id)
+    );
+  });
+
+  it('drains overlapping pending rows through the archive-validated overlap path', async () => {
+    const stream = uniqueStream('custody-overlap');
+    const http = recordingFetch(axiomOk);
+    vi.stubGlobal('fetch', http.impl);
+    const stub = getStreamDOStub(env, stream);
+    const log = auditBatch(1, 9, stream);
+    const low = { ...log, toSeq: 2, events: log.events.slice(0, 2) };
+    const middle = { ...log, fromSeq: 3, toSeq: 6, events: log.events.slice(2, 6) };
+    const overlapping = { ...log, fromSeq: 4, toSeq: 9, events: log.events.slice(3, 9) };
+    // Same range as part of 4..9, different events: a divergence must never be trimmed away.
+    const divergent = auditBatch(5, 10, stream);
+
+    expect(await hold(stub, middle)).toMatchObject({ kind: 'pending' });
+    expect(await hold(stub, overlapping)).toMatchObject({ kind: 'pending' });
+    expect(await hold(stub, divergent)).toMatchObject({ kind: 'pending' });
+    expect((await pendingRows(stub)).map(row => row.fromSeq)).toEqual([3, 4, 5]);
+
+    accepted(await stub.acceptBatch(low));
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+
+    // 3..6 archives exactly; 4..9 matches on 4..6 and archives 7..9; 5..10 disagrees on 5..6.
+    expect(await listObjectKeys(`streams/${stream}/`)).toEqual([
+      archiveObjectKey(stream, 2),
+      archiveObjectKey(stream, 6),
+      archiveObjectKey(stream, 9),
+    ]);
+    const tail = await readArchived(stream, 9);
+    expect(tail.batch.fromSeq).toBe(7);
+    expect(tail.batch.events.map(event => event.data.attributes.seq)).toEqual([7, 8, 9]);
+    expect(await pendingRows(stub)).toMatchObject([{ fromSeq: 5, toSeq: 10 }]);
+    expect(pageTexts(http.requests)).toEqual([
+      `bot: audit stream ${stream}: pending seq 5..10 cannot be archived (content); its bytes are kept and the stream stops draining pending custody`,
+    ]);
+  });
+
+  it('keeps a held batch and its wake across an eviction, then drains it after restart', async () => {
+    const stream = uniqueStream('custody-restart');
+    const http = recordingFetch(axiomOk);
+    vi.stubGlobal('fetch', http.impl);
+    const stub = getStreamDOStub(env, stream);
+    const log = auditBatch(1, 4, stream);
+    const low = { ...log, toSeq: 2, events: log.events.slice(0, 2) };
+    const high = { ...log, fromSeq: 3, events: log.events.slice(2) };
+
+    expect(await hold(stub, high)).toMatchObject({ kind: 'pending', held: 'new' });
+    await abortAllDurableObjects();
+
+    const restarted = getStreamDOStub(env, stream);
+    expect(await pendingRows(restarted)).toMatchObject([{ fromSeq: 3, toSeq: 4 }]);
+    const alarm = await runInDurableObject(restarted, async (_instance, state) =>
+      state.storage.getAlarm()
+    );
+    expect(alarm).not.toBeNull();
+
+    accepted(await restarted.acceptBatch(low));
+    expect(await runDurableObjectAlarm(restarted)).toBe(true);
+    expect(await listObjectKeys(`streams/${stream}/`)).toEqual([
+      archiveObjectKey(stream, 2),
+      archiveObjectKey(stream, 4),
+    ]);
+    expect(await pendingRows(restarted)).toEqual([]);
+  });
+
+  it('refuses custody past the row cap and takes the gap path without evicting rows', async () => {
+    const stream = uniqueStream('custody-row-cap');
+    vi.stubGlobal('fetch', recordingFetch(axiomOk).impl);
+    const stub = getStreamDOStub(env, stream);
+    await seedPendingRows(stub, stream, PENDING_MAX_ROWS);
+
+    expect(await hold(stub, auditBatch(3, 4, stream))).toMatchObject({
+      kind: 'retry',
+      reason: 'gap',
+      delaySeconds: 30,
+    });
+    expect(await pendingRows(stub)).toHaveLength(PENDING_MAX_ROWS);
+  });
+
+  it('refuses custody past the byte cap while it still has rows', async () => {
+    const stream = uniqueStream('custody-byte-cap');
+    vi.stubGlobal('fetch', recordingFetch(axiomOk).impl);
+    const stub = getStreamDOStub(env, stream);
+    // With 60 KB envelopes the row cap binds first, so the fixture places the charged bytes on
+    // the line directly; the byte cap is the guard for a future envelope-size change.
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.put('pending_counters', {
+        rows: 2,
+        bytes: PENDING_MAX_BYTES - 2 * PENDING_ROW_OVERHEAD_BYTES,
+      });
+    });
+
+    expect(await hold(stub, auditBatch(3, 4, stream))).toMatchObject({
+      kind: 'retry',
+      reason: 'gap',
+    });
+    expect(await pendingRows(stub)).toEqual([]);
+  });
+
+  it('adopts an archive object a crashed drain already wrote instead of writing it twice', async () => {
+    const stream = uniqueStream('custody-adopt');
+    const http = recordingFetch(axiomOk);
+    vi.stubGlobal('fetch', http.impl);
+    const stub = getStreamDOStub(env, stream);
+    const log = auditBatch(1, 4, stream);
+    const low = { ...log, toSeq: 2, events: log.events.slice(0, 2) };
+    const high = { ...log, fromSeq: 3, events: log.events.slice(2) };
+    const lowHash = await chainHash(GENESIS_HASH, low);
+    const highHash = await chainHash(lowHash, high);
+
+    expect(await hold(stub, high)).toMatchObject({ kind: 'pending' });
+    // What a crash between the object write and the head commit leaves: both objects and the row.
+    await writeArchivedBatch(env.AUDIT_ARCHIVE, {
+      batch: low,
+      prevHash: GENESIS_HASH,
+      hash: lowHash,
+    });
+    await writeArchivedBatch(env.AUDIT_ARCHIVE, { batch: high, prevHash: lowHash, hash: highHash });
+
+    accepted(await hold(stub, low));
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+
+    expect(await pendingRows(stub)).toEqual([]);
+    const stored = await readArchived(stream, 4);
+    expect(stored.hash).toBe(highHash);
+    expect(await listObjectKeys(`streams/${stream}/`)).toEqual([
+      archiveObjectKey(stream, 2),
+      archiveObjectKey(stream, 4),
+    ]);
+    expect(axiomRequests(http.requests).map(eventIds)).toEqual([
+      low.events.map(event => event.id),
+      high.events.map(event => event.id),
+    ]);
+  });
+
+  it('keeps a held batch and pages when the archive object for its key already diverges', async () => {
+    const stream = uniqueStream('custody-archive-conflict');
+    const http = recordingFetch(axiomOk);
+    vi.stubGlobal('fetch', http.impl);
+    const stub = getStreamDOStub(env, stream);
+    const log = auditBatch(1, 4, stream);
+    const low = { ...log, toSeq: 2, events: log.events.slice(0, 2) };
+    const high = { ...log, fromSeq: 3, events: log.events.slice(2) };
+    const divergent = auditBatch(3, 4, stream);
+    await writeArchivedBatch(env.AUDIT_ARCHIVE, {
+      batch: divergent,
+      prevHash: GENESIS_HASH,
+      hash: await chainHash(GENESIS_HASH, divergent),
+    });
+
+    expect(await hold(stub, high)).toMatchObject({ kind: 'pending', held: 'new' });
+    accepted(await stub.acceptBatch(low));
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+
+    expect(await pendingRows(stub)).toMatchObject([{ fromSeq: 3, toSeq: 4 }]);
+    const head = await runInDurableObject(stub, async (_instance, state) =>
+      state.storage.get<{ seq: number }>('head')
+    );
+    expect(head).toMatchObject({ seq: 2 });
+    const stored = await readArchived(stream, 4);
+    expect(stored.batch.events.map(event => event.id)).toEqual(
+      divergent.events.map(event => event.id)
+    );
+    expect(pageTexts(http.requests)).toEqual([
+      `bot: audit stream ${stream}: pending seq 3..4 cannot be archived (archive_conflict); its bytes are kept and the stream stops draining pending custody`,
+    ]);
+    // Stopped: no wake is left for this stream.
+    expect(await runDurableObjectAlarm(stub)).toBe(false);
+  });
+
+  it('keeps an undecodable held row, pages, and stops that stream', async () => {
+    const stream = uniqueStream('custody-undecodable');
+    const http = recordingFetch(axiomOk);
+    vi.stubGlobal('fetch', http.impl);
+    const stub = getStreamDOStub(env, stream);
+    const high = auditBatch(3, 4, stream);
+    expect(await hold(stub, high)).toMatchObject({ kind: 'pending' });
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.put('pending:000000000003', {
+        stream,
+        fromSeq: 3,
+        toSeq: 4,
+        digest: 'corrupt',
+        envelope: new TextEncoder().encode('not a gzip frame'),
+        admittedAt: Date.now(),
+      });
+    });
+
+    accepted(await stub.acceptBatch(auditBatch(1, 2, stream)));
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+
+    expect(await pendingRows(stub)).toHaveLength(1);
+    expect(await listObjectKeys(`streams/${stream}/`)).toEqual([archiveObjectKey(stream, 2)]);
+    expect(pageTexts(http.requests)).toEqual([
+      `bot: audit stream ${stream}: pending seq 3..4 cannot be archived (undecodable); its bytes are kept and the stream stops draining pending custody`,
+    ]);
+  });
+
+  it('pages a sequence missing for an hour with no new traffic and keeps the bytes', async () => {
+    const stream = uniqueStream('custody-missing');
+    const http = recordingFetch(axiomOk);
+    vi.stubGlobal('fetch', http.impl);
+    const stub = getStreamDOStub(env, stream);
+    expect(await hold(stub, auditBatch(3, 4, stream))).toMatchObject({ kind: 'pending' });
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      const pending = await state.storage.get<{ since: number }>('pending_state');
+      if (!pending) throw new Error('pending state missing');
+      await state.storage.put('pending_state', {
+        ...pending,
+        since: Date.now() - PENDING_MISSING_PAGE_AFTER_MS - 60_000,
+      });
+      await state.storage.setAlarm(Date.now() - 1_000);
+    });
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await pendingRows(stub)).toHaveLength(1);
+    expect(await listObjectKeys(`streams/${stream}/`)).toEqual([]);
+    expect(pageTexts(http.requests)).toEqual([
+      `bot: audit stream ${stream}: sequence 1 has been missing for 61 min while 1 later batches (from seq 3) wait in custody; the stream cannot archive them until it arrives`,
+    ]);
+    // The next page waits for the durable window; the wake stays armed.
+    const alarm = await runInDurableObject(stub, async (_instance, state) =>
+      state.storage.getAlarm()
+    );
+    expect(alarm).not.toBeNull();
+  });
+
+  it('warns once at the cap warning line and not again inside the page window', async () => {
+    const stream = uniqueStream('custody-pressure');
+    const http = recordingFetch(axiomOk);
+    vi.stubGlobal('fetch', http.impl);
+    const stub = getStreamDOStub(env, stream);
+    const seeded = Math.ceil((PENDING_MAX_ROWS * PENDING_WARN_PERCENT) / 100);
+    await runInDurableObject(stub, async (_instance, state) => {
+      // The counters place the store just under the row cap; the next admission trips the warning.
+      await state.storage.put('pending_counters', { rows: seeded, bytes: seeded });
+    });
+
+    expect(await hold(stub, auditBatch(3, 4, stream))).toMatchObject({
+      kind: 'pending',
+      held: 'new',
+    });
+    expect(pageTexts(http.requests)).toEqual([expect.stringContaining('pending custody holds')]);
+    expect(await hold(stub, auditBatch(5, 6, stream))).toMatchObject({
+      kind: 'pending',
+      held: 'new',
+    });
+    expect(pageTexts(http.requests)).toHaveLength(1);
   });
 });

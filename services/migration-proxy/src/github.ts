@@ -221,7 +221,7 @@ const PROOF_MINT_RESPONSE_BYTES = 4096;
 const PROOF_MINT_MAX_TOKEN_LIFETIME_MS = 60 * 60 * 1000 + 5000;
 
 async function proofMintBody(response: Response): Promise<unknown> {
-  const reader = response.body?.getReader();
+  const reader: ReadableStreamDefaultReader<unknown> | undefined = response.body?.getReader();
   if (!reader) throw new Error('missing proof response');
   const bytes = new Uint8Array(PROOF_MINT_RESPONSE_BYTES);
   let length = 0;
@@ -229,6 +229,7 @@ async function proofMintBody(response: Response): Promise<unknown> {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
+      if (!(value instanceof Uint8Array)) throw new Error('invalid proof response chunk');
       if (length + value.byteLength > bytes.byteLength) throw new Error('oversize proof response');
       bytes.set(value, length);
       length += value.byteLength;

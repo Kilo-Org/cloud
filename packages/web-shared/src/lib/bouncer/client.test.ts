@@ -1011,7 +1011,7 @@ describe('STS headers from the installed Bouncer auth', () => {
         userId: 'user-1',
       });
       expect(mockFetch).not.toHaveBeenCalled();
-      expect(globalThis.__kilocodeInternalApiSecretRead).not.toHaveBeenCalled();
+      expect(globalThis.__kilocodeServerSecretRead).not.toHaveBeenCalled();
       expect(result).toEqual({
         delivered: false,
         permanent: false,

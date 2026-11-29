@@ -436,8 +436,8 @@ Identity kinds:
   as the names, so a recreated app with the same name is refused
   (https://fly.io/docs/security/openid-connect/).
 - `github-oidc`: `repository`, `repositoryId`, `repositoryOwnerId`, `environment`, `refs`,
-  `jobWorkflowRefs`, `events`. Several policies may share a repository. See
-  [GitHub Actions callers](#github-actions-callers).
+  `jobWorkflowRefs`, `events`, optional `jobWorkflowEvents`. Several policies may share a
+  repository. See [GitHub Actions callers](#github-actions-callers).
 
 - `vercel-oidc`: `teamSlug`, `teamId`, `projectId`, `projectName`, and `environments`
   (`production`, `preview`, or `{ customEnvironmentId: env_... }`). See
@@ -676,6 +676,7 @@ deploy token; their bundles are `/ci/<workload>`:
 | `ci-kilocode-release` | `release-keys` | `publish.yml` | `workflow_dispatch` |
 | `ci-kilocode-release-jetbrains` | `release-jetbrains` | `publish-jetbrains.yml`, `publish-jetbrains-bundled.yml` | `workflow_dispatch` |
 | `ci-kilocode-app-key` | `automation` | `nix-hashes.yml`, `prepare-jetbrains-release.yml` | `push`, `workflow_dispatch` |
+| `ci-kilocode-app-key` | `automation` | `docs-sync.yml` (its `publish` job) | `schedule`, `workflow_dispatch` |
 | `ci-kilocode-app-key-v2` | `automation` | `kilo-v2.yml` at `refs/heads/v2` (its `progress-commit` job) | `push` |
 | `ci-kilocode-scan-notify` | `automation` | `security-findings-notify.yml` | `schedule`, `workflow_dispatch` |
 | `ci-kilocode-community` | `automation` | `community-sweep.yml` | `schedule`, `workflow_dispatch` |
@@ -690,7 +691,7 @@ admits the `v2` branch (manager ruling M76): it accepts `refs/heads/v2` alone, w
 `GITHUB_PRODUCTION_REF_EXCEPTIONS` entry in every field (`src/policy/schema.ts`). No policy admits
 `release-v2`.
 
-Three kilocode-side rules hold these policies to what they name:
+These kilocode-side rules hold these policies to what they name:
 
 - None of these workflow files may gain an `on: workflow_call` trigger. A called workflow's jobs
   carry its own `job_workflow_ref` with the caller's `ref` and `event_name`, so any workflow on
@@ -705,6 +706,8 @@ Three kilocode-side rules hold these policies to what they name:
   repository code and runtimes pinned by version and digest: STS cannot tell the jobs of one
   workflow file apart, so another job of `publish.yml` declaring the environment receives the
   bundle too.
+- In `docs-sync.yml`, only `publish` may use `automation` with `id-token: write`. The agent job
+  uses `agent`, and the pull request self-test gets no OIDC permission.
 
 GitHub Actions secret bundles of `Kilo-Org/cloud` (repository id `1145038391`, owner id
 `201822503`, immutable subjects, `refs/heads/main` only, one workflow file per policy). They grant
@@ -998,8 +1001,9 @@ How a token finds its policy, in this order:
 3. **Exact bindings.** On that policy, `sub` must equal the immutable-format subject
    `repo:<owner>@<owner id>/<repo>@<repository id>:environment:<environment>` (a policy without an
    `environment`: `repo:...:ref:<ref>`), `ref` must be in `refs`, the matched `jobWorkflowRefs`
-   entry must be pinned to that same `ref`, and `event_name` must be in `events`. A failure is
-   refused `identity_rejected` and audited under the policy's workload. A `legacySubject` policy
+   entry must be pinned to that same `ref`, and `event_name` must be in its allowlist (the policy's
+   `events`, unless `jobWorkflowEvents` replaces it for that exact entry). A failure is refused
+   `identity_rejected` and audited under the policy's workload. A `legacySubject` policy
    also accepts GitHub's default subject `repo:<owner>/<repo>:environment:<environment>` (or
    `:ref:<ref>`); the id claims and every other binding still apply.
 
@@ -1023,6 +1027,10 @@ Rules the loader enforces:
   pull request started the upstream run, and STS cannot see that run. Three carve-outs: trigger-only
   policies (Q71, below), the deploy-only policies of `Q71_CLOUDFLARE_DEPLOY_CARVE_OUT` (Q71b,
   below), and the secret bundles of `D53_M112_CI_BUNDLE_CARVE_OUT` (above).
+- `jobWorkflowEvents`, when present, maps one or more exact entries in `jobWorkflowRefs` to
+  nonempty event lists that replace `events` for those entries only. It does not change how the
+  token selects a policy. It cannot be used with `workflow_run` in either list or to amend a
+  production ref exception.
 - A policy that grants `production` binds an `environment` and accepts only `refs/heads/main`,
   unless it equals an entry of `GITHUB_PRODUCTION_REF_EXCEPTIONS` in every field (today only
   `ci-kilocode-app-key-v2`); a policy with token grants binds an `environment`.
@@ -1146,7 +1154,7 @@ through the lease object to the caller once.
 
 | Grant | Who may hold it | Infisical dynamic secret | Ceiling | The role | Target STS returns |
 |---|---|---|---|---|---|
-| `replica-read` | A `worker-binding` policy (bouncer-watch) | `replica-read` in `/dynamic/replica-read` | 8 hours, 4 active | Member of `kilo_lease_replica_read`: `SELECT` on `public`, plus what PostgreSQL grants to every role (see Risks) | None: the consumer keeps its own replica host |
+| `replica-read` | A `worker-binding` policy (bouncer-watch) | `replica-read` in `/dynamic/replica-read` | 8 hours, 4 active | Member of `kilo_lease_replica_read`: explicit `SELECT` grants on approved `public` relations, plus any effective access from role membership or `PUBLIC` (see Risks) | None: the consumer keeps its own replica host |
 
 Each dynamic secret sits alone in its folder because an Infisical `dynamic-secrets` permission is
 scoped by environment and folder and cannot name a secret.
@@ -1458,8 +1466,10 @@ psql "<primary direct URL>" -v ON_ERROR_STOP=1 \
 
 Generate the password into the break-glass owner's session only (or into a variable) and enter it
 into the dynamic secret below. `setup.sql` ends with `report.sql`, one row per finding and a
-`summary` row; every count in the summary must be 0 (Risks lists the rows that remain by design).
-Run `report.sql` again after a migration adds a function or an extension.
+`summary` row. Every count in the summary must be 0 (Risks lists the rows that remain by design).
+The report also lists the `public` relations the lease role can read. A zero summary does not prove
+the browser-table denials in step 6. Run the report again after a migration adds a function or an
+extension.
 
 What the setup guarantees. `postgres` owns the `kilo_lease` schema, its table and its functions
 and administers the replica login, so whoever holds `postgres` could change them; no lease acts as
@@ -1520,8 +1530,22 @@ the STS role's `lease` rule for that folder.
    revocation succeeds (confirmed on staging on 2026-11-26: the successful revoke's 200 still
    carried `Failed to delete`, and the next revoke got the 404; STS reads that 404 as `gone`).
 6. STS: set `MANAGER_PROJECT_SLUG` (Infisical → project settings) in that environment's block of
-   `wrangler.jsonc`, deploy, then add the policy grants. Grant no `replica-read` until the replica
-   sweep below runs in that environment.
+   `wrangler.jsonc` and deploy. Do not add a `replica-read` policy grant until the replica sweep
+   runs and the database owner records the access readback for that environment.
+
+   Both `public.web_browser_authorities` and `public.web_browser_continuations` must exist. For
+   each table, check `has_table_privilege` and `has_any_column_privilege` for
+   `kilo_lease_replica_read` with `SELECT`. Both results must be false. These checks include
+   inherited grants and grants to `PUBLIC`. A missing table or missing result blocks enablement.
+
+   If setup, bootstrap, or restore reapplies a broad lease grant, keep `replica-read` disabled.
+   Require approval to restore the two-table denial, then repeat the access readback before
+   enablement.
+
+   When a new table needs approved lease access, put the explicit, reviewed `SELECT` grant in the
+   versioned migration that creates the table. Guard the grant on `kilo_lease_replica_read`
+   existing. First-time setup handles eligible relations that already exist. Do not replay setup
+   or add a default grant to give the lease role access to a new table.
 
 **Replica sweep setup, per environment (staging first).** After `setup-replica-sweeper.sql`:
 

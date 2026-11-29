@@ -1,15 +1,26 @@
-import type { StsEnvironment } from '@kilocode/sts-contracts';
+import {
+  MIGRATION_PROXY_GITHUB_MINT_PROOF,
+  MIGRATION_PROXY_WORKLOAD,
+  STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF,
+  type StsEnvironment,
+} from '@kilocode/sts-contracts';
 import { failureResponse, type Verifier } from '@kilocode/verify';
 import { CALLERS, matchTarget, type Caller } from './callers';
+import {
+  MINT_PROOF_AUTHORIZATION_MAX_LENGTH,
+  MINT_PROOF_TIMEOUT_MS,
+  isMintProofAssertion,
+  mintForProof,
+  type MintProofPost,
+} from './mint-proof';
 
 /**
- * The relay (README): checks the caller's STS token and its path allow-list, then forwards the GET
- * to api.github.com with the caller's own GitHub `Authorization`, and streams the answer back. It
- * holds no GitHub credential and stores no token.
+ * The relay (README) forwards authorized GitHub reads and can separately serve an opt-in mint
+ * proof. It holds no GitHub key and stores no token.
  */
 
 export const GITHUB_ORIGIN = 'https://api.github.com';
-/** Carries the caller's STS service token; `Authorization` carries its GitHub token. */
+/** Carries the STS service token; `Authorization` carries the GitHub credential. */
 export const RELAY_AUTHORIZATION_HEADER = 'kilo-relay-authorization';
 /** Under the migration proxy's 30 s per GitHub call. */
 export const UPSTREAM_TIMEOUT_MS = 25_000;
@@ -65,6 +76,7 @@ export type RelayDeps = {
   /** One per STS environment the relay serves; the first answers tokens of no known issuer. */
   verifiers: readonly StsVerifier[];
   fetch: (url: string, init: RequestInit) => Promise<Response>;
+  migrationProxyMintProofPost?: MintProofPost;
   log: (line: RelayLog) => void;
   waitUntil: (promise: Promise<unknown>) => void;
   now?: () => number;
@@ -105,6 +117,11 @@ export function createRelay(deps: RelayDeps): (request: RelayRequest) => Promise
   const callers = deps.callers ?? CALLERS;
   const maxInFlight = deps.maxInFlight ?? MAX_IN_FLIGHT;
   const timeoutMs = deps.timeoutMs ?? UPSTREAM_TIMEOUT_MS;
+  const mintProofPost = deps.migrationProxyMintProofPost;
+  const mintProofSts =
+    mintProofPost === undefined
+      ? undefined
+      : deps.verifiers.find(sts => sts.environment === 'staging');
   const armDeadline =
     deps.armDeadline ??
     ((ms: number, fire: () => void): (() => void) => {
@@ -115,6 +132,7 @@ export function createRelay(deps: RelayDeps): (request: RelayRequest) => Promise
     });
   const waitUntil = deps.waitUntil;
   let inFlight = 0;
+  let mintProofInFlight = false;
 
   return async request => {
     const started = now();
@@ -137,6 +155,66 @@ export function createRelay(deps: RelayDeps): (request: RelayRequest) => Promise
 
     if (request.method === 'GET' && request.target === '/healthz') {
       return new Response('ok\n', { headers: { 'cache-control': 'no-store' } });
+    }
+
+    if (request.target === MIGRATION_PROXY_GITHUB_MINT_PROOF.path) {
+      if (mintProofSts === undefined || mintProofPost === undefined) {
+        return finish(refusal(403, 'not_allowed'), 'path_not_allowed');
+      }
+      line.route = 'mint-proof';
+      if (request.method !== 'POST') {
+        return finish(refusal(405, 'method_not_allowed', { allow: 'POST' }), 'method_not_allowed');
+      }
+      if (request.hasBody) return finish(refusal(400, 'invalid_request'), 'body_not_allowed');
+      const authorization = request.headers.get(RELAY_AUTHORIZATION_HEADER);
+      if (authorization === null || authorization.length > MINT_PROOF_AUTHORIZATION_MAX_LENGTH) {
+        return finish(refusal(401, 'not_allowed'), 'proof_not_authorized');
+      }
+      const assertion = request.headers.get('authorization');
+      if (assertion === null || assertion.length > MINT_PROOF_AUTHORIZATION_MAX_LENGTH) {
+        return finish(refusal(400, 'invalid_request'), 'github_authorization_invalid');
+      }
+      if (mintProofInFlight) return finish(refusal(503, 'busy'), 'busy');
+
+      mintProofInFlight = true;
+      const stop = new AbortController();
+      const cancelDeadline = armDeadline(MINT_PROOF_TIMEOUT_MS, () => stop.abort());
+      const signal = AbortSignal.any([request.signal, stop.signal]);
+      try {
+        signal.throwIfAborted();
+        const verified = await mintProofSts.verifier.verify(
+          authorization,
+          { issuer: 'sts', scope: STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF.scope },
+          { waitUntil }
+        );
+        signal.throwIfAborted();
+        if (!verified.ok) {
+          return finish(refusal(verified.status, 'not_allowed'), 'proof_not_authorized');
+        }
+        if (
+          verified.caller.kind !== 'service' ||
+          verified.caller.workload !== MIGRATION_PROXY_WORKLOAD
+        ) {
+          return finish(refusal(403, 'not_allowed'), 'proof_not_authorized');
+        }
+        line.caller = verified.caller.workload;
+        line.environment = mintProofSts.environment;
+        if (!isMintProofAssertion(assertion, now())) {
+          return finish(refusal(400, 'invalid_request'), 'github_authorization_invalid');
+        }
+        const reply = await mintForProof(mintProofPost, assertion, signal, now);
+        if (reply !== null) {
+          return finish(
+            Response.json(reply, { status: 201, headers: { 'cache-control': 'no-store' } })
+          );
+        }
+      } catch {
+        return finish(refusal(502, 'upstream_unavailable'), 'proof_upstream_refused');
+      } finally {
+        cancelDeadline();
+        mintProofInFlight = false;
+      }
+      return finish(refusal(502, 'upstream_unavailable'), 'proof_upstream_refused');
     }
 
     const [rawPath] = request.target.split('?', 1);

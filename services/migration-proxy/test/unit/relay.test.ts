@@ -1,12 +1,13 @@
 import { createWorkerServiceTokens } from '@kilocode/service-token-client';
 import { STS_GITHUB_RELAY_MIGRATION_PROXY_READ } from '@kilocode/sts-contracts';
-import { generateKeyPairSync } from 'node:crypto';
+import { createPublicKey, generateKeyPairSync, verify } from 'node:crypto';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { GITHUB_RELAY_URL } from '../../src/config';
 import {
   GithubUnavailableError,
   RELAY_AUTHORIZATION_HEADER,
   createGithubClient,
+  mintGithubProofToken,
   type GithubAppCredentials,
   type GithubFetch,
 } from '../../src/github';
@@ -26,7 +27,13 @@ beforeAll(() => {
   }).privateKey;
 });
 
-type Call = { url: string; method: string; headers: Headers; redirect?: RequestInit['redirect'] };
+type Call = {
+  url: string;
+  method: string;
+  headers: Headers;
+  body?: RequestInit['body'];
+  redirect?: RequestInit['redirect'];
+};
 
 /** api.github.com mints; `read` answers every other URL. */
 function github(read: (url: string) => Promise<Response>): { fetcher: GithubFetch; calls: Call[] } {
@@ -36,6 +43,7 @@ function github(read: (url: string) => Promise<Response>): { fetcher: GithubFetc
       url,
       method: init.method ?? 'GET',
       headers: new Headers(init.headers),
+      body: init.body,
       redirect: init.redirect,
     });
     if (url.endsWith('/access_tokens')) {
@@ -80,6 +88,150 @@ async function failure(promise: Promise<unknown>): Promise<GithubUnavailableErro
   return error;
 }
 
+function assertionClaims(authorization: string | null): unknown {
+  expect(authorization?.startsWith('Bearer ')).toBe(true);
+  const [header, claims, signature] = (authorization ?? '').slice(7).split('.');
+  expect(JSON.parse(Buffer.from(header, 'base64url').toString('utf8'))).toEqual({
+    alg: 'RS256',
+    typ: 'JWT',
+  });
+  expect(
+    verify(
+      'RSA-SHA256',
+      Buffer.from(`${header}.${claims}`),
+      createPublicKey(pem),
+      Buffer.from(signature, 'base64url')
+    )
+  ).toBe(true);
+  return JSON.parse(Buffer.from(claims, 'base64url').toString('utf8'));
+}
+
+const proofCredentials = {
+  appId: '5952011',
+  installationId: '186479258',
+  privateKey: async () => pem,
+};
+const proofResult = {
+  token: 'ghs_synthetic.proof',
+  expires_at: new Date(NOW + 3_600_000).toISOString(),
+};
+const PROOF_URL = 'https://github-relay.kiloapps.io/migration-proxy/mint-proof';
+
+function proofReply(value: unknown = proofResult): Response {
+  return Response.json(value, { status: 201, headers: { 'cache-control': 'no-store' } });
+}
+
+describe('isolated GitHub mint proof', () => {
+  it('makes exactly one bodyless POST to the pinned relay with separate proof authorization', async () => {
+    const get = vi.fn(async () => 'synthetic-proof-sts');
+    const fetcher = vi.fn<GithubFetch>(async () => proofReply());
+    expect(await mintGithubProofToken(proofCredentials, { get }, fetcher, () => NOW)).toEqual(
+      proofResult
+    );
+    expect(get).toHaveBeenCalledExactlyOnceWith({
+      audience: 'github-relay',
+      scope: 'github-relay:migration-proxy.mint-proof',
+    });
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith(
+      PROOF_URL,
+      expect.objectContaining({ method: 'POST', redirect: 'manual', signal: expect.anything() })
+    );
+    const [, init] = fetcher.mock.calls[0];
+    expect(init).not.toHaveProperty('body');
+    const headers = new Headers(init.headers);
+    expect([...headers.keys()]).toEqual(['authorization', 'kilo-relay-authorization']);
+    expect(headers.get(RELAY_AUTHORIZATION_HEADER)).toBe('Bearer synthetic-proof-sts');
+    expect(assertionClaims(headers.get('authorization'))).toEqual({
+      iat: NOW / 1000 - 60,
+      exp: NOW / 1000 + 60,
+      iss: '5952011',
+    });
+  });
+
+  it.each([{ appId: 'other' }, { installationId: 'other' }])(
+    'checks pinned identity before authorization, key access or network I/O: %o',
+    async override => {
+      const privateKey = vi.fn(proofCredentials.privateKey);
+      const get = vi.fn(async () => 'synthetic-proof-sts');
+      const fetcher = vi.fn<GithubFetch>();
+      await expect(
+        mintGithubProofToken({ ...proofCredentials, ...override, privateKey }, { get }, fetcher)
+      ).rejects.toThrow('github unavailable: relay mint proof identity mismatch');
+      expect(privateKey).not.toHaveBeenCalled();
+      expect(get).not.toHaveBeenCalled();
+      expect(fetcher).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    ['redirect', () => Response.redirect('https://redirect.invalid/', 307)],
+    ['denied', () => new Response('synthetic credential echo', { status: 403 })],
+    ['missing no-store', () => Response.json(proofResult, { status: 201 })],
+    ['extra fields', () => proofReply({ ...proofResult, extra: 'synthetic credential echo' })],
+    ['invalid token', () => proofReply({ ...proofResult, token: 'contains whitespace' })],
+    [
+      'expired token',
+      () => proofReply({ ...proofResult, expires_at: new Date(NOW).toISOString() }),
+    ],
+    [
+      'overlong token lifetime',
+      () => proofReply({ ...proofResult, expires_at: new Date(NOW + 3_606_000).toISOString() }),
+    ],
+    [
+      'oversized but valid JSON',
+      () =>
+        new Response(' '.repeat(4096) + JSON.stringify(proofResult), {
+          status: 201,
+          headers: { 'cache-control': 'no-store' },
+        }),
+    ],
+  ] as const)('refuses %s without a retry or fallback', async (_name, reply) => {
+    const fetcher = vi.fn<GithubFetch>(async () => reply());
+    const error = await failure(
+      mintGithubProofToken(
+        proofCredentials,
+        { get: async () => 'synthetic-sts' },
+        fetcher,
+        () => NOW
+      )
+    );
+    expect(error.message).toBe('github unavailable: relay mint proof failed');
+    expect(error.cause).toBeUndefined();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(fetcher.mock.calls[0][0]).toBe(PROOF_URL);
+  });
+
+  it('redacts custody, authorization and transport errors and untrusted response text', async () => {
+    const transcript = 'synthetic key, assertion or token echo';
+    const reject = async () => {
+      throw new Error(transcript);
+    };
+    const get = async () => 'synthetic-proof-sts';
+    const fetcher = vi.fn<GithubFetch>(async () => new Response(transcript, { status: 403 }));
+    const logs = [
+      vi.spyOn(console, 'log').mockImplementation(() => {}),
+      vi.spyOn(console, 'warn').mockImplementation(() => {}),
+      vi.spyOn(console, 'error').mockImplementation(() => {}),
+    ];
+    try {
+      for (const attempt of [
+        () => mintGithubProofToken(proofCredentials, { get: reject }, fetcher),
+        () => mintGithubProofToken({ ...proofCredentials, privateKey: reject }, { get }, fetcher),
+        () => mintGithubProofToken(proofCredentials, { get }, reject),
+        () => mintGithubProofToken(proofCredentials, { get }, fetcher),
+      ]) {
+        const error = await failure(attempt());
+        expect(error.message).toBe('github unavailable: relay mint proof failed');
+        expect(error.cause).toBeUndefined();
+      }
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      for (const log of logs) expect(log).not.toHaveBeenCalled();
+    } finally {
+      for (const log of logs) log.mockRestore();
+    }
+  });
+});
+
 describe('reads through the GitHub relay', () => {
   it('sends reads to the relay with both tokens, and the mint straight to GitHub without the relay token', async () => {
     const { fetcher, calls } = github(async () => Response.json({ status: 'ahead' }));
@@ -92,6 +244,17 @@ describe('reads through the GitHub relay', () => {
       ],
     ]);
     expect(calls[0].headers.get(RELAY_AUTHORIZATION_HEADER)).toBeNull();
+    expect(calls[0].body).toBe(
+      JSON.stringify({
+        repository_ids: [1145038391],
+        permissions: { contents: 'read', pull_requests: 'read' },
+      })
+    );
+    expect(assertionClaims(calls[0].headers.get('authorization'))).toEqual({
+      iat: NOW / 1000 - 60,
+      exp: NOW / 1000 + 540,
+      iss: '5952011',
+    });
     expect(calls[1].headers.get(RELAY_AUTHORIZATION_HEADER)).toBe('Bearer sts-relay-token');
     expect(calls[1].headers.get('Authorization')).toBe('token ghs_installation');
     expect(calls.map(call => call.redirect)).toEqual([undefined, 'manual']);

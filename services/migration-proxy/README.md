@@ -95,6 +95,24 @@ Until setup fills the empty values, every request answers `config_invalid`. The 
 `MIGRATION_PROXY_GITHUB_APP_KEY`; production's password is the `kilo_migration_proxy` one, never
 `postgres`'s. The password reaches the container only in the `/apply` body.
 
+## GitHub mint proof (not wired to the Worker)
+
+`mintGithubProofToken` in `src/github.ts` is a code-only entrypoint for a separately approved
+proof. It uses the existing proxy key accessor for the pinned App and installation, plus a distinct
+relay authorization provider for `github-relay:migration-proxy.mint-proof`. Normal runs still mint
+with `contents:read` and `pull_requests:read`; they never call this helper. This does not grant
+the proof scope or enable the relay control. Live use requires separate approval of the exact
+merged revision and execution path, including access to key custody and the dedicated proof scope.
+
+The relay's contents route does not allow root `package.json`. For one approved read of that file,
+derive its blob SHA in a trusted checkout with `git rev-parse <reviewed-main-sha>:package.json`
+and verify the file is approved for the proof. Use exactly one
+GET of the existing `/migration-proxy/repos/Kilo-Org/cloud/git/blobs/<blob-sha>` path, with the
+contents-only installation token in memory and the relay's existing **read** authorization. Do not
+call `createGithubClient` for that GET: it would mint a new, broader token. Refuse redirects and do
+not retry or fall back. Record only redacted outcomes, never the response body, credentials or
+headers. Any off-allowlist verification is a separate approved operation, not a client fallback.
+
 ## Owner-approval check
 
 Before the container starts, every path under `packages/db/src/migrations/` that changed since the

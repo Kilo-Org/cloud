@@ -1,5 +1,10 @@
+import type { ServiceTokens } from '@kilocode/service-token-client';
+import {
+  MIGRATION_PROXY_GITHUB_MINT_PROOF,
+  STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF,
+} from '@kilocode/sts-contracts';
 import { z } from 'zod';
-import { REPOSITORY } from './config';
+import { GITHUB_RELAY_URL, REPOSITORY } from './config';
 
 /**
  * Read-only GitHub calls of the proxy (contract §5 steps 3-5), with an installation token of the
@@ -7,10 +12,9 @@ import { REPOSITORY } from './config';
  * cached until 10 minutes before it expires. Every call that cannot answer now (a rate limit, a
  * 5xx, a network failure, a refused token) throws `GithubUnavailableError`; a later alarm retries.
  *
- * The Kilo-Org IP allow list refuses repository reads from Cloudflare's addresses, but not the
- * token mint. With `relay` set, the reads go through the GitHub relay (services/github-relay),
- * whose fixed address is on the list, with an STS token for the relay beside the installation
- * token; the mint still goes to `apiUrl`.
+ * With `relay` set, repository reads use the GitHub relay's allowlisted address and carry both
+ * an STS token and the installation token. The normal mint still uses `apiUrl`; an IP allow
+ * list can refuse it too.
  */
 
 /** GitHub's REST API; only the local stack (`development`) points elsewhere, at a fake. */
@@ -108,6 +112,13 @@ const ContentsSchema = z.union([
   z.array(z.unknown()),
 ]);
 const TokenSchema = z.object({ token: z.string().min(1), expires_at: z.iso.datetime() });
+const ProofMintResponseSchema = z.strictObject({
+  token: z
+    .string()
+    .max(2048)
+    .regex(/^[A-Za-z0-9._~+/-]+=*$/),
+  expires_at: z.iso.datetime(),
+});
 const ErrorBodySchema = z.object({
   message: z.string().optional(),
   documentation_url: z.string().optional(),
@@ -155,8 +166,12 @@ export function pkcs8Der(pem: string): Uint8Array {
   return der(0x30, content);
 }
 
-/** An RS256 App JWT: issued a minute back for clock skew, valid 9 minutes. */
-async function appJwt(appId: string, pem: string, now: number): Promise<string> {
+async function appJwt(
+  appId: string,
+  pem: string,
+  now: number,
+  expiresInSeconds = 540
+): Promise<string> {
   const key = await crypto.subtle.importKey(
     'pkcs8',
     pkcs8Der(pem),
@@ -164,9 +179,9 @@ async function appJwt(appId: string, pem: string, now: number): Promise<string> 
     false,
     ['sign']
   );
-  const issuedAt = Math.floor(now / 1000) - 60;
+  const nowSeconds = Math.floor(now / 1000);
   const signingInput = `${base64url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }))}.${base64url(
-    JSON.stringify({ iat: issuedAt, exp: issuedAt + 600, iss: appId })
+    JSON.stringify({ iat: nowSeconds - 60, exp: nowSeconds + expiresInSeconds, iss: appId })
   )}`;
   const signature = await crypto.subtle.sign(
     'RSASSA-PKCS1-v1_5',
@@ -204,6 +219,79 @@ function segments(path: string): string {
 
 /** Each GitHub call, body included, gets this long before it counts as a network failure. */
 export const GITHUB_REQUEST_TIMEOUT_MS = 30_000;
+
+const PROOF_MINT_RESPONSE_BYTES = 4096;
+const PROOF_MINT_MAX_TOKEN_LIFETIME_MS = 60 * 60 * 1000 + 5000;
+
+async function proofMintBody(response: Response): Promise<unknown> {
+  const reader: ReadableStreamDefaultReader<unknown> | undefined = response.body?.getReader();
+  if (!reader) throw new Error('missing proof response');
+  const bytes = new Uint8Array(PROOF_MINT_RESPONSE_BYTES);
+  let length = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!(value instanceof Uint8Array)) throw new Error('invalid proof response chunk');
+      if (length + value.byteLength > bytes.byteLength) throw new Error('oversize proof response');
+      bytes.set(value, length);
+      length += value.byteLength;
+    }
+    return JSON.parse(
+      new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes.subarray(0, length))
+    );
+  } finally {
+    void reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+}
+
+export async function mintGithubProofToken(
+  credentials: Pick<GithubAppCredentials, 'appId' | 'installationId' | 'privateKey'>,
+  proofAuthorization: Pick<ServiceTokens, 'get'>,
+  fetcher: GithubFetch,
+  now: () => number = Date.now
+): Promise<z.infer<typeof ProofMintResponseSchema>> {
+  const { appId, installationId, repositoryId, path, assertionLifetimeSeconds } =
+    MIGRATION_PROXY_GITHUB_MINT_PROOF;
+  if (
+    credentials.appId !== appId ||
+    credentials.installationId !== installationId ||
+    Number(REPOSITORY.id) !== repositoryId
+  ) {
+    throw new GithubUnavailableError('relay mint proof identity mismatch');
+  }
+  try {
+    const stsToken = await proofAuthorization.get(STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF);
+    const pem = await credentials.privateKey();
+    const assertion = await appJwt(appId, pem, now(), assertionLifetimeSeconds);
+    const response = await fetcher(new URL(path, GITHUB_RELAY_URL).href, {
+      method: 'POST',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(GITHUB_REQUEST_TIMEOUT_MS),
+      headers: {
+        Authorization: `Bearer ${assertion}`,
+        [RELAY_AUTHORIZATION_HEADER]: `Bearer ${stsToken}`,
+      },
+    });
+    if (
+      response.status !== 201 ||
+      response.redirected ||
+      response.headers.get('cache-control') !== 'no-store'
+    ) {
+      void response.body?.cancel().catch(() => undefined);
+      throw new Error('invalid proof response');
+    }
+    const result = ProofMintResponseSchema.parse(await proofMintBody(response));
+    const remainingMs = Date.parse(result.expires_at) - now();
+    if (!(remainingMs > 0 && remainingMs <= PROOF_MINT_MAX_TOKEN_LIFETIME_MS)) {
+      throw new Error('invalid proof expiration');
+    }
+    return result;
+  } catch {
+    throw new GithubUnavailableError('relay mint proof failed');
+  }
+}
 
 type GithubOp =
   | 'token'

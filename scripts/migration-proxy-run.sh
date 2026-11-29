@@ -16,6 +16,7 @@ set -euo pipefail
 : "${MIGRATION_PROXY_URL:?MIGRATION_PROXY_URL is required}"
 : "${MIGRATION_PROXY_AUDIENCE:?MIGRATION_PROXY_AUDIENCE is required}"
 : "${TARGET_SHA:?TARGET_SHA is required}"
+: "${MIGRATION_PROXY_ENVIRONMENT:?MIGRATION_PROXY_ENVIRONMENT is required}"
 : "${MIGRATION_PROXY_BUDGET_SECONDS:?MIGRATION_PROXY_BUDGET_SECONDS is required}"
 : "${ACTIONS_ID_TOKEN_REQUEST_URL:?ACTIONS_ID_TOKEN_REQUEST_URL is missing: the job needs id-token: write}"
 : "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:?ACTIONS_ID_TOKEN_REQUEST_TOKEN is missing: the job needs id-token: write}"
@@ -24,17 +25,26 @@ readonly SHA_RE='^[0-9a-f]{40}$'
 readonly UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$'
 readonly BUSY_MIN_SECONDS=30
 readonly DEFAULT_POLL_SECONDS=20
-# A creation may wait for a cold installation token and four sequential compare calls (30 s each),
-# with 30 s spare for the Worker and relay; a status read returns the stored run; the OIDC endpoint
-# answers locally.
+# A creation may spend the whole remaining budget on the cold path (the bundle and relay token, the
+# OIDC token, then sequential GitHub calls); a read returns the stored run; the OIDC endpoint is
+# local.
 readonly TOKEN_MAX_SECONDS=30
-readonly POST_MAX_SECONDS=180
 readonly GET_MAX_SECONDS=60
 
 if [[ ! $TARGET_SHA =~ $SHA_RE ]]; then
   echo "::error::TARGET_SHA must be 40 lowercase hex characters" >&2
   exit 1
 fi
+
+# The proxy's own environment (`services/migration-proxy/src/config.ts`): every run view must name
+# it, so a run from another environment can never stand in for this one.
+case $MIGRATION_PROXY_ENVIRONMENT in
+  production | staging | development) ;;
+  *)
+    echo "::error::MIGRATION_PROXY_ENVIRONMENT must be production, staging or development" >&2
+    exit 1
+    ;;
+esac
 
 if [[ ! $MIGRATION_PROXY_BUDGET_SECONDS =~ ^[1-9][0-9]{0,5}$ ]]; then
   echo "::error::MIGRATION_PROXY_BUDGET_SECONDS must be a positive number of seconds" >&2
@@ -75,9 +85,11 @@ call_max_time() {
 }
 
 request_max_time() {
-  local cap=$GET_MAX_SECONDS
-  if [[ $1 == POST ]]; then cap=$POST_MAX_SECONDS; fi
-  call_max_time "$cap" "$2"
+  if [[ $1 == GET ]] && (($2 > GET_MAX_SECONDS)); then
+    printf '%s' "$GET_MAX_SECONDS"
+    return
+  fi
+  printf '%s' "$2"
 }
 
 # A fresh OIDC token for the proxy audience. Both bearer values reach curl on stdin (-H @-), so
@@ -126,10 +138,22 @@ proxy() {
     echo "::error::migration proxy request failed: $method $path" >&2
     exit 1
   }
+  decode_body
 }
 
-# A field of the response body; a body that is not JSON (an edge error page) reads as null.
-body() { jq -r "$JQ_DEFS $1" "$body_file" 2>/dev/null || jq -rn "$JQ_DEFS null | $1"; }
+# The one decoded response body: exactly one complete JSON object, else null. A slurp makes jq read
+# the whole stream before printing, so trailing bytes, an edge error page or a second document
+# leave no partial output behind, and every field read below comes from this value alone.
+RESPONSE=null
+decode_body() {
+  if ! RESPONSE="$(jq -ces 'if length == 1 and (.[0] | type) == "object" then .[0] else empty end' \
+    "$body_file" 2>/dev/null)"; then
+    RESPONSE=null
+  fi
+}
+
+# A field of the decoded body; RESPONSE is always one object or null, so this cannot fail.
+body() { jq -r "$JQ_DEFS $1" <<<"$RESPONSE"; }
 
 print_view() {
   jq -r "$JQ_DEFS"'
@@ -170,25 +194,48 @@ wait_or_stop() {
   sleep "$seconds"
 }
 
-# The run view in $1 must be a complete RunView for the requested id ($2) and sha ($3), both
-# optional; $4 names the answer. An invalid or different view ends the job, so it cannot stand in
-# for a result. Sets $run_view.
+# The run view in $1 must be a complete RunView (services/migration-proxy/src/api.ts, the Durable
+# Object's `view`) for the proxy's environment ($MIGRATION_PROXY_ENVIRONMENT): every field present
+# and typed, a known state and phase, whole-string id and shas, and the terminal invariants —
+# succeeded has a null failure, failed a typed one, an active run neither nor a finishedAt, and
+# every final state ends in phase `done` with a finished timestamp. $2 and $3 bind the expected id
+# and sha (either may be empty); $4 names the answer. Sets $run_view.
 read_run_view() {
   local view=$1
-  if ! jq -e --arg id "$2" --arg sha "${3-}" '
+  if ! jq -e --arg id "$2" --arg sha "${3-}" --arg env "$MIGRATION_PROXY_ENVIRONMENT" '
+    def str: type == "string";
+    def strn: type == "string" or type == "null";
+    def known($set): str and (. as $v | $set | index($v) != null);
     type == "object"
-    and (.id | type == "string" and test("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"))
-    and (.state | type == "string" and (. == "pending" or . == "running" or . == "succeeded" or . == "failed"))
-    and (.sha | type == "string" and test("^[0-9a-f]{40}$"))
-    and (.attestedSha | type == "string" and test("^[0-9a-f]{40}$"))
-    and (.state != "failed" or (.failure | type == "object"))
-    and (.state != "failed" or (.failure.code | type == "string"))
-    and (.state != "failed" or (.failure.retryable | type == "boolean"))
+    and (.id | str and test("\\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\\z"))
+    and (.environment | str and . == $env)
+    and (.state | str and (. == "pending" or . == "running" or . == "succeeded" or . == "failed"))
+    and (.phase | known(["fetching", "reviewing", "starting", "probing", "migrating", "done"]))
+    and (.sha | str and test("\\A[0-9a-f]{40}\\z"))
+    and (.attestedSha | str and test("\\A[0-9a-f]{40}\\z"))
+    and (.github | type == "object" and (.runId | str) and (.runAttempt | str) and (.eventName | str))
+    and (has("createdAt") and (.createdAt | str))
+    and (has("startedAt") and (.startedAt | strn))
+    and (has("finishedAt") and (.finishedAt | strn))
+    and (has("heartbeatAt") and (.heartbeatAt | strn))
+    and (has("pending") and (.pending | type == "array" and all(.[]; str)))
+    and (has("applied") and (.applied | type == "array"
+      and all(.[]; type == "object" and (.tag | str) and (.hash | str) and (.createdAt | type == "number"))))
+    and (has("failure") and (.failure | type == "null" or type == "object"))
+    and (has("pollAfterSeconds") and (.pollAfterSeconds | type == "number"))
+    and (.state != "succeeded"
+      or (.phase == "done" and (.finishedAt | str) and .failure == null))
+    and (.state != "failed"
+      or (.phase == "done" and (.finishedAt | str)
+        and (.failure | type == "object" and (.code | str) and (.retryable | type == "boolean"))))
+    and ((.state != "pending" and .state != "running")
+      or (.phase != "done" and .finishedAt == null and .failure == null))
     and ($id == "" or .id == $id)
     and ($sha == "" or .sha == $sha)
   ' <<<"$view" >/dev/null 2>&1; then
-    echo "::error::the migration proxy answered an invalid run view for $4: a run id, a known" \
-      "state, both 40-hex shas and, once final, a failure object are required" >&2
+    echo "::error::the migration proxy answered an invalid run view for $4: it must be a complete" \
+      "RunView for $MIGRATION_PROXY_ENVIRONMENT with a known state and phase, whole-string id and" \
+      "shas, and the documented terminal fields" >&2
     exit 1
   fi
   run_view=$view
@@ -212,7 +259,7 @@ summary() {
         (if .attemptedSha == null then empty else "attemptedSha=\(.attemptedSha | clean)" end)
       ] | join(" ")
     else "" end
-  ' "$body_file" 2>/dev/null || true
+  ' <<<"$RESPONSE"
 }
 
 # A status answer the contract does not document; only cleaned fields appear in the message.
@@ -256,7 +303,7 @@ get_run() {
     proxy GET "/v1/runs/$id"
     case $status in
       200)
-        read_run_view "$(cat "$body_file")" "$id" "$sha" "GET /v1/runs/$id"
+        read_run_view "$RESPONSE" "$id" "$sha" "GET /v1/runs/$id"
         return 0
         ;;
       404)
@@ -320,7 +367,7 @@ while :; do
         [[ $status == 200 && $outcome != existing && $outcome != already_applied ]]; then
         ambiguous "POST /v1/runs"
       fi
-      view="$(jq -c '.run' "$body_file" 2>/dev/null || echo null)"
+      view="$(jq -c '.run' <<<"$RESPONSE")"
       if [[ $outcome == already_applied ]]; then
         # The newest succeeded run covers the target: its sha is the target or a newer commit that
         # includes it (contract §4), so a newer sha is valid here.

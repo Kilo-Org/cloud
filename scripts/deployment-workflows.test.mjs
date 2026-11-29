@@ -1213,6 +1213,7 @@ test('one database gate per deployment: staging runs the proxy, production insta
     assert.deepEqual(run.env, {
       MIGRATION_PROXY_URL: proxyUrl,
       MIGRATION_PROXY_AUDIENCE: proxyUrl,
+      MIGRATION_PROXY_ENVIRONMENT: environment,
       TARGET_SHA: '${{ needs.check-changes.outputs.target_sha }}',
       MIGRATION_PROXY_BUDGET_SECONDS: budget,
     });
@@ -1439,6 +1440,7 @@ async function runMigrationScript({ posts, gets = {}, env = {}, oidcHangsAfter =
         HOME: dir,
         MIGRATION_PROXY_URL: base,
         MIGRATION_PROXY_AUDIENCE: PROXY_AUDIENCE,
+        MIGRATION_PROXY_ENVIRONMENT: 'staging',
         TARGET_SHA: TARGET,
         MIGRATION_PROXY_BUDGET_SECONDS: '3600',
         ACTIONS_ID_TOKEN_REQUEST_URL: `${base}/oidc?api-version=2.0`,
@@ -2067,6 +2069,115 @@ test('the db-gate script sanitizes an unknown answer instead of printing it raw'
   // The hostile reason is cleaned into one line: no newline, no workflow command of its own.
   assert.match(run.output, /reason=migration\?::add-mask::x/);
   assert.doesNotMatch(run.output, /^::add-mask::/m);
+});
+
+test('the db-gate script never replays an answer that is not exactly one JSON object', async () => {
+  // A body that parses anywhere but as one complete object cannot be a documented answer: no
+  // field is read from it, so a broken but inviting 503 is an unknown outcome and never retried.
+  const unavailable = '{"status":"unavailable","reason":"sts_unavailable","retryAfterSeconds":15}';
+  for (const [name, body] of [
+    ['trailing bytes', `${unavailable}garbage`],
+    ['a second document', `${unavailable}{"status":"accepted","run":{}}`],
+    ['a bare array', `[${unavailable}]`],
+    ['a truncated object', '{"status":"unavailable","reason":"sts_unavail'],
+  ]) {
+    const run = await runMigrationScript({ posts: [{ status: 503, body }] });
+    assert.equal(run.code, 1, `${name}: ${run.output}`);
+    assert.equal(postCount(run.requests), 1, `${name} must not be re-POSTed`);
+    assert.deepEqual(run.sleeps, [], `${name} must not wait`);
+    assert.match(run.output, /undocumented POST \/v1\/runs: HTTP 503/, name);
+  }
+});
+
+test('the db-gate script rejects a view that contradicts its own fields', async () => {
+  const shape = /invalid run view for accepted/;
+  const without = (view, key) => {
+    const copy = { ...view };
+    delete copy[key];
+    return copy;
+  };
+  for (const [name, body] of [
+    [
+      'succeeded with a failure',
+      {
+        status: 'accepted',
+        run: runView(RUN_A, 'succeeded', { failure: { code: 'probe_failed', retryable: true } }),
+      },
+    ],
+    [
+      'succeeded without a finish time',
+      { status: 'accepted', run: runView(RUN_A, 'succeeded', { finishedAt: null }) },
+    ],
+    [
+      'succeeded with an active phase',
+      { status: 'accepted', run: runView(RUN_A, 'succeeded', { phase: 'migrating' }) },
+    ],
+    [
+      'running with a finish time',
+      {
+        status: 'accepted',
+        run: runView(RUN_A, 'running', { finishedAt: '2026-11-27T10:01:00.000Z' }),
+      },
+    ],
+    [
+      'failed without a failure object',
+      { status: 'accepted', run: { ...runView(RUN_A, 'failed'), failure: null } },
+    ],
+    [
+      'an unknown phase',
+      { status: 'accepted', run: runView(RUN_A, 'pending', { phase: 'sleeping' }) },
+    ],
+    [
+      'another environment',
+      { status: 'accepted', run: runView(RUN_A, 'pending', { environment: 'production' }) },
+    ],
+    ['no github block', { status: 'accepted', run: without(runView(RUN_A, 'pending'), 'github') }],
+    ['no applied list', { status: 'accepted', run: without(runView(RUN_A, 'pending'), 'applied') }],
+    ['no failure key', { status: 'accepted', run: without(runView(RUN_A, 'pending'), 'failure') }],
+    [
+      'a run id with a trailing newline',
+      { status: 'accepted', run: runView(`${RUN_A}\n`, 'pending') },
+    ],
+    [
+      'a run id with an extra character',
+      { status: 'accepted', run: runView(`${RUN_A}0`, 'pending') },
+    ],
+  ]) {
+    const run = await runMigrationScript({ posts: [{ status: 202, body }] });
+    assert.equal(run.code, 1, `${name}: ${run.output}`);
+    assert.equal(postCount(run.requests), 1, `${name} must not be re-POSTed`);
+    assert.deepEqual(run.sleeps, [], `${name} must not wait`);
+    assert.deepEqual(
+      run.requests.filter(request => request.method === 'GET'),
+      [],
+      `${name} must not poll`
+    );
+    assert.match(run.output, shape, name);
+  }
+});
+
+test('the db-gate script refuses an unknown proxy environment before any request', async () => {
+  for (const [name, value] of [
+    ['a host name', 'migration-proxy-staging.kiloapps.io'],
+    ['a neighbouring environment', 'staging-eu'],
+  ]) {
+    const run = await runMigrationScript({
+      posts: [],
+      env: { MIGRATION_PROXY_ENVIRONMENT: value },
+    });
+    assert.equal(run.code, 1, `${name}: ${run.output}`);
+    assert.equal(run.requests.length, 0, `${name} must not send a request`);
+    assert.match(run.output, /::error::MIGRATION_PROXY_ENVIRONMENT must be/, name);
+  }
+
+  // The same entry check refuses an unset value, like the other required variables.
+  const missing = await runMigrationScript({
+    posts: [],
+    env: { MIGRATION_PROXY_ENVIRONMENT: '' },
+  });
+  assert.equal(missing.code, 1, missing.output);
+  assert.equal(missing.requests.length, 0);
+  assert.match(missing.output, /MIGRATION_PROXY_ENVIRONMENT is required/);
 });
 
 test('the db-gate script reads the busy run again after a 503 and stops on a refusal', async () => {

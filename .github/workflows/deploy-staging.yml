@@ -90,6 +90,8 @@ jobs:
         env:
           MIGRATION_PROXY_URL: https://migration-proxy-staging.kiloapps.io
           MIGRATION_PROXY_AUDIENCE: https://migration-proxy-staging.kiloapps.io
+          # The proxy's own environment: every run view must name it.
+          MIGRATION_PROXY_ENVIRONMENT: staging
           TARGET_SHA: ${{ needs.check-changes.outputs.target_sha }}
           # A little under timeout-minutes: the script stops with a message
           # before the runner kills it.

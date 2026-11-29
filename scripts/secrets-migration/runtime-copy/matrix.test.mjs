@@ -39,12 +39,7 @@ import {
   validatedNameTable,
 } from './checks.mjs';
 import { REPO_ROOT, SRC_DIR, buildConfig, pinProblems } from './render-config.mjs';
-import {
-  SHARED_WRITERS_LOCK,
-  copyLock,
-  planDispatch,
-  targetOf,
-} from '../runtime-copy-run.mjs';
+import { SHARED_WRITERS_LOCK, copyLock, planDispatch, targetOf } from '../runtime-copy-run.mjs';
 import {
   DISPATCH_RUN_ID,
   FIXTURE,
@@ -113,6 +108,7 @@ test('the checked-in table: the admitted D69 rows, Session Ingest preserved', ()
     'auto-routing',
     'kilo-ops',
     'git-token-service',
+    'auto-routing-benchmark',
   ]);
   assert.deepEqual(
     TABLE.rows.map(r => [r.worker, r.binding, r.secretName, r.target]),
@@ -196,21 +192,30 @@ test('the checked-in table: the admitted D69 rows, Session Ingest preserved', ()
         'BITBUCKET_CLIENT_SECRET_PROD',
         '/workloads/git-token-service/BITBUCKET_CLIENT_SECRET',
       ],
+      [
+        'auto-routing-benchmark',
+        'BOT_TOKEN_MINT_SECRET',
+        'BOT_TOKEN_MINT_SECRET',
+        '/shared/BOT_TOKEN_MINT_SECRET',
+      ],
     ]
   );
   // One target per row; each row is in its Worker's own folder or an exact shared target; no Expo
-  // row, and no Benchmark row (its source entry and shared target are not reviewed).
+  // row. Benchmark carries only its one admitted copy row.
   assert.equal(new Set(TABLE.rows.map(r => r.target)).size, TABLE.rows.length);
   assert.deepEqual(
-    TABLE.rows.filter(r => r.target.startsWith('/shared')).map(r => r.target).sort(),
+    TABLE.rows
+      .filter(r => r.target.startsWith('/shared'))
+      .map(r => r.target)
+      .sort(),
     [...SHARED_TARGETS].sort()
   );
   for (const r of TABLE.rows) assert.notEqual(r.worker, 'notifications');
-  assert.equal(
-    TABLE.rows.filter(r => r.binding === 'EXPO_ACCESS_TOKEN' || r.worker === 'auto-routing-benchmark')
-      .length,
-    0
+  assert.deepEqual(
+    TABLE.rows.filter(r => r.worker === 'auto-routing-benchmark').map(r => r.binding),
+    ['BOT_TOKEN_MINT_SECRET']
   );
+  assert.equal(TABLE.rows.filter(r => r.binding === 'EXPO_ACCESS_TOKEN').length, 0);
   assert.ok(
     Object.isFrozen(TABLE) &&
       Object.isFrozen(TABLE.rows) &&
@@ -397,24 +402,20 @@ test('one Worker selection: two available Workers stay isolated, any multi-selec
   const two = tableOf(TABLE.rows.filter(r => ['kilo-ops', 'session-sync'].includes(r.worker)));
   assert.deepEqual([two.problems, two.workers], [[], ['session-sync', 'kilo-ops']]);
   const sha = 'f'.repeat(40);
+  const envFor = worker => ({
+    GITHUB_REPOSITORY: 'Kilo-Org/cloud',
+    GITHUB_REPOSITORY_ID: OIDC_CLAIMS.repository_id,
+    GITHUB_ACTOR_ID: OIDC_CLAIMS.actor_id,
+    GITHUB_REF: 'refs/heads/main',
+    GITHUB_EVENT_NAME: 'workflow_dispatch',
+    GITHUB_SHA: sha,
+    EXPECTED_COMMIT: sha,
+    GITHUB_RUN_ID: '1',
+    GITHUB_RUN_ATTEMPT: '1',
+    COPY_WORKER: worker,
+  });
   const plan = (worker, root = REPO_ROOT) =>
-    planDispatch({
-      env: {
-        GITHUB_REPOSITORY: 'Kilo-Org/cloud',
-        GITHUB_REPOSITORY_ID: OIDC_CLAIMS.repository_id,
-        GITHUB_ACTOR_ID: OIDC_CLAIMS.actor_id,
-        GITHUB_REF: 'refs/heads/main',
-        GITHUB_EVENT_NAME: 'workflow_dispatch',
-        GITHUB_SHA: sha,
-        EXPECTED_COMMIT: sha,
-        GITHUB_RUN_ID: '1',
-        GITHUB_RUN_ATTEMPT: '1',
-        COPY_WORKER: worker,
-      },
-      headSha: sha,
-      table: two,
-      root,
-    });
+    planDispatch({ env: envFor(worker), headSha: sha, table: two, root });
   // Each selection admits its own batch and its own lock, and nothing of the other Worker.
   assert.deepEqual(plan('kilo-ops'), {
     gate: 'plan',
@@ -436,9 +437,7 @@ test('one Worker selection: two available Workers stay isolated, any multi-selec
   ]);
   // Only the selected Worker's source is read: with no tracked source, the failure names it alone.
   assert.deepEqual(plan('kilo-ops', scratch()).failures, ['source_not_on_main: kilo-ops']);
-  assert.deepEqual(plan('session-sync', scratch()).failures, [
-    'source_not_on_main: session-sync',
-  ]);
+  assert.deepEqual(plan('session-sync', scratch()).failures, ['source_not_on_main: session-sync']);
   // Empty, padded, case-folded, joined, repeated, array-valued and non-string selections are
   // refused as `worker` before any source read (the scratch root would add a source failure).
   for (const value of [
@@ -473,26 +472,29 @@ test('one Worker selection: two available Workers stay isolated, any multi-selec
   assert.notEqual(copyLock('kilo-ops'), copyLock('session-sync'));
   assert.notEqual(copyLock('auto-routing'), copyLock('kilo-ops'));
   // The plan's lock comes from the reviewed selected batch, including the shared lock.
-  const routing = planDispatch({
-    env: {
-      GITHUB_REPOSITORY: 'Kilo-Org/cloud',
-      GITHUB_REPOSITORY_ID: OIDC_CLAIMS.repository_id,
-      GITHUB_ACTOR_ID: OIDC_CLAIMS.actor_id,
-      GITHUB_REF: 'refs/heads/main',
-      GITHUB_EVENT_NAME: 'workflow_dispatch',
-      GITHUB_SHA: sha,
-      EXPECTED_COMMIT: sha,
-      GITHUB_RUN_ID: '1',
-      GITHUB_RUN_ATTEMPT: '1',
-      COPY_WORKER: 'auto-routing',
-    },
+  const routing = planDispatch({ env: envFor('auto-routing'), headSha: sha });
+  assert.deepEqual(
+    [routing.ok, routing.worker, routing.lock],
+    [true, 'auto-routing', SHARED_WRITERS_LOCK]
+  );
+  const benchmark = planDispatch({ env: envFor('auto-routing-benchmark'), headSha: sha });
+  assert.deepEqual(
+    [benchmark.ok, benchmark.worker, benchmark.lock],
+    [true, 'auto-routing-benchmark', SHARED_WRITERS_LOCK]
+  );
+  assert.deepEqual(targetOf('auto-routing-benchmark').targets, ['/shared/BOT_TOKEN_MINT_SECRET']);
+  // Naming both shared writers is one more multi-selection, refused before any source read.
+  const bothShared = planDispatch({
+    env: envFor('auto-routing,auto-routing-benchmark'),
     headSha: sha,
   });
-  assert.deepEqual([routing.ok, routing.worker, routing.lock], [
-    true,
-    'auto-routing',
-    SHARED_WRITERS_LOCK,
-  ]);
+  assert.deepEqual(bothShared, {
+    gate: 'plan',
+    ok: false,
+    failures: ['worker'],
+    worker: null,
+    lock: null,
+  });
 });
 
 test('table refusals: duplicate target, foreign store, /shared, folders, shape, size', () => {

@@ -10,9 +10,9 @@
 // selection. The M348 Session Ingest row stays until its batch records its result and cleanup.
 // Auto Routing creates both shared targets and precedes kilo-ops: checks.mjs makes the first table
 // Worker that binds a /shared key its creator. kilo-ops binds O11Y_CF_AE_API_TOKEN as
-// CF_ANALYTICS_API_KEY and has no row for it. Auto Routing Benchmark is not admitted: checks.mjs
-// has no `auto-routing-benchmark` source entry and core.mjs does not allow
-// `/shared/BOT_TOKEN_MINT_SECRET`, so no row for it is here.
+// CF_ANALYTICS_API_KEY and has no row for it. Auto Routing Benchmark creates
+// `/shared/BOT_TOKEN_MINT_SECRET` only; its other reviewed names are source inventory, not copy
+// rows. Both shared writers take the same copy lock.
 //
 // Not here (M142): /shared/OPENROUTER_API_KEY, created by a separate reviewed copy; the
 // Notifications Expo token, its own one-shot run; the per-script Worker secrets, which have no
@@ -107,6 +107,12 @@ export const TABLE = tableOf(
       'BITBUCKET_CLIENT_SECRET',
       'BITBUCKET_CLIENT_SECRET_PROD',
       '/workloads/git-token-service/BITBUCKET_CLIENT_SECRET'
+    ),
+    row(
+      'auto-routing-benchmark',
+      'BOT_TOKEN_MINT_SECRET',
+      'BOT_TOKEN_MINT_SECRET',
+      '/shared/BOT_TOKEN_MINT_SECRET'
     ),
   ])
 );

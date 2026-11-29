@@ -8,6 +8,14 @@ import { fileURLToPath } from 'node:url';
 
 const RECEIPT_PREFIX = '[vercel-export]';
 const OUTCOMES = Object.freeze(['created_equal', 'exists_equal', 'exists_differs', 'failed']);
+// The only reason codes a published receipt may carry; anything else is republished as `other`.
+const REASONS = Object.freeze([
+  'missing_source',
+  'unsupported_name',
+  'folder_unavailable',
+  'writer',
+  'deadline',
+]);
 const RECEIPT =
   /^receipt ([^\s]{1,128}) (created_equal|exists_equal|exists_differs|failed)(?: reason=([a-z_]+))?(?: origin=([a-z]+))?$/;
 const SUMMARY =
@@ -119,13 +127,21 @@ export function verifyReceipts({ inventory, sharedNames = [], events }) {
     }
   }
 
+  if (!complete) errors.push('the copy is not complete');
+
   const publish = [];
   for (const name of [...inventorySet].sort()) {
     const receipt = seen.get(name);
     if (receipt === undefined) continue;
+    const reason =
+      receipt.reason === undefined
+        ? undefined
+        : REASONS.includes(receipt.reason)
+          ? receipt.reason
+          : 'other';
     publish.push(
       `${RECEIPT_PREFIX} receipt ${name} ${receipt.outcome}` +
-        (receipt.reason === undefined ? '' : ` reason=${receipt.reason}`) +
+        (reason === undefined ? '' : ` reason=${reason}`) +
         (receipt.origin === undefined ? '' : ' origin=shared')
     );
   }
@@ -139,7 +155,10 @@ export function verifyReceipts({ inventory, sharedNames = [], events }) {
         `failed:${counts.failed}`,
       ].join(' ')
   );
-  return { ok: errors.length === 0, errors, publish };
+  // Publishing is a success claim: it needs a consistent verification, a complete copy, and no
+  // failed or unequal row.
+  const ok = errors.length === 0 && complete && counts.failed === 0 && counts.exists_differs === 0;
+  return { ok, errors, publish };
 }
 
 function csv(text) {

@@ -1061,6 +1061,22 @@ test('the export job keeps the receipts of an ERROR build and deletes the deploy
   assert.match(short.output, /the receipts do not match the inventory/);
   assert.doesNotMatch(short.output, /receipt STRIPE_SECRET_KEY/);
 
+  // A truthful incomplete summary is still not a success: the copy is only published when it is
+  // whole, and the deployment is deleted either way.
+  const incomplete = runStep({
+    state: 'ERROR',
+    events: eventsFile(
+      '[vercel-export] receipt DATABASE_URL created_equal',
+      '[vercel-export] receipt STRIPE_SECRET_KEY failed reason=writer',
+      '[vercel-export] summary complete=false counts=names:2 created_equal:1 exists_equal:0 exists_differs:0 failed:1'
+    ),
+  });
+  assert.equal(incomplete.status, 1);
+  assert.match(incomplete.output, /the copy is not complete/);
+  assert.doesNotMatch(incomplete.output, /summary complete=true/);
+  assert.equal(incomplete.deleted, true);
+  assert.equal(incomplete.remaining, false);
+
   // A deployment that did not end in ERROR is deleted at once and fails.
   const ready = runStep({ state: 'READY', events: eventsFile(...receipts) });
   assert.equal(ready.status, 1);

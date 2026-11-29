@@ -161,6 +161,71 @@ test('a shared receipt is accepted only for a shared name and republished as sha
   assert.ok(refused.errors.some(error => error.includes('not a shared name')));
 });
 
+test('a truthful incomplete summary still fails: a copy is only published when it is whole', () => {
+  const result = verifyReceipts({
+    inventory: ['A_NAME', 'B_NAME'],
+    events: events([
+      `${RECEIPT}receipt A_NAME created_equal`,
+      `${RECEIPT}receipt B_NAME failed reason=writer`,
+      summary('false', {
+        names: 2,
+        created_equal: 1,
+        exists_equal: 0,
+        exists_differs: 0,
+        failed: 1,
+      }),
+    ]),
+  });
+
+  // The receipts and the summary agree with each other, and the copy is still not a success.
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.errors, ['the copy is not complete']);
+});
+
+test('an unequal copy is never a success even with a truthful summary', () => {
+  const result = verifyReceipts({
+    inventory: ['A_NAME', 'B_NAME'],
+    events: events([
+      `${RECEIPT}receipt A_NAME created_equal`,
+      `${RECEIPT}receipt B_NAME exists_differs`,
+      summary('false', {
+        names: 2,
+        created_equal: 1,
+        exists_equal: 0,
+        exists_differs: 1,
+        failed: 0,
+      }),
+    ]),
+  });
+
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.errors, ['the copy is not complete']);
+});
+
+test('only the fixed reason codes are republished; anything else becomes other', () => {
+  const result = verifyReceipts({
+    inventory: ['A_NAME', 'B_NAME', 'C_NAME'],
+    events: events([
+      `${RECEIPT}receipt A_NAME failed reason=writer`,
+      `${RECEIPT}receipt B_NAME failed reason=unexpected_code`,
+      `${RECEIPT}receipt C_NAME created_equal`,
+      summary('false', {
+        names: 3,
+        created_equal: 1,
+        exists_equal: 0,
+        exists_differs: 0,
+        failed: 2,
+      }),
+    ]),
+  });
+
+  assert.deepEqual(result.publish.slice(0, 3), [
+    `${RECEIPT}receipt A_NAME failed reason=writer`,
+    `${RECEIPT}receipt B_NAME failed reason=other`,
+    `${RECEIPT}receipt C_NAME created_equal`,
+  ]);
+});
+
 test('an unexpected line, two summaries, or an empty inventory fails', () => {
   const unexpected = verifyReceipts({
     inventory: ['A_NAME'],

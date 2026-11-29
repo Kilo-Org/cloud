@@ -72,13 +72,23 @@ export function selectExportNames({ projectRows, sharedRows }) {
   return { outcome: 'ok', names: [...project, ...sharedNames].sort(), sharedNames };
 }
 
-/** The shared variables of one project, from the team-wide store filtered by project. */
-function sharedRowsOf(body, projectId) {
-  if (!Array.isArray(body?.envs)) return undefined;
-  return body.envs.filter(row => {
-    const rowProject = row?.projectId;
-    return typeof rowProject !== 'string' || rowProject === '' || rowProject === projectId;
-  });
+// The shared store answers with `{ data, pagination }`; one page per request, bounded so a broken
+// pagination cannot loop forever.
+const MAX_SHARED_PAGES = 20;
+
+/** The rows of one shared-store page that are linked to the project, or why the page is unusable. */
+function sharedPageOf(body, projectId) {
+  const rows = body?.data;
+  if (!Array.isArray(rows)) return { error: 'data' };
+  const linked = [];
+  for (const row of rows) {
+    const projects = row?.projectId;
+    if (!Array.isArray(projects)) return { error: 'projectId' };
+    if (!projects.includes(projectId)) continue;
+    linked.push(row);
+  }
+  const next = body?.pagination?.next;
+  return { rows: linked, next: next === null || next === undefined ? undefined : String(next) };
 }
 
 /**
@@ -126,15 +136,33 @@ export async function readProductionNames({
         ...(projectReply.status ? { status: projectReply.status } : {}),
       };
     }
-    const sharedQuery = new URLSearchParams(query);
-    sharedQuery.set('projectId', projectId);
-    const sharedReply = await read(`/v1/env?${sharedQuery}`);
-    const sharedRows = sharedRowsOf(sharedReply.body, projectId);
-    if (sharedRows === undefined) {
-      return {
-        outcome: 'unreadable',
-        ...(sharedReply.status ? { status: sharedReply.status } : {}),
-      };
+    // The shared store is paginated: follow `pagination.next` until it runs out. A page we cannot
+    // read, a pagination that does not advance, or more pages than we allow is an error rather
+    // than a shorter inventory.
+    const sharedRows = [];
+    const tokens = new Set();
+    let next;
+    for (let page = 0; ; page++) {
+      if (page >= MAX_SHARED_PAGES) return { outcome: 'unreadable' };
+      const sharedQuery = new URLSearchParams(query);
+      sharedQuery.set('projectId', projectId);
+      if (next !== undefined) sharedQuery.set('next', next);
+      const sharedReply = await read(`/v1/env?${sharedQuery}`);
+      if (sharedReply.body === undefined) {
+        return {
+          outcome: 'unreadable',
+          ...(sharedReply.status ? { status: sharedReply.status } : {}),
+        };
+      }
+      const sharedPage = sharedPageOf(sharedReply.body, projectId);
+      if (sharedPage.error !== undefined) {
+        return { outcome: 'malformed_row', field: sharedPage.error };
+      }
+      sharedRows.push(...sharedPage.rows);
+      if (sharedPage.next === undefined) break;
+      if (tokens.has(sharedPage.next)) return { outcome: 'unreadable' };
+      tokens.add(sharedPage.next);
+      next = sharedPage.next;
     }
     return selectExportNames({
       projectRows: projectReply.body.envs,

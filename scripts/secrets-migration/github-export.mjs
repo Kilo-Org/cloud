@@ -27,7 +27,7 @@
 // /migration-temp; the exporter creates the folders below it through the shared writer.
 //
 // Run: node scripts/secrets-migration/github-export.mjs
-//      node scripts/secrets-migration/github-export.mjs --check-scopes <repo|org|env:<name>> <observed.json>
+//      node scripts/secrets-migration/github-export.mjs --check-scopes <observed.json>
 // The second form compares the committed list with a names file the operator produces with
 // `gh secret list`, prints only name differences, and exits non-zero when they differ.
 
@@ -84,7 +84,10 @@ export function orgPath() {
 }
 
 function names(value) {
-  if (!Array.isArray(value) || value.some(name => typeof name !== 'string' || !SECRET_NAME.test(name))) {
+  if (
+    !Array.isArray(value) ||
+    value.some(name => typeof name !== 'string' || !SECRET_NAME.test(name))
+  ) {
     throw new Error('invalid scope list');
   }
   return [...new Set(value)].sort();
@@ -152,17 +155,23 @@ export async function exportScope({
   // one job that carries org names.
   const destinations = [{ path: secretPath, scope, names: scopeNames }];
   if (orgNames.length > 0) destinations.push({ path: orgPath(), scope: 'org', names: orgNames });
-  let ready = true;
-  try {
-    await createFolders({ paths: destinations.map(destination => destination.path), accessToken, fetchImpl });
-  } catch {
-    ready = false;
+  // The shared parent is created by the first chain; each destination then has its own readiness, so
+  // an org-folder failure cannot block the repository rows (and the reverse).
+  const ready = {};
+  for (const destination of destinations) {
+    try {
+      await createFolders({ paths: [destination.path], accessToken, fetchImpl });
+      ready[destination.scope] = true;
+    } catch {
+      ready[destination.scope] = false;
+    }
   }
+  const readyFor = destination => ready[destination.scope] === true;
 
   const emit = (row, copyScope) => {
     receipts.push(row);
     log(`RECEIPT ${JSON.stringify(row)}`);
-    if (row.outcome !== 'excluded') written[`${copyScope}\u0000${row.name}`] = row.outcome;
+    if (row.outcome !== 'excluded') written[`${copyScope}:${row.name}`] = row.outcome;
   };
 
   for (const destination of destinations) {
@@ -173,11 +182,17 @@ export async function exportScope({
         continue;
       }
       if (missing(name)) {
-        emit(receiptRow(base, destination.scope, name, 'failed', 'missing_source'), destination.scope);
+        emit(
+          receiptRow(base, destination.scope, name, 'failed', 'missing_source'),
+          destination.scope
+        );
         continue;
       }
-      if (!ready) {
-        emit(receiptRow(base, destination.scope, name, 'failed', 'folder_failed'), destination.scope);
+      if (!readyFor(destination)) {
+        emit(
+          receiptRow(base, destination.scope, name, 'failed', 'folder_failed'),
+          destination.scope
+        );
         continue;
       }
       const outcome = await exportSecret({
@@ -191,10 +206,11 @@ export async function exportScope({
     }
   }
 
-  const { counts, complete } = summarizeOutcomes(
-    Object.fromEntries(Object.entries(written).map(([key, outcome]) => [key.split('\u0000')[1], outcome]))
-  );
-  const failing = receipts.filter(row => row.outcome === 'failed' || row.outcome === 'exists_differs').length;
+  // Counted per scope and name; summarizeOutcomes reads the outcome values only.
+  const { counts, complete } = summarizeOutcomes(written);
+  const failing = receipts.filter(
+    row => row.outcome === 'failed' || row.outcome === 'exists_differs'
+  ).length;
   return { receipts, counts, complete, failing };
 }
 
@@ -215,21 +231,60 @@ function summary(receipts, scope) {
   return `${lines.join('\n')}\n`;
 }
 
-/** `--check-scopes <repo|org|env:<name>> <observed.json>`: the operator's names-only preflight. */
-function checkScopes(list, selector, observedPath) {
-  const observed = names(JSON.parse(readFileSync(observedPath, 'utf8')));
-  const committed = selector === 'org' ? list.org : namesFor(list, selector === 'repo' ? null : selector.slice(4));
-  const committedSet = new Set(committed);
-  const observedSet = new Set(observed);
-  const missing = committed.filter(name => !observedSet.has(name));
-  const extra = observed.filter(name => !committedSet.has(name));
-  for (const name of missing) process.stdout.write(`MISSING ${name}\n`);
-  for (const name of extra) process.stdout.write(`EXTRA ${name}\n`);
-  return missing.length === 0 && extra.length === 0 ? 0 : 1;
+/**
+ * `--check-scopes <observed.json>`: the operator's names-only preflight over every scope at once.
+ * `observed.json` is { repo: [name], org: [name], envs: { <environment>: [name] } } from fresh
+ * `gh secret list` calls. A name in a committed list that the provider no longer lists is MISSING; a
+ * listed name that is not committed for that scope, including a whole environment that gained a
+ * secret without a committed list, is EXTRA. Either one fails.
+ */
+export function checkScopes(list, observedPath) {
+  const observed = JSON.parse(readFileSync(observedPath, 'utf8'));
+  const okShape =
+    observed !== null &&
+    typeof observed === 'object' &&
+    Array.isArray(observed.repo) &&
+    Array.isArray(observed.org) &&
+    observed.envs !== null &&
+    typeof observed.envs === 'object' &&
+    !Array.isArray(observed.envs);
+  if (!okShape) throw new Error('invalid observed file');
+
+  const problems = [];
+  const compare = (label, committed, seen) => {
+    const committedSet = new Set(committed);
+    const seenSet = new Set(seen);
+    for (const name of committed) if (!seenSet.has(name)) problems.push(`MISSING ${label} ${name}`);
+    for (const name of seen) if (!committedSet.has(name)) problems.push(`EXTRA ${label} ${name}`);
+  };
+
+  compare('repo', list.repository, names(observed.repo));
+  if (list.org.length > 0) compare('org', list.org, names(observed.org));
+  const environments = new Set([...Object.keys(list.environments), ...Object.keys(observed.envs)]);
+  for (const environment of [...environments].sort()) {
+    compare(
+      `env:${environment}`,
+      list.environments[environment] ?? [],
+      names(observed.envs[environment] ?? [])
+    );
+  }
+
+  for (const problem of problems) process.stdout.write(`${problem}\n`);
+  return problems.length === 0 ? 0 : 1;
 }
 
 async function main(env = process.env, argv = process.argv.slice(2)) {
   const write = line => process.stdout.write(`${line}\n`);
+
+  // The preflight needs no run-time credential or scope: handle it before any other input.
+  if (argv[0] === '--check-scopes') {
+    try {
+      return checkScopes(readScopeList(readFileSync(env.SCOPE_LIST ?? '', 'utf8')), argv[1]);
+    } catch {
+      write('::error::--check-scopes needs the committed list and an observed names file');
+      return 1;
+    }
+  }
 
   let list;
   try {
@@ -239,22 +294,15 @@ async function main(env = process.env, argv = process.argv.slice(2)) {
     return 1;
   }
 
-  if (argv[0] === '--check-scopes') {
-    try {
-      return checkScopes(list, argv[1], argv[2]);
-    } catch {
-      write('::error::--check-scopes needs a scope (repo, org, env:<name>) and a names file');
-      return 1;
-    }
-  }
-
   if (typeof env[WRITER_TOKEN_NAME] !== 'string' || env[WRITER_TOKEN_NAME] === '') {
     write(`::error::${WRITER_TOKEN_NAME} is missing or empty; nothing was sent to Infisical`);
     return 1;
   }
 
   const environmentName =
-    env.SCOPE_ENVIRONMENT === undefined || env.SCOPE_ENVIRONMENT === '' ? null : env.SCOPE_ENVIRONMENT;
+    env.SCOPE_ENVIRONMENT === undefined || env.SCOPE_ENVIRONMENT === ''
+      ? null
+      : env.SCOPE_ENVIRONMENT;
   const environmentId =
     env.SCOPE_ENVIRONMENT_ID === undefined || env.SCOPE_ENVIRONMENT_ID === ''
       ? null

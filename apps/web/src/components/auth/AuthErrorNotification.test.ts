@@ -292,7 +292,7 @@ test.each(signInScenarios)('normal sign-in form: $name', async scenario => {
     Event: window.Event,
     IS_REACT_ACT_ENVIRONMENT: true,
   };
-  const saved = [...Object.keys(globals), 'location'].map(
+  const saved = [...Object.keys(globals), 'location', 'localStorage'].map(
     name => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const
   );
   const end = ['/api/auth/uts/end', { method: 'POST' }];

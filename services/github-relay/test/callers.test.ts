@@ -1,5 +1,5 @@
 import { generateKeyPairSync } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 // The migration proxy's own GitHub client, so the allow-list is checked against the calls it makes.
 import { createGithubClient } from '../../migration-proxy/src/github';
 import { CALLERS, matchTarget } from '../src/callers';
@@ -36,7 +36,7 @@ describe('the migration proxy allow-list', () => {
         installationId: '186479258',
         apiUrl: 'https://api.github.com',
         privateKey: async () => pem,
-        relay: { url: `${RELAY}/migration-proxy`, token: async () => 'sts' },
+        relay: { url: `${RELAY}/migration-proxy`, token: async () => 'sts', invalidate: vi.fn() },
       },
       async (url, init) => {
         if (url.startsWith(RELAY)) {

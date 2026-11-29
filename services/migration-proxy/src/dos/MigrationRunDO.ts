@@ -1,5 +1,8 @@
 import { createWorkerSecrets, type Secrets } from '@kilocode/secrets-client';
-import { createWorkerServiceTokens, type ServiceTokens } from '@kilocode/service-token-client';
+import {
+  createWorkerServiceTokens,
+  type InvalidatableServiceTokens,
+} from '@kilocode/service-token-client';
 import {
   STS_GITHUB_RELAY_MIGRATION_PROXY_READ,
   migrationProxyAuditStream,
@@ -171,7 +174,7 @@ export class MigrationRunDO extends DurableObject<Env> {
   private readonly audit: AuditLog;
   private secrets: Secrets | null = null;
   private githubClient: { key: string; client: GithubClient } | null = null;
-  private serviceTokens: ServiceTokens | null = null;
+  private serviceTokens: InvalidatableServiceTokens | null = null;
   /** Run creation and samples run one at a time (§3, §6). */
   private chain: Promise<unknown> = Promise.resolve();
   /** A step finished a phase: the next alarm comes at once instead of after the 15 s tick. */
@@ -1185,9 +1188,7 @@ export class MigrationRunDO extends DurableObject<Env> {
             installationId,
             apiUrl,
             privateKey: () => this.secret(GITHUB_APP_KEY),
-            ...(relayUrl === null
-              ? {}
-              : { relay: { url: relayUrl, token: () => this.relayToken() } }),
+            ...(relayUrl === null ? {} : { relay: this.githubRelay(relayUrl) }),
           },
           (url, init) => fetch(url, init)
         ),
@@ -1196,12 +1197,16 @@ export class MigrationRunDO extends DurableObject<Env> {
     return this.githubClient.client;
   }
 
-  /** The STS token for the GitHub relay, held by the client until shortly before it expires. */
-  private relayToken(): Promise<string> {
-    this.serviceTokens ??= createWorkerServiceTokens(this.env.STS);
-    return this.serviceTokens.get(STS_GITHUB_RELAY_MIGRATION_PROXY_READ, {
-      waitUntil: promise => this.ctx.waitUntil(promise),
-    });
+  private githubRelay(url: string) {
+    const tokens = (this.serviceTokens ??= createWorkerServiceTokens(this.env.STS));
+    return {
+      url,
+      token: () =>
+        tokens.get(STS_GITHUB_RELAY_MIGRATION_PROXY_READ, {
+          waitUntil: promise => this.ctx.waitUntil(promise),
+        }),
+      invalidate: (token: string) => tokens.invalidate(STS_GITHUB_RELAY_MIGRATION_PROXY_READ, token),
+    };
   }
 
   private view(row: RunRow): RunView {

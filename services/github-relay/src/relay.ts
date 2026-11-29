@@ -17,8 +17,8 @@ export const UPSTREAM_TIMEOUT_MS = 25_000;
 export const MAX_IN_FLIGHT = 32;
 const BUSY_RETRY_AFTER_SECONDS = 1;
 
-/** Request headers that reach GitHub. The relay sets its own `User-Agent`. */
-const FORWARDED_REQUEST_HEADERS = ['authorization', 'accept', 'x-github-api-version'];
+/** Optional request headers; the relay sets its own `User-Agent`. */
+const FORWARDED_REQUEST_HEADERS = ['accept', 'x-github-api-version'];
 /** Response headers that reach the caller; never `set-cookie`, `location` or encodings. */
 const FORWARDED_RESPONSE_HEADERS = [
   'content-type',
@@ -126,6 +126,19 @@ export function createRelay(deps: RelayDeps): (request: RelayRequest) => Promise
       return new Response('ok\n', { headers: { 'cache-control': 'no-store' } });
     }
 
+    const [rawPath] = request.target.split('?', 1);
+    if (
+      !rawPath.startsWith('/') ||
+      rawPath.startsWith('//') ||
+      /[\\\t\r\n]/.test(rawPath) ||
+      request.target.includes('#')
+    ) {
+      return finish(refusal(400, 'invalid_request'), 'invalid_target');
+    }
+    // URL parsing removes these segments before the route allow-list can see them.
+    if (/(?:^|\/)(?:\.|%2e){1,2}(?:\/|$)/i.test(rawPath)) {
+      return finish(refusal(403, 'not_allowed'), 'path_not_allowed');
+    }
     let target: URL;
     try {
       target = new URL(request.target, 'http://relay.invalid');
@@ -156,9 +169,12 @@ export function createRelay(deps: RelayDeps): (request: RelayRequest) => Promise
       return finish(refusal(405, 'method_not_allowed', { allow: 'GET' }), 'method_not_allowed');
     }
     if (request.hasBody) return finish(refusal(400, 'invalid_request'), 'body_not_allowed');
-    // The relay never calls GitHub from the allowed address without the caller's own credential.
-    if (request.headers.get('authorization') === null) {
-      return finish(refusal(400, 'invalid_request'), 'github_authorization_missing');
+    const githubAuthorization = request.headers.get('authorization');
+    if (
+      githubAuthorization === null ||
+      !/^(?:Bearer|token) +[A-Za-z0-9._~+/-]+=*$/i.test(githubAuthorization)
+    ) {
+      return finish(refusal(400, 'invalid_request'), 'github_authorization_invalid');
     }
     if (inFlight >= maxInFlight) {
       return finish(
@@ -167,7 +183,10 @@ export function createRelay(deps: RelayDeps): (request: RelayRequest) => Promise
       );
     }
 
-    const headers = new Headers({ 'user-agent': `kilo-github-relay (${match.caller.workload})` });
+    const headers = new Headers({
+      authorization: githubAuthorization,
+      'user-agent': `kilo-github-relay (${match.caller.workload})`,
+    });
     for (const name of FORWARDED_REQUEST_HEADERS) {
       const value = request.headers.get(name);
       if (value !== null) headers.set(name, value);

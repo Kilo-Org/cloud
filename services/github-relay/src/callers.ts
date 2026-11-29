@@ -14,6 +14,7 @@ export type Route = {
   name: string;
   path: RegExp;
   query: Readonly<Record<string, RegExp>>;
+  requiredQuery: readonly string[];
 };
 
 export type Caller = {
@@ -34,19 +35,28 @@ const MIGRATION_PATH = new RegExp(`^${MIGRATIONS}(?:/${SEGMENT}){1,8}$`);
 /** The read-only calls of services/migration-proxy/src/github.ts, on Kilo-Org/cloud alone. */
 function migrationProxyRoutes(): Route[] {
   const repo = '/repos/Kilo-Org/cloud';
-  const route = (name: string, path: string, query: Route['query'] = {}): Route => ({
+  const route = (
+    name: string,
+    path: string,
+    query: Route['query'] = {},
+    requiredQuery: Route['requiredQuery'] = []
+  ): Route => ({
     name,
     path: new RegExp(`^${repo}${path}$`),
     query,
+    requiredQuery,
   });
   return [
     route('compare', `/compare/${SHA}\\.\\.\\.(?:${SHA}|main)`, { per_page: COUNT }),
     route('tree', `/git/trees/${SHA}`),
     route('blob', `/git/blobs/${SHA}`),
-    route('commits', '/commits', { sha: SHA_VALUE, path: MIGRATION_PATH, per_page: COUNT }),
+    route('commits', '/commits', { sha: SHA_VALUE, path: MIGRATION_PATH, per_page: COUNT }, [
+      'sha',
+      'path',
+    ]),
     route('commit-pulls', `/commits/${SHA}/pulls`, { per_page: COUNT }),
     route('reviews', '/pulls/[1-9][0-9]{0,9}/reviews', { per_page: COUNT, page: COUNT }),
-    route('contents', `/contents/${MIGRATIONS}(?:/${SEGMENT}){1,8}`, { ref: SHA_VALUE }),
+    route('contents', `/contents/${MIGRATIONS}(?:/${SEGMENT}){1,8}`, { ref: SHA_VALUE }, ['ref']),
   ];
 }
 
@@ -64,7 +74,7 @@ export type Match =
   | { ok: false; reason: 'unknown_caller' | 'path_not_allowed' | 'query_not_allowed' };
 
 /**
- * The caller and route of a request target, after URL parsing has resolved any dot segments.
+ * The caller and route of a parsed target whose raw path has already been checked by the relay.
  * `upstreamPath` is the GitHub path and query exactly as checked.
  */
 export function matchTarget(target: URL, callers: readonly Caller[] = CALLERS): Match {
@@ -82,6 +92,9 @@ export function matchTarget(target: URL, callers: readonly Caller[] = CALLERS): 
       return { ok: false, reason: 'query_not_allowed' };
     }
     seen.add(key);
+  }
+  if (route.requiredQuery.some(key => !seen.has(key))) {
+    return { ok: false, reason: 'query_not_allowed' };
   }
   return { ok: true, caller, route, upstreamPath: `${path}${target.search}` };
 }

@@ -71,7 +71,7 @@ export type GithubAppCredentials = {
   /** The App's PEM private key (PKCS#1, as GitHub issues it, or PKCS#8), read when needed. */
   privateKey: () => Promise<string>;
   /** The relay's base URL (its caller prefix included) and its STS token, read per call. */
-  relay?: { url: string; token: () => Promise<string> };
+  relay?: { url: string; token: () => Promise<string>; invalidate: (token: string) => void };
 };
 
 /** The header that carries the STS token to the relay; `Authorization` stays GitHub's. */
@@ -180,8 +180,14 @@ async function appJwt(appId: string, pem: string, now: number): Promise<string> 
  * When to come back: a rate-limit answer (403/429 with no remaining quota, or `Retry-After`), or a
  * 503 with `Retry-After` (the GitHub relay when busy); null for any other answer.
  */
-function rateLimitedUntil(response: Response, now: number): number | null {
-  if (response.status !== 403 && response.status !== 429 && response.status !== 503) return null;
+function rateLimitedUntil(response: Response, now: number, throughRelay: boolean): number | null {
+  if (
+    response.status !== 403 &&
+    response.status !== 429 &&
+    !(throughRelay && response.status === 503)
+  ) {
+    return null;
+  }
   const retryAfter = response.headers.get('retry-after');
   if (retryAfter !== null && /^[0-9]+$/.test(retryAfter)) return now + Number(retryAfter) * 1000;
   if (response.status === 503) return null;
@@ -294,7 +300,7 @@ export function createGithubClient(
       const timedOut = error instanceof Error && error.name === 'TimeoutError';
       throw unavailable(op, 'network', { ...NO_ANSWER, timedOut });
     }
-    const limited = rateLimitedUntil(response, now());
+    const limited = rateLimitedUntil(response, now(), relay !== undefined && op !== 'token');
     if (limited !== null) {
       throw unavailable(op, 'rate limited', await failureOf(response), limited);
     }
@@ -341,36 +347,43 @@ export function createGithubClient(
     return parsed.token;
   };
 
-  /** The relay's header with its STS token; none when the reads go straight to GitHub. */
-  const relayHeaders = async (op: GithubOp): Promise<Record<string, string>> => {
-    if (relay === undefined) return {};
-    try {
-      return { [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await relay.token()}` };
-    } catch {
-      throw unavailable(op, 'relay token unavailable');
-    }
-  };
-
   /** GET with the installation token; null on 404 (and on 422 where GitHub means "no such ref"). */
   const get = async (
     op: GithubOp,
     url: string,
     notFound: readonly number[] = [404]
   ): Promise<unknown> => {
-    const response = await send(op, url, {
-      headers: { ...headers(`token ${await token()}`), ...(await relayHeaders(op)) },
-    });
+    const readHeaders = headers(`token ${await token()}`);
+    let response: Response;
+    if (relay === undefined) {
+      response = await send(op, url, { headers: readHeaders });
+    } else {
+      let stsToken: string;
+      try {
+        stsToken = await relay.token();
+      } catch {
+        throw unavailable(op, 'relay token unavailable');
+      }
+      response = await send(op, url, {
+        headers: { ...readHeaders, [RELAY_AUTHORIZATION_HEADER]: `Bearer ${stsToken}` },
+        redirect: 'manual',
+      });
+      if (response.status >= 300 && response.status < 400) {
+        void response.body?.cancel().catch(() => undefined);
+        throw unavailable(op, 'relay redirect', { ...NO_ANSWER, status: response.status });
+      }
+      // The relay's own 401 carries this RFC 9728 challenge; it never forwards GitHub's challenge.
+      if (
+        response.status === 401 &&
+        response.headers.get('www-authenticate')?.includes('resource_metadata=')
+      ) {
+        relay.invalidate(stsToken);
+        throw unavailable(op, 'relay 401', await failureOf(response));
+      }
+    }
     if (notFound.includes(response.status)) return null;
     if (!response.ok) {
-      if (response.status === 401) {
-        // The relay refusing its STS token carries an RFC 9728 `resource_metadata` challenge;
-        // GitHub's 401 never does. Only GitHub's means the installation token is bad: mint anew.
-        const challenge = response.headers.get('www-authenticate') ?? '';
-        if (relay !== undefined && challenge.includes('resource_metadata=')) {
-          throw unavailable(op, 'relay 401', await failureOf(response));
-        }
-        cached = null;
-      }
+      if (response.status === 401) cached = null;
       throw unavailable(op, `GET ${response.status}`, await failureOf(response));
     }
     return await body(op, response);

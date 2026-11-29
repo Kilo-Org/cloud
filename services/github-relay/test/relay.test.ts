@@ -260,12 +260,45 @@ describe('the relay', () => {
     }
   );
 
-  it('never calls GitHub without the caller GitHub token', async () => {
+  it.each([undefined, '', '   ', 'Basic ZmFrZQ==', 'Bearer', 'token a, token b'])(
+    'refuses missing or malformed GitHub authorization (%s) without calling GitHub',
+    async authorization => {
+      const { relay, upstream } = setup(async () => githubTree());
+      const headers: Record<string, string> = {
+        [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsToken(production)}`,
+      };
+      if (authorization !== undefined) headers.authorization = authorization;
+      expect((await relay(request(TREE, headers))).status).toBe(400);
+      expect(upstream).toEqual([]);
+    }
+  );
+
+  it('forwards a supported GitHub bearer credential without rewriting its value', async () => {
     const { relay, upstream } = setup(async () => githubTree());
+    const authorization = `bEaReR  ${INSTALLATION_TOKEN}`;
     const response = await relay(
-      request(TREE, { [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsToken(production)}` })
+      request(TREE, {
+        [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsToken(production)}`,
+        authorization,
+      })
     );
-    expect(response.status).toBe(400);
+    expect(response.status).toBe(200);
+    expect(new Headers(upstream[0].init.headers).get('authorization')).toBe(authorization);
+    await response.text();
+  });
+
+  it.each([
+    `/migration-proxy/repos/Kilo-Org/cloud/commits?sha=${SHA}`,
+    '/migration-proxy/repos/Kilo-Org/cloud/commits?path=packages/db/src/migrations/x.sql',
+    '/migration-proxy/repos/Kilo-Org/cloud/contents/packages/db/src/migrations/x.sql',
+    `/migration-proxy/./repos/Kilo-Org/cloud/git/trees/${SHA}`,
+    `/migration-proxy/%2E/repos/Kilo-Org/cloud/git/trees/${SHA}`,
+    `/migration-proxy/extra/.%2e/repos/Kilo-Org/cloud/git/trees/${SHA}`,
+  ])('returns 403 without forwarding an out-of-contract target (%s)', async target => {
+    const { relay, upstream } = setup(async () => githubTree());
+    const response = await relay(request(target, {}));
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'not_allowed' });
     expect(upstream).toEqual([]);
   });
 
@@ -376,7 +409,7 @@ describe('the relay', () => {
       [401, expect.any(String)],
       [403, 'caller_not_allowed'],
       [401, expect.any(String)],
-      [400, 'github_authorization_missing'],
+      [400, 'github_authorization_invalid'],
       [405, 'method_not_allowed'],
     ]);
     const logged = JSON.stringify(logs);

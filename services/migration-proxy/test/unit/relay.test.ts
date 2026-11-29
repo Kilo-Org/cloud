@@ -1,10 +1,13 @@
+import { createWorkerServiceTokens } from '@kilocode/service-token-client';
+import { STS_GITHUB_RELAY_MIGRATION_PROXY_READ } from '@kilocode/sts-contracts';
 import { generateKeyPairSync } from 'node:crypto';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { GITHUB_RELAY_URL } from '../../src/config';
 import {
   GithubUnavailableError,
   RELAY_AUTHORIZATION_HEADER,
   createGithubClient,
+  type GithubAppCredentials,
   type GithubFetch,
 } from '../../src/github';
 
@@ -23,13 +26,18 @@ beforeAll(() => {
   }).privateKey;
 });
 
-type Call = { url: string; method: string; headers: Headers };
+type Call = { url: string; method: string; headers: Headers; redirect?: RequestRedirect };
 
 /** api.github.com mints; `read` answers every other URL. */
 function github(read: (url: string) => Promise<Response>): { fetcher: GithubFetch; calls: Call[] } {
   const calls: Call[] = [];
   const fetcher: GithubFetch = async (url, init) => {
-    calls.push({ url, method: init.method ?? 'GET', headers: new Headers(init.headers) });
+    calls.push({
+      url,
+      method: init.method ?? 'GET',
+      headers: new Headers(init.headers),
+      redirect: init.redirect,
+    });
     if (url.endsWith('/access_tokens')) {
       return Response.json(
         { token: 'ghs_installation', expires_at: new Date(NOW + 3_600_000).toISOString() },
@@ -43,7 +51,11 @@ function github(read: (url: string) => Promise<Response>): { fetcher: GithubFetc
 
 function client(
   fetcher: GithubFetch,
-  token: () => Promise<string> = async () => 'sts-relay-token'
+  relay: GithubAppCredentials['relay'] | null = {
+    url: GITHUB_RELAY_URL,
+    token: async () => 'sts-relay-token',
+    invalidate: vi.fn(),
+  }
 ) {
   return createGithubClient(
     {
@@ -51,7 +63,7 @@ function client(
       installationId: '186479258',
       apiUrl: 'https://api.github.com',
       privateKey: async () => pem,
-      relay: { url: GITHUB_RELAY_URL, token },
+      ...(relay === null ? {} : { relay }),
     },
     fetcher,
     () => NOW
@@ -82,6 +94,7 @@ describe('reads through the GitHub relay', () => {
     expect(calls[0].headers.get(RELAY_AUTHORIZATION_HEADER)).toBeNull();
     expect(calls[1].headers.get(RELAY_AUTHORIZATION_HEADER)).toBe('Bearer sts-relay-token');
     expect(calls[1].headers.get('Authorization')).toBe('token ghs_installation');
+    expect(calls.map(call => call.redirect)).toEqual([undefined, 'manual']);
   });
 
   it('counts an unreachable relay as GitHub unavailable, retried on the usual schedule', async () => {
@@ -108,37 +121,120 @@ describe('reads through the GitHub relay', () => {
     expect(error.retryAt).toBe(NOW + 30_000);
   });
 
+  it('does not follow a redirect on relayed reads and reports it as unavailable', async () => {
+    const { fetcher, calls } = github(async () => Response.redirect('https://redirect.invalid/'));
+    const error = await failure(client(fetcher).tree(SHA_A));
+    expect(error.message).toBe('github unavailable: relay redirect');
+    expect(error.retryAt).toBeNull();
+    expect(calls.map(call => [call.method, call.redirect])).toEqual([
+      ['POST', undefined],
+      ['GET', 'manual'],
+    ]);
+  });
+
+  it('ignores Retry-After on a direct GitHub read returning 503', async () => {
+    const { fetcher, calls } = github(
+      async () => new Response('', { status: 503, headers: { 'retry-after': '120' } })
+    );
+    const error = await failure(client(fetcher, null).tree(SHA_A));
+    expect(error).toMatchObject({ message: 'github unavailable: GET 503', retryAt: null });
+    expect(calls[1].redirect).toBeUndefined();
+    expect(calls[1].headers.get(RELAY_AUTHORIZATION_HEADER)).toBeNull();
+  });
+
+  it('ignores Retry-After on an installation-token mint returning 503 even with the relay enabled', async () => {
+    const fetcher = vi.fn<GithubFetch>(
+      async () => new Response('', { status: 503, headers: { 'retry-after': '120' } })
+    );
+    const error = await failure(client(fetcher).tree(SHA_A));
+    expect(error).toMatchObject({ message: 'github unavailable: token 503', retryAt: null });
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith(
+      'https://api.github.com/app/installations/186479258/access_tokens',
+      expect.objectContaining({ method: 'POST' })
+    );
+  });
+
   it('counts a failed STS mint for the relay as GitHub unavailable, without calling the relay', async () => {
     const { fetcher, calls } = github(async () => Response.json({ status: 'ahead' }));
     const error = await failure(
-      client(fetcher, async () => {
-        throw new Error('sts down');
+      client(fetcher, {
+        url: GITHUB_RELAY_URL,
+        token: async () => {
+          throw new Error('sts down');
+        },
+        invalidate: vi.fn(),
       }).compare(SHA_A, SHA_B)
     );
     expect(error.message).toBe('github unavailable: relay token unavailable');
     expect(calls.filter(call => call.url.startsWith(GITHUB_RELAY_URL))).toEqual([]);
   });
 
-  it('keeps the installation token on a relay 401, and mints a new one on a GitHub 401', async () => {
+  it('mints a new STS token on the next read after a relay 401, keeping the installation token', async () => {
     const challenge =
       'Bearer error="invalid_token", resource_metadata="https://github-relay.kiloapps.io/.well-known/oauth-protected-resource"';
-    const relayed = github(async () =>
-      Response.json(
-        { error: 'invalid_token' },
-        { status: 401, headers: { 'www-authenticate': challenge } }
-      )
+    const { fetcher, calls } = github(async () =>
+      calls.length === 2
+        ? Response.json(
+            { error: 'invalid_token' },
+            { status: 401, headers: { 'www-authenticate': challenge } }
+          )
+        : Response.json({ truncated: false, tree: [] })
     );
-    const throughRelay = client(relayed.fetcher);
-    expect((await failure(throughRelay.tree(SHA_A))).message).toBe('github unavailable: relay 401');
-    await failure(throughRelay.tree(SHA_A));
-    expect(relayed.calls.filter(call => call.url.endsWith('/access_tokens'))).toHaveLength(1);
+    const target = STS_GITHUB_RELAY_MIGRATION_PROXY_READ;
+    let mints = 0;
+    const tokens = createWorkerServiceTokens({
+      async mintTokens(request) {
+        expect(request).toEqual({ tokens: [target] });
+        mints += 1;
+        return {
+          status: 'ok',
+          tokens: [
+            {
+              ...target,
+              status: 'issued',
+              token: `sts-test-${mints}`,
+              jti: `test-id-${mints}`,
+              expiresAt: Math.floor(Date.now() / 1000) + 600,
+            },
+          ],
+        };
+      },
+    });
+    const throughRelay = client(fetcher, {
+      url: GITHUB_RELAY_URL,
+      token: () => tokens.get(target),
+      invalidate: token => tokens.invalidate(target, token),
+    });
 
+    expect((await failure(throughRelay.tree(SHA_A))).message).toBe('github unavailable: relay 401');
+    expect(mints).toBe(1);
+    expect(await throughRelay.tree(SHA_A)).toEqual([]);
+    expect(
+      calls.map(({ method, headers }) => [
+        method,
+        headers.get(RELAY_AUTHORIZATION_HEADER),
+        method === 'GET' ? headers.get('authorization') : null,
+      ])
+    ).toEqual([
+      ['POST', null, null],
+      ['GET', 'Bearer sts-test-1', 'token ghs_installation'],
+      ['GET', 'Bearer sts-test-2', 'token ghs_installation'],
+    ]);
+  });
+
+  it('renews the installation token, not the STS token, on an upstream GitHub 401', async () => {
     const refused = github(async () =>
       Response.json({ message: 'Bad credentials' }, { status: 401 })
     );
-    const fromGithub = client(refused.fetcher);
+    const invalidate = vi.fn();
+    const fromGithub = client(refused.fetcher, {
+      url: GITHUB_RELAY_URL,
+      token: async () => 'sts-relay-token',
+      invalidate,
+    });
     expect((await failure(fromGithub.tree(SHA_A))).message).toBe('github unavailable: GET 401');
     await failure(fromGithub.tree(SHA_A));
     expect(refused.calls.filter(call => call.url.endsWith('/access_tokens'))).toHaveLength(2);
+    expect(invalidate).not.toHaveBeenCalled();
   });
 });

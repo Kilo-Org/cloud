@@ -18,6 +18,7 @@ a host, scheme or port from the request. The allow-list is `src/callers.ts`:
 | `/migration-proxy` | `github-relay:migration-proxy.read` | `migration-proxy` | `compare/<sha>...<sha or main>?per_page`, `git/trees/<sha>`, `git/blobs/<sha>`, `commits?sha&path&per_page` (path under `packages/db/src/migrations`), `commits/<sha>/pulls?per_page`, `pulls/<n>/reviews?per_page&page`, `contents/packages/db/src/migrations/...?ref=<sha>` |
 
 Every query key is listed per path with the shape of its value; a key appears at most once.
+Commit-list reads require both `sha` and `path`; contents reads require `ref`.
 `test/callers.test.ts` drives the proxy's own GitHub client through the relay and checks that
 every call it makes is on the list.
 
@@ -27,29 +28,32 @@ every call it makes is on the list.
   `github-relay` and the prefix's scope. The relay verifies it with `@kilocode/verify` against the
   STS public key sets (signature, issuer, `env`, audience, scope, lifetime), then requires the
   token's workload to be the prefix's workload. The migration proxy mints it through its STS
-  binding; the STS policy grants the scope to `migration-proxy` per environment.
-- `Authorization`: the caller's own GitHub installation token, passed to GitHub unchanged. The
-  relay holds no GitHub credential and stores no token.
+  binding; the STS policy grants the scope to `migration-proxy` in staging only. A relay 401
+  evicts only the rejected STS token, so a later attempt can mint a replacement.
+- `Authorization`: the caller's own GitHub installation token, with a `Bearer` or `token` scheme
+  and a nonblank credential, passed to GitHub unchanged. The relay holds no GitHub credential and
+  stores no token.
 
 ## What it refuses
 
 | Request | Answer |
 |---|---|
-| A path, query key, query value, repeated key or prefix off the list (dot segments are resolved first; encoded slashes and dots never match) | 403 `not_allowed` (never 404: the proxy reads a GitHub 404 as "no such commit") |
+| An unlisted path or prefix, a dot segment (including percent-encoded forms), an encoded slash in the URL path, or a missing required, unexpected, repeated or malformed query parameter | 403 `not_allowed` (never 404: the proxy reads a GitHub 404 as "no such commit") |
 | No STS token, or a malformed, expired or wrongly signed one, another issuer or another `env` | 401 with an RFC 9728 challenge |
 | A valid STS token without the prefix's audience or scope | 403 `insufficient_scope` |
 | A valid STS token of another workload | 403 `caller_not_allowed` |
 | The STS key set cannot be fetched and no usable copy is cached | 503 with `Retry-After` |
 | Any method but `GET` | 405 |
 | A request body | 400 |
-| No GitHub `Authorization` (the relay never calls GitHub anonymously from the allowed address) | 400 |
+| Missing or malformed GitHub `Authorization` (the relay never calls GitHub anonymously from the allowed address) | 400 |
 | More than 32 GitHub calls in flight | 503 with `Retry-After: 1` |
 | GitHub unreachable or slower than 25 s | 502 `upstream_unavailable` |
 
 Only `authorization`, `accept` and `x-github-api-version` reach GitHub, with the relay's own
 `User-Agent`. Only `content-type`, `etag`, `last-modified`, `link`, `retry-after`,
 `x-github-request-id` and `x-ratelimit-*` come back. A GitHub redirect is passed back without its
-`Location` and never followed.
+`Location` and never followed. The migration proxy also never follows redirects on relayed reads:
+it treats a 3xx response as unavailable. Only relayed reads honor `Retry-After` on a 503.
 
 ## Logs
 
@@ -178,16 +182,22 @@ root. `<relay-ip>` is the reserved address `migration-proxy-github-relay`; read 
 
    In Cloud Monitoring, Uptime checks, `github-relay-healthz`, Create alert: notify the team's
    channel when the check fails for 5 minutes. A failed certificate renewal fails the check too.
-8. **Staging.** Merge the STS policy grant and the proxy change; set
-   `MIGRATION_PROXY_GITHUB_RELAY_URL` to `https://github-relay.kiloapps.io/migration-proxy` in the
-   proxy's staging vars and deploy it; run one staging migration end to end.
+8. **Staging.** Merge the STS grant and proxy change; set `MIGRATION_PROXY_GITHUB_RELAY_URL`
+   to `https://github-relay.kiloapps.io/migration-proxy` in the proxy's staging vars and deploy it.
+   Before the proof run, separately review and merge a staging-only re-land of the proxy CI switch
+   ([#13009](https://github.com/Kilo-Org/cloud/pull/13009) was reverted by
+   [#13033](https://github.com/Kilo-Org/cloud/pull/13033)). Run a staging migration through the
+   actual `db-gate` job in `.github/workflows/deploy-staging.yml` on `main`, the workflow pinned
+   by the `ci-db-migrate-staging` STS policy. Record the successful proxy migration and a matching
+   authenticated relay log with caller `migration-proxy`, environment `staging` and a successful
+   GitHub response. A green direct Drizzle run or a health check is not proof.
 
 ## Production
 
-After the staging run passes: add a `production` grant of `github-relay` /
-`github-relay:migration-proxy.read` to `services/sts/policy/migration-proxy.yaml`, set
-`RELAY_STS_ENVIRONMENTS=staging,production` in the unit and redeploy it (step 5), then set the
-proxy's production `MIGRATION_PROXY_GITHUB_RELAY_URL`.
+Only after the staging proof above passes and production rollout is approved: add a `production`
+grant of `github-relay` / `github-relay:migration-proxy.read` to
+`services/sts/policy/migration-proxy.yaml`, set `RELAY_STS_ENVIRONMENTS=staging,production` in the
+unit and redeploy it (step 5), then set the proxy's production `MIGRATION_PROXY_GITHUB_RELAY_URL`.
 
 ## Rotation
 

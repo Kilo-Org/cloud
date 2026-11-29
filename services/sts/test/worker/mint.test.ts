@@ -656,7 +656,7 @@ describe('UTS grants of the shipped web policy', () => {
   };
 
   it.each(UTS_GRANTS)(
-    'issues $scope in development and denies it in staging and production',
+    'issues $scope in development, allows only the feed in staging and denies it in production',
     async entry => {
       const request = { tokens: [entry] };
       const issued = await serveMint(env, config, {
@@ -670,14 +670,21 @@ describe('UTS grants of the shipped web policy', () => {
         tokens: [{ status: 'issued', audience: entry.audience }],
       });
       for (const environment of ['staging', 'production'] as const) {
+        // The test signer serves development only. An expired staging attestation proves the
+        // feed reaches the attestation check after policy admission, without invoking that signer.
+        const caller = environment === 'staging' ? { ...web, attestationExp: 0 } : web;
+        const reason =
+          environment === 'staging' && entry.audience === 'uts-feed'
+            ? 'attestation_expiring'
+            : 'audience_not_allowed';
         const denied = await serveMint(
           env,
           { ...config, environment },
-          { caller: web, request, waitUntil, authority: defaultMintAuthority }
+          { caller, request, waitUntil, authority: defaultMintAuthority }
         );
         expect(denied).toEqual({
           status: 'ok',
-          tokens: [{ status: 'denied', ...entry, reason: 'audience_not_allowed' }],
+          tokens: [{ status: 'denied', ...entry, reason }],
         });
       }
     }

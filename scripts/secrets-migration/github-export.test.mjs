@@ -87,13 +87,19 @@ test('scopePath uses the ci-copy-admission folder shape', () => {
   }
 });
 
-test('exclusionReason covers the platform token, the writer token and STS/UTS keys only', () => {
+test('exclusionReason covers the control names and every STS_/UTS_ name', () => {
   assert.equal(exclusionReason('GITHUB_TOKEN'), 'platform_injected');
   assert.equal(exclusionReason('STEP1_WRITER_TOKEN'), 'writer_token');
-  assert.equal(exclusionReason('STS_DEPLOY_TOKEN'), 'sts_uts_key');
-  assert.equal(exclusionReason('UTS_SIGNING_KEY'), 'sts_uts_key');
+  // A prefix, not a list of guessed key names: an STS/UTS key we did not predict is still excluded.
+  for (const name of ['STS_DEPLOY_TOKEN', 'STS_LOGIN_KEY', 'STS_SIGNING_KEY', 'STS_ANYTHING_NEW']) {
+    assert.equal(exclusionReason(name), 'token_service_prefix');
+  }
+  for (const name of ['UTS_DEPLOY_TOKEN', 'UTS_SIGNING_KEY', 'UTS_ANYTHING_NEW']) {
+    assert.equal(exclusionReason(name), 'token_service_prefix');
+  }
   assert.equal(exclusionReason('CLOUDFLARE_API_TOKEN'), null);
-  assert.equal(exclusionReason('STS_WATCH_CLOUDFLARE_TOKEN'), null);
+  assert.equal(exclusionReason('AWS_STS_TOKEN'), null);
+  assert.equal(exclusionReason('MY_STS_TOKEN'), null);
 });
 
 test('exportNames keeps every listed name except the excluded ones', () => {
@@ -301,7 +307,7 @@ test('a scope run receipts the excluded names, skips the repository names, and l
       ['GOOD', 'created_equal', undefined],
       ['OTHER', 'created_equal', undefined],
       ['STEP1_WRITER_TOKEN', 'excluded', 'writer_token'],
-      ['STS_SIGNING_KEY', 'excluded', 'sts_uts_key'],
+      ['STS_SIGNING_KEY', 'excluded', 'token_service_prefix'],
     ]
   );
   assert.equal(store.get(`${ENV_PATH}/GOOD`), 'good-value');

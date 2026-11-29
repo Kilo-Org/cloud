@@ -37,25 +37,15 @@ import {
 export const SCOPE_ROOT = `${EXPORT_ROOT}/ci`;
 export const WRITER_TOKEN_NAME = 'STEP1_WRITER_TOKEN';
 
-// Design 4.1 / M3. Excluded names are skipped and receipted as `excluded` with a fixed reason.
-// STS and UTS own their signing, login and bootstrap keys: the STS deploy job's own token lives in
-// Infisical /sts-deploy under its own lifecycle, so a copy here would fork it. None of these names
-// appears in the three repositories' secret lists today; the operator checks `gh secret list`
-// before dispatch. Everything else is copied.
+// Design 4.1 / M3, hardened in M10. Excluded names are skipped and receipted as `excluded` with a
+// fixed reason. STS and UTS own their signing, login and bootstrap keys: the STS deploy job's own
+// token lives in Infisical /sts-deploy under its own lifecycle, so a copy here would fork it. The
+// rule is a prefix rather than a list of guessed names, so no token-service key reaches Infisical
+// under a name this file did not predict. Everything else is copied; the operator lists the
+// excluded names before dispatch and can move a non-key name to a later copy.
 export const PLATFORM_NAMES = Object.freeze(['GITHUB_TOKEN']);
-export const STS_UTS_KEY_NAMES = Object.freeze([
-  'STS_DEPLOY_TOKEN',
-  'STS_LOGIN_KEY',
-  'STS_SIGNING_KEY',
-  'UTS_DEPLOY_TOKEN',
-  'UTS_LOGIN_KEY',
-  'UTS_SIGNING_KEY',
-]);
-export const EXCLUDED_NAMES = Object.freeze([
-  ...PLATFORM_NAMES,
-  WRITER_TOKEN_NAME,
-  ...STS_UTS_KEY_NAMES,
-]);
+export const TOKEN_SERVICE_PREFIXES = Object.freeze(['STS_', 'UTS_']);
+export const EXCLUDED_NAMES = Object.freeze([...PLATFORM_NAMES, WRITER_TOKEN_NAME]);
 
 const DECIMAL_ID = /^[1-9][0-9]{0,19}$/;
 
@@ -63,7 +53,7 @@ const DECIMAL_ID = /^[1-9][0-9]{0,19}$/;
 export function exclusionReason(name) {
   if (PLATFORM_NAMES.includes(name)) return 'platform_injected';
   if (name === WRITER_TOKEN_NAME) return 'writer_token';
-  if (STS_UTS_KEY_NAMES.includes(name)) return 'sts_uts_key';
+  if (TOKEN_SERVICE_PREFIXES.some(prefix => name.startsWith(prefix))) return 'token_service_prefix';
   return null;
 }
 

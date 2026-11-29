@@ -1,6 +1,5 @@
 import type { QueueBacklogMetrics } from './queue-backlog';
 import {
-  type QueueBacklogPagePolicy,
   readQueueBacklogState,
   transitionQueueBacklogState,
   writeQueueBacklogState,
@@ -23,12 +22,11 @@ type NotifyFn = (alert: AlertPayload, env: QueueBacklogEnv) => Promise<void>;
 export async function evaluateQueueBacklogAlert(
   env: QueueBacklogEnv,
   queryFn: QueryFn = queryQueueBacklog,
-  notifyFn: NotifyFn = sendAlertNotification,
-  pagePolicy: QueueBacklogPagePolicy = 'escalate'
+  notifyFn: NotifyFn = sendAlertNotification
 ): Promise<void> {
   const metrics = await queryFn(env);
   const currentState = await readQueueBacklogState(env.O11Y_ALERT_STATE, metrics.queueId);
-  const transition = transitionQueueBacklogState(currentState, metrics.backlogCount, pagePolicy);
+  const transition = transitionQueueBacklogState(currentState, metrics.backlogCount);
 
   if (transition.alert !== null) {
     await notifyFn(

@@ -1,5 +1,10 @@
 import { z } from 'zod';
 import { recordAlertFired, shouldSuppress } from './dedup';
+import {
+  readAlertEpisodeState,
+  transitionAlertEpisode,
+  writeAlertEpisodeState,
+} from './alert-episode';
 import { sendAlertNotification, type AlertPayload } from './notify';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { readO11ySecret, type O11ySecretsEnv } from '../secrets';
@@ -110,14 +115,61 @@ export async function evaluateContainerAllocations(
     })
   );
 
+  // The page tier is an episode, not a cooldown: one post per crossing, then
+  // silence until three consecutive ticks below the page threshold.
+  const abovePageThreshold = allocatedInstances >= CONTAINER_ALLOCATION_THRESHOLDS.page;
+  const pageTransition = transitionAlertEpisode(
+    await readAlertEpisodeState(
+      env.O11Y_ALERT_STATE,
+      'page:container_capacity',
+      'cloudflare',
+      NATIVE_CONTAINER_APP,
+      'containers'
+    ),
+    abovePageThreshold ? 'above' : 'below'
+  );
+  if (pageTransition.page) {
+    await notifyFn(
+      {
+        alertType: 'container_capacity',
+        severity: 'page',
+        provider: 'cloudflare',
+        model: NATIVE_CONTAINER_APP,
+        clientName: 'containers',
+        allocatedInstances,
+        thresholdCount: CONTAINER_ALLOCATION_THRESHOLDS.page,
+        counts,
+      },
+      env
+    );
+    // Keep the cooldown marker so a lower severity for the same dimension is
+    // still suppressed for the cooldown window, exactly as before episodes.
+    await recordAlertFired(
+      env.O11Y_ALERT_STATE,
+      'page',
+      'container_capacity',
+      'cloudflare',
+      NATIVE_CONTAINER_APP,
+      'containers'
+    );
+  }
+  if (pageTransition.stateChanged) {
+    await writeAlertEpisodeState(
+      env.O11Y_ALERT_STATE,
+      'page:container_capacity',
+      'cloudflare',
+      NATIVE_CONTAINER_APP,
+      'containers',
+      pageTransition.state
+    );
+  }
+
   const severity =
-    allocatedInstances >= CONTAINER_ALLOCATION_THRESHOLDS.page
-      ? 'page'
-      : allocatedInstances >= CONTAINER_ALLOCATION_THRESHOLDS.ticket
-        ? 'ticket'
-        : allocatedInstances >= CONTAINER_ALLOCATION_THRESHOLDS.info
-          ? 'info'
-          : null;
+    allocatedInstances >= CONTAINER_ALLOCATION_THRESHOLDS.ticket
+      ? 'ticket'
+      : allocatedInstances >= CONTAINER_ALLOCATION_THRESHOLDS.info
+        ? 'info'
+        : null;
   if (!severity) return;
   const dimension = [
     severity,

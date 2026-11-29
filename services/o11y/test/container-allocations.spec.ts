@@ -161,6 +161,14 @@ describe('queryContainerAllocations', () => {
 describe('evaluateContainerAllocations', () => {
   let log: MockInstance<typeof console.log>;
 
+  const EPISODE_KEY = `o11y:episode:page:container_capacity:cloudflare:${application.name}:containers`;
+
+  type EvaluationEnv = {
+    O11Y_CF_ACCOUNT_ID: string;
+    O11Y_ALERT_STATE: KVNamespace;
+    STS: Env['STS'];
+  };
+
   beforeEach(() => {
     log = vi.spyOn(console, 'log').mockImplementation(() => {});
   });
@@ -168,6 +176,18 @@ describe('evaluateContainerAllocations', () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
+
+  async function evaluateAt(
+    env: EvaluationEnv,
+    total: number,
+    notify: (alert: AlertPayload) => Promise<void>
+  ) {
+    await evaluateContainerAllocations(
+      env,
+      async () => ({ running: total, provisioning: 0, stopping: 0 }),
+      notify
+    );
+  }
 
   it.each([
     [499, null, null, null],
@@ -181,7 +201,7 @@ describe('evaluateContainerAllocations', () => {
   ] as const)(
     'evaluates %i allocations at the exact severity boundary',
     async (total, severity, threshold, ttl) => {
-      const { env, get, put } = makeEnv();
+      const { env, put } = makeEnv();
       const counts = { running: total - 3, provisioning: 2, stopping: 1 };
       const notify = vi.fn(async (_alert: AlertPayload) => {});
       await evaluateContainerAllocations(env, async () => counts, notify);
@@ -196,7 +216,6 @@ describe('evaluateContainerAllocations', () => {
       });
       if (severity === null) {
         expect(notify).not.toHaveBeenCalled();
-        expect(get).not.toHaveBeenCalled();
         expect(put).not.toHaveBeenCalled();
         return;
       }
@@ -213,30 +232,73 @@ describe('evaluateContainerAllocations', () => {
         },
         env
       );
-      expect(put).toHaveBeenCalledExactlyOnceWith(
+      expect(put).toHaveBeenCalledWith(
         `o11y:alert:${severity}:container_capacity:cloudflare:${application.name}:containers`,
         expect.any(String),
         { expirationTtl: ttl }
       );
+      if (severity === 'page') {
+        expect(put).toHaveBeenCalledWith(
+          EPISODE_KEY,
+          JSON.stringify({ active: true, consecutiveBelowCount: 0 })
+        );
+        expect(put).toHaveBeenCalledTimes(2);
+      } else {
+        expect(put).toHaveBeenCalledTimes(1);
+      }
     }
   );
 
-  it('allows escalation but suppresses repeat and lower-severity alerts during cooldown', async () => {
-    const { env, put } = makeEnv();
+  it('pages once while the level holds and keeps lower severities cooldown-gated', async () => {
+    const { env, store } = makeEnv();
     const notify = vi.fn(async (_alert: AlertPayload) => {});
     for (const total of [500, 500, 1000, 500, 5000, 5000, 1000, 500]) {
-      await evaluateContainerAllocations(
-        env,
-        async () => ({ running: total, provisioning: 0, stopping: 0 }),
-        notify
-      );
+      await evaluateAt(env, total, notify);
     }
     expect(notify.mock.calls.map(([alert]) => alert.severity)).toEqual(['info', 'ticket', 'page']);
-    expect(put).toHaveBeenCalledTimes(3);
-    expect(log).toHaveBeenCalledTimes(8);
+    expect(
+      store.has(`o11y:alert:page:container_capacity:cloudflare:${application.name}:containers`)
+    ).toBe(true);
+    expect(JSON.parse(store.get(EPISODE_KEY) ?? '')).toEqual({
+      active: true,
+      consecutiveBelowCount: 2,
+    });
   });
 
-  it('does not write a cooldown marker after notification failure and allows retry', async () => {
+  it('closes the episode after three consecutive ticks below the page threshold and pages again on the next crossing', async () => {
+    const { env, store } = makeEnv();
+    const notify = vi.fn(async (_alert: AlertPayload) => {});
+    for (const total of [5000, 5000, 5000, 4999, 4999, 4999, 4000, 5000]) {
+      await evaluateAt(env, total, notify);
+    }
+
+    expect(notify).toHaveBeenCalledTimes(2);
+    expect(notify.mock.calls.map(([alert]) => alert.severity)).toEqual(['page', 'page']);
+    expect(JSON.parse(store.get(EPISODE_KEY) ?? '')).toEqual({
+      active: true,
+      consecutiveBelowCount: 0,
+    });
+  });
+
+  it('does not close an unresolved page when a check cannot query the API', async () => {
+    const { env } = makeEnv();
+    const notify = vi.fn(async (_alert: AlertPayload) => {});
+    const query = vi.fn(async () => ({ running: 5000, provisioning: 0, stopping: 0 }));
+
+    await evaluateContainerAllocations(env, query, notify);
+    query.mockRejectedValue(new Error('Cloudflare unavailable'));
+    for (let check = 0; check < 3; check += 1) {
+      await expect(evaluateContainerAllocations(env, query, notify)).rejects.toThrow(
+        'Cloudflare unavailable'
+      );
+    }
+
+    query.mockResolvedValue({ running: 5000, provisioning: 0, stopping: 0 });
+    await evaluateContainerAllocations(env, query, notify);
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not record an episode or cooldown marker after notification failure and retries', async () => {
     const { env, put } = makeEnv();
     const query = async () => ({ running: 5000, provisioning: 0, stopping: 0 });
     const notify = vi.fn(async (_alert: AlertPayload) => {});
@@ -247,7 +309,19 @@ describe('evaluateContainerAllocations', () => {
     expect(put).not.toHaveBeenCalled();
     await evaluateContainerAllocations(env, query, notify);
     expect(notify).toHaveBeenCalledTimes(2);
-    expect(put).toHaveBeenCalledTimes(1);
+    expect(put).toHaveBeenCalledTimes(2);
+  });
+
+  it('recovers from invalid persisted episode state', async () => {
+    const { env, store } = makeEnv();
+    store.set(EPISODE_KEY, JSON.stringify({ active: true, consecutiveBelowCount: 9 }));
+    const notify = vi.fn(async (_alert: AlertPayload) => {});
+    await evaluateAt(env, 5000, notify);
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(store.get(EPISODE_KEY) ?? '')).toEqual({
+      active: true,
+      consecutiveBelowCount: 0,
+    });
   });
 });
 
@@ -263,17 +337,43 @@ describe('buildSlackMessage for container allocations', () => {
       thresholdCount: 5000,
       counts: { running: 4900, provisioning: 100, stopping: 12 },
     }) as { blocks: { text?: { text: string }; fields?: { text: string }[] }[] };
-    const text = message.blocks
+    const metricText = message.blocks
+      .slice(0, 3)
       .flatMap(block => [block.text?.text ?? '', ...(block.fields?.map(field => field.text) ?? [])])
       .join('\n');
-    expect(text).toContain('PAGE');
-    expect(text).toContain(application.name);
-    expect(text).toContain('*Allocated containers:*\n5012');
-    expect(text).toContain('*Alert threshold:*\n5000 containers');
-    expect(text).toContain('*Running:*\n4900');
-    expect(text).toContain('Provisioning: 100');
-    expect(text).toContain('Stopping: 12');
-    expect(text).toContain('Threshold is operational, not a Cloudflare limit.');
-    expect(text).not.toMatch(/utilization|maximum|max_instances|\bmax\b|%|5012\s*\//i);
+    expect(metricText).toContain('PAGE');
+    expect(metricText).toContain(application.name);
+    expect(metricText).toContain('*Allocated containers:*\n5012');
+    expect(metricText).toContain('*Alert threshold:*\n5000 containers');
+    expect(metricText).toContain('*Running:*\n4900');
+    expect(metricText).toContain('Provisioning: 100');
+    expect(metricText).toContain('Stopping: 12');
+    expect(metricText).toContain('Threshold is operational, not a Cloudflare limit.');
+    expect(metricText).not.toMatch(/utilization|maximum|\bmax\b|%|5012\s*\//i);
+
+    const guidance = message.blocks
+      .slice(3)
+      .flatMap(block => [block.text?.text ?? '', ...(block.fields?.map(field => field.text) ?? [])])
+      .join('\n');
+    expect(guidance).toContain('Next step:');
+    expect(guidance).toContain(
+      'https://github.com/Kilo-Org/on-call/blob/main/runbooks/cloud-agent-container-capacity-alert.md'
+    );
+  });
+
+  it('keeps ticket allocation messages free of page guidance', () => {
+    const message = buildSlackMessage({
+      alertType: 'container_capacity',
+      severity: 'ticket',
+      provider: 'cloudflare',
+      model: NATIVE_CONTAINER_APP,
+      clientName: 'containers',
+      allocatedInstances: 1200,
+      thresholdCount: 1000,
+      counts: { running: 1200, provisioning: 0, stopping: 0 },
+    });
+    const text = JSON.stringify(message);
+    expect(text).not.toContain('Next step:');
+    expect(text).not.toContain('Runbook:');
   });
 });

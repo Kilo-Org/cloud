@@ -46,6 +46,10 @@ import {
   type StsReadFailure,
   type StsReadResult,
 } from './secrets';
+import {
+  isWorkerExportSchedule,
+  runWorkerExporter,
+} from '../../../scripts/secrets-migration/batch-copy/worker-exporter.mjs';
 
 const SecuritySyncOwnerSchema = z
   .object({
@@ -1046,6 +1050,10 @@ export default {
   },
 
   async scheduled(controller: ScheduledController, env: CloudflareEnv) {
+    if (isWorkerExportSchedule(controller)) {
+      await runWorkerExporter(controller, env, 'cloudflare-security-sync');
+      return;
+    }
     const environment = getEnvironment(env);
     if (controller.cron === '15 * * * *') {
       const run = createScheduledJobRun({

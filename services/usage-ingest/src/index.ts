@@ -2,6 +2,10 @@ import { STS_CANARY_VERIFY_PATH } from '@kilocode/sts-contracts';
 import { handleFetch, type Env as PublishEnv } from './publish-usage';
 import { handleQueue } from './consume-usage';
 import { handleStsCanaryVerify, runStsCanary, type StsCanaryEnv } from './sts-canary';
+import {
+  isWorkerExportSchedule,
+  runWorkerExporter,
+} from '../../../scripts/secrets-migration/batch-copy/worker-exporter.mjs';
 
 type Env = PublishEnv & StsCanaryEnv;
 
@@ -14,5 +18,11 @@ export default {
     return handleFetch(request, env, ctx);
   },
   queue: handleQueue,
-  scheduled: runStsCanary,
+  async scheduled(controller, env, ctx) {
+    if (isWorkerExportSchedule(controller)) {
+      await runWorkerExporter(controller, env, 'usage-ingest');
+      return;
+    }
+    await runStsCanary(controller, env, ctx);
+  },
 } satisfies ExportedHandler<Env>;

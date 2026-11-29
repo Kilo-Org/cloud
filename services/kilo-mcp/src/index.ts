@@ -86,6 +86,10 @@ import OAuthProvider, {
   type ResolveExternalTokenResult,
 } from '@cloudflare/workers-oauth-provider';
 import type { ZodError } from 'zod';
+import {
+  isWorkerExportSchedule,
+  runWorkerExporter,
+} from '../../../scripts/secrets-migration/batch-copy/worker-exporter.mjs';
 
 /** The bundled catalog dumped by apps/web/src/scripts/mcp-catalog (s1). */
 const catalog = catalogJson as unknown as Catalog;
@@ -1177,5 +1181,11 @@ export default {
     const body = await readTokenBody(request);
     if (body.kind === 'too_large') return bodyTooLargeResponse(request);
     return getKiloMcpOAuthStoreStub(env).fetch(forwardable(request, body.body));
+  },
+  // Only the temporary secret export overlay schedules this Worker.
+  async scheduled(controller: ScheduledController, env: Env): Promise<void> {
+    if (isWorkerExportSchedule(controller)) {
+      await runWorkerExporter(controller, env, 'kilo-mcp');
+    }
   },
 } satisfies ExportedHandler<Env>;

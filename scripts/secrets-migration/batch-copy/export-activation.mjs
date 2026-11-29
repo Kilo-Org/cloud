@@ -1,82 +1,44 @@
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { workerExportSources } from './worker-export-rows.mjs';
+import { jsoncToJson } from '../../jsonc.mjs';
+import { ACCOUNT_ID } from '../runtime-copy/src/core.mjs';
+import { cloudflareApi, readScripts } from './cloudflare-api.mjs';
+import {
+  RUNTIME_CONFIG,
+  classifyScripts,
+  exportWorker,
+  storeSources,
+  workerSources,
+} from './export-coverage.mjs';
+import { waitForReceipt } from './export-receipts.mjs';
+import { EXPORT_ROOT, createFolders } from './infisical-writer.mjs';
+import {
+  OVERLAY_CONFIG,
+  STORE_EXPORTER_CONFIG,
+  renderStoreExporterConfig,
+  renderWorkerExportConfig,
+} from './render-worker-export-config.mjs';
+import { STORE_EXPORTER } from './worker-exporter.mjs';
 
-// D82 activation for the reviewed Worker exporter. The exporter, its row table and the overlay
-// renderer are already on main and do nothing until an operator arms one Worker. This module owns
-// the two decisions the dispatch makes before any Wrangler call: the reviewed Worker list (one
-// entry per row-table service) and the deploy command each mode sends.
+// Every decision the step 1 Cloudflare export workflow makes, one operation per step. Provider
+// reads are names-only and stay in this process: the public job log gets counts, the outcome of
+// every name that needs another route, and excluded names. `--show-names` (operator, locally)
+// also prints every exported name.
 
-export const OVERLAY_CONFIG = 'wrangler.worker-export.jsonc';
-export const RUNTIME_CONFIG = 'wrangler.runtime-generated.json';
-const CLOUD_AGENT_SERVICE = 'cloud-agent-next';
+const here = dirname(fileURLToPath(import.meta.url));
+const repoRoot = resolve(here, '../../..');
 const MAX_WINDOW_MS = 3 * 60 * 60 * 1000;
 const BATCH_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const CLOUD_AGENT_SERVICE = 'cloud-agent-next';
+// The claim host of the first exporter design. It may exist from an earlier dispatch.
+export const LEGACY_CLAIM_HOST = 'd82-worker-claim-production';
+const showNames = process.argv.includes('--show-names');
 
 /**
- * The 13 Workers whose committed cron handler calls the reviewed exporter. `folder` is the
- * deployable directory; `config` is the committed Wrangler config the overlay is rendered from.
- * Cloud Agent deploys a runtime-generated config instead of `wrangler.jsonc`.
- * @type {ReadonlyArray<{ service: string, folder: string, config: string }>}
- */
-export const EXPORT_WORKERS = Object.freeze([
-  {
-    service: 'kilo-code-review-worker',
-    folder: 'services/code-review-infra',
-    config: 'wrangler.jsonc',
-  },
-  { service: 'session-sync', folder: 'services/session-sync', config: 'wrangler.jsonc' },
-  {
-    service: 'user-data-export',
-    folder: 'services/user-data-export',
-    config: 'wrangler.jsonc',
-  },
-  {
-    service: 'kilo-ai-attribution',
-    folder: 'services/ai-attribution',
-    config: 'wrangler.jsonc',
-  },
-  { service: 'auto-routing', folder: 'services/auto-routing', config: 'wrangler.jsonc' },
-  {
-    service: 'auto-routing-benchmark',
-    folder: 'services/auto-routing-benchmark',
-    config: 'wrangler.jsonc',
-  },
-  {
-    service: 'kiloclaw-billing',
-    folder: 'services/kiloclaw-billing',
-    config: 'wrangler.jsonc',
-  },
-  { service: 'cloudflare-scim-sync', folder: 'services/scim-sync', config: 'wrangler.jsonc' },
-  {
-    service: 'git-token-service',
-    folder: 'services/git-token-service',
-    config: 'wrangler.jsonc',
-  },
-  { service: 'kilo-chat', folder: 'services/kilo-chat', config: 'wrangler.jsonc' },
-  { service: 'session-ingest', folder: 'services/session-ingest', config: 'wrangler.jsonc' },
-  {
-    service: 'cloud-agent-next',
-    folder: 'services/cloud-agent-next',
-    config: RUNTIME_CONFIG,
-  },
-  { service: 'kilo-ops', folder: 'services/kilo-ops', config: 'wrangler.jsonc' },
-]);
-
-/** The dispatch matrix: one job per reviewed Worker, in the row table's order. */
-export function exportMatrix() {
-  return {
-    include: EXPORT_WORKERS.map(worker => ({
-      ...worker,
-      cloud_agent: worker.service === CLOUD_AGENT_SERVICE,
-    })),
-  };
-}
-
-/**
- * The activation window both the overlay and the exporter read. The renderer enforces the same
- * three-hour bound; refusing here keeps an unusable window from deploying anything.
+ * The activation window both the overlay and the exporter read; at most three hours, not yet
+ * ended. The renderer and the exporter enforce the same bound.
  */
 export function activationWindow({ batchId, startUtc, windowMinutes }, now = Date.now()) {
   if (typeof batchId !== 'string' || !BATCH_ID.test(batchId)) {
@@ -97,21 +59,17 @@ export function activationWindow({ batchId, startUtc, windowMinutes }, now = Dat
 }
 
 /**
- * `export` deploys the rendered overlay; `clean` deploys the committed config with no overlay, so
- * the exporter's cron, pins and Durable Object binding disappear with it. Cloud Agent keeps the
- * prebuilt entry and the runtime arguments the ordinary deploy uses.
+ * `export` deploys the rendered overlay; `clean` deploys the committed config, so the export
+ * cron and pins disappear with it. Cloud Agent keeps the prebuilt entry and the runtime arguments
+ * the ordinary deploy uses.
  */
 export function deployCommand({ mode, service, runtimeCommand = '' }) {
   if (mode !== 'export' && mode !== 'clean') throw new Error('Invalid deploy mode');
-  if (typeof service !== 'string' || !workerExportSources(service)) {
-    throw new Error('Unreviewed Worker');
-  }
+  if (!exportWorker(service)) throw new Error('Not a hooked Worker');
   const base = runtimeCommand || 'deploy';
   let selected;
   if (mode === 'clean') {
-    if (base.includes(OVERLAY_CONFIG)) {
-      throw new Error('Clean deploy cannot select the overlay');
-    }
+    if (base.includes(OVERLAY_CONFIG)) throw new Error('Clean deploy cannot select the overlay');
     selected = base;
   } else {
     selected = base.includes(RUNTIME_CONFIG)
@@ -123,62 +81,245 @@ export function deployCommand({ mode, service, runtimeCommand = '' }) {
     : selected;
 }
 
-/** Every reviewed source per Worker, for the runbook's names-only comparison. */
-export function expectedRows() {
-  return EXPORT_WORKERS.flatMap(({ service }) =>
-    Object.keys(workerExportSources(service)).map(source => ({ service, source }))
-  );
+/** Top-level (production) and `env.*` Worker names of every committed services Wrangler config. */
+export function repoWorkerNames(root = repoRoot) {
+  const production = new Set();
+  const other = new Set();
+  const walk = dir => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name === 'node_modules' || path.endsWith(join('test', 'fixtures'))) continue;
+        walk(path);
+      } else if (entry.name === 'wrangler.jsonc') {
+        const config = JSON.parse(jsoncToJson(readFileSync(path, 'utf8')));
+        if (typeof config.name === 'string') production.add(config.name);
+        for (const env of Object.values(config.env ?? {})) {
+          if (typeof env?.name === 'string') other.add(env.name);
+        }
+      }
+    }
+  };
+  walk(join(root, 'services'));
+  return { production, other };
+}
+
+/** The one Secrets Store's exportable entries. Several stores are refused: decide them first. */
+export async function storePlan(api, scripts) {
+  const stores = await api.stores();
+  if (stores.length !== 1) throw new Error(`Expected one Secrets Store, found ${stores.length}`);
+  const [{ id: storeId }] = stores;
+  const boundBy = new Map();
+  for (const { name: script, bindings } of scripts) {
+    for (const binding of bindings) {
+      if (binding.type !== 'secrets_store_secret' || binding.store_id !== storeId) continue;
+      const list = boundBy.get(binding.secret_name) ?? [];
+      list.push(script);
+      boundBy.set(binding.secret_name, list);
+    }
+  }
+  return { storeId, ...storeSources(await api.storeSecrets(storeId), boundBy) };
+}
+
+async function workerPlan(api, service) {
+  const secrets = await api.secrets(service);
+  if (secrets === undefined) throw new Error(`${service} is not deployed`);
+  return workerSources(service, secrets);
 }
 
 function output(name, value) {
   if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `${name}=${value}\n`);
-  console.log(`${name}=${value}`);
 }
 
-function plan() {
-  const mode = process.env.MODE;
-  const matrix = JSON.stringify(exportMatrix());
+function summary(lines) {
+  for (const line of lines) console.log(line);
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${lines.join('\n')}\n`);
+  }
+}
+
+function env(name) {
+  const value = process.env[name];
+  if (typeof value !== 'string' || value.length === 0) throw new Error(`${name} unset`);
+  return value;
+}
+
+function api() {
+  return cloudflareApi({ token: env('CLOUDFLARE_API_TOKEN') });
+}
+
+function activationFromEnv() {
+  return {
+    batchId: env('BATCH_ID'),
+    notBefore: Number(env('NOT_BEFORE')),
+    expiresAt: Number(env('EXPIRES_AT')),
+  };
+}
+
+const named = (entries, label) =>
+  entries.map(entry => `  ${entry.script ?? entry.name}\t${label(entry)}`);
+
+async function plan() {
+  const mode = env('MODE');
+  if (mode !== 'export' && mode !== 'clean') throw new Error('Invalid mode');
+  const client = api();
+  const scripts = await readScripts(client);
+  const coverage = classifyScripts(scripts, repoWorkerNames());
+  const lines = [`## Cloudflare secret export plan (${mode})`, ''];
+
+  const matrixOf = entries => ({
+    include: entries.map(({ script }) => ({
+      ...exportWorker(script),
+      cloud_agent: script === CLOUD_AGENT_SERVICE,
+    })),
+  });
+
   if (mode === 'clean') {
-    output('matrix', matrix);
-    output('batch_id', '');
-    output('not_before', '');
-    output('expires_at', '');
+    const clean = coverage.hooked.filter(entry => entry.controls);
+    output('workers', JSON.stringify(matrixOf(clean)));
+    output('workers_count', clean.length);
+    lines.push(`Hooked Workers still carrying export pins or the writer token: ${clean.length}`);
+    lines.push(...clean.map(({ script }) => `  ${script}`));
+    summary(lines);
     return;
   }
+
   const window = activationWindow({
-    batchId: process.env.BATCH_ID ?? '',
+    batchId: env('BATCH_ID'),
     startUtc: process.env.START_UTC ?? '',
-    windowMinutes: Number(process.env.WINDOW_MINUTES),
+    windowMinutes: Number(env('WINDOW_MINUTES')),
   });
-  output('matrix', matrix);
+  const exported = coverage.hooked.filter(entry => entry.names.length > 0);
+  const store = await storePlan(client, scripts);
+  const folders = [
+    ...exported.map(({ script }) => `${EXPORT_ROOT}/workers/${script}`),
+    `${EXPORT_ROOT}/secrets-store/${store.storeId}`,
+  ];
+  output('workers', JSON.stringify(matrixOf(exported)));
+  output('workers_count', exported.length);
+  output('folders', JSON.stringify(folders));
   output('batch_id', window.batchId);
   output('not_before', window.notBefore);
   output('expires_at', window.expiresAt);
+
+  const count = list => list.reduce((sum, entry) => sum + entry.names.length, 0);
+  lines.push(
+    `Hooked Workers to export: ${exported.length} (${count(exported)} secret_text bindings)`,
+    ...named(
+      exported,
+      ({ names, excluded }) => `${names.length} exported, ${excluded.length} excluded`
+    ),
+    `Secrets Store entries to export: ${store.names.length}; excluded ${store.excluded.length}; not bindable ${store.gaps.length}`,
+    ...named(store.excluded, ({ reason }) => `excluded (${reason})`),
+    ...named(store.gaps, ({ reason }) => `gap (${reason})`),
+    `STS/UTS scripts excluded: ${coverage.excluded.length}`,
+    `Production Workers of this repository without the export hook (gap): ${coverage.unhooked.length}`,
+    ...named(coverage.unhooked, ({ names }) => `${names.length} secret_text not exported`),
+    `Scripts this repository does not deploy that hold secret_text (gap): ${coverage.outside.length} scripts, ${count(coverage.outside)} bindings`
+  );
+  if (showNames) {
+    for (const entry of [...exported, ...coverage.unhooked, ...coverage.outside]) {
+      lines.push(`  ${entry.script}: ${entry.names.join(', ')}`);
+    }
+    lines.push(`  ${STORE_EXPORTER}: ${store.names.join(', ')}`);
+  }
+  summary(lines);
+}
+
+async function render() {
+  const service = env('SERVICE');
+  const config = resolve(env('CONFIG'));
+  const { names } = await workerPlan(api(), service);
+  if (names.length === 0) throw new Error(`${service} has no secret_text binding to export`);
+  const overlay = renderWorkerExportConfig(readFileSync(config, 'utf8'), {
+    ...activationFromEnv(),
+    names,
+  });
+  writeFileSync(join(dirname(config), OVERLAY_CONFIG), overlay, { flag: 'wx', mode: 0o600 });
+  console.log(`${service}: overlay pins ${names.length} names`);
+}
+
+async function renderStore() {
+  const client = api();
+  const store = await storePlan(client, await readScripts(client));
+  if (store.names.length === 0) throw new Error('No Secrets Store entry to export');
+  const config = renderStoreExporterConfig({
+    storeId: store.storeId,
+    ...activationFromEnv(),
+    names: store.names,
+  });
+  writeFileSync(join(here, STORE_EXPORTER_CONFIG), config, { flag: 'wx', mode: 0o600 });
+  console.log(`${STORE_EXPORTER}: binds ${store.names.length} Store entries`);
+}
+
+async function folders() {
+  const results = await createFolders({
+    paths: JSON.parse(env('FOLDERS')),
+    accessToken: env('WRITER_TOKEN'),
+  });
+  for (const [path, result] of results) console.log(`${path}\t${result}`);
+}
+
+async function receipt() {
+  const service = env('SERVICE');
+  const client = api();
+  const expected =
+    service === STORE_EXPORTER
+      ? await storePlan(client, await readScripts(client))
+      : await workerPlan(client, service);
+  const ok = await waitForReceipt({
+    wrangler: resolve(env('WRANGLER')),
+    service,
+    batchId: env('BATCH_ID'),
+    names: expected.names,
+    excluded: expected.excluded,
+    timeoutMs: Number(env('TIMEOUT_MINUTES')) * 60_000,
+    showNames,
+    env: { ...process.env, CLOUDFLARE_ACCOUNT_ID: ACCOUNT_ID },
+  });
+  if (!ok) throw new Error(`${service}: receipt incomplete`);
+}
+
+async function removeTemporary() {
+  const client = api();
+  for (const name of [STORE_EXPORTER, LEGACY_CLAIM_HOST]) {
+    console.log(`${name}\t${await client.deleteScript(name)}`);
+  }
 }
 
 function command() {
   output(
     'command',
     deployCommand({
-      mode: process.env.MODE,
-      service: process.env.SERVICE,
+      mode: env('MODE'),
+      service: env('SERVICE'),
       runtimeCommand: process.env.RUNTIME_COMMAND ?? '',
     })
   );
 }
 
-function main(args) {
-  const [operation] = args;
+const OPERATIONS = {
+  '--plan': plan,
+  '--render': render,
+  '--render-store': renderStore,
+  '--folders': folders,
+  '--command': command,
+  '--receipt': receipt,
+  '--remove-temporary': removeTemporary,
+};
+
+async function main([operation]) {
+  const run = OPERATIONS[operation];
+  if (!run) {
+    console.error(
+      `Usage: export-activation.mjs ${Object.keys(OPERATIONS).join(' | ')} [--show-names]`
+    );
+    return 2;
+  }
   try {
-    if (operation === '--plan') plan();
-    else if (operation === '--command') command();
-    else if (operation === '--expected') {
-      for (const { service, source } of expectedRows()) console.log(`${service}\t${source}`);
-    } else {
-      console.error('Usage: export-activation.mjs --plan | --command | --expected');
-      return 2;
-    }
+    await run();
   } catch (error) {
+    // Messages here name scripts, stores, paths and HTTP statuses only.
     console.error(error instanceof Error ? error.message : 'Refused');
     return 1;
   }
@@ -186,5 +327,5 @@ function main(args) {
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  process.exitCode = main(process.argv.slice(2));
+  process.exitCode = await main(process.argv.slice(2));
 }

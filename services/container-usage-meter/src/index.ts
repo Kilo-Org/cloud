@@ -1,6 +1,10 @@
 export { ContainerUsageMeter } from './meter';
 
 import { CONTAINER_USAGE_RECONCILIATION_CRON, runReconciliation } from './reconciliation';
+import {
+  isWorkerExportSchedule,
+  runWorkerExporter,
+} from '../../../scripts/secrets-migration/batch-copy/worker-exporter.mjs';
 
 export default {
   async fetch(): Promise<Response> {
@@ -8,6 +12,10 @@ export default {
   },
 
   async scheduled(controller, env): Promise<void> {
+    if (isWorkerExportSchedule(controller)) {
+      await runWorkerExporter(controller, env, 'container-usage-meter');
+      return;
+    }
     if (controller.cron !== CONTAINER_USAGE_RECONCILIATION_CRON) {
       console.warn(
         JSON.stringify({

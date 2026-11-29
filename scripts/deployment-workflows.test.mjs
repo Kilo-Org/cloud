@@ -30,7 +30,7 @@ const appGate = workflow('decide-vercel-apps');
 // A sha256-shaped fingerprint for the stage workflow stamp tests.
 const WORKFLOW_FINGERPRINT = 'f00dface'.repeat(8);
 const workers = workflow('deploy-workers');
-const workerExport = workflow('deploy-d82-worker-export');
+const cloudflareExport = workflow('step1-export-cloudflare-secrets');
 const ci = workflow('ci');
 const extensionCi = workflow('extension-ci');
 
@@ -3152,110 +3152,109 @@ test('the gate and the upload receive one definition of the deploy arguments', (
   }
 });
 
-test('the D82 export dispatch is default-off and reaches no other trigger', () => {
-  assert.deepEqual(Object.keys(workerExport.on), ['workflow_dispatch']);
-  const inputs = workerExport.on.workflow_dispatch.inputs;
+test('the step 1 Cloudflare export is default-off, dispatch-only and main-only', () => {
+  assert.deepEqual(Object.keys(cloudflareExport.on), ['workflow_dispatch']);
+  const inputs = cloudflareExport.on.workflow_dispatch.inputs;
   assert.equal(inputs.mode.required, true);
   assert.equal(inputs.mode.default, 'off');
   assert.deepEqual(inputs.mode.options, ['off', 'export', 'clean']);
-  assert.equal(inputs.delete_claim_host.default, false);
-  assert.equal(workerExport.env.WRANGLER_WRITE_LOGS, 'false');
+  assert.equal(cloudflareExport.env.WRANGLER_WRITE_LOGS, 'false');
+  assert.deepEqual(cloudflareExport.permissions, { contents: 'read' });
 
-  for (const id of ['plan', 'claim-host', 'deploy']) {
-    const condition = String(workerExport.jobs[id].if);
-    assert.match(condition, /inputs\.mode != 'off'/);
-    assert.match(condition, /github\.repository == 'Kilo-Org\/cloud'/);
-    assert.match(condition, /github\.ref == 'refs\/heads\/main'/);
+  assert.deepEqual(Object.keys(cloudflareExport.jobs), ['plan', 'folders', 'deploy', 'store']);
+  assert.match(String(cloudflareExport.jobs.plan.if), /github\.event_name == 'workflow_dispatch'/);
+  for (const [id, job] of Object.entries(cloudflareExport.jobs)) {
+    const condition = String(job.if);
+    assert.match(condition, /inputs\.mode != 'off'/, id);
+    assert.match(condition, /github\.repository == 'Kilo-Org\/cloud'/, id);
+    assert.match(condition, /github\.ref == 'refs\/heads\/main'/, id);
+    if (id !== 'plan') assert.equal(job.environment, 'step1-export', id);
   }
-});
-
-test('the D82 plan job owns the reviewed list and the window', () => {
-  const plan = workerExport.jobs.plan;
-  const steps = plan.steps;
-  const step = steps.find(item => item.id === 'plan');
-  assert.equal(step.run, 'node scripts/secrets-migration/batch-copy/export-activation.mjs --plan');
-  assert.deepEqual(step.env, {
-    MODE: '${{ inputs.mode }}',
-    BATCH_ID: '${{ inputs.batch_id }}',
-    START_UTC: '${{ inputs.start_utc }}',
-    WINDOW_MINUTES: '${{ inputs.window_minutes }}',
-  });
-  for (const output of ['matrix', 'batch_id', 'not_before', 'expires_at']) {
-    assert.equal(plan.outputs[output], `\${{ steps.plan.outputs.${output} }}`);
-  }
-  // The list is checked into the module, not written into the workflow.
-  assert.doesNotMatch(JSON.stringify(workerExport), /kilo-code-review-worker/);
-});
-
-test('the D82 deploy matrix arms only in export and restores in clean', () => {
-  const deploy = workerExport.jobs.deploy;
-  assert.deepEqual(deploy.needs, 'claim-host');
-  assert.equal(deploy.environment, 'd82-export');
-  assert.equal(deploy.strategy.matrix, '${{ fromJSON(needs.plan.outputs.matrix) }}');
-  assert.equal(deploy.strategy['fail-fast'], false);
-  const steps = deploy.steps;
-  const at = matcher => steps.findIndex(matcher);
-  const render = steps[at(step => step.name === 'Render the reviewed export overlay')];
-  const select = steps[at(step => step.id === 'command')];
-  const uploads = steps.filter(step => step.name.startsWith('Deploy to Cloudflare Workers'));
-  const put = steps[at(step => step.name === 'Set the one-shot writer secret')];
-  const remove = steps[at(step => step.name === 'Remove the one-shot writer secret')];
-
-  assert.equal(render.if, "inputs.mode == 'export'");
-  assert.match(render.run, /render-worker-export-config\.mjs "\$CONFIG"/);
-  assert.equal(render.env.CONFIG, '${{ matrix.config }}');
-  assert.equal(render.env.BATCH_ID, '${{ needs.plan.outputs.batch_id }}');
-  assert.equal(render['working-directory'], '${{ matrix.folder }}');
-
+  // The plan reads names only and never sees the writer token.
+  assert.doesNotMatch(JSON.stringify(cloudflareExport.jobs.plan), /STEP1_WRITER_TOKEN/);
   assert.equal(
-    select.run,
-    'node scripts/secrets-migration/batch-copy/export-activation.mjs --command'
+    cloudflareExport.jobs.plan.steps.at(-1).run,
+    'node scripts/secrets-migration/batch-copy/export-activation.mjs --plan'
   );
-  assert.equal(select.env.MODE, '${{ inputs.mode }}');
-  assert.equal(select.env.SERVICE, '${{ matrix.service }}');
-  assert.equal(select.env.RUNTIME_COMMAND, '${{ steps.runtime.outputs.command }}');
+});
 
-  assert.equal(uploads.length, 2);
-  for (const upload of uploads) {
-    assert.equal(upload.with.command, '${{ steps.command.outputs.command }}');
-    assert.equal(upload.with.workingDirectory, '${{ matrix.folder }}');
-    assert.doesNotMatch(upload.with.command, /wrangler\.worker-export\.jsonc/);
+test('the writer token reaches only the folder step and the token puts', () => {
+  const steps = Object.values(cloudflareExport.jobs).flatMap(job => job.steps);
+  const holders = steps.filter(step => JSON.stringify(step).includes('secrets.STEP1_WRITER_TOKEN'));
+  assert.deepEqual(
+    holders.map(step => step.name),
+    [
+      'Create the export folders',
+      'Set the writer token',
+      'Deploy the Store exporter and set the writer token',
+    ]
+  );
+  for (const step of holders) {
+    assert.equal(step.if, "inputs.mode == 'export'");
+    assert.equal(step.env.WRITER_TOKEN, '${{ secrets.STEP1_WRITER_TOKEN }}');
   }
-  assert.equal(steps.find(step => step.id === 'deploy')['continue-on-error'], true);
-  assert.equal(steps.at(-1).name, 'Remove the one-shot writer secret');
-
-  assert.equal(put.if, "inputs.mode == 'export' && steps.deploy.outcome == 'success'");
-  assert.equal(put.env.WRITER_TOKEN, '${{ secrets.D82_WRITER_TOKEN }}');
-  assert.match(put.run, /MIGRATION_EXPORT_TOKEN/);
   assert.match(
-    put.run,
+    holders[1].run,
     /wrangler secret put MIGRATION_EXPORT_TOKEN --config wrangler\.worker-export\.jsonc/
   );
-  assert.equal(remove.if, "inputs.mode == 'clean' && steps.deploy.outcome == 'success'");
-  assert.match(remove.run, /wrangler secret delete MIGRATION_EXPORT_TOKEN/);
-  assert.doesNotMatch(remove.run, /wrangler\.worker-export\.jsonc/);
-  assert.equal(remove.env.WRITER_TOKEN, undefined);
-
-  // The token is read only by the export arm: the presence check and the put.
-  const references = JSON.stringify(workerExport).match(/secrets\.D82_WRITER_TOKEN/g) ?? [];
-  assert.equal(references.length, 2);
+  assert.match(holders[2].run, /deploy --config wrangler\.store-export\.json/);
+  assert.match(
+    holders[2].run,
+    /secret put MIGRATION_EXPORT_TOKEN --config wrangler\.store-export\.json/
+  );
 });
 
-test('the D82 claim host is deployed before the matrix and deleted only on request', () => {
-  const claim = workerExport.jobs['claim-host'];
-  const steps = claim.steps;
-  const deployStep = steps.find(step => step.name === 'Deploy the claim host');
-  const noop = steps.find(step => step.name === 'Nothing to deploy');
-  assert.equal(deployStep.if, "inputs.mode == 'export'");
-  assert.match(deployStep.run, /wrangler deploy --config wrangler\.worker-claim-host\.jsonc/);
-  assert.equal(noop.if, "inputs.mode != 'export'");
-  // The job itself is not mode-gated, so a skipped claim-host never skips the matrix behind it.
-  assert.doesNotMatch(String(claim.if), /inputs\.mode ==/);
+test('each hooked Worker renders from the provider list, deploys, arms and waits for its receipt', () => {
+  const deploy = cloudflareExport.jobs.deploy;
+  assert.deepEqual(deploy.needs, ['plan', 'folders']);
+  assert.match(String(deploy.if), /needs\.plan\.outputs\.workers_count != '0'/);
+  assert.equal(deploy.strategy.matrix, '${{ fromJSON(needs.plan.outputs.workers) }}');
+  assert.equal(deploy.strategy['fail-fast'], false);
+  const renderName = "Render the export overlay from the provider's secret list";
+  const names = deploy.steps.map(step => step.name);
+  const at = name => {
+    const index = names.indexOf(name);
+    assert.notEqual(index, -1, name);
+    return index;
+  };
+  assert.ok(at(renderName) < at('Select the deploy command'));
+  assert.ok(at('Select the deploy command') < at('Deploy to Cloudflare Workers'));
+  assert.ok(at('Deploy to Cloudflare Workers (retry)') < at('Set the writer token'));
+  assert.ok(at('Set the writer token') < at('Wait for the names-only receipt'));
+  assert.equal(names.at(-1), 'Remove the writer token');
 
-  const cleanup = workerExport.jobs['claim-host-cleanup'];
-  assert.deepEqual(cleanup.needs, ['plan', 'deploy']);
-  assert.match(String(cleanup.if), /inputs\.delete_claim_host/);
-  assert.match(String(cleanup.if), /inputs\.mode == 'clean'/);
-  const remove = cleanup.steps.find(step => step.name === 'Delete the claim host');
-  assert.match(remove.run, /wrangler delete --config wrangler\.worker-claim-host\.jsonc/);
+  const step = name => deploy.steps[at(name)];
+  const render = step(renderName);
+  assert.equal(render.if, "inputs.mode == 'export'");
+  assert.match(render.run, /export-activation\.mjs" --render$/);
+  assert.equal(render.env.SERVICE, '${{ matrix.service }}');
+  assert.equal(render.env.CONFIG, '${{ matrix.config }}');
+  assert.equal(step('Deploy to Cloudflare Workers')['continue-on-error'], true);
+  for (const name of ['Deploy to Cloudflare Workers', 'Deploy to Cloudflare Workers (retry)']) {
+    assert.equal(step(name).with.command, '${{ steps.command.outputs.command }}');
+    assert.equal(step(name).with.workingDirectory, '${{ matrix.folder }}');
+  }
+  const receipt = step('Wait for the names-only receipt');
+  assert.equal(receipt.if, "inputs.mode == 'export'");
+  assert.match(receipt.run, /--receipt$/);
+  assert.equal(receipt.env.WRITER_TOKEN, undefined);
+  const remove = step('Remove the writer token');
+  assert.equal(remove.if, "inputs.mode == 'clean'");
+  assert.match(remove.run, /wrangler secret delete MIGRATION_EXPORT_TOKEN --name "\$SERVICE"/);
+  assert.doesNotMatch(remove.run, /wrangler\.worker-export\.jsonc/);
+});
+
+test('the Store exporter is deployed in export and deleted with the old claim host in clean', () => {
+  const store = cloudflareExport.jobs.store;
+  assert.deepEqual(store.needs, ['plan', 'folders']);
+  const step = name => store.steps.find(item => item.name === name);
+  const render = step("Render the Store exporter from the provider's Store list");
+  assert.equal(render.if, "inputs.mode == 'export'");
+  assert.match(render.run, /--render-store$/);
+  const receipt = step('Wait for the names-only receipt');
+  assert.match(receipt.run, /--receipt$/);
+  assert.equal(receipt.env.SERVICE, 'step1-secrets-store-export');
+  const remove = step('Delete the Store exporter and the old claim host');
+  assert.equal(remove.if, "inputs.mode == 'clean'");
+  assert.match(remove.run, /--remove-temporary$/);
 });

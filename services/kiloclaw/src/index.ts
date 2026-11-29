@@ -49,6 +49,10 @@ import { KILOCLAW_ACTIVE_INSTANCE_COOKIE } from './config';
 import { timingMiddleware } from './middleware/analytics';
 import type { RegistryEntry } from './durable-objects/kiloclaw-registry';
 import type { ProviderRoutingTarget } from './providers/types';
+import {
+  isWorkerExportSchedule,
+  runWorkerExporter,
+} from '../../../scripts/secrets-migration/batch-copy/worker-exporter.mjs';
 
 // Export DOs (match wrangler.jsonc class_name bindings)
 export { KiloClawInstance } from './durable-objects/kiloclaw-instance';
@@ -1124,7 +1128,11 @@ export default class extends WorkerEntrypoint<KiloClawEnv> {
    * its own try/catch so a failing sweep doesn't poison subsequent
    * crons or any other handler running on this entrypoint.
    */
-  async scheduled(_event: ScheduledController): Promise<void> {
+  async scheduled(event: ScheduledController): Promise<void> {
+    if (isWorkerExportSchedule(event)) {
+      await runWorkerExporter(event, this.env, 'kiloclaw');
+      return;
+    }
     compareScheduledSecrets(this.env, this.ctx);
     try {
       const result = await runScheduledActionNoticesSweep(this.env);

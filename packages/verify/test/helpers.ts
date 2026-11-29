@@ -14,7 +14,7 @@ import {
   type Verifier,
   type VerifyContext,
 } from '../src/index';
-import type { UtsScopeRegistry } from '../src/verifier';
+import type { AcceptedEnvironment, UtsScopeRegistry } from '../src/verifier';
 
 export const AUDIENCE = 'session-ingest';
 export const SCOPE = 'session-ingest:events.write';
@@ -335,7 +335,11 @@ export function noJitter(): void {
 }
 
 export async function harness(
-  options: { pat?: PatConfig; bootstrap?: boolean } = {}
+  options: {
+    pat?: PatConfig;
+    bootstrap?: boolean;
+    environment?: AcceptedEnvironment;
+  } = {}
 ): Promise<Harness> {
   noJitter();
   const sts = await createIssuer(STS_ISSUER);
@@ -348,7 +352,7 @@ export async function harness(
   const background: Promise<unknown>[] = [];
   const verifier = createVerifier({
     audience: AUDIENCE,
-    environment: 'production',
+    environment: options.environment ?? 'production',
     resourceMetadataUrl: RESOURCE_METADATA,
     sts: { issuer: STS_ISSUER, jwks: stsJwks.source, scopeRegistry: STS_REGISTRY },
     uts: {

@@ -43,9 +43,9 @@ export function credentialAcceptance(value: string | undefined): CredentialAccep
 }
 
 /**
- * Set to `1` only for a local fixture, off Vercel: the proxy then verifies against the development
- * STS issuer (`STS_ISSUERS.development`, a loopback URL). On Vercel its presence refuses every
- * service token, so a deployment can never select the development issuer.
+ * Set to `1` only for a local fixture, off Vercel: the proxy then verifies against the staging
+ * STS issuer (`STS_ISSUERS.staging`). On Vercel its presence refuses every service token, so a
+ * deployment can never select the fixture's environment.
  */
 export const LOCAL_STS_FIXTURE_ENV = 'KILO_AI_GATEWAY_SECURE_PROXY_LOCAL_STS_FIXTURE';
 
@@ -115,8 +115,8 @@ export function stsDeployment(): StsDeployment | null {
   const origin = configured === undefined ? null : canonicalOrigin(configured);
   if (env[LOCAL_STS_FIXTURE_ENV] !== undefined) {
     if (onVercel || env[LOCAL_STS_FIXTURE_ENV] !== '1') return null;
-    if (configured === undefined) return { environment: 'development', origin: LOCAL_ORIGIN };
-    return origin === null ? null : { environment: 'development', origin };
+    if (configured === undefined) return { environment: 'staging', origin: LOCAL_ORIGIN };
+    return origin === null ? null : { environment: 'staging', origin };
   }
   const environment = vercelEnvironment(env);
   return environment === null || origin === null ? null : { environment, origin };

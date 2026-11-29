@@ -6,8 +6,10 @@ import { z } from 'zod';
  * The proxy's configuration, from its wrangler vars (contract §3, §11 B). Everything that depends
  * on which environment this deployment serves derives from one constant,
  * `MIGRATION_PROXY_ENVIRONMENT`: the login rules below and the attestation re-check
- * (`expectedRun`, §5 step 2). It has no default. A refused config answers `config_invalid` and
- * starts nothing, neither a run nor a sample.
+ * (`expectedRun`, §5 step 2). It has no default, and it accepts only `production` and `staging`;
+ * the local stack runs as `staging` and marks itself with `MIGRATION_PROXY_LOCAL`, never a
+ * deployed configuration. A refused config answers `config_invalid` and starts nothing, neither a
+ * run nor a sample.
  */
 
 export type LoginMode = 'member' | 'direct';
@@ -15,6 +17,11 @@ export type SessionKey = 'label' | 'pid';
 
 export type ProxyConfig = {
   environment: StsEnvironment;
+  /**
+   * `true` only for the local stack: workerd refuses the EU jurisdiction and the deployed
+   * container instance name, and a loopback fake GitHub stands in for `api.github.com`.
+   */
+  local: boolean;
   target: { host: string; port: 5432; database: string };
   /** The login as configured; through a pooler it carries a `.<project ref>` suffix. */
   user: string;
@@ -40,8 +47,22 @@ const SHA = /^[0-9a-f]{40}$/;
 /** The GitHub relay's migration-proxy prefix (services/github-relay), on its fixed address. */
 export const GITHUB_RELAY_URL = 'https://github-relay.kiloapps.io/migration-proxy';
 
+const LOOPBACK_HOSTS: Readonly<Record<string, true>> = {
+  localhost: true,
+  '127.0.0.1': true,
+  '[::1]': true,
+};
+
+/** The local stack's fake GitHub: `http` on a loopback host, never a deployed address. */
+function isLoopbackUrl(value: string): boolean {
+  const url = new URL(value);
+  return url.protocol === 'http:' && Object.hasOwn(LOOPBACK_HOSTS, url.hostname);
+}
+
 const VarsSchema = z.object({
-  MIGRATION_PROXY_ENVIRONMENT: z.enum(['production', 'staging', 'development']),
+  MIGRATION_PROXY_ENVIRONMENT: z.enum(['production', 'staging']),
+  /** `1` only in the local stack's wrangler fixture; a deployed environment never sets it. */
+  MIGRATION_PROXY_LOCAL: z.literal('1').optional(),
   MIGRATION_DB_TARGET: z.string(),
   MIGRATION_DB_USER: z.string().min(1),
   MIGRATION_DB_LOGIN_MODE: z.enum(['member', 'direct']),
@@ -112,14 +133,21 @@ export function readConfig(vars: Record<string, unknown>): ConfigResult {
     problems.push('MIGRATION_REVIEW_BASELINE_SHA: not set');
   }
   // A fake GitHub is for the local stack only; a deployed proxy always reads api.github.com.
+  const local = v.MIGRATION_PROXY_LOCAL === '1';
   const apiUrl = v.MIGRATION_PROXY_GITHUB_API_URL ?? GITHUB_API;
-  if (apiUrl !== GITHUB_API && environment !== 'development') {
-    problems.push('MIGRATION_PROXY_GITHUB_API_URL: only the development stack may set it');
+  if (apiUrl !== GITHUB_API && !(local && isLoopbackUrl(apiUrl))) {
+    problems.push('MIGRATION_PROXY_GITHUB_API_URL: only the local stack may set a loopback fake');
   }
   // The installation token travels to the relay, so a deployed proxy names only the real one.
   const relayUrl = v.MIGRATION_PROXY_GITHUB_RELAY_URL || null;
-  if (relayUrl !== null && relayUrl !== GITHUB_RELAY_URL && environment !== 'development') {
-    problems.push(`MIGRATION_PROXY_GITHUB_RELAY_URL: only empty or ${GITHUB_RELAY_URL}`);
+  if (
+    relayUrl !== null &&
+    relayUrl !== GITHUB_RELAY_URL &&
+    !(local && isLoopbackUrl(relayUrl))
+  ) {
+    problems.push(
+      `MIGRATION_PROXY_GITHUB_RELAY_URL: only empty, ${GITHUB_RELAY_URL} or a loopback fake on the local stack`
+    );
   }
 
   if (problems.length > 0 || target === null) return { ok: false, problems };
@@ -127,6 +155,7 @@ export function readConfig(vars: Record<string, unknown>): ConfigResult {
     ok: true,
     config: {
       environment,
+      local,
       target: { host: target[1], port: 5432, database: target[3] },
       user: v.MIGRATION_DB_USER,
       loginMode,
@@ -154,7 +183,7 @@ export const ALLOWED_EVENTS: readonly string[] = ['workflow_run', 'schedule', 'w
 
 /**
  * §5 step 2: the attested claims a run must carry, from the same environment constant as the
- * login rules. The local stack (`development`) rehearses staging's identity.
+ * login rules. The local stack runs as `staging` and rehearses staging's identity.
  */
 export function expectedRun(environment: StsEnvironment): {
   environment: string;

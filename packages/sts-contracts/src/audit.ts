@@ -35,7 +35,7 @@ export const AuditEventSchema = z.strictObject({
   /** Unique event id; sinks dedupe on it because queues deliver at least once. */
   id: z.uuid(),
   /** Producer and environment, for example `kilo:sts:production`. */
-  source: z.string().regex(/^kilo:[a-z0-9-]+:(development|staging|production)$/),
+  source: z.string().regex(/^kilo:[a-z0-9-]+:(staging|production)$/),
   /** Reverse-DNS event type, for example `ai.kilo.sts.bundle.delivered`. */
   type: z.string().regex(/^ai\.kilo\.[a-z0-9_]+(\.[a-z0-9_]+)+$/),
   time: z.iso.datetime(),

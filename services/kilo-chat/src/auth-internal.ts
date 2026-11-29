@@ -70,10 +70,9 @@ export const POST_AS_USER_RESOURCE_METADATA_PATH = `/.well-known/oauth-protected
 
 type StsResource = { environment: StsEnvironment; origin: string };
 
-// Staging shares production data and has no STS resource. The origins are never request-derived.
+// Staging shares production data and has no STS resource. The origin is never request-derived.
 const STS_RESOURCES: Readonly<Partial<Record<StsEnvironment, StsResource>>> = {
   production: { environment: 'production', origin: 'https://chat.kiloapps.io' },
-  development: { environment: 'development', origin: 'http://localhost:8808' },
 };
 
 function resolveStsResource(

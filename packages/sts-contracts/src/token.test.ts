@@ -667,7 +667,6 @@ describe('signing keys', () => {
 describe('issuers', () => {
   it('match STS_ISSUER of each wrangler environment', () => {
     expect(STS_ISSUERS).toEqual({
-      development: 'http://localhost:8825',
       staging: 'https://sts-staging.kiloapps.io',
       production: 'https://sts.kiloapps.io',
     });

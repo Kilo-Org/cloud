@@ -70,11 +70,11 @@ const INVALIDATE_ROUTE_LABEL = 'cloud_agent_internal';
 /**
  * This Worker's origin in each STS environment: the RFC 9728 `resource` and the base of the
  * challenge's metadata URL. Fixed here, never read from the request. Staging is closed (no route,
- * no internal secret), so an STS mode with `STS_ENVIRONMENT=staging` answers 500.
+ * no internal secret), so an STS mode with `STS_ENVIRONMENT=staging` answers 500; the local stack
+ * runs as staging and likewise has no STS route.
  */
 const RESOURCE_ORIGINS: Readonly<Partial<Record<StsEnvironment, string>>> = {
   production: 'https://ingest.kilosessions.ai',
-  development: 'http://localhost:8800',
 };
 
 /** RFC 9728 protected-resource metadata path; every STS 401 challenge names it. */

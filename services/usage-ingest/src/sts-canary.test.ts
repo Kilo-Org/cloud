@@ -143,16 +143,32 @@ describe('POST /sts-canary/verify', () => {
       // A listed issuer under another environment, even with a token of that environment.
       { STS_URL, STS_ENVIRONMENT: 'staging' },
       { STS_URL: 'https://sts-staging.kiloapps.io', STS_ENVIRONMENT: 'production' },
-      { STS_URL, STS_ENVIRONMENT: 'development' },
-      // An unlisted issuer: only a loopback one, and only for development.
-      { STS_URL: 'http://127.0.0.1:8825', STS_ENVIRONMENT: 'production' },
-      { STS_URL: 'https://sts.example.test', STS_ENVIRONMENT: 'development' },
+      // An unlisted non-loopback issuer, whatever the environment.
+      { STS_URL: 'https://sts.example.test', STS_ENVIRONMENT: 'staging' },
+      { STS_URL: 'https://sts.example.test', STS_ENVIRONMENT: 'production' },
     ]) {
       const refused = await handleStsCanaryVerify(
         new Request(VERIFY_URL, { method: 'POST', headers: { authorization: `Bearer ${token}` } }),
         env
       );
       expect(refused.status).toBe(503);
+    }
+  });
+
+  it('accepts an unlisted loopback issuer whatever the environment', async () => {
+    const loopback = 'http://127.0.0.1:8825';
+    stubFetch(url =>
+      url === `${loopback}/.well-known/jwks.json`
+        ? Response.json(signer.jwks)
+        : new Response('unexpected', { status: 599 })
+    );
+    for (const environment of ['staging', 'production'] as const) {
+      const token = await signToken(signer, ingestClaims({ iss: loopback, env: environment }));
+      const response = await handleStsCanaryVerify(
+        new Request(VERIFY_URL, { method: 'POST', headers: { authorization: `Bearer ${token}` } }),
+        { STS_URL: loopback, STS_ENVIRONMENT: environment }
+      );
+      expect(response.status).toBe(204);
     }
   });
 });

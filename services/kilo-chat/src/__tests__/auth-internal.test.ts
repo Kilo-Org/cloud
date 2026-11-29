@@ -101,20 +101,16 @@ describe('post-as-user resource metadata', () => {
     expect(urls).toEqual([]);
   });
 
-  it('uses the canonical development origin and issuer in legacy-and-sts', async () => {
+  it('serves an STS resource only for production: the local stack runs as staging and gets the 404', async () => {
     const urls = stubFetch();
     const { env, reads } = makeEnv({
       INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-      STS_ENVIRONMENT: 'development',
+      STS_ENVIRONMENT: 'staging',
     });
     const res = await app().request(`https://other.test${METADATA_PATH}`, {}, env);
-    expect(res.status).toBe(200);
-    expect(res.headers.get('cache-control')).toBe('no-store');
-    expect(await res.json()).toEqual({
-      resource: `http://localhost:8808${ROUTE}`,
-      authorization_servers: [STS_ISSUERS.development],
-      scopes_supported: ['kilo-chat:messages.post-as-user'],
-    });
+    const notFound = await app().request('/not-registered', {}, env);
+    expect(res.status).toBe(404);
+    expect(await res.text()).toBe(await notFound.text());
     expect(reads()).toBe(0);
     expect(urls).toEqual([]);
   });

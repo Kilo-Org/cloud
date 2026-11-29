@@ -161,10 +161,10 @@ describe('the HTTPS feed switch', () => {
       ['development', `${TEST_STS_ISSUER}/`],
       ['development', `${TEST_STS_ISSUER}/path`],
       ['development', 'not a url'],
-      ['staging', TEST_STS_ISSUER],
+      ['staging', 'http://sts.example.com'],
       ['staging', 'https://sts.kiloapps.io'],
       ['production', 'https://sts-staging.kiloapps.io'],
-      ['production', TEST_STS_ISSUER],
+      ['production', 'http://sts.example.com'],
     ];
     for (const [environment, stsUrl] of cases) {
       const response = await get(
@@ -205,7 +205,7 @@ describe('the caller check', () => {
   it.each([
     ['a token of another audience', { audience: 'uts' }, 403],
     ['a token of another scope', { scope: 'uts-feed:revocation.write' }, 403],
-    ['a token of another environment', { environment: 'staging' }, 401],
+    ['a token of another environment', { environment: 'production' }, 401],
     ['a token of another issuer', { issuer: 'http://127.0.0.1:9408' }, 401],
     ['an expired token', { expired: true }, 401],
     ['a token under a key the STS key set does not hold', { foreignKey: true }, 401],
@@ -249,6 +249,32 @@ describe('the caller check', () => {
         )
       ).https
     ).toEqual({ status: 'on', stsIssuer: 'https://sts.kiloapps.io', workloads: [] });
+  });
+
+  it('accepts the STS issuer of its own STS environment, and a loopback stand-in, whatever the UTS environment', () => {
+    const reads = feedReads().binding;
+    for (const environment of ['development', 'staging'] as const) {
+      expect(
+        readConfig(
+          envOf({ UTS_ENVIRONMENT: environment, STS_URL: STS_ISSUERS.staging }, reads)
+        ).https
+      ).toEqual({
+        status: 'on',
+        stsIssuer: STS_ISSUERS.staging,
+        workloads: ['web', 'ai-gateway'],
+      });
+    }
+    for (const environment of ['development', 'staging', 'production'] as const) {
+      expect(
+        readConfig(
+          envOf({ UTS_ENVIRONMENT: environment, STS_URL: TEST_STS_ISSUER }, reads)
+        ).https
+      ).toEqual({
+        status: 'on',
+        stsIssuer: TEST_STS_ISSUER,
+        workloads: environment === 'production' ? [] : ['web', 'ai-gateway'],
+      });
+    }
   });
 
   it('answers 503 with Retry-After when the STS key set cannot be fetched', async () => {
@@ -328,7 +354,7 @@ describe('the staging feed as deployed', () => {
     ['a staging token of another audience', { audience: 'uts' }, 403],
     ['a staging token of a workload staging does not admit', { workload: 'o11y' }, 403],
     ['a production token', { issuer: STS_ISSUERS.production, environment: 'production' }, 401],
-    ['a development token', { issuer: TEST_STS_ISSUER, environment: 'development' }, 401],
+    ['a loopback stand-in token', { issuer: TEST_STS_ISSUER, environment: 'staging' }, 401],
   ] as const)('refuses %s with 401 or 403 and reads nothing', async (_name, options, status) => {
     await serveStsKeySet({ issuer: STS_ISSUERS.staging });
     const reads = feedReads();

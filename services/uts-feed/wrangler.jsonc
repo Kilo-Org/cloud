@@ -105,7 +105,7 @@
       "vars": {
         "UTS_ENVIRONMENT": "development",
         "FEED_HTTPS_ENABLED": "true",
-        "STS_URL": "http://localhost:8825",
+        "STS_URL": "https://sts-staging.kiloapps.io",
       },
       "services": [
         {

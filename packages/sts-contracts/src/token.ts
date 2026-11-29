@@ -26,7 +26,6 @@ export const JWKS_PATH = '/.well-known/jwks.json';
 
 /** The `iss` of STS-issued tokens, per environment; equals `STS_ISSUER` in `services/sts/wrangler.jsonc`. */
 export const STS_ISSUERS: Readonly<Record<StsEnvironment, string>> = {
-  development: 'http://localhost:8825',
   staging: 'https://sts-staging.kiloapps.io',
   production: 'https://sts.kiloapps.io',
 };

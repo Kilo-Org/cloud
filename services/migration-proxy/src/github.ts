@@ -17,7 +17,7 @@ import { GITHUB_RELAY_URL, REPOSITORY } from './config';
  * list can refuse it too.
  */
 
-/** GitHub's REST API; only the local stack (`development`) points elsewhere, at a fake. */
+/** GitHub's REST API; only the local stack points elsewhere, at a loopback fake. */
 export const GITHUB_API = 'https://api.github.com';
 const TOKEN_REFRESH_MARGIN_MS = 10 * 60 * 1000;
 const PAGE_SIZE = 100;

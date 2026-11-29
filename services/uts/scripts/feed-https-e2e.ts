@@ -321,7 +321,7 @@ async function library(admin: pg.Client) {
 async function verifyCost() {
   const verifier = createVerifier({
     audience: UTS_FEED_AUDIENCE,
-    environment: 'development',
+    environment: 'staging',
     resourceMetadataUrl: `${feedUrl}.well-known/oauth-protected-resource`,
     sts: {
       issuer: sts.issuer,

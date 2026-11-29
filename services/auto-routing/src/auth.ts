@@ -106,11 +106,11 @@ export function routeFamily(method: string, path: string): RouteFamily | null {
 /**
  * This Worker's origin in each STS environment: the RFC 9728 `resource` and the base of the
  * challenge's metadata URL. Fixed here, never read from the request. auto-routing has no staging
- * deployment, so an STS mode there answers 500 until one exists.
+ * deployment, so staging names the local Worker, on loopback.
  */
 const RESOURCE_ORIGINS: Readonly<Partial<Record<StsEnvironment, string>>> = {
   production: 'https://auto-routing.kiloapps.io',
-  development: 'http://localhost:8810',
+  staging: 'http://localhost:8810',
 };
 
 /** RFC 9728 protected-resource metadata path; every STS 401 challenge names it. */

@@ -1,5 +1,6 @@
 import { STS_ISSUERS } from '@kilocode/sts-contracts';
 import { resetInternalAuthObservation } from '@kilocode/worker-utils/internal-auth-observation';
+import { Hono } from 'hono';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 
 vi.mock('cloudflare:workers', () => ({
@@ -32,7 +33,9 @@ import { getUserConnectionDO } from './dos/UserConnectionDO';
 import {
   SESSION_ACCESS_INVALIDATE_SCOPE,
   SESSION_INGEST_STS_AUDIENCE,
+  createInvalidateAuth,
   invalidateCredentialAcceptance,
+  type InvalidateCredentialEnv,
 } from './session-access-invalidate-auth';
 import { serviceClaims, signToken, testSigner, type TestSigner } from './sts-token.test-fixture';
 
@@ -337,14 +340,30 @@ describe.each(['legacy-and-sts', 'sts-only'])('mode %s', mode => {
       vi.fn(async () => new Response('down', { status: 502 }))
     );
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    // `development` gets its own verifier, so no key set held from another test serves it.
+    // A fresh guard holds its own verifier, so no key set held from another test serves it.
+    const guard = createInvalidateAuth<{ Bindings: InvalidateCredentialEnv }>(
+      async (_c, next) => {
+        await next();
+      }
+    );
+    const fresh = new Hono<{ Bindings: InvalidateCredentialEnv }>();
+    fresh.post(ROUTE, guard, c => c.json({ ok: true }));
     const { env } = makeEnv({
       SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT: mode,
-      STS_ENVIRONMENT: 'development',
+      STS_ENVIRONMENT: 'production',
     });
-    const response = await call(env, {
-      Authorization: `Bearer ${await token({ iss: STS_ISSUERS.development, env: 'development' })}`,
-    });
+    const response = await fresh.request(
+      ROUTE,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          Authorization: `Bearer ${await token()}`,
+        },
+        body: BODY,
+      },
+      env
+    );
     expect(response.status).toBe(503);
     expect(response.headers.get('retry-after')).not.toBeNull();
     expect(invalidateOrganization).not.toHaveBeenCalled();
@@ -353,7 +372,7 @@ describe.each(['legacy-and-sts', 'sts-only'])('mode %s', mode => {
   it('answers 500 when STS_ENVIRONMENT is missing or has no deployment', async () => {
     stubFetch();
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    for (const environment of [undefined, 'prod', 'staging']) {
+    for (const environment of [undefined, 'prod', 'staging', 'development']) {
       const { env } = makeEnv({
         SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT: mode,
         STS_ENVIRONMENT: environment,

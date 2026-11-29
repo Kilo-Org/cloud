@@ -1,5 +1,5 @@
 import 'server-only';
-import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
 import {
   UTS_ENDPOINTS,
   UTS_FEED_AUDIENCE,
@@ -123,13 +123,15 @@ export function utsEnvironmentTransportFor(
   if (environment === null) {
     return { status: 'unconfigured', reason: 'no UTS environment for this deploy target' };
   }
-  // This also pins development to the owner's loopback STS issuer. All environments require an
-  // authenticated feed; only the public key set is readable without a workload token.
-  if (stsUrl !== STS_ISSUERS[environment]) {
+  // Local development reads staging STS, so a development UTS deployment pins `STS_URL` to the
+  // staging issuer. All environments require an authenticated feed; only the public key set is
+  // readable without a workload token.
+  const stsEnvironment: StsEnvironment = environment === 'production' ? 'production' : 'staging';
+  if (stsUrl !== STS_ISSUERS[stsEnvironment]) {
     return { status: 'unconfigured', reason: `STS_URL is not the ${environment} STS issuer` };
   }
   const endpoints = UTS_ENDPOINTS[environment];
-  const readToken = async () => stsServiceToken(environment, FEED_READ_TOKEN);
+  const readToken = async () => stsServiceToken(stsEnvironment, FEED_READ_TOKEN);
   const feed = httpsFeedSources(endpoints.feedOrigin, workloadFeedFetch(readToken));
   return {
     status: 'configured',

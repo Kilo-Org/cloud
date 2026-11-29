@@ -113,7 +113,7 @@ function localBinding(json: string): BundleBinding {
     const bundle: BundleResult = {
       status: 'ok',
       workload: 'uts',
-      environment: 'development',
+      environment: 'staging',
       // A new version per value, so each local bundle logs its own `uts.secrets.read` line.
       etag: `"${crypto.randomUUID().replaceAll('-', '')}"`,
       stale: false,

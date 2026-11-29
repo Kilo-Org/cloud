@@ -2,8 +2,9 @@ import { WorkerEntrypoint } from 'cloudflare:workers';
 
 /**
  * The local e2e's stand-in for STS's SecretsBroker (contract §10 step 5). A token
- * `<sha>:<runId>:<attempt>` attests a staging db-gate run at that sha (the identity the
- * development stack expects); the bundle serves the login's password and the App key from vars.
+ * `<sha>:<runId>:<attempt>` attests a staging db-gate run at that sha (the identity the local
+ * stack, which runs as staging, expects); the bundle serves the login's password and the App key
+ * from vars.
  */
 type FakeStsEnv = { FAKE_DB_PASSWORD: string; FAKE_APP_KEY: string };
 
@@ -35,7 +36,7 @@ export class SecretsBroker extends WorkerEntrypoint<FakeStsEnv> {
     return {
       status: 'ok',
       workload: 'migration-proxy',
-      environment: 'development',
+      environment: 'staging',
       etag: '"e2e-0123456789abcdef"',
       stale: false,
       fetchedAt: new Date().toISOString(),

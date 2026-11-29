@@ -65,8 +65,8 @@ jest.mock('@kilocode/sts-contracts', () => {
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/config.server'),
-  // STS_ISSUERS.development: outside Vercel this process's STS environment is development.
-  STS_URL: 'http://localhost:8825',
+  // STS_ISSUERS.staging: outside Vercel this process's STS environment is staging.
+  STS_URL: 'https://sts-staging.kiloapps.io',
 }));
 
 jest.mock('@kilocode/web-shared/lib/notifications-worker-client', () => ({
@@ -84,7 +84,7 @@ const KID = 'internal-service-test';
 const ORIGIN = new URL(APP_URL).origin;
 // The STS resource `/api/internal`, never the origin document that describes the UTS `kilo-api`.
 const CHALLENGE = `resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource/api/internal"`;
-const JWKS_URL = `${STS_ISSUERS.development}${JWKS_PATH}`;
+const JWKS_URL = `${STS_ISSUERS.staging}${JWKS_PATH}`;
 const SWITCHES = [
   'AUTO_ROUTING_POOL_PINS_RECEIVER_AUTH',
   'AUTO_ROUTING_PRODUCTION_PROFILE_RECEIVER_AUTH',
@@ -160,11 +160,11 @@ async function token(options: TokenOptions): Promise<string> {
   return await new SignJWT({
     client_id: options.workload,
     req: options.workload,
-    env: options.env ?? 'development',
+    env: options.env ?? 'staging',
     scope: options.scope,
   })
     .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: KID })
-    .setIssuer(options.issuer ?? STS_ISSUERS.development)
+    .setIssuer(options.issuer ?? STS_ISSUERS.staging)
     .setSubject(`service:${options.workload}`)
     .setAudience(options.audience ?? 'web')
     .setJti(crypto.randomUUID())
@@ -284,7 +284,7 @@ describe('dual', () => {
       'insufficient_scope',
     ],
     ['another environment', { ...SCIM, env: 'production' }, 401, 'invalid_token'],
-    ['another issuer', { ...SCIM, issuer: STS_ISSUERS.staging }, 401, 'invalid_token'],
+    ['another issuer', { ...SCIM, issuer: STS_ISSUERS.production }, 401, 'invalid_token'],
     [
       'an expired token',
       { ...SCIM, issuedAt: Math.floor(Date.now() / 1000) - 1_000 },
@@ -755,7 +755,7 @@ describe('the /api/internal protected-resource metadata', () => {
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(await response.json()).toEqual({
       resource: `${ORIGIN}/api/internal`,
-      authorization_servers: [STS_ISSUERS.development],
+      authorization_servers: [STS_ISSUERS.staging],
       scopes_supported: [
         'web:scim.sync',
         'web:security-notifications.dispatch',

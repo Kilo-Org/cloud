@@ -207,12 +207,12 @@ describe('code review worker client, sts', () => {
     await expect(client.codeReviewWorkerClient.getReviewStatus(REVIEW_ID)).resolves.toBeTruthy();
   });
 
-  test('a process outside Vercel mints from development STS for a loopback worker', async () => {
+  test('a process outside Vercel mints from staging STS for a loopback worker', async () => {
     answer('statusRead');
     mockTokenGet.mockResolvedValue(TOKEN);
     const { client } = await loadClient({ auth: 'sts', url: LOCAL_URL, runtime: LOCAL });
     await client.codeReviewWorkerClient.getReviewStatus(REVIEW_ID);
-    expect(mockCreateHttpServiceTokens.mock.calls[0]?.[0].stsUrl).toBe(STS_ISSUERS.development);
+    expect(mockCreateHttpServiceTokens.mock.calls[0]?.[0].stsUrl).toBe(STS_ISSUERS.staging);
     expect(mockFetch.mock.calls[0]?.[0]).toBe(`${LOCAL_URL}/reviews/${REVIEW_ID}/status`);
   });
 

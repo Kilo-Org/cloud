@@ -668,7 +668,7 @@ describe('the UTS configs themselves', () => {
     }
   });
 
-  it('leave the HTTPS feed off in production, and on in staging and the local block with their own STS issuers', () => {
+  it('leave the HTTPS feed off in production, and on in staging and the local block, both naming the staging STS issuer', () => {
     const feed = configAt(FEED_CONFIG).config;
     const varsOf = (vars: Record<string, unknown> | undefined) => ({
       enabled: vars?.FEED_HTTPS_ENABLED,
@@ -681,7 +681,7 @@ describe('the UTS configs themselves', () => {
     });
     expect(varsOf(feed.env?.local?.vars)).toEqual({
       enabled: 'true',
-      sts: STS_ISSUERS.development,
+      sts: STS_ISSUERS.staging,
     });
   });
 
@@ -807,6 +807,19 @@ describe('the UTS configs themselves', () => {
         )
       )
     ).toEqual([expect.stringContaining(`${FEED_CONFIG} (env.staging): STS_URL`)]);
+  });
+
+  it('lets the local block name the loopback stand-in its end-to-end runs serve', () => {
+    const withLocal = configWith(FEED_CONFIG, raw => {
+      const env = z.record(z.string(), z.record(z.string(), z.unknown())).parse(raw.env);
+      const local = z.record(z.string(), z.unknown()).parse(env.local);
+      const vars = z.record(z.string(), z.unknown()).parse(local.vars);
+      return {
+        ...raw,
+        env: { ...env, local: { ...local, vars: { ...vars, STS_URL: 'http://localhost:8825' } } },
+      };
+    });
+    expect(utsConfigProblems(withLocal)).toEqual([]);
   });
 
   it('leave the home-widget exchange off in every mint block, and fail a malformed or production switch', () => {

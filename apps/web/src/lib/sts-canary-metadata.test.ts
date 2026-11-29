@@ -23,12 +23,14 @@ describe('sts canary protected resource metadata', () => {
     }
   );
 
-  it.each(['', STS_ISSUERS.development, 'https://sts.example.test', `${STS_ISSUERS.production}/`])(
-    'fails closed for a plaintext or unknown STS issuer (%s)',
-    issuer => {
-      expect(resolveStsCanaryDiscovery(APP, issuer)).toBeNull();
-    }
-  );
+  it.each([
+    '',
+    'http://sts.example.test',
+    'https://sts.example.test',
+    `${STS_ISSUERS.production}/`,
+  ])('fails closed for a plaintext or unknown STS issuer (%s)', issuer => {
+    expect(resolveStsCanaryDiscovery(APP, issuer)).toBeNull();
+  });
 
   it.each([
     'not a url',

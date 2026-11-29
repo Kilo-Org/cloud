@@ -28,7 +28,7 @@ export class O11yRequestError extends Error {
  * - unset, empty or `legacy`: `O11Y_KILO_GATEWAY_CLIENT_SECRET` in `X-O11Y-ADMIN-TOKEN`, as before;
  * - `sts`, Vercel production only: only an STS service token in `Authorization: Bearer`, scoped to
  *   the method (`o11y-alerting-sts.ts`), only to o11y's production origin; never the secret. A
- *   process outside Vercel (local development) uses development STS and o11y's local origin.
+ *   process outside Vercel (local development) uses staging STS and o11y's local origin.
  * Any other value, `sts` on staging or a preview (o11y has none), or an `O11Y_SERVICE_URL` that is
  * not o11y's origin under `sts` refuses every request with an error the admin page shows. o11y must
  * accept STS before this moves to `sts`; rollback is this switch back to `legacy`.

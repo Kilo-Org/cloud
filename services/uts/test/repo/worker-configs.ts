@@ -604,8 +604,8 @@ function devConfigProblems(dev: WorkerConfig): string[] {
 /**
  * The feed Worker's HTTPS switch and STS issuer in one block: `FEED_HTTPS_ENABLED` is absent (off)
  * or exactly `true`, and `STS_URL`, when set, is the STS issuer of the block's own environment, so
- * a deployed block can never accept another environment's service tokens. A loopback stand-in is
- * set only on the command line of a local run, never here.
+ * a deployed block can never accept another environment's service tokens. The local block alone may
+ * name the loopback stand-in its end-to-end runs serve, never a deployed one.
  */
 function feedHttpsProblems(block: Block): string[] {
   const problems: string[] = [];
@@ -619,13 +619,34 @@ function feedHttpsProblems(block: Block): string[] {
   const environment = WRANGLER_ENVIRONMENTS.get(block.env);
   if (
     vars.STS_URL !== undefined &&
-    (environment === undefined || vars.STS_URL !== STS_ISSUERS[environment])
+    (environment === undefined || !stsUrlAccepted(block, environment, vars.STS_URL))
   ) {
     problems.push(
-      `${block.where}: STS_URL is ${JSON.stringify(vars.STS_URL)}; it must be the STS issuer of ${String(environment)}`
+      `${block.where}: STS_URL is ${JSON.stringify(vars.STS_URL)}; it must be the STS issuer of ${String(environment)}, or the local block's loopback stand-in`
     );
   }
   return problems;
+}
+
+/**
+ * The STS issuer each UTS environment's feed blocks name; a local development Worker names
+ * staging's.
+ */
+const FEED_STS_ISSUERS: Readonly<Record<UtsEnvironment, string>> = {
+  development: STS_ISSUERS.staging,
+  staging: STS_ISSUERS.staging,
+  production: STS_ISSUERS.production,
+};
+
+/** A bare loopback origin, the stand-in issuer of the local end-to-end runs. */
+const LOOPBACK_STS_URL = z.url({ protocol: /^http$/, hostname: /^(localhost|127\.0\.0\.1)$/ });
+
+/** Whether `stsUrl` is the STS issuer of `environment`, or the local block's loopback stand-in. */
+function stsUrlAccepted(block: Block, environment: UtsEnvironment, stsUrl: string): boolean {
+  if (stsUrl === FEED_STS_ISSUERS[environment]) return true;
+  if (block.env !== 'local') return false;
+  const loopback = LOOPBACK_STS_URL.safeParse(stsUrl);
+  return loopback.success && new URL(loopback.data).origin === stsUrl;
 }
 
 /**
@@ -722,9 +743,10 @@ export const FEED_MAX_LOG_SAMPLING_RATE = 0.05;
  * unrouted, behind the build command that fails every command but `dev`; the feed Worker runs
  * without placement, binds no Durable Object, binds each mint entrypoint once, keeps at most a
  * `FEED_MAX_LOG_SAMPLING_RATE` head sample of its logs, and turns its HTTPS feed on only with
- * `FEED_HTTPS_ENABLED` exactly `true` and the STS issuer of its own environment; and every
- * jose-verifying config lists `unhandled_rejection_after_microtask_checkpoint` exactly when its
- * compatibility date is before 2026-03-03, the date the flag became workerd's default (jose#892).
+ * `FEED_HTTPS_ENABLED` exactly `true` and the STS issuer of its own environment, the local block
+ * alone naming its loopback stand-in; and every jose-verifying config lists
+ * `unhandled_rejection_after_microtask_checkpoint` exactly when its compatibility date is before
+ * 2026-03-03, the date the flag became workerd's default (jose#892).
  */
 export function utsConfigProblems(configs: readonly WorkerConfig[]): string[] {
   const problems: string[] = [];

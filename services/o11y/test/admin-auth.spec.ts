@@ -357,7 +357,7 @@ describe.each(['legacy-and-sts', 'sts-only'])('mode %s', mode => {
   it('answers 500 when STS_ENVIRONMENT is missing or has no o11y origin', async () => {
     stubFetch();
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    for (const environment of [undefined, 'prod', 'staging']) {
+    for (const environment of [undefined, 'prod', 'development']) {
       const { env, reads } = makeEnv({
         ADMIN_CREDENTIAL_ACCEPT: mode,
         STS_ENVIRONMENT: environment,
@@ -424,14 +424,17 @@ describe('GET /.well-known/oauth-protected-resource on the Worker', () => {
     ['disabled', { ADMIN_CREDENTIAL_ACCEPT: 'disabled', STS_ENVIRONMENT: 'production' }],
     ['an unknown mode', { ADMIN_CREDENTIAL_ACCEPT: 'sts', STS_ENVIRONMENT: 'production' }],
     ['an STS mode without STS_ENVIRONMENT', { ADMIN_CREDENTIAL_ACCEPT: 'sts-only' }],
-    ['an STS mode in staging', { ADMIN_CREDENTIAL_ACCEPT: 'sts-only', STS_ENVIRONMENT: 'staging' }],
+    [
+      'an STS mode in an unknown environment',
+      { ADMIN_CREDENTIAL_ACCEPT: 'sts-only', STS_ENVIRONMENT: 'development' },
+    ],
     [
       'the api-metrics override without STS_ENVIRONMENT',
       { API_METRICS_CREDENTIAL_ACCEPT: 'sts-only' },
     ],
     [
-      'the api-metrics override in staging',
-      { API_METRICS_CREDENTIAL_ACCEPT: 'sts-only', STS_ENVIRONMENT: 'staging' },
+      'the api-metrics override in an unknown environment',
+      { API_METRICS_CREDENTIAL_ACCEPT: 'sts-only', STS_ENVIRONMENT: 'development' },
     ],
     [
       'the api-metrics override disabled',
@@ -463,7 +466,7 @@ describe('GET /.well-known/oauth-protected-resource on the Worker', () => {
   it.each([
     ['legacy-and-sts', 'production', 'https://o11y.kiloapps.io', STS_ISSUERS.production],
     ['sts-only', 'production', 'https://o11y.kiloapps.io', STS_ISSUERS.production],
-    ['sts-only', 'development', 'http://localhost:8801', STS_ISSUERS.development],
+    ['sts-only', 'staging', 'http://localhost:8801', STS_ISSUERS.staging],
   ])(
     'serves the document the %s challenge names in %s, from configuration only',
     async (mode, environment, origin, issuer) => {
@@ -744,7 +747,7 @@ describe('API_METRICS_CREDENTIAL_ACCEPT, the api-metrics write alone', () => {
       expect(fetches).toEqual([]);
     });
 
-    it.each([undefined, 'staging'])(
+    it.each([undefined, 'development'])(
       'answers 500 on the api-metrics write alone when STS_ENVIRONMENT is %j',
       async environment => {
         const fetches = stubFetch();

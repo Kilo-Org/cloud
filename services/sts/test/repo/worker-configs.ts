@@ -14,7 +14,7 @@ export const STS_DEPLOYMENTS: ReadonlyMap<string, StsEnvironment> = new Map<stri
   [
     ['sts', 'production'],
     ['sts-staging', 'staging'],
-    ['sts-local', 'development'],
+    ['sts-local', 'staging'],
   ]
 );
 

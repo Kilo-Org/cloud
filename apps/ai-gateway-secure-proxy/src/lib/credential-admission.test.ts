@@ -426,19 +426,19 @@ describe('the STS environment comes from the deployment labels', () => {
     expect(network.forwarded()).toEqual([FORWARDED]);
   });
 
-  it('the local fixture switch off Vercel accepts only development tokens', async () => {
+  it('the local fixture switch off Vercel accepts only staging tokens', async () => {
     stubEnv({ ...OFF_VERCEL, [LOCAL_STS_FIXTURE_ENV]: '1' });
     const network = mockNetwork();
     const handler = newHandler();
 
-    const development = await handler(
-      proxyRequest(`Bearer ${serviceToken({ iss: STS_ISSUERS.development, env: 'development' })}`)
+    const staging = await handler(
+      proxyRequest(`Bearer ${serviceToken({ iss: STS_ISSUERS.staging, env: 'staging' })}`)
     );
     const production = await handler(proxyRequest(`Bearer ${serviceToken()}`));
     const missing = await handler(proxyRequest(null));
 
-    expect([development.status, production.status]).toEqual([200, 401]);
-    expect(network.keySetUrls()).toEqual([`${STS_ISSUERS.development}${JWKS_PATH}`]);
+    expect([staging.status, production.status]).toEqual([200, 401]);
+    expect(network.keySetUrls()).toEqual([`${STS_ISSUERS.staging}${JWKS_PATH}`]);
     expect(missing.headers.get('www-authenticate')).toBe(
       `Bearer resource_metadata="http://localhost:3020${PROTECTED_RESOURCE_PATH}"`
     );

@@ -90,7 +90,6 @@ export function credentialAcceptance(mode: string | undefined): CredentialAccept
  */
 const RESOURCE_ORIGINS: Readonly<Partial<Record<StsEnvironment, string>>> = {
   production: 'https://cloud-agent-next.kilosessions.ai',
-  development: 'http://localhost:8794',
 };
 
 /**

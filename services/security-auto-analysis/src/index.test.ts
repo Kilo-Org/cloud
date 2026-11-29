@@ -242,6 +242,20 @@ describe('manual remediation ingress', () => {
 });
 
 describe('security analysis callback ingress', () => {
+  it('does not admit an HTTP HMAC or caller props in binding-only mode', async () => {
+    const get = vi.fn(async () => CALLBACK_SECRET);
+    const response = await worker.fetch(
+      callbackRequest({ 'X-Callback-Token': await callbackTokenFor() }),
+      {
+        CALLBACK_TOKEN_SECRET: { get },
+        SECURITY_CALLBACK_CREDENTIAL_ACCEPT: 'binding-only',
+      } as unknown as CloudflareEnv,
+      { props: { caller: 'cloud-agent-next' } } as unknown as ExecutionContext
+    );
+    expect(response.status).toBe(401);
+    expect(get).not.toHaveBeenCalled();
+  });
+
   it('rejects callback traffic without a scoped callback token', async () => {
     const response = await worker.fetch(callbackRequest(), {
       ENVIRONMENT: 'development',

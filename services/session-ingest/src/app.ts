@@ -23,10 +23,15 @@ import {
 } from '@kilocode/worker-utils/internal-auth-observation';
 import { withDORetry } from '@kilocode/worker-utils';
 import {
+  bindingCallerAcceptance,
+  serviceBindingProps,
+} from '@kilocode/worker-utils/service-binding-caller';
+import {
   RESOURCE_METADATA_PATH,
   createInvalidateAuth,
   protectedResourceMetadata,
 } from './session-access-invalidate-auth';
+import { cloudAgentBindingCaller } from './cloud-agent-caller-auth';
 
 const invalidateSessionAccessSchema = z.object({
   kiloUserId: z.string().min(1),
@@ -75,6 +80,16 @@ const requireValidInternalSecret = createMiddleware<AppEnv>(async (c, next) => {
   return next();
 });
 
+const requireCloudAgentCaller = createMiddleware<AppEnv>(async (c, next) => {
+  const mode = bindingCallerAcceptance(c.env.SESSION_INGEST_CALLER_ACCEPT);
+  if (mode === null) return c.json({ success: false, error: 'Service misconfigured' }, 500);
+  if (mode !== 'legacy-only' && cloudAgentBindingCaller.safeParse(serviceBindingProps(c)).success) {
+    return next();
+  }
+  if (mode === 'binding-only') return c.json({ success: false, error: 'Unauthorized' }, 401);
+  return requireValidInternalSecret(c, next);
+});
+
 /**
  * The invalidation route's guard: the shared secret, or under
  * `SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT` web's STS token
@@ -95,10 +110,25 @@ app.get(
 app.use('/api/*', kiloJwtAuthMiddleware);
 app.route('/api', api);
 
-// Scoped session routes are internet-reachable through this Worker hostname. The
-// internal secret authenticates the proxy; the JWT identifies the owning user.
+// Scoped session routes are internet-reachable. The caller credential authenticates the
+// proxy; the JWT identifies the owning user.
+app.use(
+  '/internal/cloud-agent/v1/*',
+  createMiddleware<AppEnv>((c, next) =>
+    bindingCallerAcceptance(c.env.SESSION_INGEST_CALLER_ACCEPT) === 'legacy-only'
+      ? next()
+      : requireCloudAgentCaller(c, next)
+  )
+);
 app.use('/internal/cloud-agent/v1/*', kiloJwtAuthMiddleware);
-app.use('/internal/cloud-agent/v1/*', requireValidInternalSecret);
+app.use(
+  '/internal/cloud-agent/v1/*',
+  createMiddleware<AppEnv>((c, next) =>
+    bindingCallerAcceptance(c.env.SESSION_INGEST_CALLER_ACCEPT) === 'legacy-only'
+      ? requireValidInternalSecret(c, next)
+      : next()
+  )
+);
 app.route('/internal/cloud-agent/v1', cloudAgentSessionScopeApi);
 
 // Public session endpoint: resolve the purpose-bound share token, then return
@@ -182,8 +212,7 @@ app.post('/internal/session-access/invalidate', requireSessionAccessInvalidate, 
   return c.body(null, 204);
 });
 
-// Internal route for service-binding HTTP fetch (secret-protected)
-app.get('/internal/session/:sessionId/export', requireValidInternalSecret, async c => {
+app.get('/internal/session/:sessionId/export', requireCloudAgentCaller, async c => {
   const kiloUserId = c.req.header('X-Kilo-User-Id');
   if (!kiloUserId) return c.json({ success: false, error: 'Missing X-Kilo-User-Id' }, 400);
 

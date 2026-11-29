@@ -230,6 +230,37 @@ serving source anymore.
 - `SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE=worker` is the default and targets `${SECURITY_ANALYSIS_CALLBACK_WORKER_BASE_URL}/internal/security-analysis-callback/:findingId`; base URL must be reachable from `cloud-agent-next`. Worker ingress validates, enqueues callback finalization, then returns `202`.
 - `SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE=web` targets `${SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL}/api/internal/security-analysis-callback/:findingId`; this is compatibility-only rollback routing while legacy callback traffic drains, not the durable default.
 
+**Callback service binding:**
+
+`SECURITY_CALLBACK_CREDENTIAL_ACCEPT` is unset by default (`legacy-only`). Use
+`legacy-and-binding` to accept legacy HTTP HMACs alongside the binding, or `binding-only` to
+refuse HTTP callback authentication on the legacy routes. The dedicated binding route requires
+exactly `props: { caller: 'cloud-agent-next' }`, the current random attempt proof in the typed
+request body, and a running attempt. Its URL is routing only and carries no authorization.
+The consumer rechecks attempt state. Remediation settlement also conditions the final write on the
+running attempt, its proof hash and its session. A callback refused by the binding is never retried
+via the public URL or with an HMAC.
+
+Keep the switches unset until the compatible restart reader is serving as the rollback floor,
+the random restart writer is serving, and older deterministic or potentially logged proofs have
+settled over HTTP. Then enable `legacy-and-binding`, set
+`CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS=binding` on Cloud Agent Next, and finally set
+`SECURITY_CALLBACK_TARGET_AUTH=binding` here. Only the last switch creates typed targets; the
+proof is never in their URL, and previously prepared targets still carry their original HMAC.
+A deterministic restart claim is never a binding proof. With the binding writer set, the
+restart uses the existing HMAC path only if the receiver accepts legacy credentials; otherwise
+the replacement launch fails before session preparation. Exclude public compatibility ingress
+before `binding-only`, and prove a full legacy drain.
+
+Rollback floor: stop the writer first. Restore `legacy-and-binding` if the receiver had moved to
+`binding-only`, then unset `SECURITY_CALLBACK_TARGET_AUTH` so new targets use the existing Worker
+HTTP/HMAC path. Keep the typed binding reader (`legacy-and-binding`) and
+`CALLBACK_SENDER_AUTH_SECURITY_AUTO_ANALYSIS=binding` serving until every previously prepared
+binding target has settled and its pending sender retries and queued callbacks have drained. Only
+then roll either Worker back below this change or clear those switches; a receiver that no longer
+accepts the binding refuses those callbacks permanently. Do not switch to web routing as rollback:
+the web callback sender can omit the legacy token that the compatibility relay needs.
+
 **Owner-scoped stop** (surgical):
 
 ```sql

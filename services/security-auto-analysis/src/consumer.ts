@@ -38,7 +38,6 @@ type QueueTransitionContext = {
   owner?: QueueOwner;
   findingId?: string;
   queueId: string;
-  claimToken?: string | null;
   fromState: QueueStatus;
   toState: QueueStatus;
   attemptCount?: number;
@@ -78,7 +77,6 @@ function logQueueTransition(context: QueueTransitionContext): void {
     owner_id: context.owner?.id,
     finding_id: context.findingId,
     queue_id: context.queueId,
-    claim_token: context.claimToken,
     from_state: context.fromState,
     to_state: context.toState,
     attempt_count: context.attemptCount,
@@ -217,7 +215,6 @@ async function markQueuePendingState(params: TransitionParams): Promise<void> {
     jobId: params.logContext?.jobId,
     owner: params.logContext?.owner,
     findingId: params.logContext?.findingId,
-    claimToken: params.claimToken,
     attemptCount,
     actorUserId: params.logContext?.actorUserId,
     actorResolutionMode: params.logContext?.actorResolutionMode,
@@ -226,7 +223,6 @@ async function markQueuePendingState(params: TransitionParams): Promise<void> {
   if (!result.updated) {
     logger.warn('Queue transition was not applied due to guard mismatch', {
       queue_id: params.rowId,
-      claim_token: params.claimToken,
       desired_status: params.status,
     });
   }
@@ -325,7 +321,6 @@ async function processOwnerMessage(params: {
       owner: params.owner,
       findingId: claimedRow.finding_id,
       queueId: claimedRow.id,
-      claimToken: claimedRow.claim_token,
       fromState: 'queued',
       toState: 'pending',
       attemptCount: claimedRow.attempt_count,
@@ -778,13 +773,13 @@ export async function consumeOwnerBatch(
       });
 
       message.ack();
-    } catch (error) {
+    } catch {
       logger.error('Failed processing owner queue message', {
         queue: batch.queue,
         owner_type: owner.type,
         owner_id: owner.id,
         attempts: message.attempts,
-        error: error instanceof Error ? error.message : String(error),
+        error: 'owner_processing_failed',
       });
 
       message.retry();

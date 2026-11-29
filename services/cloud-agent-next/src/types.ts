@@ -546,6 +546,8 @@ export type Env = {
   /** Service binding for the session ingest worker */
   SESSION_INGEST: SessionIngestBinding;
   SESSION_SYNC?: Fetcher;
+  WEBHOOK_AGENT_INGEST?: Fetcher;
+  SECURITY_AUTO_ANALYSIS?: Fetcher;
   CONTAINER_USAGE_METER: ContainerUsageRpcMethods & ContainerBillingStatusRpcMethods;
   /** Outbound internal-auth secret; read through readCloudAgentNextStoreSecret (secrets.ts). */
   INTERNAL_API_SECRET_PROD: SecretsStoreSecret;
@@ -618,6 +620,8 @@ export type Env = {
    * readCloudAgentNextSecret (secrets.ts). Distinct from the outbound store copy above.
    */
   INTERNAL_API_SECRET?: string;
+  /** Native Code Review admission on its tRPC edges; unset retains header credentials only. */
+  INTERNAL_API_CALLER_ACCEPT?: string;
   /**
    * Credentials the tRPC internal guard and both balance bypasses accept (internal-service-auth.ts):
    * `disabled`, `legacy-only` (unset), `legacy-and-sts` or `sts-only`.
@@ -705,6 +709,8 @@ export type TRPCContext = {
    * (see secrets.ts). Absent only where a test calls the router outside a Worker invocation.
    */
   executionCtx?: SecretsExecutionContext;
+  /** Set only for a tRPC action admitted by the native Code Review binding gate. */
+  codeReviewBindingAction?: 'prepareSession' | 'updateSession';
   userId: string;
   request: Request;
   authToken: string;

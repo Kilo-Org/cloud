@@ -159,7 +159,7 @@ function legacyToken() {
 async function post(
   env: Env,
   credentials: { bearer?: string; callbackToken?: string; capability?: string },
-  resource: { triggerId?: string; requestId?: string } = {}
+  resource: { triggerId?: string; requestId?: string; props?: unknown } = {}
 ) {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -174,7 +174,7 @@ async function post(
   if (credentials.capability !== undefined) {
     headers[CALLBACK_CAPABILITY_HEADER] = credentials.capability;
   }
-  const ctx = { waitUntil: vi.fn(), passThroughOnException: vi.fn(), props: {} };
+  const ctx = { waitUntil: vi.fn(), passThroughOnException: vi.fn(), props: resource.props };
   return callbacks.request(
     '/execution',
     { method: 'POST', headers, body: JSON.stringify(payload) },
@@ -442,6 +442,77 @@ describe('legacy acceptance beside STS', () => {
     expect(response.headers.get('www-authenticate')).toMatch(/^Bearer /);
     expect(h.updateRequest).not.toHaveBeenCalled();
     expect(h.secretGet).not.toHaveBeenCalled();
+  });
+});
+
+describe('execution callback through the service binding', () => {
+  const caller = { caller: 'cloud-agent-next' };
+
+  it.each(['legacy-and-binding', 'binding-only'])(
+    'settles the right request under %s',
+    async mode => {
+      const h = await harness({ EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: mode });
+      const res = await post(h.env, { capability: h.capability }, { props: caller });
+      expect(res.status).toBe(200);
+      expect(h.updateRequest).toHaveBeenCalledWith(
+        REQUEST_ID,
+        expect.objectContaining({ process_status: 'success' })
+      );
+      expect(h.secretGet).not.toHaveBeenCalled();
+      expect(executionCallbackStsCheck).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([undefined, {}, { caller: 'web' }, { ...caller, extra: true }])(
+    'refuses caller props %j before checking the capability',
+    async props => {
+      const h = await harness({ EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: 'binding-only' });
+      const res = await post(h.env, { capability: h.capability }, { props });
+      expect(res.status).toBe(401);
+      expect(h.hasLiveCallbackCapability).not.toHaveBeenCalled();
+      expect(h.updateRequest).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([undefined, 'invalid', 'expired'])(
+    'refuses a %j capability with valid caller props',
+    async capability => {
+      const h = await harness(
+        { EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: 'legacy-and-binding' },
+        capability === 'expired' ? { capabilityExpiresAt: Date.now() } : {}
+      );
+      const res = await post(
+        h.env,
+        { capability: capability === 'expired' ? h.capability : capability },
+        { props: caller }
+      );
+      expect(res.status).toBe(403);
+      expect(h.updateRequest).not.toHaveBeenCalled();
+    }
+  );
+
+  it('still refuses to settle a different session', async () => {
+    const h = await harness(
+      { EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: 'binding-only' },
+      { storedSessionId: 'another-session' }
+    );
+    const res = await post(h.env, { capability: h.capability }, { props: caller });
+    expect(res.status).toBe(403);
+    expect(h.updateRequest).not.toHaveBeenCalled();
+  });
+
+  it.each([undefined, 'legacy-and-binding'])('keeps the legacy callback under %j', async mode => {
+    const h = await harness({ EXECUTION_CALLBACK_CREDENTIAL_ACCEPT: mode });
+    const res = await post(h.env, { callbackToken: await legacyToken() });
+    expect(res.status).toBe(200);
+    expect(h.updateRequest).toHaveBeenCalledOnce();
+    expect(h.hasLiveCallbackCapability).not.toHaveBeenCalled();
+  });
+
+  it('does not let valid caller props bypass legacy-only mode', async () => {
+    const h = await harness({});
+    expect((await post(h.env, { capability: h.capability }, { props: caller })).status).toBe(401);
+    expect(h.updateRequest).not.toHaveBeenCalled();
   });
 });
 

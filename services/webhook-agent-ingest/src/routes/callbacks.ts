@@ -5,17 +5,23 @@ import { logger } from '../util/logger';
 import { resError, resSuccess, verifyCallbackToken } from '@kilocode/worker-utils';
 import { INTERNAL_CALLER_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { CloudAgentCallbackFailureSchema } from '@kilocode/worker-utils/cloud-agent-failure';
+import {
+  serviceBindingCallerSchema,
+  serviceBindingProps,
+} from '@kilocode/worker-utils/service-binding-caller';
 import { withDORetry } from '../util/do-retry';
 import { expectedSecret, secretUnavailableResponse } from '../secrets';
 import {
   callbackAuthMisconfigured,
   callbackCredentialAcceptance,
   executionCallbackStsCheck,
+  EXECUTION_CALLBACK_WORKLOAD,
   mixedCredentials,
 } from '../util/callback-sts';
 import { CALLBACK_CAPABILITY_HEADER, presentedCapabilityHash } from '../util/callback-capability';
 
 const CALLBACK_TOKEN_HEADER = 'X-Callback-Token';
+const callbackBindingCaller = serviceBindingCallerSchema([EXECUTION_CALLBACK_WORKLOAD]);
 
 type CallbackResource = { namespace: string; triggerId: string; requestId: string };
 
@@ -63,10 +69,8 @@ async function legacyCheck(
 }
 
 /**
- * The per-request half of an STS callback (src/util/callback-capability.ts): the presented
- * capability must be the live one stored for this exact request, in the Durable Object of its
- * namespace and trigger. Runs only after a valid STS token, so it never admits on its own. Null
- * when it matches, else a 403 without a challenge: redelivering the same callback cannot fix it.
+ * The per-request check for STS and binding callbacks. The capability must be live for this exact
+ * request, namespace and trigger; it never admits on its own.
  */
 async function capabilityCheck(
   c: Context<HonoContext>,
@@ -94,19 +98,22 @@ async function capabilityCheck(
   return c.json(resError('Forbidden'), 403);
 }
 
-/**
- * The credential check `EXECUTION_CALLBACK_CREDENTIAL_ACCEPT` selects (src/util/callback-sts.ts).
- * `legacy-only`, the default, runs exactly the callback-token check and reads no new header. An STS
- * callback needs a valid STS token and then the live capability of the request it names; any STS
- * refusal is final, never a fall back to the callback token. A request carrying both an STS token
- * and a callback token is refused.
- */
+// Binding and STS callers must also prove the capability of the request they name.
 async function authenticate(
   c: Context<HonoContext>,
   resource: CallbackResource
 ): Promise<Response | null> {
   const acceptance = callbackCredentialAcceptance(c.env.EXECUTION_CALLBACK_CREDENTIAL_ACCEPT);
   if (acceptance === null) return callbackAuthMisconfigured('accept_mode');
+  if (acceptance.binding && callbackBindingCaller.safeParse(serviceBindingProps(c)).success) {
+    if (
+      c.req.header('Authorization') !== undefined ||
+      c.req.header(CALLBACK_TOKEN_HEADER) !== undefined
+    ) {
+      return mixedCredentials(c.env);
+    }
+    return capabilityCheck(c, resource);
+  }
   if (!acceptance.sts) {
     return acceptance.legacy ? legacyCheck(c, resource) : c.json(resError('Unauthorized'), 401);
   }

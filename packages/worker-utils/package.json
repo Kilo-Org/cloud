@@ -47,6 +47,8 @@
     "./gitlab-url": "./src/gitlab-url.ts",
     "./callback-token": "./src/callback-token.ts",
     "./sts-sender": "./src/sts-sender.ts",
+    "./service-binding-caller": "./src/service-binding-caller.ts",
+    "./security-callback-binding": "./src/security-callback-binding.ts",
     "./cloud-agent-next-client": "./src/cloud-agent-next-client.ts",
     "./cloud-agent-session-access": "./src/cloud-agent-session-access.ts",
     "./cloud-agent-session-sync": "./src/cloud-agent-session-sync.ts",

@@ -43,6 +43,10 @@ import {
   cancelRemediation,
   startManualRemediation,
 } from './remediation.js';
+import { legacyCallbackRefusal } from './callback-credential.js';
+
+import { SECURITY_CALLBACK_BINDING_PATH } from '@kilocode/worker-utils/security-callback-binding';
+import { receiveSecurityCallback } from './callback-binding.js';
 
 /**
  * Compares the internal API secret for one route family and reports each acceptance for the
@@ -117,6 +121,10 @@ async function handleFetch(
   ctx?: ExecutionContext
 ): Promise<Response> {
   const url = new URL(request.url);
+
+  if (request.method === 'POST' && url.pathname === SECURITY_CALLBACK_BINDING_PATH) {
+    return receiveSecurityCallback(request, env, ctx);
+  }
 
   if (request.method === 'GET' && url.pathname === '/health') {
     return Response.json({
@@ -302,6 +310,8 @@ async function handleFetch(
     if (!attemptToken) {
       return Response.json({ error: 'Missing callback attempt token' }, { status: 400 });
     }
+    const refusal = legacyCallbackRefusal(env);
+    if (refusal !== null) return refusal;
     const callbackTokenSecret = await readSecurityAutoAnalysisSecret(
       env,
       'CALLBACK_TOKEN_SECRET',
@@ -366,6 +376,8 @@ async function handleFetch(
     if (!attemptToken) {
       return Response.json({ error: 'Missing callback attempt token' }, { status: 400 });
     }
+    const refusal = legacyCallbackRefusal(env);
+    if (refusal !== null) return refusal;
     const callbackTokenSecret = await readSecurityAutoAnalysisSecret(
       env,
       'CALLBACK_TOKEN_SECRET',

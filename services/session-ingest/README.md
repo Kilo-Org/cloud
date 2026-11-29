@@ -58,6 +58,21 @@ other internal routes keep `X-Internal-Secret`.
 Production leaves the switch unset until the scope is registered and granted to `web`. The flip
 order is `legacy-and-sts` here, then `sts` on web, then `sts-only` here; rollback is `legacy-only`.
 
+## Cloud Agent Next caller credentials
+
+`SESSION_INGEST_CALLER_ACCEPT` controls only `/internal/cloud-agent/v1/*` and
+`/internal/session/:sessionId/export`. Unset, empty or `legacy-only` keeps the internal secret
+check. `legacy-and-binding` also accepts `props: { caller: 'cloud-agent-next' }` on the service
+binding, and `binding-only` requires those props. Scoped session routes still require the user JWT.
+When binding admission is enabled, the caller is checked before the JWT lookup.
+
+Set the receiver to `legacy-and-binding` before setting `SESSION_INGEST_CALLER_AUTH=binding` on
+Cloud Agent Next. After the legacy drain, the receiver can move to `binding-only`. Roll back by
+restoring `legacy-and-binding` first if necessary, then unsetting the sender switch.
+
+`SESSION_INGEST_RPC_CALLER_ACCEPT` is separate: unset, empty or `open` preserves tokenless RPC;
+`binding-only` requires the same caller props on every RPC method. Restore `open` to roll it back.
+
 ## Session export (authenticated)
 
 Use a Kilo user JWT to fetch session data by `session_id`:

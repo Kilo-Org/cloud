@@ -14,6 +14,8 @@ export type Env = Omit<
   DIRECT_INGEST_PERCENT: string;
   DIRECT_INGEST_MAX_BYTES: string;
   SESSION_SHARE_TOKEN_MIN_IAT: string;
+  SESSION_INGEST_CALLER_ACCEPT?: string;
+  SESSION_INGEST_RPC_CALLER_ACCEPT?: string;
   /**
    * Which credentials `POST /internal/session-access/invalidate` accepts
    * (`session-access-invalidate-auth.ts`): unset or `legacy-only` (`X-Internal-Secret`),

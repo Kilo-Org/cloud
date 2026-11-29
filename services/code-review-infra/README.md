@@ -26,6 +26,20 @@ Production secrets are set with `wrangler secret put`; public URLs are configure
 (the bundle over the `STS` SecretsBroker binding). An unrecognised value refuses every read, and the
 `sts` source never falls back to the legacy binding.
 
+### Cloud Agent Next caller credential
+
+Unset, empty or `legacy` for `CLOUD_AGENT_NEXT_CALLER_AUTH` preserves the URL transport and
+shared-key header. `binding` uses `CLOUD_AGENT_NEXT` with this Worker's logical caller name
+and omits only the shared key; the customer bearer and balance-bypass flag stay unchanged.
+Cloud Agent Next checks native props before customer JWT lookup on `prepareSession`,
+`updateSession`, and skip requests on `initiateFromKilocodeSessionV2` and `sendMessageV2`.
+The binding does not authorize other internal procedures or `/internal/*` routes.
+
+Before enabling the sender switch, the receiver needs `INTERNAL_API_CALLER_ACCEPT` set to
+`legacy-and-binding` and `INTERNAL_CREDENTIAL_ACCEPT` in a mode that permits legacy credentials.
+Keep the shared-key path while web, webhook ingestion, or security analysis still uses it.
+Unset the sender switch to roll back.
+
 ### Secret source comparison (`SECRETS_COMPARE_ENABLED`)
 
 While `SECRETS_SOURCE` is `secrets-store`, `SECRETS_COMPARE_ENABLED: "true"` makes the first review

@@ -18,6 +18,10 @@ import {
   AttributionEventResponse,
   MAX_TRACK_BODY_BYTES,
 } from './schemas';
+import {
+  isWorkerExportSchedule,
+  runWorkerExporter,
+} from '../../../scripts/secrets-migration/batch-copy/worker-exporter.mjs';
 
 export { AttributionTrackerDO };
 
@@ -319,4 +323,10 @@ app.onError((err, c) => {
   return c.json({ success: false, error: 'Internal server error' }, 500);
 });
 
-export default app;
+export default Object.assign(app, {
+  async scheduled(controller: ScheduledController, env: Env): Promise<void> {
+    if (isWorkerExportSchedule(controller)) {
+      await runWorkerExporter(controller, env, 'kilo-ai-attribution');
+    }
+  },
+});

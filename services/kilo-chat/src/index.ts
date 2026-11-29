@@ -34,6 +34,10 @@ import {
   type PostMessageAsUserParams,
   type PostMessageAsUserResult,
 } from './services/post-message-as-user';
+import {
+  isWorkerExportSchedule,
+  runWorkerExporter,
+} from '../../../scripts/secrets-migration/batch-copy/worker-exporter.mjs';
 export { MembershipDO } from './do/membership-do';
 export { ConversationDO } from './do/conversation-do';
 export { SandboxStatusDO } from './do/sandbox-status-do';
@@ -125,6 +129,12 @@ registerInternalRoutes(app);
 export class KiloChatService extends WorkerEntrypoint<Env> {
   async fetch(request: Request): Promise<Response> {
     return app.fetch(request, this.env, this.ctx);
+  }
+
+  async scheduled(controller: ScheduledController): Promise<void> {
+    if (isWorkerExportSchedule(controller)) {
+      await runWorkerExporter(controller, this.env, 'kilo-chat');
+    }
   }
 
   /**

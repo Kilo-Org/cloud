@@ -28,6 +28,10 @@ import { doNameForAttempt } from './do-name';
 import { readCodeReviewInfraSecret } from './secrets';
 import { runCallbackSecretCopy } from './callback-secret-copy';
 import {
+  isWorkerExportSchedule,
+  runWorkerExporter,
+} from '../../../scripts/secrets-migration/batch-copy/worker-exporter.mjs';
+import {
   REVIEW_ROUTES,
   RESOURCE_METADATA_PATH,
   createBackendAuth,
@@ -304,6 +308,11 @@ export { app };
 export default {
   fetch: app.fetch,
   async scheduled(controller, env) {
+    if (isWorkerExportSchedule(controller)) {
+      await runWorkerExporter(controller, env, 'kilo-code-review-worker');
+      return;
+    }
+
     controller.noRetry();
     console.log(JSON.stringify(await runCallbackSecretCopy(controller, env)));
   },

@@ -1,5 +1,9 @@
 import { getScimSyncDOStub, ScimSyncDO } from './dos/ScimSyncDO';
 import { logger } from './util/logger';
+import {
+  isWorkerExportSchedule,
+  runWorkerExporter,
+} from '../../../scripts/secrets-migration/batch-copy/worker-exporter.mjs';
 
 export { ScimSyncDO };
 
@@ -30,7 +34,11 @@ export default {
    * only matters when that chain dies — an eviction with exhausted alarm
    * retries. `ensureScheduled` leaves a live alarm alone.
    */
-  async scheduled(_controller: ScheduledController, env: Env): Promise<void> {
+  async scheduled(controller: ScheduledController, env: Env): Promise<void> {
+    if (isWorkerExportSchedule(controller)) {
+      await runWorkerExporter(controller, env, 'cloudflare-scim-sync');
+      return;
+    }
     const { armed, nextAlarmAt } = await getScimSyncDOStub(env).ensureScheduled();
     if (armed) {
       logger.warn('SCIM sync was not scheduled; cron re-armed it', { nextAlarmAt });

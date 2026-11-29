@@ -131,6 +131,10 @@ import {
   BITBUCKET_API_ORIGIN,
   BITBUCKET_GIT_ORIGIN,
 } from '@kilocode/worker-utils/scm-capability-contract';
+import {
+  isWorkerExportSchedule,
+  runWorkerExporter,
+} from '../../../scripts/secrets-migration/batch-copy/worker-exporter.mjs';
 
 export type GetTokenForRepoParams = {
   githubRepo: string;
@@ -1850,6 +1854,11 @@ export default {
       if (error instanceof GitHubIdentityConflictError)
         return Response.json({ error: 'connection_conflict' }, { status: 409 });
       return Response.json({ error: 'disconnect_failed' }, { status: 502 });
+    }
+  },
+  async scheduled(controller: ScheduledController, env: ServiceHttpEnv): Promise<void> {
+    if (isWorkerExportSchedule(controller)) {
+      await runWorkerExporter(controller, env, 'git-token-service');
     }
   },
 } satisfies ExportedHandler<ServiceHttpEnv>;

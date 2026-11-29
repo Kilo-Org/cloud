@@ -2,6 +2,10 @@ import { Container, ContainerProxy } from '@cloudflare/containers';
 import { Hono } from 'hono';
 import { withCloudflareAccess } from './cf-access.middleware';
 import { readSecretState } from './secrets';
+import {
+  isWorkerExportSchedule,
+  runWorkerExporter,
+} from '../../../scripts/secrets-migration/batch-copy/worker-exporter.mjs';
 
 export { ContainerProxy };
 
@@ -164,4 +168,10 @@ app.all('/*', async c => {
   });
 });
 
-export default app;
+export default Object.assign(app, {
+  async scheduled(controller: ScheduledController, env: Env) {
+    if (isWorkerExportSchedule(controller)) {
+      await runWorkerExporter(controller, env, 'kilo-ops');
+    }
+  },
+});

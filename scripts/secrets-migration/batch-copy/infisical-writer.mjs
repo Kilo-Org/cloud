@@ -24,51 +24,68 @@ const FOLDER_PATH = /^\/migration-temp(?:\/[a-z0-9][a-z0-9_.-]{0,99})+$/;
 const MAX_VALUE_BYTES = 65_536;
 const MAX_RESPONSE_BYTES = 1_048_576;
 const FETCH_TIMEOUT_MS = 15_000;
-// Quota and transient failures (429, 5xx, network): at most five attempts per request, waiting
-// for Retry-After (capped) or for 1, 2, 4 and 8 seconds with jitter.
+// Quota and transient failures: at most five attempts per request. A 429 waits for Retry-After
+// (capped) or 5, 10, 20, 40 s, about one rate-limit window in total; a 5xx, a network error or a
+// response body that stalls or breaks waits 1, 2, 4, 8 s. Every backoff has jitter.
 const MAX_ATTEMPTS = 5;
 const BACKOFF_MS = [1_000, 2_000, 4_000, 8_000];
+const QUOTA_BACKOFF_MS = [5_000, 10_000, 20_000, 40_000];
 const MAX_RETRY_AFTER_MS = 60_000;
 
 // Keep the receiver unbound for runtimes that reject a detached `fetch`.
 const globalFetch = (url, init) => fetch(url, init);
 const globalSleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+/**
+ * The parsed JSON body, or undefined when it is empty, oversized or not JSON. Throws when the body
+ * stalls past the request timeout or the stream breaks, so the caller can retry.
+ */
 async function readJson(response) {
   if (!response.body) return undefined;
   const reader = response.body.getReader();
-  const decoder = new TextDecoder('utf-8', { fatal: true });
-  let text = '';
+  const chunks = [];
   let size = 0;
   try {
     for (;;) {
       const { done, value } = await reader.read();
-      if (done) return JSON.parse(text + decoder.decode());
+      if (done) break;
       size += value.byteLength;
       if (size > MAX_RESPONSE_BYTES) return undefined;
-      text += decoder.decode(value, { stream: true });
+      chunks.push(value);
     }
   } finally {
     // Do not let a stalled cancellation delay the verdict.
     void reader.cancel().catch(() => {});
   }
+  try {
+    const bytes = new Uint8Array(size);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+  } catch {
+    return undefined;
+  }
 }
 
-function retryDelay(response, attempt) {
-  const header = response?.headers?.get('retry-after');
+function retryDelay(response, attempt, quota) {
+  const header = quota ? response.headers.get('retry-after') : null;
   if (header) {
     const seconds = Number(header);
     const ms = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(header) - Date.now();
     if (Number.isFinite(ms)) return Math.min(Math.max(ms, 0), MAX_RETRY_AFTER_MS);
   }
-  const base = BACKOFF_MS[Math.min(attempt, BACKOFF_MS.length - 1)];
+  const schedule = quota ? QUOTA_BACKOFF_MS : BACKOFF_MS;
+  const base = schedule[Math.min(attempt, schedule.length - 1)];
   return Math.round(base * (0.75 + Math.random() * 0.5));
 }
 
 /**
- * One request with quota-aware retries. Resolves to `{ status, json }`; `status` 0 means no reply
- * arrived after the last attempt. A retried create can answer 400 for its own earlier write;
- * callers treat 400 as "exists" and decide by readback, never by overwriting.
+ * One request with quota-aware retries. Resolves to `{ status, json }`; `status` 0 means no
+ * complete reply arrived by the last attempt. A retried create can answer 400 for its own earlier
+ * write; callers treat 400 as "exists" and decide by readback, never by overwriting.
  */
 async function call({ fetchImpl, sleep }, accessToken, method, path, body) {
   for (let attempt = 0; ; attempt++) {
@@ -89,15 +106,21 @@ async function call({ fetchImpl, sleep }, accessToken, method, path, body) {
       response = undefined;
     }
     const status = response?.status ?? 0;
-    const transient = status === 0 || status === 429 || status >= 500;
-    if (!transient || attempt + 1 >= MAX_ATTEMPTS) {
-      return {
-        status,
-        json: response ? await readJson(response).catch(() => undefined) : undefined,
-      };
+    const quota = status === 429;
+    let complete = response !== undefined && !quota && status < 500;
+    let json;
+    if (complete) {
+      try {
+        json = await readJson(response);
+      } catch {
+        complete = false;
+      }
     }
+    if (complete) return { status, json };
+    const last = attempt + 1 >= MAX_ATTEMPTS;
+    if (last) return { status: quota || status >= 500 ? status : 0, json: undefined };
     void response?.body?.cancel().catch(() => {});
-    await sleep(retryDelay(response, attempt));
+    await sleep(retryDelay(response, attempt, quota));
   }
 }
 

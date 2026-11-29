@@ -172,6 +172,63 @@ test('caps Retry-After at 60 s and backs off 1, 2, 4, 8 s with jitter otherwise'
   assert.equal(down.calls.length, 5);
 });
 
+test('a 429 without Retry-After backs off 5, 10, 20, 40 s with jitter, then fails', async () => {
+  const waits = [];
+  const limited = flaky(fakeInfisical(), 10, () => new Response('', { status: 429 }));
+  assert.equal(await run(limited, { sleep: async ms => waits.push(ms) }), 'failed');
+  assert.equal(limited.calls.length, 5);
+  assert.equal(waits.length, 4);
+  [5_000, 10_000, 20_000, 40_000].forEach((base, i) => {
+    assert.ok(waits[i] >= base * 0.75 && waits[i] <= base * 1.25, `wait ${i}: ${waits[i]}`);
+  });
+});
+
+test('a readback whose 200 body stalls or breaks is retried, not failed at once', async () => {
+  const fake = fakeInfisical();
+  let broken = 1;
+  const waits = [];
+  const stalling = {
+    ...fake,
+    fetchImpl: async (url, init) => {
+      const response = await fake.fetchImpl(url, init);
+      if (init.method === 'GET' && broken > 0) {
+        broken -= 1;
+        const body = new ReadableStream({
+          start(controller) {
+            controller.error(new DOMException('The operation timed out.', 'TimeoutError'));
+          },
+        });
+        return new Response(body, { status: 200 });
+      }
+      return response;
+    },
+  };
+  assert.equal(await run(stalling, { sleep: async ms => waits.push(ms) }), 'created_equal');
+  assert.deepEqual(
+    fake.calls.map(({ method }) => method),
+    ['POST', 'GET', 'GET']
+  );
+  assert.equal(waits.length, 1);
+  assert.ok(waits[0] >= 750 && waits[0] <= 1_250);
+
+  // A body that never completes on any attempt ends as `failed` after five reads.
+  let reads = 0;
+  const dead = {
+    fetchImpl: async (url, init) => {
+      if (init.method === 'POST') return fake.fetchImpl(url, init);
+      reads += 1;
+      const body = new ReadableStream({
+        start(controller) {
+          controller.error(new Error('reset quoting a value'));
+        },
+      });
+      return new Response(body, { status: 200 });
+    },
+  };
+  assert.equal(await run(dead, { name: 'OTHER_KEY' }), 'failed');
+  assert.equal(reads, 5);
+});
+
 test('a create retried after an ambiguous failure compares, never overwrites', async () => {
   // The first POST wrote the value but its reply was lost; the retry gets the duplicate 400.
   const fake = fakeInfisical();

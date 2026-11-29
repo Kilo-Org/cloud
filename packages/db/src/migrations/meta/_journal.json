@@ -2745,6 +2745,13 @@
       "when": 1795942449393,
       "tag": "0391_burly_texas_twister",
       "breakpoints": true
+    },
+    {
+      "idx": 392,
+      "version": "7",
+      "when": 1795953999207,
+      "tag": "0392_restrict_web_browser_readers",
+      "breakpoints": true
     }
   ]
 }

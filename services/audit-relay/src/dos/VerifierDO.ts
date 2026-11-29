@@ -49,10 +49,24 @@ const FULL_COMPLETED_AT_KEY = 'full_completed_at';
 const FULL_BASELINE_AT_KEY = 'full_baseline_at';
 const FULL_OVERDUE_KEY = 'full_pass_overdue';
 const VERIFICATION_RESOLUTION_PREFIX = 'verification_resolution:';
+const RETIRED_EPISODE_PREFIX = 'retired_episode:';
 const CHECKPOINT_STATE_KEY = 'checkpoint_state';
 
 function failureEpisodeKey(kind: VerifyPassKind): string {
   return `failure_episode:${kind}`;
+}
+
+/**
+ * Bumped by every pass start, completion and failure of the kind. A preflight that awaits R2
+ * reads records it first and publishes only while it is unchanged, so an older invocation cannot
+ * overwrite a newer outcome with its late result.
+ */
+function passRevisionKey(kind: VerifyPassKind): string {
+  return `pass_revision:${kind}`;
+}
+
+function retiredEpisodeKey(episodeKey: string): string {
+  return `${RETIRED_EPISODE_PREFIX}${episodeKey}`;
 }
 
 function lastResultKey(kind: VerifyPassKind): string {
@@ -84,6 +98,8 @@ type VerifyPass = {
 export type StartPassResult =
   | { kind: 'started'; pass: VerifyPassKind; anchorKey: string | null; targetKey: string | null }
   | { kind: 'running'; pass: VerifyPassKind }
+  /** A newer pass of the kind started or finished while this preflight's reads were pending. */
+  | { kind: 'superseded'; pass: VerifyPassKind }
   | { kind: 'failed'; pass: VerifyPassKind; reason: VerifyFailureReason; detail: string };
 
 type SliceResult =
@@ -111,6 +127,35 @@ type PageDelivery = { kind: 'pending'; at: number | null } | PageAttempt | { kin
 type VerificationPage = { message: string; delivery: PageDelivery };
 type VerifyFailureEpisode = VerificationPage & { reason: VerifyFailureReason; since: number };
 type VerificationPageClaim = { key: string; message: string; token: string };
+
+/** One failure report's atomic outcome: a stale preflight records nothing. */
+type FailureRecord = { kind: 'stale' } | { kind: 'recorded'; page: VerificationPageClaim | null };
+
+/** The two pages one pass kind can owe after recovering: its failure page and its deadline page. */
+type ResolutionSlot = 'failure' | 'overdue';
+
+/** Every resolution a pass kind can owe; each key holds at most one debt, so retries stay bounded. */
+const RESOLUTION_SLOTS: ReadonlyArray<{ kind: VerifyPassKind; slot: ResolutionSlot }> = [
+  { kind: 'daily', slot: 'failure' },
+  { kind: 'full', slot: 'failure' },
+  { kind: 'full', slot: 'overdue' },
+];
+
+function verificationResolutionKey(kind: VerifyPassKind, slot: ResolutionSlot): string {
+  return `${VERIFICATION_RESOLUTION_PREFIX}${kind}:${slot}`;
+}
+
+/**
+ * The episode a completion retired while its page was still posting. The late confirmation may
+ * owe the same single resolution, but only while this token still owns the page and no newer
+ * episode of the kind exists; any other answer deletes the record, so retries stay bounded.
+ */
+type RetiredEpisode = {
+  token: string;
+  kind: VerifyPassKind;
+  slot: ResolutionSlot;
+  message: string;
+};
 
 const VERIFICATION_PAGE_ACTION = {
   failure: NEXT_STEP_VERIFY,
@@ -145,14 +190,20 @@ export class VerifierDO extends DurableObject<Env> {
   async startPass(kind: VerifyPassKind, now: number = Date.now()): Promise<StartPassResult> {
     await this.retryVerificationResolutions();
     if (kind === 'daily') await this.pageIfFullPassOverdue(now);
-    if (await this.ctx.storage.get<VerifyPass>(passKey(kind))) {
+    const storage = this.ctx.storage.kv;
+    if (storage.get<VerifyPass>(passKey(kind))) {
       // The runtime drops an alarm after its own retries run out; the next cron re-arms it so a
       // running pass can never stall without a slice scheduled.
       if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now());
       return { kind: 'running', pass: kind };
     }
 
-    const verified = (await this.ctx.storage.get<string>(VERIFIED_CHECKPOINT_KEY)) ?? null;
+    // The reads below await R2. A newer pass of the kind may start and even complete while they
+    // are pending, so every result this invocation publishes is fenced on this revision instead
+    // of overwriting the newer completion, its page or the anchor it moved.
+    const revision = storage.get<number>(passRevisionKey(kind)) ?? 0;
+    const superseded: StartPassResult = { kind: 'superseded', pass: kind };
+    const verified = storage.get<string>(VERIFIED_CHECKPOINT_KEY) ?? null;
     const anchorKey = kind === 'daily' ? verified : null;
     let targetKey: string | null;
     let anchor: CheckpointFile | null = null;
@@ -166,7 +217,9 @@ export class VerifierDO extends DurableObject<Env> {
         error instanceof CheckpointRejectedError
           ? { reason: error.reason, detail: error.message }
           : { reason: 'checkpoint_read' as const, detail: errorName(error) };
-      await this.reportFailure(kind, failure.reason, failure.detail);
+      if (!(await this.reportFailure(kind, failure.reason, failure.detail, revision))) {
+        return superseded;
+      }
       return { kind: 'failed', pass: kind, ...failure };
     }
 
@@ -179,7 +232,9 @@ export class VerifierDO extends DurableObject<Env> {
           newestAt === null
             ? 'no signed checkpoint exists'
             : `newest checkpoint ${targetKey} is ${Math.floor((now - newestAt) / 3_600_000)} h old`;
-        await this.reportFailure(kind, 'checkpoint_stale', detail);
+        if (!(await this.reportFailure(kind, 'checkpoint_stale', detail, revision))) {
+          return superseded;
+        }
         return { kind: 'failed', pass: kind, reason: 'checkpoint_stale', detail };
       }
     }
@@ -195,7 +250,13 @@ export class VerifierDO extends DurableObject<Env> {
       objects: 0,
       errors: 0,
     };
-    await this.ctx.storage.put(passKey(kind), pass);
+    const admitted = this.ctx.storage.transactionSync(() => {
+      if ((storage.get<number>(passRevisionKey(kind)) ?? 0) !== revision) return false;
+      storage.put<VerifyPass>(passKey(kind), pass);
+      storage.put(passRevisionKey(kind), revision + 1);
+      return true;
+    });
+    if (!admitted) return superseded;
     await this.ctx.storage.setAlarm(Date.now());
     return { kind: 'started', pass: kind, anchorKey, targetKey };
   }
@@ -407,12 +468,14 @@ export class VerifierDO extends DurableObject<Env> {
     this.ctx.storage.transactionSync(() => {
       const storage = this.ctx.storage.kv;
       storage.delete(passKey(pass.kind));
+      const revision = storage.get<number>(passRevisionKey(pass.kind)) ?? 0;
+      storage.put(passRevisionKey(pass.kind), revision + 1);
       storage.put(lastResultKey(pass.kind), result);
       if (pass.kind === 'daily' && pass.targetKey) {
         storage.put(VERIFIED_CHECKPOINT_KEY, pass.targetKey);
       }
       if (pass.kind === 'full') storage.put(FULL_COMPLETED_AT_KEY, now);
-      this.clearCompletedEpisodes(pass.kind, now);
+      this.clearCompletedEpisodes(pass.kind);
     });
     console.log(
       JSON.stringify({
@@ -442,17 +505,36 @@ export class VerifierDO extends DurableObject<Env> {
    * Records the failure as the kind's last result, logs it and pages its episode: once for a
    * reason that stays the same, again when the reason changes (a different action), and no
    * undelivered page retries more often than `PAGE_RETRY_MS`. The anchor stays put.
+   *
+   * A caller that awaited a preflight passes the revision it read: a newer pass has published in
+   * the meantime, so this failure is stale, records nothing and returns false. A recorded failure
+   * also voids every resolution an older episode of the kind still owed, in the same atomic turn.
    */
   private async reportFailure(
     kind: VerifyPassKind,
     reason: VerifyFailureReason,
-    detail: string
-  ): Promise<void> {
+    detail: string,
+    fence?: number
+  ): Promise<boolean> {
     const now = Date.now();
     const key = failureEpisodeKey(kind);
-    const page = this.ctx.storage.transactionSync(() => {
+    const outcome = this.ctx.storage.transactionSync((): FailureRecord => {
       const storage = this.ctx.storage.kv;
-      storage.put<PassResult>(lastResultKey(kind), { outcome: 'failed', at: now, reason, detail });
+      const revision = storage.get<number>(passRevisionKey(kind)) ?? 0;
+      if (fence !== undefined && revision !== fence) return { kind: 'stale' };
+      storage.put(passRevisionKey(kind), revision + 1);
+      storage.put<PassResult>(lastResultKey(kind), {
+        outcome: 'failed',
+        at: now,
+        reason,
+        detail,
+      });
+      // This failure owns the episode now: an older page's late confirmation and any owed
+      // resolution must not speak for it. A full failure also supersedes the monthly deadline's
+      // retired page, which would otherwise claim the deadline was met after the pass failed.
+      storage.delete(retiredEpisodeKey(key));
+      if (kind === 'full') storage.delete(retiredEpisodeKey(FULL_OVERDUE_KEY));
+      this.invalidateVerificationResolutions(kind);
       const stored = storage.get<VerifyFailureEpisode>(key);
       const episode: VerifyFailureEpisode =
         stored?.reason === reason
@@ -463,61 +545,114 @@ export class VerifierDO extends DurableObject<Env> {
               message: `audit-relay ${kind} chain verification failed (${reason}): ${detail}`,
               delivery: { kind: 'pending', at: null },
             };
-      return this.reserveVerificationPage(key, episode);
+      return { kind: 'recorded', page: this.reserveVerificationPage(key, episode) };
     });
+    if (outcome.kind === 'stale') return false;
     console.error(
       JSON.stringify({ event: 'audit_relay.verification_failed', pass: kind, reason, detail })
     );
-    if (page !== null) await this.postVerificationPage(page, 'failure');
+    if (outcome.page !== null) await this.postVerificationPage(outcome.page, 'failure');
+    return true;
   }
 
   /** Close with the pass result, retaining a debt only for a page confirmed before the close. */
-  private clearCompletedEpisodes(kind: VerifyPassKind, at: number): void {
+  private clearCompletedEpisodes(kind: VerifyPassKind): void {
     const storage = this.ctx.storage.kv;
     const key = failureEpisodeKey(kind);
     const failure = storage.get<VerifyFailureEpisode>(key);
     if (failure !== undefined) {
       storage.delete(key);
-      if (failure.delivery.kind === 'delivered') {
-        this.enqueueVerificationResolution(
-          at,
-          `audit-relay ${kind} chain verification passed again after failing since ${new Date(failure.since).toISOString()} (${failure.reason})`
-        );
-      }
+      this.settleEpisode(
+        kind,
+        'failure',
+        key,
+        failure,
+        `audit-relay ${kind} chain verification passed again after failing since ${new Date(failure.since).toISOString()} (${failure.reason})`
+      );
     }
     if (kind !== 'full') return;
     const overdue = storage.get<VerificationPage>(FULL_OVERDUE_KEY);
     if (overdue !== undefined) {
       storage.delete(FULL_OVERDUE_KEY);
-      if (overdue.delivery.kind === 'delivered') {
-        this.enqueueVerificationResolution(
-          at,
-          'audit-relay full chain verification completed again, so the monthly deadline is met'
-        );
-      }
+      this.settleEpisode(
+        kind,
+        'overdue',
+        FULL_OVERDUE_KEY,
+        overdue,
+        'audit-relay full chain verification completed again, so the monthly deadline is met'
+      );
     }
   }
 
-  private enqueueVerificationResolution(at: number, message: string): void {
-    const key = `${VERIFICATION_RESOLUTION_PREFIX}${new Date(at).toISOString()}:${crypto.randomUUID()}`;
+  /**
+   * A page confirmed before the close owes its resolution now. One still posting is retained as a
+   * token, so its late confirmation can owe the same single resolution without restoring the
+   * deleted episode; a newer failure of the kind deletes the record first.
+   */
+  private settleEpisode(
+    kind: VerifyPassKind,
+    slot: ResolutionSlot,
+    episodeKey: string,
+    page: VerificationPage,
+    message: string
+  ): void {
+    if (page.delivery.kind === 'delivered') {
+      this.enqueueVerificationResolution(kind, slot, message);
+    } else if (page.delivery.kind === 'posting') {
+      this.ctx.storage.kv.put<RetiredEpisode>(retiredEpisodeKey(episodeKey), {
+        token: page.delivery.token,
+        kind,
+        slot,
+        message,
+      });
+    }
+  }
+
+  /**
+   * Queues one owed resolution in its kind's slot and returns its key. A later failure of the
+   * kind deletes the slot before any retry can post a stale "passed again"; a slot holds one debt,
+   * so the whole set stays at three.
+   */
+  private enqueueVerificationResolution(
+    kind: VerifyPassKind,
+    slot: ResolutionSlot,
+    message: string
+  ): string {
+    const key = verificationResolutionKey(kind, slot);
     this.ctx.storage.kv.put<VerificationPage>(key, {
       message,
       delivery: { kind: 'pending', at: null },
     });
+    return key;
   }
 
-  /** A full pass can owe two resolutions. Retry at most that many per start or completion. */
+  /** Voids every resolution a newer failure of this kind has made untrue. */
+  private invalidateVerificationResolutions(kind: VerifyPassKind): void {
+    const storage = this.ctx.storage.kv;
+    storage.delete(verificationResolutionKey(kind, 'failure'));
+    // Only the full pass owes the monthly deadline page.
+    if (kind === 'full') storage.delete(verificationResolutionKey(kind, 'overdue'));
+  }
+
+  /** A pass can owe one resolution per slot. Retry each once per start or completion. */
   private async retryVerificationResolutions(): Promise<void> {
-    const pages = this.ctx.storage.kv.list<VerificationPage>({
-      prefix: VERIFICATION_RESOLUTION_PREFIX,
-      limit: 2,
-    });
     const posts: Promise<void>[] = [];
-    for (const [key, debt] of pages) {
+    for (const { kind, slot } of RESOLUTION_SLOTS) {
+      const key = verificationResolutionKey(kind, slot);
+      const debt = this.ctx.storage.kv.get<VerificationPage>(key);
+      if (debt === undefined) continue;
       const page = this.reserveVerificationPage(key, debt);
       if (page !== null) posts.push(this.postVerificationPage(page, 'resolution'));
     }
     await Promise.all(posts);
+  }
+
+  /** One bounded attempt for the single resolution a late delivery confirmation just made due. */
+  private async attemptVerificationResolution(key: string): Promise<void> {
+    const debt = this.ctx.storage.kv.get<VerificationPage>(key);
+    if (debt === undefined) return;
+    const page = this.reserveVerificationPage(key, debt);
+    if (page !== null) await this.postVerificationPage(page, 'resolution');
   }
 
   /** Read and claim the episode in one storage turn; Slack never holds a storage lock. */
@@ -540,17 +675,39 @@ export class VerifierDO extends DurableObject<Env> {
       anchor: resolution ? 'on-call-runbook-resolution' : 'on-call-runbook-verification',
       ctx: this.ctx,
     });
-    const storage = this.ctx.storage.kv;
-    const current = storage.get<VerificationPage>(page.key);
-    if (current?.delivery.kind !== 'posting' || current.delivery.token !== page.token) return;
-    if (resolution && delivered) {
-      storage.delete(page.key);
-    } else {
-      storage.put<VerificationPage>(page.key, {
-        ...current,
-        delivery: delivered ? { kind: 'delivered' } : { kind: 'pending', at: current.delivery.at },
-      });
-    }
+    // The whole finalize is one storage turn after the post: an episode a completion deleted
+    // stays deleted, and only the matching claim may turn its late answer into (one) debt.
+    const owed: string[] = [];
+    this.ctx.storage.transactionSync(() => {
+      const storage = this.ctx.storage.kv;
+      const current = storage.get<VerificationPage>(page.key);
+      const retired = storage.get<RetiredEpisode>(retiredEpisodeKey(page.key));
+      if (current !== undefined) {
+        if (current.delivery.kind === 'posting' && current.delivery.token === page.token) {
+          if (resolution && delivered) {
+            storage.delete(page.key);
+          } else {
+            storage.put<VerificationPage>(page.key, {
+              ...current,
+              delivery: delivered
+                ? { kind: 'delivered' }
+                : { kind: 'pending', at: current.delivery.at },
+            });
+          }
+        } else if (retired?.token === page.token) {
+          // A newer episode of the kind owns it now, so the retirement proves nothing.
+          storage.delete(retiredEpisodeKey(page.key));
+        }
+        return;
+      }
+      if (resolution) return;
+      if (retired === undefined || retired.token !== page.token) return;
+      storage.delete(retiredEpisodeKey(page.key));
+      if (delivered) {
+        owed.push(this.enqueueVerificationResolution(retired.kind, retired.slot, retired.message));
+      }
+    });
+    for (const key of owed) await this.attemptVerificationResolution(key);
   }
 
   private sliceBudget(): { objects: number; bytes: number } {
@@ -591,7 +748,10 @@ export class VerifierDO extends DurableObject<Env> {
     if (now - since <= FULL_PASS_DEADLINE_MS) return;
     const days = Math.floor((now - since) / (24 * 60 * 60 * 1000));
     console.error(JSON.stringify({ event: 'audit_relay.full_verification_overdue', days }));
-    const episode: VerificationPage = storage.get<VerificationPage>(FULL_OVERDUE_KEY) ?? {
+    const stored = storage.get<VerificationPage>(FULL_OVERDUE_KEY);
+    // A new deadline episode supersedes the page an earlier completion retired.
+    if (stored === undefined) storage.delete(retiredEpisodeKey(FULL_OVERDUE_KEY));
+    const episode: VerificationPage = stored ?? {
       message: `audit-relay full chain verification has not completed for ${days} days`,
       delivery: { kind: 'pending', at: null },
     };

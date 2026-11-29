@@ -161,10 +161,11 @@ what the on-call engineer must do, and where the exact steps are. Nothing else g
   `audit_relay.page_undelivered` (the webhook did not accept it, `deadline` says whether the page
   deadline cut it) or `audit_relay.page_failed` (the secret could not be read), and the caller keeps
   its own outcome. The deadline bounds how long archive or verification work waits on a page.
-- **Retry depends on the sender.** The relay keeps a deadline and the original text for each gap
-  issue. It retries after `PAGE_RETRY_MS` (5 minutes) only while the issue still needs action. It
-  drops the retry if the named range has been archived. The verifier and checkpoint senders
-  retry on their next eligible work. Queue pages and parked backup summaries log delivery failures
+- **Retry depends on the sender.** Each gap issue keeps its own retry deadline. After
+  `PAGE_RETRY_MS` (5 minutes), the relay repeats the same text if it still applies. If the head
+  moves and the stream still waits, the retry names the current sequence without shortening its
+  deadline. If pressure clears, the relay drops the retry. Verifier and checkpoint senders retry
+  on their next eligible work. Queue pages and parked backup summaries log delivery failures
   without a retry. A lost Slack response can lead to a duplicate delivery.
 - **One page per episode.** A stream's `gap_episode` record lists the issues already delivered: a
   moving head, a re-formed gap or a second missing sequence inside the same stall pages nothing.
@@ -260,8 +261,8 @@ any custody archive I/O for that row, whatever woke the object.
   the stream's episode began, the episode pages even with no new traffic. The age is measured from
   the episode's first evidence, not from the latest expected sequence, so a head that advances
   through a backlog does not restart it, and the episode pages the missing sequence once however
-  many gaps it crosses. A rejected page keeps its own retry deadline rather than reusing the
-  missing-sequence deadline. The relay drops a retry if the head passes the sequence it names.
+  many gaps it crosses. A rejected page keeps its retry deadline even if the head moves. At that
+  deadline it names the sequence the stream is still waiting for, not one already archived.
   The 80 % cap warning cannot send while a missing-sequence page is confirmed or still owed.
 - **A lone failing row.** A row that keeps failing its own archive write (and therefore never
   looks like a missing sequence) pages on its own failure age once the retry has persisted for the
@@ -763,14 +764,14 @@ pages once for the reason it names and keeps the anchor where it was.
    cron runs `VerifierDO.startPass('full')`; the daily cron only starts `daily`).
 
 **Done when** `audit_relay.verification_completed` names the pass and its target checkpoint, and
-the verifier's stored result for that kind is `completed`. A paged failure pages one resolution.
+the verifier's stored result for that kind is `completed`. A confirmed failure page gets a
+resolution unless a newer failure of the same kind makes it obsolete.
 
 <a id="on-call-runbook-resolution"></a>
 ### Episode resolved
 
-A resolution page means the episode is over: `the gap/custody episode ... is over` (the head is at
-the named sequence and no batch is held or waiting), `<kind> chain verification passed again`, or
-`full chain verification completed again`.
+A gap resolution reports the head sequence, no held row, and no known gap. A verifier recovery
+reports `<kind> chain verification passed again` or `full chain verification completed again`.
 
 **Done when** the next hourly checkpoint lists the stream at the head sequence the page names (for
 a gap episode), or the verifier's stored result names the newest checkpoint (for a verification
@@ -901,9 +902,10 @@ duplicates (matching, a matching suffix, forged content, an unaligned range), ou
 custody (hold and ack, drain once the gap fills, an identical reoffer, a divergent same-key retry,
 overlapping held rows, eviction and restart, the row and byte caps, an archive conflict and an
 undecodable row that stop the stream, the missing-sequence page with no new traffic, and the cap
-warning), the gap fallback, cooldown after a rejected page, partial head progress across
-dead-letter retries, the gap-free settle window, silent close without a stale resend request,
-legacy paging state, and a failed resolution sent once after Slack recovers. It also covers the
+warning), fallback paging after an interruption, cooldown as the missing sequence moves, partial
+head progress across dead-letter retries, and the gap-free settle window. It covers silent close
+without a stale resend, adoption of a legacy page on the first repair or custody hold, and one
+successful retry of a failed resolution. It also covers the
 partial-overlap trim, a held row that disagrees with the archive kept and paged, an Axiom outage
 that acks every archived batch and delivers it from the alarm (paging the start after two failed
 runs, logging the recovery without a page, and nothing for a second failure inside the hour), an

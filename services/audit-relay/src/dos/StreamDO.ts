@@ -323,6 +323,19 @@ type UnreadableWatch = {
  */
 type GapWatch = { expectedSeq: number; since: number; attempts: number; paged: boolean };
 
+/**
+ * The page a previous build delivered, as the prior history of the first episode this build
+ * records. Only a watch that paged this exact waiting sequence counts: an older gap's page must
+ * never suppress this one, and a recorded episode is authoritative on its own.
+ */
+function legacyGapPrior(
+  watch: GapWatch | undefined,
+  expectedSeq: number
+): { paged: string[]; openedAt: number } | undefined {
+  if (watch === undefined || !watch.paged || watch.expectedSeq !== expectedSeq) return undefined;
+  return { paged: ['missing_sequence'], openedAt: watch.since };
+}
+
 /** One row per archived range, keyed by its `toSeq` so a listing is sequence order. */
 function hotCopyKey(toSeq: number): string {
   return `${HOT_COPY_PREFIX}${String(toSeq).padStart(12, '0')}`;
@@ -485,6 +498,13 @@ export class StreamDO extends DurableObject<Env> {
   // gate, so without it two batches could read the same head, or the alarm could re-create a row
   // a batch just delivered. A fresh instance reads storage, so eviction only replays idempotent work.
   private tail: Promise<unknown> = Promise.resolve();
+  /**
+   * The build before gap episodes kept only the `gap` watch. This instance reads it once, on its
+   * first committed head advance: that advance always starts at the sequence a live watch waits for,
+   * so the page is either adopted then or there was none, and every later page decision uses the
+   * owned episode. Set only after the head write is durable, so an aborted accept retries the check.
+   */
+  private legacyGapChecked = false;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -667,6 +687,42 @@ export class StreamDO extends DurableObject<Env> {
     return attempt !== undefined && attempt.seq === state.expectedSeq
       ? attempt.at + PAGE_RETRY_MS
       : Math.min(episode.openedAt, state.since) + PENDING_MISSING_PAGE_AFTER_MS;
+  }
+
+  /**
+   * Keeps an undelivered missing-sequence page on its own deadline when the head moves past it.
+   * The stored text would name a sequence the archive now has, but the issue is still the same one:
+   * the retry keeps its five-minute cooldown and describes what the stream waits for now, so it is
+   * neither dropped to a fresh threshold nor sent early as a stale resend. An attempt from a
+   * previous build carries no bound sequence, so it keeps its text.
+   */
+  private retargetMissingPage(episode: GapEpisode, seq: number, page: EpisodePage): GapEpisode {
+    const attempt = episode.attempts['missing_sequence'];
+    if (attempt === undefined || attempt.seq === undefined || attempt.seq === seq) return episode;
+    return {
+      ...episode,
+      attempts: { ...episode.attempts, missing_sequence: { at: attempt.at, page, seq } },
+    };
+  }
+
+  /**
+   * The episode the previous build never wrote: the delivered page of a live `gap` watch. It is
+   * adopted only while no episode exists, so a recorded episode stays authoritative. `blockedToSeq`
+   * stays 0 because the watch holds no range evidence: the resolution still waits for the stream to
+   * show no held row and no waiting gap, instead of assuming unknown ranges were archived.
+   */
+  private async legacyGapEpisode(stream: string, watch: GapWatch): Promise<GapEpisode | null> {
+    if ((await this.readGapEpisode()) !== null) return null;
+    return {
+      stream,
+      openedAt: watch.since,
+      lastEvidenceAt: Date.now(),
+      clearSince: null,
+      paged: ['missing_sequence'],
+      attempts: {},
+      blockedToSeq: 0,
+      closing: null,
+    };
   }
 
   /**
@@ -869,7 +925,7 @@ export class StreamDO extends DurableObject<Env> {
   private pageResolution(episode: GapEpisode, headSeq: number): Promise<boolean> {
     return pageOperator(
       this.env,
-      `audit stream ${episode.stream}: the gap/custody episode opened at ${new Date(episode.openedAt).toISOString()} is over; the head is at seq ${headSeq} and no batch is held or waiting`,
+      `audit stream ${episode.stream}: the gap/custody episode opened at ${new Date(episode.openedAt).toISOString()} is over; the head is at seq ${headSeq}, no row is held and no known gap remains`,
       NEXT_STEP_RESOLVED,
       { anchor: 'on-call-runbook-resolution', ctx: this.ctx }
     );
@@ -937,6 +993,17 @@ export class StreamDO extends DurableObject<Env> {
       this.ctx.storage.getAlarm(),
       this.readHotState(trimmed.stream),
     ]);
+    // The previous build paged this gap but never wrote an episode. This advance covers the
+    // sequence a live watch waits for, so its delivered history is adopted here, in the same write
+    // as the head, before a later gap observation can overwrite it: the operator still gets the one
+    // resolution. The watch is read once per instance, and only because the first advance settles it.
+    let adopted: GapEpisode | null = null;
+    if (!this.legacyGapChecked) {
+      const gapWatch = await this.ctx.storage.get<GapWatch>(GAP_KEY);
+      if (gapWatch !== undefined && gapWatch.paged && gapWatch.expectedSeq === head.seq + 1) {
+        adopted = await this.legacyGapEpisode(trimmed.stream, gapWatch);
+      }
+    }
     // One atomic write (no await between the calls): the head, the row that owes the range to
     // Axiom, and, when nothing is scheduled, the alarm that delivers the row if this instance
     // dies before the ingest below finishes.
@@ -947,11 +1014,13 @@ export class StreamDO extends DurableObject<Env> {
         [hotCopyKey(trimmed.toSeq)]: owed,
       }),
     ];
+    if (adopted !== null) commit.push(this.ctx.storage.put<GapEpisode>(GAP_EPISODE_KEY, adopted));
     const safetyAt = Date.now() + PENDING_ROW_ALARM_MS;
     // A custody gap alarm an hour out must not postpone the hot copy's crash-recovery wake, so
     // the five-minute safety wake also replaces a later existing alarm in this same commit.
     if (alarm === null || alarm > safetyAt) commit.push(this.ctx.storage.setAlarm(safetyAt));
     await Promise.all(commit);
+    this.legacyGapChecked = true;
 
     // The head just moved: a held row that is now eligible must be archived by the alarm. A
     // drain does not re-arm here: its loop decides the next wake, so the row it is working on
@@ -1004,28 +1073,38 @@ export class StreamDO extends DurableObject<Env> {
     const blockedToSeq = batch.toSeq;
     // A gap watch that paged under the previous build is prior history for the first episode this
     // build records: this is still the same gap, so it must not page a second time.
-    const prior =
-      episode === null && stored?.expectedSeq === expectedSeq && stored.paged
-        ? { paged: ['missing_sequence'], openedAt: stored.since }
-        : undefined;
+    const prior = episode === null ? legacyGapPrior(stored, expectedSeq) : undefined;
+    const page: EpisodePage = {
+      message: `audit stream ${batch.stream}: sequence ${expectedSeq} has waited ${Math.round(stalledMs / 1000)} s for a batch and turned away ${watch.attempts} later ones`,
+      nextStep: NEXT_STEP_GAP,
+      anchor: 'on-call-runbook-gap',
+    };
     // One atomic write (no await between the calls): the gap watch and the episode it evidences.
-    const nextEpisode = this.episodeEvidence(episode, batch.stream, now, blockedToSeq, prior);
+    const nextEpisode = this.retargetMissingPage(
+      this.episodeEvidence(episode, batch.stream, now, blockedToSeq, prior),
+      expectedSeq,
+      page
+    );
+    // `paged` is written before the send, so a crash in between leaves the gap marked paged with no
+    // delivered page and no attempt, and no wake. The episode is the authority for this build: while
+    // it holds neither, the page is still owed. A watch carried over from the previous build is
+    // history only until a new episode exists, so an existing pageless episode proves the
+    // interrupted checkpoint and the page is tried again.
+    const checkpoint =
+      !stalled &&
+      watch.paged &&
+      episode !== null &&
+      !episode.paged.includes('missing_sequence') &&
+      episode.attempts['missing_sequence'] === undefined;
     await Promise.all([
       this.ctx.storage.put<GapWatch>(GAP_KEY, { ...watch, paged: watch.paged || stalled }),
       this.ctx.storage.put<GapEpisode>(GAP_EPISODE_KEY, nextEpisode),
     ]);
     await this.armAt(this.episodeDue(nextEpisode));
+    if (stalled || checkpoint) {
+      await this.pageEpisode(nextEpisode, 'missing_sequence', page, expectedSeq);
+    }
     if (stalled) {
-      await this.pageEpisode(
-        nextEpisode,
-        'missing_sequence',
-        {
-          message: `audit stream ${batch.stream}: sequence ${expectedSeq} has waited ${Math.round(stalledMs / 1000)} s for a batch and turned away ${watch.attempts} later ones`,
-          nextStep: NEXT_STEP_GAP,
-          anchor: 'on-call-runbook-gap',
-        },
-        expectedSeq
-      );
       return {
         kind: 'gap_stalled',
         stream: batch.stream,
@@ -1165,10 +1244,17 @@ export class StreamDO extends DurableObject<Env> {
         envelope,
         admittedAt: now,
       };
+      // A gap the previous build already paged is history this build must not page again: the first
+      // episode it records for the same waiting sequence carries that page.
+      const storedEpisode = await this.readGapEpisode();
+      const prior =
+        storedEpisode === null
+          ? legacyGapPrior(await this.ctx.storage.get<GapWatch>(GAP_KEY), expectedSeq)
+          : undefined;
+      const episode = this.episodeEvidence(storedEpisode, stream, now, 0, prior);
       // One atomic write (no await between the calls): the exact row, the counters that cap it,
       // the gap state with its cap window, and the episode the hold evidences. No crash can leave
       // a row the caps do not count, or custody pressure the episode does not know about.
-      const episode = this.episodeEvidence(await this.readGapEpisode(), stream, now);
       await Promise.all([
         this.ctx.storage.put<PendingRow>(pendingKey(batch.fromSeq), row),
         this.ctx.storage.put<PendingCounters>(PENDING_COUNTERS_KEY, after),
@@ -1678,16 +1764,24 @@ export class StreamDO extends DurableObject<Env> {
   ): Promise<PendingState> {
     const now = Date.now();
     const counters = await this.readPendingCounters();
-    let episode = this.episodeEvidence(await this.readGapEpisode(), state.stream, now);
-    // An attempt that names an older expected sequence no longer describes this gap: its text is
-    // stale, so it is dropped and the page is rebuilt for the sequence the head waits for now.
-    const attempt = episode.attempts['missing_sequence'];
-    if (attempt !== undefined && attempt.seq !== undefined && attempt.seq !== state.expectedSeq) {
-      const attempts = { ...episode.attempts };
-      delete attempts['missing_sequence'];
-      episode = { ...episode, attempts };
-    }
+    const storedEpisode = await this.readGapEpisode();
+    // The first episode after the deploy can be recorded by a custody wake rather than a gap retry:
+    // it must carry the page the previous build delivered for the same waiting sequence.
+    const prior =
+      storedEpisode === null
+        ? legacyGapPrior(await this.ctx.storage.get<GapWatch>(GAP_KEY), state.expectedSeq)
+        : undefined;
+    let episode = this.episodeEvidence(storedEpisode, state.stream, now, 0, prior);
     const missingSince = Math.min(episode.openedAt, state.since);
+    const page: EpisodePage = {
+      message: `audit stream ${state.stream}: sequence ${state.expectedSeq} has been missing for ${Math.round((now - missingSince) / 60_000)} min while ${counters.rows} later batches (from seq ${lowest.fromSeq}) wait in custody; the stream cannot archive them until it arrives`,
+      nextStep: NEXT_STEP_GAP,
+      anchor: 'on-call-runbook-gap',
+    };
+    // An attempt that names an older expected sequence no longer describes this gap. The issue is
+    // still the same one, so it keeps its own retry deadline and its text is replaced: dropping it
+    // would send the new text early, on a fresh threshold instead of the cooldown it already served.
+    episode = this.retargetMissingPage(episode, state.expectedSeq, page);
     if (
       lowest.fromSeq > head.seq + 1 &&
       now >= this.missingPageDue(episode, state) &&
@@ -1703,16 +1797,7 @@ export class StreamDO extends DurableObject<Env> {
       );
       // The missing page goes first: a pressure warning cannot precede it in the same wake, and
       // an active missing page suppresses the warning until the episode ends.
-      episode = await this.pageEpisode(
-        episode,
-        'missing_sequence',
-        {
-          message: `audit stream ${state.stream}: sequence ${state.expectedSeq} has been missing for ${Math.round((now - missingSince) / 60_000)} min while ${counters.rows} later batches (from seq ${lowest.fromSeq}) wait in custody; the stream cannot archive them until it arrives`,
-          nextStep: NEXT_STEP_GAP,
-          anchor: 'on-call-runbook-gap',
-        },
-        state.expectedSeq
-      );
+      episode = await this.pageEpisode(episode, 'missing_sequence', page, state.expectedSeq);
     }
     if (pressurePercent(counters) >= PENDING_WARN_PERCENT) {
       await this.pageCustodyPressure(episode, counters);

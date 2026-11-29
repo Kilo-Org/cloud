@@ -60,14 +60,7 @@ export function computeBurnRate(badFraction: number, slo: number): number {
  * Anything else is unobserved: it must not be read as a healthy sample.
  */
 function isUsableSample(total: number, bad: number, minRequests: number): boolean {
-  return (
-    Number.isFinite(total) &&
-    Number.isFinite(bad) &&
-    total >= minRequests &&
-    total > 0 &&
-    bad >= 0 &&
-    bad <= total
-  );
+  return total >= minRequests && total > 0 && bad <= total;
 }
 
 /** Episode reads at most once per dimension per tick, reused by every phase. */

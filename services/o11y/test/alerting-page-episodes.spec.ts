@@ -803,6 +803,45 @@ describe('evaluateAlerts SLO page episodes', () => {
     expect(slackMessages.filter(message => message.webhook === PAGE_WEBHOOK)).toHaveLength(1);
   });
 
+  it('pages and re-arms with weighted counts encoded as decimal strings', async () => {
+    const kv = makeKv();
+    let signal: 'breach' | 'invalid' | 'clear' = 'breach';
+    const { fetchFn, slackMessages } = makeFetch({
+      mode: 'empty',
+      backlog: 0,
+      rows: () => [
+        {
+          provider: 'openai',
+          model: 'gpt-4',
+          client_name: 'kilo-gateway',
+          weighted_errors: signal === 'breach' ? '1000' : signal === 'clear' ? '0' : ' ',
+          weighted_slow: signal === 'breach' ? '9000' : signal === 'clear' ? '0' : ' ',
+          weighted_total: '10000',
+        },
+      ],
+    });
+    vi.stubGlobal('fetch', fetchFn);
+    const env = makeEnv(kv);
+
+    await evaluateAlerts(env);
+    expect(slackMessages.filter(message => message.webhook === PAGE_WEBHOOK)).toHaveLength(2);
+
+    signal = 'clear';
+    await evaluateAlerts(env);
+    await evaluateAlerts(env);
+    signal = 'invalid';
+    await evaluateAlerts(env);
+    for (const key of [ERROR_EPISODE_KEY, TTFB_EPISODE_KEY]) {
+      expect(kv.store.get(key)).toBe(JSON.stringify({ active: true, consecutiveBelowCount: 2 }));
+    }
+
+    signal = 'clear';
+    await evaluateAlerts(env);
+    signal = 'breach';
+    await evaluateAlerts(env);
+    expect(slackMessages.filter(message => message.webhook === PAGE_WEBHOOK)).toHaveLength(4);
+  });
+
   it('reads one episode key once per tick while the dimension keeps breaching', async () => {
     const kv = makeKv();
     const state: { mode: SampleMode; backlog: number } = { mode: 'above', backlog: 0 };

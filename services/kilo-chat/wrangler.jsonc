@@ -20,6 +20,11 @@
     // `sts` (the bundle over the `STS` binding). An absent value means `secrets-store`; any other
     // value refuses every read. The `sts` source never falls back to the Secrets Store.
     "SECRETS_SOURCE": "secrets-store",
+    // Background check that the STS bundle and the Secrets Store hold the same bytes for the five
+    // secrets below, under either source (src/secrets.ts): once per isolate, after an admitted
+    // `authenticated-chat` request or the attachment fallback. Only `true` turns it on; it never
+    // changes the source or what a request serves. Rollback is a redeploy with `false`.
+    "SECRETS_COMPARE_ENABLED": "true",
   },
   "rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }],
 

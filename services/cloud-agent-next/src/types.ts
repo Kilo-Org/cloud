@@ -618,6 +618,18 @@ export type Env = {
    * readCloudAgentNextSecret (secrets.ts). Distinct from the outbound store copy above.
    */
   INTERNAL_API_SECRET?: string;
+  /**
+   * Credentials the tRPC internal guard and both balance bypasses accept (internal-service-auth.ts):
+   * `disabled`, `legacy-only` (unset), `legacy-and-sts` or `sts-only`.
+   */
+  INTERNAL_CREDENTIAL_ACCEPT?: string;
+  /**
+   * The same closed set for the Hono `/internal/*` routes alone (internal-route-auth.ts); it does
+   * not follow `INTERNAL_CREDENTIAL_ACCEPT`.
+   */
+  INTERNAL_ROUTES_CREDENTIAL_ACCEPT?: string;
+  /** The one STS environment (`env` claim and issuer) service tokens must carry. */
+  STS_ENVIRONMENT?: string;
   /** Worker base URL for building WebSocket ingest endpoint */
   WORKER_URL?: string;
   /** Sandbox control transport; local dev uses RPC for streaming backup restores */
@@ -698,6 +710,11 @@ export type TRPCContext = {
   authToken: string;
   botId?: string;
   validatedSessionAccess?: ValidatedSessionAccess;
+  /**
+   * The verified STS workload whose service token admitted this internal procedure; set only by
+   * `internalApiProtectedProcedure`, never from `Authorization` and never a user identity.
+   */
+  internalServiceWorkload?: string;
 };
 
 export type SystemSandboxUsageEvent = {

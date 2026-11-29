@@ -7,12 +7,12 @@ import {
   type SecretsCompareEnv,
 } from './secrets-compare';
 
-const SELECTED = 'selected-internal-value';
+const SELECTED = 'selected-openrouter-value';
 
 function okBundle(secrets: Record<string, string>, missing: string[] = []) {
   return {
     status: 'ok' as const,
-    workload: 'container-usage-meter',
+    workload: 'auto-routing-benchmark',
     environment: 'production' as const,
     etag: '"0123456789abcdef"',
     stale: false,
@@ -53,9 +53,9 @@ function compareLines(log: MockInstance<typeof console.log>) {
 
 function enabledEnv(overrides: Partial<SecretsCompareEnv> = {}) {
   const store = storeSecret(SELECTED);
-  const sts = stsBinding(async () => okBundle({ INTERNAL_API_SECRET: SELECTED }));
+  const sts = stsBinding(async () => okBundle({ OPENROUTER_API_KEY: SELECTED }));
   const env: SecretsCompareEnv = {
-    INTERNAL_API_SECRET_PROD: store.secret,
+    OPENROUTER_API_KEY: store.secret,
     STS: sts.binding,
     SECRETS_SOURCE: 'secrets-store',
     SECRETS_COMPARE_ENABLED: 'true',
@@ -99,7 +99,8 @@ describe('secrets comparison', () => {
 
     expect(compareLines(log)).toEqual([
       {
-        secret: 'INTERNAL_API_SECRET',
+        route: 'classifier',
+        secret: 'OPENROUTER_API_KEY',
         source: 'secrets-store',
         result: 'match',
       },
@@ -111,7 +112,7 @@ describe('secrets comparison', () => {
 
   it('reports a differing bundle value as a mismatch without logging either value', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
-    const sts = stsBinding(async () => okBundle({ INTERNAL_API_SECRET: 'other-bundle-value' }));
+    const sts = stsBinding(async () => okBundle({ OPENROUTER_API_KEY: 'other-bundle-value' }));
     const { env } = enabledEnv({ STS: sts.binding });
     const { ctx, settle } = invocation();
 
@@ -122,6 +123,18 @@ describe('secrets comparison', () => {
     const output = JSON.stringify(log.mock.calls);
     expect(output).not.toContain(SELECTED);
     expect(output).not.toContain('other-bundle-value');
+  });
+
+  it('compares exact code units, never a trimmed form', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const sts = stsBinding(async () => okBundle({ OPENROUTER_API_KEY: `${SELECTED}\n` }));
+    const { env } = enabledEnv({ STS: sts.binding });
+    const { ctx, settle } = invocation();
+
+    createSecretsComparison().accepted(env, ctx, SELECTED);
+    await settle();
+
+    expect(compareLines(log)).toEqual([expect.objectContaining({ result: 'mismatch' })]);
   });
 
   it('compares the selected bundle value with the legacy binding under sts', async () => {
@@ -141,8 +154,8 @@ describe('secrets comparison', () => {
 
   it.each([
     ['the STS binding is missing', { STS: undefined }],
-    ['the bundle lacks the name', { bundle: okBundle({}, ['INTERNAL_API_SECRET']) }],
-    ['the bundle value is empty', { bundle: okBundle({ INTERNAL_API_SECRET: '' }) }],
+    ['the bundle lacks the name', { bundle: okBundle({}, ['OPENROUTER_API_KEY']) }],
+    ['the bundle value is empty', { bundle: okBundle({ OPENROUTER_API_KEY: '' }) }],
   ] as const)('reports unproven when %s', async (_case, variant) => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     const sts = stsBinding(async () => ('bundle' in variant ? variant.bundle : okBundle({})));
@@ -155,6 +168,19 @@ describe('secrets comparison', () => {
     expect(compareLines(log)).toEqual([expect.objectContaining({ result: 'unproven' })]);
   });
 
+  it('reports unproven when the legacy binding is missing under sts', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const { env } = enabledEnv({ SECRETS_SOURCE: 'sts', OPENROUTER_API_KEY: undefined });
+    const { ctx, settle } = invocation();
+
+    createSecretsComparison().accepted(env, ctx, SELECTED);
+    await settle();
+
+    expect(compareLines(log)).toEqual([
+      expect.objectContaining({ source: 'sts', result: 'unproven' }),
+    ]);
+  });
+
   it.each([
     ['never answers', () => new Promise<never>(() => {})],
     ['keeps failing', () => Promise.reject(new Error('broker down'))],
@@ -163,13 +189,15 @@ describe('secrets comparison', () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     const sts = stsBinding(answer);
     const { env } = enabledEnv({ STS: sts.binding });
-    const { ctx, settle } = invocation();
+    const { ctx, waitUntil, settle } = invocation();
 
     createSecretsComparison().accepted(env, ctx, SELECTED);
     const settled = settle();
     await vi.advanceTimersByTimeAsync(SECRETS_COMPARE_DEADLINE_MS);
     await settled;
 
+    // The bundle read gets no execution context, so a stalled attempt adds no keep-alive.
+    expect(waitUntil).toHaveBeenCalledOnce();
     expect(compareLines(log)).toEqual([expect.objectContaining({ result: 'unproven' })]);
   });
 

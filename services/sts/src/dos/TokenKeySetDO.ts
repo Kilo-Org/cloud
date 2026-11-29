@@ -198,6 +198,9 @@ export class TokenKeySetDO extends DurableObject<Env> {
     const now = Date.now();
     // Nothing a read may still use: the next read rebuilds.
     if (now >= document.builtAt + TOKEN_JWKS_CACHE_MS) return;
+    // The run of retries ended at `until`, even if a stale rebuild since gave the document a later
+    // build time: no more background rebuilds until a change note clears `retry`; reads rebuild.
+    if (document.retry !== null && now >= document.retry.until) return;
     if (!document.stale) {
       // An idle document is left to expire.
       if (!document.read) return;

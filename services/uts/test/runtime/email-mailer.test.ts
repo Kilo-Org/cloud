@@ -146,7 +146,8 @@ describe('email start with Turnstile and Mailgun', () => {
     expect(message.get('subject')).toBe('Sign in to Kilo');
     expect(message.get('o:tracking')).toBe('no');
     const text = String(message.get('text'));
-    expect(text).toMatch(new RegExp(`${ISSUER}/signin/email/link\\?token=[A-Za-z0-9_-]{43}`));
+    expect(text).toMatch(new RegExp(`${ISSUER}/signin/email/link#t=[A-Za-z0-9_-]{43}\\n`));
+    expect(text).not.toContain('?token=');
     expect(text).toMatch(/enter this code on the sign-in page: \d{6}\n/);
     expect(text).toContain('until 12:10 UTC');
   });

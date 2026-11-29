@@ -1,15 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
 import {
-  readBundleSecret,
   readContainerUsageMeterSecret,
   resetStsReadMarkerForTest,
   secretsSource,
   STS_SOURCE_READ_EVENT,
-  type ContainerUsageMeterSecretName,
 } from './secrets';
 
-const NAMES: ContainerUsageMeterSecretName[] = ['INTERNAL_API_SECRET'];
 const ETAG = '"0123456789abcdef"';
 
 function okBundle(secrets: Record<string, string>, missing: string[] = []) {
@@ -39,49 +36,52 @@ function storeSecret(value: string) {
 }
 
 describe('secretsSource', () => {
-  it('defaults to the legacy binding source', () => {
-    expect(secretsSource({})).toBe('secrets-store');
+  it('fixes production on STS and development on the Secrets Store', () => {
+    expect(secretsSource({ WORKER_ENV: 'production' })).toBe('sts');
+    expect(secretsSource({ WORKER_ENV: 'development' })).toBe('secrets-store');
   });
 
-  it.each(['secrets-store', 'sts'] as const)('accepts %s', source => {
-    expect(secretsSource({ SECRETS_SOURCE: source })).toBe(source);
-  });
-
-  it('fails closed on an unknown source', () => {
-    expect(() => secretsSource({ SECRETS_SOURCE: 'infisical' })).toThrow(/SECRETS_SOURCE/);
-  });
+  it.each([undefined, '', 'staging', 'sts', 'secrets-store', 'Production'])(
+    'has no source for WORKER_ENV %s',
+    workerEnv => {
+      expect(secretsSource({ WORKER_ENV: workerEnv })).toBeUndefined();
+    }
+  );
 });
 
 describe('readContainerUsageMeterSecret', () => {
-  it.each(NAMES)(
-    'reads %s from its binding by default and from the bundle under sts',
-    async name => {
-      const store = storeSecret('legacy-value');
-      const sts = stsBinding(okBundle({ [name]: 'bundle-value' }));
-      const env = { INTERNAL_API_SECRET_PROD: store.secret, STS: sts.binding };
+  it('reads production from the bundle and never the legacy binding', async () => {
+    const store = storeSecret('legacy-value');
+    const sts = stsBinding(okBundle({ INTERNAL_API_SECRET: 'bundle-value' }));
+    const env = {
+      INTERNAL_API_SECRET_PROD: store.secret,
+      STS: sts.binding,
+      WORKER_ENV: 'production',
+    };
 
-      expect(await readContainerUsageMeterSecret(env, name)).toBe('legacy-value');
-      expect(sts.getBundle).not.toHaveBeenCalled();
+    expect(await readContainerUsageMeterSecret(env, 'INTERNAL_API_SECRET')).toBe('bundle-value');
+    expect(sts.getBundle).toHaveBeenCalledOnce();
+    expect(store.get).not.toHaveBeenCalled();
+  });
 
-      expect(await readContainerUsageMeterSecret({ ...env, SECRETS_SOURCE: 'sts' }, name)).toBe(
-        'bundle-value'
-      );
-      expect(store.get).toHaveBeenCalledOnce();
-      expect(sts.getBundle).toHaveBeenCalledOnce();
+  it('reads development from the legacy binding and never the bundle', async () => {
+    const store = storeSecret('legacy-value');
+    const sts = stsBinding();
+    const env = {
+      INTERNAL_API_SECRET_PROD: store.secret,
+      STS: sts.binding,
+      WORKER_ENV: 'development',
+    };
 
-      // Flipping the variable back reads the legacy binding again.
-      expect(
-        await readContainerUsageMeterSecret({ ...env, SECRETS_SOURCE: 'secrets-store' }, name)
-      ).toBe('legacy-value');
-      expect(store.get).toHaveBeenCalledTimes(2);
-      expect(sts.getBundle).toHaveBeenCalledOnce();
-    }
-  );
+    expect(await readContainerUsageMeterSecret(env, 'INTERNAL_API_SECRET')).toBe('legacy-value');
+    expect(store.get).toHaveBeenCalledOnce();
+    expect(sts.getBundle).not.toHaveBeenCalled();
+  });
 
-  it('reads a plain Worker secret, which arrives as a string', async () => {
+  it('reads a plain .dev.vars string in development', async () => {
     expect(
       await readContainerUsageMeterSecret(
-        { INTERNAL_API_SECRET_PROD: 'plain-value' },
+        { INTERNAL_API_SECRET_PROD: 'plain-value', WORKER_ENV: 'development' },
         'INTERNAL_API_SECRET'
       )
     ).toBe('plain-value');
@@ -93,7 +93,7 @@ describe('readContainerUsageMeterSecret', () => {
     const env = {
       INTERNAL_API_SECRET_PROD: store.secret,
       STS: sts.binding,
-      SECRETS_SOURCE: 'sts',
+      WORKER_ENV: 'production',
     };
 
     await expect(readContainerUsageMeterSecret(env, 'INTERNAL_API_SECRET')).rejects.toBeInstanceOf(
@@ -102,28 +102,44 @@ describe('readContainerUsageMeterSecret', () => {
     expect(store.get).not.toHaveBeenCalled();
   });
 
-  it('refuses every read without the STS binding or on an unknown source', async () => {
+  it('refuses production without the STS binding and never reads the legacy binding', async () => {
     const store = storeSecret('legacy-value');
-    const env = { INTERNAL_API_SECRET_PROD: store.secret, SECRETS_SOURCE: 'sts' };
 
-    await expect(readContainerUsageMeterSecret(env, 'INTERNAL_API_SECRET')).rejects.toThrow(
-      /STS service binding is missing/
-    );
     await expect(
-      readContainerUsageMeterSecret({ ...env, SECRETS_SOURCE: 'infisical' }, 'INTERNAL_API_SECRET')
-    ).rejects.toThrow(/SECRETS_SOURCE/);
+      readContainerUsageMeterSecret(
+        { INTERNAL_API_SECRET_PROD: store.secret, WORKER_ENV: 'production' },
+        'INTERNAL_API_SECRET'
+      )
+    ).rejects.toThrow(/STS service binding is missing/);
     expect(store.get).not.toHaveBeenCalled();
   });
 
-  it('fails closed when the legacy binding is absent', async () => {
-    await expect(readContainerUsageMeterSecret({}, 'INTERNAL_API_SECRET')).rejects.toThrow(
-      /INTERNAL_API_SECRET_PROD is not configured/
-    );
+  it.each([undefined, 'staging', 'sts', 'secrets-store'])(
+    'refuses every read and reads neither source when WORKER_ENV is %s',
+    async workerEnv => {
+      const store = storeSecret('legacy-value');
+      const sts = stsBinding();
+
+      await expect(
+        readContainerUsageMeterSecret(
+          { INTERNAL_API_SECRET_PROD: store.secret, STS: sts.binding, WORKER_ENV: workerEnv },
+          'INTERNAL_API_SECRET'
+        )
+      ).rejects.toThrow(/WORKER_ENV must be either "production" or "development"/);
+      expect(store.get).not.toHaveBeenCalled();
+      expect(sts.getBundle).not.toHaveBeenCalled();
+    }
+  );
+
+  it('fails closed in development when the legacy binding is absent', async () => {
+    await expect(
+      readContainerUsageMeterSecret({ WORKER_ENV: 'development' }, 'INTERNAL_API_SECRET')
+    ).rejects.toThrow(/INTERNAL_API_SECRET_PROD is not configured/);
   });
 
   it('serves every read in an isolate from one bundle call', async () => {
     const sts = stsBinding(okBundle({ INTERNAL_API_SECRET: 'bundle-internal' }));
-    const env = { STS: sts.binding, SECRETS_SOURCE: 'sts' };
+    const env = { STS: sts.binding, WORKER_ENV: 'production' };
 
     expect(await readContainerUsageMeterSecret(env, 'INTERNAL_API_SECRET')).toBe('bundle-internal');
     expect(await readContainerUsageMeterSecret(env, 'INTERNAL_API_SECRET')).toBe('bundle-internal');
@@ -144,25 +160,25 @@ describe('the selected STS read marker', () => {
     return log.mock.calls.filter(call => call[0] === STS_SOURCE_READ_EVENT);
   }
 
-  it('logs once, on the first non-empty value the sts source serves', async () => {
+  it('logs once, on the first non-empty value production serves', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const empty = stsBinding(okBundle({ INTERNAL_API_SECRET: '' }));
     const refused = stsBinding(okBundle({}, ['INTERNAL_API_SECRET']));
     const served = stsBinding(okBundle({ INTERNAL_API_SECRET: 'bundle-internal' }));
 
     await readContainerUsageMeterSecret(
-      { STS: empty.binding, SECRETS_SOURCE: 'sts' },
+      { STS: empty.binding, WORKER_ENV: 'production' },
       'INTERNAL_API_SECRET'
     );
     await expect(
       readContainerUsageMeterSecret(
-        { STS: refused.binding, SECRETS_SOURCE: 'sts' },
+        { STS: refused.binding, WORKER_ENV: 'production' },
         'INTERNAL_API_SECRET'
       )
     ).rejects.toBeInstanceOf(SecretUnavailableError);
     expect(markerLines(log)).toEqual([]);
 
-    const env = { STS: served.binding, SECRETS_SOURCE: 'sts' };
+    const env = { STS: served.binding, WORKER_ENV: 'production' };
     await readContainerUsageMeterSecret(env, 'INTERNAL_API_SECRET');
     await readContainerUsageMeterSecret(env, 'INTERNAL_API_SECRET');
 
@@ -170,18 +186,17 @@ describe('the selected STS read marker', () => {
     expect(JSON.stringify(log.mock.calls)).not.toContain('bundle-internal');
   });
 
-  it('is never logged by the legacy source or a raw bundle read', async () => {
+  it('is never logged by a development read', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const store = storeSecret('legacy-value');
-    const sts = stsBinding(okBundle({ INTERNAL_API_SECRET: 'bundle-internal' }));
+    const sts = stsBinding();
 
     expect(
       await readContainerUsageMeterSecret(
-        { INTERNAL_API_SECRET_PROD: store.secret, STS: sts.binding },
+        { INTERNAL_API_SECRET_PROD: store.secret, STS: sts.binding, WORKER_ENV: 'development' },
         'INTERNAL_API_SECRET'
       )
     ).toBe('legacy-value');
-    expect(await readBundleSecret(sts.binding, 'INTERNAL_API_SECRET')).toBe('bundle-internal');
 
     expect(markerLines(log)).toEqual([]);
   });

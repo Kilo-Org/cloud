@@ -16,14 +16,14 @@ import {
   readEventServiceSecret,
   secretRefusal,
   secretsSourceLabel,
+  type EventServiceSecretsEnv,
   type GuardRoute,
   type SecretRefusal,
 } from './secrets';
-import { secretsComparison, type SecretsCompareEnv } from './secrets-compare';
 
 export type AuthResult = { userId: string };
 export type AuthEnv = Pick<Env, 'WORKER_ENV'> &
-  SecretsCompareEnv & {
+  EventServiceSecretsEnv & {
     HYPERDRIVE: Pick<Env['HYPERDRIVE'], 'connectionString'>;
   };
 export type AuthenticateTokenOptions = {
@@ -75,13 +75,10 @@ export async function authenticateToken(
   env: AuthEnv,
   options: AuthenticateTokenOptions = {}
 ): Promise<AuthResult | null> {
-  // The exact value this call's own read handed the verifier. It stays `undefined` when the
-  // verifier answers from its isolate cache, and is never cached or served from here.
-  let selected: string | undefined;
-  const auth = await verifyKiloBearerAgainstCurrentPepper({
+  return verifyKiloBearerAgainstCurrentPepper({
     token,
     // A lazy binding, not an eager read: the verifier caches the resolved value by name for the
-    // isolate, so one read serves every later request whichever source `SECRETS_SOURCE` selects.
+    // isolate, so one read serves every later request.
     nextAuthSecret: {
       get: async () => {
         let value: string;
@@ -92,7 +89,6 @@ export async function authenticateToken(
           throw error;
         }
         if (value === '') logSignerUnavailable(env, 'empty');
-        else selected = value;
         return value;
       },
     },
@@ -101,14 +97,6 @@ export async function authenticateToken(
     resourceAudience: { audience: EVENT_SERVICE_AUDIENCE, mode: 'allow-legacy' },
     ...(options.getUserPepper ? { getUserPepper: options.getUserPepper } : {}),
   });
-  if (!auth) return null;
-  // At most one background check per isolate when enabled (src/secrets-compare.ts), and only on an
-  // acceptance whose own read supplied the verified value; a cache-only acceptance leaves it armed.
-  // It never changes this answer.
-  if (selected !== undefined) {
-    secretsComparison.admitted(env, options.ctx, { route: ROUTE, selected });
-  }
-  return auth;
 }
 
 export type BearerAuthEnv = AuthEnv & {

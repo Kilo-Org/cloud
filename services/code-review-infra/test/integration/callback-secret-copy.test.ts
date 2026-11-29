@@ -4,6 +4,7 @@ import {
   CALLBACK_COPY_ARM_KEY,
   CALLBACK_COPY_PROJECT,
   CALLBACK_COPY_SOURCE,
+  CALLBACK_COPY_STORE,
   CALLBACK_COPY_TARGET,
   callbackCopyMarker,
   runCallbackSecretCopy,
@@ -83,27 +84,49 @@ const putArm = (record: CallbackCopyArm) =>
   control().put(CALLBACK_COPY_ARM_KEY, JSON.stringify(record));
 
 type ProviderKind = 'create' | 'revoke' | 'read';
-type ProviderCall = { kind: ProviderKind; method: string; url: string; body: string | null };
+type ProviderCall = {
+  kind: ProviderKind;
+  method: string;
+  url: string;
+  authorization: string | null;
+  body: string | null;
+  json: unknown;
+};
 
 interface ProviderOptions {
   create?: () => Response;
+  /** Status of the revoke POST; anything but 200 leaves the writer valid. */
+  revokeStatus?: number;
+  /** Forces the metadata status instead of the stateful 403-before/401-after answer. */
   denyStatus?: number;
+  /** Records the Create, then drops the response as if the network failed after the commit. */
+  createDropped?: boolean;
 }
 
 /**
  * A fixed provider stand-in for `io.fetch`: the Create POST answers with the reviewed reply, the
- * revoke answers `200`, and the metadata read is denied. It records each call so a test can prove
- * the copy made none, or exactly one of a kind.
+ * revoke answers `200`, and a metadata read by the writer is denied — `403` while the writer is
+ * valid, `401` once the revoke succeeded. It records each call, including the writer credential,
+ * so a test can prove which credential went where and that no request was made at all.
  */
 const provider = (options: ProviderOptions = {}) => {
   const calls: ProviderCall[] = [];
+  let revoked = false;
   const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const request = new Request(input, init);
     const body =
       request.method === 'GET' || request.method === 'HEAD' ? null : await request.clone().text();
     const kind = classify(request, body);
-    calls.push({ kind, method: request.method, url: request.url, body });
+    calls.push({
+      kind,
+      method: request.method,
+      url: request.url,
+      authorization: request.headers.get('authorization'),
+      body,
+      json: parseJson(body),
+    });
     if (kind === 'create') {
+      if (options.createDropped) throw new TypeError('create response dropped after the commit');
       return (
         options.create?.() ??
         Response.json({
@@ -118,14 +141,30 @@ const provider = (options: ProviderOptions = {}) => {
         })
       );
     }
-    if (kind === 'revoke') return Response.json({ ok: true });
-    return Response.json({ error: 'forbidden' }, { status: options.denyStatus ?? 401 });
+    if (kind === 'revoke') {
+      const status = options.revokeStatus ?? 200;
+      if (status === 200) revoked = true;
+      return Response.json(status === 200 ? { ok: true } : { error: 'revoke_failed' }, { status });
+    }
+    return Response.json(
+      { error: 'forbidden' },
+      { status: options.denyStatus ?? (revoked ? 401 : 403) }
+    );
   }) as typeof fetch;
   return {
     fetch: fetchImpl,
     calls,
     kindOf: (kind: ProviderKind) => calls.filter(call => call.kind === kind),
   };
+};
+
+const parseJson = (body: string | null): unknown => {
+  if (body === null) return null;
+  try {
+    return JSON.parse(body) as unknown;
+  } catch {
+    return null;
+  }
 };
 
 const classify = (request: Request, body: string | null): ProviderKind => {
@@ -328,5 +367,89 @@ describe('runCallbackSecretCopy on the cron trigger', () => {
     expect(receipt.denialProved).toBe(false);
     expect(fake.kindOf('create')).toHaveLength(1);
     expect(fake.kindOf('read')).toHaveLength(1);
+  });
+
+  it('uses the armed dummy writer for the create and the metadata read, and only in the revoke body', async () => {
+    const fake = provider();
+    await putArm(arm());
+    const receipt = await run(fake.fetch);
+
+    expect(receipt.outcome).toBe('created');
+    const [create] = fake.kindOf('create');
+    const [revoke] = fake.kindOf('revoke');
+    const [read] = fake.kindOf('read');
+    expect(create.authorization).toBe(`Bearer ${WRITER}`);
+    expect(create.json).toMatchObject({
+      secretValue: SOURCE_VALUE,
+      secretComment: callbackCopyMarker(arm()),
+    });
+    expect(revoke.authorization).toBeNull();
+    expect(revoke.json).toEqual({ accessToken: WRITER });
+    expect(read.authorization).toBe(`Bearer ${WRITER}`);
+    for (const call of fake.calls) {
+      expect(call.authorization === null || call.authorization === `Bearer ${WRITER}`).toBe(true);
+      expect(call.authorization ?? '').not.toContain(SOURCE_VALUE);
+      if (call.kind !== 'revoke') expect(call.body ?? '').not.toContain(WRITER);
+    }
+  });
+
+  it('answers the valid writer 403 until the explicit revoke and 401 only after it', async () => {
+    const fake = provider();
+    const metadata = () =>
+      fake.fetch(`${CALLBACK_COPY_STORE}/api/v4/secrets?projectId=${CALLBACK_COPY_PROJECT}`, {
+        headers: { authorization: `Bearer ${WRITER}` },
+      });
+    expect((await metadata()).status).toBe(403);
+
+    await putArm(arm());
+    const receipt = await run(fake.fetch);
+
+    expect(receipt.outcome).toBe('created');
+    expect(receipt.revoked).toBe(true);
+    expect(receipt.denialProved).toBe(true);
+    expect((await metadata()).status).toBe(401);
+  });
+
+  it('cannot prove cleanup from a 401 when the revoke itself failed', async () => {
+    const fake = provider({ revokeStatus: 500, denyStatus: 401 });
+    await putArm(arm());
+    const receipt = await run(fake.fetch);
+
+    expect(receipt.outcome).toBe('reconciliation_required');
+    expect(receipt.reason).toBe('created');
+    expect(receipt.revoked).toBe(false);
+    expect(receipt.denialProved).toBe(true);
+    expect(JSON.stringify(receipt)).not.toContain(SOURCE_VALUE);
+    expect(fake.kindOf('create')).toHaveLength(1);
+    expect(fake.kindOf('revoke')).toHaveLength(1);
+  });
+
+  it('reconciles a create whose response was lost, keeps the claim, and never retries', async () => {
+    const fake = provider({ createDropped: true });
+    await putArm(arm());
+    const receipt = await run(fake.fetch);
+
+    expect(receipt.outcome).toBe('reconciliation_required');
+    expect(receipt.reason).toBe('create_unproved');
+    expect(receipt.revoked).toBe(true);
+    expect(receipt.denialProved).toBe(true);
+    expect(JSON.stringify(receipt)).not.toContain(SOURCE_VALUE);
+
+    // The commit was recorded once, then its answer was lost.
+    const creates = fake.kindOf('create');
+    expect(creates).toHaveLength(1);
+    expect(creates[0].json).toMatchObject({
+      secretValue: SOURCE_VALUE,
+      secretComment: callbackCopyMarker(arm()),
+    });
+    expect(fake.kindOf('revoke')[0].json).toEqual({ accessToken: WRITER });
+    expect(fake.kindOf('read')[0].authorization).toBe(`Bearer ${WRITER}`);
+    expect(await readClaim()).toBe(callbackCopyMarker(arm()));
+
+    // The claim survives, so the next tick refuses instead of creating a second time.
+    const next = await run(fake.fetch);
+    expect(next.outcome).toBe('already_claimed');
+    expect(next.reason).toBe('claim_exists');
+    expect(fake.kindOf('create')).toHaveLength(1);
   });
 });

@@ -24,7 +24,10 @@ type StsCanaryDiscovery = {
  * Resolve the challenge and document together from configuration only. RFC 9728 §§1.2 and 7.1
  * require HTTPS for the resource and its metadata, and RFC 8414 §2 excludes the plaintext STS issuer.
  */
-export function resolveStsCanaryDiscovery(appUrl: string, stsUrl: string): StsCanaryDiscovery | null {
+export function resolveStsCanaryDiscovery(
+  appUrl: string,
+  stsUrl: string
+): StsCanaryDiscovery | null {
   const environment = STS_ENVIRONMENTS.find(name => STS_ISSUERS[name] === stsUrl);
   if (environment === undefined || !stsUrl.startsWith('https://')) return null;
 

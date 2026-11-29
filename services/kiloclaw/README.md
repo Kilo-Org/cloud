@@ -150,3 +150,13 @@ See `.dev.vars.example` for required environment variables. Key ones:
 - `GATEWAY_TOKEN_SECRET` — Per-user gateway token HMAC secret
 
 See [AGENTS.md](./AGENTS.md) for the full architecture map, file structure, and development guidelines.
+
+## Worker secret comparison
+
+The optional `SECRETS_COMPARE_ENABLED` hook runs only on the existing production
+cron, once per broker binding in an isolate. It compares nine fixed Worker
+bindings with their STS copies and logs only each canonical name and `match`,
+`mismatch`, or `unproven`. It does not change the source that serves traffic.
+KiloClaw ships with neither the STS binding nor the flag enabled. Leave both
+unset until the production workload identity and exact grant have been reviewed.
+Tenant credentials and developer bindings are not comparison inputs.

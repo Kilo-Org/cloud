@@ -18,6 +18,17 @@ pnpm run cf-typegen
 This worker validates Kilo user JWTs in `src/middleware/kilo-jwt-auth.ts` using the `NEXTAUTH_SECRET`
 Secrets Store binding.
 
+## Session share signing secret
+
+Production still uses the Secrets Store for signing and verifying share tokens. With
+`SECRETS_COMPARE_ENABLED: "true"`, the first successfully signed or verified token per isolate
+registers a background comparison of `SESSION_SHARE_JWT_SECRET` with the STS copy. The check
+reports `match`, `mismatch`, or `unproven` in `session_ingest_secrets_compare` without logging a
+token, secret value, or digest. It does not compare the shared authentication secrets.
+
+To stop the comparison, set the production flag to `"false"` and redeploy; leave `SECRETS_SOURCE`
+at `"secrets-store"`. Staging remains closed and has neither source bound.
+
 ## Session access invalidation credentials
 
 Web calls `POST /internal/session-access/invalidate` with one credential, chosen by its own

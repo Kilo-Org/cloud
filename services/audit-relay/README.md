@@ -301,19 +301,33 @@ them lands in the DLQ (above), whose consumer has `max_retries: 100` with `retry
 
 The STS queue's consumer (`kilo-audit`, and `kilo-audit-staging`) runs with
 `max_concurrency: 1`: one active delivery at a time. This reduces overtaking but does not prevent
-gap retries or DLQ traffic: Cloudflare Queues does not guarantee publish order, and the handler
-takes a delivery's messages in the order they come (`src/queue.ts`), without sorting. With
-several consumers, later batches of a stream overtook an earlier one that was still archiving:
-each gap-retried every 30 s, the retries kept the consumers scaled out, and the stream fell
-further behind until batches reached the DLQ (the retry spiral of 2026-11-28, at
-`max_concurrency: 6`). STS relays each object's rows every 30 s rather than every 5 s, so it sends
-fewer, larger messages. Concurrency 1 is safe only once STS relays every 30 s: `RELAY_DELAY_MS`
-(`services/sts/src/constants.ts`) must not return to 5 s while `max_concurrency` is 1. With one
-active delivery, Axiom's latency sets the archive's, so each inline ingest gives up after 3 s
-(`AXIOM_INGEST_TIMEOUT_MS`, which marks the stream failing and leaves its rows to the alarm), and
-an alarm's hot-copy catch-up stops starting new rows after about 5 s (`HOT_COPY_DRAIN_BUDGET_MS`)
-and re-arms. A page, also sent inside the stream's lock, gives up after 3 s
-(`SLACK_PAGE_TIMEOUT_MS`) and is logged as undelivered. The UTS and migration-proxy queues keep
+gap retries or DLQ traffic: Cloudflare Queues does not guarantee publish order. With several
+consumers, later batches of a stream overtook an earlier one that was still archiving: each
+gap-retried every 30 s, the retries kept the consumers scaled out, and the stream fell further
+behind until batches reached the DLQ (the retry spiral of 2026-11-28, at `max_concurrency: 6`).
+STS relays each object's rows every 30 s rather than every 5 s, so it sends fewer, larger
+messages. `RELAY_DELAY_MS` (`services/sts/src/constants.ts`) must not return to 5 s while
+`max_concurrency` is 1.
+
+Within a delivery the handler (`src/queue.ts`) applies different streams concurrently and
+offers each stream's messages to its StreamDO one at a time, in the order the delivery carries
+them, exactly as the serial handler did: nothing is sorted, so a later batch that arrives first
+gap-retries as before, and each message costs the same I/O as before (one StreamDO call with its
+R2 write, registry call, storage commit and inline Axiom ingest). With `max_batch_size: 10` a
+single consumer can apply up to ten distinct streams at once; ten messages of one stream still
+run one after another. A delivery ends only when its slowest stream finishes, so one slow stream
+(an Axiom timeout, or a catch-up holding its StreamDO) still holds back the next
+delivery for every stream. Running streams together also means up to ten decoded batches and
+StreamDO calls in flight at once, and pages from several streams can go out in the same moment.
+It does not repair a gap already in the DLQ.
+Each message keeps its own ack or retry. If a StreamDO call throws, the handler lets the other
+streams settle before propagating the error; Queues retries only the unsettled messages.
+
+Within a stream, inline Axiom ingest gives up after 3 s (`AXIOM_INGEST_TIMEOUT_MS`), marks the
+stream failing, and leaves its rows to the alarm. A catch-up stops starting new rows after
+about 5 s (`HOT_COPY_DRAIN_BUDGET_MS`) and re-arms. A page sent
+inside the stream's lock gives up after 3 s (`SLACK_PAGE_TIMEOUT_MS`) and is logged as
+undelivered. The UTS and migration-proxy queues use the same per-delivery handler and keep
 `max_concurrency: 6`.
 
 **Rollout.** The deploy workflow deploys this Worker and STS in parallel in one run, so the
@@ -331,6 +345,9 @@ setting changed (a Worker version rollback does not change queue consumer settin
 itself: STS's 5 s relay with one consumer is the saturated pairing, and going back to 5 s at all
 needs verified consumer headroom (service time per message against the arrival rate) or lower
 producer load first.
+
+Reverting only per-stream parallelism restores serial processing within each delivery without
+changing queue settings or the STS delay.
 
 ### Internal Durable Objects
 
@@ -445,12 +462,16 @@ pnpm typecheck
 pnpm lint
 ```
 
-The suite covers in-order delivery, duplicates (matching, a matching suffix, forged content, an
-unaligned range), gap-then-fill, a stalled gap that pages once, partial overlap, an Axiom outage
-that acks every archived batch and delivers it from the alarm (paging the start after two failed
-runs, the recovery once, and nothing for a second failure inside the hour), an ingest that times
-out after 3 s counted as unavailable, a hot-copy catch-up that stops starting new rows after
-about 5 s and re-arms, a batch that arrives during it answered before the rest of the backlog, a
+The suite covers in-order delivery, concurrent application across streams, a stream's messages
+offered in delivery order (an archive object a stale head missed is recovered, and a mixed
+delivery acks, keeps and retries each message on its own), isolation when one stream throws,
+duplicates (matching, a matching suffix,
+forged content, an unaligned range), gap-then-fill, a stalled gap that pages once, partial overlap,
+an Axiom outage that acks every archived batch and delivers it from the alarm (paging the start
+after two failed runs, the recovery once, and nothing for a second failure inside the hour), an
+ingest that times out after 3 s counted as unavailable, a hot-copy catch-up that stops starting
+new rows after about 5 s and re-arms, a batch that arrives during it answered before the rest of
+the backlog, a
 slow rejected row still probed with the next row and parked with no stream-wide failure,
 a hung paging webhook given up after 3 s and logged, sporadic failures
 that page nothing, a rejected row parked once a later row is delivered, a missing dataset and a

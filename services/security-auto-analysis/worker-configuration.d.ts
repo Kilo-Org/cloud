@@ -87,6 +87,10 @@ declare type CloudflareEnv = {
   NEXTAUTH_SECRET: SecretBinding;
   INTERNAL_API_SECRET: SecretBinding;
   CALLBACK_TOKEN_SECRET: SecretBinding;
+  SECRETS_SOURCE?: string;
+  SECRETS_COMPARE_ENABLED?: string;
+  // `STS` (entrypoint `SecretsBroker`) is typed where it is used, not here: src/secrets.ts reads
+  // its bundle, `@kilocode/worker-utils/web-internal-credential` mints over it.
   /** `legacy` (absent: `legacy`) or `sts`: `@kilocode/worker-utils/web-internal-credential`. */
   WEB_INTERNAL_AUTH?: string;
   KILOCODE_BACKEND_BASE_URL: string;

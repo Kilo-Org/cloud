@@ -194,6 +194,21 @@ Do not clear the block until credits are restored. After top-up, clear the block
 
 ### Rollback and kill-switch
 
+**Runtime secrets:** Production serves the Secrets Store bindings (`SECRETS_SOURCE=secrets-store`).
+The optional comparison (`SECRETS_COMPARE_ENABLED=true`) takes one sample per isolate after a
+successful scheduled analysis launch with a Cloud Agent session. It compares the three serving
+values with the corresponding STS bundle entries; `security_auto_analysis_secrets_compare` records
+only each name's `match`, `mismatch` or `unproven` result. The comparison defaults off and never
+changes the serving source. Roll it back independently by setting `SECRETS_COMPARE_ENABLED=false`
+or removing that variable. If a separate future rollout sets `SECRETS_SOURCE=sts`, restore
+`SECRETS_SOURCE=secrets-store` for this Worker alone to roll back. Neither rollback changes auth
+modes, callback routing, queue controls, Logpush, or bindings.
+
+Before any source switch, verify all three effective bundle entries come from production
+`/shared` (a same-named entry under `/workloads/security-auto-analysis` takes precedence) and
+require three `match` results on a pinned serving version if parity cannot be established by
+same-object provenance.
+
 **Global stop** (fastest):
 
 1. Disable the Cloudflare scheduled trigger for `security-auto-analysis`

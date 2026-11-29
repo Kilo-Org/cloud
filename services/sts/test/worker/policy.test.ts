@@ -28,6 +28,21 @@ const GATEWAY_BASE_SCOPES = [
   'ai-gateway-secure-proxy:request.forward',
 ];
 
+/**
+ * The four database URLs web and ai-gateway read from their own bundles in staging and production
+ * (decision D67): the primary of packages/db/src/database-url.ts, then the read replicas of
+ * packages/web-shared/src/lib/read-replicas.ts.
+ */
+const DATABASE_URL_SECRETS = [
+  'POSTGRES_URL',
+  'POSTGRES_REPLICA_US_URL',
+  'POSTGRES_REPLICA_EU_URL',
+  'POSTGRES_REPLICA_EU_URL_2',
+];
+
+/** The secrets web and ai-gateway hold in staging and production. */
+const APP_SECRETS = ['INTERNAL_API_SECRET', ...DATABASE_URL_SECRETS];
+
 /** The shipped web policy's audiences and scopes in production: Bouncer, then its phase 2 C1 calls. */
 const WEB_PRODUCTION_AUDIENCES = [
   'usage-ingest',
@@ -934,7 +949,7 @@ secrets: [APP_TWO_SECRET]
     expect(policyFor('production', 'not-a-workload')).toBeNull();
   });
 
-  it('binds ai-gateway to kilocode-ai-gateway production, staging and previews, with the UTS feed in development only, the internal key outside it, and its Bouncer and web scopes in production only', () => {
+  it('binds ai-gateway to kilocode-ai-gateway production, staging and previews, with the UTS feed in development only, the internal key and database URLs outside it, and its Bouncer and web scopes in production only', () => {
     const gateway = policyFor('production', 'ai-gateway');
     expect(gateway?.identity).toEqual({
       kind: 'vercel-oidc',
@@ -952,7 +967,7 @@ secrets: [APP_TWO_SECRET]
       environments: ['development', 'staging', 'production'],
       audiences: ['usage-ingest', 'o11y', 'ai-gateway-secure-proxy'],
       scopes: GATEWAY_BASE_SCOPES,
-      secrets: ['INTERNAL_API_SECRET'],
+      secrets: APP_SECRETS,
       dynamic: [],
       environmentGrants: {},
     });
@@ -960,7 +975,7 @@ secrets: [APP_TWO_SECRET]
       environments: ['development', 'staging', 'production'],
       audiences: GATEWAY_PRODUCTION_AUDIENCES,
       scopes: GATEWAY_PRODUCTION_SCOPES,
-      secrets: ['INTERNAL_API_SECRET'],
+      secrets: APP_SECRETS,
       dynamic: [],
       environmentGrants: {},
     });
@@ -1011,17 +1026,43 @@ describe('dual-accept grants of the shipped policies', () => {
       expect(policyFor(environment, 'web')).toMatchObject({
         audiences: production ? WEB_PRODUCTION_AUDIENCES : ['usage-ingest', 'o11y'],
         scopes: production ? WEB_PRODUCTION_SCOPES : WEB_BASE_SCOPES,
-        secrets: ['INTERNAL_API_SECRET'],
+        secrets: APP_SECRETS,
       });
       expect(policyFor(environment, 'ai-gateway')).toMatchObject({
         audiences: production
           ? GATEWAY_PRODUCTION_AUDIENCES
           : ['usage-ingest', 'o11y', 'ai-gateway-secure-proxy'],
         scopes: production ? GATEWAY_PRODUCTION_SCOPES : GATEWAY_BASE_SCOPES,
-        secrets: ['INTERNAL_API_SECRET'],
+        secrets: APP_SECRETS,
       });
     }
   );
+});
+
+describe('database URL grants of the shipped policies (decision D67)', () => {
+  it.each(['staging', 'production'] as const)(
+    'grants exactly the four database URLs to web and ai-gateway and to no other policy in %s',
+    environment => {
+      for (const workload of ['web', 'ai-gateway']) {
+        expect(
+          policyFor(environment, workload)?.secrets.filter(name => name.startsWith('POSTGRES_'))
+        ).toEqual(DATABASE_URL_SECRETS);
+      }
+      expect(
+        policyIndex
+          .forEnvironment(environment)
+          .filter(policy => policy.secrets.some(name => DATABASE_URL_SECRETS.includes(name)))
+          .map(policy => policy.workload)
+          .sort()
+      ).toEqual(['ai-gateway', 'web']);
+    }
+  );
+
+  it('grants no database URL in development, so no preview build can read one', () => {
+    for (const policy of policyIndex.forEnvironment('development')) {
+      expect(policy.secrets.filter(name => DATABASE_URL_SECRETS.includes(name))).toEqual([]);
+    }
+  });
 });
 
 describe('phase 2 C1 grants of the shipped policies', () => {
@@ -1548,7 +1589,7 @@ scopes: ['gateway:models.read']
     ).toBe(true);
   });
 
-  it('grants web its UTS audiences, scopes and client keys in development only, the internal key in staging and production only, and its Bouncer and phase 2 C1 scopes in production only', () => {
+  it('grants web its UTS audiences, scopes and client keys in development only, the internal key and database URLs in staging and production only, and its Bouncer and phase 2 C1 scopes in production only', () => {
     const development = policyFor('development', 'web');
     expect(development).toMatchObject({
       audiences: ['usage-ingest', 'o11y', 'uts-feed', 'uts'],
@@ -1564,12 +1605,12 @@ scopes: ['gateway:models.read']
     expect(policyFor('staging', 'web')).toMatchObject({
       audiences: ['usage-ingest', 'o11y'],
       scopes: WEB_BASE_SCOPES,
-      secrets: ['INTERNAL_API_SECRET'],
+      secrets: APP_SECRETS,
     });
     expect(policyFor('production', 'web')).toMatchObject({
       audiences: WEB_PRODUCTION_AUDIENCES,
       scopes: WEB_PRODUCTION_SCOPES,
-      secrets: ['INTERNAL_API_SECRET'],
+      secrets: APP_SECRETS,
     });
   });
 });

@@ -33,7 +33,7 @@ for (const cachingDisabled of [undefined, false, true]) {
         const sourcePath = join(directory, 'wrangler.jsonc');
         const flipped = readFileSync(sourcePath, 'utf8').replaceAll(
           '"SECRETS_SOURCE": "secrets-store"',
-          '"SECRETS_SOURCE": "sts"'
+          '"SECRETS_SOURCE": "sts", "SECRETS_COMPARE_ENABLED": "true"'
         );
         assert.notEqual(flipped, readFileSync(sourcePath, 'utf8'), 'the flip must reach the copy');
         writeFileSync(sourcePath, flipped);
@@ -90,6 +90,7 @@ for (const cachingDisabled of [undefined, false, true]) {
         });
         // The rendered staging Worker reads its own Secrets Store items and binds no STS.
         assert.equal(config.vars.SECRETS_SOURCE, 'secrets-store');
+        assert.equal(config.vars.SECRETS_COMPARE_ENABLED, undefined);
         assert.equal(config.services, undefined);
       } else {
         assert.match(result.stderr, /caching disabled/);

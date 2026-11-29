@@ -4,7 +4,15 @@
   "account_id": "e115e769bcdd4c3d66af59d3332cb394",
   "main": "src/index.ts",
   "compatibility_date": "2026-02-26",
-  "compatibility_flags": ["nodejs_compat"],
+  // `queue_consumer_no_wait_for_wait_until`: a queue batch settles when `queue()` returns or
+  // throws, not after its `ctx.waitUntil()` work, which is the default without the flag
+  // (https://developers.cloudflare.com/workers/configuration/compatibility-flags/). This
+  // Worker's only `waitUntil` work is the secrets comparison after a successful scheduled
+  // launch (25 s deadline) and the secrets client's keep-alive for an unanswered bundle call
+  // (30 s). Neither background result is needed before the handler decides to ack or retry a
+  // message, so neither may hold the acknowledgement or the next message. A thrown batch still
+  // retries.
+  "compatibility_flags": ["nodejs_compat", "queue_consumer_no_wait_for_wait_until"],
   "workers_dev": false,
   "dev": {
     "port": 8797,

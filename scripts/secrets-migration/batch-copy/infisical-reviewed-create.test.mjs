@@ -69,7 +69,7 @@ test('the exact Create call yields a names-only receipt through the copier', asy
   const [[url, init]] = calls;
   assert.equal(url, `https://eu.infisical.com/api/v4/secrets/${source}`);
   assert.equal(init.method, 'POST');
-  assert.equal(init.redirect, 'error');
+  assert.equal(init.redirect, 'manual');
   assert.ok(init.signal instanceof AbortSignal);
   assert.deepEqual(init.headers, {
     authorization: `Bearer ${accessToken}`,

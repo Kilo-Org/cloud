@@ -123,7 +123,7 @@ export function createInfisicalReviewedWriter({ manifest, scope, accessToken, fe
           method: 'POST',
           headers: { authorization: `Bearer ${accessToken}`, 'content-type': 'application/json' },
           body,
-          redirect: 'error',
+          redirect: 'manual',
           signal,
         }
       );

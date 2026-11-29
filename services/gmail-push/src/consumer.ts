@@ -1,6 +1,5 @@
 import { z } from 'zod';
 import { readGmailPushSecret } from './secrets';
-import { secretsComparison } from './secrets-compare';
 import type { AppEnv, GmailPushQueueMessage } from './types';
 
 const MAX_RETRIES = 6;
@@ -117,11 +116,6 @@ async function processMessage(
       message.ack();
       return;
     }
-
-    // Background STS copy check (src/secrets-compare.ts): KiloClaw accepted this key for the
-    // status lookup above. Off unless SECRETS_COMPARE_ENABLED, at most once per isolate, never
-    // changes this message.
-    secretsComparison.accepted(env, () => ctx, { route: 'queue', selected: internalSecret });
 
     const status: {
       flyAppName: string | null;

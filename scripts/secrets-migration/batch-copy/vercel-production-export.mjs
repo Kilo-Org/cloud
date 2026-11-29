@@ -60,9 +60,9 @@ const PLATFORM_NAMES = new Set([
   'XDG_STATE_HOME',
 ]);
 
-// The STS cutover provisions its own signing, login and bootstrap credentials, and a secret a
+// The token-service cutovers (STS, UTS) own every name under their prefixes, and a secret a
 // customer supplied is never ours to copy. Either one is listed as an exclusion, never written.
-const STS_UTS_CREDENTIAL = /^(?:STS|UTS)_[A-Z0-9_]*?(?:KEY|TOKEN|SECRET|PASSWORD|PRIVATE_KEY)$/;
+const TOKEN_SERVICE_PREFIXES = Object.freeze(['STS_', 'UTS_']);
 const CUSTOMER_SECRET = /^CUSTOMER_/;
 
 function ownData(record, key) {
@@ -76,7 +76,9 @@ export function exclusionReason(name) {
   if (name === WRITER_TOKEN_ENV) return 'writer_token';
   for (const prefix of PLATFORM_PREFIXES) if (name.startsWith(prefix)) return 'platform_variable';
   if (PLATFORM_NAMES.has(name)) return 'platform_variable';
-  if (STS_UTS_CREDENTIAL.test(name)) return 'sts_uts_credential';
+  for (const prefix of TOKEN_SERVICE_PREFIXES) {
+    if (name.startsWith(prefix)) return 'token_service_prefix';
+  }
   if (CUSTOMER_SECRET.test(name)) return 'customer_secret';
   if (!NAME.test(name)) return 'unsupported_name';
   return undefined;

@@ -103,29 +103,32 @@ test('a name outside the destination key format is listed, never transformed', (
   assert.equal(exclusionReason('STRIPE_SECRET_KEY'), undefined);
 });
 
-test('STS/UTS credentials and customer secrets are listed as exclusions, never copied', () => {
+test('every STS/UTS name and customer secret is an exclusion, never a copied source', () => {
   for (const [name, reason] of [
-    ['UTS_KILO_WEB_CLIENT_KEY', 'sts_uts_credential'],
-    ['STS_TOKEN', 'sts_uts_credential'],
-    ['STS_SIGNING_PRIVATE_KEY', 'sts_uts_credential'],
+    ['UTS_KILO_WEB_CLIENT_KEY', 'token_service_prefix'],
+    ['UTS_TOKEN', 'token_service_prefix'],
+    ['STS_TOKEN', 'token_service_prefix'],
+    ['STS_SIGNING_PRIVATE_KEY', 'token_service_prefix'],
+    ['STS_ISSUERS', 'token_service_prefix'],
+    ['STS_SECURE_PROXY_FORWARD', 'token_service_prefix'],
     ['CUSTOMER_API_KEY', 'customer_secret'],
-    ['STS_ISSUERS', undefined],
-    ['STS_SECURE_PROXY_FORWARD', undefined],
     ['BYOK_ENCRYPTION_KEY', undefined],
+    ['AES_KEY', undefined],
   ]) {
     assert.equal(exclusionReason(name), reason, name);
   }
 
   const { names, excluded } = enumerateExportNames({
     STS_SIGNING_KEY: 'a',
-    CUSTOMER_API_KEY: 'b',
-    STS_ISSUERS: 'c',
+    UTS_ANYTHING: 'b',
+    CUSTOMER_API_KEY: 'c',
     BYOK_ENCRYPTION_KEY: 'd',
   });
-  assert.deepEqual(names, ['BYOK_ENCRYPTION_KEY', 'STS_ISSUERS']);
+  assert.deepEqual(names, ['BYOK_ENCRYPTION_KEY']);
   assert.deepEqual(excluded, [
     { name: 'CUSTOMER_API_KEY', reason: 'customer_secret' },
-    { name: 'STS_SIGNING_KEY', reason: 'sts_uts_credential' },
+    { name: 'STS_SIGNING_KEY', reason: 'token_service_prefix' },
+    { name: 'UTS_ANYTHING', reason: 'token_service_prefix' },
   ]);
 });
 

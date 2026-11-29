@@ -44,6 +44,11 @@
     // `sts` (the bundle over the `STS` binding). An absent value means `secrets-store`; any other
     // value refuses every read. The `sts` source never falls back to the legacy binding.
     "SECRETS_SOURCE": "secrets-store",
+    // Production-only comparison of each admitted legacy read against the STS bundle. Unset
+    // disables it; only the exact string `true` enables it, and a disabled flag starts no read and
+    // changes no response. `vars` are non-inheritable (Wrangler environments), so `env.local` stays
+    // off; the staging render deletes the flag (scripts/render-staging-config.mjs).
+    "SECRETS_COMPARE_ENABLED": "true",
     "KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED": "true",
   },
   "services": [
@@ -54,8 +59,9 @@
     },
     // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
     // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
-    // session-sync.yaml grants NEXTAUTH_SECRET, SESSION_SYNC_SECRET and INTERNAL_API_SECRET.
-    // Nothing reads it while SECRETS_SOURCE is `secrets-store`.
+    // session-sync.yaml grants NEXTAUTH_SECRET, SESSION_SYNC_SECRET and INTERNAL_API_SECRET. In
+    // production, runtime reads reach it only when SECRETS_SOURCE is `sts`, and the comparison
+    // above also reads the bundle while SECRETS_SOURCE stays `secrets-store`.
     {
       "binding": "STS",
       "service": "sts",

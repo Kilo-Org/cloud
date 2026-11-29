@@ -72,6 +72,12 @@
     // value refuses every read. The `sts` source never falls back to the Secrets Store.
     // `env.staging` deploys no STS binding, so it keeps the default.
     "SECRETS_SOURCE": "secrets-store",
+    // Background check that the STS bundle and the Secrets Store hold the same bytes for the two
+    // WorkOS names, under either source (src/secrets.ts): once per isolate and secret, after an
+    // admitted production poll used the serving value. Only `true` turns it on; it never changes
+    // the source or what a request serves. `env.staging` restates `vars` without it. Rollback is a
+    // redeploy with `false`.
+    "SECRETS_COMPARE_ENABLED": "true",
   },
   // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
   // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/

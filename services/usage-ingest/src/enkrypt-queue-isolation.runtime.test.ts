@@ -76,6 +76,7 @@ async function withRuntime(
           ...(environment === 'staging' ? { env: 'staging' } : {}),
           vars: {
             USAGE_WRITER_URL: `http://127.0.0.1:${address.port}${LLM_PATH}`,
+            ...(environment === 'production' ? { USAGE_WRITER_AUTH: 'legacy' } : {}),
             ...(dedicatedSwitch === undefined
               ? {}
               : { USAGE_INGEST_DEDICATED_TAGGED_QUEUE_ENABLED: dedicatedSwitch }),

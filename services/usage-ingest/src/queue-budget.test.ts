@@ -6,7 +6,7 @@ const config = fileURLToPath(new URL('../wrangler.jsonc', import.meta.url).href)
 
 it('bounds production EU processing to 450 direct Frankfurt writer calls, 475 with the hedge consumer and 525 with the tagged consumer', () => {
   const production = unstable_readConfig({ config });
-  // The only service binding is the STS canary's, which makes no writer call.
+  // The queue writer uses the same STS binding as the canary.
   expect(production.services).toEqual([
     {
       binding: 'STS',
@@ -23,6 +23,7 @@ it('bounds production EU processing to 450 direct Frankfurt writer calls, 475 wi
     { binding: 'USAGE_INGEST_ENKRYPT_DLQ', queue: 'usage-ingest-enkrypt-dlq-eu' },
   ]);
   expect(production.vars.USAGE_WRITER_URL).toBe('https://app.kilo.ai/api/internal/usage/record');
+  expect(production.vars.USAGE_WRITER_AUTH).toBe('sts');
   expect(production.vars.USAGE_INGEST_PARALLELISM).toBe('2');
   expect(production.vars.USAGE_INGEST_HEDGE_MODE).toBe('on');
   expect(production.vars.USAGE_INGEST_HEDGE_DELAY_MS).toBe('1000');
@@ -89,6 +90,7 @@ it('keeps staging on one EU queue, the hedge queue and the tagged queue (cap 10)
   expect(staging.vars.USAGE_WRITER_URL).toBe(
     'https://staging-app.kilo.ai/api/internal/usage/record'
   );
+  expect(staging.vars.USAGE_WRITER_AUTH).toBe('sts');
   expect(staging.queues.producers).toEqual([
     { binding: 'USAGE_INGEST_QUEUE', queue: 'usage-ingest-processing-staging-eu' },
     { binding: 'USAGE_INGEST_DLQ', queue: 'usage-ingest-processing-dlq-staging-eu' },

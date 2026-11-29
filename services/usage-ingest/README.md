@@ -966,9 +966,9 @@ holds or encrypted shared entries (design 4.4) come first.
 ## STS service tokens for publish and write
 
 Design section 6.5 replaces `USAGE_INGEST_PUBLISH_SECRET` and `USAGE_WRITER_SECRET` with STS
-service tokens. Each leg has its own switch, so each rolls back on its own. Both switches are
-absent from `wrangler.jsonc`, which selects `legacy`: the Worker then behaves exactly as before
-them. The scopes come from `@kilocode/sts-contracts`; the canary scopes are not reused.
+service tokens. Each leg has its own rollback switch. `wrangler.jsonc` leaves the publish
+switch unset (defaulting to `legacy`) and sets the writer switch to `sts` in production and
+staging. The scopes come from `@kilocode/sts-contracts`; the canary scopes are not reused.
 
 | Leg | Caller (STS workload) | Receiver | Scope (audience) |
 |---|---|---|---|

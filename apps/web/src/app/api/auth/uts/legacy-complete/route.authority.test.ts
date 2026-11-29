@@ -1,0 +1,251 @@
+import { NextRequest } from 'next/server';
+import { defineTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import type {
+  BrowserAuthority,
+  BrowserContinuation,
+} from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import { POST } from './route';
+import { createOrUpdateUser, findUserIdByAuthProvider } from '@/lib/user';
+import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { getBrowserSessionState, getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { endBrowserSession } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { recordAuthEvent } from '@/lib/auth/auth-audit';
+import { scheduleNewSignInCheck } from '@/lib/auth/new-sign-in-check';
+import { getImpactTrackingContextFromAuthFlow } from '@/lib/user/next-auth-options';
+import {
+  readBrowserAuthority,
+  readBrowserContinuation,
+  consumeBrowserContinuation,
+  publishBrowserAuthority,
+} from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+
+jest.mock('@/lib/user', () => ({
+  createOrUpdateUser: jest.fn(),
+  findUserIdByAuthProvider: jest.fn(),
+  findUserByEmail: jest.fn(),
+}));
+jest.mock('@/lib/user/sso', () => ({ processSSOUserLogin: jest.fn() }));
+jest.mock('@/lib/user/next-auth-options', () => ({
+  getImpactTrackingContextFromAuthFlow: jest.fn(),
+  getInvitationTokenFromCallbackPath: jest.fn(),
+}));
+jest.mock('@/lib/auth/auth-audit', () => ({
+  authAuditRequestFromHeaders: () => ({ ip: null, route: '/api/auth/uts/legacy-complete' }),
+  recordAuthEvent: jest.fn(),
+}));
+jest.mock('@/lib/auth/web-sign-in-device', () => ({ readWebSignInDeviceCookie: () => null }));
+jest.mock('@/lib/auth/new-sign-in-check', () => ({
+  scheduleNewSignInCheck: jest.fn(async () => {}),
+}));
+jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({ findUserById: jest.fn() }));
+jest.mock('@kilocode/web-shared/lib/user/server', () => ({
+  getBrowserSessionState: jest.fn(),
+  getUserFromAuth: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/blacklist-domains-config', () => ({
+  isEmailBlacklisted: async () => false,
+}));
+jest.mock('@kilocode/web-shared/lib/user/domain-gates', () => ({
+  isBlockedTLD: async () => false,
+}));
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session'),
+  browserSessionSetup: () => ({
+    appOrigin: 'https://app.example.test',
+    environment: 'staging',
+    cookies: { session: '__Host-kilo-web-session' },
+  }),
+  endBrowserSession: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
+  readBrowserAuthority: jest.fn(),
+  readBrowserContinuation: jest.fn(),
+  consumeBrowserContinuation: jest.fn(),
+  publishBrowserAuthority: jest.fn(),
+  releaseBrowserAuthority: jest.fn(),
+}));
+
+const origin = 'https://app.example.test';
+const account = defineTestUser({
+  id: 'account-fixture',
+  google_user_email: 'fixture@gmail.com',
+  google_user_name: 'Fixture',
+});
+const authority = {
+  binding_hash: 'original-binding-fixture',
+  generation: 'd1d235bd-0ca4-46b0-bc85-074fcacbb2f3',
+  state: 'initial',
+  reservation_hash: null,
+} as BrowserAuthority;
+const receipt = 'r'.repeat(43);
+const cookie = `binding-marker=fixture; __Host-kilo-web-sign-in-proof-${authority.generation}-test=${receipt}`;
+const captchaGuid = 'fc3f7d41-7a71-4d3b-bebc-2bb8a50b792f';
+const proof = {
+  binding_hash: authority.binding_hash,
+  generation: authority.generation,
+  kind: 'legacy_sign_in',
+  user_id: account.id,
+  captcha_guid: captchaGuid,
+  facts: {
+    account: {
+      google_user_email: account.google_user_email,
+      google_user_name: account.google_user_name,
+      google_user_image_url: '',
+      hosted_domain: null,
+      provider: 'apple',
+      provider_account_id: 'provider-fixture',
+    },
+    verifiedEmail: true,
+    githubMailboxProof: null,
+    returnPath: '/profile',
+  },
+} as BrowserContinuation;
+const publishedCookies = [
+  '__Host-kilo-web-authority-fixture=fixture; Path=/; Secure; HttpOnly',
+  '__Host-kilo-web-binding-fixture=fixture; Path=/; Secure; HttpOnly',
+];
+
+function complete(header = cookie, sourceOrigin = origin) {
+  return POST(
+    new NextRequest(`${origin}/api/auth/uts/legacy-complete`, {
+      method: 'POST',
+      headers: { origin: sourceOrigin, cookie: header },
+    })
+  );
+}
+
+beforeEach(() => {
+  jest.resetAllMocks();
+  jest.mocked(getImpactTrackingContextFromAuthFlow).mockResolvedValue({
+    affiliateTrackingId: null,
+    trackingContext: {},
+  });
+  jest.mocked(recordAuthEvent).mockResolvedValue(undefined);
+  jest.mocked(scheduleNewSignInCheck).mockResolvedValue(undefined);
+  jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'initial', authority });
+  jest.mocked(readBrowserContinuation).mockResolvedValue(proof);
+  jest.mocked(consumeBrowserContinuation).mockResolvedValue(proof);
+  jest.mocked(findUserIdByAuthProvider).mockResolvedValue(account.id);
+  jest.mocked(findUserById).mockResolvedValue(account);
+  jest.mocked(getBrowserSessionState).mockResolvedValue({ status: 'signed_out' });
+  jest.mocked(createOrUpdateUser).mockResolvedValue({ success: true, user: account, isNew: false });
+  jest.mocked(publishBrowserAuthority).mockResolvedValue(publishedCookies);
+});
+
+test('the handler reserves the original stored generation before account effects or publication', async () => {
+  const response = await complete();
+  expect(response.status).toBe(200);
+  expect(response.headers.getSetCookie()).toEqual(publishedCookies);
+  expect(await response.json()).toEqual({
+    outcome: 'browser_session_signed_in',
+    location: '/profile',
+  });
+  expect(consumeBrowserContinuation).toHaveBeenCalledWith(
+    receipt,
+    authority,
+    'legacy_sign_in',
+    'issue'
+  );
+  const [facts, guid, _verified, headers] = jest.mocked(createOrUpdateUser).mock.calls[0];
+  expect(facts.provider).toBe('apple');
+  expect(guid).toBe(captchaGuid);
+  expect(headers?.get('origin')).toBe(origin);
+  expect(jest.mocked(consumeBrowserContinuation).mock.invocationCallOrder[0]).toBeLessThan(
+    jest.mocked(createOrUpdateUser).mock.invocationCallOrder[0]
+  );
+  expect(publishBrowserAuthority).toHaveBeenCalledWith(
+    authority,
+    receipt,
+    expect.objectContaining({ family: 'nextauth', userId: account.id }),
+    true,
+    cookie
+  );
+});
+
+test.each(['lost claim', 'foreign origin', 'wrong original binding'])(
+  '%s cannot reach account writes or issuance',
+  async fault => {
+    if (fault === 'lost claim')
+      jest.mocked(consumeBrowserContinuation).mockResolvedValue(undefined);
+    if (fault === 'wrong original binding') {
+      jest
+        .mocked(readBrowserContinuation)
+        .mockResolvedValue({ ...proof, binding_hash: 'other-binding-fixture' });
+    }
+    const response = await complete(
+      cookie,
+      fault === 'foreign origin' ? 'https://other.example.test' : origin
+    );
+    expect(response.status).toBe(fault === 'foreign origin' ? 403 : 409);
+    expect(response.headers.getSetCookie()).toEqual([]);
+    expect(createOrUpdateUser).not.toHaveBeenCalled();
+    expect(publishBrowserAuthority).not.toHaveBeenCalled();
+  }
+);
+
+test('post-publication audit and posture errors cannot discard the committed cookies', async () => {
+  jest.mocked(recordAuthEvent).mockRejectedValue(new Error('fixture audit outage'));
+  jest.mocked(scheduleNewSignInCheck).mockRejectedValue(new Error('fixture notice outage'));
+  const response = await complete();
+  expect(response.status).toBe(200);
+  expect(response.headers.getSetCookie()).toEqual(publishedCookies);
+});
+
+test('an issuer outage or an unconfirmed prior retirement gives a cookie-free 503', async () => {
+  jest
+    .mocked(getBrowserSessionState)
+    .mockResolvedValueOnce({ status: 'unavailable', retryAfterSeconds: 7 });
+  const outage = await complete();
+  expect(outage.status).toBe(503);
+  expect(outage.headers.get('retry-after')).toBe('7');
+  expect(outage.headers.getSetCookie()).toEqual([]);
+  expect(consumeBrowserContinuation).not.toHaveBeenCalled();
+
+  jest
+    .mocked(getBrowserSessionState)
+    .mockResolvedValueOnce({ status: 'ended', retirement: 'pending' });
+  jest
+    .mocked(endBrowserSession)
+    .mockResolvedValueOnce({ kind: 'retry', reason: 'unavailable', retryAfterSeconds: 11 });
+  const pending = await complete(`${cookie}; __Host-kilo-web-session=fixture`);
+  expect(pending.status).toBe(503);
+  expect(pending.headers.get('retry-after')).toBe('11');
+  expect(pending.headers.getSetCookie()).toEqual([]);
+  expect(createOrUpdateUser).not.toHaveBeenCalled();
+  expect(publishBrowserAuthority).not.toHaveBeenCalled();
+});
+
+test.each([true, false])(
+  'an existing UTS authority is not replaced, matching account: %s',
+  async same => {
+    jest.mocked(getBrowserSessionState).mockResolvedValue({
+      status: 'signed_in',
+      family: 'uts',
+      expires: '2099-01-01T00:00:00.000Z',
+    });
+    jest.mocked(getUserFromAuth).mockResolvedValue({
+      user: same ? account : { ...account, id: 'other-account-fixture' },
+      browserSessionFamily: 'uts',
+      authFailedResponse: null,
+    });
+    const response = await complete();
+    expect(response.status).toBe(same ? 200 : 409);
+    expect(response.headers.getSetCookie()).toEqual([]);
+    expect(await response.json()).toMatchObject(
+      same
+        ? { status: 'current', location: '/profile' }
+        : { status: 'refused', error: 'different_browser_account' }
+    );
+    if (same)
+      expect(consumeBrowserContinuation).toHaveBeenCalledWith(
+        receipt,
+        authority,
+        'legacy_sign_in',
+        null
+      );
+    else expect(consumeBrowserContinuation).not.toHaveBeenCalled();
+    expect(endBrowserSession).not.toHaveBeenCalled();
+    expect(createOrUpdateUser).not.toHaveBeenCalled();
+    expect(publishBrowserAuthority).not.toHaveBeenCalled();
+  }
+);

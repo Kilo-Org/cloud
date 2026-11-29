@@ -1,21 +1,12 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, type PropsWithChildren } from 'react';
+import { createContext, useContext, useEffect, type PropsWithChildren } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import type { Session } from 'next-auth';
 import { SessionContext } from 'next-auth/react';
+import { useUser } from '@/hooks/useUser';
+import type { ClientUser } from '@/lib/user/client-user';
 import { z } from 'zod';
 import { isPeerSignOutNotice, retryAfterSeconds } from '@/lib/auth/browser-sign-out';
-
-/**
- * The session provider of a deployment with `UTS_BROWSER_SESSIONS` on. It fills NextAuth's own
- * `SessionContext`, so every `useSession` caller shows the session the server decides for either
- * family (`/api/auth/uts/session`) and NextAuth's client never runs: nothing calls
- * `/api/auth/session`, so no NextAuth cookie is renewed. A check the server could not make keeps
- * the identity already shown (or stays `loading` before the first answer), never signs the page
- * out, and checks again after its `Retry-After`. A sign-out another tab of this origin announces
- * checks at once, however fresh the last answer is, replacing a check already in flight.
- */
 
 const SESSION_PATH = '/api/auth/uts/session';
 const QUERY_KEY = ['browser-session'] as const;
@@ -23,34 +14,78 @@ const QUERY_KEY = ['browser-session'] as const;
 const DEFAULT_RETRY_SECONDS = 5;
 const MAX_RETRY_SECONDS = 60;
 
-const SessionSchema = z.object({
-  user: z.object({
-    id: z.string(),
-    // A NextAuth token may hold no name or email; `useSession` callers read them as strings.
-    name: z.string().catch(''),
-    email: z.string().catch(''),
-    image: z.string().nullable(),
-  }),
-  expires: z.string(),
-  kiloUserId: z.string(),
-  isAdmin: z.boolean(),
-  isNewUser: z.boolean(),
+const SignedInSchema = z.object({
+  status: z.literal('signed_in'),
+  family: z.enum(['uts', 'nextauth']),
+  expires: z.iso.datetime(),
 });
 
+type SignedInStatus = z.infer<typeof SignedInSchema>;
+type BrowserStatusAttempt = {
+  check: BrowserSessionCheck;
+  attempt: string;
+};
+
+type UtsBrowserStatus = {
+  status: 'authenticated' | 'unauthenticated' | 'loading';
+  family: SignedInStatus['family'] | null;
+  viewerAttempt: string | null;
+};
+
+const UtsBrowserStatusContext = createContext<UtsBrowserStatus | null>(null);
+const UtsBrowserViewerContext = createContext<ClientUser | null>(null);
+
+export function useUtsBrowserStatus() {
+  return useContext(UtsBrowserStatusContext);
+}
+
+export function useBrowserStatus() {
+  const uts = useUtsBrowserStatus();
+  const legacy = useContext(SessionContext);
+  return uts?.status ?? legacy?.status ?? 'loading';
+}
+
+export function useBrowserViewer() {
+  const uts = useUtsBrowserStatus();
+  const viewer = useContext(UtsBrowserViewerContext);
+  const legacy = useContext(SessionContext);
+  if (uts !== null) {
+    return {
+      status: uts.status,
+      identityPending: viewer === null,
+      id: viewer?.id,
+      kiloUserId: viewer?.id,
+      name: viewer?.google_user_name,
+      email: viewer?.google_user_email,
+      isAdmin: uts.family === 'nextauth' && viewer?.is_admin === true,
+      isNewUser: false,
+    };
+  }
+  return {
+    status: legacy?.status ?? 'loading',
+    identityPending: false,
+    id: legacy?.data?.user?.id,
+    kiloUserId: legacy?.data?.kiloUserId,
+    name: legacy?.data?.user?.name,
+    email: legacy?.data?.user?.email,
+    isAdmin: legacy?.data?.isAdmin === true,
+    isNewUser: legacy?.data?.isNewUser === true,
+  };
+}
+
 const AnswerSchema = z.discriminatedUnion('status', [
-  z.object({ status: z.literal('signed_in'), session: SessionSchema }),
+  SignedInSchema,
   z.object({ status: z.enum(['signed_out', 'ended', 'refused']) }),
 ]);
 
-/** `signed_out` covers an ended session and a refused account: the page has no identity to show. */
 export type BrowserSessionCheck =
-  | { kind: 'signed_in'; session: Session }
+  | { kind: 'signed_in'; signedIn: SignedInStatus }
   | { kind: 'signed_out' }
-  | { kind: 'unavailable'; retryAfterSeconds: number | null; session: Session | null };
+  | { kind: 'unavailable'; retryAfterSeconds: number | null; signedIn: SignedInStatus | null };
 
 /**
  * One check of the browser's session. Only an answer the server gave for the session itself moves
- * the page to signed out; an unavailable, unreadable or failed answer keeps `previous`'s identity.
+ * the page to signed out; an unavailable, unreadable or failed answer keeps the last known status.
  */
 export async function checkBrowserSession(
   previous: BrowserSessionCheck | undefined,
@@ -59,7 +94,7 @@ export async function checkBrowserSession(
   const unavailable = (seconds: number | null): BrowserSessionCheck => ({
     kind: 'unavailable',
     retryAfterSeconds: seconds,
-    session: previous === undefined || previous.kind === 'signed_out' ? null : previous.session,
+    signedIn: previous === undefined || previous.kind === 'signed_out' ? null : previous.signedIn,
   });
   let response: Response;
   try {
@@ -74,7 +109,7 @@ export async function checkBrowserSession(
   const answer = AnswerSchema.safeParse(await response.json().catch(() => null));
   if (!answer.success) return unavailable(null);
   if (answer.data.status !== 'signed_in') return { kind: 'signed_out' };
-  return { kind: 'signed_in', session: answer.data.session };
+  return response.status === 200 ? { kind: 'signed_in', signedIn: answer.data } : unavailable(null);
 }
 
 function retryDelayMs(check: BrowserSessionCheck | undefined): number | false {
@@ -85,14 +120,17 @@ function retryDelayMs(check: BrowserSessionCheck | undefined): number | false {
 
 export function UtsSessionProvider({ children }: PropsWithChildren) {
   const queryClient = useQueryClient();
-  const { data: check, refetch } = useQuery({
+  const { data, fetchStatus, refetch } = useQuery({
     queryKey: QUERY_KEY,
-    queryFn: ({ signal }) =>
-      checkBrowserSession(queryClient.getQueryData<BrowserSessionCheck>(QUERY_KEY), (input, init) =>
-        fetch(input, { ...init, signal })
+    queryFn: async ({ signal }): Promise<BrowserStatusAttempt> => ({
+      check: await checkBrowserSession(
+        queryClient.getQueryData<BrowserStatusAttempt>(QUERY_KEY)?.check,
+        (input, init) => fetch(input, { ...init, signal })
       ),
+      attempt: crypto.randomUUID(),
+    }),
     retry: false,
-    refetchInterval: query => retryDelayMs(query.state.data),
+    refetchInterval: query => retryDelayMs(query.state.data?.check),
   });
 
   useEffect(() => {
@@ -111,23 +149,23 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
     return () => window.removeEventListener('storage', onStorage);
   }, [queryClient, refetch]);
 
-  const update = useCallback(async () => {
-    const { data } = await refetch();
-    return data === undefined || data.kind === 'signed_out' ? null : data.session;
-  }, [refetch]);
-
-  const value = useMemo(() => {
-    const session = check === undefined || check.kind === 'signed_out' ? null : check.session;
-    if (session !== null) return { status: 'authenticated' as const, data: session, update };
-    return {
-      status: check?.kind === 'signed_out' ? ('unauthenticated' as const) : ('loading' as const),
-      data: null,
-      update,
-    };
-  }, [check, update]);
+  const check = data?.check;
+  const signedIn = check?.kind === 'signed_out' ? null : (check?.signedIn ?? null);
+  const value: UtsBrowserStatus = {
+    status:
+      signedIn !== null
+        ? 'authenticated'
+        : check?.kind === 'signed_out'
+          ? 'unauthenticated'
+          : 'loading',
+    family: signedIn?.family ?? null,
+    viewerAttempt:
+      check?.kind === 'signed_in' && fetchStatus === 'idle' ? (data?.attempt ?? null) : null,
+  };
+  const viewer = useUser(value.viewerAttempt);
 
   return (
-    <SessionContext.Provider value={value}>
+    <UtsBrowserStatusContext.Provider value={value}>
       {check?.kind === 'unavailable' && (
         <div
           role="status"
@@ -139,7 +177,11 @@ export function UtsSessionProvider({ children }: PropsWithChildren) {
           </button>
         </div>
       )}
-      {children}
-    </SessionContext.Provider>
+      <UtsBrowserViewerContext.Provider
+        value={value.viewerAttempt === null ? null : (viewer.data ?? null)}
+      >
+        {children}
+      </UtsBrowserViewerContext.Provider>
+    </UtsBrowserStatusContext.Provider>
   );
 }

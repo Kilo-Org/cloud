@@ -5,6 +5,11 @@ import {
   startBrowserSignIn,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { isSameOriginNavigation } from '@/lib/auth/same-origin';
+import {
+  createBrowserBinding,
+  readBrowserAuthority,
+  storeBrowserContinuation,
+} from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 
 /**
  * Starts a UTS browser sign-in (design 5.5): a new PKCE transaction in an HTTP-only cookie, then a
@@ -13,16 +18,37 @@ import { isSameOriginNavigation } from '@/lib/auth/same-origin';
  * may start one, since the transaction cookie must come back to that callback. `callbackPath` names
  * the app page to return to; anything that is not a page path returns to `/`.
  */
-export function GET(request: NextRequest): Response {
+export async function GET(request: NextRequest): Promise<Response> {
   const setup = browserSessionSetup();
   if (setup === null) return browserSessionResponse({ status: 404 });
   if (request.nextUrl.origin !== setup.appOrigin || !isSameOriginNavigation(request)) {
     return browserSessionResponse({ status: 403, text: 'Start the sign-in from the app.' });
   }
-  const returnTo = request.nextUrl.searchParams.getAll('callbackPath');
-  const { location, setCookie } = startBrowserSignIn(
-    setup,
-    returnTo.length === 1 ? returnTo[0] : null
-  );
-  return browserSessionResponse({ status: 303, location, setCookies: [setCookie] });
+  const secure = setup.appOrigin.startsWith('https://');
+  const cookieHeader = request.headers.get('cookie');
+  try {
+    const selected = await readBrowserAuthority(cookieHeader, secure);
+    if (selected.kind === 'unbound') {
+      return browserSessionResponse({
+        status: 303,
+        location: `${setup.appOrigin}${request.nextUrl.pathname}${request.nextUrl.search}`,
+        setCookies: [await createBrowserBinding(secure)],
+      });
+    }
+    if (selected.kind !== 'unavailable' && selected.authority.reservation_hash === null) {
+      const returnTo = request.nextUrl.searchParams.getAll('callbackPath');
+      const { location, setCookie } = startBrowserSignIn(
+        setup,
+        returnTo.length === 1 ? returnTo[0] : null
+      );
+      const state = new URL(location).searchParams.get('state');
+      if (state !== null) {
+        await storeBrowserContinuation(state, selected.authority, { kind: 'uts_start' }, 600);
+        return browserSessionResponse({ status: 303, location, setCookies: [setCookie] });
+      }
+    }
+  } catch {
+    // A callback must not exchange a code without a saved original generation.
+  }
+  return browserSessionResponse({ status: 503, text: 'This browser could not start sign-in yet.' });
 }

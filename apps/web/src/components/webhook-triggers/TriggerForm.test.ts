@@ -24,11 +24,11 @@ jest.mock('@/hooks/useCloudAgentEnvironments', () => {
 });
 
 jest.mock('sonner', () => ({ toast: { error: jest.fn(), success: jest.fn() } }));
-jest.mock('next-auth/react', () => ({
-  useSession: () => ({
-    data: {
-      user: { id: 'oauth/github/creator', name: 'test-creator', email: 'creator@example.com' },
-    },
+jest.mock('@/components/auth/UtsSessionProvider', () => ({
+  useBrowserViewer: () => ({
+    id: 'oauth/github/creator',
+    name: 'test-creator',
+    email: 'creator@example.com',
   }),
 }));
 jest.mock('lucide-react', () => new Proxy({}, { get: () => () => null }));

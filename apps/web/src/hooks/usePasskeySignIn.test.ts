@@ -22,7 +22,7 @@ const { PasskeySignInError, runPasskeySignIn } = require('./usePasskeySignIn') a
   runPasskeySignIn: (
     callbackUrl: string,
     checkBrowserSession?: boolean
-  ) => Promise<'browser_session_current' | undefined>;
+  ) => Promise<{ receipt: string } | undefined>;
 };
 
 const ASSERTION = {
@@ -40,6 +40,8 @@ const ASSERTION = {
 function jsonResponse(body: unknown, ok = true) {
   return { ok, json: async () => body };
 }
+
+const receipt = 'r'.repeat(43);
 
 function callBody(index: number): Record<string, unknown> {
   const call = mockFetch.mock.calls[index] as unknown as [string, { body: string }];
@@ -92,6 +94,7 @@ describe('runPasskeySignIn', () => {
   ] as const)(
     'requires an opted-in ceremony and matching status and code (%s, %s, %s)',
     async (optedIn, status, error, failure) => {
+      if (optedIn) mockFetch.mockResolvedValueOnce(new Response(null, { status: 204 }));
       mockFetch
         .mockResolvedValueOnce(jsonResponse({ challengeId: 'c', options: {} }))
         .mockResolvedValueOnce(Response.json({ error }, { status }));
@@ -99,7 +102,7 @@ describe('runPasskeySignIn', () => {
 
       await expect(runPasskeySignIn('/next', optedIn)).rejects.toMatchObject({ failure });
       expect(mockSignIn).not.toHaveBeenCalled();
-      expect(mockFetch.mock.calls[1][1]).toMatchObject(
+      expect(mockFetch.mock.calls[optedIn ? 2 : 1][1]).toMatchObject(
         optedIn
           ? {
               headers: { 'x-kilo-web-passkey-sign-in': '1' },
@@ -116,21 +119,46 @@ describe('runPasskeySignIn', () => {
 
   it('keeps an already-current browser session without calling NextAuth', async () => {
     mockFetch
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
       .mockResolvedValueOnce(jsonResponse({ challengeId: 'c', options: {} }))
-      .mockResolvedValueOnce(Response.json({ outcome: 'browser_session_current' }));
+      .mockResolvedValueOnce(Response.json({ outcome: 'browser_session_current', receipt }));
     mockStartAuthentication.mockResolvedValue(ASSERTION);
 
-    await expect(runPasskeySignIn('/next', true)).resolves.toBe('browser_session_current');
+    await expect(runPasskeySignIn('/next', true)).resolves.toEqual({ receipt });
     expect(mockSignIn).not.toHaveBeenCalled();
   });
 
+  it('settles a ready Web sign-in before navigating, without calling NextAuth', async () => {
+    const assign = jest.fn();
+    Object.assign(globalThis, {
+      window: { location: { origin: 'https://app.example.test', assign } },
+    });
+    try {
+      mockFetch
+        .mockResolvedValueOnce(new Response(null, { status: 204 }))
+        .mockResolvedValueOnce(jsonResponse({ challengeId: 'c', options: {} }))
+        .mockResolvedValueOnce(Response.json({ outcome: 'browser_session_ready', receipt }))
+        .mockResolvedValueOnce(Response.json({ outcome: 'browser_session_signed_in' }));
+      mockStartAuthentication.mockResolvedValue(ASSERTION);
+
+      await runPasskeySignIn('https://foreign.example.test', true);
+
+      expect(callBody(3)).toEqual({ action: 'continue', receipt });
+      expect(assign).toHaveBeenCalledWith('/users/after-sign-in');
+      expect(mockSignIn).not.toHaveBeenCalled();
+    } finally {
+      Reflect.deleteProperty(globalThis, 'window');
+    }
+  });
   it.each([
     [false, 200, {}],
-    [true, 201, {}],
-    [true, 200, { ticket: 'unexpected-ticket' }],
+    [true, 200, {}],
+    [true, 201, { receipt }],
+    [true, 200, { receipt, ticket: 'unexpected-ticket' }],
   ] as const)(
     'does not accept or redeem an inconsistent already-current outcome',
     async (optedIn, status, payload) => {
+      if (optedIn) mockFetch.mockResolvedValueOnce(new Response(null, { status: 204 }));
       mockFetch
         .mockResolvedValueOnce(jsonResponse({ challengeId: 'c', options: {} }))
         .mockResolvedValueOnce(

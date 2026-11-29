@@ -188,6 +188,7 @@ import { bareIpLiteral } from '@kilocode/web-shared/lib/bouncer/inference';
 import { getDomain } from 'tldts';
 import { authPassesDeletionFence } from '@/lib/user/deletion-queue/deletion-identity-fence';
 import { deleteUserPasskeys } from '@/lib/user/session-revocation';
+import { deleteUserBrowserAuthorities } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { hasVerifiedPrimaryAddress } from '@/lib/user/verified-address';
 import {
   deleteAllOwnedByUserIdPages,
@@ -1533,6 +1534,7 @@ export async function anonymizeCloudUserData(
   // label identify the user's device. Consumed sign-in tickets are removed too:
   // their `kilo_user_id` still names the deleted account.
   await deleteUserPasskeys(tx, userId);
+  await deleteUserBrowserAuthorities(tx, userId);
   // Step-up challenges and proofs are PII and session-bound; a deleted account
   // must not leave either behind.
   await deleteStepUpRowsForUser(tx, userId);

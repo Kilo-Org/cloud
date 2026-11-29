@@ -1,13 +1,10 @@
-import {
-  browserSessionResponse,
-  browserSessionSetup,
-} from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { browserSessionResponse } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { utsBrowserSessionEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
 
 /**
- * The browser's session as the server decides it, for the app's own pages where
- * `UTS_BROWSER_SESSIONS` is on: its family and what `useSession` may show (`signed_in`), never a
- * handle, a session id, a pepper or a token. 404 wherever `UTS_BROWSER_SESSIONS` is off.
+ * The browser's session status where `UTS_BROWSER_SESSIONS` is on. A signed-in reply carries
+ * only its family and verified expiry, not its account or credential. 404 with the flag off.
  *
  * This read writes no cookie of either family in any answer and ends nothing at UTS. It may
  * finish after another tab's sign-in replaced the cookies it was sent, so an expiry here could
@@ -19,14 +16,13 @@ import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
  * `POST /api/auth/uts/end`, or a sign-in that replaces the session, retires these cookies.
  */
 export async function GET(): Promise<Response> {
-  const setup = browserSessionSetup();
-  if (setup === null) return browserSessionResponse({ status: 404 });
+  if (utsBrowserSessionEnvironment() === null) return browserSessionResponse({ status: 404 });
   const state = await getBrowserSessionState();
   switch (state.status) {
     case 'signed_in':
       return browserSessionResponse({
         status: 200,
-        json: { status: 'signed_in', family: state.family, session: state.session },
+        json: { status: 'signed_in', family: state.family, expires: state.expires },
       });
     case 'unavailable':
       return browserSessionResponse({

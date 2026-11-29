@@ -5,6 +5,8 @@ import {
   getUserFromAuthOrRedirect,
 } from '@kilocode/web-shared/lib/user/server';
 import { utsBrowserSessionEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { hasScopedBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import { headers } from 'next/headers';
 import { getServerSession } from 'next-auth';
 import { redirect } from 'next/navigation';
 import {
@@ -28,7 +30,10 @@ type AcceptInvitePageProps = {
 async function invitationSignIn(
   signInUrl: string
 ): Promise<{ user: User; authentication: InvitationAuthenticationContext }> {
-  if (utsBrowserSessionEnvironment() !== null) {
+  if (
+    utsBrowserSessionEnvironment() !== null ||
+    hasScopedBrowserAuthority((await headers()).get('cookie'))
+  ) {
     const { user, authProvider, ssoSourceOrganizationId } =
       await getBrowserSignInOrRedirect(signInUrl);
     return { user, authentication: { provider: authProvider, ssoSourceOrganizationId } };

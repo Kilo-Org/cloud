@@ -11,9 +11,25 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getBrowserSessionState: () => mockGetBrowserSessionState(),
 }));
 
+jest.mock('@/lib/auth/auth-audit', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@/lib/auth/auth-audit'),
+  recordAuthEvent: jest.fn(),
+}));
+
 import { NextRequest } from 'next/server';
 import { claimWebSignInDevice } from '@/lib/auth/web-sign-in-device';
 import { GET, POST } from './route';
+
+const originalUtsEnvironment = {
+  sessions: process.env.UTS_BROWSER_SESSIONS,
+  vercelEnv: process.env.VERCEL_ENV,
+  vercelTarget: process.env.VERCEL_TARGET_ENV,
+};
+
+function restoreEnv(name: string, value: string | undefined): void {
+  if (value === undefined) delete process.env[name];
+  else process.env[name] = value;
+}
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -104,24 +120,31 @@ describe('session reads where UTS browser sessions are on', () => {
   const context = { params: Promise.resolve({ nextauth: ['session'] }) };
 
   beforeEach(() => {
+    // The pinned process env carries VERCEL_ENV=preview; the fixture owns the exact deployment
+    // labels its assertions exercise and restores the originals afterwards.
     process.env.UTS_BROWSER_SESSIONS = 'on';
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
   });
 
   afterEach(() => {
-    delete process.env.UTS_BROWSER_SESSIONS;
+    restoreEnv('UTS_BROWSER_SESSIONS', originalUtsEnvironment.sessions);
+    restoreEnv('VERCEL_ENV', originalUtsEnvironment.vercelEnv);
+    restoreEnv('VERCEL_TARGET_ENV', originalUtsEnvironment.vercelTarget);
   });
 
   test.each([GET, POST])(
     'answer the server-decided session without NextAuth or a cookie',
     async method => {
-      const session = {
-        user: { id: 'u1', name: 'Person', email: 'person@example.com', image: null },
+      const status = {
+        status: 'signed_in',
+        family: 'uts',
         expires: '2026-12-27T00:00:00.000Z',
-        kiloUserId: 'u1',
-        isAdmin: false,
-        isNewUser: false,
       };
-      mockGetBrowserSessionState.mockResolvedValue({ status: 'signed_in', family: 'uts', session });
+      mockGetBrowserSessionState.mockResolvedValue({
+        ...status,
+        session: { user: { id: 'u1', email: 'person@example.com' } },
+      });
 
       const response = await method(
         new NextRequest('https://app.kilo.ai/api/auth/session'),
@@ -129,7 +152,7 @@ describe('session reads where UTS browser sessions are on', () => {
       );
 
       expect(response.status).toBe(200);
-      expect(await response.json()).toEqual(session);
+      expect(await response.json()).toEqual(status);
       expect(response.headers.getSetCookie()).toEqual([]);
       expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
     }
@@ -148,9 +171,31 @@ describe('session reads where UTS browser sessions are on', () => {
     expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
   });
 
-  test('every other NextAuth route still goes to NextAuth', async () => {
-    const request = new NextRequest('https://app.kilo.ai/api/auth/signin/google');
-    const signInContext = { params: Promise.resolve({ nextauth: ['signin', 'google'] }) };
+  test('an unexpected unscoped callback issues no state, device or session cookies', async () => {
+    const headers = new Headers({ location: '/users/after-sign-in' });
+    headers.append('set-cookie', 'next-auth.session-token=fixture; Path=/; HttpOnly');
+    headers.append('set-cookie', 'next-auth.state=; Path=/; Max-Age=0; HttpOnly');
+    headers.append('set-cookie', 'kilo-device=fixture; Path=/; HttpOnly');
+    mockNextAuthHttpHandler.mockResolvedValue(new Response(null, { status: 302, headers }));
+
+    const response = await GET(
+      new NextRequest('http://localhost:3000/api/auth/callback/google', {
+        headers: { cookie: 'kilo-web-session=fixture' },
+      }),
+      { params: Promise.resolve({ nextauth: ['callback', 'google'] }) }
+    );
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('retry-after')).toBeNull();
+    expect(response.headers.getSetCookie()).toEqual([]);
+    expect(response.headers.get('location')).toBeNull();
+    expect(mockGetBrowserSessionState).not.toHaveBeenCalled();
+  });
+
+  test('an unguarded provider-list read still goes to NextAuth', async () => {
+    const request = new NextRequest('https://app.kilo.ai/api/auth/providers');
+    const signInContext = { params: Promise.resolve({ nextauth: ['providers'] }) };
 
     await GET(request, signInContext);
 

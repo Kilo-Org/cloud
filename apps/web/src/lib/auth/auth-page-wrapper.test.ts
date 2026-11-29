@@ -1,5 +1,6 @@
 import { redirect } from 'next/navigation';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { utsBrowserSessionEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { getAuthPageProps } from './auth-page-wrapper';
 
 jest.mock('next/navigation', () => ({
@@ -10,8 +11,21 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromAuth: jest.fn(),
 }));
 
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session-config', () => ({
+  ...jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/lib/uts-bff/browser-session-config'
+  ),
+  utsBrowserSessionEnvironment: jest.fn(),
+}));
+
 const mockedRedirect = jest.mocked(redirect);
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
+const mockedUtsEnvironment = jest.mocked(utsBrowserSessionEnvironment);
+
+beforeEach(() => {
+  // Every case starts with the UTS flag off; a case that needs it on sets its own environment.
+  mockedUtsEnvironment.mockReturnValue(null);
+});
 
 type AuthResponse = Awaited<ReturnType<typeof getUserFromAuth>>;
 
@@ -122,7 +136,7 @@ describe('getAuthPageProps SSO account mismatch', () => {
   });
 });
 
-describe('getAuthPageProps ignores the retired query-driven notice', () => {
+describe('getAuthPageProps treats the retired query notice by the UTS flag', () => {
   beforeEach(() => {
     jest.clearAllMocks();
   });
@@ -158,14 +172,34 @@ describe('getAuthPageProps ignores the retired query-driven notice', () => {
     expect(mockedRedirect).toHaveBeenCalledWith('/users/after-sign-in?error=SIGN-OUT-REQUIRED');
   });
 
-  it('gives a signed-out visitor no sign-out notice and keeps every other error', async () => {
+  it('keeps the legacy SIGN-OUT-REQUIRED error with the UTS flag off', async () => {
     signedInAs(null);
 
-    const forged = await getAuthPageProps(Promise.resolve({ error: 'SIGN-OUT-REQUIRED' }));
-    const other = await getAuthPageProps(Promise.resolve({ error: 'BLOCKED' }));
+    const result = await getAuthPageProps(Promise.resolve({ error: 'SIGN-OUT-REQUIRED' }));
 
-    expect(forged.error).toBeUndefined();
-    expect(other.error).toBe('BLOCKED');
+    expect(result.error).toBe('SIGN-OUT-REQUIRED');
+    expect(mockedRedirect).not.toHaveBeenCalled();
+  });
+
+  it('still suppresses the retired error with the UTS flag on', async () => {
+    signedInAs(null);
+    mockedUtsEnvironment.mockReturnValue('development');
+
+    const result = await getAuthPageProps(Promise.resolve({ error: 'SIGN-OUT-REQUIRED' }));
+
+    expect(result.error).toBeUndefined();
+    expect(mockedRedirect).not.toHaveBeenCalled();
+  });
+
+  it('keeps every other error in both modes', async () => {
+    signedInAs(null);
+
+    const flagOff = await getAuthPageProps(Promise.resolve({ error: 'BLOCKED' }));
+    mockedUtsEnvironment.mockReturnValue('production');
+    const flagOn = await getAuthPageProps(Promise.resolve({ error: 'BLOCKED' }));
+
+    expect(flagOff.error).toBe('BLOCKED');
+    expect(flagOn.error).toBe('BLOCKED');
     expect(mockedRedirect).not.toHaveBeenCalled();
   });
 });

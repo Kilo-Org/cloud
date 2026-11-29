@@ -314,6 +314,7 @@ describe('Web passkey browser-session check', () => {
   const verifyBody = { action: 'verify', challengeId, response: assertion };
   const optIn = { [PASSKEY_WEB_SIGN_IN_HEADER]: '1' };
   const cookie = 'kilo-web-session=malformed';
+  let selectedEvents: AuthActionEvent[];
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -321,10 +322,13 @@ describe('Web passkey browser-session check', () => {
     environment.mockReturnValue('development');
     mockVerifyAuthentication.mockResolvedValue({ ticket: 'one-time-ticket' });
     mockVerifyAuthenticationOwner.mockResolvedValue('missing-passkey-owner');
+    selectedEvents = [];
+    setAuthActionSinkForTest(event => selectedEvents.push(event));
   });
 
   afterEach(() => {
     environment.mockReturnValue(null);
+    setAuthActionSinkForTest(null);
   });
 
   async function installIssuer(subject = 'missing-browser-user', pepper: string | null = null) {
@@ -397,7 +401,7 @@ describe('Web passkey browser-session check', () => {
     expect(issuer.calls).toEqual([]);
   });
 
-  it('does not count an audited owner before the assertion is verified', async () => {
+  it('records a refused selected assertion without an owner or address', async () => {
     const { issuer, cookie } = await installIssuer();
     mockVerifyAuthenticationOwner.mockImplementationOnce(async (_id, _answer, _origin, onOwner) => {
       onOwner?.('reported-owner');
@@ -407,6 +411,17 @@ describe('Web passkey browser-session check', () => {
     await checkReply(response, 401, 'VERIFICATION_FAILED');
     expect(issuer.calls).toEqual([]);
     expect(mockVerifyAuthentication).not.toHaveBeenCalled();
+    expect(mockVerifyAuthenticationOwner).toHaveBeenCalledWith(challengeId, assertion, origin);
+    expect(selectedEvents).toEqual([
+      expect.objectContaining({
+        method: 'passkey',
+        outcome: 'failure',
+        failureReason: 'verification_failed',
+        userId: null,
+        ip: null,
+      }),
+    ]);
+    expect(JSON.stringify(selectedEvents)).not.toContain('reported-owner');
   });
 
   it('uses the verified result and the bound existing UTS subject, with only one read', async () => {
@@ -425,6 +440,16 @@ describe('Web passkey browser-session check', () => {
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(mockVerifyAuthentication).not.toHaveBeenCalled();
     expect(issuer.calls).toEqual([{ path: '/account/browser-sessions/read', status: 200 }]);
+    expect(selectedEvents).toEqual([
+      expect.objectContaining({
+        failureReason: 'different_browser_account',
+        userId: null,
+        ip: null,
+      }),
+    ]);
+    const serialized = JSON.stringify(selectedEvents);
+    expect(serialized).not.toContain(incoming.id);
+    expect(serialized).not.toContain(current.id);
   });
 
   it.each([

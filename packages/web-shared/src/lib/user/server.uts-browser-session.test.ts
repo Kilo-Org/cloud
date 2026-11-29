@@ -182,7 +182,7 @@ describe('switch off and NextAuth-only browsers', () => {
     expect(await getBrowserSessionState()).toMatchObject({
       status: 'signed_in',
       family: 'nextauth',
-      session: { kiloUserId: legacyUser.id },
+      expires: expect.any(String),
     });
     expect(fetchSpy).not.toHaveBeenCalled();
   });
@@ -208,7 +208,7 @@ describe('switch off and NextAuth-only browsers', () => {
     expect(await getBrowserSessionState()).toMatchObject({
       status: 'signed_in',
       family: 'nextauth',
-      session: { kiloUserId: user.id, user: { id: user.id } },
+      expires: expect.any(String),
     });
     await revokeWebSessions(user.id);
     expect(await getBrowserSessionState()).toEqual({ status: 'signed_out' });
@@ -217,7 +217,7 @@ describe('switch off and NextAuth-only browsers', () => {
 });
 
 describe('NextAuth session expiry', () => {
-  test('the browser state carries the verified token expiry and staff hint, not the dropped renewal, and re-signs nothing', async () => {
+  test('the browser state carries the verified token expiry, not the dropped renewal, and re-signs nothing', async () => {
     const admin = await insertTestUser({ is_admin: true });
     const exp = Math.floor(Date.now() / 1000) + 3 * DAY_SECONDS;
     requestWith('next-auth.session-token=x');
@@ -227,18 +227,7 @@ describe('NextAuth session expiry', () => {
     expect(await getBrowserSessionState()).toEqual({
       status: 'signed_in',
       family: 'nextauth',
-      session: {
-        user: {
-          id: admin.id,
-          name: admin.google_user_name,
-          email: admin.google_user_email,
-          image: admin.google_user_image_url,
-        },
-        expires: new Date(exp * 1000).toISOString(),
-        kiloUserId: admin.id,
-        isAdmin: true,
-        isNewUser: false,
-      },
+      expires: new Date(exp * 1000).toISOString(),
     });
     // One read, through the Server Component adapter, which has no response to set a cookie on.
     expect(mockGetServerSession).toHaveBeenCalledTimes(1);
@@ -269,7 +258,7 @@ describe('one session family per browser', () => {
     expect(mockGetServerSession).not.toHaveBeenCalled();
   });
 
-  test('the browser state of a UTS session names its account, never its handle or session id', async () => {
+  test('the browser state exposes expiry and family without account or session identifiers', async () => {
     const user = await insertTestUser();
     const legacyUser = await insertTestUser();
     const cookie = await signInThroughUts(user);
@@ -277,20 +266,10 @@ describe('one session family per browser', () => {
     legacySession(legacyUser);
 
     const state = await getBrowserSessionState();
-    expect(state).toMatchObject({
-      status: 'signed_in',
-      family: 'uts',
-      session: {
-        kiloUserId: user.id,
-        isAdmin: false,
-        user: { id: user.id, email: user.google_user_email },
-      },
-    });
-    if (state.status !== 'signed_in') throw new Error('expected signed_in');
-    expect(Object.keys(state.session).sort()).toEqual(
-      ['expires', 'isAdmin', 'isNewUser', 'kiloUserId', 'user'].sort()
-    );
+    expect(state).toEqual({ status: 'signed_in', family: 'uts', expires: expect.any(String) });
     const serialized = JSON.stringify(state);
+    expect(serialized).not.toContain(user.id);
+    expect(serialized).not.toContain(user.google_user_email);
     expect(serialized).not.toContain(cookie.split('=')[1].split('.')[0]);
     for (const session of uts.sessions.values()) {
       expect(serialized).not.toContain(session.session_id);

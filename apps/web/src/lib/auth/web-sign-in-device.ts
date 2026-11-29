@@ -29,6 +29,13 @@ const WEB_SIGN_IN_DEVICE_MAX_AGE_SECONDS = 400 * 24 * 60 * 60;
 
 const deviceSecretSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 
+export function readWebSignInDeviceCookie(request: NextRequest): string | null {
+  const parsed = deviceSecretSchema.safeParse(
+    request.cookies.get(WEB_SIGN_IN_DEVICE_COOKIE)?.value
+  );
+  return parsed.success ? parsed.data : null;
+}
+
 type WebSignInScope = {
   /** The well-formed device cookie the request carries, if any. */
   current: string | null;
@@ -63,11 +70,8 @@ export async function withWebSignInDevice(
   request: NextRequest,
   handler: () => Promise<Response>
 ): Promise<Response> {
-  const current = deviceSecretSchema.safeParse(
-    request.cookies.get(WEB_SIGN_IN_DEVICE_COOKIE)?.value
-  );
   const state: WebSignInScope = {
-    current: current.success ? current.data : null,
+    current: readWebSignInDeviceCookie(request),
     headers: request.headers,
     claimed: null,
   };

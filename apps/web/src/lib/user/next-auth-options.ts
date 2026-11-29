@@ -51,6 +51,7 @@ import type { AccountLinkingSession } from '@/lib/account-linking-session';
 import { getAccountLinkingSession, isLinkingWebSession } from '@/lib/account-linking-session';
 import {
   findUserIdByAuthProvider,
+  findUserByEmail,
   getUserAuthProviders,
   linkAccountToExistingUser,
 } from '@/lib/user';
@@ -62,6 +63,15 @@ import {
   setPendingLinkCookie,
 } from '@/lib/auth/pending-link';
 import { isSignInMethodLinkAllowed } from '@/lib/auth/sign-in-method-change';
+import { hasVerifiedPrimaryAddress } from '@/lib/user/verified-address';
+import {
+  LEGACY_OAUTH_PKCE_COOKIE,
+  legacyBrowserAttempt,
+  legacyBrowserFactsSchema,
+  legacyBrowserReturnPath,
+  parkLegacyBrowserVerification,
+} from '@/lib/auth/legacy-browser-attempt';
+import { utsBrowserSessionEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
   authAuditCode,
   authAuditRequestFromCurrentRequest,
@@ -70,7 +80,7 @@ import {
 import { runAfterResponse } from '@/lib/after-response';
 import { whenOk } from '@kilocode/web-shared/lib/maybe-result';
 import type { AuthErrorType, SignupStepUpMethod } from '@kilocode/web-shared/lib/auth/constants';
-import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
+import { hosted_domain_specials, SSO_SIGNIN_PATH } from '@kilocode/web-shared/lib/auth/constants';
 import { authFailureRedirectUrl, ssoSignInRedirectUrl } from '@/lib/auth/redirect-urls';
 import { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
 import {
@@ -109,7 +119,6 @@ import {
   LINKEDIN_CLIENT_SECRET,
   WORKOS_API_KEY,
   WORKOS_CLIENT_ID,
-  NEXTAUTH_URL,
   GITLAB_CLIENT_ID,
   GITLAB_CLIENT_SECRET,
   DISCORD_OAUTH_CLIENT_ID,
@@ -909,7 +918,7 @@ export function accountLinkCompletionPath(
   return `/connected-accounts?linked=${encodeURIComponent(provider)}`;
 }
 
-async function getImpactTrackingContextFromAuthFlow(requestHeaders?: Headers): Promise<{
+export async function getImpactTrackingContextFromAuthFlow(requestHeaders?: Headers): Promise<{
   affiliateTrackingId: string | null;
   trackingContext: CreateOrUpdateUserTrackingContext;
 }> {
@@ -998,8 +1007,6 @@ type ExtendedProfile = Profile & {
 };
 
 const posthogClient = PostHogClient();
-const useSecureCookies = NEXTAUTH_URL?.startsWith('https://') ?? false;
-const cookiePrefix = useSecureCookies ? '__Secure-' : '';
 
 /**
  * OpenAI ("Sign in with ChatGPT") provider.
@@ -1091,7 +1098,7 @@ export const authOptions: NextAuthOptions = {
     // from appleid.apple.com. SameSite=Lax (the default) cookies are not sent
     // on cross-site POSTs, so the PKCE code_verifier cookie gets dropped.
     pkceCodeVerifier: {
-      name: `${cookiePrefix}next-auth.pkce.code_verifier`,
+      name: LEGACY_OAUTH_PKCE_COOKIE,
       options: {
         httpOnly: true,
         sameSite: 'none',
@@ -1192,6 +1199,9 @@ export const authOptions: NextAuthOptions = {
       },
       authorize: credentials =>
         authorizeWithAudit('email', async () => {
+          if (utsBrowserSessionEnvironment() !== null && !legacyBrowserAttempt()?.original) {
+            return null;
+          }
           if (!credentials?.token) {
             await recordCredentialsSignInFailure('email', 'missing_token');
             return null;
@@ -1224,6 +1234,7 @@ export const authOptions: NextAuthOptions = {
       },
       authorize: credentials =>
         authorizeWithAudit('passkey', async subject => {
+          if (utsBrowserSessionEnvironment() !== null) return null;
           if (!credentials?.ticket) {
             await recordCredentialsSignInFailure('passkey', 'missing_ticket');
             return null;
@@ -1472,6 +1483,85 @@ export const authOptions: NextAuthOptions = {
             console.warn('[claude-auth] authorization refused', { reason: 'email_mismatch' });
             return redirectUrlForCode('UNKNOWN-ERROR');
           }
+        }
+        if (
+          !isAccountLinking &&
+          account.provider !== 'openai' &&
+          utsBrowserSessionEnvironment() !== null
+        ) {
+          const attempt = legacyBrowserAttempt();
+          if (attempt === undefined || (!attempt.original && !attempt.savedStart)) {
+            refuse('legacy_authority_unavailable');
+            return `${SSO_SIGNIN_PATH}?error=SIGN-IN-UNFINISHED`;
+          }
+          let captchaGuid: string | null = null;
+          if (!isFakeLogin && !isEmailAuth && account.provider !== 'workos') {
+            const captcha = (await cookies()).get('turnstile_jwt')?.value;
+            if (!captcha) return redirectUrlForCode('TURNSTILE_REQUIRED');
+            let claim: unknown;
+            try {
+              claim = jwt.verify(captcha, NEXTAUTH_SECRET, { algorithms: ['HS256'] });
+            } catch {
+              return redirectUrlForCode('INVALID_VERIFICATION');
+            }
+            const verifiedCaptcha = z.object({ guid: z.uuid(), ip: z.string() }).safeParse(claim);
+            const originalIp = getTrustedSignupClientIp(attempt.request.headers);
+            if (!verifiedCaptcha.success || !originalIp || originalIp !== verifiedCaptcha.data.ip) {
+              return redirectUrlForCode('IP_MISMATCH');
+            }
+            captchaGuid = verifiedCaptcha.data.guid;
+          }
+          const existingId = await findUserIdByAuthProvider(
+            accountInfo.provider,
+            accountInfo.provider_account_id
+          );
+          const verifiedEmail =
+            isEmailAuth || isFakeLogin || profileProvesEmailOwnership(profile, account.provider);
+          let githubMailboxProof: boolean | null = null;
+          if (
+            !existingId &&
+            !verifiedEmail &&
+            account.provider === 'github' &&
+            account.access_token
+          ) {
+            const collision = await findUserByEmail(accountInfo.google_user_email);
+            if (collision) {
+              const providers = await getUserAuthProviders(collision.id);
+              if (
+                !providers.some(p => p.provider === 'github') &&
+                !(providers.length === 1 && providers[0].provider === 'fake-login') &&
+                (providers.length === 0 ||
+                  hasVerifiedPrimaryAddress(collision.google_user_email, providers))
+              ) {
+                githubMailboxProof = await fetchGitHubEmailVerified(
+                  account.access_token,
+                  accountInfo.google_user_email
+                );
+              }
+            }
+          }
+          const facts = legacyBrowserFactsSchema.safeParse({
+            account: accountInfo,
+            verifiedEmail,
+            githubMailboxProof,
+            returnPath: legacyBrowserReturnPath(
+              await readCallbackUrlCookie(),
+              attempt.request.nextUrl.origin
+            ),
+          });
+          const continuation = facts.success
+            ? await parkLegacyBrowserVerification(
+                facts.data,
+                captchaGuid,
+                existingId ?? null
+              ).catch(() => null)
+            : null;
+          if (continuation === null) {
+            refuse('legacy_authority_unavailable');
+            return `${SSO_SIGNIN_PATH}?error=SIGN-IN-UNFINISHED`;
+          }
+          decision = { outcome: 'deferred' };
+          return continuation;
         }
 
         // The linking session is consumed here, so it carries the organization

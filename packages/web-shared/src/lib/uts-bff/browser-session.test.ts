@@ -562,6 +562,50 @@ describe('completeBrowserSignIn', () => {
     expect(second.session.value).not.toBe(first.session.value);
   });
 
+  test.each([
+    [403, { error: 'invalid_client' }],
+    [200, {}],
+  ] as const)('a non-authoritative prior end (%i) withholds all cookies', async (status, body) => {
+    const first = await signIn();
+    const pending = start();
+    uts.failNext('/account/browser-sessions/end', status, body);
+
+    const outcome = await completeBrowserSignIn(
+      setup,
+      callbackRequest({
+        requestUrl: callbackUrl({ code: codeFor(pending), state: pending.state, iss: uts.issuer }),
+        cookieHeader: `${pending.cookieHeader}; ${first.sessionCookie}; next-auth.session-token=a`,
+      }),
+      admitAll
+    );
+
+    expect(outcome).toEqual({
+      kind: 'retry',
+      reason: 'prior_session_unresolved',
+      retryAfterSeconds: null,
+      setCookies: [],
+    });
+  });
+
+  test('an unconfirmed end of a refused new session withholds all cookies', async () => {
+    const pending = start();
+    uts.failNext('/account/browser-sessions/end', 403, { error: 'invalid_client' });
+    const outcome = await completeBrowserSignIn(
+      setup,
+      callbackRequest({
+        requestUrl: callbackUrl({ code: codeFor(pending), state: pending.state, iss: uts.issuer }),
+        cookieHeader: pending.cookieHeader,
+      }),
+      async () => ({ decision: 'refuse' as const, reason: 'account_blocked' as const })
+    );
+    expect(outcome).toEqual({
+      kind: 'retry',
+      reason: 'session_end_unavailable',
+      retryAfterSeconds: null,
+      setCookies: [],
+    });
+  });
+
   test('an accepted sign-in retires every NextAuth session cookie of the browser', async () => {
     const nextAuth =
       '__Secure-next-auth.session-token=a; next-auth.session-token.0=b; next-auth.csrf-token=c';

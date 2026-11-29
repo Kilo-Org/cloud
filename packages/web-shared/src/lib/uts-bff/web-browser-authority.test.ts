@@ -1,0 +1,355 @@
+import { createHash } from 'node:crypto';
+import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import {
+  createBrowserBinding,
+  hasBrowserBinding,
+  hasScopedBrowserAuthority,
+  publishBrowserAuthority,
+  readBrowserAuthority,
+  type BrowserAuthority,
+} from './web-browser-authority';
+
+type InitialInsert = Pick<
+  BrowserAuthority,
+  'binding_hash' | 'generation' | 'state' | 'expires_at' | 'binding_expires_at'
+>;
+const mockInsert = jest.fn<(row: InitialInsert) => Promise<void>>();
+const mockLimit = jest.fn<(size: number) => Promise<BrowserAuthority[]>>();
+const mockSelectWhere = jest.fn((_condition: SQL) => ({ limit: mockLimit }));
+const mockReturning = jest.fn<() => Promise<{ generation: string }[]>>();
+const mockUpdateWhere = jest.fn((_condition: SQL) => ({ returning: mockReturning }));
+const mockUpdate = jest.fn((_row: Partial<BrowserAuthority>) => ({ where: mockUpdateWhere }));
+
+const LEGACY = 'next-auth.session-token=synthetic-untagged';
+const OLD_GENERATION = '00000000-0000-4000-8000-000000000001';
+const NEW_GENERATION = '00000000-0000-4000-8000-000000000002';
+const DAY = 24 * 60 * 60 * 1000;
+const INITIAL_TTL = 720_000;
+let now: number;
+
+beforeEach(() => {
+  now = Date.parse('2026-01-01T12:00:00Z');
+  jest.spyOn(Date, 'now').mockImplementation(() => now);
+  jest.clearAllMocks();
+  mockInsert.mockReset().mockResolvedValue(undefined);
+  mockLimit.mockReset();
+  mockReturning.mockReset();
+  // Bind the stubs to the actual drizzle port the authority module imports. Spying after the
+  // real module is loaded avoids any jest.mock hoisting/load-order dependency; no query reaches
+  // the driver.
+  jest.spyOn(db, 'insert').mockImplementation((() => ({ values: mockInsert })) as never);
+  jest
+    .spyOn(db, 'select')
+    .mockImplementation((() => ({ from: () => ({ where: mockSelectWhere }) })) as never);
+  jest.spyOn(db, 'update').mockImplementation((() => ({ set: mockUpdate })) as never);
+});
+
+afterEach(() => {
+  jest.restoreAllMocks();
+});
+
+function response(setCookies: readonly string[]): Response {
+  const headers = new Headers();
+  for (const cookie of setCookies) headers.append('Set-Cookie', cookie);
+  return new Response(null, { status: 204, headers });
+}
+
+function responsePair(result: Response, index = 0): string {
+  const header = result.headers.getSetCookie()[index];
+  if (header === undefined) throw new Error('Expected a Set-Cookie header');
+  return header.split(';')[0];
+}
+
+// Fixed HTTPS origin and Path=/, with name-keyed replacement and Max-Age taking precedence
+// over Expires. An empty value alone is not deletion. This jar only consumes real Responses.
+type Jar = Map<string, { pair: string; expiresAt: number }>;
+function apply(jar: Jar, result: Response): void {
+  for (const header of result.headers.getSetCookie()) {
+    const [pair, ...attributes] = header.split('; ');
+    expect(attributes).toEqual(
+      expect.arrayContaining(['Path=/', 'HttpOnly', 'SameSite=Lax', 'Secure'])
+    );
+    expect(attributes.some(attribute => attribute.startsWith('Domain='))).toBe(false);
+    const name = pair.slice(0, pair.indexOf('='));
+    const maxAge = attributes.find(attribute => attribute.startsWith('Max-Age='))?.slice(8);
+    const expires = attributes.find(attribute => attribute.startsWith('Expires='))?.slice(8);
+    const expiresAt =
+      maxAge === undefined ? Date.parse(expires ?? '') : now + Number(maxAge) * 1000;
+    expect(Number.isFinite(expiresAt)).toBe(true);
+    if (expiresAt <= now) jar.delete(name);
+    else jar.set(name, { pair, expiresAt });
+  }
+}
+
+function cookieHeader(jar: Jar): string | null {
+  return (
+    [...jar.values()]
+      .filter(cookie => cookie.expiresAt > now)
+      .map(cookie => cookie.pair)
+      .join('; ') || null
+  );
+}
+
+function syntheticBinding(value: string): string {
+  const hash = createHash('sha256').update(value).digest('hex');
+  return `__Host-kilo-web-binding-${hash}=${value}`;
+}
+
+async function bootstrap() {
+  const result = response([await createBrowserBinding(true)]);
+  const inserted = mockInsert.mock.lastCall?.[0];
+  if (inserted === undefined) throw new Error('Expected a primary insert for the bootstrap');
+  const row: BrowserAuthority = {
+    ...inserted,
+    family: null,
+    user_id: null,
+    credential_hash: null,
+    reservation_hash: null,
+    reservation_action: null,
+    reservation_rotated: false,
+    reservation_expires_at: null,
+    last_end_hash: null,
+  };
+  return { result, row };
+}
+
+function publication(generation: string) {
+  return {
+    generation,
+    family: 'nextauth' as const,
+    credential: `synthetic-credential-${generation}`,
+    userId: `synthetic-user-${generation}`,
+    expiresAt: new Date(now + 40 * DAY).toISOString(),
+  };
+}
+
+async function publish(expected: BrowserAuthority, generation: string, cookie: string | null) {
+  const issue = publication(generation);
+  mockReturning.mockResolvedValueOnce([{ generation }]);
+  const cookies = await publishBrowserAuthority(
+    expected,
+    'synthetic-reservation',
+    issue,
+    true,
+    cookie
+  );
+  const update = mockUpdate.mock.lastCall?.[0];
+  if (cookies === null || update === undefined)
+    throw new Error('Expected an authoritative publication');
+  return {
+    result: response(cookies),
+    row: { ...expected, ...update },
+    credential: issue.credential,
+  };
+}
+
+describe('scoped browser binding publication', () => {
+  test.each(['old bootstrap first', 'old bootstrap last'])(
+    '%s: selects the newly established authority',
+    async order => {
+      const old = await bootstrap();
+      const next = await bootstrap();
+      const jar: Jar = new Map();
+      apply(jar, next.result);
+      mockLimit.mockResolvedValueOnce([next.row]);
+      expect(await readBrowserAuthority(cookieHeader(jar), true)).toEqual({
+        kind: 'initial',
+        authority: next.row,
+      });
+      const live = await publish(next.row, NEW_GENERATION, cookieHeader(jar));
+
+      const delivery =
+        order === 'old bootstrap first' ? [old.result, live.result] : [live.result, old.result];
+      for (const result of delivery) apply(jar, result);
+      const header = cookieHeader(jar);
+      expect(header?.split('; ')).toEqual(
+        expect.arrayContaining([
+          responsePair(old.result),
+          responsePair(next.result),
+          responsePair(live.result),
+        ])
+      );
+      expect(jar.size).toBe(3);
+      expect(responsePair(live.result, 1)).toBe(responsePair(next.result));
+      expect(live.row.binding_expires_at).toBe(new Date(now + 400 * DAY).toISOString());
+      expect(live.row.expires_at).toBe(new Date(now + 30 * DAY).toISOString());
+      const update = mockUpdateWhere.mock.lastCall?.[0];
+      if (update === undefined) throw new Error('Expected a primary publication guard');
+      expect(new PgDialect().sqlToQuery(update).sql).toMatch(/"binding_expires_at" > now\(\)/);
+      expect(hasBrowserBinding(header)).toBe(true);
+      expect(hasScopedBrowserAuthority(header)).toBe(true);
+
+      const rows = order === 'old bootstrap first' ? [live.row, old.row] : [old.row, live.row];
+      mockLimit.mockResolvedValueOnce(rows);
+      expect(await readBrowserAuthority(header, true)).toEqual({
+        kind: 'current',
+        authority: live.row,
+        credential: live.credential,
+      });
+      expect(mockLimit).toHaveBeenCalledTimes(2);
+      expect(mockLimit).toHaveBeenLastCalledWith(2);
+      const where = mockSelectWhere.mock.lastCall?.[0];
+      if (where === undefined) throw new Error('Expected a bounded primary lookup');
+      const { params } = new PgDialect().sqlToQuery(where);
+      expect(params).toEqual(expect.arrayContaining([old.row.binding_hash, live.row.binding_hash]));
+      expect(params).toHaveLength(2);
+    }
+  );
+
+  test('ignores a late cold reply after expiry and an old session cookie after generation changes', async () => {
+    const old = await bootstrap();
+    const next = await bootstrap();
+    const jar: Jar = new Map();
+    apply(jar, next.result);
+    const first = await publish(next.row, OLD_GENERATION, cookieHeader(jar));
+    apply(jar, first.result);
+
+    const second = await publish(first.row, NEW_GENERATION, cookieHeader(jar));
+    expect(second.result.headers.getSetCookie()).toHaveLength(1);
+    expect(mockUpdate.mock.lastCall?.[0]).not.toHaveProperty('binding_expires_at');
+    expect(second.row.binding_expires_at).toBe(first.row.binding_expires_at);
+    now += INITIAL_TTL + 1000;
+    apply(jar, second.result);
+    apply(jar, old.result);
+    const header = cookieHeader(jar);
+    expect(header).not.toContain(responsePair(old.result));
+    expect(header).toContain(responsePair(first.result));
+    expect(header).toContain(responsePair(second.result));
+    mockLimit.mockResolvedValueOnce([second.row]);
+    expect(await readBrowserAuthority(header, true)).toEqual({
+      kind: 'current',
+      authority: second.row,
+      credential: second.credential,
+    });
+
+    const retainedExpired = `${header}; ${responsePair(old.result)}`;
+    mockLimit.mockResolvedValueOnce([old.row, second.row]);
+    expect(await readBrowserAuthority(retainedExpired, true)).toEqual({
+      kind: 'current',
+      authority: second.row,
+      credential: second.credential,
+    });
+    mockLimit.mockResolvedValueOnce([second.row]);
+    expect(await readBrowserAuthority(retainedExpired, true)).toEqual({ kind: 'unavailable' });
+  });
+
+  test('cannot promote a different binding or extend a cold candidate past its primary deadline', async () => {
+    const a = await bootstrap();
+    const b = await bootstrap();
+    const issue = publication(NEW_GENERATION);
+    expect(
+      await publishBrowserAuthority(a.row, 'receipt', issue, true, responsePair(b.result))
+    ).toBeNull();
+    expect(await publishBrowserAuthority(a.row, 'receipt', issue, true, null)).toBeNull();
+    now += INITIAL_TTL;
+    expect(
+      await publishBrowserAuthority(a.row, 'receipt', issue, true, responsePair(a.result))
+    ).toBeNull();
+    expect(mockUpdate).not.toHaveBeenCalled();
+  });
+});
+
+describe('scoped browser binding selection', () => {
+  test('two unused candidates fail closed without writes, then their cookie expiry permits a fresh start', async () => {
+    const a = await bootstrap();
+    const b = await bootstrap();
+    const jar: Jar = new Map();
+    apply(jar, a.result);
+    apply(jar, b.result);
+    const before = cookieHeader(jar);
+    expect(a.row.binding_expires_at).toBe(new Date(now + INITIAL_TTL).toISOString());
+    expect(b.row.binding_expires_at).toBe(a.row.binding_expires_at);
+    expect(a.result.headers.getSetCookie()[0]).not.toContain('Max-Age=');
+    expect(hasBrowserBinding(before)).toBe(true);
+    expect(hasScopedBrowserAuthority(before)).toBe(false);
+    mockLimit.mockResolvedValueOnce([b.row, a.row]);
+    expect(await readBrowserAuthority(`${LEGACY}; ${before}`, true)).toEqual({
+      kind: 'unavailable',
+    });
+    expect(cookieHeader(jar)).toBe(before);
+    expect(mockInsert).toHaveBeenCalledTimes(2);
+    expect(mockUpdate).not.toHaveBeenCalled();
+
+    now += INITIAL_TTL;
+    expect(cookieHeader(jar)).toBeNull();
+    expect(await readBrowserAuthority(LEGACY, true)).toEqual({ kind: 'unbound' });
+    expect(mockLimit).toHaveBeenCalledTimes(1);
+    const fresh = await bootstrap();
+    apply(jar, fresh.result);
+    mockLimit.mockResolvedValueOnce([fresh.row]);
+    expect(await readBrowserAuthority(cookieHeader(jar), true)).toEqual({
+      kind: 'initial',
+      authority: fresh.row,
+    });
+  });
+
+  test('multiple established bindings fail closed even when just one credential is present', async () => {
+    const a = await bootstrap();
+    const b = await bootstrap();
+    const first = await publish(a.row, OLD_GENERATION, responsePair(a.result));
+    const second = await publish(b.row, NEW_GENERATION, responsePair(b.result));
+    const both = [
+      responsePair(a.result),
+      responsePair(b.result),
+      responsePair(first.result),
+      responsePair(second.result),
+    ];
+    mockLimit.mockResolvedValueOnce([second.row, first.row]);
+    expect(await readBrowserAuthority(both.join('; '), true)).toEqual({ kind: 'unavailable' });
+    mockLimit.mockResolvedValueOnce([first.row, { ...second.row, state: 'ended' }]);
+    expect(await readBrowserAuthority(both.slice(0, 3).reverse().join('; '), true)).toEqual({
+      kind: 'unavailable',
+    });
+  });
+
+  test('malformed markers, invalid name binding, duplicates and excess candidates do not query primary', async () => {
+    const valid = syntheticBinding('a'.repeat(43));
+    const tooMany = Array.from({ length: 9 }, (_, index) =>
+      syntheticBinding(String(index).repeat(43))
+    ).join('; ');
+    for (const candidate of [
+      '__Host-kilo-web-binding-missing-value',
+      `__Host-kilo-web-binding=${'a'.repeat(43)}`,
+      valid.replace(/=.*/, `=${'b'.repeat(43)}`),
+      valid.replace('__Host-', ''),
+      `${valid}; ${valid}`,
+      `${'padding='.padEnd(32 * 1024, 'a')}; ${valid}`,
+      tooMany,
+    ]) {
+      const header = `${LEGACY}; ${candidate}`;
+      expect(hasBrowserBinding(header)).toBe(true);
+      expect(await readBrowserAuthority(header, true)).toEqual({ kind: 'unavailable' });
+    }
+    expect(mockLimit).not.toHaveBeenCalled();
+  });
+
+  test('unknown and uncheckable bindings and malformed credentials never become legacy authority', async () => {
+    const candidate = await bootstrap();
+    const binding = responsePair(candidate.result);
+    const live = await publish(candidate.row, NEW_GENERATION, binding);
+    const valid = responsePair(live.result);
+    const header = `${binding}; ${valid}; ${LEGACY}`;
+    mockLimit.mockResolvedValueOnce([]);
+    expect(await readBrowserAuthority(header, true)).toEqual({ kind: 'unavailable' });
+    mockLimit.mockRejectedValueOnce(new Error('unavailable test primary'));
+    expect(await readBrowserAuthority(header, true)).toEqual({ kind: 'unavailable' });
+    mockLimit.mockResolvedValueOnce([live.row]);
+    expect(
+      await readBrowserAuthority(
+        `${binding}; ${valid.replace(/=.*/, '=bad-proof')}; ${LEGACY}`,
+        true
+      )
+    ).toEqual({ kind: 'unavailable' });
+    for (const marker of [valid, '__Host-kilo-web-authority-malformed']) {
+      const tagged = `${marker}; ${LEGACY}`;
+      expect(hasScopedBrowserAuthority(tagged)).toBe(true);
+      expect(await readBrowserAuthority(tagged, true)).toEqual({ kind: 'unavailable' });
+    }
+    expect(hasBrowserBinding(LEGACY)).toBe(false);
+    expect(hasScopedBrowserAuthority(LEGACY)).toBe(false);
+    expect(mockLimit).toHaveBeenCalledTimes(3);
+  });
+});

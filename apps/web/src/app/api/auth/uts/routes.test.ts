@@ -33,7 +33,6 @@ import { GET as start } from './start/route';
 import { GET as callback } from './callback/route';
 import { GET as session } from './session/route';
 import { POST as end } from './end/route';
-import { POST as revoke } from '../revoke-web-session/route';
 import { GET as nextAuthGet, POST as nextAuthPost } from '../[...nextauth]/route';
 
 const APP = 'http://localhost:3000';
@@ -73,9 +72,20 @@ function browserSends(cookie: string | null) {
   } as ReadonlyRequestCookies);
 }
 
+async function startWithBinding() {
+  const url = `${APP}/api/auth/uts/start?callbackPath=/profile`;
+  const bootstrap = await start(navigation(url));
+  const setCookie = bootstrap.headers.getSetCookie()[0];
+  if (!setCookie || new URL(bootstrap.headers.get('location') ?? '').origin !== APP) {
+    throw new Error('Expected a first-party browser binding bootstrap');
+  }
+  const binding = firstPair(setCookie);
+  return { started: await start(navigation(url, { cookie: binding })), binding };
+}
+
 /** The start route, a fake UTS sign-in, and the callback; the browser's cookies afterwards. */
 async function signIn(userId: string) {
-  const started = start(navigation(`${APP}/api/auth/uts/start?callbackPath=/profile`));
+  const { started, binding } = await startWithBinding();
   const transaction = firstPair(started.headers.getSetCookie()[0]);
   const { verifier } = JSON.parse(
     Buffer.from(transaction.slice(transaction.indexOf('=') + 1), 'base64url').toString('utf8')
@@ -93,16 +103,59 @@ async function signIn(userId: string) {
   });
   const completed = await callback(
     new NextRequest(`${REDIRECT_URI}?${query}`, {
-      headers: { cookie: transaction, 'sec-fetch-site': 'cross-site' },
+      headers: { cookie: `${binding}; ${transaction}`, 'sec-fetch-site': 'cross-site' },
     })
   );
-  return { started, completed, transaction };
+  const issued = completed.headers.getSetCookie().map(firstPair);
+  const authority = issued.find(pair => pair.startsWith('kilo-web-authority-'));
+  const issuedBinding = issued.find(pair => pair.startsWith('kilo-web-binding-'));
+  if (authority === undefined || issuedBinding === undefined) {
+    throw new Error('Expected a scoped authority and binding cookie');
+  }
+  return {
+    started,
+    completed,
+    transaction,
+    authority,
+    binding: issuedBinding,
+    cookie: `${issuedBinding}; ${authority}`,
+  };
+}
+
+function pairName(pair: string): string {
+  const separator = pair.indexOf('=');
+  return separator === -1 ? pair : pair.slice(0, separator);
+}
+
+async function prepareEnd(cookie: string, revokeAllBrowsers: boolean) {
+  const response = await end(
+    new Request(`${APP}/api/auth/uts/end`, {
+      method: 'POST',
+      headers: { cookie, host: 'localhost:3000', origin: APP, 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'prepare', revokeAllBrowsers }),
+    })
+  );
+  expect(response.status).toBe(200);
+  expect(response.headers.getSetCookie()).toEqual([]);
+  const body = (await response.json()) as { status: string; receipt: string };
+  expect(body.status).toBe('prepared');
+  return body.receipt;
+}
+
+function commitEnd(cookie: string, receipt: string) {
+  return end(
+    new Request(`${APP}/api/auth/uts/end`, {
+      method: 'POST',
+      headers: { cookie, host: 'localhost:3000', origin: APP, 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'commit', receipt }),
+    })
+  );
 }
 
 describe('UTS browser session routes', () => {
   test('every route is absent while the switch is off', async () => {
     delete process.env.UTS_BROWSER_SESSIONS;
-    expect(start(navigation(`${APP}/api/auth/uts/start`)).status).toBe(404);
+    expect((await start(navigation(`${APP}/api/auth/uts/start`))).status).toBe(404);
     expect((await callback(new NextRequest(`${REDIRECT_URI}?code=x&state=y`))).status).toBe(404);
     expect((await session()).status).toBe(404);
     expect((await end(new Request(`${APP}/api/auth/uts/end`, { method: 'POST' }))).status).toBe(
@@ -110,8 +163,8 @@ describe('UTS browser session routes', () => {
     );
   });
 
-  test('start redirects to the UTS authorization endpoint with the fixed callback', () => {
-    const response = start(navigation(`${APP}/api/auth/uts/start?callbackPath=/profile`));
+  test('start redirects to the UTS authorization endpoint with the fixed callback', async () => {
+    const { started: response } = await startWithBinding();
     expect(response.status).toBe(303);
     expect(response.headers.get('Cache-Control')).toBe('no-store');
     expect(response.headers.get('Referrer-Policy')).toBe('no-referrer');
@@ -125,20 +178,23 @@ describe('UTS browser session routes', () => {
     );
   });
 
-  test('start refuses another origin and a navigation from another site', () => {
-    expect(start(navigation('http://localhost:4000/api/auth/uts/start')).status).toBe(403);
+  test('start refuses another origin and a navigation from another site', async () => {
+    expect((await start(navigation('http://localhost:4000/api/auth/uts/start'))).status).toBe(403);
     expect(
-      start(navigation(`${APP}/api/auth/uts/start`, { 'sec-fetch-site': 'cross-site' })).status
+      (await start(navigation(`${APP}/api/auth/uts/start`, { 'sec-fetch-site': 'cross-site' })))
+        .status
     ).toBe(403);
   });
 
-  test('the callback sets the session cookie and returns to the page; a forged state does not', async () => {
+  test('the callback publishes the scoped authority and binding cookies; a forged state does not', async () => {
     const user = await insertTestUser();
-    const { completed, transaction } = await signIn(user.id);
+    const { completed, transaction, authority, binding } = await signIn(user.id);
     expect(completed.status).toBe(303);
     expect(completed.headers.get('Location')).toBe(`${APP}/profile`);
     const cookies = completed.headers.getSetCookie();
-    expect(cookies.map(value => value.split('=')[0])).toEqual(['kilo-web-session', 'kilo-web-tx']);
+    expect(cookies).toHaveLength(2);
+    expect(firstPair(cookies[0] ?? '')).toBe(authority);
+    expect(firstPair(cookies[1] ?? '')).toBe(binding);
     expect(cookies[0]).toContain('HttpOnly');
     expect(cookies[0]).toContain('SameSite=Lax');
 
@@ -151,31 +207,26 @@ describe('UTS browser session routes', () => {
     expect(forged.headers.getSetCookie()).toEqual([]);
   });
 
-  test('the session route reports the session without its handle, id or token', async () => {
+  test('the session route reports status without account or credential data', async () => {
     const user = await insertTestUser();
-    const { completed } = await signIn(user.id);
-    const cookie = firstPair(completed.headers.getSetCookie()[0]);
+    const { cookie, authority } = await signIn(user.id);
     mockHeaders.mockResolvedValue(new Headers({ cookie }));
 
     const response = await session();
     expect(response.status).toBe(200);
     expect(response.headers.getSetCookie()).toEqual([]);
     const body = (await response.json()) as Record<string, unknown>;
-    expect(body).toMatchObject({
-      status: 'signed_in',
-      family: 'uts',
-      session: { kiloUserId: user.id, isAdmin: false, user: { id: user.id } },
-    });
-    expect(Object.keys(body).sort()).toEqual(['family', 'session', 'status']);
+    expect(body).toEqual({ status: 'signed_in', family: 'uts', expires: expect.any(String) });
     const serialized = JSON.stringify(body);
-    expect(serialized).not.toContain(cookie.split('=')[1].split('.')[0]);
+    expect(serialized).not.toContain(user.id);
+    expect(serialized).not.toContain(user.google_user_email);
+    expect(serialized).not.toContain(authority.split('=')[1]?.split('.')[0]);
     for (const value of uts.sessions.values()) expect(serialized).not.toContain(value.session_id);
   });
 
   test('a session UTS reads as ended keeps every cookie for an explicit end; no account answers', async () => {
     const user = await insertTestUser();
-    const { completed } = await signIn(user.id);
-    const cookie = firstPair(completed.headers.getSetCookie()[0]);
+    const { cookie } = await signIn(user.id);
     for (const value of uts.sessions.values()) value.ended = true;
     mockHeaders.mockResolvedValue(
       new Headers({ cookie: `${cookie}; next-auth.session-token=other-account` })
@@ -191,7 +242,7 @@ describe('UTS browser session routes', () => {
     ]);
   });
 
-  test('a UTS cookie with no well-formed handle answers ended, writes no cookie and never asks UTS', async () => {
+  test('an untracked fixed UTS cookie answers ended, writes no cookie and is never adopted', async () => {
     mockHeaders.mockResolvedValue(
       new Headers({ cookie: 'kilo-web-session=garbage; next-auth.session-token=other-account' })
     );
@@ -204,30 +255,21 @@ describe('UTS browser session routes', () => {
     expect(uts.calls).toEqual([]);
   });
 
-  test.each([
-    ['two values with no well-formed handle', false],
-    ['a live handle beside another value', true],
-  ])(
-    'an ambiguous UTS cookie (%s) answers ended, writes no cookie and never asks UTS',
-    async (_, withLiveHandle) => {
-      const first = withLiveHandle
-        ? firstPair((await signIn((await insertTestUser()).id)).completed.headers.getSetCookie()[0])
-        : 'kilo-web-session=garbage';
-      mockHeaders.mockResolvedValue(
-        new Headers({
-          cookie: `${first}; kilo-web-session=other; next-auth.session-token=other-account`,
-        })
-      );
-      const calls = uts.calls.length;
+  test('an untracked fixed UTS cookie beside a scoped authority is ignored, never adopted', async () => {
+    const user = await insertTestUser();
+    const { cookie } = await signIn(user.id);
+    mockHeaders.mockResolvedValue(
+      new Headers({
+        cookie: `${cookie}; kilo-web-session=other; next-auth.session-token=other-account`,
+      })
+    );
 
-      const response = await session();
-      expect(response.status).toBe(401);
-      expect(await response.json()).toEqual({ status: 'ended' });
-      expect(response.headers.getSetCookie()).toEqual([]);
-      expect(uts.calls.slice(calls)).toEqual([]);
-      expect([...uts.sessions.values()].some(value => value.ended)).toBe(false);
-    }
-  );
+    const response = await session();
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ status: 'signed_in', family: 'uts' });
+    expect(response.headers.getSetCookie()).toEqual([]);
+    expect([...uts.sessions.values()].some(value => value.ended)).toBe(false);
+  });
 
   test('a status read with no session cookie answers signed_out and writes no cookie', async () => {
     browserSends(null);
@@ -252,10 +294,10 @@ describe('UTS browser session routes', () => {
     browserSends(`next-auth.session-token=${token}`);
     const live = await session();
     expect(live.status).toBe(200);
-    expect(await live.json()).toMatchObject({
+    expect(await live.json()).toEqual({
       status: 'signed_in',
       family: 'nextauth',
-      session: { kiloUserId: user.id },
+      expires: expect.any(String),
     });
 
     // The sign-out rotates the pepper; this tab's read still carries the old cookie.
@@ -269,8 +311,7 @@ describe('UTS browser session routes', () => {
 
   test('a session UTS could not check answers 503 and keeps every cookie', async () => {
     const user = await insertTestUser();
-    const { completed } = await signIn(user.id);
-    const cookie = firstPair(completed.headers.getSetCookie()[0]);
+    const { cookie } = await signIn(user.id);
     mockHeaders.mockResolvedValue(
       new Headers({ cookie: `${cookie}; next-auth.session-token=other-account` })
     );
@@ -288,15 +329,21 @@ describe('UTS browser session routes', () => {
     expect(response.headers.getSetCookie()).toEqual([]);
   });
 
-  test('end refuses another origin, then ends the UTS session and clears the cookie', async () => {
+  test('end refuses another origin, then prepares and commits with its original receipt', async () => {
     const user = await insertTestUser();
-    const { completed } = await signIn(user.id);
-    const cookie = firstPair(completed.headers.getSetCookie()[0]);
+    const { cookie, authority } = await signIn(user.id);
+    const prepareBody = JSON.stringify({ action: 'prepare', revokeAllBrowsers: false });
     const post = (headers: Record<string, string>) =>
       end(
         new Request(`${APP}/api/auth/uts/end`, {
           method: 'POST',
-          headers: { cookie, host: 'localhost:3000', ...headers },
+          headers: {
+            cookie,
+            host: 'localhost:3000',
+            'content-type': 'application/json',
+            ...headers,
+          },
+          body: prepareBody,
         })
       );
 
@@ -304,9 +351,15 @@ describe('UTS browser session routes', () => {
     expect((await post({ origin: 'https://evil.example' })).status).toBe(403);
     expect([...uts.sessions.values()].some(value => value.ended)).toBe(false);
 
-    const ended = await post({ origin: APP });
+    const receipt = await prepareEnd(cookie, false);
+    expect([...uts.sessions.values()].some(value => value.ended)).toBe(false);
+    const ended = await commitEnd(cookie, receipt);
     expect(ended.status).toBe(200);
-    expect(ended.headers.getSetCookie()[0]).toMatch(/^kilo-web-session=; .*Max-Age=0/);
+    expect(await ended.json()).toEqual({ status: 'ended' });
+    const cleared = ended.headers.getSetCookie();
+    expect(cleared).toHaveLength(1);
+    expect(pairName(firstPair(cleared[0] ?? ''))).toBe(pairName(authority));
+    expect(cleared[0]).toContain('Max-Age=0');
     expect([...uts.sessions.values()].every(value => value.ended)).toBe(true);
 
     mockHeaders.mockResolvedValue(new Headers({ cookie }));
@@ -318,13 +371,19 @@ describe('UTS browser session routes', () => {
 
   test('end refuses another scheme or origin with no end, cookie or audit event', async () => {
     const user = await insertTestUser();
-    const { completed } = await signIn(user.id);
-    const cookie = firstPair(completed.headers.getSetCookie()[0]);
+    const { cookie, authority } = await signIn(user.id);
     const events: AuthActionEvent[] = [];
     setAuthActionSinkForTest(event => events.push(event));
     try {
+      const prepareBody = JSON.stringify({ action: 'prepare', revokeAllBrowsers: false });
       const post = (url: string, headers: Record<string, string>) =>
-        end(new Request(url, { method: 'POST', headers: { cookie, ...headers } }));
+        end(
+          new Request(url, {
+            method: 'POST',
+            headers: { cookie, 'content-type': 'application/json', ...headers },
+            body: prepareBody,
+          })
+        );
       const endUrl = `${APP}/api/auth/uts/end`;
       const refused: Array<[string, Record<string, string>]> = [
         // Same host, other scheme: the browser posted from, or to, HTTPS.
@@ -356,14 +415,20 @@ describe('UTS browser session routes', () => {
       expect(events).toEqual([]);
 
       // Next forwards the origin the browser addressed from a server bound to `0.0.0.0`.
-      const ended = await post('http://0.0.0.0:3000/api/auth/uts/end', {
+      const prepared = await post('http://0.0.0.0:3000/api/auth/uts/end', {
         host: 'localhost:3000',
         'x-forwarded-host': 'localhost:3000',
         'x-forwarded-proto': 'http',
         'sec-fetch-site': 'same-origin',
       });
+      expect(prepared.status).toBe(200);
+      expect(prepared.headers.getSetCookie()).toEqual([]);
+      const { receipt } = (await prepared.json()) as { receipt: string };
+      const ended = await commitEnd(cookie, receipt);
       expect(ended.status).toBe(200);
-      expect(ended.headers.getSetCookie().map(firstPair)).toEqual(['kilo-web-session=']);
+      const cleared = ended.headers.getSetCookie().map(firstPair);
+      expect(cleared).toHaveLength(1);
+      expect(pairName(cleared[0] ?? '')).toBe(pairName(authority));
       expect([...uts.sessions.values()].every(value => value.ended)).toBe(true);
       expect(events.map(event => [event.action, event.outcome])).toEqual([
         ['auth.sign_out', 'success'],
@@ -375,8 +440,7 @@ describe('UTS browser session routes', () => {
 
   test('a status read of a session the app refuses ends nothing and keeps every cookie', async () => {
     const user = await insertTestUser();
-    const { completed } = await signIn(user.id);
-    const cookie = firstPair(completed.headers.getSetCookie()[0]);
+    const { cookie } = await signIn(user.id);
     await revokeWebSessions(user.id);
     const pepper = await readWebSessionPepper(user.id);
     mockHeaders.mockResolvedValue(
@@ -399,28 +463,19 @@ describe('UTS browser session routes', () => {
     const END_PATH = '/account/browser-sessions/end';
     const endCalls = () => uts.calls.filter(call => call.path === END_PATH);
     const user = await insertTestUser();
-    const { completed } = await signIn(user.id);
-    const utsSession = firstPair(completed.headers.getSetCookie()[0]);
-    const cookie = `${utsSession}; next-auth.session-token=other-account`;
+    const { cookie: signInCookie, authority } = await signIn(user.id);
+    const cookie = `${signInCookie}; next-auth.session-token=other-account`;
     mockHeaders.mockResolvedValue(new Headers({ cookie }));
-    const post = (route: (request: Request) => Promise<Response>, path: string) =>
-      route(
-        new Request(`${APP}${path}`, {
-          method: 'POST',
-          headers: { cookie, host: 'localhost:3000', origin: APP },
-        })
-      );
 
-    // The sidebar sign-out: the revocation rotates the pepper, then UTS cannot confirm the end.
-    expect((await post(revoke, '/api/auth/revoke-web-session')).status).toBe(200);
+    const receipt = await prepareEnd(cookie, true);
     uts.failNext(END_PATH, 503, { error: 'temporarily_unavailable' }, { 'Retry-After': '7' });
-    const unfinished = await post(end, '/api/auth/uts/end');
+    const unfinished = await commitEnd(cookie, receipt);
     expect(unfinished.status).toBe(503);
     expect(unfinished.headers.get('Retry-After')).toBe('7');
     expect(unfinished.headers.getSetCookie()).toEqual([]);
 
-    // A status read in between: no identity and no NextAuth session in its place; it ends
-    // nothing at UTS and the cookie that names the session UTS still holds stays.
+    // The end-all commit rotated the pepper before UTS failed, so the status read is ended and
+    // the UTS handle stays for the explicit retry.
     const between = await session();
     expect(between.status).toBe(401);
     expect(await between.json()).toEqual({ status: 'ended' });
@@ -428,58 +483,43 @@ describe('UTS browser session routes', () => {
     expect([...uts.sessions.values()].some(value => value.ended)).toBe(false);
     expect(endCalls().map(call => call.status)).toEqual([503]);
 
-    // After the outage the explicit retry reaches UTS, which confirms the end; only then are both
-    // families cleared.
-    expect((await post(revoke, '/api/auth/revoke-web-session')).status).toBe(200);
-    const retried = await post(end, '/api/auth/uts/end');
+    const retried = await commitEnd(cookie, receipt);
     expect(retried.status).toBe(200);
     expect(endCalls().map(call => call.status)).toEqual([503, 200]);
     expect([...uts.sessions.values()].every(value => value.ended)).toBe(true);
-    expect(retried.headers.getSetCookie().map(firstPair)).toEqual([
-      'kilo-web-session=',
-      'next-auth.session-token=',
-    ]);
+    const cleared = retried.headers.getSetCookie().map(firstPair);
+    expect(cleared).toHaveLength(1);
+    expect(pairName(cleared[0] ?? '')).toBe(pairName(authority));
   });
 
   test('an end UTS committed but answered 503 is asked again after a status read reads it ended', async () => {
     const END_PATH = '/account/browser-sessions/end';
     const endCalls = () => uts.calls.filter(call => call.path === END_PATH);
     const user = await insertTestUser();
-    const { completed } = await signIn(user.id);
-    const utsSession = firstPair(completed.headers.getSetCookie()[0]);
-    const cookie = `${utsSession}; next-auth.session-token=other-account`;
+    const { cookie: signInCookie, authority } = await signIn(user.id);
+    const cookie = `${signInCookie}; next-auth.session-token=other-account`;
     mockHeaders.mockResolvedValue(new Headers({ cookie }));
-    const postEnd = () =>
-      end(
-        new Request(`${APP}/api/auth/uts/end`, {
-          method: 'POST',
-          headers: { cookie, host: 'localhost:3000', origin: APP },
-        })
-      );
 
+    const receipt = await prepareEnd(cookie, false);
     // UTS commits the end, then cannot publish its feed entry and answers 503.
     for (const value of uts.sessions.values()) value.ended = true;
     uts.failNext(END_PATH, 503, { error: 'temporarily_unavailable' }, { 'Retry-After': '7' });
-    const unfinished = await postEnd();
+    const unfinished = await commitEnd(cookie, receipt);
     expect(unfinished.status).toBe(503);
     expect(unfinished.headers.getSetCookie()).toEqual([]);
 
-    // The status read now gets `invalid_session`: still no identity and no NextAuth session in its
-    // place, and the handle stays, because only another end asks UTS to publish.
     const between = await session();
     expect(between.status).toBe(401);
     expect(await between.json()).toEqual({ status: 'ended' });
     expect(between.headers.getSetCookie()).toEqual([]);
     expect(endCalls().map(call => call.status)).toEqual([503]);
 
-    // The explicit retry reaches UTS; only its confirmed answer expires both families.
-    const retried = await postEnd();
+    const retried = await commitEnd(cookie, receipt);
     expect(retried.status).toBe(200);
     expect(endCalls().map(call => call.status)).toEqual([503, 200]);
-    expect(retried.headers.getSetCookie().map(firstPair)).toEqual([
-      'kilo-web-session=',
-      'next-auth.session-token=',
-    ]);
+    const cleared = retried.headers.getSetCookie().map(firstPair);
+    expect(cleared).toHaveLength(1);
+    expect(pairName(cleared[0] ?? '')).toBe(pairName(authority));
   });
 });
 
@@ -519,28 +559,29 @@ describe('a NextAuth sign-in where the browser holds a UTS cookie', () => {
 
   async function utsCookie() {
     const user = await insertTestUser();
-    const { completed } = await signIn(user.id);
-    return { user, cookie: firstPair(completed.headers.getSetCookie()[0]) };
+    const { cookie } = await signIn(user.id);
+    return { user, cookie };
   }
 
-  test('a UTS session UTS reads as ended is ended there again before its cookie is cleared', async () => {
+  function expectWithheld(response: Response) {
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Location')).toBeNull();
+    expect(response.headers.getSetCookie()).toEqual([]);
+  }
+
+  test('a raw NextAuth session is withheld while a scoped UTS cookie is present', async () => {
     const { cookie } = await utsCookie();
     for (const value of uts.sessions.values()) value.ended = true;
+    const endCalls = uts.calls.filter(call => call.path === '/account/browser-sessions/end').length;
 
     const response = await completeNextAuthSignIn(cookie);
-    expect(response.status).toBe(302);
-    expect(response.headers.get('Location')).toBe(`${APP}/users/after-sign-in`);
-    expect(response.headers.getSetCookie().map(firstPair)).toEqual([
-      'next-auth.session-token=new-session',
-      'next-auth.state=',
-      'kilo-web-session=',
-    ]);
-    expect(uts.calls.filter(call => call.path === '/account/browser-sessions/end')).toEqual([
-      { path: '/account/browser-sessions/end', status: 200 },
-    ]);
+    expectWithheld(response);
+    expect(uts.calls.filter(call => call.path === '/account/browser-sessions/end')).toHaveLength(
+      endCalls
+    );
   });
 
-  test('a UTS session read as ended whose repeated end UTS cannot confirm withholds the sign-in', async () => {
+  test('a raw NextAuth session is withheld before any UTS end, even when that end would fail', async () => {
     const { cookie } = await utsCookie();
     for (const value of uts.sessions.values()) value.ended = true;
     uts.failNext(
@@ -551,50 +592,39 @@ describe('a NextAuth sign-in where the browser holds a UTS cookie', () => {
     );
 
     const response = await completeNextAuthSignIn(cookie);
-    expect(response.status).toBe(503);
-    expect(response.headers.get('Retry-After')).toBe('7');
-    expect(response.headers.getSetCookie().map(firstPair)).toEqual(['next-auth.state=']);
+    expectWithheld(response);
+    expect(uts.calls.filter(call => call.path === '/account/browser-sessions/end')).toEqual([]);
   });
 
-  test('a UTS cookie with no well-formed handle is cleared without UTS', async () => {
+  test('an untracked fixed UTS cookie is refused without adoption or a UTS call', async () => {
     const response = await completeNextAuthSignIn('kilo-web-session=garbage');
-    expect(response.status).toBe(302);
-    expect(response.headers.getSetCookie().map(firstPair)).toEqual([
-      'next-auth.session-token=new-session',
-      'next-auth.state=',
-      'kilo-web-session=',
-    ]);
+    expectWithheld(response);
     expect(uts.calls).toEqual([]);
   });
 
-  test('a UTS session the app no longer admits is ended at UTS before its cookie is cleared', async () => {
+  test('a raw NextAuth session is withheld after a pepper rotation, without ending UTS', async () => {
     const { user, cookie } = await utsCookie();
     await revokeWebSessions(user.id);
     expect([...uts.sessions.values()].some(value => value.ended)).toBe(false);
+    const endCalls = uts.calls.filter(call => call.path === '/account/browser-sessions/end').length;
 
     const response = await completeNextAuthSignIn(cookie);
-    expect(response.status).toBe(302);
-    expect(response.headers.getSetCookie().map(firstPair)).toEqual([
-      'next-auth.session-token=new-session',
-      'next-auth.state=',
-      'kilo-web-session=',
-    ]);
-    expect([...uts.sessions.values()].every(value => value.ended)).toBe(true);
-  });
-
-  test('a UTS session that still admits the browser keeps answering, untouched', async () => {
-    const { cookie } = await utsCookie();
-
-    const response = await completeNextAuthSignIn(cookie);
-    expect(response.status).toBe(302);
-    expect(response.headers.getSetCookie().map(firstPair)).toEqual([
-      'next-auth.session-token=new-session',
-      'next-auth.state=',
-    ]);
+    expectWithheld(response);
+    expect(uts.calls.filter(call => call.path === '/account/browser-sessions/end')).toHaveLength(
+      endCalls
+    );
     expect([...uts.sessions.values()].some(value => value.ended)).toBe(false);
   });
 
-  test('an end UTS did not confirm withholds the new session and keeps every cookie', async () => {
+  test('a raw NextAuth session is withheld even while the UTS session still admits the browser', async () => {
+    const { cookie } = await utsCookie();
+
+    const response = await completeNextAuthSignIn(cookie);
+    expectWithheld(response);
+    expect([...uts.sessions.values()].some(value => value.ended)).toBe(false);
+  });
+
+  test('a raw NextAuth session is withheld before a configured UTS end failure can run', async () => {
     const { user, cookie } = await utsCookie();
     await revokeWebSessions(user.id);
     uts.failNext(
@@ -605,10 +635,8 @@ describe('a NextAuth sign-in where the browser holds a UTS cookie', () => {
     );
 
     const response = await completeNextAuthSignIn(cookie);
-    expect(response.status).toBe(503);
-    expect(response.headers.get('Retry-After')).toBe('7');
-    expect(response.headers.get('Location')).toBeNull();
-    expect(response.headers.getSetCookie().map(firstPair)).toEqual(['next-auth.state=']);
+    expectWithheld(response);
+    expect(uts.calls.filter(call => call.path === '/account/browser-sessions/end')).toEqual([]);
     expect([...uts.sessions.values()].some(value => value.ended)).toBe(false);
   });
 
@@ -621,13 +649,15 @@ describe('a NextAuth sign-in where the browser holds a UTS cookie', () => {
       { 'Retry-After': '7' }
     );
 
-    const response = await completeNextAuthSignIn(cookie, { json: true });
+    const response = await completeNextAuthSignIn(cookie, {
+      json: true,
+      setCookies: [NEW_SESSION, CLEARED_STATE, 'kilo-device=fixture; Path=/; HttpOnly'],
+    });
     expect(response.status).toBe(503);
-    expect(response.headers.get('Retry-After')).toBe('7');
     expect(await response.json()).toEqual({
       url: `${APP}/users/sign_in?error=SIGN-IN-UNFINISHED`,
     });
-    expect(response.headers.getSetCookie().map(firstPair)).toEqual(['next-auth.state=']);
+    expect(response.headers.getSetCookie()).toEqual([]);
   });
 
   test('a NextAuth answer that issues no session reaches UTS not at all', async () => {

@@ -1,0 +1,265 @@
+import { POST } from './route';
+import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import type { User } from '@kilocode/db/schema';
+import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
+import { endBrowserSession } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { recordAuthEvent } from '@/lib/auth/auth-audit';
+import {
+  readBrowserAuthority,
+  storeBrowserContinuation,
+  readBrowserContinuation,
+  consumeBrowserContinuation,
+  markBrowserEndRotation,
+  retireBrowserAuthority,
+  ownsBrowserReservation,
+  completedBrowserEnd,
+  type BrowserAuthority,
+  type BrowserContinuation,
+} from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+
+jest.mock('@kilocode/web-shared/lib/user/server', () => ({ getUserFromAuth: jest.fn() }));
+jest.mock('@kilocode/web-shared/lib/web-session-revocation', () => ({
+  isWebSessionCurrent: (pepper: string | null, user: { web_session_pepper: string | null }) =>
+    pepper === user.web_session_pepper,
+  revokeWebSessions: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
+  db: {
+    transaction: async (work: (tx: unknown) => Promise<unknown>) =>
+      work({
+        select: () => ({
+          from: () => ({ where: () => ({ for: async () => [{ web_session_pepper: null }] }) }),
+        }),
+      }),
+  },
+}));
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session'),
+  browserSessionSetup: () => ({
+    appOrigin: 'https://app.example.test',
+    environment: 'staging',
+    cookies: { session: '__Host-kilo-web-session' },
+  }),
+  endBrowserSession: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
+  readBrowserAuthority: jest.fn(),
+  storeBrowserContinuation: jest.fn(),
+  readBrowserContinuation: jest.fn(),
+  consumeBrowserContinuation: jest.fn(),
+  markBrowserEndRotation: jest.fn(),
+  retireBrowserAuthority: jest.fn(),
+  ownsBrowserReservation: jest.fn(),
+  completedBrowserEnd: jest.fn(),
+}));
+jest.mock('@/lib/auth/auth-audit', () => ({
+  authAuditRequestFromHeaders: () => ({ ip: null, route: '/api/auth/uts/end' }),
+  recordAuthEvent: jest.fn(),
+}));
+
+const origin = 'https://app.example.test';
+const oldUser = { id: 'old-account-fixture' } as User;
+const newUser = { id: 'new-account-fixture' } as User;
+const clearedOld = '__Host-kilo-web-authority-old=; Max-Age=0; Path=/; Secure; HttpOnly';
+let authority: BrowserAuthority;
+let pending: Map<string, BrowserContinuation>;
+let completed: Set<string>;
+
+function call(body: unknown, cookie = 'binding=fixture; selected=old', callerOrigin = origin) {
+  return POST(
+    new Request(`${origin}/api/auth/uts/end`, {
+      method: 'POST',
+      headers: { origin: callerOrigin, cookie, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+  );
+}
+
+async function prepare() {
+  const response = await call({ action: 'prepare', revokeAllBrowsers: true });
+  expect(response.status).toBe(200);
+  expect(response.headers.getSetCookie()).toEqual([]);
+  const data = await response.json();
+  expect(data).toEqual({ status: 'prepared', receipt: expect.any(String) });
+  expect(JSON.stringify(data)).not.toContain(oldUser.id);
+  return { action: 'commit', receipt: data.receipt } as const;
+}
+
+function replaceBrowser() {
+  authority = {
+    ...authority,
+    state: 'live',
+    generation: 'new-generation',
+    user_id: newUser.id,
+    reservation_hash: null,
+    reservation_action: null,
+    reservation_rotated: false,
+  };
+}
+
+beforeEach(() => {
+  jest.resetAllMocks();
+  jest.mocked(recordAuthEvent).mockResolvedValue(undefined);
+  pending = new Map();
+  completed = new Set();
+  authority = {
+    binding_hash: 'binding-fixture',
+    generation: 'old-generation',
+    state: 'live',
+    family: 'uts',
+    user_id: oldUser.id,
+    reservation_hash: null,
+    reservation_action: null,
+    reservation_rotated: false,
+  } as BrowserAuthority;
+  jest.mocked(readBrowserAuthority).mockImplementation(async () => ({
+    kind: 'current',
+    authority,
+    credential: `${authority.generation}-opaque`,
+  }));
+  jest.mocked(storeBrowserContinuation).mockImplementation(async (receipt, browser, init) => {
+    pending.set(receipt, {
+      proof_hash: 'fixture',
+      binding_hash: browser.binding_hash,
+      generation: browser.generation,
+      user_id: null,
+      facts: null,
+      captcha_guid: null,
+      expires_at: '2099-12-31T00:00:00.000Z',
+      ...init,
+    });
+  });
+  jest.mocked(readBrowserContinuation).mockImplementation(async receipt => pending.get(receipt));
+  jest
+    .mocked(consumeBrowserContinuation)
+    .mockImplementation(async (receipt, expected, _kind, scope) => {
+      const stored = pending.get(receipt);
+      if (
+        stored?.generation !== expected.generation ||
+        stored.binding_hash !== expected.binding_hash ||
+        stored.user_id !== expected.user_id ||
+        authority.reservation_hash !== null
+      )
+        return undefined;
+      pending.delete(receipt);
+      authority = {
+        ...authority,
+        reservation_hash: receipt,
+        reservation_action: scope,
+        reservation_expires_at: stored.expires_at,
+        reservation_rotated: false,
+      };
+      return stored;
+    });
+  jest.mocked(markBrowserEndRotation).mockImplementation(async (expected, receipt) => {
+    if (
+      expected.generation !== authority.generation ||
+      authority.reservation_hash !== receipt ||
+      authority.reservation_rotated
+    )
+      return false;
+    authority = { ...authority, reservation_rotated: true };
+    return true;
+  });
+  jest
+    .mocked(ownsBrowserReservation)
+    .mockImplementation(
+      (browser, receipt, scope) =>
+        browser.reservation_hash === receipt && browser.reservation_action === scope
+    );
+  jest
+    .mocked(completedBrowserEnd)
+    .mockImplementation((_browser, receipt) => completed.has(receipt));
+  jest.mocked(retireBrowserAuthority).mockImplementation(async (expected, receipt) => {
+    if (expected.generation !== authority.generation || authority.reservation_hash !== receipt)
+      return null;
+    completed.add(receipt);
+    authority = { ...authority, state: 'ended', reservation_hash: null, reservation_action: null };
+    return clearedOld;
+  });
+  jest
+    .mocked(endBrowserSession)
+    .mockResolvedValue({ kind: 'ended', setCookies: ['unscoped-must-not-forward=; Path=/'] });
+  jest.mocked(getUserFromAuth).mockImplementation(async () => ({
+    user: authority.user_id === oldUser.id ? oldUser : newUser,
+    webSessionPepper: null,
+    authFailedResponse: null,
+  }));
+});
+
+test('preparing is non-mutating and its receipt cannot target a newer account', async () => {
+  const commit = await prepare();
+  expect(revokeWebSessions).not.toHaveBeenCalled();
+  expect(endBrowserSession).not.toHaveBeenCalled();
+  expect(retireBrowserAuthority).not.toHaveBeenCalled();
+  replaceBrowser();
+  const refused = await call(commit, 'binding=fixture; selected=new');
+  expect(refused.status).toBe(409);
+  expect(refused.headers.getSetCookie()).toEqual([]);
+  expect(consumeBrowserContinuation).not.toHaveBeenCalled();
+  expect(revokeWebSessions).not.toHaveBeenCalled();
+  expect(endBrowserSession).not.toHaveBeenCalled();
+});
+
+test('a lost commit reply never clears or revokes a newer generation on replay', async () => {
+  const commit = await prepare();
+  const first = await call(commit);
+  expect(first.status).toBe(200);
+  expect(first.headers.getSetCookie()).toEqual([clearedOld]);
+  expect(revokeWebSessions).toHaveBeenCalledWith(oldUser.id, expect.anything());
+  expect(endBrowserSession).toHaveBeenCalledWith(
+    expect.anything(),
+    '__Host-kilo-web-session=old-generation-opaque'
+  );
+  replaceBrowser();
+  const repeated = await call(commit, 'binding=fixture; selected=new');
+  expect(repeated.status).toBe(200);
+  expect(repeated.headers.getSetCookie()).toEqual([]);
+  expect(endBrowserSession).toHaveBeenCalledTimes(1);
+  expect(revokeWebSessions).toHaveBeenCalledTimes(1);
+});
+
+test('an unconfirmed end writes no cookies, resumes the same handle, and rotates only once', async () => {
+  const commit = await prepare();
+  jest
+    .mocked(endBrowserSession)
+    .mockResolvedValueOnce({ kind: 'retry', reason: 'unavailable', retryAfterSeconds: 9 });
+  const unfinished = await call(commit);
+  expect(unfinished.status).toBe(503);
+  expect(unfinished.headers.get('retry-after')).toBe('9');
+  expect(unfinished.headers.getSetCookie()).toEqual([]);
+  expect(retireBrowserAuthority).not.toHaveBeenCalled();
+
+  const confirmed = await call(commit);
+  expect(confirmed.status).toBe(200);
+  expect(confirmed.headers.getSetCookie()).toEqual([clearedOld]);
+  expect(consumeBrowserContinuation).toHaveBeenCalledTimes(1);
+  expect(revokeWebSessions).toHaveBeenCalledTimes(1);
+  expect(endBrowserSession).toHaveBeenCalledTimes(2);
+});
+
+test('an expired receipt is refused even while its completed result is retained', async () => {
+  const commit = await prepare();
+  expect((await call(commit)).status).toBe(200);
+  replaceBrowser();
+  const afterExpiry = Date.now() + 121_000;
+  const clock = jest.spyOn(Date, 'now').mockReturnValue(afterExpiry);
+  try {
+    const replay = await call(commit, 'binding=fixture; selected=new');
+    expect(replay.status).toBe(409);
+    expect(replay.headers.getSetCookie()).toEqual([]);
+    expect(revokeWebSessions).toHaveBeenCalledTimes(1);
+    expect(endBrowserSession).toHaveBeenCalledTimes(1);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+test('a foreign-origin request cannot prepare or end a session', async () => {
+  expect(
+    (await call({ action: 'prepare', revokeAllBrowsers: true }, '', 'https://foreign.example.test'))
+      .status
+  ).toBe(403);
+  expect(storeBrowserContinuation).not.toHaveBeenCalled();
+  expect(revokeWebSessions).not.toHaveBeenCalled();
+});

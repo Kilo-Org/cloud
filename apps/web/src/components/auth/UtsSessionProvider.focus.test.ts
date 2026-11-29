@@ -20,11 +20,10 @@
  */
 import { createRequire } from 'node:module';
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
-import React, { act, createElement, useContext } from 'react';
+import React, { act, createElement } from 'react';
 import { QueryClient, QueryClientProvider, focusManager } from '@tanstack/react-query';
-import { SessionContext } from 'next-auth/react';
 import type { Root } from 'react-dom/client';
-import { UtsSessionProvider } from './UtsSessionProvider';
+import { UtsSessionProvider, useBrowserViewer } from './UtsSessionProvider';
 
 type LinkedomModule = {
   parseHTML: (html: string) => { window: typeof globalThis; document: Document };
@@ -48,17 +47,13 @@ const DOM_GLOBALS = [
 const START = new Date('2026-11-28T12:00:00.000Z');
 const SESSION_PATH = '/api/auth/uts/session';
 
-const priorSession = {
-  user: { id: 'u1', name: 'Person', email: 'person@example.com', image: null },
-  expires: '2026-12-27T00:00:00.000Z',
-  kiloUserId: 'u1',
-  isAdmin: false,
-  isNewUser: false,
-};
+function viewerAnswer(email = 'person@example.com'): Response {
+  return Response.json({ id: 'u1', google_user_name: 'Person', google_user_email: email });
+}
 
 function signedInAnswer(): Response {
   return new Response(
-    JSON.stringify({ status: 'signed_in', family: 'uts', session: priorSession }),
+    JSON.stringify({ status: 'signed_in', family: 'uts', expires: '2026-12-27T00:00:00.000Z' }),
     { status: 200 }
   );
 }
@@ -79,11 +74,11 @@ const PEER_SIGN_OUT = JSON.stringify({
 });
 
 function SessionProbe() {
-  const session = useContext(SessionContext);
+  const viewer = useBrowserViewer();
   return createElement(
     'p',
-    { 'data-testid': 'probe', 'data-status': session?.status ?? 'unset' },
-    session?.status === 'authenticated' ? (session.data?.user?.email ?? '') : 'no identity'
+    { 'data-testid': 'probe', 'data-status': viewer.status },
+    viewer.email ?? 'no identity'
   );
 }
 
@@ -140,6 +135,7 @@ describe('UtsSessionProvider revalidation', () => {
   let client: QueryClient | undefined;
   let mockFetch: jest.SpiedFunction<typeof fetch> | undefined;
   let requested: string[] = [];
+  let readViewer: () => Response | Promise<Response>;
 
   afterEach(async () => {
     if (root) {
@@ -160,8 +156,10 @@ describe('UtsSessionProvider revalidation', () => {
 
   function answerInOrder(...answers: Array<() => Response | Promise<Response>>) {
     requested = [];
+    readViewer = viewerAnswer;
     mockFetch = jest.spyOn(globalThis, 'fetch');
     mockFetch.mockImplementation(async input => {
+      if (input === '/api/user') return readViewer();
       requested.push(String(input));
       const answer = answers[Math.min(requested.length, answers.length) - 1];
       if (!answer) throw new Error('No stubbed answer');
@@ -213,9 +211,10 @@ describe('UtsSessionProvider revalidation', () => {
   async function mount() {
     await render();
     await settle(() => probe().status === 'authenticated', 'the first session answer');
+    await settle(() => probe().text === 'person@example.com', 'the first viewer answer');
   }
 
-  test('a focus inside 60 s does not fetch, and a focus after it keeps the identity on a 503', async () => {
+  test('a fresh focus does not fetch; a stale focus keeps status but withholds viewer data on 503', async () => {
     jest.useFakeTimers({ now: START });
     dom = installDom();
     answerInOrder(signedInAnswer, unavailableAnswer);
@@ -241,7 +240,7 @@ describe('UtsSessionProvider revalidation', () => {
     expect(requested).toEqual([SESSION_PATH]);
     expect(dom.document.querySelector('[role="status"]')).toBeNull();
 
-    // Past freshness the same real focus path fetches again, and the 503 keeps the identity.
+    // Past freshness the same real focus path fetches again without declaring a sign-out.
     await act(async () => {
       jest.advanceTimersByTime(31_000);
     });
@@ -257,14 +256,14 @@ describe('UtsSessionProvider revalidation', () => {
       'the unavailable banner'
     );
 
-    // Every request stayed on the session path: the provider never signs the page out itself.
+    // The provider only reads status and viewer data; it never signs the page out itself.
     expect(requested).toEqual([SESSION_PATH, SESSION_PATH]);
     const banner = dom.document.querySelector('[role="status"]');
     expect(banner?.textContent).toContain(
       "We couldn't check your sign-in. Nothing was signed out."
     );
     expect(banner?.querySelector('button')?.textContent).toBe('Try again');
-    expect(probe()).toEqual({ status: 'authenticated', text: 'person@example.com' });
+    expect(probe()).toEqual({ status: 'authenticated', text: 'no identity' });
   });
 
   test('a real visibilitychange dispatched on window refetches once past freshness', async () => {
@@ -285,6 +284,7 @@ describe('UtsSessionProvider revalidation', () => {
     await settle(() => requested.length === 2, 'the visibilitychange refetch');
 
     expect(requested).toEqual([SESSION_PATH, SESSION_PATH]);
+    await settle(() => probe().text === 'person@example.com', 'the refreshed viewer answer');
     expect(probe()).toEqual({ status: 'authenticated', text: 'person@example.com' });
     expect(dom.document.querySelector('[role="status"]')).toBeNull();
   });
@@ -371,6 +371,28 @@ describe('UtsSessionProvider revalidation', () => {
     });
     expect(probe()).toEqual({ status: 'unauthenticated', text: 'no identity' });
     expect(dom.document.querySelector('[role="status"]')).toBeNull();
+  });
+
+  test('a late viewer response cannot publish after a newer status check', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    const oldViewer = Promise.withResolvers<Response>();
+    let viewerReads = 0;
+    answerInOrder(signedInAnswer, signedInAnswer);
+    readViewer = () => (++viewerReads === 1 ? oldViewer.promise : viewerAnswer('new@example.com'));
+    await render();
+    await settle(() => viewerReads === 1, 'the old viewer request');
+
+    await act(async () => {
+      dispatchStorage('nextauth.message', PEER_SIGN_OUT);
+    });
+    await settle(() => probe().text === 'new@example.com', 'the new viewer answer');
+    await act(async () => {
+      oldViewer.resolve(viewerAnswer('old@example.com'));
+      await jest.advanceTimersByTimeAsync(25);
+    });
+
+    expect(probe()).toEqual({ status: 'authenticated', text: 'new@example.com' });
   });
 
   test('other storage writes check nothing, and an unmounted provider stops listening', async () => {

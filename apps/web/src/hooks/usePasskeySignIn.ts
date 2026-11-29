@@ -12,6 +12,8 @@ import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
 import {
   PASSKEY_BROWSER_SESSION_CURRENT,
   PASSKEY_BROWSER_SESSION_STATUS,
+  PASSKEY_BROWSER_SESSION_READY,
+  PASSKEY_BROWSER_SESSION_SIGNED_IN,
   PASSKEY_WEB_SIGN_IN_HEADER,
   type PasskeyBrowserSessionError,
 } from '@/lib/auth/passkey-browser-session';
@@ -61,10 +63,13 @@ type AuthenticationOptionsResponse = {
   options: PublicKeyCredentialRequestOptionsJSON;
 };
 
-async function requestAuthenticationOptions(): Promise<AuthenticationOptionsResponse> {
+async function requestAuthenticationOptions(web: boolean): Promise<AuthenticationOptionsResponse> {
   const response = await fetch(AUTHENTICATE_ROUTE, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: web
+      ? { 'Content-Type': 'application/json', [PASSKEY_WEB_SIGN_IN_HEADER]: '1' }
+      : { 'Content-Type': 'application/json' },
+    ...(web ? { mode: 'same-origin', redirect: 'error' } : {}),
     body: JSON.stringify({ action: 'options' }),
   });
   if (!response.ok) {
@@ -96,9 +101,18 @@ async function requestAuthenticationOptions(): Promise<AuthenticationOptionsResp
 export async function runPasskeySignIn(
   callbackUrl: string,
   checkBrowserSession = false
-): Promise<typeof PASSKEY_BROWSER_SESSION_CURRENT | undefined> {
+): Promise<{ receipt: string } | undefined> {
   try {
-    const { challengeId, options } = await requestAuthenticationOptions();
+    if (checkBrowserSession) {
+      const binding = await fetch('/api/auth/uts/binding', {
+        method: 'POST',
+        mode: 'same-origin',
+        redirect: 'error',
+        cache: 'no-store',
+      });
+      if (!binding.ok) throw new PasskeySignInError('browser_session_unavailable');
+    }
+    const { challengeId, options } = await requestAuthenticationOptions(checkBrowserSession);
 
     let assertion: AuthenticationResponseJSON;
     try {
@@ -151,17 +165,36 @@ export async function runPasskeySignIn(
       throw new PasskeySignInError('expired');
     }
 
-    const { ticket, outcome } = (await verifyResponse.json()) as {
+    const { ticket, outcome, receipt } = (await verifyResponse.json()) as {
       ticket?: unknown;
       outcome?: unknown;
+      receipt?: unknown;
     };
-    if (checkBrowserSession && outcome === PASSKEY_BROWSER_SESSION_CURRENT) {
-      if (verifyResponse.status !== 200 || ticket !== undefined) {
+    if (
+      checkBrowserSession &&
+      (outcome === PASSKEY_BROWSER_SESSION_CURRENT || outcome === PASSKEY_BROWSER_SESSION_READY)
+    ) {
+      if (
+        verifyResponse.status !== 200 ||
+        ticket !== undefined ||
+        typeof receipt !== 'string' ||
+        !/^[A-Za-z0-9_-]{43}$/.test(receipt)
+      ) {
         throw new PasskeySignInError('expired');
       }
-      return outcome;
+      if (outcome === PASSKEY_BROWSER_SESSION_READY) {
+        const completed = await continueWebPasskey(receipt);
+        if (completed !== PASSKEY_BROWSER_SESSION_SIGNED_IN)
+          throw new PasskeySignInError('expired');
+        const destination = URL.parse(callbackUrl, window.location.origin);
+        window.location.assign(
+          destination?.origin === window.location.origin ? destination.href : '/users/after-sign-in'
+        );
+        return undefined;
+      }
+      return { receipt };
     }
-    if (typeof ticket !== 'string') {
+    if (checkBrowserSession || typeof ticket !== 'string') {
       // A 2xx without a ticket refused nothing about the credential, so a new
       // attempt can still succeed.
       throw new PasskeySignInError('expired');
@@ -177,6 +210,19 @@ export async function runPasskeySignIn(
     // for options.
     throw new PasskeySignInError('cancelled');
   }
+}
+
+async function continueWebPasskey(receipt: string): Promise<unknown> {
+  const response = await fetch(AUTHENTICATE_ROUTE, {
+    method: 'POST',
+    mode: 'same-origin',
+    redirect: 'error',
+    headers: { 'Content-Type': 'application/json', [PASSKEY_WEB_SIGN_IN_HEADER]: '1' },
+    body: JSON.stringify({ action: 'continue', receipt }),
+  });
+  if (!response.ok) return undefined;
+  const body = (await response.json()) as { outcome?: unknown } | null;
+  return body?.outcome;
 }
 
 export type UsePasskeySignInOptions = {
@@ -198,13 +244,14 @@ export type UsePasskeySignInResult = {
   failure: PasskeySignInFailure | null;
   alreadyCurrent: boolean;
   signInWithPasskey: () => Promise<void>;
+  continueWithPasskey: () => Promise<boolean>;
 };
 
 type PasskeyAttempt =
   | { status: 'idle' }
   | { status: 'pending' }
   | { status: 'failed'; failure: PasskeySignInFailure }
-  | { status: 'already-current' };
+  | { status: 'already-current'; receipt: string };
 
 export function usePasskeySignIn({
   callbackUrl,
@@ -220,6 +267,7 @@ export function usePasskeySignIn({
   const isPending = attempt.status === 'pending';
   const isMountedRef = useRef(true);
   const isVerifyingRef = useRef(false);
+  const isContinuingRef = useRef(false);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -238,8 +286,8 @@ export function usePasskeySignIn({
         callbackUrl ?? getSignInCallbackUrl(),
         checkBrowserSession
       );
-      if (outcome === PASSKEY_BROWSER_SESSION_CURRENT && isMountedRef.current) {
-        setAttempt({ status: 'already-current' });
+      if (outcome !== undefined && isMountedRef.current) {
+        setAttempt({ status: 'already-current', receipt: outcome.receipt });
       }
       // Ticket redemption navigates away and stays pending until it does.
     } catch (error) {
@@ -252,11 +300,29 @@ export function usePasskeySignIn({
     }
   }, [callbackUrl, checkBrowserSession, isPending]);
 
+  const continueWithPasskey = useCallback(async () => {
+    if (attempt.status !== 'already-current' || isContinuingRef.current) return false;
+    isContinuingRef.current = true;
+    try {
+      if ((await continueWebPasskey(attempt.receipt)) === PASSKEY_BROWSER_SESSION_CURRENT) {
+        return isMountedRef.current;
+      }
+    } catch {
+      // The old receipt is not reused after an unconfirmed continuation.
+    } finally {
+      isContinuingRef.current = false;
+    }
+    isVerifyingRef.current = false;
+    if (isMountedRef.current) setAttempt({ status: 'failed', failure: 'expired' });
+    return false;
+  }, [attempt]);
+
   return {
     isSupported,
     isPending,
     failure: attempt.status === 'failed' ? attempt.failure : null,
     alreadyCurrent: attempt.status === 'already-current',
     signInWithPasskey,
+    continueWithPasskey,
   };
 }

@@ -1,7 +1,6 @@
 'use client';
 
 import { KeyRound } from 'lucide-react';
-import Link from 'next/link';
 import React, { useState } from 'react';
 
 import { SignInButton } from '@/components/auth/SigninButton';
@@ -53,7 +52,7 @@ const AFTER_SIGN_IN_PATH = '/users/after-sign-in';
  * `getSignInCallbackUrl` (so its sign-in tracking params survive), and the bare route otherwise,
  * such as the pending-link redemption URL that only completes a link.
  */
-function alreadyCurrentHref(callbackUrl: string | undefined): string {
+export function alreadyCurrentHref(callbackUrl: string | undefined): string {
   if (callbackUrl === undefined) return AFTER_SIGN_IN_PATH;
   const canonical =
     callbackUrl === AFTER_SIGN_IN_PATH ||
@@ -78,7 +77,14 @@ export function PasskeySignInButton({
   callbackUrl,
   checkBrowserSession,
 }: PasskeySignInButtonProps) {
-  const { isSupported, isPending, failure, alreadyCurrent, signInWithPasskey } = usePasskeySignIn({
+  const {
+    isSupported,
+    isPending,
+    failure,
+    alreadyCurrent,
+    signInWithPasskey,
+    continueWithPasskey,
+  } = usePasskeySignIn({
     callbackUrl,
     checkBrowserSession,
   });
@@ -98,13 +104,17 @@ export function PasskeySignInButton({
         <p role="status" className="text-muted-foreground text-sm leading-relaxed">
           This browser is already signed in to this Kilo account.
         </p>
-        <Link
-          href={alreadyCurrentHref(callbackUrl)}
-          prefetch={false}
+        <button
+          type="button"
+          onClick={() =>
+            void continueWithPasskey().then(confirmed => {
+              if (confirmed) window.location.assign(alreadyCurrentHref(callbackUrl));
+            })
+          }
           className={`text-brand-primary font-medium underline underline-offset-4 ${INLINE_LINK_TOUCH_TARGET}`}
         >
           Continue
-        </Link>
+        </button>
       </div>
     );
   }

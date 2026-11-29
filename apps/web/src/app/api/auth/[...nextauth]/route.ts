@@ -1,7 +1,10 @@
 import { nextAuthHttpHandler } from '@/lib/user/next-auth-options';
 import { withWebSignInDevice } from '@/lib/auth/web-sign-in-device';
 import { authAuditRequestFromHeaders, recordAuthEvent } from '@/lib/auth/auth-audit';
+import { withLegacyBrowserAttempt } from '@/lib/auth/legacy-browser-attempt';
 import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
+import type { BrowserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { hasScopedBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import {
   browserSessionCookieNames,
   cookieValues,
@@ -37,7 +40,12 @@ async function nonRenewingSession(): Promise<Response> {
     if (state.retryAfterSeconds !== null) headers['Retry-After'] = String(state.retryAfterSeconds);
     return NextResponse.json({}, { status: 503, headers });
   }
-  return NextResponse.json(state.status === 'signed_in' ? state.session : {}, { headers });
+  return NextResponse.json(
+    state.status === 'signed_in'
+      ? { status: 'signed_in', family: state.family, expires: state.expires }
+      : {},
+    { headers }
+  );
 }
 
 /**
@@ -49,9 +57,8 @@ async function nonRenewingSession(): Promise<Response> {
  * still admits the browser keeps answering for it and stays. A cookie with no well-formed handle
  * names nothing UTS could end and is cleared without a call; any other is ended at UTS first, even
  * one UTS already reads as invalid, since only another end asks UTS to publish an end it committed
- * without publishing. Until UTS confirms that end, or while the UTS session cannot be checked, the
- * new session cookie is withheld, every other cookie stays, and the sign-in answers 503 with
- * `Retry-After`.
+ * without publishing. Until UTS confirms that end, or while the UTS session cannot be checked,
+ * no cookies are written and the sign-in answers 503 with `Retry-After` when known.
  */
 async function replacingStaleUtsSession(
   request: NextRequest,
@@ -62,8 +69,18 @@ async function replacingStaleUtsSession(
   if (!setCookies.some(value => bff.nextAuthSessionCookieWrite(value) === 'issue')) {
     return response;
   }
-  const setup = bff.browserSessionSetup();
-  if (setup === null) return response;
+  let setup: BrowserSessionSetup | null;
+  try {
+    setup = bff.browserSessionSetup();
+  } catch {
+    setup = null;
+  }
+  if (setup === null) {
+    return bff.browserSessionResponse({
+      status: 503,
+      text: 'The sign-in could not be confirmed. Try again in a moment.',
+    });
+  }
   const state = await getBrowserSessionState();
   if (state.status === 'signed_in' || state.status === 'signed_out') return response;
 
@@ -100,13 +117,11 @@ async function replacingStaleUtsSession(
     method: 'uts',
     failureReason,
   });
-  const kept = setCookies.filter(value => bff.nextAuthSessionCookieWrite(value) === null);
   if (response.headers.has('location')) {
     return bff.browserSessionResponse({
       status: 503,
-      text: 'The sign-in could not finish yet. Nothing changed; sign in again in a moment.',
+      text: 'The sign-in could not be confirmed. Try again in a moment.',
       retryAfterSeconds,
-      setCookies: kept,
     });
   }
   // NextAuth's client reads `url` from a JSON sign-in answer and takes its `error` as the outcome.
@@ -114,13 +129,12 @@ async function replacingStaleUtsSession(
     status: 503,
     json: { url: `${setup.appOrigin}/users/sign_in?error=SIGN-IN-UNFINISHED` },
     retryAfterSeconds,
-    setCookies: kept,
   });
 }
 
 async function handler(request: NextRequest, context: { params: Promise<{ nextauth: string[] }> }) {
   const environment = utsBrowserSessionEnvironment();
-  if (environment !== null) {
+  if (environment !== null || hasScopedBrowserAuthority(request.headers.get('cookie'))) {
     const { nextauth } = await context.params;
     if (nextauth.length === 1 && nextauth[0] === 'session') return nonRenewingSession();
   }
@@ -137,9 +151,12 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
 
   // A sign-in completed by this request sets the browser device cookie on
   // the response NextAuth builds.
-  const response = await withWebSignInDevice(request, () =>
-    nextAuthHttpHandler(stripGitHubIssParam(request), context)
-  );
+  const legacyHandler = () => nextAuthHttpHandler(stripGitHubIssParam(request), context);
+  const response = await withWebSignInDevice(request, async () => {
+    if (environment === null) return legacyHandler();
+    const { nextauth } = await context.params;
+    return withLegacyBrowserAttempt(request, nextauth, legacyHandler);
+  });
   if (
     environment === null ||
     cookieValues(request.headers.get('cookie'), browserSessionCookieNames(environment).session)

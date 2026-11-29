@@ -1,5 +1,8 @@
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { throwIfSessionCheckUnavailable } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
+  throwIfSessionCheckUnavailable,
+  utsBrowserSessionEnvironment,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { redirect } from 'next/navigation';
 import { detectSsoAccountMismatch, type SsoAccountMismatch } from '@/lib/auth/sso-account-mismatch';
 
@@ -26,7 +29,8 @@ function normalizeSearchParams(params: NextAppSearchParams): Record<string, stri
   return normalized;
 }
 
-// Ignore the retired query code; it cannot describe the outcome of a current submission.
+// The retired code cannot describe the outcome of a current submission. Only a deployment whose
+// browser sessions are UTS retired it; with the UTS flag off the legacy page must still answer it.
 const RETIRED_SIGN_OUT_ERROR = 'SIGN-OUT-REQUIRED';
 
 /**
@@ -48,7 +52,10 @@ export async function getAuthPageProps(
   // A browser whose UTS session could not be checked is still signed in: never offer it a sign-in.
   throwIfSessionCheckUnavailable(auth);
   const currentUser = auth.user;
-  const error = params['error'] === RETIRED_SIGN_OUT_ERROR ? undefined : params['error'];
+  const error =
+    params['error'] === RETIRED_SIGN_OUT_ERROR && utsBrowserSessionEnvironment() !== null
+      ? undefined
+      : params['error'];
 
   if (currentUser) {
     const accountMismatch = detectSsoAccountMismatch(params, currentUser.google_user_email);

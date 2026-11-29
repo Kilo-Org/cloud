@@ -34,6 +34,22 @@ function answer(status: number, headers: Record<string, string> = {}) {
   return new Response(JSON.stringify({}), { status, headers });
 }
 
+const receipt = 'r'.repeat(43);
+
+function prepared(): Response {
+  return Response.json({ status: 'prepared', receipt });
+}
+
+function confirmed(): Response {
+  return Response.json({ status: 'ended' });
+}
+
+function signOutBodies(): unknown[] {
+  return fetchSpy.mock.calls.map(([, init]) =>
+    typeof init?.body === 'string' ? JSON.parse(init.body) : null
+  );
+}
+
 function deferredResponse() {
   const { promise, resolve } = Promise.withResolvers<Response>();
   return { promise, resolve };
@@ -85,10 +101,14 @@ describe('NextAuth mode keeps the sign-out of before', () => {
 });
 
 describe('UTS mode signs out only what the server confirmed', () => {
-  test('a confirmed revocation and end tell peer tabs, then load the callback, without NextAuth', async () => {
-    fetchSpy.mockResolvedValue(answer(200));
+  test('one original-account operation tells peers only after the server confirms commit', async () => {
+    fetchSpy.mockResolvedValueOnce(prepared()).mockResolvedValueOnce(confirmed());
     await signOutBrowser('uts', { callbackUrl: '/', revokeAllBrowsers: true });
-    expect(postedPaths()).toEqual([REVOKE, END]);
+    expect(postedPaths()).toEqual([END, END]);
+    expect(signOutBodies()).toEqual([
+      { action: 'prepare', revokeAllBrowsers: true },
+      { action: 'commit', receipt },
+    ]);
     expect(assign).toHaveBeenCalledWith('/');
     expect(mockSignOut).not.toHaveBeenCalled();
 
@@ -105,51 +125,68 @@ describe('UTS mode signs out only what the server confirmed', () => {
   });
 
   test('a browser that refuses storage still finishes its confirmed sign-out', async () => {
-    fetchSpy.mockResolvedValue(answer(200));
+    fetchSpy.mockResolvedValueOnce(prepared()).mockResolvedValueOnce(confirmed());
     setItem.mockImplementation(() => {
       throw new DOMException('denied', 'SecurityError');
     });
     await signOutBrowser('uts', { callbackUrl: '/' });
-    expect(postedPaths()).toEqual([END]);
+    expect(postedPaths()).toEqual([END, END]);
+    expect(signOutBodies()[0]).toEqual({ action: 'prepare', revokeAllBrowsers: false });
     expect(assign).toHaveBeenCalledWith('/');
   });
 
-  test('an unchecked revocation stops before the end and keeps the session', async () => {
+  test('an unavailable prepare cannot end anything and has no resumable receipt', async () => {
     fetchSpy.mockResolvedValue(answer(503, { 'Retry-After': '7' }));
     await expect(
       signOutBrowser('uts', { callbackUrl: '/', revokeAllBrowsers: true })
     ).rejects.toEqual(new SignOutUnfinishedError(7));
-    expect(postedPaths()).toEqual([REVOKE]);
+    expect(postedPaths()).toEqual([END]);
+    expect(signOutBodies()).toEqual([{ action: 'prepare', revokeAllBrowsers: true }]);
     expect(assign).not.toHaveBeenCalled();
     expect(mockSignOut).not.toHaveBeenCalled();
     expect(setItem).not.toHaveBeenCalled();
   });
 
   test('an end UTS did not confirm leaves the page where it is', async () => {
-    fetchSpy.mockResolvedValue(answer(503, { 'Retry-After': '3' }));
+    fetchSpy
+      .mockResolvedValueOnce(prepared())
+      .mockResolvedValueOnce(answer(503, { 'Retry-After': '3' }));
     const signOut = signOutBrowser('uts', { callbackUrl: '/users/sign_in' });
     await expect(signOut).rejects.toBeInstanceOf(SignOutUnfinishedError);
     await expect(signOut).rejects.toMatchObject({ retryAfterSeconds: 3 });
-    expect(postedPaths()).toEqual([END]);
+    expect(postedPaths()).toEqual([END, END]);
     expect(assign).not.toHaveBeenCalled();
     expect(setItem).not.toHaveBeenCalled();
   });
 
-  test('a confirmed revocation whose end UTS did not confirm tells no peer tab', async () => {
-    fetchSpy.mockResolvedValueOnce(answer(200)).mockResolvedValueOnce(answer(503));
-    await expect(
-      signOutBrowser('uts', { callbackUrl: '/', revokeAllBrowsers: true })
-    ).rejects.toBeInstanceOf(SignOutUnfinishedError);
-    expect(postedPaths()).toEqual([REVOKE, END]);
+  test('a lost commit reply resumes only the original receipt and never prepares again', async () => {
+    fetchSpy.mockResolvedValueOnce(prepared()).mockRejectedValueOnce(new TypeError('network'));
+    const error: unknown = await signOutBrowser('uts', {
+      callbackUrl: '/',
+      revokeAllBrowsers: true,
+    }).catch(reason => reason);
+    if (!(error instanceof SignOutUnfinishedError) || !error.resume)
+      throw new Error('Expected a pinned retry');
     expect(assign).not.toHaveBeenCalled();
     expect(setItem).not.toHaveBeenCalled();
+    fetchSpy.mockResolvedValueOnce(confirmed());
+    await error.resume();
+    expect(postedPaths()).toEqual([END, END, END]);
+    expect(signOutBodies()).toEqual([
+      { action: 'prepare', revokeAllBrowsers: true },
+      { action: 'commit', receipt },
+      { action: 'commit', receipt },
+    ]);
+    expect(assign).toHaveBeenCalledWith('/');
+    expect(setItem).toHaveBeenCalledTimes(1);
   });
 
-  test('a network failure is an unfinished sign-out, never a signed-out page', async () => {
+  test('a lost prepare reply is an unfinished sign-out without automatic preparation or retry', async () => {
     fetchSpy.mockRejectedValue(new TypeError('network'));
     await expect(signOutBrowser('uts', { callbackUrl: '/' })).rejects.toMatchObject({
       retryAfterSeconds: null,
     });
+    expect(signOutBodies()).toEqual([{ action: 'prepare', revokeAllBrowsers: false }]);
     expect(assign).not.toHaveBeenCalled();
     expect(setItem).not.toHaveBeenCalled();
   });
@@ -198,7 +235,7 @@ describe('useBrowserSignOut admits one UTS sign-out at a time', () => {
 
   test('a second attempt in flight is refused without a request or a toast', async () => {
     const end = deferredResponse();
-    fetchSpy.mockReturnValueOnce(end.promise);
+    fetchSpy.mockReturnValueOnce(end.promise).mockResolvedValueOnce(confirmed());
     const attempt = attemptFrom('uts');
     const onStart = jest.fn();
     const onUnfinished = jest.fn();
@@ -213,22 +250,23 @@ describe('useBrowserSignOut admits one UTS sign-out at a time', () => {
     expect(onUnfinished).not.toHaveBeenCalled();
     expect(mockToastError).not.toHaveBeenCalled();
 
-    end.resolve(answer(200));
+    end.resolve(prepared());
     await expect(first).resolves.toBe(true);
     expect(setItem).toHaveBeenCalledTimes(1);
     expect(assign).toHaveBeenCalledTimes(1);
 
     // A finished sign-out keeps its admission: the page is leaving, so nothing ends it twice.
     await expect(attempt(options)).resolves.toBe(false);
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
     expect(setItem).toHaveBeenCalledTimes(1);
     expect(assign).toHaveBeenCalledTimes(1);
     expect(mockSignOut).not.toHaveBeenCalled();
   });
 
-  test('a real failure releases the attempt for the retry control', async () => {
+  test('the toast retries a commit on the same receipt, not a new account selection', async () => {
+    fetchSpy.mockResolvedValueOnce(prepared());
     fetchSpy.mockResolvedValueOnce(answer(503, { 'Retry-After': '7' }));
-    fetchSpy.mockResolvedValueOnce(answer(200));
+    fetchSpy.mockResolvedValueOnce(confirmed());
     const attempt = attemptFrom('uts');
     const onStart = jest.fn();
     const onUnfinished = jest.fn();
@@ -238,17 +276,20 @@ describe('useBrowserSignOut admits one UTS sign-out at a time', () => {
     expect(onStart).toHaveBeenCalledTimes(1);
     expect(onUnfinished).toHaveBeenCalledTimes(1);
     expect(mockToastError).toHaveBeenCalledWith(
-      "Sign-out isn't confirmed yet. Try again.",
+      "Sign-out isn't confirmed yet.",
       expect.objectContaining({ action: expect.objectContaining({ label: 'Try again' }) })
     );
 
-    // The toast's retry calls this same attempt; a confirmed end is the only success.
-    await expect(attempt(options)).resolves.toBe(true);
+    const left = Promise.withResolvers<void>();
+    assign.mockImplementationOnce(() => left.resolve());
+    const retry = mockToastError.mock.calls[0][1].action.onClick;
+    retry();
+    await left.promise;
     expect(onStart).toHaveBeenCalledTimes(2);
-    expect(fetchSpy).toHaveBeenCalledTimes(2);
-    expect(fetchSpy.mock.calls).toEqual([
-      [END, { method: 'POST' }],
-      [END, { method: 'POST' }],
+    expect(signOutBodies()).toEqual([
+      { action: 'prepare', revokeAllBrowsers: false },
+      { action: 'commit', receipt },
+      { action: 'commit', receipt },
     ]);
     expect(assign).toHaveBeenCalledTimes(1);
   });

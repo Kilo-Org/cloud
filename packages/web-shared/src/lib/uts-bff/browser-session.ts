@@ -379,7 +379,7 @@ type Failure = Exclude<KiloWebOutcome<never>, { kind: 'ok' }>;
  * cookies, so a failed or retried sign-in never signs the browser out of the session it holds.
  */
 export type BrowserCallbackOutcome =
-  | { kind: 'signed_in'; location: string; userId: string; setCookies: string[] }
+  | { kind: 'signed_in'; location: string; userId: string; expiresAt: string; setCookies: string[] }
   | {
       kind: 'retry';
       reason: string;
@@ -446,7 +446,8 @@ function failureCode(failure: Failure): string {
 export async function completeBrowserSignIn(
   setup: BrowserSessionSetup,
   request: Request,
-  admit: (session: BrowserSession) => Promise<BrowserSessionAdmission> = admitSubject
+  admit: (session: BrowserSession) => Promise<BrowserSessionAdmission> = admitSubject,
+  reserve?: (state: string) => Promise<{ priorCookieHeader: string | null } | null>
 ): Promise<BrowserCallbackOutcome> {
   const clearTransaction = clearedCookie(setup, setup.cookies.transaction);
   const restart = (
@@ -499,6 +500,9 @@ export async function completeBrowserSignIn(
     return restart('malformed_callback');
   }
 
+  const reservation = reserve === undefined ? undefined : await reserve(state);
+  if (reservation === null) return retry('browser_authority_unavailable', null);
+
   const exchange = await setup.client.exchangeCode({
     code,
     codeVerifier: transaction.verifier,
@@ -526,8 +530,12 @@ export async function completeBrowserSignIn(
   if (admission.decision !== 'admit') {
     // The refused subject's new session ends at once; a repeat of an end changes nothing more.
     const ended = await setup.client.endSession(handle);
-    if (ended.kind === 'retryable')
-      return retry('session_end_unavailable', ended.retryAfterSeconds);
+    if (ended.kind !== 'ok' && ended.kind !== 'invalid_session') {
+      return retry(
+        'session_end_unavailable',
+        ended.kind === 'retryable' ? ended.retryAfterSeconds : null
+      );
+    }
     return {
       kind: 'failed',
       reason: 'account_refused',
@@ -539,7 +547,10 @@ export async function completeBrowserSignIn(
 
   // One session cookie per browser: every session it held before ends, unless it is this one (a
   // repeated callback). A handle UTS already replaced answers `invalid_session`, which is fine.
-  const prior = requestSessionCookies(setup, cookieHeader);
+  const prior = requestSessionCookies(
+    setup,
+    reservation === undefined ? cookieHeader : reservation.priorCookieHeader
+  );
   const priorHandles =
     prior.status === 'one'
       ? [prior.cookie.handle]
@@ -549,8 +560,11 @@ export async function completeBrowserSignIn(
   for (const priorHandle of priorHandles) {
     if (sameValue(priorHandle, handle)) continue;
     const ended = await setup.client.endSession(priorHandle);
-    if (ended.kind === 'retryable') {
-      return retry('prior_session_unresolved', ended.retryAfterSeconds);
+    if (ended.kind !== 'ok' && ended.kind !== 'invalid_session') {
+      return retry(
+        'prior_session_unresolved',
+        ended.kind === 'retryable' ? ended.retryAfterSeconds : null
+      );
     }
   }
 
@@ -562,6 +576,7 @@ export async function completeBrowserSignIn(
     kind: 'signed_in',
     location: `${setup.appOrigin}${transaction.return_to}`,
     userId: admission.userId,
+    expiresAt: new Date(session.expires_at * 1000).toISOString(),
     setCookies: [
       cookie(
         setup,

@@ -1,44 +1,180 @@
+import { randomBytes } from 'node:crypto';
+import { eq } from 'drizzle-orm';
+import { z } from 'zod';
+import { kilocode_users } from '@kilocode/db/schema';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import {
+  isWebSessionCurrent,
+  revokeWebSessions,
+} from '@kilocode/web-shared/lib/web-session-revocation';
 import {
   browserSessionResponse,
   browserSessionSetup,
   endBrowserSession,
   isAppOriginSubmission,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import {
+  completedBrowserEnd,
+  consumeBrowserContinuation,
+  markBrowserEndRotation,
+  ownsBrowserReservation,
+  readBrowserAuthority,
+  readBrowserContinuation,
+  retireBrowserAuthority,
+  storeBrowserContinuation,
+} from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { authAuditRequestFromHeaders, recordAuthEvent } from '@/lib/auth/auth-audit';
 
-/**
- * Ends this browser's UTS session (design 5.6: session delete plus a feed entry) and, once UTS
- * confirms, clears its cookie and any NextAuth session cookie of the browser, so no older session
- * comes back. Other browsers, the CLI and mobile keep theirs. An end UTS could not confirm leaves
- * every cookie and answers 503 with `Retry-After`. Only a submission from the registered app
- * origin to that origin, scheme included, reaches UTS; any other is refused with no end, cookie
- * or audit event. 404 wherever `UTS_BROWSER_SESSIONS` is off.
- */
+const requestSchema = z.discriminatedUnion('action', [
+  z.strictObject({ action: z.literal('prepare'), revokeAllBrowsers: z.boolean() }),
+  z.strictObject({ action: z.literal('commit'), receipt: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }),
+]);
+const scopeSchema = z.enum(['end', 'end_all']);
+
+const RECEIPT_LIFETIME_SECONDS = 120;
+
+function newEndReceipt(): string {
+  const bytes = randomBytes(32);
+  bytes.writeUInt32BE(Math.floor(Date.now() / 1000) + RECEIPT_LIFETIME_SECONDS);
+  return bytes.toString('base64url');
+}
+
+function receiptIsLive(receipt: string): boolean {
+  // Every admission and replay still matches the hash of the entire server-issued receipt.
+  return Buffer.from(receipt, 'base64url').readUInt32BE() * 1000 > Date.now();
+}
+
 export async function POST(request: Request): Promise<Response> {
   const setup = browserSessionSetup();
   if (setup === null) return browserSessionResponse({ status: 404 });
-  if (!isAppOriginSubmission(setup, request)) {
+  if (request.headers.has('authorization') || !isAppOriginSubmission(setup, request)) {
     return browserSessionResponse({ status: 403, json: { status: 'forbidden' } });
   }
-  const outcome = await endBrowserSession(setup, request.headers.get('cookie'));
-  const audit = authAuditRequestFromHeaders(request.headers, '/api/auth/uts/end');
-  if (outcome.kind === 'retry') {
-    await recordAuthEvent(audit, {
-      action: 'auth.sign_out',
-      outcome: 'failure',
-      method: 'uts',
-      failureReason: outcome.reason,
+  const body = requestSchema.safeParse(await request.json().catch(() => null));
+  if (!body.success)
+    return browserSessionResponse({ status: 400, json: { status: 'invalid_request' } });
+
+  const secure = setup.appOrigin.startsWith('https://');
+  const cookieHeader = request.headers.get('cookie');
+  const ended = (setCookie?: string) =>
+    browserSessionResponse({
+      status: 200,
+      json: { status: 'ended' },
+      ...(setCookie === undefined ? {} : { setCookies: [setCookie] }),
     });
-    return browserSessionResponse({
+  const refused = () =>
+    browserSessionResponse({ status: 409, json: { status: 'fresh_action_required' } });
+  const retry = (retryAfterSeconds: number | null = null) =>
+    browserSessionResponse({
       status: 503,
       json: { status: 'retry' },
-      retryAfterSeconds: outcome.retryAfterSeconds,
+      retryAfterSeconds,
     });
+
+  if (body.data.action === 'commit' && !receiptIsLive(body.data.receipt)) return refused();
+
+  const audit = authAuditRequestFromHeaders(request.headers, '/api/auth/uts/end');
+  try {
+    const selected = await readBrowserAuthority(cookieHeader, secure);
+    if (selected.kind === 'unavailable') return retry();
+    if (selected.kind === 'unbound') return refused();
+    const { authority } = selected;
+    if (body.data.action === 'prepare') {
+      if (
+        selected.kind !== 'current' ||
+        authority.user_id === null ||
+        authority.reservation_hash !== null
+      ) {
+        return refused();
+      }
+      const receipt = newEndReceipt();
+      await storeBrowserContinuation(receipt, authority, {
+        kind: 'sign_out',
+        user_id: authority.user_id,
+        facts: body.data.revokeAllBrowsers ? 'end_all' : 'end',
+      });
+      return browserSessionResponse({ status: 200, json: { status: 'prepared', receipt } });
+    }
+
+    const { receipt } = body.data;
+    if (completedBrowserEnd(authority, receipt)) return ended();
+    if (selected.kind !== 'current' || authority.user_id === null) return refused();
+    const resumed = scopeSchema.safeParse(authority.reservation_action);
+    let action: z.infer<typeof scopeSchema>;
+    if (resumed.success && ownsBrowserReservation(authority, receipt, resumed.data)) {
+      if (
+        authority.reservation_expires_at === null ||
+        Date.parse(authority.reservation_expires_at) <= Date.now()
+      ) {
+        return refused();
+      }
+      action = resumed.data;
+    } else {
+      const proof = await readBrowserContinuation(receipt, 'sign_out');
+      if (
+        proof?.binding_hash !== authority.binding_hash ||
+        proof.generation !== authority.generation ||
+        proof.user_id !== authority.user_id
+      )
+        return refused();
+      const scope = scopeSchema.safeParse(proof.facts);
+      if (!scope.success) return refused();
+      action = scope.data;
+      if (!(await consumeBrowserContinuation(receipt, authority, 'sign_out', action)))
+        return refused();
+    }
+
+    if (action === 'end_all' && !authority.reservation_rotated) {
+      const auth = await getUserFromAuth({
+        adminOnly: false,
+        allowRefusedAccountSelfCleanup: true,
+      });
+      if (auth.sessionCheckUnavailable)
+        return retry(auth.sessionCheckUnavailable.retryAfterSeconds);
+      if (!auth.user || auth.user.id !== authority.user_id || auth.webSessionPepper === undefined) {
+        return refused();
+      }
+      const userId = authority.user_id;
+      const rotated = await db.transaction(async tx => {
+        const [user] = await tx
+          .select({ web_session_pepper: kilocode_users.web_session_pepper })
+          .from(kilocode_users)
+          .where(eq(kilocode_users.id, userId))
+          .for('update');
+        if (!user || !isWebSessionCurrent(auth.webSessionPepper, user)) return false;
+        if (!(await markBrowserEndRotation(authority, receipt, tx))) return false;
+        await revokeWebSessions(userId, tx);
+        return true;
+      });
+      if (!rotated) return retry();
+    }
+
+    if (authority.family === 'uts') {
+      const outcome = await endBrowserSession(
+        setup,
+        `${setup.cookies.session}=${selected.credential}`
+      );
+      if (outcome.kind === 'retry') {
+        await recordAuthEvent(audit, {
+          action: 'auth.sign_out',
+          outcome: 'failure',
+          method: 'uts',
+          failureReason: outcome.reason,
+        });
+        return retry(outcome.retryAfterSeconds);
+      }
+    }
+    const setCookie = await retireBrowserAuthority(authority, receipt, secure);
+    if (setCookie === null) return retry();
+    await recordAuthEvent(audit, {
+      action: 'auth.sign_out',
+      outcome: 'success',
+      method: 'uts',
+    }).catch(() => warnExceptInTest('Could not schedule the Web sign-out audit'));
+    return ended(setCookie);
+  } catch {
+    return retry();
   }
-  await recordAuthEvent(audit, { action: 'auth.sign_out', outcome: 'success', method: 'uts' });
-  return browserSessionResponse({
-    status: 200,
-    json: { status: 'ended' },
-    setCookies: outcome.setCookies,
-  });
 }

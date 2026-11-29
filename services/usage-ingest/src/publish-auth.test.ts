@@ -6,11 +6,7 @@ import { exaRecord } from './exa-usage.test-fixture';
 import { publishAuthMode } from './publish-auth';
 import { resetInternalAuthObservation } from '@kilocode/worker-utils/internal-auth-observation';
 import type { Env } from './publish-usage';
-import {
-  publishVerifyConfig,
-  RESOURCE_METADATA_PATH,
-  USAGE_INGEST_RESOURCE_ORIGINS,
-} from './sts';
+import { publishVerifyConfig, RESOURCE_METADATA_PATH, USAGE_INGEST_RESOURCE_ORIGINS } from './sts';
 import { serviceClaims, signToken, testSigner, type TestSigner } from './sts-canary.test-fixture';
 import { usage } from './usage.test-fixture';
 

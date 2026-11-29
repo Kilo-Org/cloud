@@ -89,8 +89,7 @@ function resolveStsResource(
   if (!environment.success) return 'sts_environment';
   const issuer = stsIssuerOf(environment.data, configured);
   if (issuer === null) return 'sts_issuer';
-  const origin =
-    issuer === LOCAL_STS_ISSUER ? LOCAL_ORIGIN : STS_RESOURCES[environment.data];
+  const origin = issuer === LOCAL_STS_ISSUER ? LOCAL_ORIGIN : STS_RESOURCES[environment.data];
   if (origin === undefined) return 'resource_origin';
   return { environment: environment.data, issuer, origin };
 }

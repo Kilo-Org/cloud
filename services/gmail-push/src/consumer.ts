@@ -1,6 +1,5 @@
 import { z } from 'zod';
 import { readGmailPushSecret } from './secrets';
-import { secretsComparison } from './secrets-compare';
 import type { AppEnv, GmailPushQueueMessage } from './types';
 
 const MAX_RETRIES = 6;
@@ -48,8 +47,8 @@ async function reportHistoryId(
     if (!res.ok) {
       console.warn(`[gmail-push] Failed to record historyId for ${userId}: ${res.status}`);
     }
-  } catch (err) {
-    console.warn(`[gmail-push] Failed to report historyId for user ${userId}:`, err);
+  } catch {
+    console.warn(`[gmail-push] Failed to report historyId for user ${userId}`);
   }
 }
 
@@ -117,11 +116,6 @@ async function processMessage(
       message.ack();
       return;
     }
-
-    // Background STS copy check (src/secrets-compare.ts): KiloClaw accepted this key for the
-    // status lookup above. Off unless SECRETS_COMPARE_ENABLED, at most once per isolate, never
-    // changes this message.
-    secretsComparison.accepted(env, () => ctx, { route: 'queue', selected: internalSecret });
 
     const status: {
       flyAppName: string | null;
@@ -195,8 +189,8 @@ async function processMessage(
     console.error(`[gmail-push] Controller returned ${controllerRes.status} for user ${userId}`);
     await retryWithBackoff(env, msg, attempt);
     message.ack();
-  } catch (err) {
-    console.error(`[gmail-push] Error delivering to user ${userId}:`, err);
+  } catch {
+    console.error(`[gmail-push] Error delivering to user ${userId}`);
     await retryWithBackoff(env, msg, attempt);
     message.ack();
   }

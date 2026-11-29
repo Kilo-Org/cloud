@@ -93,11 +93,18 @@ jobs:
     timeout-minutes: ${{ inputs.worker == 'services/cloud-agent-next' && 75 || inputs.worker == 'services/auto-routing-benchmark' && inputs.target_environment == 'production' && 60 || 25 }}
     name: Deploy ${{ inputs.worker }}
     environment: ${{ inputs.target_environment }}
+    # The gate reads the live version's tag with the token the upload uses
+    # (scripts/deploy-bundle.mjs); the job itself needs no repository write.
+    permissions:
+      contents: read
+      actions: read
     steps:
       - name: Checkout code
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
         with:
           ref: ${{ inputs.source_sha || github.sha }}
+          # No job here pushes, and an install script can read .git/config.
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
@@ -171,11 +178,37 @@ jobs:
             pnpm exec tsx scripts/prepare-runtime-deploy.ts "$TARGET_ENVIRONMENT" "$SOURCE_SHA"
           fi
 
+      # The deployed version is a function of the uploaded script, the config
+      # beside it and the routes, custom domains and cron triggers the deploy
+      # applies, so a Worker that matches all three buys nothing from an upload:
+      # it would create a new version and restart the Worker's containers
+      # (scripts/deploy-bundle.mjs). The step never fails the job, and the upload
+      # below runs unless it printed an explicit `deploy=false`, so an error here
+      # can only add an upload. A no-bundle entry this step built is reported as
+      # `prebuilt`, and the upload does not build it again.
+      - name: Compare the built bundle with the live version
+        id: bundle
+        continue-on-error: true
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          DEPLOY_WORKER: ${{ inputs.worker }}
+        run: |
+          # A missing or failing helper fails this step; the upload then runs.
+          args="$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")" || exit 1
+          [ -n "$args" ] || exit 1
+          node scripts/deploy-bundle.mjs decide \
+            --worker "$DEPLOY_WORKER" \
+            --environment "$DEPLOY_ENVIRONMENT" \
+            --args "$args" \
+            --manual true
+
       - name: Drain and deploy benchmark
-        if: inputs.worker == 'services/auto-routing-benchmark' && inputs.target_environment == 'production'
+        if: steps.bundle.outputs.deploy != 'false' && (inputs.worker == 'services/auto-routing-benchmark' && inputs.target_environment == 'production')
         working-directory: ${{ inputs.worker }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          WRANGLER_DEPLOY_TAG: ${{ steps.bundle.outputs.hash }}
         run: pnpm run deploy
 
       - name: Check selected usage queues
@@ -210,7 +243,7 @@ jobs:
 
       - name: Deploy to Cloudflare Workers
         id: deploy
-        if: inputs.worker != 'services/auto-routing-benchmark' || inputs.target_environment != 'production'
+        if: steps.bundle.outputs.deploy != 'false' && (inputs.worker != 'services/auto-routing-benchmark' || inputs.target_environment != 'production')
         # One bounded retry for Cloudflare's flaky upload validation; the matrix
         # job below carries the evidence. A real failure fails both attempts.
         continue-on-error: true
@@ -223,8 +256,8 @@ jobs:
           # Workers that define a `predeploy` script (e.g. D1 migrations) run it
           # right before deploy; all other workers are unaffected.
           preCommands: |
-            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ]; then pnpm run predeploy; fi
-          command: ${{ inputs.worker == 'services/cloud-agent-next' && format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) || (steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) }} ${{ steps.usage_queues.outputs.queues_required == 'true' && '--experimental-provision=false' || '' }}
+            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
+          command: ${{ inputs.worker == 'services/cloud-agent-next' && format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) || (steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) }} ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }} ${{ steps.usage_queues.outputs.queues_required == 'true' && '--experimental-provision=false' || '' }}
 
       - name: Deploy to Cloudflare Workers (retry)
         if: steps.deploy.outcome == 'failure'
@@ -235,8 +268,8 @@ jobs:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           workingDirectory: ${{ inputs.worker }}
           preCommands: |
-            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ]; then pnpm run predeploy; fi
-          command: ${{ inputs.worker == 'services/cloud-agent-next' && format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) || (steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) }} ${{ steps.usage_queues.outputs.queues_required == 'true' && '--experimental-provision=false' || '' }}
+            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
+          command: ${{ inputs.worker == 'services/cloud-agent-next' && format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) || (steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) }} ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }} ${{ steps.usage_queues.outputs.queues_required == 'true' && '--experimental-provision=false' || '' }}
 
       - name: Upload Cloud Agent Sentry source maps
         if: inputs.worker == 'services/cloud-agent-next'
@@ -280,7 +313,8 @@ jobs:
           filter: blob:none
           ref: ${{ inputs.source_sha || github.sha }}
           # Nothing here pushes, and the repository is public: the lazy blob
-          # fetches below need no token.
+          # fetches below need no token, and no install script can read a token
+          # out of .git/config.
           persist-credentials: false
 
       - name: Setup pnpm
@@ -444,11 +478,18 @@ jobs:
       matrix:
         worker: ${{ fromJson(inputs.worker_matrix) }}
     name: Deploy ${{ matrix.worker }}
+    # The gate reads the live version's tag with the token the upload uses
+    # (scripts/deploy-bundle.mjs); the job itself needs no repository write.
+    permissions:
+      contents: read
+      actions: read
     steps:
       - name: Checkout code
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
         with:
           ref: ${{ inputs.source_sha || github.sha }}
+          # No job here pushes, and an install script can read .git/config.
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
@@ -506,11 +547,36 @@ jobs:
             pnpm exec tsx scripts/prepare-runtime-deploy.ts "$TARGET_ENVIRONMENT" "$SOURCE_SHA"
           fi
 
+      # The deployed version is a function of the uploaded script, the config
+      # beside it and the routes, custom domains and cron triggers the deploy
+      # applies, so a Worker that matches all three buys nothing from an upload:
+      # it would create a new version and restart the Worker's containers
+      # (scripts/deploy-bundle.mjs). The step never fails the job, and the upload
+      # below runs unless it printed an explicit `deploy=false`, so an error here
+      # can only add an upload. A no-bundle entry this step built is reported as
+      # `prebuilt`, and the upload does not build it again.
+      - name: Compare the built bundle with the live version
+        id: bundle
+        continue-on-error: true
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          DEPLOY_WORKER: ${{ matrix.worker }}
+        run: |
+          # A missing or failing helper fails this step; the upload then runs.
+          args="$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")" || exit 1
+          [ -n "$args" ] || exit 1
+          node scripts/deploy-bundle.mjs decide \
+            --worker "$DEPLOY_WORKER" \
+            --environment "$DEPLOY_ENVIRONMENT" \
+            --args "$args"
+
       - name: Drain and deploy benchmark
-        if: matrix.worker == 'services/auto-routing-benchmark' && inputs.target_environment == 'production'
+        if: steps.bundle.outputs.deploy != 'false' && (matrix.worker == 'services/auto-routing-benchmark' && inputs.target_environment == 'production')
         working-directory: ${{ matrix.worker }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          WRANGLER_DEPLOY_TAG: ${{ steps.bundle.outputs.hash }}
         run: pnpm run deploy
 
       - name: Check selected usage queues
@@ -545,7 +611,7 @@ jobs:
 
       - name: Deploy to Cloudflare Workers
         id: deploy
-        if: matrix.worker != 'services/auto-routing-benchmark' || inputs.target_environment != 'production'
+        if: steps.bundle.outputs.deploy != 'false' && (matrix.worker != 'services/auto-routing-benchmark' || inputs.target_environment != 'production')
         # Cloudflare's upload validation is flaky for a script that sits close to
         # its startup budget: a byte-identical cloud-agent-next bundle reported
         # widely different startup times, and a rejection with "Script startup
@@ -562,8 +628,8 @@ jobs:
           # Workers that define a `predeploy` script (e.g. D1 migrations) run it
           # right before deploy; all other workers are unaffected.
           preCommands: |
-            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ]; then pnpm run predeploy; fi
-          command: ${{ matrix.worker == 'services/cloud-agent-next' && format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) || (steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) }} ${{ steps.usage_queues.outputs.queues_required == 'true' && '--experimental-provision=false' || '' }}
+            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
+          command: ${{ matrix.worker == 'services/cloud-agent-next' && format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) || (steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) }} ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }} ${{ steps.usage_queues.outputs.queues_required == 'true' && '--experimental-provision=false' || '' }}
 
       - name: Deploy to Cloudflare Workers (retry)
         if: steps.deploy.outcome == 'failure'
@@ -574,8 +640,8 @@ jobs:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           workingDirectory: ${{ matrix.worker }}
           preCommands: |
-            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ]; then pnpm run predeploy; fi
-          command: ${{ matrix.worker == 'services/cloud-agent-next' && format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) || (steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) }} ${{ steps.usage_queues.outputs.queues_required == 'true' && '--experimental-provision=false' || '' }}
+            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
+          command: ${{ matrix.worker == 'services/cloud-agent-next' && format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) || (steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) }} ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }} ${{ steps.usage_queues.outputs.queues_required == 'true' && '--experimental-provision=false' || '' }}
 
       - name: Upload Cloud Agent Sentry source maps
         if: matrix.worker == 'services/cloud-agent-next'
@@ -595,11 +661,18 @@ jobs:
     timeout-minutes: 25
     environment: ${{ inputs.target_environment }}
     name: Deploy session-ingest before cloud-agent-next
+    # The gate reads the live version's tag with the token the upload uses
+    # (scripts/deploy-bundle.mjs); the job itself needs no repository write.
+    permissions:
+      contents: read
+      actions: read
     steps:
       - name: Checkout code
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
         with:
           ref: ${{ inputs.source_sha || github.sha }}
+          # No job here pushes, and an install script can read .git/config.
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
@@ -628,16 +701,41 @@ jobs:
           done
           exit 1
 
+      # The deployed version is a function of the uploaded script, the config
+      # beside it and the routes, custom domains and cron triggers the deploy
+      # applies, so a Worker that matches all three buys nothing from an upload:
+      # it would create a new version and restart the Worker's containers
+      # (scripts/deploy-bundle.mjs). The step never fails the job, and the upload
+      # below runs unless it printed an explicit `deploy=false`, so an error here
+      # can only add an upload. A no-bundle entry this step built is reported as
+      # `prebuilt`, and the upload does not build it again.
+      - name: Compare the built bundle with the live version
+        id: bundle
+        continue-on-error: true
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          DEPLOY_WORKER: services/session-ingest
+        run: |
+          # A missing or failing helper fails this step; the upload then runs.
+          args="$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")" || exit 1
+          [ -n "$args" ] || exit 1
+          node scripts/deploy-bundle.mjs decide \
+            --worker "$DEPLOY_WORKER" \
+            --environment "$DEPLOY_ENVIRONMENT" \
+            --args "$args"
+
       - name: Deploy to Cloudflare Workers
         id: deploy
+        if: steps.bundle.outputs.deploy != 'false'
         continue-on-error: true
         uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           workingDirectory: services/session-ingest
           preCommands: |
-            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ]; then pnpm run predeploy; fi
-          command: ${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }}
+            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
+          command: ${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }} ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}
 
       - name: Deploy to Cloudflare Workers (retry)
         if: steps.deploy.outcome == 'failure'
@@ -646,8 +744,8 @@ jobs:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           workingDirectory: services/session-ingest
           preCommands: |
-            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ]; then pnpm run predeploy; fi
-          command: ${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }}
+            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
+          command: ${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }} ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}
 
   deploy-cloud-agent-after-session-ingest:
     needs: deploy-session-ingest
@@ -662,11 +760,18 @@ jobs:
     timeout-minutes: 75
     environment: ${{ inputs.target_environment }}
     name: Deploy cloud-agent-next after session-ingest
+    # The gate reads the live version's tag with the token the upload uses
+    # (scripts/deploy-bundle.mjs); the job itself needs no repository write.
+    permissions:
+      contents: read
+      actions: read
     steps:
       - name: Checkout code
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
         with:
           ref: ${{ inputs.source_sha || github.sha }}
+          # No job here pushes, and an install script can read .git/config.
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
@@ -720,8 +825,33 @@ jobs:
             pnpm exec tsx scripts/prepare-runtime-deploy.ts "$TARGET_ENVIRONMENT" "$SOURCE_SHA"
           fi
 
+      # The deployed version is a function of the uploaded script, the config
+      # beside it and the routes, custom domains and cron triggers the deploy
+      # applies, so a Worker that matches all three buys nothing from an upload:
+      # it would create a new version and restart the Worker's containers
+      # (scripts/deploy-bundle.mjs). The step never fails the job, and the upload
+      # below runs unless it printed an explicit `deploy=false`, so an error here
+      # can only add an upload. A no-bundle entry this step built is reported as
+      # `prebuilt`, and the upload does not build it again.
+      - name: Compare the built bundle with the live version
+        id: bundle
+        continue-on-error: true
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          DEPLOY_WORKER: services/cloud-agent-next
+        run: |
+          # A missing or failing helper fails this step; the upload then runs.
+          args="$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")" || exit 1
+          [ -n "$args" ] || exit 1
+          node scripts/deploy-bundle.mjs decide \
+            --worker "$DEPLOY_WORKER" \
+            --environment "$DEPLOY_ENVIRONMENT" \
+            --args "$args"
+
       - name: Deploy cloud-agent-next
         id: deploy-cloud-agent
+        if: steps.bundle.outputs.deploy != 'false'
         continue-on-error: true
         uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
         env:
@@ -731,8 +861,8 @@ jobs:
           workingDirectory: services/cloud-agent-next
           # A source SHA may or may not define `predeploy`; run it only when present.
           preCommands: |
-            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ]; then pnpm run predeploy; fi
-          command: ${{ format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) }}
+            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
+          command: ${{ format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) }} ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}
 
       - name: Deploy cloud-agent-next (retry)
         if: steps.deploy-cloud-agent.outcome == 'failure'
@@ -743,8 +873,8 @@ jobs:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           workingDirectory: services/cloud-agent-next
           preCommands: |
-            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ]; then pnpm run predeploy; fi
-          command: ${{ format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) }}
+            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
+          command: ${{ format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) }} ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}
 
       - name: Upload Cloud Agent Sentry source maps
         continue-on-error: true
@@ -763,11 +893,18 @@ jobs:
     timeout-minutes: 25
     environment: ${{ inputs.target_environment }}
     name: Deploy uts before uts-feed
+    # The gate reads the live version's tag with the token the upload uses
+    # (scripts/deploy-bundle.mjs); the job itself needs no repository write.
+    permissions:
+      contents: read
+      actions: read
     steps:
       - name: Checkout code
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
         with:
           ref: ${{ inputs.source_sha || github.sha }}
+          # No job here pushes, and an install script can read .git/config.
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
@@ -796,16 +933,41 @@ jobs:
           done
           exit 1
 
+      # The deployed version is a function of the uploaded script, the config
+      # beside it and the routes, custom domains and cron triggers the deploy
+      # applies, so a Worker that matches all three buys nothing from an upload:
+      # it would create a new version and restart the Worker's containers
+      # (scripts/deploy-bundle.mjs). The step never fails the job, and the upload
+      # below runs unless it printed an explicit `deploy=false`, so an error here
+      # can only add an upload. A no-bundle entry this step built is reported as
+      # `prebuilt`, and the upload does not build it again.
+      - name: Compare the built bundle with the live version
+        id: bundle
+        continue-on-error: true
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          DEPLOY_WORKER: services/uts
+        run: |
+          # A missing or failing helper fails this step; the upload then runs.
+          args="$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")" || exit 1
+          [ -n "$args" ] || exit 1
+          node scripts/deploy-bundle.mjs decide \
+            --worker "$DEPLOY_WORKER" \
+            --environment "$DEPLOY_ENVIRONMENT" \
+            --args "$args"
+
       - name: Deploy uts
         id: deploy
+        if: steps.bundle.outputs.deploy != 'false'
         continue-on-error: true
         uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           workingDirectory: services/uts
           preCommands: |
-            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ]; then pnpm run predeploy; fi
-          command: ${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }}
+            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
+          command: ${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }} ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}
 
       - name: Deploy uts (retry)
         if: steps.deploy.outcome == 'failure'
@@ -814,8 +976,8 @@ jobs:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           workingDirectory: services/uts
           preCommands: |
-            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ]; then pnpm run predeploy; fi
-          command: ${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }}
+            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
+          command: ${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }} ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}
 
   deploy-uts-feed-after-uts:
     needs: deploy-uts
@@ -830,11 +992,18 @@ jobs:
     timeout-minutes: 25
     environment: ${{ inputs.target_environment }}
     name: Deploy uts-feed after uts
+    # The gate reads the live version's tag with the token the upload uses
+    # (scripts/deploy-bundle.mjs); the job itself needs no repository write.
+    permissions:
+      contents: read
+      actions: read
     steps:
       - name: Checkout code
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
         with:
           ref: ${{ inputs.source_sha || github.sha }}
+          # No job here pushes, and an install script can read .git/config.
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
@@ -863,16 +1032,41 @@ jobs:
           done
           exit 1
 
+      # The deployed version is a function of the uploaded script, the config
+      # beside it and the routes, custom domains and cron triggers the deploy
+      # applies, so a Worker that matches all three buys nothing from an upload:
+      # it would create a new version and restart the Worker's containers
+      # (scripts/deploy-bundle.mjs). The step never fails the job, and the upload
+      # below runs unless it printed an explicit `deploy=false`, so an error here
+      # can only add an upload. A no-bundle entry this step built is reported as
+      # `prebuilt`, and the upload does not build it again.
+      - name: Compare the built bundle with the live version
+        id: bundle
+        continue-on-error: true
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          DEPLOY_WORKER: services/uts-feed
+        run: |
+          # A missing or failing helper fails this step; the upload then runs.
+          args="$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")" || exit 1
+          [ -n "$args" ] || exit 1
+          node scripts/deploy-bundle.mjs decide \
+            --worker "$DEPLOY_WORKER" \
+            --environment "$DEPLOY_ENVIRONMENT" \
+            --args "$args"
+
       - name: Deploy uts-feed
         id: deploy
+        if: steps.bundle.outputs.deploy != 'false'
         continue-on-error: true
         uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           workingDirectory: services/uts-feed
           preCommands: |
-            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ]; then pnpm run predeploy; fi
-          command: ${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }}
+            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
+          command: ${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }} ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}
 
       - name: Deploy uts-feed (retry)
         if: steps.deploy.outcome == 'failure'
@@ -881,8 +1075,8 @@ jobs:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           workingDirectory: services/uts-feed
           preCommands: |
-            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ]; then pnpm run predeploy; fi
-          command: ${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }}
+            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
+          command: ${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }} ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}
 
   # The STS twins of the deploy jobs above (DEPLOY_TOKEN_SOURCE `sts`). Each mints its own deploy
   # token from STS over GitHub OIDC (policy ci-deploy-cloud or ci-deploy-cloud-staging, which count
@@ -917,6 +1111,8 @@ jobs:
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
         with:
           ref: ${{ inputs.source_sha || github.sha }}
+          # No job here pushes, and an install script can read .git/config.
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
@@ -1028,9 +1224,35 @@ jobs:
           STS_ENVIRONMENT: ${{ inputs.target_environment }}
         run: bash scripts/ci/sts-deploy-token.sh mint
 
+      # The deployed version is a function of the uploaded script, the config
+      # beside it and the routes, custom domains and cron triggers the deploy
+      # applies, so a Worker that matches all three buys nothing from an upload:
+      # it would create a new version and restart the Worker's containers
+      # (scripts/deploy-bundle.mjs). The step never fails the job, and the upload
+      # below runs unless it printed an explicit `deploy=false`, so an error here
+      # can only add an upload. A no-bundle entry this step built is reported as
+      # `prebuilt`, and the upload does not build it again.
+      - name: Compare the built bundle with the live version
+        id: bundle
+        continue-on-error: true
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
+          DEPLOY_WORKER: ${{ inputs.worker }}
+        run: |
+          # A missing or failing helper fails this step; the upload then runs.
+          args="$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")" || exit 1
+          [ -n "$args" ] || exit 1
+          node scripts/deploy-bundle.mjs decide \
+            --worker "$DEPLOY_WORKER" \
+            --environment "$DEPLOY_ENVIRONMENT" \
+            --args "$args" \
+            --manual true
+
       # The deploy token holds no Secrets Store permission: each Secrets Store binding deploys as
       # an inherited binding, after a check that the Worker's latest version carries it unchanged.
       - name: Inherit Secrets Store bindings
+        if: steps.bundle.outputs.deploy != 'false'
         working-directory: ${{ inputs.worker }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
@@ -1041,10 +1263,11 @@ jobs:
           node "$GITHUB_WORKSPACE/scripts/ci/inherit-secret-bindings.mjs" "$config" "$TARGET_ENVIRONMENT"
 
       - name: Drain and deploy benchmark
-        if: inputs.worker == 'services/auto-routing-benchmark' && inputs.target_environment == 'production'
+        if: steps.bundle.outputs.deploy != 'false' && (inputs.worker == 'services/auto-routing-benchmark' && inputs.target_environment == 'production')
         working-directory: ${{ inputs.worker }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
+          WRANGLER_DEPLOY_TAG: ${{ steps.bundle.outputs.hash }}
         run: pnpm run deploy
 
       - name: Check selected usage queues
@@ -1079,7 +1302,7 @@ jobs:
 
       - name: Deploy to Cloudflare Workers
         id: deploy
-        if: inputs.worker != 'services/auto-routing-benchmark' || inputs.target_environment != 'production'
+        if: steps.bundle.outputs.deploy != 'false' && (inputs.worker != 'services/auto-routing-benchmark' || inputs.target_environment != 'production')
         # One bounded retry for Cloudflare's flaky upload validation; the matrix
         # job below carries the evidence. A real failure fails both attempts.
         continue-on-error: true
@@ -1092,8 +1315,8 @@ jobs:
           # Workers that define a `predeploy` script (e.g. D1 migrations) run it
           # right before deploy; all other workers are unaffected.
           preCommands: |
-            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ]; then pnpm run predeploy; fi
-          command: ${{ inputs.worker == 'services/cloud-agent-next' && format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) || (steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) }} ${{ steps.usage_queues.outputs.queues_required == 'true' && '--experimental-provision=false' || '' }}
+            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
+          command: ${{ inputs.worker == 'services/cloud-agent-next' && format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) || (steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) }} ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }} ${{ steps.usage_queues.outputs.queues_required == 'true' && '--experimental-provision=false' || '' }}
 
       - name: Deploy to Cloudflare Workers (retry)
         if: steps.deploy.outcome == 'failure'
@@ -1104,8 +1327,8 @@ jobs:
           apiToken: ${{ steps.sts.outputs.token }}
           workingDirectory: ${{ inputs.worker }}
           preCommands: |
-            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ]; then pnpm run predeploy; fi
-          command: ${{ inputs.worker == 'services/cloud-agent-next' && format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) || (steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) }} ${{ steps.usage_queues.outputs.queues_required == 'true' && '--experimental-provision=false' || '' }}
+            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
+          command: ${{ inputs.worker == 'services/cloud-agent-next' && format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) || (steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) }} ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }} ${{ steps.usage_queues.outputs.queues_required == 'true' && '--experimental-provision=false' || '' }}
 
       - name: Upload Cloud Agent Sentry source maps
         if: inputs.worker == 'services/cloud-agent-next'
@@ -1153,6 +1376,8 @@ jobs:
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
         with:
           ref: ${{ inputs.source_sha || github.sha }}
+          # No job here pushes, and an install script can read .git/config.
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
@@ -1248,9 +1473,34 @@ jobs:
           STS_ENVIRONMENT: ${{ inputs.target_environment }}
         run: bash scripts/ci/sts-deploy-token.sh mint
 
+      # The deployed version is a function of the uploaded script, the config
+      # beside it and the routes, custom domains and cron triggers the deploy
+      # applies, so a Worker that matches all three buys nothing from an upload:
+      # it would create a new version and restart the Worker's containers
+      # (scripts/deploy-bundle.mjs). The step never fails the job, and the upload
+      # below runs unless it printed an explicit `deploy=false`, so an error here
+      # can only add an upload. A no-bundle entry this step built is reported as
+      # `prebuilt`, and the upload does not build it again.
+      - name: Compare the built bundle with the live version
+        id: bundle
+        continue-on-error: true
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
+          DEPLOY_WORKER: ${{ matrix.worker }}
+        run: |
+          # A missing or failing helper fails this step; the upload then runs.
+          args="$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")" || exit 1
+          [ -n "$args" ] || exit 1
+          node scripts/deploy-bundle.mjs decide \
+            --worker "$DEPLOY_WORKER" \
+            --environment "$DEPLOY_ENVIRONMENT" \
+            --args "$args"
+
       # The deploy token holds no Secrets Store permission: each Secrets Store binding deploys as
       # an inherited binding, after a check that the Worker's latest version carries it unchanged.
       - name: Inherit Secrets Store bindings
+        if: steps.bundle.outputs.deploy != 'false'
         working-directory: ${{ matrix.worker }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
@@ -1261,10 +1511,11 @@ jobs:
           node "$GITHUB_WORKSPACE/scripts/ci/inherit-secret-bindings.mjs" "$config" "$TARGET_ENVIRONMENT"
 
       - name: Drain and deploy benchmark
-        if: matrix.worker == 'services/auto-routing-benchmark' && inputs.target_environment == 'production'
+        if: steps.bundle.outputs.deploy != 'false' && (matrix.worker == 'services/auto-routing-benchmark' && inputs.target_environment == 'production')
         working-directory: ${{ matrix.worker }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
+          WRANGLER_DEPLOY_TAG: ${{ steps.bundle.outputs.hash }}
         run: pnpm run deploy
 
       - name: Check selected usage queues
@@ -1299,7 +1550,7 @@ jobs:
 
       - name: Deploy to Cloudflare Workers
         id: deploy
-        if: matrix.worker != 'services/auto-routing-benchmark' || inputs.target_environment != 'production'
+        if: steps.bundle.outputs.deploy != 'false' && (matrix.worker != 'services/auto-routing-benchmark' || inputs.target_environment != 'production')
         # Cloudflare's upload validation is flaky for a script that sits close to
         # its startup budget: a byte-identical cloud-agent-next bundle reported
         # widely different startup times, and a rejection with "Script startup
@@ -1316,8 +1567,8 @@ jobs:
           # Workers that define a `predeploy` script (e.g. D1 migrations) run it
           # right before deploy; all other workers are unaffected.
           preCommands: |
-            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ]; then pnpm run predeploy; fi
-          command: ${{ matrix.worker == 'services/cloud-agent-next' && format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) || (steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) }} ${{ steps.usage_queues.outputs.queues_required == 'true' && '--experimental-provision=false' || '' }}
+            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
+          command: ${{ matrix.worker == 'services/cloud-agent-next' && format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) || (steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) }} ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }} ${{ steps.usage_queues.outputs.queues_required == 'true' && '--experimental-provision=false' || '' }}
 
       - name: Deploy to Cloudflare Workers (retry)
         if: steps.deploy.outcome == 'failure'
@@ -1328,8 +1579,8 @@ jobs:
           apiToken: ${{ steps.sts.outputs.token }}
           workingDirectory: ${{ matrix.worker }}
           preCommands: |
-            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ]; then pnpm run predeploy; fi
-          command: ${{ matrix.worker == 'services/cloud-agent-next' && format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) || (steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) }} ${{ steps.usage_queues.outputs.queues_required == 'true' && '--experimental-provision=false' || '' }}
+            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
+          command: ${{ matrix.worker == 'services/cloud-agent-next' && format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) || (steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) }} ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }} ${{ steps.usage_queues.outputs.queues_required == 'true' && '--experimental-provision=false' || '' }}
 
       - name: Upload Cloud Agent Sentry source maps
         if: matrix.worker == 'services/cloud-agent-next'
@@ -1377,6 +1628,8 @@ jobs:
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
         with:
           ref: ${{ inputs.source_sha || github.sha }}
+          # No job here pushes, and an install script can read .git/config.
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
@@ -1413,9 +1666,34 @@ jobs:
           STS_ENVIRONMENT: ${{ inputs.target_environment }}
         run: bash scripts/ci/sts-deploy-token.sh mint
 
+      # The deployed version is a function of the uploaded script, the config
+      # beside it and the routes, custom domains and cron triggers the deploy
+      # applies, so a Worker that matches all three buys nothing from an upload:
+      # it would create a new version and restart the Worker's containers
+      # (scripts/deploy-bundle.mjs). The step never fails the job, and the upload
+      # below runs unless it printed an explicit `deploy=false`, so an error here
+      # can only add an upload. A no-bundle entry this step built is reported as
+      # `prebuilt`, and the upload does not build it again.
+      - name: Compare the built bundle with the live version
+        id: bundle
+        continue-on-error: true
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
+          DEPLOY_WORKER: services/session-ingest
+        run: |
+          # A missing or failing helper fails this step; the upload then runs.
+          args="$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")" || exit 1
+          [ -n "$args" ] || exit 1
+          node scripts/deploy-bundle.mjs decide \
+            --worker "$DEPLOY_WORKER" \
+            --environment "$DEPLOY_ENVIRONMENT" \
+            --args "$args"
+
       # The deploy token holds no Secrets Store permission: each Secrets Store binding deploys as
       # an inherited binding, after a check that the Worker's latest version carries it unchanged.
       - name: Inherit Secrets Store bindings
+        if: steps.bundle.outputs.deploy != 'false'
         working-directory: services/session-ingest
         env:
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
@@ -1427,14 +1705,15 @@ jobs:
 
       - name: Deploy to Cloudflare Workers
         id: deploy
+        if: steps.bundle.outputs.deploy != 'false'
         continue-on-error: true
         uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
         with:
           apiToken: ${{ steps.sts.outputs.token }}
           workingDirectory: services/session-ingest
           preCommands: |
-            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ]; then pnpm run predeploy; fi
-          command: ${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }}
+            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
+          command: ${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }} ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}
 
       - name: Deploy to Cloudflare Workers (retry)
         if: steps.deploy.outcome == 'failure'
@@ -1443,8 +1722,8 @@ jobs:
           apiToken: ${{ steps.sts.outputs.token }}
           workingDirectory: services/session-ingest
           preCommands: |
-            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ]; then pnpm run predeploy; fi
-          command: ${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }}
+            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
+          command: ${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }} ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}
 
       # Also after a failed or cancelled deploy, with a fresh OIDC token. A token that is not
       # revoked stays valid until STS deletes it at its expiry.
@@ -1487,6 +1766,8 @@ jobs:
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
         with:
           ref: ${{ inputs.source_sha || github.sha }}
+          # No job here pushes, and an install script can read .git/config.
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
@@ -1576,9 +1857,34 @@ jobs:
           STS_ENVIRONMENT: ${{ inputs.target_environment }}
         run: bash scripts/ci/sts-deploy-token.sh mint
 
+      # The deployed version is a function of the uploaded script, the config
+      # beside it and the routes, custom domains and cron triggers the deploy
+      # applies, so a Worker that matches all three buys nothing from an upload:
+      # it would create a new version and restart the Worker's containers
+      # (scripts/deploy-bundle.mjs). The step never fails the job, and the upload
+      # below runs unless it printed an explicit `deploy=false`, so an error here
+      # can only add an upload. A no-bundle entry this step built is reported as
+      # `prebuilt`, and the upload does not build it again.
+      - name: Compare the built bundle with the live version
+        id: bundle
+        continue-on-error: true
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
+          DEPLOY_WORKER: services/cloud-agent-next
+        run: |
+          # A missing or failing helper fails this step; the upload then runs.
+          args="$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")" || exit 1
+          [ -n "$args" ] || exit 1
+          node scripts/deploy-bundle.mjs decide \
+            --worker "$DEPLOY_WORKER" \
+            --environment "$DEPLOY_ENVIRONMENT" \
+            --args "$args"
+
       # The deploy token holds no Secrets Store permission: each Secrets Store binding deploys as
       # an inherited binding, after a check that the Worker's latest version carries it unchanged.
       - name: Inherit Secrets Store bindings
+        if: steps.bundle.outputs.deploy != 'false'
         working-directory: services/cloud-agent-next
         env:
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
@@ -1590,6 +1896,7 @@ jobs:
 
       - name: Deploy cloud-agent-next
         id: deploy-cloud-agent
+        if: steps.bundle.outputs.deploy != 'false'
         continue-on-error: true
         uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
         env:
@@ -1599,8 +1906,8 @@ jobs:
           workingDirectory: services/cloud-agent-next
           # A source SHA may or may not define `predeploy`; run it only when present.
           preCommands: |
-            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ]; then pnpm run predeploy; fi
-          command: ${{ format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) }}
+            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
+          command: ${{ format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) }} ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}
 
       - name: Deploy cloud-agent-next (retry)
         if: steps.deploy-cloud-agent.outcome == 'failure'
@@ -1611,8 +1918,8 @@ jobs:
           apiToken: ${{ steps.sts.outputs.token }}
           workingDirectory: services/cloud-agent-next
           preCommands: |
-            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ]; then pnpm run predeploy; fi
-          command: ${{ format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) }}
+            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
+          command: ${{ format('{0} dist/worker/index.js --no-bundle --upload-source-maps', steps.runtime.outputs.command || (inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment))) }} ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}
 
       - name: Upload Cloud Agent Sentry source maps
         continue-on-error: true
@@ -1659,6 +1966,8 @@ jobs:
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
         with:
           ref: ${{ inputs.source_sha || github.sha }}
+          # No job here pushes, and an install script can read .git/config.
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
@@ -1695,9 +2004,34 @@ jobs:
           STS_ENVIRONMENT: ${{ inputs.target_environment }}
         run: bash scripts/ci/sts-deploy-token.sh mint
 
+      # The deployed version is a function of the uploaded script, the config
+      # beside it and the routes, custom domains and cron triggers the deploy
+      # applies, so a Worker that matches all three buys nothing from an upload:
+      # it would create a new version and restart the Worker's containers
+      # (scripts/deploy-bundle.mjs). The step never fails the job, and the upload
+      # below runs unless it printed an explicit `deploy=false`, so an error here
+      # can only add an upload. A no-bundle entry this step built is reported as
+      # `prebuilt`, and the upload does not build it again.
+      - name: Compare the built bundle with the live version
+        id: bundle
+        continue-on-error: true
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
+          DEPLOY_WORKER: services/uts
+        run: |
+          # A missing or failing helper fails this step; the upload then runs.
+          args="$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")" || exit 1
+          [ -n "$args" ] || exit 1
+          node scripts/deploy-bundle.mjs decide \
+            --worker "$DEPLOY_WORKER" \
+            --environment "$DEPLOY_ENVIRONMENT" \
+            --args "$args"
+
       # The deploy token holds no Secrets Store permission: each Secrets Store binding deploys as
       # an inherited binding, after a check that the Worker's latest version carries it unchanged.
       - name: Inherit Secrets Store bindings
+        if: steps.bundle.outputs.deploy != 'false'
         working-directory: services/uts
         env:
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
@@ -1709,14 +2043,15 @@ jobs:
 
       - name: Deploy uts
         id: deploy
+        if: steps.bundle.outputs.deploy != 'false'
         continue-on-error: true
         uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
         with:
           apiToken: ${{ steps.sts.outputs.token }}
           workingDirectory: services/uts
           preCommands: |
-            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ]; then pnpm run predeploy; fi
-          command: ${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }}
+            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
+          command: ${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }} ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}
 
       - name: Deploy uts (retry)
         if: steps.deploy.outcome == 'failure'
@@ -1725,8 +2060,8 @@ jobs:
           apiToken: ${{ steps.sts.outputs.token }}
           workingDirectory: services/uts
           preCommands: |
-            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ]; then pnpm run predeploy; fi
-          command: ${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }}
+            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
+          command: ${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }} ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}
 
       # Also after a failed or cancelled deploy, with a fresh OIDC token. A token that is not
       # revoked stays valid until STS deletes it at its expiry.
@@ -1769,6 +2104,8 @@ jobs:
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
         with:
           ref: ${{ inputs.source_sha || github.sha }}
+          # No job here pushes, and an install script can read .git/config.
+          persist-credentials: false
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
@@ -1805,9 +2142,34 @@ jobs:
           STS_ENVIRONMENT: ${{ inputs.target_environment }}
         run: bash scripts/ci/sts-deploy-token.sh mint
 
+      # The deployed version is a function of the uploaded script, the config
+      # beside it and the routes, custom domains and cron triggers the deploy
+      # applies, so a Worker that matches all three buys nothing from an upload:
+      # it would create a new version and restart the Worker's containers
+      # (scripts/deploy-bundle.mjs). The step never fails the job, and the upload
+      # below runs unless it printed an explicit `deploy=false`, so an error here
+      # can only add an upload. A no-bundle entry this step built is reported as
+      # `prebuilt`, and the upload does not build it again.
+      - name: Compare the built bundle with the live version
+        id: bundle
+        continue-on-error: true
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
+          CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
+          DEPLOY_WORKER: services/uts-feed
+        run: |
+          # A missing or failing helper fails this step; the upload then runs.
+          args="$(bash "$GITHUB_WORKSPACE/scripts/ci/deploy-bundle-args.sh" "$DEPLOY_WORKER" "$DEPLOY_ENVIRONMENT")" || exit 1
+          [ -n "$args" ] || exit 1
+          node scripts/deploy-bundle.mjs decide \
+            --worker "$DEPLOY_WORKER" \
+            --environment "$DEPLOY_ENVIRONMENT" \
+            --args "$args"
+
       # The deploy token holds no Secrets Store permission: each Secrets Store binding deploys as
       # an inherited binding, after a check that the Worker's latest version carries it unchanged.
       - name: Inherit Secrets Store bindings
+        if: steps.bundle.outputs.deploy != 'false'
         working-directory: services/uts-feed
         env:
           CLOUDFLARE_API_TOKEN: ${{ steps.sts.outputs.token }}
@@ -1819,14 +2181,15 @@ jobs:
 
       - name: Deploy uts-feed
         id: deploy
+        if: steps.bundle.outputs.deploy != 'false'
         continue-on-error: true
         uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
         with:
           apiToken: ${{ steps.sts.outputs.token }}
           workingDirectory: services/uts-feed
           preCommands: |
-            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ]; then pnpm run predeploy; fi
-          command: ${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }}
+            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
+          command: ${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }} ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}
 
       - name: Deploy uts-feed (retry)
         if: steps.deploy.outcome == 'failure'
@@ -1835,8 +2198,8 @@ jobs:
           apiToken: ${{ steps.sts.outputs.token }}
           workingDirectory: services/uts-feed
           preCommands: |
-            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ]; then pnpm run predeploy; fi
-          command: ${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }}
+            if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
+          command: ${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }} ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}
 
       # Also after a failed or cancelled deploy, with a fresh OIDC token. A token that is not
       # revoked stays valid until STS deletes it at its expiry.

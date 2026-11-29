@@ -52,6 +52,13 @@
     // `sts` (the bundle over the `STS` binding). An absent value means `secrets-store`; any other
     // value refuses every read. The `sts` source never falls back to the Secrets Store.
     "SECRETS_SOURCE": "secrets-store",
+    // Background check that the STS bundle and the Secrets Store hold the same bytes for
+    // OPENROUTER_API_KEY, O11Y_CF_AE_API_TOKEN and AUTO_ROUTING_DECISION_SECRET, under either
+    // source (src/secrets-compare.ts): after the handler runs for the first authenticated request
+    // to a governed `/admin/*` or `POST /decide` route in an isolate, never on `/health`. This
+    // does not change the source or the answer. `pnpm dev` passes `false`; redeploy with `false`
+    // to roll back.
+    "SECRETS_COMPARE_ENABLED": "true",
     "KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED": "true",
   },
   "durable_objects": {
@@ -84,8 +91,8 @@
   ],
   // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
   // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
-  // auto-routing.yaml grants its five secrets. Nothing reads it while SECRETS_SOURCE is
-  // `secrets-store`.
+  // auto-routing.yaml grants its five secrets. While SECRETS_SOURCE is `secrets-store`, only the
+  // background comparison SECRETS_COMPARE_ENABLED turns on reads the bundle.
   "services": [
     { "binding": "BENCHMARK_SERVICE", "service": "auto-routing-benchmark" },
     {

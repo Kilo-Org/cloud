@@ -159,6 +159,7 @@
   "env": {
     "dev": {
       "name": "cloudflare-webhook-agent-ingest-dev",
+      "logpush": true,
       // Fence: named envs inherit top-level routes; never publish dev to prod hosts.
       "routes": [],
       "workers_dev": false,

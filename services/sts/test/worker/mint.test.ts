@@ -19,8 +19,10 @@ import {
   STS_DENIED_PROBE_WORKLOAD,
   STS_COMMUNITY_CONTRIBUTIONS_DASHBOARD_OPENCODE_SYNC,
   STS_ENVIRONMENTS,
+  STS_KILO_CHAT_MESSAGES_POST_AS_USER,
   STS_MODEL_EVAL_INGEST_INTERNAL_CALL,
   STS_NOTIFICATIONS_INTERNAL_CALL,
+  STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH,
   STS_SECURE_PROXY_FORWARD,
   STS_SECURITY_AUTO_ANALYSIS_ANALYSIS_CALLBACK,
   STS_SECURITY_AUTO_ANALYSIS_INTERNAL_CALL,
@@ -1070,9 +1072,12 @@ describe('phase 4 service scopes and CI scopes under the shipped policies', () =
   );
 
   it.each(STS_ENVIRONMENTS)(
-    'refuses the registered-only Security Sync workload its own scopes and the web dispatch in %s',
+    'refuses Security Sync its own scopes and the web dispatch in %s: production knows the workload but grants no audience',
     async environment => {
-      // cloudflare-security-sync.yaml is a registration: STS answers for it as for a name with no file.
+      // cloudflare-security-sync.yaml declares only production, with no audience or grant:
+      // production refuses each audience, and every other environment answers as for a name with
+      // no file.
+      const reason = environment === 'production' ? 'audience_not_allowed' : 'unknown_workload';
       for (const entry of [
         STS_SECURITY_SYNC_MANUAL_SYNC,
         STS_SECURITY_SYNC_DISMISS_FINDING,
@@ -1080,7 +1085,7 @@ describe('phase 4 service scopes and CI scopes under the shipped policies', () =
       ]) {
         expect(await mintAsShipped(environment, 'cloudflare-security-sync', entry)).toEqual({
           status: 'ok',
-          tokens: [{ status: 'denied', ...entry, reason: 'unknown_workload' }],
+          tokens: [{ status: 'denied', ...entry, reason }],
         });
       }
     }
@@ -1127,6 +1132,8 @@ describe('phase 2 C1 grants under the shipped policies', () => {
     [STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL, 'web'],
     [STS_SESSION_SYNC_INTERNAL_CALL, 'web'],
     [STS_NOTIFICATIONS_INTERNAL_CALL, 'web'],
+    [STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH, 'ai-gateway'],
+    [STS_KILO_CHAT_MESSAGES_POST_AS_USER, 'web'],
     [STS_AUTO_ROUTING_ADMIN_READ, 'web'],
     [STS_AUTO_ROUTING_ADMIN_WRITE, 'web'],
     [STS_AUTO_ROUTING_DECIDE, 'ai-gateway'],

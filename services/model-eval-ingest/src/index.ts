@@ -19,7 +19,6 @@ import {
 } from '@kilocode/worker-utils/internal-service-receiver';
 import * as z from 'zod';
 import { readModelEvalIngestSecret } from './secrets';
-import { secretsComparison } from './secrets-compare';
 import { createPromotionStore, syncPromotionsFromBench } from './sync.js';
 
 const SyncRequestSchema = z.object({ promotionName: z.string().min(1).optional() }).optional();
@@ -54,7 +53,7 @@ async function legacyRefusal(
   ctx: ExecutionContext | undefined
 ): Promise<Response | null> {
   // Read the secret only for a request that presents a key: the Worker is reachable on its
-  // workers.dev host, so a keyless request costs no bundle load under `sts`.
+  // workers.dev host, so a keyless request costs no production bundle load.
   const authHeader = request.headers.get('x-internal-api-key');
   if (!authHeader) {
     return Response.json({ error: 'Unauthorized' }, { status: 401 });
@@ -69,10 +68,6 @@ async function legacyRefusal(
     'legacy_shared_secret',
     callerLabel(request.headers.get(INTERNAL_CALLER_HEADER))
   );
-  // Background source comparison (src/secrets-compare.ts): off unless enabled in production, at
-  // most once per isolate after an accepted key, against the value that key matched. A refused
-  // key or an STS token starts none. It never changes this answer.
-  secretsComparison.admitted(env, ctx, internalSecret);
   return null;
 }
 

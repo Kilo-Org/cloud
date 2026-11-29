@@ -492,7 +492,7 @@ jobs:
               - '.github/workflows/mobile-native-build.yml'
               - '.github/workflows/extension-store-release.yml'
               - '.github/workflows/kilo-mcp-release.yml'
-              - '.github/workflows/notifications-runtime-copy.yml'
+              - '.github/workflows/runtime-copy.yml'
               - 'apps/extension/wxt.config.ts'
               - 'packages/db/**'
               - 'packages/worker-utils/**'
@@ -528,7 +528,7 @@ jobs:
               - '.github/workflows/mobile-native-build.yml'
               - '.github/workflows/extension-store-release.yml'
               - '.github/workflows/kilo-mcp-release.yml'
-              - '.github/workflows/notifications-runtime-copy.yml'
+              - '.github/workflows/runtime-copy.yml'
               - 'apps/extension/wxt.config.ts'
               - 'packages/db/**'
               - 'packages/worker-utils/**'
@@ -725,10 +725,15 @@ jobs:
           scripts/changed-workspaces.test.mjs
           scripts/changes-filter-retry.test.mjs
           scripts/typecheck-ci.test.mjs
+          scripts/deploy-bundle.test.mjs
           scripts/deployment-workflows.test.mjs
+          scripts/vercel-live-commit.test.mjs
+          scripts/vercel-app-decision.test.mjs
+          scripts/workflow-fingerprint.test.mjs
           scripts/main-workflow-failure.test.mjs
           scripts/production-deploy-failure.test.mjs
           scripts/copy-secrets-to-infisical.test.mjs
+          scripts/copy-ci-secrets-oidc.test.mjs
           scripts/meta-janitor-approve.test.mjs
           scripts/mobile-sbom-workflow.test.mjs
           scripts/sts-deployment-watch.test.mjs
@@ -786,6 +791,9 @@ jobs:
 
       - name: Phase 4 verifier inventory
         run: node --test scripts/verifier-inventory.test.mjs
+
+      - name: Browser ACL inventory
+        run: node --test scripts/browser-acl-inventory.test.mjs
 
   # One producer for the tRPC declarations. Both matrices used to run the
   # trpc-declarations action behind `matrix.group == 'trpc'`, so a cache miss

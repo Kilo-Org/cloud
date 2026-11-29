@@ -1,5 +1,6 @@
 import { env, runDurableObjectAlarm, runInDurableObject, SELF } from 'cloudflare:test';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { BundleBinding } from '@kilocode/secrets-client';
 import { clearSecretCacheForTest, signKiloToken } from '@kilocode/worker-utils';
 import { CONTROL_PLANE_DEADLINE_MS } from '@kilocode/event-service';
 import type { ConnectionTicketDO } from '../do/connection-ticket-do';
@@ -7,6 +8,18 @@ import { TICKET_MINT_BUDGET_MS } from '../ticket-mint-budget';
 
 const TEST_JWT_SECRET = 'test-secret-that-is-long-enough-for-hs256';
 const ACCEPTED_PROTOCOL = 'kilo.events.v1';
+
+/** The pool's `STS` binding (the stub), restored after each test replaces it. */
+const stubSts = Object.getOwnPropertyDescriptor(env, 'STS');
+
+/**
+ * The pool runs production, which reads NEXTAUTH_SECRET only over `STS`. Each test gets a fresh
+ * binding, since the reader keeps one bundle per binding for the isolate.
+ */
+function serveBundle(getBundle: BundleBinding['getBundle']): void {
+  const binding: BundleBinding = { getBundle };
+  Object.defineProperty(env, 'STS', { configurable: true, value: binding });
+}
 
 function ticketNamespace(): DurableObjectNamespace<ConnectionTicketDO> {
   return (env as unknown as { CONNECTION_TICKET_DO: DurableObjectNamespace<ConnectionTicketDO> })
@@ -67,7 +80,21 @@ async function connect(ticket: string): Promise<Response> {
 describe('event-service WebSocket connection tickets', () => {
   beforeEach(() => {
     clearSecretCacheForTest();
-    vi.spyOn(env.NEXTAUTH_SECRET, 'get').mockResolvedValue(TEST_JWT_SECRET);
+    serveBundle(async () => ({
+      status: 'ok',
+      workload: 'event-service',
+      environment: 'production',
+      etag: '"0123456789abcdef"',
+      stale: false,
+      fetchedAt: '2026-11-27T00:00:00.000Z',
+      secrets: { NEXTAUTH_SECRET: { value: TEST_JWT_SECRET, version: 1 } },
+      missing: [],
+    }));
+  });
+
+  afterEach(() => {
+    if (stubSts === undefined) Reflect.deleteProperty(env, 'STS');
+    else Object.defineProperty(env, 'STS', stubSts);
   });
 
   it('allows local web origin preflight for connect-ticket authorization', async () => {
@@ -292,29 +319,39 @@ describe('event-service WebSocket connection tickets', () => {
     await expect(res.json()).resolves.toEqual({ error: 'Ticket mint failed' });
   });
 
-  it('answers the retryable mint failure when the auth read never settles', async () => {
-    // Stall the first unbounded hop: authenticateToken reads the signing
-    // secret before it verifies the bearer, so a secret read that never
-    // resolves hangs the auth read. The budget must resolve the route instead
-    // of letting it hang past the client's control-plane deadline.
-    vi.spyOn(env.NEXTAUTH_SECRET, 'get').mockImplementation(() => new Promise<string>(() => {}));
+  it('answers the retryable mint failure when the auth read stalls', async () => {
+    // Stall the first hop: authenticateToken reads the signing secret before it verifies the
+    // bearer, so a bundle STS has not sent stalls the auth read. The budget must resolve the
+    // route instead of letting it wait past the client's control-plane deadline.
+    const released = Promise.withResolvers<void>();
+    serveBundle(() =>
+      released.promise.then(() => ({ status: 'denied', reason: 'unknown_workload' }) as const)
+    );
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const token = await chatToken('user-ticket-hanging-auth');
     const startedAt = Date.now();
 
-    const res = await SELF.fetch('https://events.test/connect-ticket', {
-      method: 'POST',
-      headers: { authorization: `Bearer ${token}` },
-    });
+    try {
+      const res = await SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
 
-    const elapsed = Date.now() - startedAt;
-    // A stalled hop is not a fault here, so the route answers the retryable
-    // status the client's reconnect-and-retry path already handles.
-    expect(res.status).toBe(503);
-    await expect(res.json()).resolves.toEqual({ error: 'Ticket mint failed' });
-    // It waited for the budget rather than returning early, and stayed inside
-    // the client's deadline, so the client never sees the gateway's 504.
-    expect(elapsed).toBeGreaterThanOrEqual(TICKET_MINT_BUDGET_MS);
-    expect(elapsed).toBeLessThan(CONTROL_PLANE_DEADLINE_MS);
+      const elapsed = Date.now() - startedAt;
+      // A stalled hop is not a fault here, so the route answers the retryable
+      // status the client's reconnect-and-retry path already handles.
+      expect(res.status).toBe(503);
+      await expect(res.json()).resolves.toEqual({ error: 'Ticket mint failed' });
+      // It waited for the budget rather than returning early, and stayed inside
+      // the client's deadline, so the client never sees the gateway's 504.
+      expect(elapsed).toBeGreaterThanOrEqual(TICKET_MINT_BUDGET_MS);
+      expect(elapsed).toBeLessThan(CONTROL_PLANE_DEADLINE_MS);
+    } finally {
+      // Release the stalled bundle read. workerd cancels the request's work at the deadline, so
+      // no continuation of that read runs and nothing here waits for one.
+      released.resolve();
+      error.mockRestore();
+    }
   }, 20_000);
 
   it('emits one allow-listed duration line per mint, stripped of query and identity', async () => {

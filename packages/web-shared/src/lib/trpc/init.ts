@@ -1,7 +1,9 @@
 import 'server-only';
 import { headers } from 'next/headers';
+import type { NextResponse } from 'next/server';
 import { accountBlockedRefusalReason, isSelfCleanupProcedureCall } from '@kilocode/app-shared/auth';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import type { KiloApiUtsPolicy } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { SessionCheckUnavailableError } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { initTRPC, TRPCError } from '@trpc/server';
 import type { ProcedureType } from '@trpc/server';
@@ -59,6 +61,7 @@ import { captureMessage, setTag, trpcMiddleware } from '@sentry/nextjs';
 import {
   AccountBlockedError,
   AuthContextError,
+  KiloApiUtsRefusal,
   trpcErrorFormatter,
 } from '@kilocode/web-shared/lib/trpc/transport';
 import {
@@ -130,6 +133,12 @@ export type TRPCContext = {
   /** `uts` when a UTS browser session (`kilo-web`) authenticated the request. */
   browserSessionFamily?: 'uts';
   /**
+   * `uts` when a verified UTS user bearer (`kilo-api`) authenticated the request. Request
+   * telemetry (the Sentry `userId` tag and the timing line) then carries no raw account id;
+   * procedures, rate limits and business records still act for `user`.
+   */
+  userBearerFamily?: 'uts';
+  /**
    * Step-up state measured by `adminProcedure` for a request proof, so a
    * specialized guard chained on it can reuse the result instead of
    * evaluating twice.
@@ -197,7 +206,60 @@ export type CreateTRPCContextOpts = {
   info?: ControlPlaneRequestInfo;
   /** Sets `TRPCContext.fromDb`; the gateway's REST facet passes `readDb`. */
   fromDb?: ModelStatsLoadClient;
+  /** Derived from the parsed calls or an explicit REST scope, never a request header. */
+  uts?: KiloApiUtsPolicy;
 };
+
+function utsRefusalCode(status: number): TRPCError['code'] {
+  switch (status) {
+    case 400:
+      return 'BAD_REQUEST';
+    case 401:
+      return 'UNAUTHORIZED';
+    case 403:
+      return 'FORBIDDEN';
+    case 429:
+      return 'TOO_MANY_REQUESTS';
+    case 503:
+      return 'SERVICE_UNAVAILABLE';
+    default:
+      return 'INTERNAL_SERVER_ERROR';
+  }
+}
+
+/**
+ * The context's refusal of a selected UTS browser session's final answer (`utsBrowserRefusal`).
+ * It keeps the code, message and cause of the refusal it is built from: an ended cookie still asks
+ * to sign in, a blocked mobile account stays typed, an unchecked session never signs out. It also
+ * carries the shared answer, whose status, body and `no-store`/`Retry-After` headers the route
+ * adapters send unchanged (`/api/trpc` in both of its formats, and `handleTRPCRequest`).
+ */
+export class UtsBrowserSessionRefusal extends TRPCError {
+  constructor(
+    refusal: Pick<TRPCError, 'code' | 'message' | 'cause'>,
+    readonly response: NextResponse<{ error: string }>
+  ) {
+    super({ code: refusal.code, message: refusal.message, cause: refusal.cause });
+  }
+}
+
+/**
+ * The selected browser session's refusal, typed by its shared answer. Only a 401 is a missing
+ * session (`AuthContextError`, the sign-out hint): an authorization denial (403) is never turned
+ * into one, so its code and `httpStatus` follow the answer and it carries no `authRequired`.
+ */
+function utsBrowserSessionRefusal(
+  refusal: TRPCError,
+  response: NextResponse<{ error: string }>
+): UtsBrowserSessionRefusal {
+  if (!(refusal.cause instanceof AuthContextError) || response.status === 401) {
+    return new UtsBrowserSessionRefusal(refusal, response);
+  }
+  return new UtsBrowserSessionRefusal(
+    { code: utsRefusalCode(response.status), message: 'Browser session refused', cause: undefined },
+    response
+  );
+}
 
 /**
  * The context's refusal for an authentication result without a usable user,
@@ -209,6 +271,8 @@ export function contextAuthRefusal(
     user: unknown;
     refusalReason?: unknown;
     sessionCheckUnavailable?: { retryAfterSeconds: number | null };
+    /** The Bearer challenge of an anonymous request to an opted-in UTS route; see AuthContextError. */
+    discoveryChallenge?: string | null;
   },
   headersList: Pick<Headers, 'get'> | null | undefined
 ): TRPCError | null {
@@ -253,7 +317,7 @@ export function contextAuthRefusal(
     // Marks this as a genuine session failure (vs a procedure-level
     // UNAUTHORIZED like org-access denial) so the mobile client signs out
     // only here — see AuthContextError / data.authRequired.
-    cause: new AuthContextError(),
+    cause: new AuthContextError(auth.discoveryChallenge ?? undefined),
   });
 }
 
@@ -267,6 +331,7 @@ export function readContextAuth(opts: {
   requestPathname: string | undefined;
   info?: ControlPlaneRequestInfo;
   startedAt?: number;
+  uts?: KiloApiUtsPolicy;
 }) {
   return withControlPlaneBudget({
     path: controlPlanePathFromInfo(opts.info),
@@ -282,6 +347,7 @@ export function readContextAuth(opts: {
         // admitsRefusedAccount), so every other call keeps the block refusal
         // in contextAuthRefusal.
         allowRefusedAccountSelfCleanup: admitsRefusedAccount(opts.info),
+        ...(opts.uts !== undefined && { uts: opts.uts }),
       }),
     startedAt: opts.startedAt,
     surface: 'context',
@@ -311,16 +377,42 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     refusalReason,
     sessionCheckUnavailable,
     browserSessionFamily,
+    userBearerFamily,
+    authFailedResponse,
+    utsRefusal,
+    utsBrowserRefusal,
   } = await readContextAuth({
     headersList,
     requestPathname: opts?.req ? new URL(opts.req.url).pathname : undefined,
     info: opts?.info,
     startedAt,
+    uts: opts?.uts,
   });
+  if (utsRefusal !== undefined && authFailedResponse !== null) {
+    throw new TRPCError({
+      code: utsRefusalCode(authFailedResponse.status),
+      message: 'Bearer credential refused',
+      cause: new KiloApiUtsRefusal(authFailedResponse, utsRefusal),
+    });
+  }
   // Non-null whenever `user` is null, so the second test only narrows `user`.
-  const refusal = contextAuthRefusal({ user, refusalReason, sessionCheckUnavailable }, headersList);
+  const refusal = contextAuthRefusal(
+    {
+      user,
+      refusalReason,
+      sessionCheckUnavailable,
+      discoveryChallenge:
+        opts?.uts === undefined
+          ? null
+          : (authFailedResponse?.headers.get('www-authenticate') ?? null),
+    },
+    headersList
+  );
+  if (refusal !== null && utsBrowserRefusal === true && authFailedResponse !== null) {
+    throw utsBrowserSessionRefusal(refusal, authFailedResponse);
+  }
   if (refusal !== null || !user) throw refusal;
-  setTag('userId', user.id);
+  if (userBearerFamily !== 'uts') setTag('userId', user.id);
   const authViaToken = authViaTokenFromHeaders(headersList);
   return {
     user,
@@ -339,6 +431,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     webSessionId,
     webSessionPepper: webSessionPepper ?? null,
     browserSessionFamily,
+    userBearerFamily,
     ip: clientIpFromHeaders(headersList),
     headersList,
     controlPlaneStartedAt: isMobileClient(headersList?.get(APP_CLIENT_HEADER))
@@ -403,7 +496,7 @@ export const timingMiddleware = async <TResult extends { ok: boolean }>({
         procedureType: type, // 'query' | 'mutation' | 'subscription'
         durationMs: Math.round(durationMs),
         ok: result.ok,
-        userId: ctx.user?.id ?? null,
+        userId: ctx.userBearerFamily === 'uts' ? null : (ctx.user?.id ?? null),
         dimensions,
       })
     )

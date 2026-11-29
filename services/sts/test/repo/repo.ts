@@ -27,6 +27,7 @@ export const SHARED_SECRET_NAMES: readonly string[] = [
   // Single holder, but the value is already shared outside STS: apps/web's bot-token mint
   // authenticates with it too, so it cannot live in one Workload's folder.
   'BOT_TOKEN_MINT_SECRET',
+  'AUTO_ROUTING_DECISION_SECRET',
 ];
 
 export function policyFileNames(): string[] {

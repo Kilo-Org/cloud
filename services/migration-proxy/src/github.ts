@@ -1,11 +1,20 @@
+import type { ServiceTokens } from '@kilocode/service-token-client';
+import {
+  MIGRATION_PROXY_GITHUB_MINT_PROOF,
+  STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF,
+} from '@kilocode/sts-contracts';
 import { z } from 'zod';
-import { REPOSITORY } from './config';
+import { GITHUB_RELAY_URL, REPOSITORY } from './config';
 
 /**
  * Read-only GitHub calls of the proxy (contract §5 steps 3-5), with an installation token of the
  * `kilo-migration-proxy` App: minted for this one repository with read permissions only, and
  * cached until 10 minutes before it expires. Every call that cannot answer now (a rate limit, a
  * 5xx, a network failure, a refused token) throws `GithubUnavailableError`; a later alarm retries.
+ *
+ * With `relay` set, repository reads use the GitHub relay's allowlisted address and carry both
+ * an STS token and the installation token. The normal mint still uses `apiUrl`; an IP allow
+ * list can refuse it too.
  */
 
 /** GitHub's REST API; only the local stack (`development`) points elsewhere, at a fake. */
@@ -65,7 +74,12 @@ export type GithubAppCredentials = {
   apiUrl: string;
   /** The App's PEM private key (PKCS#1, as GitHub issues it, or PKCS#8), read when needed. */
   privateKey: () => Promise<string>;
+  /** The relay's base URL (its caller prefix included) and its STS token, read per call. */
+  relay?: { url: string; token: () => Promise<string>; invalidate: (token: string) => void };
 };
+
+/** The header that carries the STS token to the relay; `Authorization` stays GitHub's. */
+export const RELAY_AUTHORIZATION_HEADER = 'Kilo-Relay-Authorization';
 
 const CompareSchema = z.object({
   status: z.enum(['identical', 'ahead', 'behind', 'diverged']),
@@ -98,6 +112,13 @@ const ContentsSchema = z.union([
   z.array(z.unknown()),
 ]);
 const TokenSchema = z.object({ token: z.string().min(1), expires_at: z.iso.datetime() });
+const ProofMintResponseSchema = z.strictObject({
+  token: z
+    .string()
+    .max(2048)
+    .regex(/^[A-Za-z0-9._~+/-]+=*$/),
+  expires_at: z.iso.datetime(),
+});
 const ErrorBodySchema = z.object({
   message: z.string().optional(),
   documentation_url: z.string().optional(),
@@ -145,8 +166,12 @@ export function pkcs8Der(pem: string): Uint8Array {
   return der(0x30, content);
 }
 
-/** An RS256 App JWT: issued a minute back for clock skew, valid 9 minutes. */
-async function appJwt(appId: string, pem: string, now: number): Promise<string> {
+async function appJwt(
+  appId: string,
+  pem: string,
+  now: number,
+  expiresInSeconds = 540
+): Promise<string> {
   const key = await crypto.subtle.importKey(
     'pkcs8',
     pkcs8Der(pem),
@@ -154,9 +179,9 @@ async function appJwt(appId: string, pem: string, now: number): Promise<string> 
     false,
     ['sign']
   );
-  const issuedAt = Math.floor(now / 1000) - 60;
+  const nowSeconds = Math.floor(now / 1000);
   const signingInput = `${base64url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }))}.${base64url(
-    JSON.stringify({ iat: issuedAt, exp: issuedAt + 600, iss: appId })
+    JSON.stringify({ iat: nowSeconds - 60, exp: nowSeconds + expiresInSeconds, iss: appId })
   )}`;
   const signature = await crypto.subtle.sign(
     'RSASSA-PKCS1-v1_5',
@@ -166,11 +191,21 @@ async function appJwt(appId: string, pem: string, now: number): Promise<string> 
   return `${signingInput}.${base64url(new Uint8Array(signature))}`;
 }
 
-/** A rate-limit answer (403/429 with no remaining quota, or `Retry-After`) and its reset time. */
-function rateLimitedUntil(response: Response, now: number): number | null {
-  if (response.status !== 403 && response.status !== 429) return null;
+/**
+ * When to come back: a rate-limit answer (403/429 with no remaining quota, or `Retry-After`), or a
+ * 503 with `Retry-After` (the GitHub relay when busy); null for any other answer.
+ */
+function rateLimitedUntil(response: Response, now: number, throughRelay: boolean): number | null {
+  if (
+    response.status !== 403 &&
+    response.status !== 429 &&
+    !(throughRelay && response.status === 503)
+  ) {
+    return null;
+  }
   const retryAfter = response.headers.get('retry-after');
   if (retryAfter !== null && /^[0-9]+$/.test(retryAfter)) return now + Number(retryAfter) * 1000;
+  if (response.status === 503) return null;
   if (response.headers.get('x-ratelimit-remaining') === '0') {
     const reset = Number(response.headers.get('x-ratelimit-reset'));
     return Number.isFinite(reset) && reset > 0 ? reset * 1000 : now + 60_000;
@@ -184,6 +219,79 @@ function segments(path: string): string {
 
 /** Each GitHub call, body included, gets this long before it counts as a network failure. */
 export const GITHUB_REQUEST_TIMEOUT_MS = 30_000;
+
+const PROOF_MINT_RESPONSE_BYTES = 4096;
+const PROOF_MINT_MAX_TOKEN_LIFETIME_MS = 60 * 60 * 1000 + 5000;
+
+async function proofMintBody(response: Response): Promise<unknown> {
+  const reader: ReadableStreamDefaultReader<unknown> | undefined = response.body?.getReader();
+  if (!reader) throw new Error('missing proof response');
+  const bytes = new Uint8Array(PROOF_MINT_RESPONSE_BYTES);
+  let length = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!(value instanceof Uint8Array)) throw new Error('invalid proof response chunk');
+      if (length + value.byteLength > bytes.byteLength) throw new Error('oversize proof response');
+      bytes.set(value, length);
+      length += value.byteLength;
+    }
+    return JSON.parse(
+      new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes.subarray(0, length))
+    );
+  } finally {
+    void reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+}
+
+export async function mintGithubProofToken(
+  credentials: Pick<GithubAppCredentials, 'appId' | 'installationId' | 'privateKey'>,
+  proofAuthorization: Pick<ServiceTokens, 'get'>,
+  fetcher: GithubFetch,
+  now: () => number = Date.now
+): Promise<z.infer<typeof ProofMintResponseSchema>> {
+  const { appId, installationId, repositoryId, path, assertionLifetimeSeconds } =
+    MIGRATION_PROXY_GITHUB_MINT_PROOF;
+  if (
+    credentials.appId !== appId ||
+    credentials.installationId !== installationId ||
+    Number(REPOSITORY.id) !== repositoryId
+  ) {
+    throw new GithubUnavailableError('relay mint proof identity mismatch');
+  }
+  try {
+    const stsToken = await proofAuthorization.get(STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF);
+    const pem = await credentials.privateKey();
+    const assertion = await appJwt(appId, pem, now(), assertionLifetimeSeconds);
+    const response = await fetcher(new URL(path, GITHUB_RELAY_URL).href, {
+      method: 'POST',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(GITHUB_REQUEST_TIMEOUT_MS),
+      headers: {
+        Authorization: `Bearer ${assertion}`,
+        [RELAY_AUTHORIZATION_HEADER]: `Bearer ${stsToken}`,
+      },
+    });
+    if (
+      response.status !== 201 ||
+      response.redirected ||
+      response.headers.get('cache-control') !== 'no-store'
+    ) {
+      void response.body?.cancel().catch(() => undefined);
+      throw new Error('invalid proof response');
+    }
+    const result = ProofMintResponseSchema.parse(await proofMintBody(response));
+    const remainingMs = Date.parse(result.expires_at) - now();
+    if (!(remainingMs > 0 && remainingMs <= PROOF_MINT_MAX_TOKEN_LIFETIME_MS)) {
+      throw new Error('invalid proof expiration');
+    }
+    return result;
+  } catch {
+    throw new GithubUnavailableError('relay mint proof failed');
+  }
+}
 
 type GithubOp =
   | 'token'
@@ -262,7 +370,8 @@ export function createGithubClient(
 ): GithubClient {
   let cached: { token: string; expiresAt: number } | null = null;
   const API = credentials.apiUrl;
-  const REPO = `${API}/repos/${REPOSITORY.fullName}`;
+  const relay = credentials.relay;
+  const REPO = `${relay?.url ?? API}/repos/${REPOSITORY.fullName}`;
 
   const headers = (authorization: string) => ({
     Accept: 'application/vnd.github+json',
@@ -279,7 +388,7 @@ export function createGithubClient(
       const timedOut = error instanceof Error && error.name === 'TimeoutError';
       throw unavailable(op, 'network', { ...NO_ANSWER, timedOut });
     }
-    const limited = rateLimitedUntil(response, now());
+    const limited = rateLimitedUntil(response, now(), relay !== undefined && op !== 'token');
     if (limited !== null) {
       throw unavailable(op, 'rate limited', await failureOf(response), limited);
     }
@@ -332,7 +441,34 @@ export function createGithubClient(
     url: string,
     notFound: readonly number[] = [404]
   ): Promise<unknown> => {
-    const response = await send(op, url, { headers: headers(`token ${await token()}`) });
+    const readHeaders = headers(`token ${await token()}`);
+    let response: Response;
+    if (relay === undefined) {
+      response = await send(op, url, { headers: readHeaders });
+    } else {
+      let stsToken: string;
+      try {
+        stsToken = await relay.token();
+      } catch {
+        throw unavailable(op, 'relay token unavailable');
+      }
+      response = await send(op, url, {
+        headers: { ...readHeaders, [RELAY_AUTHORIZATION_HEADER]: `Bearer ${stsToken}` },
+        redirect: 'manual',
+      });
+      if (response.status >= 300 && response.status < 400) {
+        void response.body?.cancel().catch(() => undefined);
+        throw unavailable(op, 'relay redirect', { ...NO_ANSWER, status: response.status });
+      }
+      // The relay's own 401 carries this RFC 9728 challenge; it never forwards GitHub's challenge.
+      if (
+        response.status === 401 &&
+        response.headers.get('www-authenticate')?.includes('resource_metadata=')
+      ) {
+        relay.invalidate(stsToken);
+        throw unavailable(op, 'relay 401', await failureOf(response));
+      }
+    }
     if (notFound.includes(response.status)) return null;
     if (!response.ok) {
       if (response.status === 401) cached = null;

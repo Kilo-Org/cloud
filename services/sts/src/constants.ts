@@ -67,8 +67,19 @@ export const POLICY_CHANGE_REFRESH_DELAY_MS = 5_000;
 /** A bundle object asks the refresher to confirm its alarm at most this often. */
 export const REFRESHER_CHECK_INTERVAL_MS = 60 * 1000;
 
-/** A delivery's audit row is relayed this long after the append. */
-export const RELAY_DELAY_MS = 5_000;
+/**
+ * An audit row is relayed this long after the append, and an object with unsent rows relays
+ * again this often; every audit-writing object (bundle, token signer, denial, refresher, lease,
+ * deploy token) uses it. 30 s, not 5 s: each object sends fewer, larger queue messages, so the
+ * audit relay's main consumer, one active delivery at a time, keeps up. Each message still holds
+ * at most 500 events and 60 KB: `relayAudit` reads at most 20 batches of 500 rows per alarm
+ * (10,000 rows, about 330 rows a second per object) and splits a batch over 60 KB into more
+ * sends. A row reaches the queue within about 30 s of its append (about 90 s when that relay
+ * fails), then the archive and Axiom once the consumer takes it. Must not return to 5 s while the
+ * relay's `max_concurrency` is 1: roll back the relay's concurrency first
+ * (services/audit-relay/README.md, "Rollback").
+ */
+export const RELAY_DELAY_MS = 30_000;
 
 /** Retry delay after a failed relay. */
 export const RELAY_RETRY_MS = 60 * 1000;
@@ -125,8 +136,30 @@ export const TOKEN_KEY_PUBLISH_AHEAD_MS = 7 * 24 * 60 * 60 * 1000;
  */
 export const TOKEN_KEY_RETIRED_GRACE_MS = TOKEN_CLOCK_SKEW_SECONDS * 1000;
 
-/** Each isolate serves the token key set from memory this long; the response itself is no-store. */
+/**
+ * The token key set is at most this old when STS serves it, counted from the shard reads that
+ * built it: the key-set object's document and each isolate's copy of it both expire this long after
+ * those reads, so the two layers never add up. The response itself is no-store.
+ */
 export const TOKEN_JWKS_CACHE_MS = 5 * 60 * 1000;
+
+/** While reads arrive, the key-set object rebuilds its document this long before it expires. */
+export const TOKEN_KEY_SET_REFRESH_AHEAD_MS = 60 * 1000;
+
+/** After a failed background rebuild, the key-set object tries again after this long. */
+export const TOKEN_KEY_SET_RETRY_MS = 5_000;
+
+/**
+ * STS stops waiting for the key-set object after this long: past the object's own bound on a
+ * rebuild (`TOKEN_SIGNER_DEADLINE_MS` per shard, in parallel).
+ */
+export const TOKEN_KEY_SET_DEADLINE_MS = TOKEN_SIGNER_DEADLINE_MS + 1_000;
+
+/**
+ * A token signer waits this long for the key-set object to take note of a ring change before it
+ * goes on; a missed note leaves the document to expire on its own (`TOKEN_JWKS_CACHE_MS`).
+ */
+export const TOKEN_KEY_SET_NOTIFY_DEADLINE_MS = 2_000;
 
 /**
  * Token signer objects per environment. STS picks one at random per mint call, so the instances

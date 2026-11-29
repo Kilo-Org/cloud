@@ -30,10 +30,9 @@ scopes:
   - o11y:api-metrics.write
   - o11y:alerting.read
   - o11y:alerting.write
-# UTS grants, development only until phase 4's activation go; staging and production get them as
-# additions to their keys below. The web app reads the UTS revocation feed (uts-feed), ends or
-# revokes a subject's sessions and credentials (uts), and signs its kilo-web client assertion with
-# UTS_KILO_WEB_CLIENT_KEY (UTS_KILO_WEB_CLIENT_KEY_NEXT during a rotation).
+# The staging Web proof reads the UTS revocation feed (uts-feed) and uses UTS_KILO_WEB_CLIENT_KEY
+# to sign kilo-web client assertions. The UTS subject/session/credential scopes and NEXT rotation
+# key remain development only; production has no UTS grants.
 # Bouncer (repo Kilo-Org/bouncer) runs in production only and accepts only production STS tokens,
 # so its scopes are a production grant: the shared Bouncer client sends one token per call
 # (bouncer:decide for decide, charge-decide and release; bouncer:usage.write for usage and credit
@@ -44,11 +43,19 @@ scopes:
 # finding dismissal enqueues at Security Sync (security-sync), its calls to the web-called
 # /internal/* routes of Security Auto Analysis, Model Eval Ingest, Webhook Agent Ingest, Session
 # Sync and the Notifications Worker (one internal.call scope each), its Auto Routing admin reads
-# and writes (auto-routing), and its Auto Routing Benchmark admin reads, writes and routing-table
-# reads (auto-routing-benchmark) are a production grant, like every phase 2 C1 grant; another
+# and writes (auto-routing), its Auto Routing Benchmark admin reads, writes and routing-table reads
+# (auto-routing-benchmark), and its posts into a user's bot conversation at Kilo Chat
+# (kilo-chat:messages.post-as-user) are a production grant, like every phase 2 C1 grant; another
 # environment gets them by adding its key.
 # INTERNAL_API_SECRET, staging and production only: the internal API secret read under
 # SECRETS_SOURCE=sts (packages/web-shared/src/lib/sts-secret-reader.ts); previews keep `env`.
+# The four database URLs, staging and production only (decision D67): POSTGRES_URL, the primary
+# (packages/db/src/database-url.ts), and the three read replica URLs of
+# packages/web-shared/src/lib/read-replicas.ts, which packages/web-shared/src/lib/drizzle.ts
+# connects with, for their read under SECRETS_SOURCE=sts; that reader change is in the
+# secrets-cutover PR. A granted name that comes back `missing` is a configuration error for the
+# reader to report: a missing EU replica keeps today's behaviour and never routes EU reads to the
+# primary. Previews keep `env`.
 environmentGrants:
   development:
     audiences:
@@ -63,8 +70,17 @@ environmentGrants:
       - UTS_KILO_WEB_CLIENT_KEY
       - UTS_KILO_WEB_CLIENT_KEY_NEXT
   staging:
+    audiences:
+      - uts-feed
+    scopes:
+      - uts-feed:revocation.read
     secrets:
       - INTERNAL_API_SECRET
+      - POSTGRES_URL
+      - POSTGRES_REPLICA_US_URL
+      - POSTGRES_REPLICA_EU_URL
+      - POSTGRES_REPLICA_EU_URL_2
+      - UTS_KILO_WEB_CLIENT_KEY
   production:
     audiences:
       - bouncer
@@ -78,6 +94,7 @@ environmentGrants:
       - notifications
       - auto-routing
       - auto-routing-benchmark
+      - kilo-chat
     scopes:
       - bouncer:decide
       - bouncer:usage.write
@@ -99,5 +116,10 @@ environmentGrants:
       - auto-routing-benchmark:admin.read
       - auto-routing-benchmark:admin.write
       - auto-routing-benchmark:routing-tables.read
+      - kilo-chat:messages.post-as-user
     secrets:
       - INTERNAL_API_SECRET
+      - POSTGRES_URL
+      - POSTGRES_REPLICA_US_URL
+      - POSTGRES_REPLICA_EU_URL
+      - POSTGRES_REPLICA_EU_URL_2

@@ -1,0 +1,224 @@
+name: Decide Vercel Apps
+
+on:
+  workflow_call:
+    inputs:
+      target_environment:
+        description: 'Environment whose serving deployments decide the two apps'
+        required: true
+        type: string
+      source_sha:
+        description: 'Tested commit to compare against the serving deployments'
+        required: true
+        type: string
+    secrets:
+      # The stage jobs' own project tokens, used here only to read what serves the
+      # environment. They stay optional: a run without them stages both apps.
+      VERCEL_APP_TOKEN:
+        description: 'Vercel token for the kilocode-app project'
+        required: false
+      VERCEL_AI_GATEWAY_TOKEN:
+        description: 'Vercel token for the kilocode-ai-gateway project'
+        required: false
+    outputs:
+      app:
+        description: "'false' when kilocode-app's build inputs are unchanged"
+        value: ${{ jobs.decide.outputs.app }}
+      ai_gateway:
+        description: "'false' when kilocode-ai-gateway's build inputs are unchanged"
+        value: ${{ jobs.decide.outputs.ai_gateway }}
+
+permissions:
+  contents: read
+
+# The decision is advisory: every step is best effort, and a job that fails,
+# times out or is cancelled publishes no output, which the callers read as
+# "stage both". The release (database gate, Worker deploy) never waits for it.
+jobs:
+  decide:
+    # Guard: privileged workflow — only the canonical repo may run it.
+    if: github.repository == 'Kilo-Org/cloud' && inputs.source_sha != ''
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    timeout-minutes: 8
+    outputs:
+      app: ${{ steps.decide.outputs.app }}
+      ai_gateway: ${{ steps.decide.outputs.ai_gateway }}
+
+    steps:
+      # Full history so the diff resolves the serving commit against the
+      # candidate. The checkout is the revision this workflow was loaded from;
+      # the candidate is checked out below, after the serving read.
+      - name: Checkout code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        continue-on-error: true
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      # The fingerprint the stage job stamps on its deployment: the content of
+      # the staging workflow at the revision that is running (this checkout is
+      # the workflow revision with full history). A live deployment built by a
+      # different revision — a reverted CLI pin, for example — does not name a
+      # commit this gate may diff from. Empty means the decision cannot verify
+      # it, and every app stages.
+      - name: Fingerprint the stage workflow
+        id: fingerprint
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW_SHA: ${{ github.workflow_sha || github.sha }}
+        run: |
+          sha=$(node scripts/workflow-fingerprint.mjs \
+            --path .github/workflows/stage-vercel-deployment.yml \
+            --ref "$WORKFLOW_SHA" 2>/dev/null || true)
+          if [ -z "$sha" ]; then
+            echo "::warning::could not fingerprint the running stage workflow; staging both apps" >&2
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      # The selected app reads the commit its environment serves with the stage
+      # jobs' own project tokens. Those tokens can deploy, so they exist only in
+      # this step, which runs selector code at this workflow's revision before
+      # any candidate checkout, and publishes two commits. Every later step sees
+      # the commits, never the tokens.
+      #
+      # The stamp's trust boundary is Vercel deploy rights: anyone who can create
+      # a deployment in the project can set `kiloCommitSha`. A selector that
+      # verified the stamp itself would only restate that. It does require the
+      # deployment's own `githubCommitSha`, when Vercel recorded one, to name the
+      # same commit, and its `kiloWorkflowSha` to equal the fingerprint below.
+      #
+      # This job runs without an `environment:` protection rule: it reads
+      # deployments and decides, and the deploy-capable tokens never leave this
+      # one step.
+      #
+      # Two configuration changes leave no timestamp the selector can see — a
+      # deleted environment variable, and a variable shared from the team rather
+      # than stored on the project — so a live build can predate them unnoticed.
+      # Redeploy from the Vercel dashboard, or push any commit touching the app,
+      # to rebuild with the current configuration.
+      - name: Read the commit each app serves
+        id: live
+        continue-on-error: true
+        env:
+          TARGET_ENVIRONMENT: ${{ inputs.target_environment }}
+          WORKFLOW_FINGERPRINT: ${{ steps.fingerprint.outputs.sha }}
+          VERCEL_ORG_ID: ${{ vars.VERCEL_ORG_ID }}
+          APP_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID_APP }}
+          AI_GATEWAY_PROJECT_ID: ${{ vars.VERCEL_PROJECT_ID_AI_GATEWAY }}
+          APP_TOKEN: ${{ secrets.VERCEL_APP_TOKEN }}
+          AI_GATEWAY_TOKEN: ${{ secrets.VERCEL_AI_GATEWAY_TOKEN }}
+        run: |
+          set -uo pipefail
+          # Warnings go to stderr: stdout is the commit this function returns.
+          live_commit() {
+            local name="$1" project="$2" token="$3" reason_file="$4"
+            if [ -z "$WORKFLOW_FINGERPRINT" ]; then
+              echo "::warning::no fingerprint for the running stage workflow; staging $name" >&2
+              printf '%s' 'no workflow fingerprint' > "$reason_file"
+              return 0
+            fi
+            if [ -z "$project" ] || [ -z "$token" ]; then
+              echo "::warning::$name has no project id or token; staging it" >&2
+              printf '%s' 'no project id or token' > "$reason_file"
+              return 0
+            fi
+            VERCEL_PROJECT_TOKEN="$token" \
+              node scripts/vercel-live-commit.mjs \
+              --project "$project" --environment "$TARGET_ENVIRONMENT" \
+              --workflow-sha "$WORKFLOW_FINGERPRINT" \
+              2> "$reason_file" || true
+            sed -i 's/^live [a-z]*: //' "$reason_file"
+          }
+          app_reason=$(mktemp)
+          ai_gateway_reason=$(mktemp)
+          app=$(live_commit kilocode-app "$APP_PROJECT_ID" "$APP_TOKEN" "$app_reason")
+          ai_gateway=$(live_commit kilocode-ai-gateway "$AI_GATEWAY_PROJECT_ID" "$AI_GATEWAY_TOKEN" "$ai_gateway_reason")
+          echo "app=$app" >> "$GITHUB_OUTPUT"
+          echo "ai_gateway=$ai_gateway" >> "$GITHUB_OUTPUT"
+          echo "app_reason=$(head -c 200 "$app_reason" | tr '\n' ' ')" >> "$GITHUB_OUTPUT"
+          echo "ai_gateway_reason=$(head -c 200 "$ai_gateway_reason" | tr '\n' ' ')" >> "$GITHUB_OUTPUT"
+          echo "Serving $TARGET_ENVIRONMENT commits: kilocode-app=\`${app:-unknown}\`, kilocode-ai-gateway=\`${ai_gateway:-unknown}\`." >> "$GITHUB_STEP_SUMMARY"
+
+      # The decision runs the detector, which lists the workspace graph through
+      # pnpm. Every step here is best effort: a failed setup or install leaves
+      # both app flags on their fail-open default (stage both).
+      - name: Setup pnpm
+        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        continue-on-error: true
+
+      - name: Setup Node.js
+        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        continue-on-error: true
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'pnpm'
+
+      - name: Install root dependencies
+        continue-on-error: true
+        run: pnpm --filter kilocode-monorepo install --frozen-lockfile --ignore-scripts
+
+      # The detector reads manifests and sources from the checkout it attributes,
+      # so it runs on the candidate. A failed checkout leaves both flags absent.
+      - name: Checkout the candidate
+        id: candidate
+        continue-on-error: true
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: git checkout --detach "$SOURCE_SHA"
+
+      # Each app's decision is one document: the detector's selection from the
+      # serving commit to the candidate, plus the inputs the detector cannot see
+      # (Markdown pages under apps/web, the root .gitattributes, the stage
+      # workflow). A failure, a widened selection or a missing serving commit
+      # stages that app. The reason for each app goes to the run summary.
+      - name: Decide which Vercel apps to rebuild
+        id: decide
+        continue-on-error: true
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          LIVE_APP: ${{ steps.live.outputs.app }}
+          LIVE_AI_GATEWAY: ${{ steps.live.outputs.ai_gateway }}
+          LIVE_APP_REASON: ${{ steps.live.outputs.app_reason }}
+          LIVE_AI_GATEWAY_REASON: ${{ steps.live.outputs.ai_gateway_reason }}
+          CANDIDATE: ${{ steps.candidate.outcome }}
+        run: |
+          set -uo pipefail
+          stage() {
+            local name="$1" reason="$2" label
+            label=$([ "$name" = app ] && echo app || echo ai-gateway)
+            echo "$name=true" >> "$GITHUB_OUTPUT"
+            echo "- kilocode-$label: stage ($reason)" >> "$GITHUB_STEP_SUMMARY"
+          }
+          decide_one() {
+            local name="$1" live="$2" live_reason="$3" document deploy reason label
+            label=$([ "$name" = app ] && echo app || echo ai-gateway)
+            if [ -z "$live" ]; then
+              stage "$name" "serving commit unreadable: ${live_reason:-no readable serving deployment}"
+              return 0
+            fi
+            if [ "$CANDIDATE" != "success" ]; then
+              stage "$name" "no candidate checkout"
+              return 0
+            fi
+            document=$(node scripts/vercel-app-decision.mjs \
+              --role "$name" --live "$live" --target "$SOURCE_SHA") || document=""
+            if [ -z "$document" ]; then
+              stage "$name" "decision failed"
+              return 0
+            fi
+            deploy=$(jq -r '.deploy' <<< "$document")
+            reason=$(jq -r '.reason' <<< "$document")
+            # Only an exact `false` skips: a missing, mistyped or unreadable
+            # field stages, so a decision format change cannot skip a build.
+            if [ "$deploy" = "false" ]; then
+              echo "$name=false" >> "$GITHUB_OUTPUT"
+              echo "- kilocode-$label: skip (${reason:-no reason})" >> "$GITHUB_STEP_SUMMARY"
+            else
+              stage "$name" "${reason:-decision output not exactly false}"
+            fi
+          }
+          decide_one app "$LIVE_APP" "$LIVE_APP_REASON"
+          decide_one ai_gateway "$LIVE_AI_GATEWAY" "$LIVE_AI_GATEWAY_REASON"

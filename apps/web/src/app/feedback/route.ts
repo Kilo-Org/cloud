@@ -6,6 +6,7 @@ import { FeedbackFor, FeedbackSource } from '@/lib/feedback/enums';
 import { isFeedbackRateLimitError } from '@/lib/feedback/rate-limit';
 import { submitUserFeedback } from '@/lib/feedback/submit';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 
 /**
  * HTTP twin of the `feedback.submit` tRPC mutation. An authenticated agent
@@ -23,7 +24,10 @@ const SubmitFeedbackRequestSchema = z.object({
 });
 
 export async function POST(request: NextRequest): Promise<NextResponse> {
-  const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: false });
+  const { user, authFailedResponse } = await getUserFromAuth({
+    adminOnly: false,
+    uts: { scope: KILO_API_UTS_SCOPES.feedbackWrite },
+  });
   if (!user) return authFailedResponse;
 
   let rawBody: unknown;

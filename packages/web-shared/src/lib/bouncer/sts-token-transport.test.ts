@@ -80,6 +80,15 @@ function bouncerCalls(): Headers[] {
     .map(([, init]) => new Headers(init?.headers));
 }
 
+function expectNoBouncerSend(): void {
+  expect(
+    bouncerCalls().map(headers => ({
+      bearer: headers.has('authorization'),
+      legacy: headers.has('x-internal-api-key'),
+    }))
+  ).toEqual([]);
+}
+
 function stsCalls(): MintRequest[] {
   return mockFetch.mock.calls
     .filter(([input]) => urlOf(input) === `${STS_ISSUERS.production}/v1/token`)
@@ -116,9 +125,19 @@ beforeEach(() => {
   installBouncerAuth('kilocode-ai-gateway');
 });
 
+async function drainBackgroundMints(): Promise<void> {
+  // A route's read can register more work as it settles, including sibling-scope mints.
+  const work = jest.mocked(waitUntil).mock.calls;
+  let drained = 0;
+  while (drained < work.length) {
+    const pending = work.slice(drained);
+    drained = work.length;
+    await Promise.allSettled(pending.map(([promise]) => promise));
+  }
+}
+
 afterEach(async () => {
-  // A mint the call stopped waiting for runs on under `waitUntil`; let it end on the faked fetch.
-  await Promise.allSettled(jest.mocked(waitUntil).mock.calls.map(([promise]) => promise));
+  await drainBackgroundMints();
   global.fetch = realFetch;
   globalThis.__kilocodeBouncerAuth = undefined;
   setRuntime(savedRuntime);
@@ -220,6 +239,67 @@ describe('the installed Bouncer auth with the real transport', () => {
     }
   );
 
+  it('does not send a decide when a cold exchange exceeds the STS token wait', async () => {
+    process.env.BOUNCER_CLIENT_AUTH = 'sts';
+    mockExchangeHeld = false;
+    const exchange = Promise.withResolvers<string>();
+    mockIdentity.mockReturnValueOnce(exchange.promise);
+    const log = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const request = { requestId: 'r-cold', tier: 'anonymous', ip: '203.0.113.7' } as const;
+      // Hold the exchange open until decide finishes its own wait.
+      const verdict = await decide(request, { timeoutMs: 1_000 });
+      expect(mockIdentity).toHaveBeenCalledTimes(1);
+      expect(stsCalls()).toEqual([]);
+      expectNoBouncerSend();
+      expect(verdict).toBeNull();
+      expect(log).toHaveBeenCalledWith('[bouncer] request failed', {
+        path: '/api/v1/decide',
+        status: null,
+        error: 'sts_token_unavailable',
+      });
+
+      exchange.resolve(IDENTITY_TOKEN);
+      mockExchangeHeld = true;
+      await drainBackgroundMints();
+      await expect(
+        decide({ ...request, requestId: 'r-warm' }, { timeoutMs: 1_000 })
+      ).resolves.toEqual({ enforced: false, spendWatch: false, flags: [] });
+      expect(bouncerCalls()).toHaveLength(1);
+      const [headers] = bouncerCalls();
+      expect(headers.get('authorization')).toBe('Bearer sts-decide-token');
+      expect(headers.has('x-internal-api-key')).toBe(false);
+    } finally {
+      exchange.resolve(IDENTITY_TOKEN);
+      mockExchangeHeld = true;
+      log.mockRestore();
+    }
+  });
+
+  it('does not send a decide when the STS mint answers unavailable', async () => {
+    process.env.BOUNCER_CLIENT_AUTH = 'sts';
+    mockFetch.mockResolvedValueOnce(
+      Response.json({ status: 'unavailable', retryAfterSeconds: 1 }, { status: 503 })
+    );
+    const log = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      const verdict = await decide(
+        { requestId: 'r-unavailable', tier: 'anonymous', ip: '203.0.113.7' },
+        { timeoutMs: 1_000 }
+      );
+      expect(stsCalls()).toEqual([{ tokens: [{ audience: 'bouncer', scope: 'bouncer:decide' }] }]);
+      expectNoBouncerSend();
+      expect(verdict).toBeNull();
+      expect(log).toHaveBeenCalledWith('[bouncer] request failed', {
+        path: '/api/v1/decide',
+        status: null,
+        error: 'sts_token_unavailable',
+      });
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it.each([600, 1_200])(
     'gets an sts signup its token inside 1,500 ms behind a %i ms exchange, with no jitter',
     async exchangeMs => {
@@ -281,13 +361,34 @@ describe('the installed Bouncer auth with the real transport', () => {
       return await stsAnswers(input, init);
     });
     const started = Date.now();
+    const results = [];
     for (let row = 0; row < 3; row += 1) {
-      await deliverUsageEventWireBody({ requestId: `r-outbox-${row}` });
+      results.push(await deliverUsageEventWireBody({ requestId: `r-outbox-${row}` }));
     }
-    // Three rows, each sent at once: well under one 250 ms token wait in total.
+    // Three rows, all returning in under one token wait, without contacting the receiver.
     expect(Date.now() - started).toBeLessThan(200);
-    expect(bouncerCalls()).toHaveLength(3);
-    for (const headers of bouncerCalls()) expect(headers.get('authorization')).toBeNull();
+    expectNoBouncerSend();
+    expect(results).toEqual(
+      Array.from({ length: 3 }, () => ({
+        delivered: false,
+        permanent: false,
+        status: null,
+        error: 'sts_token_unavailable',
+      }))
+    );
+    await drainBackgroundMints();
+    await expect(deliverUsageEventWireBody({ requestId: 'r-outbox-0' })).resolves.toEqual({
+      delivered: true,
+      status: 200,
+    });
+    expect(bouncerCalls()).toHaveLength(1);
+    const [headers] = bouncerCalls();
+    const scope = stsCalls()[0]?.tokens[0]?.scope;
+    expect(scope).toBe('bouncer:usage.write');
+    expect(headers.get('authorization')).toBe(
+      `Bearer sts-${scope?.slice('bouncer:'.length)}-token`
+    );
+    expect(headers.has('x-internal-api-key')).toBe(false);
   });
 
   it('delivers a usage event with the legacy key alone while its token is not held yet', async () => {

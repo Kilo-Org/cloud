@@ -174,7 +174,9 @@ export function rotationSettings(env: Env, config: UtsConfig): RotationSettings 
   const manager = managerConfig(config);
   if (manager === null) missing.push('MANAGER_BASE_URL');
   const development = config.environment === 'development';
-  if (development ? env.UTS_LOCAL_SECRETS === undefined : env.STS === undefined) {
+  // The switch token's source, as `bundleBinding` picks it: `STS` wherever it is bound, else in
+  // development the local bundle, which holds no switch token while `UTS_LOCAL_SECRETS` is unset.
+  if (env.STS === undefined && (!development || env.UTS_LOCAL_SECRETS === undefined)) {
     missing.push(development ? 'UTS_LOCAL_SECRETS' : 'STS');
   }
   const baseUrl = development ? config.loginRotation.cloudflareBaseUrl : CLOUDFLARE_API;

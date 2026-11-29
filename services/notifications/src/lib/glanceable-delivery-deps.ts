@@ -7,6 +7,7 @@ import { and, desc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
 import { readNotificationsSecret, secretsSource } from '../secrets';
+import { withDiagnosticStage } from './diagnostic-error';
 import { sendLiveActivityApns, type ApnsCredentials } from './apns-live-activity';
 import { sendWidgetApns } from './apns-widget';
 import { glanceableSnapshotAuth } from './glanceable-snapshot-auth';
@@ -40,16 +41,18 @@ export function glanceableDeliveryDeps(
   const retireIosTarget = async (token: string) => {
     const target = iosTargets.get(token);
     if (!target) return;
-    await getDbForCall()
-      .delete(user_activity_tokens)
-      .where(
-        and(
-          eq(user_activity_tokens.id, target.id),
-          eq(user_activity_tokens.token, token),
-          eq(user_activity_tokens.kind, target.kind),
-          eq(user_activity_tokens.updated_at, target.updated_at)
+    await withDiagnosticStage('activity_token_cleanup', () =>
+      getDbForCall()
+        .delete(user_activity_tokens)
+        .where(
+          and(
+            eq(user_activity_tokens.id, target.id),
+            eq(user_activity_tokens.token, token),
+            eq(user_activity_tokens.kind, target.kind),
+            eq(user_activity_tokens.updated_at, target.updated_at)
+          )
         )
-      );
+    );
   };
 
   return {
@@ -161,20 +164,22 @@ export function glanceableDeliveryDeps(
       // An expired row can no longer reach a card: drop it, so its session
       // counts as unfollowed again. The age check repeats in the delete, so a
       // row renewed meanwhile stays.
-      await Promise.all(
-        rows
-          .filter(row => row.expired)
-          .map(row =>
-            getDbForCall()
-              .delete(user_activity_tokens)
-              .where(
-                and(
-                  eq(user_activity_tokens.id, row.id),
-                  eq(user_activity_tokens.kind, 'ios_session_activity'),
-                  expired
+      await withDiagnosticStage('activity_token_cleanup', () =>
+        Promise.all(
+          rows
+            .filter(row => row.expired)
+            .map(row =>
+              getDbForCall()
+                .delete(user_activity_tokens)
+                .where(
+                  and(
+                    eq(user_activity_tokens.id, row.id),
+                    eq(user_activity_tokens.kind, 'ios_session_activity'),
+                    expired
+                  )
                 )
-              )
-          )
+            )
+        )
       );
       const live = rows.filter(row => !row.expired);
       for (const row of live) {
@@ -243,15 +248,17 @@ export function glanceableDeliveryDeps(
       // An accepted end and an unregistered device both leave nothing to
       // update: retire this one session row. The device's other rows stay.
       if ((accepted && send.event === 'end') || result.staleTokens.includes(send.token)) {
-        await getDbForCall()
-          .delete(user_activity_tokens)
-          .where(
-            and(
-              eq(user_activity_tokens.token, send.token),
-              eq(user_activity_tokens.kind, 'android_session_ongoing'),
-              eq(user_activity_tokens.session_id, send.sessionId)
+        await withDiagnosticStage('activity_token_cleanup', () =>
+          getDbForCall()
+            .delete(user_activity_tokens)
+            .where(
+              and(
+                eq(user_activity_tokens.token, send.token),
+                eq(user_activity_tokens.kind, 'android_session_ongoing'),
+                eq(user_activity_tokens.session_id, send.sessionId)
+              )
             )
-          );
+        );
       }
       return accepted;
     },
@@ -357,15 +364,17 @@ export function glanceableDeliveryDeps(
         onGone: async token => {
           const row = rows.find(candidate => candidate.token === token);
           if (!row) return;
-          await getDbForCall()
-            .delete(user_activity_tokens)
-            .where(
-              and(
-                eq(user_activity_tokens.id, row.id),
-                eq(user_activity_tokens.updated_at, row.updated_at),
-                eq(user_activity_tokens.kind, 'ios_widget')
+          await withDiagnosticStage('activity_token_cleanup', () =>
+            getDbForCall()
+              .delete(user_activity_tokens)
+              .where(
+                and(
+                  eq(user_activity_tokens.id, row.id),
+                  eq(user_activity_tokens.updated_at, row.updated_at),
+                  eq(user_activity_tokens.kind, 'ios_widget')
+                )
               )
-            );
+          );
         },
       });
     },

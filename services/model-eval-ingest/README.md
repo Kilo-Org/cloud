@@ -110,13 +110,11 @@ Use `Sync now` for a full pull or `Repull` for a single named promotion already 
 
 Production/dev deployments need:
 
-- Production: the `STS` service binding (`services/sts/policy/model-eval-ingest.yaml` grants `/shared/INTERNAL_API_SECRET`), plus the Secrets Store binding kept for rollback. Dev: the Secrets Store binding for `INTERNAL_API_SECRET`.
+- Production: the `STS` service binding (`services/sts/policy/model-eval-ingest.yaml` grants `/shared/INTERNAL_API_SECRET`). The Secrets Store binding stays bound but production never reads it. Dev: the Secrets Store binding for `INTERNAL_API_SECRET`.
 - Web/Vercel `INTERNAL_API_SECRET` with the same value.
 - Web/Vercel `MODEL_EVAL_INGEST_URL` pointing at the deployed Worker URL.
 - Cloudflare Service Binding `BENCH_DASHBOARD` targeting the kilo-bench dashboard WorkerEntrypoint.
 
 ### Secret source
 
-Production serves `INTERNAL_API_SECRET` from the STS bundle (`SECRETS_SOURCE=sts`) with no fallback to the Secrets Store binding: a failed bundle read fails the sync request. The first non-empty value the `sts` source serves in an isolate logs `model_eval_ingest_secret_source_read` with `{ source: 'sts' }` once; a value, key or request field never appears. Rollback sets `SECRETS_SOURCE=secrets-store`; both bindings stay deployed. `env.dev` sets neither variable and has no STS binding, and `.dev.vars.example` pins `SECRETS_SOURCE=secrets-store`, so local dev keeps reading `INTERNAL_API_SECRET` from `.dev.vars`. The scheduled sync reads no secret.
-
-The background source comparison (`src/secrets-compare.ts`) is off in production (`SECRETS_COMPARE_ENABLED=false`). Only `true` with `ENVIRONMENT=production` turns it on: the first accepted `/internal/sync` key in an isolate then compares the value it matched with the other source's copy under the request's `waitUntil` and logs `model_eval_ingest_secrets_compare` with fixed fields only (`route`, `secret`, `source`, and `match`, `mismatch` or `unproven`). It never changes a response, and a refused key starts none.
+`ENVIRONMENT` fixes the source; there is no separate switch. Production (`ENVIRONMENT=production`) serves `INTERNAL_API_SECRET` only from the STS bundle, with no fallback to the Secrets Store binding: a failed bundle read fails the sync request. The first non-empty value production serves in an isolate logs `model_eval_ingest_secret_source_read` with `{ source: 'sts' }` once; a value, key or request field never appears. `env.dev` (`ENVIRONMENT=development`, which local `pnpm dev` runs) has no STS binding and reads the Secrets Store binding, so local dev keeps reading `INTERNAL_API_SECRET` from `.dev.vars`. Any other `ENVIRONMENT` refuses every keyed sync. Rollback reverts the change that fixed production on STS; both bindings stay deployed. The scheduled sync reads no secret.

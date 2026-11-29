@@ -24,10 +24,11 @@ import {
   personalOrInheritedOrganizationCondition,
 } from '@kilocode/worker-utils';
 import { z } from 'zod';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 
 import type { Env } from '../env';
-import { readSessionIngestSecret, type SessionIngestSecretsEnv } from '../secrets';
-import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import { readSessionIngestSecret } from '../secrets';
+import { secretsComparison, type SecretsCompareEnv } from '../secrets-compare';
 
 export const SESSION_SHARE_TOKEN_ISSUER = 'kilo-session-ingest';
 export const SESSION_SHARE_TOKEN_AUDIENCE = 'kilo-session-share';
@@ -97,7 +98,7 @@ export type ResolvedSessionShare = {
   contentCutoffMs: number | null;
 };
 
-export type SessionShareTokenEnv = SessionIngestSecretsEnv & {
+export type SessionShareTokenEnv = SecretsCompareEnv & {
   SESSION_SHARE_TOKEN_MIN_IAT: string | undefined;
   HYPERDRIVE: Pick<Env['HYPERDRIVE'], 'connectionString'>;
 };
@@ -157,9 +158,11 @@ export async function signSessionShareToken(
     ...(expiresAt === null ? {} : { exp: expiresAt }),
   });
 
-  return new SignJWT(payload)
+  const token = await new SignJWT(payload)
     .setProtectedHeader({ alg: 'HS256' })
     .sign(new TextEncoder().encode(secret));
+  secretsComparison.admitted(env, ctx, { route: 'session_share_sign', selected: secret });
+  return token;
 }
 
 export async function verifySessionShareToken(
@@ -172,6 +175,7 @@ export async function verifySessionShareToken(
   const minimumIat = parseMinimumIat(env.SESSION_SHARE_TOKEN_MIN_IAT);
   const nowMs = getNowMs(options);
 
+  let parsed: SessionShareTokenPayload;
   try {
     const { payload, protectedHeader } = await jwtVerify(token, new TextEncoder().encode(secret), {
       algorithms: ['HS256'],
@@ -184,11 +188,17 @@ export async function verifySessionShareToken(
       return null;
     }
 
-    const parsed = sessionShareTokenPayloadSchema.parse(payload);
-    return parsed.iat >= minimumIat ? parsed : null;
+    parsed = sessionShareTokenPayloadSchema.parse(payload);
   } catch {
     return null;
   }
+
+  if (parsed.iat < minimumIat) {
+    return null;
+  }
+  // Only an accepted token reaches the comparison; it never changes this answer.
+  secretsComparison.admitted(env, ctx, { route: 'session_share_verify', selected: secret });
+  return parsed;
 }
 
 export async function resolveSessionShareToken(

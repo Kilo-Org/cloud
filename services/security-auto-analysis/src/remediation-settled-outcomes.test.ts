@@ -1171,6 +1171,7 @@ describe('processRemediationAttempt pre-initiation cancellation settle', () => {
 const lifecycleEnv = {
   HYPERDRIVE: { connectionString: 'postgres://worker' },
   KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
+  ENVIRONMENT: 'development',
   INTERNAL_API_SECRET: { get: async () => 'internal-secret' },
 } as unknown as CloudflareEnv;
 

@@ -6,10 +6,8 @@
 
 import { DurableObject } from 'cloudflare:workers';
 import {
-  createCloudAgentNextFetchClient,
   CloudAgentNextBillingError,
   CloudAgentNextError,
-  type CloudAgentNextFetchClient,
   type CloudAgentPrepareSessionInput,
   type CloudAgentSessionHealthOutput,
   type CloudAgentTerminalReason,
@@ -26,6 +24,10 @@ import type {
 import { InternalStatusResponseSchema } from './types';
 import { doNameForAttempt } from './do-name';
 import { readCodeReviewInfraSecret } from './secrets';
+import {
+  createCloudAgentNextCaller,
+  type CloudAgentNextCaller,
+} from './cloud-agent-next-caller-auth';
 import { derivedCallbackHeaders, statusCallbackCredential } from './status-callback-auth';
 import {
   buildGitHubCloudReviewSkillCue,
@@ -458,8 +460,7 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
   /** In-memory cache of current review state */
   private state!: CodeReview;
 
-  /** Shared typed client for cloud-agent-next tRPC endpoints */
-  private cloudAgentNextClient: CloudAgentNextFetchClient | undefined;
+  private cloudAgentNextCaller: CloudAgentNextCaller | undefined;
 
   /** Cleanup delay after review completion (7 days) */
   private static readonly CLEANUP_DELAY_MS = 7 * 24 * 60 * 60 * 1000;
@@ -478,9 +479,9 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
     super(ctx, env);
   }
 
-  private getCloudAgentNextClient(): CloudAgentNextFetchClient {
-    this.cloudAgentNextClient ??= createCloudAgentNextFetchClient(this.env.CLOUD_AGENT_NEXT_URL);
-    return this.cloudAgentNextClient;
+  private getCloudAgentNextCaller(): CloudAgentNextCaller {
+    this.cloudAgentNextCaller ??= createCloudAgentNextCaller(this.env);
+    return this.cloudAgentNextCaller;
   }
 
   private static getAutoRetryDelayMs(): number {
@@ -1196,7 +1197,7 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
 
   /** Interrupt the cloud agent session to stop it from running and posting comments. */
   private async interruptCloudAgentSession(sessionId: string): Promise<void> {
-    await this.getCloudAgentNextClient().interruptSession(
+    await this.getCloudAgentNextCaller().client.interruptSession(
       { Authorization: `Bearer ${this.state.authToken}` },
       { sessionId }
     );
@@ -1347,7 +1348,7 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
    */
   private async runWithCloudAgentNext(): Promise<void> {
     const runStartTime = Date.now();
-    const client = this.getCloudAgentNextClient();
+    const { client, credential } = this.getCloudAgentNextCaller();
 
     try {
       const statusUpdateResult = await this.updateStatus('running');
@@ -1373,11 +1374,7 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
       // Build common headers for prepareSession (internalApiProtectedProcedure)
       const internalHeaders: Record<string, string> = {
         Authorization: `Bearer ${this.state.authToken}`,
-        'x-internal-api-key': await readCodeReviewInfraSecret(
-          this.env,
-          'INTERNAL_API_SECRET',
-          this.ctx
-        ),
+        ...(await credential(this.ctx)),
       };
       if (this.state.skipBalanceCheck) {
         internalHeaders['x-skip-balance-check'] = 'true';
@@ -1469,11 +1466,7 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
       };
       if (this.state.skipBalanceCheck) {
         userHeaders['x-skip-balance-check'] = 'true';
-        userHeaders['x-internal-api-key'] = await readCodeReviewInfraSecret(
-          this.env,
-          'INTERNAL_API_SECRET',
-          this.ctx
-        );
+        Object.assign(userHeaders, await credential(this.ctx));
       }
 
       console.log('[CodeReviewOrchestrator] Calling initiateFromKilocodeSessionV2', {
@@ -1578,7 +1571,7 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
     if (!previousSessionId) {
       throw new Error('runWithCloudAgentNextFollowup called without previousCloudAgentSessionId');
     }
-    const client = this.getCloudAgentNextClient();
+    const { client, credential } = this.getCloudAgentNextCaller();
 
     console.log('[CodeReviewOrchestrator] Attempting session continuation via sendMessageV2', {
       reviewId: this.state.reviewId,
@@ -1594,11 +1587,7 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
       };
       if (this.state.skipBalanceCheck) {
         userHeaders['x-skip-balance-check'] = 'true';
-        userHeaders['x-internal-api-key'] = await readCodeReviewInfraSecret(
-          this.env,
-          'INTERNAL_API_SECRET',
-          this.ctx
-        );
+        Object.assign(userHeaders, await credential(this.ctx));
       }
 
       let health: CloudAgentSessionHealthOutput;
@@ -1636,11 +1625,7 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
       // Build internal headers (internalApiProtectedProcedure — API key + Bearer token)
       const internalHeaders: Record<string, string> = {
         Authorization: `Bearer ${this.state.authToken}`,
-        'x-internal-api-key': await readCodeReviewInfraSecret(
-          this.env,
-          'INTERNAL_API_SECRET',
-          this.ctx
-        ),
+        ...(await credential(this.ctx)),
       };
       if (this.state.skipBalanceCheck) {
         internalHeaders['x-skip-balance-check'] = 'true';

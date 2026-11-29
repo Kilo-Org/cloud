@@ -47,6 +47,8 @@
     "./gitlab-url": "./src/gitlab-url.ts",
     "./callback-token": "./src/callback-token.ts",
     "./sts-sender": "./src/sts-sender.ts",
+    "./service-binding-caller": "./src/service-binding-caller.ts",
+    "./security-callback-binding": "./src/security-callback-binding.ts",
     "./cloud-agent-next-client": "./src/cloud-agent-next-client.ts",
     "./cloud-agent-session-access": "./src/cloud-agent-session-access.ts",
     "./cloud-agent-session-sync": "./src/cloud-agent-session-sync.ts",
@@ -89,6 +91,7 @@
     "./runtime-model-diagnostics": "./src/runtime-model-diagnostics.ts",
     "./environment-setup-authority": "./src/environment-setup-authority.ts",
     "./web-internal-credential": "./src/web-internal-credential.ts",
+    "./internal-service-receiver": "./src/internal-service-receiver.ts",
     "./read-switch": "./src/read-switch.ts"
   },
   "scripts": {
@@ -106,6 +109,7 @@
     "@kilocode/session-ingest-contracts": "workspace:*",
     "@kilocode/sts-contracts": "workspace:*",
     "@kilocode/usage-contracts": "workspace:*",
+    "@kilocode/verify": "workspace:*",
     "aws4fetch": "catalog:",
     "drizzle-orm": "catalog:",
     "hono": "catalog:",

@@ -277,6 +277,10 @@ The `/api/*` routes use internal API key authentication for backend-to-backend c
 - `legacy-only` (default, also when unset or empty): only the receiver-issued `X-Callback-Token`, an HMAC of `CALLBACK_TOKEN_SECRET` bound to that one webhook request. No new header is read.
 - `legacy-and-sts`: also an STS service token in `Authorization: Bearer` with audience `webhook-agent-ingest`, scope `webhook-agent-ingest:execution.callback`, environment `STS_ENVIRONMENT` and workload `cloud-agent-next`, together with the request's callback capability in `x-webhook-callback-capability`. A request without `Authorization` takes the legacy check.
 - `sts-only`: only the STS token with the callback capability; the callback token secret is never read.
+- `legacy-and-binding`: also the Cloud Agent Next service binding with exactly
+  `props: { caller: 'cloud-agent-next' }` and the live per-request capability.
+- `binding-only`: only that service binding with the live capability. The callback token secret is
+  not read to authenticate the request.
 - `disabled`: every callback is refused.
 
 Any other value answers `500` to every callback. Under an STS mode, a request that carries both an STS token and `X-Callback-Token` is refused with `400`, and an STS refusal (`401` or `403` with a `Bearer` challenge) is final: it never falls back to the callback token. The scope is registered in `STS_SCOPE_REGISTRY` (`STS_WEBHOOK_AGENT_INGEST_EXECUTION_CALLBACK`), so the receiver admits a valid token for it; STS mints one only once its policy grants the scope to `cloud-agent-next`.
@@ -302,6 +306,17 @@ After the sender switch, Stage A holds only when all of these are recorded for t
 Any STS refusal, capability refusal, credential miss, or STS callback that does not settle its request means rolling back Stage A: set the sender back to `legacy` (or unset it) first, while the receiver still accepts both; then, only if needed and only after no STS callback delivery or redelivery is still pending, redeploy the receiver with `EXECUTION_CALLBACK_CREDENTIAL_ACCEPT` unset.
 
 Stage B is a separate change and is not part of this revision. It moves the receiver to `sts-only` and stops dispatch from reading `CALLBACK_TOKEN_SECRET` and adding `X-Callback-Token`, so new targets carry only the capability. Before it starts, Stage A must hold, no legacy callback may have been accepted for a full measured window with traffic, and a lifetime and drain proof must show how long a capability-only target can stay in flight and how its draining is observed. Rollback from Stage B keeps one working credential on every target, in this order: first the receiver back to `legacy-and-sts`; next dispatch back to adding `X-Callback-Token` for new targets; the sender stays on `sts` until every capability-only target has drained, checked as in gate 1; only then may the sender go back to `legacy`. If STS itself is down during that rollback, capability-only targets in flight have no working credential and their requests stay `inprogress`; Stage B accepts that risk explicitly.
+
+For the service-binding rollout, use `legacy-and-binding` then
+`CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST=binding`; this is an alternative to the STS rollout, not
+a way to switch directly from an active STS sender. The capability and settlement gates above still
+apply: drain any target lacking a live capability, prove isolated settlement through the binding,
+and verify a request really settles on the exact deployed versions. This change does not stop
+dispatch from including the legacy token. Before turning off legacy acceptance, verify the full
+legacy drain. To roll back, first restore `legacy-and-binding` if needed, then set the sender to
+`legacy` and verify settlement, with no binding delivery or retry still pending, before removing
+binding acceptance or rolling either Worker back below this change. If dispatch ever stops including
+the legacy token, restore it and drain capability-only targets before switching the sender back.
 
 ## Cloudflare Resources
 

@@ -90,7 +90,11 @@ describe('flow values', () => {
     expect(returnPathOf('/authorize?client_id=kilo-cli&state=x')).toBe(
       '/authorize?client_id=kilo-cli&state=x'
     );
-    expect(returnPathOf('/device?user_code=ABCD-EFGH')).toBe('/device?user_code=ABCD-EFGH');
+    // Only an authorization request keeps its query: a device code never rides in a return path.
+    for (const value of ['/device?user_code=ABCD-EFGH', '/device?continuation=x', '/device#a']) {
+      expect(returnPathOf(value)).toBe('/device');
+    }
+    expect(returnPathOf('/signin/done?x=1')).toBe('/signin/done');
     for (const value of [
       null,
       'https://evil.example.com/authorize',

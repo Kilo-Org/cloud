@@ -23,6 +23,7 @@ import {
   workerConfigProblems,
   type WorkerConfig,
 } from './worker-configs';
+import { webClientKeys } from '../../src/bff/client-auth';
 import { botTokenPolicies } from '../../src/bot-token/policy';
 import { ciPolicies } from '../../src/ci/policy';
 import { HYPERDRIVE_CONFIG_IDS } from '../../src/rotation/config';
@@ -312,6 +313,26 @@ describe('the UTS configs themselves', () => {
   ];
   const mintWith = (edit: (raw: Record<string, unknown>) => Record<string, unknown>) =>
     configWith(MINT_CONFIG, edit);
+  /**
+   * Synthetic production client ids: the client id rules are tested on these, so the real config
+   * passes with its client ids and without them, the rollback state.
+   */
+  const CLIENT_IDS = {
+    SIGNIN_DISCORD_CLIENT_ID: 'discord-client',
+    SIGNIN_GITHUB_CLIENT_ID: 'github-client',
+    SIGNIN_GOOGLE_CLIENT_ID: 'google-client',
+    SIGNIN_GITLAB_CLIENT_ID: 'gitlab-client',
+    SIGNIN_LINKEDIN_CLIENT_ID: 'linkedin-client',
+  };
+  const withoutClientIds = (vars: unknown) =>
+    Object.fromEntries(
+      Object.entries(z.record(z.string(), z.unknown()).parse(vars)).filter(
+        ([name]) => !name.endsWith('_CLIENT_ID')
+      )
+    );
+  /** The repository's configs with `vars` over production's vars, minus its real client ids. */
+  const productionWith = (vars: Record<string, unknown>) =>
+    mintWith(raw => ({ ...raw, vars: { ...withoutClientIds(raw.vars), ...vars } }));
 
   it('fail traces enabled in any block', () => {
     const problems = utsConfigProblems(
@@ -365,7 +386,7 @@ describe('the UTS configs themselves', () => {
     const problems = utsConfigProblems(
       mintWith(raw => ({
         ...raw,
-        vars: { UTS_ENVIRONMENT: 'production', DO_JURISDICTION: 'none', SECRETS_SOURCE: 'worker' },
+        vars: { UTS_ENVIRONMENT: 'production', DO_JURISDICTION: 'none' },
         placement: { mode: 'smart' },
       }))
     );
@@ -387,54 +408,76 @@ describe('the UTS configs themselves', () => {
     const problems = utsConfigProblems(
       mintWith(raw => ({
         ...raw,
-        vars: { UTS_ENVIRONMENT: 'staging', DO_JURISDICTION: 'eu', SECRETS_SOURCE: 'worker' },
+        vars: { UTS_ENVIRONMENT: 'staging', DO_JURISDICTION: 'eu' },
       }))
     );
     expect(problems).toEqual([expect.stringContaining('deploys uts-staging=staging, uts=staging')]);
   });
 
-  it('fail a deployed mint block without a secrets source or with another STS binding', () => {
+  it('fail a deployed mint block that sets SECRETS_SOURCE or binds another STS', () => {
     const problems = utsConfigProblems(
-      mintWith(raw => {
-        const { SECRETS_SOURCE: _source, ...vars } = z
-          .record(z.string(), z.unknown())
-          .parse(raw.vars);
-        return {
-          ...raw,
-          vars,
-          services: [
-            {
-              binding: 'STS',
-              service: 'sts-staging',
-              entrypoint: 'SecretsBroker',
-              props: { caller: 'uts' },
-            },
-          ],
-        };
-      })
+      mintWith(raw => ({
+        ...raw,
+        vars: { ...z.record(z.string(), z.unknown()).parse(raw.vars), SECRETS_SOURCE: 'worker' },
+        services: [
+          {
+            binding: 'STS',
+            service: 'sts-staging',
+            entrypoint: 'SecretsBroker',
+            props: { caller: 'uts' },
+          },
+        ],
+      }))
     );
     expect(problems).toEqual([
-      expect.stringContaining('(top level): SECRETS_SOURCE resolves to undefined'),
+      expect.stringContaining(
+        '(top level): sets SECRETS_SOURCE; runtime secrets come only from STS'
+      ),
       expect.stringContaining(
         '(top level): binds STS as sts-staging/SecretsBroker/uts; expected sts/SecretsBroker/uts'
       ),
     ]);
   });
 
-  it('accept secrets-store, the shared rollback value, and fail an unknown source', () => {
-    const withSource = (source: string) =>
-      utsConfigProblems(
-        mintWith(raw => ({
-          ...raw,
-          vars: { ...z.record(z.string(), z.unknown()).parse(raw.vars), SECRETS_SOURCE: source },
-        }))
-      );
-    expect(withSource('secrets-store')).toEqual([]);
-    expect(withSource('foo')).toEqual([
-      expect.stringContaining(
-        '(top level): SECRETS_SOURCE resolves to foo; it must be one of worker, secrets-store, sts'
-      ),
+  it('fail SECRETS_SOURCE in every block of every UTS config, the local and test configs included', () => {
+    const Vars = z.record(z.string(), z.unknown()).optional();
+    const withSource = (raw: Record<string, unknown>) => ({
+      ...raw,
+      vars: { ...Vars.parse(raw.vars), SECRETS_SOURCE: 'sts' },
+    });
+    for (const path of [MINT_DEV_CONFIG, MINT_TEST_CONFIG, FEED_CONFIG, FEED_TEST_CONFIG]) {
+      expect(utsConfigProblems(configWith(path, withSource))).toEqual([
+        `${path} (top level): sets SECRETS_SOURCE; runtime secrets come only from STS`,
+      ]);
+    }
+    const staging = utsConfigProblems(
+      mintWith(raw => {
+        const env = z.record(z.string(), z.record(z.string(), z.unknown())).parse(raw.env);
+        return { ...raw, env: { ...env, staging: withSource(env.staging) } };
+      })
+    );
+    expect(staging).toEqual([
+      `${MINT_CONFIG} (env.staging): sets SECRETS_SOURCE; runtime secrets come only from STS`,
     ]);
+  });
+
+  describe('production sign-in client ids', () => {
+    it('keep a production Discord client id, when set, on the production registration', () => {
+      // Unset is the rollback state; a set id must not be the staging registration's.
+      const vars = z.record(z.string(), z.unknown()).parse(configAt(MINT_CONFIG).config.vars);
+      expect([undefined, '1576007028156006440']).toContain(vars.SIGNIN_DISCORD_CLIENT_ID);
+    });
+
+    it('accept production client ids, since STS, which holds their client secrets, is the only source', () => {
+      expect(utsConfigProblems(productionWith(CLIENT_IDS))).toEqual([]);
+      expect(
+        utsConfigProblems(productionWith({ ...CLIENT_IDS, SIGNIN_WORKOS_CLIENT_ID: 'client' }))
+      ).toEqual([]);
+    });
+
+    it('accept production without client ids, the rollback state', () => {
+      expect(utsConfigProblems(productionWith({}))).toEqual([]);
+    });
   });
 
   it('fail the development entry in any config but the development config', () => {
@@ -625,18 +668,38 @@ describe('the UTS configs themselves', () => {
     }
   });
 
-  it('leave the HTTPS feed off in staging and production, and on only in the local block', () => {
+  it('leave the HTTPS feed off in production, and on in staging and the local block with their own STS issuers', () => {
     const feed = configAt(FEED_CONFIG).config;
     const varsOf = (vars: Record<string, unknown> | undefined) => ({
       enabled: vars?.FEED_HTTPS_ENABLED,
       sts: vars?.STS_URL,
     });
     expect(varsOf(feed.vars)).toEqual({ enabled: undefined, sts: undefined });
-    expect(varsOf(feed.env?.staging?.vars)).toEqual({ enabled: undefined, sts: undefined });
+    expect(varsOf(feed.env?.staging?.vars)).toEqual({
+      enabled: 'true',
+      sts: STS_ISSUERS.staging,
+    });
     expect(varsOf(feed.env?.local?.vars)).toEqual({
       enabled: 'true',
       sts: STS_ISSUERS.development,
     });
+  });
+
+  it('keeps one distinct kilo-web public key per deployed environment', async () => {
+    const mint = configAt(MINT_CONFIG).config;
+    const kids = new Set<string>();
+    for (const [environment, block] of [
+      ['production', mint],
+      ['staging', mint.env?.staging],
+    ] as const) {
+      const keys = await webClientKeys({
+        KILO_WEB_CLIENT_JWKS: z.string().parse(block?.vars?.KILO_WEB_CLIENT_JWKS),
+      });
+      if (keys.status !== 'ready') throw new Error(`${environment}: ${keys.status} kilo-web JWKS`);
+      expect(keys.keys.size).toBe(1);
+      for (const kid of keys.keys.keys()) kids.add(kid);
+    }
+    expect(kids.size).toBe(2);
   });
 
   it('keep the CI token exchange off in production, and every configured CI trust policy list valid', () => {

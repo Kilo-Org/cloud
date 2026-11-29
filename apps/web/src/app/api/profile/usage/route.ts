@@ -1,6 +1,7 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { timedUsageQuery } from '@/lib/usage-query';
 import { microdollar_usage } from '@kilocode/db/schema';
@@ -10,17 +11,22 @@ import { getDateThreshold, type Period } from '@/routers/user-router';
 const VALID_PERIODS = new Set(['week', 'month', 'year', 'all']);
 
 export async function GET(request: NextRequest) {
-  const { user, authFailedResponse } = await getUserFromAuth({
-    adminOnly: false,
-  });
-
-  if (authFailedResponse) return authFailedResponse;
-
   const { searchParams } = new URL(request.url);
   const groupByModel = searchParams.get('groupByModel') === 'true';
   const viewType = searchParams.get('viewType') || 'personal'; // 'personal', 'all', or organization ID
   const periodParam = searchParams.get('period') || 'week';
   const period: Period = VALID_PERIODS.has(periodParam) ? (periodParam as Period) : 'week';
+
+  const { user, authFailedResponse, userBearerFamily } = await getUserFromAuth({
+    adminOnly: false,
+    uts: {
+      scope: KILO_API_UTS_SCOPES.profileRead,
+      // An organization view acts in that organization, so an org-bound token must name it.
+      ...(viewType !== 'personal' && viewType !== 'all' && { organizationId: viewType }),
+    },
+  });
+
+  if (authFailedResponse) return authFailedResponse;
 
   const userId = user.id;
 
@@ -57,7 +63,14 @@ export async function GET(request: NextRequest) {
   // Build where conditions based on view type
   const conditions = [eq(microdollar_usage.kilo_user_id, userId)];
 
-  if (viewType === 'personal') {
+  // A UTS bearer reaches `all` only without a signed organization: the gate refuses any `org`
+  // other than the route's, which `all` leaves unset. That personal credential proves no
+  // organization, so it reads personal rows only, never rows attributed to an organization,
+  // including one the user has since left. Other credentials keep the existing `all` view.
+  const personalRowsOnly =
+    viewType === 'personal' || (viewType === 'all' && userBearerFamily === 'uts');
+
+  if (personalRowsOnly) {
     conditions.push(isNull(microdollar_usage.organization_id));
   } else if (viewType !== 'all') {
     conditions.push(eq(microdollar_usage.organization_id, viewType));
@@ -76,6 +89,8 @@ export async function GET(request: NextRequest) {
       queryLabel: 'profile_usage_by_date',
       scope: 'user',
       period,
+      // A failed query's message names its bound parameters, the UTS subject among them.
+      omitErrorMessage: userBearerFamily === 'uts',
     },
     tx =>
       tx

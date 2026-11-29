@@ -12,6 +12,8 @@ type UsageQueryParams = {
   scope: 'user' | 'org' | 'admin';
   period: string | null;
   timeoutMs?: number;
+  /** Leaves the database error message, which names the query's bound parameters, out of the log. */
+  omitErrorMessage?: boolean;
 };
 
 function parseTimeoutEnv(envKey: string, fallback: number): number {
@@ -58,7 +60,9 @@ export async function timedUsageQuery<T>(
         queryLabel: params.queryLabel,
         scope: params.scope,
         period: params.period,
-        message: error instanceof Error ? error.message : String(error),
+        ...(!params.omitErrorMessage && {
+          message: error instanceof Error ? error.message : String(error),
+        }),
       })
     );
     throw new TRPCError({

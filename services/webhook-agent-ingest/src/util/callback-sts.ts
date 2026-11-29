@@ -10,7 +10,7 @@ import { logger } from './logger';
 
 /**
  * Which credentials `POST /api/callbacks/execution` accepts (design 6.5, decision D59): the
- * receiver-issued `X-Callback-Token`, an STS service token, or both. The set is closed: a value
+ * receiver-issued `X-Callback-Token`, an STS service token, or a service binding. The set is closed: a value
  * outside it refuses every callback, never a default. Unset or empty means `legacy-only`, the
  * behaviour before this switch existed. Rollback is a redeploy with it unset.
  */
@@ -19,16 +19,20 @@ export const CALLBACK_CREDENTIAL_ACCEPT_MODES = [
   'legacy-only',
   'legacy-and-sts',
   'sts-only',
+  'legacy-and-binding',
+  'binding-only',
 ] as const;
 export type CallbackCredentialAcceptMode = (typeof CALLBACK_CREDENTIAL_ACCEPT_MODES)[number];
 
-export type CallbackAcceptance = { legacy: boolean; sts: boolean };
+export type CallbackAcceptance = { legacy: boolean; sts: boolean; binding?: true };
 
 const ACCEPTANCE: Readonly<Record<CallbackCredentialAcceptMode, CallbackAcceptance>> = {
   disabled: { legacy: false, sts: false },
   'legacy-only': { legacy: true, sts: false },
   'legacy-and-sts': { legacy: true, sts: true },
   'sts-only': { legacy: false, sts: true },
+  'legacy-and-binding': { legacy: true, sts: false, binding: true },
+  'binding-only': { legacy: false, sts: false, binding: true },
 };
 
 /** The credentials `mode` admits, or null when the value is outside the closed set. */

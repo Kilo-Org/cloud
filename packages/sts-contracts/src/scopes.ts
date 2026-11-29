@@ -72,6 +72,20 @@ export const STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH = {
 } as const;
 
 /**
+ * The migration proxy reads Kilo-Org/cloud through the GitHub relay, whose fixed address is on the
+ * Kilo-Org IP allow list (services/github-relay). Each relay caller has a scope of its own.
+ */
+export const STS_GITHUB_RELAY_MIGRATION_PROXY_READ = {
+  audience: 'github-relay',
+  scope: 'github-relay:migration-proxy.read',
+} as const;
+
+export const STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF = {
+  audience: 'github-relay',
+  scope: 'github-relay:migration-proxy.mint-proof',
+} as const;
+
+/**
  * The web app and the AI gateway call Bouncer (repo Kilo-Org/bouncer) for verdicts: `decide`,
  * `charge-decide` and `release`. Bouncer's `ROUTE_SCOPES` (`src/api-auth.ts`) names the scope of
  * each route; the four Bouncer pairs here match it.
@@ -376,6 +390,40 @@ export const STS_NOTIFICATIONS_INTERNAL_CALL = {
   scope: 'notifications:internal.call',
 } as const;
 
+/**
+ * The AI gateway asks the Notifications Worker to push an organization's low-balance alert
+ * (`POST /internal/v1/dispatch` with kind `low_balance`, services/notifications/src/index.ts). Only
+ * the `ai-gateway` workload may send it, from `dispatchLowBalancePush`
+ * (`packages/web-shared/src/lib/notifications-worker-client.ts`). The gateway's usage accounting
+ * (`packages/web-shared/src/lib/ai-gateway/processUsage.ts` and
+ * `packages/web-shared/src/lib/ai-gateway/enkrypt-guardrail/usage.ts`) calls it through
+ * `sendOrganizationLowBalanceAlert` in
+ * `packages/web-shared/src/lib/organizations/organization-usage.ts` when an organization crosses its
+ * minimum balance. At cutover the receiver must accept it for kind `low_balance` only; today the
+ * route checks only `X-Internal-Secret`. The web app's own low-balance dispatches stay under
+ * `notifications:internal.call`.
+ */
+export const STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH = {
+  audience: 'notifications',
+  scope: 'notifications:low-balance.dispatch',
+} as const;
+
+/**
+ * The web app posts a message into a user's bot conversation on the user's behalf
+ * (`POST /internal/v1/post-message-as-user`, services/kilo-chat/src/routes/internal.ts). Only the
+ * `web` workload may send it, from `postMessageAsUser` in
+ * `apps/web/src/lib/kiloclaw/kilo-chat-internal-client.ts`, which the kiloclaw router's
+ * `installFromSource` reaches through `apps/web/src/lib/kiloclaw/install-dispatch.ts`. Two Workers
+ * reach Kilo Chat over RPC service bindings to its `KiloChatService` entrypoint instead, outside
+ * STS and with no token: Webhook Agent Ingest posts the same way through `postMessageAsUser`, and
+ * KiloClaw calls `destroySandboxData` through its `KILO_CHAT` binding
+ * (`services/kiloclaw/wrangler.jsonc`).
+ */
+export const STS_KILO_CHAT_MESSAGES_POST_AS_USER = {
+  audience: 'kilo-chat',
+  scope: 'kilo-chat:messages.post-as-user',
+} as const;
+
 /** The web app reads Auto Routing's admin routes. Only the `web` workload may send it. */
 export const STS_AUTO_ROUTING_ADMIN_READ = {
   audience: 'auto-routing',
@@ -421,6 +469,16 @@ export const STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ = {
 export const STS_AUTO_ROUTING_BENCHMARK_ADMIN_WRITE = {
   audience: 'auto-routing-benchmark',
   scope: 'auto-routing-benchmark:admin.write',
+} as const;
+
+/**
+ * The AI gateway requests admission for one benchmark case (`POST /internal/case-admit`).
+ * Only `ai-gateway` may mint it. The runner's HMAC capability of the same name authorizes a
+ * different route and is not an STS token.
+ */
+export const STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE = {
+  audience: 'auto-routing-benchmark',
+  scope: 'auto-routing-benchmark:case-inference',
 } as const;
 
 /**
@@ -607,14 +665,18 @@ export const STS_COMMUNITY_CONTRIBUTIONS_DASHBOARD_OPENCODE_SYNC = {
  * Ingest (`STS_USAGE_PUBLISH`), the usage record at the web app (`STS_USAGE_RECORD`), O11y's
  * API-metrics write and alerting read and write (`STS_O11Y_*`), Security Sync's manual sync and
  * finding dismissal (`STS_SECURITY_SYNC_*`), the web app's security notification dispatch
- * (`STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH`), and the Bouncer scopes (`STS_BOUNCER_*`). The CI
- * scopes are the web app's catalog token mint (`STS_WEB_MCP_CATALOG_TOKEN_MINT`) and the
+ * (`STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH`), the Bouncer scopes (`STS_BOUNCER_*`) and the
+ * migration proxy's reads through the GitHub relay (`STS_GITHUB_RELAY_MIGRATION_PROXY_READ`). The
+ * CI scopes are the web app's catalog token mint (`STS_WEB_MCP_CATALOG_TOKEN_MINT`) and the
  * community contributions dashboard's opencode sync
  * (`STS_COMMUNITY_CONTRIBUTIONS_DASHBOARD_OPENCODE_SYNC`).
  * The phase 2 C1 scopes are each one sender's call to the web app (the other `STS_WEB_*` pairs),
  * Cloud Agent's callbacks to Webhook Agent Ingest and Security Auto Analysis, the web app's calls
  * to the Code Review Worker (`STS_CODE_REVIEW_*`), its session access invalidation at Session
- * Ingest, and its calls to other Workers' web-called `/internal/*` routes (`STS_*_INTERNAL_CALL`).
+ * Ingest, and its calls to other Workers' web-called `/internal/*` routes (`STS_*_INTERNAL_CALL`),
+ * the AI gateway's low-balance dispatch to the Notifications Worker
+ * (`STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH`) and the web app's post-as-user call to Kilo Chat
+ * (`STS_KILO_CHAT_MESSAGES_POST_AS_USER`).
  * The Cloud Agent scopes (`STS_CLOUD_AGENT_NEXT_*`) are the web app's and the Code Review
  * Worker's calls to Cloud Agent's internal routes and procedures, one scope per action.
  * STS mints each one only where a policy grants it (default deny).
@@ -669,6 +731,12 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
   'security-sync': {
     scopes: [STS_SECURITY_SYNC_MANUAL_SYNC.scope, STS_SECURITY_SYNC_DISMISS_FINDING.scope],
   },
+  [STS_GITHUB_RELAY_MIGRATION_PROXY_READ.audience]: {
+    scopes: [
+      STS_GITHUB_RELAY_MIGRATION_PROXY_READ.scope,
+      STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF.scope,
+    ],
+  },
   [STS_BOUNCER_DECIDE.audience]: {
     scopes: [
       STS_BOUNCER_DECIDE.scope,
@@ -705,7 +773,10 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
     scopes: [STS_MODEL_EVAL_INGEST_INTERNAL_CALL.scope],
   },
   'session-sync': { scopes: [STS_SESSION_SYNC_INTERNAL_CALL.scope] },
-  notifications: { scopes: [STS_NOTIFICATIONS_INTERNAL_CALL.scope] },
+  notifications: {
+    scopes: [STS_NOTIFICATIONS_INTERNAL_CALL.scope, STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH.scope],
+  },
+  'kilo-chat': { scopes: [STS_KILO_CHAT_MESSAGES_POST_AS_USER.scope] },
   'auto-routing': {
     scopes: [
       STS_AUTO_ROUTING_ADMIN_READ.scope,
@@ -713,13 +784,12 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       STS_AUTO_ROUTING_DECIDE.scope,
     ],
   },
-  // `auto-routing-benchmark:case-inference` and `:gateway-assignment` live in
-  // packages/auto-routing-contracts/src/benchmark-inference.ts.
   'auto-routing-benchmark': {
     scopes: [
       STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ.scope,
       STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ.scope,
       STS_AUTO_ROUTING_BENCHMARK_ADMIN_WRITE.scope,
+      STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE.scope,
     ],
   },
   'cloud-agent-next': {

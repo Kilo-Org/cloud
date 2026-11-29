@@ -24,6 +24,7 @@ import {
   readBrowserAuthority,
   recoverBrowserAuthority,
   replaceOAuthStartWithVerification,
+  staleBrowserAuthorityCookies,
   storeBrowserContinuation,
   type BrowserAuthority,
 } from './web-browser-authority';
@@ -393,6 +394,40 @@ describe('scoped browser binding selection', () => {
     expect(hasBrowserBinding(LEGACY)).toBe(false);
     expect(hasScopedBrowserAuthority(LEGACY)).toBe(false);
     expect(mockLimit).toHaveBeenCalledTimes(3);
+  });
+
+  test('verified snapshots expire only the observed names other than the current generation', async () => {
+    const { result, row } = await bootstrap();
+    const binding = responsePair(result);
+    // UUID order is neither issue order nor authority.
+    const old = await publish(row, NEW_GENERATION, binding);
+    const latest = await publish(
+      old.row,
+      OLD_GENERATION,
+      `${binding}; ${responsePair(old.result)}`
+    );
+    const header = `${binding}; ${responsePair(old.result)}; ${responsePair(latest.result)}; ${LEGACY}`;
+    mockLimit.mockResolvedValueOnce([latest.row]);
+    const selected = await readBrowserAuthority(header, true);
+    expect(selected.kind).toBe('current');
+    expect(staleBrowserAuthorityCookies(selected, header, true)).toEqual([
+      `__Host-kilo-web-authority-${NEW_GENERATION}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure`,
+    ]);
+    expect(mockLimit).toHaveBeenCalledTimes(1);
+
+    mockLimit.mockRejectedValueOnce(new Error('synthetic unavailable primary'));
+    const unavailable = await readBrowserAuthority(header, true);
+    expect(staleBrowserAuthorityCookies(unavailable, header, true)).toEqual([]);
+    const malformed = `${header}; __Host-kilo-web-authority-malformed=value`;
+    expect(
+      staleBrowserAuthorityCookies(await readBrowserAuthority(malformed, true), malformed, true)
+    ).toEqual([]);
+    const other = await bootstrap();
+    mockLimit.mockResolvedValueOnce([latest.row, { ...other.row, state: 'ended' }]);
+    const ambiguous = `${responsePair(other.result)}; ${header}`;
+    expect(
+      staleBrowserAuthorityCookies(await readBrowserAuthority(ambiguous, true), ambiguous, true)
+    ).toEqual([]);
   });
 });
 

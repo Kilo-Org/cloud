@@ -27,6 +27,7 @@ import {
   ownsBrowserReservation,
   readBrowserAuthority,
   readBrowserContinuation,
+  staleBrowserAuthorityCookies,
   retireBrowserAuthority,
   storeBrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
@@ -64,34 +65,48 @@ export async function POST(request: Request): Promise<Response> {
     return browserSessionResponse({ status: 400, json: { status: 'invalid_request' } });
 
   const secure = setup.appOrigin.startsWith('https://');
-  const ended = (setCookies: readonly string[] = []) =>
+  let expiryCookies: readonly string[] = [];
+  const ended = (setCookies: readonly string[] = expiryCookies) =>
     browserSessionResponse({
       status: 200,
       json: { status: 'ended' },
       setCookies,
     });
   const refused = () =>
-    browserSessionResponse({ status: 409, json: { status: 'fresh_action_required' } });
+    browserSessionResponse({
+      status: 409,
+      json: { status: 'fresh_action_required' },
+      setCookies: expiryCookies,
+    });
   const retry = (retryAfterSeconds: number | null = null) =>
     browserSessionResponse({
       status: 503,
       json: { status: 'retry' },
       retryAfterSeconds,
+      setCookies: expiryCookies,
     });
 
   const expired = body.data.action === 'commit' && !receiptIsLive(body.data.receipt);
   let originalBinding: string | undefined;
-  const settledAfterLoss = async (fallback: Response) => {
-    if (originalBinding === undefined) return fallback;
+  const settledAfterLoss = async (fallback: () => Response) => {
+    if (originalBinding === undefined) return fallback();
     const current = await readBrowserAuthority(cookieHeader, secure);
-    if (current.kind !== 'ended' || current.authority.binding_hash !== originalBinding)
-      return fallback;
+    if (
+      current.kind === 'unavailable' ||
+      current.kind === 'unbound' ||
+      current.kind === 'initial' ||
+      current.authority.binding_hash !== originalBinding
+    )
+      return fallback();
     const setCookies = deletedBrowserCookies(current, cookieHeader, secure);
-    return setCookies === null ? fallback : ended(setCookies);
+    if (setCookies !== null) return ended(setCookies);
+    expiryCookies = staleBrowserAuthorityCookies(current, cookieHeader, secure);
+    return fallback();
   };
 
   try {
     const selected = await readBrowserAuthority(cookieHeader, secure);
+    expiryCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);
     const deleted = deletedBrowserCookies(selected, cookieHeader, secure);
     if (deleted !== null) return ended(deleted);
     if (expired) return refused();
@@ -119,7 +134,11 @@ export async function POST(request: Request): Promise<Response> {
         user_id: authority.user_id,
         facts: revokeAll ? 'end_all' : 'end',
       });
-      return browserSessionResponse({ status: 200, json: { status: 'prepared', receipt } });
+      return browserSessionResponse({
+        status: 200,
+        json: { status: 'prepared', receipt },
+        setCookies: expiryCookies,
+      });
     }
 
     const { receipt } = body.data;
@@ -140,26 +159,28 @@ export async function POST(request: Request): Promise<Response> {
         proof.generation !== authority.generation ||
         proof.user_id !== authority.user_id
       )
-        return settledAfterLoss(refused());
+        return settledAfterLoss(refused);
       const scope = scopeSchema.safeParse(proof.facts);
       if (!scope.success) return refused();
       action = scope.data;
       if (!(await consumeBrowserContinuation(receipt, authority, 'sign_out', action)))
-        return settledAfterLoss(refused());
+        return settledAfterLoss(refused);
     }
 
     const rotatedEarlier = reservation.kind === 'end_all' && reservation.phase === 'retire';
     if (action === 'end_all' && selected.kind !== 'current' && !rotatedEarlier)
-      return settledAfterLoss(refused());
+      return settledAfterLoss(refused);
     if (action === 'end_all' && !rotatedEarlier) {
       const auth = await getUserFromAuth({
         adminOnly: false,
         allowRefusedAccountSelfCleanup: true,
       });
-      if (auth.sessionCheckUnavailable)
-        return settledAfterLoss(retry(auth.sessionCheckUnavailable.retryAfterSeconds));
+      if (auth.sessionCheckUnavailable) {
+        const { retryAfterSeconds } = auth.sessionCheckUnavailable;
+        return settledAfterLoss(() => retry(retryAfterSeconds));
+      }
       if (!auth.user || auth.user.id !== authority.user_id || auth.webSessionPepper === undefined) {
-        return settledAfterLoss(refused());
+        return settledAfterLoss(refused);
       }
       const userId = authority.user_id;
       const rotated = await db.transaction(async tx => {
@@ -173,7 +194,7 @@ export async function POST(request: Request): Promise<Response> {
         await revokeWebSessions(userId, tx);
         return true;
       });
-      if (!rotated) return settledAfterLoss(retry());
+      if (!rotated) return settledAfterLoss(retry);
     }
 
     const audit = authAuditRequestFromHeaders(request.headers, '/api/auth/uts/end');
@@ -184,7 +205,7 @@ export async function POST(request: Request): Promise<Response> {
         true
       );
       if (outcome.kind === 'retry') {
-        const settled = await settledAfterLoss(retry(outcome.retryAfterSeconds));
+        const settled = await settledAfterLoss(() => retry(outcome.retryAfterSeconds));
         if (settled.status === 200) return settled;
         await recordAuthEvent(audit, {
           action: 'auth.sign_out',
@@ -202,7 +223,7 @@ export async function POST(request: Request): Promise<Response> {
       cookieHeader,
       authority.family === 'uts' && selected.kind === 'recoverable' ? 'issuer_expiry' : 'confirmed'
     );
-    if (setCookies === null) return settledAfterLoss(retry());
+    if (setCookies === null) return settledAfterLoss(retry);
     await recordAuthEvent(audit, {
       action: 'auth.sign_out',
       outcome: 'success',
@@ -210,6 +231,6 @@ export async function POST(request: Request): Promise<Response> {
     }).catch(() => warnExceptInTest('Could not schedule the Web sign-out audit'));
     return ended(setCookies);
   } catch {
-    return settledAfterLoss(expired ? refused() : retry());
+    return settledAfterLoss(expired ? refused : retry);
   }
 }

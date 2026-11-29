@@ -22,6 +22,7 @@ import {
   releaseBrowserAuthority,
   reserveBrowserAuthority,
   storeBrowserContinuation,
+  staleBrowserAuthorityCookies,
   type BrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
@@ -234,6 +235,7 @@ async function callbackOAuthKey(
 
 type LegacyBrowserHandler = (oauth?: OAuthAttempt, secure?: boolean) => Promise<Response>;
 type RecoverySettlement = {
+  readCookies?: readonly string[];
   recovered?: {
     setCookies: readonly string[];
     handoff?: { response: Response; proofCookie?: string };
@@ -249,7 +251,7 @@ export async function withLegacyBrowserAttempt(
   const settlement: RecoverySettlement = {};
   const response = await runLegacyBrowserAttempt(request, path, handle, mode, settlement);
   const { recovered } = settlement;
-  if (recovered === undefined) return response;
+  if (recovered === undefined) return withCookies(response, settlement.readCookies ?? []);
   const { handoff, setCookies } = recovered;
   if (handoff?.response !== response) return withCookies(response, setCookies, true);
   return withCookies(
@@ -282,6 +284,7 @@ async function runLegacyBrowserAttempt(
     if (mode === 'reauth' && request.headers.has('authorization')) return unavailable();
     if (mode === 'issue' && action === 'csrf' && isOrigin) {
       const selected = await readBrowserAuthority(cookieHeader, secure);
+      settlement.readCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);
       if (selected.kind === 'unavailable') return unavailable();
       const response = await handle();
       return response.ok && selected.kind === 'unbound'
@@ -291,6 +294,7 @@ async function runLegacyBrowserAttempt(
     if (action === 'signin' && oauth.success) {
       if (!isOrigin) return unavailable();
       const selected = await readBrowserAuthority(cookieHeader, secure);
+      settlement.readCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);
       if (mode === 'reauth' && selected.kind !== 'ended') return unavailable();
       if (
         selected.kind === 'unbound' ||
@@ -388,6 +392,7 @@ async function runLegacyBrowserAttempt(
     } else {
       if (!isOrigin || request.method !== 'POST') return unavailable();
       const selected = await readBrowserAuthority(cookieHeader, secure);
+      settlement.readCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);
       if (mode === 'reauth' && selected.kind !== 'ended') return unavailable();
       if (
         selected.kind === 'unbound' ||

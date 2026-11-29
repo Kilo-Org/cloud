@@ -681,7 +681,7 @@ export async function publishBrowserAuthority(
   return setCookies;
 }
 
-/** A winning CAS proves that the original request could not have observed its successor. */
+/** Expire only names from the request snapshot, excluding the selected or published generation. */
 function observedPredecessors(
   credentials: Map<string, string>,
   secure: boolean,
@@ -694,6 +694,28 @@ function observedPredecessors(
     }
   }
   return expired;
+}
+
+// The caller supplies the primary selection for this exact request. A generation cookie is
+// emitted only after its publication CAS commits, and the request snapshot precedes this read.
+export function staleBrowserAuthorityCookies(
+  selected: BrowserAuthorityRead,
+  cookieHeader: string | null,
+  secure: boolean
+): readonly string[] {
+  if (
+    cookieHeader === null ||
+    selected.kind === 'unbound' ||
+    selected.kind === 'unavailable' ||
+    selected.kind === 'initial' ||
+    !hasScopedBrowserAuthority(cookieHeader)
+  ) {
+    return [];
+  }
+  const parsed = parseBrowserAuthorityCookies(cookieHeader, secure);
+  if (!parsed?.bindings.has(selected.authority.binding_hash)) return [];
+  if (selected.kind === 'ended' && parsed.credentials.has(selected.authority.generation)) return [];
+  return observedPredecessors(parsed.credentials, secure, selected.authority.generation);
 }
 
 export function deletedBrowserCookies(

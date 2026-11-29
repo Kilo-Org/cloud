@@ -52,6 +52,7 @@ const ended: BrowserAuthority = {
 };
 const live: BrowserAuthority = {
   ...ended,
+  generation: 'c405fe87-50b1-4532-b065-a496d7c8d57a',
   state: 'live',
   family: 'uts',
   user_id: 'synthetic-subject',
@@ -221,5 +222,68 @@ test.each(['saved', 'store failed', 'malformed redirect', 'generator threw', 'lo
         expect(jar.get(legacy.split('=')[0])).toBe('older-unscoped');
       }
     }
+  }
+);
+
+test.each([true, false])(
+  'UTS start re-clears the same old cookie after a lost recovery reply (saving=%s)',
+  async saved => {
+    jest.mocked(browserSessionSetup).mockReturnValue(serving);
+    const oldName = `__Host-kilo-web-authority-${live.generation}`;
+    const cookie = `${scoped}; ${oldName}=old`;
+    const clear = `${oldName}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure`;
+    const original = { kind: 'recoverable', authority: live, retirement: 'expired' } as const;
+    jest
+      .mocked(readBrowserAuthority)
+      .mockResolvedValueOnce(original)
+      .mockResolvedValueOnce({ kind: 'ended', authority: ended });
+    jest
+      .mocked(recoverBrowserAuthority)
+      .mockResolvedValueOnce({ authority: ended, setCookies: [clear] });
+    const transaction = '__Host-kilo-web-tx-synthetic=proof';
+    jest.mocked(startBrowserSignIn).mockReturnValue({
+      location: 'https://issuer.example.test/authorize?state=synthetic-state',
+      setCookie: transaction,
+    });
+    jest.mocked(storeBrowserContinuation).mockRejectedValueOnce(new Error('lost first handoff'));
+    if (saved) jest.mocked(storeBrowserContinuation).mockResolvedValueOnce(undefined);
+    else
+      jest
+        .mocked(storeBrowserContinuation)
+        .mockRejectedValueOnce(new Error('retry handoff failed'));
+    const request = () =>
+      new NextRequest(`${origin}/api/auth/uts/start`, {
+        headers: { 'sec-fetch-site': 'same-origin', cookie },
+      });
+    const lost = await start(request());
+    expect(lost.status).toBe(503);
+    expect(lost.headers.getSetCookie()).toEqual([clear]);
+    const repeated = await start(request());
+    expect(repeated.status).toBe(saved ? 303 : 503);
+    expect(repeated.headers.getSetCookie()).toEqual(saved ? [transaction, clear] : [clear]);
+    expect(jest.mocked(readBrowserAuthority).mock.calls).toEqual([
+      [cookie, true],
+      [cookie, true],
+    ]);
+    expect(recoverBrowserAuthority).toHaveBeenCalledTimes(1);
+  }
+);
+
+test.each([true, false])(
+  'binding expires only stale observed names on current authority (issuance=%s)',
+  async issuance => {
+    if (issuance) jest.mocked(browserSessionSetup).mockReturnValue(serving);
+    const old = '__Host-kilo-web-authority-ea6e3457-0adf-4a95-8112-fcfd35472b12';
+    const current = `__Host-kilo-web-authority-${live.generation}`;
+    jest
+      .mocked(readBrowserAuthority)
+      .mockResolvedValue({ kind: 'current', authority: live, credential: 'current' });
+    const response = await bind({ origin, cookie: `${scoped}; ${old}=old; ${current}=current` });
+    expect(response.status).toBe(issuance ? 204 : 409);
+    expect(response.headers.getSetCookie()).toEqual([
+      `${old}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure`,
+    ]);
+    expect(readBrowserAuthority).toHaveBeenCalledTimes(1);
+    expect(recoverBrowserAuthority).not.toHaveBeenCalled();
   }
 );

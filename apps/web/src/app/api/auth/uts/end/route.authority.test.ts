@@ -70,7 +70,8 @@ const clearedOld = '__Host-kilo-web-authority-old=; Max-Age=0; Path=/; Secure; H
 let authority: BrowserAuthority;
 const originalBinding = 'b'.repeat(43);
 const bindingHash = createHash('sha256').update(originalBinding).digest('hex');
-const oldScopedName = '__Host-kilo-web-authority-00351116-daae-4d18-82be-9f619180090e';
+const oldGeneration = '00351116-daae-4d18-82be-9f619180090e';
+const oldScopedName = `__Host-kilo-web-authority-${oldGeneration}`;
 const deletedHeader = `__Host-kilo-web-binding-${bindingHash}=${originalBinding}; ${oldScopedName}=old; next-auth.session-token=unscoped`;
 const deletedExpiry = `${oldScopedName}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure`;
 let pending: Map<string, BrowserContinuation>;
@@ -333,7 +334,7 @@ function observeDeletion(lastEnd = 'account-deleted') {
 test.each(['prepare', 'stale commit', 'expired commit'] as const)(
   'a validated deletion marker settles %s without repeating sign-out effects',
   async stage => {
-    authority = { ...authority, binding_hash: bindingHash };
+    authority = { ...authority, binding_hash: bindingHash, generation: oldGeneration };
     const request =
       stage === 'prepare'
         ? { action: 'prepare', revokeAllBrowsers: true }
@@ -362,7 +363,7 @@ test.each(['prepare', 'stale commit', 'expired commit'] as const)(
 );
 
 test('deletion during a reserved commit settles only the same verified binding', async () => {
-  authority = { ...authority, binding_hash: bindingHash };
+  authority = { ...authority, binding_hash: bindingHash, generation: oldGeneration };
   const commit = await prepare(deletedHeader);
   jest.mocked(consumeBrowserContinuation).mockImplementationOnce(async () => {
     observeDeletion();
@@ -375,11 +376,29 @@ test('deletion during a reserved commit settles only the same verified binding',
   expect(endBrowserSession).not.toHaveBeenCalled();
 });
 
-test.each(['deleted', 'ordinary expiry', 'newer current'] as const)(
-  'end-all selected just after expiry rechecks deletion after claiming its receipt: %s',
+test.each([
+  'deleted',
+  'ordinary expiry',
+  'ordinary ended',
+  'newer current',
+  'different binding',
+  'unavailable',
+] as const)(
+  'end-all after expiry uses the existing reread to settle only proven stale cookies: %s',
   async state => {
-    authority = { ...authority, binding_hash: bindingHash };
+    authority = { ...authority, binding_hash: bindingHash, generation: oldGeneration };
     const commit = await prepare(deletedHeader);
+    const laterGeneration = '5b577a35-2aa3-49d8-94d6-33474d6e7757';
+    const laterName = `__Host-kilo-web-authority-${laterGeneration}`;
+    const otherBinding = 'c'.repeat(43);
+    const otherHash = createHash('sha256').update(otherBinding).digest('hex');
+    const priorName = '__Host-kilo-web-authority-c61acbd6-20f0-4f07-9056-c18d46e1f02e';
+    const priorExpiry = `${priorName}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure`;
+    const untrusted = state === 'different binding' || state === 'unavailable';
+    const header = untrusted
+      ? `${deletedHeader}; ${priorName}=prior; __Host-kilo-web-binding-${otherHash}=${otherBinding}`
+      : deletedHeader;
+    jest.mocked(readBrowserAuthority).mockClear();
     jest.mocked(readBrowserAuthority).mockResolvedValueOnce({
       kind: 'recoverable',
       authority,
@@ -391,20 +410,39 @@ test.each(['deleted', 'ordinary expiry', 'newer current'] as const)(
       const claimed = await consume(...args);
       expect(claimed?.facts).toBe('end_all');
       if (state === 'deleted') observeDeletion();
+      if (state === 'ordinary ended') observeDeletion('ordinary-receipt-digest');
       if (state === 'ordinary expiry') {
         jest
           .mocked(readBrowserAuthority)
           .mockResolvedValue({ kind: 'recoverable', authority, retirement: 'expired' });
       }
-      if (state === 'newer current') replaceBrowser();
+      if (state === 'newer current' || state === 'different binding') {
+        replaceBrowser();
+        authority = {
+          ...authority,
+          generation: laterGeneration,
+          binding_hash: state === 'different binding' ? otherHash : bindingHash,
+        };
+      }
+      if (state === 'unavailable') {
+        jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'unavailable' });
+      }
       return claimed;
     });
-    const response = await call(commit, deletedHeader);
+    const response = await call(commit, header);
     expect(response.status).toBe(state === 'deleted' ? 200 : 409);
     expect(await response.json()).toEqual({
       status: state === 'deleted' ? 'ended' : 'fresh_action_required',
     });
-    expect(response.headers.getSetCookie()).toEqual(state === 'deleted' ? [deletedExpiry] : []);
+    const setCookies = response.headers.getSetCookie();
+    expect(setCookies).toEqual(
+      untrusted ? [priorExpiry] : state === 'ordinary expiry' ? [] : [deletedExpiry]
+    );
+    expect(setCookies.some(cookie => cookie.startsWith(`${laterName}=`))).toBe(false);
+    expect(jest.mocked(readBrowserAuthority).mock.calls).toEqual([
+      [header, true],
+      [header, true],
+    ]);
     expect(getUserFromAuth).not.toHaveBeenCalled();
     expect(markBrowserEndRotation).not.toHaveBeenCalled();
     expect(revokeWebSessions).not.toHaveBeenCalled();
@@ -418,7 +456,7 @@ test('an ordinary ended row or mismatched deletion binding cannot settle a stale
   observeDeletion('ordinary-receipt-digest');
   const ordinary = await call(end, deletedHeader);
   expect(ordinary.status).toBe(409);
-  expect(ordinary.headers.getSetCookie()).toEqual([]);
+  expect(ordinary.headers.getSetCookie()).toEqual([deletedExpiry]);
   observeDeletion();
   expect((await call(end, deletedHeader, 'https://elsewhere.example.test')).status).toBe(403);
   const wrongBinding = await call(end, `${oldScopedName}=old`);
@@ -427,3 +465,27 @@ test('an ordinary ended row or mismatched deletion binding cannot settle a stale
   expect(revokeWebSessions).not.toHaveBeenCalled();
   expect(endBrowserSession).not.toHaveBeenCalled();
 });
+
+test.each([true, false])(
+  'end prunes old cookies but not the current one on prepare success and refusal (%s)',
+  async canPrepare => {
+    const currentGeneration = '07aa322c-34ba-4e53-af56-a1ceeaff02a4';
+    if (!canPrepare) {
+      authority = {
+        ...authority,
+        reservation_hash: 'held',
+        reservation_action: 'issue',
+        reservation_expires_at: '2099-01-01T00:00:00Z',
+      };
+    }
+    authority = { ...authority, binding_hash: bindingHash, generation: currentGeneration };
+    const header = `${deletedHeader}; __Host-kilo-web-authority-${currentGeneration}=${currentGeneration}-opaque`;
+    const response = await call({ action: 'prepare', revokeAllBrowsers: true }, header);
+    expect(response.status).toBe(canPrepare ? 200 : 409);
+    expect(response.headers.getSetCookie()).toEqual([deletedExpiry]);
+    expect(storeBrowserContinuation).toHaveBeenCalledTimes(canPrepare ? 1 : 0);
+    expect(readBrowserAuthority).toHaveBeenCalledTimes(1);
+    expect(revokeWebSessions).not.toHaveBeenCalled();
+    expect(endBrowserSession).not.toHaveBeenCalled();
+  }
+);

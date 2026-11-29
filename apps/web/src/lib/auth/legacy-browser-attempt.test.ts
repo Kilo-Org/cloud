@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import AppleProvider from 'next-auth/providers/apple';
 import { decode, encode } from 'next-auth/jwt';
@@ -514,3 +515,50 @@ test('a winning legacy recovery settles all responses but issues only on a saved
     clear,
   ]);
 });
+
+test.each([true, false])(
+  'legacy re-clears the same old cookie after a lost recovery reply (handoff=%s)',
+  async accepted => {
+    const binding = 'b'.repeat(43);
+    const bindingHash = createHash('sha256').update(binding).digest('hex');
+    const oldName = `__Host-kilo-web-authority-${authority.generation}`;
+    const cookie = `__Host-kilo-web-binding-${bindingHash}=${binding}; ${oldName}=old; next-auth.session-token=untagged`;
+    const clear = `${oldName}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure`;
+    const expired = { ...authority, binding_hash: bindingHash, state: 'live' } as const;
+    const ended = {
+      ...expired,
+      generation: '37515db4-17a0-4687-9284-773b42f91114',
+      state: 'ended',
+    } as const;
+    jest
+      .mocked(readBrowserAuthority)
+      .mockResolvedValueOnce({ kind: 'recoverable', authority: expired, retirement: 'expired' })
+      .mockResolvedValueOnce({ kind: 'ended', authority: ended });
+    jest
+      .mocked(recoverBrowserAuthority)
+      .mockResolvedValueOnce({ authority: ended, setCookies: [clear] });
+    const ordinaryCookie = 'next-auth.callback-url=fixture; Path=/; HttpOnly';
+    const refusal = () =>
+      withLegacyBrowserAttempt(
+        request('signin/github', { cookie }),
+        ['signin', 'github'],
+        async () => new Response(null, { status: 403, headers: { 'set-cookie': ordinaryCookie } })
+      );
+    const lost = await refusal();
+    expect(lost.status).toBe(403);
+    expect(lost.headers.getSetCookie()).toEqual([clear]);
+    const retry = accepted
+      ? await start('github', 'retry-synthetic-state', '/profile', 'issue', cookie)
+      : await refusal();
+    expect(retry.status).toBe(accepted ? 200 : 403);
+    expect(retry.headers.getSetCookie()).toEqual([
+      accepted ? expect.stringContaining('-state=') : ordinaryCookie,
+      clear,
+    ]);
+    expect(jest.mocked(readBrowserAuthority).mock.calls).toEqual([
+      [cookie, true],
+      [cookie, true],
+    ]);
+    expect(recoverBrowserAuthority).toHaveBeenCalledTimes(1);
+  }
+);

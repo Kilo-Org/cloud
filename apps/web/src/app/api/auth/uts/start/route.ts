@@ -2,6 +2,7 @@ import type { NextRequest } from 'next/server';
 import {
   browserSessionResponse,
   browserSessionSetup,
+  isAppOriginRequest,
   isAppOriginSubmission,
   startBrowserSignIn,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
@@ -11,6 +12,7 @@ import {
   createBrowserBinding,
   readBrowserAuthority,
   recoverBrowserAuthority,
+  staleBrowserAuthorityCookies,
   storeBrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 
@@ -33,6 +35,9 @@ export async function GET(request: NextRequest): Promise<Response> {
   let started: { location: string; setCookie: string } | undefined;
   try {
     const selected = await readBrowserAuthority(cookieHeader, secure);
+    if (isAppOriginRequest(setup, request, new URL(request.url))) {
+      expiryCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);
+    }
     if (selected.kind === 'unbound') {
       return browserSessionResponse({
         status: 303,
@@ -44,6 +49,7 @@ export async function GET(request: NextRequest): Promise<Response> {
       return browserSessionResponse({
         status: 409,
         text: 'The prior browser session cannot yet be retired.',
+        setCookies: expiryCookies,
       });
     }
     const recovered =

@@ -924,8 +924,11 @@ test('the Vercel secret export builds one non-promotable deployment per project'
     '[ "$differs" -ne 0 ]',
     '[ "$names" -ne "$receipt_count" ]',
     '[ "$names" -ne "$listed" ]',
-    // A deployment that did not end in ERROR means the export hook never ran its failure exit.
+    // A deployment that did not end in ERROR means the export hook never ran its failure exit;
+    // it is deleted at once instead of being left promotable while the log is read.
     '[ "$state" != ERROR ]',
+    'the export hook did not run its failure exit',
+    'delete_and_verify',
     '[ "$run" != "$STEP1_EXPORT_RUN" ]',
     'deployment lookup failed with HTTP',
     'the build log could not be read',

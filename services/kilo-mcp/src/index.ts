@@ -1182,7 +1182,7 @@ export default {
     if (body.kind === 'too_large') return bodyTooLargeResponse(request);
     return getKiloMcpOAuthStoreStub(env).fetch(forwardable(request, body.body));
   },
-  // Only the temporary secret export overlay schedules this Worker.
+  // Only the temporary secret export cron schedules this Worker.
   async scheduled(controller: ScheduledController, env: Env): Promise<void> {
     if (isWorkerExportSchedule(controller)) {
       await runWorkerExporter(controller, env, 'kilo-mcp');

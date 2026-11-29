@@ -47,10 +47,6 @@ import { legacyCallbackRefusal } from './callback-credential.js';
 
 import { SECURITY_CALLBACK_BINDING_PATH } from '@kilocode/worker-utils/security-callback-binding';
 import { receiveSecurityCallback } from './callback-binding.js';
-import {
-  isWorkerExportSchedule,
-  runWorkerExporter,
-} from '../../../scripts/secrets-migration/batch-copy/worker-exporter.mjs';
 
 /**
  * Compares the internal API secret for one route family and reports each acceptance for the
@@ -441,10 +437,6 @@ export default {
     env: CloudflareEnv,
     ctx?: ExecutionContext
   ): Promise<void> {
-    if (isWorkerExportSchedule(controller)) {
-      await runWorkerExporter(controller, env, 'security-auto-analysis');
-      return;
-    }
     const dispatchId = randomUUID();
     const run = createScheduledJobRun({
       jobName: 'security_auto_analysis.dispatch',

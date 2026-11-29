@@ -4,35 +4,40 @@ import test from 'node:test';
 import {
   EXPORT_CRONS,
   RECEIPT_MARKER,
-  STORE_EXPORTER,
+  ROWS_PER_TICK,
   exportCron,
   isWorkerExportSchedule,
-  runStoreExporter,
   runWorkerExporter,
 } from './worker-exporter.mjs';
 
-const STORE_ID = '342a86d9e3a94da698e82d0c6e2a36f0';
 const NOW = Date.now();
-const WINDOW = { batchId: 'step1-a', notBefore: NOW - 60_000, expiresAt: NOW + 3_600_000 };
+const EXPIRES = NOW + 3_600_000;
 const tick = (scheduledTime = NOW, service = 'demo') => ({
   cron: exportCron(service),
   scheduledTime,
 });
-const storeTick = () => tick(NOW, STORE_EXPORTER);
 
-function armedEnv(service, folder, names, extra = {}) {
+// Confirmed rows are remembered per isolate (this test process) by batch, folder and name, so
+// each test uses its own batch id.
+let batches = 0;
+const nextBatch = () => `step1-t${++batches}`;
+
+function armedEnv(service, folder, names, extra = {}, manifest = {}) {
   return {
-    BATCH_COPY_DEPLOYMENT: JSON.stringify({
+    MIGRATION_EXPORT_MANIFEST: JSON.stringify({
       service,
-      environment: 'production',
-      batchId: 'step1-a',
+      batchId: nextBatch(),
+      folder,
+      names,
+      expiresAt: EXPIRES,
+      ...manifest,
     }),
-    BATCH_COPY_ACTIVATION: JSON.stringify(WINDOW),
-    BATCH_COPY_SOURCES: JSON.stringify({ folder, names }),
     MIGRATION_EXPORT_TOKEN: 'writer-token',
     ...extra,
   };
 }
+
+const batchOf = env => JSON.parse(env.MIGRATION_EXPORT_MANIFEST).batchId;
 
 /** Infisical stand-in: `stored` maps "<path>/<name>" to a value. */
 function infisical(stored = {}) {
@@ -66,17 +71,26 @@ function quiet(run) {
     .then(result => ({ result, lines }));
 }
 
-test('ignores every other cron and stays inert without pins', async () => {
+test('ignores every other cron and stays inert without both export bindings', async () => {
   assert.equal(isWorkerExportSchedule({ cron: '* * * * *' }), false);
   const other = await quiet(() =>
     runWorkerExporter({ cron: '* * * * *', scheduledTime: NOW }, {}, 'demo')
   );
   assert.equal(other.result.outcome, 'wrong_schedule');
-  const unarmed = await quiet(() => runWorkerExporter(tick(), { API_KEY: 'v' }, 'demo'));
-  assert.equal(unarmed.result.outcome, 'unarmed');
+  const fake = infisical();
+  const env = armedEnv('demo', 'workers/demo', ['A'], { A: 'v' });
+  const { MIGRATION_EXPORT_TOKEN: _token, ...manifestOnly } = env;
+  const { MIGRATION_EXPORT_MANIFEST: _manifest, ...tokenOnly } = env;
+  for (const partial of [{ API_KEY: 'v' }, manifestOnly, tokenOnly]) {
+    const { result } = await quiet(() =>
+      runWorkerExporter(tick(), partial, 'demo', fake.fetchImpl)
+    );
+    assert.equal(result.outcome, 'unarmed');
+  }
+  assert.equal(fake.writes.length, 0);
 });
 
-test('copies every pinned secret_text name and logs a names-only receipt', async () => {
+test('copies every manifest secret_text name and logs a names-only receipt', async () => {
   const fake = infisical({
     '/migration-temp/workers/demo/OLD': 'same',
     '/migration-temp/workers/demo/DIFF': 'theirs',
@@ -93,7 +107,7 @@ test('copies every pinned secret_text name and logs a names-only receipt', async
     receipt: RECEIPT_MARKER,
     service: 'demo',
     outcome: 'exported',
-    batchId: 'step1-a',
+    batchId: batchOf(env),
     rows: { API_KEY: 'created_equal', OLD: 'exists_equal', DIFF: 'exists_differs', GONE: 'failed' },
   });
   assert.equal(fake.stored['/migration-temp/workers/demo/API_KEY'], 'value-1');
@@ -104,83 +118,123 @@ test('copies every pinned secret_text name and logs a names-only receipt', async
   }
 });
 
-test('a second tick reports existing equal copies', async () => {
+test('a later tick skips rows this isolate confirmed and repeats their outcome', async () => {
   const fake = infisical();
-  const env = armedEnv('demo', 'workers/demo', ['API_KEY'], { API_KEY: 'value-1' });
+  const env = armedEnv('demo', 'workers/demo', ['API_KEY', 'GONE'], { API_KEY: 'value-1' });
   await quiet(() => runWorkerExporter(tick(), env, 'demo', fake.fetchImpl));
+  // GONE has no binding: it fails without a request.
+  assert.deepEqual(fake.writes, ['/migration-temp/workers/demo/API_KEY']);
   const again = await quiet(() => runWorkerExporter(tick(), env, 'demo', fake.fetchImpl));
-  assert.deepEqual(again.result.rows, { API_KEY: 'exists_equal' });
+  // API_KEY is not written again; GONE, never equal, is retried.
+  assert.deepEqual(again.result.rows, { API_KEY: 'created_equal', GONE: 'failed' });
+  assert.deepEqual(fake.writes, ['/migration-temp/workers/demo/API_KEY']);
+
+  // A fresh isolate (another batch here) reads the existing copy back instead.
+  const fresh = armedEnv('demo', 'workers/demo', ['API_KEY'], { API_KEY: 'value-1' });
+  const other = await quiet(() => runWorkerExporter(tick(), fresh, 'demo', fake.fetchImpl));
+  assert.deepEqual(other.result.rows, { API_KEY: 'exists_equal' });
 });
 
-test('refuses pins for another Worker, folder, window or the writer token itself', async () => {
+test(`each tick handles at most ${ROWS_PER_TICK} rows, round robin over ticks`, async () => {
+  assert.equal(ROWS_PER_TICK, 40);
+  const names = Array.from({ length: 65 }, (_, i) => `NAME_${String(i).padStart(2, '0')}`);
+  const values = Object.fromEntries(names.map(name => [name, `v-${name}`]));
+  const slot = 5 * 60_000;
+  const first = Math.ceil(NOW / slot) * slot - 2 * slot;
+
+  // Fresh isolates (a new batch each time): consecutive ticks cover every name in two ticks.
+  const seen = new Set();
+  for (const scheduled of [first, first + slot]) {
+    const fake = infisical();
+    const env = armedEnv('demo', 'workers/demo', names, values);
+    const { result } = await quiet(() =>
+      runWorkerExporter(tick(scheduled), env, 'demo', fake.fetchImpl)
+    );
+    const handled = Object.keys(result.rows);
+    assert.equal(handled.length, ROWS_PER_TICK);
+    assert.equal(fake.writes.length, ROWS_PER_TICK);
+    for (const name of handled) seen.add(name);
+  }
+  assert.equal(seen.size, names.length);
+
+  // One isolate: the second tick handles only the 25 rows the first one did not confirm.
+  const fake = infisical();
+  const env = armedEnv('demo', 'workers/demo', names, values);
+  await quiet(() => runWorkerExporter(tick(first), env, 'demo', fake.fetchImpl));
+  const second = await quiet(() =>
+    runWorkerExporter(tick(first + slot), env, 'demo', fake.fetchImpl)
+  );
+  assert.equal(fake.writes.length, names.length);
+  assert.equal(Object.keys(second.result.rows).length, names.length);
+  assert.ok(Object.values(second.result.rows).every(outcome => outcome === 'created_equal'));
+});
+
+test('refuses a manifest for another Worker or folder, bad names or extra keys', async () => {
   const cases = [
     armedEnv('other', 'workers/other', ['A'], { A: 'v' }),
     armedEnv('demo', 'workers/other', ['A'], { A: 'v' }),
     armedEnv('demo', 'workers/demo', ['MIGRATION_EXPORT_TOKEN']),
-    armedEnv('demo', 'workers/demo', ['BATCH_COPY_SOURCES']),
+    armedEnv('demo', 'workers/demo', ['MIGRATION_EXPORT_MANIFEST']),
     armedEnv('demo', 'workers/demo', ['A', 'A'], { A: 'v' }),
     armedEnv('demo', 'workers/demo', [], {}),
-    { ...armedEnv('demo', 'workers/demo', ['A']), BATCH_COPY_ACTIVATION: '{"batchId":"x"}' },
-    {
-      ...armedEnv('demo', 'workers/demo', ['A']),
-      BATCH_COPY_ACTIVATION: JSON.stringify({
-        ...WINDOW,
-        expiresAt: WINDOW.notBefore + 4 * 3_600_000,
-      }),
-    },
+    armedEnv('demo', 'workers/demo', ['A'], { A: 'v' }, { batchId: 'Bad_Batch' }),
+    armedEnv('demo', 'workers/demo', ['A'], { A: 'v' }, { expiresAt: '1' }),
+    armedEnv('demo', 'workers/demo', ['A'], { A: 'v' }, { notBefore: 1 }),
+    { ...armedEnv('demo', 'workers/demo', ['A']), MIGRATION_EXPORT_MANIFEST: '{ not json' },
   ];
   for (const env of cases) {
     const fake = infisical();
     const { result } = await quiet(() => runWorkerExporter(tick(), env, 'demo', fake.fetchImpl));
-    assert.equal(result.outcome, 'invalid_pins');
+    assert.equal(result.outcome, 'invalid_manifest');
     assert.equal(fake.writes.length, 0);
   }
 });
 
-test('copies nothing outside the window or without the writer token', async () => {
+test('the window ends at expiresAt and never spans more than three hours', async () => {
   const fake = infisical();
-  const env = armedEnv('demo', 'workers/demo', ['A'], { A: 'v' });
-  const late = await quiet(() =>
-    runWorkerExporter(tick(WINDOW.expiresAt), env, 'demo', fake.fetchImpl)
+  const late = armedEnv('demo', 'workers/demo', ['A'], { A: 'v' });
+  const after = await quiet(() => runWorkerExporter(tick(EXPIRES), late, 'demo', fake.fetchImpl));
+  assert.equal(after.result.outcome, 'outside_window');
+  const ended = armedEnv('demo', 'workers/demo', ['A'], { A: 'v' }, { expiresAt: NOW - 1 });
+  const past = await quiet(() =>
+    runWorkerExporter(tick(NOW - 60_000), ended, 'demo', fake.fetchImpl)
   );
-  assert.equal(late.result.outcome, 'outside_window');
-  const { MIGRATION_EXPORT_TOKEN: _token, ...unarmed } = env;
-  const noToken = await quiet(() => runWorkerExporter(tick(), unarmed, 'demo', fake.fetchImpl));
-  assert.equal(noToken.result.outcome, 'unarmed');
+  assert.equal(past.result.outcome, 'outside_window');
+  const long = armedEnv(
+    'demo',
+    'workers/demo',
+    ['A'],
+    { A: 'v' },
+    {
+      expiresAt: NOW + 3 * 3_600_000 + 60_000,
+    }
+  );
+  const tooLong = await quiet(() => runWorkerExporter(tick(), long, 'demo', fake.fetchImpl));
+  assert.equal(tooLong.result.outcome, 'outside_window');
   assert.equal(fake.writes.length, 0);
+
+  // The window starts whenever the Worker was armed: only expiresAt bounds it.
+  const fresh = armedEnv(
+    'demo',
+    'workers/demo',
+    ['A'],
+    { A: 'v' },
+    {
+      expiresAt: NOW + 3 * 3_600_000 - 60_000,
+    }
+  );
+  const open = await quiet(() => runWorkerExporter(tick(), fresh, 'demo', fake.fetchImpl));
+  assert.deepEqual(open.result.rows, { A: 'created_equal' });
 });
 
-test('the Store exporter reads Store bindings into the store folder', async () => {
+test('a binding that is not a string fails that row only', async () => {
   const fake = infisical();
-  const env = armedEnv(STORE_EXPORTER, `secrets-store/${STORE_ID}`, ['SHARED', 'PLAIN'], {
-    SHARED: { get: async () => 'store-value' },
-    PLAIN: 'a plain string is not a Store binding',
+  const env = armedEnv('demo', 'workers/demo', ['OBJ', 'GOOD'], {
+    OBJ: { get: async () => 'not a secret_text binding' },
+    GOOD: 'ok-value',
   });
-  const { result } = await quiet(() => runStoreExporter(storeTick(), env, fake.fetchImpl));
-  assert.deepEqual(result.rows, { SHARED: 'created_equal', PLAIN: 'failed' });
-  assert.equal(fake.stored[`/migration-temp/secrets-store/${STORE_ID}/SHARED`], 'store-value');
-
-  const wrongFolder = {
-    ...env,
-    BATCH_COPY_SOURCES: JSON.stringify({ folder: 'workers/demo', names: ['SHARED'] }),
-  };
-  const refused = await quiet(() => runStoreExporter(storeTick(), wrongFolder, fake.fetchImpl));
-  assert.equal(refused.result.outcome, 'invalid_pins');
-});
-
-test('a Store read that throws fails that row only', async () => {
-  const fake = infisical();
-  const env = armedEnv(STORE_EXPORTER, `secrets-store/${STORE_ID}`, ['BAD', 'GOOD'], {
-    BAD: {
-      get: async () => {
-        throw new Error('quoted secret');
-      },
-    },
-    GOOD: { get: async () => 'ok-value' },
-  });
-  const { result, lines } = await quiet(() => runStoreExporter(storeTick(), env, fake.fetchImpl));
-  assert.deepEqual(result.rows, { BAD: 'failed', GOOD: 'created_equal' });
-  assert.ok(!lines[0].includes('quoted secret'));
+  const { result } = await quiet(() => runWorkerExporter(tick(), env, 'demo', fake.fetchImpl));
+  assert.deepEqual(result.rows, { OBJ: 'failed', GOOD: 'created_equal' });
 });
 
 test('every script has one stable export cron, every 5 minutes all hour', () => {
@@ -199,7 +253,7 @@ test('every script has one stable export cron, every 5 minutes all hour', () => 
       'auto-routing',
       'session-sync',
       'git-token-service',
-      STORE_EXPORTER,
+      'cloud-agent-next',
     ].map(exportCron)
   );
   assert.ok(offsets.size > 1, 'scripts spread over several minute offsets');
@@ -224,7 +278,7 @@ test('no request starts after the window closes, retries included', async () => 
     const fetchImpl = async (url, init) => {
       calls.push(init.method);
       // The window closes while the first create is in flight, and its reply is a 503.
-      now = WINDOW.expiresAt;
+      now = EXPIRES;
       return new Response('', { status: 503 });
     };
     const env = armedEnv('demo', 'workers/demo', ['A', 'B'], { A: 'a-value', B: 'b-value' });

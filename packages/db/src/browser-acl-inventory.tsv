@@ -899,7 +899,7 @@ patches/expo-share-intent@9.0.0.patch	f538865672438dd17f5213a728ec53af4158fdf93d
 patches/expo-speech-recognition@58.0.1.patch	02130142acc13fd4dbef9c1936578f8aca97fa76e36d2a0cab7a0efb86f5b620	none
 pnpm-workspace.yaml	0c0b774260e4e32c9723b555ae78d58fd6a94ba50507dd2d8c3f9336235462e0	none
 scripts/ci/r2-temp-credentials.sh	c9af6966f7711c087dce4d84d97ec20786705301145d4d258c9c70c13c177924	none
-scripts/deployment-workflows.test.mjs	cc67d93e48182ed4a52e332a29d780129f37ee76e7d8312eae8ac01d2faff5f9	none
+scripts/deployment-workflows.test.mjs	fc77b0d727a599d4acb13f222cb38402221d58e5917cfdad58bb87365e2cb52d	none
 scripts/kilo-app-release-notes.mjs	2852170aa8e363dc4fe7bb813504911451c0bae4b8c438a5a838aa55a842a1ef	none
 scripts/main-workflow-failure.test.mjs	6146d7b74797069695d56c8e9e2cd1c4f1f778887b71b3b93ef7b1e74ffd93a7	none
 scripts/secrets-migration/batch-copy/ci-copy-admission.mjs	226f385ba516679f72d6b02dcde38ab5297f01ae4bef5a920cb2d09f81610bfb	none
@@ -1227,7 +1227,7 @@ services/kilo-mcp/src/cloud-agent-authority.test.ts	8c5065192bde9a7758d5dd545921
 services/kilo-mcp/src/db/sqlite-schema.ts	4deb16d6f36e2a04bc7de396820593042960ae4b5dd883e359408d9efda295b3	none
 services/kilo-mcp/src/deployment-config.test.ts	6bfc90baa96e00f293c49ed46ce7b56e9cb5299f98d485f4d3b13b5890e98311	none
 services/kilo-mcp/src/index.test.ts	e07e56b15bcb461aa4f24ef6267c8d8d969f7f71fc6afdbb6d4ef932d8c46037	none
-services/kilo-mcp/src/index.ts	890409f52653cba94c0193509fc9e2233cc312aaf1799db69e00c7bfe15096a1	none
+services/kilo-mcp/src/index.ts	d3d0c051bba03a6526ce5cde7d0554664f4356647358b6f7bc620c0c10b64b61	none
 services/kilo-mcp/src/oauth/consent.test.ts	bc44abec3192c3ca05882feb701d92b1390dedff6062ffce1bf6abb13236b3df	none
 services/kilo-mcp/src/oauth/consent.ts	22968641a3f49e1345677c0eec4a9b4e739782a831e0bb6f792cab5c0851d0ab	none
 services/kilo-mcp/src/oauth/kilo-pairing.ts	3a45c7391e1002f5ddefe85423a65cfd1f0327f62c77d4f0931f7fd8cc5102ab	none

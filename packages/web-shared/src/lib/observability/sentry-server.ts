@@ -10,6 +10,10 @@ import {
   scrubSentryBreadcrumb,
   scrubSentryEvent,
 } from '@kilocode/web-shared/lib/observability/sentry-event-scrub';
+import {
+  UTS_ORG_AUTH_DENIAL_MESSAGE,
+  UTS_ORG_AUTH_DENIAL_TAGS,
+} from '@kilocode/web-shared/lib/observability/uts-org-auth-denial';
 
 export { sanitizeSentryRequestData } from '@kilocode/web-shared/lib/observability/sentry-request-data';
 
@@ -150,6 +154,23 @@ export function initServerSentry(): void {
     beforeSend(event, hint) {
       if (isTRPC4xxError(hint.originalException)) {
         return null;
+      }
+
+      if (
+        event.message === UTS_ORG_AUTH_DENIAL_MESSAGE &&
+        event.tags?.source === UTS_ORG_AUTH_DENIAL_TAGS.source &&
+        event.tags.uts_org_auth_denial === UTS_ORG_AUTH_DENIAL_TAGS.uts_org_auth_denial
+      ) {
+        // Attachments are inherited through the SDK hint and sent outside the event payload.
+        delete hint.attachments;
+        return {
+          type: undefined,
+          event_id: event.event_id,
+          timestamp: event.timestamp,
+          message: UTS_ORG_AUTH_DENIAL_MESSAGE,
+          level: 'warning',
+          tags: { ...UTS_ORG_AUTH_DENIAL_TAGS },
+        };
       }
 
       // Drizzle wraps query errors with a `Failed query: <SQL>\nparams: <values>`

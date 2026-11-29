@@ -8,7 +8,11 @@ import type { AdminAccessSurface } from '@kilocode/web-shared/lib/admin/admin-ac
 import type { AdminNetworkDenialReason } from '@kilocode/web-shared/lib/admin/admin-network';
 import type { StepUpRequirementPayload } from '@kilocode/web-shared/lib/admin/privileged-access';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
-import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
+import {
+  captureUtsOrgMembershipDenial,
+  UTS_ORG_AUTH_DENIAL_MESSAGE,
+} from '@kilocode/web-shared/lib/observability/uts-org-auth-denial';
+import { sentryLogger, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { CustomResult } from '@kilocode/web-shared/lib/maybe-result';
 import { successResult } from '@kilocode/web-shared/lib/maybe-result';
 import {
@@ -188,11 +192,14 @@ export async function getAuthorizedOrgContext(
     // A UTS bearer passed the gate's replica membership check, so reaching here means the primary
     // now refuses it (or the route needs a higher role). Its telemetry carries the fixed reason
     // only, never the subject or the organization.
-    warnInSentry(
-      auth.userBearerFamily === 'uts'
-        ? 'UTS bearer refused: no qualifying organization membership'
-        : `User ${user.id} attempted to access organization ${organizationId} without sufficient permissions`
-    );
+    if (auth.userBearerFamily === 'uts') {
+      warnExceptInTest(UTS_ORG_AUTH_DENIAL_MESSAGE);
+      captureUtsOrgMembershipDenial();
+    } else {
+      warnInSentry(
+        `User ${user.id} attempted to access organization ${organizationId} without sufficient permissions`
+      );
+    }
     const res = NextResponse.json({ error: 'Organization not found' }, { status: 404 });
     return { success: false, nextResponse: res };
   }

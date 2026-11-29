@@ -15,6 +15,7 @@ import {
 import { initTRPC } from '@trpc/server';
 import { DrizzleQueryError } from 'drizzle-orm';
 import { initServerSentry } from '@kilocode/web-shared/lib/observability/sentry-server';
+import { captureUtsOrgMembershipDenial } from '@kilocode/web-shared/lib/observability/uts-org-auth-denial';
 
 type Transport = ReturnType<NonNullable<NodeOptions['transport']>>;
 type Envelope = Parameters<Transport['send']>[0];
@@ -336,5 +337,133 @@ describe('initServerSentry through the real SDK pipeline', () => {
     const serializedEvent = JSON.stringify(event);
     expect(serializedEvent.includes(FAKE_SECRET)).toBe(false);
     expect(serializedEvent.includes(FAKE_DB_INPUT)).toBe(false);
+  });
+});
+
+const UTS_DENIAL_MESSAGE = 'UTS bearer refused: no qualifying organization membership';
+
+// One distinct marker per inherited location, so a leak identifies its source.
+const DENIAL_MARKERS = {
+  userId: 'synthetic-denial-user-4f1c8a72',
+  urlPath: 'synthetic-denial-url-path-7d2e9b04',
+  queryKey: 'synthetic-denial-query-key-9b3e5d61',
+  queryValue: 'synthetic-denial-query-value-3a8c6f25',
+  referer: 'synthetic-denial-referer-2a7c4e90',
+  breadcrumb: 'synthetic-denial-breadcrumb-6d8f1b35',
+  context: 'synthetic-denial-context-0e9a7c48',
+  extra: 'synthetic-denial-extra-5b2d8f16',
+  tag: 'synthetic-denial-tag-3c6e9a04',
+  fingerprint: 'synthetic-denial-fingerprint-8e5c0b27',
+  attachment: 'synthetic-denial-attachment-1d4f7a26',
+} as const;
+
+describe('UTS organization-membership denial marker', () => {
+  test('sends only the fixed marked warning without inherited identity', async () => {
+    withIsolationScope(scope => {
+      scope.setUser({
+        id: DENIAL_MARKERS.userId,
+        email: `${DENIAL_MARKERS.userId}@example.test`,
+        username: DENIAL_MARKERS.userId,
+      });
+      scope.setSDKProcessingMetadata({
+        normalizedRequest: {
+          url: `https://app.kilo.sh/api/organizations/${DENIAL_MARKERS.urlPath}?${DENIAL_MARKERS.queryKey}=${DENIAL_MARKERS.queryValue}&view=summary`,
+          query_string: `${DENIAL_MARKERS.queryKey}=${DENIAL_MARKERS.queryValue}&view=summary`,
+          headers: {
+            host: 'app.kilo.sh',
+            referer: `https://app.kilo.sh/organizations/${DENIAL_MARKERS.referer}/settings?tab=members`,
+            'x-pathname': `/api/organizations/${DENIAL_MARKERS.urlPath}`,
+            'x-request-id': 'req_synthetic_denial',
+          },
+        },
+      });
+      scope.setContext('denial_context', {
+        organization_id: DENIAL_MARKERS.context,
+        subject: DENIAL_MARKERS.context,
+      });
+      scope.setExtra('denial_extra', { subject: DENIAL_MARKERS.extra });
+      scope.setTag('denial_tag', DENIAL_MARKERS.tag);
+      scope.setFingerprint([DENIAL_MARKERS.fingerprint]);
+      scope.addAttachment({
+        filename: 'synthetic-denial-attachment.txt',
+        data: DENIAL_MARKERS.attachment,
+      });
+      addBreadcrumb({
+        category: 'fetch',
+        message: `GET /organizations/${DENIAL_MARKERS.breadcrumb}`,
+        data: { organization_id: DENIAL_MARKERS.breadcrumb },
+      });
+
+      captureUtsOrgMembershipDenial();
+    });
+
+    const items = await sentItems();
+    const event = items
+      .filter(item => item.type === 'event')
+      .map(item => item.payload as Event)
+      .find(candidate => candidate.message === UTS_DENIAL_MESSAGE);
+    if (!event) {
+      throw new Error('the marked UTS denial event was not sent');
+    }
+
+    expect(event.level).toBe('warning');
+    expect(event.tags).toEqual({ source: 'org_auth', uts_org_auth_denial: 'true' });
+    expect(event.user).toBeUndefined();
+    expect(event.request).toBeUndefined();
+    expect(event.breadcrumbs).toBeUndefined();
+    expect(event.contexts).toBeUndefined();
+    expect(event.extra).toBeUndefined();
+    expect(event.fingerprint).toBeUndefined();
+
+    const serialized = JSON.stringify(sentEnvelopes).toLowerCase();
+    expect(serialized).toContain(UTS_DENIAL_MESSAGE.toLowerCase());
+    expect(serialized).toContain('uts_org_auth_denial');
+    expect(serialized).not.toContain('synthetic-denial-');
+    expect(items.map(item => item.type)).not.toContain('attachment');
+  });
+
+  test('keeps an unmarked warning on the existing event policy', async () => {
+    const controlUserId = 'control-user-6b2f1a83';
+    const controlQuery = 'control_view_key=kept&view=summary';
+
+    withIsolationScope(scope => {
+      scope.setUser({ id: controlUserId, email: 'control@example.test' });
+      scope.setSDKProcessingMetadata({
+        normalizedRequest: {
+          url: `https://app.kilo.sh/settings/profile?${controlQuery}`,
+          query_string: controlQuery,
+          headers: {
+            host: 'app.kilo.sh',
+            referer: 'https://app.kilo.sh/settings/profile?tab=account',
+            'x-request-id': 'req_synthetic_control',
+          },
+        },
+      });
+      scope.setExtra('control_extra', { surface: 'settings' });
+      addBreadcrumb({
+        category: 'fetch',
+        message: 'GET /settings/profile',
+        data: { status_code: 200 },
+      });
+
+      captureMessage('ordinary warning for the unmarked control', {
+        level: 'warning',
+        tags: { source: 'app' },
+      });
+    });
+
+    const [event] = await sentEvents();
+    if (!event) {
+      throw new Error('the unmarked control event was not sent');
+    }
+
+    expect(event.message).toBe('ordinary warning for the unmarked control');
+    expect(event.level).toBe('warning');
+    expect(event.tags).toEqual({ source: 'app' });
+    expect(event.user).toEqual({ id: controlUserId });
+    expect(event.request?.query_string).toBe('control_view_key=[Filtered]&view=[Filtered]');
+    expect(event.request?.headers?.referer).toBe('https://app.kilo.sh/settings/profile');
+    expect(event.extra?.control_extra).toEqual({ surface: 'settings' });
+    expect(event.breadcrumbs?.map(breadcrumb => breadcrumb.category)).toEqual(['fetch']);
   });
 });

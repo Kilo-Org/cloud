@@ -17,6 +17,7 @@ import {
   consumeBrowserContinuation,
   consumeOpenAiConnectIntent,
   createBrowserBinding,
+  createLegacyBrowserBinding,
   readBrowserAuthority,
   readBrowserContinuation,
   readOpenAiConnectIntent,
@@ -120,14 +121,20 @@ export function legacyBrowserAttempt(): AttemptContext | undefined {
   return attempts.getStore();
 }
 
-export async function claimOpenAiLink(attempt: AttemptContext, userId: string): Promise<boolean> {
+export async function claimOpenAiLink(
+  attempt: AttemptContext,
+  userId: string,
+  webSessionPepper?: string | null
+): Promise<boolean> {
   if (!attempt.openAiLink || !attempt.original || !attempt.savedStart) return false;
   if (attempt.openAiLink.kind === 'connect') {
+    if (webSessionPepper === undefined) return false;
     return consumeOpenAiConnectIntent(
       attempt.savedStart.correlation,
       attempt.original,
       attempt.openAiLink.intentId,
-      userId
+      userId,
+      webSessionPepper
     );
   }
   return Boolean(
@@ -376,9 +383,23 @@ async function runLegacyBrowserAttempt(
       settlement.readCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);
       if (selected.kind === 'unavailable') return unavailable();
       const response = await handle();
-      return response.ok && selected.kind === 'unbound'
-        ? withCookies(response, [await createBrowserBinding(secure)])
-        : response;
+      if (!response.ok || selected.kind !== 'unbound') return response;
+      if (
+        !request.headers.has('authorization') &&
+        cookieValues(cookieHeader, setup.cookies.session).length === 0 &&
+        cookieHeader?.split(';').some(pair => nextAuthSessionCookieWrite(pair) === 'issue')
+      ) {
+        const session = await getUserFromSessionForCredentialIssuance();
+        if (session.user && session.webSessionId && session.browserSessionFamily !== 'uts') {
+          const binding = await createLegacyBrowserBinding(secure, {
+            userId: session.user.id,
+            webSessionId: session.webSessionId,
+            webSessionPepper: session.webSessionPepper ?? null,
+          });
+          return withCookies(response, [binding]);
+        }
+      }
+      return withCookies(response, [await createBrowserBinding(secure)]);
     }
     if (action === 'signin' && oauth.success) {
       if (!isOrigin || (openai && request.method !== 'POST')) return unavailable();

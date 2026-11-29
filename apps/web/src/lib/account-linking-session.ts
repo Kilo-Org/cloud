@@ -6,7 +6,12 @@ import { z } from 'zod';
 import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
 import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { browserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import { registerOpenAiConnectIntent } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import {
+  hasBrowserBinding,
+  hasScopedBrowserAuthority,
+  registerOpenAiConnectIntent,
+} from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 
 const LINKING_COOKIE_NAME = 'account-linking-session';
 const LINKING_COOKIE_MAX_AGE = 60 * 15; // 15 minutes
@@ -87,12 +92,26 @@ export async function createAccountLinkingSession(params: {
     if (targetProvider !== 'openai' || setup === null)
       throw new Error('ChatGPT connect is unavailable');
     const secure = setup.appOrigin.startsWith('https://');
+    const cookieHeader = (await headers()).get('cookie');
+    let unboundSession: Parameters<typeof registerOpenAiConnectIntent>[0]['unboundSession'];
+    if (!hasBrowserBinding(cookieHeader) && !hasScopedBrowserAuthority(cookieHeader)) {
+      const auth = await getUserFromSessionForCredentialIssuance();
+      if (auth.user?.id === existingUserId && auth.webSessionId === params.webSessionId) {
+        unboundSession = {
+          family: auth.browserSessionFamily ?? 'nextauth',
+          userId: existingUserId,
+          webSessionId: params.webSessionId,
+          webSessionPepper: auth.webSessionPepper ?? null,
+        };
+      }
+    }
     const binding = await registerOpenAiConnectIntent({
       intentId: openAiIntentId,
       userId: existingUserId,
-      cookieHeader: (await headers()).get('cookie'),
+      cookieHeader,
       secure,
       lifetimeSeconds: LINKING_COOKIE_MAX_AGE,
+      unboundSession,
     }).catch(() => {
       throw new Error('ChatGPT connect authority unavailable');
     });

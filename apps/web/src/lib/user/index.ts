@@ -1068,9 +1068,6 @@ export async function linkAccountToExistingUser(
           provider: authProviderData.provider,
         },
         extra: {
-          existing_user_id: existingKiloUserId,
-          provider_email: authProviderData.google_user_email,
-          provider_account_id: authProviderData.provider_account_id,
           error_code: linkResult.error,
         },
       });

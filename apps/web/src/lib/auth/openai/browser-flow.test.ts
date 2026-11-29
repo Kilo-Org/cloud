@@ -60,6 +60,8 @@ jest.mock('next-auth', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),
+  createBrowserBinding: jest.fn(),
+  createLegacyBrowserBinding: jest.fn(),
   readBrowserAuthority: jest.fn(),
   storeBrowserContinuation: jest.fn(),
   readBrowserContinuation: jest.fn(),
@@ -268,11 +270,14 @@ beforeEach(() => {
   });
   findUserById.mockResolvedValue(user);
   accounts.findAndSyncExistingUser.mockResolvedValue(user);
+  accounts.findUserIdByAuthProvider.mockResolvedValue(null);
+  accounts.getUserAuthProviders.mockResolvedValue([]);
   accounts.linkAccountToExistingUser.mockResolvedValue({ success: true, user });
   sessions.getUserFromSessionForCredentialIssuance.mockResolvedValue({
     user,
     authFailedResponse: null,
     webSessionId,
+    webSessionPepper: null,
   });
   ensureMember.mockResolvedValue('owner');
   eligibility.mockResolvedValue(true);
@@ -353,6 +358,35 @@ function assertNoConnectionEffects() {
   expect(connections.markOpenAiChatGptNotEligible).not.toHaveBeenCalled();
 }
 
+test('same-origin CSRF uses the verified legacy session for a signed-in bootstrap only', async () => {
+  browser.readBrowserAuthority.mockResolvedValue({ kind: 'unbound' });
+  browser.createBrowserBinding.mockResolvedValue('anonymous-test=1; Path=/');
+  browser.createLegacyBrowserBinding.mockResolvedValue('legacy-test=1; Path=/');
+  mockFramework.mockImplementation(async () => Response.json({ csrfToken: 'fixture-csrf' }));
+  const csrf = (cookie: string | undefined) =>
+    directCallback(
+      new NextRequest(`${app}/api/auth/csrf`, {
+        headers: { origin: app, ...(cookie === undefined ? {} : { cookie }) },
+      }),
+      { params: Promise.resolve({ nextauth: ['csrf'] }) }
+    );
+
+  const anonymous = await csrf(undefined);
+  expect(anonymous.headers.getSetCookie()).toEqual(['anonymous-test=1; Path=/']);
+  expect(sessions.getUserFromSessionForCredentialIssuance).not.toHaveBeenCalled();
+  expect(browser.createLegacyBrowserBinding).not.toHaveBeenCalled();
+
+  const signedIn = await csrf('__Secure-next-auth.session-token.0=fixture-cookie-chunk');
+  expect(signedIn.headers.getSetCookie()).toEqual(['legacy-test=1; Path=/']);
+  expect(sessions.getUserFromSessionForCredentialIssuance).toHaveBeenCalledTimes(1);
+  expect(browser.createBrowserBinding).toHaveBeenCalledTimes(1);
+  expect(browser.createLegacyBrowserBinding).toHaveBeenCalledWith(true, {
+    userId: user.id,
+    webSessionId,
+    webSessionPepper: null,
+  });
+});
+
 async function authorizeLink(intent: 'link' | 'connect', organizationId?: string) {
   await createAccountLinkingSession({
     existingUserId: user.id,
@@ -368,6 +402,8 @@ test.each([null, user.id])(
   async existingId => {
     accounts.findUserIdByAuthProvider.mockResolvedValue(existingId);
     await authorizeLink('connect', org);
+    const setupSessionReads = sessions.getUserFromSessionForCredentialIssuance.mock.calls.length;
+    expect(setupSessionReads).toBeGreaterThan(0);
     cookieStore.set(
       'turnstile_jwt',
       jwt.sign({ guid: captchaGuid, ip }, NEXTAUTH_SECRET, { algorithm: 'HS256', expiresIn: '5m' })
@@ -415,7 +451,9 @@ test.each([null, user.id])(
     expect(captcha).toBe(captchaGuid);
     expect(owner).toBe(existingId ?? null);
     expect(cookieStore.has('account-linking-session')).toBe(true);
-    expect(sessions.getUserFromSessionForCredentialIssuance).not.toHaveBeenCalled();
+    expect(sessions.getUserFromSessionForCredentialIssuance).toHaveBeenCalledTimes(
+      setupSessionReads
+    );
     expect(accounts.createOrUpdateUser).not.toHaveBeenCalled();
     expect(accounts.linkAccountToExistingUser).not.toHaveBeenCalled();
     assertNoConnectionEffects();
@@ -458,6 +496,12 @@ test.each([undefined, org])(
       }),
       user.id
     );
+    const claimOrder = browser.consumeOpenAiConnectIntent.mock.invocationCallOrder[0];
+    expect(
+      sessions.getUserFromSessionForCredentialIssuance.mock.invocationCallOrder.at(-1)
+    ).toBeLessThan(claimOrder);
+    if (organizationId) expect(ensureMember.mock.invocationCallOrder[0]).toBeLessThan(claimOrder);
+    expect(claimOrder).toBeLessThan(accounts.linkAccountToExistingUser.mock.invocationCallOrder[0]);
     expect(browser.consumeOpenAiConnectIntent.mock.invocationCallOrder[0]).toBeLessThan(
       connections.saveOpenAiChatGptConnection.mock.invocationCallOrder[0]
     );
@@ -493,6 +537,18 @@ test('two distinct OAuth states under one signed intent permit only one account 
   expect(connections.saveOpenAiChatGptConnection).toHaveBeenCalledTimes(1);
   expect(eligibility).toHaveBeenCalledTimes(1);
   expect(cookieStore.get('account-linking-session')).toBe(originalCookie);
+  expect(recordAuthEvent).toHaveBeenCalledTimes(1);
+  expect(recordAuthEvent).toHaveBeenCalledWith(
+    expect.anything(),
+    expect.objectContaining({
+      action: 'auth.sign_in_method.link',
+      outcome: 'failure',
+      failureReason: 'linking_failed',
+      userId: user.id,
+      method: 'openai',
+    })
+  );
+  expect(mockSentryMessage).not.toHaveBeenCalled();
   expect((await connect()).status).toBe(503);
   expect(browser.registerOpenAiConnectIntent).toHaveBeenCalledTimes(1);
   expect(browser.storeBrowserContinuation).toHaveBeenCalledTimes(2);
@@ -681,17 +737,35 @@ test.each([
   'other web session',
   'membership lost',
   'proof claim lost',
-  'subject already linked',
+  'subject belongs to another user',
+  'account already has a different subject',
+  'ownership race at link write',
 ])('connect cannot persist with %s', async fault => {
   await authorizeLink('connect', org);
   const started = await start(new URLSearchParams({ openAiIntent: 'connect' }));
+  const [intentId] = intents.keys();
   expect(started.status).toBe(200);
   if (fault === 'changed linking cookie') await authorizeLink('connect');
   if (fault === 'expired or absent linking cookie') cookieStore.delete('account-linking-session');
   if (fault === 'membership lost')
     ensureMember.mockRejectedValue(new Error('fixture membership denied'));
   if (fault === 'proof claim lost') browser.consumeOpenAiConnectIntent.mockResolvedValue(false);
-  if (fault === 'subject already linked')
+  if (fault === 'subject belongs to another user')
+    accounts.findUserIdByAuthProvider.mockResolvedValue('other-kilo-user');
+  if (fault === 'account already has a different subject')
+    accounts.getUserAuthProviders.mockResolvedValue([
+      {
+        kilo_user_id: user.id,
+        provider: 'openai',
+        provider_account_id: 'other-openai-subject',
+        email: user.google_user_email,
+        avatar_url: '',
+        display_name: null,
+        hosted_domain: null,
+        created_at: '',
+      },
+    ]);
+  if (fault === 'ownership race at link write')
     accounts.linkAccountToExistingUser.mockResolvedValue({
       success: false,
       error: 'ACCOUNT-ALREADY-LINKED',
@@ -709,10 +783,64 @@ test.each([
   );
   expect(response.headers.getSetCookie()).toEqual([]);
   expect(accounts.createOrUpdateUser).not.toHaveBeenCalled();
-  if (fault !== 'subject already linked')
+  if (fault !== 'ownership race at link write')
     expect(accounts.linkAccountToExistingUser).not.toHaveBeenCalled();
+  if (fault !== 'proof claim lost' && fault !== 'ownership race at link write') {
+    expect(browser.consumeOpenAiConnectIntent).not.toHaveBeenCalled();
+    expect(intents.has(intentId)).toBe(true);
+  }
+  expect(accounts.findAndSyncExistingUser).not.toHaveBeenCalled();
   if (fault === 'changed linking cookie')
     expect(cookieStore.has('account-linking-session')).toBe(true);
+  assertNoConnectionEffects();
+});
+
+test('a browser end that completes during the organization check defeats the connect claim', async () => {
+  let persistedGeneration = authority.generation;
+  const startedAuthority = {
+    ...authority,
+    state: 'live',
+    family: 'nextauth',
+    user_id: user.id,
+  } as const;
+  browser.readBrowserAuthority.mockResolvedValue({
+    kind: 'current',
+    authority: startedAuthority,
+    credential: 'fixture-scoped-credential',
+  });
+  await authorizeLink('connect', org);
+  const started = await start(new URLSearchParams({ openAiIntent: 'connect' }));
+  expect(started.status).toBe(200);
+
+  const membershipStarted = Promise.withResolvers<void>();
+  const membershipMayFinish = Promise.withResolvers<'owner'>();
+  ensureMember.mockImplementationOnce(() => {
+    membershipStarted.resolve();
+    return membershipMayFinish.promise;
+  });
+  browser.consumeOpenAiConnectIntent.mockImplementationOnce(
+    async (_state, expected) => expected.generation === persistedGeneration
+  );
+  const finishing = finish(started);
+  try {
+    await Promise.race([
+      membershipStarted.promise,
+      finishing.then(() => {
+        throw new Error('Expected callback to reach the organization check');
+      }),
+    ]);
+    expect(browser.consumeOpenAiConnectIntent).not.toHaveBeenCalled();
+    persistedGeneration = crypto.randomUUID();
+  } finally {
+    membershipMayFinish.resolve('owner');
+    await finishing;
+  }
+  expect((await finishing).headers.get('location')).toBe(
+    `/organizations/${org}/byok?openai_error=LINKING-FAILED`
+  );
+  expect(browser.consumeOpenAiConnectIntent).toHaveBeenCalledTimes(1);
+  expect(accounts.linkAccountToExistingUser).not.toHaveBeenCalled();
+  expect(accounts.findAndSyncExistingUser).not.toHaveBeenCalled();
   assertNoConnectionEffects();
 });
 

@@ -1,5 +1,5 @@
 import 'server-only';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { and, eq, gt, inArray, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import {
   kilocode_users,
@@ -7,6 +7,9 @@ import {
   web_browser_continuations,
 } from '@kilocode/db/schema';
 import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
+import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import { isWebSessionCurrent } from '@kilocode/web-shared/lib/web-session-revocation';
 import {
   db,
   type DrizzleConnection,
@@ -18,6 +21,7 @@ const PROOF_LIFETIME_SECONDS = 120;
 const ISSUE_LEASE_SECONDS = 600;
 const BINDING_COOKIE_PREFIX = 'kilo-web-binding-';
 const INITIAL_BINDING_LIFETIME_SECONDS = 600 + PROOF_LIFETIME_SECONDS;
+const LEGACY_BINDING_LIFETIME_SECONDS = 15 * 60;
 const BINDING_LIFETIME_SECONDS = 400 * 24 * 60 * 60;
 const SESSION_COOKIE_PREFIX = 'kilo-web-authority-';
 const SECRET = /^[A-Za-z0-9_-]{43}$/;
@@ -81,13 +85,16 @@ export function hasScopedBrowserAuthority(cookieHeader: string | null): boolean 
   return cookieHeader !== null && SESSION_MARKER.test(cookieHeader);
 }
 
-function initialBrowserBinding(lifetimeSeconds = INITIAL_BINDING_LIFETIME_SECONDS) {
-  const binding = randomBytes(32).toString('base64url');
+function initialBrowserBinding(
+  lifetimeSeconds = INITIAL_BINDING_LIFETIME_SECONDS,
+  generation = randomUUID(),
+  binding = randomBytes(32).toString('base64url')
+) {
   const bindingHash = hash(binding);
   const expiry = new Date((Math.floor(Date.now() / 1000) + lifetimeSeconds) * 1000);
   const authority = {
     binding_hash: bindingHash,
-    generation: randomUUID(),
+    generation,
     state: 'initial',
     expires_at: expiry.toISOString(),
     binding_expires_at: expiry.toISOString(),
@@ -99,6 +106,123 @@ export async function createBrowserBinding(secure: boolean): Promise<string> {
   const { authority, binding, expiry } = initialBrowserBinding();
   await db.insert(web_browser_authorities).values(authority);
   // An absolute deadline prevents late delivery from restarting an inert browser cookie's TTL.
+  return bindingCookie(secure, authority.binding_hash, binding, expiry);
+}
+
+type VerifiedBrowserBindingSession = {
+  userId: string;
+  webSessionId: string;
+  webSessionPepper: string | null;
+};
+
+async function lockConnectUser(
+  tx: DrizzleTransaction,
+  userId: string,
+  pepper: string | null,
+  lock: 'share' | 'no key update'
+): Promise<boolean> {
+  const [user] = await tx
+    .select({
+      blocked_at: kilocode_users.blocked_at,
+      blocked_reason: kilocode_users.blocked_reason,
+      web_session_pepper: kilocode_users.web_session_pepper,
+    })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, userId))
+    .for(lock);
+  return user !== undefined && !isBlockedAccount(user) && isWebSessionCurrent(pepper, user);
+}
+
+// Only callers holding a verified legacy session can obtain this cookie. The lookup and
+// cookie use distinct MAC domains; a new random generation never reuses stale cookie bytes.
+async function getOrCreateLegacyBrowserBinding(
+  tx: DrizzleTransaction,
+  session: VerifiedBrowserBindingSession
+) {
+  const { userId, webSessionId, webSessionPepper } = session;
+  const key = createHmac('sha256', NEXTAUTH_SECRET)
+    .update(`kilo-web:legacy-bootstrap:v1:${JSON.stringify([userId, webSessionId])}`)
+    .digest('hex');
+  const proofHash = hash(key);
+  const secretFor = (generation: string) =>
+    createHmac('sha256', NEXTAUTH_SECRET)
+      .update(`kilo-web:legacy-binding:v1:${key}:${generation}`)
+      .digest('base64url');
+
+  // Serializes both entry points and fences account revocation before taking any authority lock.
+  if (!(await lockConnectUser(tx, userId, webSessionPepper, 'no key update'))) {
+    throw new Error('Legacy browser session is no longer current');
+  }
+  const [existing] = await tx
+    .select({
+      authority: web_browser_authorities,
+      generation: web_browser_continuations.generation,
+    })
+    .from(web_browser_continuations)
+    .innerJoin(
+      web_browser_authorities,
+      eq(web_browser_authorities.binding_hash, web_browser_continuations.binding_hash)
+    )
+    .where(eq(web_browser_continuations.proof_hash, proofHash))
+    .for('no key update', { of: web_browser_authorities });
+  if (existing !== undefined) {
+    const { authority, generation } = existing;
+    const binding = secretFor(generation);
+    const expiry = new Date(authority.binding_expires_at);
+    const currentUntil = Date.parse(authority.expires_at);
+    const reservation = browserReservation(authority);
+    if (
+      authority.generation !== generation ||
+      authority.state !== 'initial' ||
+      authority.family !== null ||
+      authority.user_id !== null ||
+      authority.credential_hash !== null ||
+      authority.last_end_hash !== null ||
+      authority.binding_hash !== hash(binding) ||
+      !Number.isFinite(expiry.getTime()) ||
+      !Number.isFinite(currentUntil) ||
+      reservation.kind === 'invalid'
+    ) {
+      throw new Error('Legacy browser binding is no longer initial');
+    }
+    const now = Date.now();
+    if (expiry.getTime() > now && currentUntil > now) return { authority, binding, expiry };
+    if (expiry.getTime() > now || currentUntil > now || reservation.kind !== 'idle') {
+      throw new Error('Legacy browser binding is no longer initial');
+    }
+    // Replace only an inert expired bootstrap. Its lookup and proofs cascade in this transaction.
+    await tx
+      .delete(web_browser_authorities)
+      .where(eq(web_browser_authorities.binding_hash, authority.binding_hash));
+  }
+
+  const generation = randomUUID();
+  const created = initialBrowserBinding(
+    LEGACY_BINDING_LIFETIME_SECONDS,
+    generation,
+    secretFor(generation)
+  );
+  await tx.insert(web_browser_authorities).values(created.authority);
+  // Keep the lookup for the authority's lifetime (including first publication), so an
+  // old unbound request cannot bootstrap a new binding after this one advances or ends.
+  await tx.insert(web_browser_continuations).values({
+    proof_hash: proofHash,
+    binding_hash: created.authority.binding_hash,
+    generation,
+    kind: 'oauth_start',
+    user_id: userId,
+    expires_at: deadline(BINDING_LIFETIME_SECONDS + LEGACY_BINDING_LIFETIME_SECONDS),
+  });
+  return created;
+}
+
+export async function createLegacyBrowserBinding(
+  secure: boolean,
+  session: VerifiedBrowserBindingSession
+): Promise<string> {
+  const { authority, binding, expiry } = await db.transaction(tx =>
+    getOrCreateLegacyBrowserBinding(tx, session)
+  );
   return bindingCookie(secure, authority.binding_hash, binding, expiry);
 }
 
@@ -252,8 +376,9 @@ export async function registerOpenAiConnectIntent(input: {
   cookieHeader: string | null;
   secure: boolean;
   lifetimeSeconds: number;
+  unboundSession?: VerifiedBrowserBindingSession & { family: BrowserAuthorityFamily };
 }): Promise<{ name: string; value: string; expires: Date } | null> {
-  const { intentId, userId, cookieHeader, secure, lifetimeSeconds } = input;
+  const { intentId, userId, cookieHeader, secure, lifetimeSeconds, unboundSession } = input;
   const selected = await readBrowserAuthority(cookieHeader, secure);
   const proof = openAiConnectIntentProof(intentId);
   if (
@@ -268,25 +393,33 @@ export async function registerOpenAiConnectIntent(input: {
     );
     return null;
   }
-  if (selected.kind !== 'unbound' || hasScopedBrowserAuthority(cookieHeader)) {
+  if (
+    selected.kind !== 'unbound' ||
+    hasScopedBrowserAuthority(cookieHeader) ||
+    unboundSession?.userId !== userId
+  ) {
     throw new Error('ChatGPT connection needs a current browser binding');
   }
 
-  // An old NextAuth session may not yet have entered the scoped browser flow.
-  const { authority, binding, expiry } = initialBrowserBinding(lifetimeSeconds);
-  await db.transaction(async tx => {
-    if (!(await continuationSubjectsAvailable(tx, userId))) {
+  const { authority, binding, expiry } = await db.transaction(async tx => {
+    const legacy = unboundSession.family === 'nextauth';
+    // Preserve bootstrap for an untagged UTS session without keying it as NextAuth.
+    if (!legacy && !(await lockConnectUser(tx, userId, unboundSession.webSessionPepper, 'share'))) {
       throw new Error('ChatGPT connection owner is no longer available');
     }
-    await tx.insert(web_browser_authorities).values(authority);
+    const initial = legacy
+      ? await getOrCreateLegacyBrowserBinding(tx, unboundSession)
+      : initialBrowserBinding(lifetimeSeconds);
+    if (!legacy) await tx.insert(web_browser_authorities).values(initial.authority);
     await tx.insert(web_browser_continuations).values({
       proof_hash: hash(proof),
-      binding_hash: authority.binding_hash,
-      generation: authority.generation,
+      binding_hash: initial.authority.binding_hash,
+      generation: initial.authority.generation,
       kind: 'oauth_start',
       user_id: userId,
       expires_at: deadline(lifetimeSeconds),
     });
+    return initial;
   });
   return {
     name: `${secure ? '__Host-' : ''}${BINDING_COOKIE_PREFIX}${authority.binding_hash}`,
@@ -320,8 +453,7 @@ async function continuationSubjectsAvailable(
 
 async function lockContinuationAuthority(
   connection: DrizzleConnection,
-  expected: Pick<BrowserAuthority, 'binding_hash' | 'generation'>,
-  linkingUserId?: string
+  expected: Pick<BrowserAuthority, 'binding_hash' | 'generation'>
 ): Promise<boolean> {
   const [matched] = await connection
     .select({ generation: web_browser_authorities.generation })
@@ -330,19 +462,7 @@ async function lockContinuationAuthority(
       and(
         eq(web_browser_authorities.binding_hash, expected.binding_hash),
         eq(web_browser_authorities.generation, expected.generation),
-        gt(web_browser_authorities.binding_expires_at, sql`now()`),
-        linkingUserId === undefined
-          ? undefined
-          : and(
-              claimableReservation('issue'),
-              or(
-                eq(web_browser_authorities.state, 'initial'),
-                and(
-                  eq(web_browser_authorities.state, 'live'),
-                  eq(web_browser_authorities.user_id, linkingUserId)
-                )
-              )
-            )
+        gt(web_browser_authorities.binding_expires_at, sql`now()`)
       )
     )
     .for('no key update');
@@ -547,11 +667,43 @@ export async function consumeOpenAiConnectIntent(
   stateCorrelation: string,
   expected: BrowserAuthority,
   intentId: string,
-  userId: string
+  userId: string,
+  webSessionPepper: string | null
 ): Promise<boolean> {
   return db
     .transaction(async tx => {
-      if (!(await lockContinuationAuthority(tx, expected, userId))) return false;
+      // Match end-all and account deletion's user → authority lock order. For a legacy
+      // session on an initial binding, the pepper is its persisted revocation fence.
+      if (!(await lockConnectUser(tx, userId, webSessionPepper, 'share'))) return false;
+      const [current] = await tx
+        .select()
+        .from(web_browser_authorities)
+        .where(
+          and(
+            eq(web_browser_authorities.binding_hash, expected.binding_hash),
+            eq(web_browser_authorities.generation, expected.generation)
+          )
+        )
+        .for('no key update');
+      if (current === undefined) return false;
+      const now = Date.now();
+      const reservation = browserReservation(current);
+      const authorityMatchesSession =
+        current.state === 'initial'
+          ? current.family === null && current.user_id === null && current.credential_hash === null
+          : current.state === 'live' &&
+            current.user_id === userId &&
+            current.family === expected.family &&
+            current.credential_hash === expected.credential_hash;
+      if (
+        !(Math.min(Date.parse(current.binding_expires_at), Date.parse(current.expires_at)) > now) ||
+        current.state !== expected.state ||
+        !authorityMatchesSession ||
+        (reservation.kind !== 'idle' &&
+          (reservation.kind !== 'issue' || reservation.expiresAt > now))
+      ) {
+        return false;
+      }
       const rows = await tx
         .delete(web_browser_continuations)
         .where(
@@ -560,7 +712,7 @@ export async function consumeOpenAiConnectIntent(
             eq(web_browser_continuations.generation, expected.generation),
             eq(web_browser_continuations.kind, 'oauth_start'),
             eq(web_browser_continuations.user_id, userId),
-            gt(web_browser_continuations.expires_at, sql`now()`),
+            gt(web_browser_continuations.expires_at, sql`clock_timestamp()`),
             or(
               eq(web_browser_continuations.proof_hash, hash(openAiConnectIntentProof(intentId))),
               and(

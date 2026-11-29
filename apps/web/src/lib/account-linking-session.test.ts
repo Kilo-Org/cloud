@@ -14,7 +14,15 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   browserSessionSetup: () => ({ appOrigin: 'https://app.example.test' }),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),
   registerOpenAiConnectIntent: jest.fn(async () => null),
+}));
+jest.mock('@kilocode/web-shared/lib/user/server', () => ({
+  getUserFromSessionForCredentialIssuance: async () => ({
+    user: { id: 'user-1' },
+    webSessionId: 'web-session-1',
+    webSessionPepper: null,
+  }),
 }));
 
 import { describe, expect, it } from '@jest/globals';
@@ -94,6 +102,12 @@ describe('account linking session', () => {
       secure: true,
       cookieHeader: null,
       lifetimeSeconds: 900,
+      unboundSession: {
+        family: 'nextauth',
+        userId: 'user-1',
+        webSessionId: WEB_SESSION_ID,
+        webSessionPepper: null,
+      },
     });
     expect(mockCookieStore.has(COOKIE_NAME)).toBe(true);
 

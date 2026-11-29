@@ -1332,6 +1332,7 @@ export const authOptions: NextAuthOptions = {
       let accountInfo: CreateOrUpdateUserArgs | undefined;
       let isAccountLinking: boolean | null = null;
       let linkingSession: AccountLinkingSession | null = null;
+      let connectSessionPepper: string | null | undefined;
       // Every return below sets the decision that the `finally` records.
       let decision: SignInDecision | null = null;
       let auditUserId: string | null = null;
@@ -1347,6 +1348,7 @@ export const authOptions: NextAuthOptions = {
       const scopedOpenAi =
         account?.provider === 'openai' && utsBrowserSessionEnvironment() !== null;
       const openAiLink = scopedOpenAi ? browserAttempt?.openAiLink : undefined;
+      const connectingOpenAi = openAiLink?.kind === 'connect';
       const redirectContext = await getSignInRedirectContext();
       const redirectUrlForCode = (
         error: AuthErrorType,
@@ -1428,14 +1430,6 @@ export const authOptions: NextAuthOptions = {
               linkingSession.openAiIntent !== openAiLink.kind
             )
               return redirectUrlForCode('LINKING-FAILED');
-            if (
-              openAiLink.kind === 'connect' &&
-              !(await claimOpenAiLink(browserAttempt, linkingSession.existingUserId))
-            ) {
-              const redirect = redirectUrlForCode('LINKING-FAILED');
-              decision = null;
-              return redirect;
-            }
           }
         } else {
           linkingSession = await getAccountLinkingSession();
@@ -1451,8 +1445,8 @@ export const authOptions: NextAuthOptions = {
         // request must carry that same live web session (not a revoked one, a
         // different session of the same user, or a bearer credential). A
         // request whose session does not match is refused with the ordinary
-        // linking failure. The read above consumed the cookie, so a refusal is
-        // final.
+        // linking failure. Other link callbacks consume their cookie when reading
+        // it; scoped connect claims its database intent only after all checks.
         if (isAccountLinking && linkingSession) {
           auditUserId = linkingSession.existingUserId;
           // The link start checked the domain's SSO policy; the callback checks
@@ -1538,6 +1532,7 @@ export const authOptions: NextAuthOptions = {
               !(await claimOpenAiLink(browserAttempt, linkingPrincipal.id))
             )
               return redirectUrlForCode('LINKING-FAILED');
+            if (connectingOpenAi) connectSessionPepper = linkingSessionRead.webSessionPepper;
           }
         }
         if (account.provider === 'claude' && !isAccountLinking) {
@@ -1672,8 +1667,14 @@ export const authOptions: NextAuthOptions = {
 
         let domainToCheck = domain;
 
-        // Check if this is an existing user with a different primary email
-        const existingUser = await findAndSyncExistingUser(accountInfo);
+        // A scoped connect must not sync profile fields before it wins the claim.
+        const existingProviderOwnerId = connectingOpenAi
+          ? await findUserIdByAuthProvider(accountInfo.provider, accountInfo.provider_account_id)
+          : null;
+        if (existingProviderOwnerId && existingProviderOwnerId !== linkingSession?.existingUserId) {
+          return redirectUrlForCode('ACCOUNT-ALREADY-LINKED');
+        }
+        const existingUser = connectingOpenAi ? null : await findAndSyncExistingUser(accountInfo);
         if (!isAccountLinking) {
           auditUserId = existingUser?.id ?? null;
           auditSignInEmail = existingUser?.google_user_email ?? null;
@@ -1684,7 +1685,11 @@ export const authOptions: NextAuthOptions = {
         }
 
         // Block new signups from blocked TLDs (existing users can still sign in)
-        if (!existingUser && (await isBlockedTLD(accountInfo.google_user_email))) {
+        if (
+          !existingUser &&
+          !existingProviderOwnerId &&
+          (await isBlockedTLD(accountInfo.google_user_email))
+        ) {
           return redirectUrlForCode(`BLOCKED`);
         }
 
@@ -1851,6 +1856,27 @@ export const authOptions: NextAuthOptions = {
           affiliateTouchPresent: Boolean(trackingContext.affiliateTouch),
           referralTouchPresent: Boolean(trackingContext.referralTouch),
         });
+        if (connectingOpenAi) {
+          if (!linkingSession || !browserAttempt || connectSessionPepper === undefined) {
+            return redirectUrlForCode('LINKING-FAILED');
+          }
+          if (!existingProviderOwnerId) {
+            const providers = await getUserAuthProviders(linkingSession.existingUserId);
+            const linked = providers.find(provider => provider.provider === 'openai');
+            if (linked && linked.provider_account_id !== accountInfo.provider_account_id) {
+              return redirectUrlForCode('PROVIDER-ALREADY-LINKED');
+            }
+          }
+          if (
+            !(await claimOpenAiLink(
+              browserAttempt,
+              linkingSession.existingUserId,
+              connectSessionPepper
+            ))
+          ) {
+            return redirectUrlForCode('LINKING-FAILED');
+          }
+        }
         const result =
           isAccountLinking && linkingSession
             ? whenOk(
@@ -1900,7 +1926,6 @@ export const authOptions: NextAuthOptions = {
               {
                 isAccountLinking,
                 provider: accountInfo.provider,
-                email: accountInfo.google_user_email,
               }
             );
           }

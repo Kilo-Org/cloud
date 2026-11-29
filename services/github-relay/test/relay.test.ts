@@ -1,6 +1,11 @@
+import {
+  MIGRATION_PROXY_GITHUB_MINT_PROOF,
+  STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF,
+} from '@kilocode/sts-contracts';
 import { createVerifier, type JwksSource } from '@kilocode/verify';
 import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
 import { beforeAll, describe, expect, it } from 'vitest';
+import type { MintProofPost } from '../src/mint-proof';
 import {
   RELAY_AUTHORIZATION_HEADER,
   bearerIssuer,
@@ -125,6 +130,403 @@ const githubTree = () =>
       },
     }
   );
+
+const PROOF_PATH = '/migration-proxy/mint-proof';
+const PROOF_SCOPE = 'github-relay:migration-proxy.mint-proof';
+const PROOF_NOW = 1_800_000_000_000;
+const PROOF_SECONDS = PROOF_NOW / 1000;
+const PROOF_EXPIRY = new Date(PROOF_NOW + 3_600_000).toISOString();
+const PROOF_TOKEN = 'synthetic-installation-token';
+const PROOF_REPOSITORY = { id: 1145038391, full_name: 'Kilo-Org/cloud' };
+const PROOF_REPLY = {
+  token: PROOF_TOKEN,
+  expires_at: PROOF_EXPIRY,
+  repository_selection: 'selected',
+  repositories: [PROOF_REPOSITORY],
+  permissions: { contents: 'read' },
+};
+
+function appAssertion(claims: Record<string, unknown> = {}, alg = 'RS256'): string {
+  const header = Buffer.from(JSON.stringify({ alg, typ: 'JWT' })).toString('base64url');
+  const payload = Buffer.from(
+    JSON.stringify({ iat: PROOF_SECONDS - 60, exp: PROOF_SECONDS + 60, iss: '5952011', ...claims })
+  ).toString('base64url');
+  return `Bearer ${header}.${payload}.synthetic-signature`;
+}
+
+async function proofHeaders(
+  from = staging,
+  claims: Record<string, unknown> = {},
+  authorization = appAssertion()
+): Promise<Record<string, string>> {
+  return {
+    [RELAY_AUTHORIZATION_HEADER]: `Bearer ${await stsToken(from, { scope: PROOF_SCOPE, ...claims })}`,
+    authorization,
+  };
+}
+
+function setupProof(answer: MintProofPost, extra: Partial<RelayDeps> = {}) {
+  const posts: Parameters<MintProofPost>[] = [];
+  return {
+    ...setup(async () => githubTree(), {
+      now: () => PROOF_NOW,
+      migrationProxyMintProofPost: async (...args) => {
+        posts.push(args);
+        return await answer(...args);
+      },
+      ...extra,
+    }),
+    posts,
+  };
+}
+
+describe('the migration proxy mint proof control', () => {
+  it('uses exactly the shared route, App, installation, repository and scope pins', () => {
+    expect(MIGRATION_PROXY_GITHUB_MINT_PROOF).toEqual({
+      path: PROOF_PATH,
+      appId: '5952011',
+      installationId: '186479258',
+      repositoryId: 1145038391,
+      assertionLifetimeSeconds: 60,
+    });
+    expect(STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF).toEqual({
+      audience: 'github-relay',
+      scope: PROOF_SCOPE,
+    });
+  });
+
+  it('is an ordinary path refusal without explicit enablement', async () => {
+    const { relay, upstream, logs } = setup(async () => githubTree(), { now: () => PROOF_NOW });
+    const response = await relay(request(PROOF_PATH, await proofHeaders(), { method: 'POST' }));
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'not_allowed' });
+    expect(upstream).toEqual([]);
+    expect(logs[0]).toMatchObject({ route: null, reason: 'path_not_allowed' });
+  });
+
+  it('does not enable proof without a staging verifier', async () => {
+    const { relay, posts, upstream } = setupProof(async () => Response.json(PROOF_REPLY), {
+      verifiers: [verifierOf(production)],
+    });
+    const response = await relay(
+      request(PROOF_PATH, await proofHeaders(production), { method: 'POST' })
+    );
+    expect(response.status).toBe(403);
+    expect(posts).toEqual([]);
+    expect(upstream).toEqual([]);
+  });
+
+  it('sends one fixed contents-only POST and returns only the validated token and expiry', async () => {
+    const { relay, posts, upstream, logs } = setupProof(async () =>
+      Response.json(
+        {
+          ...PROOF_REPLY,
+          permissions: { contents: 'read', metadata: 'read' },
+          provider: 'private',
+        },
+        { status: 201, headers: { 'x-github-request-id': 'do-not-return' } }
+      )
+    );
+    const headers = await proofHeaders();
+    const response = await relay(
+      request(
+        PROOF_PATH,
+        { ...headers, accept: 'text/html', cookie: 'do-not-send', 'x-github-api-version': 'bad' },
+        { method: 'POST' }
+      )
+    );
+    expect(response.status).toBe(201);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('x-github-request-id')).toBeNull();
+    expect(await response.json()).toEqual({ token: PROOF_TOKEN, expires_at: PROOF_EXPIRY });
+    expect(posts).toEqual([
+      [
+        'https://api.github.com/app/installations/186479258/access_tokens',
+        {
+          method: 'POST',
+          headers: {
+            authorization: headers.authorization,
+            accept: 'application/vnd.github+json',
+            'content-type': 'application/json',
+            'user-agent': 'kilo-github-relay (migration-proxy-mint-proof)',
+            'x-github-api-version': '2022-11-28',
+          },
+          body: '{"repository_ids":[1145038391],"permissions":{"contents":"read"}}',
+          signal: expect.any(AbortSignal),
+        },
+      ],
+    ]);
+    expect(upstream).toEqual([]);
+    expect(logs).toEqual([
+      {
+        method: 'POST',
+        route: 'mint-proof',
+        caller: 'migration-proxy',
+        environment: 'staging',
+        status: 201,
+        reason: null,
+        ms: 0,
+      },
+    ]);
+  });
+
+  it('keeps the read and mint grants separate even when proof is enabled', async () => {
+    const { relay, posts, upstream } = setupProof(async () => Response.json(PROOF_REPLY));
+    const read = await proofHeaders(staging, { scope: 'github-relay:migration-proxy.read' });
+    const refusedMint = await relay(request(PROOF_PATH, read, { method: 'POST' }));
+    expect(refusedMint.status).toBe(403);
+    const refusedRead = await relay(request(TREE, await proofHeaders()));
+    expect(refusedRead.status).toBe(403);
+    const response = await relay(request(TREE, { ...read, authorization: `token ${PROOF_TOKEN}` }));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ sha: SHA, truncated: false, tree: [] });
+    expect(posts).toEqual([]);
+    expect(upstream).toHaveLength(1);
+    expect(upstream[0].init.method).toBe('GET');
+  });
+
+  it.each([
+    [
+      'unknown workload',
+      () => proofHeaders(staging, { sub: 'service:web', client_id: 'web', req: 'web' }),
+      403,
+    ],
+    ['production', () => proofHeaders(production), 401],
+    ['wrong environment claim', () => proofHeaders(staging, { env: 'production' }), 401],
+    ['wrong audience', () => proofHeaders(staging, { aud: 'session-ingest' }), 403],
+    ['no service token', async () => ({ authorization: appAssertion() }), 401],
+    [
+      'oversized service token',
+      async () => ({ ...(await proofHeaders()), [RELAY_AUTHORIZATION_HEADER]: 'a'.repeat(4097) }),
+      401,
+    ],
+  ])('refuses %s before a GitHub request', async (_label, headers, status) => {
+    const { relay, posts, upstream } = setupProof(async () => Response.json(PROOF_REPLY));
+    const response = await relay(request(PROOF_PATH, await headers(), { method: 'POST' }));
+    expect(response.status).toBe(status);
+    expect(await response.json()).toEqual({ error: 'not_allowed' });
+    expect(posts).toEqual([]);
+    expect(upstream).toEqual([]);
+  });
+
+  it.each([
+    { target: PROOF_PATH, method: 'GET', hasBody: false, status: 405 },
+    { target: PROOF_PATH, method: 'PUT', hasBody: false, status: 405 },
+    { target: PROOF_PATH, method: 'POST', hasBody: true, status: 400 },
+    { target: `${PROOF_PATH}?`, method: 'POST', hasBody: false, status: 403 },
+    { target: `${PROOF_PATH}?installation_id=2`, method: 'POST', hasBody: false, status: 403 },
+    { target: `${PROOF_PATH}/2`, method: 'POST', hasBody: false, status: 403 },
+    { target: `/other-caller${PROOF_PATH}`, method: 'POST', hasBody: false, status: 403 },
+    { target: '/migration-proxy/%6dint-proof', method: 'POST', hasBody: false, status: 403 },
+    { target: `https://relay.test${PROOF_PATH}`, method: 'POST', hasBody: false, status: 400 },
+  ])(
+    'only accepts an exact bodyless POST, not $method $target (body=$hasBody)',
+    async ({ target, method, hasBody, status }) => {
+      const { relay, posts, upstream } = setupProof(async () => Response.json(PROOF_REPLY));
+      const response = await relay(request(target, await proofHeaders(), { method, hasBody }));
+      expect(response.status).toBe(status);
+      expect(posts).toEqual([]);
+      expect(upstream).toEqual([]);
+    }
+  );
+
+  it.each([
+    ['an installation token', `token ${PROOF_TOKEN}`],
+    ['an invalid JWT', 'Bearer a.b.c'],
+    ['another App', appAssertion({ iss: '5952012' })],
+    ['another signature algorithm', appAssertion({}, 'HS256')],
+    ['a caller-provided installation', appAssertion({ installation_id: '186479259' })],
+    ['an expired assertion', appAssertion({ exp: PROOF_SECONDS })],
+    ['a future issuance', appAssertion({ iat: PROOF_SECONDS + 1 })],
+    ['too much remaining validity', appAssertion({ iat: PROOF_SECONDS, exp: PROOF_SECONDS + 66 })],
+    ['too long a signed lifetime', appAssertion({ iat: PROOF_SECONDS - 61 })],
+    ['an oversized assertion', `Bearer ${'a'.repeat(4096)}`],
+  ])('rejects %s without sending the GitHub authorization', async (_label, authorization) => {
+    const { relay, posts } = setupProof(async () => Response.json(PROOF_REPLY));
+    const response = await relay(
+      request(PROOF_PATH, await proofHeaders(staging, {}, authorization), { method: 'POST' })
+    );
+    expect(response.status).toBe(400);
+    expect(posts).toEqual([]);
+  });
+
+  it.each([
+    ['missing selection mode', { repository_selection: undefined }],
+    ['all-repository selection', { repository_selection: 'all' }],
+    ['missing repository list', { repositories: undefined }],
+    ['another repository ID', { repositories: [{ ...PROOF_REPOSITORY, id: 1145038392 }] }],
+    [
+      'another repository name',
+      { repositories: [{ ...PROOF_REPOSITORY, full_name: 'Kilo-Org/another' }] },
+    ],
+    [
+      'additional repository',
+      { repositories: [PROOF_REPOSITORY, { id: 2, full_name: 'Kilo-Org/another' }] },
+    ],
+    ['no permissions', { permissions: undefined }],
+    ['missing contents permission', { permissions: { metadata: 'read' } }],
+    ['contents write', { permissions: { contents: 'write' } }],
+    ['metadata write', { permissions: { contents: 'read', metadata: 'write' } }],
+    ['additional read scope', { permissions: { contents: 'read', pull_requests: 'read' } }],
+    ['unsafe token syntax', { token: 'not a bearer token' }],
+    ['missing token', { token: undefined }],
+    ['bad expiry', { expires_at: 'tomorrow' }],
+    ['expired result', { expires_at: new Date(PROOF_NOW).toISOString() }],
+    ['too long an expiry', { expires_at: new Date(PROOF_NOW + 3_606_000).toISOString() }],
+  ])('does not return the credential for %s', async (_label, override) => {
+    const { relay, posts, logs } = setupProof(async () =>
+      Response.json({ ...PROOF_REPLY, ...override }, { status: 201 })
+    );
+    const response = await relay(request(PROOF_PATH, await proofHeaders(), { method: 'POST' }));
+    expect(response.status).toBe(502);
+    expect(await response.json()).toEqual({ error: 'upstream_unavailable' });
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(logs[0]).toMatchObject({ reason: 'proof_upstream_refused' });
+    expect(JSON.stringify(logs)).not.toContain(PROOF_TOKEN);
+    expect(posts).toHaveLength(1);
+  });
+
+  it.each([
+    { expiresAt: '2027-02-29T00:30:00Z', status: 502 },
+    { expiresAt: '2027-03-01T00:30:00Z', status: 201 },
+  ])(
+    'answers $status for expiry $expiresAt without normalizing the calendar',
+    async ({ expiresAt, status }) => {
+      const now = Date.parse('2027-03-01T00:00:00Z');
+      const authorization = appAssertion({ iat: now / 1000 - 60, exp: now / 1000 + 60 });
+      const { relay } = setupProof(
+        async () => Response.json({ ...PROOF_REPLY, expires_at: expiresAt }, { status: 201 }),
+        { now: () => now }
+      );
+      const response = await relay(
+        request(PROOF_PATH, await proofHeaders(staging, {}, authorization), { method: 'POST' })
+      );
+      expect(response.status).toBe(status);
+      expect(await response.json()).toEqual(
+        status === 201
+          ? { token: PROOF_TOKEN, expires_at: expiresAt }
+          : { error: 'upstream_unavailable' }
+      );
+    }
+  );
+
+  it.each([
+    ['a redirect', () => Response.redirect('https://other.test/mint', 307)],
+    ['a GitHub failure', () => new Response(PROOF_TOKEN, { status: 403 })],
+    ['invalid JSON', () => new Response(`bad-json:${PROOF_TOKEN}`, { status: 201 })],
+    [
+      'oversized JSON',
+      () => new Response(' '.repeat(32 * 1024) + JSON.stringify(PROOF_REPLY), { status: 201 }),
+    ],
+  ])('refuses %s with no retry or provider detail', async (_label, answer) => {
+    const { relay, posts } = setupProof(async () => answer());
+    const response = await relay(request(PROOF_PATH, await proofHeaders(), { method: 'POST' }));
+    expect(response.status).toBe(502);
+    expect(await response.json()).toEqual({ error: 'upstream_unavailable' });
+    expect(response.headers.get('location')).toBeNull();
+    expect(posts).toHaveLength(1);
+  });
+
+  it.each(['deadline', 'disconnect'] as const)(
+    'holds the slot through deferred STS verification after %s and does not mint',
+    async interruption => {
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const deadline = Promise.withResolvers<() => void>();
+      const connection = new AbortController();
+      const sts = verifierOf(staging);
+      const verify = sts.verifier.verify;
+      let verifications = 0;
+      const { relay, posts } = setupProof(async () => Response.json(PROOF_REPLY, { status: 201 }), {
+        verifiers: [
+          {
+            ...sts,
+            verifier: {
+              ...sts.verifier,
+              async verify(...args) {
+                verifications += 1;
+                if (verifications === 1) {
+                  entered.resolve();
+                  await release.promise;
+                }
+                return await verify(...args);
+              },
+            },
+          },
+        ],
+        armDeadline: (ms, fire) => {
+          expect(ms).toBe(10_000);
+          deadline.resolve(fire);
+          return () => undefined;
+        },
+      });
+      const headers = await proofHeaders();
+      const first = relay(
+        request(PROOF_PATH, headers, { method: 'POST', signal: connection.signal })
+      );
+      try {
+        await entered.promise;
+        expect((await relay(request(PROOF_PATH, headers, { method: 'POST' }))).status).toBe(503);
+        expect(verifications).toBe(1);
+        if (interruption === 'deadline') (await deadline.promise)();
+        else connection.abort();
+        expect((await relay(request(PROOF_PATH, headers, { method: 'POST' }))).status).toBe(503);
+        expect(verifications).toBe(1);
+        expect(posts).toEqual([]);
+      } finally {
+        release.resolve();
+      }
+      expect((await first).status).toBe(502);
+      expect(posts).toEqual([]);
+      expect((await relay(request(PROOF_PATH, headers, { method: 'POST' }))).status).toBe(201);
+      expect(verifications).toBe(2);
+      expect(posts).toHaveLength(1);
+    }
+  );
+
+  it('aborts a stalled upstream body at the deadline and frees the proof slot', async () => {
+    const deadline = Promise.withResolvers<() => void>();
+    const reading = Promise.withResolvers<AbortSignal>();
+    let canceled = 0;
+    const { relay, posts } = setupProof(
+      async (_url, { signal }) => ({
+        status: 201,
+        body: new ReadableStream<Uint8Array>({
+          pull(controller) {
+            signal.addEventListener('abort', () => controller.error(new Error('abort')), {
+              once: true,
+            });
+            reading.resolve(signal);
+          },
+        }),
+      }),
+      {
+        armDeadline: (ms, fire) => {
+          expect(ms).toBe(10_000);
+          deadline.resolve(fire);
+          return () => {
+            canceled += 1;
+          };
+        },
+      }
+    );
+    const headers = await proofHeaders();
+    const proof = relay(request(PROOF_PATH, headers, { method: 'POST' }));
+    const signal = await reading.promise;
+    const busy = await relay(request(PROOF_PATH, headers, { method: 'POST' }));
+    expect(busy.status).toBe(503);
+    (await deadline.promise)();
+    expect((await proof).status).toBe(502);
+    expect(signal.aborted).toBe(true);
+    expect(canceled).toBe(1);
+    expect(posts).toHaveLength(1);
+    const alreadyAborted = await relay(
+      request(PROOF_PATH, headers, { method: 'POST', signal: AbortSignal.abort() })
+    );
+    expect(alreadyAborted.status).toBe(502);
+    expect(posts).toHaveLength(1);
+  });
+});
 
 describe('the relay', () => {
   it('forwards an allowed read with the caller GitHub token, never its STS token, and passes the answer back', async () => {

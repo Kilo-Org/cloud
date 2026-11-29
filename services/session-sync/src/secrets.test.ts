@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
-import { readSessionSyncSecret, secretsSource, type SessionSyncSecretName } from './secrets';
+import {
+  compareAdmittedSecret,
+  readSessionSyncSecret,
+  secretsSource,
+  type SessionSyncSecretName,
+} from './secrets';
 
 const NAMES: SessionSyncSecretName[] = [
   'NEXTAUTH_SECRET',
@@ -181,5 +186,74 @@ describe('readSessionSyncSecret', () => {
     expect(await readSessionSyncSecret(env, 'INTERNAL_API_SECRET')).toBe('internal-value');
     expect(await readSessionSyncSecret(env, 'INTERNAL_API_SECRET')).toBe('internal-value');
     expect(get).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('passive secret comparison', () => {
+  it.each([
+    ['synthetic-legacy', 'match'],
+    ['synthetic-other', 'mismatch'],
+    ['', 'unproven'],
+    [undefined, 'unproven'],
+    ['short', 'unproven'],
+  ] as const)('reports only the comparison result (%#)', async (other, result) => {
+    const secret = 'SESSION_SYNC_SECRET';
+    const { binding, getBundle } = stsBinding(
+      other === undefined ? okBundle({}, [secret]) : okBundle({ [secret]: other })
+    );
+    const env = { ENVIRONMENT: 'production', SECRETS_COMPARE_ENABLED: 'true', STS: binding };
+    const work: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil(promise: Promise<unknown>) {
+        work.push(promise);
+      },
+    };
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    try {
+      compareAdmittedSecret(env, ctx, secret, 'synthetic-legacy', 8);
+      compareAdmittedSecret(env, ctx, secret, 'synthetic-other', 8);
+      expect(work).toHaveLength(1);
+      await Promise.all(work);
+      expect(getBundle).toHaveBeenCalledTimes(1);
+      expect(log.mock.calls).toEqual([['session_sync_secrets_compare', { secret, result }]]);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('does not read when off, in staging, or when waitUntil refuses the work', async () => {
+    const { binding, getBundle } = stsBinding();
+    const env = { ENVIRONMENT: 'production', SECRETS_COMPARE_ENABLED: 'true', STS: binding };
+    const work: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil(promise: Promise<unknown>) {
+        work.push(promise);
+      },
+    };
+    const refused = {
+      waitUntil(promise: Promise<unknown>) {
+        work.push(promise);
+        throw new Error('fixture refusal');
+      },
+    };
+    compareAdmittedSecret(
+      { ...env, SECRETS_COMPARE_ENABLED: 'false' },
+      ctx,
+      'SESSION_SYNC_SECRET',
+      'synthetic-legacy',
+      8
+    );
+    compareAdmittedSecret(
+      { ...env, ENVIRONMENT: 'staging' },
+      ctx,
+      'SESSION_SYNC_SECRET',
+      'synthetic-legacy',
+      8
+    );
+    expect(work).toHaveLength(0);
+    compareAdmittedSecret(env, refused, 'SESSION_SYNC_SECRET', 'synthetic-legacy', 8);
+    expect(work).toHaveLength(1);
+    await Promise.all(work);
+    expect(getBundle).not.toHaveBeenCalled();
   });
 });

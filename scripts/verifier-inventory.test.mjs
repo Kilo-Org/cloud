@@ -458,6 +458,29 @@ const EXCEPTIONS = {
     signals: { primitive: 1, 'auth-library-import': 1 },
     pins: ['.cloudflareaccess.com', '/cdn-cgi/access/certs'],
   },
+  'services/kilo-ops/src/secrets.ts': {
+    reason: 'post-admission parity diagnostic',
+    signals: { primitive: 1 },
+    pins: [
+      'ctx.waitUntil(work)',
+      'readLegacySecret(env, name)',
+      'readBundleSecret(env.STS, name)',
+      "timingSafeEqual(left, right) ? 'match' : 'mismatch'",
+    ],
+  },
+  'services/scim-sync/src/secrets.ts': {
+    reason:
+      'SCIM Sync: post-admission parity diagnostic comparing legacy and STS WorkOS credentials after a successful alarm poll page, not a request credential check',
+    signals: { primitive: 1 },
+    pins: [
+      "type ComparedName = Extract<ScimSyncSecretName, 'WORKOS_API_KEY' | 'WORKOS_CLIENT_ID'>;",
+      "env.SECRETS_COMPARE_ENABLED !== 'true'",
+      "(env.SECRETS_SOURCE ?? 'secrets-store') !== 'secrets-store'",
+      "readScimSyncSecret({ STS: binding, SECRETS_SOURCE: 'sts' }, secret)",
+      "left.length === right.length && timingSafeEqual(left, right) ? 'match' : 'mismatch'",
+      "console.log('scim_sync_secrets_compare', { secret, result })",
+    ],
+  },
   'services/sts/src/identity/verify.ts': {
     reason: 'STS workload identity: Fly, GitHub Actions and Vercel OIDC tokens',
     signals: { primitive: 1, 'auth-library-import': 1 },

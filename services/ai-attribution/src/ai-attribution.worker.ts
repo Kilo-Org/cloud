@@ -18,10 +18,6 @@ import {
   AttributionEventResponse,
   MAX_TRACK_BODY_BYTES,
 } from './schemas';
-import {
-  isWorkerExportSchedule,
-  runWorkerExporter,
-} from '../../../scripts/secrets-migration/batch-copy/worker-exporter.mjs';
 
 export { AttributionTrackerDO };
 
@@ -325,8 +321,9 @@ app.onError((err, c) => {
 
 export default Object.assign(app, {
   async scheduled(controller: ScheduledController, env: Env): Promise<void> {
-    if (isWorkerExportSchedule(controller)) {
-      await runWorkerExporter(controller, env, 'kilo-ai-attribution');
-    }
+    // The CommonJS Jest transform cannot load the ESM exporter during route tests.
+    const { runWorkerExporter } =
+      await import('../../../scripts/secrets-migration/batch-copy/worker-exporter.mjs');
+    await runWorkerExporter(controller, env, 'kilo-ai-attribution');
   },
 });

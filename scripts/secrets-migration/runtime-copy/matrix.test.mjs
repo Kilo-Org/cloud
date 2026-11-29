@@ -71,7 +71,7 @@ const SYNTHETIC = [
   row('alpha-worker', 'ALPHA_THREE', 'ALPHA_THREE_STORE', '/workloads/alpha/ALPHA_THREE'),
 ];
 // The M142 shared-row machinery (two reviewed Workers, the exact /shared targets) is proved on this
-// table: the checked-in table carries only the one-shot session-ingest row (M348).
+// table: the checked-in table carries only the D69 kilo-ops row.
 const M142 = tableOf([
   row(
     'auto-routing',
@@ -96,19 +96,12 @@ const scratch = () => {
   return d;
 };
 
-test('the checked-in table: the one session-ingest row (M348), no Expo row', () => {
+test('the checked-in table: the one kilo-ops row (D69), no Expo row', () => {
   assert.deepEqual(TABLE.problems, []);
-  assert.deepEqual(TABLE.workers, ['session-ingest']);
+  assert.deepEqual(TABLE.workers, ['kilo-ops']);
   assert.deepEqual(
     TABLE.rows.map(r => [r.worker, r.binding, r.secretName, r.target]),
-    [
-      [
-        'session-ingest',
-        'SESSION_SHARE_JWT_SECRET_PROD',
-        'SESSION_SHARE_JWT_SECRET_PROD',
-        '/workloads/session-ingest/SESSION_SHARE_JWT_SECRET',
-      ],
-    ]
+    [['kilo-ops', 'GF_SECRET_KEY', 'GF_SECRET_KEY', '/workloads/kilo-ops/GF_SECRET_KEY']]
   );
   // One target, in the Worker's own folder; no /shared row; no Notifications row.
   assert.equal(new Set(TABLE.rows.map(r => r.target)).size, TABLE.rows.length);

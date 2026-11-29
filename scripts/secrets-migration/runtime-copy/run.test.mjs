@@ -665,18 +665,18 @@ test('happy path: unarmed preflight, then arm, one copy, cleanup; Cloudflare hal
   assert.deepEqual(leaked, []);
 });
 
-test('the confirmed Session Ingest table reaches the real copy core with one Create-only row', async () => {
-  const target = targetOf('session-ingest', TABLE);
+test('the confirmed kilo-ops table reaches the real copy core with one Create-only row', async () => {
+  const target = targetOf('kilo-ops', TABLE);
   const { world, report, leaked } = await drive(
     { table: TABLE, worker: target.worker },
     { COPY_WORKER: target.worker, [OPERATOR_META]: JSON.stringify(operatorMeta({}, target)) }
   );
   assert.equal(exitCode(report), 0, JSON.stringify(report));
-  assert.deepEqual(report.monitoredWorkers, ['session-ingest']);
-  assert.deepEqual(world.readLog, ['SESSION_SHARE_JWT_SECRET_PROD']);
+  assert.deepEqual(report.monitoredWorkers, ['kilo-ops']);
+  assert.deepEqual(world.readLog, ['GF_SECRET_KEY']);
   assert.deepEqual(report.rowResults, [
     {
-      target: '/workloads/session-ingest/SESSION_SHARE_JWT_SECRET',
+      target: '/workloads/kilo-ops/GF_SECRET_KEY',
       created: 'yes',
       bytesParity: true,
       serializationParity: true,
@@ -685,10 +685,7 @@ test('the confirmed Session Ingest table reaches the real copy core with one Cre
     },
   ]);
   assert.deepEqual([...world.infisical.store.keys()], target.targets);
-  assert.equal(
-    world.infisical.store.get(target.targets[0]),
-    world.values.SESSION_SHARE_JWT_SECRET_PROD
-  );
+  assert.equal(world.infisical.store.get(target.targets[0]), world.values.GF_SECRET_KEY);
   assert.deepEqual(leaked, []);
 });
 

@@ -6,8 +6,13 @@
 // creates nothing. Each change is a reviewed edit of this file plus, for a new Worker, its
 // checks.mjs `WORKER_SOURCES` entry. Never a runtime parameter.
 //
-// The M348 Session Ingest row below is the only confirmed copy. Re-adding any other row
-// requires Cutover's exact source and destination approval and a fresh target-absent readback.
+// The D69 kilo-ops row below is the only copy in this table. It replaces the Session Ingest row
+// main carries (#13091): the protected planner and driver admit exactly one source Worker, so a
+// batch is a replacement table, never a second row in this one. Re-adding any other row requires
+// Cutover's exact source and destination approval and a fresh target-absent readback. kilo-ops
+// binds the shared O11Y_CF_AE_API_TOKEN entry as CF_ANALYTICS_API_KEY but has no row for it: Auto
+// Routing owns that Create, so the alias is a same-Store parity read (checks.mjs `sharedBinders`),
+// not a second copy row.
 //
 // Not here (M142): /shared/OPENROUTER_API_KEY, created by a separate reviewed copy; the
 // Notifications Expo token, its own one-shot run; the per-script Worker secrets, which have no
@@ -24,11 +29,6 @@ const row = (worker, binding, secretName, target) =>
 /** The validated table: rows, problems, one batch per Worker and the Workers in table order. */
 export const TABLE = tableOf(
   Object.freeze([
-    row(
-      'session-ingest',
-      'SESSION_SHARE_JWT_SECRET_PROD',
-      'SESSION_SHARE_JWT_SECRET_PROD',
-      '/workloads/session-ingest/SESSION_SHARE_JWT_SECRET'
-    ),
+    row('kilo-ops', 'GF_SECRET_KEY', 'GF_SECRET_KEY', '/workloads/kilo-ops/GF_SECRET_KEY'),
   ])
 );

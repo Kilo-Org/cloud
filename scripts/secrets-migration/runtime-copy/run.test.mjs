@@ -692,6 +692,138 @@ test('the confirmed Session Ingest table reaches the real copy core with one Cre
   assert.deepEqual(leaked, []);
 });
 
+// The combined table's Auto Routing batch binds /shared/O11Y_CF_AE_API_TOKEN, and Kilo Ops is the
+// other reviewed table Worker that binds the same Store entry as CF_ANALYTICS_API_KEY. A live
+// serving version for Kilo Ops is the M142 parity metadata both gates read.
+const kiloOpsScript = ({
+  version = randomUUID(),
+  storeId = STORE_ID,
+  secretName = 'O11Y_CF_AE_API_TOKEN',
+  percentage = 100,
+} = {}) => ({
+  versions: [{ version_id: version, percentage }],
+  bindings: [
+    {
+      name: 'CF_ANALYTICS_API_KEY',
+      type: 'secrets_store_secret',
+      store_id: storeId,
+      secret_name: secretName,
+    },
+  ],
+});
+
+const AUTO_ROUTING = targetOf('auto-routing', TABLE);
+
+test('Auto Routing: the combined table admits the shared analytics binder and pins it through cleanup', async () => {
+  const deploymentReads = new Set();
+  const { world, report, leaked } = await drive(
+    {
+      table: TABLE,
+      worker: AUTO_ROUTING.worker,
+      setup: scripts => scripts.set('kilo-ops', kiloOpsScript()),
+      onDeploymentVersions: (_world, name) => deploymentReads.add(name),
+    },
+    {
+      COPY_WORKER: AUTO_ROUTING.worker,
+      [OPERATOR_META]: JSON.stringify(operatorMeta({}, AUTO_ROUTING)),
+    }
+  );
+  assert.equal(report.status, 'cloudflare_complete', JSON.stringify(report.gates));
+  assert.equal(exitCode(report), 0);
+  assert.deepEqual(
+    report.gates.map(g => [g.gate, g.ok]),
+    [
+      ['table', true],
+      ['source-preflight', true],
+      ['preflight', true],
+      ['preflight-armed', true],
+      ['postrun-cloudflare', true],
+    ]
+  );
+  // One environment, one source version, one writer and this batch's two shared Creates.
+  assert.equal(world.infisical.logins, 1);
+  assert.deepEqual(world.readLog, ['O11Y_CF_AE_API_TOKEN', 'AUTO_ROUTING_DECISION_SECRET']);
+  assert.deepEqual([...world.infisical.store.keys()], [...AUTO_ROUTING.targets]);
+  assert.deepEqual(
+    report.rowResults.map(r => [r.target, r.created]),
+    AUTO_ROUTING.targets.map(t => [t, 'yes'])
+  );
+  // The snapshots cover the selected source and its actual shared binder, no unrelated Worker.
+  assert.deepEqual(report.monitoredWorkers, ['auto-routing', 'kilo-ops']);
+  assert.deepEqual([...deploymentReads].sort(), ['auto-routing', 'kilo-ops', AUTO_ROUTING.copier]);
+  const snapshots = world.calls.filter(c => c[0] === 'cf' && c[1] === 'snapshot');
+  assert.equal(snapshots.length, 3, 'before, pre-arm and cleanup');
+  assert.deepEqual(report.cleanup.drift, []);
+  assert.ok(
+    world.calls.some(c => c[0] === 'cf' && c[1] === 'version' && c[2] === 'kilo-ops'),
+    'the source gate reads the binder serving version'
+  );
+  assert.deepEqual(leaked, []);
+});
+
+test('Auto Routing: a mismatched shared binder blocks the source gate before any copier deploy', async () => {
+  for (const [opts, code] of [
+    [{}, 'shared_parity_live_differs_O11Y_CF_AE_API_TOKEN'],
+    [
+      {
+        setup: scripts => scripts.set('kilo-ops', kiloOpsScript({ storeId: '0'.repeat(32) })),
+      },
+      'shared_parity_live_differs_O11Y_CF_AE_API_TOKEN',
+    ],
+    [
+      {
+        setup: scripts =>
+          scripts.set('kilo-ops', kiloOpsScript({ secretName: 'O11Y_CF_AE_API_TOKEN_STAGING' })),
+      },
+      'shared_parity_live_differs_O11Y_CF_AE_API_TOKEN',
+    ],
+    [
+      { setup: scripts => scripts.set('kilo-ops', kiloOpsScript({ percentage: 50 })) },
+      'shared_parity_live_differs_O11Y_CF_AE_API_TOKEN',
+    ],
+  ]) {
+    const { world, report, leaked } = await drive(
+      { table: TABLE, worker: AUTO_ROUTING.worker, ...opts },
+      {
+        COPY_WORKER: AUTO_ROUTING.worker,
+        [OPERATOR_META]: JSON.stringify(operatorMeta({}, AUTO_ROUTING)),
+      }
+    );
+    assert.equal(report.stopReason, 'source_preflight_failed', JSON.stringify(report.gates));
+    assert.deepEqual(report.gates.at(-1).failures, [code]);
+    assert.deepEqual(wranglerVerbs(world), []);
+    assert.equal(world.infisical.creates, 0);
+    assert.equal(world.readLog.length, 0);
+    assert.ok(!report.phases.some(p => p.name === 'deploy_unarmed'));
+    assert.equal(report.driverRevoke.revoked, true);
+    assert.deepEqual(leaked, []);
+  }
+});
+
+test('Auto Routing: binder deployment drift after the first snapshot blocks before arming', async () => {
+  const { world, report } = await drive(
+    {
+      table: TABLE,
+      worker: AUTO_ROUTING.worker,
+      setup: scripts => scripts.set('kilo-ops', kiloOpsScript()),
+      onSnapshot: (w, n) => {
+        if (n === 2) w.scripts.set('kilo-ops', kiloOpsScript());
+      },
+    },
+    {
+      COPY_WORKER: AUTO_ROUTING.worker,
+      [OPERATOR_META]: JSON.stringify(operatorMeta({}, AUTO_ROUTING)),
+    }
+  );
+  assert.equal(report.stopReason, 'drift_before_arm');
+  assert.deepEqual(report.drift, ['kilo-ops']);
+  assert.deepEqual(wranglerVerbs(world), ['deploy', 'delete']);
+  assertNeverArmed(world);
+  assert.deepEqual(report.cleanup.drift, ['kilo-ops']);
+  assert.equal(report.cleanup.gate.ok, false);
+  assert.equal(exitCode(report), 1);
+});
+
 test('a declined or parity-failed Create is reported by target, without retry or successful exit', async () => {
   for (const [infisical, created, echo, reason] of [
     [{ preexisting: BATCH_TARGETS }, 'no', null, 'create_http_400'],
@@ -793,6 +925,13 @@ test('context and operator refusals make no provider, GitHub or process call', a
     [{ GITHUB_REF: 'refs/heads/feature' }, 'ref'],
     [{ COPY_WORKER: 'not-in-table' }, 'worker'],
     [{ COPY_WORKER: '__proto__' }, 'worker'],
+    [{ COPY_WORKER: '' }, 'worker'],
+    [{ COPY_WORKER: 'notifications,notifications' }, 'worker'],
+    [{ COPY_WORKER: 'notifications notifications' }, 'worker'],
+    [{ COPY_WORKER: ' notifications' }, 'worker'],
+    [{ COPY_WORKER: 'Notifications' }, 'worker'],
+    [{ COPY_WORKER: ['notifications'] }, 'worker'],
+    [{ COPY_WORKER: ['notifications', 'notifications'] }, 'worker'],
     [{ GITHUB_RUN_ID: 'wrong' }, 'run_id'],
     [{ CLOUDFLARE_API_TOKEN: '' }, 'cloudflare_token'],
     [{ GITHUB_REPOSITORY: 'someone/cloud' }, 'repository'],
@@ -2052,11 +2191,17 @@ test('workflow: one guarded copy job with credentials only in the driver', () =>
   );
   const wf = load(text);
   assert.deepEqual(Object.keys(wf.on), ['workflow_dispatch']);
-  assert.deepEqual(Object.keys(wf.on.workflow_dispatch.inputs), ['expected_commit']);
+  assert.deepEqual(Object.keys(wf.on.workflow_dispatch.inputs), ['expected_commit', 'worker']);
+  assert.deepEqual(wf.on.workflow_dispatch.inputs.worker, {
+    description: 'Exact reviewed Worker in the row table, one name only',
+    required: true,
+    type: 'string',
+  });
   assert.deepEqual(wf.permissions, {});
   // M124: Wrangler writes no log file anywhere in the workflow.
   assert.deepEqual(wf.env, { WRANGLER_WRITE_LOGS: 'false', WRANGLER_SEND_METRICS: 'false' });
-  assert.deepEqual(wf.concurrency, { group: 'runtime-copy', 'cancel-in-progress': false });
+  // The lock belongs to the protected copy job, never to the whole workflow.
+  assert.equal(wf.concurrency, undefined);
   assert.deepEqual(Object.keys(wf.jobs), ['plan', 'copy']);
   const guardIf =
     "github.repository == 'Kilo-Org/cloud' && github.repository_id == '1145038391' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.actor_id == '4062236' && github.run_attempt == '1'";
@@ -2066,16 +2211,25 @@ test('workflow: one guarded copy job with credentials only in the driver', () =>
   assert.equal(plan.environment, undefined);
   assert.deepEqual(plan.permissions, { contents: 'read' });
   assert.ok(!JSON.stringify(plan).includes('secrets.'));
-  assert.deepEqual(plan.outputs, { worker: '${{ steps.plan.outputs.worker }}' });
+  assert.deepEqual(plan.outputs, {
+    worker: '${{ steps.plan.outputs.worker }}',
+    lock: '${{ steps.plan.outputs.lock }}',
+  });
   const planStep = plan.steps.at(-1);
   assert.equal(planStep.id, 'plan');
   assert.equal(planStep.run, 'node scripts/secrets-migration/runtime-copy-run.mjs --plan');
-  assert.deepEqual(Object.keys(planStep.env), ['EXPECTED_COMMIT']);
+  assert.deepEqual(Object.keys(planStep.env), ['EXPECTED_COMMIT', 'COPY_WORKER']);
+  assert.equal(planStep.env.COPY_WORKER, '${{ inputs.worker }}');
 
   const job = wf.jobs.copy;
   assert.equal(job.needs, 'plan');
   assert.equal(job.if, guardIf);
   assert.equal(job.strategy, undefined);
+  assert.deepEqual(job.concurrency, {
+    group: '${{ needs.plan.outputs.lock }}',
+    'cancel-in-progress': false,
+    queue: 'max',
+  });
   assert.equal(job.environment, 'runtime-copy-${{ needs.plan.outputs.worker }}');
   assert.equal(job['runs-on'], 'ubuntu-24.04');
   assert.deepEqual(job.permissions, { contents: 'read', actions: 'read', 'id-token': 'write' });
@@ -2116,7 +2270,7 @@ test('workflow: one guarded copy job with credentials only in the driver', () =>
     [driver]
   );
   assert.ok(!/DEPLOY_TOKEN_SOURCE|sts-deploy-token|INFISICAL_CLIENT_/.test(JSON.stringify(job)));
-  assert.ok(!/deploy-workers-|deploy-production/.test(JSON.stringify(wf.concurrency)));
+  assert.ok(!/deploy-workers-|deploy-production/.test(JSON.stringify(job.concurrency)));
   assert.ok(!text.includes('upload-artifact'));
 });
 
@@ -2173,7 +2327,7 @@ test('the workflow delegates environment readback to the operator, not the job t
   }
 });
 
-test('plan job: admits exactly one Worker and refuses dispatch drift offline', async t => {
+test('plan job: admits one selected Worker and refuses dispatch drift offline', async t => {
   const realFetch = globalThis.fetch;
   globalThis.fetch = () => assert.fail('the plan makes no network call');
   t.after(() => {
@@ -2187,14 +2341,18 @@ test('plan job: admits exactly one Worker and refuses dispatch drift offline', a
     ok: true,
     failures: [],
     worker: 'notifications',
+    lock: 'runtime-copy-notifications',
   });
+  // A table that carries several Workers admits the one selected key: the dispatch names a Worker,
+  // not a one-Worker table.
   const multiple = tableOf([...TABLE.rows, ...FIXTURE.rows]);
   assert.deepEqual(multiple.problems, []);
   assert.deepEqual(planDispatch({ env, headSha: SHA, table: multiple }), {
     gate: 'plan',
-    ok: false,
-    failures: ['dispatch_requires_one_worker'],
-    worker: null,
+    ok: true,
+    failures: [],
+    worker: 'notifications',
+    lock: 'runtime-copy-notifications',
   });
   const offline = planDispatch({
     env: { ...env, GITHUB_REF: 'refs/heads/feature' },
@@ -2202,6 +2360,16 @@ test('plan job: admits exactly one Worker and refuses dispatch drift offline', a
     table: FIXTURE,
   });
   assert.deepEqual([offline.ok, offline.failures, offline.worker], [false, ['ref'], null]);
+  // A dispatch without the input emits no worker and no lock.
+  const noWorker = { ...env };
+  delete noWorker.COPY_WORKER;
+  assert.deepEqual(planDispatch({ env: noWorker, headSha: SHA, table: FIXTURE }), {
+    gate: 'plan',
+    ok: false,
+    failures: ['worker'],
+    worker: null,
+    lock: null,
+  });
   const commit = planDispatch({
     env: { ...env, EXPECTED_COMMIT: 'd'.repeat(40) },
     headSha: SHA,

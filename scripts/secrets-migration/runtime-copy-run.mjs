@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // Driver for an approved one-Worker dispatch of the temporary runtime copier. The plan checks
-// the table and sources offline. The protected copy job passes that one source name.
+// the table and the selected Worker's sources offline; both the plan and this driver accept
+// exactly one byte-exact table key and refuse an empty, invalid or multi-Worker selection before
+// any read. The protected copy job passes that one source name back as COPY_WORKER.
 //
 // Order. Each step stops on its first failure; cleanup always runs for the attributable new script
 // and the Infisical access token is revoked at every exit after the login.
@@ -186,19 +188,40 @@ export const REPO_ROOT = resolve(HERE, '../..');
 export const WRANGLER_BIN = join(REPO_ROOT, 'services/notifications/node_modules/.bin/wrangler');
 export const RENDER_CONFIG = join(HERE, 'runtime-copy/render-config.mjs');
 
+// A Worker's name in the table: one lowercase token. No trimming, case folding or splitting, so a
+// padded, joined or array-valued dispatch value never matches a table key.
+const WORKER_KEY = /^[a-z][a-z0-9-]{0,53}$/;
+
+/** The dispatch's one selected Worker: a byte-exact table key, else null. */
+export function selectedWorkerOf(value, table = TABLE) {
+  return typeof value === 'string' && WORKER_KEY.test(value) && table.workers.includes(value)
+    ? value
+    : null;
+}
+
+// Shared writers create keys under /shared; they take one lock so two dispatches never write the
+// shared namespace beside each other. Every other Worker gets its own lock.
+export const SHARED_WRITERS = Object.freeze(['auto-routing', 'auto-routing-benchmark']);
+export const SHARED_WRITERS_LOCK = 'runtime-copy-shared-writers';
+
+/** The copy job's concurrency group for an admitted Worker. */
+export const copyLock = worker =>
+  SHARED_WRITERS.includes(worker) ? SHARED_WRITERS_LOCK : `runtime-copy-${worker}`;
+
 /**
  * Everything one matrix entry acts on, from the valid table only: the Worker's reviewed batch, its
  * copier script and its Infisical targets. Null for anything else.
  * `table` is the checked-in table; tests pass a fixture table.
  */
 export function targetOf(worker, table = TABLE) {
-  if (table.problems.length > 0 || !Object.hasOwn(table.batches, String(worker))) return null;
-  const batch = table.batches[worker];
+  const selected = selectedWorkerOf(worker, table);
+  if (selected === null) return null;
+  const batch = table.batches[selected];
   return Object.freeze({
-    worker,
+    worker: selected,
     batch,
     source: batch.sourceScript,
-    copier: copierName(worker),
+    copier: copierName(selected),
     targets: Object.freeze(batch.rows.map(r => `${r.secretPath}/${r.secretKey}`)),
   });
 }
@@ -242,8 +265,7 @@ export function contextProblems(env, headSha, table = TABLE) {
   const p = dispatchProblems(env, headSha);
   // The rollout guard reads workflow runs with the job token.
   if (!env.GITHUB_TOKEN) p.push('github_token');
-  if (!targetOf(env.COPY_WORKER, table)) p.push('worker');
-  if (table.workers.length !== 1) p.push('dispatch_requires_one_worker');
+  if (selectedWorkerOf(env.COPY_WORKER, table) === null) p.push('worker');
   if (!isAbsolute(env.RUNNER_TEMP ?? '')) p.push('runner_temp');
   if (!env.CLOUDFLARE_API_TOKEN) p.push('cloudflare_token');
   // Identity ID from the protected environment, plus the runner's OIDC request.
@@ -1000,6 +1022,19 @@ const storeMeta = async (cf, batch) => ({
 });
 
 /**
+ * Serving versions of the other table Workers that bind one of this batch's shared targets (M142
+ * live parity), keyed by Worker, each read once. The early source gate and the full preflight use
+ * the same read, and the deployment snapshots use the same Worker names.
+ */
+export async function sharedBinderMeta(cf, target, table = TABLE) {
+  const binders = {};
+  for (const { worker } of sharedBinders(target.batch, table)) {
+    binders[worker] ??= await servingVersion(cf, worker);
+  }
+  return binders;
+}
+
+/**
  * Copier, source and store metadata in the shape the core preflight reads, plus the serving
  * version of every other table Worker that binds one of this batch's shared targets (M142 live
  * parity).
@@ -1008,14 +1043,10 @@ export async function cloudflareMeta(cf, target, table = TABLE) {
   const { copier: name } = target;
   const source = await servingVersion(cf, target.source);
   const copier = await servingVersion(cf, name);
-  const binders = {};
-  for (const { worker } of sharedBinders(target.batch, table)) {
-    binders[worker] ??= await servingVersion(cf, worker);
-  }
   return {
     source,
     store: await storeMeta(cf, target.batch),
-    sharedBinders: binders,
+    sharedBinders: await sharedBinderMeta(cf, target, table),
     copier: {
       doNamespaces: await cf.doNamespaces(name),
       deployments: copier.deployments,
@@ -1382,9 +1413,14 @@ export async function run(io) {
   const bound = deadline => boundBy(clock, deadline);
   const waitFor = (matches, deadline) =>
     awaitReceipt(tail, plan.runId, matches, deadline, stats, signal, batch);
-  // The in-run deployment snapshots: a transient read is read once more.
+  // The deployment snapshots cover this dispatch's source Worker plus the actual binders of its
+  // shared targets, each once: Auto Routing pins Kilo Ops through the pre-arm guard and cleanup
+  // without scanning unrelated Workers.
+  const monitored = target
+    ? [target.source, ...new Set(sharedBinders(target.batch, table).map(b => b.worker))]
+    : [];
   const snapshotInRun = () =>
-    readBack(io, () => snapshot(cf, { names: table.workers, now: () => clock.now() }));
+    readBack(io, () => snapshot(cf, { names: monitored, now: () => clock.now() }));
 
   const problems = contextProblems(env, io.headSha, table);
   if (problems.length) return { ...report, status: 'refused', problems };
@@ -1514,7 +1550,7 @@ export async function run(io) {
     if ((await cf.scriptStatus(copier)) !== 404) {
       throw new StopError('copier_exists');
     }
-    report.monitoredWorkers = [...table.workers];
+    report.monitoredWorkers = [...monitored];
 
     phase('verify_source');
     const source = {
@@ -1522,8 +1558,14 @@ export async function run(io) {
       version: await cf.version(target.source, servingSource[0].version_id),
     };
     const sourceGate = evaluateSourcePreflight(
-      { source, store: await storeMeta(cf, batch) },
-      batch
+      {
+        source,
+        store: await storeMeta(cf, batch),
+        sharedBinders: await sharedBinderMeta(cf, target, table),
+      },
+      batch,
+      WORKER_SOURCES,
+      table
     );
     report.gates.push(verdictOf(sourceGate));
     if (!sourceGate.ok) throw new StopError('source_preflight_failed');
@@ -1969,15 +2011,21 @@ async function main() {
   return exitCode(report);
 }
 
-/** Offline plan admission: one Worker for one environment readback and writer identity. */
+/** Offline plan admission: one selected Worker for one environment readback and writer identity. */
 export function planDispatch({ env, headSha, table = TABLE, root = REPO_ROOT }) {
   const failures = [...dispatchProblems(env, headSha), ...table.problems.map(p => `table_${p}`)];
-  if (table.workers.length !== 1) failures.push('dispatch_requires_one_worker');
-  const [worker] = table.workers;
-  if (!failures.length)
-    failures.push(...validatedNameTable(table.batches[worker], root, table).failures);
+  const selected = selectedWorkerOf(env.COPY_WORKER, table);
+  if (selected === null) failures.push('worker');
+  if (failures.length === 0)
+    failures.push(...validatedNameTable(table.batches[selected], root, table).failures);
   const ok = failures.length === 0;
-  return { gate: 'plan', ok, failures, worker: ok ? worker : null };
+  return {
+    gate: 'plan',
+    ok,
+    failures,
+    worker: ok ? selected : null,
+    lock: ok ? copyLock(selected) : null,
+  };
 }
 
 async function planMain() {
@@ -1985,7 +2033,7 @@ async function planMain() {
   const verdict = planDispatch({ env, headSha: await gitHead() });
   process.stdout.write(`${JSON.stringify(verdict)}\n`);
   if (verdict.ok && env.GITHUB_OUTPUT) {
-    appendFileSync(env.GITHUB_OUTPUT, `worker=${verdict.worker}\n`);
+    appendFileSync(env.GITHUB_OUTPUT, `worker=${verdict.worker}\nlock=${verdict.lock}\n`);
   }
   return verdict.ok ? 0 : 1;
 }

@@ -119,16 +119,15 @@ Paging is per stream:
 - A parked `axiom_rejected` row pages (`parked seq a..b (axiom_rejected)`).
 - Those pages share a cap of one per stream per hour; a page the cap holds back goes out at the
   next failed run after the hour.
-- A failure whose start was paged always pages its recovery, from the run that delivers the last
-  owed row, and the recovery restarts the hour. A failure that never paged its start pages no
-  recovery.
+- A failure that recovers pages nothing: the `audit_relay.hot_copy_recovered` log line records it,
+  every owed row is delivered, and no action is left. A recovery is not a page.
 - `archive_unreadable` rows page outside the cap, because a changed archive must never wait an
   hour to be seen: the first at once, then at most one page per stream every 10 minutes summing
   up the rows found since (count, first and last sequence, running total). An alarm makes sure the
   summary goes out even when nothing else is due.
 
 Apart from unreadable archive objects, a stream therefore pages at most twice an hour for its hot
-copy (a start, or an age or parked page, plus the recovery of a paged start).
+copy (a start, or an age or parked page).
 
 Owed rows are bounded by time, not by count: a row is about 200 bytes and each stream adds at
 most one per batch, so a stream sending one batch per 5 s grows by at most 17,280 rows
@@ -146,6 +145,44 @@ pages an event payload, a token, or a head value other than sequence and hash.
 `canonicalJson` (sorted keys, no insignificant whitespace) is the one serialisation for both the
 chain hash and the checkpoint signature. Changing it is a chain migration, not a refactor.
 
+### Paging
+
+Every page is one actionable episode, not a stream of status. `pageOperator` (`src/page.ts`)
+appends the issue's own next step and the runbook section for it, so one message says what happened,
+what the on-call engineer must do, and where the exact steps are. Nothing else goes to
+`#kilo-on-call`: no success, progress or recovery notice, and no page without an action.
+
+- **Shape.** `<issue> — next: <action> — runbook: <link>`. The text carries stream names, sequence
+  ranges, counts, keys and reasons only, never an event payload or a secret.
+- **Bounded and never thrown.** One page has a single `PAGE_DEADLINE_MS` (5 s) covering the secret
+  read and the post; the webhook itself still gives up after 3 s (`SLACK_PAGE_TIMEOUT_MS`). At the
+  deadline the request is aborted, and a secret read still pending is abandoned: it may warm the
+  isolate's bundle cache but can never post late. A failure is logged as
+  `audit_relay.page_undelivered` (the webhook did not accept it, `deadline` says whether the page
+  deadline cut it) or `audit_relay.page_failed` (the secret could not be read), and the caller keeps
+  its own outcome. A broken, slow or backlogged Slack or STS cannot hold back an archive write, an
+  acknowledgement or a verification slice.
+- **Retried, not lost; at-least-once, never exactly-once.** `pageOperator` answers whether the
+  webhook accepted the page. An episode keeps an undelivered page and retries the identical text
+  after `PAGE_RETRY_MS` (5 minutes), so a Slack outage repairs itself instead of silencing the
+  episode. An ambiguous answer (a timeout, or a response lost after Slack accepted the message) is
+  recorded as undelivered, so the channel can receive the same page twice; nothing here promises
+  exactly-once delivery.
+- **One page per episode.** A stream's `gap_episode` record lists the issues already delivered: a
+  moving head, a re-formed gap or a second missing sequence inside the same stall pages nothing.
+  After 10 quiet minutes (`GAP_EPISODE_SETTLE_MS`) the episode owes one resolution. The hourly
+  checkpoint is its own episode in the verifier: the first failed hour of a continuous run pages,
+  later failures of that run stay quiet, and a successful fresh checkpoint re-arms it for the next
+  new failure (no resolution page).
+- **Resolution owed until sent.** The settled episode stores the owed resolution (its open time and
+  the settled head) before sending, keeps it when the webhook rejects it, and deletes the episode
+  only on a confirmed send; a retry sends the same text. Renewed gap or custody pressure clears the
+  owed resolution and reopens the same episode, so a resolution cannot describe a stream that is
+  still stalled.
+- **Bursts share a claim.** Dead letters, archive conflicts and mismatched duplicates claim one
+  page per stream per hour (`page_claim:<kind>` in that stream's StreamDO), so a storm of one
+  problem pages once.
+
 ### Pending custody
 
 Queues do not preserve order, so a valid batch often arrives before the one that fills the gap in
@@ -160,9 +197,9 @@ like the head and the hot-copy rows, so no schema or migration tag is involved.
 
 Draining is the ordinary accept path, never a short cut: the alarm takes the oldest held row,
 re-checks that its stored bytes still hash to the digest written with it, and delivers any due
-page **before** it can retry, stop or re-arm (the cap warning first, then the missing-sequence
-page; each has its own durable hourly window, so a missing page cannot starve pressure). Only then
-does it call the same `accept` logic the queue uses (`accepted` archives it, `duplicate` proves the
+page **before** it can retry, stop or re-arm (the cap warning first, then the episode's missing
+sequence page; the cap has its own durable hourly window, so a missing page cannot starve it). Only
+then does it call the same `accept` logic the queue uses (`accepted` archives it, `duplicate` proves the
 archive already has it). Before the accept path may trim anything, a held row that overlaps
 committed sequences is proven against the archive from `fromSeq` to the committed `head.seq`: each
 object is read size-bounded (compressed and inflated caps), must belong to this stream and to its
@@ -217,18 +254,20 @@ any custody archive I/O for that row, whatever woke the object.
 - **Failures.** An archive write that throws keeps the row and the old head and sets the durable
   retry deadline (30 s doubling to 15 minutes, capped). A failed overlap verification, a changed
   payload, an archive conflict, an undecodable or unaligned row, or a held row that disagrees with
-  the archive keeps the row, pages (`cannot be archived (<reason>); its bytes are kept and the
-  stream stops draining pending custody`) and stops draining that stream: only new evidence or an
-  operator moves it. The watchdog keeps re-checking such a stream and re-pages at most once per
-  window.
-- **Missing sequence and pressure.** If the head is still waiting for the same sequence **an hour**
-  after custody began, the stream pages even with no new traffic. The cap warning at 80 % and the
-  missing-sequence page have independent durable hourly windows that survive an empty store, and a
-  page the window holds back is delivered before the next drain does anything else, so neither
-  starves the other.
+  the archive keeps the row, pages once for that stopped row (`cannot be archived (<reason>); its
+  bytes are kept and the stream stops draining pending custody`) and stops draining that stream:
+  only new evidence or an operator moves it. The watchdog keeps re-checking such a stream without
+  paging the same row again.
+- **Missing sequence and pressure.** If the head is still waiting for a sequence **an hour** after
+  the stream's episode began, the episode pages even with no new traffic. The age is measured from
+  the episode's first evidence, not from the latest expected sequence, so a head that advances
+  through a backlog does not restart it, and the episode pages the missing sequence once however
+  many gaps it crosses. The cap warning at 80 % keeps its own durable hourly window that survives
+  an empty store, and a page the window holds back is delivered before the next drain does
+  anything else, so neither starves the other.
 - **A lone failing row.** A row that keeps failing its own archive write (and therefore never
   looks like a missing sequence) pages on its own failure age once the retry has persisted for the
-  documented hour, bounded by the stop window to once an hour; its bytes and retry deadline stay
+  documented hour, once per episode and once per stopped row; its bytes and retry deadline stay
   untouched, and progress on a later row clears the stale age.
 - **Page text** carries the stream, range, counts and reason, never an event payload.
 
@@ -263,12 +302,17 @@ fallback: a batch above a custody cap, a same-key conflict, a storage failure, o
 did not opt in. The StreamDO keeps one record per stream of the sequence it waits for
 (`head.seq + 1`), when it first turned a batch away for it, and how many batches it turned away.
 When the same gap has turned away **10** batches **and** is **5 minutes** old, the next batch is
-retried as usual and also pages, once per gap. Both thresholds must hold: out-of-order delivery
-(several consumers, or a retried batch) routinely delivers a burst of later batches first, which
-reaches the count in seconds, while one stuck batch retried every
-30 s reaches both together after about 5 minutes, well before its `max_retries: 24` (about 12
-minutes) send it to the DLQ. Closing the
-gap (the head advances) starts the next gap's count from zero.
+retried as usual and the stream's episode delivers its missing-sequence page if that issue has not
+been paged yet. Both thresholds must hold: out-of-order delivery (several consumers, or a retried
+batch) routinely delivers a burst of later batches first, which reaches the count in seconds, while
+one stuck batch retried every 30 s reaches both together after about 5 minutes, well before its
+`max_retries: 24` (about 12 minutes) send it to the DLQ.
+
+Closing one gap (the head advances) starts the next gap's count from zero, but it does **not**
+start a new page episode: while a gap or custody pressure remains, the stream is still in the same
+episode and pages nothing more. Only a settle window with no gap and no held batch closes it, and
+that closure pages one resolution. A stream that stalls again later is a new episode and pages
+again.
 
 ### Dead letters
 
@@ -296,8 +340,10 @@ recover is paged and acked: a duplicate that disagrees with the archive (`duplic
 `duplicate_unaligned`, `duplicate_corrupt`), an archive conflict, an undecodable body (main
 queue or DLQ), or a batch still waiting at its final delivery, including one whose bytes could
 not be stored by then (`store_failed`). Pages carry the stream, sequence range, reason, attempt
-count and key (never the payload), and each stream pages at most once an hour (bodies with no
-readable stream share one budget); every message is still logged.
+count and key (never the payload) plus the re-send step and the runbook section. Each stream
+claims one such page an hour (`page_claim:dead_letter`; bodies with no readable stream share the
+`~unknown` object's claim), so a burst of lost messages pages once; every message is still logged,
+and an undelivered page is retried after `PAGE_RETRY_MS`.
 
 A batch lost at its final delivery stalls its stream: every later batch gap-retries behind it.
 To recover, re-send the stored object's bytes to the main queue as a `bytes` message; the
@@ -343,8 +389,13 @@ count() by bin(_time, 5m), workload = tostring(['data.attributes.workload'])`.
   The private key is generated in the Durable Object, kept in its storage as PKCS#8, and never
   returned by an RPC method. The checkpoint is written create-only; a repeated run in the same hour
   finds the existing file and accepts it only when its signature equals the new one (Ed25519 is
-  deterministic, so unchanged heads sign identically). A run that cannot write its checkpoint
-  pages (`could not write the hourly checkpoint`) and fails, and the next hour retries.
+  deterministic, so unchanged heads sign identically). The hour key is immutable, so a failed hour
+  stays missing and **is never backfilled**: the next hourly run signs a new hour. A run that
+  cannot write its checkpoint fails, and the verifier admits the failure as one continuous
+  episode: its first miss pages (`could not write the hourly checkpoint`, naming the hour key and
+  saying it is not backfilled), later failures of the same run only log, and a successful fresh
+  checkpoint deletes the episode so the next new miss pages again. A stale invocation (an older
+  scheduled hour arriving after a newer outcome) is ignored and cannot reopen or clear that state.
 - The public key set is served at `GET /.well-known/audit-checkpoint-keys.json`
   (`https://audit-relay.kiloapps.io/.well-known/audit-checkpoint-keys.json`). `kid` is the RFC 7638
   thumbprint of the JWK.
@@ -375,8 +426,11 @@ count() by bin(_time, 5m), workload = tostring(['data.attributes.workload'])`.
   consecutive unfinished slice ends the pass with `archive_read`. A mismatch, a failed signature, an unreadable or
   missing object, a stream in the checkpoint but not the registry, or an archive that ends short of
   the registry head ends the pass and pages `AUDIT_RELAY_SLACK_WEBHOOK_PAGE`. The text begins with
-  `bot: ` and carries only the reason, stream name, sequence and key. Each kind's last result is
-  kept in the verifier's storage as its record.
+  `bot: ` and carries only the reason, stream name, sequence and key, then the pass's next step and
+  runbook section. Each kind's last result is kept in the verifier's storage as its record. A
+  failure pages once for the reason it names; a different reason is a different action and pages
+  again, and a completed pass closes the episode with one resolution. A full pass that stays
+  overdue pages once (not once per daily cron) until it completes and resolves.
 
 ## Bindings and configuration
 
@@ -431,8 +485,8 @@ streams settle before propagating the error; Queues retries only the unsettled m
 Within a stream, inline Axiom ingest gives up after 3 s (`AXIOM_INGEST_TIMEOUT_MS`), marks the
 stream failing, and leaves its rows to the alarm. A catch-up stops starting new rows after
 about 5 s (`HOT_COPY_DRAIN_BUDGET_MS`) and re-arms. A page sent
-inside the stream's lock gives up after 3 s (`SLACK_PAGE_TIMEOUT_MS`) and is logged as
-undelivered. The UTS and migration-proxy queues use the same per-delivery handler and keep
+inside the stream's lock has one 5 s deadline (`PAGE_DEADLINE_MS`, secret read included; its
+webhook post gives up after `SLACK_PAGE_TIMEOUT_MS`, 3 s) and is logged as undelivered. The UTS and migration-proxy queues use the same per-delivery handler and keep
 `max_concurrency: 6`.
 
 **Rollout.** The deploy workflow deploys this Worker and STS in parallel in one run, so the
@@ -457,6 +511,185 @@ changing queue settings or the STS delay.
 ### Internal Durable Objects
 
 `StreamDO`, `RegistryDO`, `SignerDO` and `VerifierDO` are internal, and so is the Worker itself: no other Worker may bind `audit-relay`, `audit-relay-staging` or `audit-relay-local` as a service, a Durable Object `script_name`, a workflow, a tail consumer, a dispatch outbound or a migration/export transfer source. No other Worker may consume or dead-letter into the `kilo-audit*` queues, or bind a `kilo-audit-archive*` bucket. Their methods (`SignerDO.sign`, stream appends) skip the queue path that checks batch contiguity and archives every batch. A foreign archive writer could pre-write a key that the 400-day lock then keeps. `services/sts/test/repo/worker-configs.test.ts` scans every Wrangler config in the repository and fails on any of these. It requires `"jurisdiction": "eu"` on the production and staging archive bindings, and requires this Worker to deploy exactly those three names.
+
+<a id="on-call-runbook"></a>
+## On-call runbook
+
+Every page from this Worker carries the action it needs and links one section below with the exact
+runbook link (`https://github.com/Kilo-Org/cloud/blob/main/services/audit-relay/README.md#<anchor>`).
+Read the page first: it names the stream, the sequence range or key, and the reason, never an event
+payload. Then follow the linked section and its "Done when" check.
+
+- Do not post test messages to the paging webhook. A page's delivery is verified by an observed
+  real page, and a missing one by `audit_relay.page_undelivered` or `audit_relay.page_failed`.
+- Do not delete Durable Object storage or archive objects to clear a page. Every recovery here is a
+  re-send by the producing service or a configuration fix; a rewritten archive object fails
+  verification.
+- On-call never writes production bytes. Start with the read-only check the page links, then hand
+  every restore or replay to the owning producing service or to Anaconda security. The relay's own
+  retries and the producer's own relay are the only automatic re-senders.
+- A stream pages once per episode. If it is still broken it stays quiet until it recovers and
+  pages one resolution, so an old page is not proof the stream is fixed.
+- Live logs: `pnpm exec wrangler tail audit-relay --format json` (production) or
+  `audit-relay-staging` (staging). The events named below are the evidence for each step.
+
+| Page | Start at |
+|---|---|
+| `sequence ... has waited` / `sequence ... has been missing` / `pending custody holds` | [A stream is behind a gap](#on-call-runbook-gap) |
+| `pending seq a..b cannot be archived` / `pending seq a..b has failed to archive` | [Pending custody](#on-call-runbook-custody) |
+| `the Axiom hot copy is failing` / `parked seq a..b` | [Axiom hot copy](#on-call-runbook-hot-copy) |
+| `archive objects missing, undecodable or changed` / `could not archive a batch` / `disagrees with the archive` | [Archive integrity](#on-call-runbook-archive) |
+| `gave up on message(s)` | [Dead letters](#on-call-runbook-dead-letter) |
+| `could not write the hourly checkpoint` / `chain verification failed` / `full chain verification has not completed` | [Checkpoints and verification](#on-call-runbook-verification) |
+| `... episode ... is over` / `passed again` / `completed again` | [Episode resolved](#on-call-runbook-resolution) |
+
+<a id="on-call-runbook-gap"></a>
+### A stream is behind a gap
+
+A stream archives in sequence order, so `head.seq + 1` must arrive before later batches can be
+archived; those later batches wait in pending custody, and the paged range is the difference.
+
+1. Read only. Find what the archive already holds for the stream. The R2 bucket is `kilo-audit-archive`
+   (staging `kilo-audit-archive-staging`, EU jurisdiction); the highest `streams/<stream>/<toSeq>`
+   object is the head, and the missing range is `head.seq + 1` up to the lowest held `fromSeq` the
+   page names. The bucket dashboard shows the objects; `pnpm exec wrangler r2 bucket info
+   kilo-audit-archive -J eu` confirms the bucket itself.
+2. Name the producer from the stream prefix and have its owner re-send the missing range to that
+   producer's queue: `sts:<env>:...` → `kilo-audit`, `uts:<env>:...` → `kilo-audit-uts`,
+   `migration-proxy:<env>:...` → `kilo-audit-migration-proxy`. STS keeps relayed rows for 7 days
+   and re-sends every row above its watermark on its next alarm, so a batch whose send threw is
+   already being retried there; a batch the queue accepted and then lost has to be re-sent from its
+   stored object (see [Dead letters](#on-call-runbook-dead-letter)).
+3. If the queue itself is backed up, check the consumer is attached and draining rather than
+   changing the relay: `pnpm exec wrangler queues info kilo-audit` (and `kilo-audit-uts`,
+   `kilo-audit-migration-proxy`, with `-staging` in staging).
+
+**Done when** the logs show `audit_relay.batch_archived` for the missing range (or
+`audit_relay.pending_drained` for a held row) and `audit_relay.pending_cleared` once custody is
+empty. The episode then pages one resolution. If the producer cannot re-send, escalate to that
+service's owner with the stream, the missing range and the object keys either side of it.
+
+<a id="on-call-runbook-custody"></a>
+### Pending custody
+
+Custody holds out-of-order batches in the stream's StreamDO. The page names the range or, for the
+cap warning, the row and byte counts.
+
+1. For `pending custody holds ...%`, find the missing range as in [A stream is behind a
+   gap](#on-call-runbook-gap); past 100 % of either cap a new out-of-order batch takes the gap
+   retry path and can dead-letter, so this is time-critical.
+2. For `cannot be archived (<reason>)` the stream has **stopped** draining that row on purpose: its
+   bytes are kept and no retry will drop them. Read only: compare the held range with its archive
+   object (the page names the range; list `streams/<stream>/`) and record both. Do not rewrite,
+   delete or re-send either side. Escalate a `content`, `corrupt` or `archive_conflict` result to
+   the audit-relay owners and Anaconda security with the stream, range and both objects; a
+   `payload` or `undecodable` row is a producer bug, and that producer's owner re-sends the correct
+   batch.
+3. For `has failed to archive ... with backoff` check the R2 bucket's state and the Worker logs for
+   `audit_relay.pending_retry`; the row retries on its own (30 s doubling to 15 minutes) and needs
+   no action once R2 answers.
+
+**Done when** the logs show `audit_relay.pending_drained` for the row and
+`audit_relay.pending_cleared` for the stream. The stopped stream resumes only on new evidence or an
+operator fix; do not delete the row to unblock it.
+
+<a id="on-call-runbook-hot-copy"></a>
+### Axiom hot copy
+
+Axiom is the hot, queryable copy; the archive is already complete, so no evidence is lost while the
+hot copy is behind. The page names the failure reason (`axiom_unavailable`, `axiom_refused`,
+`axiom_rejected`, `secrets_denied`, `secrets_unavailable`, `archive_unavailable`).
+
+1. For `axiom_refused`, `axiom_rejected` or `secrets_denied`: check the dataset `kilo-audit`
+   (staging `kilo-audit-staging`) exists with 90-day retention, and that Infisical folder
+   `/workloads/audit-relay` still lists `AUDIT_RELAY_AXIOM_TOKEN` with ingest-only access to it.
+   Never print the value. The STS policy in the same folder grants the workload the secret.
+2. For `axiom_unavailable`, check Axiom's status and the Worker's own egress; the stream retries
+   with backoff (30 s doubling to 15 minutes) and skips new inline ingests while it is failing.
+3. For a `parked seq a..b` page, the row's payload was rejected while later rows were delivered.
+   Read only: confirm the archived range. The producing service's owner re-ingests it after the
+   schema or payload fix is released; on-call never writes Axiom directly, and nothing in the relay
+   will deliver that row.
+
+**Done when** the logs show `audit_relay.batch_archived` with `hotCopy: "delivered"` (or an
+`audit_relay.hot_copy_recovered` line) and the events for the range are queryable in Axiom. A
+recovery is logged, never paged.
+
+<a id="on-call-runbook-archive"></a>
+### Archive integrity
+
+The archive is the evidence store and is create-only with a 400-day lock rule, so these pages are
+about loss or tampering, not about a retry.
+
+1. `archive objects missing, undecodable or changed under the relay`: the page names the range and
+   the running total. Read only: record the stream, range and object key; do not rewrite or delete
+   the object. Escalate to Anaconda security and the audit-relay owners, who restore it from the
+   copy of the archive kept outside the Cloudflare account.
+2. `could not archive a batch at seq N (archive_conflict)`: a second writer stored an object for
+   that range. Read only: identify the other writer (another Worker version, a manual write, or a
+   foreign binding) and escalate to its owner to stop it; do not re-send anything yourself. The
+   internal Durable Objects are not bindable by other Workers.
+3. `received seq a..b again and it disagrees with the archive`: a producer re-sent different
+   content for an archived range. The archived object stays authoritative and is never overwritten;
+   escalate the re-sent range to that producing service's owner, who stops the wrong sender and
+   re-sends the correct range.
+
+**Done when** the object is restored byte-for-byte and the next daily verification pass completes
+(`audit_relay.verification_completed`). The hot copy stays parked for a row whose archive object
+was replaced; that range is re-sendable once the object is restored.
+
+<a id="on-call-runbook-dead-letter"></a>
+### Dead letters
+
+A page from the dead-letter path names each lost batch (stream, sequence range, reason, attempts)
+and the object key that holds its exact bytes under
+`dead-letter/<stream or unknown>/<enqueue time>-<message id>.gz` (create-only, 400-day lock rule).
+
+1. Read only: record the object key and confirm it still exists in the archive bucket. The bytes
+   are the original gzip `AuditBatch`; on-call does not copy, rewrite or replay them.
+2. Hand the key to the stream's producing-service owner, who re-sends the bytes to the stream's main
+   queue as a `bytes` message (`queue.send(bytes, { contentType: 'bytes' })` from a Worker or the
+   Queues API bound to that queue; a dashboard text message is JSON and will not decode). The
+   stream archives it or answers `duplicate` if the range is already archived, so a repeated send
+   is safe.
+3. A batch that was lost behind a gap only needs the missing range re-sent first: the stream's
+   later batches are already archived or held.
+
+**Done when** the logs show `audit_relay.dead_letter_recovered` or `batch_archived` for that range
+and the stream's head passes it (`audit_relay.pending_drained`, `pending_cleared`).
+
+<a id="on-call-runbook-verification"></a>
+### Checkpoints and verification
+
+The hourly job signs a checkpoint of every stream head; the daily pass verifies what was archived
+since the last verified checkpoint, and the monthly full pass verifies from genesis. A failure
+pages once for the reason it names and keeps the anchor where it was.
+
+1. `could not write the hourly checkpoint <hour key>`: read only — check the SignerDO's health and
+   the `checkpoints/` prefix in R2, and hand the failing hour to the audit-relay owners; the missed
+   hour is never backfilled, and a new `audit_relay.checkpoint` for a later hour is the recovery
+   signal. One page covers the whole continuous failing run.
+2. `chain verification failed (<reason>)`: the page names the stream and the object or checkpoint.
+   Read only: inspect the named object and compare it with the off-account copy
+   ([Archive integrity](#on-call-runbook-archive)). If it changed, security and the audit-relay
+   owners restore it; the owning deployment fixes a checkpoint signature. Then re-run the pass,
+   which is read-only.
+3. `full chain verification has not completed for N days`: start the full pass now (the monthly
+   cron runs `VerifierDO.startPass('full')`; the daily cron only starts `daily`).
+
+**Done when** `audit_relay.verification_completed` names the pass and its target checkpoint, and
+the verifier's stored result for that kind is `completed`. A paged failure pages one resolution.
+
+<a id="on-call-runbook-resolution"></a>
+### Episode resolved
+
+A resolution page means the episode is over: `the gap/custody episode ... is over` (the head is at
+the named sequence and no batch is held or waiting), `<kind> chain verification passed again`, or
+`full chain verification completed again`.
+
+**Done when** the next hourly checkpoint lists the stream at the head sequence the page names (for
+a gap episode), or the verifier's stored result names the newest checkpoint (for a verification
+episode). No further action is needed; a recovery that needs no confirmation is logged, not paged.
 
 ## Merge gate: production prerequisites
 
@@ -531,8 +764,12 @@ of owed rows per stream per day). Without the Slack webhook, every page fails an
 4. **Slack paging webhook** (full function): an incoming webhook for the channel `#kilo-on-call`,
    stored in the same Infisical folder as `AUDIT_RELAY_SLACK_WEBHOOK_PAGE`.
 
-   Verify: Infisical lists the name, and one test message starting with `bot: ` posted to the
-   webhook from a trusted shell arrives in `#kilo-on-call`.
+   Verify with no test post: Infisical lists the name only (never read the value), and no test
+   message goes to `#kilo-on-call`. Delivery is confirmed by an observed real actionable page. If
+   an expected page is missing, inspect both failure events, `audit_relay.page_undelivered` and
+   `audit_relay.page_failed`, on the serving Worker; it logs no positive delivery. With no page
+   attempt, delivery is unverified. Separately approved staging tests go only to a non-on-call
+   channel or DM through that destination's own webhook, and this runbook posts none.
 
 5. **STS policy**: `services/sts/policy/audit-relay.yaml`, shipped with the STS broker, grants the
    workload `audit-relay` exactly these two secrets in every environment. `props.caller` is
@@ -578,16 +815,20 @@ delivery acks, keeps and retries each message on its own), isolation when one st
 duplicates (matching, a matching suffix, forged content, an unaligned range), out-of-order pending
 custody (hold and ack, drain once the gap fills, an identical reoffer, a divergent same-key retry,
 overlapping held rows, eviction and restart, the row and byte caps, an archive conflict and an
-undecodable row that stop the stream, the hourly missing-sequence page with no new traffic, and
-the cap warning), the gap fallback, a stalled gap that pages once, the existing partial-overlap
-trim, a held row that disagrees with the archive kept and paged, an Axiom outage that acks every
-archived batch and delivers it from the alarm (paging the start after two failed runs, the recovery
-once, and nothing for a second failure inside the hour), an ingest that times out after 3 s
-counted as unavailable, a hot-copy catch-up that stops starting new rows after about 5 s and
-re-arms, a batch that arrives during it answered before the rest of the backlog, a
-slow rejected row still probed with the next row and parked with no stream-wide failure,
-a hung paging webhook given up after 3 s and logged, sporadic failures
-that page nothing, a rejected row parked once a later row is delivered, a missing dataset and a
+undecodable row that stop the stream, the missing-sequence page with no new traffic, and the cap
+warning), the gap fallback, a stalled gap that pages once and keeps that page while the head moves
+to a new gap, the episode's one resolution after it settles, that resolution kept while a webhook
+fails and sent once when it recovers, a new episode that pages again, a custody missing page
+suppressed while a moving head keeps the episode open, the existing
+partial-overlap trim, a held row that disagrees with the archive kept and paged, an Axiom outage
+that acks every archived batch and delivers it from the alarm (paging the start after two failed
+runs, logging the recovery without a page, and nothing for a second failure inside the hour), an
+ingest that times out after 3 s counted as unavailable, a hot-copy catch-up that stops starting new
+rows after about 5 s and re-arms, a batch that arrives during it answered before the rest of the
+backlog, a slow rejected row still probed with the next row and parked with no stream-wide failure,
+a hung paging webhook given up after 3 s and logged, a page Slack rejects retried after the retry
+window and never repeated once delivered, sporadic failures that page nothing, a rejected row
+parked once a later row is delivered, a missing dataset and a
 payload every row fails that keep all rows owed and deliver them once fixed, 60 unreadable rows
 parked without starving the row behind them and paged at once and then once a summary is due, a
 stream's later dead letters not offered behind a gap, a backlog spread over several deliveries
@@ -604,5 +845,7 @@ checkpoint inside an object or with another hash, an archive short of the head),
 that fail their pass, and one verifier scenario across slices: the first daily pass from genesis,
 a daily pass that reads only the objects above its anchor, a full pass that finds tampering below
 the anchor, tampering above the anchor that keeps the anchor in place, a forged checkpoint, and the
-35-day full-pass page. The test config sets `AUDIT_VERIFY_SLICE_OBJECTS` to 2 so every pass
-resumes from its cursor. Axiom and Slack are recorded and answered by a stubbed `fetch`.
+35-day full-pass page (once, not once per daily cron). The test config sets
+`AUDIT_VERIFY_SLICE_OBJECTS` to 2 so every pass resumes from its cursor. Axiom and Slack are
+recorded and answered by a stubbed `fetch`. `test/page.test.ts` holds every page to its next step,
+its runbook link and the 3 s bound, and fails when a linked anchor is missing from this README.

@@ -8,7 +8,13 @@ import {
   type CheckpointFile,
 } from '../checkpoint';
 import type { Env } from '../env';
-import { pageOperator } from '../page';
+import {
+  NEXT_STEP_VERIFY,
+  NEXT_STEP_VERIFY_OVERDUE,
+  NEXT_STEP_VERIFY_RESOLVED,
+  PAGE_RETRY_MS,
+  pageOperator,
+} from '../page';
 import { GENESIS_HASH } from '../relay/chain';
 import { errorName } from '../relay/error-name';
 import { walkStream, type ChainPosition, type VerifyFailureReason } from '../verify';
@@ -41,6 +47,12 @@ export const CHECKPOINT_MAX_AGE_MS = 2 * 60 * 60 * 1000;
 const VERIFIED_CHECKPOINT_KEY = 'verified_checkpoint';
 const FULL_COMPLETED_AT_KEY = 'full_completed_at';
 const FULL_BASELINE_AT_KEY = 'full_baseline_at';
+const FULL_OVERDUE_KEY = 'full_pass_overdue';
+const CHECKPOINT_STATE_KEY = 'checkpoint_state';
+
+function failureEpisodeKey(kind: VerifyPassKind): string {
+  return `failure_episode:${kind}`;
+}
 
 function lastResultKey(kind: VerifyPassKind): string {
   return `last:${kind}`;
@@ -92,11 +104,50 @@ export type PassResult =
   | { outcome: 'failed'; at: number; reason: VerifyFailureReason; detail: string };
 
 /**
+ * The pass kind's open failure episode: the failure that paged it, when it started, and the last
+ * page attempt. A repeated failure with the same reason pages once; a different reason is a
+ * different action and pages again; a completed pass closes the episode with one resolution.
+ */
+type VerifyFailureEpisode = {
+  kind: VerifyPassKind;
+  reason: VerifyFailureReason;
+  detail: string;
+  since: number;
+  paged: boolean;
+  attemptAt: number | null;
+};
+
+/** The full-pass overdue episode: paged once while the monthly pass stays overdue. */
+type FullPassOverdue = { paged: boolean; attemptAt: number | null };
+
+/**
+ * One persisted, tagged checkpoint outcome: the newest accepted scheduled time and whether it was
+ * a failure or a success. A failure run keeps its first miss's page text until the page is
+ * delivered; `claim` is the bounded ownership of an attempt that is posting right now (the post
+ * itself happens outside this object), so only the holder may finalize its delivery and a newer
+ * success can win without being overwritten by the late result.
+ */
+type CheckpointState = {
+  at: number;
+  outcome: 'failure' | 'success';
+  message: string;
+  delivered: boolean;
+  claim: { token: string; at: number } | null;
+};
+
+/** A page attempt the caller must post; the token proves it still owns the outcome. */
+export type CheckpointPage = { token: string; message: string };
+
+/**
  * Owns archive verification (design 8.1). A cron starts a pass; the pass then walks the archive
  * in bounded slices, one per alarm, saving a per-stream cursor between slices, so neither a long
  * archive nor a large backlog ever has to fit one invocation.
  */
 export class VerifierDO extends DurableObject<Env> {
+  // Serialises the checkpoint page episode's read-modify-writes. The page post itself happens in
+  // the scheduled handler, so no external I/O is ever awaited inside this chain.
+  private checkpointTail: Promise<unknown> = Promise.resolve();
+
   async startPass(kind: VerifyPassKind, now: number = Date.now()): Promise<StartPassResult> {
     if (kind === 'daily') await this.pageIfFullPassOverdue(now);
     if (await this.ctx.storage.get<VerifyPass>(passKey(kind))) {
@@ -162,6 +213,94 @@ export class VerifierDO extends DurableObject<Env> {
       return;
     }
     if (await this.nextPass()) await this.ctx.storage.setAlarm(Date.now());
+  }
+
+  /**
+   * Admits one failed hourly checkpoint attempt. The whole state transition is one atomic write
+   * made before any external I/O: an older outcome is ignored, a same-time success wins, and a
+   * failure run whose page still owes delivery claims it with a token (an in-flight or recently
+   * attempted page blocks another claim until `PAGE_RETRY_MS`). Returns the page to post, or null
+   * when this failure must stay quiet. The post happens outside this object; `finalizeCheckpointPage`
+   * records its result only while this token still owns the state.
+   */
+  noteCheckpointFailure(input: { hourKey: string; error: string; at: number }): Promise<{
+    page: CheckpointPage | null;
+  }> {
+    return this.serialisedCheckpoint(async () => {
+      const state = await this.ctx.storage.get<CheckpointState>(CHECKPOINT_STATE_KEY);
+      if (
+        state !== undefined &&
+        (input.at < state.at || (input.at === state.at && state.outcome === 'success'))
+      ) {
+        return { page: null };
+      }
+      const run: CheckpointState =
+        state?.outcome === 'failure' && state.at <= input.at
+          ? { ...state, at: input.at }
+          : {
+              at: input.at,
+              outcome: 'failure',
+              message: `audit-relay could not write the hourly checkpoint ${input.hourKey} (${input.error}); that hour's checkpoint stays missing and is not backfilled: the next hourly run signs a new hour`,
+              delivered: false,
+              claim: null,
+            };
+      const now = Date.now();
+      const claimLive = run.claim !== null && now - run.claim.at < PAGE_RETRY_MS;
+      if (run.delivered || claimLive) {
+        await this.ctx.storage.put<CheckpointState>(CHECKPOINT_STATE_KEY, run);
+        return { page: null };
+      }
+      const token = crypto.randomUUID();
+      await this.ctx.storage.put<CheckpointState>(CHECKPOINT_STATE_KEY, {
+        ...run,
+        claim: { token, at: now },
+      });
+      return { page: { token, message: run.message } };
+    });
+  }
+
+  /**
+   * Records a page attempt's result only if its token still owns the state. A newer success (or a
+   * newer released claim) has cleared or replaced the token, so a late answer cannot overwrite it.
+   */
+  finalizeCheckpointPage(input: { token: string; delivered: boolean }): Promise<void> {
+    return this.serialisedCheckpoint(async () => {
+      const state = await this.ctx.storage.get<CheckpointState>(CHECKPOINT_STATE_KEY);
+      if (state?.outcome !== 'failure' || state.claim?.token !== input.token) return;
+      await this.ctx.storage.put<CheckpointState>(CHECKPOINT_STATE_KEY, {
+        ...state,
+        delivered: state.delivered || input.delivered,
+        claim: null,
+      });
+    });
+  }
+
+  /**
+   * A successful checkpoint ends the failure run so the next new failure pages again. A same-time
+   * success beats a failed duplicate, and an older success never clears newer state.
+   */
+  noteCheckpointSuccess(at: number): Promise<void> {
+    return this.serialisedCheckpoint(async () => {
+      const state = await this.ctx.storage.get<CheckpointState>(CHECKPOINT_STATE_KEY);
+      if (state !== undefined && at < state.at) return;
+      await this.ctx.storage.put<CheckpointState>(CHECKPOINT_STATE_KEY, {
+        at,
+        outcome: 'success',
+        message: '',
+        delivered: true,
+        claim: null,
+      });
+    });
+  }
+
+  /** Serialises the checkpoint state transitions: they are short storage-only read-modify-writes. */
+  private serialisedCheckpoint<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.checkpointTail.then(work, work);
+    this.checkpointTail = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
   }
 
   /** Walks one budgeted slice of one pass: the daily pass first, then the full pass. */
@@ -289,6 +428,8 @@ export class VerifierDO extends DurableObject<Env> {
         durationMs: now - pass.startedAt,
       })
     );
+    await this.clearFailureEpisode(pass.kind);
+    if (pass.kind === 'full') await this.clearFullPassOverdue();
     return { kind: 'completed', pass: pass.kind, objects, targetKey: pass.targetKey };
   }
 
@@ -302,7 +443,11 @@ export class VerifierDO extends DurableObject<Env> {
     return { kind: 'failed', pass: pass.kind, reason, detail };
   }
 
-  /** Records the failure as the kind's last result, logs it and pages; the anchor stays put. */
+  /**
+   * Records the failure as the kind's last result, logs it and pages its episode: once for a
+   * reason that stays the same, again when the reason changes (a different action), and never for
+   * a page Slack did not accept more often than `PAGE_RETRY_MS`. The anchor stays put.
+   */
   private async reportFailure(
     kind: VerifyPassKind,
     reason: VerifyFailureReason,
@@ -313,10 +458,42 @@ export class VerifierDO extends DurableObject<Env> {
     console.error(
       JSON.stringify({ event: 'audit_relay.verification_failed', pass: kind, reason, detail })
     );
-    await pageOperator(
+    const key = failureEpisodeKey(kind);
+    const now = Date.now();
+    const stored = await this.ctx.storage.get<VerifyFailureEpisode>(key);
+    const episode: VerifyFailureEpisode =
+      stored?.reason === reason
+        ? stored
+        : { kind, reason, detail, since: now, paged: false, attemptAt: null };
+    if (episode.paged || (episode.attemptAt !== null && now - episode.attemptAt < PAGE_RETRY_MS)) {
+      await this.ctx.storage.put<VerifyFailureEpisode>(key, episode);
+      return;
+    }
+    const delivered = await pageOperator(
       this.env,
       `audit-relay ${kind} chain verification failed (${reason}): ${detail}`,
-      this.ctx
+      NEXT_STEP_VERIFY,
+      { anchor: 'on-call-runbook-verification', ctx: this.ctx }
+    );
+    await this.ctx.storage.put<VerifyFailureEpisode>(key, {
+      ...episode,
+      paged: episode.paged || delivered,
+      attemptAt: now,
+    });
+  }
+
+  /** A completed pass closes the kind's failure episode; a paged failure pages one resolution. */
+  private async clearFailureEpisode(kind: VerifyPassKind): Promise<void> {
+    const key = failureEpisodeKey(kind);
+    const episode = await this.ctx.storage.get<VerifyFailureEpisode>(key);
+    if (episode === undefined) return;
+    await this.ctx.storage.delete(key);
+    if (!episode.paged) return;
+    await pageOperator(
+      this.env,
+      `audit-relay ${kind} chain verification passed again after failing since ${new Date(episode.since).toISOString()} (${episode.reason})`,
+      NEXT_STEP_VERIFY_RESOLVED,
+      { anchor: 'on-call-runbook-resolution', ctx: this.ctx }
     );
   }
 
@@ -342,6 +519,11 @@ export class VerifierDO extends DurableObject<Env> {
     return file;
   }
 
+  /**
+   * Pages the overdue full pass once per episode: the first daily cron after the deadline pages,
+   * later ones stay quiet until the episode's page failed to deliver (retried after
+   * `PAGE_RETRY_MS`) or a full pass completes and clears it.
+   */
   private async pageIfFullPassOverdue(now: number): Promise<void> {
     let since = await this.ctx.storage.get<number>(FULL_COMPLETED_AT_KEY);
     if (since === undefined) {
@@ -354,10 +536,37 @@ export class VerifierDO extends DurableObject<Env> {
     if (now - since <= FULL_PASS_DEADLINE_MS) return;
     const days = Math.floor((now - since) / (24 * 60 * 60 * 1000));
     console.error(JSON.stringify({ event: 'audit_relay.full_verification_overdue', days }));
-    await pageOperator(
+    const episode = (await this.ctx.storage.get<FullPassOverdue>(FULL_OVERDUE_KEY)) ?? {
+      paged: false,
+      attemptAt: null,
+    };
+    if (episode.paged || (episode.attemptAt !== null && now - episode.attemptAt < PAGE_RETRY_MS)) {
+      await this.ctx.storage.put<FullPassOverdue>(FULL_OVERDUE_KEY, episode);
+      return;
+    }
+    const delivered = await pageOperator(
       this.env,
       `audit-relay full chain verification has not completed for ${days} days`,
-      this.ctx
+      NEXT_STEP_VERIFY_OVERDUE,
+      { anchor: 'on-call-runbook-verification', ctx: this.ctx }
+    );
+    await this.ctx.storage.put<FullPassOverdue>(FULL_OVERDUE_KEY, {
+      paged: episode.paged || delivered,
+      attemptAt: now,
+    });
+  }
+
+  /** A completed full pass ends the overdue episode; a paged one pages one resolution. */
+  private async clearFullPassOverdue(): Promise<void> {
+    const episode = await this.ctx.storage.get<FullPassOverdue>(FULL_OVERDUE_KEY);
+    if (episode === undefined) return;
+    await this.ctx.storage.delete(FULL_OVERDUE_KEY);
+    if (!episode.paged) return;
+    await pageOperator(
+      this.env,
+      'audit-relay full chain verification completed again, so the monthly deadline is met',
+      NEXT_STEP_VERIFY_RESOLVED,
+      { anchor: 'on-call-runbook-resolution', ctx: this.ctx }
     );
   }
 }

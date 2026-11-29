@@ -17,6 +17,7 @@ import {
   PENDING_MAX_ROWS,
   getStreamDOStub,
 } from '../src/dos/StreamDO';
+import { NEXT_STEP_DEAD_LETTER, NEXT_STEP_DUPLICATE_MISMATCH, NEXT_STEP_GAP } from '../src/page';
 import { archiveObjectKey, deadLetterKey, writeArchivedBatch } from '../src/relay/archive';
 import { GENESIS_HASH, chainHash } from '../src/relay/chain';
 import {
@@ -27,6 +28,8 @@ import {
   env,
   freezeClock,
   listObjectKeys,
+  page,
+  pageAction,
   pageTexts,
   pendingRows,
   recordingFetch,
@@ -187,7 +190,7 @@ describe('queue handler', () => {
     // restore it afterwards so later tests still see their own page.
     const unknownPages = getStreamDOStub(env, '~unknown');
     const pagedAt = await runInDurableObject(unknownPages, (_instance, state) =>
-      state.storage.get<number>('dead_letter_paged_at')
+      state.storage.get<number>('page_claim:dead_letter')
     );
 
     // With custody full, the later batch gap-retries if it is offered before the earlier one.
@@ -212,8 +215,8 @@ describe('queue handler', () => {
       deadLetterKey(null, batch.messages[2].timestamp, batch.messages[2].id)
     );
     await runInDurableObject(unknownPages, async (_instance, state) => {
-      if (pagedAt === undefined) await state.storage.delete('dead_letter_paged_at');
-      else await state.storage.put('dead_letter_paged_at', pagedAt);
+      if (pagedAt === undefined) await state.storage.delete('page_claim:dead_letter');
+      else await state.storage.put('page_claim:dead_letter', pagedAt);
     });
   });
 
@@ -607,7 +610,7 @@ describe('queue handler', () => {
     const key = deadLetterKey(stream, message.timestamp, message.id);
     expect(await env.AUDIT_ARCHIVE.head(key)).not.toBe(null);
     expect(pageTexts(http.requests)).toEqual([
-      `${DLQ_PAGE_HEAD}\n${stream} seq 1..2 (duplicate_content) after 1 attempts at ${key}`,
+      `${DLQ_PAGE_HEAD}\n${stream} seq 1..2 (duplicate_content) after 1 attempts at ${key}${pageAction(NEXT_STEP_DEAD_LETTER, 'on-call-runbook-dead-letter')}`,
     ]);
   });
 
@@ -672,7 +675,7 @@ describe('queue handler', () => {
 
     expect(result.explicitAcks).toHaveLength(1);
     expect(pageTexts(http.requests)).toEqual([
-      `${DLQ_PAGE_HEAD}\n${stream} seq 3..4 (gap, store_failed) after 101 attempts and its bytes could not be stored`,
+      `${DLQ_PAGE_HEAD}\n${stream} seq 3..4 (gap, store_failed) after 101 attempts and its bytes could not be stored${pageAction(NEXT_STEP_DEAD_LETTER, 'on-call-runbook-dead-letter')}`,
     ]);
   });
 
@@ -717,7 +720,11 @@ describe('queue handler', () => {
     );
     expect(pages.map(page => JSON.parse(page.body ?? '{}'))).toEqual([
       {
-        text: `bot: audit stream ${stream} received seq 1..2 again and it disagrees with the archive: content`,
+        text: page(
+          `audit stream ${stream} received seq 1..2 again and it disagrees with the archive: content`,
+          NEXT_STEP_DUPLICATE_MISMATCH,
+          'on-call-runbook-archive'
+        ),
       },
     ]);
   });
@@ -747,14 +754,9 @@ describe('queue handler', () => {
     const pages = http.requests.filter(
       request => request.url === 'https://hooks.slack.test/audit-relay'
     );
-    expect(pages.map(page => JSON.parse(page.body ?? '{}'))).toEqual([
-      {
-        text: expect.stringMatching(
-          new RegExp(
-            `^bot: audit stream ${stream} has waited \\d+ s for seq 1 and turned away 10 later batches$`
-          )
-        ),
-      },
-    ]);
+    expect(pages).toHaveLength(1);
+    const text = JSON.parse(pages[0].body ?? '{}').text as string;
+    expect(text.startsWith(`bot: audit stream ${stream}: sequence 1 has waited `)).toBe(true);
+    expect(text.endsWith(pageAction(NEXT_STEP_GAP, 'on-call-runbook-gap'))).toBe(true);
   });
 });

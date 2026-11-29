@@ -9,7 +9,19 @@ import { SecretUnavailableError } from '@kilocode/secrets-client';
 import { withDORetry } from '@kilocode/worker-utils';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import type { Env } from '../env';
-import { pageOperator } from '../page';
+import {
+  NEXT_STEP_ARCHIVE_UNREADABLE,
+  NEXT_STEP_CUSTODY_PRESSURE,
+  NEXT_STEP_CUSTODY_RETRY,
+  NEXT_STEP_CUSTODY_STOP,
+  NEXT_STEP_GAP,
+  NEXT_STEP_HOT_COPY,
+  NEXT_STEP_HOT_COPY_PARKED,
+  NEXT_STEP_RESOLVED,
+  PAGE_RETRY_MS,
+  pageOperator,
+  type RunbookAnchor,
+} from '../page';
 import {
   ArchiveConflictError,
   archiveObjectKey,
@@ -63,11 +75,17 @@ export const HOT_COPY_PAGE_AFTER_RUNS = 2;
 export const OWED_ROW_PAGE_AGE_MS = 6 * 60 * 60 * 1000;
 /**
  * Hot-copy problem pages (start, age, parked row) of one stream go out at most once per this
- * window; the recovery page of a paged failure always goes out and restarts the window.
+ * window. A recovery is logged (`audit_relay.hot_copy_recovered`), never paged: it needs no action.
  */
 export const HOT_COPY_PAGE_INTERVAL_MS = 60 * 60 * 1000;
-/** Dead letters of one stream page at most once per this window. */
-export const DEAD_LETTER_PAGE_INTERVAL_MS = 60 * 60 * 1000;
+/** A page claim (dead letters, archive conflicts, duplicates) holds for this long per stream. */
+export const PAGE_CLAIM_INTERVAL_MS = 60 * 60 * 1000;
+/**
+ * One gap episode per stream. It opens with the first gap or custody evidence and closes only
+ * after this long with no evidence and no held batch or waiting gap. A head that keeps moving
+ * while a gap or custody pressure remains is the same episode, so it pages once and resolves once.
+ */
+export const GAP_EPISODE_SETTLE_MS = 10 * 60 * 1000;
 /**
  * Unreadable archive objects page outside the hot-copy cap, but at most once per this window per
  * stream: the first at once, then a summary of the rows found since, so a large backlog of them
@@ -89,8 +107,6 @@ export const PENDING_MAX_BYTES = 16 * 1024 * 1024;
 export const PENDING_ROW_OVERHEAD_BYTES = 256;
 /** Custody warns and pages at this share of either cap; the durable window bounds repeats. */
 export const PENDING_WARN_PERCENT = 80;
-/** Pages about one stream's custody share this durable window, whatever the reason. */
-export const PENDING_PAGE_INTERVAL_MS = 60 * 60 * 1000;
 /**
  * A missing sequence pages once it has been missing this long even when no new batch arrives: the
  * admission writes the wake, so a lost batch cannot hide behind quiet traffic.
@@ -122,7 +138,8 @@ const HEAD_ADVANCED_KEY = 'head_advanced_at';
 const GAP_KEY = 'gap';
 const HOT_STATE_KEY = 'hot_state';
 const UNREADABLE_KEY = 'unreadable';
-const DEAD_LETTER_PAGED_KEY = 'dead_letter_paged_at';
+const PAGE_CLAIM_PREFIX = 'page_claim:';
+const GAP_EPISODE_KEY = 'gap_episode';
 const HOT_COPY_PREFIX = 'hot_copy:';
 const PARKED_PREFIX = 'hot_copy_parked:';
 const PENDING_STATE_KEY = 'pending_state';
@@ -149,19 +166,41 @@ type PendingRow = {
 type PendingCounters = { rows: number; bytes: number };
 
 /**
- * Custody bookkeeping for one stream: the sequence the head is waiting for and when its gap
- * began, the held row's independent archive retry, and the last missing and pressure pages.
- * The page windows survive an empty store: a page limit is per stream, not per episode.
+ * Custody bookkeeping for one stream: the sequence the head is waiting for, when its gap began,
+ * and the held row's independent archive retry. Page state lives in the stream's gap episode,
+ * which owns every issue (including the cap warning) once per episode.
  */
 type PendingState = {
   stream: string;
   expectedSeq: number;
   since: number;
-  /** The last missing-sequence (or stop) page. */
-  pageAt: number | null;
-  /** The last cap-warning page; independent so a missing page cannot starve it. */
-  pressureAt: number | null;
   retry: PendingRetry | null;
+};
+
+/**
+ * The stream's open page episode: the first evidence of a gap or custody stall, the last evidence
+ * that keeps it open, the page issues already delivered and the last page attempt. One record per
+ * stream, so a head that advances while pressure remains neither closes the episode nor pages the
+ * same issue again; a page Slack did not accept is retried after `PAGE_RETRY_MS`.
+ */
+type GapEpisode = {
+  stream: string;
+  openedAt: number;
+  lastEvidenceAt: number;
+  /** Page issues delivered in this episode; an issue pages at most once per episode. */
+  paged: string[];
+  /** The last attempt, delivered or not: its issue and the exact page, so a retry sends the same. */
+  attempt: {
+    issue: string;
+    at: number;
+    page: { message: string; nextStep: string; anchor: RunbookAnchor };
+  } | null;
+  /**
+   * Present while the settled episode owes its resolution: when it was attempted and the head it
+   * reports. A confirmed send deletes the whole episode; renewed pressure clears this through
+   * `episodeEvidence`, reopening the same episode.
+   */
+  closing: { at: number; headSeq: number } | null;
 };
 
 /** Archive backoff and age belong to the exact held row, not to the moving head. */
@@ -423,20 +462,28 @@ export class StreamDO extends DurableObject<Env> {
       // lane never retries the other ahead of its deadline.
       const pending = await this.drainPending();
       await this.drainHotCopy();
+      // After both lanes: a wake that drained the last held row may have ended the episode, and
+      // one that left pressure must not page or resolve it.
+      const episode = await this.settleGapEpisode();
       const hot = await this.ctx.storage.get<HotCopyState>(HOT_STATE_KEY);
       const dues: number[] = [];
       if (pending !== null) dues.push(pending);
+      if (episode !== null) dues.push(episode);
       if (hot?.notBefore != null) dues.push(hot.notBefore);
       if (await this.pendingHeld()) dues.push(Date.now() + PENDING_WATCHDOG_MS);
       if (dues.length > 0) await this.armAt(Math.min(...dues));
     });
   }
 
-  /** True at most once per `DEAD_LETTER_PAGE_INTERVAL_MS` for this stream. */
-  async claimDeadLetterPage(now: number = Date.now()): Promise<boolean> {
-    const last = await this.ctx.storage.get<number>(DEAD_LETTER_PAGED_KEY);
-    if (last !== undefined && now - last < DEAD_LETTER_PAGE_INTERVAL_MS) return false;
-    await this.ctx.storage.put(DEAD_LETTER_PAGED_KEY, now);
+  /**
+   * Claims this stream's hourly page slot for one kind, so a burst of the same problem (a dead
+   * letter, an archive conflict, a duplicate storm) pages once instead of once per message.
+   */
+  async claimOperatorPage(kind: string, now: number = Date.now()): Promise<boolean> {
+    const key = `${PAGE_CLAIM_PREFIX}${kind}`;
+    const last = await this.ctx.storage.get<number>(key);
+    if (last !== undefined && now - last < PAGE_CLAIM_INTERVAL_MS) return false;
+    await this.ctx.storage.put(key, now);
     return true;
   }
 
@@ -447,6 +494,169 @@ export class StreamDO extends DurableObject<Env> {
       () => undefined
     );
     return run;
+  }
+
+  private async readGapEpisode(): Promise<GapEpisode | null> {
+    return (await this.ctx.storage.get<GapEpisode>(GAP_EPISODE_KEY)) ?? null;
+  }
+
+  /**
+   * One gap or custody observation: it opens the episode on the first evidence and refreshes the
+   * settle deadline on every later one. The open time never moves, so an hour of intermittent
+   * gaps is one episode and the missing-sequence age is measured from the first evidence.
+   */
+  private episodeEvidence(stored: GapEpisode | null, stream: string, now: number): GapEpisode {
+    // New evidence reopens a settled episode: an owed or delivered resolution no longer describes
+    // the stream, so it is dropped and the same episode stays open.
+    return stored
+      ? { ...stored, lastEvidenceAt: now, closing: null }
+      : {
+          stream,
+          openedAt: now,
+          lastEvidenceAt: now,
+          paged: [],
+          attempt: null,
+          closing: null,
+        };
+  }
+
+  /** When the episode next needs a wake: retry an undelivered page or resolution, or settle. */
+  private episodeDue(episode: GapEpisode): number {
+    const closing = episode.closing;
+    if (closing !== null) return closing.at + PAGE_RETRY_MS;
+    const settle = episode.lastEvidenceAt + GAP_EPISODE_SETTLE_MS;
+    const attempt = episode.attempt;
+    const retry =
+      attempt !== null && !episode.paged.includes(attempt.issue)
+        ? attempt.at + PAGE_RETRY_MS
+        : Number.POSITIVE_INFINITY;
+    return Math.min(settle, retry);
+  }
+
+  /**
+   * Sends one issue's page for the episode, at most once per episode: an issue already delivered
+   * is never repeated while the episode stays open, and one Slack did not accept is retried no
+   * sooner than `PAGE_RETRY_MS`, so a broken webhook cannot page from every wake. The attempt is
+   * persisted either way, so a later wake knows whether the page still owes delivery.
+   */
+  private async pageEpisode(
+    episode: GapEpisode,
+    issue: string,
+    page: { message: string; nextStep: string; anchor: RunbookAnchor }
+  ): Promise<GapEpisode> {
+    const now = Date.now();
+    if (episode.paged.includes(issue)) return episode;
+    if (episode.attempt?.issue === issue && now - episode.attempt.at < PAGE_RETRY_MS) {
+      // The observation that led here still counts: persist it so the settle deadline moves on.
+      await this.ctx.storage.put<GapEpisode>(GAP_EPISODE_KEY, episode);
+      return episode;
+    }
+    const delivered = await pageOperator(this.env, page.message, page.nextStep, {
+      anchor: page.anchor,
+      ctx: this.ctx,
+    });
+    const next: GapEpisode = {
+      ...episode,
+      attempt: { issue, at: now, page },
+      paged: delivered ? [...episode.paged, issue] : episode.paged,
+    };
+    await this.ctx.storage.put<GapEpisode>(GAP_EPISODE_KEY, next);
+    // An undelivered page gets its own wake: the episode would otherwise wait for the settle wake
+    // or for the same problem to recur before trying again.
+    if (!delivered) await this.armAt(now + PAGE_RETRY_MS);
+    return next;
+  }
+
+  /**
+   * True while the stream still waits for a sequence or holds custody: a stale gap record (the
+   * head has moved past it) is not pressure. This is what keeps a moving head inside one episode.
+   */
+  private async gapPressure(): Promise<boolean> {
+    if (await this.pendingHeld()) return true;
+    const [watch, head] = await Promise.all([
+      this.ctx.storage.get<GapWatch>(GAP_KEY),
+      this.readHead(),
+    ]);
+    return watch !== undefined && watch.expectedSeq === head.seq + 1;
+  }
+
+  /**
+   * Closes the episode once it has settled: no evidence for `GAP_EPISODE_SETTLE_MS` and no gap or
+   * custody pressure. A paged episode pages one resolution and keeps the owed state in `closing`
+   * until Slack confirms it, so a webhook outage cannot lose it; the same episode reopens when
+   * pressure returns. Issues never page again before the episode ends. Returns the next wake the
+   * episode needs, or null when it is closed or owes no further wake.
+   */
+  private async settleGapEpisode(): Promise<number | null> {
+    const episode = await this.readGapEpisode();
+    if (episode === null) return null;
+    const now = Date.now();
+    if (await this.gapPressure()) {
+      // Pressure keeps the episode open, so only an undelivered page is a wake: the settle
+      // deadline would otherwise be a time already past and re-arm on every alarm.
+      const attempt = episode.attempt;
+      if (attempt === null || episode.paged.includes(attempt.issue)) return null;
+      const retryAt = attempt.at + PAGE_RETRY_MS;
+      if (now < retryAt) return retryAt;
+      const retried = await this.pageEpisode(episode, attempt.issue, attempt.page);
+      if (retried.paged.includes(attempt.issue)) return null;
+      return now + PAGE_RETRY_MS;
+    }
+    if (episode.closing !== null) {
+      // A resolution is owed: retry the exact text at its own deadline, and delete only on send.
+      const retryAt = episode.closing.at + PAGE_RETRY_MS;
+      if (now < retryAt) return retryAt;
+      const delivered = await this.pageResolution(episode, episode.closing.headSeq);
+      if (delivered) {
+        await this.ctx.storage.delete(GAP_EPISODE_KEY);
+        return null;
+      }
+      await this.ctx.storage.put<GapEpisode>(GAP_EPISODE_KEY, {
+        ...episode,
+        closing: { at: now, headSeq: episode.closing.headSeq },
+      });
+      return now + PAGE_RETRY_MS;
+    }
+    // Without pressure the episode may only settle, not resolve early: a page retry whose
+    // deadline precedes the settle window is delivered first and re-arms the settle wake.
+    const attempt = episode.attempt;
+    if (attempt !== null && !episode.paged.includes(attempt.issue)) {
+      const retryAt = attempt.at + PAGE_RETRY_MS;
+      if (now < retryAt) return retryAt;
+      const retried = await this.pageEpisode(episode, attempt.issue, attempt.page);
+      if (!retried.paged.includes(attempt.issue)) return now + PAGE_RETRY_MS;
+      return retried.lastEvidenceAt + GAP_EPISODE_SETTLE_MS;
+    }
+    const settledAt = episode.lastEvidenceAt + GAP_EPISODE_SETTLE_MS;
+    if (now < settledAt) return settledAt;
+    if (episode.paged.length === 0) {
+      // Nothing was ever paged: close the episode silently so a later gap starts a fresh one
+      // instead of inheriting this record's page history.
+      await this.ctx.storage.delete(GAP_EPISODE_KEY);
+      return null;
+    }
+    const head = await this.readHead();
+    // The owed resolution is durable before the send: a crash or a rejected page retries the same
+    // text, and only a confirmed send deletes the episode.
+    await this.ctx.storage.put<GapEpisode>(GAP_EPISODE_KEY, {
+      ...episode,
+      closing: { at: now, headSeq: head.seq },
+    });
+    if (await this.pageResolution(episode, head.seq)) {
+      await this.ctx.storage.delete(GAP_EPISODE_KEY);
+      return null;
+    }
+    return now + PAGE_RETRY_MS;
+  }
+
+  /** The episode's one resolution page; the text is fixed by its open time and settled head. */
+  private pageResolution(episode: GapEpisode, headSeq: number): Promise<boolean> {
+    return pageOperator(
+      this.env,
+      `audit stream ${episode.stream}: the gap/custody episode opened at ${new Date(episode.openedAt).toISOString()} is over; the head is at seq ${headSeq} and no batch is held or waiting`,
+      NEXT_STEP_RESOLVED,
+      { anchor: 'on-call-runbook-resolution', ctx: this.ctx }
+    );
   }
 
   private async applyBatch(
@@ -554,13 +764,18 @@ export class StreamDO extends DurableObject<Env> {
     };
   }
 
-  /** Retries a batch past a gap and pages, once per gap, when the gap stops closing. */
+  /**
+   * Retries a batch past a gap. Once the same gap has turned away enough batches for long enough,
+   * the stream's page episode delivers its missing-sequence page, at most once per episode: a gap
+   * that re-forms while pressure remains (a moving head) is the same episode and pages nothing.
+   */
   private async gapRetry(batch: AuditBatch, head: StreamHead): Promise<StreamOutcome> {
     const expectedSeq = head.seq + 1;
     const now = Date.now();
-    const [stored, headAdvancedAt] = await Promise.all([
+    const [stored, headAdvancedAt, episode] = await Promise.all([
       this.ctx.storage.get<GapWatch>(GAP_KEY),
       this.ctx.storage.get<number>(HEAD_ADVANCED_KEY),
+      this.readGapEpisode(),
     ]);
     const watch: GapWatch =
       stored?.expectedSeq === expectedSeq
@@ -569,8 +784,19 @@ export class StreamDO extends DurableObject<Env> {
     const stalledMs = now - watch.since;
     const stalled =
       !watch.paged && watch.attempts >= GAP_PAGE_ATTEMPTS && stalledMs >= GAP_PAGE_AFTER_MS;
-    await this.ctx.storage.put<GapWatch>(GAP_KEY, { ...watch, paged: watch.paged || stalled });
+    // One atomic write (no await between the calls): the gap watch and the episode it evidences.
+    const nextEpisode = this.episodeEvidence(episode, batch.stream, now);
+    await Promise.all([
+      this.ctx.storage.put<GapWatch>(GAP_KEY, { ...watch, paged: watch.paged || stalled }),
+      this.ctx.storage.put<GapEpisode>(GAP_EPISODE_KEY, nextEpisode),
+    ]);
+    await this.armAt(this.episodeDue(nextEpisode));
     if (stalled) {
+      await this.pageEpisode(nextEpisode, 'missing_sequence', {
+        message: `audit stream ${batch.stream}: sequence ${expectedSeq} has waited ${Math.round(stalledMs / 1000)} s for a batch and turned away ${watch.attempts} later ones`,
+        nextStep: NEXT_STEP_GAP,
+        anchor: 'on-call-runbook-gap',
+      });
       return {
         kind: 'gap_stalled',
         stream: batch.stream,
@@ -654,7 +880,14 @@ export class StreamDO extends DurableObject<Env> {
         }
         const state = await this.readPendingState(stream);
         const counters = await this.readPendingCounters();
-        await this.armAt(this.pendingDue(state, await this.pendingEligible(head), counters));
+        const episode = this.episodeEvidence(await this.readGapEpisode(), stream, Date.now());
+        await this.ctx.storage.put<GapEpisode>(GAP_EPISODE_KEY, episode);
+        await this.armAt(
+          Math.min(
+            this.pendingDue(state, await this.pendingEligible(head), episode),
+            this.episodeDue(episode)
+          )
+        );
         console.log(
           JSON.stringify({
             event: 'audit_relay.pending_reoffer',
@@ -698,10 +931,7 @@ export class StreamDO extends DurableObject<Env> {
         bytes: before.bytes + envelope.byteLength,
       };
       const stored = await this.readPendingState(stream);
-      const state = this.pendingPressureState(
-        this.pendingStateFor(stored, stream, head, now),
-        after
-      );
+      const state = this.pendingStateFor(stored, stream, head, now);
       const row: PendingRow = {
         stream,
         fromSeq: batch.fromSeq,
@@ -711,15 +941,23 @@ export class StreamDO extends DurableObject<Env> {
         admittedAt: now,
       };
       // One atomic write (no await between the calls): the exact row, the counters that cap it,
-      // and the gap state with its page window. No crash can leave a row the caps do not count.
+      // the gap state with its cap window, and the episode the hold evidences. No crash can leave
+      // a row the caps do not count, or custody pressure the episode does not know about.
+      const episode = this.episodeEvidence(await this.readGapEpisode(), stream, now);
       await Promise.all([
         this.ctx.storage.put<PendingRow>(pendingKey(batch.fromSeq), row),
         this.ctx.storage.put<PendingCounters>(PENDING_COUNTERS_KEY, after),
         this.ctx.storage.put<PendingState>(PENDING_STATE_KEY, state),
+        this.ctx.storage.put<GapEpisode>(GAP_EPISODE_KEY, episode),
       ]);
-      await this.armAt(this.pendingDue(state, await this.pendingEligible(head), after));
-      if (state.pressureAt !== stored.pressureAt) {
-        await this.pagePendingPressure(state, after);
+      await this.armAt(
+        Math.min(
+          this.pendingDue(state, await this.pendingEligible(head), episode),
+          this.episodeDue(episode)
+        )
+      );
+      if (pressurePercent(after) >= PENDING_WARN_PERCENT) {
+        await this.pageCustodyPressure(episode, after);
       }
       return {
         kind: 'pending',
@@ -758,8 +996,7 @@ export class StreamDO extends DurableObject<Env> {
       return null;
     }
     if (pick.key !== pendingKey(pick.row.fromSeq)) {
-      const mismatch = await this.readPendingState(pick.row.stream);
-      await this.pagePendingStop(mismatch, pick.row, 'unaligned');
+      await this.pagePendingStop(pick.row, 'unaligned');
       return null;
     }
     let row: PendingRow | null = pick.row;
@@ -801,7 +1038,7 @@ export class StreamDO extends DurableObject<Env> {
     ) {
       const step = await this.drainPendingRow(row, proof);
       if (step.kind === 'blocked') {
-        await this.pagePendingStop(state, row, step.reason);
+        await this.pagePendingStop(row, step.reason);
         return null;
       }
       if (step.kind === 'retry') {
@@ -845,7 +1082,7 @@ export class StreamDO extends DurableObject<Env> {
         break;
       }
       if (nextPick.key !== pendingKey(nextPick.row.fromSeq)) {
-        await this.pagePendingStop(state, nextPick.row, 'unaligned');
+        await this.pagePendingStop(nextPick.row, 'unaligned');
         return null;
       }
       row = nextPick.row;
@@ -861,14 +1098,12 @@ export class StreamDO extends DurableObject<Env> {
       return null;
     }
     if (remaining.key !== pendingKey(remaining.row.fromSeq)) {
-      await this.pagePendingStop(state, remaining.row, 'unaligned');
+      await this.pagePendingStop(remaining.row, 'unaligned');
       return null;
     }
-    return this.pendingDue(
-      state,
-      remaining.row.fromSeq <= head.seq + 1,
-      await this.readPendingCounters()
-    );
+    const episode = await this.readGapEpisode();
+    const due = this.pendingDue(state, remaining.row.fromSeq <= head.seq + 1, episode);
+    return Number.isFinite(due) ? due : null;
   }
 
   /** One pending row's turn: decode its exact envelope and run the ordinary accept path. */
@@ -1155,17 +1390,11 @@ export class StreamDO extends DurableObject<Env> {
   /**
    * A held row that cannot be archived exactly — a divergent archive object, an undecodable or
    * unaligned envelope, or a prefix that disagrees with the archive — is never dropped: its bytes
-   * stay, the head stays and the stream stops draining until it is resolved. The page carries the
-   * stream, range and reason only.
+   * stay, the head stays and the stream stops draining until it is resolved. It pages once per
+   * stopped row inside the stream's episode: the watchdog keeps re-checking it without paging
+   * again. The page carries the stream, range and reason only.
    */
-  private async pagePendingStop(
-    state: PendingState,
-    row: PendingRow,
-    reason: string
-  ): Promise<void> {
-    const now = Date.now();
-    if (state.pageAt !== null && now - state.pageAt < PENDING_PAGE_INTERVAL_MS) return;
-    await this.ctx.storage.put<PendingState>(PENDING_STATE_KEY, { ...state, pageAt: now });
+  private async pagePendingStop(row: PendingRow, reason: string): Promise<void> {
     console.error(
       JSON.stringify({
         event: 'audit_relay.pending_stopped',
@@ -1175,11 +1404,13 @@ export class StreamDO extends DurableObject<Env> {
         reason,
       })
     );
-    await pageOperator(
-      this.env,
-      `audit stream ${row.stream}: pending seq ${row.fromSeq}..${row.toSeq} cannot be archived (${reason}); its bytes are kept and the stream stops draining pending custody`,
-      this.ctx
-    );
+    const episode = this.episodeEvidence(await this.readGapEpisode(), row.stream, Date.now());
+    await this.ctx.storage.put<GapEpisode>(GAP_EPISODE_KEY, episode);
+    await this.pageEpisode(episode, `custody_stop:${row.fromSeq}:${row.digest}`, {
+      message: `audit stream ${row.stream}: pending seq ${row.fromSeq}..${row.toSeq} cannot be archived (${reason}); its bytes are kept and the stream stops draining pending custody`,
+      nextStep: NEXT_STEP_CUSTODY_STOP,
+      anchor: 'on-call-runbook-custody',
+    });
   }
 
   /**
@@ -1208,18 +1439,17 @@ export class StreamDO extends DurableObject<Env> {
         stream,
         expectedSeq: 0,
         since: 0,
-        pageAt: null,
-        pressureAt: null,
         retry: null,
       }
     );
   }
 
   /**
-   * Delivers the due pages before the drain does anything else, so a retry, a blocked stop or an
-   * immediate slice cannot starve them. The cap warning goes first: a missing sequence is due on
-   * every hourly wake and would otherwise hold pressure back for ever. Each kind has its own
-   * durable window, so when both are due the missing page still follows in the same run.
+   * Delivers the due episode page before the drain does anything else, so a retry, a blocked stop
+   * or an immediate slice cannot starve it. The cap warning keeps its own durable window and goes
+   * first. The missing-sequence page belongs to the stream's episode: it is measured from the
+   * episode's first evidence, so a head that keeps moving through custody does not restart it, and
+   * the episode pages it once however the expected sequence advances.
    */
   private async notePendingPage(
     state: PendingState,
@@ -1228,51 +1458,49 @@ export class StreamDO extends DurableObject<Env> {
   ): Promise<PendingState> {
     const now = Date.now();
     const counters = await this.readPendingCounters();
-    let next = state;
+    let episode = this.episodeEvidence(await this.readGapEpisode(), state.stream, now);
+    const missingSince = Math.min(episode.openedAt, state.since);
+    if (
+      lowest.fromSeq > head.seq + 1 &&
+      now >= missingSince + PENDING_MISSING_PAGE_AFTER_MS &&
+      !episode.paged.includes('missing_sequence')
+    ) {
+      console.error(
+        JSON.stringify({
+          event: 'audit_relay.pending_missing',
+          stream: state.stream,
+          expectedSeq: state.expectedSeq,
+          rows: counters.rows,
+        })
+      );
+      // The missing page goes first: a pressure warning cannot precede it in the same wake, and
+      // an active missing page suppresses the warning until the episode ends.
+      episode = await this.pageEpisode(episode, 'missing_sequence', {
+        message: `audit stream ${state.stream}: sequence ${state.expectedSeq} has been missing for ${Math.round((now - missingSince) / 60_000)} min while ${counters.rows} later batches (from seq ${lowest.fromSeq}) wait in custody; the stream cannot archive them until it arrives`,
+        nextStep: NEXT_STEP_GAP,
+        anchor: 'on-call-runbook-gap',
+      });
+    }
     if (pressurePercent(counters) >= PENDING_WARN_PERCENT) {
-      const open = state.pressureAt === null || now - state.pressureAt >= PENDING_PAGE_INTERVAL_MS;
-      if (open) {
-        next = { ...next, pressureAt: now };
-        await this.ctx.storage.put<PendingState>(PENDING_STATE_KEY, next);
-        await this.pagePendingPressure(next, counters);
-      }
+      await this.pageCustodyPressure(episode, counters);
+    } else {
+      await this.ctx.storage.put<GapEpisode>(GAP_EPISODE_KEY, episode);
     }
-    if (lowest.fromSeq > head.seq + 1 && now >= state.since + PENDING_MISSING_PAGE_AFTER_MS) {
-      const open = state.pageAt === null || now - state.pageAt >= PENDING_PAGE_INTERVAL_MS;
-      if (open) {
-        next = { ...next, pageAt: now };
-        await this.ctx.storage.put<PendingState>(PENDING_STATE_KEY, next);
-        console.error(
-          JSON.stringify({
-            event: 'audit_relay.pending_missing',
-            stream: state.stream,
-            expectedSeq: state.expectedSeq,
-            rows: counters.rows,
-          })
-        );
-        await pageOperator(
-          this.env,
-          `audit stream ${state.stream}: sequence ${state.expectedSeq} has been missing for ${Math.round((now - state.since) / 60_000)} min while ${counters.rows} later batches (from seq ${lowest.fromSeq}) wait in custody; the stream cannot archive them until it arrives`,
-          this.ctx
-        );
-      }
-    }
-    return next;
+    return state;
   }
 
   /**
    * A lone eligible row that keeps failing its archive write never looks like a missing sequence,
-   * so it pages on its own age once the failure has persisted for the documented hour. The stop
-   * window bounds it to one page an hour; the bytes and the retry deadline are untouched.
+   * so it pages on its own age once the failure has persisted for the documented hour. It is one
+   * issue of the stream's episode, so it pages once; the bytes and the retry deadline are untouched.
    */
   private async notePendingRetry(state: PendingState, row: PendingRow): Promise<PendingState> {
     const retry = state.retry;
     if (!retry) return state;
     const now = Date.now();
     if (now - retry.since < PENDING_MISSING_PAGE_AFTER_MS) return state;
-    if (state.pageAt !== null && now - state.pageAt < PENDING_PAGE_INTERVAL_MS) return state;
-    const next: PendingState = { ...state, pageAt: now };
-    await this.ctx.storage.put<PendingState>(PENDING_STATE_KEY, next);
+    const episode = await this.readGapEpisode();
+    if (episode === null) return state;
     console.error(
       JSON.stringify({
         event: 'audit_relay.pending_retry_age',
@@ -1283,67 +1511,68 @@ export class StreamDO extends DurableObject<Env> {
         attempts: retry.attempts,
       })
     );
-    await pageOperator(
-      this.env,
-      `audit stream ${state.stream}: pending seq ${row.fromSeq}..${row.toSeq} has failed to archive since ${new Date(retry.since).toISOString()} (${retry.reason}); its bytes are kept and the stream retries with backoff`,
-      this.ctx
-    );
-    return next;
+    await this.pageEpisode(episode, 'custody_retry', {
+      message: `audit stream ${state.stream}: pending seq ${row.fromSeq}..${row.toSeq} has failed to archive since ${new Date(retry.since).toISOString()} (${retry.reason}); its bytes are kept and the stream retries with backoff`,
+      nextStep: NEXT_STEP_CUSTODY_RETRY,
+      anchor: 'on-call-runbook-custody',
+    });
+    return state;
   }
 
   /**
-   * Decides whether a cap warning is due now: at `PENDING_WARN_PERCENT` of either cap and outside
-   * the pressure window. It records the window in the state it returns, so the caller can write it
-   * atomically with the row that caused it; a warning the window holds back is due again at the
-   * next wake, with no new arrival needed.
+   * One cap warning per episode, and never while the stream's missing-sequence page is active: the
+   * operator already has the stronger action. Every observation is logged, whether it pages or is
+   * suppressed, and a suppressed warning writes nothing that could re-arm the alarm.
    */
-  private pendingPressureState(state: PendingState, counters: PendingCounters): PendingState {
-    if (pressurePercent(counters) < PENDING_WARN_PERCENT) return state;
-    const now = Date.now();
-    if (state.pressureAt !== null && now - state.pressureAt < PENDING_PAGE_INTERVAL_MS) {
-      return state;
-    }
-    return { ...state, pressureAt: now };
-  }
-
-  /** One cap warning; the caller persisted `pressureAt` (the window) before sending it. */
-  private async pagePendingPressure(state: PendingState, counters: PendingCounters): Promise<void> {
+  private async pageCustodyPressure(
+    episode: GapEpisode,
+    counters: PendingCounters
+  ): Promise<GapEpisode> {
     const percent = pressurePercent(counters);
+    const suppressed = episode.paged.includes('missing_sequence')
+      ? 'missing_sequence'
+      : episode.paged.includes('custody_pressure')
+        ? 'already_paged'
+        : null;
     console.error(
       JSON.stringify({
         event: 'audit_relay.pending_pressure',
-        stream: state.stream,
+        stream: episode.stream,
         rows: counters.rows,
         bytes: chargedBytes(counters),
         percent: Math.round(percent),
+        suppressed,
       })
     );
-    await pageOperator(
-      this.env,
-      `audit stream ${state.stream}: pending custody holds ${counters.rows}/${PENDING_MAX_ROWS} batches and ${chargedBytes(counters)} of ${PENDING_MAX_BYTES} charged bytes (${Math.round(percent)}%); past the cap an out-of-order batch takes the gap retry path`,
-      this.ctx
-    );
+    if (suppressed !== null) {
+      await this.ctx.storage.put<GapEpisode>(GAP_EPISODE_KEY, episode);
+      return episode;
+    }
+    return this.pageEpisode(episode, 'custody_pressure', {
+      message: `audit stream ${episode.stream}: pending custody holds ${counters.rows}/${PENDING_MAX_ROWS} batches and ${chargedBytes(counters)} of ${PENDING_MAX_BYTES} charged bytes (${Math.round(percent)}%); past the cap an out-of-order batch takes the gap retry path`,
+      nextStep: NEXT_STEP_CUSTODY_PRESSURE,
+      anchor: 'on-call-runbook-custody',
+    });
   }
 
   /**
-   * The next wake custody needs: now when an eligible row or a page window is already due, else
-   * the earliest of the missing-sequence and cap-pressure windows. A retry deadline is carried by
-   * the state and honoured by the drain gate, not by waking earlier than a page needs.
+   * The next wake custody needs: now when an eligible row is already due, else the earliest of
+   * the episode's own wakes (its missing page, an owed page retry, or its settle). The cap warning
+   * adds no wake of its own: it is sent when an admission or an alarm observes it, once per
+   * episode, so a suppressed warning can never re-arm the alarm in a loop.
    */
-  private pendingDue(state: PendingState, eligible: boolean, counters: PendingCounters): number {
+  private pendingDue(state: PendingState, eligible: boolean, episode: GapEpisode | null): number {
     if (eligible) return Date.now();
     const now = Date.now();
-    const missingAt = Math.max(
-      state.since + PENDING_MISSING_PAGE_AFTER_MS,
-      state.pageAt === null ? 0 : state.pageAt + PENDING_PAGE_INTERVAL_MS
-    );
-    const pressureAt =
-      pressurePercent(counters) >= PENDING_WARN_PERCENT
-        ? state.pressureAt === null
-          ? 0
-          : state.pressureAt + PENDING_PAGE_INTERVAL_MS
-        : Number.POSITIVE_INFINITY;
-    const due = Math.min(missingAt, pressureAt);
+    const dues: number[] = [];
+    if (episode !== null) {
+      dues.push(this.episodeDue(episode));
+      if (!episode.paged.includes('missing_sequence')) {
+        dues.push(episode.openedAt + PENDING_MISSING_PAGE_AFTER_MS);
+      }
+    }
+    if (dues.length === 0) return Number.POSITIVE_INFINITY;
+    const due = Math.min(...dues);
     return due <= now ? now : due;
   }
 
@@ -1365,25 +1594,10 @@ export class StreamDO extends DurableObject<Env> {
   }
 
   private async clearPendingState(): Promise<void> {
-    const stored = await this.ctx.storage.get<PendingState>(PENDING_STATE_KEY);
-    if (stored === undefined) return;
-    if (stored.pageAt === null && stored.pressureAt === null) {
-      await Promise.all([
-        this.ctx.storage.delete(PENDING_STATE_KEY),
-        this.ctx.storage.delete(PENDING_CURSOR_KEY),
-      ]);
-      return;
-    }
-    // Page windows are per stream, not per episode: an empty store must not reset them.
+    // Page state (including the cap warning) lives in the episode, not here, so an empty custody
+    // store deletes the bookkeeping outright.
     await Promise.all([
-      this.ctx.storage.put<PendingState>(PENDING_STATE_KEY, {
-        stream: stored.stream,
-        expectedSeq: 0,
-        since: 0,
-        pageAt: stored.pageAt,
-        pressureAt: stored.pressureAt,
-        retry: null,
-      }),
+      this.ctx.storage.delete(PENDING_STATE_KEY),
       this.ctx.storage.delete(PENDING_CURSOR_KEY),
     ]);
   }
@@ -1635,8 +1849,9 @@ export class StreamDO extends DurableObject<Env> {
     );
     await pageOperator(
       this.env,
-      `audit stream ${stream}: ${watch.pending} archive objects missing, undecodable or changed under the relay (seq ${watch.firstSeq}..${watch.lastSeq}; ${watch.total} so far); their hot copy is parked, check the archive`,
-      this.ctx
+      `audit stream ${stream}: ${watch.pending} archive objects missing, undecodable or changed under the relay (seq ${watch.firstSeq}..${watch.lastSeq}; ${watch.total} so far); their hot copy is parked`,
+      NEXT_STEP_ARCHIVE_UNREADABLE,
+      { anchor: 'on-call-runbook-archive', ctx: this.ctx }
     );
   }
 
@@ -1747,7 +1962,12 @@ export class StreamDO extends DurableObject<Env> {
         paged: page !== null,
       })
     );
-    if (page) await pageOperator(this.env, page, this.ctx);
+    if (page) {
+      await pageOperator(this.env, page, NEXT_STEP_HOT_COPY, {
+        anchor: 'on-call-runbook-hot-copy',
+        ctx: this.ctx,
+      });
+    }
   }
 
   /**
@@ -1789,22 +2009,25 @@ export class StreamDO extends DurableObject<Env> {
       await pageOperator(
         this.env,
         `audit stream ${row.stream}: parked seq ${row.fromSeq}..${row.toSeq} (${reason}); Axiom refused this payload while later rows were delivered, so the archive keeps it and the hot copy will not have it`,
-        this.ctx
+        NEXT_STEP_HOT_COPY_PARKED,
+        { anchor: 'on-call-runbook-hot-copy', ctx: this.ctx }
       );
     }
     return next;
   }
 
-  /** Clears the failure; a failure that paged its start also pages its recovery, always. */
+  /**
+   * Clears the failure and logs the recovery. It never pages: a hot-copy recovery needs no action,
+   * and the page windows stay as they were so a failure that returns inside the hour stays quiet.
+   */
   private async recovered(state: HotCopyState): Promise<void> {
     if (!state.failing && state.attempts === 0) return;
     const paged = state.failing?.paged === true;
-    const now = Date.now();
     await this.ctx.storage.put<HotCopyState>(HOT_STATE_KEY, {
       stream: state.stream,
       attempts: 0,
       failing: null,
-      lastPageAt: paged ? now : state.lastPageAt,
+      lastPageAt: state.lastPageAt,
       notBefore: null,
     });
     if (!state.failing) return;
@@ -1815,12 +2038,6 @@ export class StreamDO extends DurableObject<Env> {
         reason: state.failing.reason,
         paged,
       })
-    );
-    if (!paged) return;
-    await pageOperator(
-      this.env,
-      `audit stream ${state.stream}: the Axiom hot copy recovered from ${state.failing.reason} (failing since ${state.failing.since}); every owed row is delivered`,
-      this.ctx
     );
   }
 

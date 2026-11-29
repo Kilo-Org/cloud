@@ -9,10 +9,12 @@ import {
   getVerifierDOStub,
 } from '../src/dos/VerifierDO';
 import { archiveObjectKey, gzipJson } from '../src/relay/archive';
+import { NEXT_STEP_VERIFY, NEXT_STEP_VERIFY_OVERDUE } from '../src/page';
 import {
   auditBatch,
   axiomOk,
   env,
+  page,
   pageTexts,
   readArchived,
   recordingFetch,
@@ -156,11 +158,17 @@ describe('VerifierDO', () => {
     const pagesBefore = pageTexts(http.requests).length;
     // The last full pass completed moments ago (real clock), so measure from now.
     await verifier().startPass('daily', Date.now() + FULL_PASS_DEADLINE_MS + 86_400_000);
-    expect(pageTexts(http.requests).slice(pagesBefore)).toContainEqual(
-      expect.stringMatching(
-        /^bot: audit-relay full chain verification has not completed for 36 days$/
+    const [overdue] = pageTexts(http.requests).slice(pagesBefore);
+    expect(overdue).toBe(
+      page(
+        'audit-relay full chain verification has not completed for 36 days',
+        NEXT_STEP_VERIFY_OVERDUE,
+        'on-call-runbook-verification'
       )
     );
+    // The same overdue episode does not page again on the next daily cron.
+    await verifier().startPass('daily', Date.now() + FULL_PASS_DEADLINE_MS + 2 * 86_400_000);
+    expect(pageTexts(http.requests)).toHaveLength(pagesBefore + 1);
   });
 });
 
@@ -199,7 +207,11 @@ describe('VerifierDO slices', () => {
       detail: `${MAX_SLICE_ERRORS} slices in a row ended without finishing`,
     });
     expect(pageTexts(http.requests)).toEqual([
-      `bot: audit-relay full chain verification failed (archive_read): ${MAX_SLICE_ERRORS} slices in a row ended without finishing`,
+      page(
+        `audit-relay full chain verification failed (archive_read): ${MAX_SLICE_ERRORS} slices in a row ended without finishing`,
+        NEXT_STEP_VERIFY,
+        'on-call-runbook-verification'
+      ),
     ]);
   });
 
@@ -216,7 +228,11 @@ describe('VerifierDO slices', () => {
       detail: `newest checkpoint ${hourKey(5)} is 3 h old`,
     });
     expect(pageTexts(http.requests)).toContain(
-      `bot: audit-relay daily chain verification failed (checkpoint_stale): newest checkpoint ${hourKey(5)} is 3 h old`
+      page(
+        `audit-relay daily chain verification failed (checkpoint_stale): newest checkpoint ${hourKey(5)} is 3 h old`,
+        NEXT_STEP_VERIFY,
+        'on-call-runbook-verification'
+      )
     );
   });
 });

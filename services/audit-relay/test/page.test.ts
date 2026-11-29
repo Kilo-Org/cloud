@@ -1,7 +1,32 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { pageOperator } from '../src/page';
+import readme from '../README.md?raw';
+import { PAGE_DEADLINE_MS, pageOperator, runbookUrl, type RunbookAnchor } from '../src/page';
 import { SLACK_PAGE_TIMEOUT_MS, pageSlack } from '../src/relay/slack';
-import { SLACK_WEBHOOK, axiomOk, env, recordingFetch } from './helpers';
+import { SLACK_WEBHOOK, axiomOk, env, page, pageTexts, recordingFetch } from './helpers';
+
+/** Every anchor a page can link to; the README must carry each one, explicitly. */
+const ANCHORS: readonly RunbookAnchor[] = [
+  'on-call-runbook',
+  'on-call-runbook-gap',
+  'on-call-runbook-custody',
+  'on-call-runbook-hot-copy',
+  'on-call-runbook-archive',
+  'on-call-runbook-dead-letter',
+  'on-call-runbook-verification',
+  'on-call-runbook-resolution',
+];
+
+describe('on-call runbook links', () => {
+  it('keeps an explicit README anchor for every page link, under the published path', () => {
+    for (const anchor of ANCHORS) {
+      expect(runbookUrl(anchor)).toBe(
+        `https://github.com/Kilo-Org/cloud/blob/main/services/audit-relay/README.md#${anchor}`
+      );
+      // An explicit `<a id>` keeps the link stable when a heading is reworded.
+      expect(readme).toContain(`<a id="${anchor}"></a>`);
+    }
+  });
+});
 
 describe('pageSlack', () => {
   afterEach(() => {
@@ -23,6 +48,77 @@ describe('pageOperator', () => {
     vi.restoreAllMocks();
   });
 
+  it('posts the issue with its next step and runbook link, and reports delivery', async () => {
+    const http = recordingFetch(axiomOk);
+    vi.stubGlobal('fetch', http.impl);
+
+    await expect(
+      pageOperator(env, 'test page', 'do the thing', { anchor: 'on-call-runbook-gap' })
+    ).resolves.toBe(true);
+
+    expect(pageTexts(http.requests)).toEqual([
+      page('test page', 'do the thing', 'on-call-runbook-gap'),
+    ]);
+  });
+
+  it('reports an undelivered page without throwing', async () => {
+    const http = recordingFetch(() => new Response('unavailable', { status: 503 }));
+    vi.stubGlobal('fetch', http.impl);
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    await expect(pageOperator(env, 'test page', 'do the thing')).resolves.toBe(false);
+
+    expect(errors).toHaveBeenCalledWith(
+      JSON.stringify({ event: 'audit_relay.page_undelivered', anchor: null, deadline: false })
+    );
+  });
+
+  it('never posts through an already-aborted or expired page deadline', async () => {
+    const http = recordingFetch(axiomOk);
+    vi.stubGlobal('fetch', http.impl);
+    const controller = new AbortController();
+    controller.abort(new DOMException('page deadline', 'TimeoutError'));
+
+    expect(
+      await pageSlack(SLACK_WEBHOOK, 'test page', http.impl, { signal: controller.signal })
+    ).toBe(false);
+    expect(await pageSlack(SLACK_WEBHOOK, 'test page', http.impl, { timeoutMs: 0 })).toBe(false);
+    expect(http.requests).toEqual([]);
+  });
+
+  it('gives a post only the time the page deadline has left', async () => {
+    let settledAt: number | null = null;
+    vi.stubGlobal('fetch', (_input: RequestInfo | URL, init?: RequestInit) => {
+      const { promise, reject } = Promise.withResolvers<Response>();
+      init?.signal?.addEventListener('abort', () => {
+        settledAt = Date.now();
+        reject(init.signal?.reason);
+      });
+      return promise;
+    });
+
+    const started = Date.now();
+    // The caller's remaining budget is shorter than the webhook's own 3 s timeout.
+    expect(await pageSlack(SLACK_WEBHOOK, 'test page', fetch, { timeoutMs: 50 })).toBe(false);
+    expect(settledAt).not.toBeNull();
+    expect((settledAt ?? started) - started).toBeLessThan(SLACK_PAGE_TIMEOUT_MS);
+  });
+
+  it('reports a failed secret read without throwing, so the caller keeps its own outcome', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const missingSecrets = { ...env, AUDIT_RELAY_LOCAL_SECRETS: '{"OTHER":"x"}' };
+
+    await expect(pageOperator(missingSecrets, 'test page', 'do the thing')).resolves.toBe(false);
+
+    expect(errors).toHaveBeenCalledWith(
+      JSON.stringify({
+        event: 'audit_relay.page_failed',
+        anchor: null,
+        error: 'SecretUnavailableError',
+      })
+    );
+  });
+
   it(
     'gives up on a hung webhook after the timeout and logs it instead of throwing',
     async () => {
@@ -37,14 +133,15 @@ describe('pageOperator', () => {
       const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
 
       const started = Date.now();
-      await expect(pageOperator(env, 'test page')).resolves.toBeUndefined();
+      await expect(pageOperator(env, 'test page', 'do the thing')).resolves.toBe(false);
       const elapsed = Date.now() - started;
+      expect(elapsed).toBeLessThanOrEqual(PAGE_DEADLINE_MS);
 
       expect(urls).toEqual([SLACK_WEBHOOK]);
       expect(elapsed).toBeGreaterThanOrEqual(SLACK_PAGE_TIMEOUT_MS);
       expect(elapsed).toBeLessThan(SLACK_PAGE_TIMEOUT_MS + 2_000);
       expect(errors).toHaveBeenCalledWith(
-        JSON.stringify({ event: 'audit_relay.page_undelivered' })
+        JSON.stringify({ event: 'audit_relay.page_undelivered', anchor: null, deadline: false })
       );
     },
     SLACK_PAGE_TIMEOUT_MS + 10_000

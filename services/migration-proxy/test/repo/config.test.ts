@@ -135,10 +135,21 @@ describe('the real wrangler.jsonc', () => {
     expect(deployed.ok && deployed.config.github.apiUrl).toBe('https://api.github.com');
   });
 
-  it('ships the relay off, and accepts only the real relay outside development', () => {
+  it('ships the relay off in production and on in staging, and accepts only the real relay outside development', () => {
+    expect(topLevelVars().MIGRATION_PROXY_GITHUB_RELAY_URL).toBe('');
+    expect(stagingVars().MIGRATION_PROXY_GITHUB_RELAY_URL).toBe(
+      'https://github-relay.kiloapps.io/migration-proxy'
+    );
+    const production = readConfig({ ...topLevelVars(), ...SET_BY_E });
+    expect(production.ok && production.config.github.relayUrl).toBeNull();
+    const staging = readConfig(stagingVars());
+    expect(staging.ok && staging.config.github).toMatchObject({
+      apiUrl: 'https://api.github.com',
+      relayUrl: 'https://github-relay.kiloapps.io/migration-proxy',
+    });
     for (const vars of [{ ...topLevelVars(), ...SET_BY_E }, stagingVars()]) {
-      const shipped = readConfig(vars);
-      expect(shipped.ok && shipped.config.github.relayUrl).toBeNull();
+      const direct = readConfig({ ...vars, MIGRATION_PROXY_GITHUB_RELAY_URL: '' });
+      expect(direct.ok && direct.config.github.relayUrl).toBeNull();
       const relayed = readConfig({ ...vars, MIGRATION_PROXY_GITHUB_RELAY_URL: GITHUB_RELAY_URL });
       expect(relayed.ok && relayed.config.github).toMatchObject({
         apiUrl: 'https://api.github.com',

@@ -348,7 +348,7 @@ test.each(signInScenarios)('normal sign-in form: $name', async scenario => {
     fetchSpy.mockResolvedValueOnce(Response.json({ challengeId: 'challenge', options: {} }));
     fetchSpy.mockResolvedValueOnce(Response.json(reply, { status }));
     if ('outcome' in reply) {
-      fetchSpy.mockResolvedValueOnce(Response.json({ outcome: 'browser_session_signed_in' }));
+      fetchSpy.mockResolvedValueOnce(Response.json({ outcome: 'browser_session_current' }));
     }
     if (recoveryControl) {
       fetchSpy

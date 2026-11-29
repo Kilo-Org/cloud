@@ -371,7 +371,7 @@ const EXCEPTIONS = {
     signals: { primitive: 1 },
     pins: [
       'function sameValue(received: string, expected: string): boolean {',
-      "if (state === null || !sameValue(state, transaction.state)) return restart('state_mismatch');",
+      "if (!sameValue(state, transaction.state)) return restart('state_mismatch');",
     ],
   },
   'packages/web-shared/src/lib/uts-bff/kilo-web-key.ts': {

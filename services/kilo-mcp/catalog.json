@@ -39640,6 +39640,10 @@
           "type": "string",
           "const": "shared_services"
         },
+        "openAiIntent": {
+          "type": "string",
+          "const": "connect"
+        },
         "code": {
           "type": "string",
           "maxLength": 32
@@ -39660,10 +39664,11 @@
       "provider",
       "organizationid",
       "chatgptscope",
+      "openaiintent",
       "code",
       "challengeid"
     ],
-    "searchBlob": "user.linkAuthProvider Connect a social login provider, such as GitHub, Google, or Discord, to the current account so the user can sign in with it. user linkauthprovider provider organizationid chatgptscope code challengeid provider organizationId chatGptScope code challengeId"
+    "searchBlob": "user.linkAuthProvider Connect a social login provider, such as GitHub, Google, or Discord, to the current account so the user can sign in with it. user linkauthprovider provider organizationid chatgptscope openaiintent code challengeid provider organizationId chatGptScope openAiIntent code challengeId"
   },
   "user.listDeviceSessions": {
     "path": "user.listDeviceSessions",

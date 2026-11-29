@@ -61,14 +61,20 @@
     // `sts` (the bundle over the `STS` binding). An absent value means `secrets-store`; any other
     // value refuses every read. The `sts` source never falls back to the Secrets Store.
     "SECRETS_SOURCE": "secrets-store",
+    // Production-only comparison of each admitted legacy read against the STS bundle. Unset
+    // disables it; only the exact string `true` enables it, and a disabled flag starts no read and
+    // changes no response. `vars` are non-inheritable (Wrangler environments), so `env.dev` and
+    // `env.*` stay off unless a block opts in.
+    "SECRETS_COMPARE_ENABLED": "true",
   },
 
   // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is what
   // STS authorizes on and must equal this Worker's top-level name; services/sts/policy/kilo-ops.yaml
-  // grants CF_ANALYTICS_API_KEY's secret (O11Y_CF_AE_API_TOKEN) and GF_SECRET_KEY. Nothing reads it
-  // while SECRETS_SOURCE is `secrets-store`. Wrangler does not carry `services` into an env block,
-  // so `deploy --env dev` warns that STS is not on `env.dev`: that is intended, because dev binds no
-  // STS and runs the analytics proxy off (see the dev block's secrets comment).
+  // grants CF_ANALYTICS_API_KEY's secret (O11Y_CF_AE_API_TOKEN) and GF_SECRET_KEY. In production,
+  // runtime reads reach it only when SECRETS_SOURCE is `sts`, and the comparison above also reads
+  // the bundle while SECRETS_SOURCE stays `secrets-store`. Wrangler does not carry `services` into
+  // an env block, so `deploy --env dev` warns that STS is not on `env.dev`: that is intended,
+  // because dev binds no STS and runs the analytics proxy off (see the dev block's secrets comment).
   "services": [
     {
       "binding": "STS",

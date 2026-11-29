@@ -1,4 +1,4 @@
-// The reviewed row table of the runtime copier (M122; one row per batch): worker | binding |
+// The reviewed row table of the runtime copier (M122; one Worker per batch): worker | binding |
 // store/secret | Infisical target. Each row copies one production Secrets Store binding of one
 // source Worker into one Create-only Infisical production target: in that Worker's own workload
 // folder, or (M142) one of the exact core.mjs SHARED_TARGETS, created once by the first table
@@ -6,7 +6,7 @@
 // creates nothing. Each change is a reviewed edit of this file plus, for a new Worker, its
 // checks.mjs `WORKER_SOURCES` entry. Never a runtime parameter.
 //
-// The D69 kilo-ai-attribution row below is the current batch and the only confirmed copy.
+// The D69 kilo-ai-attribution row below is the current batch: the only admitted row.
 // Replacing it requires the previous batch's exact result and cleanup recorded, Cutover's exact
 // source and destination approval, and a fresh target-absent readback.
 //

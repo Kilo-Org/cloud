@@ -248,10 +248,7 @@ function assertUuid(name: string, value: string): void {
  * distinguishable from the delivery that performed selecting→admitted. `row` is the
  * admitted row when one exists.
  *
- * `results` is the whole batch array. Index 0 is the payer-eligibility insert and index
- * 1 is the transition (see {@link admitPaidModelRequestStatements}); callers should use
- * this helper instead of indexing, so adding a bookkeeping statement cannot change the
- * answer.
+ * The model-request transition is first; the trailing SELECT carries the admitted row.
  */
 export type PaidModelRequestAdmission = {
   /** True only for the delivery that performed selecting→admitted. */
@@ -265,9 +262,7 @@ export function paidModelRequestAdmission(
     results?: readonly unknown[] | null;
   }[]
 ): PaidModelRequestAdmission {
-  // The transition is the first statement that reports changes>0 for an UPDATE of the
-  // model request; its row evidence is the trailing SELECT.
-  const transition = results[1]?.meta?.changes ?? 0;
+  const transition = results[0]?.meta?.changes ?? 0;
   const last = results[results.length - 1];
   const row = (last?.results?.[0] as PaidModelRequestRow | undefined) ?? null;
   return { changed: transition > 0, row };
@@ -1332,8 +1327,8 @@ export function selectPaidModelRequestPayerStatements(
 }
 
 /**
- * The single admission transition for both payer paths. One `selecting → admitted`
- * update, guarded by the exact assignment UUID and the case's running generation:
+ * The single `selecting → admitted` transition for the verified case, executor run,
+ * generation, assignment and funding selection:
  * - platform rows admit on the latch (the platform pays, no pool request);
  * - pool rows additionally require the chosen request still active, its payer not
  *   detached, and no other admitted call of that account awaiting its native receipt.
@@ -1342,16 +1337,29 @@ export function selectPaidModelRequestPayerStatements(
  * the same admitted row, so the gateway can safely re-fetch. `admittedRow` exposes that
  * result without relying on a batch index.
  *
- * Batch results: [0] model request, [1] attempt trailer, [2] payer eligibility,
- * [3] trailing SELECT.
+ * Batch order: transition, attempt acceptance, payer acceptance, trailing SELECT.
+ * Each bookkeeping write depends on the preceding write changing one row in this batch.
  */
 export function admitPaidModelRequestStatements(
   db: D1Database,
   input: {
     key: PaidCaseKey;
     generation: number;
+    runId: string;
     modelRequestId: string;
     assignmentId: string;
+    verified: Pick<
+      PaidModelRequestRow,
+      | 'api'
+      | 'usage_id'
+      | 'executor_user_id'
+      | 'pool_request_id'
+      | 'owner_type'
+      | 'owner_id'
+      | 'project_id'
+      | 'platform_covered'
+      | 'platform_organization_id'
+    >;
     now?: number;
   }
 ): D1PreparedStatement[] {
@@ -1359,9 +1367,13 @@ export function admitPaidModelRequestStatements(
   assertUuid('modelRequestId', input.modelRequestId);
   const at = iso(input.now ?? Date.now());
   const key = keyParams(input.key);
+  const assignmentParams = [input.modelRequestId, input.assignmentId, ...key, input.generation];
+  const selection = (table: string) =>
+    `${table}.id = ? AND ${table}.assignment_id = ? AND ${caseKeyPredicate(table)}
+      AND ${table}.generation = ?`;
   const admitted = `EXISTS (
-    SELECT 1 FROM paid_model_requests
-    WHERE id = ? AND state = 'admitted' AND assignment_id = ?
+    SELECT 1 FROM paid_model_requests AS model
+    WHERE ${selection('model')} AND model.state = 'admitted'
   )`;
   const poolRequestActive = `EXISTS (
     SELECT 1 FROM paid_benchmark_requests AS pool
@@ -1410,62 +1422,54 @@ export function admitPaidModelRequestStatements(
   )`;
   const notDetached = `NOT EXISTS (
     SELECT 1 FROM benchmark_case_payers AS detached
-    WHERE ${caseKeyPredicate('detached')}
+    WHERE detached.engine_identity = paid_model_requests.engine_identity
+      AND detached.model = paid_model_requests.model
+      AND detached.variant = paid_model_requests.variant
+      AND detached.rep = paid_model_requests.rep
+      AND detached.case_id = paid_model_requests.case_id
       AND detached.generation = paid_model_requests.generation
       AND detached.owner_type = paid_model_requests.owner_type
       AND detached.owner_id = paid_model_requests.owner_id
       AND detached.status = 'detached'
   )`;
   return [
-    // Pool calls get their eligibility row here, from the stored selection, so
-    // settlement and later platform coverage always find the account that pays.
-    db
-      .prepare(
-        `INSERT INTO benchmark_case_payers (
-          engine_identity, model, variant, rep, case_id, generation, owner_type, owner_id,
-          request_id, status, reason, created_at, updated_at
-        )
-        SELECT model.engine_identity, model.model, model.variant, model.rep, model.case_id,
-          model.generation, model.owner_type, model.owner_id, model.pool_request_id,
-          'eligible', NULL, ?, ?
-        FROM paid_model_requests AS model
-        WHERE model.id = ? AND model.state = 'selecting'
-          AND model.assignment_id = ? AND model.platform_covered = 0
-          AND model.pool_request_id IS NOT NULL
-          AND (SELECT platform_covered FROM benchmark_case_runs
-               WHERE ${caseKeyPredicate()}) = 0
-          AND model.owner_type IS NOT NULL AND model.owner_id IS NOT NULL
-          AND EXISTS (
-            SELECT 1 FROM paid_benchmark_requests AS pool
-            WHERE pool.id = model.pool_request_id AND pool.status = 'active'
-          )
-        ON CONFLICT DO NOTHING`
-      )
-      .bind(at, at, input.modelRequestId, input.assignmentId, ...key),
+    // Only this transition issues a permit. The run lookup is correlated to the stored row,
+    // including the generation; the expected executor and latch are checked at write time.
     db
       .prepare(
         `UPDATE paid_model_requests
         SET state = 'admitted', updated_at = ?
-        WHERE id = ? AND state = 'selecting' AND assignment_id = ?
+        WHERE ${selection('paid_model_requests')} AND state = 'selecting'
+          AND api IS ? AND usage_id IS ? AND executor_user_id IS ?
+          AND pool_request_id IS ? AND owner_type IS ? AND owner_id IS ?
+          AND project_id IS ? AND platform_covered = ? AND platform_organization_id IS ?
+          AND EXISTS (
+            SELECT 1 FROM paid_model_request_attempts AS attempt
+            WHERE attempt.model_request_id = paid_model_requests.id
+              AND attempt.assignment_id = paid_model_requests.assignment_id
+              AND attempt.status = 'selected'
+          )
           AND EXISTS (
             SELECT 1 FROM benchmark_case_runs AS run
-            WHERE ${caseKeyPredicate('run')} AND run.status = 'running'
-              AND run.generation = ? AND run.executor_run_id IS NOT NULL
+            WHERE run.engine_identity = paid_model_requests.engine_identity
+              AND run.model = paid_model_requests.model
+              AND run.variant = paid_model_requests.variant
+              AND run.rep = paid_model_requests.rep
+              AND run.case_id = paid_model_requests.case_id
+              AND run.generation = paid_model_requests.generation
+              AND run.executor_run_id = ? AND run.status = 'running'
+              AND run.platform_covered = paid_model_requests.platform_covered
           )
           AND (
             (
               paid_model_requests.platform_covered = 1
-              AND (SELECT platform_covered FROM benchmark_case_runs
-                   WHERE ${caseKeyPredicate()}) = 1
               AND paid_model_requests.platform_organization_id IS NOT NULL
             )
             OR (
               paid_model_requests.platform_covered = 0
               AND paid_model_requests.pool_request_id IS NOT NULL
-              -- The canonical latch is authoritative: if Kilo joined after our
-              -- selection, this user selection must not be admitted.
-              AND (SELECT platform_covered FROM benchmark_case_runs
-                   WHERE ${caseKeyPredicate()}) = 0
+              AND paid_model_requests.owner_type IS NOT NULL
+              AND paid_model_requests.owner_id IS NOT NULL
               AND paid_model_requests.project_id IS NOT NULL
               AND ${notPermanentlyFailed}
               AND ${payerCasePayable}
@@ -1477,51 +1481,47 @@ export function admitPaidModelRequestStatements(
       )
       .bind(
         at,
-        input.modelRequestId,
-        input.assignmentId,
-        // 1: running-run guard
-        ...key,
-        input.generation,
-        // 2: platform latch read
-        ...key,
-        // 3: canonical user latch read
-        ...key,
-        // 4: notDetached (a five-key correlation, so it needs its own spread)
-        ...key
+        ...assignmentParams,
+        input.verified.api,
+        input.verified.usage_id,
+        input.verified.executor_user_id,
+        input.verified.pool_request_id,
+        input.verified.owner_type,
+        input.verified.owner_id,
+        input.verified.project_id,
+        input.verified.platform_covered,
+        input.verified.platform_organization_id,
+        input.runId
       ),
     db
       .prepare(
         `UPDATE paid_model_request_attempts SET status = 'accepted', updated_at = ?
         WHERE model_request_id = ? AND assignment_id = ? AND status = 'selected'
-          AND ${admitted}`
+          AND changes() = 1 AND ${admitted}`
       )
-      .bind(at, input.modelRequestId, input.assignmentId, input.modelRequestId, input.assignmentId),
+      .bind(at, input.modelRequestId, input.assignmentId, ...assignmentParams),
     db
       .prepare(
-        `UPDATE benchmark_case_payers SET status = 'accepted', updated_at = ?
-        WHERE ${caseKeyPredicate()} AND generation = ?
-          AND owner_type = (SELECT owner_type FROM paid_model_requests WHERE id = ?)
-          AND owner_id = (SELECT owner_id FROM paid_model_requests WHERE id = ?)
-          AND status = 'eligible'
-          AND (SELECT platform_covered FROM paid_model_requests WHERE id = ?) = 0
-          AND ${admitted}`
+        `INSERT INTO benchmark_case_payers (
+          engine_identity, model, variant, rep, case_id, generation, owner_type, owner_id,
+          request_id, status, reason, created_at, updated_at
+        )
+        SELECT model.engine_identity, model.model, model.variant, model.rep, model.case_id,
+          model.generation, model.owner_type, model.owner_id, model.pool_request_id,
+          'accepted', NULL, ?, ?
+        FROM paid_model_requests AS model
+        WHERE changes() = 1 AND ${selection('model')}
+          AND model.state = 'admitted' AND model.platform_covered = 0
+        ON CONFLICT DO UPDATE SET status = 'accepted', updated_at = excluded.updated_at
+        WHERE benchmark_case_payers.status = 'eligible'`
       )
-      .bind(
-        at,
-        ...key,
-        input.generation,
-        input.modelRequestId,
-        input.modelRequestId,
-        input.modelRequestId,
-        input.modelRequestId,
-        input.assignmentId
-      ),
+      .bind(at, at, ...assignmentParams),
     db
       .prepare(
-        `SELECT * FROM paid_model_requests
-        WHERE id = ? AND state = 'admitted' AND assignment_id = ?`
+        `SELECT * FROM paid_model_requests AS model
+        WHERE ${selection('model')} AND model.state = 'admitted'`
       )
-      .bind(input.modelRequestId, input.assignmentId),
+      .bind(...assignmentParams),
   ];
 }
 

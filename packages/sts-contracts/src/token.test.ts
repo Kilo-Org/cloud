@@ -4,6 +4,7 @@ import {
   STS_AUTO_ROUTING_ADMIN_WRITE,
   STS_AUTO_ROUTING_BENCHMARK_ADMIN_READ,
   STS_AUTO_ROUTING_BENCHMARK_ADMIN_WRITE,
+  STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE,
   STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ,
   STS_AUTO_ROUTING_DECIDE,
   STS_BOUNCER_DECIDE,
@@ -304,6 +305,7 @@ describe('STS scope registry', () => {
           'auto-routing-benchmark:routing-tables.read',
           'auto-routing-benchmark:admin.read',
           'auto-routing-benchmark:admin.write',
+          'auto-routing-benchmark:case-inference',
         ],
       },
       'cloud-agent-next': {
@@ -466,6 +468,11 @@ describe('STS scope registry', () => {
       'auto-routing-benchmark:admin.write',
       'auto-routing-benchmark',
       STS_AUTO_ROUTING_BENCHMARK_ADMIN_WRITE,
+    ],
+    [
+      'auto-routing-benchmark:case-inference',
+      'auto-routing-benchmark',
+      STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE,
     ],
     ['web:mcp-catalog-token.mint', 'web', STS_WEB_MCP_CATALOG_TOKEN_MINT],
     [

@@ -533,8 +533,8 @@ Token and secret grants (secrets of the Worker-binding workloads are in their fi
 | `ai-gateway` | | `INTERNAL_API_SECRET` | staging and production only (`environmentGrants`) |
 | `ai-gateway` | | `POSTGRES_URL`, `POSTGRES_REPLICA_US_URL`, `POSTGRES_REPLICA_EU_URL`, `POSTGRES_REPLICA_EU_URL_2` | staging and production only (`environmentGrants`) |
 | `ai-gateway` | `bouncer`: `bouncer:decide`, `bouncer:usage.write` | none | production only (`environmentGrants`) |
-| `ai-gateway` | `web`: `web:usage.region-handoff.record`, `web:claude-billing.payer-state.read` | none | production only (`environmentGrants`) |
-| `ai-gateway` | `auto-routing`: `auto-routing:decide`; `auto-routing-benchmark`: `auto-routing-benchmark:routing-tables.read` | none | production only (`environmentGrants`) |
+| `ai-gateway` | `web`: `web:usage.region-handoff.record`, `web:claude-billing.payer-state.read` | none | staging and production only (`environmentGrants`) |
+| `ai-gateway` | `auto-routing`: `auto-routing:decide`; `auto-routing-benchmark`: `auto-routing-benchmark:routing-tables.read`, `auto-routing-benchmark:case-inference` | none | production only (`environmentGrants`) |
 | `ai-gateway` | `notifications`: `notifications:low-balance.dispatch` | none | production only (`environmentGrants`) |
 | `notifications` | `web`: `web:glanceable-snapshot.read` | in its file | production |
 | `container-usage-meter` | `web`: `web:compute-balance-alert.send` | in its file | production |
@@ -549,7 +549,8 @@ Token and secret grants (secrets of the Worker-binding workloads are in their fi
 Staging and production get the `web` UTS grants with phase 4's activation go. The `bouncer` grants
 are production only because Bouncer (`Kilo-Org/bouncer`) runs in production only and accepts only
 production STS tokens. `bouncer:signup.history` is registered for the signup-history import job,
-and no policy grants it yet. The phase 2 C1 grants are production only. Each scope's docblock in
+and no policy grants it yet. The phase 2 C1 grants are production only except the two AI gateway
+scopes for the web app, which run in staging too. Each scope's docblock in
 `packages/sts-contracts/src/scopes.ts` names its senders, and the policy tests pin them. Every C1
 scope has exactly one sender except `auto-routing-benchmark:routing-tables.read`, which has
 three (`web`, `ai-gateway` and `auto-routing`): all three read the same read-only tables, and the

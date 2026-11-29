@@ -236,7 +236,7 @@ async function settleDeadLetter(
           rows: receipt.rows,
         })
       );
-      where = `with its bytes held in backup custody until R2 stores ${key}`;
+      where = 'with its bytes held in backup custody (R2 write pending)';
     } else {
       console.error(
         JSON.stringify({

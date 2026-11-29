@@ -4,6 +4,7 @@ import { getStreamDOStub } from '../src/dos/StreamDO';
 import type { StreamDO } from '../src/dos/StreamDO';
 import {
   DEAD_LETTER_BACKUP_MAX_ROWS,
+  DEAD_LETTER_BACKUP_RUNBOOK,
   DEAD_LETTER_BACKUP_STUCK_AFTER_MS,
   UNKNOWN_STREAM_OBJECT,
 } from '../src/dos/stream/dead-letter-backup';
@@ -339,8 +340,9 @@ describe('dead-letter backup custody', () => {
     expect(parked.counters).toEqual({ rows: 1, bytes: 4, conflicts: 1 });
     expect(await storedText(input.key)).toBe('theirs');
     expect(pageTexts(http.requests)).toEqual([
-      `bot: audit-relay dead-letter backup custody: 1 row(s) whose key already holds other bytes in R2 (kept, never overwritten, no longer retried). First: ${stream} seq 3..4 (conflict_content) for ${input.key}. The bytes stay in the StreamDO; do not delete or rewrite the R2 key. Next step: README "Dead-letter backup custody".`,
+      `bot: audit-relay dead-letter backup custody parked dead letter(s): 1 whose R2 key already holds different bytes (R2 conflict). First: ${stream} seq 3..4 (R2 conflict, content). Parked rows are kept unchanged and never retried. Next step: open an audit-relay incident for the audit-relay owners with the stream, range and page time; do not delete, overwrite or export the R2 object or the custody row. Runbook: ${DEAD_LETTER_BACKUP_RUNBOOK}`,
     ]);
+    expect(pageTexts(http.requests)[0]).not.toContain(input.messageId);
 
     // A later wake and a repeated handoff of the same bytes neither retry nor page it again.
     expect(await stub.retainDeadLetter(input)).toMatchObject({ kind: 'held', held: 'existing' });
@@ -350,6 +352,63 @@ describe('dead-letter backup custody', () => {
     expect(write).toHaveBeenCalledTimes(1);
     expect(pageTexts(http.requests)).toHaveLength(1);
     expect((await backupState(stub)).alarm).toBeNull();
+  });
+
+  it('parks a retained row whose own bytes changed, and never writes or acknowledges it', async () => {
+    const http = recordingFetch(axiomOk);
+    vi.stubGlobal('fetch', http.impl);
+    const stream = uniqueStream('backup-invalid');
+    const stub = getStreamDOStub(env, stream);
+    const input = handoff(stream, bodyOf('kept'));
+    await stub.retainDeadLetter(input);
+    // The stored body changes under its unchanged digest and size.
+    await runInDurableObject(stub, async (_instance, state) => {
+      const key = `dead_letter_backup:${input.key}`;
+      const row = await state.storage.get<BackupRowView & { digest: string }>(key);
+      if (!row) throw new Error('row missing');
+      await state.storage.put(key, { ...row, bytes: bodyOf('KEPT') });
+    });
+
+    // A redelivery of the original bytes is not acknowledged against the changed row.
+    expect(await stub.retainDeadLetter(input)).toEqual({ kind: 'refused', reason: 'conflict' });
+    const write = vi.spyOn(archive, 'putImmutableExact');
+    expect(await runAtBackupDeadline(stub)).toBe(true);
+    expect(write).not.toHaveBeenCalled();
+    expect(await storedText(input.key)).toBeNull();
+    const parked = await backupState(stub);
+    expect(parked.active).toEqual([]);
+    expect(parked.conflicts.map(row => row.conflict.detail)).toEqual(['row_integrity']);
+    expect(await stub.retainDeadLetter(input)).toEqual({ kind: 'refused', reason: 'conflict' });
+    expect(pageTexts(http.requests)).toEqual([
+      `bot: audit-relay dead-letter backup custody parked dead letter(s): 1 whose retained row no longer matches its own digest or key (invalid custody row). First: ${stream} seq 3..4 (invalid custody row). Parked rows are kept unchanged and never retried. Next step: open an audit-relay incident for the audit-relay owners with the stream, range and page time; do not delete, overwrite or export the R2 object or the custody row. Runbook: ${DEAD_LETTER_BACKUP_RUNBOOK}`,
+    ]);
+  });
+
+  it('writes due rows behind more than a wake of earlier keys still backing off', async () => {
+    const stream = uniqueStream('backup-fair');
+    const stub = getStreamDOStub(env, stream);
+    const inputs: DeadLetterBackupInput[] = [];
+    for (let index = 0; index < 40; index += 1) {
+      const input = handoff(stream, bodyOf(`row ${index}`));
+      inputs.push(input);
+      await stub.retainDeadLetter(input);
+    }
+    const sorted = inputs.map(input => input.key).sort();
+    const early = new Set(sorted.slice(0, 32));
+    const late = sorted.slice(32);
+    const real = archive.putImmutableExact;
+    vi.spyOn(archive, 'putImmutableExact').mockImplementation(async (bucket, key, ...rest) =>
+      early.has(key) ? { kind: 'failed', stage: 'put', error: 'Error' } : real(bucket, key, ...rest)
+    );
+
+    // Every row is due once; the 32 lexicographically first keys fail and back off.
+    vi.setSystemTime(Math.max(...(await backupRows(stub)).map(row => row.retry.notBefore)) + 1);
+    for (let wake = 0; wake < 6; wake += 1) await runDurableObjectAlarm(stub);
+
+    for (const key of late) expect(await storedText(key)).not.toBeNull();
+    const state = await backupState(stub);
+    expect(state.active.map(row => row.key).sort()).toEqual([...early].sort());
+    expect(state.active.every(row => row.retry.attempts === 1)).toBe(true);
   });
 
   it('releases a row whose key already holds exactly its bytes', async () => {
@@ -362,7 +421,7 @@ describe('dead-letter backup custody', () => {
     expect((await backupState(stub)).active).toEqual([]);
   });
 
-  it('reports a row still failing after an hour once, and keeps retrying it', async () => {
+  it('logs a row still failing after an hour once, without paging, and keeps retrying it', async () => {
     const http = recordingFetch(axiomOk);
     vi.stubGlobal('fetch', http.impl);
     const logs = captureLogs();
@@ -385,9 +444,8 @@ describe('dead-letter backup custody', () => {
     expect(logs.events().filter(event => event === 'audit_relay.dead_letter_backup_stuck')).toEqual(
       ['audit_relay.dead_letter_backup_stuck']
     );
-    expect(pageTexts(http.requests)).toEqual([
-      `bot: audit-relay dead-letter backup custody: 1 row(s) whose R2 write still fails after an hour (kept, retrying). First: ${stream} seq 3..4 (stuck_readback) for ${input.key}. The bytes stay in the StreamDO; do not delete or rewrite the R2 key. Next step: README "Dead-letter backup custody".`,
-    ]);
+    // Still retrying on its own: visible in the logs, not an on-call action.
+    expect(pageTexts(http.requests)).toEqual([]);
   });
 
   it('does not change an ordinary batch', async () => {

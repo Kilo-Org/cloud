@@ -720,7 +720,7 @@ describe('queue handler', () => {
     expect(result.retryMessages).toEqual([]);
     // Custody keeps the bytes, not the delivery: the batch is still given up and paged.
     expect(pageTexts(http.requests)).toEqual([
-      `${DLQ_PAGE_HEAD}\n${stream} seq 3..4 (gap) after 101 attempts with its bytes held in backup custody until R2 stores ${key}`,
+      `${DLQ_PAGE_HEAD}\n${stream} seq 3..4 (gap) after 101 attempts with its bytes held in backup custody (R2 write pending)`,
     ]);
     expect((await backupRows(stub)).map(row => row.key)).toEqual([key]);
   });

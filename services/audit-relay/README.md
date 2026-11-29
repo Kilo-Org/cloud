@@ -316,30 +316,48 @@ the exact raw bytes, that key and the message's disposition (fate, reason, attem
 the StreamDO of the key's owner: the stream's own object, or `~unknown` for undecodable bodies and
 refused batches, which never reach a stream's object. The object checks that the key is
 `deadLetterKey(owner, enqueue time, message id)` and that it is that owner's object, then writes
-the row (`dead_letter_backup:<key>`, with a SHA-256 of the bytes), its counters and, when nothing
-earlier is scheduled, the alarm for its first retry in one atomic write, and only then answers
-`held`. The same key with the same bytes is a no-op `held`; with other bytes it is refused and
-nothing is replaced. The rows never touch the head, pending custody or the hot copy, and an
-ordinary batch pays no extra I/O: only the alarm reads the backup counters.
+the row (`dead_letter_backup:<key>`, with a SHA-256 of the bytes), its due-index entry
+(`dead_letter_backup_due:<deadline>:<key>`), its counters and, when nothing earlier is scheduled,
+the alarm for its first retry in one atomic write, and only then answers `held`. A repeated
+handoff is a no-op `held` only when the stored row, active or parked, is intact (its bytes still
+hash to its digest under its own key and object) and holds the same bytes byte for byte;
+anything else for that key is refused and nothing is replaced. The rows never touch the head,
+pending custody or the hot copy, and an ordinary batch pays no extra I/O: only the alarm reads
+the backup counters.
 
 - **Draining.** The shared alarm runs the backup lane after the archive lanes, even when one of
-  them threw. Per wake it looks at the first 32 rows and writes at most 8 due ones, stopping new
-  rows after 3 s. A write is create-only with R2's SHA-256 upload check; a taken key, or a write
-  that threw, is read back bounded by the expected size and released only when its bytes equal
-  the row's byte for byte (`audit_relay.dead_letter_backup_written`, `archive: written|existing`).
-  An R2 failure keeps the row and backs off 30 s doubling to 15 minutes with jitter
-  (`dead_letter_backup_retry`, with the stage `put` or `readback` and an error class, never a key
-  or message text). While any row still owes its write the alarm keeps a 5-minute watchdog, and
-  the constructor re-arms a missing alarm after a restart. Wakes only ever move the one alarm
-  earlier.
-- **Terminal rows.** A key that holds other bytes (`detail: size|content`), or a row whose own
-  bytes, digest or key no longer agree (`row_integrity`), moves to `dead_letter_backup_conflict:`
-  with its bytes, is logged (`dead_letter_backup_conflict`) and is never retried. A row still
-  failing an hour after its handoff is logged once as `dead_letter_backup_stuck` and keeps
-  retrying. Both page as one summary per object at most once an hour, naming the first key.
-  Operator next step: do not delete or rewrite that R2 key; compare its object with the message's
-  enqueue time and id, and escalate to the audit-relay owners. The custody bytes have no export
-  path yet, so a conflict row stays in the object until a build that releases it.
+  them threw. Per wake it reads only rows that are due, earliest deadline first, from the due
+  index (so rows still backing off never hide a due one, whatever their keys), writes at most 8,
+  and stops starting rows after 3 s. A row is checked against its own digest, key and object
+  first. A write is create-only with R2's SHA-256 upload check; a taken key, or a write that
+  threw, is read back bounded by the expected size and released only when its bytes equal the
+  row's byte for byte (`audit_relay.dead_letter_backup_written`, `archive: written|existing`).
+  An R2 failure keeps the row and backs off 30 s doubling to 15 minutes with jitter, moving its
+  due entry in the same write (`dead_letter_backup_retry`, with the stage `put` or `readback` and
+  an error class, never a key or message text). The next wake is the earliest due entry (at once
+  when more rows are already due); while any row still owes its write the alarm also keeps a
+  5-minute watchdog, and the constructor re-arms a missing alarm after a restart. Wakes only ever
+  move the one alarm earlier.
+- **Parked rows.** Two kinds leave the drain for good, keep their bytes under
+  `dead_letter_backup_conflict:`, still count against the caps, and are logged as
+  `dead_letter_backup_conflict`: an **R2 conflict** (the key already holds different bytes,
+  `detail: size|content`) and an **invalid custody row** (the retained row no longer matches its
+  own digest, key or object, `detail: row_integrity`; it is never written). They page one summary
+  per object at most once an hour, with the counts of each kind, the first row's stream, range and
+  kind (never its key or message id), and a link to this section.
+- **Incident escalation for parked rows.** Open an audit-relay incident for the audit-relay
+  owners with the page's stream, range, kind and time. Do not delete, overwrite or export the R2
+  object or the custody row, and do not replay anything, without the owners' explicit approval:
+  the 400-day lock already prevents an overwrite, and the custody row is the only copy of the bytes
+  the queue delivered. The owners find the row through the `dead_letter_backup_conflict` log
+  line's stream and range. This build has no export or release path for parked rows: a resolution
+  is a reviewed change that adds one, approved by the owners. An R2 conflict means a second
+  writer or a rewritten object under a dead-letter key; an invalid row means Durable Object
+  storage returned bytes that no longer match what was stored. Treat either as a possible
+  integrity incident.
+- **Stuck rows.** A row still failing an hour after its handoff is logged once as
+  `dead_letter_backup_stuck` and keeps retrying on its own. It does not page: there is no on-call
+  action beyond R2's own status, and the loss guard reads the log.
 - **Bounds.** At most 256 rows and 16 MiB of charged bytes per object (the body plus 512 bytes per
   row), conflict rows included; a body above 256 KiB is refused (a queue message is at most
   128 KB). A full store, a refusal or a handoff that cannot be proven keeps today's path: the
@@ -348,8 +366,8 @@ ordinary batch pays no extra I/O: only the alarm reads the backup counters.
   body of all producers.
 - **Signals.** `dead_letter_backup_held` (warn) and `dead_letter_backup_retry` (warn) are retained,
   not lost. `dead_letter_write_failed` now means the bytes are in neither R2 nor custody;
-  `dead_letter_backup_conflict` and `dead_letter_backup_stuck` are terminal or unsafe and are
-  counted apart from both.
+  `dead_letter_backup_conflict` (parked, terminal) and `dead_letter_backup_stuck` (unsafe, still
+  retrying) are counted apart from both.
 - **Limits.** Custody keeps bytes, not delivery: a batch still waiting at its 101st DLQ delivery
   is given up and stalls its stream exactly as before, even with its bytes held. Rows live in the
   object's SQLite-backed key-value store, so no schema or migration tag is involved; reverting
@@ -655,7 +673,9 @@ failed dead-letter write retried, a failed dead-letter write held in backup cust
 once R2 recovers (with a transient failure that keeps the row, a duplicate handoff, a different
 body for the same key, a restart that re-arms its wake, a full store that keeps the message
 unacked at its final delivery, a 101st delivery acked only with its bytes held, a key that holds
-other bytes parked and paged once, and a key that already holds the same bytes released), the
+other bytes parked and paged once, a retained row whose bytes changed parked and never
+acknowledged, due rows written behind more than a wake of earlier keys still backing off, a stuck
+row logged once without a page, and a key that already holds the same bytes released), the
 archive retry delay, checkpoint signing verified with the
 published key, the bounded chain walk (object and byte budgets, `startAfter` the anchor, a
 checkpoint inside an object or with another hash, an archive short of the head), killed slices

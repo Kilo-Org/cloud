@@ -61,7 +61,12 @@ export function kiloApiUtsResponseMeta(
 ): { status?: number; headers: Record<string, string> } | null {
   const cause = contextError?.cause;
   if (cause instanceof AuthContextError && cause.challenge !== undefined) {
-    return { headers: { 'www-authenticate': cause.challenge, 'cache-control': 'no-store' } };
+    // The JSONL adapter builds its head response from `errors: []`, so name the status here too:
+    // an anonymous opted-in request stays a 401 that carries the discovery challenge.
+    return {
+      status: 401,
+      headers: { 'www-authenticate': cause.challenge, 'cache-control': 'no-store' },
+    };
   }
   if (!(cause instanceof KiloApiUtsRefusal)) return null;
   const headers: Record<string, string> = {};

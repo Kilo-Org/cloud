@@ -91,6 +91,47 @@ describe('/api/auto-routing/mode', () => {
     expect(mockedUpdateMode).not.toHaveBeenCalled();
   });
 
+  test('forwards an anonymous UTS discovery challenge instead of a bare 401', async () => {
+    const challenge =
+      'Bearer resource_metadata="https://kilo.test/.well-known/oauth-protected-resource"';
+    const discovery = NextResponse.json(failureResult('Unauthorized'), {
+      status: 401,
+      headers: { 'www-authenticate': challenge, 'cache-control': 'no-store' },
+    });
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: null,
+      authFailedResponse: discovery,
+      utsDiscoveryChallenge: true,
+    } as never);
+
+    const getResponse = await GET(request());
+    const putResponse = await PUT(request('', { mode: 'best_accuracy' }));
+
+    for (const response of [getResponse, putResponse]) {
+      expect(response).toBe(discovery);
+      expect(response.status).toBe(401);
+      expect(response.headers.get('www-authenticate')).toBe(challenge);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+    }
+    await expect(getResponse.json()).resolves.toEqual(failureResult('Unauthorized'));
+    expect(mockedGetMode).not.toHaveBeenCalled();
+    expect(mockedUpdateMode).not.toHaveBeenCalled();
+  });
+
+  test('keeps its bare 401 when the shared code did not mark discovery', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: null,
+      authFailedResponse: NextResponse.json(failureResult('Invalid API token'), { status: 401 }),
+      credentialsRejected: true,
+    } as never);
+
+    const response = await GET(request());
+
+    expect(response.status).toBe(401);
+    await expect(response.json()).resolves.toEqual({ error: 'Authentication required' });
+    expect(mockedUpdateMode).not.toHaveBeenCalled();
+  });
+
   test('passes the selected bearer refusal through without reading or changing routing mode', async () => {
     const refused = NextResponse.json(failureResult('temporarily_unavailable'), {
       status: 503,

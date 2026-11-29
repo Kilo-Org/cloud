@@ -62,8 +62,12 @@ async function resolveOwner(
     adminOnly: false,
     uts: { scope: utsScope, ...(organizationId !== null && { organizationId }) },
   });
-  // The UTS gate's answer keeps its status and challenge; a 503 must not become a 401.
-  if (auth.authFailedResponse && auth.utsRefusal) return { response: auth.authFailedResponse };
+  // The UTS gate's answer keeps its status and challenge; a 503 must not become a 401. Trusted
+  // shared code marks a genuinely anonymous, UTS-ready 401 the same way: the caller learns where
+  // to get a token instead of reading a bare sign-in error.
+  if (auth.authFailedResponse && (auth.utsRefusal || auth.utsDiscoveryChallenge === true)) {
+    return { response: auth.authFailedResponse };
+  }
   if (!auth.user || auth.authFailedResponse) {
     return { response: NextResponse.json({ error: 'Authentication required' }, { status: 401 }) };
   }

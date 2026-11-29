@@ -8,12 +8,18 @@ import { type NextRequest, NextResponse } from 'next/server';
 export async function GET(
   request: NextRequest
 ): Promise<NextResponse<{ error: string } | { notifications: KiloNotification[] }>> {
-  const { user, authFailedResponse, credentialsRejected, utsRefusal } = await getUserFromAuth({
+  const auth = await getUserFromAuth({
     adminOnly: false,
     uts: { scope: KILO_API_UTS_SCOPES.notificationsRead },
   });
+  const { user, authFailedResponse, credentialsRejected, utsRefusal } = auth;
 
   if (authFailedResponse) {
+    // Trusted shared code marks a genuinely anonymous, UTS-ready 401 so the client learns where
+    // to get a token; that answer goes out unchanged, never as the re-sign-in notice.
+    if (auth.utsDiscoveryChallenge === true) {
+      return authFailedResponse;
+    }
     // The bearer gate's answers (`utsRefusal`), a verified token's missing account included, go
     // out unchanged with their challenge; the re-sign-in notice is for every other 401.
     if (authFailedResponse.status === 401 && !utsRefusal) {

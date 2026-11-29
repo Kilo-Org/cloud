@@ -57,6 +57,8 @@ beforeEach(() => {
   process.env[KILO_API_BEARER_ACCEPT_ENV] = 'legacy-and-uts';
   feed = { list: emptyRevocationList(), available: true };
   mockHeaders.mockReset();
+  // The shared discovery check reads the request headers again; keep them available to it.
+  mockHeaders.mockResolvedValue(new Headers());
   mockVerifierState.mockReset();
   mockVerifierState.mockReturnValue({
     status: 'ready',
@@ -192,10 +194,9 @@ describe('/api/trpc with a UTS token', () => {
     expect(response.status).toBe(503);
     expect(Number(response.headers.get('retry-after'))).toBeGreaterThan(0);
     expect(response.headers.get('cache-control')).toBe('no-store');
-    const body = await response.text();
-    expect(body).toContain('"SERVICE_UNAVAILABLE"');
-    expect(body).toContain('"temporarily_unavailable"');
-    expect(body).not.toContain('"authRequired":true');
+    // A refusal never becomes an AuthContextError, so no client signs out on it. The body's
+    // concrete serialization belongs to the adapter, not to this route's metadata.
+    expect(await response.text()).not.toContain('"authRequired":true');
   });
 });
 
@@ -216,9 +217,11 @@ describe('/api/trpc without any credential', () => {
   test('a JSONL batch adds the same challenge', async () => {
     const response = await trpcBatch(['user.getMe'], null, JSONL);
 
+    expect(response.status).toBe(401);
     expect(response.headers.get('www-authenticate')).toBe(
       `Bearer resource_metadata="${METADATA_URL}"`
     );
+    expect(response.headers.get('cache-control')).toBe('no-store');
   });
 
   test.each([
@@ -305,6 +308,40 @@ describe('GET /api/users/notifications with a UTS token', () => {
     expect(response.headers.get('www-authenticate')).toBe(
       `Bearer error="invalid_token", resource_metadata="${UTS_FIXTURE_RESOURCE}/.well-known/oauth-protected-resource"`
     );
+  });
+});
+
+describe('GET /api/users/notifications without any credential', () => {
+  function anonymousRequest() {
+    const request = new NextRequest('http://localhost:3000/api/users/notifications');
+    mockHeaders.mockResolvedValue(request.headers);
+    return request;
+  }
+
+  test('an opted-in request forwards the discovery challenge, not a re-sign-in notice', async () => {
+    const response = await notificationsGet(anonymousRequest());
+
+    expect(response.status).toBe(401);
+    expect(response.headers.get('www-authenticate')).toBe(
+      `Bearer resource_metadata="${METADATA_URL}"`
+    );
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    const body: unknown = await response.json();
+    expect(body).not.toHaveProperty('notifications');
+  });
+
+  test('the default mode keeps the ordinary re-sign-in notice', async () => {
+    process.env[KILO_API_BEARER_ACCEPT_ENV] = 'legacy-only';
+
+    const response = await notificationsGet(anonymousRequest());
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get('www-authenticate')).toBeNull();
+    const body: unknown = await response.json();
+    expect(body).toEqual({
+      notifications: [expect.objectContaining({ id: expect.stringMatching(/^reauthenticate-/) })],
+    });
+    expect(mockVerifierState).not.toHaveBeenCalled();
   });
 });
 

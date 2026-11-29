@@ -83,6 +83,7 @@ import {
   isBrowserSessionBindingCurrent,
   utsBrowserSessionEnvironment,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import {
   isCloudAgentAuthorityHttpPathAllowed,
@@ -434,6 +435,11 @@ type GetAuthResponse =
        * interpret it as a missing session.
        */
       utsRefusal?: KiloApiUtsRefusalCode;
+      /**
+       * Set only when an opted-in request that presented no credential at all got the UTS discovery
+       * challenge (`withUtsDiscoveryChallenge`). It is not a bearer refusal: `utsRefusal` stays unset.
+       */
+      utsDiscoveryChallenge?: true;
     }
   | {
       user: User;
@@ -471,6 +477,7 @@ type GetAuthResponse =
       /** `uts` when a UTS browser session (`kilo-web`) authenticated the request. */
       browserSessionFamily?: 'uts';
       utsRefusal?: undefined;
+      utsDiscoveryChallenge?: undefined;
     };
 
 export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAuthResponse> {
@@ -1102,26 +1109,64 @@ async function resolveKiloApiBearer(
 }
 
 /**
- * RFC 6750 section 3 and design 7: an opted-in request that carries no credential at all learns
- * where to get a UTS token. Only while this instance serves that metadata (the mode admits UTS and
- * the verifier is configured), and only for a plain 401: a browser session that was refused (a
- * rejected credential), could not be checked (503) or was accepted keeps its own answer. No
- * verifier, key set or feed I/O; the verifier is only built.
+ * RFC 6750 section 3 and design 7: an opted-in request that presented no credential at all learns
+ * where to get a UTS token. `resolveUserFromSession` calls it only for an opted-in route's request,
+ * with that request's `Cookie` header, where no UTS browser session answered and NextAuth read no
+ * session, on a request without an `Authorization` header. A request that still sends a browser
+ * session cookie keeps the plain 401, as a revoked, accountless or refused session does: a NextAuth
+ * one NextAuth rejected (expired or undecodable), or a UTS one this deployment did not read (its
+ * switch off or its setup unavailable). Only while this instance serves that metadata (the mode
+ * admits UTS and the verifier is configured). No verifier, key set or feed I/O; the verifier is
+ * only built.
  */
-async function withUtsDiscoveryChallenge(result: GetAuthResponse): Promise<GetAuthResponse> {
-  if (result.user || result.authFailedResponse.status !== 401 || result.credentialsRejected) {
-    return result;
-  }
-  if (kiloApiBearerAcceptance()?.uts !== true) return result;
+async function withUtsDiscoveryChallenge(
+  unauthorized: Extract<GetAuthResponse, { user: null }>,
+  cookieHeader: string | null
+): Promise<GetAuthResponse> {
+  if (kiloApiBearerAcceptance()?.uts !== true) return unauthorized;
+  if (mayCarryBrowserSessionCookie(cookieHeader)) return unauthorized;
   const transport = await import('@kilocode/web-shared/lib/user/kilo-api-uts-transport');
   const state = transport.kiloApiUserVerifier();
-  if (state.status !== 'ready') return result;
-  result.authFailedResponse.headers.set(
+  if (state.status !== 'ready') return unauthorized;
+  unauthorized.authFailedResponse.headers.set(
     'www-authenticate',
     `Bearer ${resourceMetadataParameter(state.resource)}`
   );
-  result.authFailedResponse.headers.set('cache-control', 'no-store');
-  return result;
+  unauthorized.authFailedResponse.headers.set('cache-control', 'no-store');
+  return { ...unauthorized, utsDiscoveryChallenge: true };
+}
+
+/**
+ * NextAuth's session cookie name, `__Secure-`-prefixed where the app runs over HTTPS. NextAuth's
+ * reader takes every cookie whose name starts with it as a chunk of the session.
+ */
+const NEXTAUTH_SESSION_COOKIE_NAMES = [
+  'next-auth.session-token',
+  '__Secure-next-auth.session-token',
+];
+
+/** The UTS browser session cookie under each environment's name, read here or not. */
+const UTS_SESSION_COOKIE_NAMES: ReadonlySet<string> = new Set(
+  (['production', 'staging', 'development'] satisfies UtsEnvironment[]).map(
+    environment => browserSessionCookieNames(environment).session
+  )
+);
+
+/**
+ * Whether a `Cookie` header holds a browser session cookie: one NextAuth's reader would take as its
+ * session, under either prefix, or a UTS session cookie under any environment's name. A presented
+ * session that was rejected or not read is never mistaken for none.
+ */
+function mayCarryBrowserSessionCookie(cookieHeader: string | null): boolean {
+  if (cookieHeader === null) return false;
+  return cookieHeader.split(';').some(pair => {
+    const separator = pair.indexOf('=');
+    const name = (separator === -1 ? pair : pair.slice(0, separator)).trim();
+    return (
+      UTS_SESSION_COOKIE_NAMES.has(name) ||
+      NEXTAUTH_SESSION_COOKIE_NAMES.some(sessionName => name.startsWith(sessionName))
+    );
+  });
 }
 
 async function resolveUserFromAuth(
@@ -1249,13 +1294,22 @@ async function resolveUserFromAuth(
   // On apps/ai-gateway `readSession` finds no session, so this is the anonymous result.
   // An admin request reads the row from the primary: the staff admission needs
   // the current role and pepper, and this read then serves both.
-  const result = await resolveUserFromSession(opts, opts.adminOnly ? db : readDb);
-  return opts.uts === undefined ? result : withUtsDiscoveryChallenge(result);
+  return resolveUserFromSession(
+    opts,
+    opts.adminOnly ? db : readDb,
+    opts.uts === undefined ? undefined : { cookieHeader: headersList.get('cookie') }
+  );
 }
 
+/**
+ * `discovery` carries the request's `Cookie` header for an opted-in route (`null` when it has none).
+ * Without it the request's cookies are unknown here, so a missing session never earns the UTS
+ * discovery challenge.
+ */
 async function resolveUserFromSession(
   opts: RequiredPermissions,
-  fromDb: typeof db
+  fromDb: typeof db,
+  discovery?: { cookieHeader: string | null }
 ): Promise<GetAuthResponse> {
   // A request with a UTS session cookie belongs to the UTS family; no NextAuth session answers it.
   const utsBrowserSession = await resolveUtsBrowserSession(opts, fromDb);
@@ -1264,7 +1318,13 @@ async function resolveUserFromSession(
   const session = await readSession();
   const maybeKiloUserId = session?.kiloUserId;
 
-  if (!maybeKiloUserId) return authError(401, 'Unauthorized', '?');
+  if (!maybeKiloUserId) {
+    const unauthorized = authError(401, 'Unauthorized', '?');
+    // A session without an account id was still presented: only no session at all is anonymous.
+    return session === null && discovery !== undefined
+      ? withUtsDiscoveryChallenge(unauthorized, discovery.cookieHeader)
+      : unauthorized;
+  }
 
   const user = await findUserById(maybeKiloUserId, fromDb);
   if (!user) return authError(401, 'Unauthorized (D)', maybeKiloUserId);

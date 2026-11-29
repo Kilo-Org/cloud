@@ -3,6 +3,7 @@ const mockGetServerSession = jest.fn();
 const mockVerifierState = jest.fn();
 const mockPrewarm = jest.fn();
 const mockReadBrowserSession = jest.fn();
+const mockBrowserSessionSetup = jest.fn();
 
 jest.mock('next/headers', () => ({
   headers: () => mockHeaders(),
@@ -24,12 +25,12 @@ jest.mock('@kilocode/web-shared/lib/user/kilo-api-uts-transport', () => ({
   kiloApiUserVerifier: () => mockVerifierState(),
 }));
 
-// Reached only by the one test that sets `UTS_BROWSER_SESSIONS` and sends its cookie.
+// Reached only by the tests that set `UTS_BROWSER_SESSIONS` and send its cookie.
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   ...jest.requireActual<Record<string, unknown>>(
     '@kilocode/web-shared/lib/uts-bff/browser-session'
   ),
-  browserSessionSetup: () => ({}),
+  browserSessionSetup: () => mockBrowserSessionSetup(),
   readBrowserSession: (...args: unknown[]) => mockReadBrowserSession(...args),
 }));
 
@@ -115,6 +116,9 @@ beforeEach(() => {
   // A new verifier per test: a cold instance with its own key-set and feed copy.
   verifier = createKiloApiUserVerifier(fixture.transport(feed));
   mockPrewarm.mockReset();
+  mockReadBrowserSession.mockReset();
+  mockBrowserSessionSetup.mockReset();
+  mockBrowserSessionSetup.mockReturnValue({});
   mockVerifierState.mockReset();
   mockVerifierState.mockReturnValue({
     status: 'ready',
@@ -832,6 +836,7 @@ describe('an opted-in request without any credential', () => {
     expect(result.user).toBeNull();
     expect(result.utsRefusal).toBeUndefined();
     expect(result.credentialsRejected).toBe(false);
+    expect(result.utsDiscoveryChallenge).toBe(true);
     expect(result.authFailedResponse?.status).toBe(401);
     expect(result.authFailedResponse?.headers.get('www-authenticate')).toBe(
       `Bearer ${RESOURCE_METADATA}`
@@ -852,6 +857,7 @@ describe('an opted-in request without any credential', () => {
 
     expect(result.authFailedResponse?.status).toBe(401);
     expect(result.authFailedResponse?.headers.get('www-authenticate')).toBeNull();
+    expect(result.utsDiscoveryChallenge).toBeUndefined();
     expect(mockVerifierState).not.toHaveBeenCalled();
   });
 
@@ -864,6 +870,7 @@ describe('an opted-in request without any credential', () => {
 
     expect(result.authFailedResponse?.status).toBe(401);
     expect(result.authFailedResponse?.headers.get('www-authenticate')).toBeNull();
+    expect(result.utsDiscoveryChallenge).toBeUndefined();
   });
 
   test('a browser session that could not be checked keeps its retryable 503', async () => {
@@ -883,10 +890,144 @@ describe('an opted-in request without any credential', () => {
       expect(result.authFailedResponse?.status).toBe(503);
       expect(result.authFailedResponse?.headers.get('retry-after')).toBe('7');
       expect(result.authFailedResponse?.headers.get('www-authenticate')).toBeNull();
+      expect(result.utsDiscoveryChallenge).toBeUndefined();
       expect(mockGetServerSession).not.toHaveBeenCalled();
       expect(mockVerifierState).not.toHaveBeenCalled();
     } finally {
       delete process.env.UTS_BROWSER_SESSIONS;
     }
+  });
+});
+
+describe('the discovery challenge needs a request that presented no session', () => {
+  type AuthResult = Awaited<ReturnType<typeof getUserFromAuth>>;
+
+  beforeEach(() => {
+    setMode('legacy-and-uts');
+  });
+
+  async function expectPlainRefusal(result: AuthResult, error: string): Promise<void> {
+    expect(result.user).toBeNull();
+    expect(result.utsDiscoveryChallenge).toBeUndefined();
+    expect(result.utsRefusal).toBeUndefined();
+    expect(result.authFailedResponse?.status).toBe(401);
+    expect(result.authFailedResponse?.headers.get('www-authenticate')).toBeNull();
+    expect(await result.authFailedResponse?.json()).toEqual({ success: false, error });
+    expect(mockVerifierState).not.toHaveBeenCalled();
+  }
+
+  // No cookie header in these three: the session itself, not the cookie check, must decide.
+  test('a NextAuth session revoked by a pepper rotation keeps its 401', async () => {
+    const user = await insertTestUser({ web_session_pepper: 'current-web-session-pepper' });
+    mockHeaders.mockResolvedValue(new Headers());
+    mockGetServerSession.mockResolvedValue({
+      kiloUserId: user.id,
+      webSessionPepper: 'revoked-web-session-pepper',
+    });
+
+    await expectPlainRefusal(await getUserFromAuth(ROUTE), 'Reauthentication required');
+  });
+
+  test('a NextAuth session naming no account keeps its plain 401', async () => {
+    mockHeaders.mockResolvedValue(new Headers());
+    mockGetServerSession.mockResolvedValue({
+      kiloUserId: `missing-user-${Math.random()}`,
+      webSessionPepper: null,
+    });
+
+    await expectPlainRefusal(await getUserFromAuth(ROUTE), 'Unauthorized (D)');
+  });
+
+  test('a NextAuth session without an account id keeps its plain 401', async () => {
+    mockHeaders.mockResolvedValue(new Headers());
+    mockGetServerSession.mockResolvedValue({ webSessionPepper: null });
+
+    await expectPlainRefusal(await getUserFromAuth(ROUTE), 'Unauthorized');
+  });
+
+  test.each([
+    'next-auth.session-token=expired',
+    '__Secure-next-auth.session-token=undecodable',
+    '__Secure-next-auth.session-token.0=a; __Secure-next-auth.session-token.1=b',
+    'theme=dark; next-auth.session-token.extra=read-as-a-chunk',
+    'next-auth.session-token',
+  ])('a NextAuth session cookie NextAuth rejected (%j) keeps the plain 401', async cookie => {
+    mockHeaders.mockResolvedValue(new Headers({ cookie }));
+    mockGetServerSession.mockResolvedValue(null);
+
+    await expectPlainRefusal(await getUserFromAuth(ROUTE), 'Unauthorized');
+  });
+
+  test('cookies NextAuth does not read as its session do not count as one', async () => {
+    mockHeaders.mockResolvedValue(
+      new Headers({
+        cookie: 'next-auth.csrf-token=c; next-auth.callback-url=u; x=next-auth.session-token',
+      })
+    );
+    mockGetServerSession.mockResolvedValue(null);
+
+    const result = await getUserFromAuth(ROUTE);
+
+    expect(result.utsDiscoveryChallenge).toBe(true);
+    expect(result.authFailedResponse?.headers.get('www-authenticate')).toBe(
+      `Bearer ${RESOURCE_METADATA}`
+    );
+    expect(result.authFailedResponse?.headers.get('cache-control')).toBe('no-store');
+  });
+
+  test('an accepted NextAuth session is answered without discovery', async () => {
+    const user = await insertTestUser();
+    mockHeaders.mockResolvedValue(new Headers({ cookie: 'next-auth.session-token=session' }));
+    mockGetServerSession.mockResolvedValue({ kiloUserId: user.id, webSessionPepper: null });
+
+    const result = await getUserFromAuth(ROUTE);
+
+    expect(result.user?.id).toBe(user.id);
+    expect(result.utsDiscoveryChallenge).toBeUndefined();
+    expect(mockVerifierState).not.toHaveBeenCalled();
+  });
+
+  describe('a UTS session cookie this deployment did not read', () => {
+    afterEach(() => {
+      delete process.env.UTS_BROWSER_SESSIONS;
+    });
+
+    test.each(['kilo-web-session=handle', '__Host-kilo-web-session=handle'])(
+      'with the switch off (%j) keeps the plain 401',
+      async cookie => {
+        mockHeaders.mockResolvedValue(new Headers({ cookie }));
+        mockGetServerSession.mockResolvedValue(null);
+
+        await expectPlainRefusal(await getUserFromAuth(ROUTE), 'Unauthorized');
+        expect(mockReadBrowserSession).not.toHaveBeenCalled();
+      }
+    );
+
+    test('with its setup unavailable keeps the plain 401', async () => {
+      process.env.UTS_BROWSER_SESSIONS = 'on';
+      mockBrowserSessionSetup.mockReturnValue(null);
+      mockHeaders.mockResolvedValue(
+        new Headers({ cookie: `${browserSessionCookieNames('development').session}=handle` })
+      );
+      mockGetServerSession.mockResolvedValue(null);
+
+      await expectPlainRefusal(await getUserFromAuth(ROUTE), 'Unauthorized');
+      expect(mockBrowserSessionSetup).toHaveBeenCalled();
+      expect(mockReadBrowserSession).not.toHaveBeenCalled();
+    });
+
+    test('a request without one still gets the challenge with the switch on', async () => {
+      process.env.UTS_BROWSER_SESSIONS = 'on';
+      mockHeaders.mockResolvedValue(new Headers({ cookie: 'theme=dark' }));
+      mockGetServerSession.mockResolvedValue(null);
+
+      const result = await getUserFromAuth(ROUTE);
+
+      expect(result.utsDiscoveryChallenge).toBe(true);
+      expect(result.authFailedResponse?.headers.get('www-authenticate')).toBe(
+        `Bearer ${RESOURCE_METADATA}`
+      );
+      expect(mockBrowserSessionSetup).not.toHaveBeenCalled();
+    });
   });
 });

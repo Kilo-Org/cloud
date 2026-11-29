@@ -3,16 +3,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  REVIEWED_TARGETS,
+  WRITER_SECRET,
   infisicalStoredForm,
   runTick,
   serializationParity,
   utf8Parity,
   validateBatch,
 } from './src/core.mjs';
-import { BATCH } from './src/manifest.mjs';
 import { parseReceipt } from './checks.mjs';
 import {
+  BATCH,
+  WRITER_TOKEN,
   fakeGateNamespace,
   fakeInfisical,
   iso,
@@ -20,6 +21,10 @@ import {
   makeEnv,
   syntheticValues,
 } from './fakes.mjs';
+
+// The checked-in table's one Notifications target.
+const TARGET = `${BATCH.rows[0].secretPath}/${BATCH.rows[0].secretKey}`;
+const REVIEWED_TARGETS = [TARGET];
 
 const T0 = Date.parse('2026-11-27T16:00:00Z');
 const NOT_BEFORE = iso(T0 - 60_000);
@@ -39,6 +44,7 @@ async function tick(o = {}) {
       notBefore: o.notBefore ?? NOT_BEFORE,
       notAfter: o.notAfter ?? NOT_AFTER,
       armed: o.armed ?? true,
+      tokenExpiresAt: o.tokenExpiresAt,
       extra: o.extra,
       readLog,
     });
@@ -72,19 +78,19 @@ async function tick(o = {}) {
     'only eu.infisical.com, redirects not followed'
   );
   if (!o.batch) {
-    const parsed = parseReceipt(text);
+    const parsed = parseReceipt(text, BATCH);
     assert.deepEqual(parsed.failures, [], 'the receipt passes the shared parser');
   }
   return { receipt, fake, readLog, gate, values, env };
 }
 
-test('first armed in-window tick: one gate, one login, 1 read, 1 create, exact bytes, revoke, 401', async () => {
+test('first armed in-window tick: one gate, 1 read, 1 create, exact bytes, revoke, 401', async () => {
   const { receipt, fake, readLog, values, gate } = await tick();
   assert.deepEqual(
     [receipt.outcome, receipt.reason, receipt.gate, receipt.armed, receipt.window],
     ['complete', null, 'consumed_now', true, 'open']
   );
-  assert.deepEqual([receipt.logins, receipt.reads, receipt.posts], [1, 1, 1]);
+  assert.deepEqual([receipt.reads, receipt.posts], [1, 1]);
   assert.deepEqual(readLog, ['EXPO_ACCESS_TOKEN']);
   assert.equal(receipt.rows.length, 1);
   const [r] = receipt.rows;
@@ -103,7 +109,6 @@ test('first armed in-window tick: one gate, one login, 1 read, 1 create, exact b
   assert.deepEqual(
     fake.calls.map(c => `${c.method} ${c.path}`),
     [
-      'POST /api/v1/auth/universal-auth/login',
       `POST /api/v4/secrets/${BATCH.rows[0].secretKey}`,
       'POST /api/v1/auth/token/revoke',
       'GET /api/v4/secrets',
@@ -119,7 +124,7 @@ test('first armed in-window tick: one gate, one login, 1 read, 1 create, exact b
 test('the access token has exactly two uses: the create and the denial probe', async () => {
   const fake = fakeInfisical({ revokeStatus: 500 });
   const { receipt } = await tick({ fake });
-  const [token] = fake.issued;
+  const token = WRITER_TOKEN;
   assert.deepEqual([fake.tokens.get(token).uses, fake.tokens.get(token).limit], [2, 2]);
   assert.deepEqual([receipt.revoked, receipt.denialProved], [false, false]);
   // A third use (any replay of the token) is refused as exhausted.
@@ -129,7 +134,7 @@ test('the access token has exactly two uses: the create and the denial probe', a
   assert.equal(replay.status, 401);
 });
 
-test('second tick: idle already_consumed with the prior outcome, no login, read or write', async () => {
+test('second tick: idle already_consumed with the prior outcome, no read or write', async () => {
   const first = await tick();
   const again = await tick({
     env: first.env,
@@ -138,10 +143,10 @@ test('second tick: idle already_consumed with the prior outcome, no login, read 
     values: first.values,
   });
   assert.deepEqual(
-    [again.receipt.outcome, again.receipt.reason, again.receipt.prior, again.receipt.logins],
-    ['idle', 'already_consumed', 'complete', 0]
+    [again.receipt.outcome, again.receipt.reason, again.receipt.prior],
+    ['idle', 'already_consumed', 'complete']
   );
-  assert.deepEqual([first.fake.calls.length, first.readLog.length], [4, 1]);
+  assert.deepEqual([first.fake.calls.length, first.readLog.length], [3, 1]);
 });
 
 test('eight racing ticks: exactly one is admitted', async () => {
@@ -169,7 +174,7 @@ test('eight racing ticks: exactly one is admitted', async () => {
   );
   assert.equal(rs.filter(r => r.gate === 'consumed_now').length, 1);
   assert.equal(rs.filter(r => r.reason === 'already_consumed').length, 7);
-  assert.deepEqual([readLog.length, fake.creates, fake.clientSecretUses], [1, 1, 1]);
+  assert.deepEqual([readLog.length, fake.creates, fake.logins], [1, 1, 0]);
 });
 
 test('unarmed tick (writer not installed): readiness receipt only, no gate, auth or read', async () => {
@@ -212,7 +217,7 @@ test('refusals before the gate: no gate, auth or read', async t => {
     not_ready_pins_long: { notAfter: iso(T0 + 31 * 60_000) },
     not_ready_pins_short: { notAfter: iso(T0 + 3 * 60_000) },
     not_ready_env_closed: { extra: { EXTRA_SERVICE: {} } },
-    writer_credential_malformed: { extra: { M65_INFISICAL_CLIENT_SECRET: 'short' } },
+    writer_credential_malformed: { extra: { [WRITER_SECRET]: 'short' } },
   };
   for (const [name, o] of Object.entries(cases)) {
     await t.test(name, async () => {
@@ -232,9 +237,18 @@ test('batch closure: secret_text rows, other targets and other batch shapes are 
   assert.equal(validateBatch(BATCH), null);
   assert.equal(validateBatch(withRow({ kind: 'secret_text' })), 'secret_text_not_cross_script');
   assert.equal(validateBatch(withRow({ storeId: '0'.repeat(32) })), 'row_store_not_allowed');
-  assert.equal(validateBatch(withRow({ secretPath: '/ci' })), 'row_target_not_reviewed');
+  assert.equal(validateBatch(withRow({ secretPath: '/ci' })), 'row_target_not_allowed');
+  assert.equal(validateBatch(withRow({ secretPath: '/shared' })), 'row_target_not_allowed');
+  // A target may equal its own row's store name, never another row's.
+  assert.equal(validateBatch(withRow({ secretKey: 'EXPO_ACCESS_TOKEN' })), null);
   assert.equal(
-    validateBatch(withRow({ secretKey: 'EXPO_ACCESS_TOKEN' })),
+    validateBatch({
+      ...BATCH,
+      rows: [
+        ...BATCH.rows,
+        { ...BATCH.rows[0], binding: 'OTHER', secretName: BATCH.rows[0].secretKey, secretKey: 'K' },
+      ],
+    }),
     'row_target_is_store_name'
   );
   assert.equal(
@@ -251,15 +265,12 @@ test('batch closure: secret_text rows, other targets and other batch shapes are 
   );
 });
 
-test('M108: the three 1Password-sourced targets can never join the copy batch', () => {
-  assert.deepEqual(REVIEWED_TARGETS, ['/workloads/notifications/NOTIFICATIONS_EXPO_ACCESS_TOKEN']);
-  const excluded = [
-    {
-      binding: 'APNS_PRIVATE_KEY',
-      secretName: 'APNS_PRIVATE_KEY_PROD',
-      secretPath: '/workloads/notifications',
-      secretKey: 'NOTIFICATIONS_APNS_PRIVATE_KEY',
-    },
+test('M108: the fixture batch is the Expo target; the /shared names are never targets', () => {
+  assert.deepEqual(
+    BATCH.rows.map(r => `${r.secretPath}/${r.secretKey}`),
+    ['/workloads/notifications/NOTIFICATIONS_EXPO_ACCESS_TOKEN']
+  );
+  const shared = [
     {
       binding: 'NEXTAUTH_SECRET',
       secretName: 'NEXTAUTH_SECRET_PROD',
@@ -273,15 +284,28 @@ test('M108: the three 1Password-sourced targets can never join the copy batch', 
       secretKey: 'INTERNAL_API_SECRET',
     },
   ].map(r => ({ ...BATCH.rows[0], ...r }));
-  for (const row of excluded) {
+  for (const row of shared) {
+    assert.equal(validateBatch({ ...BATCH, rows: [row] }), 'row_target_not_allowed', row.secretKey);
     assert.equal(
-      validateBatch({ ...BATCH, rows: [row] }),
-      'row_target_not_reviewed',
+      validateBatch({ ...BATCH, rows: [...BATCH.rows, row] }),
+      'row_target_not_allowed',
       row.secretKey
     );
-    assert.equal(validateBatch({ ...BATCH, rows: [...BATCH.rows, row] }), 'batch_row_count');
   }
-  assert.equal(validateBatch({ ...BATCH, rows: [BATCH.rows[0], ...excluded] }), 'batch_row_count');
+  // The APNs target sits in the same folder: only the table keeps it out (checks.mjs
+  // `checkSource` refuses any batch that is not the table's).
+  assert.equal(
+    validateBatch({
+      ...BATCH,
+      rows: Array.from({ length: 17 }, (_, i) => ({
+        ...BATCH.rows[0],
+        binding: `B${i}`,
+        secretName: `S${i}`,
+        secretKey: `NOTIFICATIONS_K${i}`,
+      })),
+    }),
+    'batch_row_count'
+  );
 });
 
 test('byte and serialization parity: true and false paths', () => {
@@ -388,32 +412,6 @@ test('create-side stops: one POST each, no retry, revoke still runs', async t =>
   }
 });
 
-test('login refusals read nothing', async () => {
-  const used = await tick({ fakeOpts: { loginStatus: 401 } });
-  assert.deepEqual(
-    [used.receipt.reason, used.receipt.reads, used.receipt.revoked],
-    ['login_http_401', 0, false]
-  );
-  const long = await tick({ fakeOpts: { ttl: 600 } });
-  assert.deepEqual(
-    [long.receipt.reason, long.receipt.reads, long.receipt.revoked, long.receipt.denialProved],
-    ['login_token_not_bounded', 0, true, true]
-  );
-  const invalid = await tick({ fakeOpts: { loginBody: { expiresIn: 300 } } });
-  assert.deepEqual([invalid.receipt.reason, invalid.receipt.reads], ['login_response_invalid', 0]);
-  const fake = fakeInfisical();
-  const reset = await tick({
-    fake,
-    fetchImpl: (u, i) =>
-      String(u).endsWith('/universal-auth/login')
-        ? Promise.resolve(new Response(erroringBody(), { status: 200 }))
-        : fake.fetch(u, i),
-  });
-  assert.deepEqual([reset.receipt.reason, reset.receipt.reads], ['login_response_unreadable', 0]);
-  const amb = await tick({ fetchImpl: () => Promise.reject(new Error('net')) });
-  assert.deepEqual([amb.receipt.reason, amb.receipt.reads], ['login_transport_ambiguous', 0]);
-});
-
 test('failed revoke: the unrevoked create-only token answers 403, so the run is not complete', async () => {
   const { receipt } = await tick({ fakeOpts: { revokeStatus: 500 } });
   assert.deepEqual(
@@ -423,7 +421,7 @@ test('failed revoke: the unrevoked create-only token answers 403, so the run is 
   assert.ok(receipt.rows.every(r => r.created === 'yes'));
 });
 
-test('ambiguous gate refuses with no login or read', async () => {
+test('ambiguous gate refuses with no read', async () => {
   const broken = {
     state: { calls: 0 },
     ns: {
@@ -432,13 +430,10 @@ test('ambiguous gate refuses with no login or read', async () => {
     },
   };
   const { receipt, fake, readLog } = await tick({ gate: broken });
-  assert.deepEqual(
-    [receipt.reason, receipt.logins, readLog.length, fake.calls.length],
-    ['gate_ambiguous', 0, 0, 0]
-  );
+  assert.deepEqual([receipt.reason, readLog.length, fake.calls.length], ['gate_ambiguous', 0, 0]);
 });
 
-test('restart with a fresh gate after a consumed run: the one-use client secret stops it before any read', async () => {
+test('restart with a fresh gate after a consumed run: the revoked token stops it at the create', async () => {
   const first = await tick();
   const readLog = [];
   const env = makeEnv({
@@ -456,7 +451,8 @@ test('restart with a fresh gate after a consumed run: the one-use client secret 
     fetchImpl: first.fake.fetch,
     batch: BATCH,
   });
-  assert.deepEqual([r.reason, readLog.length, first.fake.creates], ['login_http_401', 0, 1]);
+  assert.deepEqual([r.reason, readLog.length, first.fake.creates], ['create_http_401', 1, 1]);
+  assert.equal(r.rows[0].created, 'no');
 });
 
 // Clock that returns the queued instants in order, then repeats the last one.
@@ -475,23 +471,36 @@ test('mid-run stops before that row write: read failure, window end, token expir
   );
 
   const end = Date.parse(NOT_AFTER);
-  const late = await tick({ now: clock(T0, T0, end) });
+  const late = await tick({ now: clock(T0, end) });
   assert.deepEqual(
     [late.receipt.reason, late.receipt.reads, late.receipt.posts, late.receipt.revoked],
     ['window_closed_before_read', 0, 0, true]
   );
+  const finishedLate = await tick({ now: clock(T0, T0, end) });
+  assert.deepEqual(
+    [
+      finishedLate.receipt.reason,
+      finishedLate.receipt.reads,
+      finishedLate.receipt.posts,
+      finishedLate.receipt.revoked,
+    ],
+    ['window_closed_before_create', 1, 0, true]
+  );
 
-  const exp = await tick({ now: clock(T0, T0, T0, T0, T0 + 295_000) });
+  const exp = await tick({
+    tokenExpiresAt: T0 + 300_000,
+    now: clock(T0, T0, T0 + 295_000),
+  });
   assert.deepEqual(
     [exp.receipt.reason, exp.receipt.reads, exp.receipt.posts, exp.receipt.revoked],
     ['token_expiring_before_create', 1, 0, true]
   );
 
-  // now() calls: window, login, two pre-read checks, then the post-read check (#5) throws.
+  // now() calls: window, pre-read check, then the post-read check (#3) throws.
   let n = 0;
   const boom = await tick({
     now: () => {
-      if (++n === 5) throw new Error('synthetic internal failure');
+      if (++n === 3) throw new Error('synthetic internal failure');
       return T0;
     },
   });

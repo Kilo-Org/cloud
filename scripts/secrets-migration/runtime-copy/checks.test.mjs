@@ -1,36 +1,20 @@
 // Runner-side gates: tracked-source match, renderer, receipt parser, preflight, post-run, cleanup.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { RUN_VARS, newReceipt } from './src/core.mjs';
-import { BATCH } from './src/manifest.mjs';
+import * as C from './checks.mjs';
+import * as R from './render-config.mjs';
+import { TABLE } from './src/table.mjs';
 import {
-  EXPECTED_ALIASES,
-  NAME_MAP,
-  checkRenderedConfig,
-  checkSource,
-  evaluateCleanup,
-  evaluateCleanupCloudflare,
-  evaluateCleanupInfisical,
-  evaluatePostRun,
-  evaluatePostRunCloudflare,
-  evaluatePostRunInfisical,
-  bindArmedPreflight,
-  evaluatePreflight,
-  moduleHashes,
-  parseJsonc,
-  parseReceipt,
-  pathCovers,
-  readTrackedSource,
-  validatedNameTable,
-} from './checks.mjs';
-import { REPO_ROOT, buildConfig, insideRepo, parseArgs, pinProblems } from './render-config.mjs';
-import {
-  CLIENT_ID,
+  BATCH,
+  DISPATCH_RUN_ID,
+  FIXTURE,
+  IDENTITY_ID,
   RUN_ID,
   VERSION_ID,
   armedCopierBindings,
@@ -39,13 +23,44 @@ import {
   unarmedCopierBindings,
 } from './fakes.mjs';
 
+const { REPO_ROOT, SRC_DIR, insideRepo, parseArgs } = R;
+const {
+  WORKER_SOURCES,
+  bindArmedPreflight,
+  evaluateCleanup,
+  evaluateCleanupCloudflare,
+  evaluateCleanupInfisical,
+  moduleHashes,
+  parseJsonc,
+  pathCovers,
+} = C;
+// The fixture table's Notifications batch, its per-Worker sources, and every gate bound to it.
+const SRC = WORKER_SOURCES.notifications;
+const NAME_MAP = SRC.names;
+const EXPECTED_ALIASES = SRC.aliases;
+const readTrackedSource = () => C.readTrackedSource(SRC);
+const checkSource = (w, p, r, batch = BATCH, src = SRC) =>
+  C.checkSource(w, p, r, batch, src, FIXTURE);
+const validatedNameTable = () => C.validatedNameTable(BATCH, REPO_ROOT, FIXTURE);
+const pinProblems = (pins, nowMs) => R.pinProblems(pins, nowMs, FIXTURE);
+const buildConfig = pins => R.buildConfig(pins, SRC_DIR, FIXTURE);
+const checkRenderedConfig = (text, pins) => C.checkRenderedConfig(text, pins, SRC_DIR, FIXTURE);
+const parseReceipt = (text, batch = BATCH) => C.parseReceipt(text, batch);
+const evaluatePreflight = (input, batch = BATCH) => C.evaluatePreflight(input, batch);
+const evaluatePostRun = input => C.evaluatePostRun(input, BATCH);
+const evaluatePostRunCloudflare = input => C.evaluatePostRunCloudflare(input, BATCH);
+const evaluatePostRunInfisical = input => C.evaluatePostRunInfisical(input, BATCH);
+
 const HERE = fileURLToPath(new URL('.', import.meta.url));
 const T0 = Date.parse('2026-11-27T16:00:00Z');
+const WORKFLOW_SHA = 'c'.repeat(40);
 const PINS = {
   M65_RUN_ID: RUN_ID,
+  M65_BATCH: 'notifications',
   M65_NOT_BEFORE: iso(T0 + 20 * 60_000),
   M65_NOT_AFTER: iso(T0 + 45 * 60_000),
-  M65_INFISICAL_CLIENT_ID: CLIENT_ID,
+  M65_INFISICAL_IDENTITY_ID: IDENTITY_ID,
+  M65_TOKEN_EXPIRES_AT: String(T0 + 55 * 60_000),
 };
 const expect = (failures, code) =>
   assert.ok(failures.includes(code), `${code} in ${JSON.stringify(failures)}`);
@@ -97,32 +112,41 @@ test('M108: the copy batch is exactly the Expo row of the four-name map', () => 
   ]) {
     expect(checkSource(wranglerText, policyText, readerText, swap(patch)), code);
   }
-  // Another name map row (a 1Password-sourced target) is not a reviewed copy target.
+  // Another name map row (a 1Password-sourced target) is not in the reviewed table.
   for (const n of NAME_MAP.filter(x => x.binding !== 'EXPO_ACCESS_TOKEN')) {
     const failures = checkSource(wranglerText, policyText, readerText, swap(n));
-    assert.deepEqual(failures, ['batch_row_target_not_reviewed'], n.secretKey);
+    expect(failures, 'batch_not_in_table');
   }
 });
 
-test('name map proposals targeting a store name, a *_PROD name or the unprefixed APNs/Expo name refuse', () => {
+test('name map proposals targeting another row’s store name, a *_PROD name or the unprefixed APNs/Expo name refuse', () => {
   const { wranglerText, policyText, readerText } = readTrackedSource();
   const propose = (i, secretKey, secretPath = NAME_MAP[i].secretPath) =>
     NAME_MAP.map((r, j) => (j === i ? { ...r, secretKey, secretPath } : r));
   const cases = [
-    [propose(0, 'APNS_PRIVATE_KEY_PROD', '/shared'), 'target_is_store_name_APNS_PRIVATE_KEY_PROD'],
+    // Another row's store name: the APNs row proposing the Expo store entry's name.
+    [propose(0, 'EXPO_ACCESS_TOKEN'), 'target_is_store_name_EXPO_ACCESS_TOKEN'],
+    [propose(2, 'INTERNAL_API_SECRET_PROD'), 'target_is_store_name_INTERNAL_API_SECRET_PROD'],
+    // Its own store name passes that rule; the suffix, reader and policy checks still refuse.
+    [
+      propose(0, 'APNS_PRIVATE_KEY_PROD', '/shared'),
+      'target_environment_suffix_APNS_PRIVATE_KEY_PROD',
+    ],
     [propose(2, 'NEXTAUTH_SECRET_PROD'), 'target_environment_suffix_NEXTAUTH_SECRET_PROD'],
-    [propose(3, 'INTERNAL_API_SECRET_PROD'), 'target_is_store_name_INTERNAL_API_SECRET_PROD'],
     [propose(0, 'APNS_PRIVATE_KEY', '/shared'), 'reader_lookup_differs_APNS_PRIVATE_KEY'],
-    [propose(1, 'EXPO_ACCESS_TOKEN', '/shared'), 'target_is_store_name_EXPO_ACCESS_TOKEN'],
+    [propose(1, 'EXPO_ACCESS_TOKEN', '/shared'), 'reader_lookup_differs_EXPO_ACCESS_TOKEN'],
   ];
   for (const [names, code] of cases) {
-    const failures = checkSource(wranglerText, policyText, readerText, BATCH, names);
+    const failures = checkSource(wranglerText, policyText, readerText, BATCH, { ...SRC, names });
     expect(failures, code);
     expect(failures, 'policy_targets_differ');
   }
   // Dropping a 1Password-sourced name from the map breaks the source, reader and policy match.
   const three = NAME_MAP.filter(r => r.binding !== 'INTERNAL_API_SECRET');
-  const failures = checkSource(wranglerText, policyText, readerText, BATCH, three);
+  const failures = checkSource(wranglerText, policyText, readerText, BATCH, {
+    ...SRC,
+    names: three,
+  });
   for (const code of ['source_bindings_differ', 'reader_keys_differ', 'policy_targets_differ']) {
     expect(failures, code);
   }
@@ -211,18 +235,24 @@ test('renderer: pins, lead time, window length and a closed config', () => {
 
 test('renderer CLI writes once to scratch with mode 0600 and refuses the repository', () => {
   const dir = mkdtempSync(join(tmpdir(), 'm65-render-'));
+  // The CLI renders from the checked-in table only.
+  const worker = TABLE.workers[0];
   try {
     const now = Date.now();
     const args = out => [
       join(HERE, 'render-config.mjs'),
       '--run-id',
       RUN_ID,
+      '--batch',
+      worker,
       '--not-before',
       iso(now + 17 * 60_000),
       '--not-after',
       iso(now + 40 * 60_000),
-      '--client-id',
-      CLIENT_ID,
+      '--identity-id',
+      IDENTITY_ID,
+      '--token-expires-at',
+      String(now + 45 * 60_000),
       '--out',
       out,
     ];
@@ -240,7 +270,8 @@ test('renderer CLI writes once to scratch with mode 0600 and refuses the reposit
     ]);
     assert.equal(statSync(out).mode & 0o777, 0o600);
     const pins = JSON.parse(readFileSync(out, 'utf8')).vars;
-    assert.deepEqual(checkRenderedConfig(readFileSync(out, 'utf8'), pins), []);
+    assert.equal(pins.M65_BATCH, worker);
+    assert.deepEqual(C.checkRenderedConfig(readFileSync(out, 'utf8'), pins), []);
     assert.equal(
       spawnSync(process.execPath, args(out), { encoding: 'utf8' }).status,
       2,
@@ -309,8 +340,11 @@ test('receipt parser accepts exactly the receipt contract', () => {
     secretPath: '/workloads/notifications',
     secretKey: 'NOTIFICATIONS_EXPO_ACCESS_TOKEN',
     read: true,
+    reason: null,
   };
   assert.deepEqual(bad({ rows: [row], reads: 1 }), []);
+  expect(bad({ rows: [{ ...row, reason: ['source_read_failed'] }] }), 'receipt_row_0');
+  expect(bad({ rows: [{ ...row, reason: undefined }] }), 'receipt_row_0');
   expect(bad({ rows: [row, row] }), 'receipt_rows');
   expect(bad({ posts: 2 }), 'receipt_counts');
   assert.deepEqual(parseReceipt('not json').failures, ['receipt_unparsable']);
@@ -348,7 +382,7 @@ function preflightFixture() {
     ready: { pins: true, envClosed: true, bindings: true, gate: true, cron: true },
   };
   const meta = {
-    notifications: {
+    source: {
       deployments: [{ version_id: SOURCE_VERSION, percentage: 100 }],
       version: { id: SOURCE_VERSION, bindings: srcBindings },
     },
@@ -380,7 +414,10 @@ function preflightFixture() {
       ],
     },
     writer: {
-      clientId: CLIENT_ID,
+      identityId: IDENTITY_ID,
+      authMethod: 'oidc-auth',
+      universalAuthPresent: false,
+      oidc: C.oidcBinding(BATCH.sourceScript, WORKFLOW_SHA, DISPATCH_RUN_ID),
       permissions: BATCH.rows.map(r => ({
         action: 'create',
         environment: 'production',
@@ -388,11 +425,9 @@ function preflightFixture() {
         secretName: r.secretKey,
       })),
       auth: {
-        accessTokenTTL: 300,
-        accessTokenMaxTTL: 300,
+        accessTokenTTL: 2700,
+        accessTokenMaxTTL: 2700,
         accessTokenNumUsesLimit: 2,
-        clientSecretNumUsesLimit: 1,
-        clientSecretExpiresAt: iso(Date.parse(PINS.M65_NOT_AFTER) + 5 * 60_000),
       },
     },
   };
@@ -406,6 +441,7 @@ function preflightFixture() {
     input: {
       meta,
       pins: PINS,
+      oidcClaims: { workflow_sha: WORKFLOW_SHA, run_id: DISPATCH_RUN_ID },
       deployedVersionId: VERSION_ID,
       allowedReaders: ['sts-production'],
       readinessReceipt: JSON.stringify(readiness),
@@ -438,7 +474,7 @@ test('preflight passes the closed unarmed copier and catches each open path', ()
   const withCopier = p => ({ copier: { ...meta.copier, ...p } });
   const withBindings = bindings => withCopier({ version: { id: VERSION_ID, bindings } });
   const withInf = p => ({ infisical: { ...meta.infisical, ...p } });
-  const withSource = p => ({ notifications: { ...meta.notifications, ...p } });
+  const withSource = p => ({ source: { ...meta.source, ...p } });
   const receipt = p => ({ readinessReceipt: JSON.stringify({ ...readiness, ...p }) });
 
   // Too late: at or after not-before, or an unusable clock.
@@ -540,7 +576,7 @@ test('preflight passes the closed unarmed copier and catches each open path', ()
   );
 
   // The unarmed readiness receipt: this run and version, before the window, every flag ready,
-  // and no gate, login, read or post.
+  // and no gate, read or post.
   for (const p of [
     { versionId: OTHER_VERSION },
     { runId: 'm65-other-run-0001' },
@@ -548,7 +584,6 @@ test('preflight passes the closed unarmed copier and catches each open path', ()
     { ready: null, reason: 'not_ready_cron', outcome: 'refused' },
     { ready: { ...readiness.ready, cron: false } },
     { gate: 'consumed_now' },
-    { logins: 1 },
     { reads: 1 },
     { reason: 'outside_window' },
   ]) {
@@ -705,9 +740,8 @@ test('preflight passes the closed unarmed copier and catches each open path', ()
     { accessTokenNumUsesLimit: 1 },
     { accessTokenNumUsesLimit: 3 },
     { accessTokenNumUsesLimit: 5 },
-    { clientSecretNumUsesLimit: 2 },
-    { clientSecretExpiresAt: iso(Date.parse(PINS.M65_NOT_AFTER) - 60_000) },
-    { clientSecretExpiresAt: iso(Date.parse(PINS.M65_NOT_AFTER) + 20 * 60_000) },
+    { accessTokenTTL: '2700' },
+    { extra: true },
   ]) {
     expect(bad(withAuth(p)), 'writer_auth_not_bounded');
   }
@@ -819,7 +853,7 @@ test('preflight fails closed on malformed input and never names a value or princ
   const throwing = evaluatePreflight({
     ...input,
     meta: {
-      get notifications() {
+      get source() {
         throw new Error('synthetic');
       },
     },
@@ -832,7 +866,7 @@ test('preflight fails closed on malformed input and never names a value or princ
   });
   const ok = evaluatePreflight(input);
   const text = JSON.stringify(ok);
-  for (const s of [CLIENT_ID, 'sts-production', PINS.M65_NOT_BEFORE]) {
+  for (const s of [IDENTITY_ID, 'sts-production', PINS.M65_NOT_BEFORE]) {
     assert.ok(!text.includes(s), `no ${s} in the verdict`);
   }
 });
@@ -924,7 +958,6 @@ test('post-run and cleanup gates', () => {
     window: 'open',
     ready: { pins: true, envClosed: true, bindings: true, gate: true, cron: true },
     gate: 'consumed_now',
-    logins: 1,
     reads: 1,
     posts: 1,
     rows: BATCH.rows.map(r => ({
@@ -939,6 +972,7 @@ test('post-run and cleanup gates', () => {
       serializationParity: true,
       created: 'yes',
       echo: 'equal',
+      reason: null,
     })),
     revoked: true,
     denialProved: true,
@@ -1002,10 +1036,10 @@ test('post-run and cleanup gates', () => {
     );
   }
   // The source serving version must stay the pinned one, read back by its id.
-  for (const notifications of [
+  for (const source of [
     {
       deployments: [{ version_id: OTHER_VERSION, percentage: 100 }],
-      version: { id: OTHER_VERSION, bindings: meta.notifications.version.bindings },
+      version: { id: OTHER_VERSION, bindings: meta.source.version.bindings },
     },
     {
       deployments: [
@@ -1015,20 +1049,20 @@ test('post-run and cleanup gates', () => {
       version: null,
     },
     {
-      ...meta.notifications,
-      version: { id: SOURCE_VERSION, bindings: meta.notifications.version.bindings.slice(1, 3) },
+      ...meta.source,
+      version: { id: SOURCE_VERSION, bindings: meta.source.version.bindings.slice(1, 3) },
     },
-    { deployments: meta.notifications.deployments, bindings: meta.notifications.version.bindings },
+    { deployments: meta.source.deployments, bindings: meta.source.version.bindings },
   ]) {
     expect(
-      evaluatePostRun({ pre, meta: { ...post, notifications }, receipt: JSON.stringify(complete) })
+      evaluatePostRun({ pre, meta: { ...post, source }, receipt: JSON.stringify(complete) })
         .failures,
       'source_changed_during_run'
     );
   }
 
   // Split halves: the Cloudflare half ignores Infisical; the full gate needs both.
-  const cloudOnly = { notifications: meta.notifications, store: meta.store };
+  const cloudOnly = { source: meta.source, store: meta.store };
   assert.deepEqual(
     evaluatePostRunCloudflare({ pre, meta: cloudOnly, receipt: JSON.stringify(complete) }),
     { gate: 'postrun-cloudflare', ok: true, failures: [] }
@@ -1048,55 +1082,63 @@ test('post-run and cleanup gates', () => {
     `target_absent_${BATCH.rows[0].secretKey}`
   );
 
-  const baseline = { identities: 5, roles: 9 };
   const clean = {
     copier: { scriptStatus: 404, gateNamespacePresent: false },
     infisical: {
-      identityPresent: false,
-      rolePresent: false,
-      identities: 5,
-      roles: 9,
+      oidcAuthPresent: false,
+      projectMembershipPresent: false,
       openApprovalRequestsByWriter: 0,
     },
     writerTokenStatus: 401,
-    notificationsUnchanged: true,
+    sourceUnchanged: true,
     existingDeploymentsUnchanged: true,
   };
-  assert.deepEqual(evaluateCleanup({ meta: clean, baseline }), {
+  assert.deepEqual(evaluateCleanup({ meta: clean }), {
     gate: 'cleanup',
     ok: true,
     failures: [],
   });
   expect(
-    evaluateCleanup({ meta: { ...clean, writerTokenStatus: 200 }, baseline }).failures,
+    evaluateCleanup({ meta: { ...clean, writerTokenStatus: 200 } }).failures,
     'writer_token_not_denied'
   );
   expect(
     evaluateCleanup({
       meta: { ...clean, copier: { scriptStatus: 404, gateNamespacePresent: true } },
-      baseline,
     }).failures,
     'copier_gate_namespace_present'
   );
   expect(
     evaluateCleanup({
       meta: { ...clean, infisical: { ...clean.infisical, openApprovalRequestsByWriter: 1 } },
-      baseline,
     }).failures,
     'infisical_open_approval_requests'
   );
   expect(
-    evaluateCleanup({ meta: { ...clean, notificationsUnchanged: false }, baseline }).failures,
+    evaluateCleanup({ meta: { ...clean, sourceUnchanged: false } }).failures,
     'source_binding_changed'
   );
   expect(
-    evaluateCleanup({ meta: { ...clean, existingDeploymentsUnchanged: false }, baseline }).failures,
+    evaluateCleanup({ meta: { ...clean, existingDeploymentsUnchanged: false } }).failures,
     'existing_deployments_changed'
   );
-  expect(evaluateCleanup({ meta: clean, baseline: {} }).failures, 'infisical_counts_differ');
+  for (const state of [true, undefined]) {
+    expect(
+      evaluateCleanupInfisical({
+        meta: { ...clean, infisical: { ...clean.infisical, oidcAuthPresent: state } },
+      }).failures,
+      'infisical_oidc_auth_not_proved_absent'
+    );
+    expect(
+      evaluateCleanupInfisical({
+        meta: { ...clean, infisical: { ...clean.infisical, projectMembershipPresent: state } },
+      }).failures,
+      'infisical_writer_still_member'
+    );
+  }
   const cloudClean = {
     copier: clean.copier,
-    notificationsUnchanged: true,
+    sourceUnchanged: true,
     existingDeploymentsUnchanged: true,
   };
   assert.deepEqual(evaluateCleanupCloudflare({ meta: cloudClean }), {
@@ -1104,27 +1146,37 @@ test('post-run and cleanup gates', () => {
     ok: true,
     failures: [],
   });
-  assert.deepEqual(evaluateCleanupInfisical({ meta: clean, baseline }), {
+  assert.deepEqual(evaluateCleanupInfisical({ meta: clean }), {
     gate: 'cleanup-infisical',
     ok: true,
     failures: [],
   });
-  expect(evaluateCleanup({ meta: cloudClean, baseline }).failures, 'infisical_actor_present');
+  expect(evaluateCleanup({ meta: cloudClean }).failures, 'infisical_writer_still_member');
 });
 
 test('checks CLI: verdict JSON on stdout, exit 0/1/2', () => {
   const cli = (args, input) =>
     spawnSync(process.execPath, [join(HERE, 'checks.mjs'), ...args], { input, encoding: 'utf8' });
+  // `source` covers every checked-in Worker; one whose batch PR is not on main yet refuses by name.
   const src = cli(['source'], '');
-  assert.equal(src.status, 0, src.stdout);
-  assert.deepEqual(JSON.parse(src.stdout).failures, []);
+  const verdict = JSON.parse(src.stdout);
+  assert.deepEqual(
+    verdict.workers.map(w => [w.worker, w.failures]),
+    TABLE.workers.map(w => [
+      w,
+      existsSync(join(REPO_ROOT, WORKER_SOURCES[w].reader)) ? [] : [`source_not_on_main: ${w}`],
+    ])
+  );
+  assert.equal(src.status, verdict.failures.length === 0 ? 0 : 1, src.stdout);
+  const worker = TABLE.workers[0];
+  const id = TABLE.batches[worker].id;
   const good = JSON.stringify({
-    ...newReceipt(BATCH.id),
+    ...newReceipt(id),
     outcome: 'refused',
     reason: 'not_ready_cron',
   });
-  assert.equal(cli(['receipt'], `${good}\n`).status, 0);
-  const bad = cli(['receipt'], JSON.stringify({ ...newReceipt(BATCH.id), extra: true }));
+  assert.equal(cli(['receipt', worker], `${good}\n`).status, 0);
+  const bad = cli(['receipt', worker], JSON.stringify({ ...newReceipt(id), extra: true }));
   assert.equal(bad.status, 1);
   assert.deepEqual(JSON.parse(bad.stdout), {
     gate: 'receipt',
@@ -1132,6 +1184,13 @@ test('checks CLI: verdict JSON on stdout, exit 0/1/2', () => {
     failures: ['receipt_keys'],
     receipt: null,
   });
-  assert.equal(cli(['preflight'], '{').status, 2);
+  assert.equal(cli(['receipt'], `${good}\n`).status, 2, 'a per-Worker gate needs the Worker');
+  assert.equal(cli(['receipt', 'other-worker'], `${good}\n`).status, 2, 'only table Workers');
+  assert.equal(
+    cli(['receipt', 'notifications'], `${good}\n`).status,
+    2,
+    'the Expo run is not in this table'
+  );
+  assert.equal(cli(['preflight', worker], '{').status, 2);
   assert.equal(cli(['nope'], '').status, 2);
 });

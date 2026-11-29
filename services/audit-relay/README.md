@@ -173,10 +173,11 @@ deadline; a custody-only cursor records the fixed target and how far the proof h
 duplicate many objects behind the head is proven over several immediate wakes and then removed
 directly as a duplicate (never through the single-object check).
 The target is kept while the row is wholly inside it even if the head moves, and extended to the
-current head only when the row still extends past it; a head regression, a mismatched object, link,
-digest or hash fails closed and keeps the row. A missing, orphan, mis-keyed, divergent or corrupt
-coverage keeps the row and the head where they are and pages. A durable retry-not-before, pinned to
-the expected sequence, is honoured before any custody archive I/O whatever woke the object.
+current head only from a verified terminal hash when the row still extends past it. A head
+regression, impossible cursor, or mismatched object, link, digest or hash keeps the row and the
+head where they are and pages. The durable retry deadline, failure age and attempt count belong
+to the exact held row (`fromSeq` and digest), not the moving head. The deadline is honoured before
+any custody archive I/O for that row, whatever woke the object.
 `fromSeq` order and one row at a time keep the chain straight; a row is deleted only after
 `accepted` or `duplicate`, never on a conflict, an unreadable row or a failed write, and never to
 "close" a gap the relay has not seen filled.
@@ -199,7 +200,7 @@ the expected sequence, is honoured before any custody archive I/O whatever woke 
 - **Work bound.** One custody slice archives at most 10 rows and stops starting rows after 5 s,
   then re-arms at once for the next eligible slice. A custody drain leaves the hot copy owed (no
   inline ingest), so the bounded hot-copy slice does that work afterwards. Each lane persists its
-  own next attempt (custody's retry-not-before, pinned to the expected sequence, and the hot copy's
+  own next attempt (custody's retry-not-before, pinned to the held row, and the hot copy's
   backoff), the drain gate honours it whatever woke the object, and the one alarm is moved to the
   earliest of those deadlines plus the watchdog: a wake for one lane never retries the other early,
   and pages still go out while a retry waits. Archive work runs first in the shared alarm, and both

@@ -186,7 +186,9 @@ export async function readArchivedObjectBounded(
     );
     if (inflated === null) return { kind: 'corrupt', detail: 'inflated_size' };
     const parsed = ArchivedBatchSchema.safeParse(
-      JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(inflated)) as unknown
+      JSON.parse(
+        new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(inflated)
+      ) as unknown
     );
     if (!parsed.success) return { kind: 'corrupt', detail: 'schema' };
     return { kind: 'ok', object: parsed.data, bytes: inflated.byteLength };

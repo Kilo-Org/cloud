@@ -17,6 +17,7 @@ import {
 import { AXIOM_INGEST_TIMEOUT_MS } from '../src/relay/axiom';
 import type { StreamOutcome } from '../src/dos/StreamDO';
 import { archiveObjectKey, writeArchivedBatch } from '../src/relay/archive';
+import * as archive from '../src/relay/archive';
 import { GENESIS_HASH, chainHash } from '../src/relay/chain';
 import {
   SLACK_WEBHOOK,
@@ -37,6 +38,22 @@ import {
   uniqueStream,
 } from './helpers';
 
+type CustodyRetry = {
+  fromSeq: number;
+  digest: string;
+  attempts: number;
+  since: number;
+  notBefore: number;
+  reason: string;
+};
+
+function pendingRetry(stub: DurableObjectStub<StreamDO>): Promise<CustodyRetry | null> {
+  return runInDurableObject(stub, async (_instance, state) => {
+    const pending = await state.storage.get<{ retry: CustodyRetry | null }>('pending_state');
+    return pending?.retry ?? null;
+  });
+}
+
 function accepted(outcome: StreamOutcome): Extract<StreamOutcome, { kind: 'accepted' }> {
   if (outcome.kind !== 'accepted') throw new Error(`expected accepted, got ${outcome.kind}`);
   return outcome;
@@ -50,7 +67,7 @@ async function runAtHotDeadline(stub: DurableObjectStub<StreamDO>): Promise<bool
   const hot = await runInDurableObject(stub, async (_instance, state) =>
     state.storage.get<{ notBefore: number | null }>('hot_state')
   );
-  if (hot?.notBefore != null) vi.spyOn(Date, 'now').mockReturnValue(hot.notBefore + 1);
+  if (hot?.notBefore != null) vi.setSystemTime(hot.notBefore + 1);
   return runDurableObjectAlarm(stub);
 }
 
@@ -64,10 +81,14 @@ async function hotDeadline(stub: DurableObjectStub<StreamDO>): Promise<number> {
 }
 
 describe('StreamDO', () => {
-  afterEach(async () => {
-    await abortAllDurableObjects();
+  beforeEach(() => {
+    freezeClock();
+  });
+
+  afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+    vi.useRealTimers();
   });
 
   it('accepts contiguous batches and links each one to the previous hash', async () => {
@@ -472,10 +493,8 @@ describe('StreamDO', () => {
     // The first run parks 50 rows and, having listed a full page, re-arms at once; the second
     // parks the other 10 and delivers the genuine row.
     expect(await runDurableObjectAlarm(stub)).toBe(true);
-    await vi.waitFor(async () => {
-      await runDurableObjectAlarm(stub);
-      expect(axiomRequests(http.requests).map(eventIds)).toEqual([good.events.map(e => e.id)]);
-    });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(axiomRequests(http.requests).map(eventIds)).toEqual([good.events.map(e => e.id)]);
     const gaps = await hotRows(stub, 100);
     expect(gaps).toHaveLength(60);
     expect(gaps.every(row => row.reason === 'archive_unreadable')).toBe(true);
@@ -561,13 +580,13 @@ describe('StreamDO', () => {
       });
       const stub = getStreamDOStub(env, stream);
 
-      const started = Date.now();
+      const started = performance.now();
       expect(await stub.acceptBatch(auditBatch(1, 2, stream))).toMatchObject({
         kind: 'accepted',
         archive: 'written',
         hotCopy: 'owed',
       });
-      expect(Date.now() - started).toBeGreaterThanOrEqual(AXIOM_INGEST_TIMEOUT_MS);
+      expect(performance.now() - started).toBeGreaterThanOrEqual(AXIOM_INGEST_TIMEOUT_MS);
       // The stream is failing now, so the next batch is archived without its own Axiom call.
       expect(await stub.acceptBatch(auditBatch(3, 3, stream))).toMatchObject({ hotCopy: 'owed' });
       expect(axiomRequests(http.requests)).toHaveLength(1);
@@ -585,15 +604,13 @@ describe('StreamDO', () => {
    * keeps the next one open until the test releases it.
    */
   function slowAxiom(postMs: number) {
-    let clock = Date.now();
-    vi.spyOn(Date, 'now').mockImplementation(() => clock);
     let held: { started: () => void; released: Promise<void> } | null = null;
     const control = {
       failing: true,
       posts: 0,
-      now: () => clock,
+      now: () => Date.now(),
       advanceTo(ms: number) {
-        clock = ms;
+        vi.setSystemTime(ms);
       },
       holdNextPost() {
         const started = Promise.withResolvers<void>();
@@ -606,7 +623,7 @@ describe('StreamDO', () => {
       control.failing ? new Response('unavailable', { status: 503 }) : axiomOk();
     const http = recordingFetch(request => {
       if (!request.url.startsWith('https://api.axiom.co/')) return axiomOk();
-      clock += postMs;
+      vi.setSystemTime(Date.now() + postMs);
       control.posts += 1;
       const hold = held;
       held = null;
@@ -701,8 +718,6 @@ describe('StreamDO', () => {
 
   it('probes the next row after a slow rejection past 5 s, and parks the reject', async () => {
     const stream = uniqueStream('drain-budget-reject');
-    let clock = Date.now();
-    vi.spyOn(Date, 'now').mockImplementation(() => clock);
     const bad = auditBatch(1, 1, stream);
     const healthy = auditBatch(2, 2, stream);
     let failing = true;
@@ -711,10 +726,10 @@ describe('StreamDO', () => {
       if (failing) return new Response('unavailable', { status: 503 });
       if (eventIds(request).includes(bad.events[0].id)) {
         // The oldest row takes past 5 s, then Axiom refuses its payload.
-        clock += HOT_COPY_DRAIN_BUDGET_MS + 1_000;
+        vi.setSystemTime(Date.now() + HOT_COPY_DRAIN_BUDGET_MS + 1_000);
         return new Response('too large', { status: 413 });
       }
-      clock += 100;
+      vi.setSystemTime(Date.now() + 100);
       return axiomOk();
     });
     vi.stubGlobal('fetch', http.impl);
@@ -723,7 +738,7 @@ describe('StreamDO', () => {
     expect(await stub.acceptBatch(healthy)).toMatchObject({ hotCopy: 'owed' });
     failing = false;
     // The inline failure saved a hot-copy retry deadline: the run has to start at it.
-    clock = await hotDeadline(stub);
+    vi.setSystemTime(await hotDeadline(stub));
 
     // One run: the reject is probed with the next row, which is delivered, so only the reject
     // is parked; the healthy row is never held behind it.
@@ -743,14 +758,14 @@ describe('StreamDO', () => {
 });
 
 describe('StreamDO pending custody', () => {
-  beforeEach(freezeClock);
+  beforeEach(() => {
+    freezeClock();
+  });
 
-  afterEach(async () => {
-    // Abort first: a native alarm must never run after the fetch stub is gone (it would try the
-    // real `.test` host).
-    await abortAllDurableObjects();
+  afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+    vi.useRealTimers();
   });
 
   /** The queue's RPC when this build's consumer opts into custody. */
@@ -820,14 +835,21 @@ describe('StreamDO pending custody', () => {
 
     expect(await hold(stub, high)).toMatchObject({ kind: 'pending' });
     accepted(await stub.acceptBatch(low));
+    const [row] = await pendingRows(stub);
     const rewind = async (notBefore: number) => {
       await runInDurableObject(stub, async (_instance, state) => {
         const pending = await state.storage.get<Record<string, unknown>>('pending_state');
         if (!pending) throw new Error('pending state missing');
         await state.storage.put('pending_state', {
           ...pending,
-          expectedSeq: 3,
-          notBefore,
+          retry: {
+            fromSeq: row.fromSeq,
+            digest: row.digest,
+            attempts: 1,
+            since: Date.now(),
+            notBefore,
+            reason: 'archive',
+          },
         });
         await state.storage.setAlarm(Date.now() - 1_000);
       });
@@ -847,6 +869,118 @@ describe('StreamDO pending custody', () => {
     ]);
     expect(await pendingRows(stub)).toEqual([]);
   });
+
+  it('keeps retry age through head progress and starts the successor at its first attempt', async () => {
+    const stream = uniqueStream('custody-retry-row');
+    const http = recordingFetch(axiomOk);
+    vi.stubGlobal('fetch', http.impl);
+    const stub = getStreamDOStub(env, stream);
+    const log = auditBatch(1, 8, stream);
+    const range = (fromSeq: number, toSeq: number) => ({
+      ...log,
+      fromSeq,
+      toSeq,
+      events: log.events.slice(fromSeq - 1, toSeq),
+    });
+    expect(await hold(stub, range(3, 6))).toMatchObject({ kind: 'pending' });
+    expect(await hold(stub, range(7, 8))).toMatchObject({ kind: 'pending' });
+    const [firstRow, secondRow] = await pendingRows(stub);
+    accepted(await stub.acceptBatch(range(1, 2)));
+
+    let failFirst = true;
+    const writes: number[] = [];
+    const write = archive.writeArchivedBatch;
+    vi.spyOn(archive, 'writeArchivedBatch').mockImplementation(async (bucket, object, strict) => {
+      if (strict) {
+        writes.push(object.batch.toSeq);
+        if (failFirst || object.batch.toSeq === 8) throw new Error('R2 unavailable');
+      }
+      return write(bucket, object, strict);
+    });
+
+    const since = Date.now();
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    const first = await pendingRetry(stub);
+    if (!first) throw new Error('first row has no retry');
+    expect(first).toMatchObject({ fromSeq: 3, digest: firstRow.digest, attempts: 1, since });
+
+    accepted(await stub.acceptBatch(range(3, 4)));
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(writes).toEqual([6]);
+    expect(await pendingRetry(stub)).toEqual(first);
+
+    vi.setSystemTime(since + PENDING_MISSING_PAGE_AFTER_MS);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    const aged = await pendingRetry(stub);
+    if (!aged) throw new Error('first row has no aged retry');
+    expect(aged).toMatchObject({ fromSeq: 3, digest: firstRow.digest, attempts: 2, since });
+    expect(pageTexts(http.requests)).toEqual([
+      expect.stringContaining(
+        `pending seq 3..6 has failed to archive since ${new Date(since).toISOString()}`
+      ),
+    ]);
+
+    // A second head advance extends the unfinished proof; no write is allowed on that slice.
+    accepted(await stub.acceptBatch(range(5, 5)));
+    failFirst = false;
+    vi.setSystemTime(aged.notBefore);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(writes).toEqual([6, 6]);
+    expect(await pendingRetry(stub)).toEqual(aged);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(writes).toEqual([6, 6, 6, 8]);
+    expect(await pendingRows(stub)).toMatchObject([{ fromSeq: 7, toSeq: 8 }]);
+    expect(await pendingRetry(stub)).toMatchObject({
+      fromSeq: 7,
+      digest: secondRow.digest,
+      attempts: 1,
+      since: aged.notBefore,
+      reason: 'archive',
+    });
+    expect(pageTexts(http.requests)).toHaveLength(1);
+  });
+
+  it.each([
+    { nextSeq: 1, prior: 'none' },
+    { nextSeq: 5, prior: 'terminal' },
+    { nextSeq: 3, prior: 'none' },
+    { nextSeq: 2, prior: 'terminal' },
+    { nextSeq: 3, prior: 'invalid' },
+  ])(
+    'rejects a saved cursor with nextSeq $nextSeq and prior hash $prior',
+    async ({ nextSeq, prior }) => {
+      const stream = uniqueStream('custody-invalid-cursor');
+      const http = recordingFetch(axiomOk);
+      vi.stubGlobal('fetch', http.impl);
+      const stub = getStreamDOStub(env, stream);
+      const log = auditBatch(1, 6, stream);
+      expect(await hold(stub, { ...log, fromSeq: 2, events: log.events.slice(1) })).toMatchObject({
+        kind: 'pending',
+      });
+      const [row] = await pendingRows(stub);
+      const { hash } = accepted(
+        await stub.acceptBatch({ ...log, toSeq: 4, events: log.events.slice(0, 4) })
+      );
+      await runInDurableObject(stub, async (_instance, state) => {
+        await state.storage.put('pending_cursor', {
+          stream,
+          fromSeq: row.fromSeq,
+          digest: row.digest,
+          anchorSeq: 4,
+          anchorHash: hash,
+          nextSeq,
+          previousHash: prior === 'none' ? null : prior === 'terminal' ? hash : 'invalid',
+        });
+      });
+
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      expect(await pendingRows(stub)).toMatchObject([{ fromSeq: 2, toSeq: 6 }]);
+      expect(await listObjectKeys(`streams/${stream}/`)).toEqual([archiveObjectKey(stream, 4)]);
+      expect(pageTexts(http.requests)).toEqual([
+        expect.stringContaining('pending seq 2..6 cannot be archived (unaligned)'),
+      ]);
+    }
+  );
 
   it('keeps a held row when a self-hashed object is not linked to the committed head', async () => {
     const stream = uniqueStream('custody-orphan');
@@ -885,15 +1019,21 @@ describe('StreamDO pending custody', () => {
     vi.stubGlobal('fetch', http.impl);
     const stub = getStreamDOStub(env, stream);
     expect(await hold(stub, auditBatch(3, 4, stream))).toMatchObject({ kind: 'pending' });
+    const [row] = await pendingRows(stub);
 
     await runInDurableObject(stub, async (_instance, state) => {
       const pending = await state.storage.get<Record<string, unknown>>('pending_state');
       if (!pending) throw new Error('pending state missing');
       await state.storage.put('pending_state', {
         ...pending,
-        attempts: 4,
-        notBefore: Date.now() + 60_000,
-        notBeforeSeq: 1,
+        retry: {
+          fromSeq: row.fromSeq,
+          digest: row.digest,
+          attempts: 4,
+          since: Date.now(),
+          notBefore: Date.now() + 60_000,
+          reason: 'archive',
+        },
         // The pressure window is open; the gap's missing page is not due yet.
         pressureAt: Date.now() - 2 * 60 * 60 * 1000,
       });

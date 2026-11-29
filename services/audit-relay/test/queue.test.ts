@@ -1,6 +1,5 @@
 import { decodeAuditBatch, encodeAuditBatch } from '@kilocode/sts-contracts';
 import {
-  abortAllDurableObjects,
   createExecutionContext,
   createMessageBatch,
   getQueueResult,
@@ -8,7 +7,7 @@ import {
   runInDurableObject,
   waitOnExecutionContext,
 } from 'cloudflare:test';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import worker from '../src';
 import type { Env } from '../src/env';
 import { archiveRetryDelaySeconds, deadLetterRetrySeconds } from '../src/queue';
@@ -66,10 +65,14 @@ async function storedBytes(key: string): Promise<Uint8Array> {
 }
 
 describe('queue handler', () => {
-  afterEach(async () => {
-    await abortAllDurableObjects();
+  beforeEach(() => {
+    freezeClock();
+  });
+
+  afterEach(() => {
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
+    vi.useRealTimers();
   });
 
   it('acks an in-order batch and archives it', async () => {
@@ -85,7 +88,6 @@ describe('queue handler', () => {
   });
 
   it('holds an out-of-order message in custody and acks it instead of retrying', async () => {
-    freezeClock();
     const stream = uniqueStream('queue-gap');
     const http = recordingFetch(axiomOk);
     vi.stubGlobal('fetch', http.impl);
@@ -127,8 +129,8 @@ describe('queue handler', () => {
       started += 1;
       open += 1;
       mostOpen = Math.max(mostOpen, open);
-      const deadline = Date.now() + 1_000;
-      while (started < 2 && Date.now() < deadline) await scheduler.wait(10);
+      const deadline = performance.now() + 1_000;
+      while (started < 2 && performance.now() < deadline) await scheduler.wait(10);
       open -= 1;
       return axiomOk();
     });
@@ -188,8 +190,9 @@ describe('queue handler', () => {
       state.storage.get<number>('dead_letter_paged_at')
     );
 
-    // The reversed stream's later batch comes first and is offered first, so it gap-retries
-    // as it would one message at a time; the earlier batch behind it still archives.
+    // With custody full, the later batch gap-retries if it is offered before the earlier one.
+    // The earlier batch behind it must still archive.
+    await seedPendingRows(getStreamDOStub(env, reversed), reversed, PENDING_MAX_ROWS);
     const { batch, result } = await runQueue('kilo-audit', [
       await body(reversed, 3),
       await body(healthy, 1),
@@ -509,7 +512,6 @@ describe('queue handler', () => {
   });
 
   it('drains a backlog spread over several deliveries from custody in one alarm', async () => {
-    freezeClock();
     vi.stubGlobal('fetch', recordingFetch(axiomOk).impl);
     const stream = uniqueStream('queue-dlq-rounds');
     const chunk = async (from: number, to: number) => {

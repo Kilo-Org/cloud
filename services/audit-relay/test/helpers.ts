@@ -94,13 +94,12 @@ export async function listObjectKeys(prefix: string): Promise<string[]> {
 export const SLACK_WEBHOOK = 'https://hooks.slack.test/audit-relay';
 
 /**
- * Freezes `Date.now` at a time ahead of the real clock. The custody path arms immediate
- * (`Date.now()`) alarms that Workerd would otherwise fire natively while a test drives
- * `runDurableObjectAlarm` itself; a future-relative fake clock keeps every production-scheduled
- * wake future, so only the explicit helper runs the real handler. Call once per test.
+ * Freezes only the JS Date clock ahead of the native clock. Workerd then keeps even immediate
+ * alarms in the future while a test explicitly drives the real handler with
+ * `runDurableObjectAlarm`. Timer-based assertions and fetch deadlines still use real timers.
  */
 export function freezeClock(offsetMs = 60 * 60 * 1000): void {
-  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + offsetMs);
+  vi.useFakeTimers({ now: Date.now() + offsetMs, toFake: ['Date'] });
 }
 
 const PageSchema = z.object({ text: z.string() });

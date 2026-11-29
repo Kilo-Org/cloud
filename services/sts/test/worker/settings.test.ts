@@ -206,6 +206,7 @@ describe('settings delivery', () => {
     await stub.refreshAll();
     const reads = manager.reads.length;
     await resetBundleObject(getBundleStub(env, config, 'o11y'));
+    await stub.ensureStarted('alarm-only');
 
     const alarm = () => runInDurableObject(stub, (_instance, state) => state.storage.getAlarm());
     expect(await alarm()).not.toBeNull();

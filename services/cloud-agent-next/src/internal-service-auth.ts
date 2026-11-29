@@ -14,7 +14,7 @@ import {
   BALANCE_BYPASS_AUTHORIZATION_HEADER,
   INTERNAL_SERVICE_AUTHORIZATION_HEADER,
 } from '@kilocode/worker-utils/internal-auth-observation';
-import { readCloudAgentNextSecret } from './secrets.js';
+import { compareCloudAgentNextSecret, readCloudAgentNextSecret } from './secrets.js';
 import type { Env } from './types.js';
 
 /** The STS audience of this Worker (design 6.5); every `STS_CLOUD_AGENT_NEXT_*` scope belongs to it. */
@@ -145,7 +145,9 @@ export async function checkInternalApiKey(
     () => undefined
   );
   if (!expected) return 'unconfigured';
-  return provided && timingSafeEqual(provided, expected) ? 'match' : 'mismatch';
+  if (!provided || !timingSafeEqual(provided, expected)) return 'mismatch';
+  compareCloudAgentNextSecret(env, executionCtx, 'internal_api', expected);
+  return 'match';
 }
 
 export type ServiceTokenVerdict =

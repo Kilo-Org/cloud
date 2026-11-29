@@ -949,7 +949,7 @@ services/cloud-agent-next/src/callbacks/callback-auth.ts	20adea5e0b806c455af665a
 services/cloud-agent-next/src/callbacks/delivery.ts	4584fa28986d7f75bfc3df0743b7c913e9a654340f803c928871dce96435552f	none
 services/cloud-agent-next/src/cloud-agent-authority.test.ts	b920aeb6860c18ace92a080420e2a9a1e3cc18a54e4819c8664fee9df1fd3346	none
 services/cloud-agent-next/src/cloud-agent-authority.ts	18dc515ba81e77b530fba87274f8e84a82476d522caed8f1c178f36e545b32a6	none
-services/cloud-agent-next/src/cloud-agent-session-scope-proxy.ts	44c66a7b9ae44f5738222490557abe4d1115841b7df202ef759108c4ce8b2227	none
+services/cloud-agent-next/src/cloud-agent-session-scope-proxy.ts	4d36a149d7a2afbd6b79d2b683f906a5847b530c1f321add9cb7edfedf17b140	none
 services/cloud-agent-next/src/control-plane/sandbox/accepted-handles.ts	d17ff9dc2e7b832235d3e0c4dfcaf3e2a5ef74ed60d017f3f4849109e211b5cb	none
 services/cloud-agent-next/src/control-plane/sandbox/credential-renewal.test.ts	8b36efa898a562f1b65b65c8afd1be5b762b0cda22d01c0ed9cce87e1b2ea1aa	none
 services/cloud-agent-next/src/control-plane/sandbox/credential-renewal.ts	12aa5832af9d096f30e50691ce885fd75d7f45f498b283be4494fe93f98b5c2e	none
@@ -995,7 +995,7 @@ services/cloud-agent-next/src/control-plane/sandbox/worktree-deletion.ts	32a857a
 services/cloud-agent-next/src/control-plane/session/registration.ts	bd3342f762a559c2580f32853904bd07b04b4c09c53d42aa5dbfcb66a77b7824	none
 services/cloud-agent-next/src/control-plane/session/runtime-proxy-fence.test.ts	443591cad0df9238960af1fe5c42b256c09ffb2c57d5360c9eabb53cc7edc74a	none
 services/cloud-agent-next/src/control-plane/session/runtime-proxy-fence.ts	7b2e7f7c366de33ddf5b83d6f79e7030a437ca4466f53c6bbed40cec3d1ec4de	none
-services/cloud-agent-next/src/control-plane/session/session-do.ts	2dde54399531f38e18331a5f98b69ab065d8658472dcfb9d3c13119fcb67de10	none
+services/cloud-agent-next/src/control-plane/session/session-do.ts	92ffcdb3d30c050bb6866c8622255f4885533cfedf926f0664c9b36602acad06	none
 services/cloud-agent-next/src/control-plane/workspace/workspace-do.test.ts	35f31559b2848fc832de8077b8617d86e0762fa76c7d95d5752b55da25edde19	none
 services/cloud-agent-next/src/control-plane/workspace/workspace-do.ts	029e24d1ea50f13020f950cae194e1dd6d57d280e997ed20585c8662dcf9d238	none
 services/cloud-agent-next/src/e2e-surface/access-credentials.test.ts	a2c59d9cde413476a80a62d0da9c2c06be65f81343ebe49b5228442cc70b26e7	none
@@ -1010,7 +1010,7 @@ services/cloud-agent-next/src/environment-build/network-secrets.ts	00648af4eda86
 services/cloud-agent-next/src/environment-build/sqlite-schema.ts	08cd3662242ef7784da0e19b49b61367a4c2df7459a6da1008a0c076b23bff64	none
 services/cloud-agent-next/src/environment-build/store.ts	da23cef9e13353661ed5096d1d60cb95fd4bf3287caa9024b47b1fa0a683f661	none
 services/cloud-agent-next/src/internal-service-auth.test.ts	636a5d3ecb6fd70a34f6712550aa95569d450c5021c767705a9dac0920c01b38	none
-services/cloud-agent-next/src/internal-service-auth.ts	fb4d608cf40f97e9ee39f86798f0594d4ccd2d5e0ad4679dfae6cc3fa7378dba	none
+services/cloud-agent-next/src/internal-service-auth.ts	15bd6f845e47e0ab6f70a2ea5980564907098aad1cc0f0721840e60cbf628974	none
 services/cloud-agent-next/src/kilo/kilo-targets.test.ts	bcb897c9f835f386853fd32c646dcad504ebb26fe507a15caed0e0890915aebe	none
 services/cloud-agent-next/src/network-secrets/admission.test.ts	749296d8df3d553c3836bfe31bfc2049bed9a482d35cd422eb1fd5ad1e0232a5	none
 services/cloud-agent-next/src/network-secrets/admission.ts	119d063b275c7be3c72c90f6ba7e27efc5245e2f8b6311ce7908e537eabd5ed5	none
@@ -1063,7 +1063,7 @@ services/cloud-agent-next/src/scm-broker/vercel-admission.ts	5ab45dc80109a878323
 services/cloud-agent-next/src/scm-broker/vercel-policy.test.ts	92f7057d4748a38b9acb9645a3830ba7cc6e72a84d14197dbc30836070ecd00e	none
 services/cloud-agent-next/src/scm-broker/vercel-policy.ts	70b617de650431df4b7586f16f924dee7e0c678c084c60c42ebe12491be1fcce	none
 services/cloud-agent-next/src/scm-broker/vercel-route.ts	fa158acc3be24650ac21389b8c1c574eeb2a776b5e39eea45286e7e7bc7459f0	none
-services/cloud-agent-next/src/secrets.ts	d18cfea20f2fe671b8a1a77b7282a2baa20c80855843552211f0dc83cdf88902	none
+services/cloud-agent-next/src/secrets.ts	3e77dfea06171e7b9b4b5247a5f96fb6a29f1cb0f3ef11890c171265464b1c62	none
 services/cloud-agent-next/src/server-vercel-egress.test.ts	cafc07d347da1e7cc7aa1fac188cc82199c680b84fdf0b0f7e83fcffaa55a742	none
 services/cloud-agent-next/src/server.test.ts	a2a598b291e4f0a95e5b83f510aab7d3204e9cd0223bba7671a906e7a26d19ea	none
 services/cloud-agent-next/src/server.ts	9b7346c1d191b7cd19ab9e5122447bea561b6424e6f51ccc937d6064713a32a5	none

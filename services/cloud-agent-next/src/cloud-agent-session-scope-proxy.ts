@@ -12,7 +12,11 @@ import {
 import { RUNTIME_PROXY_ATTESTATION_HEADER } from '@kilocode/worker-utils/runtime-proxy-attestation';
 import type { ScopeGrantView } from './control-plane/sandbox/scope-view.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
-import { readCloudAgentNextStoreSecret, type CloudAgentNextSecretsEnv } from './secrets.js';
+import {
+  compareCloudAgentNextSecret,
+  readCloudAgentNextStoreSecret,
+  type CloudAgentNextSecretsEnv,
+} from './secrets.js';
 import { sessionIngestCallerAuth } from './session-ingest-caller-auth.js';
 
 type ScopeProxyEnv = Pick<Cloudflare.Env, 'SESSION_INGEST'> & CloudAgentNextSecretsEnv;
@@ -141,12 +145,18 @@ export async function forwardCloudAgentSessionScopeRequest(
   }
 
   const internalRequest = new Request(url, request);
-  return env.SESSION_INGEST.fetch(
+  const response = env.SESSION_INGEST.fetch(
     new Request(internalRequest, {
       headers,
       redirect: 'manual',
     })
   );
+  if (env.SECRETS_COMPARE_ENABLED !== 'true') return response;
+  const admitted = await response;
+  if (admitted.ok) {
+    compareCloudAgentNextSecret(env, ctx, 'session_ingest', credential['X-Internal-Secret']);
+  }
+  return admitted;
 }
 
 export async function forwardCloudAgentSessionScopeV2Request(
@@ -173,10 +183,16 @@ export async function forwardCloudAgentSessionScopeV2Request(
   }
 
   const internalRequest = new Request(url, request);
-  return env.SESSION_INGEST.fetch(
+  const response = env.SESSION_INGEST.fetch(
     new Request(internalRequest, {
       headers,
       redirect: 'manual',
     })
   );
+  if (env.SECRETS_COMPARE_ENABLED !== 'true') return response;
+  const admitted = await response;
+  if (admitted.ok) {
+    compareCloudAgentNextSecret(env, ctx, 'session_ingest', credential['X-Internal-Secret']);
+  }
+  return admitted;
 }

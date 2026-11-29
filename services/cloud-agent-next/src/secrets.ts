@@ -1,3 +1,4 @@
+import { timingSafeEqual } from '@kilocode/encryption';
 import {
   createWorkerSecrets,
   type BundleBinding,
@@ -62,6 +63,8 @@ type LegacySecretValue = string | { get(): Promise<string> };
  */
 export type CloudAgentNextSecretsEnv = Partial<Record<BindingName, LegacySecretValue>> & {
   SECRETS_SOURCE?: string;
+  ENVIRONMENT?: string;
+  SECRETS_COMPARE_ENABLED?: string;
   STS?: BundleBinding;
 };
 
@@ -138,4 +141,81 @@ export async function readCloudAgentNextStoreSecret(
     throw new Error(`${bindingName} is not configured`);
   }
   return typeof value === 'string' ? value : value.get();
+}
+
+const COMPARED_READS = {
+  internal_api: ['INTERNAL_API_SECRET', BINDINGS.INTERNAL_API_SECRET],
+  session_ingest: ['INTERNAL_API_SECRET', STORE_BINDINGS.INTERNAL_API_SECRET],
+  kilo_bearer: ['NEXTAUTH_SECRET', BINDINGS.NEXTAUTH_SECRET],
+  session_registration: ['AGENT_ENV_VARS_PRIVATE_KEY', BINDINGS.AGENT_ENV_VARS_PRIVATE_KEY],
+  prompt_attachment: [
+    'R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY',
+    BINDINGS.R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY,
+  ],
+  workspace_artifact: [
+    'R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY',
+    BINDINGS.R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY,
+  ],
+} as const satisfies Record<string, readonly [CloudAgentNextSecretName, BindingName]>;
+
+const comparedBindings = new WeakMap<BundleBinding, Set<BindingName>>();
+const COMPARE_DEADLINE_MS = 25_000;
+
+type Comparison = 'match' | 'mismatch' | 'unproven';
+
+/** Compare the value already used by an admitted operation, once per legacy binding per isolate. */
+export function compareCloudAgentNextSecret(
+  env: CloudAgentNextSecretsEnv,
+  ctx: SecretsExecutionContext | undefined,
+  route: keyof typeof COMPARED_READS,
+  selected: string | null | undefined
+): void {
+  if (env.SECRETS_COMPARE_ENABLED !== 'true' || env.ENVIRONMENT !== 'production') return;
+  const source = env.SECRETS_SOURCE ?? 'secrets-store';
+  if (source !== 'secrets-store' || !ctx || !selected) return;
+  const binding = env.STS;
+  if (!binding) return;
+  const [secret, legacyBinding] = COMPARED_READS[route];
+  const started = comparedBindings.get(binding) ?? new Set<BindingName>();
+  if (started.has(legacyBinding)) return;
+
+  // Do not start an STS read until the serving invocation has accepted the background work.
+  const gate = Promise.withResolvers<boolean>();
+  const work = gate.promise
+    .then(async registered => {
+      if (!registered) return;
+      const result = await compareBundleValue(binding, secret, selected);
+      console.log('cloud_agent_next_secrets_compare', { route, secret, source, result });
+    })
+    .catch(() => undefined);
+  try {
+    ctx.waitUntil(work);
+  } catch {
+    gate.resolve(false);
+    return;
+  }
+  started.add(legacyBinding);
+  comparedBindings.set(binding, started);
+  gate.resolve(true);
+}
+
+async function compareBundleValue(
+  binding: BundleBinding,
+  name: CloudAgentNextSecretName,
+  selected: string
+): Promise<Comparison> {
+  const deadline = Promise.withResolvers<undefined>();
+  const timer = setTimeout(() => deadline.resolve(undefined), COMPARE_DEADLINE_MS);
+  try {
+    const bundled = await Promise.race([
+      readBundleSecret({ STS: binding }, name),
+      deadline.promise,
+    ]);
+    if (!bundled) return 'unproven';
+    return timingSafeEqual(selected, bundled) ? 'match' : 'mismatch';
+  } catch {
+    return 'unproven';
+  } finally {
+    clearTimeout(timer);
+  }
 }

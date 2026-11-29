@@ -51,7 +51,7 @@ import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlit
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { z } from 'zod';
 import { type CustomerBillingFailure } from '@kilocode/session-ingest-contracts';
-import { readCloudAgentNextSecret } from '../../secrets.js';
+import { compareCloudAgentNextSecret, readCloudAgentNextSecret } from '../../secrets.js';
 import { sessionIngestExportCredential } from '../../session-ingest-caller-auth.js';
 import type { CallbackTarget } from '../../callbacks/index.js';
 import type { DurableAdmissionAck } from '../../execution/types.js';
@@ -1408,6 +1408,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (sent.type === 'session-not-found') {
       return createFailure('INTERNAL', 'Session registration failed');
     }
+    compareCloudAgentNextSecret(this.env, this.ctx, 'session_registration', agentEnvVarsPrivateKey);
     return this.admissionAck(message.messageId);
   }
 
@@ -1470,6 +1471,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         this.runtimeAuthorization = sealed.authorization;
       }
     });
+    compareCloudAgentNextSecret(this.env, this.ctx, 'session_registration', agentEnvVarsPrivateKey);
     return { success: true };
   }
 

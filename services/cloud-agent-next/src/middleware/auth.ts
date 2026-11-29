@@ -1,7 +1,7 @@
 import { createMiddleware } from 'hono/factory';
 import type { Context, Next } from 'hono';
 import type { HonoContext } from '../hono-context.js';
-import { readCloudAgentNextSecret } from '../secrets.js';
+import { compareCloudAgentNextSecret, readCloudAgentNextSecret } from '../secrets.js';
 import { requestContext } from '../request-context.js';
 import { validateKiloToken } from '../validate-kilo-token.js';
 import { logger } from '../logger.js';
@@ -12,10 +12,11 @@ import { isCloudAgentManagementPath } from '../cloud-agent-child-management.js';
 export const authMiddleware = createMiddleware<HonoContext>(
   async (c: Context<HonoContext>, next: Next) => {
     const authHeader = c.req.header('authorization');
+    const executionCtx = requestContext(c);
     const nextAuthSecret = await readCloudAgentNextSecret(
       c.env,
       'NEXTAUTH_SECRET',
-      requestContext(c)
+      executionCtx
     ).catch(() => null);
     const pathname = new URL(c.req.url).pathname;
     const procedureName = extractProcedureName(pathname);
@@ -49,6 +50,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
     if (result.cloudAgentAuthority && !cloudAgentAuthorityAllowed) {
       return buildTrpcErrorResponse(403, 'Cloud Agent authority only permits scoped procedures');
     }
+    compareCloudAgentNextSecret(c.env, executionCtx, 'kilo_bearer', nextAuthSecret);
 
     c.set('userId', result.userId);
     c.set('authToken', result.token);

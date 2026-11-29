@@ -7,7 +7,11 @@ import {
   deriveAttachmentService,
 } from '../utils/attachment-download.js';
 import type { WrapperBootstrapAttachment } from '../shared/wrapper-bootstrap.js';
-import { readCloudAgentNextSecret, type CloudAgentNextSecretsEnv } from '../secrets.js';
+import {
+  compareCloudAgentNextSecret,
+  readCloudAgentNextSecret,
+  type CloudAgentNextSecretsEnv,
+} from '../secrets.js';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 
 type R2AttachmentDownloadEnv = CloudAgentNextSecretsEnv & {
@@ -134,6 +138,9 @@ export async function buildSignedPromptAttachments({
     deriveAttachmentService(createdOnPlatform),
     attachments
   );
+  if (presignedAttachments.length > 0) {
+    compareCloudAgentNextSecret(env, ctx, 'prompt_attachment', secretAccessKey);
+  }
 
   return presignedAttachments.map(attachment => ({
     ...attachment,

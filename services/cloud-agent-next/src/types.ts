@@ -508,6 +508,7 @@ export type Env = {
    * credential fields below directly.
    */
   SECRETS_SOURCE?: string;
+  SECRETS_COMPARE_ENABLED?: string;
   /**
    * STS `SecretsBroker` binding (services/sts/policy/cloud-agent-next.yaml): serves the runtime
    * secret bundle (secrets.ts) and mints the outbound service tokens (web-internal-auth.ts,

@@ -80,6 +80,15 @@ Set `binding` only after Session Ingest's HTTP receiver accepts binding callers.
 RPC setting does not change how HTTP is authenticated. Rollback is `legacy`, with the receiver
 in `legacy-and-binding` if it has already stopped accepting the internal secret.
 
+### Runtime secret comparison (`SECRETS_COMPARE_ENABLED`)
+
+Comparison is off by default. If enabled in production while `SECRETS_SOURCE=secrets-store`,
+the first admitted read of each legacy binding per isolate is compared with the STS bundle.
+The `cloud_agent_next_secrets_compare` event reports only the fixed route, canonical name,
+source, and result. For `INTERNAL_API_SECRET` require both `internal_api` (plain Worker secret)
+and `session_ingest` (Secrets Store alias); a match for one is not a match for the other.
+A quiet route contributes no evidence. The comparator never selects the serving source.
+
 ## API Documentation
 
 ### Overview

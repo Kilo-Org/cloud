@@ -1,6 +1,7 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
 import {
+  compareCloudAgentNextSecret,
   readCloudAgentNextSecret,
   readCloudAgentNextStoreSecret,
   secretsSource,
@@ -203,5 +204,86 @@ describe('readCloudAgentNextStoreSecret', () => {
       /STS service binding is missing/
     );
     expect(store.get).not.toHaveBeenCalled();
+  });
+});
+
+describe('Cloud Agent Next secret comparison', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('checks each canonical name and keeps the two internal bindings independent', async () => {
+    const sts = stsBinding(okBundle(Object.fromEntries(NAMES.map(name => [name, 'serving']))));
+    const env = { ENVIRONMENT: 'production', SECRETS_COMPARE_ENABLED: 'true', STS: sts.binding };
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const ctx = { waitUntil: vi.fn<(work: Promise<unknown>) => void>() };
+
+    compareCloudAgentNextSecret(env, ctx, 'internal_api', 'serving');
+    compareCloudAgentNextSecret(env, ctx, 'session_ingest', 'different-copy');
+    compareCloudAgentNextSecret(env, ctx, 'kilo_bearer', 'serving');
+    compareCloudAgentNextSecret(env, ctx, 'session_registration', 'serving');
+    compareCloudAgentNextSecret(env, ctx, 'prompt_attachment', 'serving');
+    compareCloudAgentNextSecret(env, ctx, 'workspace_artifact', 'serving');
+    expect(sts.getBundle).not.toHaveBeenCalled();
+    await Promise.all(ctx.waitUntil.mock.calls.map(([work]) => work));
+    expect(sts.getBundle).toHaveBeenCalledOnce();
+    expect(log.mock.calls).toEqual(
+      expect.arrayContaining(
+        [
+          ['internal_api', 'INTERNAL_API_SECRET', 'match'],
+          ['session_ingest', 'INTERNAL_API_SECRET', 'mismatch'],
+          ['kilo_bearer', 'NEXTAUTH_SECRET', 'match'],
+          ['session_registration', 'AGENT_ENV_VARS_PRIVATE_KEY', 'match'],
+          ['prompt_attachment', 'R2_ATTACHMENTS_READONLY_SECRET_ACCESS_KEY', 'match'],
+        ].map(([route, secret, result]) => [
+          'cloud_agent_next_secrets_compare',
+          { route, secret, source: 'secrets-store', result },
+        ])
+      )
+    );
+    expect(log).toHaveBeenCalledTimes(5);
+  });
+
+  it('skips non-production and refuses to read until the lifetime accepts the work', async () => {
+    const sts = stsBinding(okBundle({}, ['NEXTAUTH_SECRET']));
+    const env = { ENVIRONMENT: 'production', SECRETS_COMPARE_ENABLED: 'true', STS: sts.binding };
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const ctx = { waitUntil: vi.fn<(work: Promise<unknown>) => void>() };
+    compareCloudAgentNextSecret(
+      { ...env, ENVIRONMENT: 'development' },
+      ctx,
+      'kilo_bearer',
+      'serving'
+    );
+    compareCloudAgentNextSecret(
+      { ...env, SECRETS_COMPARE_ENABLED: 'false' },
+      ctx,
+      'kilo_bearer',
+      'serving'
+    );
+    compareCloudAgentNextSecret({ ...env, SECRETS_SOURCE: 'sts' }, ctx, 'kilo_bearer', 'serving');
+    expect(ctx.waitUntil).not.toHaveBeenCalled();
+
+    const refused = {
+      waitUntil: vi.fn<(work: Promise<unknown>) => void>().mockImplementation(() => {
+        throw new Error('fixture lifetime unavailable');
+      }),
+    };
+    compareCloudAgentNextSecret(env, refused, 'kilo_bearer', 'serving');
+    await Promise.all(refused.waitUntil.mock.calls.map(([work]) => work));
+    expect(sts.getBundle).not.toHaveBeenCalled();
+    expect(log).not.toHaveBeenCalled();
+
+    compareCloudAgentNextSecret(env, ctx, 'kilo_bearer', 'serving');
+    await Promise.all(ctx.waitUntil.mock.calls.map(([work]) => work));
+    expect(log.mock.calls).toEqual([
+      [
+        'cloud_agent_next_secrets_compare',
+        {
+          route: 'kilo_bearer',
+          secret: 'NEXTAUTH_SECRET',
+          source: 'secrets-store',
+          result: 'unproven',
+        },
+      ],
+    ]);
   });
 });

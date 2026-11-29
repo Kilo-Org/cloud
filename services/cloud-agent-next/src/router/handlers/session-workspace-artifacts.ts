@@ -20,7 +20,11 @@ import { getSandboxControlStub } from '../../sandbox-control/stub.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
 import type { Env } from '../../types.js';
-import { readCloudAgentNextSecret, type CloudAgentNextSecretsEnv } from '../../secrets.js';
+import {
+  compareCloudAgentNextSecret,
+  readCloudAgentNextSecret,
+  type CloudAgentNextSecretsEnv,
+} from '../../secrets.js';
 import { withDORetry } from '../../utils/do-retry.js';
 import { cloudAgentManagedProcedure, protectedProcedure } from '../auth.js';
 import { sessionIdSchema } from '../schemas.js';
@@ -221,6 +225,12 @@ export function createSessionWorkspaceArtifactsHandlers() {
                 ? { responseContentType: 'application/octet-stream' }
                 : {}),
             }
+          );
+          compareCloudAgentNextSecret(
+            ctx.env,
+            ctx.executionCtx,
+            'workspace_artifact',
+            config.secretAccessKey
           );
 
           return {

@@ -55,6 +55,28 @@ jobs:
           lfs: true
           ref: ${{ inputs.source_sha || github.sha }}
 
+      # The deployment is built by this reusable workflow from the caller's
+      # revision, which the candidate checkout does not contain (the checkout is
+      # the candidate, and this job may be shallow). Fingerprint the workflow
+      # content at the revision that is actually running, so the app gate can
+      # refuse to trust a deployment built by a different one — a reverted CLI
+      # pin, for example, would otherwise leave an old-workflow build in service
+      # while the candidate's copy looks identical.
+      - name: Fingerprint the running stage workflow
+        id: fingerprint
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WORKFLOW_SHA: ${{ github.workflow_sha || github.sha }}
+        run: |
+          sha=$(node scripts/workflow-fingerprint.mjs \
+            --path .github/workflows/stage-vercel-deployment.yml \
+            --ref "$WORKFLOW_SHA" 2>/dev/null || true)
+          if [ -z "$sha" ]; then
+            echo "::warning::could not fingerprint the running stage workflow; the deployment will not be attributable" >&2
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
       # The installed tree is ~265 MB (~77 MB compressed), so the cache only pays
       # off when the prefix holds a runnable copy of the pinned version. A miss, or
       # a cache failure, costs the registry install and never blocks a deploy. An
@@ -101,13 +123,33 @@ jobs:
       # so the CLI uploads the whole tree. That tree passed Vercel's 15,000-file
       # per-deployment limit, and Vercel documents --archive=tgz as the remedy
       # for deployments that include thousands of files.
+      #
+      # The deployment carries the commit it built and the fingerprint of the
+      # workflow that built it as metadata. Promoting a deployment moves the
+      # project's aliases to it rather than creating another, so the app gate can
+      # read both stamps back from the deployment that serves the environment.
       - name: Stage Vercel deployment
         id: deploy
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          WORKFLOW_FINGERPRINT: ${{ steps.fingerprint.outputs.sha }}
         run: |
+          # A caller that names no commit deploys the commit this run checks out.
+          SOURCE_SHA="${SOURCE_SHA:-$GITHUB_SHA}"
+          if [[ ! "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Not a commit SHA: $SOURCE_SHA" >&2
+            exit 1
+          fi
+
+          meta=(--meta "kiloCommitSha=$SOURCE_SHA")
+          if [[ "$WORKFLOW_FINGERPRINT" =~ ^[0-9a-f]{64}$ ]]; then
+            meta+=(--meta "kiloWorkflowSha=$WORKFLOW_FINGERPRINT")
+          fi
+
           if [ "$TARGET_ENVIRONMENT" = "production" ]; then
-            deployment_output=$(vercel deploy --prod --skip-domain --archive=tgz --token=${{ secrets.VERCEL_PROJECT_TOKEN }})
+            deployment_output=$(vercel deploy --prod --skip-domain --archive=tgz "${meta[@]}" --token=${{ secrets.VERCEL_PROJECT_TOKEN }})
           else
-            deployment_output=$(vercel deploy --target="$TARGET_ENVIRONMENT" --archive=tgz --token=${{ secrets.VERCEL_PROJECT_TOKEN }})
+            deployment_output=$(vercel deploy --target="$TARGET_ENVIRONMENT" --archive=tgz "${meta[@]}" --token=${{ secrets.VERCEL_PROJECT_TOKEN }})
           fi
 
           deployment_url=$(printf '%s\n' "$deployment_output" | tail -n 1)

@@ -24,10 +24,11 @@ type BindingName = (typeof BINDINGS)[SecurityAutoAnalysisSecretName];
 type LegacySecretValue = string | { get(): Promise<string> };
 
 /**
- * `SECRETS_SOURCE` selects where every read goes: `secrets-store` reads the binding the deployment
- * holds today, `sts` reads the bundle over the `STS` service binding. An absent value means
- * `secrets-store`, so merging this path changes nothing until secrets-cutover flips the variable.
- * The `sts` source never falls back to the legacy binding: a failed bundle read fails the read.
+ * `SECRETS_SOURCE` selects where every read goes: `sts` reads the bundle over the `STS` service
+ * binding, `secrets-store` reads the binding the deployment holds. Production sets `sts`; the
+ * bindings stay deployed under their `_PROD` names for a rollback, so an absent value still means
+ * `secrets-store`. The `sts` source never falls back to the legacy binding: a failed bundle read
+ * fails the read.
  */
 export type SecurityAutoAnalysisSecretsEnv = Partial<Record<BindingName, LegacySecretValue>> & {
   SECRETS_SOURCE?: string;

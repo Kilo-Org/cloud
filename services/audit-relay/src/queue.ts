@@ -87,14 +87,14 @@ async function handleBatch(
 ): Promise<void> {
   const outcome = await withDORetry<DurableObjectStub<StreamDO>, StreamOutcome>(
     () => getStreamDOStub(env, auditBatch.stream),
-    stub => stub.acceptBatch(auditBatch),
+    stub => stub.acceptBatch(auditBatch, true),
     'acceptBatch'
   );
   await applyOutcome(outcome, env, message);
 }
 
 type DeadLetterFate =
-  | { kind: 'recovered'; outcome: 'accepted' | 'duplicate' }
+  | { kind: 'recovered'; outcome: 'accepted' | 'duplicate' | 'pending' }
   | { kind: 'waiting'; reason: string; progressing: boolean }
   | { kind: 'lost'; reason: string }
   /** A batch that is not its queue's producer's (`streamRefusal`); it never reaches its stream. */
@@ -115,9 +115,10 @@ export function deadLetterRetrySeconds(
  *
  * The messages are grouped by stream; streams run in parallel and each stream's batches run in
  * sequence order, so the batches an R2 outage or a gap dead-lettered archive themselves in one
- * pass once the cause is gone: an `accepted` or (archive-checked) `duplicate` batch is acked with
- * nothing kept. Once one batch of a stream is still waiting, the later ones are not offered
- * (they would only gap). Every other message has its raw bytes stored under
+ * pass once the cause is gone: an `accepted` or (archive-checked) `duplicate` batch, or one the
+ * stream takes into pending custody (`pending`), is acked with nothing kept. Once one batch of a
+ * stream is still waiting, the later ones are not offered (they would only gap). Every other
+ * message has its raw bytes stored under
  * `dead-letter/<stream or unknown>/<enqueue time>-<id>.gz` (create-only, so a retry rewrites
  * nothing) and a waiting one is retried: after 30 s while its stream's head is advancing, else
  * after 15 minutes. A message that cannot recover (a forged or conflicting copy, an undecodable
@@ -251,12 +252,14 @@ async function settleDeadLetter(
 async function offerAgain(auditBatch: AuditBatch, env: Env): Promise<DeadLetterFate> {
   const outcome = await withDORetry<DurableObjectStub<StreamDO>, StreamOutcome>(
     () => getStreamDOStub(env, auditBatch.stream),
-    stub => stub.acceptBatch(auditBatch),
+    stub => stub.acceptBatch(auditBatch, true),
     'acceptBatch'
   );
   switch (outcome.kind) {
     case 'accepted':
     case 'duplicate':
+    case 'pending':
+      // Custody is as good as an ack: the canonical batch is stored and the wake is armed.
       return { kind: 'recovered', outcome: outcome.kind };
     case 'retry':
     case 'gap_stalled': {
@@ -324,6 +327,21 @@ async function applyOutcome(
           stream: outcome.stream,
           toSeq: outcome.toSeq,
           headSeq: outcome.headSeq,
+        })
+      );
+      message.ack();
+      return;
+    case 'pending':
+      console.log(
+        JSON.stringify({
+          event: 'audit_relay.batch_pending',
+          stream: outcome.stream,
+          fromSeq: outcome.fromSeq,
+          toSeq: outcome.toSeq,
+          expectedSeq: outcome.expectedSeq,
+          held: outcome.held,
+          rows: outcome.rows,
+          bytes: outcome.bytes,
         })
       );
       message.ack();

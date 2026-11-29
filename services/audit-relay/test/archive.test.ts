@@ -1,9 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ARCHIVE_READ_MAX_COMPRESSED_BYTES,
+  ARCHIVE_READ_MAX_INFLATED_BYTES,
   ArchiveConflictError,
   archiveObjectKey,
+  gzipJson,
   putImmutable,
   readArchivedObject,
+  readArchivedObjectBounded,
   writeArchivedBatch,
 } from '../src/relay/archive';
 import { GENESIS_HASH, chainHash } from '../src/relay/chain';
@@ -20,6 +24,32 @@ function lockedBucket(base: R2Bucket) {
     list: (options?: R2ListOptions) => base.list(options),
   };
 }
+
+describe('readArchivedObjectBounded', () => {
+  it('rejects a compressed body over the cap without reading it', async () => {
+    const key = 'streams/bounded-test/compressed.json.gz';
+    const body = new Uint8Array(ARCHIVE_READ_MAX_COMPRESSED_BYTES + 1);
+    await putImmutable(env.AUDIT_ARCHIVE, key, body, 'application/gzip');
+
+    expect(await readArchivedObjectBounded(env.AUDIT_ARCHIVE, key)).toMatchObject({
+      kind: 'corrupt',
+      detail: 'compressed_size',
+    });
+  });
+
+  it('rejects an object that inflates past the cap', async () => {
+    const key = 'streams/bounded-test/inflated.json.gz';
+    // Compresses to a few KB but inflates past the cap, like a corrupt or hostile object.
+    const body = await gzipJson({ padding: 'x'.repeat(ARCHIVE_READ_MAX_INFLATED_BYTES) });
+    expect(body.byteLength).toBeLessThan(ARCHIVE_READ_MAX_COMPRESSED_BYTES);
+    await putImmutable(env.AUDIT_ARCHIVE, key, body, 'application/gzip');
+
+    expect(await readArchivedObjectBounded(env.AUDIT_ARCHIVE, key)).toMatchObject({
+      kind: 'corrupt',
+      detail: 'inflated_size',
+    });
+  });
+});
 
 describe('writeArchivedBatch', () => {
   it('writes one gzip object and treats a locked key with the same hash as success', async () => {

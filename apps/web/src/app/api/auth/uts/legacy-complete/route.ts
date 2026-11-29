@@ -107,6 +107,7 @@ export async function POST(request: NextRequest): Promise<Response> {
     const { account, verifiedEmail, githubMailboxProof } = facts.data;
     const location = legacyBrowserReturnPath(facts.data.returnPath, setup.appOrigin);
     const provider = account.provider;
+    if (provider === 'openai' && reauth) return refused(409, 'fresh_sign_in_required');
     const existingId = await findUserIdByAuthProvider(provider, account.provider_account_id);
     if (proof.user_id !== null && proof.user_id !== existingId)
       return refused(409, 'fresh_sign_in_required');
@@ -136,7 +137,14 @@ export async function POST(request: NextRequest): Promise<Response> {
       if (!(await consumeBrowserContinuation(receipt, authority, 'legacy_sign_in', null))) {
         return refused(409, 'fresh_sign_in_required');
       }
-      return browserSessionResponse({ status: 200, json: { status: 'current', location } });
+      return browserSessionResponse({
+        status: 200,
+        json: {
+          status: 'current',
+          location,
+          ...(provider === 'openai' ? { offerChatGptConnection: true } : {}),
+        },
+      });
     }
     const prior =
       selected.kind === 'current' && authority.family === 'uts'

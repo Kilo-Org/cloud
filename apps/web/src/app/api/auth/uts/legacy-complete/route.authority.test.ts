@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import { defineTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { OPENAI_ISSUER } from '@kilocode/web-shared/lib/auth/openai/config';
 import type {
   BrowserAuthority,
   BrowserContinuation,
@@ -93,6 +95,7 @@ const attempt = '8351b4fe-fa96-47d5-ab13-d449828c8e38';
 const cookie = `binding-marker=fixture; __Host-kilo-web-sign-in-proof-${authority.generation}-${attempt}=${receipt}`;
 const captchaGuid = 'fc3f7d41-7a71-4d3b-bebc-2bb8a50b792f';
 const proof = {
+  proof_hash: createHash('sha256').update(receipt).digest('hex'),
   binding_hash: authority.binding_hash,
   generation: authority.generation,
   kind: 'legacy_sign_in',
@@ -112,7 +115,18 @@ const proof = {
     githubMailboxProof: null,
     returnPath: '/profile',
   },
-} as BrowserContinuation;
+} satisfies BrowserContinuation;
+const chatGptProof = {
+  ...proof,
+  facts: {
+    ...proof.facts,
+    account: {
+      ...proof.facts.account,
+      provider: 'openai',
+      provider_account_id: `${OPENAI_ISSUER}#chatgpt-fixture`,
+    },
+  },
+} satisfies BrowserContinuation;
 const publishedCookies = [
   '__Host-kilo-web-authority-fixture=fixture; Path=/; Secure; HttpOnly',
   '__Host-kilo-web-binding-fixture=fixture; Path=/; Secure; HttpOnly',
@@ -178,6 +192,64 @@ test('the handler reserves the original stored generation before account effects
     cookie
   );
 });
+
+test.each([false, true])(
+  'ChatGPT completion settles the verified identity and offers BYOK after scoped publication, new: %s',
+  async isNew => {
+    jest
+      .mocked(readBrowserContinuation)
+      .mockResolvedValue({ ...chatGptProof, user_id: isNew ? null : account.id });
+    jest.mocked(findUserIdByAuthProvider).mockResolvedValue(isNew ? null : account.id);
+    jest.mocked(createOrUpdateUser).mockResolvedValue({ success: true, user: account, isNew });
+    const response = await complete();
+    expect(response.status).toBe(200);
+    expect(response.headers.getSetCookie()).toEqual(publishedCookies);
+    expect(await response.json()).toEqual({
+      outcome: 'browser_session_signed_in',
+      location: '/profile',
+      offerChatGptConnection: true,
+    });
+    expect(findUserIdByAuthProvider).toHaveBeenCalledWith(
+      'openai',
+      `${OPENAI_ISSUER}#chatgpt-fixture`
+    );
+    expect(createOrUpdateUser).toHaveBeenCalledTimes(1);
+    expect(jest.mocked(createOrUpdateUser).mock.calls[0][0]).toEqual(chatGptProof.facts.account);
+  }
+);
+
+test('a refused ChatGPT publication never offers a connection', async () => {
+  jest.mocked(readBrowserContinuation).mockResolvedValue(chatGptProof);
+  jest.mocked(publishBrowserAuthority).mockResolvedValue(null);
+  const response = await complete();
+  expect(response.status).toBe(409);
+  expect(response.headers.getSetCookie()).toEqual([]);
+  expect(await response.json()).toEqual({ status: 'refused', error: 'fresh_sign_in_required' });
+});
+
+test.each([true, false])(
+  'ChatGPT proof offers BYOK for a matching current UTS account only: %s',
+  async matches => {
+    jest.mocked(readBrowserContinuation).mockResolvedValue(chatGptProof);
+    jest
+      .mocked(getBrowserSessionState)
+      .mockResolvedValue({ status: 'signed_in', family: 'uts', expires: '2099-01-01T00:00:00Z' });
+    jest.mocked(getUserFromAuth).mockResolvedValue({
+      user: matches ? account : { ...account, id: 'different-fixture' },
+      browserSessionFamily: 'uts',
+      authFailedResponse: null,
+    });
+    const response = await complete();
+    expect(response.status).toBe(matches ? 200 : 409);
+    expect(response.headers.getSetCookie()).toEqual([]);
+    expect(await response.json()).toEqual(
+      matches
+        ? { status: 'current', location: '/profile', offerChatGptConnection: true }
+        : { status: 'refused', error: 'different_browser_account' }
+    );
+    expect(publishBrowserAuthority).not.toHaveBeenCalled();
+  }
+);
 
 test.each(['lost claim', 'foreign origin', 'wrong original binding'])(
   '%s cannot reach account writes or issuance',

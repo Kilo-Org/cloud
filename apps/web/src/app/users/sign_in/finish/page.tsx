@@ -1,30 +1,39 @@
 'use client';
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { Button } from '@/components/ui/button';
 import { useBrowserSignOut } from '@/lib/auth/browser-sign-out';
 
 type State =
-  | 'ready'
-  | 'pending'
-  | 'unavailable'
-  | 'fresh_sign_in_required'
-  | 'different_browser_account';
+  | {
+      phase:
+        | 'ready'
+        | 'pending'
+        | 'unavailable'
+        | 'fresh_sign_in_required'
+        | 'different_browser_account';
+    }
+  | { phase: 'chatgpt_signed_in'; returnUrl: string };
 
 export default function FinishLegacySignInPage() {
-  const [state, setState] = useState<State>('ready');
+  const [state, setState] = useState<State>({ phase: 'ready' });
+  const { phase } = state;
   const inFlight = useRef(false);
   const signOut = useBrowserSignOut();
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (phase === 'chatgpt_signed_in') heading.current?.focus();
+  }, [phase]);
 
   async function complete() {
-    if (inFlight.current || (state !== 'ready' && state !== 'unavailable')) return;
+    if (inFlight.current || (phase !== 'ready' && phase !== 'unavailable')) return;
     inFlight.current = true;
-    setState('pending');
+    setState({ phase: 'pending' });
     try {
       const [attempt, duplicate] = new URL(window.location.href).searchParams.getAll('attempt');
       if (attempt === undefined || duplicate !== undefined) {
-        setState('fresh_sign_in_required');
+        setState({ phase: 'fresh_sign_in_required' });
         return;
       }
       const query = new URLSearchParams({ attempt });
@@ -39,29 +48,35 @@ export default function FinishLegacySignInPage() {
         outcome?: unknown;
         error?: unknown;
         location?: unknown;
+        offerChatGptConnection?: unknown;
       } | null;
       const destination =
         typeof result?.location === 'string'
           ? URL.parse(result.location, window.location.origin)
           : null;
+      const signedIn =
+        result?.outcome === 'browser_session_signed_in' || result?.status === 'current';
       if (
         destination?.origin === window.location.origin &&
-        (result?.outcome === 'browser_session_signed_in' ||
-          result?.status === 'current' ||
-          result?.status === 'refused')
+        (signedIn || result?.status === 'refused')
       ) {
+        if (response.ok && signedIn && result?.offerChatGptConnection === true) {
+          setState({ phase: 'chatgpt_signed_in', returnUrl: destination.href });
+          return;
+        }
         window.location.assign(destination);
         return;
       }
-      setState(
-        result?.error === 'different_browser_account'
-          ? result.error
-          : response.status === 503
-            ? 'unavailable'
-            : 'fresh_sign_in_required'
-      );
+      setState({
+        phase:
+          result?.error === 'different_browser_account'
+            ? result.error
+            : response.status === 503
+              ? 'unavailable'
+              : 'fresh_sign_in_required',
+      });
     } catch {
-      setState('unavailable');
+      setState({ phase: 'unavailable' });
     } finally {
       inFlight.current = false;
     }
@@ -69,12 +84,30 @@ export default function FinishLegacySignInPage() {
 
   return (
     <main className="mx-auto flex w-full max-w-md flex-col gap-4 p-6">
-      <h1 className="text-xl font-semibold">Finish signing in</h1>
-      {state === 'ready' || state === 'pending' ? (
-        <Button disabled={state === 'pending'} onClick={() => void complete()}>
-          {state === 'pending' ? 'Checking this browser…' : 'Continue'}
+      <h1
+        ref={heading}
+        tabIndex={phase === 'chatgpt_signed_in' ? -1 : undefined}
+        className="text-xl font-semibold"
+      >
+        {phase === 'chatgpt_signed_in' ? 'Signed in with ChatGPT' : 'Finish signing in'}
+      </h1>
+      {phase === 'chatgpt_signed_in' ? (
+        <>
+          <p className="text-muted-foreground text-sm">
+            Connecting ChatGPT for model usage is optional and requires a separate authorization.
+          </p>
+          <Button asChild>
+            <a href={state.returnUrl}>Continue</a>
+          </Button>
+          <Button asChild variant="outline">
+            <a href="/byok">Open BYOK settings</a>
+          </Button>
+        </>
+      ) : phase === 'ready' || phase === 'pending' ? (
+        <Button disabled={phase === 'pending'} onClick={() => void complete()}>
+          {phase === 'pending' ? 'Checking this browser…' : 'Continue'}
         </Button>
-      ) : state === 'different_browser_account' ? (
+      ) : phase === 'different_browser_account' ? (
         <>
           <p role="status">
             This browser is still signed in to another account. Sign out before starting a new
@@ -85,11 +118,11 @@ export default function FinishLegacySignInPage() {
       ) : (
         <>
           <p role="status">
-            {state === 'unavailable'
+            {phase === 'unavailable'
               ? 'Sign-in could not be confirmed. No new session was delivered to this page.'
               : 'This sign-in cannot continue. Start a new sign-in.'}
           </p>
-          {state === 'unavailable' && <Button onClick={() => void complete()}>Try again</Button>}
+          {phase === 'unavailable' && <Button onClick={() => void complete()}>Try again</Button>}
           <Link href="/users/sign_in">Back to sign-in</Link>
         </>
       )}

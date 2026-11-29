@@ -18,6 +18,7 @@ import {
   createAccountLinkingSession,
   getAccountLinkingSession,
   isLinkingWebSession,
+  peekAccountLinkingSession,
 } from './account-linking-session';
 
 const ORGANIZATION_ID = '00000000-0000-4000-8000-000000000001';
@@ -65,6 +66,34 @@ describe('account linking session', () => {
       organizationId: ORGANIZATION_ID,
       chatGptScope: 'shared_services',
     });
+  });
+
+  it('peeks a signed connect intent without consuming it and refuses a different linking cookie', async () => {
+    await createAccountLinkingSession({
+      existingUserId: 'user-1',
+      webSessionId: WEB_SESSION_ID,
+      targetProvider: 'openai',
+      openAiIntent: 'connect',
+    });
+    const original = await peekAccountLinkingSession();
+    if (original === null) throw new Error('Expected a signed connect intent');
+    expect(original.session.openAiIntent).toBe('connect');
+    expect(mockCookieStore.has(COOKIE_NAME)).toBe(true);
+
+    await createAccountLinkingSession({
+      existingUserId: 'user-1',
+      webSessionId: WEB_SESSION_ID,
+      targetProvider: 'openai',
+      openAiIntent: 'link',
+    });
+    await expect(getAccountLinkingSession(original.fingerprint)).resolves.toBeNull();
+    expect(mockCookieStore.has(COOKIE_NAME)).toBe(true);
+    const current = await peekAccountLinkingSession();
+    if (current === null) throw new Error('Expected the newer signed link intent');
+    await expect(getAccountLinkingSession(current.fingerprint)).resolves.toMatchObject({
+      openAiIntent: 'link',
+    });
+    expect(mockCookieStore.has(COOKIE_NAME)).toBe(false);
   });
 
   it('carries an organization member link without the shared-services scope', async () => {

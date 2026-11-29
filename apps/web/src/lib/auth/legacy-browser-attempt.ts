@@ -14,6 +14,7 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
   browserReservationIsLive,
+  consumeBrowserContinuation,
   createBrowserBinding,
   readBrowserAuthority,
   readBrowserContinuation,
@@ -27,6 +28,14 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
+import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
+import {
+  OPENAI_IDENTITY_SCOPE,
+  OPENAI_ISSUER,
+  OPENAI_RESOURCE,
+  OPENAI_TOKEN_SHARING_SCOPE,
+} from '@kilocode/web-shared/lib/auth/openai/config';
+import { isLinkingWebSession, peekAccountLinkingSession } from '@/lib/account-linking-session';
 
 export const LEGACY_BROWSER_CONFIRM_PATH = '/users/sign_in/finish';
 export const LEGACY_OAUTH_PKCE_COOKIE = `${NEXTAUTH_URL?.startsWith('https://') ? '__Secure-' : ''}next-auth.pkce.code_verifier`;
@@ -41,20 +50,27 @@ const oauthProviders = z.enum([
   'linkedin',
   'discord',
   'claude',
+  'openai',
   'workos',
 ]);
 const credentialProviders = z.enum(['email', 'fake-login']);
 const pendingCookie = 'kilo-web-sign-in-proof';
 const receiptPattern = /^[A-Za-z0-9_-]{43}$/;
 const attemptIdSchema = z.uuid();
+const openAiLinkKind = z.enum(['link', 'connect']);
+const openAiLinkSchema = z.strictObject({
+  kind: openAiLinkKind,
+  fingerprint: z.string().regex(/^[0-9a-f]{64}$/),
+});
 const oauthStartSchema = z.strictObject({
   provider: oauthProviders,
   id: attemptIdSchema,
   returnPath: z.string().refine(value => safeReturnPath(value) !== null),
   mode: z.enum(['issue', 'reauth']),
+  openAiLink: openAiLinkSchema.optional(),
 });
 type OAuthStart = z.infer<typeof oauthStartSchema>;
-type OAuthAttempt = Pick<OAuthStart, 'id' | 'provider'>;
+type OAuthAttempt = Pick<OAuthStart, 'id' | 'provider' | 'openAiLink' | 'returnPath'>;
 
 const providerSchema = z.union([oauthProviders, credentialProviders]);
 export const legacyBrowserFactsSchema = z.strictObject({
@@ -82,12 +98,25 @@ type AttemptContext = {
   provider: string;
   secure: boolean;
   mode: OAuthStart['mode'];
+  openAiLink?: OAuthStart['openAiLink'];
   setProofCookie?: string;
 };
 const attempts = new AsyncLocalStorage<AttemptContext>();
 
 export function legacyBrowserAttempt(): AttemptContext | undefined {
   return attempts.getStore();
+}
+
+export async function claimOpenAiLink(attempt: AttemptContext): Promise<boolean> {
+  if (!attempt.openAiLink || !attempt.original || !attempt.savedStart) return false;
+  return Boolean(
+    await consumeBrowserContinuation(
+      attempt.savedStart.correlation,
+      attempt.original,
+      'oauth_start',
+      null
+    )
+  );
 }
 
 export function pendingLegacyBrowserProof(
@@ -110,7 +139,7 @@ export async function parkLegacyBrowserVerification(
   userId: string | null
 ): Promise<string | null> {
   const attempt = legacyBrowserAttempt();
-  if (!attempt || facts.account.provider !== attempt.provider) return null;
+  if (!attempt || attempt.openAiLink || facts.account.provider !== attempt.provider) return null;
   const original = attempt.original ?? attempt.savedStart;
   if (original === null) return null;
   const proof = randomBytes(32).toString('base64url');
@@ -207,13 +236,24 @@ export function legacyOAuthAttemptOptions(
   });
   return {
     ...base,
-    providers: apple
-      ? base.providers.map<NextAuthOptions['providers'][number]>(provider =>
-          provider.type === 'oauth' && provider.id === 'apple'
-            ? { ...provider, checks: ['pkce', 'state'] }
-            : provider
-        )
-      : base.providers,
+    providers:
+      apple || attempt.provider === 'openai'
+        ? base.providers.map<NextAuthOptions['providers'][number]>(provider => {
+            if (provider.type !== 'oauth' || provider.id !== attempt.provider) return provider;
+            if (apple) return { ...provider, checks: ['pkce', 'state'] };
+            const connect = attempt.openAiLink?.kind === 'connect';
+            return {
+              ...provider,
+              authorization: {
+                params: {
+                  scope: connect ? OPENAI_TOKEN_SHARING_SCOPE : OPENAI_IDENTITY_SCOPE,
+                  resource: OPENAI_RESOURCE,
+                  ...(connect ? { force_reconsent: 'true' } : {}),
+                },
+              },
+            };
+          })
+        : base.providers,
     cookies: {
       ...base.cookies,
       state: option('state', apple ? 'none' : 'lax', apple || secure),
@@ -270,6 +310,7 @@ async function runLegacyBrowserAttempt(
   const [action, provider = ''] = path;
   const oauth = oauthProviders.safeParse(provider);
   const credentials = credentialProviders.safeParse(provider).success;
+  const openai = provider === 'openai';
   const setup = browserSessionSetup(undefined, undefined, mode === 'reauth' ? 'existing' : 'issue');
   if (setup === null) return browserSessionResponse({ status: 503 });
   const secure = setup.appOrigin.startsWith('https://');
@@ -281,7 +322,8 @@ async function runLegacyBrowserAttempt(
       json: { url: `${setup.appOrigin}/users/sign_in?error=SIGN-IN-UNFINISHED` },
     });
   try {
-    if (mode === 'reauth' && request.headers.has('authorization')) return unavailable();
+    if ((mode === 'reauth' || openai) && request.headers.has('authorization')) return unavailable();
+    if (openai && (mode !== 'issue' || path.length !== 2)) return unavailable();
     if (mode === 'issue' && action === 'csrf' && isOrigin) {
       const selected = await readBrowserAuthority(cookieHeader, secure);
       settlement.readCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);
@@ -292,7 +334,7 @@ async function runLegacyBrowserAttempt(
         : response;
     }
     if (action === 'signin' && oauth.success) {
-      if (!isOrigin) return unavailable();
+      if (!isOrigin || (openai && request.method !== 'POST')) return unavailable();
       const selected = await readBrowserAuthority(cookieHeader, secure);
       settlement.readCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);
       if (mode === 'reauth' && selected.kind !== 'ended') return unavailable();
@@ -316,17 +358,52 @@ async function runLegacyBrowserAttempt(
               .formData()
               .catch(() => null)
           : null;
-      const returnPath = legacyBrowserReturnPath(
+      let returnPath = legacyBrowserReturnPath(
         body === null ? undefined : onlyString(body.getAll('callbackUrl')),
         setup.appOrigin
       );
+      let openAiLink: OAuthStart['openAiLink'];
+      if (openai) {
+        if (body === null || request.nextUrl.pathname !== '/api/auth/signin/openai')
+          return unavailable();
+        // The NextAuth authorization query is never a trusted statement of intent.
+        const requested = body.getAll('openAiIntent');
+        if (requested.length !== 0) {
+          const kind = openAiLinkKind.safeParse(onlyString(requested));
+          if (!kind.success) return unavailable();
+          const pending = await peekAccountLinkingSession();
+          if (
+            pending?.session.targetProvider !== 'openai' ||
+            pending.session.openAiIntent !== kind.data
+          )
+            return unavailable();
+          const { session, fingerprint } = pending;
+          if (kind.data === 'link' && session.organizationId !== undefined) return unavailable();
+          const principal = await getUserFromSessionForCredentialIssuance();
+          if (
+            principal.user?.id !== session.existingUserId ||
+            !isLinkingWebSession(session, principal.webSessionId)
+          )
+            return unavailable();
+          openAiLink = { kind: kind.data, fingerprint };
+          if (kind.data === 'connect') {
+            returnPath = session.organizationId
+              ? `/organizations/${session.organizationId}/byok`
+              : '/byok';
+          }
+        }
+      }
       const started: OAuthStart = {
         id: crypto.randomUUID(),
         provider: oauth.data,
         returnPath,
         mode,
+        ...(openAiLink ? { openAiLink } : {}),
       };
       const response = await handle(started, secure);
+      const openAiCookies = openai ? response.headers.getSetCookie() : undefined;
+      if (openAiCookies?.some(value => nextAuthSessionCookieWrite(value) === 'issue'))
+        return unavailable();
       let location = response.headers.get('location');
       if (location === null && response.ok) {
         const result = z.object({ url: z.string() }).safeParse(
@@ -340,11 +417,16 @@ async function runLegacyBrowserAttempt(
       if (location !== null && response.status < 400) {
         const target = new URL(location, setup.appOrigin);
         if (target.origin !== setup.appOrigin) {
+          if (openai && target.origin !== OPENAI_ISSUER) return unavailable();
           const key = correlationKey(oauth.data, onlyString(target.searchParams.getAll('state')));
-          const prefix = `${oauthCookieName(started, secure, 'state')}=`;
+          const cookies = openAiCookies ?? response.headers.getSetCookie();
+          const checks = openai ? ['state', 'pkce', 'nonce'] : ['state'];
           if (
             key === null ||
-            response.headers.getSetCookie().filter(value => value.startsWith(prefix)).length !== 1
+            checks.some(kind => {
+              const prefix = `${oauthCookieName(started, secure, kind)}=`;
+              return cookies.filter(value => value.startsWith(prefix)).length !== 1;
+            })
           )
             return unavailable();
           await storeBrowserContinuation(
@@ -360,7 +442,7 @@ async function runLegacyBrowserAttempt(
     }
     if (action === 'callback' && provider === 'passkey') return unavailable();
     if (action !== 'callback' || (!oauth.success && !credentials)) {
-      return mode === 'reauth' ? unavailable() : handle();
+      return mode === 'reauth' || openai ? unavailable() : handle();
     }
     let original: BrowserAuthority | null = null;
     let savedStart: AttemptContext['savedStart'] = null;
@@ -371,9 +453,16 @@ async function runLegacyBrowserAttempt(
       if (
         !isAppOriginRequest(setup, request, new URL(request.url)) ||
         request.nextUrl.pathname !== `/api/auth/callback/${oauth.data}` ||
-        (oauth.data === 'apple' && request.method !== 'POST')
+        (oauth.data === 'apple' && request.method !== 'POST') ||
+        (openai && request.method !== 'GET')
       )
         return unavailable();
+      if (openai) {
+        const query = request.nextUrl.searchParams;
+        const codes = query.getAll('code');
+        const errors = query.getAll('error');
+        if (codes.length + errors.length !== 1 || !(codes[0] || errors[0])) return unavailable();
+      }
       const correlation = await callbackOAuthKey(oauth.data, request);
       if (correlation === null) return unavailable();
       const row = await readBrowserContinuation(correlation, 'oauth_start');
@@ -381,14 +470,26 @@ async function runLegacyBrowserAttempt(
       const facts = oauthStartSchema.safeParse(row.facts);
       if (!facts.success || facts.data.provider !== oauth.data || facts.data.mode !== mode)
         return unavailable();
+      if (facts.data.openAiLink && !openai) return unavailable();
       oauthAttempt = facts.data;
       for (const kind of ['state', 'pkce', 'nonce', 'return']) {
         const name = oauthCookieName(oauthAttempt, secure, kind);
         const values = cookieValues(cookieHeader, name);
-        if (values.length > 1 || (kind === 'state' && values.length !== 1)) return unavailable();
+        const required = kind === 'state' || (openai && (kind === 'pkce' || kind === 'nonce'));
+        if (values.length > 1 || (required && values.length !== 1)) return unavailable();
       }
       savedStart = { binding_hash: row.binding_hash, generation: row.generation, correlation };
       returnPath = facts.data.returnPath;
+      if (facts.data.openAiLink) {
+        const selected = await readBrowserAuthority(cookieHeader, secure);
+        if (
+          (selected.kind !== 'initial' && selected.kind !== 'current') ||
+          selected.authority.binding_hash !== row.binding_hash ||
+          selected.authority.generation !== row.generation
+        )
+          return unavailable();
+        original = selected.authority;
+      }
     } else {
       if (!isOrigin || request.method !== 'POST') return unavailable();
       const selected = await readBrowserAuthority(cookieHeader, secure);
@@ -429,6 +530,7 @@ async function runLegacyBrowserAttempt(
       returnPath,
       secure,
       mode,
+      openAiLink: oauthAttempt?.openAiLink,
     };
     try {
       const response = await attempts.run(attempt, () => handle(oauthAttempt, secure));

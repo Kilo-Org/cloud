@@ -10,6 +10,7 @@ import {
 } from '@/lib/auth/legacy-browser-attempt';
 import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
 import {
+  browserSessionResponse,
   nextAuthSessionCookieWrite,
   type BrowserSessionSetup,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
@@ -157,6 +158,10 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
           'initial'));
   const { nextauth } = await context.params;
   const [action, provider] = nextauth;
+  const scopedOpenAi = environment !== null && provider === 'openai';
+  // The provider only registers /auth/openai/callback. There is no raw NextAuth
+  // completion path when the ChatGPT browser handoff is enabled.
+  if (scopedOpenAi && action !== 'signin') return browserSessionResponse({ status: 503 });
   if (nextauth.length === 1 && action === 'session') {
     if (environment === null && scoped) {
       return NextResponse.json(
@@ -184,7 +189,12 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
 
   // A sign-in completed by this request sets the browser device cookie on
   // the response NextAuth builds.
-  const authRequest = stripGitHubIssParam(request);
+  const openAiStart = scopedOpenAi ? request.nextUrl.clone() : null;
+  if (openAiStart !== null) openAiStart.search = '';
+  const authRequest =
+    openAiStart === null
+      ? stripGitHubIssParam(request)
+      : new NextRequest(openAiStart, request.clone());
   return withWebSignInDevice(
     request,
     async () => {
@@ -193,7 +203,11 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
         request,
         nextauth,
         async (attempt, secure = false) => {
-          if (attempt === undefined) return nextAuthHttpHandler(authRequest, context);
+          if (attempt === undefined) {
+            return scopedOpenAi
+              ? browserSessionResponse({ status: 503 })
+              : nextAuthHttpHandler(authRequest, context);
+          }
           return NextAuth(legacyOAuthAttemptOptions(authOptions, attempt, secure))(
             authRequest,
             context

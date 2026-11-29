@@ -82,7 +82,11 @@ export async function publishLegacyBrowserSignIn(
   }
   return browserSessionResponse({
     status: 200,
-    json: { outcome: 'browser_session_signed_in', location: account.returnPath },
+    json: {
+      outcome: 'browser_session_signed_in',
+      location: account.returnPath,
+      ...(method === 'openai' ? { offerChatGptConnection: true } : {}),
+    },
     setCookies,
   });
 }

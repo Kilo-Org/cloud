@@ -7,6 +7,7 @@ import {
   infisicalStoredForm,
   runTick,
   serializationParity,
+  tableOf,
   utf8Parity,
   validateBatch,
 } from './src/core.mjs';
@@ -306,6 +307,30 @@ test('M108: the fixture batch is the Expo target; the /shared names are never ta
     }),
     'batch_row_count'
   );
+});
+
+test('M395: Benchmark alone can claim the exact shared bot-token row', () => {
+  const row = {
+    worker: 'auto-routing-benchmark',
+    binding: 'BOT_TOKEN_MINT_SECRET',
+    storeId: '342a86d9e3a94da698e82d0c6e2a36f0',
+    secretName: 'BOT_TOKEN_MINT_SECRET',
+    target: '/shared/BOT_TOKEN_MINT_SECRET',
+  };
+  assert.deepEqual(tableOf([row]).problems, []);
+  for (const patch of [
+    { worker: 'auto-routing' },
+    { binding: 'OTHER_BINDING' },
+    { secretName: 'BOT_TOKEN_MINT_SECRET_PROD' },
+    { target: '/workloads/auto-routing-benchmark/BOT_TOKEN_MINT_SECRET' },
+    { worker: 'auto-routing', target: '/workloads/auto-routing/BOT_TOKEN_MINT_SECRET' },
+    { target: '/workloads/auto-routing-benchmark/OTHER_KEY' },
+  ]) {
+    assert.deepEqual(tableOf([{ ...row, ...patch }]).problems, [
+      `worker_${patch.worker ?? row.worker}_row_benchmark_copy_not_reviewed`,
+    ]);
+  }
+  assert.ok(tableOf([row, row]).problems.includes('row_1_target_duplicate'));
 });
 
 test('byte and serialization parity: true and false paths', () => {

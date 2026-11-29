@@ -1,3 +1,4 @@
+import 'server-only';
 import { captureEvent, type EventHint } from '@sentry/nextjs';
 
 export const UTS_ORG_AUTH_DENIAL_MESSAGE =

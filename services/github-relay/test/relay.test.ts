@@ -396,8 +396,8 @@ describe('the relay', () => {
 
     // Late terminal actions on the expired response must not release the second request's slot.
     abort.abort();
-    await first.body?.cancel().catch(() => undefined);
     await expect(first.text()).rejects.toThrow('upstream_deadline');
+    await first.body?.cancel().catch(() => undefined);
     expect((await relay(request(TREE, auth))).status).toBe(503);
   });
 

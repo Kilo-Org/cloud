@@ -181,6 +181,56 @@ describe('POST /api/code-indexing/delete', () => {
     expect(await manifestFiles(organization.id)).toEqual(['src/old.ts']);
   });
 
+  test('returns a selected UTS session 503 unchanged, without deleting', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: null,
+      sessionCheckUnavailable: { retryAfterSeconds: 60 },
+      utsBrowserRefusal: true,
+      authFailedResponse: NextResponse.json(
+        { success: false, error: 'Session check unavailable' },
+        { status: 503, headers: { 'cache-control': 'no-store', 'retry-after': '60' } }
+      ),
+    });
+
+    const response = await POST(
+      createRequest(JSON.stringify({ organizationId: organization.id, projectId: 'acme/app' }))
+    );
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('60');
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({
+      success: false,
+      error: 'Session check unavailable',
+    });
+    expect(milvusDeletes()).toEqual([]);
+    expect(await manifestFiles(organization.id)).toEqual(['src/old.ts']);
+  });
+
+  test('returns a selected UTS session 403 unchanged, with its body and headers', async () => {
+    mockedGetUserFromAuth.mockResolvedValue({
+      user: null,
+      utsBrowserRefusal: true,
+      authFailedResponse: NextResponse.json(
+        { success: false, error: 'Browser session refused' },
+        { status: 403, headers: { 'cache-control': 'no-store' } }
+      ),
+    });
+
+    const response = await POST(
+      createRequest(JSON.stringify({ organizationId: organization.id, projectId: 'acme/app' }))
+    );
+
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    await expect(response.json()).resolves.toEqual({
+      success: false,
+      error: 'Browser session refused',
+    });
+    expect(milvusDeletes()).toEqual([]);
+    expect(await manifestFiles(organization.id)).toEqual(['src/old.ts']);
+  });
+
   test('returns 400 for a body that fails validation', async () => {
     signInWithSession(member);
 

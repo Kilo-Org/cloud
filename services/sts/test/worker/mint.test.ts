@@ -405,26 +405,46 @@ describe('worker-binding mint', () => {
     expect(denials[0].data.attributes.audience).toBeUndefined();
   });
 
-  it('answers unavailable and returns no token when the signer call fails', async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-    const namespace = env.STS_TOKEN_SIGNER_DO;
-    const get = namespace.get.bind(namespace);
-    vi.spyOn(namespace, 'get').mockImplementation(
-      id =>
-        ({
-          id: get(id).id,
-          mint: async () => ({ status: 'unavailable' }),
-        }) as unknown as DurableObjectStub<TokenSignerDO>
-    );
-    const result = await mint('probe', { tokens: entries(2) });
-    expect(result).toEqual({
-      status: 'unavailable',
-      retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
-    });
-    const response = mintResponse(result);
-    expect(response.status).toBe(503);
-    expect(response.headers.get('retry-after')).toBe(String(TOKEN_SIGNER_RETRY_AFTER_SECONDS));
-  });
+  it.each(['unavailable', 'failed', 'incomplete'] as const)(
+    'answers unavailable and returns no token for a %s signer outcome',
+    async outcome => {
+      const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const namespace = env.STS_TOKEN_SIGNER_DO;
+      const get = namespace.get.bind(namespace);
+      vi.spyOn(namespace, 'get').mockImplementation(
+        id =>
+          ({
+            id: get(id).id,
+            mint: async () => {
+              if (outcome === 'failed') throw new TypeError('signer RPC rejected');
+              return outcome === 'unavailable'
+                ? { status: 'unavailable' }
+                : { status: 'signed', tokens: [] };
+            },
+          }) as unknown as DurableObjectStub<TokenSignerDO>
+      );
+      const result = await mint('probe', { tokens: entries(2) });
+      expect(result).toEqual({
+        status: 'unavailable',
+        retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
+      });
+      const response = mintResponse(result);
+      expect(response.status).toBe(503);
+      expect(response.headers.get('retry-after')).toBe(String(TOKEN_SIGNER_RETRY_AFTER_SECONDS));
+      expect(log).toHaveBeenCalledExactlyOnceWith(
+        outcome === 'incomplete'
+          ? 'sts: token signer answered without a requested token'
+          : 'sts: token signer call failed; no token is returned',
+        {
+          stage: 'signer',
+          workload: 'probe',
+          outcome,
+          elapsedMs: expect.any(Number),
+          retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
+        }
+      );
+    }
+  );
 
   it('refuses a binding without valid props', async () => {
     const ctx = { props: {}, waitUntil: () => undefined, passThroughOnException: () => undefined };
@@ -636,7 +656,7 @@ describe('UTS grants of the shipped web policy', () => {
   };
 
   it.each(UTS_GRANTS)(
-    'issues $scope in development and denies it in staging and production',
+    'issues $scope in development, allows only the feed in staging and denies it in production',
     async entry => {
       const request = { tokens: [entry] };
       const issued = await serveMint(env, config, {
@@ -650,14 +670,21 @@ describe('UTS grants of the shipped web policy', () => {
         tokens: [{ status: 'issued', audience: entry.audience }],
       });
       for (const environment of ['staging', 'production'] as const) {
+        // The test signer serves development only. An expired staging attestation proves the
+        // feed reaches the attestation check after policy admission, without invoking that signer.
+        const caller = environment === 'staging' ? { ...web, attestationExp: 0 } : web;
+        const reason =
+          environment === 'staging' && entry.audience === 'uts-feed'
+            ? 'attestation_expiring'
+            : 'audience_not_allowed';
         const denied = await serveMint(
           env,
           { ...config, environment },
-          { caller: web, request, waitUntil, authority: defaultMintAuthority }
+          { caller, request, waitUntil, authority: defaultMintAuthority }
         );
         expect(denied).toEqual({
           status: 'ok',
-          tokens: [{ status: 'denied', ...entry, reason: 'audience_not_allowed' }],
+          tokens: [{ status: 'denied', ...entry, reason }],
         });
       }
     }

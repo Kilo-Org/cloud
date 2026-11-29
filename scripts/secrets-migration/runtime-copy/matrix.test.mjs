@@ -1,8 +1,9 @@
-// The row table and the per-Worker matrix (M122): the checked-in table (the M122/M122b handoff's
-// workload rows), a multi-Worker, multi-row synthetic table through `validateTable` and
-// `batchesOf`, every table refusal, one copier run per Worker batch with the writer token's rows +
-// 1 uses, the preflight's per-Worker writer scope, the reviewed source entry of every table Worker,
-// and the `source_not_on_main` refusal. The table-bound paths run against the fixture table.
+// The row table and the per-Worker matrix (M122; M395): the checked-in table (the admitted D69
+// rows), a multi-Worker, multi-row synthetic table through `validateTable` and `batchesOf`, every
+// table refusal, one copier run per Worker batch with the writer token's rows + 1 uses, the
+// preflight's per-Worker writer scope, the reviewed source entry of every table Worker, the
+// one-Worker dispatch selection and its concurrency lock, and the `source_not_on_main` refusal.
+// The table-bound paths run against the fixture table.
 import assert from 'node:assert/strict';
 import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -38,7 +39,7 @@ import {
   validatedNameTable,
 } from './checks.mjs';
 import { REPO_ROOT, SRC_DIR, buildConfig, pinProblems } from './render-config.mjs';
-import { planDispatch } from '../runtime-copy-run.mjs';
+import { SHARED_WRITERS_LOCK, copyLock, planDispatch, targetOf } from '../runtime-copy-run.mjs';
 import {
   DISPATCH_RUN_ID,
   FIXTURE,
@@ -71,7 +72,7 @@ const SYNTHETIC = [
   row('alpha-worker', 'ALPHA_THREE', 'ALPHA_THREE_STORE', '/workloads/alpha/ALPHA_THREE'),
 ];
 // The M142 shared-row machinery (two reviewed Workers, the exact /shared targets) is proved on this
-// table: the checked-in table carries only the one-shot session-ingest row (M348).
+// table: the checked-in table carries the admitted D69 rows.
 const M142 = tableOf([
   row(
     'auto-routing',
@@ -96,9 +97,19 @@ const scratch = () => {
   return d;
 };
 
-test('the checked-in table: the one session-ingest row (M348), no Expo row', () => {
+test('the checked-in table: the admitted D69 rows, Session Ingest preserved', () => {
   assert.deepEqual(TABLE.problems, []);
-  assert.deepEqual(TABLE.workers, ['session-ingest']);
+  assert.deepEqual(TABLE.workers, [
+    'session-ingest',
+    'kilo-ai-attribution',
+    'session-sync',
+    'cloudflare-scim-sync',
+    'kilo-chat',
+    'auto-routing',
+    'kilo-ops',
+    'git-token-service',
+    'auto-routing-benchmark',
+  ]);
   assert.deepEqual(
     TABLE.rows.map(r => [r.worker, r.binding, r.secretName, r.target]),
     [
@@ -108,18 +119,103 @@ test('the checked-in table: the one session-ingest row (M348), no Expo row', () 
         'SESSION_SHARE_JWT_SECRET_PROD',
         '/workloads/session-ingest/SESSION_SHARE_JWT_SECRET',
       ],
+      [
+        'kilo-ai-attribution',
+        'ADMIN_SECRET',
+        'AI_ATTRIBUTION_ADMIN_SECRET_PROD',
+        '/workloads/kilo-ai-attribution/ADMIN_SECRET',
+      ],
+      [
+        'session-sync',
+        'SESSION_SYNC_SECRET',
+        'SESSION_SYNC_SECRET_PROD',
+        '/workloads/session-sync/SESSION_SYNC_SECRET',
+      ],
+      [
+        'cloudflare-scim-sync',
+        'WORKOS_API_KEY',
+        'WORKOS_API_KEY',
+        '/workloads/cloudflare-scim-sync/WORKOS_API_KEY',
+      ],
+      [
+        'cloudflare-scim-sync',
+        'WORKOS_CLIENT_ID',
+        'WORKOS_CLIENT_ID',
+        '/workloads/cloudflare-scim-sync/WORKOS_CLIENT_ID',
+      ],
+      [
+        'kilo-chat',
+        'GATEWAY_TOKEN_SECRET',
+        'GATEWAY_TOKEN_SECRET',
+        '/workloads/kilo-chat/GATEWAY_TOKEN_SECRET',
+      ],
+      [
+        'kilo-chat',
+        'R2_ACCESS_KEY_ID',
+        'R2_ACCESS_KEY_ID_KILOCHAT_MEDIA',
+        '/workloads/kilo-chat/R2_ACCESS_KEY_ID',
+      ],
+      [
+        'kilo-chat',
+        'R2_SECRET_ACCESS_KEY',
+        'R2_SECRET_ACCESS_KEY_KILOCHAT_MEDIA',
+        '/workloads/kilo-chat/R2_SECRET_ACCESS_KEY',
+      ],
+      [
+        'auto-routing',
+        'O11Y_CF_AE_API_TOKEN',
+        'O11Y_CF_AE_API_TOKEN',
+        '/shared/O11Y_CF_AE_API_TOKEN',
+      ],
+      [
+        'auto-routing',
+        'AUTO_ROUTING_DECISION_SECRET',
+        'AUTO_ROUTING_DECISION_SECRET_PROD',
+        '/shared/AUTO_ROUTING_DECISION_SECRET',
+      ],
+      ['kilo-ops', 'GF_SECRET_KEY', 'GF_SECRET_KEY', '/workloads/kilo-ops/GF_SECRET_KEY'],
+      [
+        'git-token-service',
+        'SCM_SESSION_CAPABILITY_ENCRYPTION_KEY',
+        'SCM_SESSION_CAPABILITY_ENCRYPTION_KEY_PROD',
+        '/workloads/git-token-service/SCM_SESSION_CAPABILITY_ENCRYPTION_KEY',
+      ],
+      [
+        'git-token-service',
+        'BITBUCKET_CLIENT_ID',
+        'BITBUCKET_CLIENT_ID_PROD',
+        '/workloads/git-token-service/BITBUCKET_CLIENT_ID',
+      ],
+      [
+        'git-token-service',
+        'BITBUCKET_CLIENT_SECRET',
+        'BITBUCKET_CLIENT_SECRET_PROD',
+        '/workloads/git-token-service/BITBUCKET_CLIENT_SECRET',
+      ],
+      [
+        'auto-routing-benchmark',
+        'BOT_TOKEN_MINT_SECRET',
+        'BOT_TOKEN_MINT_SECRET',
+        '/shared/BOT_TOKEN_MINT_SECRET',
+      ],
     ]
   );
-  // One target, in the Worker's own folder; no /shared row; no Notifications row.
+  // One target per row; each row is in its Worker's own folder or an exact shared target; no Expo
+  // row. Benchmark carries only its one admitted copy row.
   assert.equal(new Set(TABLE.rows.map(r => r.target)).size, TABLE.rows.length);
   assert.deepEqual(
-    TABLE.rows.filter(r => r.target.startsWith('/shared')),
-    []
+    TABLE.rows
+      .filter(r => r.target.startsWith('/shared'))
+      .map(r => r.target)
+      .sort(),
+    [...SHARED_TARGETS].sort()
   );
-  for (const r of TABLE.rows) {
-    assert.ok(!SHARED_KEYS.includes(r.target.slice(r.target.lastIndexOf('/') + 1)), r.target);
-  }
   for (const r of TABLE.rows) assert.notEqual(r.worker, 'notifications');
+  assert.deepEqual(
+    TABLE.rows.filter(r => r.worker === 'auto-routing-benchmark').map(r => r.binding),
+    ['BOT_TOKEN_MINT_SECRET']
+  );
+  assert.equal(TABLE.rows.filter(r => r.binding === 'EXPO_ACCESS_TOKEN').length, 0);
   assert.ok(
     Object.isFrozen(TABLE) &&
       Object.isFrozen(TABLE.rows) &&
@@ -252,7 +348,7 @@ test('source_not_on_main: a Worker whose reader is absent or whose policy grants
   );
   assert.deepEqual([emptyPolicy.ok, emptyPolicy.failures], [false, refused]);
 
-  // A valid one-Worker dispatch still refuses an unreadable source by name.
+  // A valid one-Worker selection still refuses an unreadable source by name.
   const sha = 'a'.repeat(40);
   const plan = planDispatch({
     env: {
@@ -265,13 +361,14 @@ test('source_not_on_main: a Worker whose reader is absent or whose policy grants
       EXPECTED_COMMIT: sha,
       GITHUB_RUN_ID: '1',
       GITHUB_RUN_ATTEMPT: '1',
+      COPY_WORKER: 'session-ingest',
     },
     headSha: sha,
     root: scratch(),
   });
   assert.deepEqual(
     [plan.ok, plan.worker, plan.failures],
-    [false, null, TABLE.workers.map(w => `source_not_on_main: ${w}`)]
+    [false, null, ['source_not_on_main: session-ingest']]
   );
 });
 
@@ -297,6 +394,107 @@ test('a multi-Worker table: one batch per Worker in table order, rows grouped, f
     ['/workloads/beta/BETA_TOKEN']
   );
   for (const b of Object.values(batches)) assert.equal(validateBatch(b), null);
+});
+
+// A dispatch names one Worker of a table that carries several. The plan admits only that Worker's
+// batch and lock; an empty, inexact, joined or repeated value is refused before a source is read.
+test('one Worker selection: two available Workers stay isolated, any multi-selection is refused', () => {
+  const two = tableOf(TABLE.rows.filter(r => ['kilo-ops', 'session-sync'].includes(r.worker)));
+  assert.deepEqual([two.problems, two.workers], [[], ['session-sync', 'kilo-ops']]);
+  const sha = 'f'.repeat(40);
+  const envFor = worker => ({
+    GITHUB_REPOSITORY: 'Kilo-Org/cloud',
+    GITHUB_REPOSITORY_ID: OIDC_CLAIMS.repository_id,
+    GITHUB_ACTOR_ID: OIDC_CLAIMS.actor_id,
+    GITHUB_REF: 'refs/heads/main',
+    GITHUB_EVENT_NAME: 'workflow_dispatch',
+    GITHUB_SHA: sha,
+    EXPECTED_COMMIT: sha,
+    GITHUB_RUN_ID: '1',
+    GITHUB_RUN_ATTEMPT: '1',
+    COPY_WORKER: worker,
+  });
+  const plan = (worker, root = REPO_ROOT) =>
+    planDispatch({ env: envFor(worker), headSha: sha, table: two, root });
+  // Each selection admits its own batch and its own lock, and nothing of the other Worker.
+  assert.deepEqual(plan('kilo-ops'), {
+    gate: 'plan',
+    ok: true,
+    failures: [],
+    worker: 'kilo-ops',
+    lock: 'runtime-copy-kilo-ops',
+  });
+  assert.deepEqual(plan('session-sync'), {
+    gate: 'plan',
+    ok: true,
+    failures: [],
+    worker: 'session-sync',
+    lock: 'runtime-copy-session-sync',
+  });
+  assert.deepEqual(targetOf('kilo-ops', two).targets, ['/workloads/kilo-ops/GF_SECRET_KEY']);
+  assert.deepEqual(targetOf('session-sync', two).targets, [
+    '/workloads/session-sync/SESSION_SYNC_SECRET',
+  ]);
+  // Only the selected Worker's source is read: with no tracked source, the failure names it alone.
+  assert.deepEqual(plan('kilo-ops', scratch()).failures, ['source_not_on_main: kilo-ops']);
+  assert.deepEqual(plan('session-sync', scratch()).failures, ['source_not_on_main: session-sync']);
+  // Empty, padded, case-folded, joined, repeated, array-valued and non-string selections are
+  // refused as `worker` before any source read (the scratch root would add a source failure).
+  for (const value of [
+    '',
+    ' kilo-ops',
+    'kilo-ops ',
+    'KILO-OPS',
+    'kilo-ops\n',
+    'kilo-opsx',
+    'kilo-ops,session-sync',
+    'kilo-ops session-sync',
+    'kilo-ops,session-sync,kilo-ops',
+    'kilo-ops;kilo-ops',
+    'kilo-ops kilo-ops',
+    ['kilo-ops'],
+    ['kilo-ops', 'session-sync'],
+    null,
+    undefined,
+    42,
+  ]) {
+    assert.deepEqual(
+      plan(value, scratch()),
+      { gate: 'plan', ok: false, failures: ['worker'], worker: null, lock: null },
+      JSON.stringify(value)
+    );
+  }
+  // The reviewed shared writers share one lock; every other Worker has its own.
+  assert.equal(copyLock('auto-routing'), SHARED_WRITERS_LOCK);
+  assert.equal(copyLock('auto-routing-benchmark'), SHARED_WRITERS_LOCK);
+  assert.equal(copyLock('auto-routing'), copyLock('auto-routing-benchmark'));
+  assert.equal(copyLock('kilo-ops'), 'runtime-copy-kilo-ops');
+  assert.notEqual(copyLock('kilo-ops'), copyLock('session-sync'));
+  assert.notEqual(copyLock('auto-routing'), copyLock('kilo-ops'));
+  // The plan's lock comes from the reviewed selected batch, including the shared lock.
+  const routing = planDispatch({ env: envFor('auto-routing'), headSha: sha });
+  assert.deepEqual(
+    [routing.ok, routing.worker, routing.lock],
+    [true, 'auto-routing', SHARED_WRITERS_LOCK]
+  );
+  const benchmark = planDispatch({ env: envFor('auto-routing-benchmark'), headSha: sha });
+  assert.deepEqual(
+    [benchmark.ok, benchmark.worker, benchmark.lock],
+    [true, 'auto-routing-benchmark', SHARED_WRITERS_LOCK]
+  );
+  assert.deepEqual(targetOf('auto-routing-benchmark').targets, ['/shared/BOT_TOKEN_MINT_SECRET']);
+  // Naming both shared writers is one more multi-selection, refused before any source read.
+  const bothShared = planDispatch({
+    env: envFor('auto-routing,auto-routing-benchmark'),
+    headSha: sha,
+  });
+  assert.deepEqual(bothShared, {
+    gate: 'plan',
+    ok: false,
+    failures: ['worker'],
+    worker: null,
+    lock: null,
+  });
 });
 
 test('table refusals: duplicate target, foreign store, /shared, folders, shape, size', () => {
@@ -771,15 +969,18 @@ test('M142: a shared-target copy creates each listed key once in /shared', async
   const fake = fakeInfisical({ batch });
   const first = await tick(fake);
   assert.deepEqual([first.outcome, first.posts], ['complete', 2]);
-  assert.deepEqual([...fake.store.keys()], [...SHARED_TARGETS]);
+  // Exactly this selected batch's targets, in batch row order: the global SHARED_TARGETS list may
+  // carry targets another shared writer creates.
+  const selectedTargets = batch.rows.map(r => `${r.secretPath}/${r.secretKey}`);
+  assert.deepEqual([...fake.store.keys()], selectedTargets);
   for (const r of batch.rows) {
     assert.equal(fake.store.get(`${r.secretPath}/${r.secretKey}`), values[r.binding]);
   }
-  // A replay where the shared target already exists creates nothing: Create-only refuses.
-  const again = fakeInfisical({ batch, preexisting: [SHARED_TARGETS[0]] });
+  // A replay where the first shared target already exists creates nothing: Create-only refuses.
+  const again = fakeInfisical({ batch, preexisting: [selectedTargets[0]] });
   const replay = await tick(again);
   assert.deepEqual(
-    [replay.rows[0].created, replay.reason, again.store.get(SHARED_TARGETS[0])],
+    [replay.rows[0].created, replay.reason, again.store.get(selectedTargets[0])],
     ['no', 'create_http_400', 'pre-existing-synthetic']
   );
 });
@@ -936,6 +1137,7 @@ test('policy: a flow list is read, an unreadable policy refuses by name, never a
       EXPECTED_COMMIT: sha,
       GITHUB_RUN_ID: '1',
       GITHUB_RUN_ATTEMPT: '1',
+      COPY_WORKER: 'notifications',
     },
     headSha: sha,
     table: FIXTURE,

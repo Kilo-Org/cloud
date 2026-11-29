@@ -320,8 +320,15 @@ async function tokenRequest(
   const token = bearerToken(request);
   if (token.length === 0) return mintResponse({ status: 'identity_rejected' });
 
+  const started = performance.now();
   const outcome = await identityVerifier(config, authority.policies).verify(token);
   if (outcome.status === 'unavailable') {
+    console.warn('sts: token provider lookup failed; no token is returned', {
+      stage: outcome.stage,
+      outcome: outcome.outcome,
+      elapsedMs: Math.round(performance.now() - started),
+      retryAfterSeconds: VERIFIER_RETRY_AFTER_SECONDS,
+    });
     return mintResponse({ status: 'unavailable', retryAfterSeconds: VERIFIER_RETRY_AFTER_SECONDS });
   }
   if (outcome.status === 'denied') {

@@ -1,12 +1,13 @@
 name: Runtime copy (temporary)
 
 # One-shot copy of production Secrets Store values into Create-only Infisical production targets,
-# for one reviewed source Worker (M122; M348 writer). The plan admits exactly one Worker because
-# this dispatch has one batch-specific readback and identity. The driver deploys one temporary
-# cron-only copier, copies that Worker's reviewed rows, and removes the copier.
+# for one selected Worker of the reviewed row table (M122; M348 writer; M395 combined table). The
+# plan admits exactly one Worker because this dispatch has one batch-specific readback and
+# identity. The driver deploys one temporary cron-only copier, copies that Worker's reviewed rows,
+# and removes the copier.
 #
-# It takes no input except the exact commit the dispatcher approved, and runs only from
-# Kilo-Org/cloud main, by the approved dispatcher on the first attempt.
+# It takes no input except the exact commit the dispatcher approved and the one Worker to copy, and
+# runs only from Kilo-Org/cloud main, by the approved dispatcher on the first attempt.
 #
 # Before dispatch, the operator reads back the existing runtime-copy-<worker> environment:
 # main-only custom branch policy, no admin bypass, one required-reviewers rule with at least two
@@ -24,7 +25,10 @@ name: Runtime copy (temporary)
 # Remove OIDC Auth and project membership immediately after any attempt, including after runner loss.
 #
 # Each row gets its own result within the admitted Worker's batch.
-# Concurrency has its own group and never replaces or cancels a pending rollout.
+# Concurrency belongs to the protected copy job: one lock per Worker, and the shared writers take
+# the same lock. A running copy is never canceled, and queued dispatches are kept pending, up to
+# GitHub's concurrency queue limit (100), instead of replacing each other. It never replaces or
+# cancels a pending rollout.
 #
 # Credentials only in the driver step. WRANGLER_WRITE_LOGS=false keeps Wrangler from persisting
 # credential-bearing log files.
@@ -36,16 +40,16 @@ on:
         description: 'Exact main commit SHA the run was approved for'
         required: true
         type: string
+      worker:
+        description: 'Exact reviewed Worker in the row table, one name only'
+        required: true
+        type: string
 
 permissions: {}
 
 env:
   WRANGLER_WRITE_LOGS: 'false'
   WRANGLER_SEND_METRICS: 'false'
-
-concurrency:
-  group: runtime-copy
-  cancel-in-progress: false
 
 jobs:
   plan:
@@ -56,6 +60,7 @@ jobs:
       contents: read
     outputs:
       worker: ${{ steps.plan.outputs.worker }}
+      lock: ${{ steps.plan.outputs.lock }}
     steps:
       - name: Checkout the dispatched commit
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -72,6 +77,7 @@ jobs:
         id: plan
         env:
           EXPECTED_COMMIT: ${{ inputs.expected_commit }}
+          COPY_WORKER: ${{ inputs.worker }}
         run: node scripts/secrets-migration/runtime-copy-run.mjs --plan
 
   copy:
@@ -80,6 +86,10 @@ jobs:
     name: Copy ${{ needs.plan.outputs.worker }}
     runs-on: ubuntu-24.04
     timeout-minutes: 80
+    concurrency:
+      group: ${{ needs.plan.outputs.lock }}
+      cancel-in-progress: false
+      queue: max
     environment: runtime-copy-${{ needs.plan.outputs.worker }}
     permissions:
       contents: read

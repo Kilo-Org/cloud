@@ -1,6 +1,7 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { redeemSelfServicePromoCode } from '@kilocode/web-shared/lib/promotionalCredits';
 import { promoCreditCategoriesByKey } from '@kilocode/web-shared/lib/promoCreditCategories';
 
@@ -13,7 +14,11 @@ export type RedemptionResult = {
 export async function POST(
   request: NextRequest
 ): Promise<NextResponse<{ error: string } | RedemptionResult>> {
-  const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: false });
+  // Redeeming changes credits: a UTS token needs a live session, so no PAT can redeem.
+  const { user, authFailedResponse } = await getUserFromAuth({
+    adminOnly: false,
+    uts: { scope: KILO_API_UTS_SCOPES.creditsRedeem, requiresSession: true },
+  });
 
   if (authFailedResponse) return authFailedResponse;
 

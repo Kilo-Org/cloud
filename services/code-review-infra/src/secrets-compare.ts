@@ -20,7 +20,7 @@ export type SecretsCompareEnv = CodeReviewInfraSecretsEnv & {
 };
 
 /**
- * One line per comparison: `route`, `secret`, `source` and `result` (`match`, `mismatch`,
+ * One line per compared name: `route`, `secret`, `source` and `result` (`match`, `mismatch`,
  * `unproven`). No value, digest, token, request or user identifier is ever part of it.
  */
 export const SECRETS_COMPARE_EVENT = 'code_review_infra_secrets_compare';
@@ -28,13 +28,22 @@ export const SECRETS_COMPARE_EVENT = 'code_review_infra_secrets_compare';
 /**
  * A comparison settles within this time, inside the 30 s a request's `waitUntil` may run after its
  * response. The secrets client also gives up on a cold bundle within its own 25 s first-load
- * window; a comparison that has not settled reports `unproven`.
+ * window; a name whose comparison has not settled reports `unproven`.
  */
 export const SECRETS_COMPARE_DEADLINE_MS = 25_000;
 
-// The shared INTERNAL_API_SECRET and CALLBACK_TOKEN_SECRET are covered by the M321 same-object
-// proof; only this Worker's own name was copied and still needs exact byte equality.
-const COMPARED_NAME = 'BACKEND_AUTH_TOKEN' satisfies CodeReviewInfraSecretName;
+/**
+ * Every name this Worker reads. Its legacy bindings are per-script Worker secrets, not the Secrets
+ * Store objects whose equality other Workers' comparators proved for the shared names, so each copy
+ * needs its own byte equality.
+ */
+const COMPARED_NAMES = [
+  'INTERNAL_API_SECRET',
+  'CALLBACK_TOKEN_SECRET',
+  'BACKEND_AUTH_TOKEN',
+] as const satisfies readonly CodeReviewInfraSecretName[];
+
+type ComparedName = (typeof COMPARED_NAMES)[number];
 
 type Comparison = 'match' | 'mismatch' | 'unproven';
 
@@ -44,10 +53,10 @@ type Lifetime = () => SecretsExecutionContext | undefined;
  * Returns the isolate's hook. The review guard (`src/backend-auth.ts`) calls it only after it
  * admitted a request with the legacy shared secret to a registered review route, once per
  * isolate: the comparison runs under that request's `waitUntil`, never throws, never delays the
- * caller and logs one line of fixed fields. A disabled hook reads nothing, the execution context
- * included; a context that is missing or cannot be read, an unrecognised `SECRETS_SOURCE`, or a
- * `waitUntil` that refuses the registration skips the call before any read starts and leaves the
- * hook armed.
+ * caller and logs one line of fixed fields per compared name. A disabled hook reads nothing, the
+ * execution context included; a context that is missing or cannot be read, an unrecognised
+ * `SECRETS_SOURCE`, or a `waitUntil` that refuses the registration skips the call before any read
+ * starts and leaves the hook armed.
  */
 export function createSecretsComparison() {
   let started = false;
@@ -69,13 +78,7 @@ export function createSecretsComparison() {
       const gate = Promise.withResolvers<boolean>();
       const work = gate.promise.then(async registered => {
         if (!registered) return;
-        const result = await compareWithDeadline(env);
-        console.log(SECRETS_COMPARE_EVENT, {
-          route: 'review',
-          secret: COMPARED_NAME,
-          source,
-          result,
-        });
+        for (const line of await compareAll(env, source)) console.log(SECRETS_COMPARE_EVENT, line);
       });
       try {
         ctx.waitUntil(work);
@@ -92,14 +95,16 @@ export function createSecretsComparison() {
 /** The isolate's hook, called by the review guard (src/backend-auth.ts). */
 export const secretsComparison = createSecretsComparison();
 
-async function compareWithDeadline(env: SecretsCompareEnv): Promise<Comparison> {
+async function compareAll(env: SecretsCompareEnv, source: SecretsSource) {
   const deadline = Promise.withResolvers<Comparison>();
   const handle = setTimeout(() => deadline.resolve('unproven'), SECRETS_COMPARE_DEADLINE_MS);
   try {
-    return await Promise.race([compareName(env), deadline.promise]);
-  } catch {
-    // Never pass error text (including a binding's message) through to the log.
-    return 'unproven';
+    return await Promise.all(
+      COMPARED_NAMES.map(async secret => {
+        const result = await Promise.race([compareName(env, secret), deadline.promise]);
+        return { route: 'review', secret, source, result };
+      })
+    );
   } finally {
     clearTimeout(handle);
   }
@@ -108,17 +113,18 @@ async function compareWithDeadline(env: SecretsCompareEnv): Promise<Comparison> 
 /**
  * Exact string equality between the two stored copies; no presented credential is read, and
  * nothing a caller receives depends on the result. An empty or unreadable value on either side is
- * `unproven`, and without the STS binding nothing is read.
+ * `unproven` and never passes error text on; without the STS binding nothing is read.
  */
-async function compareName(env: SecretsCompareEnv): Promise<Comparison> {
+async function compareName(env: SecretsCompareEnv, name: ComparedName): Promise<Comparison> {
   try {
     const binding = env.STS;
     if (binding === undefined) return 'unproven';
     const [stored, bundled] = await Promise.all([
-      readSecretsStoreSecret(env, COMPARED_NAME),
+      readSecretsStoreSecret(env, name),
       // No execution context for the bundle read: the comparison is already the one registered
-      // `waitUntil`, so an unanswered bundle attempt must not add another keep-alive.
-      readBundleSecret(binding, COMPARED_NAME),
+      // `waitUntil`, so an unanswered bundle attempt must not add another keep-alive. The names
+      // share the isolate client's one bundle fetch.
+      readBundleSecret(binding, name),
     ]);
     if (!stored || !bundled) return 'unproven';
     return timingSafeEqual(stored, bundled) ? 'match' : 'mismatch';

@@ -21,7 +21,8 @@ export const CRON = '* * * * *';
 // Every source Worker and copier lives in this one Cloudflare account.
 export const ACCOUNT_ID = 'e115e769bcdd4c3d66af59d3332cb394';
 // Reviewed Secrets Store ids a table row may read from.
-export const ALLOWED_STORE_IDS = Object.freeze(['342a86d9e3a94da698e82d0c6e2a36f0']);
+const PRODUCTION_STORE_ID = '342a86d9e3a94da698e82d0c6e2a36f0';
+export const ALLOWED_STORE_IDS = Object.freeze([PRODUCTION_STORE_ID]);
 export const MAX_ROWS_PER_WORKER = 16;
 export const RUN_VARS = Object.freeze([
   'M65_RUN_ID',
@@ -61,11 +62,15 @@ const BINDING = /^[A-Z][A-Z0-9_]{0,63}$/;
 const KEY = /^[A-Z][A-Z0-9_]{0,127}$/;
 // A Create-only target: a key in one workload folder. /shared never matches.
 const TARGET = /^\/workloads\/[a-z0-9][a-z0-9-]{0,62}\/[A-Z][A-Z0-9_]{0,127}$/;
+const BENCHMARK_WORKER = 'auto-routing-benchmark';
+const BENCHMARK_KEY = 'BOT_TOKEN_MINT_SECRET';
+const BENCHMARK_TARGET = `/shared/${BENCHMARK_KEY}`;
 // M142: the only /shared targets a copy may create, each exactly (path and key). Any other /shared
 // target is refused. The table creates each once, from the first table Worker that binds it.
 export const SHARED_TARGETS = Object.freeze([
   '/shared/AUTO_ROUTING_DECISION_SECRET',
   '/shared/O11Y_CF_AE_API_TOKEN',
+  BENCHMARK_TARGET,
 ]);
 
 /** The reviewed batch id and copier script name of a source Worker. */
@@ -128,6 +133,18 @@ export function validateBatch(batch) {
       return 'row_name_invalid';
     }
     const target = `${own(r, 'secretPath')}/${r.secretKey}`;
+    // Benchmark's only reviewed copy is this exact binding and Store item to /shared. No other
+    // Worker may claim the key, including in a workload folder that could shadow /shared.
+    if (
+      (worker === BENCHMARK_WORKER || String(r.secretKey) === BENCHMARK_KEY) &&
+      (worker !== BENCHMARK_WORKER ||
+        target !== BENCHMARK_TARGET ||
+        own(r, 'binding') !== BENCHMARK_KEY ||
+        own(r, 'secretName') !== BENCHMARK_KEY ||
+        own(r, 'storeId') !== PRODUCTION_STORE_ID)
+    ) {
+      return 'row_benchmark_copy_not_reviewed';
+    }
     const shared = SHARED_TARGETS.includes(target);
     if (!shared && !TARGET.test(target)) return 'row_target_not_allowed';
     if (!shared) {

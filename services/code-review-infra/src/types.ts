@@ -181,7 +181,7 @@ export interface Env {
   BACKEND_AUTH_TOKEN?: string;
   SECRETS_SOURCE?: string;
   /**
-   * `true` turns on the once-per-isolate comparison of `BACKEND_AUTH_TOKEN` between the two
+   * `true` turns on the once-per-isolate comparison of each runtime secret between the two
    * sources after a review request is admitted with the legacy shared secret
    * (`src/secrets-compare.ts`). Any other value reads nothing.
    */

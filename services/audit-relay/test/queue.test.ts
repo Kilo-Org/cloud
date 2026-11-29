@@ -15,18 +15,29 @@ import {
   GAP_PAGE_AFTER_MS,
   GAP_PAGE_ATTEMPTS,
   PENDING_MAX_ROWS,
+  StreamDO,
   getStreamDOStub,
 } from '../src/dos/StreamDO';
+import {
+  DEAD_LETTER_BACKUP_MAX_ROWS,
+  UNKNOWN_STREAM_OBJECT,
+} from '../src/dos/stream/dead-letter-backup';
+import { NEXT_STEP_DEAD_LETTER, NEXT_STEP_DUPLICATE_MISMATCH, NEXT_STEP_GAP } from '../src/page';
 import { archiveObjectKey, deadLetterKey, writeArchivedBatch } from '../src/relay/archive';
+import * as archive from '../src/relay/archive';
 import { GENESIS_HASH, chainHash } from '../src/relay/chain';
 import {
   SLACK_WEBHOOK,
   auditBatch,
   axiomOk,
   axiomRequests,
+  backupRows,
+  captureLogs,
   env,
   freezeClock,
   listObjectKeys,
+  page,
+  pageAction,
   pageTexts,
   pendingRows,
   recordingFetch,
@@ -36,7 +47,7 @@ import {
 } from './helpers';
 
 const DLQ_PAGE_HEAD =
-  'bot: audit-relay gave up on message(s) from kilo-audit-dlq (at most one page per stream an hour; the rest are in the logs). A stream behind a lost batch stalls until it is re-sent:';
+  'bot: audit-relay gave up on message(s) from kilo-audit-dlq (at most one page per stream an hour; the rest are in the logs):';
 
 async function runQueue(queue: string, bodies: unknown[], attempts = 1) {
   const batch = createMessageBatch(
@@ -52,6 +63,95 @@ async function runQueue(queue: string, bodies: unknown[], attempts = 1) {
   await worker.queue?.(batch, env);
   await waitOnExecutionContext(ctx);
   return { batch, result: await getQueueResult(batch, ctx) };
+}
+
+type DlqMessage = { body: unknown; attempts: number; id?: string; timestamp?: Date };
+type DlqBatchMessage = Message<unknown>;
+type RetryRecord = { msgId: string; delaySeconds: number | undefined };
+
+/**
+ * Records the options of the real `message.retry(options)` call, then forwards to the pool's own
+ * message, which keeps the ack and retry marks `getQueueResult` reads on the original batch.
+ */
+function forwardingMessage(message: DlqBatchMessage, retries: RetryRecord[]): DlqBatchMessage {
+  return new Proxy(message, {
+    get(inner, property) {
+      if (property === 'ack') return () => inner.ack();
+      if (property === 'retry') {
+        return (options?: { delaySeconds?: number }) => {
+          retries.push({ msgId: inner.id, delaySeconds: options?.delaySeconds });
+          inner.retry(options);
+        };
+      }
+      const value = Reflect.get(inner, property, inner);
+      return typeof value === 'function' ? value.bind(inner) : value;
+    },
+  });
+}
+
+/**
+ * Runs DLQ messages against `target`: the test env, or one whose archive binding fails.
+ *
+ * The pinned pool's `getQueueResult` records a retry as the message id alone, so it cannot show
+ * the retry delay. The worker gets a forwarding view of the batch that notes the options at the
+ * real `message.retry(options)` call and then forwards to the pool's own message, which still
+ * owns the ack and retry marks `getQueueResult` reads on the untouched batch.
+ */
+async function runDlq(target: Env, messages: DlqMessage[]) {
+  const batch = createMessageBatch(
+    'kilo-audit-dlq',
+    messages.map(message => ({
+      id: message.id ?? crypto.randomUUID(),
+      timestamp: message.timestamp ?? new Date(),
+      attempts: message.attempts,
+      body: message.body,
+    }))
+  );
+  const retries: RetryRecord[] = [];
+  const forwarded = batch.messages.map(message => forwardingMessage(message, retries));
+  const forwarding = new Proxy(batch, {
+    get(inner, property) {
+      if (property === 'messages') return forwarded;
+      const value = Reflect.get(inner, property, inner);
+      return typeof value === 'function' ? value.bind(inner) : value;
+    },
+  });
+  const ctx = createExecutionContext();
+  await worker.queue?.(forwarding, target);
+  await waitOnExecutionContext(ctx);
+  return { batch, result: await getQueueResult(batch, ctx), retries };
+}
+
+/**
+ * Runs DLQ messages with the Worker's own R2 writes failing, as during an outage. The StreamDOs
+ * keep their real bucket, so backup custody can later write what the Worker could not.
+ */
+async function runFailingDlq(messages: DlqMessage[]) {
+  return runDlq(
+    {
+      ...env,
+      AUDIT_ARCHIVE: {
+        ...env.AUDIT_ARCHIVE,
+        put: async () => {
+          throw new Error('r2 unavailable');
+        },
+        head: async () => null,
+      },
+    },
+    messages
+  );
+}
+
+/** A DLQ message of `stream` whose dead-letter key already holds other bytes of the same length. */
+async function occupiedDelivery(stream: string, attempts: number) {
+  const body = await encodeAuditBatch(auditBatch(3, 4, stream));
+  const message = { id: crypto.randomUUID(), timestamp: new Date(), attempts, body: body.buffer };
+  const key = deadLetterKey(stream, message.timestamp, message.id);
+  // One byte different: only the exact read-back can tell the two apart.
+  const other = body.slice();
+  other.set([(body.at(-1) ?? 0) ^ 0xff], other.length - 1);
+  await env.AUDIT_ARCHIVE.put(key, other);
+  return { message, key, other };
 }
 
 async function encoded(stream: string) {
@@ -187,7 +287,7 @@ describe('queue handler', () => {
     // restore it afterwards so later tests still see their own page.
     const unknownPages = getStreamDOStub(env, '~unknown');
     const pagedAt = await runInDurableObject(unknownPages, (_instance, state) =>
-      state.storage.get<number>('dead_letter_paged_at')
+      state.storage.get<number>('page_claim:dead_letter')
     );
 
     // With custody full, the later batch gap-retries if it is offered before the earlier one.
@@ -212,8 +312,8 @@ describe('queue handler', () => {
       deadLetterKey(null, batch.messages[2].timestamp, batch.messages[2].id)
     );
     await runInDurableObject(unknownPages, async (_instance, state) => {
-      if (pagedAt === undefined) await state.storage.delete('dead_letter_paged_at');
-      else await state.storage.put('dead_letter_paged_at', pagedAt);
+      if (pagedAt === undefined) await state.storage.delete('page_claim:dead_letter');
+      else await state.storage.put('page_claim:dead_letter', pagedAt);
     });
   });
 
@@ -382,25 +482,34 @@ describe('queue handler', () => {
         ...forged,
         events: forged.events.map(event => ({ ...event, source })),
       });
+      // Each case must page even if an earlier delivery used the shared unknown claim.
+      await runInDurableObject(getStreamDOStub(env, UNKNOWN_STREAM_OBJECT), (_instance, state) =>
+        state.storage.delete('page_claim:dead_letter')
+      );
 
       const { batch, result } = await runQueue(queue, [body.buffer]);
 
       expect(result.retryMessages).toEqual([]);
-      expect(result.explicitAcks).toHaveLength(1);
       expect(await listObjectKeys(`streams/${stream}/`)).toEqual([]);
       const [message] = batch.messages;
+      expect(result.explicitAcks).toEqual([message.id]);
       const key = deadLetterKey(null, message.timestamp, message.id);
       expect(await storedBytes(key)).toEqual(body);
-      // Refused batches share the unknown bucket's hourly page with every other test here, so the
-      // log line, which every refusal writes, is what this checks; a page carries the same text.
       const given = errors.mock.calls
         .map(([line]) => String(line))
         .filter(line => line.startsWith('{"event":"audit_relay.dead_letter_given_up"'))
         .map(line => JSON.parse(line));
       expect(given).toEqual([expect.objectContaining({ queue, stream, key, reason, toSeq: 2 })]);
-      for (const page of pageTexts(http.requests)) {
-        expect(page).toContain(`\n${stream} seq 1..2 (${reason}) after 1 attempts at ${key}`);
-      }
+      const pages = pageTexts(http.requests);
+      expect(pages).toHaveLength(1);
+      expect(pages[0]).toContain(`\nunknown stream (${reason}) after 1 attempts at ${key}`);
+      expect(pages[0]).not.toContain(stream);
+      expect(pages[0]).toContain(
+        'preserve any retained copies and open an incident with the audit-relay owners'
+      );
+      expect(pages[0]).toContain('R2 retention does not authorize a resend');
+      expect(pages[0]).toContain('Do not replay, rewrite or disclose retained bytes');
+      expect(pages[0]).not.toMatch(/give the key|until it is re-sent/i);
       errors.mockRestore();
     }
   );
@@ -607,7 +716,7 @@ describe('queue handler', () => {
     const key = deadLetterKey(stream, message.timestamp, message.id);
     expect(await env.AUDIT_ARCHIVE.head(key)).not.toBe(null);
     expect(pageTexts(http.requests)).toEqual([
-      `${DLQ_PAGE_HEAD}\n${stream} seq 1..2 (duplicate_content) after 1 attempts at ${key}`,
+      `${DLQ_PAGE_HEAD}\n${stream} seq 1..2 (duplicate_content) after 1 attempts at ${key}${pageAction(NEXT_STEP_DEAD_LETTER, 'on-call-runbook-dead-letter')}`,
     ]);
   });
 
@@ -618,62 +727,199 @@ describe('queue handler', () => {
     expect(delays.reduce((sum, delay) => sum + delay, 0)).toBeGreaterThanOrEqual(5 * 3600);
   });
 
-  it('retries a dead letter whose R2 write fails and pages nothing for it', async () => {
+  it('holds a dead letter whose R2 write fails in backup custody and still retries it in 15 minutes', async () => {
     const http = recordingFetch(axiomOk);
     vi.stubGlobal('fetch', http.impl);
-    const failingEnv = {
-      ...env,
-      AUDIT_ARCHIVE: {
-        ...env.AUDIT_ARCHIVE,
-        put: async () => {
-          throw new Error('r2 unavailable');
-        },
-        head: async () => null,
-      },
-    };
-    const batch = createMessageBatch('kilo-audit-dlq', [
-      { id: crypto.randomUUID(), timestamp: new Date(), attempts: 3, body: 'lost' },
-    ]);
-    const ctx = createExecutionContext();
-    await worker.queue?.(batch, failingEnv);
-    await waitOnExecutionContext(ctx);
-    const result = await getQueueResult(batch, ctx);
+    const logs = captureLogs();
+    const { batch, result, retries } = await runFailingDlq([{ body: 'lost', attempts: 3 }]);
 
     expect(result.explicitAcks).toEqual([]);
     expect(result.retryMessages).toEqual([
       expect.objectContaining({ msgId: batch.messages[0].id }),
     ]);
+    expect(retries).toEqual([{ msgId: batch.messages[0].id, delaySeconds: 900 }]);
     expect(pageTexts(http.requests)).toEqual([]);
+    expect(logs.events()).toContain('audit_relay.dead_letter_backup_held');
+    expect(logs.events()).not.toContain('audit_relay.dead_letter_write_failed');
+
+    // The undecodable body is retained under `~unknown`, never offered to a stream, and the
+    // object writes it once R2 answers again.
+    const [message] = batch.messages;
+    const key = deadLetterKey(null, message.timestamp, message.id);
+    const unknown = getStreamDOStub(env, UNKNOWN_STREAM_OBJECT);
+    const row = (await backupRows(unknown)).find(held => held.key === key);
+    expect(row).toBeDefined();
+    vi.setSystemTime((row?.retry.notBefore ?? 0) + 1);
+    expect(await runDurableObjectAlarm(unknown)).toBe(true);
+    expect(new TextDecoder().decode(await storedBytes(key))).toBe('lost');
+    expect((await backupRows(unknown)).some(held => held.key === key)).toBe(false);
   });
 
-  it('pages a dead letter whose bytes still cannot be stored at its final delivery', async () => {
+  it('keeps a waiting dead letter on its retry while its stream holds the bytes, once per key', async () => {
+    const stream = uniqueStream('queue-dlq-backup-waiting');
+    const stub = getStreamDOStub(env, stream);
+    // Custody is unavailable above its cap, which is the one way a later batch still waits today.
+    await seedPendingRows(stub, stream, PENDING_MAX_ROWS);
+    const body = (await encodeAuditBatch(auditBatch(3, 4, stream))).buffer;
+    const message = { id: crypto.randomUUID(), timestamp: new Date(), attempts: 1, body };
+
+    const first = await runFailingDlq([message]);
+    const again = await runFailingDlq([{ ...message, attempts: 2 }]);
+    for (const { result, retries } of [first, again]) {
+      expect(result.explicitAcks).toEqual([]);
+      expect(result.retryMessages).toEqual([expect.objectContaining({ msgId: message.id })]);
+      expect(retries).toEqual([{ msgId: message.id, delaySeconds: 900 }]);
+    }
+    expect((await backupRows(stub)).map(row => row.key)).toEqual([
+      deadLetterKey(stream, message.timestamp, message.id),
+    ]);
+    expect(await pendingRows(stub)).toHaveLength(PENDING_MAX_ROWS);
+  });
+
+  it('acks the final delivery of a waiting batch once its bytes are held in backup custody', async () => {
     const http = recordingFetch(axiomOk);
     vi.stubGlobal('fetch', http.impl);
-    const stream = uniqueStream('queue-dlq-store-failed');
-    await seedPendingRows(getStreamDOStub(env, stream), stream, PENDING_MAX_ROWS);
-    const failingEnv = {
-      ...env,
-      AUDIT_ARCHIVE: {
-        ...env.AUDIT_ARCHIVE,
-        put: async () => {
-          throw new Error('r2 unavailable');
-        },
-        head: async () => null,
-      },
-    };
+    const stream = uniqueStream('queue-dlq-backup-final');
+    const stub = getStreamDOStub(env, stream);
+    await seedPendingRows(stub, stream, PENDING_MAX_ROWS);
     const body = (await encodeAuditBatch(auditBatch(3, 4, stream))).buffer;
-    const batch = createMessageBatch('kilo-audit-dlq', [
-      { id: crypto.randomUUID(), timestamp: new Date(), attempts: 101, body },
-    ]);
-    const ctx = createExecutionContext();
-    await worker.queue?.(batch, failingEnv);
-    await waitOnExecutionContext(ctx);
-    const result = await getQueueResult(batch, ctx);
+    const { batch, result } = await runFailingDlq([{ body, attempts: 101 }]);
 
-    expect(result.explicitAcks).toHaveLength(1);
+    const [message] = batch.messages;
+    const key = deadLetterKey(stream, message.timestamp, message.id);
+    expect(result.explicitAcks).toEqual([message.id]);
+    expect(result.retryMessages).toEqual([]);
+    // Custody keeps the bytes, not the delivery: the batch is still given up and paged.
     expect(pageTexts(http.requests)).toEqual([
-      `${DLQ_PAGE_HEAD}\n${stream} seq 3..4 (gap, store_failed) after 101 attempts and its bytes could not be stored`,
+      `${DLQ_PAGE_HEAD}\n${stream} seq 3..4 (gap) after 101 attempts with its bytes held in backup custody (R2 copy not yet proven)${pageAction(NEXT_STEP_DEAD_LETTER, 'on-call-runbook-dead-letter')}`,
     ]);
+    expect((await backupRows(stub)).map(row => row.key)).toEqual([key]);
+  });
+
+  it('does not ack a final delivery whose bytes are in neither R2 nor backup custody', async () => {
+    const http = recordingFetch(axiomOk);
+    vi.stubGlobal('fetch', http.impl);
+    const logs = captureLogs();
+    const stream = uniqueStream('queue-dlq-store-failed');
+    const stub = getStreamDOStub(env, stream);
+    await seedPendingRows(stub, stream, PENDING_MAX_ROWS);
+    await runInDurableObject(stub, (_instance, state) =>
+      state.storage.put('dead_letter_backup_counters', {
+        rows: DEAD_LETTER_BACKUP_MAX_ROWS,
+        bytes: 0,
+        conflicts: DEAD_LETTER_BACKUP_MAX_ROWS,
+        unpaged: 0,
+      })
+    );
+    const body = (await encodeAuditBatch(auditBatch(3, 4, stream))).buffer;
+    const { batch, result } = await runFailingDlq([{ body, attempts: 101 }]);
+
+    expect(result.explicitAcks).toEqual([]);
+    expect(result.retryMessages).toEqual([
+      expect.objectContaining({ msgId: batch.messages[0].id }),
+    ]);
+    expect(pageTexts(http.requests)).toEqual([
+      `${DLQ_PAGE_HEAD}\n${stream} seq 3..4 (gap, store_failed) after 101 attempts and its bytes could not be stored${pageAction(NEXT_STEP_DEAD_LETTER, 'on-call-runbook-dead-letter')}`,
+    ]);
+    expect(logs.events()).toEqual(
+      expect.arrayContaining([
+        'audit_relay.dead_letter_write_failed',
+        'audit_relay.dead_letter_given_up',
+      ])
+    );
+    expect(logs.lines.find(line => line.includes('dead_letter_write_failed'))).toContain(
+      '"backup":"full"'
+    );
+    expect(logs.lines.find(line => line.includes('dead_letter_given_up'))).toContain(
+      '"acked":false'
+    );
+  });
+
+  it('acks a final delivery onto an occupied key only once custody holds the exact bytes', async () => {
+    const http = recordingFetch(axiomOk);
+    vi.stubGlobal('fetch', http.impl);
+    const logs = captureLogs();
+    const stream = uniqueStream('queue-dlq-occupied');
+    const stub = getStreamDOStub(env, stream);
+    await seedPendingRows(stub, stream, PENDING_MAX_ROWS);
+    const { message, key, other } = await occupiedDelivery(stream, 101);
+
+    const { result } = await runDlq(env, [message]);
+    expect(result.explicitAcks).toEqual([message.id]);
+    expect(pageTexts(http.requests)).toEqual([
+      `${DLQ_PAGE_HEAD}\n${stream} seq 3..4 (gap) after 101 attempts with its bytes held in backup custody (R2 copy not yet proven)${pageAction(NEXT_STEP_DEAD_LETTER, 'on-call-runbook-dead-letter')}`,
+    ]);
+    const held = logs.lines.find(line => line.includes('dead_letter_backup_held'));
+    expect(held).toContain('"stage":"readback"');
+    expect(held).toContain('"error":"conflict_content"');
+    expect(await storedBytes(key)).toEqual(other);
+    expect((await backupRows(stub)).map(row => row.key)).toEqual([key]);
+  });
+
+  it('does not ack a final delivery onto an occupied key when custody cannot hold it', async () => {
+    const http = recordingFetch(axiomOk);
+    vi.stubGlobal('fetch', http.impl);
+    const logs = captureLogs();
+    const stream = uniqueStream('queue-dlq-occupied-full');
+    const stub = getStreamDOStub(env, stream);
+    await seedPendingRows(stub, stream, PENDING_MAX_ROWS);
+    await runInDurableObject(stub, (_instance, state) =>
+      state.storage.put('dead_letter_backup_counters', {
+        rows: DEAD_LETTER_BACKUP_MAX_ROWS,
+        bytes: 0,
+        conflicts: DEAD_LETTER_BACKUP_MAX_ROWS,
+        unpaged: 0,
+      })
+    );
+    const { message } = await occupiedDelivery(stream, 101);
+
+    const { result } = await runDlq(env, [message]);
+    expect(result.explicitAcks).toEqual([]);
+    expect(result.retryMessages).toEqual([expect.objectContaining({ msgId: message.id })]);
+    expect(pageTexts(http.requests)).toEqual([
+      `${DLQ_PAGE_HEAD}\n${stream} seq 3..4 (gap, store_failed) after 101 attempts and its bytes could not be stored${pageAction(NEXT_STEP_DEAD_LETTER, 'on-call-runbook-dead-letter')}`,
+    ]);
+    const failed = logs.lines.find(line => line.includes('dead_letter_write_failed'));
+    expect(failed).toContain('"stage":"readback"');
+    expect(failed).toContain('"backup":"full"');
+  });
+
+  it('keeps a waiting retry onto an occupied key on its unchanged path', async () => {
+    const logs = captureLogs();
+    const stream = uniqueStream('queue-dlq-occupied-waiting');
+    await seedPendingRows(getStreamDOStub(env, stream), stream, PENDING_MAX_ROWS);
+    const { message } = await occupiedDelivery(stream, 1);
+    const readBack = vi.spyOn(archive, 'readBackExact');
+
+    const { result, retries } = await runDlq(env, [message]);
+    expect(result.explicitAcks).toEqual([]);
+    expect(result.retryMessages).toEqual([expect.objectContaining({ msgId: message.id })]);
+    expect(retries).toEqual([{ msgId: message.id, delaySeconds: 900 }]);
+    expect(readBack).not.toHaveBeenCalled();
+    expect(logs.events()).toContain('audit_relay.dead_letter_waiting');
+    expect(logs.events()).not.toContain('audit_relay.dead_letter_backup_held');
+  });
+
+  it('logs and settles a final delivery when R2 and both StreamDO calls fail', async () => {
+    const http = recordingFetch(axiomOk);
+    vi.stubGlobal('fetch', http.impl);
+    const logs = captureLogs();
+    vi.spyOn(StreamDO.prototype, 'retainDeadLetter').mockRejectedValue(new Error('object down'));
+    vi.spyOn(StreamDO.prototype, 'claimOperatorPage').mockRejectedValue(new Error('object down'));
+
+    const { batch, result } = await runFailingDlq([{ body: 'lost', attempts: 101 }]);
+    expect(result.explicitAcks).toEqual([]);
+    expect(result.retryMessages).toEqual([
+      expect.objectContaining({ msgId: batch.messages[0].id }),
+    ]);
+    expect(pageTexts(http.requests)).toEqual([]);
+    expect(logs.lines.find(line => line.includes('dead_letter_write_failed'))).toContain(
+      '"backup":"unavailable"'
+    );
+    const givenUp = logs.lines.find(line => line.includes('dead_letter_given_up'));
+    expect(givenUp).toContain('"paged":false');
+    expect(givenUp).toContain('"pageClaimFailed":"Error"');
+    expect(givenUp).toContain('"acked":false');
   });
 
   it('acks batches archived without the hot copy and leaves the paging to the alarm', async () => {
@@ -717,7 +963,11 @@ describe('queue handler', () => {
     );
     expect(pages.map(page => JSON.parse(page.body ?? '{}'))).toEqual([
       {
-        text: `bot: audit stream ${stream} received seq 1..2 again and it disagrees with the archive: content`,
+        text: page(
+          `audit stream ${stream} received seq 1..2 again and it disagrees with the archive: content`,
+          NEXT_STEP_DUPLICATE_MISMATCH,
+          'on-call-runbook-archive'
+        ),
       },
     ]);
   });
@@ -747,14 +997,9 @@ describe('queue handler', () => {
     const pages = http.requests.filter(
       request => request.url === 'https://hooks.slack.test/audit-relay'
     );
-    expect(pages.map(page => JSON.parse(page.body ?? '{}'))).toEqual([
-      {
-        text: expect.stringMatching(
-          new RegExp(
-            `^bot: audit stream ${stream} has waited \\d+ s for seq 1 and turned away 10 later batches$`
-          )
-        ),
-      },
-    ]);
+    expect(pages).toHaveLength(1);
+    const text = JSON.parse(pages[0].body ?? '{}').text as string;
+    expect(text.startsWith(`bot: audit stream ${stream}: sequence 1 has waited `)).toBe(true);
+    expect(text.endsWith(pageAction(NEXT_STEP_GAP, 'on-call-runbook-gap'))).toBe(true);
   });
 });

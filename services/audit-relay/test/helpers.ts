@@ -6,6 +6,7 @@ import { z } from 'zod';
 import type { HotStoreGap, StreamDO } from '../src/dos/StreamDO';
 import type { PassResult, VerifierDO, VerifyPassKind } from '../src/dos/VerifierDO';
 import type { Env } from '../src/env';
+import { operatorPageText, runbookUrl, type RunbookAnchor } from '../src/page';
 import { archiveObjectKey, readArchivedObject, type ArchivedBatch } from '../src/relay/archive';
 
 export const env = bindings as unknown as Env;
@@ -105,6 +106,16 @@ export function freezeClock(offsetMs = 60 * 60 * 1000): void {
 const PageSchema = z.object({ text: z.string() });
 const IngestSchema = z.array(z.object({ id: z.string() }));
 
+/** The exact `bot: ` text a page posts for an issue, its next step and its runbook anchor. */
+export function page(message: string, nextStep: string, anchor: RunbookAnchor): string {
+  return `bot: ${operatorPageText(message, nextStep, anchor)}`;
+}
+
+/** The exact suffix every page must carry: its next step and the runbook section for it. */
+export function pageAction(nextStep: string, anchor: RunbookAnchor): string {
+  return ` — next: ${nextStep} — runbook: ${runbookUrl(anchor)}`;
+}
+
 /** The text of every page posted, in order. */
 export function pageTexts(requests: CapturedRequest[]): string[] {
   return requests
@@ -149,6 +160,44 @@ export async function pendingRows(stub: DurableObjectStub<StreamDO>): Promise<Pe
   return runInDurableObject(stub, async (_instance, state) => [
     ...(await state.storage.list<PendingRowView>({ prefix: 'pending:' })).values(),
   ]);
+}
+
+/** A dead-letter backup row as a test reads it back, bytes included. */
+export type BackupRowView = {
+  key: string;
+  bytes: Uint8Array;
+  retry: { attempts: number; notBefore: number; stage: string | null; stuck: boolean };
+};
+
+/** An object's dead-letter backup rows that still owe their R2 write, in key order. */
+export async function backupRows(stub: DurableObjectStub<StreamDO>): Promise<BackupRowView[]> {
+  return runInDurableObject(stub, async (_instance, state) => [
+    ...(await state.storage.list<BackupRowView>({ prefix: 'dead_letter_backup:' })).values(),
+  ]);
+}
+
+/**
+ * Records every console line the Worker and its objects write while a test runs (they share the
+ * test's isolate), with the `event` names of the structured ones.
+ */
+export function captureLogs(): { lines: string[]; events: () => string[] } {
+  const lines: string[] = [];
+  for (const level of ['log', 'warn', 'error'] as const) {
+    vi.spyOn(console, level).mockImplementation((...args: unknown[]) => {
+      lines.push(args.map(String).join(' '));
+    });
+  }
+  const EventLine = z.object({ event: z.string() });
+  const events = () =>
+    lines.flatMap(line => {
+      try {
+        const parsed = EventLine.safeParse(JSON.parse(line));
+        return parsed.success ? [parsed.data.event] : [];
+      } catch {
+        return [];
+      }
+    });
+  return { lines, events };
 }
 
 /**

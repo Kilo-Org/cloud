@@ -344,9 +344,19 @@ const EXCEPTIONS = {
     reason: sharedWeb,
     signals: { 'helper-call': 1, 'helper-import': 1 },
   },
+  'packages/web-shared/src/lib/user/kilo-api-uts-transport.ts': {
+    reason: `${sharedWeb}: constructs the scoped kilo-api UTS bearer verifier`,
+    signals: { 'verify-library': 1 },
+    pins: ["'@kilocode/verify'"],
+  },
   'packages/web-shared/src/lib/user/server.ts': {
     reason: sharedWeb,
     signals: { 'helper-call': 6, 'helper-import': 3, 'auth-library-import': 1 },
+  },
+  'packages/web-shared/src/lib/user/uts-environment-transport.ts': {
+    reason: `${sharedWeb}: supplies environment-pinned UTS key-set and authenticated feed ports`,
+    signals: { 'verify-library': 1 },
+    pins: ["'@kilocode/verify'"],
   },
   'packages/web-shared/src/lib/uts-bff/browser-session-config.ts': {
     reason: `${sharedWeb}: the kilo-web BFF compares its own session cookie's pepper binding with the account's current pepper in constant time; no inbound token`,
@@ -429,12 +439,12 @@ const EXCEPTIONS = {
   },
   'services/code-review-infra/src/secrets-compare.ts': {
     reason:
-      'Code Review: post-admission parity diagnostic comparing the legacy and STS copies of BACKEND_AUTH_TOKEN, not a request credential check',
+      'Code Review: post-admission parity diagnostic comparing the legacy and STS copies of INTERNAL_API_SECRET, CALLBACK_TOKEN_SECRET and BACKEND_AUTH_TOKEN, not a request credential check',
     signals: { primitive: 1 },
     pins: [
-      "const COMPARED_NAME = 'BACKEND_AUTH_TOKEN'",
-      'readSecretsStoreSecret(env, COMPARED_NAME)',
-      'readBundleSecret(binding, COMPARED_NAME)',
+      'const COMPARED_NAMES = [',
+      'readSecretsStoreSecret(env, name)',
+      'readBundleSecret(binding, name)',
       "timingSafeEqual(stored, bundled) ? 'match' : 'mismatch'",
     ],
   },

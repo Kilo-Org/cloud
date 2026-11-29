@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { RUN_VARS, newReceipt } from './src/core.mjs';
+import { RUN_VARS, newReceipt, tableOf } from './src/core.mjs';
 import * as C from './checks.mjs';
 import * as R from './render-config.mjs';
 import { TABLE } from './src/table.mjs';
@@ -166,6 +166,32 @@ test('validated four-column name table from the tracked sources', () => {
     NOTIFICATIONS_APNS_PRIVATE_KEY: 'APNS_PRIVATE_KEY',
     NOTIFICATIONS_EXPO_ACCESS_TOKEN: 'EXPO_ACCESS_TOKEN',
   });
+});
+
+test('M395: Benchmark’s one copy row matches the tracked Store, reader and policy', () => {
+  const worker = 'auto-routing-benchmark';
+  const key = 'BOT_TOKEN_MINT_SECRET';
+  const table = tableOf([
+    {
+      worker,
+      binding: key,
+      storeId: '342a86d9e3a94da698e82d0c6e2a36f0',
+      secretName: key,
+      target: `/shared/${key}`,
+    },
+  ]);
+  assert.deepEqual(table.problems, []);
+  const batch = table.batches[worker];
+  const src = WORKER_SOURCES[worker];
+  const { wranglerText, policyText, readerText } = C.readTrackedSource(src);
+  assert.deepEqual(C.checkSource(wranglerText, policyText, readerText, batch, src, table), []);
+
+  const config = parseJsonc(wranglerText);
+  config.secrets_store_secrets.find(s => s.binding === key).store_id = '0'.repeat(32);
+  assert.deepEqual(
+    C.checkSource(JSON.stringify(config), policyText, readerText, batch, src, table),
+    ['source_bindings_differ']
+  );
 });
 
 test('renderer: pins, lead time, window length and a closed config', () => {

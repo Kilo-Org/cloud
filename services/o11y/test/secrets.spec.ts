@@ -215,26 +215,65 @@ describe('every o11y secret read site over the STS source', () => {
     expect(reads).toEqual([]);
   });
 
+  const sloPageAlert: SloAlertPayload = {
+    alertType: 'error_rate',
+    severity: 'page',
+    provider: 'openai',
+    model: 'gpt-4',
+    clientName: 'kilo-gateway',
+    burnRate: 14.5,
+    burnRateThreshold: 14.4,
+    windowMinutes: 5,
+    totalRequests: 10000,
+    slo: 0.999,
+    currentRate: 0.0145,
+  };
+
   it.each([
-    ['page', 'O11Y_SLACK_WEBHOOK_PAGE'],
-    ['ticket', 'O11Y_SLACK_WEBHOOK_TICKET'],
-  ] as const)('posts a %s alert to the bundle webhook', async (severity, name) => {
+    ['error rate page', sloPageAlert, 'O11Y_SLACK_WEBHOOK_PAGE'],
+    [
+      'ttfb page',
+      {
+        ...sloPageAlert,
+        alertType: 'ttfb',
+        currentTtfbFraction: 0.8,
+        ttfbThresholdMs: 2000,
+      },
+      'O11Y_SLACK_WEBHOOK_PAGE',
+    ],
+    [
+      'container page',
+      {
+        alertType: 'container_capacity',
+        severity: 'page',
+        provider: 'cloudflare',
+        model: 'cloud-agent-next-sandboxcontainers',
+        clientName: 'containers',
+        allocatedInstances: 5000,
+        thresholdCount: 5000,
+        counts: { running: 5000, provisioning: 0, stopping: 0 },
+      },
+      'O11Y_SLACK_WEBHOOK_PAGE',
+    ],
+    [
+      'queue backlog page',
+      {
+        alertType: 'queue_backlog',
+        severity: 'page',
+        provider: 'cloudflare',
+        model: '965459cfc1a349c190bb813855a65b02',
+        clientName: 'queues',
+        backlogCount: 50_000,
+        backlogBytes: 1,
+        thresholdCount: 50_000,
+      },
+      'O11Y_SLACK_WEBHOOK_PAGE',
+    ],
+    ['error rate ticket', { ...sloPageAlert, severity: 'ticket' }, 'O11Y_SLACK_WEBHOOK_TICKET'],
+  ] as const)('posts a %s alert to the bundle webhook', async (_label, alert, name) => {
     const { env, reads } = stsOnlyEnv();
     const { requests, fetchFn } = capturingFetch();
     vi.spyOn(globalThis, 'fetch').mockImplementation(fetchFn);
-    const alert: SloAlertPayload = {
-      alertType: 'error_rate',
-      severity,
-      provider: 'openai',
-      model: 'gpt-4',
-      clientName: 'kilo-gateway',
-      burnRate: 14.5,
-      burnRateThreshold: 14.4,
-      windowMinutes: 5,
-      totalRequests: 10000,
-      slo: 0.999,
-      currentRate: 0.0145,
-    };
 
     await expect(sendAlertNotification(alert, env)).rejects.toBe(stop);
     expect(requests[0]?.url).toBe(`https://hooks.slack.com/${name}`);

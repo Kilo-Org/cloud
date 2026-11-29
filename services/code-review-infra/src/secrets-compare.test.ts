@@ -7,8 +7,16 @@ import {
   type SecretsCompareEnv,
 } from './secrets-compare';
 
-const NAME = 'BACKEND_AUTH_TOKEN';
+const COMPARED_NAMES = [
+  'INTERNAL_API_SECRET',
+  'CALLBACK_TOKEN_SECRET',
+  'BACKEND_AUTH_TOKEN',
+] as const;
+type ComparedName = (typeof COMPARED_NAMES)[number];
+
 const VALUE = 'fixture-backend-token';
+const OTHER = 'fixture-other-token';
+const ALL_VALUE = Object.fromEntries(COMPARED_NAMES.map(name => [name, VALUE]));
 
 function okBundle(secrets: Record<string, string>, missing: string[] = []) {
   return {
@@ -25,6 +33,7 @@ function okBundle(secrets: Record<string, string>, missing: string[] = []) {
   };
 }
 
+/** Every legacy binding shares one store stub, so any name resolves to `get`. */
 function fixture(
   overrides: {
     store?: () => Promise<string>;
@@ -33,11 +42,14 @@ function fixture(
   } = {}
 ) {
   const get = vi.fn(overrides.store ?? (async () => VALUE));
+  const store = { get };
   const getBundle = vi.fn<BundleBinding['getBundle']>(
-    overrides.bundle ?? (async () => okBundle({ [NAME]: VALUE }))
+    overrides.bundle ?? (async () => okBundle(ALL_VALUE))
   );
   const env: SecretsCompareEnv = {
-    BACKEND_AUTH_TOKEN: { get },
+    INTERNAL_API_SECRET: store,
+    CALLBACK_TOKEN_SECRET: store,
+    BACKEND_AUTH_TOKEN: store,
     STS: { getBundle },
     SECRETS_SOURCE: 'secrets-store',
     SECRETS_COMPARE_ENABLED: 'true',
@@ -51,8 +63,16 @@ function fixture(
 
 type Result = 'match' | 'mismatch' | 'unproven';
 
-function lines(result: Result, source = 'secrets-store') {
-  return [[SECRETS_COMPARE_EVENT, { route: 'review', secret: NAME, source, result }]];
+function lines(results: Result | Partial<Record<ComparedName, Result>>, source = 'secrets-store') {
+  return COMPARED_NAMES.map(secret => [
+    SECRETS_COMPARE_EVENT,
+    {
+      route: 'review',
+      secret,
+      source,
+      result: typeof results === 'string' ? results : (results[secret] ?? 'match'),
+    },
+  ]);
 }
 
 function captureLogs() {
@@ -92,7 +112,7 @@ describe('code review worker secret source comparison', () => {
     expect(log.mock.calls).toEqual(lines('match'));
   });
 
-  it('compares once per isolate from one bundle fetch', async () => {
+  it('compares every name once per isolate from one bundle fetch', async () => {
     const log = captureLogs();
     const comparison = createSecretsComparison();
     const f = fixture();
@@ -108,48 +128,88 @@ describe('code review worker secret source comparison', () => {
     expect(f.lifetime).toHaveBeenCalledOnce();
     expect(f.waitUntil).toHaveBeenCalledOnce();
     expect(f.getBundle).toHaveBeenCalledOnce();
-    expect(f.get).toHaveBeenCalledOnce();
+    expect(f.get).toHaveBeenCalledTimes(COMPARED_NAMES.length);
     expect(log.mock.calls).toEqual(lines('match'));
   });
 
-  it.each([
-    ['equal', VALUE, VALUE, 'match'],
-    ['same-length difference', 'fixture-backend-tokeN', VALUE, 'mismatch'],
-    ['different length', 'fixture-backend-token-longer', VALUE, 'mismatch'],
-    ['empty legacy value', '', VALUE, 'unproven'],
-    ['empty bundle value', VALUE, '', 'unproven'],
-  ] as const)('reports %s', async (_case, stored, bundled, result) => {
+  it('compares plain Worker secret strings', async () => {
     const log = captureLogs();
     const f = fixture({
-      store: async () => stored,
-      bundle: async () => okBundle({ [NAME]: bundled }),
+      env: { INTERNAL_API_SECRET: VALUE, CALLBACK_TOKEN_SECRET: VALUE, BACKEND_AUTH_TOKEN: VALUE },
     });
 
     createSecretsComparison().admitted(f.env, f.lifetime);
     await f.settled();
 
-    expect(log.mock.calls).toEqual(lines(result));
+    expect(f.get).not.toHaveBeenCalled();
+    expect(log.mock.calls).toEqual(lines('match'));
   });
 
-  it('reports unproven when the bundle does not grant the name', async () => {
+  it.each(COMPARED_NAMES)('reports a mismatch on %s with fixed fields only', async name => {
     const log = captureLogs();
-    const f = fixture({ bundle: async () => okBundle({}, [NAME]) });
+    const f = fixture({ bundle: async () => okBundle({ ...ALL_VALUE, [name]: OTHER }) });
 
     createSecretsComparison().admitted(f.env, f.lifetime);
     await f.settled();
 
-    expect(f.get).toHaveBeenCalledOnce();
-    expect(log.mock.calls).toEqual(lines('unproven'));
+    expect(log.mock.calls).toEqual(lines({ [name]: 'mismatch' }));
+    const logged = JSON.stringify(log.mock.calls);
+    expect(logged).not.toContain(VALUE);
+    expect(logged).not.toContain(OTHER);
   });
 
-  it('reports unproven without logging a binding error', async () => {
+  it.each([
+    ['same-length difference', 'fixture-backend-tokeN', 'mismatch'],
+    ['different length', 'fixture-backend-token-longer', 'mismatch'],
+    ['trailing newline', `${VALUE}\n`, 'mismatch'],
+    ['empty bundle value', '', 'unproven'],
+  ] as const)('reports %s', async (_case, bundled, result) => {
     const log = captureLogs();
-    const f = fixture({ store: async () => Promise.reject(new Error('fixture-value')) });
+    const f = fixture({
+      bundle: async () => okBundle({ ...ALL_VALUE, BACKEND_AUTH_TOKEN: bundled }),
+    });
 
     createSecretsComparison().admitted(f.env, f.lifetime);
     await f.settled();
 
-    expect(log.mock.calls).toEqual(lines('unproven'));
+    expect(log.mock.calls).toEqual(lines({ BACKEND_AUTH_TOKEN: result }));
+  });
+
+  it.each([
+    [
+      'the bundle does not grant the name',
+      {
+        bundle: async () =>
+          okBundle({ INTERNAL_API_SECRET: VALUE, BACKEND_AUTH_TOKEN: VALUE }, [
+            'CALLBACK_TOKEN_SECRET',
+          ]),
+      },
+      { CALLBACK_TOKEN_SECRET: 'unproven' },
+    ],
+    [
+      'the legacy binding is absent',
+      { env: { INTERNAL_API_SECRET: undefined } },
+      { INTERNAL_API_SECRET: 'unproven' },
+    ],
+    ['the legacy value is empty', { store: async (): Promise<string> => '' }, 'unproven'],
+    [
+      'the legacy read throws',
+      {
+        store: async (): Promise<string> => {
+          throw new Error(`store failed near ${OTHER}`);
+        },
+      },
+      'unproven',
+    ],
+  ] as const)('reports unproven when %s', async (_case, overrides, results) => {
+    const log = captureLogs();
+    const f = fixture(overrides);
+
+    createSecretsComparison().admitted(f.env, f.lifetime);
+    await f.settled();
+
+    expect(log.mock.calls).toEqual(lines(results));
+    expect(JSON.stringify(log.mock.calls)).not.toContain(OTHER);
   });
 
   it('reads neither source without the STS binding', async () => {
@@ -171,7 +231,7 @@ describe('code review worker secret source comparison', () => {
     createSecretsComparison().admitted(f.env, f.lifetime);
     await f.settled();
 
-    expect(f.get).toHaveBeenCalledOnce();
+    expect(f.get).toHaveBeenCalledTimes(COMPARED_NAMES.length);
     expect(f.getBundle).toHaveBeenCalledOnce();
     expect(log.mock.calls).toEqual(lines('match', 'sts'));
   });
@@ -197,18 +257,33 @@ describe('code review worker secret source comparison', () => {
     expect(log.mock.calls).toEqual(lines('match'));
   });
 
-  it('reports unproven at the deadline without waiting for a stalled read', async () => {
+  it('reports unproven for every name at the deadline when the broker never answers', async () => {
     vi.useFakeTimers();
     const log = captureLogs();
-    const f = fixture();
-    const stalled = Promise.withResolvers<string>();
-    f.get.mockReturnValue(stalled.promise);
+    const f = fixture({ bundle: () => new Promise<never>(() => {}) });
 
     createSecretsComparison().admitted(f.env, f.lifetime);
     await vi.advanceTimersByTimeAsync(SECRETS_COMPARE_DEADLINE_MS);
     await f.settled();
 
+    expect(f.waitUntil).toHaveBeenCalledOnce();
     expect(log.mock.calls).toEqual(lines('unproven'));
+  });
+
+  it('keeps settled results when one name is unsettled at the deadline', async () => {
+    vi.useFakeTimers();
+    const log = captureLogs();
+    const late = Promise.withResolvers<string>();
+    const f = fixture({ env: { CALLBACK_TOKEN_SECRET: { get: () => late.promise } } });
+
+    createSecretsComparison().admitted(f.env, f.lifetime);
+    await vi.advanceTimersByTimeAsync(SECRETS_COMPARE_DEADLINE_MS);
+    await f.settled();
+    expect(log.mock.calls).toEqual(lines({ CALLBACK_TOKEN_SECRET: 'unproven' }));
+
+    late.resolve(VALUE);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(log.mock.calls).toEqual(lines({ CALLBACK_TOKEN_SECRET: 'unproven' }));
   });
 
   it('fails closed on an unrecognised source without reading', async () => {

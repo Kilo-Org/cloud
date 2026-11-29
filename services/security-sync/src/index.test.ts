@@ -1851,6 +1851,111 @@ describe.each(['/internal/manual-sync', '/internal/dismiss-finding'])(
       }
     );
 
+    it('refuses within its 5 s ingress budget when the bundle read never settles', async () => {
+      vi.useFakeTimers();
+      try {
+        const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const { env, getBundle, storeGet } = routeEnv({ SECRETS_SOURCE: 'sts' });
+        getBundle.mockReturnValue(new Promise<BundleResult>(() => undefined));
+
+        let settled = false;
+        const pending = worker
+          .fetch(routeRequest(path, BUNDLE_KEY), env)
+          .finally(() => (settled = true));
+
+        // Still waiting inside the caller's budget: the route has not answered early.
+        await vi.advanceTimersByTimeAsync(3_000);
+        expect(settled).toBe(false);
+
+        await vi.advanceTimersByTimeAsync(2_000);
+        const response = await pending;
+
+        expect(response.status).toBe(503);
+        expect(response.headers.get('Retry-After')).toBe('30');
+        await expect(response.json()).resolves.toEqual({
+          success: false,
+          error: 'Internal key unavailable',
+        });
+        // One fixed reason, nothing from the stalled read; the body was never parsed.
+        expect(error).toHaveBeenCalledOnce();
+        expect(error).toHaveBeenCalledWith('Security Sync internal key unavailable', {
+          route: path,
+          reason: 'unavailable',
+        });
+        expect(getBundle).toHaveBeenCalledOnce();
+        expect(storeGet).not.toHaveBeenCalled();
+        expect(getWorkerDb).not.toHaveBeenCalled();
+        error.mockRestore();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('does not admit the refused request when the bundle settles late, and warms the cache', async () => {
+      vi.useFakeTimers();
+      try {
+        const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const { env, getBundle, storeGet } = routeEnv({ SECRETS_SOURCE: 'sts' });
+        const late = Promise.withResolvers<BundleResult>();
+        getBundle.mockReturnValue(late.promise);
+        const waitUntil = vi.fn();
+        const ctx = { waitUntil } as unknown as ExecutionContext;
+
+        const refusedPromise = worker.fetch(routeRequest(path, BUNDLE_KEY), env, ctx);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect((await refusedPromise).status).toBe(503);
+        expect(getWorkerDb).not.toHaveBeenCalled();
+        // The late read is kept alive after the refusal only to fill the shared cache.
+        expect(waitUntil).toHaveBeenCalledOnce();
+
+        // The bundle lands after the refusal. It fills the client's cache, so the next request
+        // answers from it without a second bundle read, and it never reaches the refused request.
+        late.resolve(bundleWith({ INTERNAL_API_SECRET: BUNDLE_KEY }));
+        await vi.advanceTimersByTimeAsync(25);
+
+        const accepted = await worker.fetch(routeRequest(path, BUNDLE_KEY), env);
+        expect(accepted.status).toBe(400);
+        await expect(accepted.json()).resolves.toEqual({
+          success: false,
+          error: 'Invalid JSON body',
+        });
+        expect(getBundle).toHaveBeenCalledOnce();
+        expect(storeGet).not.toHaveBeenCalled();
+        expect(getWorkerDb).not.toHaveBeenCalled();
+        error.mockRestore();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('answers the same refusal when the bundle read fails late, with no unhandled rejection', async () => {
+      vi.useFakeTimers();
+      try {
+        const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+        const { env, getBundle } = routeEnv({ SECRETS_SOURCE: 'sts' });
+        const late = Promise.withResolvers<BundleResult>();
+        getBundle.mockReturnValue(late.promise);
+
+        const refusedPromise = worker.fetch(routeRequest(path, BUNDLE_KEY), env);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect((await refusedPromise).status).toBe(503);
+
+        // A late failure is absorbed by the read that owned it: it cannot answer, or admit, the
+        // request this route already refused. Vitest fails the test on an unhandled rejection.
+        late.reject(new Error('synthetic transport failure'));
+        await vi.advanceTimersByTimeAsync(25);
+        expect(getWorkerDb).not.toHaveBeenCalled();
+
+        const againPromise = worker.fetch(routeRequest(path, BUNDLE_KEY), env);
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect((await againPromise).status).toBe(503);
+        expect(getWorkerDb).not.toHaveBeenCalled();
+        error.mockRestore();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('keeps the Secrets Store failure as before: a failed get() rejects the request', async () => {
       const { env, getBundle, storeGet } = routeEnv({});
       const failure = new Error('store read failed');

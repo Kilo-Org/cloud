@@ -80,6 +80,7 @@ export const SHARED_KEYS = Object.freeze([
   'OPENROUTER_API_KEY',
   'O11Y_CF_AE_API_TOKEN',
   'AUTO_ROUTING_DECISION_SECRET',
+  'BOT_TOKEN_MINT_SECRET',
 ]);
 
 // Minimal reader for the policy file's flat shape: scalars, block lists of scalars, flow lists of
@@ -161,9 +162,10 @@ const NO_ALIASES = Object.freeze({});
  * binding); `plainSecrets` the reader keys bound to plain Worker secrets (no copier route, M68); the
  * reader module, its map and read function; the STS policy; the reviewed aliases (reader key ->
  * binding where they differ). `checkSource` holds each entry to the tracked files; a copy batch's
- * rows must be rows of its Worker's `names` in its own folder. A table Worker without an entry here
- * is refused (`worker_source_unreviewed`). Notifications stays as the reviewed source of the
- * separate one-shot Expo run and as the test fixture; it has no row in this table.
+ * rows must be rows of its Worker's `names` in its own folder or in the shared copy allowlist.
+ * A table Worker without an entry here is refused (`worker_source_unreviewed`). Notifications
+ * stays as the reviewed source of the separate one-shot Expo run and the test fixture; it has no
+ * row in this table.
  */
 export const WORKER_SOURCES = Object.freeze({
   notifications: Object.freeze({
@@ -301,6 +303,26 @@ export const WORKER_SOURCES = Object.freeze({
         '/shared',
         'AUTO_ROUTING_DECISION_SECRET',
       ],
+    ]),
+    legacyStoreBindings: NONE,
+    plainSecrets: NONE,
+  }),
+  // Only BOT_TOKEN_MINT_SECRET is a copy row. The other names prove the complete binding inventory.
+  'auto-routing-benchmark': Object.freeze({
+    wrangler: 'services/auto-routing-benchmark/wrangler.jsonc',
+    reader: 'services/auto-routing-benchmark/src/secrets.ts',
+    readerMap: 'BINDINGS',
+    readerFn: 'readAutoRoutingBenchmarkSecret',
+    policy: 'services/sts/policy/auto-routing-benchmark.yaml',
+    workload: 'auto-routing-benchmark',
+    folder: '/workloads/auto-routing-benchmark',
+    productionVars: Object.freeze({ SECRETS_SOURCE: 'secrets-store' }),
+    stagingStoreBindings: NONE,
+    aliases: Object.freeze({ INTERNAL_API_SECRET: 'INTERNAL_API_SECRET_PROD' }),
+    names: names([
+      ['INTERNAL_API_SECRET_PROD', 'INTERNAL_API_SECRET_PROD', '/shared', 'INTERNAL_API_SECRET'],
+      ['BOT_TOKEN_MINT_SECRET', 'BOT_TOKEN_MINT_SECRET', '/shared', 'BOT_TOKEN_MINT_SECRET'],
+      ['OPENROUTER_API_KEY', 'OPENROUTER_API_KEY', '/shared', 'OPENROUTER_API_KEY'],
     ]),
     legacyStoreBindings: NONE,
     plainSecrets: NONE,

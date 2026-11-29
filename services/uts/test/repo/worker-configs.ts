@@ -616,10 +616,13 @@ function feedHttpsProblems(block: Block): string[] {
       `${block.where}: FEED_HTTPS_ENABLED is ${JSON.stringify(enabled)}; it is exactly "true" or absent (off)`
     );
   }
+  const stsUrl = vars.STS_URL;
   const environment = WRANGLER_ENVIRONMENTS.get(block.env);
   if (
-    vars.STS_URL !== undefined &&
-    (environment === undefined || !stsUrlAccepted(block, environment, vars.STS_URL))
+    stsUrl !== undefined &&
+    (environment === undefined ||
+      typeof stsUrl !== 'string' ||
+      !stsUrlAccepted(block, environment, stsUrl))
   ) {
     problems.push(
       `${block.where}: STS_URL is ${JSON.stringify(vars.STS_URL)}; it must be the STS issuer of ${String(environment)}, or the local block's loopback stand-in`

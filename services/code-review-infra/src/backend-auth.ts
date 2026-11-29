@@ -115,8 +115,6 @@ const COUNTER_ROUTE = 'review';
  */
 const RESOURCE_ORIGINS: Readonly<Partial<Record<StsEnvironment, string>>> = {
   production: 'https://kilo-code-review-worker.engineering-e11.workers.dev',
-  // The local run: this Worker has no staging deployment.
-  staging: 'http://localhost:8789',
 };
 
 /** The local run's origin: `wrangler dev` on its fixed port, never a deployment. */

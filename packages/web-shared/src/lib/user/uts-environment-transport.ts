@@ -19,7 +19,7 @@ import {
   type WaitUntil,
 } from '@kilocode/verify';
 import { STS_URL } from '@kilocode/web-shared/lib/config.server';
-import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { stsServiceToken, stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
 
 /**
  * The UTS ports of this deployment's environment, shared by every web verifier of UTS tokens.
@@ -47,6 +47,9 @@ export type UtsEnvironmentTransportConfig =
   | { status: 'unconfigured'; reason: string };
 
 const FEED_READ_TOKEN = { audience: UTS_FEED_AUDIENCE, scope: UTS_FEED_READ_SCOPE } as const;
+
+/** A bare loopback `http:` origin: the issuer `sts-local` serves. */
+const LOOPBACK_STS_URL = /^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/;
 
 /** A preview cannot opt into another environment's issuer or feed. */
 export function utsDeploymentEnvironment(
@@ -123,15 +126,20 @@ export function utsEnvironmentTransportFor(
   if (environment === null) {
     return { status: 'unconfigured', reason: 'no UTS environment for this deploy target' };
   }
-  // Local development reads staging STS, so a development UTS deployment pins `STS_URL` to the
-  // staging issuer. All environments require an authenticated feed; only the public key set is
+  // A local development run names the loopback issuer its own `sts-local` serves, so the local Web
+  // and the local feed share one issuer; every other environment pins the STS issuer of its
+  // environment. All environments require an authenticated feed; only the public key set is
   // readable without a workload token.
   const stsEnvironment: StsEnvironment = environment === 'production' ? 'production' : 'staging';
-  if (stsUrl !== STS_ISSUERS[stsEnvironment]) {
+  const local = environment !== 'production' && LOOPBACK_STS_URL.test(stsUrl);
+  if (!local && stsUrl !== STS_ISSUERS[stsEnvironment]) {
     return { status: 'unconfigured', reason: `STS_URL is not the ${environment} STS issuer` };
   }
   const endpoints = UTS_ENDPOINTS[environment];
-  const readToken = async () => stsServiceToken(stsEnvironment, FEED_READ_TOKEN);
+  const readToken = async () =>
+    local
+      ? stsServiceTokenFrom(stsUrl, FEED_READ_TOKEN)
+      : stsServiceToken(stsEnvironment, FEED_READ_TOKEN);
   const feed = httpsFeedSources(endpoints.feedOrigin, workloadFeedFetch(readToken));
   return {
     status: 'configured',

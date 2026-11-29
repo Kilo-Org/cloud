@@ -466,7 +466,6 @@ describe('GET /.well-known/oauth-protected-resource on the Worker', () => {
   it.each([
     ['legacy-and-sts', 'production', 'https://o11y.kiloapps.io', STS_ISSUERS.production],
     ['sts-only', 'production', 'https://o11y.kiloapps.io', STS_ISSUERS.production],
-    ['sts-only', 'staging', 'http://localhost:8801', STS_ISSUERS.staging],
   ])(
     'serves the document the %s challenge names in %s, from configuration only',
     async (mode, environment, origin, issuer) => {

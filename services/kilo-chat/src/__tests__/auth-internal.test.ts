@@ -86,7 +86,7 @@ describe('post-as-user resource metadata', () => {
       { ...STS_MODE, INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'sts' },
       { INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'sts-only' },
       { INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'sts-only', STS_ENVIRONMENT: 'prod' },
-      { INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'legacy-and-sts', STS_ENVIRONMENT: 'development' },
+      { INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'legacy-and-sts', STS_ENVIRONMENT: 'staging' },
     ];
     const hono = app();
     for (const vars of configs) {
@@ -98,22 +98,6 @@ describe('post-as-user resource metadata', () => {
       expect(res.headers.get('content-type')).toBe(notFound.headers.get('content-type'));
       expect(reads()).toBe(0);
     }
-    expect(urls).toEqual([]);
-  });
-
-  it('serves the local resource for staging, the local run', async () => {
-    const urls = stubFetch();
-    const { env, reads } = makeEnv({
-      INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-      STS_ENVIRONMENT: 'staging',
-    });
-    const res = await app().request(`https://other.test${METADATA_PATH}`, {}, env);
-    expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({
-      resource: `http://localhost:8808${ROUTE}`,
-      authorization_servers: [STS_ISSUERS.staging],
-    });
-    expect(reads()).toBe(0);
     expect(urls).toEqual([]);
   });
 
@@ -268,7 +252,7 @@ describe('internal auth, configuration', () => {
     const varSets: Record<string, string>[] = [
       {},
       { STS_ENVIRONMENT: 'prod' },
-      { STS_ENVIRONMENT: 'development' },
+      { STS_ENVIRONMENT: 'staging' },
     ];
     for (const vars of varSets) {
       const { env } = makeEnv({ INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'sts-only', ...vars });

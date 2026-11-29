@@ -66,8 +66,6 @@ const OBSERVATION_ROUTE = 'webhook-execution-callback';
  */
 const RESOURCE_ORIGINS: Readonly<Partial<Record<StsEnvironment, string>>> = {
   production: 'https://hooks.kilosessions.ai',
-  // The local run: this Worker has no staging deployment.
-  staging: 'http://localhost:8793',
 };
 
 /** The local run's origin: `wrangler dev` on its fixed port, never a deployment. */

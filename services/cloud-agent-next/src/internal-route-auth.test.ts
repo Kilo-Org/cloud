@@ -250,7 +250,7 @@ describe('requireInternalApi, STS', () => {
     for (const env of [
       { INTERNAL_ROUTES_CREDENTIAL_ACCEPT: 'sts' },
       { INTERNAL_ROUTES_CREDENTIAL_ACCEPT: 'sts-only' },
-      { ...STS, STS_ENVIRONMENT: 'development' },
+      { ...STS, STS_ENVIRONMENT: 'staging' },
     ]) {
       expect((await call('streamsClose', credential, env)).status).toBe(500);
     }

@@ -74,8 +74,6 @@ type StsResource = { environment: StsEnvironment; issuer: string; origin: string
 // Staging shares production data and has no STS resource. The origin is never request-derived.
 const STS_RESOURCES: Readonly<Partial<Record<StsEnvironment, string>>> = {
   production: 'https://chat.kiloapps.io',
-  // The local run: this route has no staging deployment.
-  staging: 'http://localhost:8808',
 };
 
 /** The local run's origin: `wrangler dev` on its fixed port, never a deployment. */

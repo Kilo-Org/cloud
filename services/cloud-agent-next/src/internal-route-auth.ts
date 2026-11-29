@@ -213,7 +213,7 @@ export function internalResourceMetadata(env: Env): Response | null {
   return Response.json(
     {
       resource: config.resource,
-      authorization_servers: [STS_ISSUERS[config.environment]],
+      authorization_servers: [config.issuer],
       scopes_supported: [...scopes],
     },
     { headers: { 'cache-control': 'public, max-age=300' } }

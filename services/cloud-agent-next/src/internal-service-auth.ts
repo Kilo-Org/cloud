@@ -91,9 +91,6 @@ export function credentialAcceptance(mode: string | undefined): CredentialAccept
  */
 const RESOURCE_ORIGINS: Readonly<Partial<Record<StsEnvironment, string>>> = {
   production: 'https://cloud-agent-next.kilosessions.ai',
-  // The local run. `cloud-agent-next-staging` deploys but never enables STS, so it keeps an
-  // STS mode off rather than admitting tokens here.
-  staging: 'http://localhost:8794',
 };
 
 /** The local run's origin: `wrangler dev` on its fixed port, never a deployment. */

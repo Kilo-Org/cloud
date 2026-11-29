@@ -178,8 +178,6 @@ export function routeFamily(method: string, path: string): RouteFamily | null {
  */
 const RESOURCE_ORIGINS: Readonly<Partial<Record<StsEnvironment, string>>> = {
   production: 'https://auto-routing-benchmark.kiloapps.io',
-  // The local run: auto-routing-benchmark has no staging deployment.
-  staging: 'http://localhost:8814',
 };
 
 /** The local run's origin: `wrangler dev` on its fixed port, never a deployment. */

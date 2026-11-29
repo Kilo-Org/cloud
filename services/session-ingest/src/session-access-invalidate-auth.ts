@@ -75,8 +75,6 @@ const INVALIDATE_ROUTE_LABEL = 'cloud_agent_internal';
  */
 const RESOURCE_ORIGINS: Readonly<Partial<Record<StsEnvironment, string>>> = {
   production: 'https://ingest.kilosessions.ai',
-  // The local run: this route has no staging deployment.
-  staging: 'http://localhost:8800',
 };
 
 /** The local run's origin: `wrangler dev` on its fixed port, never a deployment. */

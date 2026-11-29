@@ -400,7 +400,7 @@ describe.each(['legacy-and-sts', 'sts-only'])('mode %s', mode => {
   it('answers 500 when STS_ENVIRONMENT is missing or outside the set', async () => {
     stubFetch();
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    for (const environment of [undefined, 'prod', 'development']) {
+    for (const environment of [undefined, 'prod', 'staging']) {
       const { env: testEnv } = makeEnv({
         BACKEND_CREDENTIAL_ACCEPT: mode,
         STS_ENVIRONMENT: environment,

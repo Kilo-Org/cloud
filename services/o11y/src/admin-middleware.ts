@@ -88,8 +88,6 @@ const ADMIN_ROUTE_LABELS: Readonly<Record<AdminRoute, string>> = {
  */
 const RESOURCE_ORIGINS: Readonly<Partial<Record<StsEnvironment, string>>> = {
   production: 'https://o11y.kiloapps.io',
-  // The local run: o11y has no staging deployment.
-  staging: 'http://localhost:8801',
 };
 
 /** The local run's origin: `wrangler dev` on its fixed port, never a deployment. */

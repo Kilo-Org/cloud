@@ -2295,9 +2295,9 @@ describe('NotificationChannelDO.dispatchPush — secrets source', () => {
     return { getBundle };
   }
 
-  /** Runs a fresh object on the real storage with the given source and STS binding. */
+  /** Runs a fresh object on the real storage with the given environment and STS binding. */
   function dispatchWith(
-    source: string,
+    workerEnv: string,
     sts: { getBundle(): Promise<unknown> },
     userId: string
   ): Promise<DispatchPushOutcome> {
@@ -2307,7 +2307,7 @@ describe('NotificationChannelDO.dispatchPush — secrets source', () => {
       RECEIPTS_QUEUE: env.RECEIPTS_QUEUE,
       PUSH_SINK_MODE: '',
       EXPO_ACCESS_TOKEN: env.EXPO_ACCESS_TOKEN,
-      SECRETS_SOURCE: source,
+      WORKER_ENV: workerEnv,
       STS: sts,
     };
     return runInDurableObject(getDO(userId), (_instance, state) =>
@@ -2322,29 +2322,29 @@ describe('NotificationChannelDO.dispatchPush — secrets source', () => {
   });
 
   it.each([
-    ['secrets-store', STORE_TOKEN],
-    ['sts', BUNDLE_TOKEN],
-  ])('sends with the Expo token of the selected source (%s)', async (source, expected) => {
-    const userId = `user-source-${source}`;
+    ['development', STORE_TOKEN],
+    ['production', BUNDLE_TOKEN],
+  ])('sends in %s with the Expo token of its source', async (workerEnv, expected) => {
+    const userId = `user-source-${workerEnv}`;
     installDbMock({ tokens: [{ user_id: userId, token: 'tok1' }] });
     const storeRead = vi.spyOn(env.EXPO_ACCESS_TOKEN, 'get').mockResolvedValue(STORE_TOKEN);
     const sts = stsBinding({ NOTIFICATIONS_EXPO_ACCESS_TOKEN: BUNDLE_TOKEN });
 
-    const result = await dispatchWith(source, sts, userId);
+    const result = await dispatchWith(workerEnv, sts, userId);
 
     expect(result.kind).toBe('delivered');
     expect(vi.mocked(sendPushNotifications).mock.calls[0]?.[1]).toBe(expected);
-    expect(storeRead).toHaveBeenCalledTimes(source === 'sts' ? 0 : 1);
-    expect(sts.getBundle).toHaveBeenCalledTimes(source === 'sts' ? 1 : 0);
+    expect(storeRead).toHaveBeenCalledTimes(workerEnv === 'production' ? 0 : 1);
+    expect(sts.getBundle).toHaveBeenCalledTimes(workerEnv === 'production' ? 1 : 0);
   });
 
-  it('fails under sts when the bundle lacks the token, without reading the store', async () => {
+  it('fails in production when the bundle lacks the token, without reading the store', async () => {
     const userId = 'user-source-missing';
     installDbMock({ tokens: [{ user_id: userId, token: 'tok1' }] });
     const storeRead = vi.spyOn(env.EXPO_ACCESS_TOKEN, 'get').mockResolvedValue(STORE_TOKEN);
     const sts = stsBinding({}, ['NOTIFICATIONS_EXPO_ACCESS_TOKEN']);
 
-    await expect(dispatchWith('sts', sts, userId)).rejects.toThrow(
+    await expect(dispatchWith('production', sts, userId)).rejects.toThrow(
       /NOTIFICATIONS_EXPO_ACCESS_TOKEN/
     );
     expect(sendPushNotifications).not.toHaveBeenCalled();
@@ -2354,7 +2354,7 @@ describe('NotificationChannelDO.dispatchPush — secrets source', () => {
 
 const OPEN_GATES: [string, { WORKER_ENV: string; NOTIFICATIONS_PUSH_ENABLED: string }][] = [
   ['staging, switch true', { WORKER_ENV: 'staging', NOTIFICATIONS_PUSH_ENABLED: 'true' }],
-  ['production, switch false', { WORKER_ENV: 'production', NOTIFICATIONS_PUSH_ENABLED: 'false' }],
+  ['development, switch false', { WORKER_ENV: 'development', NOTIFICATIONS_PUSH_ENABLED: 'false' }],
 ];
 
 describe('NotificationChannelDO — staging push gate', () => {
@@ -2737,7 +2737,7 @@ describe('NotificationChannelDO — staging push gate', () => {
     expect(stored.alarm).toBe(live.deferredAt + GLANCEABLE_SNAPSHOT_EXPIRY_MS);
   });
 
-  it('opens no STS bundle on any gated path under the STS source', async () => {
+  it('opens no STS bundle on any gated path, even with the binding present', async () => {
     const getBundle = vi.fn(async () => {
       throw new Error('a gated path must not open the STS bundle');
     });
@@ -2751,7 +2751,6 @@ describe('NotificationChannelDO — staging push gate', () => {
     const stub = getDO('staging-sts');
     await seedAcceptedRecord(stub, 'k-staging-sts-accepted');
     await closeStagingGate(stub, {
-      SECRETS_SOURCE: 'sts',
       STS: { getBundle },
       HYPERDRIVE: undefined,
       RECEIPTS_QUEUE: undefined,

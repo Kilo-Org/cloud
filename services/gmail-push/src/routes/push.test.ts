@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Hono } from 'hono';
 import type { AppEnv, HonoContext } from '../types';
-import { secretsComparison } from '../secrets-compare';
 import { resetStsReadMarkerForTest, STS_SOURCE_READ_EVENT } from '../secrets';
 import { pushRoute } from './push';
 
@@ -40,6 +39,8 @@ function createApp(
       INTERNAL_API_SECRET: { get: () => Promise.resolve('test-internal-secret') },
       GMAIL_PUSH_QUEUE: mockQueue as unknown as Queue,
       IDEMPOTENCY: {} as unknown as DurableObjectNamespace,
+      // Local development reads the Secrets Store binding above.
+      WORKER_ENV: 'development',
       ...envOverrides,
     } as unknown as AppEnv;
     await next();
@@ -184,171 +185,13 @@ describe('POST /push/user/:userId', () => {
   });
 });
 
-describe('POST /push/user/:userId source comparison cue', () => {
-  const PUSH_BODY = JSON.stringify({ message: { data: 'dGVzdA==', messageId: 'msg-1' } });
-
-  /** Comparison on, with a broker that would answer: only the route's own guards can stop it. */
-  function comparingEnv() {
-    const getBundle = vi.fn();
-    const env = {
-      SECRETS_COMPARE_ENABLED: 'true',
-      SECRETS_SOURCE: 'secrets-store',
-      STS: { getBundle },
-    } as unknown as Partial<AppEnv>;
-    return { env, getBundle };
-  }
-
-  function executionContext() {
-    return { waitUntil: vi.fn(), passThroughOnException: vi.fn(), props: {} };
-  }
-
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
-  it('hands over the key the lookup sent only after the OIDC token verifies', async () => {
-    const accepted = vi.spyOn(secretsComparison, 'accepted');
-    mockValidateOidc.mockResolvedValue({ valid: true, email: TEST_SA_EMAIL });
-    const kiloFetch = vi.fn(() =>
-      Promise.resolve(
-        new Response(JSON.stringify({ gmailPushOidcEmail: TEST_SA_EMAIL }), { status: 200 })
-      )
-    );
-    const { app, mockQueue } = createApp(kiloFetch);
-    const ctx = executionContext();
-
-    const res = await app.request(
-      `/push/user/${TEST_USER}`,
-      { method: 'POST', headers: { authorization: 'Bearer valid-token' }, body: PUSH_BODY },
-      undefined,
-      ctx
-    );
-
-    expect(accepted).toHaveBeenCalledOnce();
-    const [, lifetime, key] = accepted.mock.calls[0];
-    expect(lifetime()).toBe(ctx);
-    // The exact value the successful lookup sent.
-    const lookup = kiloFetch.mock.calls[0] as unknown as [Request];
-    expect(key).toEqual({
-      route: 'push',
-      selected: lookup[0].headers.get('x-internal-api-key'),
-    });
-    expect(key.selected).toBe('test-internal-secret');
-    expect(mockValidateOidc.mock.invocationCallOrder[0]).toBeLessThan(
-      accepted.mock.invocationCallOrder[0]
-    );
-    // Comparison is off without SECRETS_COMPARE_ENABLED: nothing scheduled, response unchanged.
-    expect(ctx.waitUntil).not.toHaveBeenCalled();
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true });
-    expect(mockQueue.send).toHaveBeenCalledOnce();
-  });
-
-  it('keeps an accepted push unchanged when waitUntil refuses the comparison', async () => {
-    const accepted = vi.spyOn(secretsComparison, 'accepted');
-    mockValidateOidc.mockResolvedValue({ valid: true, email: TEST_SA_EMAIL });
-    const comparing = comparingEnv();
-    const { app, mockQueue } = createApp(undefined, comparing.env);
-    const waitUntil = vi.fn(() => {
-      throw new Error('waitUntil is not available');
-    });
-    const ctx = { ...executionContext(), waitUntil };
-
-    const res = await app.request(
-      `/push/user/${TEST_USER}`,
-      { method: 'POST', headers: { authorization: 'Bearer valid-token' }, body: PUSH_BODY },
-      undefined,
-      ctx
-    );
-
-    expect(accepted).toHaveBeenCalledOnce();
-    expect(waitUntil).toHaveBeenCalledOnce();
-    expect(comparing.getBundle).not.toHaveBeenCalled();
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true });
-    expect(mockQueue.send).toHaveBeenCalledOnce();
-  });
-
-  it.each([
-    ['an invalid OIDC token', 'Bearer bad-token', { valid: false, error: 'bad token' } as const],
-    ['no authorization header', undefined, { valid: false, error: 'Missing header' } as const],
-  ])(
-    'starts no comparison for %s even though the lookup returned 2xx',
-    async (_case, authorization, oidcResult) => {
-      const accepted = vi.spyOn(secretsComparison, 'accepted');
-      mockValidateOidc.mockResolvedValue(oidcResult);
-      const kiloFetch = vi.fn(() =>
-        Promise.resolve(
-          new Response(JSON.stringify({ gmailPushOidcEmail: TEST_SA_EMAIL }), { status: 200 })
-        )
-      );
-      const comparing = comparingEnv();
-      const { app, mockQueue } = createApp(kiloFetch, comparing.env);
-      const ctx = executionContext();
-
-      const res = await app.request(
-        `/push/user/${TEST_USER}`,
-        {
-          method: 'POST',
-          headers: authorization === undefined ? {} : { authorization },
-          body: PUSH_BODY,
-        },
-        undefined,
-        ctx
-      );
-
-      expect(kiloFetch).toHaveBeenCalledOnce();
-      expect(mockValidateOidc).toHaveBeenCalledOnce();
-      expect(accepted).not.toHaveBeenCalled();
-      expect(ctx.waitUntil).not.toHaveBeenCalled();
-      expect(comparing.getBundle).not.toHaveBeenCalled();
-      expect(res.status).toBe(200);
-      expect(await res.json()).toEqual({ ok: true });
-      expect(mockQueue.send).not.toHaveBeenCalled();
-    }
-  );
-
-  it.each([
-    ['a refused lookup (403)', new Response('Forbidden', { status: 403 })],
-    ['a failed lookup (500)', new Response('Internal error', { status: 500 })],
-    [
-      'a lookup with no OIDC email',
-      new Response(JSON.stringify({ gmailPushOidcEmail: null }), { status: 200 }),
-    ],
-  ])('starts no comparison after %s', async (_case, response) => {
-    const accepted = vi.spyOn(secretsComparison, 'accepted');
-    mockValidateOidc.mockResolvedValue({ valid: true, email: TEST_SA_EMAIL });
-    const comparing = comparingEnv();
-    const { app, mockQueue } = createApp(() => Promise.resolve(response), comparing.env);
-    const ctx = executionContext();
-
-    const res = await app.request(
-      `/push/user/${TEST_USER}`,
-      { method: 'POST', headers: { authorization: 'Bearer valid-token' }, body: PUSH_BODY },
-      undefined,
-      ctx
-    );
-
-    expect(accepted).not.toHaveBeenCalled();
-    expect(ctx.waitUntil).not.toHaveBeenCalled();
-    expect(comparing.getBundle).not.toHaveBeenCalled();
-    expect(mockValidateOidc).not.toHaveBeenCalled();
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ ok: true });
-    expect(mockQueue.send).not.toHaveBeenCalled();
-  });
-});
-
-describe('POST /push/user/:userId under the production sts source', () => {
+describe('POST /push/user/:userId in production', () => {
   const PUSH_BODY = JSON.stringify({ message: { data: 'dGVzdA==', messageId: 'msg-sts' } });
 
   /**
-   * The production source settings, a broker answering `served` (or refusing the name), and a
-   * legacy binding that must stay unread.
+   * Production's `WORKER_ENV`, a broker answering `served` (or refusing the name), and a legacy
+   * binding that must stay unread. The removed source switch and comparison flag are left set
+   * towards the Secrets Store and on, to show neither is read any more.
    */
   function stsEnv(served: string | null) {
     const getBundle = vi.fn(async () => ({
@@ -363,8 +206,9 @@ describe('POST /push/user/:userId under the production sts source', () => {
     }));
     const legacyGet = vi.fn(() => Promise.resolve('legacy-internal-secret'));
     const env = {
-      SECRETS_SOURCE: 'sts',
-      SECRETS_COMPARE_ENABLED: 'false',
+      WORKER_ENV: 'production',
+      SECRETS_SOURCE: 'secrets-store',
+      SECRETS_COMPARE_ENABLED: 'true',
       STS: { getBundle },
       INTERNAL_API_SECRET: { get: legacyGet },
     } as unknown as Partial<AppEnv>;
@@ -386,7 +230,6 @@ describe('POST /push/user/:userId under the production sts source', () => {
 
   it('sends the bundle key to KiloClaw, keeps the OIDC check and enqueues once', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
-    const accepted = vi.spyOn(secretsComparison, 'accepted');
     mockValidateOidc.mockResolvedValue({ valid: true, email: TEST_SA_EMAIL });
     const kiloFetch = vi.fn((_req: Request) =>
       Promise.resolve(
@@ -422,14 +265,58 @@ describe('POST /push/user/:userId under the production sts source', () => {
     });
     expect(sts.getBundle).toHaveBeenCalledOnce();
     expect(sts.legacyGet).not.toHaveBeenCalled();
-    // The selected-source marker, not a comparison: the switch turns the comparison off.
+    // The production marker, and no background comparison despite the leftover flag.
     expect(log.mock.calls.filter(call => call[0] === STS_SOURCE_READ_EVENT)).toEqual([
       [STS_SOURCE_READ_EVENT, { source: 'sts' }],
     ]);
-    expect(accepted).toHaveBeenCalledOnce();
     expect(ctx.waitUntil).not.toHaveBeenCalled();
     expect(JSON.stringify(log.mock.calls)).not.toContain('bundle-internal-secret');
   });
+
+  it.each([
+    ['an invalid OIDC token', 'Bearer bad-token', { valid: false, error: 'bad token' } as const],
+    ['no authorization header', undefined, { valid: false, error: 'Missing header' } as const],
+  ])(
+    'acks without enqueuing for %s after the bundle key lookup',
+    async (_case, authorization, oidcResult) => {
+      vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      mockValidateOidc.mockResolvedValue(oidcResult);
+      const kiloFetch = vi.fn((_req: Request) =>
+        Promise.resolve(
+          new Response(JSON.stringify({ gmailPushOidcEmail: TEST_SA_EMAIL }), { status: 200 })
+        )
+      );
+      const sts = stsEnv('bundle-internal-secret');
+      const { app, mockQueue } = createApp(kiloFetch, sts.env);
+      const ctx = executionContext();
+
+      const res = await app.request(
+        `/push/user/${TEST_USER}`,
+        {
+          method: 'POST',
+          headers: authorization === undefined ? {} : { authorization },
+          body: PUSH_BODY,
+        },
+        undefined,
+        ctx
+      );
+
+      expect(kiloFetch.mock.calls[0][0].headers.get('x-internal-api-key')).toBe(
+        'bundle-internal-secret'
+      );
+      expect(mockValidateOidc).toHaveBeenCalledExactlyOnceWith(
+        authorization,
+        `https://kiloclaw-gmail.kiloapps.io/push/user/${TEST_USER}`,
+        TEST_SA_EMAIL
+      );
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ ok: true });
+      expect(mockQueue.send).not.toHaveBeenCalled();
+      expect(sts.legacyGet).not.toHaveBeenCalled();
+      expect(ctx.waitUntil).not.toHaveBeenCalled();
+    }
+  );
 
   it('fails the push without a legacy read when the broker refuses the name', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
@@ -511,11 +398,11 @@ describe('POST /push/user/:userId under the production sts source', () => {
     }
   );
 
-  it('still acknowledges a 403 lookup under the Secrets Store source', async () => {
+  it('still acknowledges a 403 lookup in local development', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const { app, mockQueue } = createApp(
       () => Promise.resolve(new Response('Forbidden', { status: 403 })),
-      { SECRETS_SOURCE: 'secrets-store' }
+      { WORKER_ENV: 'development' }
     );
 
     const res = await app.request(`/push/user/${TEST_USER}`, {
@@ -528,4 +415,29 @@ describe('POST /push/user/:userId under the production sts source', () => {
     expect(await res.json()).toEqual({ ok: true });
     expect(mockQueue.send).not.toHaveBeenCalled();
   });
+
+  it.each([undefined, 'staging', 'sts'])(
+    'fails the push before any lookup or read under WORKER_ENV %j',
+    async environment => {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const kiloFetch = vi.fn();
+      const sts = stsEnv('bundle-internal-secret');
+      const { app, mockQueue } = createApp(kiloFetch, { ...sts.env, WORKER_ENV: environment });
+
+      const res = await app.request(
+        `/push/user/${TEST_USER}`,
+        { method: 'POST', headers: { authorization: 'Bearer valid-token' }, body: PUSH_BODY },
+        undefined,
+        executionContext()
+      );
+
+      // Hono's default handler answers 500, so Pub/Sub redelivers the push.
+      expect(res.status).toBe(500);
+      expect(sts.getBundle).not.toHaveBeenCalled();
+      expect(sts.legacyGet).not.toHaveBeenCalled();
+      expect(kiloFetch).not.toHaveBeenCalled();
+      expect(mockValidateOidc).not.toHaveBeenCalled();
+      expect(mockQueue.send).not.toHaveBeenCalled();
+    }
+  );
 });

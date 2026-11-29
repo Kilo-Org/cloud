@@ -3,8 +3,8 @@ import {
   readBundleSecret,
   readSecretsStoreSecret,
   secretsSource,
-  type ContainerUsageMeterSecretName,
-  type ContainerUsageMeterSecretsEnv,
+  type AutoRoutingBenchmarkSecretName,
+  type AutoRoutingBenchmarkSecretsEnv,
   type SecretsSource,
 } from './secrets';
 
@@ -14,15 +14,15 @@ import {
  * serving source gave with the other source through the raw readers, so it never changes what a
  * request sends.
  */
-export type SecretsCompareEnv = ContainerUsageMeterSecretsEnv & {
+export type SecretsCompareEnv = AutoRoutingBenchmarkSecretsEnv & {
   SECRETS_COMPARE_ENABLED?: string;
 };
 
 /**
- * Logged first, then its fixed fields: the name, the serving source and `match`, `mismatch` or
- * `unproven`.
+ * Logged first, then its fixed fields: the route, the name, the serving source and `match`,
+ * `mismatch` or `unproven`.
  */
-export const SECRETS_COMPARE_EVENT = 'container_usage_meter_secrets_compare';
+export const SECRETS_COMPARE_EVENT = 'auto_routing_benchmark_secrets_compare';
 
 /**
  * A comparison settles within this time, inside the 30 s an invocation's `waitUntil` may run after
@@ -31,15 +31,17 @@ export const SECRETS_COMPARE_EVENT = 'container_usage_meter_secrets_compare';
  */
 export const SECRETS_COMPARE_DEADLINE_MS = 25_000;
 
-const COMPARED_SECRET = 'INTERNAL_API_SECRET' satisfies ContainerUsageMeterSecretName;
+const COMPARED_SECRET = 'OPENROUTER_API_KEY' satisfies AutoRoutingBenchmarkSecretName;
 
 type Comparison = 'match' | 'mismatch' | 'unproven';
 
 /**
- * Returns the isolate's hook. `accepted` compares `INTERNAL_API_SECRET` once per isolate, after Web
- * accepted a balance alert carrying `selected`, the value the serving source gave. It runs under
- * the invocation's `waitUntil`, never throws and never delays the caller. A disabled hook reads
- * nothing, the execution context included; a call it cannot start stays armed.
+ * Returns the isolate's hook. `accepted` compares `OPENROUTER_API_KEY` once per isolate, after
+ * OpenRouter accepted a System One classification sent with `selected`, the exact key the serving
+ * source gave, and its result was stored. A `match` proves the two sources hold the same value; the
+ * acceptance is what makes that value the working one. It runs under the invocation's `waitUntil`,
+ * never throws and never delays the caller. A disabled hook reads nothing, the execution context
+ * included; a call it cannot start stays armed.
  */
 export function createSecretsComparison() {
   let started = false;
@@ -61,22 +63,26 @@ export function createSecretsComparison() {
         return;
       }
       started = true;
-      registered.resolve(compare(env, ctx, source, selected));
+      registered.resolve(compare(env, source, selected));
     },
   };
 }
 
-/** The isolate's hook, called by the balance alert (balance-alert.ts). */
+/** The isolate's hook, called by the classifier benchmark job (run.ts). */
 export const secretsComparison = createSecretsComparison();
 
 async function compare(
   env: SecretsCompareEnv,
-  ctx: SecretsExecutionContext,
   source: SecretsSource,
   selected: string
 ): Promise<void> {
-  const result = await withinDeadline(compareWithOther(env, ctx, source, selected), 'unproven');
-  console.log(SECRETS_COMPARE_EVENT, { secret: COMPARED_SECRET, source, result });
+  const result = await withinDeadline(compareWithOther(env, source, selected), 'unproven');
+  console.log(SECRETS_COMPARE_EVENT, {
+    route: 'classifier',
+    secret: COMPARED_SECRET,
+    source,
+    result,
+  });
 }
 
 /**
@@ -87,11 +93,10 @@ async function compare(
  */
 async function compareWithOther(
   env: SecretsCompareEnv,
-  ctx: SecretsExecutionContext,
   source: SecretsSource,
   selected: string
 ): Promise<Comparison> {
-  const other = await readOther(env, ctx, source);
+  const other = await readOther(env, source);
   if (!selected || !other) return 'unproven';
   return selected === other ? 'match' : 'mismatch';
 }
@@ -99,13 +104,14 @@ async function compareWithOther(
 /** The source that is not serving. Without the STS binding the bundle side is not read. */
 async function readOther(
   env: SecretsCompareEnv,
-  ctx: SecretsExecutionContext,
   source: SecretsSource
 ): Promise<string | undefined> {
   try {
     if (source === 'sts') return await readSecretsStoreSecret(env, COMPARED_SECRET);
     if (env.STS === undefined) return undefined;
-    return await readBundleSecret(env.STS, COMPARED_SECRET, ctx);
+    // No execution context: the comparison is already the one registered `waitUntil`, so an
+    // unanswered bundle attempt must not add another keep-alive.
+    return await readBundleSecret(env.STS, COMPARED_SECRET);
   } catch {
     return undefined;
   }

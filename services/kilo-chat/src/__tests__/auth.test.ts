@@ -8,7 +8,14 @@ import {
   KILO_GATEWAY_AUDIENCE,
   NOTIFICATIONS_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
-import { authMiddleware, type AuthContext } from '../auth';
+import {
+  FIXTURE_CLIENT,
+  FIXTURE_REVOKED_SESSION,
+  createUtsFixture,
+  fixtureScopeRegistry,
+} from '@kilocode/worker-uts-auth/testing';
+import { createUtsUserGate } from '@kilocode/worker-uts-auth';
+import { authMiddleware, createAuthMiddleware, type AuthContext } from '../auth';
 
 type MockEnv = {
   NEXTAUTH_SECRET: { get: () => Promise<string> };
@@ -237,5 +244,109 @@ describe('authMiddleware', () => {
     dbState.fails = true;
     const { response } = await request(await signToken({ audience: KILO_CHAT_AUDIENCE }));
     expect(response.status).toBe(401);
+  });
+});
+
+describe('UTS bearer on the chat routes', () => {
+  const CHAT = 'kilo-chat:chat.use';
+  const gate = createUtsUserGate({
+    audience: KILO_CHAT_AUDIENCE,
+    resourceOriginOf: () => 'https://chat.kiloapps.io',
+    routes: { chat: { scope: CHAT, requiresSession: true, org: 'forbidden' } },
+    scopeRegistry: fixtureScopeRegistry({ [CHAT]: { allowedClients: [FIXTURE_CLIENT] } }),
+  });
+  const fixture = createUtsFixture();
+
+  beforeEach(() => {
+    dbState.lookupCount = 0;
+    dbState.fails = false;
+    userRow.pepper = 'pepper-current';
+    userRow.blockedReason = null;
+  });
+
+  async function utsRequest(token: string, mode = 'legacy-and-uts') {
+    const { feed } = await fixture;
+    let downstreamCalls = 0;
+    const app = new Hono<{ Bindings: Env; Variables: AuthContext }>();
+    app.use('*', createAuthMiddleware(gate));
+    app.get('/test', c => {
+      downstreamCalls++;
+      return c.json({ callerId: c.get('callerId'), callerKind: c.get('callerKind') });
+    });
+    const pending: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil: (promise: Promise<unknown>) => void pending.push(promise),
+      passThroughOnException: () => undefined,
+      props: {},
+    } as unknown as ExecutionContext;
+    const env = {
+      ...defaultEnv,
+      WORKER_ENV: 'development',
+      USER_BEARER_ACCEPT: mode,
+      UTS_FEED: feed,
+    } as unknown as Env;
+    const response = await app.request(
+      '/test',
+      { headers: { authorization: `Bearer ${token}` } },
+      env,
+      ctx
+    );
+    await Promise.allSettled(pending);
+    return { response, downstreamCalls };
+  }
+
+  const mint = async (
+    claims: { aud?: string; scope?: string; sid?: string; act?: { sub: string } } = {}
+  ) => (await fixture).mint({ aud: KILO_CHAT_AUDIENCE, scope: CHAT, sub: 'user-uts-1', ...claims });
+
+  it('admits a user token for the chat scope as a user caller', async () => {
+    const { response } = await utsRequest(await mint());
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ callerId: 'user-uts-1', callerKind: 'user' });
+  });
+
+  it.each([
+    ['a revoked session', { sid: FIXTURE_REVOKED_SESSION }, 401],
+    ['a delegated actor', { act: { sub: 'sandbox-1' } }, 403],
+    ['an unregistered scope of this audience', { scope: 'kilo-chat:badges.read' }, 403],
+  ])('refuses %s before the database and the route', async (_name, claims, status) => {
+    const { response, downstreamCalls } = await utsRequest(await mint(claims));
+    expect(response.status).toBe(status);
+    expect(dbState.lookupCount).toBe(0);
+    expect(downstreamCalls).toBe(0);
+  });
+
+  it('refuses a token for another audience with 403 insufficient_scope', async () => {
+    const { response, downstreamCalls } = await utsRequest(
+      await mint({ aud: EVENT_SERVICE_AUDIENCE, scope: 'event-service:events.subscribe' })
+    );
+    expect(response.status).toBe(403);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('www-authenticate')).toContain(
+      `error="insufficient_scope", scope="${CHAT}"`
+    );
+    expect(dbState.lookupCount).toBe(0);
+    expect(downstreamCalls).toBe(0);
+  });
+
+  it('refuses a blocked account and answers 503 while the account check fails', async () => {
+    userRow.blockedReason = 'synthetic block';
+    expect((await utsRequest(await mint())).response.status).toBe(401);
+    userRow.blockedReason = null;
+    dbState.fails = true;
+    const { response, downstreamCalls } = await utsRequest(await mint());
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('5');
+    expect(downstreamCalls).toBe(0);
+  });
+
+  it('refuses every bearer in disabled mode', async () => {
+    const { response } = await utsRequest(await mint(), 'disabled');
+    expect(response.status).toBe(401);
+  });
+
+  it('answers 500 for a mode outside the closed set', async () => {
+    const { response } = await utsRequest(await mint(), 'on');
+    expect(response.status).toBe(500);
   });
 });

@@ -4,6 +4,7 @@ import type { DispatchPushInput } from '@kilocode/notifications';
 import * as dbClient from '@kilocode/db/client';
 
 import { NotificationsService } from '../index';
+import { okBundle, stsBinding } from './sts-bundle';
 
 const TEST_INTERNAL_SECRET = 'test-internal-api-secret';
 const DB_REQUESTED = 'database client requested';
@@ -37,8 +38,14 @@ function setupService(workerEnv: 'staging' | 'production', vars: Record<string, 
   const refreshed: unknown[] = [];
   const serviceEnv = {
     WORKER_ENV: workerEnv,
-    // Production keeps its binding so the open path reaches the client factory.
-    ...(workerEnv === 'production' ? PRODUCTION_DATABASE : {}),
+    // Production keeps its binding so the open path reaches the client factory, and reads the
+    // internal secret from the STS bundle; staging reads the Secrets Store binding.
+    ...(workerEnv === 'production'
+      ? {
+          ...PRODUCTION_DATABASE,
+          STS: stsBinding(okBundle({ INTERNAL_API_SECRET: TEST_INTERNAL_SECRET })).binding,
+        }
+      : {}),
     INTERNAL_API_SECRET: { get: async () => TEST_INTERNAL_SECRET },
     ...vars,
     NOTIFICATION_CHANNEL_DO: {
@@ -137,13 +144,12 @@ describe('push entrypoints under the staging push gate', () => {
     });
   });
 
-  it('opens no STS bundle from the push RPCs under the STS source', async () => {
+  it('opens no STS bundle from the push RPCs, even with the binding present', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const getBundle = vi.fn(async () => {
       throw new Error('a gated RPC must not open the STS bundle');
     });
     const { service, dispatched, refreshed } = setupService('staging', {
-      SECRETS_SOURCE: 'sts',
       STS: { getBundle },
     });
 

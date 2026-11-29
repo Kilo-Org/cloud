@@ -62,11 +62,30 @@ const entriesOf = src => [
 const copyRowsOf = worker =>
   worker === 'notifications' ? BATCH.rows : (TABLE.batches[worker]?.rows ?? []);
 
+/**
+ * The variables that fix each matrix Worker's source while both paths exist. Notifications takes
+ * `WORKER_ENV` (`development` reads the Secrets Store, `production` the STS bundle; an absent value
+ * reads neither). The other Workers default to the Secrets Store and take the bundle under
+ * `SECRETS_SOURCE: 'sts'`.
+ */
+const DEFAULT_MODES = Object.freeze({
+  legacy: Object.freeze({}),
+  sts: Object.freeze({ SECRETS_SOURCE: 'sts' }),
+});
+const SOURCE_MODES = Object.freeze({
+  notifications: Object.freeze({
+    legacy: Object.freeze({ WORKER_ENV: 'development' }),
+    sts: Object.freeze({ WORKER_ENV: 'production' }),
+  }),
+});
+const modesOf = worker => SOURCE_MODES[worker] ?? DEFAULT_MODES;
+
 for (const [worker, src] of Object.entries(WORKER_SOURCES)) {
   const onMain = existsSync(join(REPO_ROOT, src.reader));
   const skip = onMain ? false : `source_not_on_main: ${worker}`;
   const load = async () =>
     (await import(pathToFileURL(join(REPO_ROOT, src.reader)).href))[src.readerFn];
+  const modes = modesOf(worker);
 
   test(
     `${worker}: each reader key selects its own value in both source modes, alone`,
@@ -79,22 +98,19 @@ for (const [worker, src] of Object.entries(WORKER_SOURCES)) {
         const store = fakeStore(`store-only-${binding}`);
         const sts = fakeSts(src.workload, { [key]: `bundle-only-${key}` });
         const env = { [binding]: store.secret, STS: sts.binding };
-        assert.equal(await read(env, key, ctx()), `store-only-${binding}`);
+        assert.equal(await read({ ...env, ...modes.legacy }, key, ctx()), `store-only-${binding}`);
         assert.deepEqual([store.calls.n, sts.calls.n], [1, 0], `${key}: legacy read only`);
-        assert.equal(
-          await read({ ...env, SECRETS_SOURCE: 'sts' }, key, ctx()),
-          `bundle-only-${key}`
-        );
+        assert.equal(await read({ ...env, ...modes.sts }, key, ctx()), `bundle-only-${key}`);
         assert.deepEqual([store.calls.n, sts.calls.n], [1, 1], `${key}: bundle read only`);
 
         // Every other lookup name misses in both sources: no key reads another key's binding.
         for (const [other] of entries.filter(([k]) => k !== key)) {
-          await assert.rejects(read(env, other, ctx()), `${other} legacy`);
+          await assert.rejects(read({ ...env, ...modes.legacy }, other, ctx()), `${other} legacy`);
           await assert.rejects(
             read(
               {
                 ...env,
-                SECRETS_SOURCE: 'sts',
+                ...modes.sts,
                 STS: fakeSts(src.workload, { [key]: 'x' }).binding,
               },
               other,
@@ -114,7 +130,10 @@ for (const [worker, src] of Object.entries(WORKER_SOURCES)) {
       const read = await load();
       const keys = new Set(readerKeysOf(src));
       const stored = [...src.names, ...src.legacyStoreBindings];
-      const env = Object.fromEntries(entriesOf(src).map(([, b]) => [b, fakeStore('v').secret]));
+      const env = {
+        ...modes.legacy,
+        ...Object.fromEntries(entriesOf(src).map(([, b]) => [b, fakeStore('v').secret])),
+      };
       const names = [...new Set(stored.flatMap(r => [r.secretName, r.binding]))].filter(
         n => !keys.has(n)
       );

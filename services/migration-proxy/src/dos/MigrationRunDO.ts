@@ -1205,7 +1205,8 @@ export class MigrationRunDO extends DurableObject<Env> {
         tokens.get(STS_GITHUB_RELAY_MIGRATION_PROXY_READ, {
           waitUntil: promise => this.ctx.waitUntil(promise),
         }),
-      invalidate: (token: string) => tokens.invalidate(STS_GITHUB_RELAY_MIGRATION_PROXY_READ, token),
+      invalidate: (token: string) =>
+        tokens.invalidate(STS_GITHUB_RELAY_MIGRATION_PROXY_READ, token),
     };
   }
 

@@ -26,7 +26,7 @@ beforeAll(() => {
   }).privateKey;
 });
 
-type Call = { url: string; method: string; headers: Headers; redirect?: RequestRedirect };
+type Call = { url: string; method: string; headers: Headers; redirect?: RequestInit['redirect'] };
 
 /** api.github.com mints; `read` answers every other URL. */
 function github(read: (url: string) => Promise<Response>): { fetcher: GithubFetch; calls: Call[] } {

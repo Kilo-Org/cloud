@@ -24,9 +24,15 @@ const FOLDER_PATH = /^\/migration-temp(?:\/[a-z0-9][a-z0-9_.-]{0,99})+$/;
 const MAX_VALUE_BYTES = 65_536;
 const MAX_RESPONSE_BYTES = 1_048_576;
 const FETCH_TIMEOUT_MS = 15_000;
+// Quota and transient failures (429, 5xx, network): at most five attempts per request, waiting
+// for Retry-After (capped) or for 1, 2, 4 and 8 seconds with jitter.
+const MAX_ATTEMPTS = 5;
+const BACKOFF_MS = [1_000, 2_000, 4_000, 8_000];
+const MAX_RETRY_AFTER_MS = 60_000;
 
 // Keep the receiver unbound for runtimes that reject a detached `fetch`.
 const globalFetch = (url, init) => fetch(url, init);
+const globalSleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 async function readJson(response) {
   if (!response.body) return undefined;
@@ -48,18 +54,51 @@ async function readJson(response) {
   }
 }
 
-async function call(fetchImpl, accessToken, method, path, body) {
-  const response = await fetchImpl(`${API_BASE}${path}`, {
-    method,
-    headers: {
-      authorization: `Bearer ${accessToken}`,
-      ...(body === undefined ? {} : { 'content-type': 'application/json' }),
-    },
-    body: body === undefined ? undefined : JSON.stringify(body),
-    redirect: 'manual',
-    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-  });
-  return { status: response.status, json: await readJson(response).catch(() => undefined) };
+function retryDelay(response, attempt) {
+  const header = response?.headers?.get('retry-after');
+  if (header) {
+    const seconds = Number(header);
+    const ms = Number.isFinite(seconds) ? seconds * 1000 : Date.parse(header) - Date.now();
+    if (Number.isFinite(ms)) return Math.min(Math.max(ms, 0), MAX_RETRY_AFTER_MS);
+  }
+  const base = BACKOFF_MS[Math.min(attempt, BACKOFF_MS.length - 1)];
+  return Math.round(base * (0.75 + Math.random() * 0.5));
+}
+
+/**
+ * One request with quota-aware retries. Resolves to `{ status, json }`; `status` 0 means no reply
+ * arrived after the last attempt. A retried create can answer 400 for its own earlier write;
+ * callers treat 400 as "exists" and decide by readback, never by overwriting.
+ */
+async function call({ fetchImpl, sleep }, accessToken, method, path, body) {
+  for (let attempt = 0; ; attempt++) {
+    let response;
+    try {
+      response = await fetchImpl(`${API_BASE}${path}`, {
+        method,
+        headers: {
+          authorization: `Bearer ${accessToken}`,
+          ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        redirect: 'manual',
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      });
+    } catch {
+      // Network errors and timeouts can quote request data; only the attempt is kept.
+      response = undefined;
+    }
+    const status = response?.status ?? 0;
+    const transient = status === 0 || status === 429 || status >= 500;
+    if (!transient || attempt + 1 >= MAX_ATTEMPTS) {
+      return {
+        status,
+        json: response ? await readJson(response).catch(() => undefined) : undefined,
+      };
+    }
+    void response?.body?.cancel().catch(() => {});
+    await sleep(retryDelay(response, attempt));
+  }
 }
 
 function storable(value) {
@@ -73,9 +112,9 @@ function storable(value) {
   );
 }
 
-async function create(fetchImpl, accessToken, name, secretPath, value) {
+async function create(transport, accessToken, name, secretPath, value) {
   const { status, json } = await call(
-    fetchImpl,
+    transport,
     accessToken,
     'POST',
     `/api/v4/secrets/${encodeURIComponent(name)}`,
@@ -97,7 +136,7 @@ async function create(fetchImpl, accessToken, name, secretPath, value) {
   return status === 400 ? 'refused' : 'failed';
 }
 
-async function readBack(fetchImpl, accessToken, name, secretPath) {
+async function readBack(transport, accessToken, name, secretPath) {
   const query = new URLSearchParams({
     projectId: PROJECT_ID,
     environment: INFISICAL_ENVIRONMENT,
@@ -108,7 +147,7 @@ async function readBack(fetchImpl, accessToken, name, secretPath) {
     includeImports: 'false',
   });
   const { status, json } = await call(
-    fetchImpl,
+    transport,
     accessToken,
     'GET',
     `/api/v4/secrets/${encodeURIComponent(name)}?${query}`
@@ -127,7 +166,7 @@ async function readBack(fetchImpl, accessToken, name, secretPath) {
 
 /**
  * Create `name` at `secretPath` without overwriting, then read it back and compare it with `value`
- * in memory. Returns one of EXPORT_OUTCOMES and never throws.
+ * in memory. Returns one of EXPORT_OUTCOMES and never throws. `sleep(ms)` is for tests.
  */
 export async function exportSecret({
   name,
@@ -135,6 +174,7 @@ export async function exportSecret({
   value,
   accessToken,
   fetchImpl = globalFetch,
+  sleep = globalSleep,
 }) {
   try {
     if (
@@ -148,9 +188,10 @@ export async function exportSecret({
     ) {
       return 'failed';
     }
-    const created = await create(fetchImpl, accessToken, name, secretPath, value);
+    const transport = { fetchImpl, sleep };
+    const created = await create(transport, accessToken, name, secretPath, value);
     if (created === 'failed') return 'failed';
-    const stored = await readBack(fetchImpl, accessToken, name, secretPath);
+    const stored = await readBack(transport, accessToken, name, secretPath);
     if (stored === undefined) return 'failed';
     if (created === 'created') return stored === value ? 'created_equal' : 'failed';
     return stored === value ? 'exists_equal' : 'exists_differs';
@@ -164,10 +205,16 @@ export async function exportSecret({
  * Create each missing folder below EXPORT_ROOT, parents first. EXPORT_ROOT itself must exist.
  * Returns `created` or `present` per folder path; throws on any other reply (status only).
  */
-export async function createFolders({ paths, accessToken, fetchImpl = globalFetch }) {
+export async function createFolders({
+  paths,
+  accessToken,
+  fetchImpl = globalFetch,
+  sleep = globalSleep,
+}) {
   if (typeof accessToken !== 'string' || accessToken.length === 0) {
     throw new Error('Writer token unset');
   }
+  const transport = { fetchImpl, sleep };
   const results = new Map();
   for (const path of paths) {
     if (typeof path !== 'string' || !FOLDER_PATH.test(path)) throw new Error('Invalid folder path');
@@ -176,13 +223,13 @@ export async function createFolders({ paths, accessToken, fetchImpl = globalFetc
     for (const name of segments) {
       const folder = `${parent}/${name}`;
       if (!results.has(folder)) {
-        const { status } = await call(fetchImpl, accessToken, 'POST', '/api/v2/folders', {
+        const { status } = await call(transport, accessToken, 'POST', '/api/v2/folders', {
           projectId: PROJECT_ID,
           environment: INFISICAL_ENVIRONMENT,
           name,
           path: parent,
         });
-        // Infisical answers a folder that already exists with 400.
+        // Infisical answers a folder that already exists (or a retried create) with 400.
         if (status !== 200 && status !== 400) {
           throw new Error(`Folder ${folder} refused (HTTP ${status})`);
         }

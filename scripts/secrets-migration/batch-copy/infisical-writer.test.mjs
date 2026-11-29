@@ -62,6 +62,8 @@ function fakeInfisical(stored = {}, { createStatus } = {}) {
   return { fetchImpl, calls, stored };
 }
 
+const noWait = async () => {};
+
 const run = (fake, overrides = {}) =>
   exportSecret({
     name: 'API_KEY',
@@ -69,8 +71,26 @@ const run = (fake, overrides = {}) =>
     value: 'line one\nline two\n',
     accessToken: TOKEN,
     fetchImpl: fake.fetchImpl,
+    sleep: noWait,
     ...overrides,
   });
+
+/** Answers the first `failures` calls with `failure` (a Response factory or a thrown error). */
+function flaky(fake, failures, failure) {
+  let left = failures;
+  return {
+    ...fake,
+    fetchImpl: async (url, init) => {
+      if (left > 0) {
+        left -= 1;
+        fake.calls.push({ method: init.method, pathname: 'flaky', init });
+        if (failure instanceof Error) throw failure;
+        return failure();
+      }
+      return fake.fetchImpl(url, init);
+    },
+  };
+}
 
 test('creates a missing name and confirms it by readback', async () => {
   const fake = fakeInfisical();
@@ -107,12 +127,69 @@ test('refusals, approvals and transport errors fail without throwing', async () 
   assert.equal(await run(fakeInfisical({}, { createStatus: 400 })), 'failed');
   const approval = { fetchImpl: async () => Response.json({ approval: { id: 'a' } }) };
   assert.equal(await run(approval), 'failed');
+  let attempts = 0;
   const broken = {
     fetchImpl: async () => {
+      attempts += 1;
       throw new Error('socket reset quoting line one');
     },
   };
   assert.equal(await run(broken), 'failed');
+  assert.equal(attempts, 5);
+});
+
+test('waits out a 429 with Retry-After, then succeeds', async () => {
+  const waits = [];
+  const fake = flaky(fakeInfisical(), 1, () =>
+    Response.json({ message: 'quota' }, { status: 429, headers: { 'retry-after': '3' } })
+  );
+  assert.equal(await run(fake, { sleep: async ms => waits.push(ms) }), 'created_equal');
+  assert.deepEqual(waits, [3_000]);
+  assert.deepEqual(
+    fake.calls.map(({ method }) => method),
+    ['POST', 'POST', 'GET']
+  );
+});
+
+test('caps Retry-After at 60 s and backs off 1, 2, 4, 8 s with jitter otherwise', async () => {
+  const capped = [];
+  const slow = flaky(
+    fakeInfisical(),
+    1,
+    () => new Response('', { status: 429, headers: { 'retry-after': '3600' } })
+  );
+  assert.equal(await run(slow, { sleep: async ms => capped.push(ms) }), 'created_equal');
+  assert.deepEqual(capped, [60_000]);
+
+  const waits = [];
+  const down = flaky(fakeInfisical(), 10, () => new Response('', { status: 503 }));
+  assert.equal(await run(down, { sleep: async ms => waits.push(ms) }), 'failed');
+  assert.equal(waits.length, 4);
+  [1_000, 2_000, 4_000, 8_000].forEach((base, i) => {
+    assert.ok(waits[i] >= base * 0.75 && waits[i] <= base * 1.25, `wait ${i}: ${waits[i]}`);
+  });
+  // Five attempts at the create, none at the readback: nothing was confirmed.
+  assert.equal(down.calls.length, 5);
+});
+
+test('a create retried after an ambiguous failure compares, never overwrites', async () => {
+  // The first POST wrote the value but its reply was lost; the retry gets the duplicate 400.
+  const fake = fakeInfisical();
+  let first = true;
+  const lost = {
+    ...fake,
+    fetchImpl: async (url, init) => {
+      const response = await fake.fetchImpl(url, init);
+      if (first && init.method === 'POST') {
+        first = false;
+        return new Response('', { status: 502 });
+      }
+      return response;
+    },
+  };
+  assert.equal(await run(lost), 'exists_equal');
+  assert.equal(fake.stored[`${PATH}/API_KEY`], 'line one\nline two\n');
+  assert.ok(fake.calls.every(({ method }) => method === 'POST' || method === 'GET'));
 });
 
 test('values Infisical would not store faithfully are refused before any call', async () => {
@@ -158,6 +235,47 @@ test('folder creation stops on a refusal and on paths outside the export root', 
     await assert.rejects(createFolders({ paths: [path], accessToken: TOKEN, ...refused }));
   }
   await assert.rejects(createFolders({ paths: ['/migration-temp/x'], accessToken: '' }));
+});
+
+test('folder creation retries quota and transient failures, then gives up', async () => {
+  const fake = flaky(fakeInfisical(), 2, () => new Response('', { status: 429 }));
+  const waits = [];
+  const results = await createFolders({
+    paths: ['/migration-temp/x'],
+    accessToken: TOKEN,
+    fetchImpl: fake.fetchImpl,
+    sleep: async ms => waits.push(ms),
+  });
+  assert.deepEqual(Object.fromEntries(results), { '/migration-temp/x': 'created' });
+  assert.equal(waits.length, 2);
+
+  let attempts = 0;
+  const down = async () => {
+    attempts += 1;
+    return new Response('', { status: 500 });
+  };
+  await assert.rejects(
+    createFolders({
+      paths: ['/migration-temp/x'],
+      accessToken: TOKEN,
+      fetchImpl: down,
+      sleep: noWait,
+    }),
+    /refused \(HTTP 500\)/
+  );
+  assert.equal(attempts, 5);
+  const offline = async () => {
+    throw new Error('getaddrinfo quoting the token');
+  };
+  await assert.rejects(
+    createFolders({
+      paths: ['/migration-temp/x'],
+      accessToken: TOKEN,
+      fetchImpl: offline,
+      sleep: noWait,
+    }),
+    error => /refused \(HTTP 0\)/.test(error.message) && !error.message.includes('token')
+  );
 });
 
 test('summarizes names-only outcomes', () => {

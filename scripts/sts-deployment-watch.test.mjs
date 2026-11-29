@@ -523,6 +523,8 @@ function stubFetch({
   healthReceiptLog = null,
   healthAttemptLogs = {},
   healthAttemptSteps = {},
+  healthRunReceipts = {},
+  healthRunSteps = {},
   cloudflare = () => ({ success: true, result: { deployments: [] } }),
   cloudflareStatus = 200,
   deployRuns = [],
@@ -530,15 +532,18 @@ function stubFetch({
 } = {}) {
   const calls = [];
   const requests = [];
-  const state = { cancelled: false, healthAttempt: 1 };
+  const state = { cancelled: false, healthAttempt: 1, healthRun: null };
   const ledgerText = [...logLines, ...coverageLines, ...ledger.map(ledgerLine)].join('\n');
   const receiptOf = attempt => {
+    const byRun = state.healthRun !== null ? healthRunReceipts[state.healthRun] : undefined;
     const receipt =
-      attempt in healthAttemptLogs
-        ? healthAttemptLogs[attempt]
-        : attempt === 1
-          ? healthReceiptLog
-          : null;
+      byRun !== undefined
+        ? byRun
+        : attempt in healthAttemptLogs
+          ? healthAttemptLogs[attempt]
+          : attempt === 1
+            ? healthReceiptLog
+            : null;
     return receipt ? `2026-11-27T11:40:10.0000000Z ${healthReceiptLine(receipt)}` : '';
   };
   const headers = entries => ({ get: name => entries[name.toLowerCase()] ?? null });
@@ -593,7 +598,9 @@ function stubFetch({
     }
     if (url.includes('/jobs?')) {
       const attempt = Number(url.match(/\/attempts\/(\d+)\/jobs\?/)?.[1] ?? 1);
-      const override = healthAttemptSteps[attempt] ?? {};
+      const runId = Number(url.match(/\/actions\/runs\/(\d+)\//)?.[1] ?? 0);
+      state.healthRun = runId;
+      const override = healthRunSteps[runId] ?? healthAttemptSteps[attempt] ?? {};
       const healthJob = {
         id: 200 + attempt,
         name: HEALTH_JOB,
@@ -758,6 +765,20 @@ test('a late rerun of an older run supplies the receipt by its attempt time', as
       scheduleRow({ id: 50, run_started_at: '2026-11-27T11:50:00Z' }),
       scheduleRow({ id: 41, run_attempt: 2, run_started_at: '2026-11-27T11:59:00Z' }),
     ],
+    ledger: [{ key: 'production:A', outcome: 'reported' }],
+    cloudflare: deploymentsOf([deployment('production', '2026-11-27T11:41:00Z', 'A').deployment]),
+  });
+  assert.equal((await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW })).found, '0');
+  assert.ok(stub.calls.some(url => url.includes('/actions/runs/41/attempts/2/jobs')));
+});
+
+test('a late rerun deep in the row list still supplies the receipt', async () => {
+  const rows = Array.from({ length: 7 }, (_, index) =>
+    scheduleRow({ id: 60 + index, run_started_at: `2026-11-27T11:${20 + index}:00Z` })
+  );
+  rows.push(scheduleRow({ id: 41, run_attempt: 2, run_started_at: '2026-11-27T11:59:00Z' }));
+  const stub = stubFetch({
+    successRows: rows,
     ledger: [{ key: 'production:A', outcome: 'reported' }],
     cloudflare: deploymentsOf([deployment('production', '2026-11-27T11:41:00Z', 'A').deployment]),
   });
@@ -1143,10 +1164,17 @@ test('the inline fallback script decides from stubs with the schedule lane and a
       },
     },
   });
-  const execute = async ({ attempt1Fails = false, location = LOG_URL } = {}) => {
+  const execute = async ({
+    attempt1Fails = false,
+    location = LOG_URL,
+    blobResponse = null,
+    healthRowsOverride = [healthRow()],
+    healthRunReceipts = {},
+  } = {}) => {
     const outputs = {};
     const calls = [];
     const fetches = [];
+    let currentJob = null;
     const github = {
       rest: {
         actions: {
@@ -1155,7 +1183,9 @@ test('the inline fallback script decides from stubs with the schedule lane and a
             return {
               data: {
                 workflow_runs:
-                  args.workflow_id === 'sts-deployment-watch.yml' ? [rerun, older] : [healthRow()],
+                  args.workflow_id === 'sts-deployment-watch.yml'
+                    ? [rerun, older]
+                    : healthRowsOverride,
               },
             };
           },
@@ -1170,11 +1200,11 @@ test('the inline fallback script decides from stubs with the schedule lane and a
               },
             };
           },
-          listJobsForWorkflowRunAttempt: async () => ({
+          listJobsForWorkflowRunAttempt: async args => ({
             data: {
               jobs: [
                 {
-                  id: 201,
+                  id: args.run_id,
                   name: 'health',
                   steps: [{ name: HEALTH_NOTIFY_STEP, conclusion: 'success' }],
                 },
@@ -1183,7 +1213,11 @@ test('the inline fallback script decides from stubs with the schedule lane and a
           }),
         },
       },
-      request: async () => ({ headers: { location } }),
+      request: async (route, args) => {
+        calls.push(['request', args]);
+        currentJob = args.job_id;
+        return { headers: { location } };
+      },
     };
     const core = { setOutput: (key, value) => (outputs[key] = value), warning: () => {} };
     const context = {
@@ -1209,7 +1243,11 @@ test('the inline fallback script decides from stubs with the schedule lane and a
       core,
       async (url, init) => {
         fetches.push({ url, init });
-        return blob(line);
+        const routed = healthRunReceipts[currentJob];
+        return (
+          blobResponse ??
+          blob(routed ? `2026-11-27T11:41:00.0000000Z ${healthReceiptLine(routed)}` : line)
+        );
       },
       Buffer,
       AbortSignal,
@@ -1221,8 +1259,57 @@ test('the inline fallback script decides from stubs with the schedule lane and a
   const ok = await execute();
   assert.equal(ok.outputs.alreadyPaged, 'true');
   assert.ok(ok.calls.some(([kind, args]) => kind === 'list' && args.event === 'schedule'));
+  const requestArgs = ok.calls.find(([kind]) => kind === 'request')[1];
+  assert.equal(requestArgs.request.redirect, 'manual');
+  assert.ok(requestArgs.request.signal instanceof AbortSignal);
   assert.equal(ok.fetches[0].init.redirect, 'error');
+  assert.ok(ok.fetches[0].init.signal instanceof AbortSignal);
   assert.equal(ok.fetches[0].init.headers, undefined);
+  // A headerless body over the cap is cancelled and makes no decision.
+  let cancelled = false;
+  const oversized = {
+    ok: true,
+    status: 200,
+    headers: { get: () => null },
+    body: {
+      getReader: () => {
+        let left = 2;
+        return {
+          read: async () => {
+            if (left === 0) return { done: true };
+            left -= 1;
+            return { done: false, value: Buffer.alloc(3 * 1024 * 1024, 0x20) };
+          },
+          cancel: async () => {
+            cancelled = true;
+          },
+        };
+      },
+    },
+  };
+  const over = await execute({ blobResponse: oversized });
+  assert.equal(cancelled, true);
+  assert.equal(over.outputs.notify, 'true');
+  // The fourth-by-creation row has the latest attempt time and an armed receipt.
+  const armedRows = [
+    healthRow({ id: 51, run_started_at: '2026-11-27T11:40:00Z' }),
+    healthRow({ id: 52, run_started_at: '2026-11-27T11:41:00Z' }),
+    healthRow({ id: 53, run_started_at: '2026-11-27T11:42:00Z' }),
+    healthRow({ id: 54, run_started_at: '2026-11-27T11:59:00Z' }),
+    healthRow({ id: 55, run_started_at: '2026-11-27T11:43:00Z' }),
+  ];
+  const quietReceipt = { watermark: '41', outcome: 'quiet', verified: true };
+  const armed = await execute({
+    healthRowsOverride: armedRows,
+    healthRunReceipts: {
+      51: quietReceipt,
+      52: quietReceipt,
+      53: quietReceipt,
+      54: { watermark: '41', outcome: 'armed', verified: false },
+      55: quietReceipt,
+    },
+  });
+  assert.equal(armed.outputs.notify, 'true');
   // An unreadable attempt 1 is an unknown watermark: the older row is never read or used.
   const failed = await execute({ attempt1Fails: true });
   assert.ok(!failed.calls.some(([kind, args]) => kind === 'attempt' && args.run_id === 40));
@@ -1230,6 +1317,31 @@ test('the inline fallback script decides from stubs with the schedule lane and a
   const evil = await execute({ location: 'https://evil.example.com/log.txt' });
   assert.equal(evil.fetches.length, 0);
   assert.equal(evil.outputs.notify, 'true');
+});
+
+test('a late armed fourth-by-creation row is chosen before the quiet receipt', async () => {
+  const rows = [
+    healthRow({ id: 51, run_started_at: '2026-11-27T11:40:00Z' }),
+    healthRow({ id: 52, run_started_at: '2026-11-27T11:41:00Z' }),
+    healthRow({ id: 53, run_started_at: '2026-11-27T11:42:00Z' }),
+    healthRow({ id: 54, run_started_at: '2026-11-27T11:59:00Z' }),
+    healthRow({ id: 55, run_started_at: '2026-11-27T11:43:00Z' }),
+  ];
+  const quiet = { watermark: '41', outcome: 'quiet', verified: true };
+  const stub = stubFetch({
+    scheduleRows: [scheduleRow({ run_started_at: '2026-11-27T10:00:00Z' })],
+    healthRows: rows,
+    healthRunReceipts: {
+      51: quiet,
+      52: quiet,
+      53: quiet,
+      54: { watermark: '41', outcome: 'armed', verified: false },
+      55: quiet,
+    },
+    healthRunSteps: { 54: { notify: 'skipped' } },
+  });
+  // Sorting by actual attempt time puts the fourth row first; its armed receipt resets.
+  assert.equal((await health({ env: ENV, fetch: stub.fetchImpl, now: NOW })).notify, 'true');
 });
 
 test('health skips a cancelled prior run and uses the next completed one', async () => {

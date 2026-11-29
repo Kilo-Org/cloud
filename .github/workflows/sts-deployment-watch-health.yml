@@ -116,7 +116,6 @@ jobs:
             }
             const add = (id, attempt, startedAt) => checks.push({ id, attempt, startedAt });
             let attemptReads = 0;
-            let rowReads = 0;
             if (context.runAttempt > 1) {
               for (
                 let number = context.runAttempt - 1;
@@ -146,9 +145,7 @@ jobs:
                 per_page: 5,
               });
               for (const run of runs.data.workflow_runs ?? []) {
-                if (rowReads >= 3) break;
                 if (run.conclusion !== 'success' && run.conclusion !== 'failure') continue;
-                rowReads += 1;
                 add(run.id, run.run_attempt ?? 1, run.run_started_at);
               }
             } catch {}
@@ -182,7 +179,7 @@ jobs:
               return null;
             };
             const trustedHosts = ['github.com', 'githubusercontent.com', 'blob.core.windows.net'];
-            const readLog = async location => {
+            const readLog = async (location, signal) => {
               if (!location) return null;
               let target;
               try {
@@ -200,7 +197,7 @@ jobs:
               try {
                 const response = await fetch(target.href, {
                   redirect: 'error',
-                  signal: AbortSignal.timeout(20000),
+                  signal,
                 });
                 if (!response.ok) return null;
                 const length = Number(response.headers.get('content-length'));
@@ -235,11 +232,12 @@ jobs:
                 });
                 const job = (jobs.data.jobs ?? []).find(item => item.name === 'health');
                 if (!job?.id) continue;
+                const signal = AbortSignal.timeout(20000);
                 const logResponse = await github.request(
                   'GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs',
-                  { ...repo, job_id: job.id, request: { redirect: 'manual' } }
+                  { ...repo, job_id: job.id, request: { redirect: 'manual', signal } }
                 );
-                const text = await readLog(logResponse.headers?.location);
+                const text = await readLog(logResponse.headers?.location, signal);
                 if (text === null) continue;
                 const receipt = parseReceipt(text);
                 if (!receipt) continue;

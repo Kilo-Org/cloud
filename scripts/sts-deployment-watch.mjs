@@ -290,9 +290,11 @@ export function slackPayload({ found, clamped, clampReason, since }, runUrl) {
 /** The Slack message for a stale watch or a failed health check, with its first action. */
 export function healthPayload({ reason, workflowUrl }, runUrl) {
   const text =
-    reason === 'stale'
-      ? `bot: STS deployment watch has had no automatic scheduled success on main for 45 minutes; STS deployments are unchecked: ${workflowUrl}\nFirst action: open the newest failed watch run, fix its error (a rotated, deleted or expired STS_WATCH_CLOUDFLARE_TOKEN is the usual cause), then confirm the next run is green. This page repeats only after a successful run ends the episode. Runbook: ${WATCH_STALE_RUNBOOK}`
-      : `bot: STS deployment watch health check failed, so it cannot tell whether STS deployments are checked: ${runUrl}\nFirst action: open this run, fix its error, and re-run it. Runbook: ${WATCH_STALE_RUNBOOK}`;
+    reason === 'unknown'
+      ? `bot: STS deployment watch cannot identify the last automatic scheduled success in its inspected history, so STS deployments may be unchecked: ${workflowUrl}\nFirst action: open the newest failed watch run and confirm the schedule still runs; the inspected history held no attempt-1 success. Runbook: ${WATCH_STALE_RUNBOOK}`
+      : reason === 'stale'
+        ? `bot: STS deployment watch has had no automatic scheduled success on main for 45 minutes, or cannot identify one in its inspected history; STS deployments may be unchecked: ${workflowUrl}\nFirst action: open the newest failed watch run, fix its error (a rotated, deleted or expired STS_WATCH_CLOUDFLARE_TOKEN is the usual cause), then confirm the next run is green. This page repeats only after a successful run ends the episode. Runbook: ${WATCH_STALE_RUNBOOK}`
+        : `bot: STS deployment watch health check failed, so it cannot tell whether STS deployments are checked: ${runUrl}\nFirst action: open this run, fix its error, and re-run it. Runbook: ${WATCH_STALE_RUNBOOK}`;
   return { text };
 }
 
@@ -578,8 +580,9 @@ async function lastCheck(env, fetchImpl, gh) {
   const candidates = [];
   const run = await getJson(fetchImpl, `${gh.api}/actions/runs/${env.GITHUB_RUN_ID}`, gh.headers);
   const attempt = run.run_attempt ?? 1;
-  for (let number = attempt - 1; number >= 1; number -= 1) {
-    if (candidates.length >= MAX_RECEIPT_CHECKS) break;
+  let attemptReads = 0;
+  for (let number = attempt - 1; number >= 1 && attemptReads < MAX_RECEIPT_CHECKS; number -= 1) {
+    attemptReads += 1;
     try {
       const earlier = await attemptOf(fetchImpl, gh, run.id, number);
       if (earlier.conclusion === 'success')
@@ -597,10 +600,9 @@ async function lastCheck(env, fetchImpl, gh) {
     `${gh.api}/actions/workflows/${WATCH_WORKFLOW}/runs?status=success&branch=main&per_page=20`,
     gh.headers
   );
-  for (const row of body.workflow_runs ?? []) {
-    if (candidates.length >= MAX_RECEIPT_CHECKS * 2) break;
+  // Every bounded row is considered; a late rerun deep in the list must not be dropped early.
+  for (const row of body.workflow_runs ?? [])
     candidates.push({ id: row.id, attempt: row.run_attempt ?? 1, startedAt: row.run_started_at });
-  }
   const seen = new Set();
   const unique = candidates.filter(item => {
     const key = `${item.id}:${item.attempt}`;
@@ -623,7 +625,6 @@ async function lastCheck(env, fetchImpl, gh) {
 async function priorHealthChecks(env, fetchImpl, gh) {
   const candidates = [];
   let attemptReads = 0;
-  let rowReads = 0;
   if (env.GITHUB_RUN_ID) {
     const run = await getJson(fetchImpl, `${gh.api}/actions/runs/${env.GITHUB_RUN_ID}`, gh.headers);
     const attempt = run.run_attempt ?? 1;
@@ -644,9 +645,7 @@ async function priorHealthChecks(env, fetchImpl, gh) {
     gh.headers
   );
   for (const row of body.workflow_runs ?? []) {
-    if (rowReads >= MAX_RECEIPT_CHECKS) break;
     if (row.conclusion !== 'success' && row.conclusion !== 'failure') continue;
-    rowReads += 1;
     candidates.push({ id: row.id, attempt: row.run_attempt ?? 1, startedAt: row.run_started_at });
   }
   const seen = new Set();

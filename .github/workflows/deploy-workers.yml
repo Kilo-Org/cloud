@@ -78,17 +78,24 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # The repository variable DEPLOY_TOKEN_SOURCE picks one of two twins of each deploy job
-  # (services/sts/README.md, "Cloudflare deploy tokens"): unset or `secret` runs the job below with
-  # the stored CLOUDFLARE_API_TOKEN and CLOUD_AGENT_RUNTIME_R2_* secrets; `sts` runs its `-sts`
-  # twin at the end of this file, which reads neither and deploys with a token STS mints for the
-  # job over GitHub OIDC. scripts/deployment-workflows.test.mjs holds each twin to its job.
+  # Each deploy job below has an `-sts` twin at the end of this file (services/sts/README.md,
+  # "Cloudflare deploy tokens"): the job below runs with the stored CLOUDFLARE_API_TOKEN and
+  # CLOUD_AGENT_RUNTIME_R2_* secrets, its twin reads neither and deploys with a token STS mints for
+  # the job over GitHub OIDC. scripts/deployment-workflows.test.mjs holds each twin to its job.
+  #
+  # The switch is per target environment, so a staging trial cannot move production:
+  # `vars.DEPLOY_TOKEN_SOURCE_STAGING` decides `staging` and `vars.DEPLOY_TOKEN_SOURCE_PRODUCTION`
+  # every other target (the dispatch choice offers only these two), each falling back to the
+  # repository-wide `vars.DEPLOY_TOKEN_SOURCE` while it is unset, so with both unset the repo-wide
+  # switch behaves exactly as before. Exactly `sts` runs the `-sts` twin; unset or `secret` runs the
+  # job below. A job-level `if` cannot read a GitHub environment's variables, which is why these are
+  # repository variables that carry the environment in their name.
   deploy-manual:
     # Guard: this workflow_dispatch is reachable from a fork, and it deploys
     # Cloudflare Workers using repo secrets. Only the canonical repo may run
     # it. (Also called as a reusable workflow from deploy-staging.yml, whose
     # caller job is itself guarded.)
-    if: inputs.worker != '' && github.repository == 'Kilo-Org/cloud' && vars.DEPLOY_TOKEN_SOURCE != 'sts'
+    if: inputs.worker != '' && github.repository == 'Kilo-Org/cloud' && (vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE) != 'sts'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
     timeout-minutes: ${{ inputs.worker == 'services/cloud-agent-next' && 75 || inputs.worker == 'services/auto-routing-benchmark' && inputs.target_environment == 'production' && 60 || 25 }}
     name: Deploy ${{ inputs.worker }}
@@ -469,7 +476,7 @@ jobs:
           exit 1
 
   deploy-changed:
-    if: inputs.worker_matrix != '[]' && inputs.worker_matrix != '' && github.repository == 'Kilo-Org/cloud' && vars.DEPLOY_TOKEN_SOURCE != 'sts'
+    if: inputs.worker_matrix != '[]' && inputs.worker_matrix != '' && github.repository == 'Kilo-Org/cloud' && (vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE) != 'sts'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
     timeout-minutes: ${{ matrix.worker == 'services/cloud-agent-next' && 75 || matrix.worker == 'services/auto-routing-benchmark' && inputs.target_environment == 'production' && 60 || 25 }}
     environment: ${{ inputs.target_environment }}
@@ -656,7 +663,7 @@ jobs:
     # deploys to the target environment with inherited repo secrets. Only the
     # canonical repo may run it. The ordered path comes from the detection call,
     # because a deploy call does not run detection.
-    if: github.repository == 'Kilo-Org/cloud' && inputs.deploy_cloud_agent_after_session_ingest == 'true' && vars.DEPLOY_TOKEN_SOURCE != 'sts'
+    if: github.repository == 'Kilo-Org/cloud' && inputs.deploy_cloud_agent_after_session_ingest == 'true' && (vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE) != 'sts'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 25
     environment: ${{ inputs.target_environment }}
@@ -755,7 +762,7 @@ jobs:
       github.repository == 'Kilo-Org/cloud' &&
       inputs.deploy_cloud_agent_after_session_ingest == 'true' &&
       needs.deploy-session-ingest.result == 'success' &&
-      vars.DEPLOY_TOKEN_SOURCE != 'sts'
+      (vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE) != 'sts'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 75
     environment: ${{ inputs.target_environment }}
@@ -888,7 +895,7 @@ jobs:
     # deploys to the target environment with inherited repo secrets. Only the
     # canonical repo may run it. The ordered path comes from the detection call,
     # because a deploy call does not run detection.
-    if: github.repository == 'Kilo-Org/cloud' && inputs.deploy_uts_feed_after_uts == 'true' && vars.DEPLOY_TOKEN_SOURCE != 'sts'
+    if: github.repository == 'Kilo-Org/cloud' && inputs.deploy_uts_feed_after_uts == 'true' && (vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE) != 'sts'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 25
     environment: ${{ inputs.target_environment }}
@@ -987,7 +994,7 @@ jobs:
       github.repository == 'Kilo-Org/cloud' &&
       inputs.deploy_uts_feed_after_uts == 'true' &&
       needs.deploy-uts.result == 'success' &&
-      vars.DEPLOY_TOKEN_SOURCE != 'sts'
+      (vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE) != 'sts'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 25
     environment: ${{ inputs.target_environment }}
@@ -1078,7 +1085,8 @@ jobs:
             if [ "$(jq -r '.scripts.predeploy // empty' package.json)" != "" ] && [ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi
           command: ${{ inputs.target_environment == 'production' && 'deploy' || format('deploy --env {0}', inputs.target_environment) }} ${{ steps.bundle.outputs.hash != '' && format('--tag {0}', steps.bundle.outputs.hash) || '' }}
 
-  # The STS twins of the deploy jobs above (DEPLOY_TOKEN_SOURCE `sts`). Each mints its own deploy
+  # The STS twins of the deploy jobs above (their environment's switch, DEPLOY_TOKEN_SOURCE_STAGING
+  # or DEPLOY_TOKEN_SOURCE_PRODUCTION, is `sts`). Each mints its own deploy
   # token from STS over GitHub OIDC (policy ci-deploy-cloud or ci-deploy-cloud-staging, which count
   # their limits per run), deploys Secrets Store bindings as inherited ones, takes temporary R2
   # credentials from the token for the Cloud Agent runtime, and revokes the token at the end.
@@ -1087,7 +1095,7 @@ jobs:
     # Cloudflare Workers with an STS deploy token. Only the canonical repo may run
     # it. (Also called as a reusable workflow from deploy-staging.yml, whose
     # caller job is itself guarded.)
-    if: inputs.worker != '' && github.repository == 'Kilo-Org/cloud' && vars.DEPLOY_TOKEN_SOURCE == 'sts'
+    if: inputs.worker != '' && github.repository == 'Kilo-Org/cloud' && (vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE) == 'sts'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
     timeout-minutes: ${{ inputs.worker == 'services/cloud-agent-next' && 75 || inputs.worker == 'services/auto-routing-benchmark' && inputs.target_environment == 'production' && 60 || 25 }}
     name: Deploy ${{ inputs.worker }}
@@ -1100,7 +1108,7 @@ jobs:
       # Exactly `sts`: job conditions compare without case, so `STS` passes them and stops here.
       - name: Check DEPLOY_TOKEN_SOURCE
         env:
-          DEPLOY_TOKEN_SOURCE: ${{ vars.DEPLOY_TOKEN_SOURCE }}
+          DEPLOY_TOKEN_SOURCE: ${{ vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE }}
         run: |
           if [[ $DEPLOY_TOKEN_SOURCE != sts ]]; then
             echo "::error::DEPLOY_TOKEN_SOURCE must be unset, secret or sts"
@@ -1169,7 +1177,8 @@ jobs:
       # cloud-agent-next's preparation can wait up to 45 minutes for the runtime handoff, so it
       # gets a token of its own, revoked right after it; the deploy token below is minted after
       # the wait. Masks each token and hands it on only as a step output; a refusal fails the job
-      # and never falls back to the secret (rolling back means DEPLOY_TOKEN_SOURCE `secret`).
+      # and never falls back to the secret (rolling back means setting the environment's
+      # DEPLOY_TOKEN_SOURCE_* variable to `secret`).
       - name: Get a runtime token from STS
         id: sts_runtime
         if: inputs.worker == 'services/cloud-agent-next'
@@ -1348,7 +1357,7 @@ jobs:
         run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"
 
   deploy-changed-sts:
-    if: inputs.worker_matrix != '[]' && inputs.worker_matrix != '' && github.repository == 'Kilo-Org/cloud' && vars.DEPLOY_TOKEN_SOURCE == 'sts'
+    if: inputs.worker_matrix != '[]' && inputs.worker_matrix != '' && github.repository == 'Kilo-Org/cloud' && (vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE) == 'sts'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
     timeout-minutes: ${{ matrix.worker == 'services/cloud-agent-next' && 75 || matrix.worker == 'services/auto-routing-benchmark' && inputs.target_environment == 'production' && 60 || 25 }}
     environment: ${{ inputs.target_environment }}
@@ -1365,7 +1374,7 @@ jobs:
       # Exactly `sts`: job conditions compare without case, so `STS` passes them and stops here.
       - name: Check DEPLOY_TOKEN_SOURCE
         env:
-          DEPLOY_TOKEN_SOURCE: ${{ vars.DEPLOY_TOKEN_SOURCE }}
+          DEPLOY_TOKEN_SOURCE: ${{ vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE }}
         run: |
           if [[ $DEPLOY_TOKEN_SOURCE != sts ]]; then
             echo "::error::DEPLOY_TOKEN_SOURCE must be unset, secret or sts"
@@ -1418,7 +1427,8 @@ jobs:
       # cloud-agent-next's preparation can wait up to 45 minutes for the runtime handoff, so it
       # gets a token of its own, revoked right after it; the deploy token below is minted after
       # the wait. Masks each token and hands it on only as a step output; a refusal fails the job
-      # and never falls back to the secret (rolling back means DEPLOY_TOKEN_SOURCE `secret`).
+      # and never falls back to the secret (rolling back means setting the environment's
+      # DEPLOY_TOKEN_SOURCE_* variable to `secret`).
       - name: Get a runtime token from STS
         id: sts_runtime
         if: matrix.worker == 'services/cloud-agent-next'
@@ -1604,7 +1614,7 @@ jobs:
     # deploys to the target environment with an STS deploy token. Only the
     # canonical repo may run it. The ordered path comes from the detection call,
     # because a deploy call does not run detection.
-    if: github.repository == 'Kilo-Org/cloud' && inputs.deploy_cloud_agent_after_session_ingest == 'true' && vars.DEPLOY_TOKEN_SOURCE == 'sts'
+    if: github.repository == 'Kilo-Org/cloud' && inputs.deploy_cloud_agent_after_session_ingest == 'true' && (vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE) == 'sts'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 25
     environment: ${{ inputs.target_environment }}
@@ -1617,7 +1627,7 @@ jobs:
       # Exactly `sts`: job conditions compare without case, so `STS` passes them and stops here.
       - name: Check DEPLOY_TOKEN_SOURCE
         env:
-          DEPLOY_TOKEN_SOURCE: ${{ vars.DEPLOY_TOKEN_SOURCE }}
+          DEPLOY_TOKEN_SOURCE: ${{ vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE }}
         run: |
           if [[ $DEPLOY_TOKEN_SOURCE != sts ]]; then
             echo "::error::DEPLOY_TOKEN_SOURCE must be unset, secret or sts"
@@ -1659,7 +1669,8 @@ jobs:
           exit 1
 
       # Masks the token and hands it on only as a step output. A refusal fails the job: it never
-      # falls back to the secret; rolling back means setting DEPLOY_TOKEN_SOURCE to `secret`.
+      # falls back to the secret; rolling back means setting the environment's
+      # DEPLOY_TOKEN_SOURCE_* variable to `secret`.
       - name: Get a deploy token from STS
         id: sts
         env:
@@ -1742,7 +1753,7 @@ jobs:
       github.repository == 'Kilo-Org/cloud' &&
       inputs.deploy_cloud_agent_after_session_ingest == 'true' &&
       needs.deploy-session-ingest-sts.result == 'success' &&
-      vars.DEPLOY_TOKEN_SOURCE == 'sts'
+      (vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE) == 'sts'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 75
     environment: ${{ inputs.target_environment }}
@@ -1755,7 +1766,7 @@ jobs:
       # Exactly `sts`: job conditions compare without case, so `STS` passes them and stops here.
       - name: Check DEPLOY_TOKEN_SOURCE
         env:
-          DEPLOY_TOKEN_SOURCE: ${{ vars.DEPLOY_TOKEN_SOURCE }}
+          DEPLOY_TOKEN_SOURCE: ${{ vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE }}
         run: |
           if [[ $DEPLOY_TOKEN_SOURCE != sts ]]; then
             echo "::error::DEPLOY_TOKEN_SOURCE must be unset, secret or sts"
@@ -1805,7 +1816,8 @@ jobs:
       # The preparation can wait up to 45 minutes for the runtime handoff, so it gets a token of
       # its own, revoked right after it; the deploy token below is minted after the wait. Masks
       # each token and hands it on only as a step output; a refusal fails the job and never falls
-      # back to the secret (rolling back means DEPLOY_TOKEN_SOURCE `secret`).
+      # back to the secret (rolling back means setting the environment's DEPLOY_TOKEN_SOURCE_*
+      # variable to `secret`).
       - name: Get a runtime token from STS
         id: sts_runtime
         env:
@@ -1942,7 +1954,7 @@ jobs:
     # deploys to the target environment with an STS deploy token. Only the
     # canonical repo may run it. The ordered path comes from the detection call,
     # because a deploy call does not run detection.
-    if: github.repository == 'Kilo-Org/cloud' && inputs.deploy_uts_feed_after_uts == 'true' && vars.DEPLOY_TOKEN_SOURCE == 'sts'
+    if: github.repository == 'Kilo-Org/cloud' && inputs.deploy_uts_feed_after_uts == 'true' && (vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE) == 'sts'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 25
     environment: ${{ inputs.target_environment }}
@@ -1955,7 +1967,7 @@ jobs:
       # Exactly `sts`: job conditions compare without case, so `STS` passes them and stops here.
       - name: Check DEPLOY_TOKEN_SOURCE
         env:
-          DEPLOY_TOKEN_SOURCE: ${{ vars.DEPLOY_TOKEN_SOURCE }}
+          DEPLOY_TOKEN_SOURCE: ${{ vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE }}
         run: |
           if [[ $DEPLOY_TOKEN_SOURCE != sts ]]; then
             echo "::error::DEPLOY_TOKEN_SOURCE must be unset, secret or sts"
@@ -1997,7 +2009,8 @@ jobs:
           exit 1
 
       # Masks the token and hands it on only as a step output. A refusal fails the job: it never
-      # falls back to the secret; rolling back means setting DEPLOY_TOKEN_SOURCE to `secret`.
+      # falls back to the secret; rolling back means setting the environment's
+      # DEPLOY_TOKEN_SOURCE_* variable to `secret`.
       - name: Get a deploy token from STS
         id: sts
         env:
@@ -2080,7 +2093,7 @@ jobs:
       github.repository == 'Kilo-Org/cloud' &&
       inputs.deploy_uts_feed_after_uts == 'true' &&
       needs.deploy-uts-sts.result == 'success' &&
-      vars.DEPLOY_TOKEN_SOURCE == 'sts'
+      (vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE) == 'sts'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 25
     environment: ${{ inputs.target_environment }}
@@ -2093,7 +2106,7 @@ jobs:
       # Exactly `sts`: job conditions compare without case, so `STS` passes them and stops here.
       - name: Check DEPLOY_TOKEN_SOURCE
         env:
-          DEPLOY_TOKEN_SOURCE: ${{ vars.DEPLOY_TOKEN_SOURCE }}
+          DEPLOY_TOKEN_SOURCE: ${{ vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE }}
         run: |
           if [[ $DEPLOY_TOKEN_SOURCE != sts ]]; then
             echo "::error::DEPLOY_TOKEN_SOURCE must be unset, secret or sts"
@@ -2135,7 +2148,8 @@ jobs:
           exit 1
 
       # Masks the token and hands it on only as a step output. A refusal fails the job: it never
-      # falls back to the secret; rolling back means setting DEPLOY_TOKEN_SOURCE to `secret`.
+      # falls back to the secret; rolling back means setting the environment's
+      # DEPLOY_TOKEN_SOURCE_* variable to `secret`.
       - name: Get a deploy token from STS
         id: sts
         env:

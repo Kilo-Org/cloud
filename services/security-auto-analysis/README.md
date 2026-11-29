@@ -198,8 +198,9 @@ Do not clear the block until credits are restored. After top-up, clear the block
 The optional comparison (`SECRETS_COMPARE_ENABLED=true`) takes one sample per isolate after a
 successful scheduled analysis launch with a Cloud Agent session. It compares the three serving
 values with the corresponding STS bundle entries; `security_auto_analysis_secrets_compare` records
-only each name's `match`, `mismatch` or `unproven` result. The comparison defaults off and never
-changes the serving source. Roll it back independently by setting `SECRETS_COMPARE_ENABLED=false`
+only each name's `match`, `mismatch` or `unproven` result. An absent or `false` value leaves it
+off; production enables it while the three names are being sampled. The comparison never changes
+the serving source. Roll it back independently by setting `SECRETS_COMPARE_ENABLED=false`
 or removing that variable. If a separate future rollout sets `SECRETS_SOURCE=sts`, restore
 `SECRETS_SOURCE=secrets-store` for this Worker alone to roll back. Neither rollback changes auth
 modes, callback routing, queue controls, Logpush, or bindings.

@@ -12,10 +12,11 @@ import {
   scopePath,
 } from './github-export.mjs';
 
-const REPO = 'cloud';
+const REPOSITORY_ID = '1145038391';
+const ENVIRONMENT_ID = '11812003975';
 const TOKEN = 'writer-token';
-const SCOPE_PATH = '/migration-temp/ci/cloud/repo';
-const ENV_PATH = '/migration-temp/ci/cloud/env-production';
+const SCOPE_PATH = `/migration-temp/ci/repo-${REPOSITORY_ID}-repo`;
+const ENV_PATH = `/migration-temp/ci/repo-${REPOSITORY_ID}-env-${ENVIRONMENT_ID}`;
 
 // A stand-in for Infisical EU holding `{ "<path>/<name>": value }`, with folders tracked separately.
 // The shared writer owns the HTTP contract; this fake only has to answer it.
@@ -60,17 +61,27 @@ function fakeInfisical({ exists = {}, folders = [], fail = {} } = {}) {
 const folderCalls = calls => calls.filter(call => call.pathname === '/api/v2/folders');
 const secretCalls = calls => calls.filter(call => call.pathname !== '/api/v2/folders');
 
-test('scopePath maps the repository and environment scopes', () => {
-  assert.equal(scopePath({ repo: REPO }), SCOPE_PATH);
-  assert.equal(scopePath({ repo: REPO, environment: 'production' }), ENV_PATH);
+test('scopePath uses the ci-copy-admission folder shape', () => {
+  // batch-copy/ci-copy-admission.mjs names its scopes repo-<repositoryId>-repo and
+  // repo-<repositoryId>-env-<environmentId>; the reviewed copy's placement map is keyed on the same
+  // strings, so both runtimes must write the same folders.
+  assert.equal(scopePath({ repositoryId: REPOSITORY_ID }), SCOPE_PATH);
+  assert.equal(scopePath({ repositoryId: REPOSITORY_ID, environmentId: ENVIRONMENT_ID }), ENV_PATH);
   assert.equal(SCOPE_ROOT, '/migration-temp/ci');
+  assert.equal(scopePath({ repositoryId: '42' }), '/migration-temp/ci/repo-42-repo');
+  assert.equal(
+    scopePath({ repositoryId: '42', environmentId: '7' }),
+    '/migration-temp/ci/repo-42-env-7'
+  );
   for (const bad of [
-    { repo: 'Kilo-Org/cloud' },
-    { repo: '' },
-    { repo: 'Cloud' },
-    { repo: REPO, environment: 'a/b' },
-    { repo: REPO, environment: '' },
-    { repo: REPO, environment: 'Release' },
+    { repositoryId: '' },
+    { repositoryId: '0' },
+    { repositoryId: ' 42' },
+    { repositoryId: '42a' },
+    { repositoryId: 'Kilo-Org/cloud' },
+    { repositoryId: REPOSITORY_ID, environmentId: 'production' },
+    { repositoryId: REPOSITORY_ID, environmentId: '' },
+    { repositoryId: REPOSITORY_ID, environmentId: '11812003975a' },
   ]) {
     assert.throws(() => scopePath(bad));
   }
@@ -111,8 +122,8 @@ test('a new name is created in the scope folder and reads back equal', async () 
   const { fetchImpl, store, calls } = fakeInfisical();
   const lines = [];
   const { receipts, counts, complete, failed } = await exportScope({
-    repo: REPO,
-    environment: null,
+    repositoryId: REPOSITORY_ID,
+    environmentId: null,
     secrets: { ALPHA: 'alpha-value' },
     accessToken: TOKEN,
     fetchImpl,
@@ -120,7 +131,7 @@ test('a new name is created in the scope folder and reads back equal', async () 
   });
 
   assert.deepEqual(receipts, [
-    { source: 'github-actions', repo: REPO, scope: 'repo', name: 'ALPHA', outcome: 'created_equal' },
+    { source: 'github-actions', scope: 'repo', name: 'ALPHA', outcome: 'created_equal' },
   ]);
   assert.deepEqual(counts, {
     created_equal: 1,
@@ -136,13 +147,17 @@ test('a new name is created in the scope folder and reads back equal', async () 
   assert.deepEqual(
     folderCalls(calls).map(call => JSON.parse(call.body)),
     [
-      { projectId: PROJECT_ID, environment: INFISICAL_ENVIRONMENT, name: 'ci', path: '/migration-temp' },
-      { projectId: PROJECT_ID, environment: INFISICAL_ENVIRONMENT, name: 'cloud', path: '/migration-temp/ci' },
       {
         projectId: PROJECT_ID,
         environment: INFISICAL_ENVIRONMENT,
-        name: 'repo',
-        path: '/migration-temp/ci/cloud',
+        name: 'ci',
+        path: '/migration-temp',
+      },
+      {
+        projectId: PROJECT_ID,
+        environment: INFISICAL_ENVIRONMENT,
+        name: `repo-${REPOSITORY_ID}-repo`,
+        path: '/migration-temp/ci',
       },
     ]
   );
@@ -165,7 +180,6 @@ test('a new name is created in the scope folder and reads back equal', async () 
   assert.deepEqual(lines, [
     `RECEIPT ${JSON.stringify({
       source: 'github-actions',
-      repo: REPO,
       scope: 'repo',
       name: 'ALPHA',
       outcome: 'created_equal',
@@ -178,14 +192,14 @@ test('an existing equal value is reported and never rewritten', async () => {
     exists: { [`${ENV_PATH}/BETA`]: 'beta-value' },
   });
   const { receipts } = await exportScope({
-    repo: REPO,
-    environment: 'production',
+    repositoryId: REPOSITORY_ID,
+    environmentId: ENVIRONMENT_ID,
     secrets: { BETA: 'beta-value' },
     accessToken: TOKEN,
     fetchImpl,
   });
   assert.equal(receipts[0].outcome, 'exists_equal');
-  assert.equal(receipts[0].scope, 'env-production');
+  assert.equal(receipts[0].scope, `env-${ENVIRONMENT_ID}`);
   assert.equal(store.get(`${ENV_PATH}/BETA`), 'beta-value');
   assert.equal(
     secretCalls(calls).some(call => call.method === 'PUT' || call.method === 'PATCH'),
@@ -198,8 +212,8 @@ test('an existing different value is reported as exists_differs and left alone',
     exists: { [`${SCOPE_PATH}/GAMMA`]: 'old-value' },
   });
   const { receipts, complete } = await exportScope({
-    repo: REPO,
-    environment: null,
+    repositoryId: REPOSITORY_ID,
+    environmentId: null,
     secrets: { GAMMA: 'new-value' },
     accessToken: TOKEN,
     fetchImpl,
@@ -212,8 +226,8 @@ test('an existing different value is reported as exists_differs and left alone',
 test('a refused value and a refused create are failed rows without a create', async () => {
   const trimmed = fakeInfisical();
   const first = await exportScope({
-    repo: REPO,
-    environment: null,
+    repositoryId: REPOSITORY_ID,
+    environmentId: null,
     secrets: { THETA: ' trailing space' },
     accessToken: TOKEN,
     fetchImpl: trimmed.fetchImpl,
@@ -223,8 +237,8 @@ test('a refused value and a refused create are failed rows without a create', as
 
   const refused = fakeInfisical({ fail: { 'POST EPSILON': 500 } });
   const second = await exportScope({
-    repo: REPO,
-    environment: null,
+    repositoryId: REPOSITORY_ID,
+    environmentId: null,
     secrets: { EPSILON: 'v' },
     accessToken: TOKEN,
     fetchImpl: refused.fetchImpl,
@@ -236,8 +250,8 @@ test('a refused value and a refused create are failed rows without a create', as
 test('an unreachable folder chain fails every row without a secret request', async () => {
   const { fetchImpl, calls } = fakeInfisical({ fail: { 'POST folders': 500 } });
   const { receipts, failed } = await exportScope({
-    repo: REPO,
-    environment: null,
+    repositoryId: REPOSITORY_ID,
+    environmentId: null,
     secrets: { ALPHA: 'a', BETA: 'b' },
     accessToken: TOKEN,
     fetchImpl,
@@ -269,8 +283,8 @@ test('a scope run receipts the excluded names, skips the repository names, and l
   };
 
   const { receipts } = await exportScope({
-    repo: REPO,
-    environment: 'production',
+    repositoryId: REPOSITORY_ID,
+    environmentId: ENVIRONMENT_ID,
     secrets,
     accessToken: TOKEN,
     fetchImpl,

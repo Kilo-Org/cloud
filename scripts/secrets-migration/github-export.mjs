@@ -4,7 +4,7 @@
 // The workflow passes the job's whole `secrets` context as one JSON env value (`toJSON(secrets)`).
 // For every name in it this script creates the secret below EXPORT_ROOT with the shared writer,
 // which reads the stored value back and compares it with the source in memory, and prints a
-// names-only receipt: { source, repo, scope, name, outcome }. No value, prefix, length or digest is
+// names-only receipt: { source, scope, name, outcome }. No value, prefix, length or digest is
 // printed, written to disk or uploaded as an artifact.
 //
 // Outcomes: created_equal, exists_equal, exists_differs, failed (all from the shared writer), plus
@@ -15,9 +15,11 @@
 // create and read under /migration-temp/** in the production environment. Its name is excluded from
 // the copy, as is GITHUB_TOKEN.
 //
-// Destination of a name: /migration-temp/ci/<repo>/<scope>/<NAME> with scope `repo` or
-// `env-<environment>`. The operator creates /migration-temp; the exporter creates the folders below
-// it through the shared writer's createFolders.
+// Destination of a name: /migration-temp/ci/repo-<repository-id>-repo/<NAME> for the repository scope
+// and /migration-temp/ci/repo-<repository-id>-env-<environment-id>/<NAME> for an environment scope,
+// the folder shape batch-copy/ci-copy-admission.mjs admits for the reviewed copy. The operator
+// creates /migration-temp; the exporter creates the folders below it through the shared writer's
+// createFolders.
 //
 // Run: node scripts/secrets-migration/github-export.mjs  (see main() for the env it reads).
 
@@ -55,7 +57,7 @@ export const EXCLUDED_NAMES = Object.freeze([
   ...STS_UTS_KEY_NAMES,
 ]);
 
-const SEGMENT = /^[a-z0-9][a-z0-9_.-]{0,99}$/;
+const DECIMAL_ID = /^[1-9][0-9]{0,19}$/;
 
 /** The exclusion reason of a name, or null when the name is copied. */
 export function exclusionReason(name) {
@@ -65,16 +67,19 @@ export function exclusionReason(name) {
   return null;
 }
 
-/** The destination folder of one scope: /migration-temp/ci/<repo>/repo or .../env-<environment>. */
-export function scopePath({ repo, environment = null }) {
-  if (typeof repo !== 'string' || !SEGMENT.test(repo)) {
-    throw new Error('invalid repository name');
+/**
+ * The destination folder of one scope, in the shape batch-copy/ci-copy-admission.mjs admits:
+ * /migration-temp/ci/repo-<repositoryId>-repo or .../repo-<repositoryId>-env-<environmentId>.
+ */
+export function scopePath({ repositoryId, environmentId = null }) {
+  if (typeof repositoryId !== 'string' || !DECIMAL_ID.test(repositoryId)) {
+    throw new Error('invalid repository id');
   }
-  if (environment === null) return `${SCOPE_ROOT}/${repo}/repo`;
-  if (typeof environment !== 'string' || !SEGMENT.test(environment)) {
-    throw new Error('invalid environment name');
+  if (environmentId === null) return `${SCOPE_ROOT}/repo-${repositoryId}-repo`;
+  if (typeof environmentId !== 'string' || !DECIMAL_ID.test(environmentId)) {
+    throw new Error('invalid environment id');
   }
-  return `${SCOPE_ROOT}/${repo}/env-${environment}`;
+  return `${SCOPE_ROOT}/repo-${repositoryId}-env-${environmentId}`;
 }
 
 /**
@@ -108,8 +113,8 @@ export function maskCommands(secrets) {
  * { names, receipts, skipped, counts, complete, failed }.
  */
 export async function exportScope({
-  repo,
-  environment = null,
+  repositoryId,
+  environmentId = null,
   secrets,
   accessToken,
   fetchImpl,
@@ -118,8 +123,9 @@ export async function exportScope({
 }) {
   const names = exportNames(secrets);
   const skip = new Set(skipNames);
-  const scope = environment === null ? 'repo' : `env-${environment}`;
-  const base = { source: 'github-actions', repo, scope };
+  const scope = environmentId === null ? 'repo' : `env-${environmentId}`;
+  const base = { source: 'github-actions', scope };
+  const secretPath = scopePath({ repositoryId, environmentId });
   const receipts = [];
   const skipped = [];
   const written = {};
@@ -129,7 +135,7 @@ export async function exportScope({
   // cannot be created has no writable destination, so every row is failed without a create.
   try {
     await createFolders({
-      paths: [scopePath({ repo, environment })],
+      paths: [secretPath],
       accessToken,
       fetchImpl,
     });
@@ -157,7 +163,7 @@ export async function exportScope({
       ? 'failed'
       : await exportSecret({
           name,
-          secretPath: scopePath({ repo, environment }),
+          secretPath,
           value: secrets[name],
           accessToken,
           fetchImpl,
@@ -205,7 +211,8 @@ async function main(env = process.env) {
   let secrets;
   try {
     secrets = JSON.parse(env.SECRETS_JSON ?? '');
-    if (secrets === null || typeof secrets !== 'object' || Array.isArray(secrets)) throw new Error();
+    if (secrets === null || typeof secrets !== 'object' || Array.isArray(secrets))
+      throw new Error();
     for (const value of Object.values(secrets)) {
       if (typeof value !== 'string') throw new Error();
     }
@@ -221,13 +228,17 @@ async function main(env = process.env) {
     return 1;
   }
 
-  const environment =
-    env.SCOPE_ENVIRONMENT === undefined || env.SCOPE_ENVIRONMENT === '' ? null : env.SCOPE_ENVIRONMENT;
+  const environmentId =
+    env.SCOPE_ENVIRONMENT_ID === undefined || env.SCOPE_ENVIRONMENT_ID === ''
+      ? null
+      : env.SCOPE_ENVIRONMENT_ID;
   let scope;
   try {
-    scope = scopePath({ repo: env.SCOPE_REPO ?? '', environment });
+    scope = scopePath({ repositoryId: env.SCOPE_REPOSITORY_ID ?? '', environmentId });
   } catch {
-    write('::error::SCOPE_REPO or SCOPE_ENVIRONMENT is not a valid scope; nothing was sent');
+    write(
+      '::error::SCOPE_REPOSITORY_ID or SCOPE_ENVIRONMENT_ID is not a valid scope; nothing was sent'
+    );
     return 1;
   }
 
@@ -250,8 +261,8 @@ async function main(env = process.env) {
   }
 
   const { names, receipts, skipped, counts, complete, failed } = await exportScope({
-    repo: env.SCOPE_REPO,
-    environment,
+    repositoryId: env.SCOPE_REPOSITORY_ID,
+    environmentId,
     secrets,
     accessToken: env[WRITER_TOKEN_NAME],
     log: write,

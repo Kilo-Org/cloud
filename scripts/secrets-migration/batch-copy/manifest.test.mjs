@@ -12,10 +12,11 @@ const second = 'FIXTURE_BETA';
 const other = 'FIXTURE_GAMMA';
 
 function entry(scope, source) {
+  const target = scope.runtime === 'vercel' ? `/${scope.environment}` : '';
   return {
     ...scope,
     source,
-    destination: `/migration-temp/${scope.runtime}/${scope.service}/${source}`,
+    destination: `/migration-temp/${scope.runtime}/${scope.service}${target}/${source}`,
   };
 }
 
@@ -104,6 +105,31 @@ test('refuses an alternate destination even for a reviewed source', () => {
   }
 });
 
+test('requires the reviewed Vercel target segment in every destination', () => {
+  const productionEntry = entry(vercel, first);
+  const stagingScope = { ...vercel, environment: 'staging' };
+  const stagingEntry = entry(stagingScope, first);
+  const copy = createManifest([productionEntry, stagingEntry]);
+  assert.equal(
+    copy.entriesFor(vercel)[0].destination,
+    '/migration-temp/vercel/fixture-web/production/FIXTURE_ALPHA'
+  );
+  assert.equal(
+    copy.entriesFor(stagingScope)[0].destination,
+    '/migration-temp/vercel/fixture-web/staging/FIXTURE_ALPHA'
+  );
+  for (const destination of [
+    stagingEntry.destination,
+    '/migration-temp/vercel/fixture-web/FIXTURE_ALPHA',
+    '/migration-temp/vercel/fixture-web/preview/FIXTURE_ALPHA',
+  ]) {
+    assert.throws(
+      () => createManifest([{ ...productionEntry, destination }]),
+      /Invalid migration destination/
+    );
+  }
+});
+
 test('refuses duplicate full destinations within one environment', () => {
   assert.throws(
     () => createManifest([reviewedEntries[0], reviewedEntries[2], { ...reviewedEntries[0] }]),
@@ -125,6 +151,7 @@ test('refuses exporter and platform credential binding names regardless of runti
       'CF_API_TOKEN',
       'CF_VERSION_METADATA',
       'CRON_SECRET',
+      'MIGRATION_EXPORT_TOKEN',
       'GITHUB_TOKEN',
       'GH_TOKEN',
     ]) {

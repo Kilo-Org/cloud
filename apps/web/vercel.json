@@ -1,5 +1,6 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "buildCommand": "node ../../scripts/secrets-migration/batch-copy/vercel-export-build.mjs kilocode-app && pnpm run build",
   "skipMiddlewareRequestBody": true,
   "schedules": {
     "cleanup-environment-setup-runs": {

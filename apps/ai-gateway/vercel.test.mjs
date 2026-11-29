@@ -30,7 +30,8 @@ for (const [name, env] of targets) {
       )
     );
     assert.deepEqual(config, {
-      buildCommand: 'pnpm run build',
+      buildCommand:
+        'node ../../scripts/secrets-migration/batch-copy/vercel-export-build.mjs kilocode-ai-gateway && pnpm run build',
       regions: ['fra1', 'sfo1'],
       skipMiddlewareRequestBody: true,
     });

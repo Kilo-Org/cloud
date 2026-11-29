@@ -758,6 +758,145 @@ test('ai-gateway deploys with each scheduled release and its promotion waits for
   }
 });
 
+test('the Vercel secret export stages unaliased production deployments and never promotes', () => {
+  // One-shot, default-off copy of the three projects' production variables. It reuses the stage
+  // workflow (a production target with --skip-domain, so no alias and no traffic) and has no
+  // promote job at all; each finish job reads the receipts out of its own deployment's build log
+  // and deletes that deployment, and each cleanup job removes the writer token from one project.
+  const name = 'deploy-vercel-secret-export';
+  const exportWorkflow = workflow(name);
+  const text = readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), 'utf8');
+
+  assert.deepEqual(Object.keys(exportWorkflow.on), ['workflow_dispatch']);
+  assert.deepEqual(exportWorkflow.on.workflow_dispatch.inputs.mode, {
+    description:
+      'off does nothing; export builds one unaliased production deployment per project; cleanup removes the writer token',
+    required: true,
+    default: 'off',
+    type: 'choice',
+    options: ['off', 'export', 'cleanup'],
+  });
+  assert.doesNotMatch(text, /promote-vercel-deployment|vercel promote/);
+  assert.equal(exportWorkflow.permissions.contents, 'read');
+  assert.deepEqual(exportWorkflow.concurrency, {
+    group: 'vercel-secret-export',
+    'cancel-in-progress': false,
+  });
+  // Every job names its own token and variable, so no job receives the whole secrets context.
+  assert.doesNotMatch(text, /secrets\[|vars\[/);
+
+  // The guard fails loudly on the wrong repository or branch before any secret-bearing job.
+  const verify = exportWorkflow.jobs['verify-main'];
+  assert.equal(verify.if, "inputs.mode != 'off'");
+  assert.equal(verify.steps.length, 1);
+  for (const line of [
+    'if [ "$GITHUB_REPOSITORY" != "Kilo-Org/cloud" ]',
+    'if [ "$GITHUB_REF" != "refs/heads/main" ]',
+  ]) {
+    assert.ok(verify.steps[0].run.includes(line), line);
+  }
+
+  const projects = [
+    ['app', 'kilocode-app', 'VERCEL_PROJECT_ID_APP', 'VERCEL_TOKEN_APP'],
+    [
+      'ai-gateway',
+      'kilocode-ai-gateway',
+      'VERCEL_PROJECT_ID_AI_GATEWAY',
+      'VERCEL_TOKEN_AI_GATEWAY',
+    ],
+    [
+      'secure-proxy',
+      'kilocode-ai-gateway-secure-proxy',
+      'VERCEL_PROJECT_ID_AI_GATEWAY_SECURE_PROXY',
+      'VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY',
+    ],
+  ];
+  assert.deepEqual(
+    Object.keys(exportWorkflow.jobs).sort(),
+    [
+      'verify-main',
+      ...projects.flatMap(([suffix]) => [
+        `export-${suffix}`,
+        `finish-${suffix}`,
+        `cleanup-${suffix}`,
+      ]),
+    ].sort()
+  );
+
+  for (const [suffix, project, projectIdVar, tokenSecret] of projects) {
+    const stage = exportWorkflow.jobs[`export-${suffix}`];
+    assert.equal(stage.uses, './.github/workflows/stage-vercel-deployment.yml', suffix);
+    assert.equal(stage.needs, 'verify-main');
+    assert.equal(stage.if, "inputs.mode == 'export' && github.repository == 'Kilo-Org/cloud'");
+    // No source_sha: the export builds the commit this dispatch checks out, on main.
+    assert.deepEqual(stage.with, {
+      target_environment: 'production',
+      vercel_project_id_var: projectIdVar,
+    });
+    assert.deepEqual(stage.secrets, { VERCEL_PROJECT_TOKEN: `\${{ secrets.${tokenSecret} }}` });
+
+    const finish = exportWorkflow.jobs[`finish-${suffix}`];
+    assert.equal(finish.needs, `export-${suffix}`);
+    assert.match(finish.if, /!cancelled\(\)/);
+    assert.match(finish.if, /inputs\.mode == 'export'/);
+    const publish = finish.steps.find(
+      step => step.name === 'Publish the receipts and delete the deployment'
+    );
+    assert.equal(publish.env.TOKEN, `\${{ secrets.${tokenSecret} }}`);
+    assert.equal(publish.env.PROJECT, project);
+    assert.equal(
+      publish.env.DEPLOYMENT_URL,
+      `\${{ needs.export-${suffix}.outputs.deployment_url }}`
+    );
+    assert.ok(publish.run.includes('vercel inspect "$DEPLOYMENT_URL" --logs'));
+    assert.ok(publish.run.includes('grep -F \'[vercel-export]\' "$log"'));
+    // The export deployment must be an unaliased production deployment: asserted before the
+    // deletion (aliases=0, aliasAssigned=false, target=production), and proved gone afterwards.
+    assert.ok(publish.run.includes('vercel api "/v13/deployments/$id" --raw'));
+    assert.ok(publish.run.includes("jq -r '(.alias // []) | length'"));
+    assert.ok(publish.run.includes('[ "$target" != production ]'));
+    assert.ok(publish.run.includes('vercel remove "$DEPLOYMENT_URL" --yes --scope=kilocode'));
+    assert.ok(publish.run.includes('still exists after removal'));
+
+    const cleanup = exportWorkflow.jobs[`cleanup-${suffix}`];
+    assert.equal(cleanup.needs, 'verify-main');
+    assert.equal(cleanup.if, "inputs.mode == 'cleanup' && github.repository == 'Kilo-Org/cloud'");
+    const remove = cleanup.steps.find(
+      step => step.name === 'Remove STEP1_WRITER_TOKEN from production'
+    );
+    assert.equal(remove.env.TOKEN, `\${{ secrets.${tokenSecret} }}`);
+    assert.equal(remove.env.VERCEL_PROJECT_ID, `\${{ vars.${projectIdVar} }}`);
+    assert.ok(remove.run.includes('vercel env rm STEP1_WRITER_TOKEN production --yes'));
+  }
+
+  // The writer token is never a GitHub secret: it is the one project environment variable the
+  // operator adds and removes, so no job reads it from `secrets`.
+  assert.doesNotMatch(text, /secrets\.STEP1_WRITER_TOKEN/);
+  const bareName = JSON.stringify(exportWorkflow.jobs).match(/"STEP1_WRITER_TOKEN"/g) ?? [];
+  assert.deepEqual(
+    bareName,
+    [],
+    'the writer token is an environment value, never a workflow input'
+  );
+});
+
+test('each covered Vercel project runs the exporter as its build step, named as admission expects', () => {
+  // Admission pins the project names; each project's own config names itself, so a renamed or
+  // unwired project fails here instead of exporting nothing.
+  const hook = 'scripts/secrets-migration/batch-copy/vercel-export-build.mjs';
+  for (const [project, config] of [
+    ['kilocode-app', new URL('../apps/web/vercel.json', import.meta.url)],
+    ['kilocode-ai-gateway', new URL('../apps/ai-gateway/vercel.mjs', import.meta.url)],
+    [
+      'kilocode-ai-gateway-secure-proxy',
+      new URL('../apps/ai-gateway-secure-proxy/vercel.json', import.meta.url),
+    ],
+  ]) {
+    const text = readFileSync(config, 'utf8');
+    assert.ok(text.includes(`node ../../${hook} ${project} && pnpm run build`), project);
+  }
+});
+
 test('a Vercel app stages only when its own build inputs changed', () => {
   // The decision is its own workflow, called beside the database gate, and each
   // pipeline's stage job reads its own flag: an app whose build inputs did not

@@ -1,7 +1,11 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
-import { createTRPCContext, type TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  createTRPCContext,
+  UtsBrowserSessionRefusal,
+  type TRPCContext,
+} from '@kilocode/web-shared/lib/trpc/init';
 import { AuthContextError, KiloApiUtsRefusal } from '@kilocode/web-shared/lib/trpc/transport';
 import type { KiloApiUtsRoute } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { TRPCError } from '@trpc/server';
@@ -45,6 +49,9 @@ export function createTRPCRouteHandler<TCaller>(
       const result = await handler(caller);
       return NextResponse.json(result);
     } catch (error) {
+      // A selected UTS browser session's final answer goes out as it is: its status, body,
+      // `no-store` and Retry-After. It is no server error, so it is not logged.
+      if (error instanceof UtsBrowserSessionRefusal) return error.response;
       if (error instanceof TRPCError) {
         // The UTS gate's answer goes out as it is, with its challenge and Retry-After.
         if (error.cause instanceof KiloApiUtsRefusal) return error.cause.response;

@@ -1,7 +1,15 @@
 const mockVerifierState = jest.fn();
 const mockHeaders = jest.fn<Promise<Headers>, []>();
+const mockGetServerSession = jest.fn<Promise<unknown>, []>();
+const mockBrowserSessionSetup = jest.fn();
+const mockReadBrowserSession = jest.fn();
+const mockSsoDecision = jest.fn();
+const mockSetTag = jest.fn();
+/** Account ids whose read runs a real query that fails in the database. */
+const mockFailingAccountReads = new Set<string>();
 
-// Only the direct route call below reads `headers()`; tRPC and the REST wrapper pass their request.
+// The direct route calls below, and the UTS browser-session cookie read, use `headers()`; tRPC and
+// the REST wrapper otherwise pass their request.
 jest.mock('next/headers', () => ({
   headers: () => mockHeaders(),
   cookies: jest.fn(),
@@ -15,12 +23,49 @@ jest.mock('@kilocode/web-shared/lib/user/kilo-api-uts-transport', () => ({
   kiloApiUserVerifier: () => mockVerifierState(),
 }));
 
-// No browser session: the anonymous cases reach NextAuth, which finds none.
+// No browser session unless a case sets one: the anonymous cases reach NextAuth, which finds none.
 jest.mock('next-auth', () => ({
   __esModule: true,
   ...jest.requireActual<Record<string, unknown>>('next-auth'),
-  getServerSession: async () => null,
+  getServerSession: () => mockGetServerSession(),
 }));
+
+// Reached only by the cases that turn UTS browser sessions on and send their cookie.
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
+  ...jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/lib/uts-bff/browser-session'
+  ),
+  browserSessionSetup: () => mockBrowserSessionSetup(),
+  readBrowserSession: (...args: unknown[]) => mockReadBrowserSession(...args),
+  browserSessionSsoDecision: (...args: unknown[]) => mockSsoDecision(...args),
+}));
+
+jest.mock('@sentry/nextjs', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@sentry/nextjs'),
+  setTag: (...args: unknown[]) => mockSetTag(...args),
+}));
+
+// The account read is real. For a listed id it adds a condition the database rejects, so the
+// failure is Drizzle's own query error, carrying the SQL and its parameters (the account id).
+jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => {
+  const actual = jest.requireActual<typeof FindUserById>(
+    '@kilocode/web-shared/lib/user/find-user-by-id'
+  );
+  const { and, eq, sql } = jest.requireActual<typeof DrizzleOrm>('drizzle-orm');
+  const { kilocode_users } = jest.requireActual<typeof DbSchema>('@kilocode/db/schema');
+  return {
+    ...actual,
+    findUserById: (...args: Parameters<typeof actual.findUserById>) => {
+      const [userId, fromDb] = args;
+      if (!mockFailingAccountReads.has(userId) || fromDb === undefined) {
+        return actual.findUserById(...args);
+      }
+      return fromDb.query.kilocode_users.findFirst({
+        where: and(eq(kilocode_users.id, userId), sql`no_such_column = 1`),
+      });
+    },
+  };
+});
 
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
 import { NextRequest } from 'next/server';
@@ -42,6 +87,14 @@ import {
   type UtsFixtureFeed,
 } from '@kilocode/web-shared/tests/helpers/uts-fixture.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import {
+  browserSessionCookieNames,
+  browserSessionPepperBinding,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import type { User } from '@kilocode/db/schema';
+import type * as DbSchema from '@kilocode/db/schema';
+import type * as DrizzleOrm from 'drizzle-orm';
+import type * as FindUserById from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 
@@ -67,11 +120,19 @@ beforeEach(() => {
     resource: UTS_FIXTURE_RESOURCE,
     prewarmFeedToken: () => {},
   });
+  mockGetServerSession.mockReset();
+  mockGetServerSession.mockResolvedValue(null);
+  mockBrowserSessionSetup.mockReset();
+  mockReadBrowserSession.mockReset();
+  mockSsoDecision.mockReset();
+  mockSetTag.mockReset();
+  mockFailingAccountReads.clear();
 });
 
 afterEach(() => {
   if (originalMode === undefined) delete process.env[KILO_API_BEARER_ACCEPT_ENV];
   else process.env[KILO_API_BEARER_ACCEPT_ENV] = originalMode;
+  delete process.env.UTS_BROWSER_SESSIONS;
 });
 
 /** A real `/api/trpc` batch GET through `fetchRequestHandler`. */
@@ -103,6 +164,8 @@ type BatchItem = {
     data?: {
       code?: string;
       authRequired?: boolean;
+      httpStatus?: number;
+      accountBlocked?: boolean;
       bearerRefusal?: { error: string; scope?: string };
     };
   };
@@ -466,5 +529,266 @@ describe('Kilo API protected-resource metadata', () => {
     mockVerifierState.mockReturnValue({ status: 'unconfigured', reason: 'fixture configuration' });
 
     expect((await resourceMetadata()).status).toBe(404);
+  });
+});
+
+/** The plain batch and the stock streaming link's request. */
+const FORMATS: [string, Record<string, string>][] = [
+  ['JSON', {}],
+  ['JSONL', JSONL],
+];
+
+/**
+ * A request-level context refusal: one error per call in a plain batch, and the single standard
+ * error body for a JSONL request (what `httpBatchStreamLink` reads on a non-2xx answer). The raw
+ * text is returned too, for leak checks.
+ */
+async function contextRefusal(
+  response: Response,
+  format: Record<string, string>
+): Promise<{ text: string; errors: BatchItem['error'][] }> {
+  const text = await response.text();
+  const body: unknown = JSON.parse(text);
+  expect(Array.isArray(body)).toBe(format !== JSONL);
+  const items = (Array.isArray(body) ? body : [body]) as BatchItem[];
+  return { text, errors: items.map(item => item.error) };
+}
+
+const UTS_SESSION_COOKIE = `${browserSessionCookieNames('development').session}=fixture-handle`;
+
+/** A UTS browser session read that reached `active` for `subject`. */
+function activeBrowserSession(subject: string, binding = 'fixture-binding') {
+  return {
+    status: 'active',
+    handle: 'fixture-handle',
+    binding,
+    session: {
+      subject,
+      session_id: 'fixture-session',
+      auth_time: 0,
+      amr: ['pwd'],
+      idle_expires_at: 0,
+      expires_at: 0,
+    },
+  };
+}
+
+describe('a selected UTS browser session beside a valid NextAuth session', () => {
+  let user: User;
+
+  beforeEach(async () => {
+    process.env.UTS_BROWSER_SESSIONS = 'on';
+    user = await insertTestUser();
+    // A NextAuth session that would authenticate this browser if it were ever consulted.
+    mockGetServerSession.mockResolvedValue({ kiloUserId: user.id, webSessionPepper: null });
+    mockBrowserSessionSetup.mockReturnValue({});
+  });
+
+  function cookieBatch(format: Record<string, string>, cookie = UTS_SESSION_COOKIE) {
+    mockHeaders.mockResolvedValue(new Headers({ cookie }));
+    return trpcBatch(['user.getMe'], null, { cookie, ...format });
+  }
+
+  test('the NextAuth fixture alone authenticates the request', async () => {
+    const response = await cookieBatch({}, 'theme=dark');
+
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain(user.id);
+    expect(mockBrowserSessionSetup).not.toHaveBeenCalled();
+  });
+
+  test.each(FORMATS)(
+    '%s: an unchecked session keeps its 503, Retry-After and no-store',
+    async (_label, format) => {
+      mockReadBrowserSession.mockResolvedValue({
+        status: 'unavailable',
+        reason: 'fixture',
+        retryAfterSeconds: 7,
+      });
+
+      const response = await cookieBatch(format);
+
+      expect(response.status).toBe(503);
+      expect(response.headers.get('retry-after')).toBe('7');
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      const { text, errors } = await contextRefusal(response, format);
+      expect(errors.map(error => error?.data?.code)).toEqual(['SERVICE_UNAVAILABLE']);
+      expect(errors[0]?.data?.authRequired).toBeUndefined();
+      expect(errors[0]?.data?.bearerRefusal).toBeUndefined();
+      expect(text).not.toContain(user.id);
+      // One read, no NextAuth answer and no second context creation.
+      expect(mockReadBrowserSession).toHaveBeenCalledTimes(1);
+      expect(mockGetServerSession).not.toHaveBeenCalled();
+      expect(mockVerifierState).not.toHaveBeenCalled();
+    }
+  );
+
+  test.each(FORMATS)(
+    '%s: an authorization denial keeps its 403 and no-store, never a sign-out',
+    async (_label, format) => {
+      mockReadBrowserSession.mockResolvedValue(
+        activeBrowserSession(user.id, browserSessionPepperBinding(user.web_session_pepper ?? null))
+      );
+      mockSsoDecision.mockResolvedValue({ decision: 'refuse', reason: 'fixture' });
+
+      const response = await cookieBatch(format);
+
+      expect(response.status).toBe(403);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('retry-after')).toBeNull();
+      const { text, errors } = await contextRefusal(response, format);
+      expect(errors.map(error => error?.data?.code)).toEqual(['FORBIDDEN']);
+      expect(errors[0]?.data?.httpStatus).toBe(403);
+      expect(errors[0]?.data?.authRequired).toBeUndefined();
+      expect(errors[0]?.data?.accountBlocked).toBeUndefined();
+      expect(text).not.toContain(user.id);
+      expect(mockSsoDecision).toHaveBeenCalledTimes(1);
+      expect(mockGetServerSession).not.toHaveBeenCalled();
+    }
+  );
+
+  test.each(FORMATS)(
+    '%s: a deployment without its setup answers 503 with Retry-After',
+    async (_label, format) => {
+      mockBrowserSessionSetup.mockReturnValue(null);
+
+      const response = await cookieBatch(format);
+
+      expect(response.status).toBe(503);
+      expect(response.headers.get('retry-after')).toBe('60');
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      const { errors } = await contextRefusal(response, format);
+      expect(errors.map(error => error?.data?.code)).toEqual(['SERVICE_UNAVAILABLE']);
+      expect(errors[0]?.data?.authRequired).toBeUndefined();
+      expect(mockReadBrowserSession).not.toHaveBeenCalled();
+      expect(mockGetServerSession).not.toHaveBeenCalled();
+    }
+  );
+
+  test.each(FORMATS)(
+    '%s: a failed account read answers 503 without SQL, parameters or the raw error',
+    async (_label, format) => {
+      const subject = crypto.randomUUID();
+      mockFailingAccountReads.add(subject);
+      mockReadBrowserSession.mockResolvedValue(activeBrowserSession(subject));
+
+      const response = await cookieBatch(format);
+
+      expect(response.status).toBe(503);
+      expect(response.headers.get('retry-after')).toBe('60');
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      const { text, errors } = await contextRefusal(response, format);
+      expect(errors.map(error => error?.data?.code)).toEqual(['SERVICE_UNAVAILABLE']);
+      for (const leaked of ['Failed query', 'no_such_column', 'kilocode_users', subject]) {
+        expect(text).not.toContain(leaked);
+      }
+      expect(mockGetServerSession).not.toHaveBeenCalled();
+    }
+  );
+
+  test.each(FORMATS)(
+    '%s: an ended session keeps its 401 and no-store, a sign-out, never the NextAuth user',
+    async (_label, format) => {
+      mockReadBrowserSession.mockResolvedValue({ status: 'ended' });
+
+      const response = await cookieBatch(format);
+
+      expect(response.status).toBe(401);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('retry-after')).toBeNull();
+      const { text, errors } = await contextRefusal(response, format);
+      expect(errors.map(error => error?.data?.code)).toEqual(['UNAUTHORIZED']);
+      // The cause is unchanged: an ended cookie asks to sign in, as it did before.
+      expect(errors[0]?.data?.authRequired).toBe(true);
+      expect(text).not.toContain(user.id);
+      expect(mockReadBrowserSession).toHaveBeenCalledTimes(1);
+      expect(mockGetServerSession).not.toHaveBeenCalled();
+    }
+  );
+
+  describe('GET /api/users/notifications', () => {
+    function cookieRequest() {
+      const request = new NextRequest('http://localhost:3000/api/users/notifications', {
+        headers: { cookie: UTS_SESSION_COOKIE },
+      });
+      mockHeaders.mockResolvedValue(request.headers);
+      return request;
+    }
+
+    test('a rejected session cookie keeps its 401, not a re-sign-in notice', async () => {
+      mockReadBrowserSession.mockResolvedValue({ status: 'ended' });
+
+      const response = await notificationsGet(cookieRequest());
+
+      expect(response.status).toBe(401);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      const body: unknown = await response.json();
+      expect(body).not.toHaveProperty('notifications');
+      expect(mockGetServerSession).not.toHaveBeenCalled();
+    });
+
+    test('an unchecked session keeps its 503 and Retry-After', async () => {
+      mockReadBrowserSession.mockResolvedValue({
+        status: 'unavailable',
+        reason: 'fixture',
+        retryAfterSeconds: 7,
+      });
+
+      const response = await notificationsGet(cookieRequest());
+
+      expect(response.status).toBe(503);
+      expect(response.headers.get('retry-after')).toBe('7');
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(mockGetServerSession).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe('/api/trpc when the account read fails after a verified UTS token', () => {
+  test.each(FORMATS)(
+    '%s: answers the typed 503 without SQL, parameters or the raw error',
+    async (_label, format) => {
+      const subject = crypto.randomUUID();
+      mockFailingAccountReads.add(subject);
+
+      const response = await trpcBatch(
+        ['user.getMe'],
+        await fixture.token({ sub: subject }),
+        format
+      );
+
+      expect(response.status).toBe(503);
+      expect(response.headers.get('retry-after')).toBe('60');
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      const { text, errors } = await contextRefusal(response, format);
+      expect(errors.map(error => error?.message)).toEqual(['Bearer credential refused']);
+      expect(errors[0]?.data?.bearerRefusal).toEqual({ error: 'temporarily_unavailable' });
+      expect(errors[0]?.data?.authRequired).toBeUndefined();
+      for (const leaked of ['Failed query', 'no_such_column', 'kilocode_users', subject]) {
+        expect(text).not.toContain(leaked);
+      }
+    }
+  );
+});
+
+describe('request telemetry', () => {
+  test('a verified UTS token sets no raw userId tag, and its procedure still runs', async () => {
+    const user = await insertTestUser();
+
+    const response = await trpcBatch(['user.getMe'], await fixture.token({ sub: user.id }));
+
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain(user.id);
+    expect(mockSetTag).not.toHaveBeenCalledWith('userId', expect.anything());
+  });
+
+  test('a legacy token keeps its userId tag', async () => {
+    const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
+    const token = generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
+
+    const response = await trpcBatch(['user.getMe'], token);
+
+    expect(response.status).toBe(200);
+    expect(mockSetTag).toHaveBeenCalledWith('userId', user.id);
   });
 });

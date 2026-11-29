@@ -64,8 +64,13 @@ async function resolveOwner(
   });
   // The UTS gate's answer keeps its status and challenge; a 503 must not become a 401. Trusted
   // shared code marks a genuinely anonymous, UTS-ready 401 the same way: the caller learns where
-  // to get a token instead of reading a bare sign-in error.
-  if (auth.authFailedResponse && (auth.utsRefusal || auth.utsDiscoveryChallenge === true)) {
+  // to get a token instead of reading a bare sign-in error. A selected UTS browser session's final
+  // refusal (`utsBrowserRefusal`) also goes out unchanged: its 503 and `Retry-After` when it could
+  // not be checked, its 401 when the session ended.
+  if (
+    auth.authFailedResponse &&
+    (auth.utsRefusal || auth.utsDiscoveryChallenge === true || auth.utsBrowserRefusal === true)
+  ) {
     return { response: auth.authFailedResponse };
   }
   if (!auth.user || auth.authFailedResponse) {

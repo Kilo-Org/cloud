@@ -17,7 +17,7 @@ export async function GET(request: NextRequest) {
   const periodParam = searchParams.get('period') || 'week';
   const period: Period = VALID_PERIODS.has(periodParam) ? (periodParam as Period) : 'week';
 
-  const { user, authFailedResponse } = await getUserFromAuth({
+  const { user, authFailedResponse, userBearerFamily } = await getUserFromAuth({
     adminOnly: false,
     uts: {
       scope: KILO_API_UTS_SCOPES.profileRead,
@@ -63,7 +63,14 @@ export async function GET(request: NextRequest) {
   // Build where conditions based on view type
   const conditions = [eq(microdollar_usage.kilo_user_id, userId)];
 
-  if (viewType === 'personal') {
+  // A UTS bearer reaches `all` only without a signed organization: the gate refuses any `org`
+  // other than the route's, which `all` leaves unset. That personal credential proves no
+  // organization, so it reads personal rows only, never rows attributed to an organization,
+  // including one the user has since left. Other credentials keep the existing `all` view.
+  const personalRowsOnly =
+    viewType === 'personal' || (viewType === 'all' && userBearerFamily === 'uts');
+
+  if (personalRowsOnly) {
     conditions.push(isNull(microdollar_usage.organization_id));
   } else if (viewType !== 'all') {
     conditions.push(eq(microdollar_usage.organization_id, viewType));
@@ -82,6 +89,8 @@ export async function GET(request: NextRequest) {
       queryLabel: 'profile_usage_by_date',
       scope: 'user',
       period,
+      // A failed query's message names its bound parameters, the UTS subject among them.
+      omitErrorMessage: userBearerFamily === 'uts',
     },
     tx =>
       tx

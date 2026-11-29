@@ -16,8 +16,10 @@ export async function GET(
 
   if (authFailedResponse) {
     // Trusted shared code marks a genuinely anonymous, UTS-ready 401 so the client learns where
-    // to get a token; that answer goes out unchanged, never as the re-sign-in notice.
-    if (auth.utsDiscoveryChallenge === true) {
+    // to get a token, and a selected UTS browser session's final refusal (`utsBrowserRefusal`:
+    // its 503 with `Retry-After`, its rejected-cookie 401). Both go out unchanged, never as the
+    // re-sign-in notice.
+    if (auth.utsDiscoveryChallenge === true || auth.utsBrowserRefusal === true) {
       return authFailedResponse;
     }
     // The bearer gate's answers (`utsRefusal`), a verified token's missing account included, go

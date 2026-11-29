@@ -124,6 +124,14 @@ type AuthorizationHeaderOptions = {
    * does not report the decision twice.
    */
   observeAdmission?: boolean;
+  /**
+   * Set only for a route that opted in to UTS while the mode admits both families
+   * (`legacy-and-uts`). After the signature and the audience check, a token naming
+   * more than one audience is refused even when the expected one is among them
+   * (design 9.1, Q40). A token without an audience stays accepted, as everywhere
+   * the legacy path accepts it today.
+   */
+  singleLegacyAudience?: boolean;
 };
 
 export function validateAuthorizationHeader(
@@ -174,7 +182,11 @@ function admitVerifiedToken(
   options: AuthorizationHeaderOptions | undefined
 ) {
   if (
-    !isKiloResourceAudienceAllowed(payload.aud, { audience: policyAudience, mode: 'allow-legacy' })
+    !isKiloResourceAudienceAllowed(payload.aud, {
+      audience: policyAudience,
+      mode: 'allow-legacy',
+    }) ||
+    (options?.singleLegacyAudience === true && Array.isArray(payload.aud) && payload.aud.length > 1)
   ) {
     const traceability_logging_id = crypto.randomUUID();
     warnExceptInTest(`Invalid token (${traceability_logging_id})`);

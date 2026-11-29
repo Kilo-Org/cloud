@@ -170,3 +170,63 @@ describe('the verified payload schema', () => {
     expect(validate({ ...validClaims, aud: null }).reason).toBe('audience_not_allowed');
   });
 });
+
+describe('the single-audience rule of a dual-mode opted-in route', () => {
+  const claims = {
+    env: process.env.NODE_ENV,
+    kiloUserId: 'test-user-audience',
+    apiTokenPepper: 'test-pepper',
+    version: KILO_TOKEN_VERSION,
+  };
+
+  const validate = (aud: unknown, singleLegacyAudience?: boolean) => {
+    const token = jwt.sign(
+      aud === undefined ? claims : { ...claims, aud },
+      getEnvVariable('NEXTAUTH_SECRET'),
+      { algorithm: 'HS256', expiresIn: '1h' }
+    );
+    return validateAuthorizationHeader(new Headers({ authorization: `Bearer ${token}` }), {
+      singleLegacyAudience,
+    });
+  };
+
+  test.each([
+    ['no audience', undefined],
+    ['the expected audience', 'kilo-api'],
+    ['a one-element array of it', ['kilo-api']],
+  ])('admits %s', (_label, aud) => {
+    const result = validate(aud, true);
+
+    expect(result.error).toBeUndefined();
+    expect(result.kiloUserId).toBe('test-user-audience');
+  });
+
+  test.each([
+    ['two audiences including the expected one', ['kilo-api', 'kilo-gateway']],
+    ['the expected audience repeated', ['kilo-api', 'kilo-api']],
+    ['another audience', 'kilo-gateway'],
+    ['an array without the expected audience', ['kilo-gateway']],
+  ])('refuses %s after the signature', (_label, aud) => {
+    const result = validate(aud, true);
+
+    expect(result.reason).toBe('audience_not_allowed');
+    expect(result.kiloUserId).toBeUndefined();
+  });
+
+  test('leaves a multi-audience token to the existing rule when the option is unset', () => {
+    expect(validate(['kilo-api', 'kilo-gateway']).error).toBeUndefined();
+    expect(validate(['kilo-api', 'kilo-gateway'], false).error).toBeUndefined();
+  });
+
+  test('still checks the signature first', () => {
+    const forged = jwt.sign({ ...claims, aud: ['kilo-api', 'kilo-gateway'] }, 'another-secret', {
+      algorithm: 'HS256',
+    });
+
+    const result = validateAuthorizationHeader(new Headers({ authorization: `Bearer ${forged}` }), {
+      singleLegacyAudience: true,
+    });
+
+    expect(result.reason).toBe('invalid_token');
+  });
+});

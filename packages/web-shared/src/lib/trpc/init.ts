@@ -1,5 +1,6 @@
 import 'server-only';
 import { headers } from 'next/headers';
+import type { NextResponse } from 'next/server';
 import { accountBlockedRefusalReason, isSelfCleanupProcedureCall } from '@kilocode/app-shared/auth';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import type { KiloApiUtsPolicy } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
@@ -132,6 +133,12 @@ export type TRPCContext = {
   /** `uts` when a UTS browser session (`kilo-web`) authenticated the request. */
   browserSessionFamily?: 'uts';
   /**
+   * `uts` when a verified UTS user bearer (`kilo-api`) authenticated the request. Request
+   * telemetry (the Sentry `userId` tag and the timing line) then carries no raw account id;
+   * procedures, rate limits and business records still act for `user`.
+   */
+  userBearerFamily?: 'uts';
+  /**
    * Step-up state measured by `adminProcedure` for a request proof, so a
    * specialized guard chained on it can reuse the result instead of
    * evaluating twice.
@@ -218,6 +225,40 @@ function utsRefusalCode(status: number): TRPCError['code'] {
     default:
       return 'INTERNAL_SERVER_ERROR';
   }
+}
+
+/**
+ * The context's refusal of a selected UTS browser session's final answer (`utsBrowserRefusal`).
+ * It keeps the code, message and cause of the refusal it is built from: an ended cookie still asks
+ * to sign in, a blocked mobile account stays typed, an unchecked session never signs out. It also
+ * carries the shared answer, whose status, body and `no-store`/`Retry-After` headers the route
+ * adapters send unchanged (`/api/trpc` in both of its formats, and `handleTRPCRequest`).
+ */
+export class UtsBrowserSessionRefusal extends TRPCError {
+  constructor(
+    refusal: Pick<TRPCError, 'code' | 'message' | 'cause'>,
+    readonly response: NextResponse<{ error: string }>
+  ) {
+    super({ code: refusal.code, message: refusal.message, cause: refusal.cause });
+  }
+}
+
+/**
+ * The selected browser session's refusal, typed by its shared answer. Only a 401 is a missing
+ * session (`AuthContextError`, the sign-out hint): an authorization denial (403) is never turned
+ * into one, so its code and `httpStatus` follow the answer and it carries no `authRequired`.
+ */
+function utsBrowserSessionRefusal(
+  refusal: TRPCError,
+  response: NextResponse<{ error: string }>
+): UtsBrowserSessionRefusal {
+  if (!(refusal.cause instanceof AuthContextError) || response.status === 401) {
+    return new UtsBrowserSessionRefusal(refusal, response);
+  }
+  return new UtsBrowserSessionRefusal(
+    { code: utsRefusalCode(response.status), message: 'Browser session refused', cause: undefined },
+    response
+  );
 }
 
 /**
@@ -336,8 +377,10 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     refusalReason,
     sessionCheckUnavailable,
     browserSessionFamily,
+    userBearerFamily,
     authFailedResponse,
     utsRefusal,
+    utsBrowserRefusal,
   } = await readContextAuth({
     headersList,
     requestPathname: opts?.req ? new URL(opts.req.url).pathname : undefined,
@@ -365,8 +408,11 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     },
     headersList
   );
+  if (refusal !== null && utsBrowserRefusal === true && authFailedResponse !== null) {
+    throw utsBrowserSessionRefusal(refusal, authFailedResponse);
+  }
   if (refusal !== null || !user) throw refusal;
-  setTag('userId', user.id);
+  if (userBearerFamily !== 'uts') setTag('userId', user.id);
   const authViaToken = authViaTokenFromHeaders(headersList);
   return {
     user,
@@ -385,6 +431,7 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     webSessionId,
     webSessionPepper: webSessionPepper ?? null,
     browserSessionFamily,
+    userBearerFamily,
     ip: clientIpFromHeaders(headersList),
     headersList,
     controlPlaneStartedAt: isMobileClient(headersList?.get(APP_CLIENT_HEADER))
@@ -449,7 +496,7 @@ export const timingMiddleware = async <TResult extends { ok: boolean }>({
         procedureType: type, // 'query' | 'mutation' | 'subscription'
         durationMs: Math.round(durationMs),
         ok: result.ok,
-        userId: ctx.user?.id ?? null,
+        userId: ctx.userBearerFamily === 'uts' ? null : (ctx.user?.id ?? null),
         dimensions,
       })
     )

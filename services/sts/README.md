@@ -522,9 +522,10 @@ Token and secret grants (secrets of the Worker-binding workloads are in their fi
 | `usage-ingest` | `web`: `web:sts.canary`, `web:usage.record` | none | development, staging, production |
 | `web` | `usage-ingest`: `usage-ingest:sts.canary`, `usage-ingest:usage.publish` | none | development, staging, production |
 | `web` | `o11y`: `o11y:api-metrics.write`, `o11y:alerting.read`, `o11y:alerting.write` | none | development, staging, production |
-| `web` | `uts-feed`: `uts-feed:revocation.read` | | development only (`environmentGrants`) |
+| `web` | `uts-feed`: `uts-feed:revocation.read` | | development and staging (`environmentGrants`) |
 | `web` | `uts`: `uts:subjects.revoke`, `uts:browser-sessions.end`, `uts:api-credentials.revoke` | | development only (`environmentGrants`) |
-| `web` | | `UTS_KILO_WEB_CLIENT_KEY`, `UTS_KILO_WEB_CLIENT_KEY_NEXT` (present only during a rotation) | development only (`environmentGrants`) |
+| `web` | | `UTS_KILO_WEB_CLIENT_KEY` | development and staging (`environmentGrants`) |
+| `web` | | `UTS_KILO_WEB_CLIENT_KEY_NEXT` (present only during a rotation) | development only (`environmentGrants`) |
 | `web` | | `INTERNAL_API_SECRET` | staging and production only (`environmentGrants`) |
 | `web` | | `POSTGRES_URL`, `POSTGRES_REPLICA_US_URL`, `POSTGRES_REPLICA_EU_URL`, `POSTGRES_REPLICA_EU_URL_2` | staging and production only (`environmentGrants`) |
 | `web` | `bouncer`: `bouncer:decide`, `bouncer:usage.write`, `bouncer:signup.decide` | | production only (`environmentGrants`) |
@@ -551,9 +552,10 @@ Token and secret grants (secrets of the Worker-binding workloads are in their fi
 | `cloud-agent-next` | `web`: `web:byoc-credentials.read`, `web:byoc-credentials.write`, `web:hosted-workspace-pull-requests.refresh`, `web:bot-session.callback`, `web:security-analysis.callback`, `web:code-review.agent-callback`; `webhook-agent-ingest`: `webhook-agent-ingest:execution.callback`; `security-auto-analysis`: `security-auto-analysis:analysis.callback`, `security-auto-analysis:remediation.callback` | in its file | production |
 | `kilo-code-review-worker` | `web`: `web:code-review.status-callback` | in its file | production |
 
-Staging and production get the `web` UTS grants with phase 4's activation go. The `bouncer` grants
-are production only because Bouncer (`Kilo-Org/bouncer`) runs in production only and accepts only
-production STS tokens. `bouncer:signup.history` is registered for the signup-history import job,
+For the Web proof, staging grants `web` only the UTS feed read scope and the current client key.
+Production has no `web` UTS grants. The `bouncer` grants are production only because Bouncer
+(`Kilo-Org/bouncer`) runs in production only and accepts only production STS tokens.
+`bouncer:signup.history` is registered for the signup-history import job,
 and no policy grants it yet. The phase 2 C1 grants are production only except the two AI gateway
 scopes for the web app, which run in staging too. Each scope's docblock in
 `packages/sts-contracts/src/scopes.ts` names its senders, and the policy tests pin them. Every C1

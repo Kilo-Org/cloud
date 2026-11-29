@@ -21,6 +21,9 @@ const WEB_BASE_SCOPES = [
   'o11y:alerting.write',
 ];
 
+const WEB_STAGING_AUDIENCES = ['usage-ingest', 'o11y', 'uts-feed'];
+const WEB_STAGING_SCOPES = [...WEB_BASE_SCOPES, 'uts-feed:revocation.read'];
+
 /** The shipped ai-gateway policy's grants in every environment. */
 const GATEWAY_BASE_SCOPES = [
   'usage-ingest:usage.publish',
@@ -47,8 +50,9 @@ const DATABASE_URL_SECRETS = [
   'POSTGRES_REPLICA_EU_URL_2',
 ];
 
-/** The secrets web and ai-gateway hold in staging and production. */
+/** Secrets shared by the web and ai-gateway policies in staging and production. */
 const APP_SECRETS = ['INTERNAL_API_SECRET', ...DATABASE_URL_SECRETS];
+const WEB_STAGING_SECRETS = [...APP_SECRETS, 'UTS_KILO_WEB_CLIENT_KEY'];
 
 /** The shipped web policy's audiences and scopes in production: Bouncer, then its phase 2 C1 calls. */
 const WEB_PRODUCTION_AUDIENCES = [
@@ -1032,9 +1036,9 @@ describe('dual-accept grants of the shipped policies', () => {
         secrets: [],
       });
       expect(policyFor(environment, 'web')).toMatchObject({
-        audiences: production ? WEB_PRODUCTION_AUDIENCES : ['usage-ingest', 'o11y'],
-        scopes: production ? WEB_PRODUCTION_SCOPES : WEB_BASE_SCOPES,
-        secrets: APP_SECRETS,
+        audiences: production ? WEB_PRODUCTION_AUDIENCES : WEB_STAGING_AUDIENCES,
+        scopes: production ? WEB_PRODUCTION_SCOPES : WEB_STAGING_SCOPES,
+        secrets: production ? APP_SECRETS : WEB_STAGING_SECRETS,
       });
       expect(policyFor(environment, 'ai-gateway')).toMatchObject({
         audiences: production ? GATEWAY_PRODUCTION_AUDIENCES : GATEWAY_STAGING_AUDIENCES,
@@ -1604,9 +1608,26 @@ scopes: ['gateway:models.read']
     ).toBe(true);
   });
 
-  it('grants web its UTS audiences, scopes and client keys in development only, the internal key and database URLs in staging and production only, and its Bouncer and phase 2 C1 scopes in production only', () => {
-    const development = policyFor('development', 'web');
-    expect(development).toMatchObject({
+  it('adds only the UTS feed and current kilo-web key to staging, keeping development and production grants unchanged', () => {
+    const shared = {
+      workload: 'web',
+      environments: ['development', 'staging', 'production'],
+      identity: {
+        kind: 'vercel-oidc',
+        teamSlug: 'kilocode',
+        teamId: 'team_ItxRShuUkJaEd9GmXMEEgunb',
+        projectId: 'prj_AAnAlIuYPrpU0aDbT1kdm0ymL7hR',
+        projectName: 'kilocode-app',
+        environments: [
+          'production',
+          'preview',
+          { customEnvironmentId: 'env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b' },
+        ],
+      },
+      environmentGrants: {},
+    };
+    expect(policyFor('development', 'web')).toEqual({
+      ...shared,
       audiences: ['usage-ingest', 'o11y', 'uts-feed', 'uts'],
       scopes: [
         ...WEB_BASE_SCOPES,
@@ -1616,16 +1637,22 @@ scopes: ['gateway:models.read']
         'uts:api-credentials.revoke',
       ],
       secrets: ['UTS_KILO_WEB_CLIENT_KEY', 'UTS_KILO_WEB_CLIENT_KEY_NEXT'],
+      dynamic: [],
     });
-    expect(policyFor('staging', 'web')).toMatchObject({
-      audiences: ['usage-ingest', 'o11y'],
-      scopes: WEB_BASE_SCOPES,
-      secrets: APP_SECRETS,
+    expect(policyFor('staging', 'web')).toEqual({
+      ...shared,
+      audiences: WEB_STAGING_AUDIENCES,
+      scopes: WEB_STAGING_SCOPES,
+      secrets: WEB_STAGING_SECRETS,
+      dynamic: [],
     });
-    expect(policyFor('production', 'web')).toMatchObject({
-      audiences: WEB_PRODUCTION_AUDIENCES,
-      scopes: WEB_PRODUCTION_SCOPES,
-      secrets: APP_SECRETS,
-    });
+    const production = policyFor('production', 'web');
+    if (production === null) throw new Error('expected the production Web policy');
+    const { audiences, scopes, secrets, dynamic, ...productionIdentity } = production;
+    expect(productionIdentity).toEqual(shared);
+    // These ordered grant lists (including no dynamic grants) predate the staging change.
+    expect(JSON.stringify([audiences, scopes, secrets, dynamic])).toBe(
+      JSON.stringify([WEB_PRODUCTION_AUDIENCES, WEB_PRODUCTION_SCOPES, APP_SECRETS, []])
+    );
   });
 });

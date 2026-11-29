@@ -169,6 +169,8 @@ what the on-call engineer must do, and where the exact steps are. Nothing else g
   without a retry. A lost Slack response can lead to a duplicate delivery.
 - **One page per episode.** A stream's `gap_episode` record lists the issues already delivered: a
   moving head, a re-formed gap or a second missing sequence inside the same stall pages nothing.
+  The 80 % cap warning and the missing-sequence page ask for the same resend: at most one of
+  them is confirmed in an episode, and the other is neither sent nor scheduled after it.
   The settle window starts when the relay observes no gap, held row, or turned-away range above
   the head. After 10 gap-free minutes, a confirmed page gets one resolution. An episode with no
   confirmed page closes silently. The first checkpoint failure in a continuous run pages, later
@@ -196,9 +198,9 @@ like the head and the hot-copy rows, so no schema or migration tag is involved.
 
 Draining is the ordinary accept path, never a short cut: the alarm takes the oldest held row,
 re-checks that its stored bytes still hash to the digest written with it, and delivers any due
-page **before** it can retry, stop or re-arm (the cap warning first, then the episode's missing
-sequence page; the cap has its own durable hourly window, so a missing page cannot starve it). Only
-then does it call the same `accept` logic the queue uses (`accepted` archives it, `duplicate` proves the
+page **before** it can retry, stop or re-arm (the episode's missing-sequence page and 80 % cap
+warning ask for the same resend, so at most one of them is confirmed per episode). Only then
+does it call the same `accept` logic the queue uses (`accepted` archives it, `duplicate` proves the
 archive already has it). Before the accept path may trim anything, a held row that overlaps
 committed sequences is proven against the archive from `fromSeq` to the committed `head.seq`: each
 object is read size-bounded (compressed and inflated caps), must belong to this stream and to its
@@ -263,7 +265,10 @@ any custody archive I/O for that row, whatever woke the object.
   through a backlog does not restart it, and the episode pages the missing sequence once however
   many gaps it crosses. A rejected page keeps its retry deadline even if the head moves. At that
   deadline it names the sequence the stream is still waiting for, not one already archived.
-  The 80 % cap warning cannot send while a missing-sequence page is confirmed or still owed.
+  The 80 % cap warning cannot send while a missing-sequence page is confirmed or still owed, and a
+  confirmed cap warning covers the same resend: the episode sends no missing-sequence page after
+  it, drops any rejected missing-page attempt and its cooldown, and schedules no deadline for
+  them. A cap warning Slack rejected covers nothing, so the missing page still goes out.
 - **A lone failing row.** A row that keeps failing its own archive write (and therefore never
   looks like a missing sequence) pages on its own failure age once the retry has persisted for the
   documented hour, once per episode and once per stopped row; its bytes and retry deadline stay
@@ -301,11 +306,12 @@ fallback: a batch above a custody cap, a same-key conflict, a storage failure, o
 did not opt in. The StreamDO keeps one record per stream of the sequence it waits for
 (`head.seq + 1`), when it first turned a batch away for it, and how many batches it turned away.
 When the same gap has turned away **10** batches **and** is **5 minutes** old, the next batch is
-retried as usual and the stream's episode delivers its missing-sequence page if that issue has not
-been paged yet. Both thresholds must hold: out-of-order delivery (several consumers, or a retried
-batch) routinely delivers a burst of later batches first, which reaches the count in seconds, while
-one stuck batch retried every 30 s reaches both together after about 5 minutes, well before its
-`max_retries: 24` (about 12 minutes) send it to the DLQ.
+retried as usual and the stream's episode delivers its missing-sequence page unless that issue or
+the cap warning covering the same resend was already confirmed in the episode. Both thresholds
+must hold: out-of-order delivery (several consumers, or a retried batch) routinely delivers a burst
+of later batches first, which reaches the count in seconds, while one stuck batch retried every 30 s
+reaches both together after about 5 minutes, well before its `max_retries: 24` (about 12 minutes)
+send it to the DLQ.
 
 An advancing head starts a new gap count, but does not by itself start a new page episode. The
 same episode stays open while a gap, held row, or turned-away range above the head remains. It

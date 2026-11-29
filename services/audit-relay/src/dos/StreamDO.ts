@@ -861,6 +861,8 @@ export class StreamDO extends DurableObject<Env> {
    * and re-exposes a gap, the page is rebuilt for the new sequence at that same deadline.
    */
   private async alignMissingPage(episode: GapEpisode): Promise<GapEpisode> {
+    const retired = retireCoveredMissingPage(episode);
+    if (retired !== episode) return retired;
     const attempt = episode.attempts['missing_sequence'];
     // The issue's own cooldown, from a live attempt or from the record kept while its text was
     // ineligible; without either there is nothing to honour.
@@ -945,11 +947,7 @@ export class StreamDO extends DurableObject<Env> {
       // The missing page is the stronger action: while it is delivered or still owed (including a
       // cooldown it is holding until its text fits again), the cap warning neither pages nor
       // retries, so the two issues never race for the operator.
-      if (
-        episode.paged.includes('missing_sequence') ||
-        episode.attempts['missing_sequence'] !== undefined ||
-        episode.missingNotBefore !== null
-      ) {
+      if (missingPageOutstanding(episode)) {
         return false;
       }
       return pressurePercent(await this.readPendingCounters()) >= PENDING_WARN_PERCENT;
@@ -1189,13 +1187,14 @@ export class StreamDO extends DurableObject<Env> {
     // A gap watch that paged under the previous build is prior history for the first episode this
     // build records: this is still the same gap, so it must not page a second time.
     const prior = episode === null ? legacyGapPrior(stored, expectedSeq) : undefined;
-    const page = stalledGapPage(batch.stream, expectedSeq, stalledMs, watch.attempts);
     // One atomic write (no await between the calls): the gap watch and the episode it evidences.
-    const nextEpisode = this.retargetMissingPage(
-      this.episodeEvidence(episode, batch.stream, now, blockedToSeq, prior),
-      expectedSeq,
-      page
+    let nextEpisode = retireCoveredMissingPage(
+      this.episodeEvidence(episode, batch.stream, now, blockedToSeq, prior)
     );
+    const page = pressureCoversMissing(nextEpisode)
+      ? null
+      : stalledGapPage(batch.stream, expectedSeq, stalledMs, watch.attempts);
+    if (page !== null) nextEpisode = this.retargetMissingPage(nextEpisode, expectedSeq, page);
     // `paged` is written before the send, so a crash in between leaves the gap marked paged with no
     // delivered page and no attempt, and no wake. The episode is the authority for this build: while
     // it holds neither, the page is still owed. A watch carried over from the previous build is
@@ -1214,7 +1213,7 @@ export class StreamDO extends DurableObject<Env> {
       this.ctx.storage.put<GapEpisode>(GAP_EPISODE_KEY, nextEpisode),
     ]);
     await this.armAt(this.episodeDue(nextEpisode));
-    if (stalled || checkpoint) {
+    if (page !== null && (stalled || checkpoint)) {
       await this.pageEpisode(nextEpisode, 'missing_sequence', page, expectedSeq);
     }
     if (stalled) {
@@ -1364,7 +1363,9 @@ export class StreamDO extends DurableObject<Env> {
         storedEpisode === null
           ? legacyGapPrior(await this.ctx.storage.get<GapWatch>(GAP_KEY), expectedSeq)
           : undefined;
-      const episode = this.episodeEvidence(storedEpisode, stream, now, 0, prior);
+      const episode = retireCoveredMissingPage(
+        this.episodeEvidence(storedEpisode, stream, now, 0, prior)
+      );
       // One atomic write (no await between the calls): the exact row, the counters that cap it,
       // the gap state with its cap window, and the episode the hold evidences. No crash can leave
       // a row the caps do not count, or custody pressure the episode does not know about.
@@ -1884,24 +1885,28 @@ export class StreamDO extends DurableObject<Env> {
       storedEpisode === null
         ? legacyGapPrior(await this.ctx.storage.get<GapWatch>(GAP_KEY), state.expectedSeq)
         : undefined;
-    let episode = this.episodeEvidence(storedEpisode, state.stream, now, 0, prior);
-    const missingSince = Math.min(episode.openedAt, state.since);
-    const page = custodyMissingPage(
-      state.stream,
-      state.expectedSeq,
-      missingSince,
-      now,
-      counters,
-      lowest.fromSeq
+    let episode = retireCoveredMissingPage(
+      this.episodeEvidence(storedEpisode, state.stream, now, 0, prior)
     );
+    const page = pressureCoversMissing(episode)
+      ? null
+      : custodyMissingPage(
+          state.stream,
+          state.expectedSeq,
+          Math.min(episode.openedAt, state.since),
+          now,
+          counters,
+          lowest.fromSeq
+        );
     // An attempt that names an older expected sequence no longer describes this gap. The issue is
     // still the same one, so it keeps its own retry deadline and its text is replaced: dropping it
     // would send the new text early, on a fresh threshold instead of the cooldown it already served.
-    episode = this.retargetMissingPage(episode, state.expectedSeq, page);
+    if (page !== null) episode = this.retargetMissingPage(episode, state.expectedSeq, page);
     if (
+      page !== null &&
       lowest.fromSeq > head.seq + 1 &&
-      now >= this.missingPageDue(episode, state) &&
-      !episode.paged.includes('missing_sequence')
+      !episode.paged.includes('missing_sequence') &&
+      now >= this.missingPageDue(episode, state)
     ) {
       console.error(
         JSON.stringify({
@@ -1961,7 +1966,8 @@ export class StreamDO extends DurableObject<Env> {
   /**
    * One cap warning per episode, and never while the stream's missing-sequence page is delivered
    * or still owed: the operator already has the stronger action, and a warning must not replace
-   * the missing page's own attempt or the cooldown that issue is holding. Every observation is
+   * the missing page's own attempt or the cooldown that issue is holding. Once confirmed, this
+   * warning covers that same resend for the rest of the episode. Every observation is
    * logged, whether it pages or is suppressed, and a suppressed warning writes nothing that could
    * re-arm the alarm.
    */
@@ -1970,10 +1976,7 @@ export class StreamDO extends DurableObject<Env> {
     counters: PendingCounters
   ): Promise<GapEpisode> {
     const percent = pressurePercent(counters);
-    const missingOwed =
-      episode.paged.includes('missing_sequence') ||
-      episode.attempts['missing_sequence'] !== undefined ||
-      episode.missingNotBefore !== null;
+    const missingOwed = missingPageOutstanding(episode);
     const suppressed = missingOwed
       ? 'missing_sequence'
       : episode.paged.includes('custody_pressure')
@@ -2005,14 +2008,14 @@ export class StreamDO extends DurableObject<Env> {
    * deadline that can still act. Use the watchdog only if that leaves no wake: an admission never
    * acks without a durable alarm. A held row is pressure, so the settle window adds no wake here.
    * The cap warning has no separate wake: an admission or alarm can send it once per episode.
-   * A suppressed warning cannot re-arm the alarm.
+   * A suppressed warning or a covered missing deadline cannot re-arm the alarm.
    */
   private pendingDue(state: PendingState, eligible: boolean, episode: GapEpisode | null): number {
     if (eligible) return Date.now();
     const now = Date.now();
     const dues: number[] = [];
     if (episode !== null) {
-      if (!episode.paged.includes('missing_sequence')) {
+      if (!episode.paged.includes('missing_sequence') && !pressureCoversMissing(episode)) {
         dues.push(this.missingPageDue(episode, state));
       }
       for (const [issue, attempt] of Object.entries(episode.attempts)) {
@@ -2604,6 +2607,29 @@ function capAttempts(attempts: Record<string, EpisodeAttempt>): Record<string, E
   if (entries.length <= EPISODE_ATTEMPT_MAX) return attempts;
   entries.sort((left, right) => left[1].at - right[1].at);
   return Object.fromEntries(entries.slice(entries.length - EPISODE_ATTEMPT_MAX));
+}
+
+function missingPageOutstanding(episode: GapEpisode): boolean {
+  return (
+    episode.paged.includes('missing_sequence') ||
+    episode.attempts['missing_sequence'] !== undefined ||
+    episode.missingNotBefore !== null
+  );
+}
+
+function pressureCoversMissing(episode: GapEpisode): boolean {
+  return episode.paged.includes('custody_pressure');
+}
+
+/** A confirmed pressure page covers the same resend; other issues' attempts stay untouched. */
+function retireCoveredMissingPage(episode: GapEpisode): GapEpisode {
+  if (episode.attempts['missing_sequence'] === undefined && episode.missingNotBefore === null) {
+    return episode;
+  }
+  if (!pressureCoversMissing(episode)) return episode;
+  const attempts = { ...episode.attempts };
+  delete attempts['missing_sequence'];
+  return { ...episode, attempts, missingNotBefore: null };
 }
 
 /** The bytes one occupancy is charged for: the envelopes plus the per-row allowance. */

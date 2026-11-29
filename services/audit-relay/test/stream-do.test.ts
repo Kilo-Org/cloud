@@ -43,6 +43,7 @@ import {
   uniqueStream,
 } from './helpers';
 import {
+  NEXT_STEP_CUSTODY_PRESSURE,
   NEXT_STEP_CUSTODY_RETRY,
   NEXT_STEP_CUSTODY_STOP,
   NEXT_STEP_GAP,
@@ -799,6 +800,130 @@ describe('StreamDO', () => {
     expect(
       pages[1].startsWith(`bot: audit stream ${stream}: the gap/custody episode opened at `)
     ).toBe(true);
+  });
+
+  it('sends one opening page when a stalled gap follows a custody pressure warning', async () => {
+    const stream = uniqueStream('custody-pressure-gap');
+    const http = recordingFetch(axiomOk);
+    vi.stubGlobal('fetch', http.impl);
+    const stub = getStreamDOStub(env, stream);
+    const seeded = Math.ceil((PENDING_MAX_ROWS * PENDING_WARN_PERCENT) / 100);
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.put('pending_counters', { rows: seeded, bytes: seeded });
+    });
+
+    // Custody pressure is the episode's first confirmed page, and it already asks the operator to
+    // have the missing range re-sent.
+    expect(await stub.acceptBatch(auditBatch(3, 4, stream), true)).toMatchObject({
+      kind: 'pending',
+    });
+    let pages = pageTexts(http.requests);
+    expect(pages).toHaveLength(1);
+    expect(pages[0]).toContain(`audit stream ${stream}: pending custody holds`);
+    expect(
+      pages[0].endsWith(pageAction(NEXT_STEP_CUSTODY_PRESSURE, 'on-call-runbook-custody'))
+    ).toBe(true);
+
+    // The same episode then has a genuinely eligible stalled gap: enough turn-aways past an aged
+    // watch. The batch still retries exactly as before, but the operator already has that action.
+    const later = auditBatch(9, 10, stream);
+    for (let attempt = 1; attempt <= GAP_PAGE_ATTEMPTS; attempt += 1) {
+      expect(await stub.acceptBatch(later)).toMatchObject({ kind: 'retry', reason: 'gap' });
+    }
+    await ageGapWatch(stub);
+    expect(await stub.acceptBatch(later)).toMatchObject({
+      kind: 'gap_stalled',
+      expectedSeq: 1,
+      attempts: GAP_PAGE_ATTEMPTS + 1,
+      delaySeconds: 30,
+    });
+    pages = pageTexts(http.requests);
+    expect(pages).toHaveLength(1);
+    expect(pages[0]).toContain('pending custody holds');
+
+    // The range arrives and custody drains: the one confirmed page still resolves once.
+    accepted(await stub.acceptBatch(auditBatch(1, 2, stream)));
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    accepted(await stub.acceptBatch(auditBatch(5, 8, stream)));
+    accepted(await stub.acceptBatch(auditBatch(9, 10, stream)));
+    // The fixture seeds counters without rows, so empty them before the first wake that can see
+    // no pressure.
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.put('pending_counters', { rows: 0, bytes: 0 });
+      await state.storage.setAlarm(Date.now() - 1_000);
+    });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    vi.setSystemTime(Date.now() + GAP_EPISODE_SETTLE_MS + 1);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    pages = pageTexts(http.requests);
+    expect(pages).toHaveLength(2);
+    expect(
+      pages[1].startsWith(`bot: audit stream ${stream}: the gap/custody episode opened at `)
+    ).toBe(true);
+    expect(pages[1].endsWith(pageAction(NEXT_STEP_RESOLVED, 'on-call-runbook-resolution'))).toBe(
+      true
+    );
+  });
+
+  it('pages no missing sequence when a custody pressure warning covers it', async () => {
+    const stream = uniqueStream('custody-pressure-aged-wake');
+    const http = recordingFetch(axiomOk);
+    vi.stubGlobal('fetch', http.impl);
+    const stub = getStreamDOStub(env, stream);
+    const seeded = Math.ceil((PENDING_MAX_ROWS * PENDING_WARN_PERCENT) / 100);
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.put('pending_counters', { rows: seeded, bytes: seeded });
+    });
+    expect(await stub.acceptBatch(auditBatch(3, 4, stream), true)).toMatchObject({
+      kind: 'pending',
+    });
+    expect(pageTexts(http.requests)).toHaveLength(1);
+
+    // Past the hour a missing sequence would page on, the alarm neither sends the resend the
+    // confirmed pressure page already asked for nor re-arms on the covered deadline.
+    await ageEpisode(stub);
+    const woke = Date.now();
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(pageTexts(http.requests)).toHaveLength(1);
+    const next = await runInDurableObject(stub, async (_instance, state) =>
+      state.storage.getAlarm()
+    );
+    if (next === null) throw new Error('no wake armed');
+    expect(next).toBeGreaterThan(woke);
+  });
+
+  it('lets the missing page post when Slack rejected the pressure warning', async () => {
+    const stream = uniqueStream('custody-pressure-rejected');
+    let slackDown = true;
+    const http = recordingFetch(request => {
+      if (request.url !== SLACK_WEBHOOK) return axiomOk();
+      return slackDown ? new Response('unavailable', { status: 503 }) : axiomOk();
+    });
+    vi.stubGlobal('fetch', http.impl);
+    const stub = getStreamDOStub(env, stream);
+    const seeded = Math.ceil((PENDING_MAX_ROWS * PENDING_WARN_PERCENT) / 100);
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.put('pending_counters', { rows: seeded, bytes: seeded });
+    });
+
+    // Slack refuses the cap warning, so the operator never received the resend action: the
+    // missing-sequence page must still go out for the same episode.
+    expect(await stub.acceptBatch(auditBatch(3, 4, stream), true)).toMatchObject({
+      kind: 'pending',
+    });
+    expect(pageTexts(http.requests)).toEqual([expect.stringContaining('pending custody holds')]);
+
+    slackDown = false;
+    const later = auditBatch(9, 10, stream);
+    for (let attempt = 1; attempt <= GAP_PAGE_ATTEMPTS; attempt += 1) {
+      expect(await stub.acceptBatch(later)).toMatchObject({ kind: 'retry', reason: 'gap' });
+    }
+    await ageGapWatch(stub);
+    expect(await stub.acceptBatch(later)).toMatchObject({ kind: 'gap_stalled' });
+    const pages = pageTexts(http.requests);
+    expect(pages).toHaveLength(2);
+    expect(pages[1]).toContain('sequence 1 has waited');
+    expect(pages[1].endsWith(pageAction(NEXT_STEP_GAP, 'on-call-runbook-gap'))).toBe(true);
   });
 
   it('retries a page Slack did not accept, and never repeats a delivered one', async () => {

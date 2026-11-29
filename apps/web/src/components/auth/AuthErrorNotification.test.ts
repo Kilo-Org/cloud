@@ -36,7 +36,7 @@ const googleHint = {
   lastAuthMethod: 'google',
   lastLogin: '2026-01-01T00:00:00.000Z',
 } satisfies SignInHint;
-const mockHint = jest.fn<() => SignInHint>(() => googleHint);
+const mockHint = jest.fn<SignInHint, []>(() => googleHint);
 jest.mock('@/hooks/useSignInHint', () => ({
   useSignInHint: () => ({
     hint: mockHint(),

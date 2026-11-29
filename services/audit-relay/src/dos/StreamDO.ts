@@ -854,7 +854,10 @@ export class StreamDO extends DurableObject<Env> {
       return null;
     }
     let next = state;
-    if (drained > 0 && (next.attempts !== 0 || next.notBefore !== null || next.retrySince !== null)) {
+    if (
+      drained > 0 &&
+      (next.attempts !== 0 || next.notBefore !== null || next.retrySince !== null)
+    ) {
       next = {
         ...next,
         attempts: 0,

@@ -7,7 +7,10 @@ const UTS_ORG_AUTH_DENIAL_TAGS = {
   uts_org_auth_denial: 'true',
 } as const;
 
-const UTS_ORG_AUTH_DENIAL_HINT = Symbol();
+// Next.js can evaluate instrumentation and route modules in different bundles in one process.
+const denialGlobal: typeof globalThis & { __kilocodeUtsOrgAuthDenialHint?: symbol } = globalThis;
+const UTS_ORG_AUTH_DENIAL_HINT = (denialGlobal.__kilocodeUtsOrgAuthDenialHint ??= Symbol());
+
 const ROUTE_TEMPLATES = [
   '/api/organizations/[id]/defaults',
   '/api/organizations/[id]/browser-policy',

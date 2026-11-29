@@ -3,6 +3,7 @@ import type * as SentryNextjs from '@sentry/nextjs';
 import type { Event, NodeOptions } from '@sentry/nextjs';
 import {
   addBreadcrumb,
+  captureEvent,
   captureException,
   captureMessage,
   captureRequestError,
@@ -17,6 +18,7 @@ import { DrizzleQueryError } from 'drizzle-orm';
 import { initServerSentry } from '@kilocode/web-shared/lib/observability/sentry-server';
 import {
   captureUtsOrgMembershipDenial,
+  getUtsOrgMembershipDenialTags,
   UTS_ORG_AUTH_DENIAL_MESSAGE,
 } from '@kilocode/web-shared/lib/observability/uts-org-auth-denial';
 
@@ -28,6 +30,10 @@ type DenialEnvelopeHeader = {
   sdk?: { name?: string; version?: string };
 };
 type SentEnvelopeItem = [{ type: string }, unknown];
+type DenialReporterModule = {
+  captureUtsOrgMembershipDenial: typeof captureUtsOrgMembershipDenial;
+  getUtsOrgMembershipDenialTags: typeof getUtsOrgMembershipDenialTags;
+};
 
 const sentEnvelopes: Envelope[] = [];
 
@@ -349,6 +355,7 @@ describe('initServerSentry through the real SDK pipeline', () => {
   });
 });
 
+const DENIAL_REPORTER_MODULE = '@kilocode/web-shared/lib/observability/uts-org-auth-denial';
 const UTS_DENIAL_ROUTE_TEMPLATE = '/api/organizations/[id]/browser-policy';
 
 // Public fields any caller can reproduce; only the private hint marks a denial.
@@ -380,6 +387,7 @@ const DENIAL_SENTINELS = {
 describe('UTS organization-membership denial marker', () => {
   test('sends only the fixed marked warning with the safe route template', async () => {
     const sentinel = DENIAL_SENTINELS;
+    let routeReporter: DenialReporterModule | undefined;
 
     withIsolationScope(scope => {
       scope.setUser({
@@ -426,8 +434,33 @@ describe('UTS organization-membership denial marker', () => {
         data: { organization_id: sentinel.breadcrumb },
       });
 
-      captureUtsOrgMembershipDenial(UTS_DENIAL_ROUTE_TEMPLATE);
+      // A separate route bundle evaluates the reporter a second time. The real
+      // Sentry SDK stays shared through its global carrier, so the main graph's
+      // beforeSend and memory transport still see this capture.
+      jest.isolateModules(() => {
+        const routeModule = jest.requireActual<DenialReporterModule>(DENIAL_REPORTER_MODULE);
+        routeReporter = routeModule;
+        routeModule.captureUtsOrgMembershipDenial(UTS_DENIAL_ROUTE_TEMPLATE);
+      });
     });
+
+    const loadedRouteReporter = routeReporter;
+    if (!loadedRouteReporter) {
+      throw new Error('the route-side denial reporter was not loaded');
+    }
+    // A module-local marker (such as a module-scoped Symbol) differs between
+    // these two evaluations, so the main graph's hook would not recognize the
+    // hint; the event would keep the user, request, breadcrumbs and extras
+    // asserted absent below. The unchanged identical-public-field control is
+    // the shape of that failure.
+    expect(loadedRouteReporter.captureUtsOrgMembershipDenial).not.toBe(
+      captureUtsOrgMembershipDenial
+    );
+    expect(loadedRouteReporter.getUtsOrgMembershipDenialTags).not.toBe(
+      getUtsOrgMembershipDenialTags
+    );
+    expect(jest.isMockFunction(captureEvent)).toBe(false);
+    expect(jest.isMockFunction(loadedRouteReporter.captureUtsOrgMembershipDenial)).toBe(false);
 
     const items = await sentItems();
     const eventEnvelopes = sentEnvelopes.filter(envelope =>

@@ -152,12 +152,27 @@ describe('buildSlackMessage — queue_backlog alert', () => {
     expect(text).not.toContain('Next step:');
   });
 
-  it('renders the provided runbook once', () => {
+  it('renders the runbook in the page blocks and the notification fallback', () => {
     const runbookUrl =
       'https://github.com/Kilo-Org/on-call/blob/main/runbooks/session-ingest-health-and-rollout.md';
     const text = JSON.stringify(buildSlackMessage({ ...alert, runbookUrl }));
-    expect(text.split(runbookUrl)).toHaveLength(2);
+    // One link in the message blocks, one in the `text` fallback.
+    expect(text.split(runbookUrl)).toHaveLength(3);
     expect(text).toContain(`Runbook: ${runbookUrl}`);
+  });
+
+  it('keeps the usage queue metadata on ticket messages', () => {
+    const text = JSON.stringify(
+      buildSlackMessage({
+        ...alert,
+        severity: 'ticket',
+        queueName: 'usage-ingest-processing-eu',
+        runbookUrl: 'https://example.test/usage-runbook',
+      })
+    );
+    expect(text).toContain('usage-ingest-processing-eu');
+    expect(text).toContain('Runbook: https://example.test/usage-runbook');
+    expect(text).not.toContain('Next step:');
   });
 });
 
@@ -212,16 +227,35 @@ describe('buildSlackMessage — automation framing', () => {
     },
   ];
 
-  it('starts every page payload with bot: in the visible header and fallback', () => {
+  it('starts every page payload with bot: and carries entity, action and runbook', () => {
     for (const page of pageAlerts) {
       const body = buildSlackMessage(page) as {
         text?: string;
         blocks: Array<{ text?: { text: string } }>;
       };
       expect(body.text?.startsWith('bot: ')).toBe(true);
+      expect(body.text).toContain('Affected: ');
+      expect(body.text).toContain('Next step: ');
       expect(body.blocks[0].text?.text.startsWith('bot: ')).toBe(true);
-      expect(body.text).toBe(body.blocks[0].text?.text);
     }
+  });
+
+  it('escapes the affected entity in the page fallback', () => {
+    const body = buildSlackMessage({
+      alertType: 'error_rate',
+      severity: 'page',
+      provider: 'evil<&>corp',
+      model: 'gpt-4',
+      clientName: 'kilo-gateway',
+      burnRate: 15.1,
+      burnRateThreshold: 14.4,
+      windowMinutes: 5,
+      totalRequests: 10_000,
+      slo: 0.999,
+      currentRate: 0.02,
+    }) as { text?: string };
+    expect(body.text).toContain('Affected: evil&lt;&amp;&gt;corp/gpt-4');
+    expect(body.text).not.toContain('evil<&>corp');
   });
 
   it('leaves ticket payloads as blocks only, without the bot: prefix', () => {

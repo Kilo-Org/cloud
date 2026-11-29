@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { evaluateQueueBacklogAlert } from '../src/alerting/queue-backlog-evaluate';
 import {
   MONITORED_QUEUE_ID,
+  MONITORED_QUEUE_NAME,
+  MONITORED_QUEUE_RUNBOOK,
   QUEUE_BACKLOG_THRESHOLDS,
   type QueueBacklogMetrics,
 } from '../src/alerting/queue-backlog';
@@ -118,7 +120,7 @@ describe('evaluateQueueBacklogAlert', () => {
     });
     expect(JSON.parse(kv.store.get(STATE_KEY) ?? '')).toEqual({
       ticket: { active: true, consecutiveBelowCount: 0 },
-      page: { active: true, consecutiveBelowCount: 0 },
+      page: { active: true, consecutiveBelowCount: 0, nextThresholdCount: 150_000 },
     });
   });
 
@@ -140,7 +142,7 @@ describe('evaluateQueueBacklogAlert', () => {
     });
     expect(JSON.parse(kv.store.get(STATE_KEY) ?? '')).toEqual({
       ticket: { active: true, consecutiveBelowCount: 0 },
-      page: { active: true, consecutiveBelowCount: 0 },
+      page: { active: true, consecutiveBelowCount: 0, nextThresholdCount: 350_000 },
     });
   });
 
@@ -234,5 +236,42 @@ describe('evaluateQueueBacklogAlert', () => {
 
     expect(sentAlerts).toEqual([]);
     expect(kv.putCount).toBe(0);
+  });
+
+  it('adds the ingest queue metadata to the page payload only', async () => {
+    const sentAlerts: AlertPayload[] = [];
+    const notify = async (alert: AlertPayload) => {
+      sentAlerts.push(alert);
+    };
+    const metadata = {
+      queueName: MONITORED_QUEUE_NAME,
+      runbookUrl: MONITORED_QUEUE_RUNBOOK,
+    };
+    const pageOnlyMetrics = { ...metadata, pageOnlyMetadata: true };
+
+    await evaluateQueueBacklogAlert(
+      makeEnv(makeKv()),
+      async () => ({ ...makeMetrics(QUEUE_BACKLOG_THRESHOLDS.page), ...pageOnlyMetrics }),
+      notify
+    );
+    await evaluateQueueBacklogAlert(
+      makeEnv(makeKv()),
+      async () => ({ ...makeMetrics(QUEUE_BACKLOG_THRESHOLDS.ticket), ...pageOnlyMetrics }),
+      notify
+    );
+
+    expect(sentAlerts).toHaveLength(2);
+    expect(sentAlerts[0]).toMatchObject({ severity: 'page', ...metadata });
+    expect(sentAlerts[1]).toEqual({
+      alertType: 'queue_backlog',
+      severity: 'ticket',
+      provider: 'cloudflare',
+      model: MONITORED_QUEUE_ID,
+      clientName: 'queues',
+      backlogCount: QUEUE_BACKLOG_THRESHOLDS.ticket,
+      backlogBytes: 12_345_678,
+      thresholdCount: QUEUE_BACKLOG_THRESHOLDS.ticket,
+      oldestMessageTimestamp: new Date('2026-06-04T08:00:00.000Z'),
+    });
   });
 });

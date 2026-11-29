@@ -4,18 +4,28 @@ import {
   alertEpisodeKey,
   readAlertEpisodeState,
   transitionAlertEpisode,
+  writeAlertEpisodeState,
   type AlertEpisodeState,
 } from '../src/alerting/alert-episode';
 
 function makeKv(entries?: Record<string, string>) {
   const store = new Map(Object.entries(entries ?? {}));
+  const puts: Array<{ key: string; value: string; options?: KVNamespacePutOptions }> = [];
   return {
     get: async (key: string) => store.get(key) ?? null,
-    put: async (key: string, value: string) => {
+    put: async (key: string, value: string, options?: KVNamespacePutOptions) => {
+      puts.push({ key, value, options });
       store.set(key, value);
     },
+    delete: async (key: string) => {
+      store.delete(key);
+    },
     store,
-  } as unknown as KVNamespace & { store: Map<string, string> };
+    puts,
+  } as unknown as KVNamespace & {
+    store: Map<string, string>;
+    puts: Array<{ key: string; value: string; options?: KVNamespacePutOptions }>;
+  };
 }
 
 function observe(
@@ -105,10 +115,22 @@ describe('alert episode state storage', () => {
     );
   });
 
-  it('returns the inactive state when nothing is stored', async () => {
+  it('reports a missing key as inactive and absent', async () => {
     await expect(
       readAlertEpisodeState(makeKv(), 'page:error_rate', 'openai', 'gpt-4', 'kilo-gateway')
-    ).resolves.toEqual({ active: false, consecutiveBelowCount: 0 });
+    ).resolves.toEqual({ state: { active: false, consecutiveBelowCount: 0 }, absent: true });
+  });
+
+  it('reports an explicit closed episode as present', async () => {
+    const kv = makeKv({
+      'o11y:episode:page:error_rate:openai:gpt-4:kilo-gateway': JSON.stringify({
+        active: false,
+        consecutiveBelowCount: 0,
+      }),
+    });
+    await expect(
+      readAlertEpisodeState(kv, 'page:error_rate', 'openai', 'gpt-4', 'kilo-gateway')
+    ).resolves.toEqual({ state: { active: false, consecutiveBelowCount: 0 }, absent: false });
   });
 
   it.each([
@@ -118,10 +140,32 @@ describe('alert episode state storage', () => {
       'out-of-range recovery count',
       JSON.stringify({ active: true, consecutiveBelowCount: CONSECUTIVE_BELOW_TO_RESOLVE }),
     ],
-  ])('recovers from %s', async (_label, raw) => {
+  ])('treats %s as absent', async (_label, raw) => {
     const kv = makeKv({ 'o11y:episode:page:error_rate:openai:gpt-4:kilo-gateway': raw });
     await expect(
       readAlertEpisodeState(kv, 'page:error_rate', 'openai', 'gpt-4', 'kilo-gateway')
-    ).resolves.toEqual({ active: false, consecutiveBelowCount: 0 });
+    ).resolves.toEqual({ state: { active: false, consecutiveBelowCount: 0 }, absent: true });
+  });
+
+  it('expires a closed episode with the legacy page cooldown', async () => {
+    const kv = makeKv();
+    await writeAlertEpisodeState(kv, 'page:error_rate', 'openai', 'gpt-4', 'kilo-gateway', {
+      active: false,
+      consecutiveBelowCount: 0,
+    });
+    expect(kv.puts.at(-1)?.options).toEqual({ expirationTtl: 900 });
+    expect(JSON.parse(kv.puts.at(-1)?.value ?? '')).toEqual({
+      active: false,
+      consecutiveBelowCount: 0,
+    });
+  });
+
+  it('writes an active episode without a TTL so a telemetry gap cannot close it', async () => {
+    const kv = makeKv();
+    await writeAlertEpisodeState(kv, 'page:error_rate', 'openai', 'gpt-4', 'kilo-gateway', {
+      active: true,
+      consecutiveBelowCount: 0,
+    });
+    expect(kv.puts.at(-1)?.options).toBeUndefined();
   });
 });

@@ -29,10 +29,13 @@ function makeEnv(token = 'test-token') {
   const put = vi.fn(async (key: string, value: string, _options?: KVNamespacePutOptions) => {
     store.set(key, value);
   });
+  const del = vi.fn(async (key: string) => {
+    store.delete(key);
+  });
   return {
     env: {
       O11Y_CF_ACCOUNT_ID: 'test-account',
-      O11Y_ALERT_STATE: { get, put } as unknown as KVNamespace,
+      O11Y_ALERT_STATE: { get, put, delete: del } as unknown as KVNamespace,
       STS: stsBundle({
         O11Y_CF_CONTAINERS_API_TOKEN: token,
         O11Y_SLACK_WEBHOOK_PAGE: 'https://hooks.slack.com/page',
@@ -266,14 +269,57 @@ describe('evaluateContainerAllocations', () => {
   });
 
   it('closes the episode after three consecutive ticks below the page threshold and pages again on the next crossing', async () => {
-    const { env, store } = makeEnv();
+    const { env, store, put } = makeEnv();
     const notify = vi.fn(async (_alert: AlertPayload) => {});
     for (const total of [5000, 5000, 5000, 4999, 4999, 4999, 4000, 5000]) {
       await evaluateAt(env, total, notify);
     }
 
+    expect(put).toHaveBeenCalledWith(
+      EPISODE_KEY,
+      JSON.stringify({ active: false, consecutiveBelowCount: 0 }),
+      { expirationTtl: 900 }
+    );
+    expect(
+      store.has(`o11y:alert:page:container_capacity:cloudflare:${application.name}:containers`)
+    ).toBe(true);
     expect(notify).toHaveBeenCalledTimes(2);
     expect(notify.mock.calls.map(([alert]) => alert.severity)).toEqual(['page', 'page']);
+    expect(JSON.parse(store.get(EPISODE_KEY) ?? '')).toEqual({
+      active: true,
+      consecutiveBelowCount: 0,
+    });
+  });
+
+  it('does not fall through to a ticket after the page marker expires while the episode is open', async () => {
+    const { env, store } = makeEnv();
+    const notify = vi.fn(async (_alert: AlertPayload) => {});
+
+    await evaluateAt(env, 5000, notify);
+    store.delete(`o11y:alert:page:container_capacity:cloudflare:${application.name}:containers`);
+
+    for (const total of [5000, 4999, 1500]) {
+      await evaluateAt(env, total, notify);
+    }
+    expect(notify).toHaveBeenCalledTimes(1);
+
+    for (let check = 0; check < 4; check += 1) {
+      await evaluateAt(env, 1500, notify);
+    }
+    expect(notify.mock.calls.map(([alert]) => alert.severity)).toEqual(['page', 'ticket']);
+  });
+
+  it('seeds the episode from an existing page marker instead of re-paging', async () => {
+    const { env, store } = makeEnv();
+    store.set(
+      `o11y:alert:page:container_capacity:cloudflare:${application.name}:containers`,
+      new Date().toISOString()
+    );
+    const notify = vi.fn(async (_alert: AlertPayload) => {});
+
+    await evaluateAt(env, 5000, notify);
+
+    expect(notify).not.toHaveBeenCalled();
     expect(JSON.parse(store.get(EPISODE_KEY) ?? '')).toEqual({
       active: true,
       consecutiveBelowCount: 0,
@@ -284,7 +330,6 @@ describe('evaluateContainerAllocations', () => {
     const { env } = makeEnv();
     const notify = vi.fn(async (_alert: AlertPayload) => {});
     const query = vi.fn(async () => ({ running: 5000, provisioning: 0, stopping: 0 }));
-
     await evaluateContainerAllocations(env, query, notify);
     query.mockRejectedValue(new Error('Cloudflare unavailable'));
     for (let check = 0; check < 3; check += 1) {

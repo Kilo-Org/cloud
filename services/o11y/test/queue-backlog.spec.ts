@@ -55,9 +55,27 @@ describe('transitionQueueBacklogState', () => {
     });
     expect(transition.state).toEqual({
       ticket: { active: true, consecutiveBelowCount: 0 },
-      page: { active: true, consecutiveBelowCount: 0 },
+      page: {
+        active: true,
+        consecutiveBelowCount: 0,
+        nextThresholdCount: 350_000,
+      },
     });
     expect(transitionQueueBacklogState(transition.state, backlogCount).alert).toBeNull();
+  });
+
+  it('writes the rollback-only band field from the backlog that opened the page', () => {
+    const transition = transitionQueueBacklogState(inactiveState(), QUEUE_BACKLOG_THRESHOLDS.page);
+
+    expect(transition.state.page).toEqual({
+      active: true,
+      consecutiveBelowCount: 0,
+      nextThresholdCount: 150_000,
+    });
+
+    const later = transitionQueueBacklogState(transition.state, 900_000);
+    expect(later.alert).toBeNull();
+    expect(later.state.page).toEqual(transition.state.page);
   });
 
   it('does not page again when the backlog rises after a partial recovery', () => {

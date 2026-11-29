@@ -65,7 +65,11 @@ export async function queryQueueBacklog(
   return {
     queueId,
     ...(queueId === MONITORED_QUEUE_ID
-      ? { queueName: MONITORED_QUEUE_NAME, runbookUrl: MONITORED_QUEUE_RUNBOOK }
+      ? {
+          queueName: MONITORED_QUEUE_NAME,
+          runbookUrl: MONITORED_QUEUE_RUNBOOK,
+          pageOnlyMetadata: true,
+        }
       : {}),
     backlogCount: parsed.result.backlog_count,
     backlogBytes: parsed.result.backlog_bytes,

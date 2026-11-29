@@ -13,6 +13,8 @@ export type QueueBacklogMetrics = {
   queueId: string;
   queueName?: string;
   runbookUrl?: string;
+  /** True when name/runbook were added with this sender and belong to a page. */
+  pageOnlyMetadata?: boolean;
   backlogCount: number;
   backlogBytes: number;
   oldestMessageTimestamp?: Date;

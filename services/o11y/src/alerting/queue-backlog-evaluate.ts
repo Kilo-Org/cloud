@@ -29,6 +29,10 @@ export async function evaluateQueueBacklogAlert(
   const transition = transitionQueueBacklogState(currentState, metrics.backlogCount);
 
   if (transition.alert !== null) {
+    // Session-ingest name/runbook are new metadata that belongs to the page;
+    // the usage queue's existing metadata stays on every severity.
+    const includeMetadata =
+      metrics.pageOnlyMetadata !== true || transition.alert.severity === 'page';
     await notifyFn(
       {
         alertType: 'queue_backlog',
@@ -39,8 +43,8 @@ export async function evaluateQueueBacklogAlert(
         backlogCount: metrics.backlogCount,
         backlogBytes: metrics.backlogBytes,
         thresholdCount: transition.alert.thresholdCount,
-        ...(metrics.queueName ? { queueName: metrics.queueName } : {}),
-        ...(metrics.runbookUrl ? { runbookUrl: metrics.runbookUrl } : {}),
+        ...(includeMetadata && metrics.queueName ? { queueName: metrics.queueName } : {}),
+        ...(includeMetadata && metrics.runbookUrl ? { runbookUrl: metrics.runbookUrl } : {}),
         oldestMessageTimestamp: metrics.oldestMessageTimestamp,
       },
       env

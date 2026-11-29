@@ -82,7 +82,7 @@ export const TTFB_PAGE_RUNBOOK_URL = `${ON_CALL_RUNBOOK_BASE}/o11y-ttfb-latency-
 export const CONTAINER_CAPACITY_PAGE_RUNBOOK_URL = `${ON_CALL_RUNBOOK_BASE}/cloud-agent-container-capacity-alert.md`;
 
 const CONTAINER_CAPACITY_NEXT_STEP =
-  'attribute the growth to accounts, then check the app max_instances and the account vCPU quota before raising either; block abusive accounts';
+  'corroborate this allocation growth against the live container metrics and the app configuration, then send the evidence to the capacity owner; the owner authorizes any mitigation. Do not drain or delete containers from this alert';
 const QUEUE_BACKLOG_NEXT_STEP =
   'read backlog age, consumer concurrency and DeleteMessage outcomes on the queue metrics page; if backlog grows while concurrency is flat, check the consumer Worker. Do not purge or pause the queue';
 
@@ -100,13 +100,25 @@ function headerBlock(severity: AlertSeverity, text: string): object {
   };
 }
 
+/** Values come from telemetry, so escape Slack's control characters. */
+function escapeSlackText(value: string): string {
+  return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+}
+
 /**
- * Page messages carry a fallback that names the automation, which is what
- * Slack shows in notifications. Ticket messages keep their previous body.
+ * Page messages carry a fallback that names the automation, the affected
+ * entity, the first read-only action and the runbook, which is what Slack
+ * shows in notifications. Ticket messages keep their previous body.
  */
-function slackBody(severity: AlertSeverity, headerText: string, blocks: object[]): object {
+function slackBody(
+  severity: AlertSeverity,
+  headerText: string,
+  blocks: object[],
+  pageBody?: string
+): object {
   if (severity !== 'page') return { blocks };
-  return { text: `${BOT_PREFIX}${headerText}`, blocks };
+  const fallback = pageBody ? `${headerText}\n${pageBody}` : headerText;
+  return { text: `${BOT_PREFIX}${fallback}`, blocks };
 }
 
 // ── Formatting helpers ───────────────────────────────────────────────────────
@@ -161,6 +173,10 @@ function buildSloMetricLine(alert: SloAlertPayload): string {
 
 function buildSloSlackMessage(alert: SloAlertPayload): object {
   const headerText = `${formatSeverityLabel(alert.severity)} — LLM ${formatAlertTypeLabel(alert.alertType)} SLO Breach`;
+  const pageBody =
+    alert.severity === 'page'
+      ? `Affected: ${escapeSlackText(alert.provider)}/${escapeSlackText(alert.model)} (client ${escapeSlackText(alert.clientName)}).\n${buildPageGuidance(alert.alertType)}`
+      : undefined;
 
   const blocks = [
     headerBlock(alert.severity, headerText),
@@ -193,11 +209,15 @@ function buildSloSlackMessage(alert: SloAlertPayload): object {
       : []),
   ];
 
-  return slackBody(alert.severity, headerText, blocks);
+  return slackBody(alert.severity, headerText, blocks, pageBody);
 }
 
 function buildContainerAllocationSlackMessage(alert: ContainerAllocationAlertPayload): object {
   const headerText = `${formatSeverityLabel(alert.severity)} - Container Allocation Alert`;
+  const pageBody =
+    alert.severity === 'page'
+      ? `Affected: ${escapeSlackText(alert.model)}.\nNext step: ${CONTAINER_CAPACITY_NEXT_STEP}.\nRunbook: ${CONTAINER_CAPACITY_PAGE_RUNBOOK_URL}`
+      : undefined;
 
   const blocks = [
     headerBlock(alert.severity, headerText),
@@ -230,13 +250,19 @@ function buildContainerAllocationSlackMessage(alert: ContainerAllocationAlertPay
       : []),
   ];
 
-  return slackBody(alert.severity, headerText, blocks);
+  return slackBody(alert.severity, headerText, blocks, pageBody);
 }
 
 function buildQueueBacklogSlackMessage(alert: QueueBacklogAlertPayload): object {
   const headerText = `${formatSeverityLabel(alert.severity)} — Queue Backlog Alert`;
   const oldestMessageTimestamp = alert.oldestMessageTimestamp?.toISOString() ?? 'Unknown';
+  // The ingest caller only puts its new name/runbook on the page payload, so a
+  // ticket renders exactly the fields it did before that sender.
   const pageGuidance = alert.severity === 'page' ? `\nNext step: ${QUEUE_BACKLOG_NEXT_STEP}.` : '';
+  const pageBody =
+    alert.severity === 'page'
+      ? `Affected: ${escapeSlackText(alert.queueName ?? alert.model)}.\nNext step: ${QUEUE_BACKLOG_NEXT_STEP}.${alert.runbookUrl ? `\nRunbook: ${alert.runbookUrl}` : ''}`
+      : undefined;
 
   const blocks = [
     headerBlock(alert.severity, headerText),
@@ -265,7 +291,7 @@ function buildQueueBacklogSlackMessage(alert: QueueBacklogAlertPayload): object 
     },
   ];
 
-  return slackBody(alert.severity, headerText, blocks);
+  return slackBody(alert.severity, headerText, blocks, pageBody);
 }
 
 function buildDeadLetterQueueSlackMessage(alert: DeadLetterQueueAlertPayload): object {

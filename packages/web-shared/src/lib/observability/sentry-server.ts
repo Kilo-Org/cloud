@@ -11,8 +11,8 @@ import {
   scrubSentryEvent,
 } from '@kilocode/web-shared/lib/observability/sentry-event-scrub';
 import {
+  getUtsOrgMembershipDenialTags,
   UTS_ORG_AUTH_DENIAL_MESSAGE,
-  UTS_ORG_AUTH_DENIAL_TAGS,
 } from '@kilocode/web-shared/lib/observability/uts-org-auth-denial';
 
 export { sanitizeSentryRequestData } from '@kilocode/web-shared/lib/observability/sentry-request-data';
@@ -156,11 +156,8 @@ export function initServerSentry(): void {
         return null;
       }
 
-      if (
-        event.message === UTS_ORG_AUTH_DENIAL_MESSAGE &&
-        event.tags?.source === UTS_ORG_AUTH_DENIAL_TAGS.source &&
-        event.tags.uts_org_auth_denial === UTS_ORG_AUTH_DENIAL_TAGS.uts_org_auth_denial
-      ) {
+      const denialTags = getUtsOrgMembershipDenialTags(hint);
+      if (denialTags) {
         // Attachments are inherited through the SDK hint and sent outside the event payload.
         delete hint.attachments;
         return {
@@ -169,7 +166,7 @@ export function initServerSentry(): void {
           timestamp: event.timestamp,
           message: UTS_ORG_AUTH_DENIAL_MESSAGE,
           level: 'warning',
-          tags: { ...UTS_ORG_AUTH_DENIAL_TAGS },
+          tags: denialTags,
         };
       }
 

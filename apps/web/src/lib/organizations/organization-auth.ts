@@ -190,11 +190,10 @@ export async function getAuthorizedOrgContext(
 
   if (!user.is_admin || options.membershipOnly) {
     // A UTS bearer passed the gate's replica membership check, so reaching here means the primary
-    // now refuses it (or the route needs a higher role). Its telemetry carries the fixed reason
-    // only, never the subject or the organization.
+    // now refuses it (or the route needs a higher role). Its telemetry omits the subject and org.
     if (auth.userBearerFamily === 'uts') {
       warnExceptInTest(UTS_ORG_AUTH_DENIAL_MESSAGE);
-      captureUtsOrgMembershipDenial();
+      captureUtsOrgMembershipDenial(options.supportKey);
     } else {
       warnInSentry(
         `User ${user.id} attempted to access organization ${organizationId} without sufficient permissions`

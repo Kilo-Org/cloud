@@ -15,10 +15,19 @@ import {
 import { initTRPC } from '@trpc/server';
 import { DrizzleQueryError } from 'drizzle-orm';
 import { initServerSentry } from '@kilocode/web-shared/lib/observability/sentry-server';
-import { captureUtsOrgMembershipDenial } from '@kilocode/web-shared/lib/observability/uts-org-auth-denial';
+import {
+  captureUtsOrgMembershipDenial,
+  UTS_ORG_AUTH_DENIAL_MESSAGE,
+} from '@kilocode/web-shared/lib/observability/uts-org-auth-denial';
 
 type Transport = ReturnType<NonNullable<NodeOptions['transport']>>;
 type Envelope = Parameters<Transport['send']>[0];
+type DenialEnvelopeHeader = {
+  event_id?: string;
+  sent_at?: string;
+  sdk?: { name?: string; version?: string };
+};
+type SentEnvelopeItem = [{ type: string }, unknown];
 
 const sentEnvelopes: Envelope[] = [];
 
@@ -340,15 +349,26 @@ describe('initServerSentry through the real SDK pipeline', () => {
   });
 });
 
-const UTS_DENIAL_MESSAGE = 'UTS bearer refused: no qualifying organization membership';
+const UTS_DENIAL_ROUTE_TEMPLATE = '/api/organizations/[id]/browser-policy';
 
-// One distinct marker per inherited location, so a leak identifies its source.
-const DENIAL_MARKERS = {
+// Public fields any caller can reproduce; only the private hint marks a denial.
+const DENIAL_PUBLIC_TAGS = {
+  source: 'org_auth',
+  uts_org_auth_denial: 'true',
+  route_template: UTS_DENIAL_ROUTE_TEMPLATE,
+} as const;
+
+// One distinct sentinel per inherited location, so a leak identifies its source.
+const DENIAL_SENTINELS = {
   userId: 'synthetic-denial-user-4f1c8a72',
   urlPath: 'synthetic-denial-url-path-7d2e9b04',
   queryKey: 'synthetic-denial-query-key-9b3e5d61',
   queryValue: 'synthetic-denial-query-value-3a8c6f25',
   referer: 'synthetic-denial-referer-2a7c4e90',
+  pathname: 'synthetic-denial-x-pathname-6c1d8e40',
+  cookie: 'synthetic-denial-cookie-0b7a3f52',
+  body: 'synthetic-denial-body-8d4e2a16',
+  sampling: 'synthetic-denial-sampling-5f9c1b73',
   breadcrumb: 'synthetic-denial-breadcrumb-6d8f1b35',
   context: 'synthetic-denial-context-0e9a7c48',
   extra: 'synthetic-denial-extra-5b2d8f16',
@@ -358,80 +378,141 @@ const DENIAL_MARKERS = {
 } as const;
 
 describe('UTS organization-membership denial marker', () => {
-  test('sends only the fixed marked warning without inherited identity', async () => {
+  test('sends only the fixed marked warning with the safe route template', async () => {
+    const sentinel = DENIAL_SENTINELS;
+
     withIsolationScope(scope => {
       scope.setUser({
-        id: DENIAL_MARKERS.userId,
-        email: `${DENIAL_MARKERS.userId}@example.test`,
-        username: DENIAL_MARKERS.userId,
+        id: sentinel.userId,
+        email: `${sentinel.userId}@example.test`,
+        username: sentinel.userId,
       });
       scope.setSDKProcessingMetadata({
         normalizedRequest: {
-          url: `https://app.kilo.sh/api/organizations/${DENIAL_MARKERS.urlPath}?${DENIAL_MARKERS.queryKey}=${DENIAL_MARKERS.queryValue}&view=summary`,
-          query_string: `${DENIAL_MARKERS.queryKey}=${DENIAL_MARKERS.queryValue}&view=summary`,
+          url: `https://app.kilo.sh/api/organizations/${sentinel.urlPath}?${sentinel.queryKey}=${sentinel.queryValue}&view=summary`,
+          method: 'GET',
+          query_string: `${sentinel.queryKey}=${sentinel.queryValue}&view=summary`,
+          data: { request_body: sentinel.body },
+          cookies: { session: sentinel.cookie },
           headers: {
             host: 'app.kilo.sh',
-            referer: `https://app.kilo.sh/organizations/${DENIAL_MARKERS.referer}/settings?tab=members`,
-            'x-pathname': `/api/organizations/${DENIAL_MARKERS.urlPath}`,
+            cookie: `session=${sentinel.cookie}`,
+            referer: `https://app.kilo.sh/organizations/${sentinel.referer}/settings?tab=members`,
+            'x-pathname': `/api/organizations/${sentinel.pathname}`,
             'x-request-id': 'req_synthetic_denial',
           },
         },
+        // Scope sampling metadata would otherwise reach the envelope trace header.
+        dynamicSamplingContext: {
+          trace_id: sentinel.sampling,
+          public_key: 'fakepublickey',
+          sampled: 'true',
+        },
       });
       scope.setContext('denial_context', {
-        organization_id: DENIAL_MARKERS.context,
-        subject: DENIAL_MARKERS.context,
+        organization_id: sentinel.context,
+        subject: sentinel.context,
       });
-      scope.setExtra('denial_extra', { subject: DENIAL_MARKERS.extra });
-      scope.setTag('denial_tag', DENIAL_MARKERS.tag);
-      scope.setFingerprint([DENIAL_MARKERS.fingerprint]);
+      scope.setExtra('denial_extra', { subject: sentinel.extra });
+      scope.setTag('denial_tag', sentinel.tag);
+      scope.setFingerprint([sentinel.fingerprint]);
       scope.addAttachment({
         filename: 'synthetic-denial-attachment.txt',
-        data: DENIAL_MARKERS.attachment,
+        data: sentinel.attachment,
       });
       addBreadcrumb({
         category: 'fetch',
-        message: `GET /organizations/${DENIAL_MARKERS.breadcrumb}`,
-        data: { organization_id: DENIAL_MARKERS.breadcrumb },
+        message: `GET /organizations/${sentinel.breadcrumb}`,
+        data: { organization_id: sentinel.breadcrumb },
       });
 
-      captureUtsOrgMembershipDenial();
+      captureUtsOrgMembershipDenial(UTS_DENIAL_ROUTE_TEMPLATE);
     });
 
     const items = await sentItems();
+    const eventEnvelopes = sentEnvelopes.filter(envelope =>
+      (envelope[1] as SentEnvelopeItem[]).some(([header]) => header.type === 'event')
+    );
+    expect(eventEnvelopes).toHaveLength(1);
+    const denialEnvelope = eventEnvelopes[0];
+    if (!denialEnvelope) {
+      throw new Error('the marked UTS denial envelope was not sent');
+    }
+
     const event = items
       .filter(item => item.type === 'event')
       .map(item => item.payload as Event)
-      .find(candidate => candidate.message === UTS_DENIAL_MESSAGE);
+      .find(candidate => candidate.message === UTS_ORG_AUTH_DENIAL_MESSAGE);
     if (!event) {
       throw new Error('the marked UTS denial event was not sent');
     }
 
-    expect(event.level).toBe('warning');
-    expect(event.tags).toEqual({ source: 'org_auth', uts_org_auth_denial: 'true' });
-    expect(event.user).toBeUndefined();
-    expect(event.request).toBeUndefined();
-    expect(event.breadcrumbs).toBeUndefined();
-    expect(event.contexts).toBeUndefined();
-    expect(event.extra).toBeUndefined();
-    expect(event.fingerprint).toBeUndefined();
+    // Whole envelope: only the fixed event item, no attachment item, no trace header.
+    const envelopeHeader = denialEnvelope[0] as DenialEnvelopeHeader;
+    const envelopeItems = denialEnvelope[1] as SentEnvelopeItem[];
+    expect(
+      Object.entries(envelopeHeader)
+        .filter(([, value]) => value !== undefined)
+        .map(([key]) => key)
+        .sort()
+    ).toEqual(['event_id', 'sdk', 'sent_at']);
+    expect(envelopeHeader.event_id).toBe(event.event_id);
+    expect(envelopeHeader.sdk).toEqual({
+      name: expect.stringMatching(/^sentry\.javascript\./),
+      version: expect.any(String),
+    });
+    const sentAt = envelopeHeader.sent_at;
+    if (typeof sentAt !== 'string') {
+      throw new Error('the denial envelope has no sent_at');
+    }
+    expect(new Date(sentAt).toISOString()).toBe(sentAt);
+    expect(envelopeItems.map(([header]) => header)).toEqual([{ type: 'event' }]);
+    expect(envelopeItems[0]?.[1]).toBe(event);
 
-    const serialized = JSON.stringify(sentEnvelopes).toLowerCase();
-    expect(serialized).toContain(UTS_DENIAL_MESSAGE.toLowerCase());
-    expect(serialized).toContain('uts_org_auth_denial');
-    expect(serialized).not.toContain('synthetic-denial-');
-    expect(items.map(item => item.type)).not.toContain('attachment');
+    // Whole event: the fixed diagnostic plus the SDK metadata the envelope adds.
+    expect(
+      Object.entries(event)
+        .filter(([, value]) => value !== undefined)
+        .map(([key]) => key)
+        .sort()
+    ).toEqual(['event_id', 'level', 'message', 'sdk', 'tags', 'timestamp']);
+    expect(event.timestamp).toEqual(expect.any(Number));
+    expect(Number.isFinite(event.timestamp)).toBe(true);
+    expect(event.level).toBe('warning');
+    expect(event.message).toBe(UTS_ORG_AUTH_DENIAL_MESSAGE);
+    expect(event.tags).toEqual(DENIAL_PUBLIC_TAGS);
+    expect(event.sdk).toMatchObject({
+      name: envelopeHeader.sdk?.name,
+      version: envelopeHeader.sdk?.version,
+      integrations: [],
+    });
+    expect(
+      Object.entries(event.sdk ?? {})
+        .filter(([, value]) => value !== undefined)
+        .map(([key]) => key)
+        .sort()
+    ).toEqual(['integrations', 'name', 'packages', 'version']);
+    const sentryPackageNames = event.sdk?.packages?.map(pkg => pkg.name) ?? [];
+    expect(sentryPackageNames).toContain('npm:@sentry/nextjs');
+    expect(sentryPackageNames.every(name => /^npm:@sentry\/[a-z-]+$/.test(name))).toBe(true);
+
+    expect(JSON.stringify(sentEnvelopes).toLowerCase()).not.toContain('synthetic-denial-');
   });
 
-  test('keeps an unmarked warning on the existing event policy', async () => {
+  test('does not treat an identical public capture as a marked denial', async () => {
     const controlUserId = 'control-user-6b2f1a83';
-    const controlQuery = 'control_view_key=kept&view=summary';
 
     withIsolationScope(scope => {
-      scope.setUser({ id: controlUserId, email: 'control@example.test' });
+      scope.setUser({
+        id: controlUserId,
+        email: 'control@example.test',
+        username: 'control-user',
+      });
       scope.setSDKProcessingMetadata({
         normalizedRequest: {
-          url: `https://app.kilo.sh/settings/profile?${controlQuery}`,
-          query_string: controlQuery,
+          url: 'https://app.kilo.sh/settings/profile?email=control%40example.test&tab=summary',
+          method: 'GET',
+          query_string: 'email=control%40example.test&tab=summary',
           headers: {
             host: 'app.kilo.sh',
             referer: 'https://app.kilo.sh/settings/profile?tab=account',
@@ -446,22 +527,25 @@ describe('UTS organization-membership denial marker', () => {
         data: { status_code: 200 },
       });
 
-      captureMessage('ordinary warning for the unmarked control', {
+      // Same public message, level and tags as the marked denial, but the public
+      // API cannot carry the private hint, so the ordinary policy stays in force.
+      captureMessage(UTS_ORG_AUTH_DENIAL_MESSAGE, {
         level: 'warning',
-        tags: { source: 'app' },
+        tags: { ...DENIAL_PUBLIC_TAGS },
       });
     });
 
     const [event] = await sentEvents();
     if (!event) {
-      throw new Error('the unmarked control event was not sent');
+      throw new Error('the identical public capture was not sent');
     }
 
-    expect(event.message).toBe('ordinary warning for the unmarked control');
+    expect(event.message).toBe(UTS_ORG_AUTH_DENIAL_MESSAGE);
     expect(event.level).toBe('warning');
-    expect(event.tags).toEqual({ source: 'app' });
+    expect(event.tags).toEqual(DENIAL_PUBLIC_TAGS);
     expect(event.user).toEqual({ id: controlUserId });
-    expect(event.request?.query_string).toBe('control_view_key=[Filtered]&view=[Filtered]');
+    expect(event.request?.url).toBe('https://app.kilo.sh/settings/profile?tab=%5BFiltered%5D');
+    expect(event.request?.query_string).toBe('tab=[Filtered]');
     expect(event.request?.headers?.referer).toBe('https://app.kilo.sh/settings/profile');
     expect(event.extra?.control_extra).toEqual({ surface: 'settings' });
     expect(event.breadcrumbs?.map(breadcrumb => breadcrumb.category)).toEqual(['fetch']);

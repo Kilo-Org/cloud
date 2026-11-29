@@ -50,7 +50,6 @@ export function stsIssuerOf(environment: StsEnvironment, configured?: string): s
   return null;
 }
 
-
 /** A service that accepts tokens: one audience per token, never a list. */
 export const AudienceSchema = z.string().regex(/^[a-z0-9-]+$/);
 export type Audience = z.infer<typeof AudienceSchema>;

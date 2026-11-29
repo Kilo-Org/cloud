@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
   UTS_ENDPOINTS,
   UTS_FEED_READER_ENTRYPOINT,
@@ -632,8 +632,8 @@ function feedHttpsProblems(block: Block): string[] {
 }
 
 /**
- * The STS issuer each UTS environment's feed blocks name; a local development Worker names
- * staging's.
+ * The STS issuer each UTS environment's feed blocks name; a deployed development Worker (none
+ * exists) would name staging's. The local block names the local issuer `sts-local` serves.
  */
 const FEED_STS_ISSUERS: Readonly<Record<UtsEnvironment, string>> = {
   development: STS_ISSUERS.staging,
@@ -641,12 +641,17 @@ const FEED_STS_ISSUERS: Readonly<Record<UtsEnvironment, string>> = {
   production: STS_ISSUERS.production,
 };
 
+/** The issuer `block` must name: the local block's own loopback issuer, else its environment's. */
+function feedStsIssuer(block: Block, environment: UtsEnvironment): string {
+  return block.env === 'local' ? LOCAL_STS_ISSUER : FEED_STS_ISSUERS[environment];
+}
+
 /** A bare loopback origin, the stand-in issuer of the local end-to-end runs. */
 const LOOPBACK_STS_URL = z.url({ protocol: /^http$/, hostname: /^(localhost|127\.0\.0\.1)$/ });
 
 /** Whether `stsUrl` is the STS issuer of `environment`, or the local block's loopback stand-in. */
 function stsUrlAccepted(block: Block, environment: UtsEnvironment, stsUrl: string): boolean {
-  if (stsUrl === FEED_STS_ISSUERS[environment]) return true;
+  if (stsUrl === feedStsIssuer(block, environment)) return true;
   if (block.env !== 'local') return false;
   const loopback = LOOPBACK_STS_URL.safeParse(stsUrl);
   return loopback.success && new URL(loopback.data).origin === stsUrl;

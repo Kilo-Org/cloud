@@ -140,8 +140,7 @@ function stsRouteConfig(env: InternalCredentialEnv): StsRouteConfig | { error: s
   if (!environment.success) return { error: 'sts_environment' };
   const issuer = stsIssuerOf(environment.data, env.STS_ISSUER);
   if (issuer === null) return { error: 'sts_issuer' };
-  const origin =
-    issuer === LOCAL_STS_ISSUER ? LOCAL_ORIGIN : RESOURCE_ORIGINS[environment.data];
+  const origin = issuer === LOCAL_STS_ISSUER ? LOCAL_ORIGIN : RESOURCE_ORIGINS[environment.data];
   if (origin === undefined) return { error: 'resource_origin' };
   return { environment: environment.data, issuer, origin };
 }

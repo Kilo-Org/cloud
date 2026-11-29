@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
 import { UTS_MINT_DEPLOYMENTS, type UtsEnvironment, utsScopeEntry } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -668,7 +668,7 @@ describe('the UTS configs themselves', () => {
     }
   });
 
-  it('leave the HTTPS feed off in production, and on in staging and the local block, both naming the staging STS issuer', () => {
+  it('leave the HTTPS feed off in production, and on in staging and the local block, each naming its own STS issuer', () => {
     const feed = configAt(FEED_CONFIG).config;
     const varsOf = (vars: Record<string, unknown> | undefined) => ({
       enabled: vars?.FEED_HTTPS_ENABLED,
@@ -681,7 +681,7 @@ describe('the UTS configs themselves', () => {
     });
     expect(varsOf(feed.env?.local?.vars)).toEqual({
       enabled: 'true',
-      sts: STS_ISSUERS.staging,
+      sts: LOCAL_STS_ISSUER,
     });
   });
 

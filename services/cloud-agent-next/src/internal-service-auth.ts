@@ -129,8 +129,7 @@ export function stsResource(
   if (!parsed.success) return { error: 'sts_environment' };
   const resolved = stsIssuerOf(parsed.data, issuer);
   if (resolved === null) return { error: 'sts_issuer' };
-  const origin =
-    resolved === LOCAL_STS_ISSUER ? LOCAL_ORIGIN : RESOURCE_ORIGINS[parsed.data];
+  const origin = resolved === LOCAL_STS_ISSUER ? LOCAL_ORIGIN : RESOURCE_ORIGINS[parsed.data];
   if (origin === undefined) return { error: 'resource_origin' };
   return {
     environment: parsed.data,

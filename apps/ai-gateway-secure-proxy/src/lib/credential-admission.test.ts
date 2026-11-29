@@ -1,8 +1,4 @@
-import {
-  LOCAL_STS_ISSUER,
-  STS_ISSUERS,
-  STS_SECURE_PROXY_FORWARD,
-} from '@kilocode/sts-contracts';
+import { LOCAL_STS_ISSUER, STS_ISSUERS, STS_SECURE_PROXY_FORWARD } from '@kilocode/sts-contracts';
 import { generateKeyPairSync, sign, type KeyObject } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {

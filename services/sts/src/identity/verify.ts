@@ -287,12 +287,17 @@ function isExchangedFromFunctionToken(payload: JWTPayload, issuer: string): bool
  * names the ref it was called at, while `ref` is the calling run's: an entry pinned to one listed
  * ref never admits a run on another.
  */
-function meetsGithubBindings(payload: JWTPayload, identity: GithubIdentity): boolean {
+function meetsGithubBindings(
+  payload: JWTPayload,
+  identity: GithubIdentity,
+  jobWorkflowRef: string
+): boolean {
   const ref = claim(payload, 'ref');
   if (ref === null || !identity.refs.includes(ref)) return false;
-  if (!claim(payload, 'job_workflow_ref')?.endsWith(`@${ref}`)) return false;
+  if (!jobWorkflowRef.endsWith(`@${ref}`)) return false;
   const event = claim(payload, 'event_name');
-  if (!identity.events.some(listed => listed === event)) return false;
+  const events = identity.jobWorkflowEvents?.[jobWorkflowRef] ?? identity.events;
+  if (!events.some(listed => listed === event)) return false;
   const subject = claim(payload, 'sub');
   if (subject === githubSubject(identity, ref)) return true;
   // Kilo-Org/kilocode only (the loader refuses the flag elsewhere): its default subject, with the
@@ -543,16 +548,18 @@ export class IdentityVerifier {
           if (claim(payload, 'repository_owner_id') !== identity.repositoryOwnerId) continue;
           // The loader admits one policy per repository, GitHub environment and workflow file, so
           // at most one policy gets past these two checks.
+          const jobWorkflowRef = claim(payload, 'job_workflow_ref');
           if (
             claim(payload, 'environment') !== (identity.environment ?? null) ||
-            !identity.jobWorkflowRefs.includes(claim(payload, 'job_workflow_ref') ?? '')
+            jobWorkflowRef === null ||
+            !identity.jobWorkflowRefs.includes(jobWorkflowRef)
           ) {
             unmatchedRepository = true;
             continue;
           }
           // From here the token names this policy's workflow: a failed binding is a rejection,
           // not an unknown workload.
-          if (!meetsGithubBindings(payload, identity)) {
+          if (!meetsGithubBindings(payload, identity, jobWorkflowRef)) {
             return rejected(policy.workload, 'identity_rejected');
           }
           if (!policy.environments.includes(this.options.environment)) {

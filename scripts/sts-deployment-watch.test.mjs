@@ -453,6 +453,7 @@ test('the health page says what to do and links its runbook', () => {
   );
   assert.match(stale.text, /^bot: /);
   assert.match(stale.text, /First action: open the newest failed watch run/);
+  assert.match(stale.text, /next automatic scheduled run succeeds/);
   assert.ok(stale.text.includes(WATCH_STALE_RUNBOOK));
   const failed = healthPayload({ reason: 'failed' }, 'https://gh/run');
   assert.match(failed.text, /^bot: /);
@@ -1263,7 +1264,7 @@ test('the inline fallback script decides from stubs with the schedule lane and a
   assert.equal(requestArgs.request.redirect, 'manual');
   assert.ok(requestArgs.request.signal instanceof AbortSignal);
   assert.equal(ok.fetches[0].init.redirect, 'error');
-  assert.ok(ok.fetches[0].init.signal instanceof AbortSignal);
+  assert.equal(ok.fetches[0].init.signal, requestArgs.request.signal);
   assert.equal(ok.fetches[0].init.headers, undefined);
   // A headerless body over the cap is cancelled and makes no decision.
   let cancelled = false;

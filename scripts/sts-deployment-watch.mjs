@@ -290,11 +290,9 @@ export function slackPayload({ found, clamped, clampReason, since }, runUrl) {
 /** The Slack message for a stale watch or a failed health check, with its first action. */
 export function healthPayload({ reason, workflowUrl }, runUrl) {
   const text =
-    reason === 'unknown'
-      ? `bot: STS deployment watch cannot identify the last automatic scheduled success in its inspected history, so STS deployments may be unchecked: ${workflowUrl}\nFirst action: open the newest failed watch run and confirm the schedule still runs; the inspected history held no attempt-1 success. Runbook: ${WATCH_STALE_RUNBOOK}`
-      : reason === 'stale'
-        ? `bot: STS deployment watch has had no automatic scheduled success on main for 45 minutes, or cannot identify one in its inspected history; STS deployments may be unchecked: ${workflowUrl}\nFirst action: open the newest failed watch run, fix its error (a rotated, deleted or expired STS_WATCH_CLOUDFLARE_TOKEN is the usual cause), then confirm the next run is green. This page repeats only after a successful run ends the episode. Runbook: ${WATCH_STALE_RUNBOOK}`
-        : `bot: STS deployment watch health check failed, so it cannot tell whether STS deployments are checked: ${runUrl}\nFirst action: open this run, fix its error, and re-run it. Runbook: ${WATCH_STALE_RUNBOOK}`;
+    reason === 'stale'
+      ? `bot: STS deployment watch has had no automatic scheduled success on main for 45 minutes, or cannot identify one in its inspected history; STS deployments may be unchecked: ${workflowUrl}\nFirst action: open the newest failed watch run and inspect its error. Hand a missing or expired watch token to the STS owner. Confirm that the next automatic scheduled run succeeds. Runbook: ${WATCH_STALE_RUNBOOK}`
+      : `bot: STS deployment watch health check failed, so it cannot tell whether STS deployments are checked: ${runUrl}\nFirst action: open this run, fix its error, and re-run it. Runbook: ${WATCH_STALE_RUNBOOK}`;
   return { text };
 }
 

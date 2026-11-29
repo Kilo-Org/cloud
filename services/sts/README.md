@@ -2123,15 +2123,17 @@ first; the production deploy policy (step 5) follows the staging proof.
    A healthy run writes an `armed` reset receipt, which re-arms the next episode, and a
    concurrency group
    serializes overlapping dispatches. Both pages name the first action and link the runbooks
-   below. Budget: a watch run that needs a receipt sends 8 Actions calls before its deploy-run job
-   reads (schedule runs, success runs, the current run, attempt jobs, one log redirect, and the
-   three deploy-workflow lists), then 1 run-jobs read per deploy run in the window, so 9–11 at the
-   usual 1–3, before any attempt-1 history reads (up to 5) and the signed-Blob fetch that is not an
-   Actions call. A run with no candidate and no clamp skips the receipt reads. Cloudflare gets 2
-   calls per watch run, 200 a day. The health job uses 2 Actions calls on a healthy run and up to 10
-   before its bounded history reads on a stale one (3 attempt reads, 3 attempt-jobs reads and 3
-   job-log redirects, plus the walks' Blob fetches), about 190 to 700 a day. Together they use about
-   4,300 GitHub Actions minutes a month (96 and 48 one-minute runs a day).
+   below. A watch that needs a receipt uses eight Actions calls plus one job-list read per deploy
+   run in the window. That is usually nine to eleven calls before attempt history. The watch can
+   also read up to five scheduled attempt-1 records and three earlier attempts of its own run.
+   A window with no candidate and no clamp skips the receipt reads. Each watch uses two Cloudflare
+   calls.
+
+   When the watch is healthy, the health check uses two Actions calls, or up to seven for scheduled
+   reruns. A stale check can use up to ten before attempt history, including up to three job-list
+   reads and three log redirects. Scheduled attempt-1 reads and earlier health-run attempts add up
+   to eight more. Signed Blob fetches are separate from Actions calls. The fallback runs only when
+   the main health step fails before deciding whether to page.
 
 **Rotation (every 90 days, or at once on a leak).** A Super Administrator creates the new minting
 token as in step 2, puts it into `/ci/minting`, and waits 5 minutes (STS reads it within 4). Then

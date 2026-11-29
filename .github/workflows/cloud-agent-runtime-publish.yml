@@ -64,17 +64,19 @@ jobs:
           SOURCE_SHA: ${{ steps.admit.outputs.source_sha }}
         run: node services/cloud-agent-next/scripts/runtime-publication-need.mjs
 
-  # The repository variable DEPLOY_TOKEN_SOURCE picks `publish` (unset or `secret`: the stored
-  # CLOUDFLARE_API_TOKEN and CLOUD_AGENT_RUNTIME_R2_* secrets) or `publish-sts` (`sts`: a token STS
-  # mints for the job over GitHub OIDC, policy ci-deploy-cloud-runtime, and temporary R2
-  # credentials from it). scripts/deployment-workflows.test.mjs holds the twin to this job.
+  # The repository variable DEPLOY_TOKEN_SOURCE_PRODUCTION picks `publish` (unset or `secret`: the
+  # stored CLOUDFLARE_API_TOKEN and CLOUD_AGENT_RUNTIME_R2_* secrets) or `publish-sts` (`sts`: a
+  # token STS mints for the job over GitHub OIDC, policy ci-deploy-cloud-runtime, and temporary R2
+  # credentials from it), falling back to the repo-wide DEPLOY_TOKEN_SOURCE while it is unset. This
+  # publication is production-only, so it reads the production variable alone; a staging trial
+  # leaves it alone. scripts/deployment-workflows.test.mjs holds the twin to this job.
   publish:
     needs: admit
     # Automatic runs need a downloaded catalog target; manual runs are explicit operator actions.
     if: >-
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' || needs.admit.outputs.needed == 'true') &&
-      vars.DEPLOY_TOKEN_SOURCE != 'sts'
+      (vars.DEPLOY_TOKEN_SOURCE_PRODUCTION || vars.DEPLOY_TOKEN_SOURCE) != 'sts'
     environment: cloud-agent-runtime-publication
     runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'ubuntu-24.04-8core' }}
     timeout-minutes: 45
@@ -117,7 +119,7 @@ jobs:
     if: >-
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' || needs.admit.outputs.needed == 'true') &&
-      vars.DEPLOY_TOKEN_SOURCE == 'sts'
+      (vars.DEPLOY_TOKEN_SOURCE_PRODUCTION || vars.DEPLOY_TOKEN_SOURCE) == 'sts'
     environment: cloud-agent-runtime-publication
     runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'ubuntu-24.04-8core' }}
     timeout-minutes: 45
@@ -131,7 +133,7 @@ jobs:
       # Exactly `sts`: job conditions compare without case, so `STS` passes them and stops here.
       - name: Check DEPLOY_TOKEN_SOURCE
         env:
-          DEPLOY_TOKEN_SOURCE: ${{ vars.DEPLOY_TOKEN_SOURCE }}
+          DEPLOY_TOKEN_SOURCE: ${{ vars.DEPLOY_TOKEN_SOURCE_PRODUCTION || vars.DEPLOY_TOKEN_SOURCE }}
         run: |
           if [[ $DEPLOY_TOKEN_SOURCE != sts ]]; then
             echo "::error::DEPLOY_TOKEN_SOURCE must be unset, secret or sts"
@@ -155,7 +157,8 @@ jobs:
       # thousands of unrelated packages and fails publication when the registry is slow.
       - run: pnpm install --frozen-lockfile --filter 'cloud-agent-next...' --filter '@kilocode/cloud-agent-wrapper...'
       # Masks the token and hands it on only as a step output. A refusal fails the job: it never
-      # falls back to the secret; rolling back means setting DEPLOY_TOKEN_SOURCE to `secret`.
+      # falls back to the secret; rolling back means setting DEPLOY_TOKEN_SOURCE_PRODUCTION to
+      # `secret`.
       - name: Get a deploy token from STS
         id: sts
         env:

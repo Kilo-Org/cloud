@@ -170,7 +170,15 @@ jobs:
           # covers the docs tree; markdown in other package directories is
           # documentation by convention and the next real release absorbs a
           # skipped docs-only commit.
-          if git diff --quiet "$base_sha" "$target_sha" -- . \
+          # Rename detection is off so both sides of a move count: a module moved
+          # out of a deployed app still changes that app's inputs.
+          #
+          # `.github/` and `scripts/` are excluded above, but the files that build
+          # and stage the Vercel artifacts are themselves deploy inputs: the CLI
+          # pin and build flags, the decision workflow, and the selector scripts.
+          # A change to one of them reaches the admission even when nothing else
+          # changed, so a new pin or flag is not deployed by an older pipeline.
+          if git diff --no-renames --quiet "$base_sha" "$target_sha" -- . \
             ':(exclude)apps/mobile' \
             ':(exclude)apps/extension' \
             ':(exclude)apps/storybook' \
@@ -188,7 +196,13 @@ jobs:
             ':(exclude).cursor' \
             ':(exclude).husky' \
             ':(exclude).plans' \
-            ':(exclude,glob)*.md'; then
+            ':(exclude,glob)*.md' \
+            && git diff --no-renames --quiet "$base_sha" "$target_sha" -- \
+            .github/workflows/stage-vercel-deployment.yml \
+            .github/workflows/decide-vercel-apps.yml \
+            scripts/vercel-live-commit.mjs \
+            scripts/vercel-app-decision.mjs \
+            scripts/affected-workspaces.mjs; then
             echo "No deployment needed: only files outside the deploy inputs changed." >> "$GITHUB_STEP_SUMMARY"
             echo "should_deploy=false" >> "$GITHUB_OUTPUT"
             exit 0

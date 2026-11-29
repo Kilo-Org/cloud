@@ -26,6 +26,9 @@ function workflow(name) {
 const production = workflow('deploy-production');
 const staging = workflow('deploy-staging');
 const gate = workflow('check-deployment-changes');
+const appGate = workflow('decide-vercel-apps');
+// A sha256-shaped fingerprint for the stage workflow stamp tests.
+const WORKFLOW_FINGERPRINT = 'f00dface'.repeat(8);
 const workers = workflow('deploy-workers');
 const ci = workflow('ci');
 const extensionCi = workflow('extension-ci');
@@ -595,8 +598,8 @@ test('successful main CI selects the tested deployment SHA', () => {
   assert.match(check.run, /git merge-base --is-ancestor "\$base_sha" "\$target_sha"/);
   const predicate = check.run.replace(/\\\n\s*/g, ' ');
   assert.ok(
-    predicate.includes('git diff --quiet "$base_sha" "$target_sha" -- .'),
-    'the deploy predicate must diff the whole tree'
+    predicate.includes('git diff --no-renames --quiet "$base_sha" "$target_sha" -- .'),
+    'the deploy predicate must diff the whole tree without rename detection'
   );
   for (const excluded of [
     'apps/mobile',
@@ -637,11 +640,13 @@ test('successful main CI selects the tested deployment SHA', () => {
   );
   assert.equal(ci.concurrency['cancel-in-progress'], "${{ github.event_name == 'pull_request' }}");
 
-  for (const job of ['db-gate', 'stage-app']) {
-    assert.equal(production.jobs[job].needs, 'check-changes');
+  assert.equal(production.jobs['db-gate'].needs, 'check-changes');
+  for (const job of ['stage-app', 'stage-ai-gateway']) {
+    assert.ok([production.jobs[job].needs].flat().includes('check-changes'), job);
+    assert.ok([production.jobs[job].needs].flat().includes('decide-apps'), job);
     assert.match(production.jobs[job].if, /should_deploy == 'true'/);
   }
-  for (const job of ['db-gate', 'deploy-app', 'deploy-workers']) {
+  for (const job of ['db-gate', 'deploy-app', 'deploy-ai-gateway', 'deploy-workers']) {
     assert.match(staging.jobs[job].if, /should_deploy == 'true'/);
     assert.ok([staging.jobs[job].needs].flat().includes('check-changes'));
   }
@@ -691,7 +696,7 @@ test('web promotion waits for a completed or deliberately skipped gateway rollou
 
 test('ai-gateway deploys with each scheduled release and its promotion waits for the gate', () => {
   const stageAiGateway = production.jobs['stage-ai-gateway'];
-  assert.equal(stageAiGateway.needs, 'check-changes');
+  assert.deepEqual(stageAiGateway.needs, ['check-changes', 'decide-apps']);
   assert.match(stageAiGateway.if, /should_deploy == 'true'/);
   assert.equal(stageAiGateway.with.target_environment, 'production');
   assert.equal(stageAiGateway.with.vercel_project_id_var, 'VERCEL_PROJECT_ID_AI_GATEWAY');
@@ -714,7 +719,7 @@ test('ai-gateway deploys with each scheduled release and its promotion waits for
   );
 
   const deployAiGateway = staging.jobs['deploy-ai-gateway'];
-  assert.equal(deployAiGateway.needs, 'check-changes');
+  assert.deepEqual(deployAiGateway.needs, ['check-changes', 'decide-apps']);
   assert.equal(deployAiGateway.with.target_environment, 'staging');
   assert.equal(deployAiGateway.with.vercel_project_id_var, 'VERCEL_PROJECT_ID_AI_GATEWAY');
   assert.equal(deployAiGateway.with.source_sha, '${{ needs.check-changes.outputs.target_sha }}');
@@ -750,6 +755,408 @@ test('ai-gateway deploys with each scheduled release and its promotion waits for
       assert.ok(record.needs.includes(job));
       assert.match(record.if, new RegExp(`needs\\.${job}\\.result == 'success'`));
     }
+  }
+});
+
+test('a Vercel app stages only when its own build inputs changed', () => {
+  // The decision is its own workflow, called beside the database gate, and each
+  // pipeline's stage job reads its own flag: an app whose build inputs did not
+  // change is not rebuilt, a skipped stage is not a missing release (the record
+  // test below proves it), and a failed decision stages the app.
+  assert.equal(appGate.on.workflow_call.outputs.app.value, '${{ jobs.decide.outputs.app }}');
+  assert.equal(
+    appGate.on.workflow_call.outputs.ai_gateway.value,
+    '${{ jobs.decide.outputs.ai_gateway }}'
+  );
+  assert.equal(appGate.jobs.decide.outputs.app, '${{ steps.decide.outputs.app }}');
+  assert.equal(appGate.jobs.decide.outputs.ai_gateway, '${{ steps.decide.outputs.ai_gateway }}');
+  assert.equal(appGate.on.workflow_call.inputs.source_sha.required, true);
+  // The decision takes no override: an app stages only when its inputs changed.
+  assert.equal(appGate.on.workflow_call.inputs.force, undefined);
+  // The tokens stay optional: a run without them stages both apps.
+  assert.equal(appGate.on.workflow_call.secrets.VERCEL_APP_TOKEN.required, false);
+  assert.equal(appGate.on.workflow_call.secrets.VERCEL_AI_GATEWAY_TOKEN.required, false);
+  assert.equal(appGate.jobs.decide['timeout-minutes'], 8);
+
+  const steps = appGate.jobs.decide.steps;
+  const fingerprint = steps.find(step => step.id === 'fingerprint');
+  assert.ok(fingerprint, 'the decision fingerprints the stage workflow it compares against');
+  assert.match(fingerprint.run, /scripts\/workflow-fingerprint\.mjs/);
+  assert.match(fingerprint.run, /--path \.github\/workflows\/stage-vercel-deployment\.yml/);
+  assert.match(fingerprint.run, /--ref "\$WORKFLOW_SHA"/);
+  assert.equal(fingerprint.env.WORKFLOW_SHA, '${{ github.workflow_sha || github.sha }}');
+
+  const checkout = steps.find(step => step.name === 'Checkout code');
+  assert.equal(checkout.with['fetch-depth'], 0);
+  assert.equal(checkout.with['persist-credentials'], false);
+
+  const live = steps.find(step => step.id === 'live');
+  const candidate = steps.find(step => step.id === 'candidate');
+  const decide = steps.find(step => step.id === 'decide');
+  assert.ok(live && candidate && decide, 'the decision reads, checks out, then decides');
+  assert.ok(steps.indexOf(fingerprint) < steps.indexOf(live), 'the fingerprint precedes the read');
+  assert.equal(live.env.WORKFLOW_FINGERPRINT, '${{ steps.fingerprint.outputs.sha }}');
+  assert.match(live.run, /--workflow-sha "\$WORKFLOW_FINGERPRINT"/);
+  assert.match(live.run, /no fingerprint for the running stage workflow/);
+
+  // The tokens can deploy, so they exist only in the step that reads the
+  // serving commits, before any candidate checkout. Every later step is free of
+  // them.
+  assert.equal(live.env.APP_TOKEN, '${{ secrets.VERCEL_APP_TOKEN }}');
+  assert.equal(live.env.AI_GATEWAY_TOKEN, '${{ secrets.VERCEL_AI_GATEWAY_TOKEN }}');
+  assert.equal(live.env.APP_PROJECT_ID, '${{ vars.VERCEL_PROJECT_ID_APP }}');
+  assert.equal(live.env.AI_GATEWAY_PROJECT_ID, '${{ vars.VERCEL_PROJECT_ID_AI_GATEWAY }}');
+  assert.equal(live.env.TARGET_ENVIRONMENT, '${{ inputs.target_environment }}');
+  assert.match(live.run, /node scripts\/vercel-live-commit\.mjs/);
+  assert.doesNotMatch(live.run, /git checkout/);
+  assert.match(live.run, /echo "app=\$app" >> "\$GITHUB_OUTPUT"/);
+  assert.match(live.run, /echo "ai_gateway=\$ai_gateway" >> "\$GITHUB_OUTPUT"/);
+  for (const step of steps) {
+    if (step === live) continue;
+    assert.doesNotMatch(
+      JSON.stringify(step),
+      /VERCEL_APP_TOKEN|VERCEL_AI_GATEWAY_TOKEN|secrets\.VERCEL/,
+      step.name
+    );
+  }
+  // Every step is best effort: a failure leaves the flags absent, which the
+  // callers read as "stage", and the job never holds the release.
+  for (const step of steps) assert.equal(step['continue-on-error'], true, step.name);
+  assert.ok(steps.indexOf(live) < steps.indexOf(candidate));
+  assert.ok(steps.indexOf(candidate) < steps.indexOf(decide));
+  assert.equal(candidate.run, 'git checkout --detach "$SOURCE_SHA"');
+  assert.equal(decide.env.CANDIDATE, '${{ steps.candidate.outcome }}');
+  assert.equal(decide.env.LIVE_APP, '${{ steps.live.outputs.app }}');
+  assert.equal(decide.env.LIVE_AI_GATEWAY, '${{ steps.live.outputs.ai_gateway }}');
+  // The decision runs the detector-backed script for each role and writes the
+  // reason for each app to the run summary.
+  assert.match(decide.run, /node scripts\/vercel-app-decision\.mjs/);
+  assert.match(decide.run, /--role "\$name" --live "\$live" --target "\$SOURCE_SHA"/);
+  assert.match(decide.run, /GITHUB_STEP_SUMMARY/);
+  assert.match(decide.run, /\.deploy/);
+  assert.match(decide.run, /\.reason/);
+  // Only an exact `false` skips.
+  assert.match(decide.run, /if \[ "\$deploy" = "false" \]; then/);
+
+  // The workflow states the token trust boundary, the missing environment
+  // protection, the two configuration changes the selector cannot see, and the
+  // remedy for them.
+  const decideSource = readFileSync(
+    new URL('../.github/workflows/decide-vercel-apps.yml', import.meta.url),
+    'utf8'
+  );
+  assert.match(decideSource, /trust boundary is Vercel deploy rights/);
+  assert.match(decideSource, /without an `environment:` protection rule/);
+  assert.match(decideSource, /deleted environment variable/);
+  assert.match(decideSource, /Redeploy from the Vercel dashboard/);
+  assert.doesNotMatch(decideSource, /force/i);
+
+  // Each caller decides in its own job, beside the database gate. The Worker
+  // deploy never waits for it; the record does, without gating on its result.
+  for (const [deployment, environment, legs] of [
+    [
+      production,
+      'production',
+      [
+        ['stage-app', 'app'],
+        ['stage-ai-gateway', 'ai_gateway'],
+      ],
+    ],
+    [
+      staging,
+      'staging',
+      [
+        ['deploy-app', 'app'],
+        ['deploy-ai-gateway', 'ai_gateway'],
+      ],
+    ],
+  ]) {
+    const decision = deployment.jobs['decide-apps'];
+    assert.equal(decision.needs, 'check-changes');
+    assert.match(decision.if, /should_deploy == 'true'/);
+    assert.equal(decision.if.includes('force'), false);
+    const decisionCondition = decision.if.replace(/needs\.([\w-]+)\./g, 'needs["$1"].');
+    const runsDecision = shouldDeploy =>
+      runInNewContext(decisionCondition, {
+        github: { repository: 'Kilo-Org/cloud' },
+        needs: { 'check-changes': { outputs: { should_deploy: shouldDeploy } } },
+      });
+    assert.equal(runsDecision('true'), true);
+    assert.equal(runsDecision('false'), false);
+    assert.equal(decision.uses, './.github/workflows/decide-vercel-apps.yml');
+    assert.equal(decision.with.target_environment, environment);
+    assert.equal(decision.with.source_sha, '${{ needs.check-changes.outputs.target_sha }}');
+    assert.equal(decision.with.force, undefined);
+    // A dispatch triggers the pipeline as on main: it cannot force an app.
+    assert.equal(deployment.on.workflow_dispatch?.inputs, undefined);
+    assert.equal(decision.secrets.VERCEL_APP_TOKEN, '${{ secrets.VERCEL_TOKEN_APP }}');
+    assert.equal(
+      decision.secrets.VERCEL_AI_GATEWAY_TOKEN,
+      '${{ secrets.VERCEL_TOKEN_AI_GATEWAY }}'
+    );
+    assert.equal(
+      [deployment.jobs['deploy-workers'].needs].flat().includes('decide-apps'),
+      false,
+      `${environment} Worker deploy must not wait for the decision`
+    );
+    assert.ok(
+      [deployment.jobs['record-deployment'].needs].flat().includes('decide-apps'),
+      `${environment} record waits for the decision job`
+    );
+
+    for (const [id, output] of legs) {
+      const job = deployment.jobs[id];
+      assert.deepEqual(job.needs, ['check-changes', 'decide-apps']);
+      assert.ok(job.if.includes(`${output} != 'false'`), `${id} gates on ${output}`);
+      assert.ok(job.if.includes('!cancelled()'), `${id} runs when the decision failed`);
+      const condition = job.if.replace(/needs\.([\w-]+)\./g, 'needs["$1"].');
+      const evaluate = (shouldDeploy, value, { cancelled = false } = {}) =>
+        runInNewContext(condition, {
+          github: { repository: 'Kilo-Org/cloud' },
+          cancelled: () => cancelled,
+          needs: {
+            'check-changes': { outputs: { should_deploy: shouldDeploy } },
+            'decide-apps': value === undefined ? { outputs: {} } : { outputs: { [output]: value } },
+          },
+        });
+      assert.equal(evaluate('true', 'true'), true, id);
+      assert.equal(evaluate('true', 'false'), false, `${id} skips an unchanged app`);
+      assert.equal(
+        evaluate('true', undefined),
+        true,
+        `${id} stages when the decision gave nothing`
+      );
+      assert.equal(evaluate('true', '', { cancelled: true }), false, `${id} honours cancellation`);
+      assert.equal(evaluate('false', undefined), false, id);
+      assert.equal(evaluate('false', 'true'), false, `${id} runs only on a release`);
+    }
+  }
+});
+
+test('the decision step stages anything but an exact false', () => {
+  // The decide step over a git repository whose serving commit is the candidate:
+  // the decision says "inputs unchanged" for both apps and both skip; a decision
+  // document without the field (a format change, or a failure the script did not
+  // turn into an error) stages both.
+  const step = appGate.jobs.decide.steps.find(candidate => candidate.id === 'decide');
+  const directory = mkdtempSync(join(tmpdir(), 'decision-step-'));
+  try {
+    const scripts = join(directory, 'scripts');
+    symlinkSync(fileURLToPath(new URL('.', import.meta.url)), scripts);
+    const gitEnv = {
+      GIT_AUTHOR_NAME: 'decision-step',
+      GIT_AUTHOR_EMAIL: 'decision-step@example.com',
+      GIT_COMMITTER_NAME: 'decision-step',
+      GIT_COMMITTER_EMAIL: 'decision-step@example.com',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_CONFIG_SYSTEM: '/dev/null',
+    };
+    const git = (...args) =>
+      execFileSync('git', args, {
+        cwd: directory,
+        encoding: 'utf8',
+        env: { ...process.env, ...gitEnv },
+      }).trim();
+    git('init', '-q');
+    writeFileSync(join(directory, 'README.md'), 'readme\n');
+    git('add', '-A');
+    git('commit', '-q', '-m', 'one commit');
+    const head = git('rev-parse', 'HEAD');
+
+    const run = ({ node = '' } = {}) => {
+      const bin = join(directory, 'bin');
+      if (node) {
+        mkdirSync(bin, { recursive: true });
+        writeFileSync(join(bin, 'node'), node, { mode: 0o755 });
+      }
+      const output = join(directory, 'output');
+      const summary = join(directory, 'summary');
+      writeFileSync(output, '');
+      writeFileSync(summary, '');
+      const result = spawnSync('bash', ['-e', '-c', step.run], {
+        cwd: directory,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          PATH: node ? `${bin}:${process.env.PATH}` : process.env.PATH,
+          GITHUB_OUTPUT: output,
+          GITHUB_STEP_SUMMARY: summary,
+          SOURCE_SHA: head,
+          LIVE_APP: head,
+          LIVE_AI_GATEWAY: head,
+          LIVE_APP_REASON: '',
+          LIVE_AI_GATEWAY_REASON: '',
+          CANDIDATE: 'success',
+        },
+      });
+      assert.equal(result.status, 0, result.stderr);
+      return {
+        outputs: Object.fromEntries(
+          readFileSync(output, 'utf8')
+            .trim()
+            .split('\n')
+            .map(line => line.split('='))
+        ),
+        summary: readFileSync(summary, 'utf8'),
+      };
+    };
+
+    // No diff: both apps are unchanged, and the summary says why.
+    const unchanged = run();
+    assert.deepEqual(unchanged.outputs, { app: 'false', ai_gateway: 'false' });
+    assert.match(unchanged.summary, /kilocode-app: skip \(inputs unchanged since/);
+
+    // Only an exact `false` skips: a decision document without the field stages.
+    const unreadable = run({
+      node: '#!/usr/bin/env bash\necho \'{"deploy":null,"reason":"weird"}\'\n',
+    });
+    assert.deepEqual(unreadable.outputs, { app: 'true', ai_gateway: 'true' });
+    assert.match(unreadable.summary, /kilocode-app: stage \(weird\)/);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('the serving read keeps warnings off stdout', () => {
+  // Stdout of the selector is the commit; a warning written there would be read
+  // as a serving commit. With no token, the step warns on stderr and publishes
+  // empty outputs, which the decision reads as "stage".
+  const step = appGate.jobs.decide.steps.find(candidate => candidate.id === 'live');
+  const directory = mkdtempSync(join(tmpdir(), 'live-warning-'));
+  try {
+    const output = join(directory, 'output');
+    const summary = join(directory, 'summary');
+    writeFileSync(output, '');
+    writeFileSync(summary, '');
+    const result = spawnSync('bash', ['-e', '-c', step.run], {
+      cwd: directory,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        GITHUB_OUTPUT: output,
+        GITHUB_STEP_SUMMARY: summary,
+        TARGET_ENVIRONMENT: 'production',
+        WORKFLOW_FINGERPRINT,
+        VERCEL_ORG_ID: '',
+        APP_PROJECT_ID: '',
+        AI_GATEWAY_PROJECT_ID: '',
+        APP_TOKEN: '',
+        AI_GATEWAY_TOKEN: '',
+      },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    const outputs = Object.fromEntries(
+      readFileSync(output, 'utf8')
+        .trim()
+        .split('\n')
+        .map(line => line.split('='))
+    );
+    assert.equal(outputs.app, '');
+    assert.equal(outputs.ai_gateway, '');
+    assert.match(result.stderr, /::warning::kilocode-app has no project id or token/);
+    assert.match(result.stderr, /::warning::kilocode-ai-gateway has no project id or token/);
+    assert.doesNotMatch(result.stdout, /::warning::/);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test('a skipped Vercel leg still records the release and a failed one does not', () => {
+  const condition = job => {
+    const body = job.if.replace(/^\$\{\{|\}\}$/g, '').replace(/needs\.([\w-]+)\./g, 'needs["$1"].');
+    return /\b(always|cancelled|failure|success)\(/.test(body) ? body : `success() && (${body})`;
+  };
+  const run = (job, results, cancelled = false) => {
+    const needs = Object.fromEntries(
+      job.needs.map(id => [
+        id,
+        {
+          result: results[id] ?? 'success',
+          outputs: { should_deploy: results.should_deploy ?? 'true' },
+        },
+      ])
+    );
+    return runInNewContext(condition(job), {
+      needs,
+      github: { repository: 'Kilo-Org/cloud' },
+      cancelled: () => cancelled,
+      success: () => Object.values(needs).every(dependency => dependency.result === 'success'),
+    });
+  };
+
+  const productionRecord = production.jobs['record-deployment'];
+  assert.equal(run(productionRecord, {}), true, 'a fully deployed release records');
+  for (const skipped of [
+    { 'stage-app': 'skipped', 'promote-app': 'skipped' },
+    { 'stage-ai-gateway': 'skipped', 'promote-ai-gateway': 'skipped' },
+    {
+      'stage-app': 'skipped',
+      'promote-app': 'skipped',
+      'stage-ai-gateway': 'skipped',
+      'promote-ai-gateway': 'skipped',
+    },
+  ]) {
+    assert.equal(
+      run(productionRecord, skipped),
+      true,
+      `an unchanged app must not hold the release record: ${JSON.stringify(skipped)}`
+    );
+  }
+  for (const failure of [
+    { 'stage-app': 'failure' },
+    { 'promote-app': 'failure' },
+    { 'stage-ai-gateway': 'failure' },
+    { 'promote-ai-gateway': 'failure' },
+    { 'deploy-workers': 'failure' },
+    { 'db-gate': 'failure' },
+    { should_deploy: 'false' },
+  ]) {
+    assert.equal(
+      run(productionRecord, failure),
+      false,
+      `a failed leg must not record the release: ${JSON.stringify(failure)}`
+    );
+  }
+  assert.equal(run(productionRecord, {}, true), false, 'a cancelled run');
+  // The decision is advisory: its failure stages the apps, and the release that
+  // then happens still records.
+  assert.ok(productionRecord.needs.includes('decide-apps'));
+  assert.equal(
+    run(productionRecord, { 'decide-apps': 'failure' }),
+    true,
+    'a failed decision does not block the record'
+  );
+
+  const stagingRecord = staging.jobs['record-deployment'];
+  assert.equal(run(stagingRecord, {}), true, 'staging records a full release');
+  assert.ok(stagingRecord.needs.includes('decide-apps'));
+  assert.equal(
+    run(stagingRecord, { 'decide-apps': 'failure' }),
+    true,
+    'a failed staging decision does not block the record'
+  );
+  for (const skipped of [
+    { 'deploy-app': 'skipped' },
+    { 'deploy-ai-gateway': 'skipped' },
+    { 'deploy-app': 'skipped', 'deploy-ai-gateway': 'skipped' },
+  ]) {
+    assert.equal(
+      run(stagingRecord, skipped),
+      true,
+      `staging records a release whose app did not change: ${JSON.stringify(skipped)}`
+    );
+  }
+  for (const failure of [
+    { 'deploy-app': 'failure' },
+    { 'deploy-ai-gateway': 'failure' },
+    { 'deploy-workers': 'failure' },
+    { 'db-gate': 'failure' },
+  ]) {
+    assert.equal(
+      run(stagingRecord, failure),
+      false,
+      `a failed staging leg must not record the release: ${JSON.stringify(failure)}`
+    );
   }
 });
 
@@ -818,12 +1225,17 @@ test('one database gate per deployment checks out, installs and migrates once', 
       assert.ok(deployment.jobs[job].needs.includes('db-gate'), `${job} must wait for db-gate`);
     }
   }
-  // The staging Vercel deploys start with the SHA lookup and reach the staging
-  // target on their own: a custom environment cannot hold the traffic switch
-  // until the gate finishes, so they run beside it. The Worker deploy and the
-  // release record below keep the gate, so a failed migration still stops them.
+  // The staging Vercel deploys start with the SHA lookup, wait only for the
+  // advisory app decision beside it, and reach the staging target on their own: a
+  // custom environment cannot hold the traffic switch until the gate finishes, so
+  // they run beside it. The Worker deploy and the release record below keep the
+  // gate, so a failed migration still stops them.
   for (const job of ['deploy-app', 'deploy-ai-gateway']) {
-    assert.equal(staging.jobs[job].needs, 'check-changes', `${job} must start beside db-gate`);
+    assert.deepEqual(
+      [...staging.jobs[job].needs].sort(),
+      ['check-changes', 'decide-apps'],
+      `${job} must start beside db-gate`
+    );
   }
   // Production names the gate result explicitly so a skipped gate cannot let the
   // Worker deploy run ahead of the migrations; staging relies on the default
@@ -1303,6 +1715,37 @@ test('deployment gate only deploys changes since the last complete run', () => {
     commit('scripts');
     assert.equal(runGate(deployedSha).should_deploy, 'false');
 
+    // Another workflow and a wiring script stay outside the deploy inputs.
+    mkdirSync(join(directory, '.github', 'workflows'), { recursive: true });
+    writeFileSync(join(directory, '.github', 'workflows', 'build.yml'), 'name: Build\n');
+    commit('other workflow');
+    assert.equal(runGate(deployedSha).should_deploy, 'false');
+
+    writeFileSync(join(directory, 'scripts', 'ci-wiring-suites.mjs'), 'export const x = 1;\n');
+    commit('wiring suite');
+    assert.equal(runGate(deployedSha).should_deploy, 'false');
+
+    // The files that build and stage the Vercel artifacts are deploy inputs:
+    // the decision workflow, the selector scripts and the stage workflow (the
+    // CLI pin and build flags) reach the admission on their own.
+    writeFileSync(
+      join(directory, '.github', 'workflows', 'decide-vercel-apps.yml'),
+      'name: Decide Vercel Apps\n'
+    );
+    commit('decision workflow');
+    assert.equal(runGate(deployedSha).should_deploy, 'true');
+
+    writeFileSync(join(directory, 'scripts', 'vercel-app-decision.mjs'), 'export const y = 1;\n');
+    commit('decision script');
+    assert.equal(runGate(deployedSha).should_deploy, 'true');
+
+    writeFileSync(
+      join(directory, '.github', 'workflows', 'stage-vercel-deployment.yml'),
+      'name: Stage Vercel Deployment\n'
+    );
+    commit('stage workflow');
+    assert.equal(runGate(deployedSha).should_deploy, 'true');
+
     // A markdown file inside apps/web is a deploy input: the web app compiles
     // page.md and page.mdx under its app directory into routes
     // (pageExtensions in apps/web/next.config.mjs), so only root-level
@@ -1744,12 +2187,14 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
     '',
   ].join('\n');
 
-  // Reads one step of a loaded workflow by its name.
+  // Reads one step of a loaded workflow by its name, with the job-level env the
+  // runner exports around it.
   const namedStep = (document, name) => {
-    const steps = Object.values(document.jobs).flatMap(job => job.steps ?? []);
-    const step = steps.find(candidate => candidate.name === name);
-    assert.ok(step, `the workflow must define a step named ${name}`);
-    return { env: step.env ?? {}, run: step.run };
+    for (const job of Object.values(document.jobs)) {
+      const step = (job.steps ?? []).find(candidate => candidate.name === name);
+      if (step) return { env: { ...(job.env ?? {}), ...(step.env ?? {}) }, run: step.run };
+    }
+    assert.fail(`the workflow must define a step named ${name}`);
   };
 
   // Applies the runner expression substitution with the supplied values.
@@ -1761,7 +2206,7 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
 
   // Runs a step the way the runner does: bash -e, a stub vercel first on PATH,
   // the substituted env, and a temporary GITHUB_OUTPUT.
-  const runStep = ({ document, name, values, deployOutput }) => {
+  const runStep = ({ document, name, values, deployOutput, githubSha }) => {
     const step = namedStep(document, name);
     const directory = mkdtempSync(join(tmpdir(), 'vercel-step-'));
     try {
@@ -1777,6 +2222,9 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
       const substitutions = {
         'runner.temp': runnerTemp,
         'steps.vercel-cli-cache.outputs.cache-hit': 'false',
+        'steps.fingerprint.outputs.sha': WORKFLOW_FINGERPRINT,
+        'vars.VERCEL_ORG_ID': 'team_test',
+        'vars[inputs.vercel_project_id_var]': 'prj_test',
         ...values,
       };
       const env = {
@@ -1787,6 +2235,11 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
         GITHUB_OUTPUT: githubOutput,
         RUNNER_TEMP: runnerTemp,
       };
+      // A runner sets GITHUB_SHA, and the stage step falls back to it when a
+      // caller names no commit: clear it so that path is tested deliberately,
+      // not from whatever environment the suite happens to run in.
+      delete env.GITHUB_SHA;
+      if (githubSha) env.GITHUB_SHA = githubSha;
       for (const [key, value] of Object.entries(step.env)) {
         env[key] = substituteExpressions(value, substitutions);
       }
@@ -1849,7 +2302,19 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
     assert.ok(promoted.argv.includes('--scope=kilocode'), 'the scope stays on the command');
 
     const stage = workflow('stage-vercel-deployment');
-    const stageValues = { 'secrets.VERCEL_PROJECT_TOKEN': 'probe-token' };
+    const stageFingerprint = stage.jobs.stage.steps.find(step => step.id === 'fingerprint');
+    assert.ok(stageFingerprint, 'the stage job fingerprints the running workflow');
+    assert.match(stageFingerprint.run, /scripts\/workflow-fingerprint\.mjs/);
+    assert.match(stageFingerprint.run, /--path \.github\/workflows\/stage-vercel-deployment\.yml/);
+    assert.match(stageFingerprint.run, /--ref "\$WORKFLOW_SHA"/);
+    assert.equal(stageFingerprint['continue-on-error'], true);
+    assert.equal(stageFingerprint.env.WORKFLOW_SHA, '${{ github.workflow_sha || github.sha }}');
+    const stagedSha = 'c0ffee'.repeat(6) + 'c0ff';
+    const stageValues = {
+      'secrets.VERCEL_PROJECT_TOKEN': 'probe-token',
+      'inputs.source_sha': stagedSha,
+      'inputs.target_environment': 'production',
+    };
 
     const staged = runStep({
       document: stage,
@@ -1859,6 +2324,61 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
     });
     assert.equal(staged.status, 0, staged.stderr);
     assert.equal(staged.output, 'deployment_url=https://probe-deployment.vercel.app\n');
+    // The deployment carries the commit it built and the fingerprint of the
+    // stage workflow that built it, so the app gate can refuse a deployment
+    // built by a different workflow revision.
+    const metaIndex = staged.argv.indexOf('--meta');
+    assert.ok(metaIndex >= 0, `the stage step stamps the commit: ${staged.argv.join(' | ')}`);
+    assert.equal(staged.argv[metaIndex + 1], `kiloCommitSha=${stagedSha}`);
+    const workflowMetaIndex = staged.argv.indexOf('--meta', metaIndex + 1);
+    assert.ok(
+      workflowMetaIndex >= 0,
+      `the stage step stamps the workflow: ${staged.argv.join(' | ')}`
+    );
+    assert.equal(staged.argv[workflowMetaIndex + 1], `kiloWorkflowSha=${WORKFLOW_FINGERPRINT}`);
+    assert.ok(staged.argv.includes('--prod'));
+    assert.ok(staged.argv.includes('--skip-domain'));
+
+    // A staging deploy stamps the same commit without the production-only flags.
+    const stagingStep = runStep({
+      document: stage,
+      name: 'Stage Vercel deployment',
+      values: { ...stageValues, 'inputs.target_environment': 'staging' },
+      deployOutput: 'https://probe-staging.vercel.app',
+    });
+    assert.equal(stagingStep.status, 0, stagingStep.stderr);
+    assert.equal(
+      stagingStep.argv[stagingStep.argv.indexOf('--meta') + 1],
+      `kiloCommitSha=${stagedSha}`
+    );
+    assert.ok(stagingStep.argv.includes('--target=staging'));
+    assert.ok(!stagingStep.argv.includes('--prod'));
+
+    // Anything but a full SHA would poison the stamp the gate reads back.
+    for (const bad of ['', 'main', '5ab290ae']) {
+      const unstamped = runStep({
+        document: stage,
+        name: 'Stage Vercel deployment',
+        values: { ...stageValues, 'inputs.source_sha': bad },
+        deployOutput: 'https://probe.vercel.app',
+      });
+      assert.notEqual(unstamped.status, 0, `a stage with source sha "${bad}" must fail`);
+      assert.match(unstamped.stderr, /Not a commit SHA/);
+    }
+
+    // A caller that names no commit deploys the commit the run checks out, and
+    // fails only when there is neither. The suite clears GITHUB_SHA by default so
+    // this does not depend on the environment it runs in.
+    const runnerSha = 'b'.repeat(40);
+    const fallback = runStep({
+      document: stage,
+      name: 'Stage Vercel deployment',
+      values: { ...stageValues, 'inputs.source_sha': '' },
+      githubSha: runnerSha,
+      deployOutput: 'https://probe-fallback.vercel.app',
+    });
+    assert.equal(fallback.status, 0, fallback.stderr);
+    assert.equal(fallback.argv[fallback.argv.indexOf('--meta') + 1], `kiloCommitSha=${runnerSha}`);
 
     const rejected = runStep({
       document: stage,

@@ -41,6 +41,7 @@ test('distinct OpenAI states compete for one intent and a partial claim rolls ba
   const selected = await readBrowserAuthority(cookie, true);
   if (selected.kind !== 'initial') throw new Error('Expected a registered initial binding');
   const { authority } = selected;
+  const sessionProof = { webSessionPepper: null, verifiedExpiresAt: authority.expires_at };
   try {
     const intent = await readOpenAiConnectIntent(intentId);
     expect(intent).toMatchObject({
@@ -52,9 +53,9 @@ test('distinct OpenAI states compete for one intent and a partial claim rolls ba
       before + lifetimeSeconds * 1000
     );
 
-    expect(await consumeOpenAiConnectIntent(randomUUID(), authority, intentId, userId, null)).toBe(
-      false
-    );
+    await expect(
+      consumeOpenAiConnectIntent(randomUUID(), authority, intentId, userId, sessionProof)
+    ).resolves.toBe(false);
     expect(await readOpenAiConnectIntent(intentId)).toEqual(intent);
 
     const states = [randomUUID(), randomUUID()];
@@ -71,7 +72,7 @@ test('distinct OpenAI states compete for one intent and a partial claim rolls ba
         { ...authority, generation: randomUUID() },
         intentId,
         userId,
-        null
+        sessionProof
       )
     ).resolves.toBe(false);
     const otherIntentId = randomUUID();
@@ -85,11 +86,13 @@ test('distinct OpenAI states compete for one intent and a partial claim rolls ba
       })
     ).resolves.toBeNull();
     await expect(
-      consumeOpenAiConnectIntent(states[0], authority, otherIntentId, userId, null)
+      consumeOpenAiConnectIntent(states[0], authority, otherIntentId, userId, sessionProof)
     ).resolves.toBe(false);
     expect(await readOpenAiConnectIntent(otherIntentId)).toBeDefined();
     const wins = await Promise.all(
-      states.map(state => consumeOpenAiConnectIntent(state, authority, intentId, userId, null))
+      states.map(state =>
+        consumeOpenAiConnectIntent(state, authority, intentId, userId, sessionProof)
+      )
     );
     expect(wins.filter(Boolean)).toHaveLength(1);
     expect(await readOpenAiConnectIntent(intentId)).toBeUndefined();
@@ -98,7 +101,9 @@ test('distinct OpenAI states compete for one intent and a partial claim rolls ba
     const lost = states[wins.indexOf(false)];
     expect(await readBrowserContinuation(won, 'oauth_start')).toBeUndefined();
     expect(await readBrowserContinuation(lost, 'oauth_start')).toMatchObject({ user_id: userId });
-    expect(await consumeOpenAiConnectIntent(lost, authority, intentId, userId, null)).toBe(false);
+    await expect(
+      consumeOpenAiConnectIntent(lost, authority, intentId, userId, sessionProof)
+    ).resolves.toBe(false);
     expect(await readBrowserContinuation(lost, 'oauth_start')).toMatchObject({ user_id: userId });
   } finally {
     await db
@@ -123,6 +128,58 @@ async function removeLegacyBindingFixture(userId: string): Promise<void> {
   }
   await db.delete(kilocode_users).where(eq(kilocode_users.id, userId));
 }
+
+test('an initial connect claim requires a verified credential expiry strictly after database time', async () => {
+  const { id: userId } = await insertTestUser();
+  const legacySession = { userId, webSessionId: randomUUID(), webSessionPepper: null };
+  try {
+    const binding = (await createLegacyBrowserBinding(true, legacySession)).split(';')[0];
+    const selected = await readBrowserAuthority(binding, true);
+    if (selected.kind !== 'initial') throw new Error('Expected an initial authority');
+    const { authority } = selected;
+    const intentId = randomUUID();
+    const state = randomUUID();
+    await registerOpenAiConnectIntent({
+      intentId,
+      userId,
+      cookieHeader: binding,
+      secure: true,
+      lifetimeSeconds,
+    });
+    await storeBrowserContinuation(state, authority, {
+      kind: 'oauth_start',
+      user_id: userId,
+      facts: { openAiLink: { intentId } },
+    });
+    const { rows } = await db.execute<{ expired: string; future: string }>(sql`
+      SELECT clock_timestamp()::text AS expired,
+        (clock_timestamp() + interval '1 day')::text AS future
+    `);
+    const [deadlines] = rows;
+    if (deadlines === undefined) throw new Error('Expected database clock');
+
+    for (const verifiedExpiresAt of [undefined, deadlines.expired]) {
+      await expect(
+        consumeOpenAiConnectIntent(state, authority, intentId, userId, {
+          webSessionPepper: null,
+          verifiedExpiresAt,
+        })
+      ).resolves.toBe(false);
+      expect(await readOpenAiConnectIntent(intentId)).toBeDefined();
+      expect(await readBrowserContinuation(state, 'oauth_start')).toBeDefined();
+    }
+    await expect(
+      consumeOpenAiConnectIntent(state, authority, intentId, userId, {
+        webSessionPepper: null,
+        verifiedExpiresAt: deadlines.future,
+      })
+    ).resolves.toBe(true);
+    expect(await readOpenAiConnectIntent(intentId)).toBeUndefined();
+    expect(await readBrowserContinuation(state, 'oauth_start')).toBeUndefined();
+  } finally {
+    await removeLegacyBindingFixture(userId);
+  }
+});
 
 async function waitForBootstrapLockWaiters(holderPid: number, count: number): Promise<void> {
   for (let attempt = 0; attempt < 2_000; attempt++) {
@@ -337,7 +394,10 @@ test.each(['fenced end', 'live expiry', 'legacy revocation'] as const)(
       }
 
       await expect(
-        consumeOpenAiConnectIntent(state, expected, intentId, userId, null)
+        consumeOpenAiConnectIntent(state, expected, intentId, userId, {
+          webSessionPepper: null,
+          verifiedExpiresAt: retirement === 'legacy revocation' ? expected.expires_at : undefined,
+        })
       ).resolves.toBe(false);
       expect(await readOpenAiConnectIntent(intentId)).toBeDefined();
       expect(await readBrowserContinuation(state, 'oauth_start')).toBeDefined();

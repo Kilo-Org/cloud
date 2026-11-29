@@ -28,6 +28,7 @@ import {
   storeBrowserContinuation,
   staleBrowserAuthorityCookies,
   type BrowserAuthority,
+  type OpenAiConnectSessionProof,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
@@ -124,17 +125,17 @@ export function legacyBrowserAttempt(): AttemptContext | undefined {
 export async function claimOpenAiLink(
   attempt: AttemptContext,
   userId: string,
-  webSessionPepper?: string | null
+  connectSession?: OpenAiConnectSessionProof
 ): Promise<boolean> {
   if (!attempt.openAiLink || !attempt.original || !attempt.savedStart) return false;
   if (attempt.openAiLink.kind === 'connect') {
-    if (webSessionPepper === undefined) return false;
+    if (connectSession === undefined) return false;
     return consumeOpenAiConnectIntent(
       attempt.savedStart.correlation,
       attempt.original,
       attempt.openAiLink.intentId,
       userId,
-      webSessionPepper
+      connectSession
     );
   }
   return Boolean(

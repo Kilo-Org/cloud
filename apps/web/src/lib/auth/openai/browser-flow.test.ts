@@ -34,10 +34,12 @@ const org = '85c52d8b-e29d-4efd-8bc5-0c7cc9be4731';
 const captchaGuid = '986ba374-7851-4564-b37d-ea0e4f5a4d2a';
 const ip = '203.0.113.40';
 const webSessionId = 'fixture-web-session';
+const verifiedExpiresAt = '2099-01-01T00:00:00.000Z';
 const user = defineTestUser({ id: 'synthetic-owner', google_user_email: 'owner@gmail.com' });
 const authority = {
   binding_hash: 'fixture-binding',
   generation: 'e98e90b0-10ac-4cf9-a0b8-895f61abc6a7',
+  state: 'initial',
   reservation_hash: null,
   reservation_action: null,
   reservation_rotated: false,
@@ -278,6 +280,7 @@ beforeEach(() => {
     authFailedResponse: null,
     webSessionId,
     webSessionPepper: null,
+    verifiedExpiresAt,
   });
   ensureMember.mockResolvedValue('owner');
   eligibility.mockResolvedValue(true);
@@ -795,54 +798,68 @@ test.each([
   assertNoConnectionEffects();
 });
 
-test('a browser end that completes during the organization check defeats the connect claim', async () => {
-  let persistedGeneration = authority.generation;
-  const startedAuthority = {
-    ...authority,
-    state: 'live',
-    family: 'nextauth',
-    user_id: user.id,
-  } as const;
-  browser.readBrowserAuthority.mockResolvedValue({
-    kind: 'current',
-    authority: startedAuthority,
-    credential: 'fixture-scoped-credential',
-  });
-  await authorizeLink('connect', org);
-  const started = await start(new URLSearchParams({ openAiIntent: 'connect' }));
-  expect(started.status).toBe(200);
+test.each(['browser end', 'legacy session expiry'] as const)(
+  '%s during the organization check defeats the connect claim',
+  async refusal => {
+    let persistedGeneration = authority.generation;
+    let databaseNow = Date.parse(verifiedExpiresAt) - 1;
+    if (refusal === 'browser end') {
+      browser.readBrowserAuthority.mockResolvedValue({
+        kind: 'current',
+        authority: { ...authority, state: 'live', family: 'nextauth', user_id: user.id },
+        credential: 'fixture-scoped-credential',
+      });
+    }
+    await authorizeLink('connect', org);
+    const started = await start(new URLSearchParams({ openAiIntent: 'connect' }));
+    expect(started.status).toBe(200);
+    sessions.getUserFromSessionForCredentialIssuance.mockClear();
 
-  const membershipStarted = Promise.withResolvers<void>();
-  const membershipMayFinish = Promise.withResolvers<'owner'>();
-  ensureMember.mockImplementationOnce(() => {
-    membershipStarted.resolve();
-    return membershipMayFinish.promise;
-  });
-  browser.consumeOpenAiConnectIntent.mockImplementationOnce(
-    async (_state, expected) => expected.generation === persistedGeneration
-  );
-  const finishing = finish(started);
-  try {
-    await Promise.race([
-      membershipStarted.promise,
-      finishing.then(() => {
-        throw new Error('Expected callback to reach the organization check');
-      }),
-    ]);
-    expect(browser.consumeOpenAiConnectIntent).not.toHaveBeenCalled();
-    persistedGeneration = crypto.randomUUID();
-  } finally {
-    membershipMayFinish.resolve('owner');
-    await finishing;
+    const membershipStarted = Promise.withResolvers<void>();
+    const membershipMayFinish = Promise.withResolvers<'owner'>();
+    ensureMember.mockImplementationOnce(() => {
+      membershipStarted.resolve();
+      return membershipMayFinish.promise;
+    });
+    browser.consumeOpenAiConnectIntent.mockImplementationOnce(
+      async (_state, expected, _intent, _userId, session) =>
+        expected.generation === persistedGeneration &&
+        session.webSessionPepper === null &&
+        (expected.state !== 'initial' || Date.parse(session.verifiedExpiresAt ?? '') > databaseNow)
+    );
+    const finishing = finish(started);
+    try {
+      await Promise.race([
+        membershipStarted.promise,
+        finishing.then(() => {
+          throw new Error('Expected callback to reach the organization check');
+        }),
+      ]);
+      expect(browser.consumeOpenAiConnectIntent).not.toHaveBeenCalled();
+      if (refusal === 'browser end') persistedGeneration = crypto.randomUUID();
+      else databaseNow = Date.parse(verifiedExpiresAt);
+    } finally {
+      membershipMayFinish.resolve('owner');
+      await finishing;
+    }
+    expect((await finishing).headers.get('location')).toBe(
+      `/organizations/${org}/byok?openai_error=LINKING-FAILED`
+    );
+    expect(sessions.getUserFromSessionForCredentialIssuance.mock.calls).toEqual(
+      refusal === 'legacy session expiry' ? [[{ includeVerifiedExpiry: true }]] : [[]]
+    );
+    expect(browser.consumeOpenAiConnectIntent).toHaveBeenCalledTimes(1);
+    if (refusal === 'legacy session expiry') {
+      expect(browser.consumeOpenAiConnectIntent.mock.calls[0][4]).toEqual({
+        webSessionPepper: null,
+        verifiedExpiresAt,
+      });
+    }
+    expect(accounts.linkAccountToExistingUser).not.toHaveBeenCalled();
+    expect(accounts.findAndSyncExistingUser).not.toHaveBeenCalled();
+    assertNoConnectionEffects();
   }
-  expect((await finishing).headers.get('location')).toBe(
-    `/organizations/${org}/byok?openai_error=LINKING-FAILED`
-  );
-  expect(browser.consumeOpenAiConnectIntent).toHaveBeenCalledTimes(1);
-  expect(accounts.linkAccountToExistingUser).not.toHaveBeenCalled();
-  expect(accounts.findAndSyncExistingUser).not.toHaveBeenCalled();
-  assertNoConnectionEffects();
-});
+);
 
 test('malformed/direct callbacks and unavailable authority never reach NextAuth', async () => {
   const started = await start(new URLSearchParams({ callbackUrl: '/profile' }));

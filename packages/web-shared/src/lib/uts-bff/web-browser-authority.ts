@@ -663,18 +663,23 @@ export async function reserveBrowserAuthority(
 
 const claimLost = Symbol('browser continuation has no claimable generation');
 
+export type OpenAiConnectSessionProof = {
+  webSessionPepper: string | null;
+  verifiedExpiresAt?: string;
+};
+
 export async function consumeOpenAiConnectIntent(
   stateCorrelation: string,
   expected: BrowserAuthority,
   intentId: string,
   userId: string,
-  webSessionPepper: string | null
+  session: OpenAiConnectSessionProof
 ): Promise<boolean> {
   return db
     .transaction(async tx => {
       // Match end-all and account deletion's user → authority lock order. For a legacy
       // session on an initial binding, the pepper is its persisted revocation fence.
-      if (!(await lockConnectUser(tx, userId, webSessionPepper, 'share'))) return false;
+      if (!(await lockConnectUser(tx, userId, session.webSessionPepper, 'share'))) return false;
       const [current] = await tx
         .select()
         .from(web_browser_authorities)
@@ -713,6 +718,10 @@ export async function consumeOpenAiConnectIntent(
             eq(web_browser_continuations.kind, 'oauth_start'),
             eq(web_browser_continuations.user_id, userId),
             gt(web_browser_continuations.expires_at, sql`clock_timestamp()`),
+            // The initial binding's deadline is independent of the credential that signed in.
+            current.state === 'initial'
+              ? sql`${session.verifiedExpiresAt ?? null}::timestamptz > clock_timestamp()`
+              : undefined,
             or(
               eq(web_browser_continuations.proof_hash, hash(openAiConnectIntentProof(intentId))),
               and(

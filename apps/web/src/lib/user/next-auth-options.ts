@@ -77,6 +77,7 @@ import {
   parkLegacyBrowserVerification,
 } from '@/lib/auth/legacy-browser-attempt';
 import { utsBrowserSessionEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import type { OpenAiConnectSessionProof } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import {
   authAuditCode,
   authAuditRequestFromCurrentRequest,
@@ -1332,7 +1333,7 @@ export const authOptions: NextAuthOptions = {
       let accountInfo: CreateOrUpdateUserArgs | undefined;
       let isAccountLinking: boolean | null = null;
       let linkingSession: AccountLinkingSession | null = null;
-      let connectSessionPepper: string | null | undefined;
+      let connectSession: OpenAiConnectSessionProof | undefined;
       // Every return below sets the decision that the `finally` records.
       let decision: SignInDecision | null = null;
       let auditUserId: string | null = null;
@@ -1465,7 +1466,10 @@ export const authOptions: NextAuthOptions = {
             }
             return redirectUrlForCode(linkRefusal);
           }
-          const linkingSessionRead = await getUserFromSessionForCredentialIssuance();
+          const linkingSessionRead =
+            connectingOpenAi && browserAttempt?.original?.state === 'initial'
+              ? await getUserFromSessionForCredentialIssuance({ includeVerifiedExpiry: true })
+              : await getUserFromSessionForCredentialIssuance();
           const linkingPrincipal = linkingSessionRead.user;
           if (linkingPrincipal?.id !== linkingSession.existingUserId) {
             // Apple answers with a cross-site form POST that cannot carry the
@@ -1532,7 +1536,12 @@ export const authOptions: NextAuthOptions = {
               !(await claimOpenAiLink(browserAttempt, linkingPrincipal.id))
             )
               return redirectUrlForCode('LINKING-FAILED');
-            if (connectingOpenAi) connectSessionPepper = linkingSessionRead.webSessionPepper;
+            if (connectingOpenAi && linkingSessionRead.webSessionPepper !== undefined) {
+              connectSession = {
+                webSessionPepper: linkingSessionRead.webSessionPepper,
+                verifiedExpiresAt: linkingSessionRead.verifiedExpiresAt,
+              };
+            }
           }
         }
         if (account.provider === 'claude' && !isAccountLinking) {
@@ -1857,7 +1866,7 @@ export const authOptions: NextAuthOptions = {
           referralTouchPresent: Boolean(trackingContext.referralTouch),
         });
         if (connectingOpenAi) {
-          if (!linkingSession || !browserAttempt || connectSessionPepper === undefined) {
+          if (!linkingSession || !browserAttempt || connectSession === undefined) {
             return redirectUrlForCode('LINKING-FAILED');
           }
           if (!existingProviderOwnerId) {
@@ -1868,11 +1877,7 @@ export const authOptions: NextAuthOptions = {
             }
           }
           if (
-            !(await claimOpenAiLink(
-              browserAttempt,
-              linkingSession.existingUserId,
-              connectSessionPepper
-            ))
+            !(await claimOpenAiLink(browserAttempt, linkingSession.existingUserId, connectSession))
           ) {
             return redirectUrlForCode('LINKING-FAILED');
           }

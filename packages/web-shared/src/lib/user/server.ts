@@ -805,12 +805,15 @@ export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAut
  * credential-presence answer from `authViaTokenFromHeaders` and differ only in
  * their outcome, a 401 versus a redirect, so the presence rule has one home.
  */
-async function resolveSessionOnly(opts: RequiredPermissions): Promise<GetAuthResponse> {
+async function resolveSessionOnly(
+  opts: RequiredPermissions,
+  includeVerifiedExpiry = false
+): Promise<GetAuthResponse & { verifiedExpiresAt?: string }> {
   if (authViaTokenFromHeaders(await headers())) {
     return authError(401, 'Unauthorized', '?');
   }
 
-  return resolveUserFromSession(opts, db);
+  return resolveUserFromSession(opts, db, includeVerifiedExpiry);
 }
 
 /**
@@ -841,8 +844,10 @@ function requestProof(
   };
 }
 
-export async function getUserFromSessionForCredentialIssuance(): Promise<GetAuthResponse> {
-  return resolveSessionOnly({ adminOnly: false });
+export async function getUserFromSessionForCredentialIssuance(options?: {
+  includeVerifiedExpiry: true;
+}): Promise<GetAuthResponse & { verifiedExpiresAt?: string }> {
+  return resolveSessionOnly({ adminOnly: false }, options?.includeVerifiedExpiry);
 }
 
 /**
@@ -1260,14 +1265,26 @@ async function resolveUserFromAuth(
 
 async function resolveUserFromSession(
   opts: RequiredPermissions,
-  fromDb: typeof db
-): Promise<GetAuthResponse> {
+  fromDb: typeof db,
+  includeVerifiedExpiry = false
+): Promise<GetAuthResponse & { verifiedExpiresAt?: string }> {
   const cookieHeader = acceptsBrowserSessions() ? (await headers()).get('cookie') : null;
   const scoped = await resolveScopedBrowserSession(opts, fromDb, cookieHeader);
   if (scoped !== null) return scoped.auth;
   // A request with a UTS session cookie belongs to the UTS family; no NextAuth session answers it.
   const utsBrowserSession = await resolveUtsBrowserSession(opts, fromDb);
-  if (utsBrowserSession !== null) return utsBrowserSession.auth;
+  if (utsBrowserSession !== null) {
+    const { auth, expires } = utsBrowserSession;
+    return includeVerifiedExpiry && auth.user && expires !== null
+      ? { ...auth, verifiedExpiresAt: expires }
+      : auth;
+  }
+
+  if (includeVerifiedExpiry) {
+    const legacy = await readSessionWithVerifiedExpiry();
+    const auth = await resolveNextAuthSession(legacy?.session ?? null, opts, fromDb);
+    return auth.user && legacy !== null ? { ...auth, verifiedExpiresAt: legacy.expires } : auth;
+  }
 
   return resolveNextAuthSession(await readSession(), opts, fromDb);
 }

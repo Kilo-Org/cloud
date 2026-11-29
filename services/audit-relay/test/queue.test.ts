@@ -26,6 +26,7 @@ import {
   axiomOk,
   axiomRequests,
   env,
+  freezeClock,
   listObjectKeys,
   pageTexts,
   pendingRows,
@@ -66,8 +67,9 @@ async function storedBytes(key: string): Promise<Uint8Array> {
 
 describe('queue handler', () => {
   afterEach(async () => {
-    vi.unstubAllGlobals();
     await abortAllDurableObjects();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   it('acks an in-order batch and archives it', async () => {
@@ -83,6 +85,7 @@ describe('queue handler', () => {
   });
 
   it('holds an out-of-order message in custody and acks it instead of retrying', async () => {
+    freezeClock();
     const stream = uniqueStream('queue-gap');
     const http = recordingFetch(axiomOk);
     vi.stubGlobal('fetch', http.impl);
@@ -506,6 +509,7 @@ describe('queue handler', () => {
   });
 
   it('drains a backlog spread over several deliveries from custody in one alarm', async () => {
+    freezeClock();
     vi.stubGlobal('fetch', recordingFetch(axiomOk).impl);
     const stream = uniqueStream('queue-dlq-rounds');
     const chunk = async (from: number, to: number) => {

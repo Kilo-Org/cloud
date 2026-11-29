@@ -1,7 +1,7 @@
 import { encodeAuditBatch } from '@kilocode/sts-contracts';
 import type { AuditBatch } from '@kilocode/sts-contracts';
 import { abortAllDurableObjects, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   GAP_PAGE_AFTER_MS,
   GAP_PAGE_ATTEMPTS,
@@ -25,6 +25,7 @@ import {
   axiomRequests,
   env,
   eventIds,
+  freezeClock,
   listObjectKeys,
   hotRows,
   pageTexts,
@@ -64,9 +65,9 @@ async function hotDeadline(stub: DurableObjectStub<StreamDO>): Promise<number> {
 
 describe('StreamDO', () => {
   afterEach(async () => {
+    await abortAllDurableObjects();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
-    await abortAllDurableObjects();
   });
 
   it('accepts contiguous batches and links each one to the previous hash', async () => {
@@ -742,9 +743,14 @@ describe('StreamDO', () => {
 });
 
 describe('StreamDO pending custody', () => {
+  beforeEach(freezeClock);
+
   afterEach(async () => {
-    vi.unstubAllGlobals();
+    // Abort first: a native alarm must never run after the fetch stub is gone (it would try the
+    // real `.test` host).
     await abortAllDurableObjects();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
   });
 
   /** The queue's RPC when this build's consumer opts into custody. */

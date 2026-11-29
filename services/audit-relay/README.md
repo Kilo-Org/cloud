@@ -168,9 +168,10 @@ committed sequences is proven against the archive from `fromSeq` to the committe
 object is read size-bounded (compressed and inflated caps), must belong to this stream and to its
 key-derived `toSeq`, must tile the sequence, must hash to its own predecessor and batch, must link
 to the previous walked object, and the walk must end at `head.seq + 1` with the last hash equal to
-`head.hash`. Each wake proves at most 8 objects; a custody-only cursor records the fixed target and
-how far the proof has advanced, so a duplicate many objects behind the head is proven over several
-immediate wakes and then removed directly as a duplicate (never through the single-object check).
+`head.hash`. Each wake proves at most 8 objects **in total** and stops at the same 5 s row-start
+deadline; a custody-only cursor records the fixed target and how far the proof has advanced, so a
+duplicate many objects behind the head is proven over several immediate wakes and then removed
+directly as a duplicate (never through the single-object check).
 The target is kept while the row is wholly inside it even if the head moves, and extended to the
 current head only when the row still extends past it; a head regression, a mismatched object, link,
 digest or hash fails closed and keeps the row. A missing, orphan, mis-keyed, divergent or corrupt
@@ -202,9 +203,11 @@ the expected sequence, is honoured before any custody archive I/O whatever woke 
   backoff), the drain gate honours it whatever woke the object, and the one alarm is moved to the
   earliest of those deadlines plus the watchdog: a wake for one lane never retries the other early,
   and pages still go out while a retry waits. Archive work runs first in the shared alarm, and both
-  lanes only ever move the one wake earlier. A watchdog wake is kept while rows are held, written
-  before the run's first archive, page or hot-copy I/O, so a kill mid-run never depends on the
-  runtime's own alarm retries or on the next load; a wake also survives eviction.
+  lanes only ever move the one wake earlier; an accepted batch also always leaves a five-minute
+  hot-copy safety wake, even when a later custody wake already exists. A watchdog wake is kept
+  while rows are held, written before the run's first archive, page or hot-copy I/O, so a kill
+  mid-run never depends on the runtime's own alarm retries or on the next load; a wake also
+  survives eviction.
 - **Adoption and reads.** A custody append that finds its key taken reads it back size-bounded
   (compressed and inflated caps; the ordinary reader is unchanged), and adopts it only when its
   stream, range, predecessor and canonical events equal the row's and its chain hash recomputes
@@ -222,6 +225,10 @@ the expected sequence, is honoured before any custody archive I/O whatever woke 
   missing-sequence page have independent durable hourly windows that survive an empty store, and a
   page the window holds back is delivered before the next drain does anything else, so neither
   starves the other.
+- **A lone failing row.** A row that keeps failing its own archive write (and therefore never
+  looks like a missing sequence) pages on its own failure age once the retry has persisted for the
+  documented hour, bounded by the stop window to once an hour; its bytes and retry deadline stay
+  untouched, and progress on a later row clears the stale age.
 - **Page text** carries the stream, range, counts and reason, never an event payload.
 
 **Deployment and rollback.** The rows need no schema: they live in the object's existing

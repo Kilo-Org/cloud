@@ -120,9 +120,13 @@ export async function putImmutable(
 export const ARCHIVE_READ_MAX_COMPRESSED_BYTES = AUDIT_BATCH_MAX_COMPRESSED_BYTES + 1024;
 export const ARCHIVE_READ_MAX_INFLATED_BYTES = AUDIT_BATCH_MAX_DECOMPRESSED_BYTES + 4096;
 
-/** Reads a stream to the end, or returns null once it passes `limit` bytes. */
+/**
+ * Reads a byte stream to the end, or returns null once it passes `limit` bytes. The parameter is
+ * `ReadableStream<unknown>` because platform bodies are typed as that at the boundary; a chunk that
+ * is not a `Uint8Array` is a contract violation and throws instead of being coerced.
+ */
 async function readAtMost(
-  stream: ReadableStream<Uint8Array>,
+  stream: ReadableStream<unknown>,
   limit: number
 ): Promise<Uint8Array<ArrayBuffer> | null> {
   const reader = stream.getReader();
@@ -131,6 +135,10 @@ async function readAtMost(
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
+    if (!(value instanceof Uint8Array)) {
+      await reader.cancel();
+      throw new TypeError('archive body yielded a non-byte chunk');
+    }
     total += value.byteLength;
     if (total > limit) {
       await reader.cancel();
@@ -178,7 +186,7 @@ export async function readArchivedObjectBounded(
     );
     if (inflated === null) return { kind: 'corrupt', detail: 'inflated_size' };
     const parsed = ArchivedBatchSchema.safeParse(
-      JSON.parse(new TextDecoder().decode(inflated)) as unknown
+      JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(inflated)) as unknown
     );
     if (!parsed.success) return { kind: 'corrupt', detail: 'schema' };
     return { kind: 'ok', object: parsed.data, bytes: inflated.byteLength };

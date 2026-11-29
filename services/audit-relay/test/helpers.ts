@@ -1,6 +1,7 @@
 import type { AuditBatch, AuditEvent } from '@kilocode/sts-contracts';
 import { runInDurableObject } from 'cloudflare:test';
 import { env as bindings } from 'cloudflare:workers';
+import { vi } from 'vitest';
 import { z } from 'zod';
 import type { HotStoreGap, StreamDO } from '../src/dos/StreamDO';
 import type { PassResult, VerifierDO, VerifyPassKind } from '../src/dos/VerifierDO';
@@ -91,6 +92,16 @@ export async function listObjectKeys(prefix: string): Promise<string[]> {
 
 /** The paging webhook the test config's local secrets name. */
 export const SLACK_WEBHOOK = 'https://hooks.slack.test/audit-relay';
+
+/**
+ * Freezes `Date.now` at a time ahead of the real clock. The custody path arms immediate
+ * (`Date.now()`) alarms that Workerd would otherwise fire natively while a test drives
+ * `runDurableObjectAlarm` itself; a future-relative fake clock keeps every production-scheduled
+ * wake future, so only the explicit helper runs the real handler. Call once per test.
+ */
+export function freezeClock(offsetMs = 60 * 60 * 1000): void {
+  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + offsetMs);
+}
 
 const PageSchema = z.object({ text: z.string() });
 const IngestSchema = z.array(z.object({ id: z.string() }));

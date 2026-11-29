@@ -403,7 +403,9 @@ ${options.extra ?? ''}`;
         const reordered = load(
           source(`{${OTHER}: [push], ${RELEASE}: [workflow_dispatch, schedule]}`)
         );
-        const swapped = load(source(`{${RELEASE}: [push], ${OTHER}: [schedule, workflow_dispatch]}`));
+        const swapped = load(
+          source(`{${RELEASE}: [push], ${OTHER}: [schedule, workflow_dispatch]}`)
+        );
         const hash = await first.hash('production');
         expect(await reordered.hash('production')).toBe(hash);
         expect(await swapped.hash('production')).not.toBe(hash);

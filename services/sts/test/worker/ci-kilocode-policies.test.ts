@@ -253,7 +253,10 @@ describe('shipped Kilo-Org/kilocode policies', () => {
     ].filter(event => !events.includes(event));
     expect(unlisted.length).toBeGreaterThan(0);
     for (const event of unlisted) {
-      expect(await verify(claims(policy.environment, file, event, policy.ref)), event).toMatchObject({
+      expect(
+        await verify(claims(policy.environment, file, event, policy.ref)),
+        event
+      ).toMatchObject({
         status: 'denied',
         reason: 'identity_rejected',
         subject: { actor: policy.workload, claims: { event_name: event } },
@@ -321,14 +324,15 @@ describe('shipped Kilo-Org/kilocode policies', () => {
       ...claims('automation', 'docs-sync.yml', 'schedule'),
       sub: 'repo:Kilo-Org/kilocode:environment:automation',
     };
-    for (const change of [
+    const changes: Record<string, string>[] = [
       { job_workflow_ref: pinned('docs-sync.yaml') },
       { job_workflow_ref: pinned('x-docs-sync.yml') },
       { repository_id: '999999999' },
       { repository_owner_id: '1' },
       { sub: 'repo:Kilo-Org/kilocode:environment:agent' },
       { sub: 'repo:Kilo-Org/other:environment:automation' },
-    ]) {
+    ];
+    for (const change of changes) {
       expect(await verify({ ...base, ...change }), JSON.stringify(change)).toMatchObject({
         status: 'denied',
       });

@@ -1127,8 +1127,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
   ];
   /**
    * Registered scopes outside phase 2 C1, each with its kind: the canary pair, the UTS service
-   * scopes, the phase 4 service scopes and the CI scopes. The reserved scopes
-   * (`STS_RESERVED_SCOPES`) are left out by name.
+   * scopes, the phase 4 service scopes, the CI scopes and the staging-only relay scope. The
+   * reserved scopes (`STS_RESERVED_SCOPES`) are left out by name.
    */
   const NOT_C1: Readonly<Record<string, string>> = {
     'web:sts.canary': 'canary',
@@ -1150,6 +1150,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'bouncer:signup.history': 'phase 4',
     'web:mcp-catalog-token.mint': 'CI',
     'community-contributions-dashboard:opencode.sync': 'CI',
+    'github-relay:migration-proxy.read': 'staging-only relay',
   };
   /** Registered C1 scopes that no policy grants yet, each with the reason and what grants it. */
   const CLOUD_AGENT_NEXT_UNGRANTED =

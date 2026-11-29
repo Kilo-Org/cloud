@@ -10,9 +10,13 @@ import { repoRoot, shippedPolicyDocuments } from './repo';
 import {
   AUDIT_RELAY_DEPLOYMENTS,
   CLASSIFIED_KEYS,
+  LOGPUSH_EXCEPTIONS,
   type WorkerConfig,
   deployConfigEntries,
+  deployedWorkerConfigPaths,
   internalWorkerProblems,
+  isDeployedWorkerConfig,
+  logpushProblems,
   stsVarProblems,
   parseWorkerConfig,
   trackedPaths,
@@ -84,7 +88,7 @@ describe('repository Worker configs', () => {
     expect(paths).toContain('services/sts/wrangler.jsonc');
     expect(paths).toContain('services/o11y/wrangler.jsonc');
     expect(paths).toContain('services/sts/wrangler.test.jsonc');
-    // cloud-agent-e2e-deploy.yml deploys this one to the account.
+    // cloud-agent-e2e.yml deploys this one to the account.
     expect(paths).toContain('services/cloud-agent-next/test/e2e/wrangler.fake-llm.jsonc');
     expect(paths.filter(path => path.includes('node_modules/'))).toEqual([]);
   });
@@ -138,6 +142,81 @@ describe('repository Worker configs', () => {
   it('bind STS as every worker-binding policy, unless its Worker is listed as external', () => {
     expect(workerBindingPolicyProblems(repoConfigs(), shippedPolicies())).toEqual([]);
   });
+
+  it('set logpush: true in every raw block of each deploy config, bar the exceptions', () => {
+    const paths = deployedWorkerConfigPaths(repoRoot);
+    expect(paths).toContain('services/sts/wrangler.jsonc');
+    const configs = paths.map(path => readWorkerConfig(repoRoot, path));
+    expect(configs.flatMap(logpushProblems)).toEqual([]);
+    // An exception names a deploy config whose top level still leaves Logpush off.
+    const stale = [...LOGPUSH_EXCEPTIONS.keys()].filter(path => {
+      const worker = configs.find(candidate => candidate.path === path);
+      return worker === undefined || worker.config.logpush === true;
+    });
+    expect(stale).toEqual([]);
+  });
+});
+
+describe('logpush rule', () => {
+  it('reads only the wrangler.jsonc files the deploy find lists, nested ones included', () => {
+    const entries = [
+      { path: 'services/a/wrangler.jsonc', directory: false },
+      { path: 'services/a/worker/wrangler.jsonc', directory: false },
+      { path: 'services/a/mywrangler.jsonc', directory: false },
+      { path: 'services/a/wrangler.json', directory: false },
+      { path: 'services/a/wrangler.test.jsonc', directory: false },
+      { path: 'services/a/test/fixtures/wrangler.jsonc', directory: false },
+      { path: 'services/a/test/fixtures/e2e/wrangler.jsonc', directory: false },
+      { path: 'services/b/wrangler.jsonc', directory: true },
+    ];
+    expect(entries.filter(isDeployedWorkerConfig).map(entry => entry.path)).toEqual([
+      'services/a/wrangler.jsonc',
+      'services/a/worker/wrangler.jsonc',
+    ]);
+  });
+
+  it('reports a missing or non-true logpush in each raw block', () => {
+    const configs = [
+      parseWorkerConfig('services/a/wrangler.jsonc', {
+        name: 'a',
+        logpush: true,
+        env: { staging: {}, dev: { logpush: true } },
+      }),
+      parseWorkerConfig('services/a/worker/wrangler.jsonc', { name: 'a-worker', logpush: false }),
+      parseWorkerConfig('services/b/wrangler.jsonc', {
+        name: 'b',
+        env: { local: { logpush: 'true' } },
+      }),
+    ];
+    expect(configs.flatMap(logpushProblems)).toEqual([
+      'services/a/wrangler.jsonc env.staging logpush: missing, must be true',
+      'services/a/worker/wrangler.jsonc top level logpush: false, must be true',
+      'services/b/wrangler.jsonc top level logpush: missing, must be true',
+      'services/b/wrangler.jsonc env.local logpush: "true", must be true',
+    ]);
+  });
+
+  it('waives only the top level of the exact Pages path', () => {
+    const off = (path: string) =>
+      logpushProblems(parseWorkerConfig(path, { name: 'probe', env: { staging: {} } }));
+    expect(off('services/pages/wrangler.jsonc')).toEqual([
+      'services/pages/wrangler.jsonc env.staging logpush: missing, must be true',
+    ]);
+    for (const path of [
+      'services/pages-output/wrangler.jsonc',
+      'services/pages-dev/wrangler.jsonc',
+      'services/pages/nested/wrangler.jsonc',
+      'services/other/pages/wrangler.jsonc',
+      'services/Pages/wrangler.jsonc',
+      './services/pages/wrangler.jsonc',
+      'pages/wrangler.jsonc',
+    ]) {
+      expect(off(path), path).toEqual([
+        `${path} top level logpush: missing, must be true`,
+        `${path} env.staging logpush: missing, must be true`,
+      ]);
+    }
+  });
 });
 
 describe("Wrangler's config schema", () => {
@@ -184,6 +263,7 @@ describe("Wrangler's config schema", () => {
       ...keysOf(definition('WorkerEntrypointExport')),
     ],
     'secrets_store_secrets[]': keysOf(environment('secrets_store_secrets', 'items')),
+    'hyperdrive[]': keysOf(environment('hyperdrive', 'items')),
   };
 
   it('has no key the check leaves unclassified, at any level the check models', () => {
@@ -291,8 +371,9 @@ describe('worker config rules', () => {
       MANAGER_IDENTITY_ID: 'identity',
       DO_JURISDICTION: 'eu',
       TOKEN_SIGNING_KIDS_REVOKED: '',
-      LEASE_CI_MIGRATION_TARGET: '',
+      MIGRATION_PROXY_AUDIENCE: '',
       CF_DEPLOY_ACCOUNT_ID: '',
+      LEASE_REPLICA_SWEEP_BINDINGS: '',
     };
     const sts = (blockVars: Record<string, string>) =>
       parseWorkerConfig('services/sts/wrangler.jsonc', { name: 'sts', vars: blockVars });
@@ -312,16 +393,18 @@ describe('worker config rules', () => {
         sts({
           ...vars,
           MANAGER_PROJECT_SLUG: 'kilo-project',
-          LEASE_CI_MIGRATION_TARGET: 'db.example.invalid:5432/postgres',
+          MIGRATION_PROXY_AUDIENCE: 'https://migration-proxy-staging.kiloapps.io',
           CF_DEPLOY_ACCOUNT_ID: 'e115e769bcdd4c3d66af59d3332cb394',
         }),
       ])
     ).toEqual([]);
     for (const bad of [
       { MANAGER_PROJECT_SLUG: 'Kilo Project' },
-      { LEASE_CI_MIGRATION_TARGET: 'postgres://user:secret@db.example.invalid/postgres' },
-      { LEASE_CI_MIGRATION_TARGET: 'db.example.invalid:99999/postgres' },
+      { MIGRATION_PROXY_AUDIENCE: 'http://migration-proxy-staging.kiloapps.io' },
+      { MIGRATION_PROXY_AUDIENCE: 'migration-proxy-staging' },
       { CF_DEPLOY_ACCOUNT_ID: 'cfat_not-an-account-id' },
+      { LEASE_REPLICA_SWEEP_BINDINGS: 'REPLICA' },
+      { LEASE_REPLICA_SWEEP_BINDINGS: 'LEASE_SWEEP_A,LEASE_SWEEP_A' },
     ]) {
       expect(stsVarProblems([sts({ ...vars, ...bad })]), JSON.stringify(bad)).toEqual([
         expect.stringContaining('vars do not pass EnvVarsSchema'),
@@ -329,6 +412,33 @@ describe('worker config rules', () => {
     }
     expect(stsVarProblems([sts({ ...vars, STS_ISSUER: 'https://sts.kiloapps.io' })])).toEqual([
       'services/sts/wrangler.jsonc (top level): STS_ISSUER is https://sts.kiloapps.io, expected https://sts-staging.kiloapps.io',
+    ]);
+  });
+
+  it('refuses an STS block that sweeps a replica it has no Hyperdrive binding for', () => {
+    const vars = {
+      STS_ENVIRONMENT: 'staging',
+      STS_ISSUER: 'https://sts-staging.kiloapps.io',
+      MANAGER_BASE_URL: 'https://eu.infisical.com',
+      MANAGER_PROJECT_ID: 'project',
+      MANAGER_PROJECT_SLUG: '',
+      MANAGER_ENVIRONMENT_SLUG: 'staging',
+      MANAGER_IDENTITY_ID: 'identity',
+      DO_JURISDICTION: 'eu',
+      TOKEN_SIGNING_KIDS_REVOKED: '',
+      MIGRATION_PROXY_AUDIENCE: '',
+      CF_DEPLOY_ACCOUNT_ID: '',
+      LEASE_REPLICA_SWEEP_BINDINGS: 'LEASE_SWEEP_EU_WEST, LEASE_SWEEP_EU_NORTH',
+    };
+    const sts = (hyperdrive: string[]) =>
+      parseWorkerConfig('services/sts/wrangler.jsonc', {
+        name: 'sts',
+        vars,
+        hyperdrive: hyperdrive.map(binding => ({ binding, id: `${binding.toLowerCase()}-id` })),
+      });
+    expect(stsVarProblems([sts(['LEASE_SWEEP_EU_WEST', 'LEASE_SWEEP_EU_NORTH'])])).toEqual([]);
+    expect(stsVarProblems([sts(['LEASE_SWEEP_EU_WEST'])])).toEqual([
+      'services/sts/wrangler.jsonc (top level): LEASE_REPLICA_SWEEP_BINDINGS names LEASE_SWEEP_EU_NORTH, which is no Hyperdrive binding of this block',
     ]);
   });
 
@@ -466,9 +576,17 @@ describe('worker config rules', () => {
         { name: 'AUDIT_SIGNER', class_name: 'SignerDO' },
       ],
     };
-    const relayQueues = (queue: string) => ({
-      consumers: [{ queue, dead_letter_queue: `${queue}-dlq` }, { queue: `${queue}-dlq` }],
-    });
+    const relayQueues = (queue: string) => {
+      const uts = queue.replace('kilo-audit', 'kilo-audit-uts');
+      return {
+        consumers: [
+          { queue, dead_letter_queue: `${queue}-dlq` },
+          { queue: `${queue}-dlq` },
+          { queue: uts, dead_letter_queue: `${uts}-dlq` },
+          { queue: `${uts}-dlq` },
+        ],
+      };
+    };
     const archive = (bucket_name: string, jurisdiction?: string) => [
       { binding: 'AUDIT_ARCHIVE', bucket_name, ...(jurisdiction ? { jurisdiction } : {}) },
     ];
@@ -509,7 +627,37 @@ describe('worker config rules', () => {
     expect(internalWorkerProblems(configs)).toEqual([]);
   });
 
-  it('refuses a producer on an audit queue outside the STS deployment of that environment', () => {
+  it('accepts the UTS mint Worker binding STS as uts in staging and production, and only there', () => {
+    const utsBinding = (service: string) => ({
+      binding: 'STS',
+      service,
+      entrypoint: 'SecretsBroker',
+      props: { caller: 'uts' },
+    });
+    const audit = (queue: string) => ({ producers: [{ binding: 'AUDIT_QUEUE', queue }] });
+    const uts = (env: Record<string, unknown> = {}) =>
+      parseWorkerConfig('services/uts/wrangler.jsonc', {
+        name: 'uts',
+        ...NO_TRACES,
+        queues: audit('kilo-audit-uts'),
+        services: [utsBinding('sts')],
+        env: {
+          staging: {
+            name: 'uts-staging',
+            queues: audit('kilo-audit-uts-staging'),
+            services: [utsBinding('sts-staging')],
+          },
+          ...env,
+        },
+      });
+    expect(workerConfigProblems([uts()], shippedPolicies())).toEqual([]);
+    const withLocal = uts({ local: { services: [utsBinding('sts-local')] } });
+    expect(workerConfigProblems([withLocal], shippedPolicies())).toContain(
+      'services/uts/wrangler.jsonc (env.local): policy uts does not list development, which sts-local serves'
+    );
+  });
+
+  it('refuses a producer on an audit queue outside its own producer and environment', () => {
     const audit = (queue: string) => ({ producers: [{ binding: 'AUDIT', queue }] });
     const foreign = consumer({
       queues: {
@@ -527,19 +675,26 @@ describe('worker config rules', () => {
       name: 'sts',
       ...NO_TRACES,
       queues: audit('kilo-audit-staging'),
-      env: { local: { name: 'sts-local', queues: audit('kilo-audit-local') } },
+      env: { local: { name: 'sts-local', queues: audit('kilo-audit-uts-local') } },
     });
     const relay = parseWorkerConfig('services/audit-relay/wrangler.jsonc', {
       name: 'audit-relay',
       ...NO_TRACES,
       queues: audit('kilo-audit'),
     });
-    expect(problemsOf(foreign, crossed, relay)).toEqual([
+    const utsOnSts = parseWorkerConfig('services/uts/wrangler.jsonc', {
+      name: 'uts',
+      ...NO_TRACES,
+      queues: audit('kilo-audit'),
+    });
+    expect(problemsOf(foreign, crossed, relay, utsOnSts)).toEqual([
       `${PATH} (top level): AUDIT produces to kilo-audit; only sts may`,
       `${PATH} (env.staging): AUDIT produces to kilo-audit-staging; only sts-staging may`,
       `${PATH} (env.local): AUDIT produces to kilo-audit-local-dlq; no Worker may`,
       'services/sts/wrangler.jsonc (top level): AUDIT produces to kilo-audit-staging; only sts-staging may',
+      'services/sts/wrangler.jsonc (env.local): AUDIT produces to kilo-audit-uts-local; only uts-local, uts-test may',
       'services/audit-relay/wrangler.jsonc (top level): AUDIT produces to kilo-audit; only sts may',
+      'services/uts/wrangler.jsonc (top level): AUDIT produces to kilo-audit; only sts may',
     ]);
   });
 

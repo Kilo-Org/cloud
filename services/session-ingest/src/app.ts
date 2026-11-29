@@ -3,6 +3,9 @@ import { Hono } from 'hono';
 import { createMiddleware } from 'hono/factory';
 import { sessionIdSchema } from '@kilocode/session-ingest-contracts';
 import type { Env } from './env';
+import { readSessionIngestSecret } from './secrets';
+import { requestContext } from './request-context';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { z } from 'zod';
 
 import { kiloJwtAuthMiddleware } from './middleware/kilo-jwt-auth';
@@ -13,31 +16,51 @@ import { getSessionAccessCacheDO } from './dos/SessionAccessCacheDO';
 import { getUserConnectionDO } from './dos/UserConnectionDO';
 import { getSessionExport } from './services/session-export';
 import { resolveSessionShareToken } from './services/session-share-token';
+import {
+  INTERNAL_CALLER_HEADER,
+  callerLabel,
+  observeInternalAuth,
+} from '@kilocode/worker-utils/internal-auth-observation';
 import { withDORetry } from '@kilocode/worker-utils';
+import {
+  RESOURCE_METADATA_PATH,
+  createInvalidateAuth,
+  protectedResourceMetadata,
+} from './session-access-invalidate-auth';
 
 const invalidateSessionAccessSchema = z.object({
   kiloUserId: z.string().min(1),
   organizationId: z.uuid(),
 });
 
-async function hasValidInternalSecret(c: {
-  req: { header(name: string): string | undefined };
-  env: Env;
-}): Promise<boolean> {
+async function hasValidInternalSecret(
+  c: {
+    req: { header(name: string): string | undefined };
+    env: Env;
+  },
+  ctx?: SecretsExecutionContext
+): Promise<boolean> {
   const provided = c.req.header('X-Internal-Secret');
-  const expected = await c.env.INTERNAL_API_SECRET_PROD.get();
-  if (!provided || !expected) return false;
-
-  return timingSafeEqual(provided, expected);
+  const expected = await readSessionIngestSecret(c.env, 'INTERNAL_API_SECRET', ctx);
+  if (!provided || !expected || !timingSafeEqual(provided, expected)) return false;
+  observeInternalAuth(
+    'session-ingest',
+    'cloud_agent_internal',
+    'legacy_shared_secret',
+    callerLabel(c.req.header(INTERNAL_CALLER_HEADER) ?? null)
+  );
+  return true;
 }
 
-const requireValidInternalSecret = createMiddleware<{
+type AppEnv = {
   Bindings: Env;
   Variables: { user_id: string; deletionAudience?: boolean };
-}>(async (c, next) => {
+};
+
+const requireValidInternalSecret = createMiddleware<AppEnv>(async (c, next) => {
   let isValid: boolean;
   try {
-    isValid = await hasValidInternalSecret(c);
+    isValid = await hasValidInternalSecret(c, requestContext(c));
   } catch (error) {
     console.error('Auth infrastructure failure', {
       operation: 'internal-api-secret-get',
@@ -52,13 +75,21 @@ const requireValidInternalSecret = createMiddleware<{
   return next();
 });
 
-export const app = new Hono<{
-  Bindings: Env;
-  Variables: {
-    user_id: string;
-    deletionAudience?: boolean;
-  };
-}>();
+/**
+ * The invalidation route's guard: the shared secret, or under
+ * `SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT` web's STS token
+ * (`session-access-invalidate-auth.ts`). The other internal routes keep the shared secret.
+ */
+const requireSessionAccessInvalidate = createInvalidateAuth<AppEnv>(requireValidInternalSecret);
+
+export const app = new Hono<AppEnv>();
+
+// The RFC 9728 document the invalidation route's STS challenge names, served only while an STS
+// mode is configured; otherwise the ordinary 404.
+app.get(
+  RESOURCE_METADATA_PATH,
+  async (c, next) => protectedResourceMetadata(c.env) ?? (await next())
+);
 
 // Protect all /api routes with Kilo user API JWT auth.
 app.use('/api/*', kiloJwtAuthMiddleware);
@@ -73,7 +104,12 @@ app.route('/internal/cloud-agent/v1', cloudAgentSessionScopeApi);
 // Public session endpoint: resolve the purpose-bound share token, then return
 // the public transcript for the current session generation.
 app.get('/session/:shareToken', async c => {
-  const sharedSession = await resolveSessionShareToken(c.env, c.req.param('shareToken'));
+  const sharedSession = await resolveSessionShareToken(
+    c.env,
+    c.req.param('shareToken'),
+    undefined,
+    requestContext(c)
+  );
   if (!sharedSession) {
     return c.json({ success: false, error: 'session_not_found' }, 404, {
       'cache-control': 'no-store',
@@ -103,7 +139,12 @@ app.get('/session/:shareToken', async c => {
 });
 
 app.get('/session/:shareToken/metadata', async c => {
-  const sharedSession = await resolveSessionShareToken(c.env, c.req.param('shareToken'));
+  const sharedSession = await resolveSessionShareToken(
+    c.env,
+    c.req.param('shareToken'),
+    undefined,
+    requestContext(c)
+  );
   if (!sharedSession) {
     return c.json({ success: false, error: 'session_not_found' }, 404, {
       'cache-control': 'no-store',
@@ -124,7 +165,7 @@ app.get('/session/:shareToken/metadata', async c => {
   );
 });
 
-app.post('/internal/session-access/invalidate', requireValidInternalSecret, async c => {
+app.post('/internal/session-access/invalidate', requireSessionAccessInvalidate, async c => {
   const parsed = invalidateSessionAccessSchema.safeParse(await c.req.json().catch(() => null));
   if (!parsed.success) {
     return c.json({ success: false, error: 'Invalid request', issues: parsed.error.issues }, 400);

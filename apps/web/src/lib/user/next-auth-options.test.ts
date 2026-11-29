@@ -503,7 +503,7 @@ describe('OpenAI (ChatGPT) sign-in connection persistence', () => {
     });
   });
 
-  test('seals the delegated connection for the signing-in user and stores both forms', async () => {
+  test('seals the delegated connection for the signing-in user into the envelope', async () => {
     const sub = `subject-${crypto.randomUUID()}`;
     const { user, email } = await seedOpenAiUser(sub);
 
@@ -518,10 +518,11 @@ describe('OpenAI (ChatGPT) sign-in connection persistence', () => {
           isNull(openai_chatgpt_connections.organization_id)
         )
       );
-    for (const stored of [row?.encrypted_connection, row?.encrypted_connection_envelope]) {
-      expect(JSON.stringify(stored)).not.toContain('signin-access-token');
-      expect(JSON.stringify(stored)).not.toContain('signin-refresh-token');
-    }
+    expect(row?.encrypted_connection_envelope).not.toBeNull();
+    expect(JSON.stringify(row?.encrypted_connection_envelope)).not.toContain('signin-access-token');
+    expect(JSON.stringify(row?.encrypted_connection_envelope)).not.toContain(
+      'signin-refresh-token'
+    );
     expect(kms.requests.find(request => request.path === '/data-key')?.body).toMatchObject({
       owner_type: 'user',
       owner_id: user.id,

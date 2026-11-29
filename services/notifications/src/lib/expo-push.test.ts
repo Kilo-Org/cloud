@@ -253,16 +253,8 @@ describe('checkPushReceipts', () => {
     expect(result).toEqual({
       staleTokens: ['ExponentPushToken[stale]'],
       receiptErrors: [
-        {
-          ticketId: 'ticket-terminal',
-          errorCode: 'InvalidCredentials',
-          message: 'Invalid credentials',
-        },
-        {
-          ticketId: 'ticket-retryable',
-          errorCode: 'MessageRateExceeded',
-          message: 'Rate exceeded',
-        },
+        { ticketId: 'ticket-terminal', errorCode: 'InvalidCredentials' },
+        { ticketId: 'ticket-retryable', errorCode: 'MessageRateExceeded' },
       ],
     });
     expect(JSON.stringify(result.receiptErrors)).not.toContain('ExponentPushToken');

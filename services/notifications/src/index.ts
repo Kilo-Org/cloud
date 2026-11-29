@@ -1,3 +1,4 @@
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { timingSafeEqual } from '@kilocode/encryption';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { getWorkerDb } from '@kilocode/db/client';
@@ -11,6 +12,13 @@ import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { MiddlewareHandler } from 'hono';
 import { cors } from 'hono/cors';
+import {
+  INTERNAL_CALLER_HEADER,
+  callerLabel,
+  internalAuthAnalyticsSink,
+  observeInternalAuth,
+  type InternalAuthAnalyticsBinding,
+} from '@kilocode/worker-utils/internal-auth-observation';
 import { useWorkersLogger } from 'workers-tagged-logger';
 
 import {
@@ -18,6 +26,9 @@ import {
   internalDispatchRequestSchema,
   markBadgeReadInputSchema,
   refreshGlanceableSessionsInputSchema,
+  sendAgentSessionNotificationInputSchema,
+  sendCloudAgentSessionNotificationInputSchema,
+  sendSessionReadyNotificationInputSchema,
   type RefreshGlanceableSessionsParams,
   type ClearBadgeBucketForUserInput,
   type ClearBadgeBucketForUserOutput,
@@ -33,7 +44,7 @@ import {
   type MarkBadgeReadResponse,
 } from '@kilocode/notifications';
 
-import { authMiddleware, type AuthContext } from './auth';
+import { authMiddleware, notificationsUserGate, userBearerEnv, type AuthContext } from './auth';
 import {
   dispatchAgentSessionNotificationPush,
   type DispatchAgentSessionNotificationPushDeps,
@@ -44,12 +55,22 @@ import {
   type DispatchCloudAgentSessionPushDeps,
   type UserNotificationPreferences,
 } from './lib/cloud-agent-session-push';
+import { diagnosticMessageAcrossRpc, withDiagnosticStage } from './lib/diagnostic-error';
 import { dispatchInternalPushCore } from './lib/internal-dispatch-push';
 import {
   NOTIFICATION_HISTORY_PRUNE_CRON,
   pruneNotificationHistory,
 } from './lib/notification-history-prune';
+import { skipProviderPush } from './lib/push-gate';
 import { queue } from './queue-consumer';
+import {
+  logCredentialRefused,
+  logSecretUnavailable,
+  readNotificationsSecret,
+  secretRefusal,
+  secretsSourceLabel,
+  type GuardRoute,
+} from './secrets';
 
 export { NotificationChannelDO } from './dos/NotificationChannelDO';
 
@@ -64,6 +85,11 @@ const app = new Hono<{ Bindings: Env; Variables: AuthContext }>();
 app.use('*', useWorkersLogger('notifications') as unknown as MiddlewareHandler);
 
 app.get('/', c => c.json({ ok: true }));
+
+// RFC 9728 metadata that every UTS 401 challenge names; 404 while the Worker accepts no UTS token.
+app.get('/.well-known/oauth-protected-resource', c =>
+  notificationsUserGate.metadata(userBearerEnv(c.env))
+);
 
 app.use(
   '/v1/*',
@@ -96,22 +122,66 @@ app.post('/v1/badges/mark-read', async c => {
   return c.json(response);
 });
 
-async function hasValidInternalSecret(c: {
-  req: { header(name: string): string | undefined };
-  env: Env;
-}): Promise<boolean> {
+async function hasValidInternalSecret(
+  c: {
+    req: { header(name: string): string | undefined };
+    /** The counter dataset is optional: a deployment without it writes no data points. */
+    env: Env & { INTERNAL_AUTH_COUNTER?: InternalAuthAnalyticsBinding };
+    executionCtx: SecretsExecutionContext;
+  },
+  route: Extract<GuardRoute, 'dispatch' | 'glanceable_refresh'>
+): Promise<boolean> {
   const provided = c.req.header('X-Internal-Secret');
-  const expected = await c.env.INTERNAL_API_SECRET.get();
-  if (!provided || !expected) return false;
-
-  return timingSafeEqual(provided, expected);
+  const labels = {
+    route,
+    secret: 'INTERNAL_API_SECRET',
+    source: secretsSourceLabel(c.env),
+  } as const;
+  // A deployment that binds no internal secret (the closed staging environment)
+  // has no caller to authorize: refuse it as unauthorized, not as a failed read.
+  if (labels.source === 'secrets-store' && c.env.INTERNAL_API_SECRET === undefined) {
+    logSecretUnavailable({ ...labels, reason: 'binding_missing' });
+    return false;
+  }
+  let expected: string;
+  try {
+    expected = await readNotificationsSecret(c.env, 'INTERNAL_API_SECRET', c.executionCtx);
+  } catch (error) {
+    // Fixed labels only, then the same failure as before reaches the route.
+    logSecretUnavailable({ ...labels, reason: secretRefusal(c.env, 'INTERNAL_API_SECRET', error) });
+    throw error;
+  }
+  if (!expected) {
+    logSecretUnavailable({ ...labels, reason: 'empty' });
+    return false;
+  }
+  if (!provided) {
+    logCredentialRefused({ ...labels, reason: 'missing' });
+    return false;
+  }
+  if (!timingSafeEqual(provided, expected)) {
+    logCredentialRefused({ ...labels, reason: 'invalid' });
+    return false;
+  }
+  // Each counter line also becomes one Analytics Engine data point that o11y relays into Axiom
+  // (design section 9.4, item 9). This receiver's totals use only the relay lines, not this
+  // Worker's own Logpush copies (services/o11y/src/internal-auth-counter.ts).
+  const counter = c.env.INTERNAL_AUTH_COUNTER;
+  observeInternalAuth(
+    'notifications',
+    route,
+    'legacy_shared_secret',
+    callerLabel(c.req.header(INTERNAL_CALLER_HEADER) ?? null),
+    internalAuthAnalyticsSink(counter)
+  );
+  return true;
 }
 
 // Internal service-to-service dispatch (low-balance + spend-alert +
 // security-finding). Intentionally outside `/v1/*` so user-JWT auth
 // middleware does not apply.
 app.post('/internal/v1/dispatch', async c => {
-  if (!(await hasValidInternalSecret(c))) {
+  if (!(await hasValidInternalSecret(c, 'dispatch'))) {
     return c.json({ error: 'Unauthorized' }, 401);
   }
 
@@ -125,11 +195,18 @@ app.post('/internal/v1/dispatch', async c => {
     return c.json({ error: 'Invalid body' }, 400);
   }
 
-  const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
+  // Staging push gate (`lib/push-gate.ts`): no database client and no
+  // preference read. Each recipient still takes the shared dedupe and result
+  // mapping through its user DO, whose own gate records the refusal and
+  // answers `no_tokens`; a missing row means default preferences, which let
+  // every kind reach it.
+  const db = skipProviderPush(c.env, 'push_entrypoint')
+    ? null
+    : getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const result = await dispatchInternalPushCore(parsed.data, {
     getRecipientDOStub: (userId: string) =>
       c.env.NOTIFICATION_CHANNEL_DO.get(c.env.NOTIFICATION_CHANNEL_DO.idFromName(userId)),
-    readPreferences: async userId => readPreferencesRow(db, userId),
+    readPreferences: async userId => (db === null ? null : readPreferencesRow(db, userId)),
   });
   const failedRecipients = result.perRecipient.filter(r => r.outcome === 'failed').length;
   if (failedRecipients > 0) {
@@ -153,7 +230,7 @@ app.post('/internal/v1/dispatch', async c => {
 // internal-secret auth as the dispatch route; the DO owns the rate limit, so a
 // refresh inside the delivery window is deferred rather than dropped.
 app.post('/internal/v1/glanceable-refresh', async c => {
-  if (!(await hasValidInternalSecret(c))) {
+  if (!(await hasValidInternalSecret(c, 'glanceable_refresh'))) {
     return c.json({ error: 'Unauthorized' }, 401);
   }
 
@@ -186,7 +263,7 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
   }
 
   override async queue(batch: MessageBatch): Promise<void> {
-    return queue(batch as Parameters<typeof queue>[0], this.env);
+    return queue(batch as Parameters<typeof queue>[0], this.env, this.ctx);
   }
 
   /**
@@ -216,6 +293,9 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
   async sendCloudAgentSessionNotification(
     params: SendCloudAgentSessionNotificationParams
   ): Promise<SendCloudAgentSessionNotificationResult> {
+    if (refusedByPushGate(this.env, sendCloudAgentSessionNotificationInputSchema, params)) {
+      return { dispatched: false };
+    }
     return dispatchCloudAgentSessionPush(params, this.cloudAgentSessionPushDeps());
   }
 
@@ -223,36 +303,47 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
   async refreshGlanceableSessions(params: RefreshGlanceableSessionsParams): Promise<void> {
     const { userId, cliSessionIds, approvalChangedSessionIds, cardFollowSessionIds } =
       refreshGlanceableSessionsInputSchema.parse(params);
+    // Staging push gate: no session or token read and no DO refresh.
+    if (skipProviderPush(this.env, 'glanceable_refresh')) return;
     const db = getWorkerDb(this.env.HYPERDRIVE.connectionString);
     // A caller that only refreshes the session card names the sessions whose
     // new content must reach a card. One indexed read decides whether any of
     // them is followed; when none is, the whole build and device wake is
     // pointless, so skip this call. The notifications refresh stays rate
     // limited per scope, which coalesces the callers that do pass the gate.
+    // Both reads bind the user and session ids: a failure leaves this RPC with a
+    // fixed label, never the database message with its params.
     if (cardFollowSessionIds !== undefined && cardFollowSessionIds.length > 0) {
-      const followed = await db
-        .select({ sessionId: user_activity_tokens.session_id })
-        .from(user_activity_tokens)
-        .where(
-          and(
-            eq(user_activity_tokens.user_id, userId),
-            inArray(user_activity_tokens.session_id, cardFollowSessionIds),
-            isNull(user_activity_tokens.superseded_at),
-            inArray(user_activity_tokens.kind, ['ios_session_activity', 'android_session_ongoing'])
+      const followed = await withDiagnosticStage('session_follow_lookup', () =>
+        db
+          .select({ sessionId: user_activity_tokens.session_id })
+          .from(user_activity_tokens)
+          .where(
+            and(
+              eq(user_activity_tokens.user_id, userId),
+              inArray(user_activity_tokens.session_id, cardFollowSessionIds),
+              isNull(user_activity_tokens.superseded_at),
+              inArray(user_activity_tokens.kind, [
+                'ios_session_activity',
+                'android_session_ongoing',
+              ])
+            )
           )
-        )
-        .limit(1);
+          .limit(1)
+      );
       if (followed.length === 0) return;
     }
     // Read ownership too: an absent row is personal, but a foreign row is not authorized.
-    const rows = await db
-      .select({
-        sessionId: cli_sessions_v2.session_id,
-        userId: cli_sessions_v2.kilo_user_id,
-        organizationId: cli_sessions_v2.organization_id,
-      })
-      .from(cli_sessions_v2)
-      .where(inArray(cli_sessions_v2.session_id, cliSessionIds));
+    const rows = await withDiagnosticStage('session_ownership_lookup', () =>
+      db
+        .select({
+          sessionId: cli_sessions_v2.session_id,
+          userId: cli_sessions_v2.kilo_user_id,
+          organizationId: cli_sessions_v2.organization_id,
+        })
+        .from(cli_sessions_v2)
+        .where(inArray(cli_sessions_v2.session_id, cliSessionIds))
+    );
     const byId = new Map(rows.map(row => [row.sessionId, row]));
     const scopesOf = (sessionIds: readonly string[]): Set<string | null> => {
       const scopes = new Set<string | null>();
@@ -286,7 +377,7 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
     for (const result of results) {
       if (result.status === 'rejected') {
         console.warn('Glanceable aggregate delivery failed', {
-          error: result.reason instanceof Error ? result.reason.message : String(result.reason),
+          error: diagnosticMessageAcrossRpc('glanceable_refresh', result.reason),
         });
       }
     }
@@ -306,10 +397,15 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
   async sendAgentSessionNotification(
     params: SendAgentSessionNotificationParams
   ): Promise<SendAgentSessionNotificationResult> {
-    const result = await dispatchAgentSessionNotificationPush(
-      params,
-      this.agentSessionNotificationPushDeps()
-    );
+    let result: SendAgentSessionNotificationResult;
+    if (refusedByPushGate(this.env, sendAgentSessionNotificationInputSchema, params)) {
+      result = { dispatched: false, reason: 'no_tokens' };
+    } else {
+      result = await dispatchAgentSessionNotificationPush(
+        params,
+        this.agentSessionNotificationPushDeps()
+      );
+    }
     // Deterministic outcome observer (§4.15). Identifiers and outcome only;
     // never the user-supplied message content.
     console.log({
@@ -326,35 +422,43 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
     const getDbForCall = () => (db ??= getWorkerDb(this.env.HYPERDRIVE.connectionString));
 
     return {
+      // Each read binds the user, session or organization id: a failure leaves
+      // the RPC with a fixed label, never the database message with its params.
       getSession: async (userId, cliSessionId) => {
-        const [session] = await getDbForCall()
-          .select({
-            title: cli_sessions_v2.title,
-            organizationId: cli_sessions_v2.organization_id,
-            status: cli_sessions_v2.status,
-            statusUpdatedAt: cli_sessions_v2.status_updated_at,
-          })
-          .from(cli_sessions_v2)
-          .where(
-            and(
-              eq(cli_sessions_v2.session_id, cliSessionId),
-              eq(cli_sessions_v2.kilo_user_id, userId)
+        const db = getDbForCall();
+        const [session] = await withDiagnosticStage('session_lookup', () =>
+          db
+            .select({
+              title: cli_sessions_v2.title,
+              organizationId: cli_sessions_v2.organization_id,
+              status: cli_sessions_v2.status,
+              statusUpdatedAt: cli_sessions_v2.status_updated_at,
+            })
+            .from(cli_sessions_v2)
+            .where(
+              and(
+                eq(cli_sessions_v2.session_id, cliSessionId),
+                eq(cli_sessions_v2.kilo_user_id, userId)
+              )
             )
-          )
-          .limit(1);
+            .limit(1)
+        );
         return session ?? null;
       },
       hasOrganizationAccess: async (userId, organizationId) => {
-        const [membership] = await getDbForCall()
-          .select({ id: organization_memberships.id })
-          .from(organization_memberships)
-          .where(
-            and(
-              eq(organization_memberships.organization_id, organizationId),
-              eq(organization_memberships.kilo_user_id, userId)
+        const db = getDbForCall();
+        const [membership] = await withDiagnosticStage('organization_access_lookup', () =>
+          db
+            .select({ id: organization_memberships.id })
+            .from(organization_memberships)
+            .where(
+              and(
+                eq(organization_memberships.organization_id, organizationId),
+                eq(organization_memberships.kilo_user_id, userId)
+              )
             )
-          )
-          .limit(1);
+            .limit(1)
+        );
         return membership !== undefined;
       },
       readPreferences: async userId => readPreferencesRow(getDbForCall(), userId),
@@ -370,6 +474,9 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
   async sendSessionReadyNotification(
     params: SendSessionReadyNotificationParams
   ): Promise<SendSessionReadyNotificationResult> {
+    if (refusedByPushGate(this.env, sendSessionReadyNotificationInputSchema, params)) {
+      return { dispatched: false };
+    }
     return dispatchSessionReadyPush(params, this.cloudAgentSessionPushDeps());
   }
 
@@ -378,36 +485,44 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
     const getDbForCall = () => (db ??= getWorkerDb(this.env.HYPERDRIVE.connectionString));
 
     return {
+      // Each read binds the user, session or organization id: a failure leaves
+      // the RPC with a fixed label, never the database message with its params.
       getSession: async (userId, cliSessionId) => {
-        const [session] = await getDbForCall()
-          .select({
-            title: cli_sessions_v2.title,
-            organizationId: cli_sessions_v2.organization_id,
-            prUrl: cli_sessions_v2.pr_url,
-            status: cli_sessions_v2.status,
-            statusUpdatedAt: cli_sessions_v2.status_updated_at,
-          })
-          .from(cli_sessions_v2)
-          .where(
-            and(
-              eq(cli_sessions_v2.session_id, cliSessionId),
-              eq(cli_sessions_v2.kilo_user_id, userId)
+        const db = getDbForCall();
+        const [session] = await withDiagnosticStage('session_lookup', () =>
+          db
+            .select({
+              title: cli_sessions_v2.title,
+              organizationId: cli_sessions_v2.organization_id,
+              prUrl: cli_sessions_v2.pr_url,
+              status: cli_sessions_v2.status,
+              statusUpdatedAt: cli_sessions_v2.status_updated_at,
+            })
+            .from(cli_sessions_v2)
+            .where(
+              and(
+                eq(cli_sessions_v2.session_id, cliSessionId),
+                eq(cli_sessions_v2.kilo_user_id, userId)
+              )
             )
-          )
-          .limit(1);
+            .limit(1)
+        );
         return session ?? null;
       },
       hasOrganizationAccess: async (userId, organizationId) => {
-        const [membership] = await getDbForCall()
-          .select({ id: organization_memberships.id })
-          .from(organization_memberships)
-          .where(
-            and(
-              eq(organization_memberships.organization_id, organizationId),
-              eq(organization_memberships.kilo_user_id, userId)
+        const db = getDbForCall();
+        const [membership] = await withDiagnosticStage('organization_access_lookup', () =>
+          db
+            .select({ id: organization_memberships.id })
+            .from(organization_memberships)
+            .where(
+              and(
+                eq(organization_memberships.organization_id, organizationId),
+                eq(organization_memberships.kilo_user_id, userId)
+              )
             )
-          )
-          .limit(1);
+            .limit(1)
+        );
         return membership !== undefined;
       },
       readPreferences: async userId => readPreferencesRow(getDbForCall(), userId),
@@ -448,4 +563,19 @@ async function readPreferencesRow(
     .limit(1);
   if (!row) return null;
   return row;
+}
+
+/**
+ * Staging push gate for a push-only RPC (`lib/push-gate.ts`), checked before
+ * the RPC's first database read. Input is still validated, so a malformed call
+ * throws whether or not the gate is closed. A refused RPC reports no delivery.
+ */
+function refusedByPushGate(
+  env: Env,
+  inputSchema: { parse(value: unknown): unknown },
+  params: unknown
+): boolean {
+  if (!skipProviderPush(env, 'push_entrypoint')) return false;
+  inputSchema.parse(params);
+  return true;
 }

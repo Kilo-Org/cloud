@@ -54,11 +54,19 @@ describe('signerOfObjectId', () => {
     environment: 'production',
     endpoints: UTS_ENDPOINTS.production,
     jurisdiction: 'eu',
+    secretsSource: 'worker',
+    relyingParty: { rpId: 'app.kilo.ai', origins: ['https://uts.kiloapps.io'] },
+    managerBaseUrl: null,
+    loginRotation: { status: 'off' },
   };
   const development: UtsConfig = {
     environment: 'development',
     endpoints: UTS_ENDPOINTS.development,
     jurisdiction: 'none',
+    secretsSource: 'worker',
+    relyingParty: { rpId: 'localhost', origins: ['http://localhost:8800'] },
+    managerBaseUrl: null,
+    loginRotation: { status: 'off' },
   };
 
   const refused = (reason: string) => ({ status: 'refused', reason });

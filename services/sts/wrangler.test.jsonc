@@ -27,8 +27,10 @@
     "MANAGER_IDENTITY_ID": "test-identity-id",
     "DO_JURISDICTION": "none",
     "TOKEN_SIGNING_KIDS_REVOKED": "",
-    "LEASE_CI_MIGRATION_TARGET": "db.sts-test.invalid:5432/postgres",
+    "MIGRATION_PROXY_AUDIENCE": "https://migration-proxy.sts-test.invalid",
     "CF_DEPLOY_ACCOUNT_ID": "0123456789abcdef0123456789abcdef",
+    // The sweep tests build the lease object with their own replica bindings.
+    "LEASE_REPLICA_SWEEP_BINDINGS": "",
   },
   "queues": {
     "producers": [{ "binding": "AUDIT_QUEUE", "queue": "kilo-audit-local" }],
@@ -40,6 +42,7 @@
       { "name": "STS_SIGNER_DO", "class_name": "SignerDO" },
       { "name": "STS_DENIAL_DO", "class_name": "DenialDO" },
       { "name": "STS_TOKEN_SIGNER_DO", "class_name": "TokenSignerDO" },
+      { "name": "STS_TOKEN_KEY_SET_DO", "class_name": "TokenKeySetDO" },
       { "name": "STS_LEASE_DO", "class_name": "LeaseDO" },
       { "name": "STS_DEPLOY_TOKEN_DO", "class_name": "DeployTokenDO" },
     ],
@@ -50,5 +53,6 @@
     { "tag": "v3", "new_sqlite_classes": ["TokenSignerDO"] },
     { "tag": "v4", "new_sqlite_classes": ["LeaseDO"] },
     { "tag": "v5", "new_sqlite_classes": ["DeployTokenDO"] },
+    { "tag": "v6", "new_sqlite_classes": ["TokenKeySetDO"] },
   ],
 }

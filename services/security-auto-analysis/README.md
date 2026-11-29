@@ -23,20 +23,19 @@ The consumer claims rows per-owner with `FOR UPDATE SKIP LOCKED`, resolves an ac
 - `CLOUD_AGENT_NEXT` — launches analysis sessions
 - `GIT_TOKEN_SERVICE` — resolves GitHub tokens for repo access (RPC via `GitTokenRPCEntrypoint`)
 
-## Operational commands
+## Local development
 
 ```bash
-# Trigger the dispatcher cron immediately (dev)
-pnpm --filter cloudflare-security-auto-analysis exec wrangler triggers trigger --name security-auto-analysis-dev
+pnpm dev
+```
 
-# Enqueue a single owner message manually (dev)
-pnpm --filter cloudflare-security-auto-analysis exec wrangler queues produce security-auto-analysis-owner-queue-dev \
-  '{"ownerType":"org","ownerId":"<org_id>","dispatchId":"manual","enqueuedAt":"2026-01-01T00:00:00.000Z"}'
+The `dev` environment is local-only: `wrangler dev` runs it against the local database, with no
+hosted cron or Worker. Do not run `pnpm deploy:dev`.
 
-# Stream worker logs
-pnpm --filter cloudflare-security-auto-analysis exec wrangler tail security-auto-analysis-dev
+## Operational commands (production)
 
-# Inspect queues
+```bash
+# Inspect queues (read-only)
 pnpm --filter cloudflare-security-auto-analysis exec wrangler queues list
 ```
 
@@ -194,6 +193,21 @@ GROUP BY s.owned_by_organization_id, s.owned_by_user_id, s.block_reason, s.block
 Do not clear the block until credits are restored. After top-up, clear the block and trigger the dispatcher.
 
 ### Rollback and kill-switch
+
+**Runtime secrets:** Production serves the Secrets Store bindings (`SECRETS_SOURCE=secrets-store`).
+The optional comparison (`SECRETS_COMPARE_ENABLED=true`) takes one sample per isolate after a
+successful scheduled analysis launch with a Cloud Agent session. It compares the three serving
+values with the corresponding STS bundle entries; `security_auto_analysis_secrets_compare` records
+only each name's `match`, `mismatch` or `unproven` result. The comparison defaults off and never
+changes the serving source. Roll it back independently by setting `SECRETS_COMPARE_ENABLED=false`
+or removing that variable. If a separate future rollout sets `SECRETS_SOURCE=sts`, restore
+`SECRETS_SOURCE=secrets-store` for this Worker alone to roll back. Neither rollback changes auth
+modes, callback routing, queue controls, Logpush, or bindings.
+
+Before any source switch, verify all three effective bundle entries come from production
+`/shared` (a same-named entry under `/workloads/security-auto-analysis` takes precedence) and
+require three `match` results on a pinned serving version if parity cannot be established by
+same-object provenance.
 
 **Global stop** (fastest):
 

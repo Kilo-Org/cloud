@@ -1,15 +1,10 @@
 import 'server-only';
 
-import type {
-  CodingPlanInventoryCredentialEnvelope,
-  EncryptedData,
-} from '@kilocode/db/schema-types';
-import {
-  openDualWrittenCredential,
-  sealDualWrittenCredential,
-} from '@kilocode/web-shared/lib/ai-gateway/byok/dual-write';
+import type { CodingPlanInventoryCredentialEnvelope } from '@kilocode/db/schema-types';
+import { openKmsCredential } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-credential';
 import {
   createByokDataKey,
+  encryptByokWithDataKey,
   type ByokDataKey,
 } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-client';
 import type { ByokKmsContext } from '@kilocode/web-shared/lib/ai-gateway/byok/kms-context';
@@ -49,40 +44,34 @@ export async function createCodingPlanInventoryDataKey(
 }
 
 export type CodingPlanInventoryCredentialColumns = {
-  encrypted_api_key: EncryptedData;
   encrypted_api_key_envelope: CodingPlanInventoryCredentialEnvelope;
 };
 
-/** The credential columns a write of an inventory row sets: both stored forms together. */
+/** The credential column a write of an inventory row sets. */
 export function sealCodingPlanInventoryCredential(
   apiKey: string,
   dataKey: ByokDataKey
 ): CodingPlanInventoryCredentialColumns {
-  const sealed = sealDualWrittenCredential(apiKey, dataKey);
-  return { encrypted_api_key: sealed.legacy, encrypted_api_key_envelope: sealed.envelope };
+  return { encrypted_api_key_envelope: encryptByokWithDataKey(apiKey, dataKey) };
 }
 
 /**
- * The credential columns every revocation, termination and deletion path sets, so the
- * encrypted credential material is removed in both stored forms.
+ * The credential column every revocation, termination and deletion path sets, so the
+ * encrypted credential material is removed.
  */
 export const CLEARED_CODING_PLAN_INVENTORY_CREDENTIAL = {
-  encrypted_api_key: null,
   encrypted_api_key_envelope: null,
 } as const;
 
 /**
- * Reads an inventory row's credential, preferring its KMS envelope. Null when the
- * credential was removed or its static-key copy does not decrypt; a KMS failure throws.
+ * Reads an inventory row's credential. Null when the credential was removed; a KMS failure
+ * throws a `CredentialKmsError`.
  */
 export async function openCodingPlanInventoryCredential(row: {
   id: string;
-  encrypted_api_key: EncryptedData | null;
   encrypted_api_key_envelope: CodingPlanInventoryCredentialEnvelope | null;
 }): Promise<string | null> {
-  return await openDualWrittenCredential(
-    row.encrypted_api_key,
-    row.encrypted_api_key_envelope,
-    () => codingPlanInventoryKmsContext(row.id)
+  return await openKmsCredential(row.encrypted_api_key_envelope, () =>
+    codingPlanInventoryKmsContext(row.id)
   );
 }

@@ -10,23 +10,40 @@ import {
   type LeaseLimitedReason,
 } from '@kilocode/sts-contracts';
 import { DurableObject } from 'cloudflare:workers';
-import { and, asc, eq, gt, inArray, isNotNull, isNull, lt, lte, or, sql } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  lte,
+  notInArray,
+  or,
+  sql,
+} from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { z } from 'zod';
 import migrations from '../../drizzle.lease/migrations';
 import {
   leaseCreatedEvent,
+  leaseReplicaSweptEvent,
   leaseRevokedEvent,
   type LeaseAuditCaller,
   type LeaseRevocationResult,
   type LeaseRevokeCause,
+  type ReplicaSweepResult,
 } from '../audit/events';
 import { AuditLog } from '../audit/log';
 import {
   LEASE_CREATE_BUDGET_MS,
   LEASE_CREATES_PER_MINUTE,
   LEASE_EXPIRY_TOLERANCE_MS,
+  LEASE_REPLICA_SWEEP_FAILURES_BEFORE_ERROR,
+  LEASE_REPLICA_SWEEP_INTERVAL_MS,
   LEASE_RETRY_AFTER_SECONDS,
   LEASE_REVOKE_CLEANUP_MS,
   LEASE_REVOKE_RETRIES_PER_ALARM,
@@ -38,6 +55,7 @@ import {
 import * as schema from '../db/lease-schema';
 import { readConfig, type Env, type StsConfig } from '../env';
 import { InfisicalClient, type DynamicSecretRef } from '../infisical/client';
+import { sweepReplica, type ReplicaSweep } from '../leases/replica-sweep';
 import { getSignerStub } from './stubs';
 
 type LeaseDatabase = DrizzleSqliteDODatabase<typeof schema>;
@@ -49,25 +67,16 @@ type LeaseRow = typeof schema.lease.$inferSelect;
  */
 export const LEASE_DYNAMIC_SECRETS: Readonly<Record<LeaseGrant, DynamicSecretRef>> = {
   'replica-read': { name: 'replica-read', path: '/dynamic/replica-read' },
-  'ci-migration': { name: 'ci-migration', path: '/dynamic/ci-migration' },
 };
 
 const MINUTE_MS = 60 * 1000;
 
+/** A lease caller is a Worker in the account: only `replica-read` exists, for worker bindings. */
 const CallerSchema = z.strictObject({
   workload: WorkloadNameSchema,
-  identity: z.string().regex(/^[a-z][a-z0-9-]{0,63}$/),
-  channel: z.enum(['worker-binding', 'http']),
-  run: z
-    .strictObject({
-      jobWorkflowRef: z.string().min(1).max(512),
-      runId: z.string().regex(/^[0-9]{1,20}$/),
-      runAttempt: z
-        .string()
-        .regex(/^[0-9]{1,20}$/)
-        .optional(),
-    })
-    .nullable(),
+  identity: z.literal('worker-binding'),
+  channel: z.literal('worker-binding'),
+  run: z.null(),
 });
 
 /** What STS asks the lease object for, after its policy check allowed the grant and the lifetime. */
@@ -119,7 +128,7 @@ const LeaseRevokeRequestSchema = z.strictObject({
 export type LeaseRevokeOutcome =
   | { status: 'revoked' }
   /** The caller hears `not_found` in every case; the reason is for its denial row. */
-  | { status: 'not_found'; reason: 'not_owner' | 'other_run' | 'unknown_lease' }
+  | { status: 'not_found'; reason: 'not_owner' | 'unknown_lease' }
   | { status: 'unavailable'; retryAfterSeconds: number };
 
 function retryAfterSeconds(ms: number | null): number {
@@ -131,10 +140,27 @@ function errorName(error: unknown): string {
   return error instanceof Error ? error.name : 'unknown';
 }
 
+/** A replica's sweep result for logs and audit: the error's name and code (a SQLSTATE or errno). */
+function sweepFailureDetail(error: unknown): string {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error && typeof error.code === 'string'
+      ? error.code
+      : null;
+  return code === null ? errorName(error) : `${errorName(error)} ${code}`;
+}
+
+/** A Hyperdrive binding as the sweep uses it. */
+const HyperdriveBindingSchema = z.object({ connectionString: z.string().min(1) });
+
+/** `LEASE_REPLICA_SWEEP_BINDINGS` names a binding this Worker does not have. */
+class ReplicaBindingMissingError extends Error {
+  override name = 'ReplicaBindingMissingError';
+}
+
 /**
- * The row of a revocation STS stopped without Infisical confirming it, after a day past expiry or
- * on a 404 after a recorded failure: a delivered lease ends in state `unconfirmed` (a later revoke
- * answers without making it owed again), an undelivered one stays `failed`.
+ * The row of a revocation STS stopped without Infisical confirming it, a day past the lease's
+ * expiry: a delivered lease ends in state `unconfirmed` (a later revoke answers without making it
+ * owed again), an undelivered one stays `failed`.
  */
 function unconfirmedEnd(row: LeaseRow, now: number): Partial<LeaseRow> {
   return {
@@ -154,28 +180,40 @@ function unconfirmedEnd(row: LeaseRow, now: number): Partial<LeaseRow> {
  * revoked at once. A revocation Infisical does not confirm is audited as `revoke_failed` and retried
  * by the alarm until Infisical confirms it, also after the lease expired (expiry stops new logins,
  * not open sessions), for at most a day past the expiry; then it is audited as `unconfirmed` and
- * logged as an error. Leases are few (a few hundred a day), so one object serves the environment.
+ * logged as an error. It also sweeps each configured read replica once a minute, ending there the
+ * sessions of lease roles that are gone, blocked or past `VALID UNTIL`, since a revocation or an
+ * expiry ends sessions on the primary only (design decision Q63). Leases are few (a few hundred a
+ * day), so one object serves the environment.
+ * A stub can call every prototype method, so everything but `create`, `revoke` and `alarm` is
+ * ECMAScript-private: no caller revokes a lease past `revoke`'s owner check. `ensureSweeping` only
+ * schedules the alarm.
  */
 export class LeaseDO extends DurableObject<Env> {
-  private readonly config: StsConfig;
-  private readonly db: LeaseDatabase;
-  private readonly audit: AuditLog;
-  private readonly stream: string;
-  private readonly client: InfisicalClient;
+  /**
+   * Runs one sweep of one replica; a test replaces it, as no Postgres runs in the Workers pool
+   * (the end-to-end check runs the real one, README "Tests").
+   */
+  static replicaSweep: ReplicaSweep = sweepReplica;
+
+  readonly #config: StsConfig;
+  readonly #db: LeaseDatabase;
+  readonly #audit: AuditLog;
+  readonly #stream: string;
+  readonly #client: InfisicalClient;
   /**
    * Revocations in flight, by lease id: concurrent revokes of one lease (callers and the alarm)
    * share one manager call.
    */
-  private readonly revoking = new Map<string, Promise<LeaseRevocationResult>>();
+  readonly #revoking = new Map<string, Promise<LeaseRevocationResult>>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     const config = readConfig(env);
-    this.config = config;
-    this.db = drizzle(ctx.storage, { schema });
-    this.audit = new AuditLog(ctx.storage, env.AUDIT_QUEUE);
-    this.stream = `sts:${config.environment}:leases`;
-    this.client = new InfisicalClient(config.manager, () =>
+    this.#config = config;
+    this.#db = drizzle(ctx.storage, { schema });
+    this.#audit = new AuditLog(ctx.storage, env.AUDIT_QUEUE);
+    this.#stream = `sts:${config.environment}:leases`;
+    this.#client = new InfisicalClient(config.manager, () =>
       withDORetry(
         () => getSignerStub(env, config),
         stub => stub.signManagerToken(),
@@ -183,7 +221,7 @@ export class LeaseDO extends DurableObject<Env> {
       )
     );
     void ctx.blockConcurrencyWhile(async () => {
-      await migrate(this.db, migrations);
+      await migrate(this.#db, migrations);
     });
   }
 
@@ -195,10 +233,10 @@ export class LeaseDO extends DurableObject<Env> {
    */
   async create(raw: LeaseCreateRequest): Promise<LeaseCreateResult> {
     const input = LeaseCreateRequestSchema.parse(raw);
-    if (input.environment !== this.config.environment) {
+    if (input.environment !== this.#config.environment) {
       return { status: 'unavailable', retryAfterSeconds: LEASE_RETRY_AFTER_SECONDS };
     }
-    if (this.config.manager.projectSlug === null) {
+    if (this.#config.manager.projectSlug === null) {
       console.warn('sts: lease refused: MANAGER_PROJECT_SLUG is empty in this environment');
       return { status: 'unavailable', retryAfterSeconds: LEASE_RETRY_AFTER_SECONDS };
     }
@@ -213,15 +251,14 @@ export class LeaseDO extends DurableObject<Env> {
       });
       return { status: 'unavailable', retryAfterSeconds: LEASE_RETRY_AFTER_SECONDS };
     }
-    const limited = this.limitFor(caller.workload, grant, input.maxActive, callStartedAt);
+    const limited = this.#limitFor(caller.workload, grant, input.maxActive, callStartedAt);
     if (limited !== null) return limited;
 
-    const { slot } = this.db
+    const { slot } = this.#db
       .insert(schema.lease)
       .values({
         workload: caller.workload,
         caller: JSON.stringify(caller),
-        runId: caller.run?.runId ?? null,
         grant,
         state: 'pending',
         createdAt: callStartedAt,
@@ -230,7 +267,7 @@ export class LeaseDO extends DurableObject<Env> {
       .returning({ slot: schema.lease.slot })
       .get();
 
-    const created = await this.client.createLease(LEASE_DYNAMIC_SECRETS[grant], input.ttlSeconds);
+    const created = await this.#client.createLease(LEASE_DYNAMIC_SECRETS[grant], input.ttlSeconds);
     const finishedAt = Date.now();
     if (created.status === 'unreachable') {
       console.error('sts: lease creation failed', {
@@ -238,8 +275,8 @@ export class LeaseDO extends DurableObject<Env> {
         grant,
         detail: created.detail,
       });
-      this.end(slot, 'failed', finishedAt);
-      await this.scheduleAlarm(finishedAt, false);
+      this.#end(slot, 'failed', finishedAt);
+      await this.#scheduleAlarm(finishedAt, false);
       return { status: 'unavailable', retryAfterSeconds: retryAfterSeconds(created.retryAfterMs) };
     }
 
@@ -255,10 +292,10 @@ export class LeaseDO extends DurableObject<Env> {
       cause = 'expiry_mismatch';
     } else {
       try {
-        await this.audit.append(
-          this.stream,
+        await this.#audit.append(
+          this.#stream,
           leaseCreatedEvent({
-            environment: this.config.environment,
+            environment: this.#config.environment,
             caller,
             grant,
             leaseId: created.leaseId,
@@ -280,7 +317,7 @@ export class LeaseDO extends DurableObject<Env> {
     }
     if (cause !== null) {
       // Owed until Infisical takes it: the alarm retries this row if the first attempt fails.
-      this.db
+      this.#db
         .update(schema.lease)
         .set({
           leaseId: created.leaseId,
@@ -290,17 +327,17 @@ export class LeaseDO extends DurableObject<Env> {
         })
         .where(eq(schema.lease.slot, slot))
         .run();
-      await this.revokeOnce(created.leaseId);
-      await this.scheduleAlarm(Date.now(), false);
+      await this.#revokeOnce(created.leaseId);
+      await this.#scheduleAlarm(Date.now(), false);
       return { status: 'unavailable', retryAfterSeconds: LEASE_RETRY_AFTER_SECONDS };
     }
     // In the same output gate as the audit row.
-    this.db
+    this.#db
       .update(schema.lease)
       .set({ leaseId: created.leaseId, state: 'active', expiresAt: created.expiresAt })
       .where(eq(schema.lease.slot, slot))
       .run();
-    await this.scheduleAlarm(Date.now(), false);
+    await this.#scheduleAlarm(Date.now(), false);
     return {
       status: 'created',
       leaseId: created.leaseId,
@@ -312,18 +349,17 @@ export class LeaseDO extends DurableObject<Env> {
 
   /**
    * Revokes one of the caller's own leases. A lease id STS never handed to this workload is
-   * `not_found`, whoever holds it, and so is a GitHub run's lease asked for by another run. A lease
-   * STS already revoked answers `revoked` without a manager call, and one whose revocation STS
-   * stopped unconfirmed answers `unavailable` without one; an expired one still goes to Infisical,
-   * since expiry alone does not end an open session (Infisical answers 404 once its own expiry
-   * revocation succeeded).
+   * `not_found`, whoever holds it. A lease STS already revoked answers `revoked` without a manager
+   * call, and one whose revocation STS stopped unconfirmed answers `unavailable` without one; an
+   * expired one still goes to Infisical, since expiry alone does not end an open session (Infisical
+   * answers 404 once its own expiry revocation succeeded).
    */
   async revoke(raw: LeaseRevokeRequest): Promise<LeaseRevokeOutcome> {
     const input = LeaseRevokeRequestSchema.parse(raw);
-    if (input.environment !== this.config.environment) {
+    if (input.environment !== this.#config.environment) {
       return { status: 'unavailable', retryAfterSeconds: LEASE_RETRY_AFTER_SECONDS };
     }
-    const row = this.db
+    const row = this.#db
       .select()
       .from(schema.lease)
       .where(eq(schema.lease.leaseId, input.leaseId))
@@ -332,9 +368,6 @@ export class LeaseDO extends DurableObject<Env> {
       return { status: 'not_found', reason: 'unknown_lease' };
     }
     if (row.workload !== input.caller.workload) return { status: 'not_found', reason: 'not_owner' };
-    if (row.runId !== null && row.runId !== (input.caller.run?.runId ?? null)) {
-      return { status: 'not_found', reason: 'other_run' };
-    }
     if (row.state === 'revoked') return { status: 'revoked' };
     if (row.state === 'unconfirmed') {
       return { status: 'unavailable', retryAfterSeconds: LEASE_RETRY_AFTER_SECONDS };
@@ -342,59 +375,97 @@ export class LeaseDO extends DurableObject<Env> {
 
     if (row.revokeCause === null) {
       // Owed from now on: the alarm retries it if Infisical cannot take it.
-      this.db
+      this.#db
         .update(schema.lease)
         .set({ revokeCause: 'caller' })
         .where(eq(schema.lease.slot, row.slot))
         .run();
     }
-    const result = await this.revokeOnce(input.leaseId);
-    await this.scheduleAlarm(Date.now(), false);
+    const result = await this.#revokeOnce(input.leaseId);
+    await this.#scheduleAlarm(Date.now(), false);
     return result === 'revoke_failed' || result === 'unconfirmed'
       ? { status: 'unavailable', retryAfterSeconds: LEASE_RETRY_AFTER_SECONDS }
       : { status: 'revoked' };
   }
 
+  /**
+   * The cron calls this every 5 minutes while replicas are configured, so the sweep runs without
+   * a lease call: Infisical's own expiry never calls STS. Idempotent.
+   */
+  async ensureSweeping(): Promise<void> {
+    await this.#scheduleAlarm(Date.now(), false);
+  }
+
+  /**
+   * The replica sweep starts first and runs beside the rest, timed from when the alarm fired, so a
+   * slow or failing relay, Infisical call or row write never delays it; neither can a throw in that
+   * upkeep skip the sweep or the next alarm. The next alarm is scheduled as soon as the sweep ends,
+   * so a long upkeep cannot hold it back, and again once the upkeep ends.
+   */
   async alarm(): Promise<void> {
-    let failed = false;
+    const firedAt = Date.now();
+    const sweep = this.#sweepReplicas(firedAt).catch((error: unknown) => {
+      console.error('sts: replica sweep did not run; the next alarm retries it', {
+        reason: errorName(error),
+      });
+    });
+    const upkeep = this.#upkeep();
+    await sweep;
+    await this.#scheduleSweepAlarm(Date.now());
+    const relayFailed = await upkeep;
+    await this.#scheduleAlarm(Date.now(), relayFailed);
+  }
+
+  /**
+   * The alarm's work beside the sweep: the audit relay, owed revocations, stopping unconfirmed ones
+   * and pruning. Never throws; answers whether the relay failed.
+   */
+  async #upkeep(): Promise<boolean> {
+    let relayFailed = false;
     try {
-      await this.audit.relay(this.stream);
+      await this.#audit.relay(this.#stream);
     } catch (error) {
-      failed = true;
+      relayFailed = true;
       console.warn('sts: lease audit relay failed; rows stay for the next alarm', {
         reason: errorName(error),
       });
     }
-    await this.retryOwedRevocations();
-    const now = Date.now();
-    await this.stopUnconfirmedRevocations(now);
-    this.audit.pruneIfDue(now);
-    this.db
-      .delete(schema.lease)
-      .where(
-        and(
-          isNull(schema.lease.revokeCause),
-          lt(
-            sql`coalesce(${schema.lease.endedAt}, ${schema.lease.expiresAt})`,
-            now - LEASE_ROW_RETENTION_MS
+    try {
+      await this.#retryOwedRevocations();
+      const now = Date.now();
+      await this.#stopUnconfirmedRevocations(now);
+      this.#audit.pruneIfDue(now);
+      this.#db
+        .delete(schema.lease)
+        .where(
+          and(
+            isNull(schema.lease.revokeCause),
+            lt(
+              sql`coalesce(${schema.lease.endedAt}, ${schema.lease.expiresAt})`,
+              now - LEASE_ROW_RETENTION_MS
+            )
           )
         )
-      )
-      .run();
-    await this.scheduleAlarm(Date.now(), failed);
+        .run();
+    } catch (error) {
+      console.error('sts: lease alarm upkeep failed; the next alarm retries it', {
+        reason: errorName(error),
+      });
+    }
+    return relayFailed;
   }
 
   /**
    * The refusal for a workload at its limits: its active leases of this grant (a pending creation
    * counts), then its creations of any grant in the last minute, whatever their outcome.
    */
-  private limitFor(
+  #limitFor(
     workload: string,
     grant: LeaseGrant,
     maxActive: number,
     now: number
   ): LeaseCreateResult | null {
-    const active = this.db
+    const active = this.#db
       .select({ expiresAt: schema.lease.expiresAt })
       .from(schema.lease)
       .where(
@@ -414,7 +485,7 @@ export class LeaseDO extends DurableObject<Env> {
         retryAfterSeconds: retryAfterSeconds(soonest - now),
       };
     }
-    const recent = this.db
+    const recent = this.#db
       .select({ createdAt: schema.lease.createdAt })
       .from(schema.lease)
       .where(and(eq(schema.lease.workload, workload), gt(schema.lease.createdAt, now - MINUTE_MS)))
@@ -431,13 +502,13 @@ export class LeaseDO extends DurableObject<Env> {
   }
 
   /** One revocation attempt of an owed lease, shared with any attempt already in flight. */
-  private async revokeOnce(leaseId: string): Promise<LeaseRevocationResult> {
-    const inFlight = this.revoking.get(leaseId);
+  async #revokeOnce(leaseId: string): Promise<LeaseRevocationResult> {
+    const inFlight = this.#revoking.get(leaseId);
     if (inFlight !== undefined) return await inFlight;
-    const pending = this.attemptRevocation(leaseId).finally(() => {
-      this.revoking.delete(leaseId);
+    const pending = this.#attemptRevocation(leaseId).finally(() => {
+      this.#revoking.delete(leaseId);
     });
-    this.revoking.set(leaseId, pending);
+    this.#revoking.set(leaseId, pending);
     return await pending;
   }
 
@@ -447,23 +518,26 @@ export class LeaseDO extends DurableObject<Env> {
    * be reached, the first failure whose `revoke_failed` row is written marks the row, so later
    * failures write none, and an append that failed is tried again on the next failure. A failed
    * audit append after a success also leaves it owed: the retry finds the lease gone and writes
-   * the row then. A 404 after a recorded failure is `unconfirmed`, not `gone`: until the trial
-   * shows that Infisical keeps a lease whose revocation failed until one succeeds, a missing lease
-   * may be one deleted without its role being revoked, so the row ends and a person checks it.
+   * the row then. A 404 after a recorded failure is `gone` as well: Infisical keeps a lease whose
+   * revocation statement failed (a 200 with the row and its "Failed to delete" status, never a 404)
+   * and deletes it only once a revocation succeeds; the success's own 200 still carries that stale
+   * status, so the 404 that follows is the confirmation (README trial check 3, run on 2026-11-26).
+   * Its row says `detail: gone_after_failure` and it logs a warning, not an error: a forced delete
+   * at Infisical would look the same (README Risks), so it stays visible without paging.
    */
-  private async attemptRevocation(leaseId: string): Promise<LeaseRevocationResult> {
-    const row = this.db.select().from(schema.lease).where(eq(schema.lease.leaseId, leaseId)).get();
+  async #attemptRevocation(leaseId: string): Promise<LeaseRevocationResult> {
+    const row = this.#db.select().from(schema.lease).where(eq(schema.lease.leaseId, leaseId)).get();
     if (row === undefined || row.revokeCause === null) return 'gone';
     const cause = row.revokeCause;
     const caller: LeaseAuditCaller = CallerSchema.parse(JSON.parse(row.caller));
-    this.setRevokeRetryAt(row.slot, Date.now() + LEASE_REVOKE_RETRY_MS);
-    const revocation = await this.client.revokeLease(LEASE_DYNAMIC_SECRETS[row.grant], leaseId);
-    let result: LeaseRevocationResult =
+    this.#setRevokeRetryAt(row.slot, Date.now() + LEASE_REVOKE_RETRY_MS);
+    const revocation = await this.#client.revokeLease(LEASE_DYNAMIC_SECRETS[row.grant], leaseId);
+    const result: LeaseRevocationResult =
       revocation.status === 'unreachable' ? 'revoke_failed' : revocation.status;
-    if (result === 'gone' && row.revokeFailureAudited) {
-      result = 'unconfirmed';
-      console.error(
-        'sts: Infisical no longer has a lease whose revocation failed before; the revocation is unconfirmed, end the role sessions by hand',
+    const goneAfterFailure = result === 'gone' && row.revokeFailureAudited;
+    if (goneAfterFailure) {
+      console.warn(
+        'sts: Infisical no longer has a lease whose revocation failed before; read as revoked',
         { workload: row.workload, grant: row.grant, cause, leaseId }
       );
     }
@@ -476,20 +550,21 @@ export class LeaseDO extends DurableObject<Env> {
         { workload: row.workload, grant: row.grant, cause, detail: revocation.detail }
       );
       if (revocation.retryAfterMs !== null && revocation.retryAfterMs > LEASE_REVOKE_RETRY_MS) {
-        this.setRevokeRetryAt(row.slot, Date.now() + revocation.retryAfterMs);
+        this.#setRevokeRetryAt(row.slot, Date.now() + revocation.retryAfterMs);
       }
       if (row.revokeFailureAudited) return result;
     }
     try {
-      await this.audit.append(
-        this.stream,
+      await this.#audit.append(
+        this.#stream,
         leaseRevokedEvent({
-          environment: this.config.environment,
+          environment: this.#config.environment,
           caller,
           grant: row.grant,
           leaseId,
           cause,
           result,
+          ...(goneAfterFailure ? { detail: 'gone_after_failure' as const } : {}),
         })
       );
     } catch (error) {
@@ -500,27 +575,25 @@ export class LeaseDO extends DurableObject<Env> {
       return 'revoke_failed';
     }
     const now = Date.now();
-    this.db
+    this.#db
       .update(schema.lease)
       .set(
         result === 'revoke_failed'
           ? { revokeFailureAudited: true }
-          : result === 'unconfirmed'
-            ? unconfirmedEnd(row, now)
-            : {
-                state: row.state === 'active' ? 'revoked' : 'failed',
-                endedAt: now,
-                revokeCause: null,
-                revokeRetryAt: null,
-              }
+          : {
+              state: row.state === 'active' ? 'revoked' : 'failed',
+              endedAt: now,
+              revokeCause: null,
+              revokeRetryAt: null,
+            }
       )
       .where(eq(schema.lease.slot, row.slot))
       .run();
     return result;
   }
 
-  private setRevokeRetryAt(slot: number, at: number): void {
-    this.db
+  #setRevokeRetryAt(slot: number, at: number): void {
+    this.#db
       .update(schema.lease)
       .set({ revokeRetryAt: at })
       .where(eq(schema.lease.slot, slot))
@@ -532,8 +605,8 @@ export class LeaseDO extends DurableObject<Env> {
    * leases and of leases that expired less than `LEASE_REVOKE_CLEANUP_MS` ago, since expiry ends no
    * open session.
    */
-  private owedRevocations(now: number, dueBy: number, limit: number): LeaseRow[] {
-    return this.db
+  #owedRevocations(now: number, dueBy: number, limit: number): LeaseRow[] {
+    return this.#db
       .select()
       .from(schema.lease)
       .where(
@@ -550,11 +623,11 @@ export class LeaseDO extends DurableObject<Env> {
       .all();
   }
 
-  private async retryOwedRevocations(): Promise<void> {
+  async #retryOwedRevocations(): Promise<void> {
     const now = Date.now();
-    for (const row of this.owedRevocations(now, now, LEASE_REVOKE_RETRIES_PER_ALARM)) {
+    for (const row of this.#owedRevocations(now, now, LEASE_REVOKE_RETRIES_PER_ALARM)) {
       if (row.leaseId === null) continue;
-      await this.revokeOnce(row.leaseId);
+      await this.#revokeOnce(row.leaseId);
     }
   }
 
@@ -565,8 +638,8 @@ export class LeaseDO extends DurableObject<Env> {
    * a later revoke makes it owed no more. One whose row cannot be written stays owed and is tried
    * again `LEASE_REVOKE_RETRY_MS` later.
    */
-  private async stopUnconfirmedRevocations(now: number): Promise<void> {
-    const rows = this.db
+  async #stopUnconfirmedRevocations(now: number): Promise<void> {
+    const rows = this.#db
       .select()
       .from(schema.lease)
       .where(
@@ -585,10 +658,10 @@ export class LeaseDO extends DurableObject<Env> {
         { workload: row.workload, grant: row.grant, cause: row.revokeCause, leaseId: row.leaseId }
       );
       try {
-        await this.audit.append(
-          this.stream,
+        await this.#audit.append(
+          this.#stream,
           leaseRevokedEvent({
-            environment: this.config.environment,
+            environment: this.#config.environment,
             caller: CallerSchema.parse(JSON.parse(row.caller)),
             grant: row.grant,
             leaseId: row.leaseId,
@@ -601,10 +674,10 @@ export class LeaseDO extends DurableObject<Env> {
           workload: row.workload,
           reason: errorName(error),
         });
-        this.setRevokeRetryAt(row.slot, now + LEASE_REVOKE_RETRY_MS);
+        this.#setRevokeRetryAt(row.slot, now + LEASE_REVOKE_RETRY_MS);
         continue;
       }
-      this.db
+      this.#db
         .update(schema.lease)
         .set(unconfirmedEnd(row, now))
         .where(eq(schema.lease.slot, row.slot))
@@ -612,8 +685,8 @@ export class LeaseDO extends DurableObject<Env> {
     }
   }
 
-  private end(slot: number, state: 'failed' | 'revoked', at: number): void {
-    this.db
+  #end(slot: number, state: 'failed' | 'revoked', at: number): void {
+    this.#db
       .update(schema.lease)
       .set({ state, endedAt: at })
       .where(eq(schema.lease.slot, slot))
@@ -624,8 +697,8 @@ export class LeaseDO extends DurableObject<Env> {
    * The earliest time a lease row is due for deletion, or for an owed revocation to stop (a day
    * after its lease expired, or its next try when writing its row failed), or null for none.
    */
-  private nextRowDueAt(): number | null {
-    const row = this.db
+  #nextRowDueAt(): number | null {
+    const row = this.#db
       .select({
         due: sql<
           number | null
@@ -636,20 +709,149 @@ export class LeaseDO extends DurableObject<Env> {
     return row === undefined || row.due === null ? null : row.due;
   }
 
-  private async scheduleAlarm(now: number, failed: boolean): Promise<void> {
-    let target = Number.POSITIVE_INFINITY;
-    if (this.audit.hasUnrelayed()) {
-      target = now + (failed ? RELAY_RETRY_MS : RELAY_DELAY_MS);
-    } else if (this.audit.hasRows()) {
-      target = Math.max(now + 1_000, this.audit.nextPruneAt());
+  /**
+   * Sweeps each configured replica whose sweep is due, all at once, and forgets the rows of
+   * replicas no longer configured. Each replica gets one attempt per interval; a failure waits for
+   * the next one (README "Replica sessions").
+   */
+  async #sweepReplicas(firedAt: number): Promise<void> {
+    const replicas = this.#config.replicaSweepBindings;
+    this.#db
+      .delete(schema.leaseReplicaSweep)
+      .where(
+        replicas.length === 0
+          ? undefined
+          : notInArray(schema.leaseReplicaSweep.replica, [...replicas])
+      )
+      .run();
+    if (replicas.length === 0) return;
+    const rows = new Map(
+      this.#db
+        .select()
+        .from(schema.leaseReplicaSweep)
+        .all()
+        .map(row => [row.replica, row])
+    );
+    await Promise.all(
+      replicas
+        .filter(replica => (rows.get(replica)?.nextAt ?? firedAt) <= firedAt)
+        .map(replica => this.#sweepReplica(replica, rows.get(replica)?.failures ?? 0, firedAt))
+    );
+  }
+
+  /**
+   * One sweep of one replica. Its next sweep is due one interval after `firedAt`, the time the
+   * alarm fired, written before the attempt, so the interval does not grow by the sweep's own time.
+   * A sweep that ended sessions, or the first to succeed after failures, writes
+   * `lease.replica_swept` with result `ended`; the first failure of a streak and the
+   * `LEASE_REPLICA_SWEEP_FAILURES_BEFORE_ERROR`th write it with result `failed`. Failures are
+   * warnings until that one, which is logged as an error once per streak.
+   */
+  async #sweepReplica(replica: string, failuresBefore: number, firedAt: number): Promise<void> {
+    const nextAt = firedAt + LEASE_REPLICA_SWEEP_INTERVAL_MS;
+    this.#db
+      .insert(schema.leaseReplicaSweep)
+      .values({ replica, nextAt, failures: failuresBefore })
+      .onConflictDoUpdate({ target: schema.leaseReplicaSweep.replica, set: { nextAt } })
+      .run();
+    let failures = 0;
+    let sweep: ReplicaSweepResult | null = null;
+    try {
+      const binding = HyperdriveBindingSchema.safeParse(Reflect.get(this.env, replica));
+      if (!binding.success) throw new ReplicaBindingMissingError();
+      const sessions = await LeaseDO.replicaSweep(binding.data.connectionString);
+      if (sessions > 0) {
+        console.log('sts: replica sweep ended sessions of ended leases', { replica, sessions });
+      }
+      if (sessions > 0 || failuresBefore > 0) {
+        sweep = { result: 'ended', sessions, afterFailures: failuresBefore };
+      }
+    } catch (error) {
+      failures = failuresBefore + 1;
+      const detail = sweepFailureDetail(error);
+      const fields = { replica, consecutiveFailures: failures, detail };
+      if (failures === LEASE_REPLICA_SWEEP_FAILURES_BEFORE_ERROR) {
+        console.error(
+          'sts: replica sweep keeps failing; replica sessions of ended leases may stay open',
+          fields
+        );
+      } else {
+        console.warn('sts: replica sweep failed; the next sweep retries it', fields);
+      }
+      if (failures === 1 || failures === LEASE_REPLICA_SWEEP_FAILURES_BEFORE_ERROR) {
+        sweep = { result: 'failed', consecutiveFailures: failures, detail };
+      }
     }
-    const [nextRevocation] = this.owedRevocations(now, Number.MAX_SAFE_INTEGER, 1);
+    this.#db
+      .update(schema.leaseReplicaSweep)
+      .set({ failures })
+      .where(eq(schema.leaseReplicaSweep.replica, replica))
+      .run();
+    if (sweep === null) return;
+    try {
+      await this.#audit.append(
+        this.#stream,
+        leaseReplicaSweptEvent({ environment: this.#config.environment, replica, sweep })
+      );
+    } catch (error) {
+      console.error('sts: replica sweep audit append failed', {
+        replica,
+        reason: errorName(error),
+      });
+    }
+  }
+
+  /**
+   * When the next replica sweep is due: now for a configured replica never swept, or null when no
+   * replica is configured.
+   */
+  #nextSweepAt(now: number): number | null {
+    const replicas = this.#config.replicaSweepBindings;
+    if (replicas.length === 0) return null;
+    const due = new Map(
+      this.#db
+        .select({
+          replica: schema.leaseReplicaSweep.replica,
+          nextAt: schema.leaseReplicaSweep.nextAt,
+        })
+        .from(schema.leaseReplicaSweep)
+        .all()
+        .map(row => [row.replica, row.nextAt])
+    );
+    return Math.min(...replicas.map(replica => due.get(replica) ?? now));
+  }
+
+  async #scheduleAlarm(now: number, failed: boolean): Promise<void> {
+    let target = Number.POSITIVE_INFINITY;
+    if (this.#audit.hasUnrelayed()) {
+      target = now + (failed ? RELAY_RETRY_MS : RELAY_DELAY_MS);
+    } else if (this.#audit.hasRows()) {
+      target = Math.max(now + 1_000, this.#audit.nextPruneAt());
+    }
+    const [nextRevocation] = this.#owedRevocations(now, Number.MAX_SAFE_INTEGER, 1);
     if (nextRevocation !== undefined) {
       const due = nextRevocation.revokeRetryAt ?? now;
       target = Math.min(target, Math.max(now + 1_000, due));
     }
-    const rowDue = this.nextRowDueAt();
+    const rowDue = this.#nextRowDueAt();
     if (rowDue !== null) target = Math.min(target, Math.max(now + 1_000, rowDue));
+    const sweepDue = this.#nextSweepAt(now);
+    if (sweepDue !== null) target = Math.min(target, Math.max(now + 1_000, sweepDue));
+    await this.#moveAlarmTo(target, now);
+  }
+
+  /**
+   * Sets the alarm for the next replica sweep only. The alarm calls it as soon as the sweep ends,
+   * before the upkeep has updated the relay and revocation state that `#scheduleAlarm` reads, so
+   * a stale owed revocation cannot pull the alarm in and skip its 30-second backoff.
+   */
+  async #scheduleSweepAlarm(now: number): Promise<void> {
+    const sweepDue = this.#nextSweepAt(now);
+    if (sweepDue !== null) await this.#moveAlarmTo(Math.max(now + 1_000, sweepDue), now);
+  }
+
+  /** Moves the alarm to `target` when none is set, it is later, or it already passed. */
+  async #moveAlarmTo(target: number, now: number): Promise<void> {
     if (target === Number.POSITIVE_INFINITY) return;
     const current = await this.ctx.storage.getAlarm();
     if (current === null || current > target || current < now) {

@@ -1,7 +1,30 @@
+import type { Context, Next } from 'hono';
 import { createMiddleware } from 'hono/factory';
-import { verifyKiloBearerAgainstCurrentPepper } from '@kilocode/worker-utils/kilo-token-auth';
+import {
+  findKiloUserPepper,
+  verifyKiloBearerAgainstCurrentPepper,
+  type KiloBearerAuthResult,
+  type KiloUserPepperResult,
+} from '@kilocode/worker-utils/kilo-token-auth';
 import { extractBearerToken } from '@kilocode/worker-utils';
 import { NOTIFICATIONS_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import {
+  RESOURCE_METADATA_PATH,
+  createUtsUserGate,
+  userBearerAcceptance,
+  type UserBearerEnv,
+  type UtsFeedBinding,
+  type UtsUserGate,
+} from '@kilocode/worker-uts-auth';
+import {
+  logCredentialRefused,
+  logSecretUnavailable,
+  readNotificationsSecret,
+  secretRefusal,
+  secretsSource,
+  secretsSourceLabel,
+  type GuardRoute,
+} from './secrets';
 import { logger } from './util/logger';
 
 export type AuthContext = {
@@ -9,39 +32,198 @@ export type AuthContext = {
   callerKind: 'user';
 };
 
+/** Fixed log labels for the `/v1/*` paths; the request path itself is never logged. */
+const V1_ROUTES: Partial<Record<string, GuardRoute>> = {
+  '/v1/badges': 'badges',
+  '/v1/badges/mark-read': 'badges_mark_read',
+};
+
+/** Seconds a client waits before it retries while the account check cannot answer. */
+const ACCOUNT_CHECK_RETRY_AFTER_SECONDS = 5;
+
 /**
- * Public HTTP auth for the notifications worker — humans only. The bearer is
- * a Kilo JWT verified with NEXTAUTH_SECRET.
+ * The UTS contract of each public user route: the caller's own badges, so a token bound to an
+ * organization or acting for someone else is refused (`@kilocode/worker-uts-auth`).
+ */
+export const notificationsUserGate = createUtsUserGate({
+  audience: NOTIFICATIONS_AUDIENCE,
+  routes: {
+    /** `GET /v1/badges`. */
+    badgesRead: { scope: 'notifications:badges.read', requiresSession: true, org: 'forbidden' },
+    /** `POST /v1/badges/mark-read`. */
+    badgesWrite: { scope: 'notifications:badges.write', requiresSession: true, org: 'forbidden' },
+  },
+});
+export type NotificationsUserRoute = 'badgesRead' | 'badgesWrite';
+
+/** The UTS route of a registered `/v1` method and path; any other request has none. */
+function utsRouteOf(method: string, path: string): NotificationsUserRoute | null {
+  if (path === '/v1/badges' && (method === 'GET' || method === 'HEAD')) return 'badgesRead';
+  if (path === '/v1/badges/mark-read' && method === 'POST') return 'badgesWrite';
+  return null;
+}
+
+/** A UTS-side refusal: fixed labels only, never the token, a claim or the request path. */
+function logUtsRefused(route: GuardRoute, reason: string): void {
+  console.warn('notifications_uts_refused', { route, reason });
+}
+
+/**
+ * The bindings the user routes read for UTS. `USER_BEARER_ACCEPT` unset is `legacy-only`. The feed
+ * binding (entrypoint `FeedReader`, `props.caller` "notifications") joins wrangler.jsonc with the
+ * activation change, once the UTS feed Worker is deployed. Declared here rather than on the global
+ * `Env`, so a program that compiles this module against its own `Env` (session-ingest's tests)
+ * needs no copy of them.
+ */
+export type UserBearerBindings = Pick<Env, 'WORKER_ENV'> & {
+  USER_BEARER_ACCEPT?: string;
+  UTS_FEED?: UtsFeedBinding;
+};
+
+/** The deployment's user-bearer configuration, from its own bindings only, never the request. */
+export function userBearerEnv(env: UserBearerBindings): UserBearerEnv {
+  return { mode: env.USER_BEARER_ACCEPT, environment: env.WORKER_ENV, feed: env.UTS_FEED };
+}
+
+/**
+ * Public HTTP auth for the notifications worker — humans only. Which bearer families it takes is
+ * `USER_BEARER_ACCEPT` (default `legacy-only`, which runs only the legacy path below): a legacy
+ * Kilo JWT verified with NEXTAUTH_SECRET from the source `WORKER_ENV` fixes, or a UTS access
+ * token for the route's own scope from this environment's issuer, whose account must still exist
+ * and be unblocked. A `/v1` request with no registered UTS route takes only the legacy path.
+ * Every legacy 401 logs one line of fixed labels: route, secret name, source and reason.
  *
  * The worker also exposes RPC methods to other workers (e.g. kilo-chat). RPC
- * callers don't go through this middleware; HTTP traffic is JWT-only.
+ * callers don't go through this middleware.
  */
-export const authMiddleware = createMiddleware<{
-  Bindings: Env;
-  Variables: AuthContext;
-}>(async (c, next) => {
-  const token = extractBearerToken(c.req.header('authorization'));
+export function createAuthMiddleware(
+  gate: UtsUserGate<NotificationsUserRoute> = notificationsUserGate
+) {
+  return createMiddleware<{ Bindings: Env; Variables: AuthContext }>(async (c, next) => {
+    const route = V1_ROUTES[c.req.path] ?? 'v1_other';
+    const token = extractBearerToken(c.req.header('authorization'));
+    const utsRoute = utsRouteOf(c.req.method, c.req.path);
+    const bearerEnv = userBearerEnv(c.env);
+    if (utsRoute === null) {
+      if (userBearerAcceptance(bearerEnv.mode)?.legacy !== true) {
+        logUtsRefused(route, 'no_uts_route');
+        return c.json({ error: 'Unauthorized' }, 401);
+      }
+      return legacyAuth(c, next, route, token);
+    }
+    // A missing bearer reaches no verifier, feed or database: the modes that accept legacy answer
+    // `legacy` from configuration alone, `uts-only` answers `no_bearer` (500 while unconfigured).
+    const decision = await gate.decide(token, bearerEnv, utsRoute, promise =>
+      c.executionCtx.waitUntil(promise)
+    );
+    if (decision.kind === 'legacy') {
+      const response = await legacyAuth(c, next, route, token);
+      if (token === null && response) await advertiseMetadata(response, gate, bearerEnv);
+      return response;
+    }
+    if (decision.kind === 'refused') {
+      logUtsRefused(route, decision.reason);
+      return decision.response;
+    }
+
+    const userId = decision.caller.userId;
+    let account: KiloUserPepperResult | null | undefined;
+    try {
+      account = await findKiloUserPepper(c.env.HYPERDRIVE.connectionString, userId);
+    } catch {
+      logUtsRefused(route, 'account_check_failed');
+      return c.json({ error: 'Account checks are temporarily unavailable' }, 503, {
+        'retry-after': String(ACCOUNT_CHECK_RETRY_AFTER_SECONDS),
+      });
+    }
+    if (!account || account.blocked) {
+      logUtsRefused(route, account ? 'account_blocked' : 'account_missing');
+      return c.json({ error: 'Unauthorized' }, 401);
+    }
+    c.set('callerId', userId);
+    c.set('callerKind', 'user');
+    logger.setTags({ callerId: userId, callerKind: 'user' });
+    return next();
+  });
+}
+
+/**
+ * Names the served resource metadata on the legacy missing-bearer 401, so a UTS client can find
+ * the issuer. `metadata` reads configuration only and answers 404 in `legacy-only` and in any
+ * deployment without a complete UTS configuration (the closed staging one included), so those
+ * answers stay byte-for-byte the legacy ones.
+ */
+async function advertiseMetadata(
+  response: Response,
+  gate: UtsUserGate<NotificationsUserRoute>,
+  bearerEnv: UserBearerEnv
+): Promise<void> {
+  const metadata = gate.metadata(bearerEnv);
+  if (!metadata.ok) return;
+  const { resource } = (await metadata.json()) as { resource: string };
+  response.headers.set(
+    'www-authenticate',
+    `Bearer resource_metadata="${resource}${RESOURCE_METADATA_PATH}"`
+  );
+}
+
+export const authMiddleware = createAuthMiddleware();
+
+type AuthCtx = Context<{ Bindings: Env; Variables: AuthContext }>;
+
+/** The legacy bearer check, unchanged from before UTS: a Kilo JWT against the current pepper. */
+async function legacyAuth(c: AuthCtx, next: Next, route: GuardRoute, token: string | null) {
+  const labels = {
+    route,
+    secret: 'NEXTAUTH_SECRET',
+    source: secretsSourceLabel(c.env),
+  } as const;
   if (!token) {
+    logCredentialRefused({ ...labels, reason: 'missing' });
     return c.json({ error: 'Unauthorized' }, 401);
   }
 
+  // The Secrets Store source (staging and local development) hands the verifier its binding,
+  // which keeps the verifier's per-isolate cache and its refusal of an empty value. Production
+  // hands it the bundle value, refused here when empty. A failed read answers 401, and so do an
+  // unsupported environment and a deployment that binds no signer (the closed staging
+  // environment), before the verifier or any database read.
+  let nextAuthSecret: string | SecretsStoreSecret | undefined;
   try {
-    const auth = await verifyKiloBearerAgainstCurrentPepper({
+    nextAuthSecret =
+      secretsSource(c.env) === 'secrets-store'
+        ? c.env.NEXTAUTH_SECRET
+        : await readNotificationsSecret(c.env, 'NEXTAUTH_SECRET', c.executionCtx);
+  } catch (error) {
+    logSecretUnavailable({ ...labels, reason: secretRefusal(c.env, 'NEXTAUTH_SECRET', error) });
+    return c.json({ error: 'Unauthorized' }, 401);
+  }
+  if (nextAuthSecret === undefined || nextAuthSecret === '') {
+    const reason = nextAuthSecret === undefined ? 'binding_missing' : 'empty';
+    logSecretUnavailable({ ...labels, reason });
+    return c.json({ error: 'Unauthorized' }, 401);
+  }
+
+  let auth: KiloBearerAuthResult | null;
+  try {
+    auth = await verifyKiloBearerAgainstCurrentPepper({
       token,
-      nextAuthSecret: c.env.NEXTAUTH_SECRET,
+      nextAuthSecret,
       workerEnv: c.env.WORKER_ENV,
       connectionString: c.env.HYPERDRIVE.connectionString,
       resourceAudience: { audience: NOTIFICATIONS_AUDIENCE, mode: 'allow-legacy' },
     });
-    if (!auth) {
-      return c.json({ error: 'Unauthorized' }, 401);
-    }
-
-    c.set('callerId', auth.userId);
-    c.set('callerKind', 'user');
-    logger.setTags({ callerId: auth.userId, callerKind: 'user' });
-    return next();
   } catch {
+    logCredentialRefused({ ...labels, reason: 'verify_failed' });
     return c.json({ error: 'Unauthorized' }, 401);
   }
-});
+  if (!auth) {
+    logCredentialRefused({ ...labels, reason: 'invalid' });
+    return c.json({ error: 'Unauthorized' }, 401);
+  }
+
+  c.set('callerId', auth.userId);
+  c.set('callerKind', 'user');
+  logger.setTags({ callerId: auth.userId, callerKind: 'user' });
+  return next();
+}

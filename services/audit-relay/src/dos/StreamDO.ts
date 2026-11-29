@@ -36,6 +36,13 @@ export const GAP_PAGE_AFTER_MS = 5 * 60 * 1000;
 
 /** Owed hot-copy rows one alarm delivers before it re-arms; each is one R2 GET and one POST. */
 export const HOT_COPY_ROWS_PER_ALARM = 50;
+/**
+ * One alarm run stops starting new rows after about this long and re-arms at once, so a long
+ * catch-up yields the stream's lock to waiting batches between rows. The row in progress still
+ * finishes (archive read, secret, Axiom ingest up to `AXIOM_INGEST_TIMEOUT_MS`, paging), and a
+ * rejected row's probe (the next row) runs after it.
+ */
+export const HOT_COPY_DRAIN_BUDGET_MS = 5_000;
 /** Alarm backoff after a failed delivery: 30 s doubling, with jitter, capped at 15 minutes. */
 export const HOT_COPY_BACKOFF_BASE_MS = 30_000;
 export const HOT_COPY_BACKOFF_CAP_MS = 15 * 60 * 1000;
@@ -1178,7 +1185,8 @@ export class StreamDO extends DurableObject<Env> {
    * Delivers owed rows, oldest first, from their archive objects. An unreadable archive object
    * parks its row; a payload rejection parks its row once a later row is delivered; any other
    * failure, or a rejection nothing delivered after, stops the run and re-arms with backoff. A
-   * full page of rows re-arms at once; a run that empties the queue clears the failure.
+   * full page of rows, or a run past `HOT_COPY_DRAIN_BUDGET_MS`, re-arms at once; a run that
+   * empties the queue clears the failure.
    */
   private async drainHotCopy(): Promise<void> {
     const listed = await this.ctx.storage.list<HotStoreGap>({
@@ -1200,8 +1208,16 @@ export class StreamDO extends DurableObject<Env> {
     const unreadable: HotStoreGap[] = [];
     // The oldest rejected row no delivery has followed yet in this run.
     let suspect: HotStoreGap | null = null;
+    const deadline = Date.now() + HOT_COPY_DRAIN_BUDGET_MS;
+    let outOfTime = false;
 
-    for (const row of rows) {
+    for (const [index, row] of rows.entries()) {
+      // Every run tries its first row; after that, a long catch-up yields the lock to batches,
+      // but never between a rejected row and the next row that tells whether it alone is bad.
+      if (index > 0 && suspect === null && Date.now() >= deadline) {
+        outOfTime = true;
+        break;
+      }
       const delivery = await this.deliverFromArchive(row);
       if (delivery.kind === 'delivered') {
         if (suspect) state = await this.park(state, suspect, 'axiom_rejected');
@@ -1226,7 +1242,7 @@ export class StreamDO extends DurableObject<Env> {
 
     if (suspect) {
       await this.noteFailure(state, 'axiom_rejected', true, suspect);
-    } else if (rows.length === HOT_COPY_ROWS_PER_ALARM) {
+    } else if (outOfTime || rows.length === HOT_COPY_ROWS_PER_ALARM) {
       await this.ctx.storage.put<HotCopyState>(HOT_STATE_KEY, { ...state, attempts: 0 });
       await this.ctx.storage.setAlarm(Date.now());
     } else {

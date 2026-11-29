@@ -1,17 +1,37 @@
 # audit-relay
 
 The audit pipeline sink (design sections 8.1, 8.2 and 8.5). Producers commit an audit row with the
-transaction it describes and relay it to the `kilo-audit` queue as one gzipped `AuditBatch` from
-`@kilocode/sts-contracts`. This Worker turns that stream of batches into two sinks:
+transaction it describes and relay it to their own audit queue (`kilo-audit` for STS,
+`kilo-audit-uts` for UTS, `kilo-audit-migration-proxy` for the migration proxy) as one gzipped
+`AuditBatch` from `@kilocode/sts-contracts`. This Worker turns those streams of batches into two
+sinks:
 
 - **Axiom** (`kilo-audit`) — the hot, queryable copy, 90 days.
 - **R2** (`kilo-audit-archive`, EU jurisdiction, bucket-lock rule of 400 days) — the immutable
   evidence archive, one gzip object per batch, hash-chained per stream.
 
 It also signs hourly checkpoints over the chain heads and verifies the archive daily and monthly.
-The same Worker serves STS now and UTS later; neither producer lives here.
+The same Worker serves STS, UTS and the migration proxy; no producer lives here.
 
 ## Message path
+
+A queue message names no producer, so the queue does: each producer has its own audit queue per
+environment, and the repository guard (`services/sts/test/repo`) lets only that producer send to
+it. Before any stream sees a batch, the consumer checks it against its queue
+(`src/relay/stream-producer.ts`; a dead-letter queue counts as its queue):
+
+| Queue | Streams it may carry | Event `source` |
+|---|---|---|
+| `kilo-audit[-staging\|-local]` | `sts:<env>:<rest>` | `kilo:sts:<env>` |
+| `kilo-audit-uts[-staging\|-local]` | `uts:<env>:<0-7>`, the 8 UTS audit shards | `kilo:uts:<env>` |
+| `kilo-audit-migration-proxy[-staging\|-local]` (design Q66) | `migration-proxy:<env>:<rest>` | `kilo:migration-proxy:<env>` |
+
+`<env>` is `production`, `staging` or `development` (for `-local`). A batch that fails is refused
+like an undecodable body: its bytes go to `dead-letter/unknown/`, it pages
+(`refused_queue_not_allowed`, `refused_stream_not_allowed` or `refused_source_mismatch`) through
+the unknown bucket's hourly budget, and it is acked, never filed or paged under the stream it
+claims. So no producer can write another producer's stream, its dead-letter prefix or its hourly
+page.
 
 One `StreamDO` per audit stream (`idFromName(stream)`) is the single writer for that stream. It
 holds the head `{ seq, hash }` and decides what a batch means before any sink is touched:
@@ -50,25 +70,28 @@ For an accepted batch the Durable Object, in order:
 4. Ingests the events into Axiom once (`POST {AXIOM_URL}/v1/datasets/{AXIOM_DATASET}/ingest`)
    with `_time` set from the CloudEvents `time`; the event `id` stays in the body as the dedupe
    key. Success deletes the row. A failure leaves the row to the alarm and the message is acked.
+   The ingest gives up after 3 s (`AXIOM_INGEST_TIMEOUT_MS`), a failure like any other.
 
 ### Hot copy
 
 Axiom is the hot copy and cannot hold the stream hostage. Each owed row is
 `{ stream, fromSeq, toSeq, reason, recordedAt }`, stored under its own key (`hot_copy:<toSeq>`);
 rows are the archived ranges, so they never overlap, and `recordedAt` stays the archive time. A
-failure stamps the row with `axiom_unavailable` (network error, 401, 403, 408, 429 or 5xx; a 401
-or 403 follows a token rotation until the secrets client revalidates, at most 240 s),
-`axiom_rejected` (400, 413 or 422, the statuses about the payload), `axiom_refused` (any other
-4xx, such as a missing or renamed dataset), `secrets_unavailable`, `secrets_denied`,
+failure stamps the row with `axiom_unavailable` (network error, no answer within 3 s, 401, 403,
+408, 429 or 5xx; a 401 or 403 follows a token rotation until the secrets client revalidates, at
+most 240 s), `axiom_rejected` (400, 413 or 422, the statuses about the payload), `axiom_refused`
+(any other 4xx, such as a missing or renamed dataset), `secrets_unavailable`, `secrets_denied`,
 `archive_unavailable` or `archive_unreadable`.
 
 The StreamDO alarm owns every owed row. It delivers up to 50 rows per run, oldest first, reading
 each row's events from its **archive object**, never from a queue message, so a forged redelivery
-can never put events into Axiom. A run that listed a full page re-arms at once. A stream-wide
-failure stops the run and re-arms with backoff: 30 s doubling per failed run, capped at 15
-minutes, with jitter in [0.5, 1). While it is recorded, a new batch skips its own ingest and
-leaves the row to the alarm, so an outage costs one Axiom call per stream per backoff step
-instead of one per batch.
+can never put events into Axiom. A run that listed a full page re-arms at once, and so does a
+run that stops starting new rows after about 5 s (`HOT_COPY_DRAIN_BUDGET_MS`), so a long catch-up
+yields the stream to waiting batches between rows. The row in progress finishes, and a rejected
+row is always probed with the next row before the run stops. A stream-wide failure stops the run
+and re-arms with backoff: 30 s doubling per failed run, capped at 15 minutes, with jitter in
+[0.5, 1). While it is recorded, a new batch skips its own ingest and leaves the row to the alarm,
+so an outage costs one Axiom call per stream per backoff step instead of one per batch.
 
 Only two failures can belong to one row, and the row is then **parked**: moved to
 `hot_copy_parked:<toSeq>`, which the alarm never lists, so any number of them cannot block or
@@ -214,14 +237,15 @@ message. A duplicate costs one R2 read, plus one list and one read when no objec
 
 Pending custody takes every valid out-of-order batch, so the gap record below now describes the
 fallback: a batch above a custody cap, a same-key conflict, a storage failure, or a caller that
-supplied no envelope. The StreamDO keeps one record per stream of the sequence it waits for
-(`head.seq + 1`), when it first turned such a batch away for it, and how many it turned away. When
-the same gap has turned away **10** batches **and** is **5 minutes** old, the next batch is retried
-as usual and also pages, once per gap. Both thresholds must hold: queue concurrency routinely
-delivers a burst of later batches first, which reaches the count in seconds, while one stuck
-batch retried every 30 s reaches both together after about 5 minutes, well before its
-`max_retries: 24` (about 12 minutes) send it to the DLQ. Closing the gap (the head advances)
-starts the next gap's count from zero.
+did not opt in. The StreamDO keeps one record per stream of the sequence it waits for
+(`head.seq + 1`), when it first turned a batch away for it, and how many batches it turned away.
+When the same gap has turned away **10** batches **and** is **5 minutes** old, the next batch is
+retried as usual and also pages, once per gap. Both thresholds must hold: out-of-order delivery
+(several consumers, or a retried batch) routinely delivers a burst of later batches first, which
+reaches the count in seconds, while one stuck batch retried every
+30 s reaches both together after about 5 minutes, well before its `max_retries: 24` (about 12
+minutes) send it to the DLQ. Closing the
+gap (the head advances) starts the next gap's count from zero.
 
 ### Dead letters
 
@@ -341,7 +365,7 @@ count() by bin(_time, 5m), workload = tostring(['data.attributes.workload'])`.
 | `AUDIT_VERIFIER` | `VerifierDO`, the daily and full verification passes and the verified anchor |
 | `AUDIT_ARCHIVE` | R2 `kilo-audit-archive` (staging `kilo-audit-archive-staging`), bound with `"jurisdiction": "eu"` because the buckets are created in the EU jurisdiction; the local binding is miniflare's simulated bucket and has none |
 | `STS` | service `sts` (`sts-staging`), entrypoint `SecretsBroker`, `props.caller` = `audit-relay` in every environment (each STS deployment serves one environment) |
-| Queue consumer | `kilo-audit` → DLQ `kilo-audit-dlq` (staging `kilo-audit-staging` / `kilo-audit-staging-dlq`) |
+| Queue consumer | `kilo-audit` → DLQ `kilo-audit-dlq`, `kilo-audit-uts` → DLQ `kilo-audit-uts-dlq` and `kilo-audit-migration-proxy` → DLQ `kilo-audit-migration-proxy-dlq` (staging `kilo-audit-staging` / `kilo-audit-staging-dlq`, `kilo-audit-uts-staging` / `kilo-audit-uts-staging-dlq`, `kilo-audit-migration-proxy-staging` / `kilo-audit-migration-proxy-staging-dlq`) |
 | `AXIOM_DATASET` | `kilo-audit` (staging `kilo-audit-staging`, local `kilo-audit-local`) |
 | `AXIOM_URL` | `https://api.axiom.co` |
 | `AUDIT_ENVIRONMENT` | `production` / `staging` / `local` |
@@ -356,6 +380,39 @@ includes a URL it fetched. Keep traces off while the Worker fetches a secret URL
 Retries are bounded: `max_retries: 24` with `retry_delay: 60`; a gap retry waits 30 s and an
 archive failure 60 s doubling to 15 minutes, each consuming one retry. A message that exhausts
 them lands in the DLQ (above), whose consumer has `max_retries: 100` with `retry_delay: 900`.
+
+The STS queue's consumer (`kilo-audit`, and `kilo-audit-staging`) runs with
+`max_concurrency: 1`: one active delivery at a time. This reduces overtaking but does not prevent
+gap retries or DLQ traffic: Cloudflare Queues does not guarantee publish order, and the handler
+takes a delivery's messages in the order they come (`src/queue.ts`), without sorting. With
+several consumers, later batches of a stream overtook an earlier one that was still archiving:
+each gap-retried every 30 s, the retries kept the consumers scaled out, and the stream fell
+further behind until batches reached the DLQ (the retry spiral of 2026-11-28, at
+`max_concurrency: 6`). STS relays each object's rows every 30 s rather than every 5 s, so it sends
+fewer, larger messages. Concurrency 1 is safe only once STS relays every 30 s: `RELAY_DELAY_MS`
+(`services/sts/src/constants.ts`) must not return to 5 s while `max_concurrency` is 1. With one
+active delivery, Axiom's latency sets the archive's, so each inline ingest gives up after 3 s
+(`AXIOM_INGEST_TIMEOUT_MS`, which marks the stream failing and leaves its rows to the alarm), and
+an alarm's hot-copy catch-up stops starting new rows after about 5 s (`HOT_COPY_DRAIN_BUDGET_MS`)
+and re-arms. A page, also sent inside the stream's lock, gives up after 3 s
+(`SLACK_PAGE_TIMEOUT_MS`) and is logged as undelivered. The UTS and migration-proxy queues keep
+`max_concurrency: 6`.
+
+**Rollout.** The deploy workflow deploys this Worker and STS in parallel in one run, so the
+overlap with STS still relaying every 5 s lasts only until the STS deploy job finishes. That is
+acceptable: for those minutes one consumer can fall behind, but one active delivery at a time
+does not feed the overtaking spiral, and the backlog drains once STS relays every 30 s, where at
+6 consumers the spiral kept growing until batches dead-lettered. The deploy matrix does not fail
+fast and does not undo a successful audit-relay deploy: if the STS deploy fails after audit-relay
+deployed, recover at once: re-run the STS deploy job, or restore `max_concurrency: 6` (apply and
+verify the queue consumer setting) until STS deploys at 30 s.
+
+**Rollback.** Revert audit-relay's concurrency first, and confirm that the queue consumer
+setting changed (a Worker version rollback does not change queue consumer settings; a
+`wrangler deploy` of the reverted config does), then STS's delay. Neither change goes back by
+itself: STS's 5 s relay with one consumer is the saturated pairing, and going back to 5 s at all
+needs verified consumer headroom (service time per message against the arrival rate) or lower
+producer load first.
 
 ### Internal Durable Objects
 
@@ -381,19 +438,23 @@ stream-wide hot-copy failure and owes its rows to Axiom until the token can be r
 of owed rows per stream per day). Without the Slack webhook, every page fails and only the
 `audit_relay.page_failed` log line remains.
 
-1. **Queues and the DLQ** with a 14-day message retention (the consumer attachment comes from
-   `wrangler.jsonc`). STS starts sending audit events within 5 minutes of its own deploy, which
-   can come before this Worker's; a message older than the retention is dropped and its stream
-   stalls behind a gap, so merge this Worker within the retention:
+1. **Queues and the DLQs** with a 14-day message retention (the consumer attachment comes from
+   `wrangler.jsonc`). STS starts sending audit events within 5 minutes of its own deploy, and UTS
+   within 5 seconds of its identity store being bound, either of which can come before this
+   Worker's; a message older than the retention is dropped and its stream stalls behind a gap, so
+   merge this Worker within the retention:
 
    ```sh
-   for queue in kilo-audit kilo-audit-dlq kilo-audit-staging kilo-audit-staging-dlq; do
+   for queue in kilo-audit kilo-audit-dlq kilo-audit-staging kilo-audit-staging-dlq \
+     kilo-audit-uts kilo-audit-uts-dlq kilo-audit-uts-staging kilo-audit-uts-staging-dlq \
+     kilo-audit-migration-proxy kilo-audit-migration-proxy-dlq \
+     kilo-audit-migration-proxy-staging kilo-audit-migration-proxy-staging-dlq; do
      pnpm exec wrangler queues create "$queue"
      pnpm exec wrangler queues update "$queue" --message-retention-period-secs 1209600
    done
    ```
 
-   Verify: `pnpm exec wrangler queues info kilo-audit` (and the other three) prints the queue, and
+   Verify: `pnpm exec wrangler queues info kilo-audit` (and the other eleven) prints the queue, and
    the Queues API shows `message_retention_period: 1209600` for each.
 
 2. **R2 bucket in the EU jurisdiction with lock rules** on the archive, the checkpoints and the
@@ -477,15 +538,18 @@ identical reoffer, a divergent same-key retry, overlapping held rows, eviction a
 row and byte caps, an archive conflict and an undecodable row that stop the stream, the hourly
 missing-sequence page with no new traffic, and the cap warning), the gap fallback, a
 stalled gap that pages once, the existing partial-overlap trim, a held row that disagrees with the
-archive kept and paged, an Axiom
-outage that acks every archived batch and delivers it from the alarm (paging the start after two
-failed runs, the recovery once, and nothing for a second failure inside the hour), sporadic
-failures that page nothing, a rejected row parked once a later row is delivered, a missing
-dataset and a payload every row fails that keep all rows owed and deliver them once fixed, 60
-unreadable rows parked without starving the row behind them and paged at once and then once a
-summary is due, a stream's later dead letters not offered behind a gap, a backlog spread over
-several deliveries drained from custody in one alarm, the short and long dead-letter retry
-delays, two streams' dead letters archived in one parallel pass, a dead
+archive kept and paged, an Axiom outage that acks every archived batch and delivers it from the
+alarm (paging the start after two failed runs, the recovery once, and nothing for a second failure
+inside the hour), an ingest that times out after 3 s counted as unavailable, a hot-copy catch-up
+that stops starting new rows after about 5 s and re-arms, a batch that arrives during it answered
+before the rest of the backlog, a slow rejected row still probed with the next row and parked with
+no stream-wide failure, a hung paging webhook given up after 3 s and logged, sporadic failures
+that page nothing, a rejected row parked once a later row is delivered, a missing dataset and a
+payload every row fails that keep all rows owed and deliver them once fixed, 60 unreadable rows
+parked without starving the row behind them and paged at once and then once a summary is due, a
+stream's later dead letters not offered behind a gap, a backlog spread over several deliveries
+drained from custody in one alarm, the short and long dead-letter retry delays, two streams' dead
+letters archived in one parallel pass, a dead
 letter that cannot be stored at its final delivery, an owed row re-ingested from the archive and never
 from a forged redelivery, Axiom status classification, create-only writes with the same, a
 different and an undecodable object, dead-lettered batches that archive themselves once the cause

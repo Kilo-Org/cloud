@@ -6,21 +6,15 @@ import {
   STS_CLOUDFLARE_DEPLOY_TOKEN_HTTP_PATH,
   STS_CLOUDFLARE_DEPLOY_TOKEN_REVOKE_HTTP_PATH,
   STS_FETCHED_AT_HEADER,
-  STS_LEASE_HTTP_PATH,
-  STS_LEASE_REVOKE_HTTP_PATH,
   STS_STALE_HEADER,
   bundleResultHttpStatus,
   cloudflareDeployTokenResultHttpStatus,
   cloudflareDeployTokenRevokeResultHttpStatus,
-  leaseResultHttpStatus,
-  leaseRevokeResultHttpStatus,
   mintResultHttpStatus,
   type BundleRequest,
   type BundleResult,
   type CloudflareDeployTokenResult,
   type CloudflareDeployTokenRevokeResult,
-  type LeaseResult,
-  type LeaseRevokeResult,
   type MintResult,
 } from '@kilocode/sts-contracts';
 import { recordDenial } from './audit/denials';
@@ -28,11 +22,9 @@ import { serveBundle } from './broker';
 import {
   BUNDLE_REQUEST_MAX_BODY_BYTES,
   DEPLOY_TOKEN_REQUEST_MAX_BODY_BYTES,
-  LEASE_REQUEST_MAX_BODY_BYTES,
   TOKEN_JWKS_CACHE_MS,
+  TOKEN_KEY_SET_DEADLINE_MS,
   TOKEN_REQUEST_MAX_BODY_BYTES,
-  TOKEN_SIGNER_DEADLINE_MS,
-  TOKEN_SIGNER_SHARDS,
   VERIFIER_RETRY_AFTER_SECONDS,
   WEBHOOK_MAX_BODY_BYTES,
 } from './constants';
@@ -41,9 +33,9 @@ import {
   serveDeployToken,
   serveDeployTokenRevoke,
 } from './deploy-tokens/serve';
-import { getRefresherStub, getSignerStub, getTokenSignerStub } from './dos/stubs';
+import { getRefresherStub, getSignerStub, getTokenKeySetStub } from './dos/stubs';
 import type { ManagerJwks } from './dos/SignerDO';
-import type { TokenJwks } from './dos/TokenSignerDO';
+import type { TokenKeySetRead } from './dos/TokenKeySetDO';
 import { MANAGER_JWKS_PATH, readConfig, type Env, type StsConfig } from './env';
 import {
   IdentityVerifier,
@@ -52,7 +44,7 @@ import {
   type IdentityProvider,
 } from './identity/verify';
 import { WebhookGate, type WebhookOutcome } from './infisical/webhook';
-import { recordLeaseDenial, serveLease, serveLeaseRevoke, type LeaseCaller } from './leases/serve';
+import { holdsMigrationRun } from './policy/schema';
 import type { PolicyIndex } from './policy/load';
 import { callWithDeadline } from './rpc';
 import {
@@ -85,13 +77,17 @@ let jwksCache: { environment: string; jwks: ManagerJwks; expiresAt: number } | n
 let tokenJwksCache: {
   environment: string;
   revokedKids: string;
-  jwks: TokenJwks;
+  keys: TokenJwk[];
   expiresAt: number;
 } | null = null;
 
 let gateCache: { environment: string; gate: WebhookGate } | null = null;
 
-/** Provider discovery and key sets are cached in the verifier, so one instance serves the isolate. */
+/**
+ * Provider discovery and key sets are cached in the verifier, so one instance serves the isolate.
+ * A trigger-only policy (`migration-run`) is left out: its job's token opens no route here, only
+ * `attestGithubRun` with the migration proxy's audience.
+ */
 let verifierCache: { key: string; policies: PolicyIndex; instance: IdentityVerifier } | null = null;
 
 function jsonResponse(body: unknown, status: number, cacheControl: string): Response {
@@ -125,9 +121,9 @@ function identityVerifier(config: StsConfig, policies: PolicyIndex): IdentityVer
     return cached.instance;
   }
   const instance = new IdentityVerifier({
-    policies: policies.all(),
+    policies: policies.all().filter(policy => !holdsMigrationRun(policy)),
     environment: config.environment,
-    issuer: config.issuer,
+    audience: config.issuer,
     fetch: (input, init) => fetch(input, init),
   });
   verifierCache = { key, policies, instance };
@@ -231,68 +227,80 @@ async function keySet(env: Env, config: StsConfig): Promise<Response> {
 
 /**
  * The service-token key set (design 5.7): the next, current and retired-in-grace keys of every
- * token signer shard. Each isolate serves it from memory for `TOKEN_JWKS_CACHE_MS`; a request
- * that finds no fresh copy calls each shard itself, in parallel and bounded like a mint, and
- * stores the plain result only when every shard answered. Requests that find the copy stale at
- * the same moment each load it (no promise is shared across requests): a few extra shard calls
- * per isolate per 5 minutes, accepted. A kid listed in `TOKEN_SIGNING_KIDS_REVOKED` is left out
- * here as well as in the signer, so an emergency removal never waits on the object, and a change
- * of that list rebuilds the copy. The answer is `no-store`: a key-set removal is the only recall
- * of an STS token (design Q50), so no HTTP cache may hold the set, nor serve it stale while STS
- * answers 503; only the verifier's own 5-minute copy counts. A scheduled removal (a retired key
- * leaving the ring) can therefore reach verifiers up to 10 minutes later: up to 5 minutes in this
- * isolate copy, then up to 5 in the verifier's. An emergency removal is filtered from every
- * answer, so it reaches them within the verifier's 5 minutes.
+ * token signer shard. A request that finds no fresh isolate copy makes ONE call, to the key-set
+ * object (`TokenKeySetDO`), which holds the shards' keys as one document; the copy then serves
+ * until `TOKEN_JWKS_CACHE_MS` after the shard reads that built that document, not after this
+ * call, so the object's document and this copy together are never older than one period. A set
+ * the object marks stale (a shard changed after the build read it, or a rebuild failed) answers
+ * this request only and is not kept. Requests that find the copy stale at the same moment each
+ * make the call (no promise is shared across requests). A kid listed in
+ * `TOKEN_SIGNING_KIDS_REVOKED` is left out here as well as in the signer, so an emergency removal
+ * never waits on an object, and a change of that list rebuilds the copy and the object's
+ * document. The answer is `no-store`: a key-set removal is the only recall of an STS token
+ * (design Q50), so no HTTP cache may hold the set, nor serve it stale while STS answers 503; only
+ * the verifier's own 5-minute copy counts. A scheduled removal (a
+ * retired key leaving the ring) can therefore reach verifiers up to 10 minutes later: up to 5
+ * minutes from the shard read in the object's document and this copy, then up to 5 in the
+ * verifier's. An emergency removal is filtered from every answer, so it reaches them within the
+ * verifier's 5 minutes.
  */
 async function tokenKeySet(env: Env, config: StsConfig): Promise<Response> {
   const cached = tokenJwksCache;
   const revokedKids = config.revokedTokenKids.join(',');
-  let jwks: TokenJwks;
+  let keys: TokenJwk[];
   if (
     cached !== null &&
     cached.environment === config.environment &&
     cached.revokedKids === revokedKids &&
     cached.expiresAt > Date.now()
   ) {
-    jwks = cached.jwks;
+    keys = cached.keys;
   } else {
-    const outcomes = await Promise.all(
-      Array.from({ length: TOKEN_SIGNER_SHARDS }, (_, shard) =>
-        callWithDeadline(
-          async (): Promise<TokenJwks> =>
-            await withDORetry(
-              () => getTokenSignerStub(env, config, shard),
-              stub => stub.getJwks(),
-              'sts.getTokenJwks'
-            ),
-          TOKEN_SIGNER_DEADLINE_MS
-        )
-      )
+    const outcome = await callWithDeadline(
+      async (): Promise<TokenKeySetRead> =>
+        await withDORetry(
+          () => getTokenKeySetStub(env, config),
+          async (stub): Promise<TokenKeySetRead> => await stub.read(config.revokedTokenKids),
+          'sts.readTokenKeySet'
+        ),
+      TOKEN_KEY_SET_DEADLINE_MS
     );
-    const keys: TokenJwk[] = [];
-    for (const outcome of outcomes) {
-      if (outcome.status !== 'answered') {
-        console.warn('sts: token key set could not be loaded', {
-          outcome: outcome.status,
-          reason:
-            outcome.status === 'failed' && outcome.error instanceof Error
-              ? outcome.error.name
-              : 'none',
-        });
-        return unavailableResponse();
-      }
-      keys.push(...outcome.value.keys.map(key => ({ ...key })));
+    if (outcome.status !== 'answered' || outcome.value.status !== 'ok') {
+      console.warn('sts: token key set could not be loaded', {
+        outcome: outcome.status === 'answered' ? outcome.value.status : outcome.status,
+        reason:
+          outcome.status === 'failed' && outcome.error instanceof Error
+            ? outcome.error.name
+            : 'none',
+      });
+      return unavailableResponse();
     }
-    jwks = { keys };
-    tokenJwksCache = {
-      environment: config.environment,
-      revokedKids,
-      jwks,
-      expiresAt: Date.now() + TOKEN_JWKS_CACHE_MS,
-    };
+    const { builtAt, stale } = outcome.value;
+    // A set past its period on arrival (it aged in transit) is no set: answer as if none came.
+    if (builtAt + TOKEN_JWKS_CACHE_MS <= Date.now()) {
+      console.warn('sts: token key set could not be loaded', {
+        outcome: 'expired_on_arrival',
+        reason: 'none',
+      });
+      return unavailableResponse();
+    }
+    keys = outcome.value.keys.map(key => ({ ...key }));
+    // A stale set answers this request only; whatever copy the isolate holds stays as it is.
+    if (!stale) {
+      tokenJwksCache = {
+        environment: config.environment,
+        revokedKids,
+        keys,
+        // On a clock behind the object's, the copy still expires one period after this call.
+        expiresAt: Math.min(builtAt, Date.now()) + TOKEN_JWKS_CACHE_MS,
+      };
+    }
   }
-  const keys = jwks.keys.filter(key => !config.revokedTokenKids.includes(key.kid));
-  return jsonResponse({ keys }, 200, 'no-store');
+  return jsonResponse(
+    { keys: keys.filter(key => !config.revokedTokenKids.includes(key.kid)) },
+    200,
+    'no-store'
+  );
 }
 
 /**
@@ -414,16 +422,6 @@ async function bundleRequest(
   );
 }
 
-/** Maps a lease answer to its HTTP response; exported for the response-shape tests. */
-export function leaseResponse(result: LeaseResult): Response {
-  return noStoreJson(result, leaseResultHttpStatus(result));
-}
-
-/** Maps a revoke answer to its HTTP response; exported for the response-shape tests. */
-export function leaseRevokeResponse(result: LeaseRevokeResult): Response {
-  return noStoreJson(result, leaseRevokeResultHttpStatus(result));
-}
-
 /** Maps a deploy-token answer to its HTTP response; exported for the response-shape tests. */
 export function deployTokenResponse(result: CloudflareDeployTokenResult): Response {
   return noStoreJson(result, cloudflareDeployTokenResultHttpStatus(result));
@@ -440,7 +438,7 @@ function noStoreJson(result: object, status: number): Response {
   return new Response(JSON.stringify(result), { status, headers });
 }
 
-/** The answers the lease and deploy-token routes give before their own logic runs. */
+/** The answers the deploy-token routes give before their own logic runs. */
 type CallerRefusal =
   | { status: 'denied'; reason: DeniedReason }
   | { status: 'unavailable'; retryAfterSeconds: number }
@@ -454,23 +452,12 @@ type VerifiedHttpCaller = {
   claims: Record<string, string>;
 };
 
-function leaseCaller(caller: VerifiedHttpCaller): LeaseCaller {
-  return {
-    workload: caller.workload,
-    identity: caller.provider,
-    channel: 'http',
-    run: caller.run,
-    claims: caller.claims,
-  };
-}
-
 /**
- * `POST /v1/lease`, `/v1/lease/revoke`, `/v1/ci/cloudflare-deploy-token` and its `/revoke`: a
- * provider OIDC token in `Authorization` (a GitHub job for `ci-migration` and deploy tokens), a
- * JSON body. As on `/v1/token`, a token that did not verify is refused and only logged, a verified
- * identity the verifier refused is audited as a denial of the route's kind with the verifier's
- * reason, and the body (at most `maxBodyBytes`) is read only after the token verified. The
- * deploy-token mint takes an empty body as `{}`.
+ * `POST /v1/ci/cloudflare-deploy-token` and its `/revoke`: a provider OIDC token in `Authorization`
+ * (a GitHub deploy job), a JSON body. As on `/v1/token`, a token that did not verify is refused
+ * and only logged, a verified identity the verifier refused is audited as a denial of the route's
+ * kind with the verifier's reason, and the body (at most `maxBodyBytes`) is read only after the
+ * token verified. The deploy-token mint takes an empty body as `{}`.
  */
 async function oidcRoute<Result>(
   request: Request,
@@ -638,36 +625,6 @@ export async function handleRequest(
   }
   if (request.method === 'POST' && pathname === STS_BUNDLE_HTTP_PATH) {
     return await bundleRequest(request, env, ctx, config, authority);
-  }
-  if (request.method === 'POST' && pathname === STS_LEASE_HTTP_PATH) {
-    const { policies } = authority;
-    return await oidcRoute<LeaseResult>(request, env, ctx, config, policies, {
-      route: 'lease',
-      maxBodyBytes: LEASE_REQUEST_MAX_BODY_BYTES,
-      emptyBodyIsObject: false,
-      denyIdentity: (subject, reason, waitUntil) =>
-        recordLeaseDenial(env, config, { channel: 'http', ...subject }, waitUntil, reason),
-      serve: (caller, body, waitUntil) =>
-        serveLease(env, config, {
-          caller: leaseCaller(caller),
-          request: body,
-          policies,
-          waitUntil,
-        }),
-      respond: leaseResponse,
-    });
-  }
-  if (request.method === 'POST' && pathname === STS_LEASE_REVOKE_HTTP_PATH) {
-    return await oidcRoute<LeaseRevokeResult>(request, env, ctx, config, authority.policies, {
-      route: 'lease revoke',
-      maxBodyBytes: LEASE_REQUEST_MAX_BODY_BYTES,
-      emptyBodyIsObject: false,
-      denyIdentity: (subject, reason, waitUntil) =>
-        recordLeaseDenial(env, config, { channel: 'http', ...subject }, waitUntil, reason),
-      serve: (caller, body, waitUntil) =>
-        serveLeaseRevoke(env, config, { caller: leaseCaller(caller), request: body, waitUntil }),
-      respond: leaseRevokeResponse,
-    });
   }
   if (request.method === 'POST' && pathname === STS_CLOUDFLARE_DEPLOY_TOKEN_HTTP_PATH) {
     const { policies } = authority;

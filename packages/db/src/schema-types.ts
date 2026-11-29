@@ -1926,6 +1926,10 @@ const OrganizationSettingsSchema = z.object({
   // lets members of that domain link sign-in methods other than SSO. Absent
   // means members can not link them.
   allow_non_sso_sign_in_methods: z.boolean().optional(),
+  // Enterprise-only advanced policy, independent of `gateway_settings`. When true, the provider
+  // sync adds models that become newly available to the organization to `model_deny_list` and
+  // records them in the audit log. See `apps/web/src/lib/organizations/auto-model-change-log.ts`.
+  disable_new_models: z.boolean().optional(),
 });
 
 export type OrganizationSettings = z.infer<typeof OrganizationSettingsSchema>;
@@ -2184,27 +2188,16 @@ export type CustomLlmCredentialsEnvelope = BYOKApiKeyEnvelope & {
 };
 
 /**
- * A credential encrypted through the BYOK KMS service while its static-key copy is still
- * written next to it for rollback. `legacy_digest` is the SHA-256 of the static-key
- * ciphertext written in the same update: a reader uses the envelope only while the row
- * still holds that ciphertext, so a write by code that knows only the static-key column
- * makes the envelope stale instead of letting it serve an older credential.
- */
-export type DualWrittenCredentialEnvelope = BYOKApiKeyEnvelope & {
-  legacy_digest: string;
-};
-
-/**
  * A Coding Plan inventory credential's KMS envelope. Its data key is bound to the
  * inventory row id, so it does not record a key id of its own.
  */
-export type CodingPlanInventoryCredentialEnvelope = DualWrittenCredentialEnvelope;
+export type CodingPlanInventoryCredentialEnvelope = BYOKApiKeyEnvelope;
 
 /**
  * A ChatGPT connection payload's KMS envelope. `key_id` is the random id its data key is
  * bound to; a reconnect upserts the row, so the row id is not known before the write.
  */
-export type OpenAiChatGptConnectionEnvelope = DualWrittenCredentialEnvelope & {
+export type OpenAiChatGptConnectionEnvelope = BYOKApiKeyEnvelope & {
   key_id: string;
 };
 

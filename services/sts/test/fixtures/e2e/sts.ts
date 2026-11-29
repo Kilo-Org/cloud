@@ -11,7 +11,7 @@ import { loadPolicies } from '../../../src/policy/load';
 import type { MintAuthority } from '../../../src/tokens/mint';
 import { E2E_SCOPES } from './scopes';
 
-export { DenialDO, LeaseDO, SignerDO, TokenSignerDO } from '../../../src/index';
+export { DenialDO, LeaseDO, SignerDO, TokenKeySetDO, TokenSignerDO } from '../../../src/index';
 
 /**
  * Test-only build of STS for the local end-to-end checks (README "Tests"); never deployed. It runs
@@ -61,24 +61,6 @@ identity:
   jobWorkflowRefs: [kilo-e2e/ci-fixture/.github/workflows/publish.yml@refs/heads/main]
   events: [workflow_dispatch]
 secrets: [E2E_RELEASE_KEY, E2E_SHARED_WEBHOOK]
-`,
-    'ci-e2e-migrate.yaml': `
-workload: ci-e2e-migrate
-environments: [development]
-identity:
-  kind: github-oidc
-  repository: kilo-e2e/ci-fixture
-  repositoryId: '1001'
-  repositoryOwnerId: '2002'
-  environment: migrations
-  jobWorkflowRefs: [kilo-e2e/ci-fixture/.github/workflows/deploy.yml@refs/heads/main]
-  events: [push]
-secrets: []
-dynamic:
-  - grant: ci-migration
-    maxTtlSeconds: 3600
-    defaultTtlSeconds: 3600
-    maxActive: 1
 `,
     'ci-e2e-deploy.yaml': `
 workload: ci-e2e-deploy

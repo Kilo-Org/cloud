@@ -184,6 +184,7 @@ import { authAuditEmailHash } from '@/lib/auth/auth-audit';
 import { recordSignInContext } from '@/lib/auth/sign-in-context';
 import { generateOpenRouterDownstreamSafetyIdentifier } from '@kilocode/web-shared/lib/ai-gateway/providerHash';
 import { testByokEnvelope } from '@kilocode/web-shared/tests/helpers/byok-kms.helper';
+import { sealedOpenAiChatGptConnectionColumns } from '@kilocode/web-shared/tests/helpers/openai-chatgpt-connection.helper';
 import { createTestPaymentMethod } from '@kilocode/web-shared/tests/helpers/payment-method.helper';
 import {
   insertTestUser,
@@ -307,6 +308,20 @@ async function linkNoticeKeys(userId: string) {
       )
     );
   return rows.map(row => row.key).filter(key => key?.startsWith('sign_in_method_linked:'));
+}
+
+/** The payload columns of a stored ChatGPT connection, sealed as the writers do. */
+function chatGptConnectionColumns(accessToken: string) {
+  return sealedOpenAiChatGptConnectionColumns({
+    access_token: accessToken,
+    refresh_token: `refresh-${accessToken}`,
+    expires_at: 1_800_000_000,
+    issuer: 'https://auth.openai.com',
+    client_id: 'client-id',
+    subject: 'subject-1',
+    connected_at: '2026-09-16T00:00:00.000Z',
+    status: 'connected',
+  });
 }
 
 describe('User', () => {
@@ -1276,6 +1291,85 @@ describe('User', () => {
       expect(
         await db.query.kilocode_users.findFirst({ where: eq(kilocode_users.id, result.user.id) })
       ).toBeDefined();
+    });
+
+    describe('outside Vercel production', () => {
+      const runtimeNames = ['VERCEL_ENV', 'VERCEL_TARGET_ENV'] as const;
+      const saved = Object.fromEntries(runtimeNames.map(name => [name, process.env[name]]));
+      const bouncerCalls = (spy: jest.SpiedFunction<typeof fetch>) =>
+        spy.mock.calls
+          .map(([input]) => (input instanceof Request ? input.url : String(input)))
+          .filter(url => url.startsWith('https://bouncer.example.com/'));
+
+      afterEach(() => {
+        for (const name of runtimeNames) {
+          if (saved[name] === undefined) delete process.env[name];
+          else process.env[name] = saved[name];
+        }
+      });
+
+      it.each([
+        { name: 'staging', env: 'preview', target: 'staging' },
+        { name: 'preview', env: 'preview', target: 'preview' },
+      ])(
+        'creates the user on a $name deployment without calling Bouncer',
+        async ({ name, env, target }) => {
+          process.env.VERCEL_ENV = env;
+          process.env.VERCEL_TARGET_ENV = target;
+          mockSignupDecide.mockImplementation(actualSignupDecide);
+          const fetchSpy = jest
+            .spyOn(global, 'fetch')
+            .mockResolvedValue(Response.json({ enforced: false, flags: [] }));
+          const email = `bouncer-skipped-${name}@example.com`;
+          const result = await createOrUpdateUser(
+            {
+              google_user_email: email,
+              google_user_name: 'Bouncer Skipped',
+              google_user_image_url: '',
+              hosted_domain: null,
+              provider: 'google',
+              provider_account_id: `google-bouncer-skipped-${name}`,
+            },
+            undefined,
+            false,
+            new Headers({ 'x-forwarded-for': '203.0.113.61' })
+          );
+
+          expect(result.success).toBe(true);
+          if (!result.success) return;
+          expect(result.isNew).toBe(true);
+          expect(mockSignupDecide).not.toHaveBeenCalled();
+          expect(bouncerCalls(fetchSpy)).toEqual([]);
+          expect(createStripeCustomer).toHaveBeenCalledTimes(1);
+        }
+      );
+
+      it('still asks Bouncer on a Vercel production deployment', async () => {
+        process.env.VERCEL_ENV = 'production';
+        process.env.VERCEL_TARGET_ENV = 'production';
+        mockSignupDecide.mockImplementation(actualSignupDecide);
+        const fetchSpy = jest
+          .spyOn(global, 'fetch')
+          .mockResolvedValue(Response.json({ enforced: false, flags: [] }));
+        const result = await createOrUpdateUser(
+          {
+            google_user_email: 'bouncer-production@example.com',
+            google_user_name: 'Bouncer Production',
+            google_user_image_url: '',
+            hosted_domain: null,
+            provider: 'google',
+            provider_account_id: 'google-bouncer-production',
+          },
+          undefined,
+          false,
+          new Headers({ 'x-forwarded-for': '203.0.113.62' })
+        );
+
+        expect(result.success).toBe(true);
+        expect(bouncerCalls(fetchSpy)).toEqual([
+          'https://bouncer.example.com/api/v1/signup-decide',
+        ]);
+      });
     });
     it.each([
       'unknown response',
@@ -2783,20 +2877,17 @@ describe('User', () => {
         user.id,
         0
       );
-      const { encryptApiKey } = await import('@kilocode/web-shared/lib/ai-gateway/byok/encryption');
-      const { BYOK_ENCRYPTION_KEY } = await import('@kilocode/web-shared/lib/config.server');
-      const encrypted_connection = encryptApiKey('{"access_token":"token"}', BYOK_ENCRYPTION_KEY);
       await db.insert(openai_chatgpt_connections).values([
         {
           kilo_user_id: user.id,
           organization_id: null,
-          encrypted_connection,
+          ...chatGptConnectionColumns('token'),
           created_by: user.id,
         },
         {
           kilo_user_id: user.id,
           organization_id: organization.id,
-          encrypted_connection,
+          ...chatGptConnectionColumns('token'),
           created_by: user.id,
         },
       ]);
@@ -2916,13 +3007,11 @@ describe('User', () => {
         connector.id,
         0
       );
-      const { encryptApiKey } = await import('@kilocode/web-shared/lib/ai-gateway/byok/encryption');
-      const { BYOK_ENCRYPTION_KEY } = await import('@kilocode/web-shared/lib/config.server');
       await db.insert(openai_chatgpt_connections).values({
         kilo_user_id: connector.id,
         organization_id: organization.id,
         is_shared_services: true,
-        encrypted_connection: encryptApiKey('{"access_token":"token"}', BYOK_ENCRYPTION_KEY),
+        ...chatGptConnectionColumns('token'),
         created_by: connector.id,
       });
 
@@ -8328,7 +8417,7 @@ describe('User', () => {
     });
 
     it('should terminate managed Coding Plan access and anonymize inventory on soft delete', async () => {
-      const { dualWrittenInventoryColumns } =
+      const { sealedInventoryColumns } =
         await import('@/tests/helpers/coding-plan-inventory.helper');
       const user = await insertTestUser();
       const [inventoryKey] = await db
@@ -8337,7 +8426,7 @@ describe('User', () => {
           plan_id: 'minimax-token-plan-plus',
           provider_id: 'minimax',
           upstream_plan_id: 'minimax-gdpr-plan',
-          ...dualWrittenInventoryColumns('test-key-for-gdpr'),
+          ...sealedInventoryColumns('test-key-for-gdpr'),
           credential_fingerprint: `gdpr-${randomUUID()}`,
           status: 'assigned',
           assigned_to_user_id: user.id,
@@ -8386,7 +8475,6 @@ describe('User', () => {
         .where(eq(coding_plan_key_inventory.id, inventoryKey.id));
       expect(retainedInventory.status).toBe('revocation_pending');
       expect(retainedInventory.upstream_plan_id).toBe('minimax-gdpr-plan');
-      expect(retainedInventory.encrypted_api_key).toBeNull();
       expect(retainedInventory.encrypted_api_key_envelope).toBeNull();
       expect(retainedInventory.assigned_to_user_id).toBeNull();
       expect(retainedInventory.revocation_requested_at).not.toBeNull();
@@ -8904,23 +8992,19 @@ describe('User', () => {
     }
 
     async function seedOpenAiConnection(userId: string) {
-      const { encryptApiKey } = await import('@kilocode/web-shared/lib/ai-gateway/byok/encryption');
-      const { BYOK_ENCRYPTION_KEY } = await import('@kilocode/web-shared/lib/config.server');
       await db.insert(openai_chatgpt_connections).values({
         kilo_user_id: userId,
         organization_id: null,
-        encrypted_connection: encryptApiKey('{"access_token":"token"}', BYOK_ENCRYPTION_KEY),
+        ...chatGptConnectionColumns('token'),
         created_by: userId,
       });
     }
 
     async function seedOpenAiOrganizationConnection(organizationId: string, createdBy: string) {
-      const { encryptApiKey } = await import('@kilocode/web-shared/lib/ai-gateway/byok/encryption');
-      const { BYOK_ENCRYPTION_KEY } = await import('@kilocode/web-shared/lib/config.server');
       await db.insert(openai_chatgpt_connections).values({
         kilo_user_id: createdBy,
         organization_id: organizationId,
-        encrypted_connection: encryptApiKey('{"access_token":"org-token"}', BYOK_ENCRYPTION_KEY),
+        ...chatGptConnectionColumns('org-token'),
         created_by: createdBy,
       });
     }

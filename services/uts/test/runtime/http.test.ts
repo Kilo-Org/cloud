@@ -24,6 +24,9 @@ const productionEnv: Env = {
   ...env,
   UTS_ENVIRONMENT: 'production',
   DO_JURISDICTION: 'eu',
+  WEBAUTHN_RP_ID: 'app.kilo.ai',
+  WEBAUTHN_ORIGINS: 'https://uts.kiloapps.io',
+  SECRETS_SOURCE: 'worker',
   IDENTITY_STORE: undefined,
 };
 

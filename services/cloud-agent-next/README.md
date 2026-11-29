@@ -67,6 +67,21 @@ the methods its policy allows: credential endpoints answer none, and
 configuration, membership and lifecycle endpoints answer reads only. The
 project root answers reads only.
 
+### Session Ingest caller credential (`SESSION_INGEST_CALLER_AUTH`)
+
+The scoped session proxy and the child history export call Session Ingest over
+the `SESSION_INGEST` binding (`src/session-ingest-caller-auth.ts`). Unset, empty
+or `legacy` sends the internal API secret in `X-Internal-Secret`, as before.
+`binding` sends no credential: the binding declares `props.caller` (`cloud-agent-next`
+at the top level, `cloud-agent-next-dev` in `env.dev`) and the secret is never
+read. Any other value fails every call. Production leaves it unset.
+
+Set `binding` only once Session Ingest's `SessionIngestRPC` entrypoint authorizes
+the caller (design §6.4). That receiver must accept only the exact deployed caller
+name of its own environment (`cloud-agent-next` in production) and refuse every
+other name, including the development caller; that change is p4's. Rollback is
+`legacy`.
+
 ## API Documentation
 
 ### Overview
@@ -715,6 +730,20 @@ Copy and configure `.dev.vars`:
 ```bash
 cp .dev.vars.example .dev.vars
 ```
+
+The Hono `/internal/*` routes (billing, BYOC, `streams/close`, `widgets/approval-key`) read
+`INTERNAL_ROUTES_CREDENTIAL_ACCEPT`; `prepareSession`, `updateSession`, `cleanupSession` and both
+`x-skip-balance-check` bypasses read `INTERNAL_CREDENTIAL_ACCEPT`. Unset or `legacy-only` keeps
+`x-internal-api-key`. `legacy-and-sts` and `sts-only` also need `STS_ENVIRONMENT` and take an STS
+service token of audience `cloud-agent-next` with the action's one scope in
+`x-kilo-service-authorization: Bearer <jwt>` (`src/internal-service-auth.ts`); the user stays in
+`Authorization`. A balance bypass then needs a separate `cloud-agent-next:balance.bypass` token in
+`x-kilo-balance-bypass-authorization`: with an admitted action it must name the same workload;
+without one, the request must carry an authenticated user that is not a delegated Cloud Agent
+authority. Both credentials together are refused, an STS refusal never falls back to the shared
+secret, and a refused bypass runs the normal balance check. STS challenges name
+`/.well-known/oauth-protected-resource/internal` (resource `<origin>/internal`), which answers
+only while a guard admits STS and lists exactly those guards' scopes; otherwise it is a 404.
 
 #### Running
 

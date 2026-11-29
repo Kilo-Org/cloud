@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { type NextResponse as NextResponseType } from 'next/server';
 import { after, type NextRequest } from 'next/server';
 import { ensureAnthropicUserProfile } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/ensure';
@@ -17,6 +16,7 @@ import { debugSaveProxyRequest } from '@kilocode/web-shared/lib/debugUtils';
 import { setTag, startInactiveSpan } from '@sentry/nextjs';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import { sentryRootSpan } from '@kilocode/web-shared/lib/getRootSpan';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
@@ -91,7 +91,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/benchmark-case-admission';
 import { recordTerminalNoChargeReceipt } from '@kilocode/web-shared/lib/ai-gateway/terminal-no-charge-receipt';
 import { logMicrodollarUsage } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
-import { INTERNAL_API_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
 import type { BenchmarkGatewayAssignment } from '@kilocode/auto-routing-contracts';
 
 /**
@@ -253,7 +253,7 @@ export async function handleLlmProxyRequest(
   // A benchmark case request's usage id is minted by the Worker and signed into the
   // assignment, so `microdollar_usage.id` is known before the call and a replay cannot
   // double-charge. Every other request keeps a fresh server-side id.
-  const usageId = benchmark ? benchmark.assignment.usageId : randomUUID();
+  const usageId = benchmark ? benchmark.assignment.usageId : createUsageId();
 
   const enkryptAdmission = await Promise.all([callerPromise, balanceAndSettingsPromise]).then(
     ([caller, account]) =>
@@ -571,9 +571,10 @@ export async function handleLlmProxyRequest(
       // benchmark case sends. Refuse instead of silently forwarding an unbounded request.
       return benchmarkRefusalResponse('pre_upstream_refused', false);
     }
-    const refusal = await requestBenchmarkAdmission(benchmark.assignment, {
-      secret: INTERNAL_API_SECRET ?? '',
-    });
+    // Read only for a benchmark case. A failed read sends no callback: the empty secret refuses as
+    // `admission_unavailable` before any request, and the error is neither logged nor returned.
+    const secret = await readInternalApiSecret().catch(() => '');
+    const refusal = await requestBenchmarkAdmission(benchmark.assignment, { secret });
     if (refusal) return benchmarkRefusalResponse(refusal.reason, refusal.retryable);
     benchmark.state.admitted = true;
   }

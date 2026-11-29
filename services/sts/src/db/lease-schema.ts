@@ -26,8 +26,6 @@ export const lease = sqliteTable(
     workload: text('workload').notNull(),
     /** The caller's audit fields (`LeaseAuditCaller` as JSON), for the rows the alarm writes. */
     caller: text('caller').notNull(),
-    /** A GitHub caller's run id: only a job of the same run may revoke the lease. Null for a Worker. */
-    runId: text('run_id'),
     grant: text('lease_grant').$type<LeaseGrant>().notNull(),
     state: text('state').$type<LeaseState>().notNull(),
     createdAt: integer('created_at').notNull(),
@@ -49,7 +47,7 @@ export const lease = sqliteTable(
     revokeRetryAt: integer('revoke_retry_at'),
     /**
      * The `revoke_failed` row of an owed revocation is written; later failures write none, and a
-     * 404 from Infisical after it is `unconfirmed`, not `gone`.
+     * 404 from Infisical after it is `gone` with detail `gone_after_failure` (and a warning log).
      */
     revokeFailureAudited: integer('revoke_failure_audited', { mode: 'boolean' })
       .notNull()
@@ -57,3 +55,14 @@ export const lease = sqliteTable(
   },
   table => [index('lease_workload_created').on(table.workload, table.createdAt)]
 );
+
+/**
+ * One row per replica the lease object sweeps (README "Replica sessions"), by Hyperdrive binding
+ * name: when its next sweep is due and how many sweeps in a row failed. A replica no longer
+ * configured loses its row at the next sweep.
+ */
+export const leaseReplicaSweep = sqliteTable('lease_replica_sweep', {
+  replica: text('replica').primaryKey(),
+  nextAt: integer('next_at').notNull(),
+  failures: integer('failures').notNull().default(0),
+});

@@ -2,8 +2,7 @@
 import { randomBytes } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 
-import { decryptApiKey, encryptApiKey } from '@kilocode/web-shared/lib/ai-gateway/byok/encryption';
-import { BYOK_ENCRYPTION_KEY } from '@kilocode/web-shared/lib/config.server';
+import { decryptApiKey } from '@kilocode/web-shared/lib/ai-gateway/byok/encryption';
 import { codingPlanCredentialFingerprint } from '@/lib/coding-plans/credential-fingerprint';
 import {
   cancelCodingPlanSubscription,
@@ -32,6 +31,7 @@ import {
   useFakeByokKms,
 } from '@kilocode/web-shared/tests/helpers/byok-kms.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { sealedInventoryColumns } from '@/tests/helpers/coding-plan-inventory.helper';
 import {
   byok_api_keys,
   coding_plan_availability_intents,
@@ -229,7 +229,7 @@ describe('coding plans', () => {
         plan_id: PLAN_ID,
         provider_id: PROVIDER_ID,
         upstream_plan_id: `minimax-grandfathered-${crypto.randomUUID()}`,
-        encrypted_api_key: encryptApiKey('grandfathered-minimax-key', BYOK_ENCRYPTION_KEY),
+        ...sealedInventoryColumns('grandfathered-minimax-key'),
         credential_fingerprint: crypto.randomUUID(),
         status: 'assigned',
         assigned_to_user_id: user.id,
@@ -824,7 +824,6 @@ describe('coding plans', () => {
       .where(eq(coding_plan_key_inventory.id, subscription.key_inventory_id!));
     expect(credential.status).toBe('revocation_pending');
     expect(credential.upstream_plan_id).toBe('byteplus-revoke-plan');
-    expect(credential.encrypted_api_key).toBeNull();
     expect(credential.encrypted_api_key_envelope).toBeNull();
 
     await markCredentialManuallyRevoked(subscription.key_inventory_id!);
@@ -835,7 +834,6 @@ describe('coding plans', () => {
 
     expect(credential.status).toBe('revoked');
     expect(credential.upstream_plan_id).toBe('byteplus-revoke-plan');
-    expect(credential.encrypted_api_key).toBeNull();
     expect(credential.encrypted_api_key_envelope).toBeNull();
     expect(credential.revocation_attempt_count).toBe(1);
   });
@@ -883,7 +881,7 @@ describe('coding plans', () => {
     });
     expect(credential.status).toBe('available');
     expect(credential.upstream_plan_id).toBe('byteplus-replace-plan');
-    expect(credential.encrypted_api_key).not.toBeNull();
+    expect(credential.encrypted_api_key_envelope).not.toBeNull();
     expect(credential.assigned_to_user_id).toBeNull();
     expect(credential.revocation_requested_at).toBeNull();
     expect(credential.revocation_attempt_count).toBe(1);
@@ -967,7 +965,6 @@ describe('coding plans', () => {
       .from(coding_plan_key_inventory)
       .where(eq(coding_plan_key_inventory.id, subscription.key_inventory_id!));
     expect(credential.status).toBe('revocation_pending');
-    expect(credential.encrypted_api_key).toBeNull();
     expect(credential.encrypted_api_key_envelope).toBeNull();
   });
 
@@ -1060,7 +1057,6 @@ describe('coding plans', () => {
 
     expect(credential.status).toBe('revocation_failed');
     expect(credential.upstream_plan_id).toEqual(expect.any(String));
-    expect(credential.encrypted_api_key).toBeNull();
     expect(credential.encrypted_api_key_envelope).toBeNull();
     expect(credential.revocation_attempt_count).toBe(1);
     expect(credential.last_revocation_error).toContain('api_key=[redacted]');

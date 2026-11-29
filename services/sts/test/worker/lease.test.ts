@@ -1,13 +1,8 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
-import {
-  LeaseResultSchema,
-  LeaseRevokeResultSchema,
-  type LeaseRequest,
-  type LeaseResult,
-  type LeaseRevokeResult,
-} from '@kilocode/sts-contracts';
+import { LeaseResultSchema, type LeaseRequest, type LeaseResult } from '@kilocode/sts-contracts';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearDenialBuffers } from '../../src/audit/denials';
+import { AuditLog } from '../../src/audit/log';
 import { SecretsBroker } from '../../src/broker';
 import {
   LEASE_CREATE_BUDGET_MS,
@@ -16,7 +11,7 @@ import {
 } from '../../src/constants';
 import { LeaseDO, type LeaseCreateRequest } from '../../src/dos/LeaseDO';
 import { getDenialStub, getLeaseStub } from '../../src/dos/stubs';
-import { handleRequest, leaseResponse, leaseRevokeResponse } from '../../src/http';
+import { handleRequest } from '../../src/http';
 import { loadPolicies } from '../../src/policy/load';
 import type { MintAuthority } from '../../src/tokens/mint';
 import { stubOfflineNetwork } from './manager';
@@ -80,11 +75,6 @@ identity:
   jobWorkflowRefs: [${DEPLOY_WORKFLOW}]
   events: [push]
 secrets: []
-dynamic:
-  - grant: ci-migration
-    maxTtlSeconds: 3600
-    defaultTtlSeconds: 3600
-    maxActive: 1
 `,
   }),
 };
@@ -104,6 +94,8 @@ type LeaseManager = {
   setRevokeStatus: (status: number) => void;
   /** Infisical refuses the revocation of this lease only (503), whatever the revoke status. */
   refuseRevokeOf: (leaseId: string) => void;
+  /** The lease id a 404 names instead of the one asked for; null names the one asked for. */
+  setNotFoundId: (leaseId: string | null) => void;
   /**
    * Infisical's revocation statement fails at the database: a 200 whose lease row stays, with
    * status "Failed to delete" (and the database error, which STS must not keep).
@@ -131,6 +123,7 @@ function installLeaseManager(
   let onCreate = (): void => {};
   let serial = 0;
   const revokeRefused = new Set<string>();
+  let notFoundId: string | null = null;
   const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = new URL(
       typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
@@ -171,7 +164,7 @@ function installLeaseManager(
           {
             reqId: 'req-1',
             statusCode: 404,
-            message: `Dynamic secret lease with ID '${leaseId}' not found`,
+            message: `Dynamic secret lease with ID '${notFoundId ?? leaseId}' not found`,
             error: 'NotFound',
           },
           { status: 404 }
@@ -211,6 +204,9 @@ function installLeaseManager(
     },
     refuseRevokeOf: leaseId => {
       revokeRefused.add(leaseId);
+    },
+    setNotFoundId: leaseId => {
+      notFoundId = leaseId;
     },
     setRevokeKept: kept => {
       revokeKept = kept;
@@ -302,6 +298,22 @@ async function revocationsDue(): Promise<void> {
     state.storage.sql.exec(
       'UPDATE lease SET revoke_retry_at = revoke_retry_at - 60000 WHERE revoke_retry_at IS NOT NULL'
     );
+  });
+}
+
+/** Fails the next `count` appends to the lease object's own stream; every other log appends. */
+function failLeaseAppends(count: number): void {
+  const append = AuditLog.prototype.append;
+  let left = count;
+  vi.spyOn(AuditLog.prototype, 'append').mockImplementation(async function (
+    this: AuditLog,
+    ...args: Parameters<AuditLog['append']>
+  ) {
+    if (args[0] === `sts:${config.environment}:leases` && left > 0) {
+      left -= 1;
+      throw new Error('storage refused');
+    }
+    await append.apply(this, args);
   });
 }
 
@@ -409,9 +421,7 @@ describe('worker-binding lease', () => {
     const refused = results.find(result => result.status === 'limited');
     expect(refused).toMatchObject({ status: 'limited', reason: 'too_many_active' });
     expect(manager.creates()).toHaveLength(2);
-    const response = leaseResponse(refused ?? { status: 'invalid_request' });
-    expect(response.status).toBe(429);
-    expect(Number(response.headers.get('retry-after'))).toBeGreaterThan(0);
+    expect(refused?.status === 'limited' && refused.retryAfterSeconds).toBeGreaterThan(0);
 
     const denials = await flushedDenials();
     expect(denials.map(event => event.type)).toEqual(['ai.kilo.sts.lease.denied']);
@@ -445,10 +455,6 @@ describe('worker-binding lease', () => {
       status: 'denied',
       reason: 'grant_not_allowed',
     });
-    expect(await lease('bouncer-watch', { grant: 'ci-migration' })).toEqual({
-      status: 'denied',
-      reason: 'grant_not_allowed',
-    });
     expect(await lease('staging-worker', { grant: 'replica-read' })).toEqual({
       status: 'denied',
       reason: 'environment_mismatch',
@@ -457,7 +463,7 @@ describe('worker-binding lease', () => {
       status: 'denied',
       reason: 'unknown_workload',
     });
-    expect(await lease('ci-migrate', { grant: 'ci-migration' })).toEqual({
+    expect(await lease('ci-migrate', { grant: 'replica-read' })).toEqual({
       status: 'denied',
       reason: 'identity_rejected',
     });
@@ -469,7 +475,6 @@ describe('worker-binding lease', () => {
     expect(reasons).toEqual(
       expect.arrayContaining([
         ['plain-worker', 'grant_not_allowed'],
-        ['bouncer-watch', 'grant_not_allowed'],
         ['staging-worker', 'environment_mismatch'],
         ['nobody', 'unknown_workload'],
         ['ci-migrate', 'identity_rejected'],
@@ -634,7 +639,6 @@ describe('revoke', () => {
         }),
       ])
     );
-    expect(leaseRevokeResponse({ status: 'not_found' }).status).toBe(404);
   });
 
   it('frees the slot once a lease is revoked', async () => {
@@ -675,25 +679,56 @@ describe('revoke', () => {
       'revoked',
       'gone',
     ]);
+    // A clean 404 (no recorded failure) carries no detail.
+    expect(revoked[2]?.data.attributes).not.toHaveProperty('detail');
   });
 
-  it('stops a revocation as unconfirmed when Infisical answers 404 after a recorded failure', async () => {
+  it('keeps a revocation owed when Infisical answers 404 naming another lease id', async () => {
     const manager = installLeaseManager();
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
     const created = issued(await lease('bouncer-watch', { grant: 'replica-read' }));
-    manager.setRevokeStatus(503);
-    await broker('bouncer-watch').revokeLease(created.leaseId);
     manager.setRevokeStatus(404);
+    manager.setNotFoundId('00000000-0000-4000-8000-000000000000');
     expect(await broker('bouncer-watch').revokeLease(created.leaseId)).toMatchObject({
       status: 'unavailable',
     });
     expect(errors).toHaveBeenCalledWith(
-      expect.stringContaining('the revocation is unconfirmed'),
+      'sts: lease revocation failed; the lease object retries it',
+      expect.anything()
+    );
+    // Still owed: the alarm asks again, and the right id's 404 then confirms it.
+    manager.setNotFoundId(null);
+    await revocationsDue();
+    await runDurableObjectAlarm(getLeaseStub(env, config));
+    expect(manager.revokes()).toHaveLength(2);
+    const revoked = (await leaseEvents()).filter(
+      event => event.type === 'ai.kilo.sts.lease.revoked'
+    );
+    expect(revoked.map(event => event.data.attributes.result)).toEqual(['revoke_failed', 'gone']);
+  });
+
+  it('confirms a revocation as gone when Infisical answers 404 after a recorded failure', async () => {
+    const manager = installLeaseManager();
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const warnings = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const created = issued(await lease('bouncer-watch', { grant: 'replica-read' }));
+    manager.setRevokeStatus(503);
+    await broker('bouncer-watch').revokeLease(created.leaseId);
+    errors.mockClear();
+    // Infisical keeps a lease whose revocation failed and deletes it only once a revocation
+    // succeeded, so its 404 for that lease confirms the revocation (trial check 3, 2026-11-26).
+    manager.setRevokeStatus(404);
+    expect(await broker('bouncer-watch').revokeLease(created.leaseId)).toMatchObject({
+      status: 'revoked',
+    });
+    expect(errors).not.toHaveBeenCalled();
+    expect(warnings).toHaveBeenCalledWith(
+      expect.stringContaining('read as revoked'),
       expect.objectContaining({ leaseId: created.leaseId })
     );
-    // Stopped: neither a later revoke nor the alarm asks Infisical again or writes another row.
+    // Ended: neither a later revoke nor the alarm asks Infisical again or writes another row.
     expect(await broker('bouncer-watch').revokeLease(created.leaseId)).toMatchObject({
-      status: 'unavailable',
+      status: 'revoked',
     });
     await revocationsDue();
     await runDurableObjectAlarm(getLeaseStub(env, config));
@@ -703,8 +738,9 @@ describe('revoke', () => {
     );
     expect(revoked.map(event => [event.data.outcome, event.data.attributes.result])).toEqual([
       ['failure', 'revoke_failed'],
-      ['failure', 'unconfirmed'],
+      ['success', 'gone'],
     ]);
+    expect(revoked[1]?.data.attributes).toMatchObject({ detail: 'gone_after_failure' });
   });
 
   it('audits a revocation Infisical could not take once, and retries it from the alarm', async () => {
@@ -847,16 +883,13 @@ describe('revoke', () => {
     manager.setRevokeStatus(503);
     await broker('bouncer-watch').revokeLease(created.leaseId);
     const stub = getLeaseStub(env, config);
-    await runInDurableObject(stub, (instance, state) => {
+    await runInDurableObject(stub, (_instance, state) => {
       state.storage.sql.exec(
         'UPDATE lease SET expires_at = ?',
         Date.now() - 24 * 60 * 60 * 1000 - 1000
       );
-      const { audit } = instance as unknown as { audit: { append: () => Promise<void> } };
-      vi.spyOn(audit, 'append')
-        .mockRejectedValueOnce(new Error('storage refused'))
-        .mockRejectedValueOnce(new Error('storage refused'));
     });
+    failLeaseAppends(2);
     const nextAlarm = async (): Promise<number | null> =>
       await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm());
     for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -877,13 +910,15 @@ describe('revoke', () => {
   it('keeps a revocation owed when Infisical answers 200 but its revocation statement failed, and keeps the database error out of logs and audit', async () => {
     const manager = installLeaseManager();
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
     const created = issued(await lease('bouncer-watch', { grant: 'replica-read' }));
     manager.setRevokeKept(true);
     expect(await broker('bouncer-watch').revokeLease(created.leaseId)).toMatchObject({
       status: 'unavailable',
     });
     // Infisical's own retry may have dropped the role meanwhile; the row it answers with still
-    // carries the earlier status, so STS waits for the 404 that confirms the lease is gone.
+    // carries the earlier status (a successful revocation's 200 does too), so STS waits for the
+    // 404 that confirms the lease is gone.
     const stub = getLeaseStub(env, config);
     await revocationsDue();
     await runDurableObjectAlarm(stub);
@@ -894,17 +929,17 @@ describe('revoke', () => {
     await runDurableObjectAlarm(stub);
     expect(manager.revokes()).toHaveLength(3);
     const events = await leaseEvents();
-    // A 404 after the recorded failure stays unconfirmed until the trial settles what it means.
+    // Infisical deletes a lease only once its revocation succeeded, so this 404 confirms it.
     expect(
       events
         .filter(event => event.type === 'ai.kilo.sts.lease.revoked')
         .map(event => event.data.attributes.result)
-    ).toEqual(['revoke_failed', 'unconfirmed']);
+    ).toEqual(['revoke_failed', 'gone']);
     expect(JSON.stringify(events)).not.toContain('synthetic-db-error');
     expect(JSON.stringify(errors.mock.calls)).not.toContain('synthetic-db-error');
     manager.setRevokeStatus(200);
     expect(await broker('bouncer-watch').revokeLease(created.leaseId)).toMatchObject({
-      status: 'unavailable',
+      status: 'revoked',
     });
     expect(manager.revokes()).toHaveLength(3);
   });
@@ -979,10 +1014,7 @@ describe('revoke', () => {
     const created = issued(await lease('bouncer-watch', { grant: 'replica-read' }));
     manager.setRevokeStatus(503);
     const stub = getLeaseStub(env, config);
-    await runInDurableObject(stub, instance => {
-      const { audit } = instance as unknown as { audit: { append: () => Promise<void> } };
-      vi.spyOn(audit, 'append').mockRejectedValueOnce(new Error('storage refused'));
-    });
+    failLeaseAppends(1);
     await broker('bouncer-watch').revokeLease(created.leaseId);
     expect(
       (await leaseEvents()).filter(event => event.type === 'ai.kilo.sts.lease.revoked')
@@ -1082,142 +1114,36 @@ describe('HTTP lease', () => {
     github = await createProvider(GITHUB_ISSUER, config.issuer);
   });
 
-  const jobClaims = {
-    sub: 'repo:acme@456/repo@123:environment:migrations',
-    repository: 'acme/repo',
-    repository_id: '123',
-    repository_owner_id: '456',
-    environment: 'migrations',
-    ref: 'refs/heads/main',
-    event_name: 'push',
-    job_workflow_ref: DEPLOY_WORKFLOW,
-    run_id: '777',
-    run_attempt: '1',
-  };
-
-  async function post(path: string, body: string, token?: string): Promise<Response> {
-    const ctx = {
-      waitUntil: (promise: Promise<unknown>) => {
-        pending.push(promise);
-      },
-      passThroughOnException: () => undefined,
-      props: {},
-    };
-    return await handleRequest(
-      new Request(`${config.issuer}${path}`, {
-        method: 'POST',
-        headers: token === undefined ? {} : { authorization: `Bearer ${token}` },
-        body,
-      }),
-      env,
-      ctx as unknown as ExecutionContext,
-      authority
-    );
-  }
-
-  it('gives a GitHub job a ci-migration lease with the primary target, and revokes it', async () => {
+  it('serves no lease or revoke over HTTP, not even to a verified GitHub job', async () => {
     const manager = installLeaseManager(providerFetch([github]).fetch);
-    const token = await signToken(github, jobClaims);
-    const response = await post('/v1/lease', JSON.stringify({ grant: 'ci-migration' }), token);
-    expect(response.status).toBe(200);
-    expect(response.headers.get('cache-control')).toBe('no-store');
-    const result = issued(LeaseResultSchema.parse(await response.json()));
-    expect(result).toMatchObject({
-      grant: 'ci-migration',
-      ttlSeconds: 3600,
-      host: 'db.sts-test.invalid',
-      port: 5432,
-      database: 'postgres',
+    const token = await signToken(github, {
+      sub: 'repo:acme@456/repo@123:environment:migrations',
+      repository: 'acme/repo',
+      repository_id: '123',
+      repository_owner_id: '456',
+      environment: 'migrations',
+      ref: 'refs/heads/main',
+      event_name: 'push',
+      job_workflow_ref: DEPLOY_WORKFLOW,
+      run_id: '777',
+      run_attempt: '1',
     });
-    expect(manager.creates()[0].body).toMatchObject({
-      dynamicSecretName: 'ci-migration',
-      path: '/dynamic/ci-migration',
-      ttl: '3600s',
-    });
-    expect((await leaseEvents())[0].data.attributes).toMatchObject({
-      workload: 'ci-migrate',
-      identity: 'github',
-      channel: 'http',
-      grant: 'ci-migration',
-      jobWorkflowRef: DEPLOY_WORKFLOW,
-      runId: '777',
-      runAttempt: '1',
-    });
-
-    const second = await post('/v1/lease', JSON.stringify({ grant: 'ci-migration' }), token);
-    expect(second.status).toBe(429);
-
-    const revoked = await post(
-      '/v1/lease/revoke',
-      JSON.stringify({ leaseId: result.leaseId }),
-      await signToken(github, jobClaims)
-    );
-    expect(revoked.status).toBe(200);
-    expect(LeaseRevokeResultSchema.parse(await revoked.json())).toEqual<LeaseRevokeResult>({
-      status: 'revoked',
-      leaseId: result.leaseId,
-    });
-  });
-
-  it('lets only the job run that got a ci-migration lease revoke it', async () => {
-    const manager = installLeaseManager(providerFetch([github]).fetch);
-    const response = await post(
-      '/v1/lease',
-      JSON.stringify({ grant: 'ci-migration' }),
-      await signToken(github, jobClaims)
-    );
-    const result = issued(LeaseResultSchema.parse(await response.json()));
-    const otherRun = await post(
-      '/v1/lease/revoke',
-      JSON.stringify({ leaseId: result.leaseId }),
-      await signToken(github, { ...jobClaims, run_id: '778' })
-    );
-    expect(otherRun.status).toBe(404);
-    expect(manager.revokes()).toEqual([]);
-    // A re-run attempt of the same run may revoke it.
-    const sameRun = await post(
-      '/v1/lease/revoke',
-      JSON.stringify({ leaseId: result.leaseId }),
-      await signToken(github, { ...jobClaims, run_attempt: '2' })
-    );
-    expect(sameRun.status).toBe(200);
-    expect(manager.revokes()).toHaveLength(1);
-    const denials = (await flushedDenials()).map(event => event.data.attributes);
-    expect(denials).toEqual([
-      expect.objectContaining({
-        reason: 'other_run',
-        workload: 'ci-migrate',
-        leaseId: result.leaseId,
-      }),
-    ]);
-  });
-
-  it('refuses a missing token, a job of another workflow, a big body and a bad grant', async () => {
-    const manager = installLeaseManager(providerFetch([github]).fetch);
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
-    expect((await post('/v1/lease', '{"grant":"ci-migration"}')).status).toBe(401);
-    const other = await signToken(github, {
-      ...jobClaims,
-      job_workflow_ref: 'acme/repo/.github/workflows/other.yml@refs/heads/main',
-    });
-    const refused = await post('/v1/lease', '{"grant":"ci-migration"}', other);
-    expect(refused.status).toBe(401);
-    expect(await refused.json()).toEqual({ status: 'denied', reason: 'identity_rejected' });
-    const token = await signToken(github, jobClaims);
-    expect((await post('/v1/lease', 'x'.repeat(2048), token)).status).toBe(413);
-    expect((await post('/v1/lease', '{"grant":"replica-read"}', token)).status).toBe(403);
-    expect((await post('/v1/lease', 'not json', token)).status).toBe(400);
-    expect(manager.creates()).toEqual([]);
-    const denials = (await flushedDenials()).map(event => event.data.attributes);
-    expect(denials).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ reason: 'identity_rejected', channel: 'http' }),
-        expect.objectContaining({
-          reason: 'grant_not_allowed',
-          workload: 'ci-migrate',
-          grant: 'replica-read',
+    for (const [path, body] of [
+      ['/v1/lease', '{"grant":"replica-read"}'],
+      ['/v1/lease/revoke', JSON.stringify({ leaseId: crypto.randomUUID() })],
+    ]) {
+      const response = await handleRequest(
+        new Request(`${config.issuer}${path}`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${token}` },
+          body,
         }),
-      ])
-    );
+        env,
+        { waitUntil: () => {}, passThroughOnException: () => {}, props: {} } as ExecutionContext,
+        authority
+      );
+      expect(response.status, path).toBe(404);
+    }
+    expect(manager.calls).toEqual([]);
   });
 });

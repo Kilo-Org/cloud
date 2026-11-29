@@ -34,6 +34,17 @@ through those paths and that no `apps/web` route is shadowed by a rewrite.
   `NEXTAUTH_SECRET` must stay set on the `kilocode-ai-gateway` project: it
   verifies HS256 bearer tokens. It is no longer checked at boot, so a missing
   value shows up as every bearer token being refused.
+- `next.config.mjs` also inlines `KILO_STS_WORKLOAD=ai-gateway`, the workload
+  STS grants the secure-proxy forward scope and the web internal sender scopes
+  to; a build without it sends nothing rather than ask for a token it cannot
+  hold. Under `SECURE_PROXY_SENDER_AUTH=sts` the forward to the Secure Proxy
+  sends an STS token only from this build, and the destination is pinned: the
+  forward is refused before any token read unless the proxy URL's origin is
+  exactly `SECURE_PROXY_EXPECTED_ORIGIN` (the same value as the proxy's
+  `KILO_AI_GATEWAY_SECURE_PROXY_ORIGIN`). The US-region usage handoffs and the
+  Claude payer-state read send an STS token under `WEB_INTERNAL_SENDER_AUTH=sts`
+  only from this build; STS refuses `kilocode-app` a token for its own `web`
+  audience.
 - Requests only arrive here under `/api/v1`. The LLM proxy's path validation
   accepts only `/api/v1` and rejects the legacy `apps/web` prefixes.
 - `pnpm dev` runs with the web app's environment files. `pnpm dev:start`
@@ -50,6 +61,24 @@ through those paths and that no `apps/web` route is shadowed by a rewrite.
   `packages/web-shared/src/lib/observability`, registered in
   `src/instrumentation.ts` with the `kilocode-ai-gateway` service name. The app
   has no client or Edge runtime code, so it has no client or Edge Sentry config.
+- `src/instrumentation.ts` also installs the shared `INTERNAL_API_SECRET` read
+  (`packages/web-shared/src/lib/sts-secret-reader.ts`), so every internal call this app
+  sends or receives follows `SECRETS_SOURCE` on the `kilocode-ai-gateway` project
+  (`ENVIRONMENT.md`): unset or `env` keeps the environment variable, `sts` reads the
+  `ai-gateway` STS bundle and never falls back. Read it through `readInternalApiSecret`,
+  never the `config.server` constant. Keep the project on `env` until the `ai-gateway`
+  policy grants `INTERNAL_API_SECRET` in that environment and the protected import of the
+  value exists. Receivers answer a failed read with their generic unavailable status and do
+  not log it; the shared reader's `sts_secret_read_failed` line, limited per reason on a best
+  effort basis, is the one signal.
+- `src/instrumentation.ts` also installs the shared Bouncer auth
+  (`installBouncerAuth('kilocode-ai-gateway')`, `packages/web-shared/src/lib/bouncer/sts-auth.ts`):
+  every Bouncer call names this app in `x-kilo-caller`, and `BOUNCER_CLIENT_AUTH` on the
+  `kilocode-ai-gateway` project picks the credentials (`ENVIRONMENT.md`): unset or `legacy` sends
+  `x-internal-api-key` alone, `dual` adds an STS token for `bouncer:decide` or
+  `bouncer:usage.write`, `sts` sends the token alone. The scopes come from `BOUNCER_APP_SCOPES`,
+  which a test keeps equal to the production grant of `services/sts/policy/ai-gateway.yaml`. Only a
+  Vercel production deployment calls Bouncer at all.
 
 <!-- BEGIN:nextjs-agent-rules -->
 

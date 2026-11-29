@@ -22,6 +22,7 @@ import {
   DEAD_LETTER_BACKUP_MAX_ROWS,
   UNKNOWN_STREAM_OBJECT,
 } from '../src/dos/stream/dead-letter-backup';
+import { NEXT_STEP_DEAD_LETTER, NEXT_STEP_DUPLICATE_MISMATCH, NEXT_STEP_GAP } from '../src/page';
 import { archiveObjectKey, deadLetterKey, writeArchivedBatch } from '../src/relay/archive';
 import * as archive from '../src/relay/archive';
 import { GENESIS_HASH, chainHash } from '../src/relay/chain';
@@ -35,6 +36,8 @@ import {
   env,
   freezeClock,
   listObjectKeys,
+  page,
+  pageAction,
   pageTexts,
   pendingRows,
   recordingFetch,
@@ -44,7 +47,7 @@ import {
 } from './helpers';
 
 const DLQ_PAGE_HEAD =
-  'bot: audit-relay gave up on message(s) from kilo-audit-dlq (at most one page per stream an hour; the rest are in the logs). A stream behind a lost batch stalls until it is re-sent:';
+  'bot: audit-relay gave up on message(s) from kilo-audit-dlq (at most one page per stream an hour; the rest are in the logs):';
 
 async function runQueue(queue: string, bodies: unknown[], attempts = 1) {
   const batch = createMessageBatch(
@@ -284,7 +287,7 @@ describe('queue handler', () => {
     // restore it afterwards so later tests still see their own page.
     const unknownPages = getStreamDOStub(env, '~unknown');
     const pagedAt = await runInDurableObject(unknownPages, (_instance, state) =>
-      state.storage.get<number>('dead_letter_paged_at')
+      state.storage.get<number>('page_claim:dead_letter')
     );
 
     // With custody full, the later batch gap-retries if it is offered before the earlier one.
@@ -309,8 +312,8 @@ describe('queue handler', () => {
       deadLetterKey(null, batch.messages[2].timestamp, batch.messages[2].id)
     );
     await runInDurableObject(unknownPages, async (_instance, state) => {
-      if (pagedAt === undefined) await state.storage.delete('dead_letter_paged_at');
-      else await state.storage.put('dead_letter_paged_at', pagedAt);
+      if (pagedAt === undefined) await state.storage.delete('page_claim:dead_letter');
+      else await state.storage.put('page_claim:dead_letter', pagedAt);
     });
   });
 
@@ -479,25 +482,34 @@ describe('queue handler', () => {
         ...forged,
         events: forged.events.map(event => ({ ...event, source })),
       });
+      // Each case must page even if an earlier delivery used the shared unknown claim.
+      await runInDurableObject(getStreamDOStub(env, UNKNOWN_STREAM_OBJECT), (_instance, state) =>
+        state.storage.delete('page_claim:dead_letter')
+      );
 
       const { batch, result } = await runQueue(queue, [body.buffer]);
 
       expect(result.retryMessages).toEqual([]);
-      expect(result.explicitAcks).toHaveLength(1);
       expect(await listObjectKeys(`streams/${stream}/`)).toEqual([]);
       const [message] = batch.messages;
+      expect(result.explicitAcks).toEqual([message.id]);
       const key = deadLetterKey(null, message.timestamp, message.id);
       expect(await storedBytes(key)).toEqual(body);
-      // Refused batches share the unknown bucket's hourly page with every other test here, so the
-      // log line, which every refusal writes, is what this checks; a page carries the same text.
       const given = errors.mock.calls
         .map(([line]) => String(line))
         .filter(line => line.startsWith('{"event":"audit_relay.dead_letter_given_up"'))
         .map(line => JSON.parse(line));
       expect(given).toEqual([expect.objectContaining({ queue, stream, key, reason, toSeq: 2 })]);
-      for (const page of pageTexts(http.requests)) {
-        expect(page).toContain(`\n${stream} seq 1..2 (${reason}) after 1 attempts at ${key}`);
-      }
+      const pages = pageTexts(http.requests);
+      expect(pages).toHaveLength(1);
+      expect(pages[0]).toContain(`\nunknown stream (${reason}) after 1 attempts at ${key}`);
+      expect(pages[0]).not.toContain(stream);
+      expect(pages[0]).toContain(
+        'preserve any retained copies and open an incident with the audit-relay owners'
+      );
+      expect(pages[0]).toContain('R2 retention does not authorize a resend');
+      expect(pages[0]).toContain('Do not replay, rewrite or disclose retained bytes');
+      expect(pages[0]).not.toMatch(/give the key|until it is re-sent/i);
       errors.mockRestore();
     }
   );
@@ -704,7 +716,7 @@ describe('queue handler', () => {
     const key = deadLetterKey(stream, message.timestamp, message.id);
     expect(await env.AUDIT_ARCHIVE.head(key)).not.toBe(null);
     expect(pageTexts(http.requests)).toEqual([
-      `${DLQ_PAGE_HEAD}\n${stream} seq 1..2 (duplicate_content) after 1 attempts at ${key}`,
+      `${DLQ_PAGE_HEAD}\n${stream} seq 1..2 (duplicate_content) after 1 attempts at ${key}${pageAction(NEXT_STEP_DEAD_LETTER, 'on-call-runbook-dead-letter')}`,
     ]);
   });
 
@@ -779,7 +791,7 @@ describe('queue handler', () => {
     expect(result.retryMessages).toEqual([]);
     // Custody keeps the bytes, not the delivery: the batch is still given up and paged.
     expect(pageTexts(http.requests)).toEqual([
-      `${DLQ_PAGE_HEAD}\n${stream} seq 3..4 (gap) after 101 attempts with its bytes held in backup custody (R2 copy not yet proven)`,
+      `${DLQ_PAGE_HEAD}\n${stream} seq 3..4 (gap) after 101 attempts with its bytes held in backup custody (R2 copy not yet proven)${pageAction(NEXT_STEP_DEAD_LETTER, 'on-call-runbook-dead-letter')}`,
     ]);
     expect((await backupRows(stub)).map(row => row.key)).toEqual([key]);
   });
@@ -807,7 +819,7 @@ describe('queue handler', () => {
       expect.objectContaining({ msgId: batch.messages[0].id }),
     ]);
     expect(pageTexts(http.requests)).toEqual([
-      `${DLQ_PAGE_HEAD}\n${stream} seq 3..4 (gap, store_failed) after 101 attempts and its bytes could not be stored`,
+      `${DLQ_PAGE_HEAD}\n${stream} seq 3..4 (gap, store_failed) after 101 attempts and its bytes could not be stored${pageAction(NEXT_STEP_DEAD_LETTER, 'on-call-runbook-dead-letter')}`,
     ]);
     expect(logs.events()).toEqual(
       expect.arrayContaining([
@@ -835,7 +847,7 @@ describe('queue handler', () => {
     const { result } = await runDlq(env, [message]);
     expect(result.explicitAcks).toEqual([message.id]);
     expect(pageTexts(http.requests)).toEqual([
-      `${DLQ_PAGE_HEAD}\n${stream} seq 3..4 (gap) after 101 attempts with its bytes held in backup custody (R2 copy not yet proven)`,
+      `${DLQ_PAGE_HEAD}\n${stream} seq 3..4 (gap) after 101 attempts with its bytes held in backup custody (R2 copy not yet proven)${pageAction(NEXT_STEP_DEAD_LETTER, 'on-call-runbook-dead-letter')}`,
     ]);
     const held = logs.lines.find(line => line.includes('dead_letter_backup_held'));
     expect(held).toContain('"stage":"readback"');
@@ -865,7 +877,7 @@ describe('queue handler', () => {
     expect(result.explicitAcks).toEqual([]);
     expect(result.retryMessages).toEqual([expect.objectContaining({ msgId: message.id })]);
     expect(pageTexts(http.requests)).toEqual([
-      `${DLQ_PAGE_HEAD}\n${stream} seq 3..4 (gap, store_failed) after 101 attempts and its bytes could not be stored`,
+      `${DLQ_PAGE_HEAD}\n${stream} seq 3..4 (gap, store_failed) after 101 attempts and its bytes could not be stored${pageAction(NEXT_STEP_DEAD_LETTER, 'on-call-runbook-dead-letter')}`,
     ]);
     const failed = logs.lines.find(line => line.includes('dead_letter_write_failed'));
     expect(failed).toContain('"stage":"readback"');
@@ -893,7 +905,7 @@ describe('queue handler', () => {
     vi.stubGlobal('fetch', http.impl);
     const logs = captureLogs();
     vi.spyOn(StreamDO.prototype, 'retainDeadLetter').mockRejectedValue(new Error('object down'));
-    vi.spyOn(StreamDO.prototype, 'claimDeadLetterPage').mockRejectedValue(new Error('object down'));
+    vi.spyOn(StreamDO.prototype, 'claimOperatorPage').mockRejectedValue(new Error('object down'));
 
     const { batch, result } = await runFailingDlq([{ body: 'lost', attempts: 101 }]);
     expect(result.explicitAcks).toEqual([]);
@@ -951,7 +963,11 @@ describe('queue handler', () => {
     );
     expect(pages.map(page => JSON.parse(page.body ?? '{}'))).toEqual([
       {
-        text: `bot: audit stream ${stream} received seq 1..2 again and it disagrees with the archive: content`,
+        text: page(
+          `audit stream ${stream} received seq 1..2 again and it disagrees with the archive: content`,
+          NEXT_STEP_DUPLICATE_MISMATCH,
+          'on-call-runbook-archive'
+        ),
       },
     ]);
   });
@@ -981,14 +997,9 @@ describe('queue handler', () => {
     const pages = http.requests.filter(
       request => request.url === 'https://hooks.slack.test/audit-relay'
     );
-    expect(pages.map(page => JSON.parse(page.body ?? '{}'))).toEqual([
-      {
-        text: expect.stringMatching(
-          new RegExp(
-            `^bot: audit stream ${stream} has waited \\d+ s for seq 1 and turned away 10 later batches$`
-          )
-        ),
-      },
-    ]);
+    expect(pages).toHaveLength(1);
+    const text = JSON.parse(pages[0].body ?? '{}').text as string;
+    expect(text.startsWith(`bot: audit stream ${stream}: sequence 1 has waited `)).toBe(true);
+    expect(text.endsWith(pageAction(NEXT_STEP_GAP, 'on-call-runbook-gap'))).toBe(true);
   });
 });

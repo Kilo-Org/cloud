@@ -5,11 +5,11 @@ import type { StreamDO } from '../src/dos/StreamDO';
 import {
   DEAD_LETTER_BACKUP_MAX_ROWS,
   DEAD_LETTER_BACKUP_PAGE_INTERVAL_MS,
-  DEAD_LETTER_BACKUP_RUNBOOK,
   DEAD_LETTER_BACKUP_STUCK_AFTER_MS,
   UNKNOWN_STREAM_OBJECT,
 } from '../src/dos/stream/dead-letter-backup';
 import type { DeadLetterBackupInput } from '../src/dos/stream/dead-letter-backup';
+import { NEXT_STEP_DEAD_LETTER_BACKUP } from '../src/page';
 import * as archive from '../src/relay/archive';
 import { deadLetterKey, putImmutableExact } from '../src/relay/archive';
 import type { ArchiveBucket } from '../src/relay/archive';
@@ -20,6 +20,7 @@ import {
   captureLogs,
   env,
   freezeClock,
+  page,
   pageTexts,
   pendingRows,
   recordingFetch,
@@ -349,7 +350,11 @@ describe('dead-letter backup custody', () => {
     expect(parked.counters).toEqual({ rows: 1, bytes: 4, conflicts: 1, unpaged: 0 });
     expect(await storedText(input.key)).toBe('mine');
     expect(pageTexts(http.requests)).toEqual([
-      `bot: audit-relay dead-letter backup custody parked dead letter(s): 1 whose R2 key already holds different bytes (R2 conflict). First: ${stream} seq 3..4 (R2 conflict, content). Parked rows are kept unchanged and never retried. Next step: open an audit-relay incident for the audit-relay owners with the stream, range and page time; do not delete, overwrite or export the R2 object or the custody row. Runbook: ${DEAD_LETTER_BACKUP_RUNBOOK}`,
+      page(
+        `audit-relay dead-letter backup custody parked dead letter(s): 1 whose R2 key already holds different bytes (R2 conflict). First: ${stream} seq 3..4 (R2 conflict, content). Parked rows are kept unchanged and never retried`,
+        NEXT_STEP_DEAD_LETTER_BACKUP,
+        'dead-letter-backup-custody'
+      ),
     ]);
     expect(pageTexts(http.requests)[0]).not.toContain(input.messageId);
 
@@ -419,7 +424,11 @@ describe('dead-letter backup custody', () => {
     expect(parked.conflicts.map(row => row.conflict.detail)).toEqual(['row_integrity']);
     expect(await stub.retainDeadLetter(input)).toEqual({ kind: 'refused', reason: 'conflict' });
     expect(pageTexts(http.requests)).toEqual([
-      `bot: audit-relay dead-letter backup custody parked dead letter(s): 1 whose retained row no longer matches its own digest or key (invalid custody row). First: ${stream} seq 3..4 (invalid custody row). Parked rows are kept unchanged and never retried. Next step: open an audit-relay incident for the audit-relay owners with the stream, range and page time; do not delete, overwrite or export the R2 object or the custody row. Runbook: ${DEAD_LETTER_BACKUP_RUNBOOK}`,
+      page(
+        `audit-relay dead-letter backup custody parked dead letter(s): 1 whose retained row no longer matches its own digest or key (invalid custody row). First: ${stream} seq 3..4 (invalid custody row). Parked rows are kept unchanged and never retried`,
+        NEXT_STEP_DEAD_LETTER_BACKUP,
+        'dead-letter-backup-custody'
+      ),
     ]);
   });
 

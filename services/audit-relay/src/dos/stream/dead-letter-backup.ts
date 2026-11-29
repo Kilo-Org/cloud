@@ -30,10 +30,6 @@ export const DEAD_LETTER_BACKUP_WATCHDOG_MS = 5 * 60 * 1000;
 export const DEAD_LETTER_BACKUP_STUCK_AFTER_MS = 60 * 60 * 1000;
 /** Parked-row pages of one object go out at most once per this window, as one summary. */
 export const DEAD_LETTER_BACKUP_PAGE_INTERVAL_MS = 60 * 60 * 1000;
-/** Where a parked-row page sends the operator. */
-export const DEAD_LETTER_BACKUP_RUNBOOK =
-  'https://github.com/Kilo-Org/cloud/blob/main/services/audit-relay/README.md#dead-letter-backup-custody';
-
 const ROW_PREFIX = 'dead_letter_backup:';
 /**
  * The due index: one key per active row, `<prefix><notBefore, 15 digits>:<R2 key>`, so a listing
@@ -477,7 +473,7 @@ function pageText(page: BackupPageState): string {
   const first = sample
     ? ` First: ${sample.stream ?? 'unknown stream'}${range} (${sample.detail === 'row_integrity' ? 'invalid custody row' : `R2 conflict, ${sample.detail}`}).`
     : '';
-  return `audit-relay dead-letter backup custody parked dead letter(s): ${parts.join('; ')}.${first} Parked rows are kept unchanged and never retried. Next step: open an audit-relay incident for the audit-relay owners with the stream, range and page time; do not delete, overwrite or export the R2 object or the custody row. Runbook: ${DEAD_LETTER_BACKUP_RUNBOOK}`;
+  return `audit-relay dead-letter backup custody parked dead letter(s): ${parts.join('; ')}.${first} Parked rows are kept unchanged and never retried`;
 }
 
 /**

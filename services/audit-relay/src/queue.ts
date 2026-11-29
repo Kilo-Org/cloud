@@ -9,7 +9,12 @@ import type {
   DeadLetterBackupReceipt,
 } from './dos/stream/dead-letter-backup';
 import type { Env } from './env';
-import { pageOperator } from './page';
+import {
+  NEXT_STEP_ARCHIVE_CONFLICT,
+  NEXT_STEP_DEAD_LETTER,
+  NEXT_STEP_DUPLICATE_MISMATCH,
+  pageOperator,
+} from './page';
 import { deadLetterKey, putImmutable, readBackExact } from './relay/archive';
 import type { ExactWriteStage } from './relay/archive';
 import { errorName } from './relay/error-name';
@@ -174,7 +179,9 @@ async function keepDeadLetters(
 
   await pageOperator(
     env,
-    `audit-relay gave up on message(s) from ${queue} (at most one page per stream an hour; the rest are in the logs). A stream behind a lost batch stalls until it is re-sent:\n${paged.join('\n')}`
+    `audit-relay gave up on message(s) from ${queue} (at most one page per stream an hour; the rest are in the logs):\n${paged.join('\n')}`,
+    NEXT_STEP_DEAD_LETTER,
+    { anchor: 'on-call-runbook-dead-letter' }
   );
 }
 
@@ -296,16 +303,7 @@ async function settleDeadLetter(
     return null;
   }
 
-  // The hourly page budget lives in the owner's object. A claim that fails (the object
-  // unreachable) pages nothing, so the budget is never bypassed, and never stops the log or the
-  // settlement below: the given-up line is the record the loss guard counts.
-  let page = false;
-  let pageClaim: string | null = null;
-  try {
-    page = await getStreamDOStub(env, owner ?? UNKNOWN_STREAM_OBJECT).claimDeadLetterPage();
-  } catch (error) {
-    pageClaim = errorName(error);
-  }
+  const claim = await claimStreamPage(env, 'dead_letter', owner);
   console.error(
     JSON.stringify({
       event: 'audit_relay.dead_letter_given_up',
@@ -314,8 +312,8 @@ async function settleDeadLetter(
       toSeq: auditBatch?.toSeq ?? null,
       reason,
       attempts: message.attempts,
-      paged: page,
-      ...(pageClaim === null ? {} : { pageClaimFailed: pageClaim }),
+      paged: claim.claimed,
+      ...(claim.failure === null ? {} : { pageClaimFailed: claim.failure }),
       acked: durable,
     })
   );
@@ -323,9 +321,43 @@ async function settleDeadLetter(
   // delivery all the same (no retry is left), so the loss stays logged and paged, not quieted.
   if (durable) message.ack();
   else message.retry({ delaySeconds: DEAD_LETTER_RETRY_SECONDS });
-  if (!page) return null;
-  const range = auditBatch ? ` seq ${auditBatch.fromSeq}..${auditBatch.toSeq}` : '';
-  return `${auditBatch?.stream ?? 'unknown stream'}${range} (${reason}) after ${message.attempts} attempts ${where}`;
+  if (!claim.claimed) return null;
+  const range =
+    owner !== null && auditBatch ? ` seq ${auditBatch.fromSeq}..${auditBatch.toSeq}` : '';
+  return `${owner ?? 'unknown stream'}${range} (${reason}) after ${message.attempts} attempts ${where}`;
+}
+
+/** One claim on a stream's hourly page budget; `failure` says why an unreadable claim pages nothing. */
+type PageClaim = { claimed: boolean; failure: string | null };
+
+/**
+ * Claims one stream's hourly page slot for one kind of page: the burst of the same problem (dead
+ * letters, archive conflicts, mismatched duplicates) pages once. A claim that cannot be read (the
+ * object is unreachable) logs and skips the page, because paging without the claim could storm the
+ * channel and the event itself is already logged.
+ */
+async function claimStreamPage(env: Env, kind: string, stream: string | null): Promise<PageClaim> {
+  const owner = stream ?? UNKNOWN_STREAM_OBJECT;
+  try {
+    return {
+      claimed: await withDORetry<DurableObjectStub<StreamDO>, boolean>(
+        () => getStreamDOStub(env, owner),
+        stub => stub.claimOperatorPage(kind),
+        'claimOperatorPage'
+      ),
+      failure: null,
+    };
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        event: 'audit_relay.page_claim_failed',
+        stream: owner,
+        kind,
+        error: errorName(error),
+      })
+    );
+    return { claimed: false, failure: errorName(error) };
+  }
 }
 
 /**
@@ -466,6 +498,7 @@ async function applyOutcome(
       return;
     }
     case 'gap_stalled':
+      // The stream's page episode owns the page (once per episode); this only records the stall.
       console.error(
         JSON.stringify({
           event: 'audit_relay.gap_stalled',
@@ -474,10 +507,6 @@ async function applyOutcome(
           attempts: outcome.attempts,
           stalledMs: outcome.stalledMs,
         })
-      );
-      await pageOperator(
-        env,
-        `audit stream ${outcome.stream} has waited ${Math.round(outcome.stalledMs / 1000)} s for seq ${outcome.expectedSeq} and turned away ${outcome.attempts} later batches`
       );
       message.retry({ delaySeconds: outcome.delaySeconds });
       return;
@@ -490,11 +519,17 @@ async function applyOutcome(
           reason: outcome.reason,
         })
       );
-      await pageOperator(
-        env,
-        `audit stream ${outcome.stream} could not archive a batch at seq ${outcome.fromSeq}: ${outcome.reason}`
-      );
+      // This branch acks unconditionally: settle the message before the page, so a slow or broken
+      // webhook can never delay the ack of a batch the archive has already refused.
       message.ack();
+      if ((await claimStreamPage(env, 'archive_conflict', outcome.stream)).claimed) {
+        await pageOperator(
+          env,
+          `audit stream ${outcome.stream} could not archive a batch at seq ${outcome.fromSeq}: ${outcome.reason}`,
+          NEXT_STEP_ARCHIVE_CONFLICT,
+          { anchor: 'on-call-runbook-archive' }
+        );
+      }
       return;
     case 'duplicate_mismatch':
       console.error(
@@ -506,11 +541,16 @@ async function applyOutcome(
           reason: outcome.reason,
         })
       );
-      await pageOperator(
-        env,
-        `audit stream ${outcome.stream} received seq ${outcome.fromSeq}..${outcome.toSeq} again and it disagrees with the archive: ${outcome.reason}`
-      );
+      // This branch acks unconditionally: settle the message before the page, as for `dropped`.
       message.ack();
+      if ((await claimStreamPage(env, 'duplicate_mismatch', outcome.stream)).claimed) {
+        await pageOperator(
+          env,
+          `audit stream ${outcome.stream} received seq ${outcome.fromSeq}..${outcome.toSeq} again and it disagrees with the archive: ${outcome.reason}`,
+          NEXT_STEP_DUPLICATE_MISMATCH,
+          { anchor: 'on-call-runbook-archive' }
+        );
+      }
       return;
   }
 }

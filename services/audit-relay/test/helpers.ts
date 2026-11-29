@@ -6,6 +6,7 @@ import { z } from 'zod';
 import type { HotStoreGap, StreamDO } from '../src/dos/StreamDO';
 import type { PassResult, VerifierDO, VerifyPassKind } from '../src/dos/VerifierDO';
 import type { Env } from '../src/env';
+import { operatorPageText, runbookUrl, type RunbookAnchor } from '../src/page';
 import { archiveObjectKey, readArchivedObject, type ArchivedBatch } from '../src/relay/archive';
 
 export const env = bindings as unknown as Env;
@@ -104,6 +105,16 @@ export function freezeClock(offsetMs = 60 * 60 * 1000): void {
 
 const PageSchema = z.object({ text: z.string() });
 const IngestSchema = z.array(z.object({ id: z.string() }));
+
+/** The exact `bot: ` text a page posts for an issue, its next step and its runbook anchor. */
+export function page(message: string, nextStep: string, anchor: RunbookAnchor): string {
+  return `bot: ${operatorPageText(message, nextStep, anchor)}`;
+}
+
+/** The exact suffix every page must carry: its next step and the runbook section for it. */
+export function pageAction(nextStep: string, anchor: RunbookAnchor): string {
+  return ` — next: ${nextStep} — runbook: ${runbookUrl(anchor)}`;
+}
 
 /** The text of every page posted, in order. */
 export function pageTexts(requests: CapturedRequest[]): string[] {

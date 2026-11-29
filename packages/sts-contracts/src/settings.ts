@@ -39,8 +39,8 @@ export type SettingRefusalReason = (typeof SETTING_REFUSAL_REASONS)[number];
  * How the switch's environment variable read before settings existed, for the `absent` state:
  * - `name`: the variable;
  * - `empty`: whether `''` reads as unset or as an invalid value;
- * - `unset`: the registry default, or another switch read in its place (a route override that
- *   falls through to its Worker-wide switch);
+ * - `unset`: the registry default, or the base switch that must resolve before evaluating a route
+ *   override and supplies the value when the override is unset.
  * - `invalid`: a value outside `values` either refuses (the parser sent or admitted nothing, or
  *   threw) or reads as one fixed value.
  */
@@ -214,7 +214,7 @@ export const SETTINGS = {
     },
   }),
   ADMIN_CREDENTIAL_ACCEPT: credentialAccept('ADMIN_CREDENTIAL_ACCEPT'),
-  // o11y's API-metrics write: unset or empty follows `ADMIN_CREDENTIAL_ACCEPT`.
+  // o11y's API-metrics override cannot bypass a refusal from ADMIN_CREDENTIAL_ACCEPT.
   API_METRICS_CREDENTIAL_ACCEPT: defineSetting({
     ...credentialAccept('API_METRICS_CREDENTIAL_ACCEPT'),
     env: {
@@ -331,44 +331,29 @@ export type SwitchSources = {
   onFallback: (name: SettingName, state: SwitchFallbackState) => void;
 };
 
-type EnvDecision =
-  | { kind: 'value'; value: string }
-  | { kind: 'refuse' }
-  | { kind: 'fallback'; name: string };
-
-function envDecision(spec: SettingSpec, raw: string | undefined): EnvDecision {
-  const rule = spec.env;
-  if (raw === undefined || (raw === '' && rule.empty === 'unset')) {
-    return rule.unset.kind === 'default'
-      ? { kind: 'value', value: spec.default }
-      : { kind: 'fallback', name: rule.unset.name };
-  }
-  if (spec.values.some(value => value === raw)) return { kind: 'value', value: raw };
-  return rule.invalid.kind === 'refuse'
-    ? { kind: 'refuse' }
-    : { kind: 'value', value: rule.invalid.value };
-}
-
 async function switchFromEnv<N extends SettingName>(
   name: N,
   sources: SwitchSources
 ): Promise<SettingValue<N>> {
-  const spec: SettingSpec = SETTINGS[name];
-  const decision = envDecision(spec, sources.env(spec.env.name));
-  let value: string;
-  switch (decision.kind) {
-    case 'refuse':
-      throw new SwitchUnavailableError(name, 'invalid_env');
-    case 'value':
-      value = decision.value;
-      break;
-    case 'fallback': {
-      if (!isSettingName(decision.name)) {
-        throw new Error(`Switch ${name} falls back to unregistered ${decision.name}`);
-      }
-      value = await resolveSwitch(decision.name, sources);
-      break;
+  const { env, default: defaultValue } = SETTINGS[name];
+  let base: string = defaultValue;
+  if (env.unset.kind === 'fallback') {
+    if (!isSettingName(env.unset.name)) {
+      throw new Error(`Switch ${name} falls back to unregistered ${env.unset.name}`);
     }
+    base = await resolveSwitch(env.unset.name, sources);
+  }
+
+  const raw = sources.env(env.name);
+  let value: string;
+  if (raw === undefined || (raw === '' && env.empty === 'unset')) {
+    value = base;
+  } else if (isSettingValue(name, raw)) {
+    return raw;
+  } else if (env.invalid.kind === 'refuse') {
+    throw new SwitchUnavailableError(name, 'invalid_env');
+  } else {
+    value = env.invalid.value;
   }
   if (!isSettingValue(name, value)) {
     throw new Error(`Switch ${name} resolved to a value outside its registry entry`);

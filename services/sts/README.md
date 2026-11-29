@@ -377,6 +377,8 @@ is `packages/sts-contracts/src/settings.ts`: one name means one meaning in every
     parser, or use the registry default if unset. A pre-activation reader can accept a fresh
     omission; a client that pins a grant needs explicit absence for that name. An invalid variable
     is mapped as before or raises non-retryable `SwitchUnavailableError` (`invalid_env`).
+    O11y's API-metrics environment override is evaluated only after the base admin switch resolves;
+    a valid override cannot bypass an invalid base admin variable.
   - unavailable: there is no usable bundle, the entry is withheld, a required grant is missing, an
     absence is stale, or the manager copy (`fetchedAt`) is at least 24 hours old. Sources can read
     the deploy-time variable; senders and receivers raise a retryable `SwitchUnavailableError`.

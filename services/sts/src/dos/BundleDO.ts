@@ -156,11 +156,9 @@ export class BundleDO extends DurableObject<Env> {
       };
     }
     const includeSettings = parsedRequest.settings === true && policy.settings.length > 0;
-    if (!includeSettings) this.#checkRefresher(false);
+    this.#checkRefresher(includeSettings);
 
-    const stored = this.#readBundle();
-    if (includeSettings && stored !== null) this.#checkRefresher(true);
-    const row = stored ?? (await this.#fill(target.workload));
+    const row = this.#readBundle() ?? (await this.#fill(target.workload));
     if (row === null) {
       return {
         status: 'unavailable',

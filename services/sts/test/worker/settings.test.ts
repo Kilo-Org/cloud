@@ -200,6 +200,29 @@ describe('settings delivery', () => {
     await vi.waitFor(async () => expect(await alarm()).not.toBeNull());
   });
 
+  it('rearms a lost refresher alarm when an opted-in cold read fills from cache', async () => {
+    const manager = installManager({ secrets: BASE });
+    const stub = getRefresherStub(env, config);
+    await stub.refreshAll();
+    const reads = manager.reads.length;
+    await resetBundleObject(getBundleStub(env, config, 'o11y'));
+
+    const alarm = () => runInDurableObject(stub, (_instance, state) => state.storage.getAlarm());
+    expect(await alarm()).not.toBeNull();
+    await runInDurableObject(stub, (_instance, state) => state.storage.deleteAlarm());
+    expect(await alarm()).toBeNull();
+
+    expect(await readOk('o11y', { settings: true })).toMatchObject({
+      stale: false,
+      secrets: { O11Y_CF_AE_API_TOKEN: { value: 'ae-token', version: 1 } },
+    });
+    await vi.waitFor(async () => expect(await alarm()).not.toBeNull());
+    expect(manager.reads).toHaveLength(reads);
+    expect(
+      (await auditEvents(stub)).filter(event => event.type === 'ai.kilo.sts.policy.changed')
+    ).toHaveLength(1);
+  });
+
   it('withholds settings and serves secrets when the warm grant lookup rejects', async () => {
     installManager({
       secrets: [...BASE, secret(SETTINGS_PATH, 'ADMIN_CREDENTIAL_ACCEPT', 'sts-only')],

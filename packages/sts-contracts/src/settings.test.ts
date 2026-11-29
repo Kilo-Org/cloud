@@ -237,6 +237,18 @@ describe('resolveSwitch', () => {
     expect(await resolveSwitch('API_METRICS_CREDENTIAL_ACCEPT', own.source)).toBe('sts-only');
   });
 
+  it('refuses a valid API metrics override if the base admin variable is invalid', async () => {
+    const { source } = sources([], {
+      ADMIN_CREDENTIAL_ACCEPT: 'sts',
+      API_METRICS_CREDENTIAL_ACCEPT: 'sts-only',
+    });
+    await expect(resolveSwitch('API_METRICS_CREDENTIAL_ACCEPT', source)).rejects.toMatchObject({
+      setting: 'ADMIN_CREDENTIAL_ACCEPT',
+      reason: 'invalid_env',
+      retryable: false,
+    });
+  });
+
   it('logs one switch_fallback marker per name and state', () => {
     const log = vi.fn();
     const mark = switchFallbackMarker(log);

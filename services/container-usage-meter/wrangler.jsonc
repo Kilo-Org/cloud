@@ -17,10 +17,22 @@
   "observability": {
     "enabled": true,
     "logs": { "enabled": true, "head_sampling_rate": 1 },
-    "traces": { "enabled": true, "head_sampling_rate": 0.01 },
+    // Traces stay off: a trace records outbound URLs, and a Worker that binds STS records none
+    // (services/sts/test/repo/worker-configs.ts).
+    "traces": { "enabled": false },
   },
   "vars": {
+    // Fixes where every runtime secret read goes (src/secrets.ts): `production` reads the STS
+    // bundle over the `STS` binding and never falls back; its first non-empty read in an isolate
+    // logs `container_usage_meter_secret_source_read`. `development` (local dev sets it in
+    // .dev.vars) reads the Secrets Store binding below. Any other value refuses every read.
+    "WORKER_ENV": "production",
     "KILOCODE_BACKEND_BASE_URL": "https://api.kilo.ai",
+    // `WEB_INTERNAL_AUTH` (decision D59) is unset, so the compute-balance-alert call sends
+    // `INTERNAL_API_SECRET` (read from the source `WORKER_ENV` fixes) as `X-Internal-Secret`.
+    // `"sts"` sends a `web:compute-balance-alert.send` STS service token minted over the `STS`
+    // binding instead; set it only once STS grants the scope and the route accepts STS. Removing
+    // it is the rollback.
     "CONTAINER_BILLING_SERVICES": "cloud-agent-next",
     "CONTAINER_BILLING_USER_IDS": "",
     "CONTAINER_BILLING_ORG_IDS": "",
@@ -43,6 +55,21 @@
       "localConnectionString": "postgres://postgres:postgres@localhost:5432/postgres",
     },
   ],
+  // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
+  // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
+  // container-usage-meter.yaml grants INTERNAL_API_SECRET, resolved from /shared. Production
+  // reads its secret only here.
+  "services": [
+    {
+      "binding": "STS",
+      "service": "sts",
+      "entrypoint": "SecretsBroker",
+      "props": { "caller": "container-usage-meter" },
+    },
+  ],
+  // Production never reads this binding (src/secrets.ts); it stays bound so reverting the change
+  // that fixed production on STS needs no binding change. Local dev reads the local Secrets Store
+  // copy `pnpm dev:env` seeds.
   "secrets_store_secrets": [
     {
       "binding": "INTERNAL_API_SECRET_PROD",

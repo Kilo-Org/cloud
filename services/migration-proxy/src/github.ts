@@ -1,11 +1,20 @@
+import type { ServiceTokens } from '@kilocode/service-token-client';
+import {
+  MIGRATION_PROXY_GITHUB_MINT_PROOF,
+  STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF,
+} from '@kilocode/sts-contracts';
 import { z } from 'zod';
-import { REPOSITORY } from './config';
+import { GITHUB_RELAY_URL, REPOSITORY } from './config';
 
 /**
  * Read-only GitHub calls of the proxy (contract §5 steps 3-5), with an installation token of the
  * `kilo-migration-proxy` App: minted for this one repository with read permissions only, and
  * cached until 10 minutes before it expires. Every call that cannot answer now (a rate limit, a
  * 5xx, a network failure, a refused token) throws `GithubUnavailableError`; a later alarm retries.
+ *
+ * With `relay` set, repository reads use the GitHub relay's allowlisted address and carry both
+ * an STS token and the installation token. The normal mint still uses `apiUrl`; an IP allow
+ * list can refuse it too.
  */
 
 /** GitHub's REST API; only the local stack (`development`) points elsewhere, at a fake. */
@@ -65,7 +74,12 @@ export type GithubAppCredentials = {
   apiUrl: string;
   /** The App's PEM private key (PKCS#1, as GitHub issues it, or PKCS#8), read when needed. */
   privateKey: () => Promise<string>;
+  /** The relay's base URL (its caller prefix included) and its STS token, read per call. */
+  relay?: { url: string; token: () => Promise<string>; invalidate: (token: string) => void };
 };
+
+/** The header that carries the STS token to the relay; `Authorization` stays GitHub's. */
+export const RELAY_AUTHORIZATION_HEADER = 'Kilo-Relay-Authorization';
 
 const CompareSchema = z.object({
   status: z.enum(['identical', 'ahead', 'behind', 'diverged']),
@@ -98,6 +112,17 @@ const ContentsSchema = z.union([
   z.array(z.unknown()),
 ]);
 const TokenSchema = z.object({ token: z.string().min(1), expires_at: z.iso.datetime() });
+const ProofMintResponseSchema = z.strictObject({
+  token: z
+    .string()
+    .max(2048)
+    .regex(/^[A-Za-z0-9._~+/-]+=*$/),
+  expires_at: z.iso.datetime(),
+});
+const ErrorBodySchema = z.object({
+  message: z.string().optional(),
+  documentation_url: z.string().optional(),
+});
 
 function base64url(bytes: Uint8Array | string): string {
   const raw = typeof bytes === 'string' ? new TextEncoder().encode(bytes) : bytes;
@@ -141,8 +166,12 @@ export function pkcs8Der(pem: string): Uint8Array {
   return der(0x30, content);
 }
 
-/** An RS256 App JWT: issued a minute back for clock skew, valid 9 minutes. */
-async function appJwt(appId: string, pem: string, now: number): Promise<string> {
+async function appJwt(
+  appId: string,
+  pem: string,
+  now: number,
+  expiresInSeconds = 540
+): Promise<string> {
   const key = await crypto.subtle.importKey(
     'pkcs8',
     pkcs8Der(pem),
@@ -150,9 +179,9 @@ async function appJwt(appId: string, pem: string, now: number): Promise<string> 
     false,
     ['sign']
   );
-  const issuedAt = Math.floor(now / 1000) - 60;
+  const nowSeconds = Math.floor(now / 1000);
   const signingInput = `${base64url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }))}.${base64url(
-    JSON.stringify({ iat: issuedAt, exp: issuedAt + 600, iss: appId })
+    JSON.stringify({ iat: nowSeconds - 60, exp: nowSeconds + expiresInSeconds, iss: appId })
   )}`;
   const signature = await crypto.subtle.sign(
     'RSASSA-PKCS1-v1_5',
@@ -162,11 +191,21 @@ async function appJwt(appId: string, pem: string, now: number): Promise<string> 
   return `${signingInput}.${base64url(new Uint8Array(signature))}`;
 }
 
-/** A rate-limit answer (403/429 with no remaining quota, or `Retry-After`) and its reset time. */
-function rateLimitedUntil(response: Response, now: number): number | null {
-  if (response.status !== 403 && response.status !== 429) return null;
+/**
+ * When to come back: a rate-limit answer (403/429 with no remaining quota, or `Retry-After`), or a
+ * 503 with `Retry-After` (the GitHub relay when busy); null for any other answer.
+ */
+function rateLimitedUntil(response: Response, now: number, throughRelay: boolean): number | null {
+  if (
+    response.status !== 403 &&
+    response.status !== 429 &&
+    !(throughRelay && response.status === 503)
+  ) {
+    return null;
+  }
   const retryAfter = response.headers.get('retry-after');
   if (retryAfter !== null && /^[0-9]+$/.test(retryAfter)) return now + Number(retryAfter) * 1000;
+  if (response.status === 503) return null;
   if (response.headers.get('x-ratelimit-remaining') === '0') {
     const reset = Number(response.headers.get('x-ratelimit-reset'));
     return Number.isFinite(reset) && reset > 0 ? reset * 1000 : now + 60_000;
@@ -181,13 +220,145 @@ function segments(path: string): string {
 /** Each GitHub call, body included, gets this long before it counts as a network failure. */
 export const GITHUB_REQUEST_TIMEOUT_MS = 30_000;
 
+const PROOF_MINT_RESPONSE_BYTES = 4096;
+const PROOF_MINT_MAX_TOKEN_LIFETIME_MS = 60 * 60 * 1000 + 5000;
+
+async function proofMintBody(response: Response): Promise<unknown> {
+  const reader: ReadableStreamDefaultReader<unknown> | undefined = response.body?.getReader();
+  if (!reader) throw new Error('missing proof response');
+  const bytes = new Uint8Array(PROOF_MINT_RESPONSE_BYTES);
+  let length = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!(value instanceof Uint8Array)) throw new Error('invalid proof response chunk');
+      if (length + value.byteLength > bytes.byteLength) throw new Error('oversize proof response');
+      bytes.set(value, length);
+      length += value.byteLength;
+    }
+    return JSON.parse(
+      new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes.subarray(0, length))
+    );
+  } finally {
+    void reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
+}
+
+export async function mintGithubProofToken(
+  credentials: Pick<GithubAppCredentials, 'appId' | 'installationId' | 'privateKey'>,
+  proofAuthorization: Pick<ServiceTokens, 'get'>,
+  fetcher: GithubFetch,
+  now: () => number = Date.now
+): Promise<z.infer<typeof ProofMintResponseSchema>> {
+  const { appId, installationId, repositoryId, path, assertionLifetimeSeconds } =
+    MIGRATION_PROXY_GITHUB_MINT_PROOF;
+  if (
+    credentials.appId !== appId ||
+    credentials.installationId !== installationId ||
+    Number(REPOSITORY.id) !== repositoryId
+  ) {
+    throw new GithubUnavailableError('relay mint proof identity mismatch');
+  }
+  try {
+    const stsToken = await proofAuthorization.get(STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF);
+    const pem = await credentials.privateKey();
+    const assertion = await appJwt(appId, pem, now(), assertionLifetimeSeconds);
+    const response = await fetcher(new URL(path, GITHUB_RELAY_URL).href, {
+      method: 'POST',
+      redirect: 'manual',
+      signal: AbortSignal.timeout(GITHUB_REQUEST_TIMEOUT_MS),
+      headers: {
+        Authorization: `Bearer ${assertion}`,
+        [RELAY_AUTHORIZATION_HEADER]: `Bearer ${stsToken}`,
+      },
+    });
+    if (
+      response.status !== 201 ||
+      response.redirected ||
+      response.headers.get('cache-control') !== 'no-store'
+    ) {
+      void response.body?.cancel().catch(() => undefined);
+      throw new Error('invalid proof response');
+    }
+    const result = ProofMintResponseSchema.parse(await proofMintBody(response));
+    const remainingMs = Date.parse(result.expires_at) - now();
+    if (!(remainingMs > 0 && remainingMs <= PROOF_MINT_MAX_TOKEN_LIFETIME_MS)) {
+      throw new Error('invalid proof expiration');
+    }
+    return result;
+  } catch {
+    throw new GithubUnavailableError('relay mint proof failed');
+  }
+}
+
+type GithubOp =
+  | 'token'
+  | 'compare'
+  | 'tree'
+  | 'blob'
+  | 'commits'
+  | 'pulls'
+  | 'reviews'
+  | 'contents';
+
+/** What GitHub said about a failed call. Never a header that carries a credential. */
+type GithubFailure = {
+  status: number | null;
+  githubMessage: string | null;
+  documentationUrl: string | null;
+  retryAfter: string | null;
+  rateLimitRemaining: string | null;
+  timedOut: boolean;
+};
+
+const NO_ANSWER: GithubFailure = {
+  status: null,
+  githubMessage: null,
+  documentationUrl: null,
+  retryAfter: null,
+  rateLimitRemaining: null,
+  timedOut: false,
+};
+const LOGGED_TEXT_LIMIT = 300;
+
+async function failureOf(response: Response): Promise<GithubFailure> {
+  let errorBody: z.infer<typeof ErrorBodySchema> = {};
+  try {
+    const parsed = ErrorBodySchema.safeParse(await response.json());
+    if (parsed.success) errorBody = parsed.data;
+  } catch {
+    // Not JSON, or cut off by the timeout: the status and headers still say what happened.
+  }
+  return {
+    status: response.status,
+    githubMessage: errorBody.message?.slice(0, LOGGED_TEXT_LIMIT) ?? null,
+    documentationUrl: errorBody.documentation_url?.slice(0, LOGGED_TEXT_LIMIT) ?? null,
+    retryAfter: response.headers.get('retry-after'),
+    rateLimitRemaining: response.headers.get('x-ratelimit-remaining'),
+    timedOut: false,
+  };
+}
+
+/** Logs one `github_call_failed` line, so Workers Logs shows why GitHub counts as unavailable. */
+function unavailable(
+  op: GithubOp,
+  reason: string,
+  failure: GithubFailure = NO_ANSWER,
+  retryAt: number | null = null
+): GithubUnavailableError {
+  console.warn({ event: 'github_call_failed', op, reason, ...failure });
+  return new GithubUnavailableError(reason, retryAt);
+}
+
 /**
  * A GitHub answer in the shape GitHub documents, else GitHub counts as unavailable: a malformed
  * tree, blob, review or compare body stalls the step like a 5xx, and is never a server error.
  */
-function answer<T>(schema: z.ZodType<T>, value: unknown): T {
+function answer<T>(op: GithubOp, schema: z.ZodType<T>, value: unknown): T {
   const parsed = schema.safeParse(value);
-  if (!parsed.success) throw new GithubUnavailableError('malformed answer');
+  if (!parsed.success) throw unavailable(op, 'malformed answer');
   return parsed.data;
 }
 
@@ -199,7 +370,8 @@ export function createGithubClient(
 ): GithubClient {
   let cached: { token: string; expiresAt: number } | null = null;
   const API = credentials.apiUrl;
-  const REPO = `${API}/repos/${REPOSITORY.fullName}`;
+  const relay = credentials.relay;
+  const REPO = `${relay?.url ?? API}/repos/${REPOSITORY.fullName}`;
 
   const headers = (authorization: string) => ({
     Accept: 'application/vnd.github+json',
@@ -208,24 +380,28 @@ export function createGithubClient(
     'X-GitHub-Api-Version': '2022-11-28',
   });
 
-  const send = async (url: string, init: RequestInit): Promise<Response> => {
+  const send = async (op: GithubOp, url: string, init: RequestInit): Promise<Response> => {
     let response: Response;
     try {
       response = await fetcher(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
-    } catch {
-      throw new GithubUnavailableError('network');
+    } catch (error) {
+      const timedOut = error instanceof Error && error.name === 'TimeoutError';
+      throw unavailable(op, 'network', { ...NO_ANSWER, timedOut });
     }
-    const limited = rateLimitedUntil(response, now());
-    if (limited !== null) throw new GithubUnavailableError('rate limited', limited);
+    const limited = rateLimitedUntil(response, now(), relay !== undefined && op !== 'token');
+    if (limited !== null) {
+      throw unavailable(op, 'rate limited', await failureOf(response), limited);
+    }
     return response;
   };
 
   /** The JSON body; a body cut off by the timeout is a network failure too. */
-  const body = async (response: Response): Promise<unknown> => {
+  const body = async (op: GithubOp, response: Response): Promise<unknown> => {
     try {
       return await response.json();
-    } catch {
-      throw new GithubUnavailableError('network');
+    } catch (error) {
+      const timedOut = error instanceof Error && error.name === 'TimeoutError';
+      throw unavailable(op, 'network', { ...NO_ANSWER, status: response.status, timedOut });
     }
   };
 
@@ -235,10 +411,11 @@ export function createGithubClient(
     try {
       pem = await credentials.privateKey();
     } catch {
-      throw new GithubUnavailableError('app key unavailable');
+      throw unavailable('token', 'app key unavailable');
     }
     const jwt = await appJwt(credentials.appId, pem, now());
     const response = await send(
+      'token',
       `${API}/app/installations/${credentials.installationId}/access_tokens`,
       {
         method: 'POST',
@@ -250,49 +427,86 @@ export function createGithubClient(
         }),
       }
     );
-    if (response.status !== 201) throw new GithubUnavailableError(`token ${response.status}`);
-    const parsed = answer(TokenSchema, await body(response));
+    if (response.status !== 201) {
+      throw unavailable('token', `token ${response.status}`, await failureOf(response));
+    }
+    const parsed = answer('token', TokenSchema, await body('token', response));
     cached = { token: parsed.token, expiresAt: Date.parse(parsed.expires_at) };
     return parsed.token;
   };
 
   /** GET with the installation token; null on 404 (and on 422 where GitHub means "no such ref"). */
-  const get = async (url: string, notFound: readonly number[] = [404]): Promise<unknown> => {
-    const response = await send(url, { headers: headers(`token ${await token()}`) });
+  const get = async (
+    op: GithubOp,
+    url: string,
+    notFound: readonly number[] = [404]
+  ): Promise<unknown> => {
+    const readHeaders = headers(`token ${await token()}`);
+    let response: Response;
+    if (relay === undefined) {
+      response = await send(op, url, { headers: readHeaders });
+    } else {
+      let stsToken: string;
+      try {
+        stsToken = await relay.token();
+      } catch {
+        throw unavailable(op, 'relay token unavailable');
+      }
+      response = await send(op, url, {
+        headers: { ...readHeaders, [RELAY_AUTHORIZATION_HEADER]: `Bearer ${stsToken}` },
+        redirect: 'manual',
+      });
+      if (response.status >= 300 && response.status < 400) {
+        void response.body?.cancel().catch(() => undefined);
+        throw unavailable(op, 'relay redirect', { ...NO_ANSWER, status: response.status });
+      }
+      // The relay's own 401 carries this RFC 9728 challenge; it never forwards GitHub's challenge.
+      if (
+        response.status === 401 &&
+        response.headers.get('www-authenticate')?.includes('resource_metadata=')
+      ) {
+        relay.invalidate(stsToken);
+        throw unavailable(op, 'relay 401', await failureOf(response));
+      }
+    }
     if (notFound.includes(response.status)) return null;
     if (!response.ok) {
       if (response.status === 401) cached = null;
-      throw new GithubUnavailableError(`GET ${response.status}`);
+      throw unavailable(op, `GET ${response.status}`, await failureOf(response));
     }
-    return await body(response);
+    return await body(op, response);
   };
 
   return {
     async compare(base, head) {
-      const body = await get(`${REPO}/compare/${base}...${head}?per_page=1`, [404, 422]);
-      return body === null ? 'not_found' : answer(CompareSchema, body).status;
+      const body = await get('compare', `${REPO}/compare/${base}...${head}?per_page=1`, [404, 422]);
+      return body === null ? 'not_found' : answer('compare', CompareSchema, body).status;
     },
     async tree(sha) {
-      const body = await get(`${REPO}/git/trees/${sha}`, [404, 422]);
+      const body = await get('tree', `${REPO}/git/trees/${sha}`, [404, 422]);
       if (body === null) return null;
-      const parsed = answer(TreeSchema, body);
-      if (parsed.truncated) throw new GithubUnavailableError('tree truncated');
+      const parsed = answer('tree', TreeSchema, body);
+      if (parsed.truncated) throw unavailable('tree', 'tree truncated');
       return parsed.tree.map(entry => ({ name: entry.path, type: entry.type, sha: entry.sha }));
     },
     async blob(sha) {
-      const body = await get(`${REPO}/git/blobs/${sha}`, []);
-      const parsed = answer(BlobSchema, body);
+      const body = await get('blob', `${REPO}/git/blobs/${sha}`, []);
+      const parsed = answer('blob', BlobSchema, body);
       return Uint8Array.from(atob(parsed.content.replace(/\s+/g, '')), char => char.charCodeAt(0));
     },
     async lastCommitTouching(sha, path) {
       const query = new URLSearchParams({ sha, path, per_page: '1' });
-      const body = await get(`${REPO}/commits?${query.toString()}`, [404, 422]);
-      return body === null ? null : (answer(CommitListSchema, body)[0]?.sha ?? null);
+      const body = await get('commits', `${REPO}/commits?${query.toString()}`, [404, 422]);
+      return body === null ? null : (answer('commits', CommitListSchema, body)[0]?.sha ?? null);
     },
     async pullsOfCommit(commit) {
-      const body = await get(`${REPO}/commits/${commit}/pulls?per_page=${PAGE_SIZE}`, [404, 422]);
+      const body = await get(
+        'pulls',
+        `${REPO}/commits/${commit}/pulls?per_page=${PAGE_SIZE}`,
+        [404, 422]
+      );
       if (body === null) return [];
-      return answer(PullListSchema, body).map(pull => ({
+      return answer('pulls', PullListSchema, body).map(pull => ({
         number: pull.number,
         mergedAt: pull.merged_at,
         baseRef: pull.base.ref,
@@ -303,22 +517,23 @@ export function createGithubClient(
       const reviews: Review[] = [];
       for (let page = 1; page <= MAX_REVIEW_PAGES; page += 1) {
         const body = await get(
+          'reviews',
           `${REPO}/pulls/${pr}/reviews?per_page=${PAGE_SIZE}&page=${page}`,
           []
         );
-        const batch = answer(ReviewListSchema, body);
+        const batch = answer('reviews', ReviewListSchema, body);
         for (const review of batch) {
           if (review.user === null) continue;
           reviews.push({ userId: review.user.id, state: review.state, commitId: review.commit_id });
         }
         if (batch.length < PAGE_SIZE) return reviews;
       }
-      throw new GithubUnavailableError('too many review pages');
+      throw unavailable('reviews', 'too many review pages');
     },
     async blobAt(ref, path) {
-      const body = await get(`${REPO}/contents/${segments(path)}?ref=${ref}`);
+      const body = await get('contents', `${REPO}/contents/${segments(path)}?ref=${ref}`);
       if (body === null) return null;
-      const parsed = answer(ContentsSchema, body);
+      const parsed = answer('contents', ContentsSchema, body);
       return Array.isArray(parsed) || parsed.type !== 'file' ? null : parsed.sha;
     },
   };

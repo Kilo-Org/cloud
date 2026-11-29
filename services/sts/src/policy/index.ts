@@ -4,17 +4,33 @@ import auditRelayPolicy from '../../policy/audit-relay.yaml';
 import autoRoutingBenchmarkPolicy from '../../policy/auto-routing-benchmark.yaml';
 import autoRoutingPolicy from '../../policy/auto-routing.yaml';
 import bouncerWatchPolicy from '../../policy/bouncer-watch.yaml';
+import ciAutoDocsPolicy from '../../policy/ci-auto-docs.yaml';
 import ciCloudAgentE2ePolicy from '../../policy/ci-cloud-agent-e2e.yaml';
+import ciCloudAgentSentryStagingPolicy from '../../policy/ci-cloud-agent-sentry-staging.yaml';
+import ciCloudAgentSentryPolicy from '../../policy/ci-cloud-agent-sentry.yaml';
 import ciDbMigrateStagingPolicy from '../../policy/ci-db-migrate-staging.yaml';
 import ciDbMigratePolicy from '../../policy/ci-db-migrate.yaml';
 import ciDeployBouncerPolicy from '../../policy/ci-deploy-bouncer.yaml';
+import ciDeployCloudMcpCatalogPolicy from '../../policy/ci-deploy-cloud-mcp-catalog.yaml';
+import ciDeployCloudRuntimePolicy from '../../policy/ci-deploy-cloud-runtime.yaml';
+import ciDeployCloudStagingPolicy from '../../policy/ci-deploy-cloud-staging.yaml';
+import ciDeployCloudPolicy from '../../policy/ci-deploy-cloud.yaml';
+import ciKiloAppReleasePolicy from '../../policy/ci-kilo-app-release.yaml';
+import ciKiloclawDevPushPolicy from '../../policy/ci-kiloclaw-dev-push.yaml';
 import ciKilocodeAppKeyPolicy from '../../policy/ci-kilocode-app-key.yaml';
+import ciKilocodeAppKeyV2Policy from '../../policy/ci-kilocode-app-key-v2.yaml';
 import ciKilocodeCommunityPolicy from '../../policy/ci-kilocode-community.yaml';
 import ciKilocodeNotifyPolicy from '../../policy/ci-kilocode-notify.yaml';
 import ciKilocodeOpencodeWatchPolicy from '../../policy/ci-kilocode-opencode-watch.yaml';
 import ciKilocodeReleaseJetbrainsPolicy from '../../policy/ci-kilocode-release-jetbrains.yaml';
 import ciKilocodeReleasePolicy from '../../policy/ci-kilocode-release.yaml';
 import ciKilocodeScanNotifyPolicy from '../../policy/ci-kilocode-scan-notify.yaml';
+import ciVercelPromotePolicy from '../../policy/ci-vercel-promote.yaml';
+import ciVercelStageProductionAiGatewaySecureProxyPolicy from '../../policy/ci-vercel-stage-production-ai-gateway-secure-proxy.yaml';
+import ciVercelStageProductionAiGatewayPolicy from '../../policy/ci-vercel-stage-production-ai-gateway.yaml';
+import ciVercelStageProductionAppPolicy from '../../policy/ci-vercel-stage-production-app.yaml';
+import ciVercelStageStagingAiGatewayPolicy from '../../policy/ci-vercel-stage-staging-ai-gateway.yaml';
+import ciVercelStageStagingAppPolicy from '../../policy/ci-vercel-stage-staging-app.yaml';
 import cloudAgentNextPolicy from '../../policy/cloud-agent-next.yaml';
 import cloudflareGmailPushPolicy from '../../policy/cloudflare-gmail-push.yaml';
 import cloudflareScimSyncPolicy from '../../policy/cloudflare-scim-sync.yaml';
@@ -41,6 +57,7 @@ import sessionIngestPolicy from '../../policy/session-ingest.yaml';
 import sessionSyncPolicy from '../../policy/session-sync.yaml';
 import usageIngestPolicy from '../../policy/usage-ingest.yaml';
 import userDataExportPolicy from '../../policy/user-data-export.yaml';
+import utsPolicy from '../../policy/uts.yaml';
 import webPolicy from '../../policy/web.yaml';
 import type { StsEnvironment } from '@kilocode/sts-contracts';
 import { loadPolicies, type PolicyIndex } from './load';
@@ -54,11 +71,28 @@ const sources: Record<PolicyFile, string> = {
   'auto-routing.yaml': autoRoutingPolicy,
   'auto-routing-benchmark.yaml': autoRoutingBenchmarkPolicy,
   'bouncer-watch.yaml': bouncerWatchPolicy,
+  'ci-vercel-stage-production-app.yaml': ciVercelStageProductionAppPolicy,
+  'ci-vercel-stage-production-ai-gateway.yaml': ciVercelStageProductionAiGatewayPolicy,
+  'ci-vercel-stage-production-ai-gateway-secure-proxy.yaml':
+    ciVercelStageProductionAiGatewaySecureProxyPolicy,
+  'ci-vercel-stage-staging-app.yaml': ciVercelStageStagingAppPolicy,
+  'ci-vercel-stage-staging-ai-gateway.yaml': ciVercelStageStagingAiGatewayPolicy,
+  'ci-vercel-promote.yaml': ciVercelPromotePolicy,
+  'ci-cloud-agent-sentry.yaml': ciCloudAgentSentryPolicy,
+  'ci-cloud-agent-sentry-staging.yaml': ciCloudAgentSentryStagingPolicy,
+  'ci-kilo-app-release.yaml': ciKiloAppReleasePolicy,
+  'ci-auto-docs.yaml': ciAutoDocsPolicy,
+  'ci-kiloclaw-dev-push.yaml': ciKiloclawDevPushPolicy,
   'ci-cloud-agent-e2e.yaml': ciCloudAgentE2ePolicy,
   'ci-db-migrate.yaml': ciDbMigratePolicy,
   'ci-db-migrate-staging.yaml': ciDbMigrateStagingPolicy,
   'ci-deploy-bouncer.yaml': ciDeployBouncerPolicy,
+  'ci-deploy-cloud.yaml': ciDeployCloudPolicy,
+  'ci-deploy-cloud-staging.yaml': ciDeployCloudStagingPolicy,
+  'ci-deploy-cloud-runtime.yaml': ciDeployCloudRuntimePolicy,
+  'ci-deploy-cloud-mcp-catalog.yaml': ciDeployCloudMcpCatalogPolicy,
   'ci-kilocode-app-key.yaml': ciKilocodeAppKeyPolicy,
+  'ci-kilocode-app-key-v2.yaml': ciKilocodeAppKeyV2Policy,
   'ci-kilocode-community.yaml': ciKilocodeCommunityPolicy,
   'ci-kilocode-notify.yaml': ciKilocodeNotifyPolicy,
   'ci-kilocode-opencode-watch.yaml': ciKilocodeOpencodeWatchPolicy,
@@ -91,14 +125,33 @@ const sources: Record<PolicyFile, string> = {
   'session-sync.yaml': sessionSyncPolicy,
   'usage-ingest.yaml': usageIngestPolicy,
   'user-data-export.yaml': userDataExportPolicy,
+  'uts.yaml': utsPolicy,
   'web.yaml': webPolicy,
 };
 
+let loaded: PolicyIndex | null = null;
+
+function load(): PolicyIndex {
+  loaded ??= loadPolicies(sources);
+  return loaded;
+}
+
 /**
- * Parsed and validated once per isolate; an invalid policy or registration file fails every entry
- * here. A registration adds nothing STS serves (see `PolicyIndex`).
+ * Parsed and validated on first use, once per isolate, so a route that reads no policy (the key
+ * sets) never parses YAML. An invalid policy or registration file fails every call that reads
+ * one; the deploy refuses such a file before upload (`predeploy` in package.json runs
+ * test/repo/policy-files.test.ts). A registration adds nothing STS serves (see `PolicyIndex`).
  */
-export const policyIndex: PolicyIndex = loadPolicies(sources);
+export const policyIndex: PolicyIndex = {
+  all: () => load().all(),
+  forEnvironment: environment => load().forEnvironment(environment),
+  has: workload => load().has(workload),
+  get: (environment, workload) => load().get(environment, workload),
+  snapshot: environment => load().snapshot(environment),
+  hash: environment => load().hash(environment),
+  workloadHash: (environment, workload) => load().workloadHash(environment, workload),
+  registered: () => load().registered(),
+};
 
 export function policyFor(environment: StsEnvironment, workload: string): Policy | null {
   return policyIndex.get(environment, workload);

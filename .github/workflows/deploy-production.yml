@@ -41,6 +41,23 @@ jobs:
     with:
       workflow_file: deploy-production.yml
 
+  # The app decision is its own job beside the database gate: it reads the
+  # deployment each app serves with that project's own token and decides from the
+  # diff to this candidate. It is advisory — a failed, cancelled or timed-out
+  # decision publishes no output, which the stage jobs below read as "stage", and
+  # the Worker deploy and the release record never wait for it.
+  decide-apps:
+    needs: check-changes
+    # Guard: privileged workflow — only the canonical repo may run it.
+    if: github.repository == 'Kilo-Org/cloud' && needs.check-changes.outputs.should_deploy == 'true'
+    uses: ./.github/workflows/decide-vercel-apps.yml
+    with:
+      target_environment: production
+      source_sha: ${{ needs.check-changes.outputs.target_sha }}
+    secrets:
+      VERCEL_APP_TOKEN: ${{ secrets.VERCEL_TOKEN_APP }}
+      VERCEL_AI_GATEWAY_TOKEN: ${{ secrets.VERCEL_TOKEN_AI_GATEWAY }}
+
   # One checkout and one install gate both database checks: the startup probe
   # runs first, so an unreachable database fails here before the migrations try
   # the same connection.
@@ -86,10 +103,19 @@ jobs:
       - name: Run Drizzle migrations
         run: NODE_ENV=production pnpm run drizzle migrate
 
+  # Each app stages only when its own build inputs changed (the `app` /
+  # `ai_gateway` outputs of decide-vercel-apps.yml): a Worker-only or other-app
+  # merge leaves the live deployment in place instead of rebuilding an identical
+  # one. The condition names `!cancelled()` so a failed decision job (empty
+  # output, never `false`) still stages the app.
   stage-app:
-    needs: check-changes
+    needs: [check-changes, decide-apps]
     # Guard: privileged workflow — only the canonical repo may run it.
-    if: github.repository == 'Kilo-Org/cloud' && needs.check-changes.outputs.should_deploy == 'true'
+    if: >-
+      github.repository == 'Kilo-Org/cloud' &&
+      !cancelled() &&
+      needs.check-changes.outputs.should_deploy == 'true' &&
+      needs.decide-apps.outputs.app != 'false'
     uses: ./.github/workflows/stage-vercel-deployment.yml
     with:
       target_environment: production
@@ -99,9 +125,13 @@ jobs:
       VERCEL_PROJECT_TOKEN: ${{ secrets.VERCEL_TOKEN_APP }}
 
   stage-ai-gateway:
-    needs: check-changes
+    needs: [check-changes, decide-apps]
     # Guard: privileged workflow — only the canonical repo may run it.
-    if: github.repository == 'Kilo-Org/cloud' && needs.check-changes.outputs.should_deploy == 'true'
+    if: >-
+      github.repository == 'Kilo-Org/cloud' &&
+      !cancelled() &&
+      needs.check-changes.outputs.should_deploy == 'true' &&
+      needs.decide-apps.outputs.ai_gateway != 'false'
     uses: ./.github/workflows/stage-vercel-deployment.yml
     with:
       target_environment: production
@@ -156,6 +186,13 @@ jobs:
     needs: check-changes
     # Guard: privileged workflow — only the canonical repo may run it.
     if: github.repository == 'Kilo-Org/cloud' && needs.check-changes.outputs.should_deploy == 'true'
+    # Ceiling of the called workflow: GitHub validates every job in it, including the
+    # ones this call skips (only detect-changes runs). Its `-sts` deploy jobs request
+    # id-token, so it must be granted here too.
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
     uses: ./.github/workflows/deploy-workers.yml
     with:
       base_sha: ${{ needs.check-changes.outputs.base_sha }}
@@ -178,6 +215,13 @@ jobs:
         needs.detect-workers.result == 'success' &&
         needs.db-gate.result == 'success'
       }}
+    # The ceiling of the called jobs: only its `-sts` deploy jobs request id-token, and their
+    # tokens name deploy-workers.yml, so they match the ci-deploy-cloud policy and never this
+    # workflow's trigger-only ci-db-migrate.
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
     uses: ./.github/workflows/deploy-workers.yml
     with:
       worker_matrix: ${{ needs.detect-workers.outputs.matrix }}
@@ -206,6 +250,7 @@ jobs:
     needs:
       [
         check-changes,
+        decide-apps,
         db-gate,
         stage-app,
         stage-ai-gateway,
@@ -219,10 +264,10 @@ jobs:
         !cancelled() &&
         needs.check-changes.outputs.should_deploy == 'true' &&
         needs.db-gate.result == 'success' &&
-        needs.stage-app.result == 'success' &&
-        needs.stage-ai-gateway.result == 'success' &&
-        needs.promote-app.result == 'success' &&
-        needs.promote-ai-gateway.result == 'success' &&
+        (needs.stage-app.result == 'success' || needs.stage-app.result == 'skipped') &&
+        (needs.stage-ai-gateway.result == 'success' || needs.stage-ai-gateway.result == 'skipped') &&
+        (needs.promote-app.result == 'success' || needs.promote-app.result == 'skipped') &&
+        (needs.promote-ai-gateway.result == 'success' || needs.promote-ai-gateway.result == 'skipped') &&
         needs.deploy-workers.result == 'success'
       }}
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}

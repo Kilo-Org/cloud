@@ -58,6 +58,22 @@ describe('redactSensitiveHeaders', () => {
     expect(redactSensitiveHeaders({})).toEqual({});
   });
 
+  it('redacts both STS service-token headers in any casing', () => {
+    const result = redactSensitiveHeaders({
+      'X-Kilo-Service-Authorization': 'Bearer service-jwt',
+      'X-KILO-BALANCE-BYPASS-AUTHORIZATION': 'Bearer bypass-jwt',
+      'x-skip-balance-check': 'true',
+      'x-kilo-caller': 'web',
+    });
+
+    expect(result).toEqual({
+      'X-Kilo-Service-Authorization': '[REDACTED]',
+      'X-KILO-BALANCE-BYPASS-AUTHORIZATION': '[REDACTED]',
+      'x-skip-balance-check': 'true',
+      'x-kilo-caller': 'web',
+    });
+  });
+
   it('does not mutate the input', () => {
     const input = { authorization: 'Bearer secret' };
     const result = redactSensitiveHeaders(input);

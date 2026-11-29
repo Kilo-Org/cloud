@@ -1,13 +1,18 @@
 import 'server-only';
 import { headers } from 'next/headers';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import type { KiloApiUtsScope } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import type { Organization, User } from '@kilocode/db/schema';
 import { NextResponse } from 'next/server';
 import type { AdminAccessSurface } from '@kilocode/web-shared/lib/admin/admin-access-log';
 import type { AdminNetworkDenialReason } from '@kilocode/web-shared/lib/admin/admin-network';
 import type { StepUpRequirementPayload } from '@kilocode/web-shared/lib/admin/privileged-access';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
-import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
+import {
+  captureUtsOrgMembershipDenial,
+  UTS_ORG_AUTH_DENIAL_MESSAGE,
+} from '@kilocode/web-shared/lib/observability/uts-org-auth-denial';
+import { sentryLogger, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { CustomResult } from '@kilocode/web-shared/lib/maybe-result';
 import { successResult } from '@kilocode/web-shared/lib/maybe-result';
 import {
@@ -58,6 +63,8 @@ type AuthorizedOrgData = {
   user: UserWithRole;
   organization: Organization;
   access: OrganizationAccess;
+  /** Internal: a UTS bearer authorized this request. Callers then trust the row's canonical id. */
+  userBearerFamily?: 'uts';
 };
 const UUIDSchema = z.uuid();
 
@@ -127,6 +134,11 @@ export async function getAuthorizedOrgContext(
      * a role gets the ordinary 404. Credential issuers use it.
      */
     membershipOnly?: boolean;
+    /**
+     * The UTS scope this REST route accepts for the organization in its path. A UTS caller carries
+     * no Kilo staff permission (`getUserFromAuth`), so only membership authorizes it.
+     */
+    uts?: KiloApiUtsScope;
   } = {}
 ): Promise<DataOrNextError<AuthorizedOrgData>> {
   const { getUserFromAuthOverride, surface, requestMethod } = options;
@@ -141,11 +153,14 @@ export async function getAuthorizedOrgContext(
     adminOnly: false,
     requestMethod,
     requestHeaders: options.requestHeaders,
+    ...(options.uts !== undefined && { uts: { scope: options.uts, organizationId: id } }),
   });
   if (auth.authFailedResponse) {
     return { success: false, nextResponse: auth.authFailedResponse };
   }
   const { user } = auth;
+  // Only the UTS branch carries this marker; every other result shape stays exactly as before.
+  const utsBearer = auth.userBearerFamily === 'uts' ? ({ userBearerFamily: 'uts' } as const) : {};
   const { success, data, error } = UUIDSchema.safeParse(id);
   if (!success) {
     return {
@@ -167,15 +182,23 @@ export async function getAuthorizedOrgContext(
           user: { ...user, role: memberRole },
           organization,
           access: { kind: 'member', role: memberRole },
+          ...utsBearer,
         },
       });
     }
   }
 
   if (!user.is_admin || options.membershipOnly) {
-    warnInSentry(
-      `User ${user.id} attempted to access organization ${organizationId} without sufficient permissions`
-    );
+    // A UTS bearer passed the gate's replica membership check, so reaching here means the primary
+    // now refuses it (or the route needs a higher role). Its telemetry omits the subject and org.
+    if (auth.userBearerFamily === 'uts') {
+      warnExceptInTest(UTS_ORG_AUTH_DENIAL_MESSAGE);
+      captureUtsOrgMembershipDenial(options.supportKey);
+    } else {
+      warnInSentry(
+        `User ${user.id} attempted to access organization ${organizationId} without sufficient permissions`
+      );
+    }
     const res = NextResponse.json({ error: 'Organization not found' }, { status: 404 });
     return { success: false, nextResponse: res };
   }
@@ -248,6 +271,7 @@ export async function getAuthorizedOrgContext(
       user: { ...resolved.user, role: roleForAccess(access, supportSurface, options.supportKey) },
       organization,
       access,
+      ...utsBearer,
     },
   });
 }

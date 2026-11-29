@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  BENCHMARK_CASE_ADMIT_PATH,
   BENCHMARK_CASE_INFERENCE_PATH,
   BENCHMARK_MODEL_REQUEST_ID_HEADER,
   BENCHMARK_PLATFORM_PROJECT_ID,
@@ -12,7 +13,6 @@ import type { HonoEnv } from './hono-env';
 import { BENCHMARK_CASE_HEADER, issueCaseInferenceCapability } from './case-inference-capability';
 import {
   createCaseInferenceDeps,
-  handleCaseAdmit,
   handleCaseInference,
   registerCaseInferenceRoutes,
   type CaseInferenceBindings,
@@ -26,6 +26,7 @@ const ORG_ID = '99999999-9999-4999-8999-999999999999';
 const ROUTER_ID = '11111111-1111-4111-8111-111111111111';
 const POOL_REQUEST = '55555555-5555-4555-8555-555555555555';
 const AT = '2026-01-01T00:00:00.000Z';
+const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 const INVOCATION: BenchmarkCaseInvocation = {
   engineIdentity: 'engine-test',
@@ -43,6 +44,22 @@ type Bindings = CaseInferenceBindings;
 let sqlite: ReturnType<typeof openPaidDatabase>['sqlite'];
 let db: D1Database;
 let bindings: Bindings;
+
+function handleCaseAdmit(env: Bindings, authorization: string, body: unknown): Promise<Response> {
+  const app = new Hono<HonoEnv>();
+  registerCaseInferenceRoutes(app);
+  return Promise.resolve(
+    app.request(
+      `https://benchmark.test${BENCHMARK_CASE_ADMIT_PATH}`,
+      {
+        method: 'POST',
+        headers: { authorization, 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      },
+      env as Env
+    )
+  );
+}
 
 function planJson(projectId: string): string {
   return JSON.stringify({
@@ -247,6 +264,7 @@ describe('case inference payer resolution', () => {
     };
     expect(row.state).toBe('selecting');
     expect(row.usage_id).toBe(payer.usageId);
+    expect(payer.usageId).toMatch(UUID_V7);
     expect(row.project_id).toBe(payer.projectId);
     expect(row.platform_organization_id).toBeNull();
   });

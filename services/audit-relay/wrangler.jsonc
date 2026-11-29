@@ -52,7 +52,18 @@
         // 24 retries: an archive failure backs off to 15 minutes and spans about 5.25 hours.
         "max_retries": 24,
         "retry_delay": 60,
-        "max_concurrency": 6,
+        // One consumer: one active delivery at a time. This reduces overtaking but does not
+        // prevent gap retries or DLQ traffic (Queues does not guarantee publish order). At 6,
+        // later batches of a stream overtook an earlier one, each gap-retried every 30 s
+        // (StreamDO), and the retries kept the consumers busy until batches reached the DLQ (the
+        // retry spiral of 2026-11-28). Concurrency 1 is safe only once STS relays every 30 s:
+        // RELAY_DELAY_MS must not return to 5 s while this is 1. Both Workers deploy in parallel
+        // in one run, so the overlap with STS at 5 s lasts only until the STS deploy job
+        // finishes. Rollback: revert this first and confirm the queue consumer setting changed
+        // (a Worker version rollback does not change it), then STS's delay (README "Rollback").
+        // Each delivery applies its streams in parallel, each stream's messages in delivery
+        // order (src/queue.ts), so the one consumer serves up to max_batch_size streams at once.
+        "max_concurrency": 1,
         "dead_letter_queue": "kilo-audit-dlq",
       },
       // Offers each dead letter to its stream again (streams in parallel, each in sequence
@@ -154,6 +165,7 @@
     // not inherited by a named environment, so this block restates each one in full.
     "staging": {
       "name": "audit-relay-staging",
+      "logpush": true,
       "workers_dev": false,
       "routes": [
         {
@@ -175,7 +187,8 @@
             "max_batch_timeout": 5,
             "max_retries": 24,
             "retry_delay": 60,
-            "max_concurrency": 6,
+            // One consumer, as in production (one active delivery at a time; see there).
+            "max_concurrency": 1,
             "dead_letter_queue": "kilo-audit-staging-dlq",
           },
           {
@@ -253,6 +266,7 @@
     // Local development only (`wrangler dev --env local`); no deploy workflow targets this name.
     "local": {
       "name": "audit-relay-local",
+      "logpush": true,
       // Fence: this name is local-only, but a stray `wrangler deploy --env local` would publish it.
       // Named environments inherit the top-level routes, so clear them (the production custom
       // domain must never attach here), and keep workers.dev and preview URLs off.

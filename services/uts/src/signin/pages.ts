@@ -2,12 +2,12 @@ import {
   UTS_APPS_PAGE_PATH,
   UTS_DEVICE_VERIFICATION_PATH,
   UTS_EMAIL_START_PATH,
-  UTS_SIGNIN_SCRIPT_PATH,
   UTS_SSO_START_PATH,
   type UtsOAuthProvider,
   utsProviderStartPath,
 } from '@kilocode/uts-contracts';
 import { TURNSTILE_ACTION, TURNSTILE_RESPONSE_FIELD } from './email/turnstile';
+import { SIGNIN_SCRIPT_URL } from './script';
 import type { PendingDevice, UserCodeSource } from './store';
 
 /**
@@ -24,7 +24,9 @@ const TURNSTILE_SCRIPT = `${TURNSTILE_ORIGIN}/turnstile/v0/api.js`;
 
 /**
  * `form-action` also governs where a form submission redirects, so a page whose form ends in an
- * app's redirect names that URI's scheme beside `'self'`.
+ * app's redirect names that URI's scheme beside `'self'`. A sign-in page whose form returns to an
+ * authorization request that ends on a client's registered callback names only that callback's
+ * origin (`clientReturnOrigin`, src/signin/form-action.ts); without one it names `'self'` alone.
  *
  * A page that runs a passkey ceremony also names `https://<rpId>/.well-known/webauthn` in
  * `connect-src`. In production the relying-party id is the app host, not the page's host, so the
@@ -50,11 +52,12 @@ function contentSecurityPolicy(formAction: string, rpId: string | null, turnstil
   return `default-src 'none'; script-src ${script};${frame} connect-src ${connect}; img-src 'self'; style-src 'self'; form-action ${formAction}; base-uri 'none'; frame-ancestors 'none'`;
 }
 
-function securityHeaders(rpId: string | null, turnstile = false) {
+function securityHeaders(rpId: string | null, turnstile: boolean, clientOrigin: string | null) {
+  const formAction = clientOrigin === null ? "'self'" : `'self' ${clientOrigin}`;
   return {
     'Content-Type': 'text/html; charset=utf-8',
     'Cache-Control': 'no-store',
-    'Content-Security-Policy': contentSecurityPolicy("'self'", rpId, turnstile),
+    'Content-Security-Policy': contentSecurityPolicy(formAction, rpId, turnstile),
     'X-Frame-Options': 'DENY',
     'X-Content-Type-Options': 'nosniff',
     // No referrer leaves for another origin. `no-referrer` would also make a browser send
@@ -88,7 +91,9 @@ function render(
   body: string,
   status: number,
   passkey: PasskeyUse | null,
-  turnstile = false
+  turnstile = false,
+  /** The client origin of `clientReturnOrigin`, which `form-action` names beside `'self'`. */
+  clientOrigin: string | null = null
 ): Response {
   const rpId = passkey === null ? '' : ` data-rp-id="${escapeHtml(passkey.rpId)}"`;
   const notice =
@@ -101,7 +106,7 @@ function render(
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${escapeHtml(title)}</title>
-<script src="${UTS_SIGNIN_SCRIPT_PATH}" defer></script>
+<script src="${SIGNIN_SCRIPT_URL}" defer></script>
 ${turnstile ? `<script src="${TURNSTILE_SCRIPT}" async defer></script>\n` : ''}</head>
 <body data-page="${escapeHtml(pageName)}"${rpId}>
 <main>
@@ -115,19 +120,33 @@ ${notice}${body}
 `;
   return new Response(html, {
     status,
-    headers: securityHeaders(passkey?.rpId ?? null, turnstile),
+    headers: securityHeaders(passkey?.rpId ?? null, turnstile, clientOrigin),
   });
 }
 
-/** One page: `page` names what the script wires up (`data-page`). */
-export function page(title: string, pageName: string, body: string, status = 200): Response {
-  return render(title, pageName, body, status, null);
+/**
+ * One page: `page` names what the script wires up (`data-page`). A page whose form returns to an
+ * authorization request passes the request's `clientReturnOrigin` (src/signin/form-action.ts).
+ */
+export function page(
+  title: string,
+  pageName: string,
+  body: string,
+  status = 200,
+  clientOrigin: string | null = null
+): Response {
+  return render(title, pageName, body, status, null, false, clientOrigin);
 }
 
 /** The sign-in methods the page offers besides the passkey (`signInChoices`, src/signin/flows.ts). */
 export type SignInChoices = {
   /** The path the sign-in returns to: the authorization URL that showed the page, or another. */
   returnTo: string;
+  /**
+   * The registered client origin the authorization request in `returnTo` redirects to, which the
+   * page's `form-action` names beside `'self'` (`clientReturnOrigin`), or null.
+   */
+  clientOrigin: string | null;
   /** The relying-party id of the passkey sign-in (`WEBAUTHN_RP_ID`). */
   rpId: string;
   providers: readonly { provider: UtsOAuthProvider; name: string }[];
@@ -138,7 +157,23 @@ export type SignInChoices = {
   email: { turnstileSiteKey: string | null } | null;
   /** Whether the page offers SSO, which starts with the user's work address. */
   sso: boolean;
+  /**
+   * The device page's sign-in, or null for any other. Its email form posts the tab's code from a
+   * link (`device_code`), and `handoff` gives a continuation's code to the tab
+   * (src/signin/device/continuation.ts).
+   */
+  device: { handoff: string | null } | null;
 };
+
+/**
+ * The element that gives a continuation's code to the page script, which keeps it in the tab's
+ * `sessionStorage` (src/signin/device/continuation.ts); nothing without one.
+ */
+function deviceCodeHandoff(code: string | null): string {
+  return code === null
+    ? ''
+    : `\n<div id="device-code-handoff" data-code="${escapeHtml(code)}" hidden></div>`;
+}
 
 /**
  * The sign-in page an interaction shows. After a passkey sign-in the script reloads the same URL;
@@ -167,9 +202,13 @@ export function signInPage(choices: SignInChoices): Response {
       siteKey === null
         ? ''
         : `<div class="cf-turnstile" data-sitekey="${escapeHtml(siteKey)}" data-action="${TURNSTILE_ACTION}" data-response-field-name="${TURNSTILE_RESPONSE_FIELD}"></div>\n`;
+    const deviceCode =
+      choices.device === null
+        ? ''
+        : '<input type="hidden" id="email-device-code" name="device_code" value="">\n';
     parts.push(`<form method="post" action="${UTS_EMAIL_START_PATH}">
 <input type="hidden" name="return_to" value="${returnTo}">
-<label for="email-address">Email address</label>
+${deviceCode}<label for="email-address">Email address</label>
 <input id="email-address" name="email" type="email" autocomplete="email" maxlength="320" required>
 ${widget}<button type="submit">Email me a sign-in link and code</button>
 </form>`);
@@ -186,7 +225,7 @@ ${widget}<button type="submit">Email me a sign-in link and code</button>
   return render(
     'Sign in to Kilo',
     'sign-in',
-    parts.join('\n'),
+    parts.join('\n') + deviceCodeHandoff(choices.device?.handoff ?? null),
     200,
     {
       rpId: choices.rpId,
@@ -194,7 +233,8 @@ ${widget}<button type="submit">Email me a sign-in link and code</button>
         ? 'This browser cannot use a Kilo passkey on this page. Sign in another way below.'
         : 'This browser cannot use a Kilo passkey on this page. Update the browser or use another one.',
     },
-    choices.email !== null && choices.email.turnstileSiteKey !== null
+    choices.email !== null && choices.email.turnstileSiteKey !== null,
+    choices.clientOrigin
   );
 }
 
@@ -227,6 +267,21 @@ export function messagePage(
 }
 
 /**
+ * The page the emailed link opens (src/signin/email/routes.ts). It holds no token: the script
+ * reads the fragment and posts it, or shows the notice when the fragment is missing or malformed,
+ * as when a mail scanner or link rewriter dropped it. The fragment never leaves the browser, so
+ * the page keeps the `same-origin` referrer policy, which the script's form post needs.
+ */
+export function emailLinkLandingPage(): Response {
+  return page(
+    'Sign in to Kilo',
+    'email-link-landing',
+    `<p id="email-link-opening">Opening your sign-in link.</p>
+<p id="email-link-missing" role="alert" hidden>This link is incomplete or expired. Request a new link.</p>`
+  );
+}
+
+/**
  * The page where a signed-in user adds a passkey (a tier A action, design 5.11). A browser that
  * cannot use the relying party's passkeys here cannot add one either: the page says so and asks
  * for no challenge (design 5.14).
@@ -251,25 +306,23 @@ export function passkeysPage(rpId: string): Response {
 }
 
 /**
- * The device page: the user enters the code and posts it to the same path. A code that arrived in
- * the page's URL (`linked`) only fills the field; the hidden `linked_code` lets the POST tell a
- * code the user kept from one the user typed.
+ * The device page: the user enters the code and posts it to the same path. The script fills the
+ * field with the tab's code from a link (src/signin/device/continuation.ts) and sets the hidden
+ * `linked_code`, which lets the POST tell a code the user kept from one the user typed. After a
+ * lookup that found no code (`message`) the page is `device-retry`, which ends the tab's code.
  */
-export function deviceCodeEntryPage(message: string | null, linked: string | null): Response {
+export function deviceCodeEntryPage(message: string | null, handoff: string | null): Response {
   const notice = message === null ? '' : `<p>${escapeHtml(message)}</p>\n`;
-  const prefill =
-    linked === null
-      ? ''
-      : `<p>Check that this code matches the code on your device.</p>
-<input type="hidden" name="linked_code" value="${escapeHtml(linked)}">\n`;
   return page(
     'Sign in on a device',
-    'device-entry',
+    message === null ? 'device-entry' : 'device-retry',
     `${notice}<form method="post" action="${UTS_DEVICE_VERIFICATION_PATH}">
-${prefill}<label for="user-code">Code shown on your device</label>
-<input id="user-code" name="user_code" value="${escapeHtml(linked ?? '')}" autocomplete="off" autocapitalize="characters" maxlength="16" required>
+<p id="linked-code-note" hidden>Check that this code matches the code on your device.</p>
+<input type="hidden" id="linked-code" name="linked_code" value="">
+<label for="user-code">Code shown on your device</label>
+<input id="user-code" name="user_code" value="" autocomplete="off" autocapitalize="characters" maxlength="16" required>
 <button type="submit">Continue</button>
-</form>`
+</form>${deviceCodeHandoff(handoff)}`
   );
 }
 

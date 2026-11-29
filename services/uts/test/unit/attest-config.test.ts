@@ -4,36 +4,49 @@ import { exportPKCS8, generateKeyPair } from 'jose';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { APPLE_APP_ATTEST_ROOT } from '../../src/attest/app-attest';
 import { type AttestEnv, attestationPolicy, readAttestationConfig } from '../../src/attest/config';
+import type { UtsSecrets } from '../../src/secrets';
+import { secretsOf } from '../secrets-support';
 import { GOOGLE_PLAY_INTEGRITY_ENDPOINTS } from '../../src/attest/play-integrity';
 
 /**
  * Refuse by default: `kilo-mobile` is served only where every attestation value is set and valid,
- * and development without any value is the one place it is served without attestation.
+ * and development without any var set is the one place it is served without attestation.
  */
 
-let complete: AttestEnv;
+/** The attestation vars and the key, in one record. */
+type Settings = AttestEnv & { ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY?: string };
+
+let complete: Settings;
+/** The service account key file, as the bundle delivers it. */
+let serviceAccountKey: string;
 
 beforeAll(async () => {
   const { privateKey } = await generateKeyPair('RS256', { extractable: true });
+  serviceAccountKey = JSON.stringify({
+    type: 'service_account',
+    project_id: 'example-project',
+    private_key_id: 'b'.repeat(40),
+    private_key: await exportPKCS8(privateKey),
+    client_email: 'uts-play-integrity@example-project.iam.gserviceaccount.com',
+    token_uri: 'https://oauth2.googleapis.com/token',
+  });
   complete = {
     ATTEST_APPLE_TEAM_ID: 'ABCDE12345',
     ATTEST_APPLE_BUNDLE_ID: 'com.example.kilo',
     ATTEST_PLAY_INTEGRITY_PACKAGE_NAME: 'com.example.kilo',
     ATTEST_PLAY_INTEGRITY_CERT_DIGESTS: `${'AB:'.repeat(31)}AB,${Buffer.alloc(32, 1).toString('base64url')}`,
-    ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY: JSON.stringify({
-      type: 'service_account',
-      project_id: 'example-project',
-      private_key_id: 'b'.repeat(40),
-      private_key: await exportPKCS8(privateKey),
-      client_email: 'uts-play-integrity@example-project.iam.gserviceaccount.com',
-      token_uri: 'https://oauth2.googleapis.com/token',
-    }),
+    ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY: serviceAccountKey,
   };
 });
 
 const ENVIRONMENTS: UtsEnvironment[] = ['production', 'staging', 'development'];
-const policy = (env: AttestEnv, environment: UtsEnvironment) =>
-  attestationPolicy(readAttestationConfig(env, environment), environment);
+const policy = (
+  { ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY: key, ...vars }: Settings,
+  environment: UtsEnvironment,
+  secrets: UtsSecrets = secretsOf(
+    key === undefined ? {} : { ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY: key }
+  )
+) => attestationPolicy(readAttestationConfig(vars, secrets, environment), environment);
 
 describe('attestation policy', () => {
   it('refuses the client in staging and production without any value', () => {
@@ -67,7 +80,7 @@ describe('attestation policy', () => {
       'ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY',
     ] as const;
     for (const name of names) {
-      const partial: AttestEnv = { ...complete, [name]: undefined };
+      const partial: Settings = { ...complete, [name]: undefined };
       expect(policy(partial, environment)).toEqual({ kind: 'refused', problems: [name] });
     }
   });
@@ -128,9 +141,41 @@ describe('attestation policy', () => {
     });
   });
 
-  it('refuses the client in development as soon as any value is set', () => {
+  it('refuses the client in development as soon as any var is set', () => {
     expect(policy({ ATTEST_APPLE_TEAM_ID: 'ABCDE12345' }, 'development')).toMatchObject({
       kind: 'refused',
     });
+  });
+
+  it.each(ENVIRONMENTS)(
+    'serves the client in %s with a retryable answer while STS gives no bundle',
+    environment => {
+      expect(policy(complete, environment, { status: 'unavailable' })).toEqual({
+        kind: 'unavailable',
+      });
+    }
+  );
+
+  it('keeps the off answer of each environment while STS gives no bundle and no var is set', () => {
+    const unavailable: UtsSecrets = { status: 'unavailable' };
+    expect(policy({}, 'production', unavailable)).toEqual({ kind: 'refused', problems: [] });
+    expect(policy({}, 'development', unavailable)).toEqual({ kind: 'unattested_development' });
+  });
+
+  it('keeps attestation off while none of its vars is set, whatever the bundle holds', () => {
+    // The bundle delivers the key while no var is set: the vars are the switch, so attestation
+    // stays off. Development then serves the client without attestation; staging and production
+    // refuse it there, because the environment has not turned the method on.
+    const delivered = { ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY: serviceAccountKey };
+    expect(policy(delivered, 'staging')).toEqual({ kind: 'refused', problems: [] });
+    expect(policy(delivered, 'development')).toEqual({ kind: 'unattested_development' });
+  });
+
+  it('reads the key from the secrets, never from the vars', () => {
+    const { ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY: key, ...vars } = complete;
+    const onlyInVars = { ...vars, ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY: key };
+    expect(
+      attestationPolicy(readAttestationConfig(onlyInVars, secretsOf(), 'production'), 'production')
+    ).toEqual({ kind: 'refused', problems: ['ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY'] });
   });
 });

@@ -551,6 +551,31 @@ function hyperdriveProblems(
     : [`${where}: binds Hyperdrive ${bound || 'nothing'}; expected ${expected}`];
 }
 
+/** The STS deployment whose bundle each deployed mint block reads. */
+const STS_SERVICES = { production: 'sts', staging: 'sts-staging' } as const;
+
+/**
+ * A deployed mint block binds its own environment's STS exactly once as caller `uts`, the only
+ * source of its runtime secrets.
+ */
+function stsBindingProblems(
+  where: string,
+  bindings: Bindings,
+  environment: 'production' | 'staging'
+): string[] {
+  const bound = (bindings.services ?? [])
+    .filter(binding => binding.binding === 'STS')
+    .map(
+      binding =>
+        `${binding.service}/${binding.entrypoint ?? '(default)'}/${String(binding.props?.caller)}`
+    )
+    .join(', ');
+  const expected = `${STS_SERVICES[environment]}/SecretsBroker/uts`;
+  return bound === expected
+    ? []
+    : [`${where}: binds STS as ${bound || 'nothing'}; expected ${expected}`];
+}
+
 /** Problems with the development config; `utsConfigProblems` lists its rules. */
 function devConfigProblems(dev: WorkerConfig): string[] {
   const { config } = dev;
@@ -601,6 +626,23 @@ function feedHttpsProblems(block: Block): string[] {
     );
   }
   return problems;
+}
+
+/**
+ * The home-widget exchange's switch in one mint block: `HOME_WIDGET_GRANT_ENABLED` is absent (off)
+ * or exactly `true`, and production keeps it off until the widget moves to UTS (phase 4).
+ */
+function homeWidgetSwitchProblems(block: Block, environment: UtsEnvironment | undefined): string[] {
+  const enabled = block.bindings.vars?.HOME_WIDGET_GRANT_ENABLED;
+  if (enabled === undefined) return [];
+  if (enabled !== 'true') {
+    return [
+      `${block.where}: HOME_WIDGET_GRANT_ENABLED is ${JSON.stringify(enabled)}; it is exactly "true" or absent (off)`,
+    ];
+  }
+  return environment === 'production'
+    ? [`${block.where}: HOME_WIDGET_GRANT_ENABLED stays off in production`]
+    : [];
 }
 
 /**
@@ -668,10 +710,14 @@ export const FEED_MAX_LOG_SAMPLING_RATE = 0.05;
 
 /**
  * Problems inside the UTS Workers' own configs: each deployed config deploys exactly its names
- * with matching `UTS_ENVIRONMENT`; traces stay off in every block, since the signer and feed
- * objects hold private keys; every mint block of `wrangler.jsonc` runs the deployed entry, keeps
- * its objects in the `eu` jurisdiction, places its fetch handler next to the identity store, and
- * keeps query strings (a provider callback's authorization code) out of its logs;
+ * with matching `UTS_ENVIRONMENT`; every block keeps traces off, since the signer and feed objects
+ * hold private keys, and sets no `SECRETS_SOURCE`, since no code reads that var and setting it
+ * could only look like a rollback to the legacy Worker secrets, which is a revert instead; every
+ * mint block of `wrangler.jsonc` runs the deployed entry, keeps its objects in the `eu`
+ * jurisdiction, places its fetch handler next to the identity store, keeps query strings (a
+ * provider callback's authorization code) out of its logs, binds its own environment's STS as
+ * caller `uts`, and offers the home-widget exchange only with `HOME_WIDGET_GRANT_ENABLED` exactly
+ * `true`, never in production;
  * the development config is one block that runs the development entry under the development name,
  * unrouted, behind the build command that fails every command but `dev`; the feed Worker runs
  * without placement, binds no Durable Object, binds each mint entrypoint once, keeps at most a
@@ -697,6 +743,9 @@ export function utsConfigProblems(configs: readonly WorkerConfig[]): string[] {
         );
       }
       if (block.preview) problems.push(`${block.where}: a UTS Worker has no preview deployments`);
+      if (block.bindings.vars?.SECRETS_SOURCE !== undefined) {
+        problems.push(`${block.where}: sets SECRETS_SOURCE; runtime secrets come only from STS`);
+      }
     }
   }
   const mint = byPath.get(MINT_CONFIG);
@@ -712,6 +761,7 @@ export function utsConfigProblems(configs: readonly WorkerConfig[]): string[] {
         problems.push(...auditQueueProblems(block.where, block.bindings, environment));
         if (environment === 'production' || environment === 'staging') {
           problems.push(...hyperdriveProblems(block.where, block.bindings, environment));
+          problems.push(...stsBindingProblems(block.where, block.bindings, environment));
         }
       }
       const main = block.block?.main ?? mint.config.main;
@@ -736,6 +786,7 @@ export function utsConfigProblems(configs: readonly WorkerConfig[]): string[] {
           `${block.where}: observability.redact_query_string resolves to ${String(redacted)}; it must be true`
         );
       }
+      problems.push(...homeWidgetSwitchProblems(block, environment));
     }
   }
   const dev = byPath.get(MINT_DEV_CONFIG);

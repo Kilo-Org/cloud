@@ -64,8 +64,19 @@ export const POLICY_CHANGE_REFRESH_DELAY_MS = 5_000;
 /** A bundle object asks the refresher to confirm its alarm at most this often. */
 export const REFRESHER_CHECK_INTERVAL_MS = 60 * 1000;
 
-/** A delivery's audit row is relayed this long after the append. */
-export const RELAY_DELAY_MS = 5_000;
+/**
+ * An audit row is relayed this long after the append, and an object with unsent rows relays
+ * again this often; every audit-writing object (bundle, token signer, denial, refresher, lease,
+ * deploy token) uses it. 30 s, not 5 s: each object sends fewer, larger queue messages, so the
+ * audit relay's main consumer, one active delivery at a time, keeps up. Each message still holds
+ * at most 500 events and 60 KB: `relayAudit` reads at most 20 batches of 500 rows per alarm
+ * (10,000 rows, about 330 rows a second per object) and splits a batch over 60 KB into more
+ * sends. A row reaches the queue within about 30 s of its append (about 90 s when that relay
+ * fails), then the archive and Axiom once the consumer takes it. Must not return to 5 s while the
+ * relay's `max_concurrency` is 1: roll back the relay's concurrency first
+ * (services/audit-relay/README.md, "Rollback").
+ */
+export const RELAY_DELAY_MS = 30_000;
 
 /** Retry delay after a failed relay. */
 export const RELAY_RETRY_MS = 60 * 1000;
@@ -122,8 +133,30 @@ export const TOKEN_KEY_PUBLISH_AHEAD_MS = 7 * 24 * 60 * 60 * 1000;
  */
 export const TOKEN_KEY_RETIRED_GRACE_MS = TOKEN_CLOCK_SKEW_SECONDS * 1000;
 
-/** Each isolate serves the token key set from memory this long; the response itself is no-store. */
+/**
+ * The token key set is at most this old when STS serves it, counted from the shard reads that
+ * built it: the key-set object's document and each isolate's copy of it both expire this long after
+ * those reads, so the two layers never add up. The response itself is no-store.
+ */
 export const TOKEN_JWKS_CACHE_MS = 5 * 60 * 1000;
+
+/** While reads arrive, the key-set object rebuilds its document this long before it expires. */
+export const TOKEN_KEY_SET_REFRESH_AHEAD_MS = 60 * 1000;
+
+/** After a failed background rebuild, the key-set object tries again after this long. */
+export const TOKEN_KEY_SET_RETRY_MS = 5_000;
+
+/**
+ * STS stops waiting for the key-set object after this long: past the object's own bound on a
+ * rebuild (`TOKEN_SIGNER_DEADLINE_MS` per shard, in parallel).
+ */
+export const TOKEN_KEY_SET_DEADLINE_MS = TOKEN_SIGNER_DEADLINE_MS + 1_000;
+
+/**
+ * A token signer waits this long for the key-set object to take note of a ring change before it
+ * goes on; a missed note leaves the document to expire on its own (`TOKEN_JWKS_CACHE_MS`).
+ */
+export const TOKEN_KEY_SET_NOTIFY_DEADLINE_MS = 2_000;
 
 /**
  * Token signer objects per environment. STS picks one at random per mint call, so the instances
@@ -249,7 +282,9 @@ export type CloudflareDeployGroupPin = { id: string; scope: 'account' | 'zone' }
  * - `forbiddenGroupIds`: the groups that create or edit API tokens or manage members, roles or
  *   account settings, whose holder could make a credential that outlives the 1-hour bound.
  * - `allowedGroups`: the only groups a grant may list, each with its scope (the deploy groups:
- *   Workers Scripts Write and Containers Write on the account, Workers Routes Write on a zone).
+ *   Workers Scripts Write and Containers Write on the account, Workers Routes Write on a zone;
+ *   for Kilo-Org/cloud's own deploys also Queues, D1, R2 Storage, Vectorize Write and Workers AI
+ *   Read on the account).
  * - `allowedZones`: per STS environment, the only zones a grant of that environment may list.
  *   Staging and production deploy to the one `kiloapps.io` zone, so it is in both lists and the
  *   zone check cannot separate them; it keeps every other zone out.
@@ -280,11 +315,24 @@ export const CLOUDFLARE_DEPLOY_PINS: CloudflareDeployPins = {
     { id: 'e086da7e2179491d91ee5f35b3ca210a', scope: 'account' }, // Workers Scripts Write
     { id: 'bdbcd690c763475a985e8641dddc09f7', scope: 'account' }, // Workers Containers Write
     { id: '28f4b596e7d643029c524985477ae49a', scope: 'zone' }, // Workers Routes Write
+    // Kilo-Org/cloud's deploys (README "Cloudflare deploy tokens", cloud deploy policies). Taken
+    // 2026-11-27 from Cloudflare's global permission-group list as published in
+    // alchemy-run/alchemy packages/cloudflare/src/ApiToken/PermissionGroups.ts, which gives the
+    // three ids above exactly; setup step 3 confirms them against this account's list, and the
+    // first mint deletes a token whose returned name for an id differs.
+    { id: '366f57075ffc42689627bcf8242a1b6d', scope: 'account' }, // Queues Write
+    { id: '09b2857d1c31407795e75e3fed8617a1', scope: 'account' }, // D1 Write
+    { id: 'bf7481a1826f439697cb59a20b22293e', scope: 'account' }, // Workers R2 Storage Write
+    { id: '64156ba5be47441096c83c7fc17c488b', scope: 'account' }, // Vectorize Write
+    { id: 'a92d2450e05d4e7bb7d0a64968f83d11', scope: 'account' }, // Workers AI Read
   ],
   allowedZones: {
     development: [],
     staging: ['9f7103cbcadbe93a052c120f231e8507'], // kiloapps.io
-    production: ['9f7103cbcadbe93a052c120f231e8507'], // kiloapps.io
+    production: [
+      '9f7103cbcadbe93a052c120f231e8507', // kiloapps.io
+      '1417bcc629d528e478b1da6615ea3799', // kiloapps.ai (cloud-agent-next's zone route; Igor, 2026-11-27)
+    ],
   },
 };
 

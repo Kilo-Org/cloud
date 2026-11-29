@@ -54,6 +54,7 @@ import {
 } from './decision-engine';
 import { ClassifierRunError, classifyNormalizedInput } from './model-classifier';
 import type { ClassifierRunResult } from './model-classifier';
+import { requestContext } from './secrets';
 import { getRoutingTable } from './routing-table';
 import { getAutoRoutingMode } from './routing-mode';
 import type { HonoEnv } from './hono-env';
@@ -379,7 +380,7 @@ function platformTarget(c: Context<HonoEnv>, payload: MirrorPayload): DecisionTa
         (async () => {
           const startedAt = performance.now();
           const tables = await Promise.all([
-            getRoutingTable(c.env, router),
+            getRoutingTable(c.env, router, requestContext(c)),
             router === 'efficient' ? getShadowRoutingTable(c.env) : null,
           ]);
           timings.tableMs = performance.now() - startedAt;
@@ -476,7 +477,7 @@ export async function runDecision(
     const [hashes, userIdHash, classifierModel, successSampleRate] = await Promise.all([
       computeContentHashes(payload.input),
       hashIdentifierForTelemetry(payload.userId),
-      getClassifierModel(c.env),
+      getClassifierModel(c.env, requestContext(c)),
       getDecisionLogSampleRate(c.env),
     ]);
     timings.prepMs = performance.now() - prepStartedAt;
@@ -888,7 +889,8 @@ async function decideCustomRouter(
         c.env,
         promise => c.executionCtx.waitUntil(promise),
         routing,
-        payload.input.requestedModel
+        payload.input.requestedModel,
+        requestContext(c)
       )
     );
     return c.json({ ...run.response, decision: customRouterDecision(routing, run) });

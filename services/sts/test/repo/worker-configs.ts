@@ -167,6 +167,7 @@ export const STS_CLASS_NAMES: readonly string[] = [
   'RefresherDO',
   'DenialDO',
   'TokenSignerDO',
+  'TokenKeySetDO',
   'LeaseDO',
   'DeployTokenDO',
 ];
@@ -507,7 +508,7 @@ export function parseWorkerConfig(path: string, raw: unknown): WorkerConfig {
 
 /**
  * Every Wrangler config in the checkout that a deploy can read, tracked or untracked, test
- * fixtures included (`cloud-agent-e2e-deploy.yml` deploys `test/e2e/wrangler.fake-llm.jsonc`).
+ * fixtures included (`cloud-agent-e2e.yml` deploys `test/e2e/wrangler.fake-llm.jsonc`).
  * Ignored files stay out: they are configs a script renders at deploy time from a tracked config
  * this scan already reads (`wrangler.runtime-generated.json`, `.wrangler/wrangler.e2e-test.jsonc`).
  */
@@ -558,6 +559,45 @@ export function deployConfigEntries(root: string): DeployConfigEntry[] {
   };
   walk('services');
   return entries.sort((a, b) => a.path.localeCompare(b.path));
+}
+
+/** An entry the deploy job's `find` lists: a `wrangler.jsonc` file outside `test/fixtures`. */
+export function isDeployedWorkerConfig({ path, directory }: DeployConfigEntry): boolean {
+  return !directory && /(^|\/)wrangler\.jsonc$/.test(path) && !/(^|\/)test\/fixtures\//.test(path);
+}
+
+export function deployedWorkerConfigPaths(root: string): string[] {
+  return deployConfigEntries(root)
+    .filter(isDeployedWorkerConfig)
+    .map(entry => entry.path);
+}
+
+/** Deploy configs whose top level may leave Logpush off, by exact path, with date and item. */
+export const LOGPUSH_EXCEPTIONS: ReadonlyMap<string, string> = new Map([
+  [
+    'services/pages/wrangler.jsonc',
+    '2026-11-28, M309: Pages Kilo handoff code/state POST-body hold',
+  ],
+]);
+
+/**
+ * Wrangler inherits a top-level `logpush` into a named environment that leaves it out, so each raw
+ * block sets `true` itself. An exception waives only its top level.
+ */
+export function logpushProblems({ path, config }: WorkerConfig): string[] {
+  const blocks = Object.entries(config.env ?? {}).map(([env, block]) => ({
+    where: `env.${env}`,
+    logpush: block.logpush,
+  }));
+  if (!LOGPUSH_EXCEPTIONS.has(path)) {
+    blocks.unshift({ where: 'top level', logpush: config.logpush });
+  }
+  return blocks
+    .filter(({ logpush }) => logpush !== true)
+    .map(({ where, logpush }) => {
+      const value = logpush === undefined ? 'missing' : JSON.stringify(logpush);
+      return `${path} ${where} logpush: ${value}, must be true`;
+    });
 }
 
 /** Every path the index tracks: a symlink is one entry, whatever it points at. */
@@ -634,6 +674,133 @@ function blocksOf({ path, config }: WorkerConfig): Block[] {
       )
     ),
   ];
+}
+
+const BINDING_PROP_RECEIVERS: Readonly<Record<string, readonly string[]>> = {
+  'cloudflare-webhook-agent-ingest': ['cloud-agent-next'],
+  'security-auto-analysis': ['cloud-agent-next'],
+  'session-ingest': ['cloud-agent-next'],
+  'cloud-agent-next': [
+    'kilo-code-review-worker',
+    'cloudflare-webhook-agent-ingest',
+    'security-auto-analysis',
+  ],
+};
+
+type BindingEdge = {
+  caller: string;
+  binding: string;
+  service: string;
+  entrypoint?: string;
+  envs: readonly (string | null)[];
+};
+
+const BINDING_EDGES: readonly BindingEdge[] = [
+  {
+    caller: 'cloud-agent-next',
+    binding: 'WEBHOOK_AGENT_INGEST',
+    service: 'cloudflare-webhook-agent-ingest',
+    envs: [null],
+  },
+  {
+    caller: 'cloud-agent-next',
+    binding: 'SECURITY_AUTO_ANALYSIS',
+    service: 'security-auto-analysis',
+    envs: [null],
+  },
+  {
+    caller: 'cloud-agent-next',
+    binding: 'SESSION_INGEST',
+    service: 'session-ingest',
+    entrypoint: 'SessionIngestRPC',
+    envs: [null, 'dev'],
+  },
+  {
+    caller: 'kilo-code-review-worker',
+    binding: 'CLOUD_AGENT_NEXT',
+    service: 'cloud-agent-next',
+    envs: [null],
+  },
+];
+
+const BindingPropsSchema = z.strictObject({ caller: z.string() });
+
+const DEPLOYED_CONFIG = /^services\/[^/]+\/wrangler\.jsonc$/;
+
+/** Every deployed name of a scoped receiver, each mapped to the receiver's top-level name. */
+function bindingReceivers(configs: readonly WorkerConfig[]): ReadonlyMap<string, string> {
+  const receivers = new Map(Object.keys(BINDING_PROP_RECEIVERS).map(name => [name, name]));
+  for (const worker of configs) {
+    const receiver = worker.config.name;
+    if (!DEPLOYED_CONFIG.test(worker.path) || receiver === undefined) continue;
+    if (!Object.hasOwn(BINDING_PROP_RECEIVERS, receiver)) continue;
+    for (const block of blocksOf(worker)) {
+      if (block.deployedName !== undefined) receivers.set(block.deployedName, receiver);
+    }
+  }
+  return receivers;
+}
+
+function serviceBindingCallerProblems(
+  worker: WorkerConfig,
+  blocks: readonly Block[],
+  receivers: ReadonlyMap<string, string>
+): string[] {
+  if (!DEPLOYED_CONFIG.test(worker.path)) return [];
+  const caller = worker.config.name;
+  const problems: string[] = [];
+  for (const block of blocks) {
+    for (const binding of block.bindings.services ?? []) {
+      const receiver = receivers.get(binding.service);
+      if (receiver === undefined || binding.props === undefined) continue;
+      const allowed = BINDING_PROP_RECEIVERS[receiver];
+      const where = `${block.where}: ${binding.binding}`;
+      const props = BindingPropsSchema.safeParse(binding.props);
+      if (block.preview) {
+        problems.push(`${where}: a preview may not set service binding caller props`);
+      } else if (!props.success) {
+        problems.push(`${where}: props must contain exactly caller`);
+      } else if (binding.service !== receiver) {
+        problems.push(`${where}: caller props may bind only ${receiver}, not ${binding.service}`);
+      } else if (props.data.caller !== caller) {
+        problems.push(`${where}: props.caller must match its top-level name ${caller}`);
+      } else if (!allowed.includes(props.data.caller)) {
+        problems.push(`${where}: caller ${props.data.caller} is not allowed by ${binding.service}`);
+      }
+    }
+  }
+
+  for (const edge of BINDING_EDGES) {
+    if (edge.caller !== caller) continue;
+    for (const env of edge.envs) {
+      const block = blocks.find(candidate => !candidate.preview && candidate.env === env);
+      const matching = block?.bindings.services?.filter(
+        binding =>
+          receivers.get(binding.service) === edge.service || binding.binding === edge.binding
+      );
+      const binding = matching?.[0];
+      if (
+        matching?.length !== 1 ||
+        binding?.binding !== edge.binding ||
+        binding.service !== edge.service ||
+        binding.entrypoint !== edge.entrypoint ||
+        binding.environment !== undefined ||
+        binding.props?.caller !== caller
+      ) {
+        const where = block?.where ?? `${worker.path} (env.${env})`;
+        problems.push(`${where}: ${edge.binding} must bind ${edge.service} as ${caller}`);
+      }
+    }
+    for (const block of blocks) {
+      if (!block.preview && edge.envs.includes(block.env)) continue;
+      if (
+        block.bindings.services?.some(binding => receivers.get(binding.service) === edge.service)
+      ) {
+        problems.push(`${block.where}: ${edge.binding} is not required or permitted in this block`);
+      }
+    }
+  }
+  return problems;
 }
 
 function stsBindingProblems(
@@ -926,9 +1093,11 @@ export function workerConfigProblems(
     if (paths.length > 1) problems.push(`top-level name ${name} is shared by ${paths.join(', ')}`);
   }
 
+  const receivers = bindingReceivers(configs);
   for (const worker of configs) {
     const caller = worker.config.name;
     const blocks = blocksOf(worker);
+    problems.push(...serviceBindingCallerProblems(worker, blocks, receivers));
     const bindsSts = bindsStsAnywhere(blocks);
     for (const block of blocks) {
       for (const key of block.unknownKeys) {

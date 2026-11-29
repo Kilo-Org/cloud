@@ -24,8 +24,11 @@ import {
   personalOrInheritedOrganizationCondition,
 } from '@kilocode/worker-utils';
 import { z } from 'zod';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 
 import type { Env } from '../env';
+import { readSessionIngestSecret } from '../secrets';
+import { secretsComparison, type SecretsCompareEnv } from '../secrets-compare';
 
 export const SESSION_SHARE_TOKEN_ISSUER = 'kilo-session-ingest';
 export const SESSION_SHARE_TOKEN_AUDIENCE = 'kilo-session-share';
@@ -95,8 +98,7 @@ export type ResolvedSessionShare = {
   contentCutoffMs: number | null;
 };
 
-export type SessionShareTokenEnv = {
-  SESSION_SHARE_JWT_SECRET_PROD: Pick<Env['SESSION_SHARE_JWT_SECRET_PROD'], 'get'>;
+export type SessionShareTokenEnv = SecretsCompareEnv & {
   SESSION_SHARE_TOKEN_MIN_IAT: string | undefined;
   HYPERDRIVE: Pick<Env['HYPERDRIVE'], 'connectionString'>;
 };
@@ -119,10 +121,13 @@ function parseMinimumIat(rawValue: string | undefined): number {
   return parsed;
 }
 
-async function getSessionShareSecret(env: SessionShareTokenEnv): Promise<string> {
-  const secret = await env.SESSION_SHARE_JWT_SECRET_PROD.get();
+async function getSessionShareSecret(
+  env: SessionShareTokenEnv,
+  ctx?: SecretsExecutionContext
+): Promise<string> {
+  const secret = await readSessionIngestSecret(env, 'SESSION_SHARE_JWT_SECRET', ctx);
   if (!secret) {
-    throw new Error('SESSION_SHARE_JWT_SECRET_PROD is not configured');
+    throw new Error('SESSION_SHARE_JWT_SECRET is not configured');
   }
   return secret;
 }
@@ -130,9 +135,10 @@ async function getSessionShareSecret(env: SessionShareTokenEnv): Promise<string>
 export async function signSessionShareToken(
   env: SessionShareTokenEnv,
   params: { sessionId: string; publicId: string } & Partial<SessionShareOptions>,
-  options: SessionShareTokenOptions = {}
+  options: SessionShareTokenOptions = {},
+  ctx?: SecretsExecutionContext
 ): Promise<string> {
-  const secret = await getSessionShareSecret(env);
+  const secret = await getSessionShareSecret(env, ctx);
   const nowMs = getNowMs(options);
   const issuedAt = Math.floor(nowMs / 1000);
   const shareOptions = sessionShareOptionsSchema.parse({
@@ -152,20 +158,24 @@ export async function signSessionShareToken(
     ...(expiresAt === null ? {} : { exp: expiresAt }),
   });
 
-  return new SignJWT(payload)
+  const token = await new SignJWT(payload)
     .setProtectedHeader({ alg: 'HS256' })
     .sign(new TextEncoder().encode(secret));
+  secretsComparison.admitted(env, ctx, { route: 'session_share_sign', selected: secret });
+  return token;
 }
 
 export async function verifySessionShareToken(
   env: SessionShareTokenEnv,
   token: string,
-  options: SessionShareTokenOptions = {}
+  options: SessionShareTokenOptions = {},
+  ctx?: SecretsExecutionContext
 ): Promise<SessionShareTokenPayload | null> {
-  const secret = await getSessionShareSecret(env);
+  const secret = await getSessionShareSecret(env, ctx);
   const minimumIat = parseMinimumIat(env.SESSION_SHARE_TOKEN_MIN_IAT);
   const nowMs = getNowMs(options);
 
+  let parsed: SessionShareTokenPayload;
   try {
     const { payload, protectedHeader } = await jwtVerify(token, new TextEncoder().encode(secret), {
       algorithms: ['HS256'],
@@ -178,19 +188,26 @@ export async function verifySessionShareToken(
       return null;
     }
 
-    const parsed = sessionShareTokenPayloadSchema.parse(payload);
-    return parsed.iat >= minimumIat ? parsed : null;
+    parsed = sessionShareTokenPayloadSchema.parse(payload);
   } catch {
     return null;
   }
+
+  if (parsed.iat < minimumIat) {
+    return null;
+  }
+  // Only an accepted token reaches the comparison; it never changes this answer.
+  secretsComparison.admitted(env, ctx, { route: 'session_share_verify', selected: secret });
+  return parsed;
 }
 
 export async function resolveSessionShareToken(
   env: SessionShareTokenEnv,
   token: string,
-  options: SessionShareTokenOptions = {}
+  options: SessionShareTokenOptions = {},
+  ctx?: SecretsExecutionContext
 ): Promise<ResolvedSessionShare | null> {
-  const payload = await verifySessionShareToken(env, token, options);
+  const payload = await verifySessionShareToken(env, token, options, ctx);
   if (!payload?.jti) {
     return null;
   }

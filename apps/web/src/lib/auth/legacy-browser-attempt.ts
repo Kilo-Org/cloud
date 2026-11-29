@@ -145,9 +145,14 @@ export async function parkLegacyBrowserVerification(
   return `${LEGACY_BROWSER_CONFIRM_PATH}?attempt=${attemptId}`;
 }
 
-function withCookies(response: Response, ...values: readonly string[]): Response {
-  if (values.length === 0) return response;
+function withCookies(
+  response: Response,
+  values: readonly string[],
+  stripExisting = false
+): Response {
+  if (values.length === 0 && !stripExisting) return response;
   const headers = new Headers(response.headers);
+  if (stripExisting) headers.delete('set-cookie');
   for (const value of values) headers.append('set-cookie', value);
   return new Response(response.body, {
     status: response.status,
@@ -227,11 +232,38 @@ async function callbackOAuthKey(
   return correlationKey(provider, onlyString(params.getAll('state')));
 }
 
+type LegacyBrowserHandler = (oauth?: OAuthAttempt, secure?: boolean) => Promise<Response>;
+type RecoverySettlement = {
+  recovered?: {
+    setCookies: readonly string[];
+    handoff?: { response: Response; proofCookie?: string };
+  };
+};
+
 export async function withLegacyBrowserAttempt(
   request: NextRequest,
   path: string[],
-  handle: (oauth?: OAuthAttempt, secure?: boolean) => Promise<Response>,
+  handle: LegacyBrowserHandler,
   mode: OAuthStart['mode'] = 'issue'
+): Promise<Response> {
+  const settlement: RecoverySettlement = {};
+  const response = await runLegacyBrowserAttempt(request, path, handle, mode, settlement);
+  const { recovered } = settlement;
+  if (recovered === undefined) return response;
+  const { handoff, setCookies } = recovered;
+  if (handoff?.response !== response) return withCookies(response, setCookies, true);
+  return withCookies(
+    response,
+    handoff.proofCookie === undefined ? setCookies : [handoff.proofCookie, ...setCookies]
+  );
+}
+
+async function runLegacyBrowserAttempt(
+  request: NextRequest,
+  path: string[],
+  handle: LegacyBrowserHandler,
+  mode: OAuthStart['mode'],
+  settlement: RecoverySettlement
 ): Promise<Response> {
   const [action, provider = ''] = path;
   const oauth = oauthProviders.safeParse(provider);
@@ -253,7 +285,7 @@ export async function withLegacyBrowserAttempt(
       if (selected.kind === 'unavailable') return unavailable();
       const response = await handle();
       return response.ok && selected.kind === 'unbound'
-        ? withCookies(response, await createBrowserBinding(secure))
+        ? withCookies(response, [await createBrowserBinding(secure)])
         : response;
     }
     if (action === 'signin' && oauth.success) {
@@ -270,6 +302,7 @@ export async function withLegacyBrowserAttempt(
         selected.kind === 'recoverable'
           ? await recoverBrowserAuthority(selected, cookieHeader, secure)
           : undefined;
+      if (recovered !== undefined) settlement.recovered = { setCookies: recovered.setCookies };
       const authority = selected.kind === 'recoverable' ? recovered?.authority : selected.authority;
       if (authority === undefined || browserReservationIsLive(authority)) return unavailable();
       const body =
@@ -316,7 +349,7 @@ export async function withLegacyBrowserAttempt(
             { kind: 'oauth_start', facts: started },
             OAUTH_LIFETIME_SECONDS
           );
-          return withCookies(response, ...(recovered?.setCookies ?? []));
+          if (settlement.recovered !== undefined) settlement.recovered.handoff = { response };
         }
       }
       return response;
@@ -330,7 +363,6 @@ export async function withLegacyBrowserAttempt(
     let credentialReservation: string | null = null;
     let oauthAttempt: OAuthAttempt | undefined;
     let returnPath: string | undefined;
-    let recoveryCookies: readonly string[] = [];
     if (oauth.success) {
       if (
         !isAppOriginRequest(setup, request, new URL(request.url)) ||
@@ -367,7 +399,7 @@ export async function withLegacyBrowserAttempt(
         const recovered = await recoverBrowserAuthority(selected, cookieHeader, secure);
         if (recovered === undefined) return unavailable();
         original = recovered.authority;
-        recoveryCookies = recovered.setCookies;
+        settlement.recovered = { setCookies: recovered.setCookies };
       } else {
         original = selected.authority;
       }
@@ -400,13 +432,13 @@ export async function withLegacyBrowserAttempt(
         response.headers.getSetCookie().some(value => nextAuthSessionCookieWrite(value) === 'issue')
       )
         return unavailable();
-      return attempt.setProofCookie
-        ? withCookies(
-            response,
-            attempt.setProofCookie,
-            ...(response.status < 400 ? recoveryCookies : [])
-          )
-        : response;
+      if (attempt.setProofCookie === undefined) return response;
+      if (settlement.recovered === undefined)
+        return withCookies(response, [attempt.setProofCookie]);
+      if (response.status < 400) {
+        settlement.recovered.handoff = { response, proofCookie: attempt.setProofCookie };
+      }
+      return response;
     } finally {
       if (original !== null && credentialReservation !== null) {
         await releaseBrowserAuthority(original, credentialReservation);

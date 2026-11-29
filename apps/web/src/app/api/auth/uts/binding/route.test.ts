@@ -142,9 +142,9 @@ test.each([true, false])(
   }
 );
 
-test.each([true, false])(
-  'same-origin UTS start forwards recovery clears only after saving the new attempt (%s)',
-  async saved => {
+test.each(['saved', 'store failed', 'malformed redirect', 'generator threw', 'lost CAS'] as const)(
+  'same-origin UTS start settles committed recovery without issuing on failure: %s',
+  async stage => {
     jest.mocked(browserSessionSetup).mockReturnValue(serving);
     const selected = { kind: 'recoverable', authority: live, retirement: 'expired' } as const;
     jest.mocked(readBrowserAuthority).mockResolvedValue(selected);
@@ -154,27 +154,72 @@ test.each([true, false])(
     const successor = { ...ended, generation: 'efecc73d-6890-4912-bfff-00d0fc8cdddf' };
     jest
       .mocked(recoverBrowserAuthority)
-      .mockResolvedValue({ authority: successor, setCookies: [clear] });
+      .mockResolvedValue(
+        stage === 'lost CAS' ? undefined : { authority: successor, setCookies: [clear] }
+      );
     const location = 'https://issuer.example.test/authorize?state=synthetic-state';
     const transaction = '__Host-kilo-web-tx-synthetic=proof';
-    jest.mocked(startBrowserSignIn).mockReturnValue({ location, setCookie: transaction });
-    if (saved) jest.mocked(storeBrowserContinuation).mockResolvedValue(undefined);
-    else
+    jest.mocked(startBrowserSignIn).mockReturnValue({
+      location: stage === 'malformed redirect' ? 'https://[' : location,
+      setCookie: transaction,
+    });
+    if (stage === 'generator threw') {
+      jest.mocked(startBrowserSignIn).mockImplementation(() => {
+        throw new Error('synthetic generator failure');
+      });
+    }
+    if (stage === 'store failed') {
       jest
         .mocked(storeBrowserContinuation)
         .mockRejectedValue(new Error('synthetic persistence failure'));
+    } else {
+      jest.mocked(storeBrowserContinuation).mockResolvedValue(undefined);
+    }
     const response = await start(
       new NextRequest(`${origin}/api/auth/uts/start`, {
         headers: { 'sec-fetch-site': 'same-origin', cookie: header },
       })
     );
-    expect(response.status).toBe(saved ? 303 : 503);
-    expect(response.headers.getSetCookie()).toEqual(saved ? [transaction, clear] : []);
-    expect(storeBrowserContinuation).toHaveBeenCalledWith(
-      'synthetic-state',
-      successor,
-      { kind: 'uts_start' },
-      600
+    expect(response.status).toBe(stage === 'saved' ? 303 : 503);
+    expect(response.headers.getSetCookie()).toEqual(
+      stage === 'saved' ? [transaction, clear] : stage === 'lost CAS' ? [] : [clear]
     );
+    if (stage === 'saved' || stage === 'store failed') {
+      expect(storeBrowserContinuation).toHaveBeenCalledWith(
+        'synthetic-state',
+        successor,
+        { kind: 'uts_start' },
+        600
+      );
+    } else {
+      expect(storeBrowserContinuation).not.toHaveBeenCalled();
+    }
+    if (stage === 'lost CAS') expect(startBrowserSignIn).not.toHaveBeenCalled();
+
+    if (stage === 'store failed') {
+      const laterName = '__Host-kilo-web-authority-c8f8867f-0e74-4ab8-8406-7dba15a28f50';
+      const issued = new Response(null, {
+        headers: { 'set-cookie': `${laterName}=new; Path=/; Secure` },
+      });
+      for (const order of [
+        [response, issued],
+        [issued, response],
+      ]) {
+        const jar = new Map([
+          [scopedName, 'original'],
+          [legacy.split('=')[0], 'older-unscoped'],
+        ]);
+        for (const reply of order) {
+          for (const cookie of reply.headers.getSetCookie()) {
+            const [name, value] = cookie.split(';')[0].split('=');
+            if (cookie.includes('Max-Age=0')) jar.delete(name);
+            else jar.set(name, value);
+          }
+        }
+        expect(jar.get(laterName)).toBe('new');
+        expect(jar.has(scopedName)).toBe(false);
+        expect(jar.get(legacy.split('=')[0])).toBe('older-unscoped');
+      }
+    }
   }
 );

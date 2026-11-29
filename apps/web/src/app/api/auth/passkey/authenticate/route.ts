@@ -120,7 +120,7 @@ async function scopedPasskeyRequest(
       retryAfterSeconds,
     });
   try {
-    const mayUseInitialLegacy = mode !== 'issue' && utsBrowserSessionEnvironment() === null;
+    const mayUseInitialLegacy = mode === 'refuse' && utsBrowserSessionEnvironment() === null;
     if (mode === 'refuse' && !mayUseInitialLegacy) return refuse('browser_session_refused');
     const reauth = mode === 'reauth';
     const setup = bff.browserSessionSetup(

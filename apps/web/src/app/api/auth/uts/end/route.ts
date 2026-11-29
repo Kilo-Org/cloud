@@ -149,7 +149,8 @@ export async function POST(request: Request): Promise<Response> {
     }
 
     const rotatedEarlier = reservation.kind === 'end_all' && reservation.phase === 'retire';
-    if (action === 'end_all' && selected.kind !== 'current' && !rotatedEarlier) return refused();
+    if (action === 'end_all' && selected.kind !== 'current' && !rotatedEarlier)
+      return settledAfterLoss(refused());
     if (action === 'end_all' && !rotatedEarlier) {
       const auth = await getUserFromAuth({
         adminOnly: false,

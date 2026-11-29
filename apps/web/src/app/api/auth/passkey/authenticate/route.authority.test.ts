@@ -385,7 +385,7 @@ test('rollback never adopts a marker, wrong origin, ambient legacy token or stal
 });
 
 test.each([true, false])(
-  'rollback: only a verified initial binding keeps the native passkey contract (opt-in=%s)',
+  'rollback: a verified initial binding is eligible for legacy only without opt-in (%s)',
   async optIn => {
     jest.mocked(utsBrowserSessionEnvironment).mockReturnValue(null);
     jest
@@ -402,21 +402,23 @@ test.each([true, false])(
     jest.mocked(createAuthenticationOptions).mockResolvedValue(options);
     jest.mocked(verifyAuthentication).mockResolvedValue({ ticket: 'ordinary-native-fixture' });
     const started = await submit({ action: 'options' }, jar, origin, optIn);
-    expect(started.status).toBe(200);
-    expect(await started.json()).toEqual(options);
+    const refused = { error: 'browser_session_ended' };
+    expect(started.status).toBe(optIn ? 409 : 200);
+    expect(await started.json()).toEqual(optIn ? refused : options);
     const verified = await submit(verify, jar, origin, optIn);
-    expect(verified.status).toBe(200);
-    expect(await verified.json()).toEqual({ ticket: 'ordinary-native-fixture' });
+    expect(verified.status).toBe(optIn ? 409 : 200);
+    expect(await verified.json()).toEqual(optIn ? refused : { ticket: 'ordinary-native-fixture' });
     expect(verified.headers.getSetCookie()).toEqual([]);
     expect(auditAuthRoute).toHaveBeenLastCalledWith(
-      { route: '/api/auth/passkey/authenticate', ip: '192.0.2.1' },
+      { route: '/api/auth/passkey/authenticate', ip: optIn ? null : '192.0.2.1' },
       expect.anything(),
       expect.any(Function)
     );
     expect((await submit(verify, `${jar}; ${jar}`, origin, optIn)).status).toBe(503);
     expect((await submit(verify, 'kilo-web-binding-forged=bad', origin, optIn)).status).toBe(503);
     expect((await submit(verify, jar, 'https://elsewhere.example.test', optIn)).status).toBe(403);
-    expect(verifyAuthentication).toHaveBeenCalledTimes(1);
+    expect(verifyAuthentication).toHaveBeenCalledTimes(optIn ? 0 : 1);
+    expect(createAuthenticationOptions).toHaveBeenCalledTimes(optIn ? 0 : 1);
     expect(verifyAuthenticationOwner).not.toHaveBeenCalled();
     expect(storeBrowserContinuation).not.toHaveBeenCalled();
     expect(publishBrowserAuthority).not.toHaveBeenCalled();

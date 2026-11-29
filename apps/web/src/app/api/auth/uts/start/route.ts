@@ -29,6 +29,8 @@ export async function GET(request: NextRequest): Promise<Response> {
   }
   const secure = setup.appOrigin.startsWith('https://');
   const cookieHeader = request.headers.get('cookie');
+  let expiryCookies: readonly string[] = [];
+  let started: { location: string; setCookie: string } | undefined;
   try {
     const selected = await readBrowserAuthority(cookieHeader, secure);
     if (selected.kind === 'unbound') {
@@ -48,6 +50,7 @@ export async function GET(request: NextRequest): Promise<Response> {
       selected.kind === 'recoverable' && isAppOriginSubmission(setup, request)
         ? await recoverBrowserAuthority(selected, cookieHeader, secure)
         : undefined;
+    if (recovered !== undefined) expiryCookies = recovered.setCookies;
     const authority =
       selected.kind === 'unavailable'
         ? undefined
@@ -56,22 +59,27 @@ export async function GET(request: NextRequest): Promise<Response> {
           : selected.authority;
     if (authority !== undefined && !browserReservationIsLive(authority)) {
       const returnTo = request.nextUrl.searchParams.getAll('callbackPath');
-      const { location, setCookie } = startBrowserSignIn(
-        setup,
-        returnTo.length === 1 ? returnTo[0] : null
-      );
-      const state = new URL(location).searchParams.get('state');
+      const pending = startBrowserSignIn(setup, returnTo.length === 1 ? returnTo[0] : null);
+      const state = new URL(pending.location).searchParams.get('state');
       if (state !== null) {
         await storeBrowserContinuation(state, authority, { kind: 'uts_start' }, 600);
-        return browserSessionResponse({
-          status: 303,
-          location,
-          setCookies: [setCookie, ...(recovered?.setCookies ?? [])],
-        });
+        started = pending;
       }
     }
   } catch {
     // A callback must not exchange a code without a saved original generation.
   }
-  return browserSessionResponse({ status: 503, text: 'This browser could not start sign-in yet.' });
+  return browserSessionResponse(
+    started === undefined
+      ? {
+          status: 503,
+          text: 'This browser could not start sign-in yet.',
+          setCookies: expiryCookies,
+        }
+      : {
+          status: 303,
+          location: started.location,
+          setCookies: [started.setCookie, ...expiryCookies],
+        }
+  );
 }

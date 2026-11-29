@@ -375,6 +375,44 @@ test('deletion during a reserved commit settles only the same verified binding',
   expect(endBrowserSession).not.toHaveBeenCalled();
 });
 
+test.each(['deleted', 'ordinary expiry', 'newer current'] as const)(
+  'end-all selected just after expiry rechecks deletion after claiming its receipt: %s',
+  async state => {
+    authority = { ...authority, binding_hash: bindingHash };
+    const commit = await prepare(deletedHeader);
+    jest.mocked(readBrowserAuthority).mockResolvedValueOnce({
+      kind: 'recoverable',
+      authority,
+      retirement: 'expired',
+    });
+    const consume = jest.mocked(consumeBrowserContinuation).getMockImplementation();
+    if (consume === undefined) throw new Error('Missing fixture claim');
+    jest.mocked(consumeBrowserContinuation).mockImplementationOnce(async (...args) => {
+      const claimed = await consume(...args);
+      expect(claimed?.facts).toBe('end_all');
+      if (state === 'deleted') observeDeletion();
+      if (state === 'ordinary expiry') {
+        jest
+          .mocked(readBrowserAuthority)
+          .mockResolvedValue({ kind: 'recoverable', authority, retirement: 'expired' });
+      }
+      if (state === 'newer current') replaceBrowser();
+      return claimed;
+    });
+    const response = await call(commit, deletedHeader);
+    expect(response.status).toBe(state === 'deleted' ? 200 : 409);
+    expect(await response.json()).toEqual({
+      status: state === 'deleted' ? 'ended' : 'fresh_action_required',
+    });
+    expect(response.headers.getSetCookie()).toEqual(state === 'deleted' ? [deletedExpiry] : []);
+    expect(getUserFromAuth).not.toHaveBeenCalled();
+    expect(markBrowserEndRotation).not.toHaveBeenCalled();
+    expect(revokeWebSessions).not.toHaveBeenCalled();
+    expect(endBrowserSession).not.toHaveBeenCalled();
+    expect(retireBrowserAuthority).not.toHaveBeenCalled();
+  }
+);
+
 test('an ordinary ended row or mismatched deletion binding cannot settle a stale action', async () => {
   const end = await prepare();
   observeDeletion('ordinary-receipt-digest');

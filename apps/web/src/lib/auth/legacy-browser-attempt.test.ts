@@ -410,7 +410,7 @@ test('switch-off accepts only an ended generation and its own Apple attempt', as
   );
 });
 
-test('a winning legacy recovery forwards cookie clears only with a saved start or proof', async () => {
+test('a winning legacy recovery settles all responses but issues only on a saved start or proof', async () => {
   const selected = {
     kind: 'recoverable',
     authority: { ...authority, state: 'live' },
@@ -425,17 +425,61 @@ test('a winning legacy recovery forwards cookie clears only with a saved start o
   const cookie = `${cookieName}=old`;
   const clear = `${cookieName}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure`;
   jest.mocked(readBrowserAuthority).mockResolvedValue(selected);
+  const signin = request('signin/github', { cookie });
+  const unexpectedIssue = 'next-auth.session-token=synthetic; Path=/; HttpOnly';
+  const handle = jest.fn(async () => new Response(null, { status: 403 }));
+  jest.mocked(recoverBrowserAuthority).mockResolvedValueOnce(undefined);
+  const lost = await withLegacyBrowserAttempt(signin, ['signin', 'github'], handle);
+  expect(lost.status).toBe(503);
+  expect(lost.headers.getSetCookie()).toEqual([]);
+  expect(handle).not.toHaveBeenCalled();
   jest
     .mocked(recoverBrowserAuthority)
     .mockResolvedValue({ authority: successor, setCookies: [clear] });
   const failed = await withLegacyBrowserAttempt(
     request('signin/github', { cookie }),
     ['signin', 'github'],
-    async () => new Response(null, { status: 403 })
+    async () => new Response(null, { status: 403, headers: { 'set-cookie': unexpectedIssue } })
   );
   expect(failed.status).toBe(403);
-  expect(failed.headers.getSetCookie()).toEqual([]);
+  expect(failed.headers.getSetCookie()).toEqual([clear]);
   expect(storeBrowserContinuation).not.toHaveBeenCalled();
+
+  const thrown = await withLegacyBrowserAttempt(signin, ['signin', 'github'], async () => {
+    throw new Error('synthetic framework failure');
+  });
+  expect(thrown.status).toBe(503);
+  expect(thrown.headers.getSetCookie()).toEqual([clear]);
+  const malformed = await withLegacyBrowserAttempt(
+    signin,
+    ['signin', 'github'],
+    async () =>
+      new Response(null, {
+        status: 302,
+        headers: { location: 'https://[', 'set-cookie': unexpectedIssue },
+      })
+  );
+  expect(malformed.status).toBe(503);
+  expect(malformed.headers.getSetCookie()).toEqual([clear]);
+
+  jest.mocked(storeBrowserContinuation).mockRejectedValueOnce(new Error('synthetic proof failure'));
+  const unsaved = await withLegacyBrowserAttempt(
+    signin,
+    ['signin', 'github'],
+    async (attempt, secure = false) => {
+      if (!attempt) throw new Error('Missing synthetic attempt');
+      const state = legacyOAuthAttemptOptions(base, attempt, secure).cookies?.state?.name;
+      return Response.json(
+        { url: `${authorization}?state=failed-synthetic-state` },
+        {
+          headers: { 'set-cookie': `${state}=synthetic; Path=/; Secure; HttpOnly` },
+        }
+      );
+    }
+  );
+  expect(storeBrowserContinuation).toHaveBeenCalledTimes(1);
+  expect(unsaved.status).toBe(503);
+  expect(unsaved.headers.getSetCookie()).toEqual([clear]);
   const accepted = await start('github', 'recovered-synthetic-state', '/profile', 'issue', cookie);
   expect(accepted.headers.getSetCookie()).toEqual([expect.stringContaining('-state='), clear]);
   expect(recoverBrowserAuthority).toHaveBeenCalledWith(selected, cookie, true);
@@ -443,6 +487,13 @@ test('a winning legacy recovery forwards cookie clears only with a saved start o
 
   jest.mocked(reserveBrowserAuthority).mockResolvedValue(true);
   jest.mocked(releaseBrowserAuthority).mockResolvedValue(undefined);
+  const credentialRefusal = await withLegacyBrowserAttempt(
+    request('callback/email', { cookie }, new URLSearchParams({ token: 'synthetic' })),
+    ['callback', 'email'],
+    async () => new Response(null, { status: 403, headers: { 'set-cookie': unexpectedIssue } })
+  );
+  expect(credentialRefusal.status).toBe(503);
+  expect(credentialRefusal.headers.getSetCookie()).toEqual([clear]);
   const email = await withLegacyBrowserAttempt(
     request('callback/email', { cookie }, new URLSearchParams({ token: 'synthetic' })),
     ['callback', 'email'],

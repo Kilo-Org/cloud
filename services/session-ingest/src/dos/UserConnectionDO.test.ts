@@ -303,6 +303,8 @@ function setupGlanceableDelivery(foreignSessionIds: string[] = []) {
   });
   const storage = makeStorageFake();
   const notificationEnv = {
+    // `development` reads the Secrets Store bindings below, never an STS bundle.
+    WORKER_ENV: 'development',
     HYPERDRIVE: { connectionString: 'postgres://unused' },
     KILO_WEB_API_BASE_URL: 'https://snapshot.test',
     INTERNAL_API_SECRET: { get: async () => 'test-internal-secret' },

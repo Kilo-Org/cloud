@@ -158,47 +158,28 @@ describe('scoped Cloud Agent Worker authorization', () => {
     ).resolves.toEqual({ owner: 'owner' });
   });
 
-  it.each(['kilo-code-review-worker', 'cloudflare-webhook-agent-ingest', 'security-auto-analysis'])(
-    'admits a scoped preparation from binding caller %s without an internal key',
-    async caller => {
-      const bindingContext = {
-        ...context(),
-        env: { INTERNAL_API_CALLER_ACCEPT: 'legacy-and-binding' } as TRPCContext['env'],
-        executionCtx: { props: { caller }, waitUntil: vi.fn() },
-      };
-      const scoped = scopedRouter.createCaller(bindingContext);
-      await expect(scoped.prepareSession(input)).resolves.toEqual({ owner: 'owner' });
-      await expect(scoped.updateSession(input)).rejects.toMatchObject({ code: 'FORBIDDEN' });
-      await expect(
-        scopedRouter.createCaller({ ...bindingContext, authToken: '' }).prepareSession(input)
-      ).rejects.toMatchObject({ code: 'UNAUTHORIZED', message: 'Invalid customer token' });
-    }
-  );
-
-  it.each([undefined, {}, { caller: 'web' }, { caller: 'kilo-code-review-worker', extra: true }])(
-    'refuses invalid binding props %j even when the legacy key is supplied',
-    async props => {
-      const legacyCtx = context('internal-fixture');
-      const executionCtx = { props, waitUntil: vi.fn() };
-      const denied = scopedRouter.createCaller({
-        ...legacyCtx,
-        env: { ...legacyCtx.env, INTERNAL_API_CALLER_ACCEPT: 'binding-only' },
-        executionCtx,
-      });
-      await expect(denied.prepareSession(input)).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
-    }
-  );
-
-  it('keeps web legacy preparation available in the dual accept mode', async () => {
-    const legacyCtx = context('internal-fixture');
+  it('still requires a customer bearer and exact parent authority under an admitted binding', async () => {
+    const bindingContext = { ...context(), codeReviewBindingAction: 'prepareSession' as const };
+    const scoped = scopedRouter.createCaller(bindingContext);
+    await expect(scoped.prepareSession(input)).resolves.toEqual({ owner: 'owner' });
+    await expect(scoped.updateSession(input)).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      scopedRouter.createCaller({ ...bindingContext, authToken: '' }).prepareSession(input)
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED', message: 'Invalid customer token' });
     await expect(
       scopedRouter
-        .createCaller({
-          ...legacyCtx,
-          env: { ...legacyCtx.env, INTERNAL_API_CALLER_ACCEPT: 'legacy-and-binding' },
-        })
+        .createCaller({ ...bindingContext, userId: 'wrong-owner' })
         .prepareSession(input)
-    ).resolves.toEqual({ owner: 'owner' });
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  it('does not turn raw props into caller admission inside the router', async () => {
+    const executionCtx = { props: { caller: 'kilo-code-review-worker' }, waitUntil: vi.fn() };
+    const scoped = scopedRouter.createCaller({
+      ...context(),
+      executionCtx,
+    });
+    await expect(scoped.prepareSession(input)).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
   });
 
   it('refuses every other procedure, including public and internal endpoints', async () => {

@@ -30,7 +30,6 @@ import type {
 import type { SecretBinding } from './auth.js';
 import type { MintBinding } from '@kilocode/service-token-client';
 import type { BundleBinding, SecretsExecutionContext } from '@kilocode/secrets-client';
-import type { InternalCallerAdmission } from './internal-caller-auth.js';
 import * as z from 'zod';
 import { Limits } from './schema.js';
 import { SESSION_ID_RE } from './shared/protocol.js';
@@ -621,7 +620,20 @@ export type Env = {
    * readCloudAgentNextSecret (secrets.ts). Distinct from the outbound store copy above.
    */
   INTERNAL_API_SECRET?: string;
+  /** Native Code Review admission on its tRPC edges; unset retains header credentials only. */
   INTERNAL_API_CALLER_ACCEPT?: string;
+  /**
+   * Credentials the tRPC internal guard and both balance bypasses accept (internal-service-auth.ts):
+   * `disabled`, `legacy-only` (unset), `legacy-and-sts` or `sts-only`.
+   */
+  INTERNAL_CREDENTIAL_ACCEPT?: string;
+  /**
+   * The same closed set for the Hono `/internal/*` routes alone (internal-route-auth.ts); it does
+   * not follow `INTERNAL_CREDENTIAL_ACCEPT`.
+   */
+  INTERNAL_ROUTES_CREDENTIAL_ACCEPT?: string;
+  /** The one STS environment (`env` claim and issuer) service tokens must carry. */
+  STS_ENVIRONMENT?: string;
   /** Worker base URL for building WebSocket ingest endpoint */
   WORKER_URL?: string;
   /** Sandbox control transport; local dev uses RPC for streaming backup restores */
@@ -697,12 +709,18 @@ export type TRPCContext = {
    * (see secrets.ts). Absent only where a test calls the router outside a Worker invocation.
    */
   executionCtx?: SecretsExecutionContext;
-  internalCaller?: InternalCallerAdmission;
+  /** Set only for a tRPC action admitted by the native Code Review binding gate. */
+  codeReviewBindingAction?: 'prepareSession' | 'updateSession';
   userId: string;
   request: Request;
   authToken: string;
   botId?: string;
   validatedSessionAccess?: ValidatedSessionAccess;
+  /**
+   * The verified STS workload whose service token admitted this internal procedure; set only by
+   * `internalApiProtectedProcedure`, never from `Authorization` and never a user identity.
+   */
+  internalServiceWorkload?: string;
 };
 
 export type SystemSandboxUsageEvent = {

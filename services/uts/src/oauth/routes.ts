@@ -369,7 +369,7 @@ export async function handleOAuthRequest(
     case UTS_INTROSPECT_PATH:
       return await handleIntrospect(request, deps);
     case UTS_SIGNIN_SCRIPT_PATH:
-      return signInScript();
+      return signInScript(request);
     case UTS_TICKETS_PATH:
       return await handleTicketIssue(request, deps.tickets);
   }

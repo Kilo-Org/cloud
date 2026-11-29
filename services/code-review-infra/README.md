@@ -31,12 +31,14 @@ Production secrets are set with `wrangler secret put`; public URLs are configure
 Unset, empty or `legacy` for `CLOUD_AGENT_NEXT_CALLER_AUTH` preserves the URL transport and
 shared-key header. `binding` uses `CLOUD_AGENT_NEXT` with this Worker's logical caller name
 and omits only the shared key; the customer bearer and balance-bypass flag stay unchanged.
-In binding-enabled modes Cloud Agent Next checks the caller before the customer JWT lookup on
-internal tRPC procedures and balance-bypass requests.
+Cloud Agent Next checks native props before customer JWT lookup on `prepareSession`,
+`updateSession`, and skip requests on `initiateFromKilocodeSessionV2` and `sendMessageV2`.
+The binding does not authorize other internal procedures or `/internal/*` routes.
 
-Set `INTERNAL_API_CALLER_ACCEPT=legacy-and-binding` on Cloud Agent Next before enabling the
-sender switch. Keep that receiver mode while web still uses its internal key. Unset the sender
-switch to roll back.
+Before enabling the sender switch, the receiver needs `INTERNAL_API_CALLER_ACCEPT` set to
+`legacy-and-binding` and `INTERNAL_CREDENTIAL_ACCEPT` in a mode that permits legacy credentials.
+Keep the shared-key path while web, webhook ingestion, or security analysis still uses it.
+Unset the sender switch to roll back.
 
 ### Status writes (`CODE_REVIEW_STATUS_CALLBACK_AUTH`)
 

@@ -4,17 +4,21 @@ import { describe, expect, it } from 'vitest';
 import {
   deviceApprovalPage,
   deviceCodeEntryPage,
+  emailLinkLandingPage,
+  messagePage,
   passkeysPage,
   signInPage,
+  unavailablePage,
 } from '../../src/signin/pages';
-import { signInScript } from '../../src/signin/script';
+import { SIGNIN_SCRIPT_URL, signInScript } from '../../src/signin/script';
 import type { PendingDevice, UserCodeSource } from '../../src/signin/store';
 
 /**
  * Runs the sign-in pages' script against the markup the pages render, in a fresh JavaScript
- * context with a small stand-in for the DOM, `fetch` and the WebAuthn API. It checks the
- * related-origin fallback (design 5.14) on the issuer host, where the relying-party id is the
- * app host.
+ * context with a small stand-in for the DOM, `fetch`, `sessionStorage` and the WebAuthn API. It
+ * checks the related-origin fallback (design 5.14) on the issuer host, where the relying-party id
+ * is the app host, the email link's landing page, which takes the token from the URL fragment,
+ * and the device code each tab keeps from a link.
  */
 
 const RP_ID = 'app.kilo.ai';
@@ -31,11 +35,48 @@ type FakeElement = {
   passkey: boolean;
   dataset: Record<string, string>;
   listeners: Listener[];
+  submits: number;
   addEventListener: (type: string, listener: Listener) => void;
+  submit: () => void;
+  appendChild: (child: Created) => void;
 };
 
-/** Every start tag of the page, with the attributes the script reads. */
-function parse(html: string): { body: FakeElement; elements: FakeElement[] } {
+/** An element the script creates: a form or one of its inputs. */
+type Created = {
+  tag: string;
+  method: string;
+  action: string;
+  type: string;
+  name: string;
+  value: string;
+  children: Created[];
+  submits: number;
+  appendChild: (child: Created) => void;
+  submit: () => void;
+};
+
+function created(tag: string): Created {
+  const element: Created = {
+    tag,
+    method: '',
+    action: '',
+    type: '',
+    name: '',
+    value: '',
+    children: [],
+    submits: 0,
+    appendChild: child => {
+      element.children.push(child);
+    },
+    submit: () => {
+      element.submits += 1;
+    },
+  };
+  return element;
+}
+
+/** Every start tag of the page, with the attributes the script reads; the body appends to `appended`. */
+function parse(html: string, appended: Created[]): { body: FakeElement; elements: FakeElement[] } {
   const elements: FakeElement[] = [];
   let body: FakeElement | null = null;
   for (const tag of html.matchAll(/<([a-z][a-z0-9]*)\b([^>]*)>/g)) {
@@ -60,8 +101,15 @@ function parse(html: string): { body: FakeElement; elements: FakeElement[] } {
       passkey: attributes.has('data-passkey'),
       dataset,
       listeners,
+      submits: 0,
       addEventListener: (type, listener) => {
         if (type === 'click') listeners.push(listener);
+      },
+      submit: () => {
+        element.submits += 1;
+      },
+      appendChild: child => {
+        appended.push(child);
       },
     };
     elements.push(element);
@@ -76,6 +124,13 @@ type Reply = { status: number; data: unknown };
 
 type Browser = {
   host?: string;
+  pathname?: string;
+  /** The URL query, `?` included, or '' for none. */
+  search?: string;
+  /** The URL fragment, `#` included, or '' for none. */
+  hash?: string;
+  /** The tab's `sessionStorage`: pages loaded with the same map share a tab; `refused` throws. */
+  storage?: Map<string, string> | 'refused';
   capabilities: Capabilities;
   get?: () => Promise<unknown>;
   create?: () => Promise<unknown>;
@@ -111,27 +166,63 @@ const OPTIONS_REPLY: Reply = {
 
 /** Loads `response`'s page in a stand-in browser and runs the script. */
 async function load(response: Response, browser: Browser) {
-  const { body, elements } = parse(await response.text());
+  const appended: Created[] = [];
+  const { body, elements } = parse(await response.text(), appended);
   const byId = new Map<string, FakeElement>();
   for (const element of elements) if (element.id !== null) byId.set(element.id, element);
   const requests: { path: string; body: unknown }[] = [];
   const queues = new Map(Object.entries(browser.replies ?? {}));
   let reloads = 0;
+  const replacements: string[] = [];
+  const assigned: string[] = [];
+  const hashListeners: Listener[] = [];
+  const location = {
+    hostname: browser.host ?? ISSUER_HOST,
+    pathname: browser.pathname ?? '/authorize',
+    search: browser.search ?? '',
+    hash: browser.hash ?? '',
+    reload: () => {
+      reloads += 1;
+    },
+    assign: (url: string) => {
+      assigned.push(url);
+    },
+  };
+  const tab = browser.storage ?? new Map<string, string>();
+  const window: Record<string, unknown> = {
+    location,
+    history: {
+      replaceState: (_state: unknown, _title: string, url: string) => {
+        replacements.push(url);
+        const next = new URL(url, `https://${location.hostname}`);
+        location.pathname = next.pathname;
+        location.search = next.search;
+        location.hash = next.hash;
+      },
+    },
+    addEventListener: (type: string, listener: Listener) => {
+      if (type === 'hashchange') hashListeners.push(listener);
+    },
+  };
+  Object.defineProperty(window, 'sessionStorage', {
+    get: () => {
+      if (tab === 'refused') throw new DOMException('The operation is insecure.', 'SecurityError');
+      return {
+        getItem: (key: string) => tab.get(key) ?? null,
+        setItem: (key: string, value: string) => tab.set(key, value),
+        removeItem: (key: string) => tab.delete(key),
+      };
+    },
+  });
   const context: Record<string, unknown> = {
     document: {
       body,
       getElementById: (id: string) => byId.get(id) ?? null,
       querySelectorAll: (selector: string) =>
         selector === '[data-passkey]' ? elements.filter(element => element.passkey) : [],
+      createElement: created,
     },
-    window: {
-      location: {
-        hostname: browser.host ?? ISSUER_HOST,
-        reload: () => {
-          reloads += 1;
-        },
-      },
-    },
+    window,
     navigator:
       browser.capabilities === 'no webauthn'
         ? {}
@@ -148,13 +239,15 @@ async function load(response: Response, browser: Browser) {
     },
     atob,
     btoa,
+    URLSearchParams,
   };
   const { capabilities } = browser;
   if (capabilities !== 'no webauthn') {
     context.PublicKeyCredential =
       capabilities === 'no method' ? {} : { getClientCapabilities: async () => capabilities };
   }
-  runInNewContext(await signInScript().text(), context);
+  const script = signInScript(new Request(`https://${ISSUER_HOST}${SIGNIN_SCRIPT_URL}`));
+  runInNewContext(await script.text(), context);
   await settle();
   const element = (id: string) => {
     const found = byId.get(id);
@@ -165,12 +258,31 @@ async function load(response: Response, browser: Browser) {
     for (const listener of element(id).listeners) await listener();
     await settle();
   };
+  /** A navigation that changes only the fragment: the page stays, `hashchange` fires. */
+  const changeHash = async (hash: string) => {
+    location.hash = hash;
+    for (const listener of hashListeners) await listener();
+    await settle();
+  };
+  /** The forms the script built and appended to the body, with their fields. */
+  const forms = () =>
+    appended.map(form => ({
+      method: form.method,
+      action: form.action,
+      fields: Object.fromEntries(form.children.map(input => [input.name, input.value])),
+      hiddenFields: form.children.every(input => input.type === 'hidden'),
+      submits: form.submits,
+    }));
   return {
     element,
     click,
+    changeHash,
+    forms,
     requests,
     passkeyElements: elements.filter(item => item.passkey),
     reloads: () => reloads,
+    replacements,
+    assigned,
   };
 }
 
@@ -186,6 +298,7 @@ const signIn = () =>
     providers: [],
     email: { turnstileSiteKey: null },
     sso: false,
+    device: null,
   });
 
 const device: PendingDevice = {
@@ -281,6 +394,7 @@ describe('passkey sign-in on the issuer host', () => {
         providers: [],
         email: { turnstileSiteKey: null },
         sso: false,
+        device: null,
       }),
       { host: 'localhost', capabilities: { relatedOrigins: false }, get: securityError }
     );
@@ -359,5 +473,238 @@ describe('pages without a passkey ceremony', () => {
     });
     expect(page.passkeyElements).toEqual([]);
     expect(page.element('user-code').hidden).toBe(false);
+  });
+});
+
+describe('email link landing page', () => {
+  const TOKEN = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJ0123-_6';
+  const OTHER_TOKEN = 'ZYXWVUTSRQPONMLKJIHGFEDCBAzyxwvutsrqpon9876';
+  const LINK = '/signin/email/link';
+  const at = (response: Response, hash: string) =>
+    load(response, { capabilities: { relatedOrigins: true }, pathname: LINK, hash });
+  const review = (token: string) => ({
+    method: 'post',
+    action: LINK,
+    fields: { step: 'review', token },
+    hiddenFields: true,
+    submits: 1,
+  });
+
+  it('posts the fragment token in a form, clears the fragment first, and posts once', async () => {
+    const page = await at(emailLinkLandingPage(), `#t=${TOKEN}`);
+    expect(page.forms()).toEqual([review(TOKEN)]);
+    expect(page.replacements).toEqual([LINK]);
+    expect(page.element('email-link-missing').hidden).toBe(true);
+    expect(page.requests).toEqual([]);
+  });
+
+  it('says the link is incomplete when a scanner or rewriter dropped the fragment', async () => {
+    const page = await at(emailLinkLandingPage(), '');
+    expect(page.element('email-link-missing').hidden).toBe(false);
+    expect(page.element('email-link-opening').hidden).toBe(true);
+    expect(page.forms()).toEqual([]);
+    expect(page.replacements).toEqual([]);
+  });
+
+  it('says the same for a cut or foreign fragment, and still clears it', async () => {
+    for (const hash of [`#t=${TOKEN.slice(0, 20)}`, `#t=${TOKEN}x`, `#x=${TOKEN}`, '#t=']) {
+      const page = await at(emailLinkLandingPage(), hash);
+      expect(page.element('email-link-missing').hidden).toBe(false);
+      expect(page.forms()).toEqual([]);
+      expect(page.replacements).toEqual([LINK]);
+    }
+  });
+
+  it('opens a link pasted into a tab already on the link path, where only the fragment changes', async () => {
+    // The landing page after a dropped fragment, and a refusal page the link's post answered.
+    for (const response of [
+      emailLinkLandingPage(),
+      messagePage('Sign in to Kilo', 'This sign-in link expired or was already used.', 400, null),
+    ]) {
+      const page = await at(response, '');
+      await page.changeHash(`#t=${OTHER_TOKEN}`);
+      expect(page.forms()).toEqual([review(OTHER_TOKEN)]);
+      expect(page.replacements).toEqual([LINK]);
+      // Clearing the fragment, as `replaceState` does not fire the event, posts nothing more.
+      await page.changeHash('');
+      expect(page.forms()).toHaveLength(1);
+    }
+    const refusal = await at(messagePage('Sign in to Kilo', 'Expired.', 400, null), '');
+    await refusal.changeHash(`#t=${OTHER_TOKEN.slice(0, 10)}`);
+    expect(refusal.forms()).toEqual([]);
+    expect(refusal.element('status').textContent).toBe(
+      'This link is incomplete or expired. Request a new link.'
+    );
+  });
+
+  it('listens for a pasted link only on the link path', async () => {
+    const page = await load(messagePage('Sign in to Kilo', 'Done.', 200, null), {
+      capabilities: { relatedOrigins: true },
+      pathname: '/signin/done',
+    });
+    await page.changeHash(`#t=${TOKEN}`);
+    expect(page.forms()).toEqual([]);
+  });
+});
+
+describe('device code kept per tab', () => {
+  const DEVICE = '/device';
+  const KEY = 'uts.device_code';
+  const deviceSignIn = (handoff: string | null = null) =>
+    signInPage({
+      returnTo: DEVICE,
+      clientOrigin: null,
+      rpId: RP_ID,
+      providers: [],
+      email: { turnstileSiteKey: null },
+      sso: false,
+      device: { handoff },
+    });
+  const inTab = (
+    response: Response,
+    tab: Map<string, string> | 'refused',
+    location: { hash?: string; search?: string } = {}
+  ) =>
+    load(response, {
+      capabilities: { relatedOrigins: true },
+      pathname: DEVICE,
+      storage: tab,
+      ...location,
+    });
+  const keptCode = (tab: Map<string, string>) => {
+    const kept: unknown = JSON.parse(tab.get(KEY) ?? 'null');
+    return typeof kept === 'object' && kept !== null && 'code' in kept ? kept.code : null;
+  };
+
+  it('fills the entry page from the fragment of verification_uri_complete and drops the fragment', async () => {
+    const tab = new Map<string, string>();
+    const page = await inTab(deviceCodeEntryPage(null, null), tab, {
+      hash: '#user_code=bcdf-ghjk',
+    });
+    expect(page.element('user-code').value).toBe('BCDF-GHJK');
+    expect(page.element('linked-code').value).toBe('BCDF-GHJK');
+    expect(page.element('linked-code-note').hidden).toBe(false);
+    expect(page.replacements).toEqual([DEVICE]);
+    expect(keptCode(tab)).toBe('BCDF-GHJK');
+    expect(page.requests).toEqual([]);
+  });
+
+  it('keeps the code across a sign-in in the same tab and gives it to the email form', async () => {
+    const tab = new Map<string, string>();
+    const signIn = await inTab(deviceSignIn(), tab, { hash: '#user_code=BCDF-GHJK' });
+    expect(signIn.element('email-device-code').value).toBe('BCDF-GHJK');
+    // The sign-in returns to the bare /device in this tab.
+    const entry = await inTab(deviceCodeEntryPage(null, null), tab);
+    expect(entry.element('user-code').value).toBe('BCDF-GHJK');
+    expect(entry.element('linked-code').value).toBe('BCDF-GHJK');
+  });
+
+  it("keeps a continuation's code in the tab and drops its id from the address bar", async () => {
+    const tab = new Map<string, string>();
+    const signIn = await inTab(deviceSignIn('BCDF-GHJK'), tab, { search: '?flow=0123' });
+    expect(signIn.element('email-device-code').value).toBe('BCDF-GHJK');
+    expect(signIn.replacements).toEqual([DEVICE]);
+    const entry = await inTab(deviceCodeEntryPage(null, 'ZXWV-TSRQ'), tab, {
+      search: '?flow=4567',
+    });
+    expect(entry.element('user-code').value).toBe('ZXWV-TSRQ');
+    expect(keptCode(tab)).toBe('ZXWV-TSRQ');
+  });
+
+  const FLOW = '0123456789abcdef0123456789abcdef';
+
+  it('keeps the continuation id after a store failure, so a refresh still hands the code over', async () => {
+    const tab = new Map<string, string>();
+    // GET /device?flow=… answered 503: the server kept the cookie, and the page holds no handoff.
+    const failed = await inTab(unavailablePage(true), tab, { search: `?flow=${FLOW}` });
+    expect(failed.replacements).toEqual([]);
+    expect(tab.has(KEY)).toBe(false);
+    // The refresh asks for the same URL, and this time the page hands the code over.
+    const refreshed = await inTab(deviceCodeEntryPage(null, 'BCDF-GHJK'), tab, {
+      search: `?flow=${FLOW}`,
+    });
+    expect(refreshed.element('user-code').value).toBe('BCDF-GHJK');
+    expect(refreshed.replacements).toEqual([DEVICE]);
+  });
+
+  it('drops every other query from a page without a handoff, so a refresh resends no code', async () => {
+    // A 503 before the query link's 303 ran (no secrets yet), or any page reached with extra
+    // parameters: only one well-formed continuation id may stay.
+    for (const [search, replacements] of [
+      ['?user_code=BCDF-GHJK', [DEVICE]],
+      [`?flow=${FLOW}&user_code=BCDF-GHJK`, [`${DEVICE}?flow=${FLOW}`]],
+      [`?user_code=BCDF-GHJK&flow=${FLOW}`, [`${DEVICE}?flow=${FLOW}`]],
+      [`?flow=${FLOW}&flow=${FLOW}`, [DEVICE]],
+      ['?flow=0123', [DEVICE]],
+      [`?flow=${FLOW.toUpperCase()}`, [DEVICE]],
+    ] as const) {
+      const tab = new Map<string, string>();
+      const page = await inTab(unavailablePage(true), tab, { search });
+      expect(page.replacements).toEqual(replacements);
+      expect(tab.has(KEY)).toBe(false);
+    }
+  });
+
+  it('keeps two tabs apart: a lookup in one ends only its own code', async () => {
+    const first = new Map<string, string>();
+    const second = new Map<string, string>();
+    await inTab(deviceCodeEntryPage(null, null), first, { hash: '#user_code=BCDF-GHJK' });
+    await inTab(deviceCodeEntryPage(null, null), second, { hash: '#user_code=ZXWV-TSRQ' });
+    expect(keptCode(first)).toBe('BCDF-GHJK');
+    expect(keptCode(second)).toBe('ZXWV-TSRQ');
+    // The first tab's lookup answers the approval page there.
+    await inTab(deviceApprovalPage('BCDF-GHJK', 'link', 'Kilo', device, RP_ID), first);
+    expect(first.has(KEY)).toBe(false);
+    const secondEntry = await inTab(deviceCodeEntryPage(null, null), second);
+    expect(secondEntry.element('user-code').value).toBe('ZXWV-TSRQ');
+    const firstEntry = await inTab(deviceCodeEntryPage(null, null), first);
+    expect(firstEntry.element('user-code').value).toBe('');
+    expect(firstEntry.element('linked-code').value).toBe('');
+    expect(firstEntry.element('linked-code-note').hidden).toBe(true);
+  });
+
+  it('ends the code after a lookup that found none, and for a malformed link code', async () => {
+    const tab = new Map<string, string>();
+    await inTab(deviceCodeEntryPage(null, null), tab, { hash: '#user_code=BCDF-GHJK' });
+    const retry = await inTab(
+      deviceCodeEntryPage('That code is unknown or has expired.', null),
+      tab
+    );
+    expect(retry.element('user-code').value).toBe('');
+    expect(tab.has(KEY)).toBe(false);
+    await inTab(deviceCodeEntryPage(null, null), tab, { hash: '#user_code=BCDF-GHJK' });
+    const malformed = await inTab(deviceCodeEntryPage(null, null), tab, {
+      hash: '#user_code=AAAA-1111',
+    });
+    expect(malformed.element('user-code').value).toBe('');
+    expect(tab.has(KEY)).toBe(false);
+  });
+
+  it('fills nothing from a code older than a device code', async () => {
+    const tab = new Map([[KEY, JSON.stringify({ code: 'BCDF-GHJK', expires: Date.now() - 1 })]]);
+    const page = await inTab(deviceCodeEntryPage(null, null), tab);
+    expect(page.element('user-code').value).toBe('');
+  });
+
+  it('loads the page again for a device link pasted into a tab on /device', async () => {
+    const tab = new Map<string, string>();
+    const page = await inTab(deviceCodeEntryPage(null, null), tab, {
+      hash: '#user_code=BCDF-GHJK',
+    });
+    await page.changeHash('#user_code=ZXWV-TSRQ');
+    expect(keptCode(tab)).toBe('ZXWV-TSRQ');
+    expect(page.assigned).toEqual([DEVICE]);
+    expect(page.replacements).toEqual([DEVICE, DEVICE]);
+    // Another fragment is not a device link.
+    await page.changeHash('#other');
+    expect(page.assigned).toEqual([DEVICE]);
+  });
+
+  it('fills nothing and fails nothing where the browser refuses storage', async () => {
+    const page = await inTab(deviceCodeEntryPage(null, 'BCDF-GHJK'), 'refused', {
+      hash: '#user_code=BCDF-GHJK',
+    });
+    expect(page.element('user-code').value).toBe('');
+    expect(page.replacements).toEqual([DEVICE, DEVICE]);
   });
 });

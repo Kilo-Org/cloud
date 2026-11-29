@@ -69,7 +69,11 @@ vi.mock('./middleware/auth.js', () => ({
 
 vi.mock('./middleware/balance.js', () => ({
   balanceMiddleware: vi.fn(),
+}));
+
+vi.mock('./internal-caller-auth.js', () => ({
   internalCallerMiddleware: vi.fn(),
+  observeCodeReviewBinding: vi.fn(),
 }));
 
 vi.mock('./session-access.js', () => ({

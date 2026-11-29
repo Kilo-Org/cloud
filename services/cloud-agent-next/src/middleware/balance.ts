@@ -1,10 +1,11 @@
 import { createMiddleware } from 'hono/factory';
 import type { Context, Next } from 'hono';
-import { bindingCallerAcceptance } from '@kilocode/worker-utils/service-binding-caller';
 import {
-  internalCallerAdmission,
-  observeInternalCallerAdmission,
-} from '../internal-caller-auth.js';
+  INTERNAL_CALLER_HEADER,
+  callerLabel,
+  observeInternalAuth,
+} from '@kilocode/worker-utils/internal-auth-observation';
+import { observeCodeReviewBinding } from '../internal-caller-auth.js';
 import type { HonoContext } from '../hono-context.js';
 import type { ValidatedSessionAccess } from '../types.js';
 import { logger } from '../logger.js';
@@ -26,40 +27,7 @@ import {
   CLOUD_AGENT_PARENT_AUTHORITY_DENIED,
   workspaceSpawnContextSchema,
 } from '../cloud-agent-authority.js';
-
-const SKIP_BALANCE_CHECK_HEADER = 'x-skip-balance-check';
-const INTERNAL_API_PROCEDURES = new Set(['prepareSession', 'updateSession', 'cleanupSession']);
-
-export const internalCallerMiddleware = createMiddleware<HonoContext>(async (c, next) => {
-  if (bindingCallerAcceptance(c.env.INTERNAL_API_CALLER_ACCEPT) === 'legacy-only') {
-    return next();
-  }
-  const url = new URL(c.req.url);
-  const procedures = extractProcedureNames(url.pathname, url.searchParams.get('batch') === '1');
-  if (procedures === null) return buildTrpcErrorResponse(400, 'Invalid request path');
-
-  const internalProcedure = procedures.find(procedure => INTERNAL_API_PROCEDURES.has(procedure));
-  const bypassProcedure =
-    c.req.header(SKIP_BALANCE_CHECK_HEADER) === 'true'
-      ? procedures.find(procedure => BALANCE_REQUIRED_MUTATIONS.has(procedure))
-      : undefined;
-  if (internalProcedure === undefined && bypassProcedure === undefined) return next();
-
-  const admission = await internalCallerAdmission(c.env, c.req.raw, requestContext(c));
-  if (admission.kind === 'legacy' || admission.kind === 'binding') {
-    c.set('internalCaller', admission);
-    return next();
-  }
-  if (bypassProcedure !== undefined) {
-    logger
-      .withFields({ procedure: bypassProcedure })
-      .warn('Rejected client-supplied balance bypass header');
-    return buildTrpcErrorResponse(400, 'Balance bypass is not supported', bypassProcedure);
-  }
-  return admission.kind === 'misconfigured'
-    ? buildTrpcErrorResponse(500, 'Internal API secret not configured', internalProcedure)
-    : buildTrpcErrorResponse(401, 'Invalid or missing internal API key', internalProcedure);
-});
+import { SKIP_BALANCE_CHECK_HEADER, decideBalanceBypass } from '../internal-service-auth.js';
 
 const SESSION_SCOPED_MUTATIONS = new Set([
   'sendMessageV2',
@@ -89,8 +57,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * several procedures with different organization or personal scopes, and each
  * input must be checked against the scope it will actually use.
  *
- * The client-supplied skip header is honored only for authenticated internal callers. Public
- * requests carrying it are rejected instead of selecting a cheaper balance scope.
+ * A bypass needs an internal credential: the legacy key by default, a dedicated STS
+ * balance token, or native Code Review admission for its two billed mutations. An
+ * STS refusal runs the normal checks, not the weaker credential path.
  */
 export const balanceMiddleware = createMiddleware<HonoContext>(
   async (c: Context<HonoContext>, next: Next) => {
@@ -132,22 +101,50 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
     const skipBalanceCheck = c.req.header(SKIP_BALANCE_CHECK_HEADER) === 'true';
 
     if (skipBalanceCheck) {
-      const admission =
-        c.get('internalCaller') ??
-        (await internalCallerAdmission(c.env, c.req.raw, requestContext(c)));
-      if (admission.kind !== 'legacy' && admission.kind !== 'binding') {
+      const binding = c.get('codeReviewBindingBypass') === true;
+      const bypass = binding
+        ? null
+        : await decideBalanceBypass({
+            site: 'balance',
+            request: c.req.raw,
+            env: c.env,
+            executionCtx: requestContext(c),
+            userId: c.get('userId'),
+            authToken: c.get('authToken'),
+            delegatedAuthority: c.get('cloudAgentAuthority') !== undefined,
+          });
+      if (bypass?.kind === 'legacy' && !bypass.admitted) {
         logger
           .withFields({ procedure: procedureLabel })
           .warn('Rejected client-supplied balance bypass header');
         return buildTrpcErrorResponse(400, 'Balance bypass is not supported', procedureLabel);
       }
-      observeInternalCallerAdmission('balance_bypass', admission);
-
-      logger
-        .withFields({ procedure: procedureLabel })
-        .info('Skipping balance check per internal request');
-      await next();
-      return;
+      // A binding bypass without an action never overrides delegated parent billing.
+      const bindingBypass =
+        binding &&
+        c.get('userId') &&
+        c.get('authToken') &&
+        c.get('cloudAgentAuthority') === undefined;
+      if (bindingBypass || (bypass !== null && bypass.kind !== 'refused')) {
+        if (bypass === null) {
+          observeCodeReviewBinding('balance_bypass');
+        } else {
+          observeInternalAuth(
+            'cloud-agent-next',
+            'balance_bypass',
+            bypass.kind === 'sts' ? 'sts' : 'legacy_shared_secret',
+            callerLabel(
+              bypass.kind === 'sts' ? bypass.workload : (c.req.header(INTERNAL_CALLER_HEADER) ?? null)
+            )
+          );
+        }
+        logger
+          .withFields({ procedure: procedureLabel })
+          .info('Skipping balance check per internal request');
+        await next();
+        return;
+      }
+      // An STS refusal (logged with its fixed reason) falls through to the normal checks.
     }
 
     // Auth already validated by authMiddleware, reuse userId/token from context.

@@ -16,8 +16,7 @@ export type AppEnv = Env & {
   // `wrangler types` has not run for the SecretsBroker binding yet; this is its RPC shape
   // (packages/secrets-client `BundleBinding`). Absent until the binding deploys.
   STS?: BundleBinding;
-  SECRETS_SOURCE?: string;
-  SECRETS_COMPARE_ENABLED?: string;
+  WORKER_ENV?: string;
 };
 
 export type HonoContext = {

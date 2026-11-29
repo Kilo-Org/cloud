@@ -183,6 +183,7 @@ function checkedReply(value: unknown, now: number): MintProofReply | null {
   }
   const expiresAt = Date.parse(expires_at);
   if (!(expiresAt > now && expiresAt <= now + MAX_EXPIRY_MS)) return null;
+  if (new Date(expiresAt).toISOString().slice(0, 19) !== expires_at.slice(0, 19)) return null;
   return { token, expires_at };
 }
 

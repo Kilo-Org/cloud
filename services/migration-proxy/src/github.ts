@@ -233,7 +233,9 @@ async function proofMintBody(response: Response): Promise<unknown> {
       bytes.set(value, length);
       length += value.byteLength;
     }
-    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, length)));
+    return JSON.parse(
+      new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes.subarray(0, length))
+    );
   } finally {
     void reader.cancel().catch(() => undefined);
     reader.releaseLock();

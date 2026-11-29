@@ -373,6 +373,28 @@ describe('the migration proxy mint proof control', () => {
   });
 
   it.each([
+    { expiresAt: '2027-02-29T00:30:00Z', status: 502 },
+    { expiresAt: '2027-03-01T00:30:00Z', status: 201 },
+  ])('answers $status for expiry $expiresAt without normalizing the calendar', async ({
+    expiresAt,
+    status,
+  }) => {
+    const now = Date.parse('2027-03-01T00:00:00Z');
+    const authorization = appAssertion({ iat: now / 1000 - 60, exp: now / 1000 + 60 });
+    const { relay } = setupProof(
+      async () => Response.json({ ...PROOF_REPLY, expires_at: expiresAt }, { status: 201 }),
+      { now: () => now }
+    );
+    const response = await relay(
+      request(PROOF_PATH, await proofHeaders(staging, {}, authorization), { method: 'POST' })
+    );
+    expect(response.status).toBe(status);
+    expect(await response.json()).toEqual(
+      status === 201 ? { token: PROOF_TOKEN, expires_at: expiresAt } : { error: 'upstream_unavailable' }
+    );
+  });
+
+  it.each([
     ['a redirect', () => Response.redirect('https://other.test/mint', 307)],
     ['a GitHub failure', () => new Response(PROOF_TOKEN, { status: 403 })],
     ['invalid JSON', () => new Response(`bad-json:${PROOF_TOKEN}`, { status: 201 })],
@@ -385,6 +407,61 @@ describe('the migration proxy mint proof control', () => {
     expect(response.headers.get('location')).toBeNull();
     expect(posts).toHaveLength(1);
   });
+
+  it.each(['deadline', 'disconnect'] as const)(
+    'holds the slot through deferred STS verification after %s and does not mint',
+    async interruption => {
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const deadline = Promise.withResolvers<() => void>();
+      const connection = new AbortController();
+      const sts = verifierOf(staging);
+      const verify = sts.verifier.verify;
+      let verifications = 0;
+      const { relay, posts } = setupProof(async () => Response.json(PROOF_REPLY, { status: 201 }), {
+        verifiers: [
+          {
+            ...sts,
+            verifier: {
+              ...sts.verifier,
+              async verify(...args) {
+                verifications += 1;
+                if (verifications === 1) {
+                  entered.resolve();
+                  await release.promise;
+                }
+                return await verify(...args);
+              },
+            },
+          },
+        ],
+        armDeadline: (ms, fire) => {
+          expect(ms).toBe(10_000);
+          deadline.resolve(fire);
+          return () => undefined;
+        },
+      });
+      const headers = await proofHeaders();
+      const first = relay(request(PROOF_PATH, headers, { method: 'POST', signal: connection.signal }));
+      try {
+        await entered.promise;
+        expect((await relay(request(PROOF_PATH, headers, { method: 'POST' }))).status).toBe(503);
+        expect(verifications).toBe(1);
+        if (interruption === 'deadline') (await deadline.promise)();
+        else connection.abort();
+        expect((await relay(request(PROOF_PATH, headers, { method: 'POST' }))).status).toBe(503);
+        expect(verifications).toBe(1);
+        expect(posts).toEqual([]);
+      } finally {
+        release.resolve();
+      }
+      expect((await first).status).toBe(502);
+      expect(posts).toEqual([]);
+      expect((await relay(request(PROOF_PATH, headers, { method: 'POST' }))).status).toBe(201);
+      expect(verifications).toBe(2);
+      expect(posts).toHaveLength(1);
+    }
+  );
 
   it('aborts a stalled upstream body at the deadline and frees the proof slot', async () => {
     const deadline = Promise.withResolvers<() => void>();

@@ -67,9 +67,11 @@ The existing read scope cannot authorize this POST; the proof scope cannot autho
 structural only; GitHub verifies the signature and whether the App owns installation `186479258`.
 The relay makes one HTTPS POST to that installation at `api.github.com`. It sends the assertion and
 fixed headers, but never the STS token or other caller headers. The fixed body is
-`{"repository_ids":[1145038391],"permissions":{"contents":"read"}}`. No retry or redirect is
-handled. The control accepts at most 4 KiB per authorization header, admits one proof upstream call
-at a time, and bounds its response to 32 KiB and its upstream deadline to 10 seconds.
+`{"repository_ids":[1145038391],"permissions":{"contents":"read"}}`. It never retries or follows
+redirects. The control accepts at most 4 KiB per authorization header and admits one proof request
+at a time, starting before STS verification. Its 10-second deadline covers verification and the
+GitHub response, which is capped at 32 KiB. If the deadline elapses or the caller disconnects during
+verification, the slot stays occupied until verification settles, and no GitHub request is sent.
 
 Only a GitHub 201 explicitly reporting the selected `Kilo-Org/cloud` repository (ID `1145038391`)
 and `contents:read`, with at most implicit `metadata:read`, can yield a 201. The response is

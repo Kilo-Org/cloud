@@ -1,4 +1,9 @@
-import { STS_ENVIRONMENTS, STS_RESERVED_SCOPES, STS_SCOPE_REGISTRY } from '@kilocode/sts-contracts';
+import {
+  STS_ENVIRONMENTS,
+  STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF,
+  STS_RESERVED_SCOPES,
+  STS_SCOPE_REGISTRY,
+} from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { policyChangedEvent } from '../../src/audit/events';
@@ -1138,7 +1143,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
   ];
   /**
    * Registered scopes outside phase 2 C1, each with its kind: the canary pair, the UTS service
-   * scopes, the phase 4 service scopes, the CI scopes and the staging-only relay scope. The
+   * scopes, the phase 4 service scopes, the CI scopes and the relay scopes. The
    * reserved scopes (`STS_RESERVED_SCOPES`) are left out by name.
    */
   const NOT_C1: Readonly<Record<string, string>> = {
@@ -1162,6 +1167,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'web:mcp-catalog-token.mint': 'CI',
     'community-contributions-dashboard:opencode.sync': 'CI',
     'github-relay:migration-proxy.read': 'staging-only relay',
+    [STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF.scope]: 'ungranted relay mint proof',
   };
   /** Registered C1 scopes that no policy grants yet, each with the reason and what grants it. */
   const CLOUD_AGENT_NEXT_UNGRANTED =
@@ -1255,6 +1261,16 @@ describe('phase 2 C1 grants of the shipped policies', () => {
         .map(([scope]) => scope);
       expect(policyFor('production', workload)?.scopes).toEqual(own);
     }
+  });
+});
+
+describe('GitHub relay mint proof', () => {
+  it.each(STS_ENVIRONMENTS)('is not granted by any effective policy in %s', environment => {
+    expect(
+      policyIndex
+        .forEnvironment(environment)
+        .filter(policy => policy.scopes.includes(STS_GITHUB_RELAY_MIGRATION_PROXY_MINT_PROOF.scope))
+    ).toEqual([]);
   });
 });
 

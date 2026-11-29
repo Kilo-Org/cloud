@@ -131,6 +131,32 @@ export async function evaluateContainerAllocations(
     pageState.state,
     abovePageThreshold ? 'above' : 'below'
   );
+
+  if (!abovePageThreshold && pageState.absent) {
+    // A pre-episode page marker with no episode record means that page's
+    // episode is open; seed it as active and count this clear as the first of
+    // the three that close it. A recross before three resets the streak
+    // without paging; the third clear records the close.
+    const legacyPaged = await shouldSuppress(
+      env.O11Y_ALERT_STATE,
+      'page',
+      'container_capacity',
+      'cloudflare',
+      NATIVE_CONTAINER_APP,
+      'containers'
+    );
+    if (legacyPaged) {
+      const seeded = transitionAlertEpisode({ active: true, consecutiveBelowCount: 0 }, 'below');
+      await writeAlertEpisodeState(
+        env.O11Y_ALERT_STATE,
+        'page:container_capacity',
+        'cloudflare',
+        NATIVE_CONTAINER_APP,
+        'containers',
+        seeded.state
+      );
+    }
+  }
   if (pageTransition.page) {
     // A cooldown marker from before episodes means this breach was already
     // paged; seed the episode so a deploy does not duplicate the page. A
@@ -204,9 +230,9 @@ export async function evaluateContainerAllocations(
         ? 'info'
         : null;
   if (!severity) return;
-  // An open page episode also outranks these lower tiers after it has paged,
-  // so an expired page cooldown marker cannot let a ticket through.
-  if (pageTransition.state.active) return;
+  // Below the page threshold there is no current page breach, so these tiers
+  // keep their pre-existing cooldown marker and the open episode does not veto
+  // them after that marker expires.
   const dimension = [
     severity,
     'container_capacity',

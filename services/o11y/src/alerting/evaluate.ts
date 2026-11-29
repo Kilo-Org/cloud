@@ -10,11 +10,11 @@
  * show the dimension healthy. Ticket windows keep the cooldown marker.
  *
  * A dimension is observed only when AE returned finite, sufficiently sampled
- * counts. `alert: null` means the configured multiwindow predicate was
- * observed false for a valid sample, not that data was missing; an absent
- * sample or an invalid one leaves an open episode alone. Confirmed pages are
- * applied as each window finishes, so an independent failure later in the tick
- * cannot discard them.
+ * counts. `alert: null` is a positive clear: the configured multiwindow
+ * predicate was evaluated and was false for a valid sample. It is never the
+ * absence of data; an unobserved or invalid sample leaves an open episode
+ * alone. Each independently confirmed result is applied before the next query
+ * runs, so an unrelated failure cannot stall or discard a page.
  */
 
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
@@ -30,6 +30,8 @@ import {
   readAlertEpisodeState,
   transitionAlertEpisode,
   writeAlertEpisodeState,
+  type AlertEpisodeRead,
+  type AlertEpisodeState,
 } from './alert-episode';
 import { sendAlertNotification, type SloAlertPayload } from './notify';
 import { listAlertingConfigs, type AlertingConfig } from './config-store';
@@ -65,6 +67,49 @@ function isUsableSample(total: number, bad: number, minRequests: number): boolea
     total > 0 &&
     bad >= 0 &&
     bad <= total
+  );
+}
+
+/** Episode reads at most once per dimension per tick, reused by every phase. */
+type EpisodeReadCache = Map<string, Promise<AlertEpisodeRead>>;
+
+function episodeCacheKey(
+  scope: string,
+  provider: string,
+  model: string,
+  clientName: string
+): string {
+  return `${scope}:${provider}:${model}:${clientName}`;
+}
+
+function readEpisodeCached(
+  cache: EpisodeReadCache,
+  kv: KVNamespace,
+  scope: string,
+  provider: string,
+  model: string,
+  clientName: string
+): Promise<AlertEpisodeRead> {
+  const key = episodeCacheKey(scope, provider, model, clientName);
+  let pending = cache.get(key);
+  if (!pending) {
+    pending = readAlertEpisodeState(kv, scope, provider, model, clientName);
+    cache.set(key, pending);
+  }
+  return pending;
+}
+
+function rememberEpisodeState(
+  cache: EpisodeReadCache,
+  scope: string,
+  provider: string,
+  model: string,
+  clientName: string,
+  state: AlertEpisodeState
+): void {
+  cache.set(
+    episodeCacheKey(scope, provider, model, clientName),
+    Promise.resolve({ state, absent: false })
   );
 }
 
@@ -105,7 +150,10 @@ export function groupByThreshold(configs: TtfbConfigByModel): Map<number, Set<st
   return groups;
 }
 
-/** One dimension observed in one burn-rate window. `alert` is null when it was healthy. */
+/**
+ * One dimension observed in one burn-rate window. `alert` is null only for a
+ * positive clear: a usable sample whose configured predicate was false.
+ */
 type WindowSample = {
   provider: string;
   model: string;
@@ -151,13 +199,20 @@ async function collectErrorRateWindow(
   configByModel: ConfigByModel,
   env: Env,
   ctx: SecretsExecutionContext | undefined,
-  errors: unknown[]
-): Promise<WindowOutcome> {
+  errors: unknown[],
+  onOutcome: (outcome: WindowOutcome) => Promise<void>
+): Promise<void> {
   const outcome: WindowOutcome = new Map();
-  if (configByModel.size === 0) return outcome;
+  if (configByModel.size === 0) {
+    await onOutcome(outcome);
+    return;
+  }
 
   const longRows = await queryErrorRates(window.longWindowMinutes, 1, env, ctx);
-  if (longRows.length === 0) return outcome;
+  if (longRows.length === 0) {
+    await onOutcome(outcome);
+    return;
+  }
 
   // Dimensions with too few requests or unusable counts cannot prove either
   // state, so they are left out instead of closing an open episode.
@@ -184,7 +239,10 @@ async function collectErrorRateWindow(
     });
   }
 
-  if (tripped.length === 0) return outcome;
+  if (tripped.length === 0) {
+    await onOutcome(outcome);
+    return;
+  }
 
   let shortMap: Map<DimensionKey, ErrorRateRow>;
   try {
@@ -195,7 +253,8 @@ async function collectErrorRateWindow(
     errors.push(
       new Error(`error_rate short window (${window.longWindowMinutes}m)`, { cause: err })
     );
-    return outcome;
+    await onOutcome(outcome);
+    return;
   }
 
   for (const { row: longRow, config } of tripped) {
@@ -249,7 +308,7 @@ async function collectErrorRateWindow(
     });
   }
 
-  return outcome;
+  await onOutcome(outcome);
 }
 
 async function collectTtfbWindow(
@@ -257,12 +316,16 @@ async function collectTtfbWindow(
   configByModel: TtfbConfigByModel,
   env: Env,
   ctx: SecretsExecutionContext | undefined,
-  errors: unknown[]
-): Promise<WindowOutcome> {
-  const outcome: WindowOutcome = new Map();
-  if (configByModel.size === 0) return outcome;
+  errors: unknown[],
+  onOutcome: (outcome: WindowOutcome) => Promise<void>
+): Promise<void> {
+  if (configByModel.size === 0) {
+    await onOutcome(new Map());
+    return;
+  }
 
   for (const [thresholdMs, modelSet] of groupByThreshold(configByModel)) {
+    const outcome: WindowOutcome = new Map();
     let longRows: TtfbExceedRow[];
     try {
       longRows = await queryTtfbExceedRates(window.longWindowMinutes, 1, thresholdMs, env, ctx);
@@ -273,9 +336,9 @@ async function collectTtfbWindow(
           cause: err,
         })
       );
+      await onOutcome(outcome);
       continue;
     }
-    if (longRows.length === 0) continue;
 
     const tripped: Array<{ row: TtfbExceedRow; config: TtfbAlertingConfig }> = [];
     for (const row of longRows) {
@@ -301,7 +364,10 @@ async function collectTtfbWindow(
       });
     }
 
-    if (tripped.length === 0) continue;
+    if (tripped.length === 0) {
+      await onOutcome(outcome);
+      continue;
+    }
 
     let shortMap: Map<DimensionKey, TtfbExceedRow>;
     try {
@@ -315,6 +381,7 @@ async function collectTtfbWindow(
           cause: err,
         })
       );
+      await onOutcome(outcome);
       continue;
     }
 
@@ -367,9 +434,10 @@ async function collectTtfbWindow(
         },
       });
     }
-  }
 
-  return outcome;
+    // Apply this group's confirmed result before any unrelated group query.
+    await onOutcome(outcome);
+  }
 }
 
 /**
@@ -378,20 +446,23 @@ async function collectTtfbWindow(
  *
  * A page is never posted twice inside one tick, so a second page window or a
  * retried read cannot duplicate it. When a page cooldown marker from before
- * episodes already exists for a currently breaching dimension, the episode is
- * seeded instead of re-posting. The episode state is written before the
+ * episodes already exists and no episode state has been recorded, the episode
+ * is seeded instead of re-posting. The episode state is written before the
  * cooldown marker: a marker failure then cannot re-page the same breach.
  *
- * A failed post throws before any state is written, so the next tick retries.
- * A failed state write after a successful post can post twice; KV propagation
- * has the same race. Both are bounded duplicates, not an exactly-once path.
+ * A failed post throws before any state or marker is written, so the next tick
+ * retries and a qualifying ticket may act as the alternate delivery while the
+ * cooldown allows it. A delivered page is recorded as soon as Slack accepts
+ * it, before storage writes, so an alternate ticket cannot repeat the page.
  */
 async function applyPageCrossings(
   env: Env,
   alertType: 'error_rate' | 'ttfb',
   evidence: PageEvidence,
   errors: unknown[],
-  pagedThisTick: Set<string>
+  pagedThisTick: Set<string>,
+  deliveredPages: Set<string>,
+  episodeReads: EpisodeReadCache
 ): Promise<void> {
   for (const [key, sample] of evidence.samples) {
     // Error rate and TTFB share dimension keys, so the in-tick guard is scoped
@@ -401,7 +472,8 @@ async function applyPageCrossings(
 
     try {
       const scope = `page:${alertType}`;
-      const current = await readAlertEpisodeState(
+      const current = await readEpisodeCached(
+        episodeReads,
         env.O11Y_ALERT_STATE,
         scope,
         sample.provider,
@@ -420,7 +492,18 @@ async function applyPageCrossings(
             sample.clientName,
             transition.state
           );
+          rememberEpisodeState(
+            episodeReads,
+            scope,
+            sample.provider,
+            sample.model,
+            sample.clientName,
+            transition.state
+          );
         }
+        // The page was delivered by an earlier tick; the ticket tier is
+        // already accounted for.
+        deliveredPages.add(guard);
         continue;
       }
 
@@ -441,8 +524,19 @@ async function applyPageCrossings(
       if (!alreadyPaged) {
         await sendAlertNotification(sample.alert, env);
       }
+      // Slack accepted the page: record it before any storage write, so a
+      // failed state or marker write cannot let an alternate ticket repeat it.
+      deliveredPages.add(guard);
       await writeAlertEpisodeState(
         env.O11Y_ALERT_STATE,
+        scope,
+        sample.provider,
+        sample.model,
+        sample.clientName,
+        transition.state
+      );
+      rememberEpisodeState(
+        episodeReads,
         scope,
         sample.provider,
         sample.model,
@@ -473,14 +567,20 @@ async function applyPageCrossings(
 }
 
 /**
- * Close episodes only for dimensions every page window observed clear. Runs
- * after all page windows, so healthy KV work can never delay a page.
+ * Close episodes only for dimensions every page window observed clear, and
+ * seed a closed record on the first clear when a pre-episode page marker is
+ * all that exists. A positive clear is a valid sample whose configured
+ * predicate was false; absence of data never reaches this loop because the
+ * sample would not have been observed.
+ *
+ * Runs after all page windows, so healthy KV work can never delay a page.
  */
 async function applyPageRecovery(
   env: Env,
   alertType: 'error_rate' | 'ttfb',
   evidence: PageEvidence,
-  errors: unknown[]
+  errors: unknown[],
+  episodeReads: EpisodeReadCache
 ): Promise<void> {
   for (const sample of evidence.samples.values()) {
     if (sample.alert !== null) continue;
@@ -488,18 +588,62 @@ async function applyPageRecovery(
 
     try {
       const scope = `page:${alertType}`;
-      const current = await readAlertEpisodeState(
+      const current = await readEpisodeCached(
+        episodeReads,
         env.O11Y_ALERT_STATE,
         scope,
         sample.provider,
         sample.model,
         sample.clientName
       );
-      const transition = transitionAlertEpisode(current.state, 'below');
 
+      if (current.absent) {
+        // No episode record. A pre-episode marker means that page's episode is
+        // open, so seed it as active and count this clear as the first of the
+        // three that close it. A recross before three clears resets the streak
+        // without paging; the third clear writes the closed record.
+        const legacyPaged = await shouldSuppress(
+          env.O11Y_ALERT_STATE,
+          'page',
+          alertType,
+          sample.provider,
+          sample.model,
+          sample.clientName
+        );
+        if (!legacyPaged) continue;
+
+        const seeded = transitionAlertEpisode({ active: true, consecutiveBelowCount: 0 }, 'below');
+        await writeAlertEpisodeState(
+          env.O11Y_ALERT_STATE,
+          scope,
+          sample.provider,
+          sample.model,
+          sample.clientName,
+          seeded.state
+        );
+        rememberEpisodeState(
+          episodeReads,
+          scope,
+          sample.provider,
+          sample.model,
+          sample.clientName,
+          seeded.state
+        );
+        continue;
+      }
+
+      const transition = transitionAlertEpisode(current.state, 'below');
       if (transition.stateChanged) {
         await writeAlertEpisodeState(
           env.O11Y_ALERT_STATE,
+          scope,
+          sample.provider,
+          sample.model,
+          sample.clientName,
+          transition.state
+        );
+        rememberEpisodeState(
+          episodeReads,
           scope,
           sample.provider,
           sample.model,
@@ -526,31 +670,21 @@ function pageBreachKeys(evidence: PageEvidence): Set<DimensionKey> {
   return keys;
 }
 
-async function pageEpisodeIsActive(
-  env: Env,
-  alertType: 'error_rate' | 'ttfb',
-  sample: WindowSample
-): Promise<boolean> {
-  const current = await readAlertEpisodeState(
-    env.O11Y_ALERT_STATE,
-    `page:${alertType}`,
-    sample.provider,
-    sample.model,
-    sample.clientName
-  );
-  return current.state.active;
-}
-
 /**
- * Ticket windows keep the cooldown marker; they never open an episode. A page
- * breach observed in this tick, or an open page episode, outranks a ticket even
- * after its cooldown marker expires.
+ * Ticket windows keep their pre-existing cooldown and never open an episode.
+ *
+ * A page breach observed in this tick suppresses the ticket unless the page
+ * delivery itself failed, in which case the ticket is the alternate delivery.
+ * When no page breach was observed and no cooldown marker is live, the ticket
+ * is not suppressed by an open episode: missing short-window evidence is not
+ * a reason to hold the lower tier off forever.
  */
 async function fireWindowAlerts(
   outcome: WindowOutcome,
   alertType: 'error_rate' | 'ttfb',
   env: Env,
   pageBreaches: Set<DimensionKey>,
+  deliveredPages: Set<string>,
   errors: unknown[]
 ): Promise<void> {
   for (const [key, sample] of outcome) {
@@ -558,8 +692,10 @@ async function fireWindowAlerts(
     if (alert === null) continue;
 
     try {
-      if (pageBreaches.has(key)) continue;
-      if (await pageEpisodeIsActive(env, alertType, sample)) continue;
+      const pageGuard = `${alertType}:${key}`;
+      // Only a confirmed page delivery suppresses the alternate ticket; an
+      // observed breach with no confirmed outcome keeps its cooldown check.
+      if (pageBreaches.has(key) && deliveredPages.has(pageGuard)) continue;
 
       const suppressed = await shouldSuppress(
         env.O11Y_ALERT_STATE,
@@ -594,11 +730,12 @@ async function fireWindowAlerts(
 /**
  * Top-level alert evaluation, called once per cron tick (every minute).
  *
- * Page windows are collected first, and each window's crossings are applied
- * before the next window or any healthy read, so a later failure cannot drop a
- * confirmed page. Ticket windows run after the page phases and suppress a
- * ticket while that dimension is breaching at page level or has an open page
- * episode.
+ * Page windows are collected first, and each confirmed result's crossings are
+ * applied before the next query runs, so a later failure cannot drop a page.
+ * Ticket windows run after the page phases: a ticket is suppressed only while
+ * that dimension is breaching at page level and the page was delivered, or by
+ * its own pre-existing cooldown marker. A failed page delivery leaves the
+ * ticket free to act, and missing page evidence does not outlive the marker.
  */
 export async function evaluateAlerts(env: Env, ctx?: SecretsExecutionContext): Promise<void> {
   const errors: unknown[] = [];
@@ -627,46 +764,61 @@ export async function evaluateAlerts(env: Env, ctx?: SecretsExecutionContext): P
   const errorRatePages = createPageEvidence(pageWindows.length);
   const ttfbPages = createPageEvidence(pageWindows.length);
   const pagedThisTick = new Set<string>();
+  const deliveredPages = new Set<string>();
+  const episodeReads: EpisodeReadCache = new Map();
 
-  // A page confirmed by one window is applied before the next window's reads,
-  // so an unrelated query failure later in the tick cannot discard it.
+  // Each independently confirmed result is merged and applied before the rest
+  // of that window runs, so an unrelated query cannot stall or discard a page.
+  const applyEvidence = async (
+    alertType: 'error_rate' | 'ttfb',
+    evidence: PageEvidence,
+    outcome: WindowOutcome
+  ): Promise<void> => {
+    mergePageOutcome(evidence, outcome);
+    await applyPageCrossings(
+      env,
+      alertType,
+      evidence,
+      errors,
+      pagedThisTick,
+      deliveredPages,
+      episodeReads
+    );
+  };
+
   for (const window of pageWindows) {
     try {
-      mergePageOutcome(
-        errorRatePages,
-        await collectErrorRateWindow(window, configByModel, env, ctx, errors)
+      await collectErrorRateWindow(window, configByModel, env, ctx, errors, outcome =>
+        applyEvidence('error_rate', errorRatePages, outcome)
       );
     } catch (err) {
       errors.push(new Error(`error_rate window (${window.longWindowMinutes}m)`, { cause: err }));
     }
-    await applyPageCrossings(env, 'error_rate', errorRatePages, errors, pagedThisTick);
 
     try {
-      mergePageOutcome(
-        ttfbPages,
-        await collectTtfbWindow(window, ttfbConfigByModel, env, ctx, errors)
+      await collectTtfbWindow(window, ttfbConfigByModel, env, ctx, errors, outcome =>
+        applyEvidence('ttfb', ttfbPages, outcome)
       );
     } catch (err) {
       errors.push(new Error(`ttfb window (${window.longWindowMinutes}m)`, { cause: err }));
     }
-    await applyPageCrossings(env, 'ttfb', ttfbPages, errors, pagedThisTick);
   }
-
-  // Healthy KV work runs last and only for dimensions every window observed
-  // clear, so it can neither delay nor discard a page.
-  await applyPageRecovery(env, 'error_rate', errorRatePages, errors);
-  await applyPageRecovery(env, 'ttfb', ttfbPages, errors);
 
   const errorRatePageBreaches = pageBreachKeys(errorRatePages);
   const ttfbPageBreaches = pageBreachKeys(ttfbPages);
 
   for (const window of ticketWindows) {
     try {
+      const outcome: WindowOutcome = new Map();
+      await collectErrorRateWindow(window, configByModel, env, ctx, errors, async collected => {
+        for (const [key, sample] of collected) outcome.set(key, sample);
+      });
       await fireWindowAlerts(
-        await collectErrorRateWindow(window, configByModel, env, ctx, errors),
+        outcome,
         'error_rate',
         env,
         errorRatePageBreaches,
+        deliveredPages,
         errors
       );
     } catch (err) {
@@ -674,13 +826,11 @@ export async function evaluateAlerts(env: Env, ctx?: SecretsExecutionContext): P
     }
 
     try {
-      await fireWindowAlerts(
-        await collectTtfbWindow(window, ttfbConfigByModel, env, ctx, errors),
-        'ttfb',
-        env,
-        ttfbPageBreaches,
-        errors
-      );
+      const outcome: WindowOutcome = new Map();
+      await collectTtfbWindow(window, ttfbConfigByModel, env, ctx, errors, async collected => {
+        for (const [key, sample] of collected) outcome.set(key, sample);
+      });
+      await fireWindowAlerts(outcome, 'ttfb', env, ttfbPageBreaches, deliveredPages, errors);
     } catch (err) {
       errors.push(new Error(`ttfb window (${window.longWindowMinutes}m)`, { cause: err }));
     }
@@ -725,6 +875,12 @@ export async function evaluateAlerts(env: Env, ctx?: SecretsExecutionContext): P
   } catch (err) {
     errors.push(new Error('enkrypt_dead_letter_queue evaluation', { cause: err }));
   }
+
+  // Healthy KV recovery runs after every page evaluator, so a slow or stalled
+  // scan cannot hold an infrastructure page. It stays before the aggregate
+  // error so its own failures are still reported.
+  await applyPageRecovery(env, 'error_rate', errorRatePages, errors, episodeReads);
+  await applyPageRecovery(env, 'ttfb', ttfbPages, errors, episodeReads);
 
   if (errors.length > 0) {
     const details = errors

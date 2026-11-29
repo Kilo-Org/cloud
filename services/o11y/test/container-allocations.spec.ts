@@ -291,39 +291,51 @@ describe('evaluateContainerAllocations', () => {
     });
   });
 
-  it('does not fall through to a ticket after the page marker expires while the episode is open', async () => {
+  it('does not fall through while above the page threshold, and a below-threshold reading follows the ticket cooldown', async () => {
     const { env, store } = makeEnv();
     const notify = vi.fn(async (_alert: AlertPayload) => {});
 
     await evaluateAt(env, 5000, notify);
     store.delete(`o11y:alert:page:container_capacity:cloudflare:${application.name}:containers`);
 
-    for (const total of [5000, 4999, 1500]) {
-      await evaluateAt(env, total, notify);
-    }
+    // Still page-level: the open episode suppresses a second page and no
+    // ticket or info may describe a condition the page already escalated.
+    await evaluateAt(env, 5000, notify);
     expect(notify).toHaveBeenCalledTimes(1);
 
-    for (let check = 0; check < 4; check += 1) {
-      await evaluateAt(env, 1500, notify);
-    }
+    // Below the page threshold there is no current page breach, so the ticket
+    // tier keeps its own cooldown.
+    await evaluateAt(env, 1500, notify);
     expect(notify.mock.calls.map(([alert]) => alert.severity)).toEqual(['page', 'ticket']);
   });
 
-  it('seeds the episode from an existing page marker instead of re-paging', async () => {
+  it('seeds an open legacy episode on the first clear, resets on an early recross, and pages only after three clears', async () => {
     const { env, store } = makeEnv();
-    store.set(
-      `o11y:alert:page:container_capacity:cloudflare:${application.name}:containers`,
-      new Date().toISOString()
-    );
+    const markerKey = `o11y:alert:page:container_capacity:cloudflare:${application.name}:containers`;
+    store.set(markerKey, new Date().toISOString());
     const notify = vi.fn(async (_alert: AlertPayload) => {});
+    await evaluateAt(env, 1500, notify);
+    expect(store.get(EPISODE_KEY)).toBe(JSON.stringify({ active: true, consecutiveBelowCount: 1 }));
+    expect(notify).not.toHaveBeenCalled();
+
+    // A recross before three clears resets the streak without paging.
+    await evaluateAt(env, 5000, notify);
+    expect(store.get(EPISODE_KEY)).toBe(JSON.stringify({ active: true, consecutiveBelowCount: 0 }));
+    expect(notify).not.toHaveBeenCalled();
+
+    for (let check = 0; check < 3; check += 1) {
+      await evaluateAt(env, 1500, notify);
+    }
+    expect(store.get(EPISODE_KEY)).toBe(
+      JSON.stringify({ active: false, consecutiveBelowCount: 0 })
+    );
+    expect(store.has(markerKey)).toBe(true);
+    expect(notify).not.toHaveBeenCalled();
 
     await evaluateAt(env, 5000, notify);
-
-    expect(notify).not.toHaveBeenCalled();
-    expect(JSON.parse(store.get(EPISODE_KEY) ?? '')).toEqual({
-      active: true,
-      consecutiveBelowCount: 0,
-    });
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify.mock.calls[0][0]).toMatchObject({ severity: 'page' });
+    expect(store.has(markerKey)).toBe(true);
   });
 
   it('does not close an unresolved page when a check cannot query the API', async () => {

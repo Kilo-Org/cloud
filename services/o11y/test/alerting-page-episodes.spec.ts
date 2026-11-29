@@ -15,7 +15,15 @@ const USAGE_QUEUE_ID = 'a'.repeat(32);
 const DEAD_LETTER_ID = 'd'.repeat(32);
 const ENKRYPT_DEAD_LETTER_ID = 'e'.repeat(32);
 
-type SampleMode = 'above' | 'below' | 'below-min' | 'empty' | 'invalid' | 'partial' | 'short-below';
+type SampleMode =
+  | 'above'
+  | 'below'
+  | 'below-min'
+  | 'empty'
+  | 'invalid'
+  | 'invalid-numerator'
+  | 'partial'
+  | 'short-below';
 
 const errorConfig: AlertingConfig = {
   model: 'gpt-4',
@@ -36,16 +44,28 @@ const ttfbConfig: TtfbAlertingConfig = {
 
 function makeKv() {
   const store = new Map<string, string>();
+  const gets = new Map<string, number>();
+  const failPuts = new Set<string>();
   return {
-    get: async (key: string) => store.get(key) ?? null,
+    get: async (key: string) => {
+      gets.set(key, (gets.get(key) ?? 0) + 1);
+      return store.get(key) ?? null;
+    },
     put: async (key: string, value: string) => {
+      if (failPuts.has(key)) throw new Error('kv put failed');
       store.set(key, value);
     },
     delete: async (key: string) => {
       store.delete(key);
     },
     store,
-  } as unknown as KVNamespace & { store: Map<string, string> };
+    gets,
+    failPuts,
+  } as unknown as KVNamespace & {
+    store: Map<string, string>;
+    gets: Map<string, number>;
+    failPuts: Set<string>;
+  };
 }
 
 function makeConfigNamespace(errors: AlertingConfig[], ttfb: TtfbAlertingConfig[]) {
@@ -92,6 +112,29 @@ function analyticsEngineRows(sql: string, mode: SampleMode): unknown[] {
           },
         ]
       : [];
+  }
+  if (mode === 'invalid-numerator') {
+    // The volume qualifies, but the numerator is missing or larger than the
+    // total: unusable, so the episode must not advance either way.
+    return isTtfb
+      ? [
+          {
+            provider: 'openai',
+            model: 'gpt-4',
+            client_name: 'kilo-gateway',
+            weighted_slow: 20_000,
+            weighted_total: 10_000,
+          },
+        ]
+      : [
+          {
+            provider: 'openai',
+            model: 'gpt-4',
+            client_name: 'kilo-gateway',
+            weighted_errors: null,
+            weighted_total: 10_000,
+          },
+        ];
   }
   if (mode === 'invalid') {
     // Zero volume makes the burn rate NaN; it must not read as healthy.
@@ -186,6 +229,7 @@ function makeFetch(state: {
   fail?: (sql: string) => boolean;
   rows?: (sql: string) => unknown[];
   failSlack?: (body: string) => boolean;
+  hold?: { match: (sql: string) => boolean; gate: Promise<void> };
 }) {
   const slackMessages: Array<{ webhook: string; body: unknown }> = [];
   const fetchFn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -193,6 +237,7 @@ function makeFetch(state: {
 
     if (url.endsWith('/analytics_engine/sql')) {
       const sql = requestBody(init);
+      if (state.hold?.match(sql)) await state.hold.gate;
       if (state.fail?.(sql)) return new Response('upstream failed', { status: 500 });
       return Response.json({ data: state.rows?.(sql) ?? analyticsEngineRows(sql, state.mode) });
     }
@@ -560,5 +605,230 @@ describe('evaluateAlerts SLO page episodes', () => {
     expect(delivered).toHaveLength(2);
     expect(delivered[1]).toContain('gpt-4o');
     expect(kv.store.has('o11y:episode:page:error_rate:openai:gpt-4o:kilo-gateway')).toBe(true);
+  });
+
+  it('seeds an open legacy episode on the first clear, resets on an early recross, and pages only after three clears', async () => {
+    const kv = makeKv();
+    const markerKey = 'o11y:alert:page:error_rate:openai:gpt-4:kilo-gateway';
+    kv.store.set(markerKey, new Date().toISOString());
+    const state: { mode: SampleMode; backlog: number } = { mode: 'below', backlog: 0 };
+    const { fetchFn, slackMessages } = makeFetch(state);
+    vi.stubGlobal('fetch', fetchFn);
+    const env = makeEnv(kv, makeConfigNamespace([errorConfig], []));
+    const pageBodies = () =>
+      slackMessages
+        .filter(message => message.webhook === PAGE_WEBHOOK)
+        .map(message => JSON.stringify(message.body));
+    await evaluateAlerts(env);
+    expect(kv.store.get(ERROR_EPISODE_KEY)).toBe(
+      JSON.stringify({ active: true, consecutiveBelowCount: 1 })
+    );
+    expect(pageBodies()).toHaveLength(0);
+
+    // A recross before three clears resets the streak without paging.
+    state.mode = 'above';
+    await evaluateAlerts(env);
+    expect(kv.store.get(ERROR_EPISODE_KEY)).toBe(
+      JSON.stringify({ active: true, consecutiveBelowCount: 0 })
+    );
+    expect(pageBodies()).toHaveLength(0);
+
+    // Three clears close the episode; the legacy page marker is still there.
+    state.mode = 'below';
+    for (let check = 0; check < 3; check += 1) await evaluateAlerts(env);
+    expect(kv.store.get(ERROR_EPISODE_KEY)).toBe(
+      JSON.stringify({ active: false, consecutiveBelowCount: 0 })
+    );
+    expect(kv.store.has(markerKey)).toBe(true);
+
+    state.mode = 'above';
+    await evaluateAlerts(env);
+    expect(pageBodies()).toHaveLength(1);
+    expect(pageBodies()[0]).toContain('LLM Error Rate SLO Breach');
+    expect(kv.store.has(markerKey)).toBe(true);
+  });
+
+  it('delivers a confirmed TTFB group before an unrelated short query resolves', async () => {
+    const kv = makeKv();
+    const slowModel: TtfbAlertingConfig = { ...ttfbConfig, model: 'gpt-4', ttfbThresholdMs: 2000 };
+    const fastModel: TtfbAlertingConfig = { ...ttfbConfig, model: 'gpt-4o', ttfbThresholdMs: 1000 };
+    let release: () => void = () => {};
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    const state = {
+      mode: 'empty' as SampleMode,
+      backlog: 0,
+      hold: {
+        match: (sql: string) =>
+          sql.includes('double1 > 1000') && /INTERVAL '[13]' MINUTE/.test(sql),
+        gate,
+      },
+      rows: (sql: string) => {
+        if (!sql.includes('double1 >')) return [];
+        const model = sql.includes('double1 > 1000') ? 'gpt-4o' : 'gpt-4';
+        return [
+          {
+            provider: 'openai',
+            model,
+            client_name: 'kilo-gateway',
+            weighted_slow: 9_000,
+            weighted_total: 10_000,
+          },
+        ];
+      },
+    };
+    const { fetchFn, slackMessages } = makeFetch(state);
+    vi.stubGlobal('fetch', fetchFn);
+    const env = makeEnv(kv, makeConfigNamespace([], [slowModel, fastModel]));
+
+    const run = evaluateAlerts(env);
+    await vi.waitFor(() => {
+      expect(slackMessages.filter(message => message.webhook === PAGE_WEBHOOK)).toHaveLength(1);
+    });
+    const firstPage = JSON.stringify(
+      slackMessages.find(message => message.webhook === PAGE_WEBHOOK)?.body
+    );
+    expect(firstPage).toContain('gpt-4');
+    expect(firstPage).not.toContain('gpt-4o');
+
+    release();
+    await run;
+  });
+
+  it('allows a qualifying ticket after an explicitly failed page when the cooldown permits', async () => {
+    const kv = makeKv();
+    const state: {
+      mode: SampleMode;
+      backlog: number;
+      rows: (sql: string) => unknown[];
+      failSlack?: (body: string) => boolean;
+    } = {
+      mode: 'empty',
+      backlog: 0,
+      rows: sql =>
+        sql.includes("blob4 = '1'")
+          ? [
+              {
+                provider: 'openai',
+                model: 'gpt-4',
+                client_name: 'kilo-gateway',
+                weighted_errors: 1_000,
+                weighted_total: 10_000,
+              },
+            ]
+          : [],
+      failSlack: body => body.includes('PAGE') && body.includes('gpt-4'),
+    };
+    const { fetchFn, slackMessages } = makeFetch(state);
+    vi.stubGlobal('fetch', fetchFn);
+    const env = makeEnv(kv, makeConfigNamespace([errorConfig], []));
+
+    await expect(evaluateAlerts(env)).rejects.toThrow(/error_rate page episode/);
+    const tickets = slackMessages.filter(message => message.webhook === TICKET_WEBHOOK);
+    expect(tickets).toHaveLength(1);
+    expect(JSON.stringify(tickets[0].body)).toContain('TICKET');
+    expect(slackMessages.filter(message => message.webhook === PAGE_WEBHOOK)).toHaveLength(0);
+
+    state.failSlack = undefined;
+    await evaluateAlerts(env);
+    const pages = slackMessages.filter(message => message.webhook === PAGE_WEBHOOK);
+    expect(pages).toHaveLength(1);
+    expect(slackMessages.filter(message => message.webhook === TICKET_WEBHOOK)).toHaveLength(1);
+  });
+
+  it('does not hold tickets forever when the page short window has no evidence', async () => {
+    const kv = makeKv();
+    const state: {
+      mode: SampleMode;
+      backlog: number;
+      fail?: (sql: string) => boolean;
+      rows?: (sql: string) => unknown[];
+    } = { mode: 'above', backlog: 0 };
+    const { fetchFn, slackMessages } = makeFetch(state);
+    vi.stubGlobal('fetch', fetchFn);
+    const env = makeEnv(kv, makeConfigNamespace([errorConfig], []));
+
+    await evaluateAlerts(env);
+    expect(kv.store.has(ERROR_EPISODE_KEY)).toBe(true);
+    kv.store.delete('o11y:alert:page:error_rate:openai:gpt-4:kilo-gateway');
+
+    state.mode = 'empty';
+    state.fail = sql => /INTERVAL '[13]' MINUTE/.test(sql);
+    state.rows = sql =>
+      sql.includes("blob4 = '1'")
+        ? [
+            {
+              provider: 'openai',
+              model: 'gpt-4',
+              client_name: 'kilo-gateway',
+              weighted_errors: 1_000,
+              weighted_total: 10_000,
+            },
+          ]
+        : [];
+    await expect(evaluateAlerts(env)).rejects.toThrow(/error_rate short window/);
+
+    const tickets = slackMessages.filter(message => message.webhook === TICKET_WEBHOOK);
+    expect(tickets).toHaveLength(1);
+    expect(kv.store.has(ERROR_EPISODE_KEY)).toBe(true);
+  });
+
+  it('keeps an active episode count when the numerator is invalid', async () => {
+    const kv = makeKv();
+    const state: { mode: SampleMode; backlog: number } = { mode: 'above', backlog: 0 };
+    const { fetchFn, slackMessages } = makeFetch(state);
+    vi.stubGlobal('fetch', fetchFn);
+    const env = makeEnv(kv, makeConfigNamespace([errorConfig], []));
+
+    await evaluateAlerts(env);
+    state.mode = 'below';
+    await evaluateAlerts(env);
+    await evaluateAlerts(env);
+    expect(JSON.parse(kv.store.get(ERROR_EPISODE_KEY) ?? '')).toEqual({
+      active: true,
+      consecutiveBelowCount: 2,
+    });
+
+    state.mode = 'invalid-numerator';
+    await evaluateAlerts(env);
+    expect(JSON.parse(kv.store.get(ERROR_EPISODE_KEY) ?? '')).toEqual({
+      active: true,
+      consecutiveBelowCount: 2,
+    });
+    expect(slackMessages.filter(message => message.webhook === PAGE_WEBHOOK)).toHaveLength(1);
+  });
+
+  it('reads one episode key once per tick while the dimension keeps breaching', async () => {
+    const kv = makeKv();
+    const state: { mode: SampleMode; backlog: number } = { mode: 'above', backlog: 0 };
+    const { fetchFn } = makeFetch(state);
+    vi.stubGlobal('fetch', fetchFn);
+    const env = makeEnv(kv, makeConfigNamespace([errorConfig], []));
+
+    await evaluateAlerts(env);
+    expect(kv.gets.get(ERROR_EPISODE_KEY)).toBe(1);
+
+    await evaluateAlerts(env);
+    expect(kv.gets.get(ERROR_EPISODE_KEY)).toBe(2);
+  });
+
+  it('records a delivered page before storage writes, so a failed write does not repeat it as a ticket', async () => {
+    const kv = makeKv();
+    kv.failPuts.add(ERROR_EPISODE_KEY);
+    const state: { mode: SampleMode; backlog: number } = { mode: 'above', backlog: 0 };
+    const { fetchFn, slackMessages } = makeFetch(state);
+    vi.stubGlobal('fetch', fetchFn);
+    const env = makeEnv(kv, makeConfigNamespace([errorConfig], []));
+
+    await expect(evaluateAlerts(env)).rejects.toThrow(/error_rate page episode/);
+
+    expect(slackMessages.filter(message => message.webhook === PAGE_WEBHOOK)).toHaveLength(1);
+    expect(slackMessages.filter(message => message.webhook === TICKET_WEBHOOK)).toHaveLength(0);
+    expect(kv.store.has(ERROR_EPISODE_KEY)).toBe(false);
+
+    kv.failPuts.clear();
+    await evaluateAlerts(env);
+    expect(slackMessages.filter(message => message.webhook === PAGE_WEBHOOK)).toHaveLength(2);
   });
 });

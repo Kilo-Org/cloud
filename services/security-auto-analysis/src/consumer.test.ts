@@ -231,6 +231,7 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
         { queue: 'security-auto-analysis-owner', messages: [message] } as never,
         {
           HYPERDRIVE: { connectionString: 'postgres://example' },
+          ENVIRONMENT: 'development',
           NEXTAUTH_SECRET: { get: async () => 'next-auth-secret' },
           INTERNAL_API_SECRET: { get: async () => 'internal-api-secret' },
           CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
@@ -239,6 +240,7 @@ describe('consumeOwnerBatch scheduled lifecycle handoff', () => {
           },
         } as unknown as CloudflareEnv
       );
+      expect(transitionAnalysisStartLifecycle).toHaveBeenCalled();
       expect(updateQueueFromPending).toHaveBeenCalledOnce();
       expect(message.ack).not.toHaveBeenCalled();
       expect(message.retry).toHaveBeenCalledOnce();

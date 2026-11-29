@@ -385,7 +385,12 @@ const EDGES: Edge[] = [
   },
 ];
 
-const runtimeNames = ['VERCEL_ENV', 'VERCEL_TARGET_ENV', 'KILO_STS_WORKLOAD'] as const;
+const runtimeNames = [
+  'VERCEL_ENV',
+  'VERCEL_TARGET_ENV',
+  'KILO_STS_WORKLOAD',
+  'INTERNAL_API_SECRET',
+] as const;
 const savedRuntime = Object.fromEntries(runtimeNames.map(name => [name, process.env[name]]));
 
 function setRuntime(values: Partial<Record<(typeof runtimeNames)[number], string>>): void {
@@ -411,6 +416,8 @@ async function load(
     INTERNAL_API_SECRET: secret,
   }));
   jest.doMock('@/lib/web-config.server', () => ({ SESSION_SYNC_WORKER_URL }));
+  // The reader resolves the legacy credential per request, so the attempt's secret is an env value.
+  process.env.INTERNAL_API_SECRET = secret;
   const call = await edge.load();
   jest.dontMock('@kilocode/web-shared/lib/config.server');
   jest.dontMock('@/lib/web-config.server');

@@ -429,12 +429,12 @@ const EXCEPTIONS = {
   },
   'services/code-review-infra/src/secrets-compare.ts': {
     reason:
-      'Code Review: post-admission parity diagnostic comparing the legacy and STS copies of BACKEND_AUTH_TOKEN, not a request credential check',
+      'Code Review: post-admission parity diagnostic comparing the legacy and STS copies of INTERNAL_API_SECRET, CALLBACK_TOKEN_SECRET and BACKEND_AUTH_TOKEN, not a request credential check',
     signals: { primitive: 1 },
     pins: [
-      "const COMPARED_NAME = 'BACKEND_AUTH_TOKEN'",
-      'readSecretsStoreSecret(env, COMPARED_NAME)',
-      'readBundleSecret(binding, COMPARED_NAME)',
+      'const COMPARED_NAMES = [',
+      'readSecretsStoreSecret(env, name)',
+      'readBundleSecret(binding, name)',
       "timingSafeEqual(stored, bundled) ? 'match' : 'mismatch'",
     ],
   },

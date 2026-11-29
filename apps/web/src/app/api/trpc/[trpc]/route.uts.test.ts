@@ -97,6 +97,9 @@ import type * as DrizzleOrm from 'drizzle-orm';
 import type * as FindUserById from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
+import jwt from 'jsonwebtoken';
+import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { KILO_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
 
 let fixture: UtsFixture;
 let feed: UtsFixtureFeed;
@@ -790,5 +793,118 @@ describe('request telemetry', () => {
 
     expect(response.status).toBe(200);
     expect(mockSetTag).toHaveBeenCalledWith('userId', user.id);
+  });
+});
+
+describe('a legacy token with an audience the route does not accept', () => {
+  /** A legacy user token as `generateApiToken` issues it, with an `aud` claim. */
+  function legacyTokenWithAudience(user: User, aud: string | string[]): string {
+    return jwt.sign(
+      {
+        env: process.env.NODE_ENV,
+        kiloUserId: user.id,
+        apiTokenPepper: user.api_token_pepper,
+        version: KILO_TOKEN_VERSION,
+        aud,
+      },
+      NEXTAUTH_SECRET,
+      { algorithm: 'HS256', expiresIn: 3600 }
+    );
+  }
+
+  const legacyUser = () => insertTestUser({ api_token_pepper: crypto.randomUUID() });
+
+  describe.each([
+    ['the default mode', 'legacy-only'],
+    ['legacy-and-uts', 'legacy-and-uts'],
+  ])('%s', (_mode, mode) => {
+    beforeEach(() => {
+      process.env[KILO_API_BEARER_ACCEPT_ENV] = mode;
+    });
+
+    // The JSONL half of this contract is a stream-level 200 with a per-call 401, so its stock
+    // client proof lives in `route.uts-jsonl-client.test.ts`; the plain batch stays a real 401.
+    test('JSON: a wrong audience keeps the sign-in refusal, never a bearer refusal', async () => {
+      const user = await legacyUser();
+
+      const response = await trpcBatch(
+        ['user.getMe'],
+        legacyTokenWithAudience(user, 'kilo-gateway')
+      );
+
+      expect(response.status).toBe(401);
+      expect(response.headers.get('www-authenticate')).toBeNull();
+      const { errors } = await contextRefusal(response, {});
+      expect(errors.map(error => error?.data?.code)).toEqual(['UNAUTHORIZED']);
+      expect(errors[0]?.data?.authRequired).toBe(true);
+      expect(errors[0]?.data?.bearerRefusal).toBeUndefined();
+      expect(mockVerifierState).not.toHaveBeenCalled();
+    });
+
+    test('notifications answer a wrong audience with the re-sign-in notice', async () => {
+      const user = await legacyUser();
+      const request = new NextRequest('http://localhost:3000/api/users/notifications', {
+        headers: { authorization: `Bearer ${legacyTokenWithAudience(user, 'kilo-gateway')}` },
+      });
+      mockHeaders.mockResolvedValue(request.headers);
+
+      const response = await notificationsGet(request);
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({
+        notifications: [expect.objectContaining({ id: expect.stringMatching(/^reauthenticate-/) })],
+      });
+    });
+  });
+
+  test('the default mode still admits a multi-audience token', async () => {
+    process.env[KILO_API_BEARER_ACCEPT_ENV] = 'legacy-only';
+    const user = await legacyUser();
+
+    const response = await trpcBatch(
+      ['user.getMe'],
+      legacyTokenWithAudience(user, ['kilo-api', 'kilo-gateway'])
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain(user.id);
+  });
+
+  test.each(FORMATS)(
+    '%s: legacy-and-uts refuses a multi-audience token with a typed 401, no sign-out',
+    async (_label, format) => {
+      const user = await legacyUser();
+
+      const response = await trpcBatch(
+        ['user.getMe'],
+        legacyTokenWithAudience(user, ['kilo-api', 'kilo-gateway']),
+        format
+      );
+
+      expect(response.status).toBe(401);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(response.headers.get('www-authenticate')).toBe('Bearer error="invalid_token"');
+      const { text, errors } = await contextRefusal(response, format);
+      expect(errors[0]?.data?.authRequired).toBeUndefined();
+      expect(errors[0]?.data?.bearerRefusal).toEqual({ error: 'invalid_token' });
+      expect(text).not.toContain(user.id);
+      expect(mockVerifierState).not.toHaveBeenCalled();
+    }
+  );
+
+  test('notifications send the typed 401 for a multi-audience token under legacy-and-uts', async () => {
+    const user = await legacyUser();
+    const token = legacyTokenWithAudience(user, ['kilo-api', 'kilo-gateway']);
+    const request = new NextRequest('http://localhost:3000/api/users/notifications', {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    mockHeaders.mockResolvedValue(request.headers);
+
+    const response = await notificationsGet(request);
+
+    expect(response.status).toBe(401);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    const body: unknown = await response.json();
+    expect(body).not.toHaveProperty('notifications');
   });
 });

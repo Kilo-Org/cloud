@@ -201,16 +201,26 @@ describe('the single-audience rule of a dual-mode opted-in route', () => {
     expect(result.kiloUserId).toBe('test-user-audience');
   });
 
+  test('refuses a token the audience policy admitted that names more than one audience', () => {
+    const result = validate(['kilo-api', 'kilo-gateway'], true);
+
+    expect(result.reason).toBe('audience_not_allowed');
+    expect(result.multipleAudiencesRefused).toBe(true);
+    expect(result.kiloUserId).toBeUndefined();
+  });
+
   test.each([
-    ['two audiences including the expected one', ['kilo-api', 'kilo-gateway']],
     ['the expected audience repeated', ['kilo-api', 'kilo-api']],
     ['another audience', 'kilo-gateway'],
     ['an array without the expected audience', ['kilo-gateway']],
-  ])('refuses %s after the signature', (_label, aud) => {
-    const result = validate(aud, true);
+  ])('keeps the existing audience refusal for %s, with or without the option', (_label, aud) => {
+    for (const singleLegacyAudience of [true, undefined]) {
+      const result = validate(aud, singleLegacyAudience);
 
-    expect(result.reason).toBe('audience_not_allowed');
-    expect(result.kiloUserId).toBeUndefined();
+      expect(result.reason).toBe('audience_not_allowed');
+      expect(result.multipleAudiencesRefused).toBeUndefined();
+      expect(result.kiloUserId).toBeUndefined();
+    }
   });
 
   test('leaves a multi-audience token to the existing rule when the option is unset', () => {

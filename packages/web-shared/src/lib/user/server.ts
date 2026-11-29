@@ -1060,8 +1060,8 @@ function utsInsufficientScope(
  * Which legacy path an opted-in route's bearer runs. `legacy-only`: the mode admits no UTS token,
  * so the legacy path runs exactly as on a route that did not opt in. `legacy-and-uts`: the mode
  * admits both families and the request carries no UTS bearer, so the legacy path runs with the
- * dual-mode rules of design 9.1: one `kilo-api` audience at most, and a signed organization equal
- * to the organization the route names.
+ * one dual-mode rule of design 9.1 (Q40): one `kilo-api` audience at most. Its organization,
+ * membership, header and Cloud Agent authority checks stay those of the legacy path.
  */
 type LegacyBearerPath = 'legacy-only' | 'legacy-and-uts';
 
@@ -1120,13 +1120,19 @@ async function resolveKiloApiBearer(
     );
   }
   if ('refusal' in uts) return utsInsufficientScope('mixed_scopes', verifierState.resource, null);
+  // The route's own organization is the only organization context, compared in its canonical
+  // spelling. The shared verifier compares the signed `org` with it exactly and UTS signs the
+  // canonical spelling (a Postgres `uuid`), so a path naming the same organization in another
+  // case is not refused.
+  const routeOrganizationId =
+    uts.organizationId === undefined ? null : canonicalOrganizationId(uts.organizationId);
   // Read the feed's workload token alongside verification, so a cold feed or bootstrap call does
   // not spend its deadline minting it. Scheduling only: the verifier below decides.
   if (transport.prewarmsFeedToken(token)) verifierState.prewarmFeedToken(waitUntil);
   const verified = await transport.verifyKiloApiUtsBearer(
     verifierState.verifier,
     authorization,
-    uts,
+    { ...uts, ...(routeOrganizationId !== null && { organizationId: routeOrganizationId }) },
     waitUntil
   );
   if (!verified.ok) {
@@ -1150,14 +1156,14 @@ async function resolveKiloApiBearer(
   if (actor !== null) {
     return utsInsufficientScope('actor_not_allowed', verifierState.resource, uts.scope);
   }
-  // The route's own organization is the only organization context. A signed `org` must equal it,
-  // so an org-bound token never reaches a personal route, and an organization header may only
-  // repeat it, so a header never upgrades a personal route. Refused before any database read.
-  const routeOrganizationId = uts.organizationId ?? null;
+  // A signed `org` must equal the route's organization, so an org-bound token never reaches a
+  // personal route, and an organization header may only repeat it, so a header never upgrades a
+  // personal route. Refused before any database read.
   const headerOrganizationId = headersList.get(ORGANIZATION_ID_HEADER);
   if (
-    org !== routeOrganizationId ||
-    (headerOrganizationId !== null && headerOrganizationId !== routeOrganizationId)
+    (org === null ? null : canonicalOrganizationId(org)) !== routeOrganizationId ||
+    (headerOrganizationId !== null &&
+      canonicalOrganizationId(headerOrganizationId) !== routeOrganizationId)
   ) {
     return bearerGateRefusal(403, 'org_mismatch', { error: 'org_mismatch' }, {});
   }
@@ -1292,12 +1298,12 @@ async function resolveUserFromAuth(
   // also val.town and other blessed API users who are given their own custom JWTs use this path
   if (authViaTokenFromHeaders(headersList)) {
     const rawAuthorization = headersList.get('Authorization');
-    // Set only for an opted-in route in `legacy-and-uts`; see `LegacyBearerPath`.
-    let dualModeRoute: KiloApiUtsPolicy | undefined;
+    // True only for an opted-in route in `legacy-and-uts`; see `LegacyBearerPath`.
+    let dualMode = false;
     if (opts.uts !== undefined) {
       const resolved = await resolveKiloApiBearer(opts, opts.uts, headersList, rawAuthorization);
       if (typeof resolved !== 'string') return resolved;
-      if (resolved === 'legacy-and-uts') dualModeRoute = opts.uts;
+      dualMode = resolved === 'legacy-and-uts';
     }
     const bearer = extractBearerToken(rawAuthorization);
     let decoded: ReturnType<typeof jwt.decode>;
@@ -1334,19 +1340,17 @@ async function resolveUserFromAuth(
       runtimeProxyAttestationVerified,
       requestPathname: opts.requestPathname,
       observeAdmission: true,
-      singleLegacyAudience: dualModeRoute !== undefined,
+      singleLegacyAudience: dualMode,
     });
     if (authorizationValidationResult.error != undefined) {
-      // On a dual-mode route the audience refusal is the bearer gate's typed answer, so a route or
-      // the tRPC context sends it as a rejected token rather than as a missing session. Every
-      // other route keeps the legacy 401.
-      if (
-        dualModeRoute !== undefined &&
-        authorizationValidationResult.reason === 'audience_not_allowed'
-      ) {
+      // Only the Q40 refusal of a dual-mode route (a token the audience policy admitted, but with
+      // more than one audience) is the bearer gate's typed answer, which a route or the tRPC
+      // context sends as a rejected token. Every other refusal, a wrong audience included, keeps
+      // the legacy 401 and its re-sign-in contract.
+      if (authorizationValidationResult.multipleAudiencesRefused === true) {
         return bearerGateRefusal(
           401,
-          'legacy_audience_not_allowed',
+          'legacy_multiple_audiences',
           { error: 'invalid_token' },
           { 'www-authenticate': bearerChallenge('error="invalid_token"', null) }
         );
@@ -1366,25 +1370,6 @@ async function resolveUserFromAuth(
         tokenSource,
         cloudAgentAuthority: scope,
       });
-    }
-    // Design 9.1 on a dual-mode route that names its organization: a legacy token bound to an
-    // organization acts only in that signed organization, whatever the header or the caller's
-    // other memberships could select. Refused before any database read. An unbound token keeps
-    // selecting with the header and membership as before, and a request needing more than one
-    // scope names no route organization, so nothing binds it there.
-    const routeOrganizationId =
-      dualModeRoute !== undefined && !('refusal' in dualModeRoute)
-        ? dualModeRoute.organizationId
-        : undefined;
-    const signedOrganizationId = scope
-      ? (scope.organizationId ?? undefined)
-      : authorizationValidationResult.organizationId;
-    if (
-      routeOrganizationId !== undefined &&
-      signedOrganizationId !== undefined &&
-      signedOrganizationId !== routeOrganizationId
-    ) {
-      return bearerGateRefusal(403, 'legacy_org_mismatch', { error: 'org_mismatch' }, {});
     }
     const fromDb = scope ? db : readDb;
     const user = await findUserById(authorizationValidationResult.kiloUserId, fromDb);
@@ -1792,6 +1777,15 @@ async function checkDeviceSession(
 
 export const uuidSchema = z.uuid();
 const uuid = uuidSchema;
+
+/**
+ * An organization id in its canonical (lowercase) UUID spelling, or the value unchanged when it is
+ * not a UUID, so a malformed id still matches no organization and fails closed.
+ */
+function canonicalOrganizationId(value: string): string {
+  return uuid.safeParse(value).success ? value.toLowerCase() : value;
+}
+
 // Namespace UUID for generating UUIDs from legacy user IDs
 const USER_UUID_NAMESPACE = '6ba7b810-9dad-11d1-80b4-00c04fd430c8'; // DNS namespace UUID
 

@@ -53,6 +53,10 @@ import {
 } from '@kilocode/web-shared/tests/helpers/uts-fixture.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { browserSessionCookieNames } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import jwt from 'jsonwebtoken';
+import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { KILO_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
+import type { User } from '@kilocode/db/schema';
 
 let fixture: UtsFixture;
 let feed: UtsFixtureFeed;
@@ -88,13 +92,17 @@ afterEach(() => {
 });
 
 /** The app's real consumer: the stock streaming link, with fetch looped back to the route. */
-function client(headers: Record<string, string>) {
+function client(headers: Record<string, string>, onResponse?: (response: Response) => void) {
   return createTRPCClient<RootRouter>({
     links: [
       httpBatchStreamLink({
         url: 'http://localhost:3000/api/trpc',
         headers,
-        fetch: (input, init) => trpcGet(new Request(input, init)),
+        fetch: async (input, init) => {
+          const response = await trpcGet(new Request(input, init));
+          onResponse?.(response);
+          return response;
+        },
       }),
     ],
   });
@@ -189,5 +197,50 @@ describe('httpBatchStreamLink against /api/trpc', () => {
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(mockReadBrowserSession).toHaveBeenCalledTimes(1);
     expect(mockGetServerSession).not.toHaveBeenCalled();
+  });
+});
+
+/** A legacy user token as `generateApiToken` issues it, with an `aud` claim. */
+function legacyTokenWithAudience(user: User, aud: string | string[]): string {
+  return jwt.sign(
+    {
+      env: process.env.NODE_ENV,
+      kiloUserId: user.id,
+      apiTokenPepper: user.api_token_pepper,
+      version: KILO_TOKEN_VERSION,
+      aud,
+    },
+    NEXTAUTH_SECRET,
+    { algorithm: 'HS256', expiresIn: 3600 }
+  );
+}
+
+describe('a legacy token with an audience the route does not accept (JSONL)', () => {
+  describe.each([
+    ['the default mode', undefined],
+    ['legacy-and-uts', 'legacy-and-uts'],
+  ])('%s', (_label, mode) => {
+    test('answers HTTP 200 and streams a per-call UNAUTHORIZED with authRequired', async () => {
+      if (mode === undefined) delete process.env[KILO_API_BEARER_ACCEPT_ENV];
+      else process.env[KILO_API_BEARER_ACCEPT_ENV] = mode;
+      const user = await insertTestUser({ api_token_pepper: crypto.randomUUID() });
+      const token = legacyTokenWithAudience(user, 'kilo-gateway');
+
+      const responses: Response[] = [];
+      const stream = client({ authorization: `Bearer ${token}` }, response => {
+        responses.push(response);
+      });
+      const error = await refusalOf(stream.user.getMe.query());
+
+      // The ordinary AuthContextError keeps the stream's 200; the refusal is the call's own 401.
+      expect(responses).toHaveLength(1);
+      expect(responses[0]?.status).toBe(200);
+      expect(responses[0]?.headers.get('www-authenticate')).toBeNull();
+      expect(error.data?.code).toBe('UNAUTHORIZED');
+      expect(error.data?.httpStatus).toBe(401);
+      expect(error.data?.authRequired).toBe(true);
+      expect(error.data?.bearerRefusal).toBeUndefined();
+      expect(mockVerifierState).not.toHaveBeenCalled();
+    });
   });
 });

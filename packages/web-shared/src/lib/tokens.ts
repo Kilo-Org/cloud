@@ -126,10 +126,11 @@ type AuthorizationHeaderOptions = {
   observeAdmission?: boolean;
   /**
    * Set only for a route that opted in to UTS while the mode admits both families
-   * (`legacy-and-uts`). After the signature and the audience check, a token naming
-   * more than one audience is refused even when the expected one is among them
-   * (design 9.1, Q40). A token without an audience stays accepted, as everywhere
-   * the legacy path accepts it today.
+   * (`legacy-and-uts`). A token the audience policy admitted but that names more
+   * than one audience is then refused, even when the expected one is among them
+   * (design 9.1, Q40), and only that refusal carries `multipleAudiencesRefused`.
+   * A token without an audience stays accepted, as everywhere the legacy path
+   * accepts it today.
    */
   singleLegacyAudience?: boolean;
 };
@@ -182,17 +183,29 @@ function admitVerifiedToken(
   options: AuthorizationHeaderOptions | undefined
 ) {
   if (
-    !isKiloResourceAudienceAllowed(payload.aud, {
-      audience: policyAudience,
-      mode: 'allow-legacy',
-    }) ||
-    (options?.singleLegacyAudience === true && Array.isArray(payload.aud) && payload.aud.length > 1)
+    !isKiloResourceAudienceAllowed(payload.aud, { audience: policyAudience, mode: 'allow-legacy' })
   ) {
     const traceability_logging_id = crypto.randomUUID();
     warnExceptInTest(`Invalid token (${traceability_logging_id})`);
     return {
       error: `Invalid token (${traceability_logging_id})`,
       reason: 'audience_not_allowed',
+    };
+  }
+
+  // Q40 on a dual-mode route. The reason stays the existing audience refusal, so the
+  // admission telemetry gains no outcome; the flag tells the caller this refusal apart.
+  if (
+    options?.singleLegacyAudience === true &&
+    Array.isArray(payload.aud) &&
+    payload.aud.length > 1
+  ) {
+    const traceability_logging_id = crypto.randomUUID();
+    warnExceptInTest(`Invalid token (${traceability_logging_id})`);
+    return {
+      error: `Invalid token (${traceability_logging_id})`,
+      reason: 'audience_not_allowed',
+      multipleAudiencesRefused: true as const,
     };
   }
 

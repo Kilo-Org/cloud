@@ -536,6 +536,76 @@ describe('kilo-api bearer acceptance: legacy-and-uts', () => {
       expect(result.authFailedResponse?.status).toBe(403);
     });
 
+    describe('organization ids in another spelling', () => {
+      /** The same UUID with its first half uppercased: neither the canonical nor the upper form. */
+      const mixedCase = (id: string) => id.slice(0, 18).toUpperCase() + id.slice(18);
+
+      test('the same organization in another case on the route and header is admitted', async () => {
+        const { user, organizationId } = await member();
+        // UTS signs the canonical (lowercase) spelling.
+        bearer(await utsToken({ sub: user.id, org: organizationId }), {
+          [ORGANIZATION_ID_HEADER]: mixedCase(organizationId),
+        });
+
+        const result = await getUserFromAuth(orgRoute(organizationId.toUpperCase()));
+
+        expect(result.user?.id).toBe(user.id);
+        expect(result.organizationId).toBe(organizationId);
+        expect(result.utsRefusal).toBeUndefined();
+      });
+
+      test('a header naming another organization in any case is refused', async () => {
+        const { user, organizationId } = await member();
+        const other = await member();
+        bearer(await utsToken({ sub: user.id, org: organizationId }), {
+          [ORGANIZATION_ID_HEADER]: other.organizationId.toUpperCase(),
+        });
+
+        await expectOrgMismatch(await getUserFromAuth(orgRoute(organizationId.toUpperCase())));
+      });
+
+      test('a route naming another organization in another case is refused', async () => {
+        const { user, organizationId } = await member();
+        const other = await member();
+        bearer(await utsToken({ sub: user.id, org: organizationId }));
+
+        const result = await getUserFromAuth(orgRoute(other.organizationId.toUpperCase()));
+
+        expect(result.user).toBeNull();
+        expect(result.utsRefusal).toEqual({ error: 'org_mismatch' });
+        expect(result.authFailedResponse?.status).toBe(403);
+      });
+
+      test('a personal token stays refused on an org route in another case', async () => {
+        const { user, organizationId } = await member();
+        bearer(await utsToken({ sub: user.id }));
+
+        const result = await getUserFromAuth(orgRoute(organizationId.toUpperCase()));
+
+        expect(result.user).toBeNull();
+        expect(result.authFailedResponse?.status).toBe(403);
+      });
+
+      test('a malformed route organization is refused', async () => {
+        const { user, organizationId } = await member();
+        bearer(await utsToken({ sub: user.id, org: organizationId }));
+
+        const result = await getUserFromAuth(orgRoute(`${organizationId}x`));
+
+        expect(result.user).toBeNull();
+        expect(result.authFailedResponse?.status).toBe(403);
+      });
+
+      test('a personal route still refuses an organization header in another case', async () => {
+        const { user, organizationId } = await member();
+        bearer(await utsToken({ sub: user.id }), {
+          [ORGANIZATION_ID_HEADER]: organizationId.toUpperCase(),
+        });
+
+        await expectOrgMismatch(await getUserFromAuth(ROUTE));
+      });
+    });
+
     test('an organization mismatch is refused before the account is read', async () => {
       // No such user: a 401 would mean the account was read first.
       bearer(await utsToken({ sub: crypto.randomUUID(), org: crypto.randomUUID() }));
@@ -836,14 +906,10 @@ describe('a legacy bearer on an opted-in route under legacy-and-uts (design 9.1)
       }
     });
 
-    test.each([
-      ['two audiences including kilo-api', ['kilo-api', 'kilo-gateway']],
-      ['kilo-api repeated', ['kilo-api', 'kilo-api']],
-      ['another audience', 'kilo-gateway'],
-    ])('refuses %s, a request needing more than one scope included', async (_label, aud) => {
+    test('refuses a multi-audience token with a typed 401, a request needing more than one scope included', async () => {
       const user = await legacyUser();
       for (const route of [ROUTE, MIXED]) {
-        bearer(legacyTokenWithClaims(user, { aud }));
+        bearer(legacyTokenWithClaims(user, { aud: ['kilo-api', 'kilo-gateway'] }));
 
         const result = await getUserFromAuth(route);
 
@@ -873,19 +939,32 @@ describe('a legacy bearer on an opted-in route under legacy-and-uts (design 9.1)
 
     test.each<[string, string | undefined, RequiredPermissions]>([
       ['the default mode', undefined, ROUTE],
+      ['legacy-only', 'legacy-only', ROUTE],
       ['a route that did not opt in', 'legacy-and-uts', { adminOnly: false }],
-    ])('%s keeps the untyped legacy 401 for another audience', async (_label, mode, route) => {
-      setMode(mode);
-      const user = await legacyUser();
-      bearer(legacyTokenWithClaims(user, { aud: 'kilo-gateway' }));
+      ['an opted-in route', 'legacy-and-uts', ROUTE],
+      ['a request needing more than one scope', 'legacy-and-uts', MIXED],
+    ])(
+      '%s keeps the untyped legacy 401 for an audience the policy refuses',
+      async (_label, mode, route) => {
+        setMode(mode);
+        const user = await legacyUser();
+        for (const aud of ['kilo-gateway', ['kilo-api', 'kilo-api']]) {
+          bearer(legacyTokenWithClaims(user, { aud }));
 
-      const result = await getUserFromAuth(route);
+          const result = await getUserFromAuth(route);
 
-      expect(result.authFailedResponse?.status).toBe(401);
-      expect(result.credentialsRejected).toBe(true);
-      expect(result.utsRefusal).toBeUndefined();
-      expect(result.authFailedResponse?.headers.get('www-authenticate')).toBeNull();
-    });
+          expect(result.user).toBeNull();
+          expect(result.authFailedResponse?.status).toBe(401);
+          expect(result.credentialsRejected).toBe(true);
+          expect(result.utsRefusal).toBeUndefined();
+          expect(result.authFailedResponse?.headers.get('www-authenticate')).toBeNull();
+          expect(await result.authFailedResponse?.json()).toEqual({
+            success: false,
+            error: expect.stringMatching(/^Invalid token \(/),
+          });
+        }
+      }
+    );
   });
 
   describe('signed organization', () => {
@@ -899,36 +978,42 @@ describe('a legacy bearer on an opted-in route under legacy-and-uts (design 9.1)
     const boundToken = (user: Pick<User, 'id' | 'api_token_pepper'>, organizationId: string) =>
       signTestApiToken(user, { organizationId, organizationRole: 'owner' }, { expiresIn: 900 });
 
-    test.each([
-      ['without a header', false],
-      ['with a header naming the route organization', true],
-    ])(
-      'a token bound to one organization is refused on a route naming another the caller belongs to, %s',
-      async (_label, withHeader) => {
-        const { user, bound, other } = await memberOfTwo();
-        bearer(boundToken(user, bound), withHeader ? { [ORGANIZATION_ID_HEADER]: other } : {});
+    test('a token bound to one organization keeps its signed organization over a header naming the route organization', async () => {
+      const { user, bound, other } = await memberOfTwo();
+      bearer(boundToken(user, bound), { [ORGANIZATION_ID_HEADER]: other });
 
-        const result = await getUserFromAuth(orgRoute(other));
+      const result = await getUserFromAuth(orgRoute(other));
+
+      expect(result.user?.id).toBe(user.id);
+      expect(result.organizationId).toBe(bound);
+      expect(result.utsRefusal).toBeUndefined();
+    });
+
+    test.each([undefined, 'legacy-only', 'legacy-and-uts'])(
+      'mode %p refuses a token bound to an organization the caller does not belong to',
+      async mode => {
+        setMode(mode);
+        const user = await legacyUser();
+        const owner = await insertTestUser();
+        const foreign = await createTestOrganization(`legacy-${crypto.randomUUID()}`, owner.id, 0);
+        bearer(boundToken(user, foreign.id));
+
+        const result = await getUserFromAuth(orgRoute(foreign.id));
 
         expect(result.user).toBeNull();
-        expect(result.utsRefusal).toEqual({ error: 'org_mismatch' });
-        expect(result.credentialsRejected).toBe(true);
         expect(result.authFailedResponse?.status).toBe(403);
-        expect(result.authFailedResponse?.headers.get('cache-control')).toBe('no-store');
-        expect(await result.authFailedResponse?.json()).toEqual({
-          success: false,
-          error: 'org_mismatch',
-        });
+        expect(result.authorizationRefused).toBe(true);
+        expect(result.utsRefusal).toBeUndefined();
       }
     );
 
-    test('the mismatch is refused before the account is read', async () => {
-      // No such user: a 401 would mean the account was read first.
-      const ghost = { id: crypto.randomUUID(), api_token_pepper: crypto.randomUUID() };
-      bearer(boundToken(ghost, crypto.randomUUID()));
+    test('a UTS token bound to another organization is still refused on the route', async () => {
+      const { user, bound, other } = await memberOfTwo();
+      bearer(await utsToken({ sub: user.id, org: bound }));
 
-      const result = await getUserFromAuth(orgRoute(crypto.randomUUID()));
+      const result = await getUserFromAuth(orgRoute(other));
 
+      expect(result.user).toBeNull();
       expect(result.utsRefusal).toEqual({ error: 'org_mismatch' });
       expect(result.authFailedResponse?.status).toBe(403);
     });
@@ -968,7 +1053,7 @@ describe('a legacy bearer on an opted-in route under legacy-and-uts (design 9.1)
       }
     });
 
-    test.each([undefined, 'legacy-only'])(
+    test.each([undefined, 'legacy-only', 'legacy-and-uts'])(
       'mode %p leaves a bound token on another organization route as before',
       async mode => {
         setMode(mode);

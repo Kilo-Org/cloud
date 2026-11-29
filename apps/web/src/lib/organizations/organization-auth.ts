@@ -180,8 +180,13 @@ export async function getAuthorizedOrgContext(
   }
 
   if (!user.is_admin || options.membershipOnly) {
+    // A UTS bearer passed the gate's replica membership check, so reaching here means the primary
+    // now refuses it (or the route needs a higher role). Its telemetry carries the fixed reason
+    // only, never the subject or the organization.
     warnInSentry(
-      `User ${user.id} attempted to access organization ${organizationId} without sufficient permissions`
+      auth.userBearerFamily === 'uts'
+        ? 'UTS bearer refused: no qualifying organization membership'
+        : `User ${user.id} attempted to access organization ${organizationId} without sufficient permissions`
     );
     const res = NextResponse.json({ error: 'Organization not found' }, { status: 404 });
     return { success: false, nextResponse: res };

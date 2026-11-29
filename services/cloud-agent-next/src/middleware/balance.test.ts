@@ -351,11 +351,16 @@ describe('balanceMiddleware', () => {
     { procedure: 'sendMessageV2', mode: undefined, status: 400 },
   ])('scopes binding balance bypass to the configured sender routes: %j', async test => {
     const { app, calls } = createTrpcApp();
-    const response = await postTrpcApp(app, `/trpc/${test.procedure}`, {}, {
-      headers: { 'x-skip-balance-check': 'true' },
-      requestEnv: { INTERNAL_API_SECRET, INTERNAL_API_CALLER_ACCEPT: test.mode } as Env,
-      props: { caller: 'kilo-code-review-worker' },
-    });
+    const response = await postTrpcApp(
+      app,
+      `/trpc/${test.procedure}`,
+      {},
+      {
+        headers: { 'x-skip-balance-check': 'true' },
+        requestEnv: { INTERNAL_API_SECRET, INTERNAL_API_CALLER_ACCEPT: test.mode } as Env,
+        props: { caller: 'kilo-code-review-worker' },
+      }
+    );
     expect(response.status).toBe(test.status);
     expect(calls).toEqual(test.status === 200 ? [test.procedure] : []);
     expect(validateBalanceOnly).not.toHaveBeenCalled();
@@ -367,19 +372,24 @@ describe('balanceMiddleware', () => {
       const readKey = vi.fn(() => INTERNAL_API_SECRET);
       const readProps = vi.fn(() => ({ caller: 'kilo-code-review-worker' }));
       const { app } = createTrpcApp();
-      const response = await postTrpcApp(app, `/trpc/${procedure}`, {}, {
-        requestEnv: {
-          INTERNAL_API_CALLER_ACCEPT: 'legacy-and-binding',
-          get INTERNAL_API_SECRET() {
-            return readKey();
-          },
-        } as Env,
-        executionCtx: {
-          get props() {
-            return readProps();
-          },
-        } as ExecutionContext,
-      });
+      const response = await postTrpcApp(
+        app,
+        `/trpc/${procedure}`,
+        {},
+        {
+          requestEnv: {
+            INTERNAL_API_CALLER_ACCEPT: 'legacy-and-binding',
+            get INTERNAL_API_SECRET() {
+              return readKey();
+            },
+          } as Env,
+          executionCtx: {
+            get props() {
+              return readProps();
+            },
+          } as ExecutionContext,
+        }
+      );
       expect(response.status).toBe(200);
       expect(readKey).not.toHaveBeenCalled();
       expect(readProps).toHaveBeenCalledOnce();
@@ -407,22 +417,31 @@ describe('balanceMiddleware', () => {
   it.each([
     { props: {}, mode: 'legacy-and-binding', status: 200 },
     { props: {}, mode: 'binding-only', status: 401 },
-    { props: { caller: 'cloudflare-webhook-agent-ingest' }, mode: 'legacy-and-binding', status: 401 },
+    {
+      props: { caller: 'cloudflare-webhook-agent-ingest' },
+      mode: 'legacy-and-binding',
+      status: 401,
+    },
     { props: { caller: 'security-auto-analysis' }, mode: 'legacy-and-binding', status: 401 },
     { props: { caller: 'kilo-code-review-worker' }, mode: 'legacy-and-binding', status: 400 },
   ])('never falls back to the key after a refused binding on prepareSession: %j', async test => {
     const readKey = vi.fn(() => INTERNAL_API_SECRET);
     const { app } = createTrpcApp();
-    const response = await postTrpcApp(app, '/trpc/prepareSession', {}, {
-      props: test.props,
-      headers: { 'x-internal-api-key': INTERNAL_API_SECRET },
-      requestEnv: {
-        INTERNAL_API_CALLER_ACCEPT: test.mode,
-        get INTERNAL_API_SECRET() {
-          return readKey();
-        },
-      } as Env,
-    });
+    const response = await postTrpcApp(
+      app,
+      '/trpc/prepareSession',
+      {},
+      {
+        props: test.props,
+        headers: { 'x-internal-api-key': INTERNAL_API_SECRET },
+        requestEnv: {
+          INTERNAL_API_CALLER_ACCEPT: test.mode,
+          get INTERNAL_API_SECRET() {
+            return readKey();
+          },
+        } as Env,
+      }
+    );
     expect(response.status).toBe(test.status);
     expect(readKey).toHaveBeenCalledTimes(test.status === 200 ? 1 : 0);
   });
@@ -444,18 +463,33 @@ describe('balanceMiddleware', () => {
       } as Env;
       const valid = await postTrpcApp(app, '/trpc/prepareSession', {}, { headers, requestEnv });
       expect(valid.status).toBe(200);
-      const wrongAction = await postTrpcApp(app, '/trpc/updateSession', {}, { headers, requestEnv });
+      const wrongAction = await postTrpcApp(
+        app,
+        '/trpc/updateSession',
+        {},
+        { headers, requestEnv }
+      );
       expect(wrongAction.status).toBe(403);
-      const mixed = await postTrpcApp(app, '/trpc/prepareSession', {}, {
-        headers,
-        requestEnv,
-        props: { caller: 'kilo-code-review-worker' },
-      });
+      const mixed = await postTrpcApp(
+        app,
+        '/trpc/prepareSession',
+        {},
+        {
+          headers,
+          requestEnv,
+          props: { caller: 'kilo-code-review-worker' },
+        }
+      );
       expect(mixed.status).toBe(400);
-      const stsOnly = await postTrpcApp(app, '/trpc/prepareSession', {}, {
-        requestEnv: { ...requestEnv, INTERNAL_CREDENTIAL_ACCEPT: 'sts-only' },
-        props: { caller: 'kilo-code-review-worker' },
-      });
+      const stsOnly = await postTrpcApp(
+        app,
+        '/trpc/prepareSession',
+        {},
+        {
+          requestEnv: { ...requestEnv, INTERNAL_CREDENTIAL_ACCEPT: 'sts-only' },
+          props: { caller: 'kilo-code-review-worker' },
+        }
+      );
       expect(stsOnly.status).toBe(401);
     } finally {
       vi.unstubAllGlobals();

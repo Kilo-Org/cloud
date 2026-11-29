@@ -167,9 +167,7 @@ describe('scoped Cloud Agent Worker authorization', () => {
       scopedRouter.createCaller({ ...bindingContext, authToken: '' }).prepareSession(input)
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED', message: 'Invalid customer token' });
     await expect(
-      scopedRouter
-        .createCaller({ ...bindingContext, userId: 'wrong-owner' })
-        .prepareSession(input)
+      scopedRouter.createCaller({ ...bindingContext, userId: 'wrong-owner' }).prepareSession(input)
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 

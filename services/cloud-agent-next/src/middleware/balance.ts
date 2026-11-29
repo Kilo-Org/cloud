@@ -134,7 +134,9 @@ export const balanceMiddleware = createMiddleware<HonoContext>(
             'balance_bypass',
             bypass.kind === 'sts' ? 'sts' : 'legacy_shared_secret',
             callerLabel(
-              bypass.kind === 'sts' ? bypass.workload : (c.req.header(INTERNAL_CALLER_HEADER) ?? null)
+              bypass.kind === 'sts'
+                ? bypass.workload
+                : (c.req.header(INTERNAL_CALLER_HEADER) ?? null)
             )
           );
         }

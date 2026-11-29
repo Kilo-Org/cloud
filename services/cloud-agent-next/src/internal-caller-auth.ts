@@ -39,7 +39,9 @@ export const internalCallerMiddleware = createMiddleware<HonoContext>(async (c, 
   const action = procedures.find(name => name === 'prepareSession' || name === 'updateSession');
   const bypass =
     c.req.header(SKIP_BALANCE_CHECK_HEADER) === 'true'
-      ? procedures.find(name => name === 'initiateFromKilocodeSessionV2' || name === 'sendMessageV2')
+      ? procedures.find(
+          name => name === 'initiateFromKilocodeSessionV2' || name === 'sendMessageV2'
+        )
       : undefined;
   const procedure = action ?? bypass;
   if (procedure === undefined) return next();
@@ -55,10 +57,13 @@ export const internalCallerMiddleware = createMiddleware<HonoContext>(async (c, 
       Object.keys(props).length === 0);
   const headers = c.req.raw.headers;
   const tokenHeader =
-    action === undefined ? BALANCE_BYPASS_AUTHORIZATION_HEADER : INTERNAL_SERVICE_AUTHORIZATION_HEADER;
+    action === undefined
+      ? BALANCE_BYPASS_AUTHORIZATION_HEADER
+      : INTERNAL_SERVICE_AUTHORIZATION_HEADER;
   if (noProps) {
     // With binding-only, a separately configured STS path can still make its own decision.
-    if (mode === 'legacy-and-binding' || (acceptance.sts && headers.has(tokenHeader))) return next();
+    if (mode === 'legacy-and-binding' || (acceptance.sts && headers.has(tokenHeader)))
+      return next();
   } else if (CodeReviewBindingProps.safeParse(props).success) {
     if (
       procedures.length !== 1 ||
@@ -66,7 +71,11 @@ export const internalCallerMiddleware = createMiddleware<HonoContext>(async (c, 
       headers.has(INTERNAL_SERVICE_AUTHORIZATION_HEADER) ||
       headers.has(BALANCE_BYPASS_AUTHORIZATION_HEADER)
     ) {
-      return buildTrpcErrorResponse(400, 'Send one service credential for one procedure', procedure);
+      return buildTrpcErrorResponse(
+        400,
+        'Send one service credential for one procedure',
+        procedure
+      );
     }
     if (action === undefined) c.set('codeReviewBindingBypass', true);
     else c.set('codeReviewBindingAction', action);

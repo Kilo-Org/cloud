@@ -393,6 +393,68 @@ ${options.extra ?? ''}`;
       ]);
     });
 
+    describe('job workflow event overrides', () => {
+      const OTHER = 'acme/repo/.github/workflows/other.yml@refs/heads/main';
+      const source = (overrides: string, events = '[push]') =>
+        github({
+          workflows: `[${RELEASE}, ${OTHER}]`,
+          identity: `\n  jobWorkflowEvents: ${overrides}`,
+          events,
+        });
+
+      it('hashes the workflow-to-event mapping without changing the bundle hash', async () => {
+        const load = (yaml: string) => loadPolicies({ 'ci-release.yaml': yaml });
+        const first = load(source(`{${RELEASE}: [schedule, workflow_dispatch], ${OTHER}: [push]}`));
+        const reordered = load(
+          source(`{${OTHER}: [push], ${RELEASE}: [workflow_dispatch, schedule]}`)
+        );
+        const swapped = load(
+          source(`{${RELEASE}: [push], ${OTHER}: [schedule, workflow_dispatch]}`)
+        );
+        const hash = await first.hash('production');
+        expect(await reordered.hash('production')).toBe(hash);
+        expect(await swapped.hash('production')).not.toBe(hash);
+        expect(await swapped.workloadHash('production', 'ci-release')).toBe(
+          await first.workloadHash('production', 'ci-release')
+        );
+      });
+
+      it.each([
+        ['{}', 'jobWorkflowEvents contains no overrides'],
+        [
+          '{acme/repo/.github/workflows/unlisted.yml@refs/heads/main: [schedule]}',
+          'jobWorkflowEvents names an unlisted job workflow',
+        ],
+        [
+          "{'acme/repo/.github/workflows/*.yml@refs/heads/main': [schedule]}",
+          'does not match the policy schema',
+        ],
+        [`{${RELEASE}: []}`, 'does not match the policy schema'],
+        [`{${RELEASE}: [pull_request_target]}`, 'does not match the policy schema'],
+        [`{${RELEASE}: [schedule, schedule]}`, 'contains a duplicate event'],
+        [`{${RELEASE}: [workflow_run]}`, 'jobWorkflowEvents is not allowed with workflow_run'],
+      ])('refuses invalid overrides %s', (overrides, message) => {
+        expectThrow({ 'ci-release.yaml': source(overrides) }, message);
+      });
+
+      it('refuses overrides on a policy with workflow_run in its default events', () => {
+        expectThrow(
+          { 'ci-release.yaml': source(`{${RELEASE}: [schedule]}`, '[workflow_run]') },
+          'jobWorkflowEvents is not allowed with workflow_run'
+        );
+      });
+
+      it('does not allow the same workflow and environment across disjoint event lists', () => {
+        expectThrow(
+          {
+            'ci-release.yaml': source(`{${RELEASE}: [schedule]}`),
+            'ci-release-two.yaml': github({ workload: 'ci-release-two' }),
+          },
+          'workloads ci-release and ci-release-two declare the same identity'
+        );
+      });
+    });
+
     it('refuses two policies that accept the same environment and workflow file', () => {
       expectThrow(
         {
@@ -489,6 +551,11 @@ secrets: [KILOCODE_MAINTAINER_APP_KEY]
         ],
         ['another event', 'events: [push]', 'events: [workflow_dispatch]'],
         ['a second event', 'events: [push]', 'events: [push, workflow_dispatch]'],
+        [
+          'a workflow event override',
+          'events: [push]',
+          `events: [push]\n  jobWorkflowEvents: {${V2_WORKFLOW}: [schedule]}`,
+        ],
         [
           'a second secret',
           'secrets: [KILOCODE_MAINTAINER_APP_KEY]',

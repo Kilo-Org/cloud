@@ -3,9 +3,15 @@ import type { AuditBatch } from '@kilocode/sts-contracts';
 import { withDORetry } from '@kilocode/worker-utils';
 import { getStreamDOStub } from './dos/StreamDO';
 import type { StreamDO, StreamOutcome } from './dos/StreamDO';
+import { UNKNOWN_STREAM_OBJECT } from './dos/stream/dead-letter-backup';
+import type {
+  DeadLetterBackupInput,
+  DeadLetterBackupReceipt,
+} from './dos/stream/dead-letter-backup';
 import type { Env } from './env';
 import { pageOperator } from './page';
-import { deadLetterKey, putImmutable } from './relay/archive';
+import { deadLetterKey, putImmutable, readBackExact } from './relay/archive';
+import type { ExactWriteStage } from './relay/archive';
 import { errorName } from './relay/error-name';
 import { streamRefusal } from './relay/stream-producer';
 
@@ -25,12 +31,12 @@ const DEAD_LETTER_SHORT_RETRY_SECONDS = 30;
 const DEAD_LETTER_PROGRESS_WINDOW_MS = 60_000;
 const DEAD_LETTER_LAST_SHORT_ATTEMPT = 60;
 /**
- * The DLQ delivery after which Queues drops the message (`max_retries: 100`, so 101 deliveries);
- * a batch still waiting then is paged as lost. It counts the deliveries the message reports.
+ * The DLQ delivery after which Queues drops the message (`max_retries: 100`, so 101 deliveries;
+ * the DLQ consumers have no dead-letter queue of their own); a batch still waiting then is paged
+ * as lost. It counts the deliveries the message reports. Backup custody does not extend this:
+ * it keeps a dead letter's bytes, never its delivery.
  */
 const DEAD_LETTER_FINAL_ATTEMPT = 101;
-/** The StreamDO that rate-limits pages for bodies with no readable stream (not a valid stream name). */
-const UNKNOWN_STREAM_OBJECT = '~unknown';
 /**
  * An archive write that fails retries 60 s, 120 s, 240 s, 480 s, then every 15 minutes: with the
  * main consumer's `max_retries: 24` that spans about 5.25 hours before the DLQ takes over.
@@ -120,11 +126,13 @@ export function deadLetterRetrySeconds(
  * stream is still waiting, the later ones are not offered (they would only gap). Every other
  * message has its raw bytes stored under
  * `dead-letter/<stream or unknown>/<enqueue time>-<id>.gz` (create-only, so a retry rewrites
- * nothing) and a waiting one is retried: after 30 s while its stream's head is advancing, else
- * after 15 minutes. A message that cannot recover (a forged or conflicting copy, an undecodable
- * body, a batch that is not its queue's producer's, its final delivery, or
- * bytes that could not be stored by then) is acked and paged; each stream (and the unknown
- * bucket, which also holds every refused batch) pages at most once an hour.
+ * nothing); when that write fails the bytes are handed to the owner's StreamDO backup custody,
+ * which keeps retrying the same key. A waiting one is retried: after 30 s while its stream's head
+ * is advancing, else after 15 minutes, and after a failed write always 15 minutes, held or not.
+ * A message that cannot recover (a forged or conflicting copy, an undecodable body, a batch that
+ * is not its queue's producer's, or its final delivery) is paged, and acked only once its bytes
+ * are in R2 or held by backup custody; each stream (and the unknown bucket, which also holds
+ * every refused batch) pages at most once an hour.
  */
 async function keepDeadLetters(
   messages: readonly Message<unknown>[],
@@ -192,26 +200,85 @@ async function settleDeadLetter(
   // `unknown`, never under that stream.
   const owner = fate.kind === 'refused' ? null : (auditBatch?.stream ?? null);
   const key = deadLetterKey(owner, message.timestamp, message.id);
+  const bytes = rawBytes(message.body);
   let reason = fate.reason;
   let where = `at ${key}`;
+  // The bytes are in R2 or held by backup custody; a dead letter is acked only then.
+  let durable = true;
+  // Why the bytes are not proven in R2: null once written, or once read back exactly when the
+  // message may be acked. `put` covers `putImmutable` itself (the write and its existence probe).
+  let unproven: { stage: ExactWriteStage; error: string } | null = null;
   try {
-    await putImmutable(env.AUDIT_ARCHIVE, key, rawBytes(message.body), 'application/octet-stream');
+    const stored = await putImmutable(env.AUDIT_ARCHIVE, key, bytes, 'application/octet-stream');
+    // `existing` proves only that the key is taken. Before an ack (a final delivery, or a fate
+    // that is never offered again) the object must hold exactly these bytes; a waiting retry
+    // keeps today's path and proves nothing extra.
+    if (stored === 'existing' && (final || fate.kind !== 'waiting')) {
+      const proof = await readBackExact(env.AUDIT_ARCHIVE, key, bytes);
+      if (proof.kind === 'failed') unproven = { stage: 'readback', error: proof.error };
+      else if (proof.kind === 'conflict') {
+        unproven = { stage: 'readback', error: `conflict_${proof.detail}` };
+      } else if (proof.kind === 'missing') unproven = { stage: 'readback', error: 'missing' };
+    }
   } catch (error) {
-    console.error(
-      JSON.stringify({
-        event: 'audit_relay.dead_letter_write_failed',
-        ...log,
-        key,
+    unproven = { stage: 'put', error: errorName(error) };
+  }
+  if (unproven !== null) {
+    const receipt = await handOffToBackup(env, {
+      key,
+      owner,
+      enqueuedAt: message.timestamp.getTime(),
+      messageId: message.id,
+      queue,
+      bytes,
+      disposition: {
+        fate: fate.kind,
+        reason: fate.reason,
         attempts: message.attempts,
-        error: errorName(error),
-      })
-    );
+        final,
+        stream: auditBatch?.stream ?? null,
+        fromSeq: auditBatch?.fromSeq ?? null,
+        toSeq: auditBatch?.toSeq ?? null,
+      },
+    });
+    if (receipt.kind === 'held') {
+      // Retained, not lost: the StreamDO keeps the exact bytes and retries this key on its own.
+      console.warn(
+        JSON.stringify({
+          event: 'audit_relay.dead_letter_backup_held',
+          ...log,
+          attempts: message.attempts,
+          stage: unproven.stage,
+          error: unproven.error,
+          held: receipt.held,
+          rows: receipt.rows,
+        })
+      );
+      where = 'with its bytes held in backup custody (R2 copy not yet proven)';
+    } else {
+      console.error(
+        JSON.stringify({
+          event: 'audit_relay.dead_letter_write_failed',
+          ...log,
+          key,
+          attempts: message.attempts,
+          stage: unproven.stage,
+          error: unproven.error,
+          backup: receipt.reason,
+        })
+      );
+      durable = false;
+    }
     if (!final) {
+      // Delivery is unchanged by the handoff: after a failed or unproven write the message is
+      // offered again in 15 minutes, so a waiting batch still gets its next chance at its stream.
       message.retry({ delaySeconds: DEAD_LETTER_RETRY_SECONDS });
       return null;
     }
-    reason = `${fate.reason}, store_failed`;
-    where = 'and its bytes could not be stored';
+    if (!durable) {
+      reason = `${fate.reason}, store_failed`;
+      where = 'and its bytes could not be stored';
+    }
   }
   if (fate.kind === 'waiting' && !final) {
     const delaySeconds = deadLetterRetrySeconds(fate, message.attempts);
@@ -229,8 +296,16 @@ async function settleDeadLetter(
     return null;
   }
 
-  const stub = getStreamDOStub(env, owner ?? UNKNOWN_STREAM_OBJECT);
-  const page = await stub.claimDeadLetterPage();
+  // The hourly page budget lives in the owner's object. A claim that fails (the object
+  // unreachable) pages nothing, so the budget is never bypassed, and never stops the log or the
+  // settlement below: the given-up line is the record the loss guard counts.
+  let page = false;
+  let pageClaim: string | null = null;
+  try {
+    page = await getStreamDOStub(env, owner ?? UNKNOWN_STREAM_OBJECT).claimDeadLetterPage();
+  } catch (error) {
+    pageClaim = errorName(error);
+  }
   console.error(
     JSON.stringify({
       event: 'audit_relay.dead_letter_given_up',
@@ -240,12 +315,37 @@ async function settleDeadLetter(
       reason,
       attempts: message.attempts,
       paged: page,
+      ...(pageClaim === null ? {} : { pageClaimFailed: pageClaim }),
+      acked: durable,
     })
   );
-  message.ack();
+  // A final delivery whose bytes are nowhere durable is never acked: Queues drops it after this
+  // delivery all the same (no retry is left), so the loss stays logged and paged, not quieted.
+  if (durable) message.ack();
+  else message.retry({ delaySeconds: DEAD_LETTER_RETRY_SECONDS });
   if (!page) return null;
   const range = auditBatch ? ` seq ${auditBatch.fromSeq}..${auditBatch.toSeq}` : '';
   return `${auditBatch?.stream ?? 'unknown stream'}${range} (${reason}) after ${message.attempts} attempts ${where}`;
+}
+
+/**
+ * Hands a dead letter whose R2 write failed to its owner's StreamDO backup custody. A receipt
+ * the call cannot prove (the object unreachable after retries) is `unavailable`, and the caller
+ * keeps today's path; a repeated handoff of the same bytes is a no-op `held` receipt.
+ */
+async function handOffToBackup(
+  env: Env,
+  input: DeadLetterBackupInput
+): Promise<DeadLetterBackupReceipt | { kind: 'refused'; reason: 'unavailable' }> {
+  try {
+    return await withDORetry<DurableObjectStub<StreamDO>, DeadLetterBackupReceipt>(
+      () => getStreamDOStub(env, input.owner ?? UNKNOWN_STREAM_OBJECT),
+      stub => stub.retainDeadLetter(input),
+      'retainDeadLetter'
+    );
+  } catch {
+    return { kind: 'refused', reason: 'unavailable' };
+  }
 }
 
 /** Offers a dead-lettered batch to its stream again; the archive decides what it is now. */

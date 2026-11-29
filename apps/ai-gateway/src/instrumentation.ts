@@ -15,6 +15,13 @@ export async function register() {
     // `BOUNCER_APP_SCOPES`, which a test keeps equal to the production grant of `ai-gateway.yaml`.
     const { installBouncerAuth } = await import('@kilocode/web-shared/lib/bouncer/sts-auth');
     installBouncerAuth('kilocode-ai-gateway');
+    // The credential of the shared auto-routing clients: only this app's switches
+    // (`auto-routing-gateway-sender.ts`), resolved once here, when the sender is built.
+    const [{ installAutoRoutingSender }, { createGatewayAutoRoutingSender }] = await Promise.all([
+      import('@kilocode/web-shared/lib/ai-gateway/auto-routing-sender'),
+      import('@kilocode/web-shared/lib/ai-gateway/auto-routing-gateway-sender'),
+    ]);
+    installAutoRoutingSender(createGatewayAutoRoutingSender());
   }
 }
 

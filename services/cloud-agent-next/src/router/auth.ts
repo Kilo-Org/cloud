@@ -1,7 +1,7 @@
 import { initTRPC, TRPCError } from '@trpc/server';
-import { timingSafeEqual } from '@kilocode/encryption';
 import {
   INTERNAL_CALLER_HEADER,
+  INTERNAL_SERVICE_AUTHORIZATION_HEADER,
   callerLabel,
   observeInternalAuth,
 } from '@kilocode/worker-utils/internal-auth-observation';
@@ -9,7 +9,15 @@ import type { TRPCContext } from '../types.js';
 import { projectTrpcErrorData } from '../trpc-error.js';
 import { validateScopedWorkerPreparation } from '../cloud-agent-authority.js';
 import { assertCloudAgentManagementRequest } from '../cloud-agent-child-management.js';
-import { readCloudAgentNextSecret } from '../secrets.js';
+import {
+  INTERNAL_API_KEY_HEADER,
+  INTERNAL_PROCEDURES,
+  checkInternalApiKey,
+  credentialAcceptance,
+  logMisconfigured,
+  logStsRefusal,
+  verifyServiceToken,
+} from '../internal-service-auth.js';
 
 export const t = initTRPC.context<TRPCContext>().create({
   errorFormatter({ shape, error }) {
@@ -98,27 +106,80 @@ export const cloudAgentAuthorityProcedure = t.procedure.use(
   }
 );
 
-// Internal API secret + customer token middleware (for prepareSession/updateSession)
-export const internalApiProtectedProcedure = t.procedure.use(
-  async ({ ctx, next, path, getRawInput }) => {
-    const internalApiKey = ctx.request.headers.get('x-internal-api-key');
-    const expected = await readCloudAgentNextSecret(
+type InternalAdmission = { method: 'legacy_shared_secret' } | { method: 'sts'; workload: string };
+
+const STS_REFUSAL_CODES: Readonly<Record<number, TRPCError['code']>> = {
+  403: 'FORBIDDEN',
+  500: 'INTERNAL_SERVER_ERROR',
+  503: 'SERVICE_UNAVAILABLE',
+};
+
+/**
+ * The service credential of an internal procedure under `INTERNAL_CREDENTIAL_ACCEPT`. Unset or
+ * `legacy-only` runs the pre-phase-4 comparison exactly and reads no new header. An STS token in
+ * `x-kilo-service-authorization` must carry the procedure's own scope; a refusal is final and
+ * never falls back to the shared secret. It proves only the calling workload: the user still comes
+ * from `Authorization` alone.
+ */
+async function admitInternalCredential(ctx: TRPCContext, path: string): Promise<InternalAdmission> {
+  const acceptance = credentialAcceptance(ctx.env.INTERNAL_CREDENTIAL_ACCEPT);
+  if (acceptance === null) {
+    logMisconfigured('accept_mode');
+    throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'Server misconfigured' });
+  }
+  const headers = ctx.request.headers;
+  const credential = acceptance.sts ? headers.get(INTERNAL_SERVICE_AUTHORIZATION_HEADER) : null;
+  if (credential === null && acceptance.legacy) {
+    const key = await checkInternalApiKey(
+      headers.get(INTERNAL_API_KEY_HEADER),
       ctx.env,
-      'INTERNAL_API_SECRET',
       ctx.executionCtx
-    ).catch(() => undefined);
-    if (!expected) {
+    );
+    if (key === 'unconfigured') {
       throw new TRPCError({
         code: 'INTERNAL_SERVER_ERROR',
         message: 'Internal API secret not configured',
       });
     }
-    if (!internalApiKey || !timingSafeEqual(internalApiKey, expected)) {
+    if (key === 'mismatch') {
       throw new TRPCError({
         code: 'UNAUTHORIZED',
         message: 'Invalid or missing internal API key',
       });
     }
+    return { method: 'legacy_shared_secret' };
+  }
+  if (!acceptance.sts) {
+    throw new TRPCError({ code: 'UNAUTHORIZED', message: 'Invalid or missing internal API key' });
+  }
+  if (credential !== null && headers.has(INTERNAL_API_KEY_HEADER)) {
+    // Two credentials: answer neither, so no request is decided by the weaker one.
+    logStsRefusal(path, 400, 'mixed_credentials');
+    throw new TRPCError({ code: 'BAD_REQUEST', message: 'Send one service credential' });
+  }
+  const contract = Object.hasOwn(INTERNAL_PROCEDURES, path)
+    ? INTERNAL_PROCEDURES[path as keyof typeof INTERNAL_PROCEDURES]
+    : undefined;
+  if (contract === undefined) {
+    logStsRefusal(path, 403, 'procedure_not_registered');
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'Service token refused' });
+  }
+  const verdict = await verifyServiceToken(ctx.env, credential, contract, ctx.executionCtx);
+  if (!verdict.ok) {
+    logStsRefusal(path, verdict.status, verdict.reason);
+    throw new TRPCError({
+      code: STS_REFUSAL_CODES[verdict.status] ?? 'UNAUTHORIZED',
+      message: 'Service token refused',
+    });
+  }
+  return { method: 'sts', workload: verdict.workload };
+}
+
+// Internal service credential + customer token middleware (prepareSession, updateSession,
+// cleanupSession)
+export const internalApiProtectedProcedure = t.procedure.use(
+  async ({ ctx, next, path, getRawInput }) => {
+    const admission = await admitInternalCredential(ctx, path);
     if (!ctx.userId || !ctx.authToken) {
       throw new TRPCError({
         code: 'UNAUTHORIZED',
@@ -140,13 +201,17 @@ export const internalApiProtectedProcedure = t.procedure.use(
     }
 
     // Every credential passed. The procedure name is a registered literal; `caller` is the
-    // unauthenticated header label.
-    observeInternalAuth(
-      'cloud-agent-next',
-      path,
-      'legacy_shared_secret',
-      callerLabel(ctx.request.headers.get(INTERNAL_CALLER_HEADER) ?? null)
-    );
-    return next({ ctx });
+    // unauthenticated header label for the shared secret and the verified workload for STS.
+    if (admission.method === 'legacy_shared_secret') {
+      observeInternalAuth(
+        'cloud-agent-next',
+        path,
+        'legacy_shared_secret',
+        callerLabel(ctx.request.headers.get(INTERNAL_CALLER_HEADER) ?? null)
+      );
+      return next({ ctx });
+    }
+    observeInternalAuth('cloud-agent-next', path, 'sts', callerLabel(admission.workload));
+    return next({ ctx: { ...ctx, internalServiceWorkload: admission.workload } });
   }
 );

@@ -811,7 +811,9 @@ async function main() {
   KEY = await webKey();
   BRIDGE_KEY = await webKey('kilo-bridge-');
   const vars = {
-    SIGNIN_EMAIL_HASH_KEY: keep(randomBytes(32).toString('base64url')),
+    UTS_LOCAL_SECRETS: JSON.stringify({
+      SIGNIN_EMAIL_HASH_KEY: keep(randomBytes(32).toString('base64url')),
+    }),
     KILO_WEB_CLIENT_JWKS: KEY.jwks,
     KILO_WEB_BRIDGE_JWKS: BRIDGE_KEY.jwks,
   };

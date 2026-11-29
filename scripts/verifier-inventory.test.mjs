@@ -93,7 +93,10 @@ const SURFACES = [
     dir: 'services/cloud-agent-next',
     evidence: [
       ['services/cloud-agent-next/src/validate-kilo-token.ts', 'helper-call'],
-      ['services/cloud-agent-next/src/server.ts', 'primitive'],
+      // The internal shared-secret comparison and the STS service-token verifier of every
+      // `/internal/*` route, the internal tRPC procedures and the balance bypass.
+      ['services/cloud-agent-next/src/internal-service-auth.ts', 'primitive'],
+      ['services/cloud-agent-next/src/internal-service-auth.ts', 'verify-library'],
     ],
   },
   {
@@ -366,6 +369,12 @@ const EXCEPTIONS = {
   'packages/worker-utils/src/callback-token.ts': {
     reason: sharedWorker,
     signals: { 'helper-call': 1 },
+  },
+  'packages/worker-utils/src/internal-service-receiver.ts': {
+    reason:
+      'The shared internal-route STS receiver (design section 6.5, decision D59), gated by INTERNAL_CREDENTIAL_ACCEPT; its adopting Workers (session-sync, notifications, model-eval-ingest, security-auto-analysis, security-sync, webhook-agent-ingest) are the surfaces',
+    signals: { 'verify-library': 1 },
+    pins: ['export function createInternalServiceReceiver(', 'INTERNAL_CREDENTIAL_ACCEPT_MODES'],
   },
   'packages/worker-utils/src/kilo-token-auth.ts': {
     reason: sharedWorker,

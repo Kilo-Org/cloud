@@ -16,7 +16,8 @@ import { authorizeCloudAgentUpload } from './cloud-agent-upload';
 import { uploadBlob } from './blob-upload';
 import { getSessionSyncDOStub, type SessionSyncDO } from './dos/SessionSyncDO';
 import type { Env } from './env';
-import { internal } from './internal';
+import { internal, internalReceiver } from './internal';
+import type { InternalReceiverEnv } from '@kilocode/worker-utils/internal-service-receiver';
 import { isOverloaded, overloaded, rpcError, ServiceOverloaded } from './overload';
 import {
   ERROR_STATUS,
@@ -192,6 +193,12 @@ app.use('/v1/*', (c: C, next: Next) =>
   c.req.header('Upgrade')?.toLowerCase() === 'websocket' ? next() : browserCors(c, next)
 );
 
+// The internal routes' STS resource metadata, at its path-specific URL (src/internal.ts); 404 while
+// the internal routes accept no STS token.
+app.get(internalReceiver.metadataPath, c => {
+  const env: Env & InternalReceiverEnv = c.env;
+  return internalReceiver.protectedResourceMetadata(env) ?? c.notFound();
+});
 app.route('/internal', internal);
 
 // RFC 9728 metadata that every UTS 401 challenge names; 404 while the Worker accepts no UTS token.

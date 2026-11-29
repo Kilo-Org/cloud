@@ -25,4 +25,34 @@ describe('kiloclaw-inbound-email wrangler.jsonc', () => {
       },
     ]);
   });
+
+  // Scope: the environment that fixes the secret source (src/secrets.ts), every binding a secret
+  // read can reach, and the log export that carries its marker.
+  it('runs `production` with STS and the Secrets Store binding, without a source setting', () => {
+    // Only the top level deploys; deploy-workers.yml refuses an environment the file lacks.
+    expect(production.definedEnvironments).toEqual([]);
+    expect(production.vars).toEqual({
+      INBOUND_EMAIL_DOMAIN: 'kiloclaw.ai',
+      MAX_EMAIL_RAW_BYTES: '1048576',
+      MAX_EMAIL_TEXT_CHARS: '32000',
+      WORKER_ENV: 'production',
+    });
+    expect(production.services).toEqual([
+      { binding: 'KILOCLAW', service: 'kiloclaw' },
+      {
+        binding: 'STS',
+        service: 'sts',
+        entrypoint: 'SecretsBroker',
+        props: { caller: 'kiloclaw-inbound-email' },
+      },
+    ]);
+    expect(production.secrets_store_secrets).toEqual([
+      {
+        binding: 'INTERNAL_API_SECRET',
+        store_id: '342a86d9e3a94da698e82d0c6e2a36f0',
+        secret_name: 'INTERNAL_API_SECRET_PROD',
+      },
+    ]);
+    expect(production.logpush).toBe(true);
+  });
 });

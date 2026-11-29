@@ -281,6 +281,10 @@ const UNCACHED_INSTALL_JOBS = new Set([
   // Its node_modules trees run in a job that holds an STS bundle, so no shared
   // cache another workflow can write feeds them.
   'cloud-agent-e2e.yml:build',
+  // These jobs deploy to production and hold the secret export writer token, so no shared cache
+  // another workflow can write feeds them.
+  'step1-export-cloudflare-secrets.yml:deploy',
+  'step1-export-cloudflare-secrets.yml:store',
 ]);
 test('every workflow install job restores a pnpm dependency cache', () => {
   const directory = new URL('../.github/workflows/', import.meta.url);

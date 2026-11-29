@@ -16,12 +16,15 @@ import {
   cleanupExpiredBrowserAuthorityRows,
   consumeBrowserContinuation,
   deleteUserBrowserAuthorities,
+  deletedBrowserCookies,
   createBrowserBinding,
   hasBrowserBinding,
   hasScopedBrowserAuthority,
   publishBrowserAuthority,
   readBrowserAuthority,
   recoverBrowserAuthority,
+  replaceOAuthStartWithVerification,
+  storeBrowserContinuation,
   type BrowserAuthority,
 } from './web-browser-authority';
 
@@ -424,7 +427,7 @@ test('issuer hard expiry, not cookie maximum, can settle the original UTS author
   if (selected.kind !== 'recoverable') throw new Error('Expected issuer hard-expiry proof');
   expect(selected.retirement).toBe('expired');
   mockReturning.mockResolvedValueOnce([]);
-  expect(await recoverBrowserAuthority(selected)).toBeUndefined();
+  expect(await recoverBrowserAuthority(selected, `${binding}; ${LEGACY}`, true)).toBeUndefined();
   const where = mockUpdateWhere.mock.lastCall?.[0];
   if (where === undefined) throw new Error('Expected a fenced recovery update');
   const condition = new PgDialect().sqlToQuery(where);
@@ -536,7 +539,7 @@ test.each(['publication first', 'deletion first', 'deletion in progress'] as con
                   reservation_expires_at: null,
                   reservation_action: null,
                   reservation_rotated: false,
-                  last_end_hash: null,
+                  last_end_hash: 'account-deleted',
                 });
                 stored = {
                   ...stored,
@@ -634,6 +637,10 @@ test.each(['publication first', 'deletion first', 'deletion in progress'] as con
     expect(
       await readBrowserAuthority(`${binding}; ${responsePair(current.result)}; ${LEGACY}`, true)
     ).toEqual({ kind: 'ended', authority: stored });
+    const oldHeader = `${binding}; ${responsePair(current.result)}; ${LEGACY}`;
+    expect(deletedBrowserCookies({ kind: 'ended', authority: stored }, oldHeader, true)).toEqual([
+      `__Host-kilo-web-authority-${OLD_GENERATION}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure`,
+    ]);
   }
 );
 
@@ -680,4 +687,162 @@ test('proof loss rolls back the authority-first claim transaction', async () => 
   ).resolves.toBeUndefined();
   expect(operations).toEqual(['reserve authority', 'proof missing', 'rollback']);
   expect(held).toBe(false);
+});
+
+test.each(['recovery first', 'recovery last'] as const)(
+  '%s: recovery clears exactly observed predecessors and preserves a newer publication',
+  async order => {
+    const { result, row } = await bootstrap();
+    const jar: Jar = new Map([[LEGACY.split('=')[0], { pair: LEGACY, expiresAt: Infinity }]]);
+    apply(jar, result);
+    const original = await publish(row, OLD_GENERATION, cookieHeader(jar));
+    apply(jar, original.result);
+    const lateName = '__Host-kilo-web-authority-00000000-0000-4000-8000-000000000003';
+    jar.set(lateName, { pair: `${lateName}=observed-old`, expiresAt: Infinity });
+    const expired = { ...original.row, expires_at: new Date(now).toISOString() };
+    const selected = { kind: 'recoverable', authority: expired, retirement: 'expired' } as const;
+    const retired: BrowserAuthority = {
+      ...expired,
+      state: 'ended',
+      generation: '00000000-0000-4000-8000-000000000004',
+      credential_hash: null,
+      family: null,
+      user_id: null,
+    };
+    const oldHeader = cookieHeader(jar);
+    mockUpdate.mockClear();
+    expect(
+      await recoverBrowserAuthority(
+        selected,
+        `${oldHeader}; ${responsePair(original.result)}`,
+        true
+      )
+    ).toBeUndefined();
+    expect(mockUpdate).not.toHaveBeenCalled();
+    mockReturning.mockResolvedValueOnce([retired]);
+    const recovered = await recoverBrowserAuthority(selected, oldHeader, true);
+    if (!recovered) throw new Error('Expected the original-generation CAS to win');
+    expect(recovered.setCookies.map(header => header.split('=')[0])).toEqual([
+      `__Host-kilo-web-authority-${OLD_GENERATION}`,
+      lateName,
+    ]);
+    const cleanup = response(recovered.setCookies);
+    const afterRecovery = new Map(jar);
+    apply(afterRecovery, cleanup);
+    const latest = await publish(recovered.authority, NEW_GENERATION, cookieHeader(afterRecovery));
+    for (const reply of order === 'recovery first'
+      ? [cleanup, latest.result]
+      : [latest.result, cleanup]) {
+      apply(jar, reply);
+    }
+    expect(cookieHeader(jar)).toContain(LEGACY);
+    expect(cookieHeader(jar)).not.toContain(lateName);
+    expect(cookieHeader(jar)).not.toContain(responsePair(original.result));
+    mockLimit.mockResolvedValueOnce([latest.row]);
+    expect(await readBrowserAuthority(cookieHeader(jar), true)).toEqual({
+      kind: 'current',
+      authority: latest.row,
+      credential: latest.credential,
+    });
+  }
+);
+
+test.each(['store', 'replace'] as const)(
+  '%s requires a matched live subject but permits absent optional CAPTCHA',
+  async action => {
+    const { row } = await bootstrap();
+    const userId = 'oauth/google/fixture';
+    const captcha = 'c35250a3-523c-4aac-a4dc-9d952824bc83';
+    const dialect = new PgDialect();
+    const operations: string[] = [];
+    let users: { id: string; blockedReason: string | null }[] = [];
+    const tx = {
+      select: () => ({
+        from: (table: unknown) => ({
+          where: (predicate: SQL) => ({
+            orderBy: () => ({
+              for: async (mode: string) => {
+                expect(table).toBe(kilocode_users);
+                expect(mode).toBe('share');
+                expect(dialect.sqlToQuery(predicate).params).toContain(captcha);
+                operations.push('user');
+                return users;
+              },
+            }),
+            for: async (mode: string) => {
+              expect(table).toBe(web_browser_authorities);
+              expect(mode).toBe('no key update');
+              expect(dialect.sqlToQuery(predicate).params).toEqual(
+                expect.arrayContaining([row.binding_hash, row.generation])
+              );
+              operations.push('authority');
+              return [row];
+            },
+          }),
+        }),
+      }),
+      insert: (table: unknown) => ({
+        values: async () => {
+          expect(table).toBe(web_browser_continuations);
+          operations.push('write');
+        },
+      }),
+      update: (table: unknown) => ({
+        set: () => ({
+          where: () => ({
+            returning: async () => {
+              expect(table).toBe(web_browser_continuations);
+              operations.push('write');
+              return [{ hash: 'synthetic' }];
+            },
+          }),
+        }),
+      }),
+    };
+    jest
+      .spyOn(db, 'transaction')
+      .mockImplementation((async (work: (connection: typeof tx) => Promise<unknown>) =>
+        work(tx)) as never);
+    const submit = (subject: string | null) =>
+      action === 'store'
+        ? storeBrowserContinuation('proof', row, {
+            kind: 'legacy_sign_in',
+            user_id: subject,
+            captcha_guid: captcha,
+          })
+            .then(() => true)
+            .catch(() => false)
+        : replaceOAuthStartWithVerification('state', 'proof', row, {}, captcha, subject);
+
+    for (const observed of [
+      [],
+      [{ id: captcha, blockedReason: null }],
+      [{ id: userId, blockedReason: createDeletionInProgressBlockedReason() }],
+      [{ id: userId, blockedReason: createSoftDeletedBlockedReason() }],
+    ]) {
+      users = observed;
+      operations.length = 0;
+      expect(await submit(userId)).toBe(false);
+      expect(operations).toEqual(['user']);
+    }
+    users = [{ id: userId, blockedReason: null }];
+    operations.length = 0;
+    expect(await submit(userId)).toBe(true);
+    expect(operations).toEqual(['user', 'authority', 'write']);
+    users = [];
+    operations.length = 0;
+    expect(await submit(null)).toBe(true);
+    expect(operations).toEqual(['user', 'authority', 'write']);
+  }
+);
+
+test('a successor publication consumes the deletion sentinel instead of carrying it into a later end', async () => {
+  const { result, row } = await bootstrap();
+  const retired = { ...row, state: 'ended', last_end_hash: 'account-deleted' } as const;
+  const latest = await publish(retired, NEW_GENERATION, responsePair(result));
+  expect(latest.row.last_end_hash).toBeNull();
+  const ordinaryEnd = { ...retired, last_end_hash: latest.row.last_end_hash };
+  expect(
+    deletedBrowserCookies({ kind: 'ended', authority: ordinaryEnd }, responsePair(result), true)
+  ).toBeNull();
 });

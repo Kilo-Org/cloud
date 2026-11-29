@@ -16,6 +16,7 @@ import {
   auditAuthRoute,
   authAuditRequestFromHeaders,
   type AuthAuditAttempt,
+  type AuthAuditRequest,
 } from '@/lib/auth/auth-audit';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -101,18 +102,16 @@ export async function POST(request: NextRequest) {
     method: 'passkey',
     skipSuccessRow: true,
   };
-  return auditAuthRoute(
-    web ? { route, ip: null } : authAuditRequestFromHeaders(request.headers, route),
-    attempt,
-    () => authenticate(request, attempt, web)
-  );
+  const audit = web ? { route, ip: null } : authAuditRequestFromHeaders(request.headers, route);
+  return auditAuthRoute(audit, attempt, () => authenticate(request, attempt, web, audit));
 }
 
 async function scopedPasskeyRequest(
   request: NextRequest,
   { cookieHeader, mode }: WebPasskeyRequest,
-  body: z.infer<typeof requestSchema>
-): Promise<Response> {
+  body: z.infer<typeof requestSchema>,
+  audit: AuthAuditRequest
+): Promise<Response | null> {
   const bff = await import('@kilocode/web-shared/lib/uts-bff/browser-session');
   const refuse = (error: PasskeyBrowserSessionError, retryAfterSeconds?: number | null) =>
     bff.browserSessionResponse({
@@ -121,9 +120,14 @@ async function scopedPasskeyRequest(
       retryAfterSeconds,
     });
   try {
-    if (mode === 'refuse') return refuse('browser_session_refused');
+    const mayUseInitialLegacy = mode !== 'issue' && utsBrowserSessionEnvironment() === null;
+    if (mode === 'refuse' && !mayUseInitialLegacy) return refuse('browser_session_refused');
     const reauth = mode === 'reauth';
-    const setup = bff.browserSessionSetup(undefined, undefined, reauth ? 'existing' : 'issue');
+    const setup = bff.browserSessionSetup(
+      undefined,
+      undefined,
+      mode === 'issue' ? 'issue' : 'existing'
+    );
     if (setup === null) return refuse('browser_session_unavailable');
     const fetchSite = request.headers.get('sec-fetch-site');
     if (
@@ -136,6 +140,11 @@ async function scopedPasskeyRequest(
     const secure = setup.appOrigin.startsWith('https://');
     const selected = await readBrowserAuthority(cookieHeader, secure);
     if (selected.kind === 'unavailable') return refuse('browser_session_unavailable');
+    if (mayUseInitialLegacy && selected.kind === 'initial') {
+      audit.ip = authAuditRequestFromHeaders(request.headers).ip;
+      return null;
+    }
+    if (mode === 'refuse') return refuse('browser_session_refused');
     if (reauth && selected.kind !== 'ended') return refuse('browser_session_ended');
     if (
       selected.kind === 'unbound' ||
@@ -291,7 +300,8 @@ async function scopedPasskeyRequest(
 async function authenticate(
   request: NextRequest,
   attempt: AuthAuditAttempt,
-  web: WebPasskeyRequest | null
+  web: WebPasskeyRequest | null,
+  audit: AuthAuditRequest
 ): Promise<Response> {
   const body = await request.json().catch(() => undefined);
   const parsed = requestSchema.safeParse(body);
@@ -311,7 +321,8 @@ async function authenticate(
       if (refusal) return refusal;
 
       if (web !== null) {
-        return await scopedPasskeyRequest(request, web, parsed.data);
+        const scoped = await scopedPasskeyRequest(request, web, parsed.data, audit);
+        if (scoped !== null) return scoped;
       }
       const { challengeId, options } = await createAuthenticationOptions();
       return NextResponse.json({ challengeId, options });
@@ -325,7 +336,8 @@ async function authenticate(
     const refusal = firewallRateLimitRefusal(limit);
     if (refusal) return refusal;
     if (web !== null) {
-      return await scopedPasskeyRequest(request, web, parsed.data);
+      const scoped = await scopedPasskeyRequest(request, web, parsed.data, audit);
+      if (scoped !== null) return scoped;
     }
     if (parsed.data.action === 'continue') {
       return NextResponse.json({ error: 'INVALID_REQUEST' }, { status: 403 });

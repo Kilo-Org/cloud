@@ -355,9 +355,10 @@ test('rollback never adopts a marker, wrong origin, ambient legacy token or stal
       })
     );
   expect((await bind('https://elsewhere.example.test')).status).toBe(403);
+  jest.mocked(readBrowserAuthority).mockResolvedValueOnce({ kind: 'ended', authority: ended });
   expect((await submit(verify, jar, origin, false)).status).toBe(403);
   expect((await submit(verify, jar, 'https://elsewhere.example.test')).status).toBe(403);
-  expect(readBrowserAuthority).not.toHaveBeenCalled();
+  expect(readBrowserAuthority).toHaveBeenCalledTimes(1);
   jest
     .mocked(readBrowserAuthority)
     .mockResolvedValueOnce({ kind: 'missing_credential', authority });
@@ -382,3 +383,42 @@ test('rollback never adopts a marker, wrong origin, ambient legacy token or stal
   expect(createBrowserBinding).not.toHaveBeenCalled();
   expect(publishBrowserAuthority).not.toHaveBeenCalled();
 });
+
+test.each([true, false])(
+  'rollback: only a verified initial binding keeps the native passkey contract (opt-in=%s)',
+  async optIn => {
+    jest.mocked(utsBrowserSessionEnvironment).mockReturnValue(null);
+    jest
+      .mocked(browserSessionSetup)
+      .mockImplementation((_runtime, _fetch, mode) => (mode === 'existing' ? setup : null));
+    const initial = { ...authority, state: 'initial', family: null, user_id: null } as const;
+    const jar = 'kilo-web-binding-fixture=verified-initial';
+    jest
+      .mocked(readBrowserAuthority)
+      .mockImplementation(async cookie =>
+        cookie === jar ? { kind: 'initial', authority: initial } : { kind: 'unavailable' }
+      );
+    const options = { challengeId, options: { challenge: 'synthetic' } };
+    jest.mocked(createAuthenticationOptions).mockResolvedValue(options);
+    jest.mocked(verifyAuthentication).mockResolvedValue({ ticket: 'ordinary-native-fixture' });
+    const started = await submit({ action: 'options' }, jar, origin, optIn);
+    expect(started.status).toBe(200);
+    expect(await started.json()).toEqual(options);
+    const verified = await submit(verify, jar, origin, optIn);
+    expect(verified.status).toBe(200);
+    expect(await verified.json()).toEqual({ ticket: 'ordinary-native-fixture' });
+    expect(verified.headers.getSetCookie()).toEqual([]);
+    expect(auditAuthRoute).toHaveBeenLastCalledWith(
+      { route: '/api/auth/passkey/authenticate', ip: '192.0.2.1' },
+      expect.anything(),
+      expect.any(Function)
+    );
+    expect((await submit(verify, `${jar}; ${jar}`, origin, optIn)).status).toBe(503);
+    expect((await submit(verify, 'kilo-web-binding-forged=bad', origin, optIn)).status).toBe(503);
+    expect((await submit(verify, jar, 'https://elsewhere.example.test', optIn)).status).toBe(403);
+    expect(verifyAuthentication).toHaveBeenCalledTimes(1);
+    expect(verifyAuthenticationOwner).not.toHaveBeenCalled();
+    expect(storeBrowserContinuation).not.toHaveBeenCalled();
+    expect(publishBrowserAuthority).not.toHaveBeenCalled();
+  }
+);

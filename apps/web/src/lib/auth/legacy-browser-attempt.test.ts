@@ -14,6 +14,9 @@ import {
 import {
   readBrowserAuthority,
   readBrowserContinuation,
+  recoverBrowserAuthority,
+  releaseBrowserAuthority,
+  reserveBrowserAuthority,
   replaceOAuthStartWithVerification,
   storeBrowserContinuation,
   type BrowserAuthority,
@@ -24,6 +27,9 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),
   readBrowserAuthority: jest.fn(),
   readBrowserContinuation: jest.fn(),
+  recoverBrowserAuthority: jest.fn(),
+  releaseBrowserAuthority: jest.fn(),
+  reserveBrowserAuthority: jest.fn(),
   replaceOAuthStartWithVerification: jest.fn(),
   storeBrowserContinuation: jest.fn(),
 }));
@@ -122,10 +128,15 @@ async function start(
   provider: Provider,
   state: string,
   returnTo = '/users/after-sign-in',
-  mode: 'issue' | 'reauth' = 'issue'
+  mode: 'issue' | 'reauth' = 'issue',
+  cookie?: string
 ) {
   const response = await withLegacyBrowserAttempt(
-    request(`signin/${provider}`, {}, new URLSearchParams({ callbackUrl: returnTo })),
+    request(
+      `signin/${provider}`,
+      cookie ? { cookie } : {},
+      new URLSearchParams({ callbackUrl: returnTo })
+    ),
     ['signin', provider],
     async (attempt, secure = false) => {
       if (!attempt) throw new Error('No checked framework attempt');
@@ -397,4 +408,58 @@ test('switch-off accepts only an ended generation and its own Apple attempt', as
   expect([...stored.values()].find(row => row.kind === 'legacy_sign_in')?.facts).toEqual(
     expect.objectContaining({ returnPath: '/users/after-sign-in', scopedReauth: true })
   );
+});
+
+test('a winning legacy recovery forwards cookie clears only with a saved start or proof', async () => {
+  const selected = {
+    kind: 'recoverable',
+    authority: { ...authority, state: 'live' },
+    retirement: 'expired',
+  } as const;
+  const successor = {
+    ...authority,
+    state: 'ended',
+    generation: '411f13f8-14b7-46db-935c-fa8db56784d3',
+  } as const;
+  const cookieName = `__Host-kilo-web-authority-${authority.generation}`;
+  const cookie = `${cookieName}=old`;
+  const clear = `${cookieName}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure`;
+  jest.mocked(readBrowserAuthority).mockResolvedValue(selected);
+  jest
+    .mocked(recoverBrowserAuthority)
+    .mockResolvedValue({ authority: successor, setCookies: [clear] });
+  const failed = await withLegacyBrowserAttempt(
+    request('signin/github', { cookie }),
+    ['signin', 'github'],
+    async () => new Response(null, { status: 403 })
+  );
+  expect(failed.status).toBe(403);
+  expect(failed.headers.getSetCookie()).toEqual([]);
+  expect(storeBrowserContinuation).not.toHaveBeenCalled();
+  const accepted = await start('github', 'recovered-synthetic-state', '/profile', 'issue', cookie);
+  expect(accepted.headers.getSetCookie()).toEqual([expect.stringContaining('-state='), clear]);
+  expect(recoverBrowserAuthority).toHaveBeenCalledWith(selected, cookie, true);
+  expect([...stored.values()][0]?.generation).toBe(successor.generation);
+
+  jest.mocked(reserveBrowserAuthority).mockResolvedValue(true);
+  jest.mocked(releaseBrowserAuthority).mockResolvedValue(undefined);
+  const email = await withLegacyBrowserAttempt(
+    request('callback/email', { cookie }, new URLSearchParams({ token: 'synthetic' })),
+    ['callback', 'email'],
+    async () => {
+      const github = verifiedFacts('github');
+      const location = await parkLegacyBrowserVerification(
+        { ...github, account: { ...github.account, provider: 'email' } },
+        null,
+        null
+      );
+      return new Response(null, { status: 302, headers: { location: location ?? '/refused' } });
+    }
+  );
+  expect(email.status).toBe(302);
+  expect(email.headers.get('location')).toContain(`${LEGACY_BROWSER_CONFIRM_PATH}?attempt=`);
+  expect(email.headers.getSetCookie()).toEqual([
+    expect.stringContaining(`kilo-web-sign-in-proof-${successor.generation}-`),
+    clear,
+  ]);
 });

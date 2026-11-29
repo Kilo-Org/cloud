@@ -89,7 +89,9 @@ beforeEach(() => {
           if (table === kilocode_users) {
             expect(params.some(id => id === oldUser.id || id === newUser.id)).toBe(true);
             expect(['share', 'update']).toContain(lock);
-            return [{ blockedReason: null }];
+            return params
+              .filter(id => id === oldUser.id || id === newUser.id)
+              .map(id => ({ id, blockedReason: null }));
           }
           if (table === web_browser_authorities) {
             expect(lock).toBe('no key update');

@@ -145,9 +145,10 @@ export async function parkLegacyBrowserVerification(
   return `${LEGACY_BROWSER_CONFIRM_PATH}?attempt=${attemptId}`;
 }
 
-function withCookie(response: Response, value: string): Response {
+function withCookies(response: Response, ...values: readonly string[]): Response {
+  if (values.length === 0) return response;
   const headers = new Headers(response.headers);
-  headers.append('set-cookie', value);
+  for (const value of values) headers.append('set-cookie', value);
   return new Response(response.body, {
     status: response.status,
     statusText: response.statusText,
@@ -252,7 +253,7 @@ export async function withLegacyBrowserAttempt(
       if (selected.kind === 'unavailable') return unavailable();
       const response = await handle();
       return response.ok && selected.kind === 'unbound'
-        ? withCookie(response, await createBrowserBinding(secure))
+        ? withCookies(response, await createBrowserBinding(secure))
         : response;
     }
     if (action === 'signin' && oauth.success) {
@@ -265,10 +266,11 @@ export async function withLegacyBrowserAttempt(
         selected.kind === 'missing_credential'
       )
         return unavailable();
-      const authority =
+      const recovered =
         selected.kind === 'recoverable'
-          ? await recoverBrowserAuthority(selected)
-          : selected.authority;
+          ? await recoverBrowserAuthority(selected, cookieHeader, secure)
+          : undefined;
+      const authority = selected.kind === 'recoverable' ? recovered?.authority : selected.authority;
       if (authority === undefined || browserReservationIsLive(authority)) return unavailable();
       const body =
         request.method === 'POST'
@@ -298,7 +300,7 @@ export async function withLegacyBrowserAttempt(
         );
         location = result.success ? result.data.url : null;
       }
-      if (location !== null) {
+      if (location !== null && response.status < 400) {
         const target = new URL(location, setup.appOrigin);
         if (target.origin !== setup.appOrigin) {
           const key = correlationKey(oauth.data, onlyString(target.searchParams.getAll('state')));
@@ -314,6 +316,7 @@ export async function withLegacyBrowserAttempt(
             { kind: 'oauth_start', facts: started },
             OAUTH_LIFETIME_SECONDS
           );
+          return withCookies(response, ...(recovered?.setCookies ?? []));
         }
       }
       return response;
@@ -327,6 +330,7 @@ export async function withLegacyBrowserAttempt(
     let credentialReservation: string | null = null;
     let oauthAttempt: OAuthAttempt | undefined;
     let returnPath: string | undefined;
+    let recoveryCookies: readonly string[] = [];
     if (oauth.success) {
       if (
         !isAppOriginRequest(setup, request, new URL(request.url)) ||
@@ -359,10 +363,14 @@ export async function withLegacyBrowserAttempt(
         selected.kind === 'missing_credential'
       )
         return unavailable();
-      original =
-        selected.kind === 'recoverable'
-          ? ((await recoverBrowserAuthority(selected)) ?? null)
-          : selected.authority;
+      if (selected.kind === 'recoverable') {
+        const recovered = await recoverBrowserAuthority(selected, cookieHeader, secure);
+        if (recovered === undefined) return unavailable();
+        original = recovered.authority;
+        recoveryCookies = recovered.setCookies;
+      } else {
+        original = selected.authority;
+      }
       if (original === null || browserReservationIsLive(original)) return unavailable();
       credentialReservation = randomBytes(32).toString('base64url');
       if (
@@ -392,7 +400,13 @@ export async function withLegacyBrowserAttempt(
         response.headers.getSetCookie().some(value => nextAuthSessionCookieWrite(value) === 'issue')
       )
         return unavailable();
-      return attempt.setProofCookie ? withCookie(response, attempt.setProofCookie) : response;
+      return attempt.setProofCookie
+        ? withCookies(
+            response,
+            attempt.setProofCookie,
+            ...(response.status < 400 ? recoveryCookies : [])
+          )
+        : response;
     } finally {
       if (original !== null && credentialReservation !== null) {
         await releaseBrowserAuthority(original, credentialReservation);

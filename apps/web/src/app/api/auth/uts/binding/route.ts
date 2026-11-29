@@ -30,8 +30,10 @@ export async function POST(request: Request): Promise<Response> {
       return browserSessionResponse({ status: selected.kind === 'ended' ? 204 : 409 });
     if (selected.kind === 'missing_credential') return browserSessionResponse({ status: 409 });
     if (selected.kind === 'recoverable') {
-      const recovered = await recoverBrowserAuthority(selected);
-      return browserSessionResponse({ status: recovered === undefined ? 503 : 204 });
+      const recovered = await recoverBrowserAuthority(selected, cookieHeader, secure);
+      return recovered === undefined
+        ? browserSessionResponse({ status: 503 })
+        : browserSessionResponse({ status: 204, setCookies: recovered.setCookies });
     }
     if (selected.kind !== 'unbound') return browserSessionResponse({ status: 204 });
     return browserSessionResponse({

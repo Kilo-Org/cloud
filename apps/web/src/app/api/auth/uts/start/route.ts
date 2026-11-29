@@ -44,13 +44,15 @@ export async function GET(request: NextRequest): Promise<Response> {
         text: 'The prior browser session cannot yet be retired.',
       });
     }
+    const recovered =
+      selected.kind === 'recoverable' && isAppOriginSubmission(setup, request)
+        ? await recoverBrowserAuthority(selected, cookieHeader, secure)
+        : undefined;
     const authority =
       selected.kind === 'unavailable'
         ? undefined
         : selected.kind === 'recoverable'
-          ? isAppOriginSubmission(setup, request)
-            ? await recoverBrowserAuthority(selected)
-            : undefined
+          ? recovered?.authority
           : selected.authority;
     if (authority !== undefined && !browserReservationIsLive(authority)) {
       const returnTo = request.nextUrl.searchParams.getAll('callbackPath');
@@ -61,7 +63,11 @@ export async function GET(request: NextRequest): Promise<Response> {
       const state = new URL(location).searchParams.get('state');
       if (state !== null) {
         await storeBrowserContinuation(state, authority, { kind: 'uts_start' }, 600);
-        return browserSessionResponse({ status: 303, location, setCookies: [setCookie] });
+        return browserSessionResponse({
+          status: 303,
+          location,
+          setCookies: [setCookie, ...(recovered?.setCookies ?? [])],
+        });
       }
     }
   } catch {

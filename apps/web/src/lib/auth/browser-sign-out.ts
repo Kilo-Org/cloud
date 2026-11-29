@@ -89,7 +89,8 @@ export function retryAfterSeconds(response: Response): number | null {
   return value !== null && /^\d{1,7}$/.test(value) ? Number(value) : null;
 }
 
-const preparedEndSchema = z.object({
+const endedEndSchema = z.strictObject({ status: z.literal('ended') });
+const preparedEndSchema = z.strictObject({
   status: z.literal('prepared'),
   receipt: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
 });
@@ -116,9 +117,13 @@ async function finishBrowserEnd(receipt: string, callbackUrl: string): Promise<v
     );
   }
   const body: unknown = await response.json().catch(() => null);
-  if (!z.object({ status: z.literal('ended') }).safeParse(body).success) {
+  if (response.status !== 200 || !endedEndSchema.safeParse(body).success) {
     throw new SignOutUnfinishedError(null, resume);
   }
+  finishConfirmedSignOut(callbackUrl);
+}
+
+function finishConfirmedSignOut(callbackUrl: string): void {
   notifyPeerTabsOfSignOut();
   window.location.assign(callbackUrl);
 }
@@ -154,7 +159,12 @@ export async function signOutBrowser(
   const response = await postEnd({ action: 'prepare', revokeAllBrowsers }).catch(() => null);
   if (response === null) throw new SignOutUnfinishedError(null);
   if (!response.ok) throw new SignOutUnfinishedError(retryAfterSeconds(response));
-  const prepared = preparedEndSchema.safeParse(await response.json().catch(() => null));
+  const body: unknown = await response.json().catch(() => null);
+  if (response.status === 200 && endedEndSchema.safeParse(body).success) {
+    finishConfirmedSignOut(callbackUrl);
+    return;
+  }
+  const prepared = preparedEndSchema.safeParse(body);
   if (!prepared.success) throw new SignOutUnfinishedError(null);
   await finishBrowserEnd(prepared.data.receipt, callbackUrl);
 }

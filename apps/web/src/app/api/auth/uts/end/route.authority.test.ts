@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { POST } from './route';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import type { User } from '@kilocode/db/schema';
@@ -67,6 +68,11 @@ const oldUser = { id: 'old-account-fixture' } as User;
 const newUser = { id: 'new-account-fixture' } as User;
 const clearedOld = '__Host-kilo-web-authority-old=; Max-Age=0; Path=/; Secure; HttpOnly';
 let authority: BrowserAuthority;
+const originalBinding = 'b'.repeat(43);
+const bindingHash = createHash('sha256').update(originalBinding).digest('hex');
+const oldScopedName = '__Host-kilo-web-authority-00351116-daae-4d18-82be-9f619180090e';
+const deletedHeader = `__Host-kilo-web-binding-${bindingHash}=${originalBinding}; ${oldScopedName}=old; next-auth.session-token=unscoped`;
+const deletedExpiry = `${oldScopedName}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure`;
 let pending: Map<string, BrowserContinuation>;
 let completed: Set<string>;
 
@@ -80,8 +86,8 @@ function call(body: unknown, cookie = 'binding=fixture; selected=old', callerOri
   );
 }
 
-async function prepare() {
-  const response = await call({ action: 'prepare', revokeAllBrowsers: true });
+async function prepare(cookie?: string) {
+  const response = await call({ action: 'prepare', revokeAllBrowsers: true }, cookie);
   expect(response.status).toBe(200);
   expect(response.headers.getSetCookie()).toEqual([]);
   const data = await response.json();
@@ -304,4 +310,82 @@ test('an abandoned rotated end can be freshly settled without rotating the subje
   expect((await call(commit)).status).toBe(200);
   expect(revokeWebSessions).not.toHaveBeenCalled();
   expect(endBrowserSession).toHaveBeenCalledTimes(1);
+});
+
+function observeDeletion(lastEnd = 'account-deleted') {
+  authority = {
+    ...authority,
+    binding_hash: bindingHash,
+    generation: '7164290e-1827-4b69-b420-a100a688960f',
+    state: 'ended',
+    family: null,
+    user_id: null,
+    credential_hash: null,
+    reservation_hash: null,
+    reservation_action: null,
+    reservation_expires_at: null,
+    reservation_rotated: false,
+    last_end_hash: lastEnd,
+  };
+  jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'ended', authority });
+}
+
+test.each(['prepare', 'stale commit', 'expired commit'] as const)(
+  'a validated deletion marker settles %s without repeating sign-out effects',
+  async stage => {
+    authority = { ...authority, binding_hash: bindingHash };
+    const request =
+      stage === 'prepare'
+        ? { action: 'prepare', revokeAllBrowsers: true }
+        : await prepare(deletedHeader);
+    jest.clearAllMocks();
+    observeDeletion();
+    const clock =
+      stage === 'expired commit'
+        ? jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 121_000)
+        : undefined;
+    try {
+      const response = await call(request, deletedHeader);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ status: 'ended' });
+      expect(response.headers.getSetCookie()).toEqual([deletedExpiry]);
+      expect(storeBrowserContinuation).not.toHaveBeenCalled();
+      expect(consumeBrowserContinuation).not.toHaveBeenCalled();
+      expect(getUserFromAuth).not.toHaveBeenCalled();
+      expect(revokeWebSessions).not.toHaveBeenCalled();
+      expect(endBrowserSession).not.toHaveBeenCalled();
+      expect(retireBrowserAuthority).not.toHaveBeenCalled();
+    } finally {
+      clock?.mockRestore();
+    }
+  }
+);
+
+test('deletion during a reserved commit settles only the same verified binding', async () => {
+  authority = { ...authority, binding_hash: bindingHash };
+  const commit = await prepare(deletedHeader);
+  jest.mocked(consumeBrowserContinuation).mockImplementationOnce(async () => {
+    observeDeletion();
+    return undefined;
+  });
+  const response = await call(commit, deletedHeader);
+  expect(response.status).toBe(200);
+  expect(response.headers.getSetCookie()).toEqual([deletedExpiry]);
+  expect(revokeWebSessions).not.toHaveBeenCalled();
+  expect(endBrowserSession).not.toHaveBeenCalled();
+});
+
+test('an ordinary ended row or mismatched deletion binding cannot settle a stale action', async () => {
+  const end = await prepare();
+  observeDeletion('ordinary-receipt-digest');
+  const ordinary = await call(end, deletedHeader);
+  expect(ordinary.status).toBe(409);
+  expect(ordinary.headers.getSetCookie()).toEqual([]);
+  observeDeletion();
+  expect((await call(end, deletedHeader, 'https://elsewhere.example.test')).status).toBe(403);
+  const wrongBinding = await call(end, `${oldScopedName}=old`);
+  expect(wrongBinding.status).toBe(409);
+  expect(wrongBinding.headers.getSetCookie()).toEqual([]);
+  expect(revokeWebSessions).not.toHaveBeenCalled();
+  expect(endBrowserSession).not.toHaveBeenCalled();
 });

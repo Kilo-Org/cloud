@@ -26,6 +26,8 @@ const BINDING_MARKER = /(?:^|;)\s*(?:__Host-)?kilo-web-binding(?=[-=;\s]|$)/i;
 const SESSION_MARKER = /(?:^|;)\s*(?:__Host-)?kilo-web-authority-/i;
 const MAX_COOKIE_HEADER_LENGTH = 32 * 1024;
 const MAX_BINDING_CANDIDATES = 8;
+// A deletion has no ordinary end receipt, whose SHA-256 hash is always hex.
+const ACCOUNT_DELETION_SETTLED = 'account-deleted';
 
 export type BrowserAuthority = typeof web_browser_authorities.$inferSelect;
 export type BrowserContinuation = typeof web_browser_continuations.$inferSelect;
@@ -242,12 +244,15 @@ async function continuationSubjectsAvailable(
   const ids = [userId, captchaGuid].filter(id => id != null);
   if (ids.length === 0) return true;
   const users = await connection
-    .select({ blockedReason: kilocode_users.blocked_reason })
+    .select({ id: kilocode_users.id, blockedReason: kilocode_users.blocked_reason })
     .from(kilocode_users)
     .where(inArray(kilocode_users.id, ids))
     .orderBy(kilocode_users.id)
     .for('share');
-  return users.every(user => !isGoneOrDeletingBlockedReason(user.blockedReason));
+  return (
+    (userId == null || users.some(user => user.id === userId)) &&
+    users.every(user => !isGoneOrDeletingBlockedReason(user.blockedReason))
+  );
 }
 
 async function lockContinuationAuthority(
@@ -377,9 +382,20 @@ const idleReservation = {
 
 /** A same-origin start can reconcile a dead generation without issuing a new binding. */
 export async function recoverBrowserAuthority(
-  read: Extract<BrowserAuthorityRead, { kind: 'recoverable' }>
-): Promise<BrowserAuthority | undefined> {
+  read: Extract<BrowserAuthorityRead, { kind: 'recoverable' }>,
+  cookieHeader: string | null,
+  secure: boolean
+): Promise<{ authority: BrowserAuthority; setCookies: readonly string[] } | undefined> {
   const { authority } = read;
+  const parsed = cookieHeader === null ? null : parseBrowserAuthorityCookies(cookieHeader, secure);
+  if (!parsed?.bindings.has(authority.binding_hash)) return undefined;
+  const credential = parsed.credentials.get(authority.generation);
+  if (
+    credential !== undefined &&
+    (read.retirement === 'local' || hash(credential) !== authority.credential_hash)
+  ) {
+    return undefined;
+  }
   const [ended] = await db
     .update(web_browser_authorities)
     .set({
@@ -403,7 +419,12 @@ export async function recoverBrowserAuthority(
       )
     )
     .returning();
-  return ended;
+  return ended === undefined
+    ? undefined
+    : {
+        authority: ended,
+        setCookies: observedPredecessors(parsed.credentials, secure, ended.generation),
+      };
 }
 
 export async function reserveBrowserAuthority(
@@ -630,6 +651,7 @@ export async function publishBrowserAuthority(
         state: 'live',
         expires_at: new Date(authorityExpiry).toISOString(),
         ...(firstPublication ? { binding_expires_at: bindingExpiry.toISOString() } : {}),
+        ...(expected.last_end_hash === ACCOUNT_DELETION_SETTLED ? { last_end_hash: null } : {}),
         ...idleReservation,
       })
       .where(
@@ -672,6 +694,28 @@ function observedPredecessors(
     }
   }
   return expired;
+}
+
+export function deletedBrowserCookies(
+  selected: BrowserAuthorityRead,
+  cookieHeader: string | null,
+  secure: boolean
+): readonly string[] | null {
+  if (
+    selected.kind !== 'ended' ||
+    selected.authority.last_end_hash !== ACCOUNT_DELETION_SETTLED ||
+    cookieHeader === null
+  ) {
+    return null;
+  }
+  const parsed = parseBrowserAuthorityCookies(cookieHeader, secure);
+  if (
+    !parsed?.bindings.has(selected.authority.binding_hash) ||
+    parsed.credentials.has(selected.authority.generation)
+  ) {
+    return null;
+  }
+  return observedPredecessors(parsed.credentials, secure);
 }
 
 export async function retireBrowserAuthority(
@@ -754,7 +798,7 @@ export async function deleteUserBrowserAuthorities(
       credential_hash: null,
       expires_at: sql`${web_browser_authorities.binding_expires_at}`,
       ...idleReservation,
-      last_end_hash: null,
+      last_end_hash: ACCOUNT_DELETION_SETTLED,
     })
     .where(eq(web_browser_authorities.user_id, userId))
     .returning({ binding: web_browser_authorities.binding_hash });

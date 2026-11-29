@@ -118,6 +118,32 @@ describe('NextAuth mode keeps the sign-out of before', () => {
 });
 
 describe('UTS mode signs out only what the server confirmed', () => {
+  test('an already-settled prepare completes exactly once without sending commit', async () => {
+    fetchSpy.mockResolvedValueOnce(confirmed());
+    await signOutBrowser('uts', { callbackUrl: '/users/sign_in', revokeAllBrowsers: true });
+    expect(postedPaths()).toEqual([END]);
+    expect(signOutBodies()).toEqual([{ action: 'prepare', revokeAllBrowsers: true }]);
+    expect(setItem).toHaveBeenCalledTimes(1);
+    expect(assign).toHaveBeenCalledTimes(1);
+    expect(assign).toHaveBeenCalledWith('/users/sign_in');
+  });
+
+  test.each([
+    [200, { status: 'ended', receipt }],
+    [202, { status: 'ended' }],
+    [409, { status: 'ended' }],
+  ] as const)(
+    'invalid settlement prepare %s never completes or navigates',
+    async (status, body) => {
+      fetchSpy.mockResolvedValueOnce(Response.json(body, { status }));
+      await expect(signOutBrowser('uts', { callbackUrl: '/' })).rejects.toBeInstanceOf(
+        SignOutUnfinishedError
+      );
+      expect(postedPaths()).toEqual([END]);
+      expect(setItem).not.toHaveBeenCalled();
+      expect(assign).not.toHaveBeenCalled();
+    }
+  );
   test('one original-account operation tells peers only after the server confirms commit', async () => {
     fetchSpy.mockResolvedValueOnce(prepared()).mockResolvedValueOnce(confirmed());
     await signOutBrowser('uts', { callbackUrl: '/', revokeAllBrowsers: true });

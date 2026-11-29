@@ -103,7 +103,7 @@ test('the project list is metadata only and the shared store follows its paginat
       calls.push({ url, headers: init.headers });
       if (url.includes('/v9/projects/')) return json({ envs: [row('DATABASE_URL')] });
       // The documented shared-store shape: `data` rows, an array `projectId`, and pagination.
-      const page = new URL(url).searchParams.get('next');
+      const page = new URL(url).searchParams.get('until');
       if (page === null) {
         return json(
           sharedPage(
@@ -138,10 +138,53 @@ test('the project list is metadata only and the shared store follows its paginat
   assert.equal(shared.origin + shared.pathname, 'https://api.vercel.com/v1/env');
   assert.equal(shared.searchParams.get('teamId'), 'team_fixture');
   assert.equal(shared.searchParams.get('projectId'), PROJECT_ID);
+  assert.equal(shared.searchParams.get('until'), null);
   assert.equal(shared.searchParams.get('next'), null);
-  // The second page carries the token the first page returned.
-  assert.equal(new URL(calls[2].url).searchParams.get('next'), '1540095775951');
+  // The second page is requested from the token the first page returned, as `until`.
+  const second = new URL(calls[2].url);
+  assert.equal(second.searchParams.get('until'), '1540095775951');
+  assert.equal(second.searchParams.get('next'), null);
   assert.equal(calls.length, 3);
+});
+
+test('only an explicit null ends the pages; a missing pagination or next key fails', async () => {
+  const projectReply = () => json({ envs: [row('DATABASE_URL')] });
+  const run = async sharedReply => {
+    let calls = 0;
+    const result = await readProductionNames({
+      projectId: PROJECT_ID,
+      token: TOKEN,
+      fetchImpl: async url => {
+        calls += 1;
+        return url.includes('/v9/projects/') ? projectReply() : sharedReply;
+      },
+    });
+    return { result, calls };
+  };
+
+  // An explicit null is the end of the list: one shared request, no `until` on it.
+  const ended = await run(json(sharedPage([sharedRow('SHARED_API_KEY')], null)));
+  assert.equal(ended.result.outcome, 'ok');
+  assert.deepEqual(ended.result.sharedNames, ['SHARED_API_KEY']);
+  assert.equal(ended.calls, 2);
+
+  // A page without the `next` key cannot say whether the list ended.
+  const noNext = await run(
+    json({ data: [sharedRow('SHARED_API_KEY')], pagination: { count: 1, prev: null } })
+  );
+  assert.deepEqual(noNext.result, { outcome: 'malformed_row', field: 'pagination' });
+  assert.equal(noNext.calls, 2);
+
+  // A page without a pagination object cannot either.
+  const noPagination = await run(json({ data: [sharedRow('SHARED_API_KEY')] }));
+  assert.deepEqual(noPagination.result, { outcome: 'malformed_row', field: 'pagination' });
+  assert.equal(noPagination.calls, 2);
+
+  // A non-null, non-token `next` is not a usable page pointer.
+  const badNext = await run(
+    json({ data: [sharedRow('SHARED_API_KEY')], pagination: { count: 1, next: {}, prev: null } })
+  );
+  assert.deepEqual(badNext.result, { outcome: 'malformed_row', field: 'pagination.next' });
 });
 
 test('a shared store that cannot be read or does not advance fails the step', async () => {

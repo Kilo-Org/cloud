@@ -76,10 +76,18 @@ export function selectExportNames({ projectRows, sharedRows }) {
 // pagination cannot loop forever.
 const MAX_SHARED_PAGES = 20;
 
-/** The rows of one shared-store page that are linked to the project, or why the page is unusable. */
+/**
+ * The rows of one shared-store page that are linked to the project, plus the token of the next
+ * page. A page without a pagination object, or without its `next` key, is unusable: only an
+ * explicit `null` says the list has ended.
+ */
 function sharedPageOf(body, projectId) {
   const rows = body?.data;
   if (!Array.isArray(rows)) return { error: 'data' };
+  const pagination = body?.pagination;
+  if (pagination === null || typeof pagination !== 'object' || !Object.hasOwn(pagination, 'next')) {
+    return { error: 'pagination' };
+  }
   const linked = [];
   for (const row of rows) {
     const projects = row?.projectId;
@@ -87,8 +95,10 @@ function sharedPageOf(body, projectId) {
     if (!projects.includes(projectId)) continue;
     linked.push(row);
   }
-  const next = body?.pagination?.next;
-  return { rows: linked, next: next === null || next === undefined ? undefined : String(next) };
+  const next = pagination.next;
+  if (next === null) return { rows: linked, next: undefined, done: true };
+  if (typeof next !== 'string' && typeof next !== 'number') return { error: 'pagination.next' };
+  return { rows: linked, next: String(next) };
 }
 
 /**
@@ -146,7 +156,8 @@ export async function readProductionNames({
       if (page >= MAX_SHARED_PAGES) return { outcome: 'unreadable' };
       const sharedQuery = new URLSearchParams(query);
       sharedQuery.set('projectId', projectId);
-      if (next !== undefined) sharedQuery.set('next', next);
+      // The shared store pages backwards from `until`, as the REST pagination guide documents.
+      if (next !== undefined) sharedQuery.set('until', next);
       const sharedReply = await read(`/v1/env?${sharedQuery}`);
       if (sharedReply.body === undefined) {
         return {
@@ -159,7 +170,7 @@ export async function readProductionNames({
         return { outcome: 'malformed_row', field: sharedPage.error };
       }
       sharedRows.push(...sharedPage.rows);
-      if (sharedPage.next === undefined) break;
+      if (sharedPage.done === true) break;
       if (tokens.has(sharedPage.next)) return { outcome: 'unreadable' };
       tokens.add(sharedPage.next);
       next = sharedPage.next;

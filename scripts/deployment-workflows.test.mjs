@@ -1364,6 +1364,8 @@ function failedView(id, failure) {
   });
 }
 
+const FIXTURE_WATCHDOG_MS = 30_000;
+
 async function runMigrationScript({ posts, gets = {}, env = {}, oidcHangsAfter = Infinity }) {
   const issued = [];
   const requests = [];
@@ -1412,6 +1414,18 @@ async function runMigrationScript({ posts, gets = {}, env = {}, oidcHangsAfter =
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
   const dir = mkdtempSync(join(tmpdir(), 'migration-proxy-run-'));
+  // A fixture that never answers must not hang the suite: the watchdog kills the child's whole
+  // process group and closes its sockets, so no curl, bash or server outlives the test.
+  let child;
+  let watchdog;
+  const killTree = () => {
+    if (child === undefined || child.exitCode !== null) return;
+    try {
+      process.kill(-child.pid, 'SIGKILL');
+    } catch {
+      child.kill('SIGKILL');
+    }
+  };
   try {
     // A sleep that records its argument and returns at once.
     const bin = join(dir, 'bin');
@@ -1419,7 +1433,7 @@ async function runMigrationScript({ posts, gets = {}, env = {}, oidcHangsAfter =
     const sleepLog = join(dir, 'sleeps');
     writeFileSync(sleepLog, '');
     writeFileSync(join(bin, 'sleep'), `#!/bin/sh\necho "$1" >> '${sleepLog}'\n`, { mode: 0o755 });
-    const child = spawn('bash', [MIGRATION_SCRIPT], {
+    child = spawn('bash', [MIGRATION_SCRIPT], {
       env: {
         PATH: `${bin}:${process.env.PATH}`,
         HOME: dir,
@@ -1431,11 +1445,18 @@ async function runMigrationScript({ posts, gets = {}, env = {}, oidcHangsAfter =
         ACTIONS_ID_TOKEN_REQUEST_TOKEN: REQUEST_SENTINEL,
         ...env,
       },
+      detached: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let output = '';
     child.stdout.on('data', chunk => (output += chunk));
     child.stderr.on('data', chunk => (output += chunk));
+    watchdog = setTimeout(() => {
+      problems.push(`the fixture watchdog expired after ${FIXTURE_WATCHDOG_MS} ms`);
+      killTree();
+      server.closeAllConnections();
+      server.close();
+    }, FIXTURE_WATCHDOG_MS);
     const code = await new Promise(resolve => child.on('close', resolve));
     const sleeps = readFileSync(sleepLog, 'utf8').split('\n').filter(Boolean);
 
@@ -1450,6 +1471,9 @@ async function runMigrationScript({ posts, gets = {}, env = {}, oidcHangsAfter =
     }
     return { code, output, requests, sleeps };
   } finally {
+    clearTimeout(watchdog);
+    killTree();
+    server.closeAllConnections();
     server.close();
     rmSync(dir, { recursive: true, force: true });
   }
@@ -1731,17 +1755,21 @@ test('the db-gate script ends at the budget instead of starting a request after 
   // A fixed 30 s token timeout would instead wait 30 s and report a token failure.
   const startedAt = Date.now();
   const retry = await runMigrationScript({
-    posts: [
-      accepted(
-        failedView(RUN_A, {
-          code: 'probe_failed',
-          reason: 'connect_timeout',
-          retryable: true,
-        })
-      ),
-    ],
-    oidcHangsAfter: 1,
-    env: { MIGRATION_PROXY_BUDGET_SECONDS: '2' },
+    posts: [accepted(runView(RUN_A, 'pending', { pollAfterSeconds: 1 }))],
+    gets: {
+      [RUN_A]: [
+        {
+          status: 200,
+          body: failedView(RUN_A, {
+            code: 'probe_failed',
+            reason: 'connect_timeout',
+            retryable: true,
+          }),
+        },
+      ],
+    },
+    oidcHangsAfter: 2,
+    env: { MIGRATION_PROXY_BUDGET_SECONDS: '5' },
   });
   const elapsed = Date.now() - startedAt;
   assert.equal(retry.code, 1, retry.output);
@@ -1798,7 +1826,7 @@ test('the db-gate script reads again after a 503 while polling, without another 
   assert.deepEqual(sleeps, ['20', '7']);
 });
 
-test('the db-gate script prints the status of a failed read of the active run while busy', async () => {
+test('the db-gate script asks for a new run when the busy run is gone', async () => {
   const { code, output, requests } = await runMigrationScript({
     posts: [
       { status: 409, body: { status: 'busy', activeRunId: RUN_C, retryAfterSeconds: 30 } },
@@ -1808,7 +1836,252 @@ test('the db-gate script prints the status of a failed read of the active run wh
   });
   assert.equal(code, 0, output);
   assert.equal(postCount(requests), 2);
-  assert.match(output, new RegExp(`could not read run ${RUN_C}: HTTP 404`));
+  assert.match(output, new RegExp(`the proxy no longer knows run ${RUN_C}`));
+});
+
+test('the db-gate script rejects a success answer whose run view is not valid', async () => {
+  for (const [name, status, body, expected] of [
+    [
+      'accepted without an id',
+      202,
+      { status: 'accepted', run: { ...runView(RUN_A, 'pending'), id: '' } },
+      /invalid run for accepted \(no valid run id\)/,
+    ],
+    [
+      'accepted with an unknown state',
+      202,
+      { status: 'accepted', run: runView(RUN_A, 'pending', { state: 'queued' }) },
+      /invalid run for accepted \(unknown state 'queued'\)/,
+    ],
+    [
+      'accepted for another target',
+      202,
+      { status: 'accepted', run: runView(RUN_A, 'pending', { sha: 'b'.repeat(40) }) },
+      new RegExp(`invalid run for accepted \\(sha b{40} is not the requested ${TARGET}\\)`),
+    ],
+    [
+      'accepted without an attestedSha',
+      202,
+      { status: 'accepted', run: { ...runView(RUN_A, 'pending'), attestedSha: null } },
+      /invalid run for accepted \(no valid attestedSha\)/,
+    ],
+    [
+      'existing without a failure object',
+      200,
+      { status: 'existing', run: { ...runView(RUN_A, 'failed'), failure: null } },
+      /invalid run for existing \(no valid failure\)/,
+    ],
+    [
+      'already_applied that did not succeed',
+      200,
+      { status: 'already_applied', run: runView(RUN_A, 'running') },
+      /already_applied for a run in state running/,
+    ],
+    [
+      'accepted with a final state',
+      202,
+      { status: 'accepted', run: runView(RUN_A, 'succeeded') },
+      /answered accepted with a run in state succeeded/,
+    ],
+    [
+      'an undocumented status on 202',
+      202,
+      { status: 'queued', run: runView(RUN_A, 'pending') },
+      /undocumented POST \/v1\/runs: HTTP 202 status=queued/,
+    ],
+  ]) {
+    const run = await runMigrationScript({ posts: [{ status, body }] });
+    assert.equal(run.code, 1, `${name}: ${run.output}`);
+    assert.equal(postCount(run.requests), 1, `${name} must not be re-POSTed`);
+    assert.deepEqual(run.sleeps, [], `${name} must not wait`);
+    assert.deepEqual(
+      run.requests.filter(request => request.method === 'GET'),
+      [],
+      `${name} must not poll`
+    );
+    assert.match(run.output, expected, name);
+  }
+});
+
+test('the db-gate script never reads another run or another sha as its own', async () => {
+  for (const [name, read, expected] of [
+    [
+      'another run id',
+      runView(RUN_B, 'running'),
+      new RegExp(
+        `invalid run for GET /v1/runs/${RUN_A} \\(run ${RUN_B} is not the requested ${RUN_A}\\)`
+      ),
+    ],
+    [
+      'another sha',
+      runView(RUN_A, 'running', { sha: 'b'.repeat(40) }),
+      new RegExp(
+        `invalid run for GET /v1/runs/${RUN_A} \\(sha b{40} is not the requested ${TARGET}\\)`
+      ),
+    ],
+    [
+      'no state',
+      { ...runView(RUN_A, 'running'), state: null },
+      /invalid run for GET \/v1\/runs\/[0-9a-f-]+ \(unknown state ''\)/,
+    ],
+  ]) {
+    const run = await runMigrationScript({
+      posts: [accepted(runView(RUN_A, 'pending'))],
+      gets: { [RUN_A]: [{ status: 200, body: read }] },
+    });
+    assert.equal(run.code, 1, `${name}: ${run.output}`);
+    assert.equal(postCount(run.requests), 1, `${name} must not replay`);
+    assert.match(run.output, expected, name);
+  }
+});
+
+test('the db-gate script accepts an applied target at a newer sha and an existing success', async () => {
+  const newer = runView(RUN_A, 'succeeded', {
+    sha: 'c'.repeat(40),
+    attestedSha: 'c'.repeat(40),
+  });
+  const applied = await runMigrationScript({
+    posts: [{ status: 200, body: { status: 'already_applied', run: newer } }],
+  });
+  assert.equal(applied.code, 0, applied.output);
+  assert.equal(applied.requests.length, 1);
+  assert.deepEqual(applied.sleeps, []);
+
+  const existing = await runMigrationScript({
+    posts: [{ status: 200, body: { status: 'existing', run: runView(RUN_B, 'succeeded') } }],
+  });
+  assert.equal(existing.code, 0, existing.output);
+  assert.equal(existing.requests.length, 1);
+  assert.match(existing.output, new RegExp(`run ${RUN_B} succeeded`));
+});
+
+test('the db-gate script does not replay an existing run that already failed', async () => {
+  const run = await runMigrationScript({
+    posts: [
+      {
+        status: 200,
+        body: {
+          status: 'existing',
+          run: failedView(RUN_A, {
+            code: 'probe_failed',
+            reason: 'connect_timeout',
+            retryable: true,
+          }),
+        },
+      },
+    ],
+  });
+  assert.equal(run.code, 1, run.output);
+  assert.equal(postCount(run.requests), 1);
+  assert.deepEqual(run.sleeps, []);
+  assert.match(run.output, /::error::migration run failed: probe_failed/);
+});
+
+test('the db-gate script never replays a POST answer the contract does not document', async () => {
+  for (const [name, status, body, expected] of [
+    [
+      'a 503 with an unknown reason',
+      503,
+      { status: 'unavailable', reason: 'maintenance', retryAfterSeconds: 15 },
+      /undocumented POST \/v1\/runs 503 with reason 'maintenance'/,
+    ],
+    [
+      'a 503 without a delay',
+      503,
+      { status: 'unavailable', reason: 'sts_unavailable' },
+      /503 sts_unavailable without a valid retryAfterSeconds/,
+    ],
+    [
+      'a 503 with a string delay',
+      503,
+      { status: 'unavailable', reason: 'github_unavailable', retryAfterSeconds: '15' },
+      /503 github_unavailable without a valid retryAfterSeconds/,
+    ],
+    [
+      'a 503 with a fractional delay',
+      503,
+      { status: 'unavailable', reason: 'sts_unavailable', retryAfterSeconds: 1.5 },
+      /503 sts_unavailable without a valid retryAfterSeconds/,
+    ],
+    [
+      'a busy answer without an id',
+      409,
+      { status: 'busy', activeRunId: 'not-a-run', retryAfterSeconds: 30 },
+      /409 busy without a valid activeRunId/,
+    ],
+    [
+      'a busy answer with a zero delay',
+      409,
+      { status: 'busy', activeRunId: RUN_C, retryAfterSeconds: 0 },
+      /409 busy without a valid retryAfterSeconds/,
+    ],
+    [
+      'a limited answer with an unknown reason',
+      429,
+      { status: 'limited', reason: 'slow_down', retryAfterSeconds: 30 },
+      /429 with reason 'slow_down'/,
+    ],
+    [
+      'a limited answer without a delay',
+      429,
+      { status: 'limited', reason: 'rate_limited' },
+      /429 rate_limited without a valid retryAfterSeconds/,
+    ],
+    [
+      'a 200 that carries an accepted status',
+      200,
+      { status: 'accepted', run: runView(RUN_A, 'pending') },
+      /undocumented POST \/v1\/runs: HTTP 200 status=accepted/,
+    ],
+  ]) {
+    const run = await runMigrationScript({ posts: [{ status, body }] });
+    assert.equal(run.code, 1, `${name}: ${run.output}`);
+    assert.equal(postCount(run.requests), 1, `${name} must not be re-POSTed`);
+    assert.deepEqual(run.sleeps, [], `${name} must not wait`);
+    assert.deepEqual(
+      run.requests.filter(request => request.method === 'GET'),
+      [],
+      `${name} must not read a run`
+    );
+    assert.match(run.output, expected, name);
+  }
+});
+
+test('the db-gate script reads the busy run again after a 503 and stops on a refusal', async () => {
+  const retried = await runMigrationScript({
+    posts: [
+      { status: 409, body: { status: 'busy', activeRunId: RUN_C, retryAfterSeconds: 5 } },
+      { status: 200, body: { status: 'already_applied', run: runView(RUN_A, 'succeeded') } },
+    ],
+    gets: {
+      [RUN_C]: [
+        {
+          status: 503,
+          body: { status: 'unavailable', reason: 'sts_unavailable', retryAfterSeconds: 7 },
+        },
+        { status: 200, body: runView(RUN_C, 'running') },
+      ],
+    },
+  });
+  assert.equal(retried.code, 0, retried.output);
+  assert.deepEqual(retried.sleeps, ['30', '7']);
+  assert.deepEqual(
+    retried.requests.map(request => `${request.method} ${request.path}`),
+    ['POST /v1/runs', `GET /v1/runs/${RUN_C}`, `GET /v1/runs/${RUN_C}`, 'POST /v1/runs']
+  );
+
+  const refused = await runMigrationScript({
+    posts: [{ status: 409, body: { status: 'busy', activeRunId: RUN_C, retryAfterSeconds: 5 } }],
+    gets: {
+      [RUN_C]: [{ status: 403, body: { status: 'denied', reason: 'identity_rejected' } }],
+    },
+  });
+  assert.equal(refused.code, 1, refused.output);
+  assert.equal(postCount(refused.requests), 1, 'a refused read must not lead to another POST');
+  assert.match(
+    refused.output,
+    new RegExp(`refused GET /v1/runs/${RUN_C}: HTTP 403 status=denied reason=identity_rejected`)
+  );
 });
 
 test('every Worker deploy job retries a failed dependency install at most three times', () => {

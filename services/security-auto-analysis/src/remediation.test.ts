@@ -327,6 +327,7 @@ describe('dispatchSecurityLifecycleEventForFinding', () => {
     await dispatchSecurityLifecycleEventForFinding({
       env: {
         KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
+        ENVIRONMENT: 'development',
         INTERNAL_API_SECRET: { get: vi.fn().mockResolvedValue('internal-secret') },
       } as never,
       db: {} as never,
@@ -363,6 +364,7 @@ describe('dispatchSecurityLifecycleEventForFinding', () => {
     await dispatchSecurityLifecycleEventForFinding({
       env: {
         KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
+        ENVIRONMENT: 'development',
         INTERNAL_API_SECRET: { get: secret },
         WEB_INTERNAL_AUTH: 'sts',
         STS: {
@@ -411,6 +413,7 @@ describe('dispatchSecurityLifecycleEventForFinding', () => {
       dispatchSecurityLifecycleEventForFinding({
         env: {
           KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
+          ENVIRONMENT: 'development',
           INTERNAL_API_SECRET: { get: vi.fn().mockResolvedValue('internal-secret') },
           WEB_INTERNAL_AUTH: 'sts',
         } as never,
@@ -442,6 +445,7 @@ describe('dispatchSecurityLifecycleEventForFinding', () => {
     await dispatchSecurityLifecycleEventForFinding({
       env: {
         KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
+        ENVIRONMENT: 'development',
         INTERNAL_API_SECRET: { get: vi.fn().mockResolvedValue('internal-secret') },
       } as never,
       db: db as never,
@@ -475,6 +479,7 @@ describe('dispatchSecurityLifecycleEventForFinding', () => {
       dispatchSecurityLifecycleEventForFinding({
         env: {
           KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
+          ENVIRONMENT: 'development',
           INTERNAL_API_SECRET: { get: vi.fn().mockResolvedValue('internal-secret') },
         } as never,
         db: {} as never,
@@ -497,6 +502,7 @@ describe('dispatchSecurityLifecycleEventForFinding', () => {
       dispatchSecurityLifecycleEventForFinding({
         env: {
           KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
+          ENVIRONMENT: 'development',
           INTERNAL_API_SECRET: { get: vi.fn().mockResolvedValue('internal-secret') },
         } as never,
         db: {} as never,
@@ -521,6 +527,7 @@ describe('dispatchSecurityLifecycleEventForFinding', () => {
       dispatchSecurityLifecycleEventForFinding({
         env: {
           KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
+          ENVIRONMENT: 'development',
           INTERNAL_API_SECRET: { get: vi.fn().mockResolvedValue('internal-secret') },
         } as never,
         db: {} as never,
@@ -552,6 +559,7 @@ describe('dispatchSecurityLifecycleEventForFinding', () => {
       dispatchSecurityLifecycleEventForFinding({
         env: {
           KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
+          ENVIRONMENT: 'development',
           INTERNAL_API_SECRET: { get: vi.fn().mockResolvedValue('internal-secret') },
         } as never,
         db: db as never,
@@ -572,6 +580,7 @@ describe('finalizeRemediationCallbackFromEnv lifecycle emit sites', () => {
 
   const env = {
     HYPERDRIVE: { connectionString: 'postgres://test' },
+    ENVIRONMENT: 'development',
     INTERNAL_API_SECRET: { get: vi.fn().mockResolvedValue('internal-secret') },
     KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
   } as unknown as CloudflareEnv;
@@ -827,6 +836,7 @@ describe('remediation queued lifecycle emit sites', () => {
     HYPERDRIVE: { connectionString: 'postgres://worker' },
     REMEDIATION_ATTEMPT_QUEUE: { sendBatch: vi.fn().mockResolvedValue(undefined) },
     KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
+    ENVIRONMENT: 'development',
     INTERNAL_API_SECRET: { get: vi.fn().mockResolvedValue('internal-secret') },
   } as unknown as CloudflareEnv;
 
@@ -1143,6 +1153,7 @@ describe('cancelRemediation queued-cancel lifecycle emit', () => {
   const env = {
     HYPERDRIVE: { connectionString: 'postgres://worker' },
     KILOCODE_BACKEND_BASE_URL: 'https://api.kilo.ai',
+    ENVIRONMENT: 'development',
     INTERNAL_API_SECRET: { get: vi.fn().mockResolvedValue('internal-secret') },
   } as unknown as CloudflareEnv;
 

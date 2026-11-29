@@ -40,11 +40,12 @@ describe('security-auto-analysis wrangler.jsonc', () => {
     expect(parseErrors).toEqual([]);
   });
 
-  it('serves production from the STS bundle and keeps the legacy bindings for rollback', () => {
+  it('serves production from the STS bundle and keeps the legacy bindings', () => {
     const manifest = Manifest.parse(config);
 
-    expect(manifest.vars.SECRETS_SOURCE).toBe('sts');
-    expect(manifest.vars.SECRETS_COMPARE_ENABLED).toBe('false');
+    expect(manifest.vars).not.toHaveProperty('SECRETS_SOURCE');
+    expect(manifest.vars).not.toHaveProperty('SECRETS_COMPARE_ENABLED');
+    expect(manifest.vars.ENVIRONMENT).toBe('production');
     expect(manifest.services).toContainEqual({
       binding: 'STS',
       service: 'sts',
@@ -52,7 +53,7 @@ describe('security-auto-analysis wrangler.jsonc', () => {
       props: { caller: 'security-auto-analysis' },
     });
 
-    // The rollback target, unchanged: the same three names from the production Secrets Store.
+    // The bindings stay configured and hold their values; production no longer reads them.
     expect(manifest.secrets_store_secrets?.map(entry => entry.binding).sort()).toEqual([
       'CALLBACK_TOKEN_SECRET',
       'INTERNAL_API_SECRET',
@@ -65,12 +66,13 @@ describe('security-auto-analysis wrangler.jsonc', () => {
     ]);
   });
 
-  it('keeps local development off STS and on its own store names', () => {
+  it('keeps local development on its own store names and off STS', () => {
     const dev = Manifest.parse(config).env?.dev;
     expect(dev).toBeDefined();
 
-    // No source var means `secrets-store`; the dev block also binds no STS service.
-    expect(dev?.vars.SECRETS_SOURCE).toBeUndefined();
+    expect(dev?.vars.ENVIRONMENT).toBe('development');
+    expect(dev?.vars).not.toHaveProperty('SECRETS_SOURCE');
+    expect(dev?.vars).not.toHaveProperty('SECRETS_COMPARE_ENABLED');
     expect(dev?.services.map(service => service.binding)).not.toContain('STS');
     expect(dev?.secrets_store_secrets?.map(entry => entry.secret_name).sort()).toEqual([
       'CALLBACK_TOKEN_SECRET_DEV',

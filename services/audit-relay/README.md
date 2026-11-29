@@ -332,9 +332,11 @@ hash to its digest under its own key and object) and holds the same bytes byte f
 anything else for that key is refused and nothing is replaced. The rows never touch the head,
 pending custody or the hot copy. Cost: warm admission of an ordinary batch does no backup I/O at
 all. The backup counters are one initial record read when an object starts cold (with the
-pending counters, to re-arm a lost wake) and one at the start of each alarm run; beyond those,
-backup I/O happens only on a row's own transitions (handoff, write, retry, park) and page
-updates.
+pending counters, to re-arm a lost wake) and one at the start of each alarm run. An alarm run
+with a row still to write also reads the due index (the due batch, then the next deadline), and a
+run of an object that holds any backup row reads the page-state record; every wake it arms reads
+the current alarm, so it only ever moves that one wake earlier. Beyond those, backup I/O happens
+only on a row's own transitions (handoff, write, retry, park) and page updates.
 
 - **Draining.** The shared alarm runs the backup lane after the archive lanes, even when one of
   them threw. Per wake it reads only rows that are due, earliest deadline first, from the due

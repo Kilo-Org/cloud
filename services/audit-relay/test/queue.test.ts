@@ -856,9 +856,7 @@ describe('queue handler', () => {
     vi.stubGlobal('fetch', http.impl);
     const logs = captureLogs();
     vi.spyOn(StreamDO.prototype, 'retainDeadLetter').mockRejectedValue(new Error('object down'));
-    vi.spyOn(StreamDO.prototype, 'claimDeadLetterPage').mockRejectedValue(
-      new Error('object down')
-    );
+    vi.spyOn(StreamDO.prototype, 'claimDeadLetterPage').mockRejectedValue(new Error('object down'));
 
     const { batch, result } = await runFailingDlq([{ body: 'lost', attempts: 101 }]);
     expect(result.explicitAcks).toEqual([]);

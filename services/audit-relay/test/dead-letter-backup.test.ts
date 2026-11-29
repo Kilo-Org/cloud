@@ -186,7 +186,11 @@ describe('dead-letter backup custody', () => {
     const stub = getStreamDOStub(env, stream);
     const input = handoff(stream, bodyOf('exact body'));
 
-    expect(await stub.retainDeadLetter(input)).toMatchObject({ kind: 'held', held: 'new', rows: 1 });
+    expect(await stub.retainDeadLetter(input)).toMatchObject({
+      kind: 'held',
+      held: 'new',
+      rows: 1,
+    });
     const held = await backupState(stub);
     expect(held.active).toHaveLength(1);
     expect(held.active[0].key).toBe(input.key);

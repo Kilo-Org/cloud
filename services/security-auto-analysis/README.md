@@ -29,8 +29,9 @@ The consumer claims rows per-owner with `FOR UPDATE SKIP LOCKED`, resolves an ac
 pnpm dev
 ```
 
-The `dev` environment is local-only: `wrangler dev` runs it against the local database, with no
-hosted cron or Worker. Do not run `pnpm deploy:dev`.
+The `dev` environment is local-only: `pnpm dev` (`wrangler dev --env dev`) runs it against the
+local database, with no hosted cron or Worker. Do not run bare `wrangler dev`, which selects the
+production config, or `pnpm deploy:dev`.
 
 ## Operational commands (production)
 
@@ -199,9 +200,16 @@ binding (caller `security-auto-analysis`); `INTERNAL_API_SECRET`, `CALLBACK_TOKE
 `NEXTAUTH_SECRET` resolve from production `/shared`. `ENVIRONMENT` fixes the source: `production`
 reads the bundle only and never falls back to the Secrets Store, `development` reads its own
 `_DEV` bindings, and any other value refuses every read. The `_PROD` Secrets Store bindings stay
-configured with their values but production no longer reads them, so a rollback is a revert of this
-change, not a variable flip. Neither path changes auth modes, callback routing, queue controls,
-Logpush, or bindings.
+configured with their values but production no longer reads them. Two rollback modes:
+
+- **Revert this cleanup** to restore the previous committed state. That brings back the
+  `SECRETS_SOURCE=sts` selector and the legacy read path, with production still serving STS.
+- **Serve the legacy store during an STS outage:** start from that reverted config, set
+  `SECRETS_SOURCE=secrets-store`, keep `SECRETS_COMPARE_ENABLED=false`, and deploy only
+  `security-auto-analysis`. The retained `_PROD` bindings serve the reads; no other Worker,
+  policy, grant or secret changes.
+
+Neither path changes auth modes, callback routing, queue controls, Logpush, or bindings.
 
 The switch rested on same-object provenance: all three bundle entries resolve from production
 `/shared` (a same-named entry under `/workloads/security-auto-analysis` takes precedence), which

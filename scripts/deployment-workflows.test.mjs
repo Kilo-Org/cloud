@@ -880,21 +880,35 @@ test('the Vercel secret export stages unaliased production deployments and never
   );
 });
 
-test('each covered Vercel project runs the exporter as its build step, named as admission expects', () => {
-  // Admission pins the project names; each project's own config names itself, so a renamed or
-  // unwired project fails here instead of exporting nothing.
-  const hook = 'scripts/secrets-migration/batch-copy/vercel-export-build.mjs';
-  for (const [project, config] of [
-    ['kilocode-app', new URL('../apps/web/vercel.json', import.meta.url)],
-    ['kilocode-ai-gateway', new URL('../apps/ai-gateway/vercel.mjs', import.meta.url)],
-    [
-      'kilocode-ai-gateway-secure-proxy',
-      new URL('../apps/ai-gateway-secure-proxy/vercel.json', import.meta.url),
-    ],
+test('each covered Vercel project runs the exporter from its own build script', () => {
+  // The exporter runs inside the app's committed build script, so an operator changes no Vercel
+  // project setting: the hook prints one line and exits 0 unless the project's production
+  // environment holds the writer token. Each project names itself as admission expects, so a
+  // renamed or unwired project fails here instead of exporting silently nothing.
+  const hook = 'node ../../scripts/secrets-migration/batch-copy/vercel-export-build.mjs';
+  for (const [project, app] of [
+    ['kilocode-app', 'web'],
+    ['kilocode-ai-gateway', 'ai-gateway'],
+    ['kilocode-ai-gateway-secure-proxy', 'ai-gateway-secure-proxy'],
   ]) {
-    const text = readFileSync(config, 'utf8');
-    assert.ok(text.includes(`node ../../${hook} ${project} && pnpm run build`), project);
+    const manifest = JSON.parse(
+      readFileSync(new URL(`../apps/${app}/package.json`, import.meta.url), 'utf8')
+    );
+    const [first, ...rest] = manifest.scripts.build.split(' && ');
+    assert.equal(first, `${hook} ${project}`, app);
+    assert.deepEqual(rest.at(-1), 'next build', app);
   }
+  // No Vercel config file pins a build command, so the dashboard value stays in force.
+  for (const config of [
+    '../apps/web/vercel.json',
+    '../apps/ai-gateway-secure-proxy/vercel.json',
+    '../apps/ai-gateway/vercel.mjs',
+  ]) {
+    const text = readFileSync(new URL(config, import.meta.url), 'utf8');
+    assert.doesNotMatch(text, /secrets-migration/, config);
+  }
+  const gateway = readFileSync(new URL('../apps/ai-gateway/vercel.mjs', import.meta.url), 'utf8');
+  assert.match(gateway, /buildCommand: 'pnpm run build'/);
 });
 
 test('a Vercel app stages only when its own build inputs changed', () => {

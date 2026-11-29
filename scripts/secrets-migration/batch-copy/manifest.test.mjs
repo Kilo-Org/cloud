@@ -61,7 +61,8 @@ test('editing caller-owned inputs and returned lists cannot expand review', () =
 
 test('requires literal source scope and canonical segments', () => {
   for (const runtime of ['worker', 'WORKERS', 'workers/ci']) {
-    assert.throws(() => createManifest([entry({ ...production, runtime }, first)]), /Invalid runtime/);
+    const rows = [entry({ ...production, runtime }, first)];
+    assert.throws(() => createManifest(rows), /Invalid runtime/);
   }
   for (const environment of ['prod', 'preview', 'Production', 'staging\n']) {
     assert.throws(
@@ -133,9 +134,8 @@ test('refuses exporter and platform credential binding names regardless of runti
 });
 
 test('refuses manifest entries with extra, hidden or accessor fields', () => {
-  const hiddenValue = Object.defineProperty({ ...reviewedEntries[0] }, 'value', {
-    value: 'fixture',
-  });
+  const hiddenValue = { ...reviewedEntries[0] };
+  Object.defineProperty(hiddenValue, 'value', { value: 'fixture' });
   const accessor = {
     ...reviewedEntries[0],
     get source() {

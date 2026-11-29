@@ -4,7 +4,7 @@ import { PassThrough } from 'node:stream';
 import test from 'node:test';
 
 import { judgeReceipt, jsonObjectSplitter, receiptOf, waitForReceipt } from './export-receipts.mjs';
-import { RECEIPT_MARKER, WORKER_EXPORT_CRON } from './worker-exporter.mjs';
+import { RECEIPT_MARKER, exportCron } from './worker-exporter.mjs';
 
 const receipt = (rows, overrides = {}) => ({
   receipt: RECEIPT_MARKER,
@@ -15,7 +15,7 @@ const receipt = (rows, overrides = {}) => ({
   ...overrides,
 });
 
-const tailEvent = (message, cron = WORKER_EXPORT_CRON) =>
+const tailEvent = (message, cron = exportCron('demo')) =>
   JSON.stringify(
     {
       outcome: 'ok',
@@ -97,12 +97,13 @@ function fakeTail(events) {
   return { spawnImpl, spawned };
 }
 
-test('waits past an unarmed tick and prints counts, problems and exclusions only', async () => {
+test('a partial tick does not end the wait; a later complete tick passes', async () => {
   const lines = [];
   const tail = fakeTail([
     tailEvent(JSON.stringify(receipt({}, { outcome: 'unarmed' }))),
     tailEvent('production request log with a secret-looking value'),
     tailEvent(JSON.stringify(receipt({ A: 'created_equal', B: 'failed' }))),
+    tailEvent(JSON.stringify(receipt({ A: 'exists_equal', B: 'created_equal' }))),
   ]);
   const ok = await waitForReceipt({
     wrangler: '/bin/wrangler',
@@ -114,7 +115,7 @@ test('waits past an unarmed tick and prints counts, problems and exclusions only
     spawnImpl: tail.spawnImpl,
     log: line => lines.push(line),
   });
-  assert.equal(ok, false);
+  assert.equal(ok, true);
   assert.deepEqual(tail.spawned[0].args, [
     'tail',
     'demo',
@@ -126,11 +127,32 @@ test('waits past an unarmed tick and prints counts, problems and exclusions only
   assert.deepEqual(tail.spawned[0].options.stdio, ['ignore', 'pipe', 'ignore']);
   assert.deepEqual(lines, [
     'demo: tick outcome unarmed; waiting for the next tick',
-    'demo: FAILED created_equal=1 failed=1 excluded=1',
+    'demo: partial tick; waiting for the next tick: created_equal=1 failed=1 excluded=1',
     '  B\tfailed',
+    'demo: ok exists_equal=1 created_equal=1 excluded=1',
     '  MIGRATION_EXPORT_TOKEN\texcluded (copy_machinery)',
   ]);
   assert.ok(lines.every(line => !line.includes('secret-looking')));
+});
+
+test('only partial ticks until the deadline fail, naming what needs another route', async () => {
+  const lines = [];
+  const tail = fakeTail([tailEvent(JSON.stringify(receipt({ A: 'exists_differs' })))]);
+  const ok = await waitForReceipt({
+    wrangler: 'w',
+    service: 'demo',
+    batchId: 'step1-a',
+    names: ['A'],
+    timeoutMs: 50,
+    spawnImpl: tail.spawnImpl,
+    log: line => lines.push(line),
+  });
+  assert.equal(ok, false);
+  assert.deepEqual(lines.slice(-3), [
+    'demo: no complete receipt for batch step1-a before the deadline',
+    'demo: last tick FAILED exists_differs=1 excluded=0',
+    '  A\texists_differs',
+  ]);
 });
 
 test('resolves true on a complete receipt and false on timeout', async () => {

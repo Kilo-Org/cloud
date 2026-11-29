@@ -4,19 +4,15 @@ import { PIN_NAMES, STORE_EXPORTER, TOKEN_BINDING } from './worker-exporter.mjs'
 // Which Cloudflare secrets the export copies, decided from the provider's names-only lists at
 // dispatch. Pure functions; export-activation.mjs fetches the lists.
 
-export const RUNTIME_CONFIG = 'wrangler.runtime-generated.json';
-
 /**
- * Production Workers whose committed scheduled handler calls runWorkerExporter. `folder` is the
- * deployable directory; `config` is the Wrangler config the overlay is rendered from (Cloud Agent
- * deploys a runtime-generated one).
- * @type {ReadonlyArray<{ service: string, folder: string, config: string }>}
+ * Production Workers the export may redeploy: their committed scheduled handler calls
+ * runWorkerExporter and the normal production deploy ships them with the plain `wrangler deploy`
+ * of their committed `wrangler.jsonc`, so the overlay changes nothing else.
+ * @type {ReadonlyArray<{ service: string, folder: string }>}
  */
 export const EXPORT_WORKERS = Object.freeze(
   [
     ['auto-routing', 'services/auto-routing'],
-    ['auto-routing-benchmark', 'services/auto-routing-benchmark'],
-    ['cloud-agent-next', 'services/cloud-agent-next', RUNTIME_CONFIG],
     ['cloudflare-scim-sync', 'services/scim-sync'],
     ['cloudflare-security-sync', 'services/security-sync'],
     ['container-usage-meter', 'services/container-usage-meter'],
@@ -26,22 +22,31 @@ export const EXPORT_WORKERS = Object.freeze(
     ['kilo-code-review-worker', 'services/code-review-infra'],
     ['kilo-mcp', 'services/kilo-mcp'],
     ['kilo-ops', 'services/kilo-ops'],
-    ['kiloclaw', 'services/kiloclaw'],
     ['kiloclaw-billing', 'services/kiloclaw-billing'],
     ['security-auto-analysis', 'services/security-auto-analysis'],
     ['session-ingest', 'services/session-ingest'],
     ['session-sync', 'services/session-sync'],
-    ['usage-ingest', 'services/usage-ingest'],
-    ['user-data-export', 'services/user-data-export'],
-  ].map(([service, folder, config = 'wrangler.jsonc']) =>
-    Object.freeze({ service, folder, config })
-  )
+  ].map(([service, folder]) => Object.freeze({ service, folder }))
 );
+
+/**
+ * Production Workers of this repository the export never redeploys, with the reason: their normal
+ * deploy runs extra steps (`custom_deploy`) or is not automatic (`manual_deploy`). Their
+ * `secret_text` names are reported as gaps; their Store bindings go through the Store exporter.
+ */
+export const DEPLOY_GAPS = Object.freeze({
+  'auto-routing-benchmark': 'custom_deploy',
+  'cloud-agent-next': 'custom_deploy',
+  'usage-ingest': 'custom_deploy',
+  kiloclaw: 'manual_deploy',
+  'migration-proxy': 'manual_deploy',
+  'user-data-export': 'manual_deploy',
+});
 
 // Never copied (secrets design §4.1, decisions M3 and M10). Each match is reported as `excluded`
 // with its reason; data-encryption keys and every other secret are copied.
-// 1. Every secret of the token-service scripts themselves (sts*, uts*, uts-feed*).
-export const EXCLUDED_SCRIPT = /^(?:sts|uts)(?:-|$)/;
+// 1. Every secret of the token-service scripts themselves: names starting `sts` or `uts`.
+export const EXCLUDED_SCRIPT = /^(?:sts|uts)/;
 // 2. On every other script and in the Secrets Store, any name with a token-service prefix.
 export const EXCLUDED_PREFIX = /^(?:STS|UTS)_/;
 // 3. The writer token and the copy machinery's own bindings.
@@ -60,33 +65,35 @@ function exclusion(name) {
 }
 
 /**
- * Split one script's names-only secret list ({ name, type }) into the names to copy and the
- * names left out, each with its reason.
+ * Split one script's names-only secret list ({ name, type }) into the names to copy, the names
+ * left out by policy (`excluded`) and the `secret_text` names no Worker binding can carry (`gaps`).
  */
 export function workerSources(script, secrets) {
   const names = [];
   const excluded = [];
+  const gaps = [];
   for (const { name, type } of secrets) {
     const reason = EXCLUDED_SCRIPT.test(script) ? 'token_service_script' : exclusion(name);
     if (reason) excluded.push({ name, reason });
     else if (type !== 'secret_text') excluded.push({ name, reason: 'not_secret_text' });
-    else if (!SECRET_NAME.test(name)) excluded.push({ name, reason: 'unsupported_name' });
+    else if (!SECRET_NAME.test(name)) gaps.push({ name, reason: 'unsupported_name' });
     else names.push(name);
   }
-  return { names: names.sort(), excluded };
+  return { names: names.sort(), excluded, gaps };
 }
 
 /**
  * Store entries ({ name, scopes }) to bind on the Store exporter. `boundBy` maps an entry name to
- * the scripts that bind it. An entry bound only by token-service scripts is theirs and stays out;
- * an entry a Worker cannot bind (no `workers` scope) or cannot name is a gap.
+ * the scripts that bind it; the Store exporter's own bindings never count. An entry bound only by
+ * token-service scripts is theirs and stays out; an entry a Worker cannot bind (no `workers`
+ * scope) or cannot name is a gap.
  */
 export function storeSources(secrets, boundBy) {
   const names = [];
   const excluded = [];
   const gaps = [];
   for (const { name, scopes } of secrets) {
-    const scripts = boundBy.get(name) ?? [];
+    const scripts = (boundBy.get(name) ?? []).filter(script => script !== STORE_EXPORTER);
     const scopeList = Array.isArray(scopes) ? scopes : String(scopes ?? '').split(',');
     const reason =
       scripts.length > 0 && scripts.every(script => EXCLUDED_SCRIPT.test(script))
@@ -110,23 +117,32 @@ export function carriesControls(secrets, bindings) {
 }
 
 /**
- * Classify every account script: hooked Workers to export (or clean), production Workers of this
- * repository without the hook, scripts this repository does not deploy, and STS/UTS scripts.
- * `scripts` holds { name, secrets, bindings } per account script; `repo` holds the top-level
- * (`production`) and `env.*` (`other`) Worker names of this repository's Wrangler configs.
+ * Classify every account script. `exported`: export Workers with names to copy. `gaps`: every
+ * `secret_text` name the export cannot copy, by script and name, with the reason. `excluded`:
+ * names left out by policy. `scripts` holds { name, secrets, bindings } per account script;
+ * `repo` holds the top-level (`production`) and `env.*` (`other`) Worker names of this
+ * repository's Wrangler configs.
  */
 export function classifyScripts(scripts, repo) {
-  const result = { hooked: [], unhooked: [], outside: [], excluded: [], nonProduction: 0 };
-  for (const { name, secrets, bindings } of scripts) {
-    const sources = workerSources(name, secrets);
-    const entry = { script: name, ...sources, controls: carriesControls(secrets, bindings) };
-    if (name === STORE_EXPORTER) continue;
-    if (EXCLUDED_SCRIPT.test(name)) result.excluded.push(entry);
-    else if (exportWorker(name)) result.hooked.push(entry);
-    else if (repo.production.has(name)) {
-      if (sources.names.length > 0) result.unhooked.push(entry);
-    } else if (repo.other.has(name)) result.nonProduction += 1;
-    else if (sources.names.length > 0) result.outside.push(entry);
+  const result = { exported: [], gaps: [], excluded: [], nonProduction: 0 };
+  for (const { name: script, secrets } of scripts) {
+    if (script === STORE_EXPORTER) continue;
+    if (repo.other.has(script) && !repo.production.has(script)) {
+      result.nonProduction += 1;
+      continue;
+    }
+    const sources = workerSources(script, secrets);
+    for (const entry of sources.excluded) result.excluded.push({ script, ...entry });
+    for (const entry of sources.gaps) result.gaps.push({ script, ...entry });
+    if (sources.names.length === 0) continue;
+    if (exportWorker(script)) {
+      result.exported.push({ script, names: sources.names });
+      continue;
+    }
+    const reason = repo.production.has(script)
+      ? (DEPLOY_GAPS[script] ?? 'no_hook')
+      : 'outside_repository';
+    for (const name of sources.names) result.gaps.push({ script, name, reason });
   }
   return result;
 }

@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 
 import { EXPORT_OUTCOMES, SECRET_NAME } from './infisical-writer.mjs';
-import { RECEIPT_MARKER, WORKER_EXPORT_CRON } from './worker-exporter.mjs';
+import { RECEIPT_MARKER, isWorkerExportSchedule } from './worker-exporter.mjs';
 
 // Reads the exporter's names-only receipt from `wrangler tail --format json`. The tail of a
 // production Worker carries other log lines: they are parsed in memory and never printed.
@@ -59,7 +59,7 @@ export function receiptOf(eventText, service) {
   } catch {
     return;
   }
-  if (event?.event?.cron !== WORKER_EXPORT_CRON || !Array.isArray(event.logs)) return;
+  if (!isWorkerExportSchedule(event?.event) || !Array.isArray(event.logs)) return;
   for (const log of event.logs) {
     for (const message of Array.isArray(log?.message) ? log.message : []) {
       if (typeof message !== 'string' || !message.includes(RECEIPT_MARKER)) continue;
@@ -131,6 +131,14 @@ export function waitForReceipt({
     );
     const split = jsonObjectSplitter();
     let settled = false;
+    let partial;
+    const report = (verdict, label) => {
+      const counts = Object.entries(verdict.counts)
+        .map(([outcome, count]) => `${outcome}=${count}`)
+        .join(' ');
+      log(`${service}: ${label} ${counts} excluded=${excluded.length}`);
+      for (const { name, outcome } of verdict.problems) log(`  ${name}\t${outcome}`);
+    };
     const finish = ok => {
       if (settled) return;
       settled = true;
@@ -139,7 +147,9 @@ export function waitForReceipt({
       resolve(ok);
     };
     const timer = setTimeout(() => {
-      log(`${service}: no exported receipt for batch ${batchId} before the deadline`);
+      log(`${service}: no complete receipt for batch ${batchId} before the deadline`);
+      if (partial) report(partial, 'last tick FAILED');
+      for (const { name, reason } of excluded) log(`  ${name}\texcluded (${reason})`);
       finish(false);
     }, timeoutMs);
     child.stdout.setEncoding('utf8');
@@ -153,25 +163,21 @@ export function waitForReceipt({
           log(`${service}: tick outcome ${outcome}; waiting for the next tick`);
           continue;
         }
-        const counts = Object.entries(verdict.counts)
-          .map(([outcome, count]) => `${outcome}=${count}`)
-          .join(' ');
-        log(`${service}: ${verdict.ok ? 'ok' : 'FAILED'} ${counts} excluded=${excluded.length}`);
-        for (const { name, outcome } of verdict.problems) log(`  ${name}\t${outcome}`);
-        for (const { name, reason } of excluded) log(`  ${name}\texcluded (${reason})`);
-        if (showNames) {
-          for (const name of names) {
-            if (!verdict.problems.some(problem => problem.name === name)) {
-              log(`  ${name}\t${receipt.rows[name]}`);
-            }
-          }
+        if (!verdict.ok) {
+          // A later tick can still complete the copy; keep the last partial tick for the report.
+          partial = verdict;
+          report(verdict, 'partial tick; waiting for the next tick:');
+          continue;
         }
-        finish(verdict.ok);
+        report(verdict, 'ok');
+        for (const { name, reason } of excluded) log(`  ${name}\texcluded (${reason})`);
+        if (showNames) for (const name of names) log(`  ${name}\t${receipt.rows[name]}`);
+        finish(true);
         return;
       }
     });
     child.on('exit', () => {
-      if (!settled) log(`${service}: the tail ended before a receipt arrived`);
+      if (!settled) log(`${service}: the tail ended before a complete receipt arrived`);
       finish(false);
     });
     child.on('error', () => finish(false));

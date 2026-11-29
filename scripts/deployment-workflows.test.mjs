@@ -3160,6 +3160,11 @@ test('the step 1 Cloudflare export is default-off, dispatch-only and main-only',
   assert.deepEqual(inputs.mode.options, ['off', 'export', 'clean']);
   assert.equal(cloudflareExport.env.WRANGLER_WRITE_LOGS, 'false');
   assert.deepEqual(cloudflareExport.permissions, { contents: 'read' });
+  // Never beside the normal production deploy: one concurrency group.
+  assert.deepEqual(cloudflareExport.concurrency, {
+    group: production.concurrency.group,
+    'cancel-in-progress': false,
+  });
 
   assert.deepEqual(Object.keys(cloudflareExport.jobs), ['plan', 'folders', 'deploy', 'store']);
   assert.match(String(cloudflareExport.jobs.plan.if), /github\.event_name == 'workflow_dispatch'/);
@@ -3170,12 +3175,17 @@ test('the step 1 Cloudflare export is default-off, dispatch-only and main-only',
     assert.match(condition, /github\.ref == 'refs\/heads\/main'/, id);
     if (id !== 'plan') assert.equal(job.environment, 'step1-export', id);
   }
-  // The plan reads names only and never sees the writer token.
-  assert.doesNotMatch(JSON.stringify(cloudflareExport.jobs.plan), /STEP1_WRITER_TOKEN/);
+  // The plan reads names only, never sees the writer token, and keeps one names manifest.
+  const plan = cloudflareExport.jobs.plan;
+  assert.doesNotMatch(JSON.stringify(plan), /STEP1_WRITER_TOKEN/);
+  assert.deepEqual(plan.permissions, { contents: 'read', actions: 'read' });
+  const planStep = plan.steps.find(step => step.id === 'plan');
   assert.equal(
-    cloudflareExport.jobs.plan.steps.at(-1).run,
+    planStep.run,
     'node scripts/secrets-migration/batch-copy/export-activation.mjs --plan'
   );
+  assert.equal(planStep.env.GITHUB_TOKEN, '${{ github.token }}');
+  assert.equal(plan.steps.at(-1).with.name, 'export-manifest');
 });
 
 test('the writer token reaches only the folder step and the token puts', () => {
@@ -3204,56 +3214,68 @@ test('the writer token reaches only the folder step and the token puts', () => {
   );
 });
 
-test('each hooked Worker renders from the provider list, deploys, arms and waits for its receipt', () => {
+test('each export Worker checks the release, renders from the manifest, deploys and waits', () => {
   const deploy = cloudflareExport.jobs.deploy;
   assert.deepEqual(deploy.needs, ['plan', 'folders']);
   assert.match(String(deploy.if), /needs\.plan\.outputs\.workers_count != '0'/);
   assert.equal(deploy.strategy.matrix, '${{ fromJSON(needs.plan.outputs.workers) }}');
   assert.equal(deploy.strategy['fail-fast'], false);
-  const renderName = "Render the export overlay from the provider's secret list";
   const names = deploy.steps.map(step => step.name);
   const at = name => {
     const index = names.indexOf(name);
     assert.notEqual(index, -1, name);
     return index;
   };
-  assert.ok(at(renderName) < at('Select the deploy command'));
-  assert.ok(at('Select the deploy command') < at('Deploy to Cloudflare Workers'));
+  const release = 'Require the last production release';
+  const render = 'Render the export overlay from the manifest';
+  const renderClean = 'Render the committed config with its crons written out';
+  const receiptName = 'Wait for a complete names-only receipt';
+  assert.ok(at('Read the names manifest') < at(release));
+  assert.ok(at(release) < at(render) && at(release) < at(renderClean));
+  assert.ok(at(render) < at('Deploy to Cloudflare Workers'));
   assert.ok(at('Deploy to Cloudflare Workers (retry)') < at('Set the writer token'));
-  assert.ok(at('Set the writer token') < at('Wait for the names-only receipt'));
-  assert.equal(names.at(-1), 'Remove the writer token');
+  assert.ok(at('Set the writer token') < at(receiptName));
+  assert.ok(at('Remove the writer token') < at('Verify the committed crons and no export binding'));
 
   const step = name => deploy.steps[at(name)];
-  const render = step(renderName);
-  assert.equal(render.if, "inputs.mode == 'export'");
-  assert.match(render.run, /export-activation\.mjs" --render$/);
-  assert.equal(render.env.SERVICE, '${{ matrix.service }}');
-  assert.equal(render.env.CONFIG, '${{ matrix.config }}');
+  assert.equal(step(release).if, undefined);
+  assert.match(step(release).run, /--check-release$/);
+  assert.equal(step(render).if, "inputs.mode == 'export'");
+  assert.match(step(render).run, /--render$/);
+  assert.equal(step(renderClean).if, "inputs.mode == 'clean'");
+  assert.match(step(renderClean).run, /--render-clean$/);
   assert.equal(step('Deploy to Cloudflare Workers')['continue-on-error'], true);
   for (const name of ['Deploy to Cloudflare Workers', 'Deploy to Cloudflare Workers (retry)']) {
-    assert.equal(step(name).with.command, '${{ steps.command.outputs.command }}');
+    assert.equal(
+      step(name).with.command,
+      "deploy --config ${{ inputs.mode == 'export' && 'wrangler.worker-export.jsonc' || 'wrangler.worker-clean.jsonc' }}"
+    );
     assert.equal(step(name).with.workingDirectory, '${{ matrix.folder }}');
   }
-  const receipt = step('Wait for the names-only receipt');
+  const receipt = step(receiptName);
   assert.equal(receipt.if, "inputs.mode == 'export'");
   assert.match(receipt.run, /--receipt$/);
+  assert.equal(receipt.env.TIMEOUT_MINUTES, '45');
   assert.equal(receipt.env.WRITER_TOKEN, undefined);
   const remove = step('Remove the writer token');
   assert.equal(remove.if, "inputs.mode == 'clean'");
   assert.match(remove.run, /wrangler secret delete MIGRATION_EXPORT_TOKEN --name "\$SERVICE"/);
-  assert.doesNotMatch(remove.run, /wrangler\.worker-export\.jsonc/);
+  const verify = step('Verify the committed crons and no export binding');
+  assert.equal(verify.if, "inputs.mode == 'clean'");
+  assert.match(verify.run, /--verify-clean$/);
 });
 
 test('the Store exporter is deployed in export and deleted with the old claim host in clean', () => {
   const store = cloudflareExport.jobs.store;
   assert.deepEqual(store.needs, ['plan', 'folders']);
   const step = name => store.steps.find(item => item.name === name);
-  const render = step("Render the Store exporter from the provider's Store list");
+  const render = step('Render the Store exporter from the manifest');
   assert.equal(render.if, "inputs.mode == 'export'");
   assert.match(render.run, /--render-store$/);
-  const receipt = step('Wait for the names-only receipt');
+  const receipt = step('Wait for a complete names-only receipt');
   assert.match(receipt.run, /--receipt$/);
   assert.equal(receipt.env.SERVICE, 'step1-secrets-store-export');
+  assert.equal(receipt.env.TIMEOUT_MINUTES, '45');
   const remove = step('Delete the Store exporter and the old claim host');
   assert.equal(remove.if, "inputs.mode == 'clean'");
   assert.match(remove.run, /--remove-temporary$/);

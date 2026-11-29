@@ -4,9 +4,10 @@ import test from 'node:test';
 import { ACCOUNT_ID } from '../runtime-copy/src/core.mjs';
 import {
   renderStoreExporterConfig,
+  renderWorkerCleanConfig,
   renderWorkerExportConfig,
 } from './render-worker-export-config.mjs';
-import { STORE_EXPORTER, WORKER_EXPORT_CRON } from './worker-exporter.mjs';
+import { STORE_EXPORTER, exportCron } from './worker-exporter.mjs';
 
 const NOW = Date.UTC(2026, 10, 29, 12);
 const ACTIVATION = {
@@ -28,9 +29,9 @@ const committed = (overrides = {}) =>
     ...overrides,
   })}`;
 
-test('adds only the export cron and the three pins to the committed config', () => {
+test('adds only the Worker export cron and the three pins to the committed config', () => {
   const rendered = JSON.parse(renderWorkerExportConfig(committed(), ACTIVATION, NOW));
-  assert.deepEqual(rendered.triggers.crons, ['0 * * * *', WORKER_EXPORT_CRON]);
+  assert.deepEqual(rendered.triggers.crons, ['0 * * * *', exportCron('kilo-mcp')]);
   assert.equal(rendered.vars.KEEP, 'yes');
   assert.deepEqual(JSON.parse(rendered.vars.BATCH_COPY_DEPLOYMENT), {
     service: 'kilo-mcp',
@@ -47,7 +48,6 @@ test('adds only the export cron and the three pins to the committed config', () 
     names: ['API_KEY', 'OTHER_KEY'],
   });
   assert.deepEqual(rendered.env, { dev: { name: 'kilo-mcp-dev', vars: { KEEP: 'dev' } } });
-  assert.equal(rendered.durable_objects, undefined);
   // The writer token is a secret set after deploy, never a rendered binding.
   assert.doesNotMatch(JSON.stringify(rendered), /MIGRATION_EXPORT_TOKEN/);
 });
@@ -56,16 +56,27 @@ test('works for a config without vars or triggers', () => {
   const rendered = JSON.parse(
     renderWorkerExportConfig(committed({ vars: undefined, triggers: undefined }), ACTIVATION, NOW)
   );
-  assert.deepEqual(rendered.triggers.crons, [WORKER_EXPORT_CRON]);
+  assert.deepEqual(rendered.triggers.crons, [exportCron('kilo-mcp')]);
 });
 
-test('refuses unhooked, foreign-account and already-armed configs', () => {
+test('clean writes the committed crons out, an empty list when there are none', () => {
+  // Wrangler keeps a deployed cron when `triggers.crons` is omitted.
+  const none = JSON.parse(renderWorkerCleanConfig(committed({ triggers: undefined })));
+  assert.deepEqual(none.triggers, { crons: [] });
+  const kept = JSON.parse(renderWorkerCleanConfig(committed()));
+  assert.deepEqual(kept.triggers, { crons: ['0 * * * *'] });
+  assert.equal(kept.vars.BATCH_COPY_SOURCES, undefined);
+  assert.throws(() => renderWorkerCleanConfig(committed({ name: 'cloud-agent-next' })));
+});
+
+test('refuses non-export, foreign-account and already-armed configs', () => {
   for (const overrides of [
     { name: 'pages-dev' },
+    { name: 'cloud-agent-next' },
     { name: 'sts' },
     { account_id: '0'.repeat(32) },
     { vars: { BATCH_COPY_SOURCES: 'x' } },
-    { triggers: { crons: [WORKER_EXPORT_CRON] } },
+    { triggers: { crons: [exportCron('kilo-mcp')] } },
   ]) {
     assert.throws(() => renderWorkerExportConfig(committed(overrides), ACTIVATION, NOW));
   }
@@ -97,7 +108,7 @@ test('the Store exporter binds each name and has no route', () => {
   assert.equal(config.workers_dev, false);
   assert.equal(config.preview_urls, false);
   assert.deepEqual(config.routes, []);
-  assert.deepEqual(config.triggers, { crons: [WORKER_EXPORT_CRON] });
+  assert.deepEqual(config.triggers, { crons: [exportCron(STORE_EXPORTER)] });
   assert.deepEqual(config.secrets_store_secrets, [
     { binding: 'API_KEY', store_id: STORE_ID, secret_name: 'API_KEY' },
     { binding: 'OTHER_KEY', store_id: STORE_ID, secret_name: 'OTHER_KEY' },

@@ -2,11 +2,13 @@ import { EXPORT_ROOT, SECRET_NAME, exportSecret } from './infisical-writer.mjs';
 
 // Temporary export of a Worker's own secrets into Infisical. A Worker carries the hook in its
 // committed scheduled handler and does nothing until the export workflow deploys the overlay:
-// a dedicated cron, three pins (deployment, activation window, source list) and the writer token
+// its export cron, three pins (deployment, activation window, source list) and the writer token
 // binding. Each tick inside the window copies every pinned name with exportSecret and logs one
 // names-only receipt. Repeated ticks are safe: an existing equal copy reports `exists_equal`.
 
-export const WORKER_EXPORT_CRON = '13-58/5 * * * *';
+// Every 5 minutes for the whole hour. Each script gets one of five minute offsets so the
+// exporters do not all call Infisical in the same minute.
+export const EXPORT_CRONS = Object.freeze([0, 1, 2, 3, 4].map(offset => `${offset}-59/5 * * * *`));
 export const RECEIPT_MARKER = 'step1-export-receipt';
 export const TOKEN_BINDING = 'MIGRATION_EXPORT_TOKEN';
 export const STORE_EXPORTER = 'step1-secrets-store-export';
@@ -120,6 +122,15 @@ async function exportTick(controller, env, service, folderPattern, readValue, fe
   const admitted = admit(controller, env, service, folderPattern);
   if (admitted.outcome) return admitted;
   const { batchId, folder, names, token, inWindow } = admitted;
+  // No request starts after the cutoff, retries included, and no retry waits past it; the writer
+  // reports such a row `failed`.
+  const send = fetchImpl ?? ((url, init) => fetch(url, init));
+  const bounded = (url, init) => {
+    if (!inWindow()) return Promise.reject(new Error('Export window closed'));
+    return send(url, init);
+  };
+  const sleep = ms =>
+    inWindow() ? new Promise(resolve => setTimeout(resolve, ms)) : Promise.resolve();
   const rows = {};
   for (const name of names) {
     let value;
@@ -135,7 +146,8 @@ async function exportTick(controller, env, service, folderPattern, readValue, fe
             secretPath: `${EXPORT_ROOT}/${folder}`,
             value,
             accessToken: token,
-            ...(fetchImpl ? { fetchImpl } : {}),
+            fetchImpl: bounded,
+            sleep,
           })
         : 'failed';
   }
@@ -143,7 +155,7 @@ async function exportTick(controller, env, service, folderPattern, readValue, fe
 }
 
 async function runExporter(controller, env, service, folderPattern, readValue, fetchImpl) {
-  if (!isWorkerExportSchedule(controller)) return { outcome: 'wrong_schedule' };
+  if (controller?.cron !== exportCron(service)) return { outcome: 'wrong_schedule' };
   let result;
   try {
     result = await exportTick(controller, env, service, folderPattern, readValue, fetchImpl);
@@ -155,8 +167,15 @@ async function runExporter(controller, env, service, folderPattern, readValue, f
   return receipt;
 }
 
+/** The export cron of one script: a stable minute offset from its name. */
+export function exportCron(service) {
+  let hash = 0;
+  for (const char of service) hash = (hash * 31 + char.charCodeAt(0)) % 1_000_003;
+  return EXPORT_CRONS[hash % EXPORT_CRONS.length];
+}
+
 export function isWorkerExportSchedule(controller) {
-  return controller?.cron === WORKER_EXPORT_CRON;
+  return EXPORT_CRONS.includes(controller?.cron);
 }
 
 /** Copy the pinned `secret_text` bindings of `service` (the Worker's own script name). */

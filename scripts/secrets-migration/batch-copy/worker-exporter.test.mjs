@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  EXPORT_CRONS,
   RECEIPT_MARKER,
   STORE_EXPORTER,
-  WORKER_EXPORT_CRON,
+  exportCron,
   isWorkerExportSchedule,
   runStoreExporter,
   runWorkerExporter,
@@ -13,7 +14,11 @@ import {
 const STORE_ID = '342a86d9e3a94da698e82d0c6e2a36f0';
 const NOW = Date.now();
 const WINDOW = { batchId: 'step1-a', notBefore: NOW - 60_000, expiresAt: NOW + 3_600_000 };
-const tick = (scheduledTime = NOW) => ({ cron: WORKER_EXPORT_CRON, scheduledTime });
+const tick = (scheduledTime = NOW, service = 'demo') => ({
+  cron: exportCron(service),
+  scheduledTime,
+});
+const storeTick = () => tick(NOW, STORE_EXPORTER);
 
 function armedEnv(service, folder, names, extra = {}) {
   return {
@@ -151,7 +156,7 @@ test('the Store exporter reads Store bindings into the store folder', async () =
     SHARED: { get: async () => 'store-value' },
     PLAIN: 'a plain string is not a Store binding',
   });
-  const { result } = await quiet(() => runStoreExporter(tick(), env, fake.fetchImpl));
+  const { result } = await quiet(() => runStoreExporter(storeTick(), env, fake.fetchImpl));
   assert.deepEqual(result.rows, { SHARED: 'created_equal', PLAIN: 'failed' });
   assert.equal(fake.stored[`/migration-temp/secrets-store/${STORE_ID}/SHARED`], 'store-value');
 
@@ -159,7 +164,7 @@ test('the Store exporter reads Store bindings into the store folder', async () =
     ...env,
     BATCH_COPY_SOURCES: JSON.stringify({ folder: 'workers/demo', names: ['SHARED'] }),
   };
-  const refused = await quiet(() => runStoreExporter(tick(), wrongFolder, fake.fetchImpl));
+  const refused = await quiet(() => runStoreExporter(storeTick(), wrongFolder, fake.fetchImpl));
   assert.equal(refused.result.outcome, 'invalid_pins');
 });
 
@@ -173,7 +178,60 @@ test('a Store read that throws fails that row only', async () => {
     },
     GOOD: { get: async () => 'ok-value' },
   });
-  const { result, lines } = await quiet(() => runStoreExporter(tick(), env, fake.fetchImpl));
+  const { result, lines } = await quiet(() => runStoreExporter(storeTick(), env, fake.fetchImpl));
   assert.deepEqual(result.rows, { BAD: 'failed', GOOD: 'created_equal' });
   assert.ok(!lines[0].includes('quoted secret'));
+});
+
+test('every script has one stable export cron, every 5 minutes all hour', () => {
+  assert.deepEqual(EXPORT_CRONS, [
+    '0-59/5 * * * *',
+    '1-59/5 * * * *',
+    '2-59/5 * * * *',
+    '3-59/5 * * * *',
+    '4-59/5 * * * *',
+  ]);
+  assert.equal(exportCron('kilo-mcp'), exportCron('kilo-mcp'));
+  const offsets = new Set(
+    [
+      'kilo-mcp',
+      'kilo-chat',
+      'auto-routing',
+      'session-sync',
+      'git-token-service',
+      STORE_EXPORTER,
+    ].map(exportCron)
+  );
+  assert.ok(offsets.size > 1, 'scripts spread over several minute offsets');
+  for (const cron of EXPORT_CRONS) assert.ok(isWorkerExportSchedule({ cron }));
+});
+
+test("another script's export cron does not run this Worker's export", async () => {
+  const other = EXPORT_CRONS.find(cron => cron !== exportCron('demo'));
+  const env = armedEnv('demo', 'workers/demo', ['A'], { A: 'v' });
+  const { result } = await quiet(() =>
+    runWorkerExporter({ cron: other, scheduledTime: NOW }, env, 'demo', infisical().fetchImpl)
+  );
+  assert.equal(result.outcome, 'wrong_schedule');
+});
+
+test('no request starts after the window closes, retries included', async () => {
+  const realNow = Date.now;
+  let now = NOW;
+  Date.now = () => now;
+  try {
+    const calls = [];
+    const fetchImpl = async (url, init) => {
+      calls.push(init.method);
+      // The window closes while the first create is in flight, and its reply is a 503.
+      now = WINDOW.expiresAt;
+      return new Response('', { status: 503 });
+    };
+    const env = armedEnv('demo', 'workers/demo', ['A', 'B'], { A: 'a-value', B: 'b-value' });
+    const { result } = await quiet(() => runWorkerExporter(tick(), env, 'demo', fetchImpl));
+    assert.deepEqual(result.rows, { A: 'failed', B: 'failed' });
+    assert.deepEqual(calls, ['POST']);
+  } finally {
+    Date.now = realNow;
+  }
 });

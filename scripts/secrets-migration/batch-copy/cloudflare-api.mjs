@@ -60,6 +60,11 @@ export function cloudflareApi({ token, accountId = ACCOUNT_ID, fetchImpl = fetch
         ? body.result.map(({ name: secret, type }) => ({ name: secret, type }))
         : undefined;
     },
+    /** The script's live cron expressions, or undefined when the script does not exist. */
+    async schedules(name) {
+      const body = await request('GET', `${script(name)}/schedules`, { missing: null });
+      return body ? (body.result?.schedules ?? []).map(({ cron }) => cron) : undefined;
+    },
     /** The script's bindings without values (`[{ name, type, store_id?, secret_name? }]`). */
     async bindings(name) {
       const body = await request('GET', `${script(name)}/settings`, { missing: null });

@@ -2074,9 +2074,13 @@ first; the production deploy policy (step 5) follows the staging proof.
    records no author for an API token, so nothing tells it apart. A run on another branch or from a
    fork makes no span. Outside a span it is reported. The window opens at the newest **automatic**
    scheduled success (attempt 1) less 5 minutes, so a dispatch or a re-run never shortens it. The
-   selector reads 20 completed scheduled runs and at most 5 attempt-1 documents; when none of them
-   succeeded it posts the blind interval instead of assuming a baseline. One deployment is reported
-   once: each run logs every deployment it handled as
+   selector reads 20 scheduled runs of any status (an in-progress rerun row still keeps its
+   completed attempt 1, while an in-progress first attempt cannot be a baseline) and at most 5
+   attempt-1 documents; exhausted history is searched to the 7-day floor, and a workflow younger
+   than the window keeps the default. Deploy spans read the run-level `filter=all` job history;
+   only receipts are attempt-scoped. A clamped window's blind interval is recorded as
+   `sts-watch-coverage: {"key":…}` and the next check with the same key stays quiet, so manual runs
+   do not repeat the page. One deployment is reported once: each run logs every deployment it handled as
    `sts-watch-ledger: {"key":"<environment>:<id>","outcome":"reported"|"acknowledged"}`, and the
    next run reads that ledger from the newest successful check's job log (any event, or the same
    run's earlier succeeded attempt after a re-run) and skips exactly those keys. A quiet run logs
@@ -2108,19 +2112,25 @@ first; the production deploy policy (step 5) follows the staging proof.
    stopped schedule or a broken workflow cannot silence the watch. It pages once per episode and
    ties its receipt to the automatic success it observed: it reads the previous completed health
    run's `sts-health-receipt` log line and its attempt-scoped `Notify Slack` step
-   (`actions: read`). A `paged` receipt is trusted only with that same attempt's `Notify Slack`
-   success; a `quiet` receipt only when it recorded that it verified its predecessor; the watermark
-   id must equal the current automatic success. With no readable success, a verified receipt still
-   holds and the failed read is not retried first. Cancelled health runs are skipped. A run that
-   cannot even start reads the same receipt with the pinned `actions/github-script` action, so
-   consecutive failures page once; an unreadable history pages. A healthy run leaves no receipt,
-   which re-arms the next episode, and a concurrency group serializes overlapping dispatches. Both
-   pages name the first action and link the runbooks below. Budget: per watch run 2 runs lists, 1
-   current run, 1 previous jobs call, 1 previous job-log download, 3 Actions list calls and 1 jobs
-   call per deploy run updated inside the window (about 1 to 3), so about 960 GitHub API calls a
-   day; the health job adds 3 GitHub calls per run, 96 a day, and 3 more while an episode is open,
-   about 290 a day. Cloudflare gets 2 calls per watch run, 200 a day. Together they use about 4,300
-   GitHub Actions minutes a month (96 and 48 one-minute runs a day).
+   (`actions: read`). A `paged` receipt is trusted only with that same attempt's delivered Slack
+   step (primary or fallback); a `quiet` receipt only when it recorded that it verified its
+   predecessor; the watermark id must equal the current automatic success. Up to three previous
+   checks are walked back, so an earlier delivered receipt survives a failed middle attempt, while
+   an armed receipt or a different watermark id stops it. With no readable success, a verified
+   receipt still holds and the failed read is not retried first. Cancelled health runs are skipped.
+   A run that cannot even start reads and writes the same strict receipt with the pinned
+   `actions/github-script` action, so consecutive failures page once; an unreadable history pages.
+   A healthy run leaves no receipt, which re-arms the next episode, and a concurrency group
+   serializes overlapping dispatches. Both pages name the first action and link the runbooks
+   below. Budget: a watch run that needs a
+   receipt sends 1 schedule list, 1 success list, 1 current run, 1 previous jobs call, 1 job-log
+   read (plus one Blob fetch), 3 deploy-workflow lists and 1 jobs call per deploy run inside the
+   window (about 1 to 3), plus up to 5 attempt-1 reads when rerun rows are in the list, so about
+   600 to 1,000 GitHub API calls a day; a run with no candidate and no clamp skips the receipt
+   reads entirely. Cloudflare gets 2 calls per watch run, 200 a day. The health job sends 2 calls
+   on a healthy run and up to 9 on a stale one (the walk-back reads at most three checks), about
+   190 to 700 a day. Together they use about 4,300 GitHub Actions minutes a month (96 and 48
+   one-minute runs a day).
 
 **Rotation (every 90 days, or at once on a leak).** A Super Administrator creates the new minting
 token as in step 2, puts it into `/ci/minting`, and waits 5 minutes (STS reads it within 4). Then

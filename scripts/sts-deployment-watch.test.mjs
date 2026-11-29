@@ -5,6 +5,7 @@ import test from 'node:test';
 import { load } from 'js-yaml';
 
 import {
+  COVERAGE_PREFIX,
   DEFAULT_WINDOW_MS,
   DEPLOY_OWNER,
   HEALTH_FALLBACK_STEP,
@@ -53,6 +54,7 @@ const HEALTH_LOG_URL =
 const scheduleRow = (over = {}) => ({
   id: 41,
   run_attempt: 1,
+  status: 'completed',
   conclusion: 'success',
   run_started_at: '2026-11-27T11:45:00Z',
   ...over,
@@ -155,9 +157,12 @@ test('both workflows run on main of the canonical repository with read-only perm
   const undecided = healthSteps.find(step => step.name === 'Notify Slack of an undecided check');
   assert.equal(
     undecided.if,
-    "failure() && steps.receipt.outputs.notify == '' && steps.receipt.outputs.alreadyPaged == ''"
+    "failure() && steps.receipt.outcome != 'skipped' && steps.health.outputs.notify == '' && steps.health.outputs.alreadyPaged == '' && steps.receipt.outputs.notify == '' && steps.receipt.outputs.alreadyPaged == ''"
   );
   assert.match(undecided.with.payload, /bot: STS deployment watch health check failed/);
+  assert.match(receipt.with.script, /sts-health-receipt/);
+  assert.match(receipt.with.script, /listJobsForWorkflowRunAttempt/);
+  assert.match(receipt.with.script, /attempt_number: 1/);
 });
 
 test('watches the STS script names that services/sts/wrangler.jsonc deploys', () => {
@@ -207,6 +212,21 @@ test('opens the window at the previous automatic success, and names a clamp', ()
     false
   );
   assert.equal(windowStart(NOW, null, { exhausted: true }).clampReason, 'exhausted');
+  assert.equal(windowStart(NOW, null, { exhausted: true }).since, NOW - MAX_WINDOW_MS);
+  assert.equal(
+    windowStart(NOW, null, {
+      exhausted: true,
+      workflowCreatedAt: NOW - 2 * 24 * 3600_000,
+    }).clampReason,
+    'exhausted'
+  );
+  assert.equal(
+    windowStart(NOW, null, {
+      exhausted: true,
+      workflowCreatedAt: NOW - 3_600_000,
+    }).clamped,
+    false
+  );
   assert.equal(
     windowStart(NOW, null, { workflowCreatedAt: NOW - 2 * 24 * 3600_000 }).clampReason,
     'no-baseline'
@@ -484,11 +504,13 @@ const ledgerLine = ({ key, outcome }) =>
 function stubFetch({
   scheduleRows = [scheduleRow()],
   attempt1 = {},
+  attempts = {},
   lastRun = scheduleRow(),
   currentAttempt = 1,
   previousAttempt = null,
   ledger = [],
   logLines = [],
+  coverageLines = [],
   logLocation = LOG_URL,
   logStatus = 200,
   logBytes = null,
@@ -498,6 +520,8 @@ function stubFetch({
   healthFallback = 'skipped',
   healthMarker = 'skipped',
   healthReceiptLog = null,
+  healthAttemptLogs = {},
+  healthAttemptSteps = {},
   cloudflare = () => ({ success: true, result: { deployments: [] } }),
   cloudflareStatus = 200,
   deployRuns = [],
@@ -505,14 +529,17 @@ function stubFetch({
 } = {}) {
   const calls = [];
   const requests = [];
-  const state = { cancelled: false };
-  const ledgerText =
-    logLines.length > 0
-      ? [...logLines, ...ledger.map(ledgerLine)].join('\n')
-      : ledger.map(ledgerLine).join('\n');
-  const receiptText = healthReceiptLog
-    ? `2026-11-27T11:40:10.0000000Z ${healthReceiptLine(healthReceiptLog)}`
-    : '';
+  const state = { cancelled: false, healthAttempt: 1 };
+  const ledgerText = [...logLines, ...coverageLines, ...ledger.map(ledgerLine)].join('\n');
+  const receiptOf = attempt => {
+    const receipt =
+      attempt in healthAttemptLogs
+        ? healthAttemptLogs[attempt]
+        : attempt === 1
+          ? healthReceiptLog
+          : null;
+    return receipt ? `2026-11-27T11:40:10.0000000Z ${healthReceiptLine(receipt)}` : '';
+  };
   const headers = entries => ({ get: name => entries[name.toLowerCase()] ?? null });
   const fetchImpl = async (url, init) => {
     calls.push(url);
@@ -531,7 +558,7 @@ function stubFetch({
     });
     if (url.includes('api.cloudflare.com')) return respond(cloudflareStatus, cloudflare(url));
     if (url === logLocation || url === HEALTH_LOG_URL) {
-      const text = url === HEALTH_LOG_URL ? receiptText : ledgerText;
+      const text = url === HEALTH_LOG_URL ? receiptOf(state.healthAttempt) : ledgerText;
       if (logChunks !== null && url === logLocation) {
         let index = 0;
         return {
@@ -553,31 +580,36 @@ function stubFetch({
       }
       return respondText(logStatus, text, logBytes === null ? {} : { 'content-length': logBytes });
     }
-    if (url.includes('/actions/jobs/'))
+    if (url.includes('/actions/jobs/')) {
+      const id = Number(url.match(/\/actions\/jobs\/(\d+)\//)?.[1] ?? 0);
+      if (id >= 200) state.healthAttempt = id - 200;
       return {
         ok: false,
         status: 302,
-        headers: headers({
-          location: url.includes('/actions/jobs/200/') ? HEALTH_LOG_URL : logLocation,
-        }),
+        headers: headers({ location: id >= 200 ? HEALTH_LOG_URL : logLocation }),
         text: async () => '',
       };
+    }
     if (url.includes('/jobs?')) {
+      const attempt = Number(url.match(/\/attempts\/(\d+)\/jobs\?/)?.[1] ?? 1);
+      const override = healthAttemptSteps[attempt] ?? {};
       const healthJob = {
-        id: 200,
+        id: 200 + attempt,
         name: HEALTH_JOB,
         steps: [
-          { name: HEALTH_NOTIFY_STEP, conclusion: healthNotify },
-          { name: HEALTH_FALLBACK_STEP, conclusion: healthFallback },
-          { name: HEALTH_MARKER_STEP, conclusion: healthMarker },
+          { name: HEALTH_NOTIFY_STEP, conclusion: override.notify ?? healthNotify },
+          { name: HEALTH_FALLBACK_STEP, conclusion: override.fallback ?? healthFallback },
+          { name: HEALTH_MARKER_STEP, conclusion: override.marker ?? healthMarker },
         ],
       };
       const watchJob = { id: 100, name: WATCH_JOB };
       return respond(200, { jobs: [watchJob, healthJob] });
     }
     if (/\/actions\/runs\/9\/attempts\/\d+$/.test(url)) {
-      if (!previousAttempt) return respond(404, {});
-      return respond(200, previousAttempt);
+      const number = Number(url.split('/').at(-1));
+      const earlier = attempts[number] ?? previousAttempt;
+      if (!earlier) return respond(404, {});
+      return respond(200, earlier);
     }
     if (/\/actions\/runs\/\d+\/attempts\/1$/.test(url)) {
       const id = Number(url.match(/\/actions\/runs\/(\d+)\/attempts\/1$/)[1]);
@@ -944,6 +976,116 @@ test('a health re-run reads its own earlier attempt', async () => {
   });
   assert.equal((await health({ env: ENV, fetch: stub.fetchImpl, now: NOW })).notify, 'false');
   assert.ok(stub.calls.some(url => url.includes('/actions/runs/9/attempts/1/jobs?')));
+});
+
+test('an in-progress rerun row keeps its completed attempt 1 as the baseline', async () => {
+  const stub = stubFetch({
+    scheduleRows: [
+      scheduleRow({ id: 41, run_attempt: 2, status: 'in_progress', conclusion: null }),
+    ],
+    attempt1: { 41: { conclusion: 'success', run_started_at: '2026-11-27T11:45:00Z' } },
+    cloudflare: deploymentsOf([
+      deployment('production', '2026-11-27T11:41:00Z', 'in-the-window').deployment,
+    ]),
+  });
+  assert.equal((await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW })).found, '1');
+});
+
+test('an in-progress first attempt cannot supply a baseline', async () => {
+  const stub = stubFetch({
+    scheduleRows: [
+      scheduleRow({ id: 41, run_attempt: 1, status: 'in_progress', conclusion: null }),
+    ],
+  });
+  assert.equal((await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW })).clamped, 'true');
+});
+
+test('one coverage page per blind interval, even across manual checks', async () => {
+  const created = '2026-11-20T00:00:00Z';
+  const key = `no-baseline:${Date.parse(created)}`;
+  const first = await watch({
+    env: ENV,
+    fetch: stubFetch({ scheduleRows: [], workflowCreatedAt: created }).fetchImpl,
+    now: NOW,
+  });
+  assert.equal(first.clamped, 'true');
+  const second = await watch({
+    env: ENV,
+    fetch: stubFetch({
+      scheduleRows: [],
+      workflowCreatedAt: created,
+      coverageLines: [`2026-11-27T11:45:00.0000000Z ${COVERAGE_PREFIX}${JSON.stringify({ key })}`],
+    }).fetchImpl,
+    now: NOW,
+  });
+  assert.equal(second.clamped, 'false');
+});
+
+test('a delivered receipt survives a failed middle attempt', async () => {
+  const stub = stubFetch({
+    scheduleRows: [scheduleRow({ run_started_at: '2026-11-27T10:00:00Z' })],
+    currentAttempt: 3,
+    attempts: {
+      1: { conclusion: 'success', run_started_at: '2026-11-27T11:40:00Z' },
+      2: { conclusion: 'failure', run_started_at: '2026-11-27T11:50:00Z' },
+    },
+    healthAttemptLogs: { 1: { watermark: '41', outcome: 'paged', verified: true }, 2: null },
+    healthAttemptSteps: { 1: { notify: 'success' }, 2: { notify: 'failure' } },
+  });
+  assert.equal((await health({ env: ENV, fetch: stub.fetchImpl, now: NOW })).notify, 'false');
+});
+
+test('an armed newer receipt resets the earlier page', async () => {
+  const stub = stubFetch({
+    scheduleRows: [scheduleRow({ run_started_at: '2026-11-27T10:00:00Z' })],
+    currentAttempt: 3,
+    attempts: {
+      1: { conclusion: 'success', run_started_at: '2026-11-27T11:40:00Z' },
+      2: { conclusion: 'success', run_started_at: '2026-11-27T11:55:00Z' },
+    },
+    healthAttemptLogs: {
+      1: { watermark: '41', outcome: 'paged', verified: true },
+      2: { watermark: '41', outcome: 'armed', verified: false },
+    },
+    healthAttemptSteps: { 1: { notify: 'success' }, 2: { notify: 'skipped' } },
+  });
+  assert.equal((await health({ env: ENV, fetch: stub.fetchImpl, now: NOW })).notify, 'true');
+});
+
+test('a fallback-delivered page holds the chain; three failures page once', async () => {
+  const stale = scheduleRow({ run_started_at: '2026-11-27T10:00:00Z' });
+  const first = await healthFailure({
+    env: ENV,
+    fetch: stubFetch({ scheduleRows: [stale], healthReceiptLog: null }).fetchImpl,
+  });
+  assert.equal(first.notify, 'true');
+  const second = await healthFailure({
+    env: ENV,
+    fetch: stubFetch({
+      scheduleRows: [stale],
+      healthReceiptLog: { watermark: '41', outcome: 'paged', verified: true },
+      healthNotify: 'skipped',
+      healthFallback: 'success',
+    }).fetchImpl,
+  });
+  assert.deepEqual(second, { alreadyPaged: 'true' });
+  const third = await healthFailure({
+    env: ENV,
+    fetch: stubFetch({
+      scheduleRows: [stale],
+      healthReceiptLog: { watermark: '41', outcome: 'quiet', verified: true },
+    }).fetchImpl,
+  });
+  assert.deepEqual(third, { alreadyPaged: 'true' });
+});
+
+test('a newly observed scheduled success resets a failed health receipt', async () => {
+  const stub = stubFetch({
+    scheduleRows: [scheduleRow({ id: 42, run_started_at: '2026-11-27T10:30:00Z' })],
+    healthReceiptLog: { watermark: '41', outcome: 'paged', verified: true },
+    healthNotify: 'success',
+  });
+  assert.equal((await healthFailure({ env: ENV, fetch: stub.fetchImpl })).notify, 'true');
 });
 
 test('health skips a cancelled prior run and uses the next completed one', async () => {

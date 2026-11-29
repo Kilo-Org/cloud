@@ -106,12 +106,15 @@ const MAX_LOG_BYTES = 4 * 1024 * 1024;
 /** Where GitHub's job-log endpoint redirects: a signed Azure Blob. No other host is followed. */
 const LOG_HOSTS = ['github.com', 'githubusercontent.com', 'blob.core.windows.net'];
 
-/** Newest first, bounded: 20 schedule rows, at most 5 attempt reads, 5 health rows. */
-const SCHEDULE_RUNS = 'status=completed&branch=main&event=schedule&per_page=20';
-const SCHEDULE_ROWS = 20;
+/** Newest first, bounded: 20 schedule rows (any status), 5 attempt reads, 5 health rows. */
+const SCHEDULE_RUNS = 'branch=main&event=schedule&per_page=20';
 const SCHEDULE_ATTEMPT_READS = 5;
 const HEALTH_RUNS = 'status=completed&branch=main&per_page=5';
 const LAST_SUCCESS = 'status=success&branch=main&per_page=1';
+const MAX_RECEIPT_CHECKS = 3;
+
+/** A coverage-loss page keyed to its blind interval, so a manual check does not repeat it. */
+export const COVERAGE_PREFIX = 'sts-watch-coverage: ';
 
 /**
  * Where this run's window opens. With an automatic scheduled success, its start less the overlap,
@@ -126,8 +129,13 @@ export function windowStart(
   { lastCheckStartedAt = null, workflowCreatedAt = null, exhausted = false } = {}
 ) {
   const floor = now - MAX_WINDOW_MS;
-  if (exhausted)
-    return { since: now - DEFAULT_WINDOW_MS, clamped: true, clampReason: 'exhausted', floor };
+  if (exhausted) {
+    // Retained history is searched to the 7-day floor; a workflow younger than the default
+    // window has no earlier interval to report.
+    if (workflowCreatedAt !== null && workflowCreatedAt > now - DEFAULT_WINDOW_MS)
+      return { since: now - DEFAULT_WINDOW_MS, clamped: false, clampReason: null, floor };
+    return { since: floor, clamped: true, clampReason: 'exhausted', floor };
+  }
   if (previousSuccessStartedAt === null) {
     const blind = workflowCreatedAt !== null && workflowCreatedAt < now - DEFAULT_WINDOW_MS;
     return {
@@ -355,9 +363,14 @@ async function lastRun(fetchImpl, gh, workflow, query) {
   return body.workflow_runs?.[0] ?? null;
 }
 
-/** The jobs of one exact attempt: no run-level listing can mix in another attempt's result. */
+/** Deploy-span inventory reads the run's historical jobs, as the deploy workflows ran them. */
+function runJobsUrl(gh, runId) {
+  return `${gh.api}/actions/runs/${runId}/jobs?filter=all&per_page=100`;
+}
+
+/** Receipts read one exact attempt: no run-level listing can mix in another attempt's result. */
 function jobsUrlFor(gh, runId, attempt) {
-  return `${gh.api}/actions/runs/${runId}/attempts/${attempt}/jobs?filter=all&per_page=100`;
+  return `${gh.api}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100`;
 }
 
 /** One job of one attempt, or null. */
@@ -388,8 +401,11 @@ export async function scheduledWatermark(fetchImpl, gh) {
   for (const run of rows) {
     let automatic;
     if ((run.run_attempt ?? 1) === 1) {
+      // Only a finished first attempt can supply the baseline; an in-progress one cannot.
+      if (run.status !== 'completed' || run.conclusion !== 'success') continue;
       automatic = { conclusion: run.conclusion, run_started_at: run.run_started_at };
     } else {
+      // A rerun row, even in progress, keeps its completed attempt 1 as the scheduled record.
       if (reads >= SCHEDULE_ATTEMPT_READS) return { exhausted: true, rows: rows.length };
       reads += 1;
       automatic = await attemptOf(fetchImpl, gh, run.id, 1);
@@ -482,18 +498,55 @@ function ledgerEntry(line) {
  * forward. `null` when the log cannot be read: the caller then repeats the overlap, which can page
  * twice but can never skip a deployment.
  */
-async function handledKeys(fetchImpl, gh, jobsUrl) {
+const COVERAGE_LINE =
+  /^\uFEFF?\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3,9}Z sts-watch-coverage: (\{.*\})$/;
+const COVERAGE_KEY = /^(exhausted|no-baseline|old-success):[0-9A-Za-z:.+_-]{1,80}$/;
+
+/** The blind interval a coverage page covers; stable for as long as that gap is the same. */
+export function coverageKey({ clampReason, previousStart, workflowCreatedAt }) {
+  if (clampReason === 'exhausted' || clampReason === 'no-baseline')
+    return `${clampReason}:${workflowCreatedAt ?? 'unknown'}`;
+  if (clampReason === 'old-success') return `old-success:${new Date(previousStart).toISOString()}`;
+  return null;
+}
+
+/** The key of one coverage line, or null when it is not the exact shape the script writes. */
+function coverageEntry(line) {
+  const match = COVERAGE_LINE.exec(line);
+  if (!match) return null;
+  let entry;
+  try {
+    entry = JSON.parse(match[1]);
+  } catch {
+    return null;
+  }
+  if (entry === null || typeof entry !== 'object') return null;
+  if (Object.keys(entry).length !== 1) return null;
+  if (typeof entry.key !== 'string' || !COVERAGE_KEY.test(entry.key)) return null;
+  return entry.key;
+}
+
+/**
+ * The watch receipts of one check, from its job log: the deployments it handled and the coverage
+ * pages it posted. `null` when the log cannot be read: the caller then repeats the overlap and the
+ * coverage page, which can page twice but can never skip a deployment.
+ */
+async function checkReceipt(fetchImpl, gh, jobsUrl) {
   try {
     const job = await jobOf(fetchImpl, gh, jobsUrl, WATCH_JOB);
     if (!job?.id) return null;
     const text = await getLogText(fetchImpl, gh, `${gh.api}/actions/jobs/${job.id}/logs`);
     if (text === null) return null;
     const keys = new Set();
-    for (const line of text.split('\n')) {
-      const key = ledgerEntry(line.replace(/\r$/, ''));
+    const coverage = new Set();
+    for (const raw of text.split('\n')) {
+      const line = raw.replace(/\r$/, '');
+      const key = ledgerEntry(line);
       if (key !== null) keys.add(key);
+      const blind = coverageEntry(line);
+      if (blind !== null) coverage.add(blind);
     }
-    return keys;
+    return { keys, coverage };
   } catch {
     return null;
   }
@@ -541,19 +594,25 @@ async function lastCheck(env, fetchImpl, gh) {
   };
 }
 
-/** The last completed health check: the newest success or failure, or a re-run's earlier attempt. */
-async function previousHealthCheck(env, fetchImpl, gh) {
-  const candidates = [];
+/**
+ * Up to three previous health checks, newest first: this run's earlier attempts, then the newest
+ * completed runs. A failed middle attempt is retained so an earlier delivered receipt can be found
+ * after it.
+ */
+async function priorHealthChecks(env, fetchImpl, gh) {
+  const checks = [];
   if (env.GITHUB_RUN_ID) {
     const run = await getJson(fetchImpl, `${gh.api}/actions/runs/${env.GITHUB_RUN_ID}`, gh.headers);
-    if ((run.run_attempt ?? 1) > 1) {
-      const earlier = await attemptOf(fetchImpl, gh, run.id, run.run_attempt - 1);
+    const attempt = run.run_attempt ?? 1;
+    for (let number = attempt - 1; number >= 1 && checks.length < MAX_RECEIPT_CHECKS; number -= 1) {
+      let earlier;
+      try {
+        earlier = await attemptOf(fetchImpl, gh, run.id, number);
+      } catch {
+        continue;
+      }
       if (earlier.conclusion === 'success' || earlier.conclusion === 'failure')
-        candidates.push({
-          id: run.id,
-          attempt: earlier.run_attempt,
-          startedAt: earlier.run_started_at,
-        });
+        checks.push({ id: run.id, attempt: number, startedAt: earlier.run_started_at });
     }
   }
   const body = await getJson(
@@ -561,46 +620,52 @@ async function previousHealthCheck(env, fetchImpl, gh) {
     `${gh.api}/actions/workflows/${HEALTH_WORKFLOW}/runs?${HEALTH_RUNS}`,
     gh.headers
   );
-  const last = (body.workflow_runs ?? []).find(
-    run => run.conclusion === 'success' || run.conclusion === 'failure'
-  );
-  if (last)
-    candidates.push({
-      id: last.id,
-      attempt: last.run_attempt ?? 1,
-      startedAt: last.run_started_at,
-    });
-  if (candidates.length === 0) return null;
-  candidates.sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
-  return candidates[0];
+  for (const row of body.workflow_runs ?? []) {
+    if (checks.length >= MAX_RECEIPT_CHECKS) break;
+    if (row.conclusion !== 'success' && row.conclusion !== 'failure') continue;
+    checks.push({ id: row.id, attempt: row.run_attempt ?? 1, startedAt: row.run_started_at });
+  }
+  checks.sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
+  return checks.slice(0, MAX_RECEIPT_CHECKS);
 }
 
-/** The receipt and the same attempt's Notify Slack conclusion, or null when unreadable. */
-async function priorHealthReceipt(env, fetchImpl, gh) {
-  const check = await previousHealthCheck(env, fetchImpl, gh);
-  if (!check) return null;
-  const job = await jobOf(fetchImpl, gh, jobsUrlFor(gh, check.id, check.attempt), HEALTH_JOB);
-  if (!job?.id) return { receipt: null, notify: null };
-  const log = await getLogText(fetchImpl, gh, `${gh.api}/actions/jobs/${job.id}/logs`);
-  const receipt = log === null ? null : healthReceipt(log);
-  const notify = job.steps?.find(step => step.name === HEALTH_NOTIFY_STEP)?.conclusion ?? null;
-  return { receipt, notify };
+/** One check's attempt-scoped job: its strict receipt and whether a Slack step delivered it. */
+async function receiptOf(fetchImpl, gh, check) {
+  try {
+    const job = await jobOf(fetchImpl, gh, jobsUrlFor(gh, check.id, check.attempt), HEALTH_JOB);
+    if (!job?.id) return null;
+    const log = await getLogText(fetchImpl, gh, `${gh.api}/actions/jobs/${job.id}/logs`);
+    const receipt = log === null ? null : healthReceipt(log);
+    if (!receipt) return null;
+    const delivered = [HEALTH_NOTIFY_STEP, HEALTH_FALLBACK_STEP].some(
+      name => job.steps?.find(step => step.name === name)?.conclusion === 'success'
+    );
+    return { receipt, delivered };
+  } catch {
+    return null;
+  }
 }
 
 /**
- * A receipt is a page still outstanding only when its own delivery is proved: `paged` needs that
- * attempt's Notify Slack step success, `quiet` needs a verified predecessor. The watermark id ties
- * it to the episode; with no current watermark (selector exhausted or unreadable), a verified
- * receipt still holds, as the parent's ordering requires. A different watermark id is a new
- * episode.
+ * The outstanding page for the current episode, or null. Walks back at most three checks, so an
+ * earlier delivered receipt survives a failed middle attempt, and stops at an armed receipt or a
+ * different watermark id, so an intervening newer success resets it. `paged` needs that attempt's
+ * delivered Slack success; `quiet` needs verification. With no current watermark (the read failed),
+ * a verified receipt still holds.
  */
-function trustedReceipt(receipt, notify, currentWatermarkId) {
-  if (!receipt) return null;
-  const delivered = receipt.outcome === 'paged' && notify === 'success';
-  const quiet = receipt.outcome === 'quiet' && receipt.verified === true;
-  if (!delivered && !quiet) return null;
-  if (currentWatermarkId !== null && receipt.watermark !== currentWatermarkId) return null;
-  return receipt;
+async function priorHealthReceipt(env, fetchImpl, gh, currentWatermarkId) {
+  for (const check of await priorHealthChecks(env, fetchImpl, gh)) {
+    const state = await receiptOf(fetchImpl, gh, check);
+    if (!state) continue;
+    const { receipt } = state;
+    if (receipt.outcome === 'armed') return null;
+    if (currentWatermarkId !== null && receipt.watermark !== currentWatermarkId) return null;
+    if (receipt.outcome === 'paged' && state.delivered) return receipt;
+    if (receipt.outcome === 'quiet' && receipt.verified === true) return receipt;
+    // A paged receipt whose Slack step failed, or an unverified quiet one, proves nothing; an
+    // older delivered receipt for the same episode may still exist.
+  }
+  return null;
 }
 
 /** One watch run. Returns the outputs it writes: `found`, `clamped` and, when either, `payload`. */
@@ -647,16 +712,15 @@ export async function watch({ env, fetch: fetchImpl, now }) {
       gh.headers
     );
     for (const run of runsToCheck(list.workflow_runs ?? [], since, env.GITHUB_REPOSITORY)) {
-      const jobs = await getJson(
-        fetchImpl,
-        jobsUrlFor(gh, run.id, run.run_attempt ?? 1),
-        gh.headers
-      );
+      const jobs = await getJson(fetchImpl, runJobsUrl(gh, run.id), gh.headers);
       runs.push({ run, jobs: jobs.jobs ?? [] });
     }
   }
 
   const candidates = unexpectedDeployments(deployments, deployJobSpans(runs, now), since);
+  const coverage = base.clamped
+    ? coverageKey({ clampReason: base.clampReason, previousStart, workflowCreatedAt })
+    : null;
 
   let check = null;
   if (candidates.length > 0 || base.clamped) {
@@ -667,15 +731,18 @@ export async function watch({ env, fetch: fetchImpl, now }) {
     }
   }
   const checkStart = check?.startedAt ? Date.parse(check.startedAt) : null;
-  const { clamped, clampReason } = windowStart(now, previousStart, {
+  const { clamped: clampedByWindow, clampReason } = windowStart(now, previousStart, {
     ...options,
     lastCheckStartedAt: checkStart,
   });
-  const handled = check ? await handledKeys(fetchImpl, gh, check.jobsUrl) : new Set();
-  if (check && handled === null)
+  const receipt = check ? await checkReceipt(fetchImpl, gh, check.jobsUrl) : null;
+  if (check && receipt === null)
     console.log(
       'the previous check log could not be read; a deployment in the overlap may be reported twice'
     );
+  const clamped = clampedByWindow && !(coverage !== null && receipt?.coverage?.has(coverage));
+  if (coverage !== null) console.log(`${COVERAGE_PREFIX}${JSON.stringify({ key: coverage })}`);
+  const handled = receipt?.keys ?? null;
   const found = candidates.filter(item => {
     const key = deploymentKey(item);
     return key === null || !handled?.has(key);
@@ -722,8 +789,7 @@ export async function health({ env, fetch: fetchImpl, now }) {
   let trusted = null;
   if (stale) {
     try {
-      const prior = await priorHealthReceipt(env, fetchImpl, gh);
-      trusted = trustedReceipt(prior?.receipt, prior?.notify, currentId);
+      trusted = await priorHealthReceipt(env, fetchImpl, gh, currentId);
     } catch {
       trusted = null;
     }
@@ -758,10 +824,20 @@ export async function healthFailure({ env, fetch: fetchImpl }) {
   const gh = github(env);
   const server = env.GITHUB_SERVER_URL ?? 'https://github.com';
   const runUrl = `${server}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`;
+  // The scheduled read is attempted once: if it succeeds, the receipt must match that exact id,
+  // so a newly observed success resets it; only a failed read falls back to no id comparison.
+  let readOk = false;
+  let currentId = null;
+  try {
+    const scheduled = await scheduledWatermark(fetchImpl, gh);
+    readOk = true;
+    currentId = scheduled.id ?? null;
+  } catch {
+    // A failed read must not block the receipt; a verified page still holds.
+  }
   let trusted = null;
   try {
-    const prior = await priorHealthReceipt(env, fetchImpl, gh);
-    trusted = trustedReceipt(prior?.receipt, prior?.notify, null);
+    trusted = await priorHealthReceipt(env, fetchImpl, gh, readOk ? currentId : null);
   } catch {
     trusted = null;
   }
@@ -771,13 +847,7 @@ export async function healthFailure({ env, fetch: fetchImpl }) {
     );
     return { alreadyPaged: 'true' };
   }
-  let watermark = 'unknown';
-  try {
-    const scheduled = await scheduledWatermark(fetchImpl, gh);
-    if (scheduled.id) watermark = scheduled.id;
-  } catch {
-    // Unreadable scheduled history: the page still goes out, with an unknown id.
-  }
+  const watermark = currentId ?? 'unknown';
   console.log(healthReceiptLine({ watermark, outcome: 'paged', verified: true }));
   return {
     notify: 'true',

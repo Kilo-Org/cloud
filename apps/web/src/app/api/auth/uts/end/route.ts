@@ -14,7 +14,9 @@ import {
   browserSessionSetup,
   endBrowserSession,
   isAppOriginSubmission,
+  retiredNextAuthSessionCookies,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
   browserReservation,
   browserReservationIsLive,
@@ -30,6 +32,7 @@ import {
   staleBrowserAuthorityCookies,
   retireBrowserAuthority,
   storeBrowserContinuation,
+  type BrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { authAuditRequestFromHeaders, recordAuthEvent } from '@/lib/auth/auth-audit';
 
@@ -52,9 +55,28 @@ function receiptIsLive(receipt: string): boolean {
   return Buffer.from(receipt, 'base64url').readUInt32BE() * 1000 > Date.now();
 }
 
+async function revokeCurrentWebSessions(
+  userId: string,
+  pepper: string | null,
+  scoped?: { authority: BrowserAuthority; receipt: string }
+): Promise<boolean> {
+  return db.transaction(async tx => {
+    const [user] = await tx
+      .select({ web_session_pepper: kilocode_users.web_session_pepper })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, userId))
+      .for('update');
+    if (!user || !isWebSessionCurrent(pepper, user)) return false;
+    if (scoped && !(await markBrowserEndRotation(scoped.authority, scoped.receipt, tx))) return false;
+    await revokeWebSessions(userId, tx);
+    return true;
+  });
+}
+
 export async function POST(request: Request): Promise<Response> {
   const cookieHeader = request.headers.get('cookie');
-  const scoped = hasBrowserBinding(cookieHeader) || hasScopedBrowserAuthority(cookieHeader);
+  const tagged = hasScopedBrowserAuthority(cookieHeader);
+  const scoped = tagged || hasBrowserBinding(cookieHeader);
   const setup = browserSessionSetup(undefined, undefined, scoped ? 'existing' : 'issue');
   if (setup === null) return browserSessionResponse({ status: 404 });
   if (request.headers.has('authorization') || !isAppOriginSubmission(setup, request)) {
@@ -111,7 +133,34 @@ export async function POST(request: Request): Promise<Response> {
     if (deleted !== null) return ended(deleted);
     if (expired) return refused();
     if (selected.kind === 'unavailable') return retry();
-    if (selected.kind === 'unbound') return refused();
+    if (selected.kind === 'unbound' || selected.kind === 'initial') {
+      if (body.data.action !== 'prepare' || tagged) return refused();
+      if (scoped && browserSessionSetup() === null) return refused();
+      const setCookies = retiredNextAuthSessionCookies(cookieHeader);
+      if (setCookies.length === 0 || cookieValues(cookieHeader, setup.cookies.session).length !== 0)
+        return refused();
+
+      // No scoped generation to claim. Verify and retire the same legacy request in one step.
+      const auth = await getUserFromAuth({
+        adminOnly: false,
+        allowRefusedAccountSelfCleanup: true,
+        requestHeaders: request.headers,
+      });
+      if (auth.sessionCheckUnavailable) return retry(auth.sessionCheckUnavailable.retryAfterSeconds);
+      if (!auth.user || auth.browserSessionFamily === 'uts' || auth.webSessionPepper === undefined)
+        return refused();
+      if (
+        body.data.revokeAllBrowsers &&
+        !(await revokeCurrentWebSessions(auth.user.id, auth.webSessionPepper))
+      )
+        return retry();
+      await recordAuthEvent(authAuditRequestFromHeaders(request.headers, '/api/auth/uts/end'), {
+        action: 'auth.sign_out',
+        outcome: 'success',
+        method: 'web',
+      }).catch(() => warnExceptInTest('Could not schedule the Web sign-out audit'));
+      return ended(setCookies);
+    }
     const { authority } = selected;
     originalBinding = authority.binding_hash;
     const reservation = browserReservation(authority);
@@ -182,19 +231,14 @@ export async function POST(request: Request): Promise<Response> {
       if (!auth.user || auth.user.id !== authority.user_id || auth.webSessionPepper === undefined) {
         return settledAfterLoss(refused);
       }
-      const userId = authority.user_id;
-      const rotated = await db.transaction(async tx => {
-        const [user] = await tx
-          .select({ web_session_pepper: kilocode_users.web_session_pepper })
-          .from(kilocode_users)
-          .where(eq(kilocode_users.id, userId))
-          .for('update');
-        if (!user || !isWebSessionCurrent(auth.webSessionPepper, user)) return false;
-        if (!(await markBrowserEndRotation(authority, receipt, tx))) return false;
-        await revokeWebSessions(userId, tx);
-        return true;
-      });
-      if (!rotated) return settledAfterLoss(retry);
+      if (
+        !(await revokeCurrentWebSessions(authority.user_id, auth.webSessionPepper, {
+          authority,
+          receipt,
+        }))
+      ) {
+        return settledAfterLoss(retry);
+      }
     }
 
     const audit = authAuditRequestFromHeaders(request.headers, '/api/auth/uts/end');

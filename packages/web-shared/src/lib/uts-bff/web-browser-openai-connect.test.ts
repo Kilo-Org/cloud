@@ -200,7 +200,7 @@ async function waitForBootstrapLockWaiters(holderPid: number, count: number): Pr
 }
 
 test.each(['connect', 'csrf'] as const)(
-  'overlapping unbound legacy bootstraps share one binding when %s arrives first',
+  'overlapping legacy bootstraps share one binding without shortening publication when %s arrives first',
   async first => {
     if (first !== 'connect' && first !== 'csrf') throw new Error('Unexpected first operation');
     const { id: userId } = await insertTestUser();
@@ -262,6 +262,73 @@ test.each(['connect', 'csrf'] as const)(
         webSessionId: randomUUID(),
       });
       expect(anotherCookie.split(';')[0] === cookie).toBe(false);
+
+      const operation = randomUUID();
+      expect(
+        await reserveBrowserAuthority(
+          selected.authority.binding_hash,
+          selected.authority.generation,
+          operation,
+          'issue'
+        )
+      ).toBe(true);
+      const generation = randomUUID();
+      const publishedAt = Date.now();
+      const published = await publishBrowserAuthority(
+        selected.authority,
+        operation,
+        {
+          generation,
+          family: 'nextauth',
+          userId,
+          credential: 'published-session-fixture',
+          expiresAt: new Date(publishedAt + 3_600_000).toISOString(),
+        },
+        true,
+        cookie
+      );
+      if (published === null) throw new Error('Expected the scoped publication to succeed');
+
+      const afterBootstrapExpiry = Date.parse(selected.authority.binding_expires_at) + 1000;
+      for (const delayedAt of [publishedAt, afterBootstrapExpiry]) {
+        const jar = new Map<string, { pair: string; expiresAt: number }>();
+        const deliveries = [
+          { at: publishedAt, cookies: [firstCookie, ...published] },
+          { at: delayedAt, cookies: [secondCookie] },
+        ];
+        for (const { at, cookies } of deliveries) {
+          for (const setCookie of cookies) {
+            const [pair] = setCookie.split(';');
+            const name = pair.slice(0, pair.indexOf('='));
+            const expires = /; Expires=([^;]+)/.exec(setCookie)?.[1];
+            const expiresAt =
+              expires === undefined
+                ? at + Number(/; Max-Age=(\d+)/.exec(setCookie)?.[1]) * 1000
+                : Date.parse(expires);
+            if (expiresAt > at) jar.set(name, { pair, expiresAt });
+            else jar.delete(name);
+          }
+        }
+        // Before the short deadline both cookie names may coexist; afterwards only the
+        // publication may keep the binding alive, even if the delayed reply was already expired.
+        const checkpoints =
+          delayedAt === publishedAt ? [publishedAt, afterBootstrapExpiry] : [delayedAt];
+        for (const at of checkpoints) {
+          const header = [...jar.values()]
+            .filter(value => value.expiresAt > at)
+            .map(value => value.pair)
+            .join('; ');
+          const responseClock = jest.spyOn(Date, 'now').mockReturnValue(at);
+          try {
+            expect(await readBrowserAuthority(header, true)).toMatchObject({
+              kind: 'current',
+              authority: { generation, user_id: userId },
+            });
+          } finally {
+            responseClock.mockRestore();
+          }
+        }
+      }
     } finally {
       await Promise.allSettled(inFlight);
       await removeLegacyBindingFixture(userId);

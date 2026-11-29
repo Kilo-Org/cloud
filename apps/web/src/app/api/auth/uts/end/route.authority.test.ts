@@ -47,8 +47,6 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),
   browserReservationIsLive: (row: BrowserAuthority) =>
     row.reservation_hash !== null && Date.parse(row.reservation_expires_at ?? '') > Date.now(),
-  hasBrowserBinding: jest.fn(() => true),
-  hasScopedBrowserAuthority: jest.fn(() => false),
   readBrowserAuthority: jest.fn(),
   storeBrowserContinuation: jest.fn(),
   readBrowserContinuation: jest.fn(),
@@ -199,6 +197,50 @@ beforeEach(() => {
     webSessionPepper: null,
     authFailedResponse: null,
   }));
+});
+
+test('flag-on sign-out retires a verified unscoped NextAuth session with or without an initial binding', async () => {
+  const legacy =
+    '__Secure-next-auth.session-token.0=legacy-part; __Secure-next-auth.session-token.1=legacy-end';
+  const expectedCookies = [
+    '__Secure-next-auth.session-token.0=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax',
+    '__Secure-next-auth.session-token.1=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax',
+  ];
+  const initialCookie = `__Host-kilo-web-binding-${bindingHash}=${originalBinding}`;
+  const initial = { ...authority, state: 'initial', user_id: null, family: null } as const;
+  jest.mocked(getUserFromAuth).mockImplementation(async opts => {
+    expect(opts.requestHeaders?.get('cookie')).toContain(legacy);
+    return { user: oldUser, webSessionPepper: null, authFailedResponse: null };
+  });
+
+  jest.mocked(readBrowserAuthority).mockResolvedValueOnce({ kind: 'unbound' });
+  const local = await call({ action: 'prepare', revokeAllBrowsers: false }, legacy);
+  expect(local.status).toBe(200);
+  expect(await local.json()).toEqual({ status: 'ended' });
+  expect(local.headers.getSetCookie()).toEqual(expectedCookies);
+  expect(revokeWebSessions).not.toHaveBeenCalled();
+
+  jest.mocked(readBrowserAuthority).mockResolvedValueOnce({ kind: 'initial', authority: initial });
+  const all = await call(
+    { action: 'prepare', revokeAllBrowsers: true },
+    `${legacy}; ${initialCookie}`
+  );
+  expect(all.status).toBe(200);
+  expect(await all.json()).toEqual({ status: 'ended' });
+  expect(all.headers.getSetCookie()).toEqual(expectedCookies);
+  expect(revokeWebSessions).toHaveBeenCalledTimes(1);
+  expect(revokeWebSessions).toHaveBeenCalledWith(oldUser.id, expect.anything());
+  expect(endBrowserSession).not.toHaveBeenCalled();
+  expect(storeBrowserContinuation).not.toHaveBeenCalled();
+  expect(retireBrowserAuthority).not.toHaveBeenCalled();
+
+  jest.mocked(getUserFromAuth).mockClear();
+  jest.mocked(readBrowserAuthority).mockResolvedValueOnce({ kind: 'unavailable' });
+  const unavailable = await call({ action: 'prepare', revokeAllBrowsers: true }, deletedHeader);
+  expect(unavailable.status).toBe(503);
+  expect(unavailable.headers.getSetCookie()).toEqual([]);
+  expect(getUserFromAuth).not.toHaveBeenCalled();
+  expect(revokeWebSessions).toHaveBeenCalledTimes(1);
 });
 
 test('preparing is non-mutating and its receipt cannot target a newer account', async () => {

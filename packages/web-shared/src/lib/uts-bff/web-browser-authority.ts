@@ -20,6 +20,7 @@ const COOKIE_LIFETIME_SECONDS = 30 * 24 * 60 * 60;
 const PROOF_LIFETIME_SECONDS = 120;
 const ISSUE_LEASE_SECONDS = 600;
 const BINDING_COOKIE_PREFIX = 'kilo-web-binding-';
+const LEGACY_BOOTSTRAP_COOKIE_SUFFIX = '-bootstrap';
 const INITIAL_BINDING_LIFETIME_SECONDS = 600 + PROOF_LIFETIME_SECONDS;
 const LEGACY_BINDING_LIFETIME_SECONDS = 15 * 60;
 const BINDING_LIFETIME_SECONDS = 400 * 24 * 60 * 60;
@@ -63,15 +64,20 @@ function browserCookie(secure: boolean, name: string, value: string, lifetime: s
   return `${secure ? '__Host-' : ''}${name}=${value}; Path=/; ${lifetime}; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}`;
 }
 
+function bindingCookieName(bindingHash: string, legacyBootstrap: boolean): string {
+  return `${BINDING_COOKIE_PREFIX}${bindingHash}${legacyBootstrap ? LEGACY_BOOTSTRAP_COOKIE_SUFFIX : ''}`;
+}
+
 function bindingCookie(
   secure: boolean,
   bindingHash: string,
   binding: string,
-  expiresAt: Date
+  expiresAt: Date,
+  legacyBootstrap = false
 ): string {
   return browserCookie(
     secure,
-    `${BINDING_COOKIE_PREFIX}${bindingHash}`,
+    bindingCookieName(bindingHash, legacyBootstrap),
     binding,
     `Expires=${expiresAt.toUTCString()}`
   );
@@ -223,7 +229,7 @@ export async function createLegacyBrowserBinding(
   const { authority, binding, expiry } = await db.transaction(tx =>
     getOrCreateLegacyBrowserBinding(tx, session)
   );
-  return bindingCookie(secure, authority.binding_hash, binding, expiry);
+  return bindingCookie(secure, authority.binding_hash, binding, expiry, true);
 }
 
 function parseBrowserAuthorityCookies(cookieHeader: string, secure: boolean) {
@@ -233,6 +239,7 @@ function parseBrowserAuthorityCookies(cookieHeader: string, secure: boolean) {
   const bindingPrefix = `${hostPrefix}${BINDING_COOKIE_PREFIX}`;
   const sessionPrefix = `${hostPrefix}${SESSION_COOKIE_PREFIX}`;
   const bindings = new Map<string, string>();
+  let bootstraps: Map<string, string> | undefined;
   const credentials = new Map<string, string>();
   for (const pair of cookieHeader.split(';')) {
     const isBinding = BINDING_MARKER.test(pair);
@@ -242,10 +249,14 @@ function parseBrowserAuthorityCookies(cookieHeader: string, secure: boolean) {
     const name = pair.slice(0, separator).trim();
     const value = pair.slice(separator + 1).trim();
     if (isBinding) {
-      if (bindings.size >= MAX_BINDING_CANDIDATES || !SECRET.test(value)) return null;
+      if (!SECRET.test(value)) return null;
       const binding = hash(value);
-      if (name !== `${bindingPrefix}${binding}` || bindings.has(binding)) return null;
-      bindings.set(binding, value);
+      const publishedName = `${bindingPrefix}${binding}`;
+      const bootstrap = name !== publishedName;
+      if (bootstrap && name !== `${publishedName}${LEGACY_BOOTSTRAP_COOKIE_SUFFIX}`) return null;
+      const names = bootstrap ? (bootstraps ??= new Map()) : bindings;
+      if (names.size >= MAX_BINDING_CANDIDATES || names.has(binding)) return null;
+      names.set(binding, value);
     } else {
       const generation = name.slice(sessionPrefix.length);
       if (
@@ -257,6 +268,15 @@ function parseBrowserAuthorityCookies(cookieHeader: string, secure: boolean) {
         return null;
       }
       credentials.set(generation, value);
+    }
+  }
+  // A delayed bootstrap can replace only its short-lived cookie. If both names are
+  // present, treat them as one candidate only after verifying the same binding value.
+  if (bootstraps !== undefined) {
+    for (const [binding, value] of bootstraps) {
+      const seen = bindings.get(binding);
+      if (seen === undefined ? bindings.size >= MAX_BINDING_CANDIDATES : seen !== value) return null;
+      bindings.set(binding, value);
     }
   }
   return { bindings, credentials };
@@ -401,8 +421,8 @@ export async function registerOpenAiConnectIntent(input: {
     throw new Error('ChatGPT connection needs a current browser binding');
   }
 
+  const legacy = unboundSession.family === 'nextauth';
   const { authority, binding, expiry } = await db.transaction(async tx => {
-    const legacy = unboundSession.family === 'nextauth';
     // Preserve bootstrap for an untagged UTS session without keying it as NextAuth.
     if (!legacy && !(await lockConnectUser(tx, userId, unboundSession.webSessionPepper, 'share'))) {
       throw new Error('ChatGPT connection owner is no longer available');
@@ -422,7 +442,7 @@ export async function registerOpenAiConnectIntent(input: {
     return initial;
   });
   return {
-    name: `${secure ? '__Host-' : ''}${BINDING_COOKIE_PREFIX}${authority.binding_hash}`,
+    name: `${secure ? '__Host-' : ''}${bindingCookieName(authority.binding_hash, legacy)}`,
     value: binding,
     expires: expiry,
   };

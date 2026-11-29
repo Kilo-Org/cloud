@@ -4,6 +4,7 @@ import React, { act, createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { Root } from 'react-dom/client';
 import { BrowserSessionModeContext } from '@/lib/auth/browser-sign-out';
+import { PASSKEY_WEB_SIGN_IN_HEADER } from '@/lib/auth/passkey-browser-session';
 import type { SignInHint } from '@/hooks/useSignInHint';
 import SignInPage from '@/app/users/sign_in/page';
 import { AuthErrorNotification } from './AuthErrorNotification';
@@ -131,18 +132,21 @@ describe('AuthErrorNotification', () => {
   });
 });
 
+/** The receipt a browser-session outcome carries into the Continue request. */
+const alreadyCurrentReceipt = 'c'.repeat(43);
+
 type SignInScenario = {
   name: string;
   query: Record<string, string>;
   status: number;
-  reply: { error: string } | { outcome: string } | { ticket: string };
+  reply: { error: string } | { outcome: string; receipt: string } | { ticket: string };
   outcome: string;
+  /** The deployed Web session family: `uts` opts the passkey ceremony into the browser check. */
   enabled: boolean;
-  optIn: boolean;
   workosHint?: boolean;
   recoveryControl?: 'Sign out' | 'Sign out of this browser';
   nextAuthCallback?: string;
-  /** The Continue link's destination, when the sign-in page's callback carries tracking. */
+  /** The Continue control's destination, when the sign-in page's callback carries tracking. */
   continueHref?: string;
   /** The notice's sign-out end stays in flight, so the toast's retry can overlap it. */
   overlap?: boolean;
@@ -156,7 +160,6 @@ const signInScenarios: SignInScenario[] = [
     reply: { error: 'different_browser_account' },
     outcome: 'Signed In to Another Account',
     enabled: true,
-    optIn: true,
     recoveryControl: 'Sign out',
   },
   {
@@ -166,7 +169,6 @@ const signInScenarios: SignInScenario[] = [
     reply: { error: 'different_browser_account' },
     outcome: 'Signed In to Another Account',
     enabled: true,
-    optIn: true,
     recoveryControl: 'Sign out',
     overlap: true,
   },
@@ -174,19 +176,17 @@ const signInScenarios: SignInScenario[] = [
     name: 'typed already-current outcome',
     query: { error: 'browser_session_current' },
     status: 200,
-    reply: { outcome: 'browser_session_current' },
+    reply: { outcome: 'browser_session_current', receipt: alreadyCurrentReceipt },
     outcome: 'This browser is already signed in to this Kilo account.',
     enabled: true,
-    optIn: true,
   },
   {
     name: 'typed already-current outcome carrying sign-in tracking',
     query: { error: 'browser_session_current', utm_campaign: 'launch' },
     status: 200,
-    reply: { outcome: 'browser_session_current' },
+    reply: { outcome: 'browser_session_current', receipt: alreadyCurrentReceipt },
     outcome: 'This browser is already signed in to this Kilo account.',
     enabled: true,
-    optIn: true,
     continueHref: '/users/after-sign-in?utm_campaign=launch',
   },
   {
@@ -196,7 +196,6 @@ const signInScenarios: SignInScenario[] = [
     reply: { error: 'browser_session_ended' },
     outcome: 'Reset Your Browser Sign-in',
     enabled: true,
-    optIn: true,
     workosHint: true,
     recoveryControl: 'Sign out of this browser',
   },
@@ -207,7 +206,6 @@ const signInScenarios: SignInScenario[] = [
     reply: { error: 'SIGN-OUT-REQUIRED' },
     outcome: 'That sign-in attempt expired.',
     enabled: true,
-    optIn: true,
   },
   {
     name: 'unverified assertion',
@@ -216,7 +214,6 @@ const signInScenarios: SignInScenario[] = [
     reply: { error: 'VERIFICATION_FAILED' },
     outcome: 'That passkey could not sign you in.',
     enabled: true,
-    optIn: true,
   },
   {
     name: 'subjectless refusal',
@@ -225,7 +222,6 @@ const signInScenarios: SignInScenario[] = [
     reply: { error: 'browser_session_refused' },
     outcome: 'Passkey sign-in could not finish.',
     enabled: true,
-    optIn: true,
   },
   {
     name: 'unavailable session check',
@@ -234,7 +230,6 @@ const signInScenarios: SignInScenario[] = [
     reply: { error: 'browser_session_unavailable' },
     outcome: 'We could not check your current sign-in.',
     enabled: true,
-    optIn: true,
   },
   {
     name: 'linking continuation',
@@ -242,8 +237,7 @@ const signInScenarios: SignInScenario[] = [
     status: 200,
     reply: { ticket: 'test-ticket' },
     outcome: 'Waiting for your passkey…',
-    enabled: true,
-    optIn: false,
+    enabled: false,
     nextAuthCallback: '/users/after-sign-in?callbackPath=%2Fapi%2Fauth%2Fpending-link%2Fcomplete',
   },
   {
@@ -252,8 +246,7 @@ const signInScenarios: SignInScenario[] = [
     status: 200,
     reply: { ticket: 'test-ticket' },
     outcome: 'Waiting for your passkey…',
-    enabled: true,
-    optIn: false,
+    enabled: false,
     workosHint: true,
     nextAuthCallback: '/users/after-sign-in?source=code-oss',
   },
@@ -264,13 +257,12 @@ const signInScenarios: SignInScenario[] = [
     reply: { ticket: 'test-ticket' },
     outcome: 'Waiting for your passkey…',
     enabled: false,
-    optIn: false,
     nextAuthCallback: '/users/after-sign-in',
   },
 ];
 
 test.each(signInScenarios)('normal sign-in form: $name', async scenario => {
-  const { query, status, reply, outcome, enabled, optIn } = scenario;
+  const { query, status, reply, outcome, enabled } = scenario;
   const { workosHint, recoveryControl, nextAuthCallback, overlap } = scenario;
   const continueHref = scenario.continueHref ?? '/users/after-sign-in';
   const requireFromHere = createRequire(__filename);
@@ -295,7 +287,29 @@ test.each(signInScenarios)('normal sign-in form: $name', async scenario => {
   const saved = [...Object.keys(globals), 'location', 'localStorage'].map(
     name => [name, Object.getOwnPropertyDescriptor(globalThis, name)] as const
   );
-  const end = ['/api/auth/uts/end', { method: 'POST' }];
+  const end = '/api/auth/uts/end';
+  const endReceipt = 'e'.repeat(43);
+  const prepared = () => Response.json({ status: 'prepared', receipt: endReceipt });
+  const ended = () => Response.json({ status: 'ended' });
+  // The notice's sign-out ends whichever session this browser holds; only the sidebar's Sign out
+  // asks the server to revoke every browser of the original account.
+  const prepare = {
+    method: 'POST',
+    cache: 'no-store',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ action: 'prepare', revokeAllBrowsers: false }),
+  };
+  const commit = {
+    method: 'POST',
+    cache: 'no-store',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ action: 'commit', receipt: endReceipt }),
+  };
+  const webHeaders = {
+    'Content-Type': 'application/json',
+    [PASSKEY_WEB_SIGN_IN_HEADER]: '1',
+  };
+  const plainHeaders = { 'Content-Type': 'application/json' };
   const pendingEnd = overlap ? Promise.withResolvers<Response>() : undefined;
   const setItem = jest.fn();
   let root: Root | undefined;
@@ -327,14 +341,28 @@ test.each(signInScenarios)('normal sign-in form: $name', async scenario => {
     mockToastError.mockClear();
     const fetchSpy = jest.spyOn(globalThis, 'fetch');
     restoreFetch = () => fetchSpy.mockRestore();
-    fetchSpy
-      .mockRejectedValue(new Error('Unexpected fetch'))
-      .mockResolvedValueOnce(Response.json({ challengeId: 'challenge', options: {} }))
-      .mockResolvedValueOnce(Response.json(reply, { status }))
-      .mockResolvedValueOnce(new Response(null, { status: 503, headers: { 'Retry-After': '7' } }))
-      .mockImplementationOnce(() =>
-        pendingEnd ? pendingEnd.promise : Promise.resolve(new Response(null, { status: 200 }))
-      );
+    fetchSpy.mockRejectedValue(new Error('Unexpected fetch'));
+    // A UTS deployment checks the browser binding before minting options, and its passkey
+    // requests carry the Web opt-in header. Without UTS the same ceremony returns a ticket.
+    if (enabled) fetchSpy.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    fetchSpy.mockResolvedValueOnce(Response.json({ challengeId: 'challenge', options: {} }));
+    fetchSpy.mockResolvedValueOnce(Response.json(reply, { status }));
+    if ('outcome' in reply) {
+      fetchSpy.mockResolvedValueOnce(Response.json({ outcome: 'browser_session_signed_in' }));
+    }
+    if (recoveryControl) {
+      fetchSpy
+        .mockResolvedValueOnce(prepared())
+        .mockResolvedValueOnce(
+          new Response(null, { status: 503, headers: { 'Retry-After': '7' } })
+        );
+      if (overlap) {
+        if (!pendingEnd) throw new Error('The overlap end request was not deferred');
+        fetchSpy.mockImplementationOnce(() => pendingEnd.promise);
+      } else {
+        fetchSpy.mockResolvedValueOnce(prepared()).mockResolvedValueOnce(ended());
+      }
+    }
 
     // Load React DOM after installing linkedom's globals.
     const { createRoot } = await import('react-dom/client');
@@ -361,15 +389,26 @@ test.each(signInScenarios)('normal sign-in form: $name', async scenario => {
     if (workosHint) expect(button('Sign in with Enterprise SSO')).toBeDefined();
     await act(async () => click('Sign in with a passkey'));
 
-    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(fetchSpy).toHaveBeenCalledTimes(enabled ? 3 : 2);
+    if (enabled) {
+      expect(fetchSpy).toHaveBeenNthCalledWith(1, '/api/auth/uts/binding', {
+        method: 'POST',
+        mode: 'same-origin',
+        redirect: 'error',
+        cache: 'no-store',
+      });
+    }
+    const optionsCall = enabled ? 2 : 1;
+    const verifyCall = enabled ? 3 : 2;
     expect(fetchSpy).toHaveBeenNthCalledWith(
-      2,
+      optionsCall,
       '/api/auth/passkey/authenticate',
-      expect.objectContaining({
-        headers: optIn
-          ? { 'Content-Type': 'application/json', 'x-kilo-web-passkey-sign-in': '1' }
-          : { 'Content-Type': 'application/json' },
-      })
+      expect.objectContaining({ headers: enabled ? webHeaders : plainHeaders })
+    );
+    expect(fetchSpy).toHaveBeenNthCalledWith(
+      verifyCall,
+      '/api/auth/passkey/authenticate',
+      expect.objectContaining({ headers: enabled ? webHeaders : plainHeaders })
     );
     if (nextAuthCallback) {
       expect(mockSignIn.mock.calls).toEqual([
@@ -381,12 +420,21 @@ test.each(signInScenarios)('normal sign-in form: $name', async scenario => {
     expect(mockSignOut).not.toHaveBeenCalled();
     expect(assign).not.toHaveBeenCalled();
     expect(container.textContent).toContain(outcome);
-    const continueLink = container.querySelector(`a[href="${continueHref}"]`);
     if ('outcome' in reply) {
-      expect(continueLink?.textContent?.trim()).toBe('Continue');
+      // The Continue control goes where this sign-in would have gone, tracking included.
+      expect(button('Continue')).toBeDefined();
       expect(container.textContent).not.toContain('Signed In to Another Account');
+      await act(async () => click('Continue'));
+      expect(fetchSpy).toHaveBeenLastCalledWith('/api/auth/passkey/authenticate', {
+        method: 'POST',
+        mode: 'same-origin',
+        redirect: 'error',
+        headers: webHeaders,
+        body: JSON.stringify({ action: 'continue', receipt: alreadyCurrentReceipt }),
+      });
+      expect(assign).toHaveBeenCalledWith(continueHref);
     } else {
-      expect(continueLink).toBeNull();
+      expect(button('Continue')).toBeUndefined();
     }
     if (outcome !== 'Signed In to Another Account') {
       expect(container.textContent).not.toContain('Signed In to Another Account');
@@ -406,12 +454,16 @@ test.each(signInScenarios)('normal sign-in form: $name', async scenario => {
 
     fetchSpy.mockClear();
 
-    // An end UTS has not confirmed keeps the browser here, with the control to try again.
+    // The browser stays here until the server confirms the end: prepare pins this browser's
+    // authority, and commit publishes the end for the receipt it handed back.
     await act(async () => click(recoveryControl));
-    expect(fetchSpy.mock.calls).toEqual([end]);
+    expect(fetchSpy.mock.calls).toEqual([
+      [end, prepare],
+      [end, commit],
+    ]);
     expect(assign).not.toHaveBeenCalled();
     expect(mockToastError).toHaveBeenCalledWith(
-      "Sign-out isn't confirmed yet. Try again.",
+      "Sign-out isn't confirmed yet.",
       expect.objectContaining({ action: expect.objectContaining({ label: 'Try again' }) })
     );
 
@@ -425,17 +477,25 @@ test.each(signInScenarios)('normal sign-in form: $name', async scenario => {
       const retry = mockToastError.mock.calls[0]?.[1]?.action?.onClick;
       if (!retry) throw new Error('Expected the sign-out toast to offer a retry');
       await act(async () => retry());
-      expect(fetchSpy.mock.calls).toEqual([end, end]);
+      expect(fetchSpy.mock.calls).toEqual([
+        [end, prepare],
+        [end, commit],
+        [end, commit],
+      ]);
       expect(button('Signing out…')?.disabled).toBe(true);
       expect(button(recoveryControl)).toBeUndefined();
 
       // The same retry pressed again ends nothing a second time, so no second peer notice either.
       await act(async () => retry());
-      expect(fetchSpy.mock.calls).toEqual([end, end]);
+      expect(fetchSpy.mock.calls).toEqual([
+        [end, prepare],
+        [end, commit],
+        [end, commit],
+      ]);
       expect(assign).not.toHaveBeenCalled();
 
       if (!pendingEnd) throw new Error('The overlap end request was not deferred');
-      await act(async () => pendingEnd.resolve(new Response(null, { status: 200 })));
+      await act(async () => pendingEnd.resolve(ended()));
       expect(assign).toHaveBeenCalledTimes(1);
       expect(assign).toHaveBeenCalledWith('/users/sign_in');
       expect(setItem).toHaveBeenCalledTimes(1);
@@ -445,7 +505,12 @@ test.each(signInScenarios)('normal sign-in form: $name', async scenario => {
     }
 
     await act(async () => click(recoveryControl));
-    expect(fetchSpy.mock.calls).toEqual([end, end]);
+    expect(fetchSpy.mock.calls).toEqual([
+      [end, prepare],
+      [end, commit],
+      [end, prepare],
+      [end, commit],
+    ]);
     expect(assign).toHaveBeenCalledTimes(1);
     expect(assign).toHaveBeenCalledWith('/users/sign_in');
     expect(setItem).toHaveBeenCalledTimes(1);

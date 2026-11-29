@@ -1221,6 +1221,10 @@ describe('getUserFromAuth', () => {
 });
 
 describe('getUserFromSession', () => {
+  beforeEach(() => {
+    mockHeaders.mockResolvedValue(new Headers());
+  });
+
   test('returns the session user id for a valid session', async () => {
     mockGetServerSession.mockResolvedValue({ kiloUserId: 'session-user-id' });
 

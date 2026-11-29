@@ -260,6 +260,7 @@ type UtsBrowserSessionResolution = {
 async function resolveUtsBrowserSession(
   opts: RequiredPermissions,
   fromDb: typeof db,
+  requestCookieHeader: string | null,
   scopedCredential?: string
 ): Promise<UtsBrowserSessionResolution | null> {
   if (!acceptsBrowserSessions()) return null;
@@ -270,7 +271,7 @@ async function resolveUtsBrowserSession(
   if (environment === null) return null;
   const cookieHeader =
     scopedCredential === undefined
-      ? (await headers()).get('cookie')
+      ? requestCookieHeader
       : `${browserSessionCookieNames(environment).session}=${scopedCredential}`;
   if (cookieValues(cookieHeader, browserSessionCookieNames(environment).session).length === 0) {
     return null;
@@ -485,7 +486,7 @@ async function resolveScopedBrowserSession(
   if (authority.kind !== 'current') return ended();
   const { credential, authority: current } = authority;
   if (current.family === 'uts') {
-    const result = await resolveUtsBrowserSession(opts, fromDb, credential);
+    const result = await resolveUtsBrowserSession(opts, fromDb, null, credential);
     if (result === null || (result.auth.user && result.auth.user.id !== current.user_id))
       return ended();
     return {
@@ -551,7 +552,8 @@ export type BrowserSessionState =
 
 export async function getBrowserSessionState(): Promise<BrowserSessionState> {
   const opts = { adminOnly: false };
-  const scoped = await resolveScopedBrowserSession(opts, db, (await headers()).get('cookie'));
+  const cookieHeader = (await headers()).get('cookie');
+  const scoped = await resolveScopedBrowserSession(opts, db, cookieHeader);
   if (scoped !== null) {
     if (scoped.auth.user && scoped.family !== null && scoped.expires !== null) {
       return { status: 'signed_in', family: scoped.family, expires: scoped.expires };
@@ -560,7 +562,7 @@ export async function getBrowserSessionState(): Promise<BrowserSessionState> {
     if (scoped.auth.authFailedResponse?.status === 401) return { status: 'signed_out' };
     return refusedOrUnavailable(scoped.auth);
   }
-  const uts = await resolveUtsBrowserSession(opts, db);
+  const uts = await resolveUtsBrowserSession(opts, db, cookieHeader);
   if (uts !== null) {
     if (uts.expires !== null) return { status: 'signed_in', family: 'uts', expires: uts.expires };
     if (uts.ended !== null) return { status: 'ended', retirement: uts.ended };
@@ -905,11 +907,12 @@ async function resolveSessionOnly(
   opts: RequiredPermissions,
   includeVerifiedExpiry = false
 ): Promise<GetAuthResponse & { verifiedExpiresAt?: string }> {
-  if (authViaTokenFromHeaders(await headers())) {
+  const headersList = await headers();
+  if (authViaTokenFromHeaders(headersList)) {
     return authError(401, 'Unauthorized', '?');
   }
 
-  return resolveUserFromSession(opts, db, includeVerifiedExpiry);
+  return resolveUserFromSession(opts, db, headersList.get('cookie'), includeVerifiedExpiry);
 }
 
 /**
@@ -1069,12 +1072,17 @@ function adminNetworkAuthFailure(
 export async function getUserFromSessionForCredentialIssuanceOrRedirect(
   loggedOutRedirectUrl = '/users/sign_in'
 ): Promise<User> {
-  if (authViaTokenFromHeaders(await headers())) {
+  const headersList = await headers();
+  if (authViaTokenFromHeaders(headersList)) {
     redirect(await appendCallbackPath(loggedOutRedirectUrl));
   }
 
   return userOrRedirect(
-    await resolveUserFromSession({ adminOnly: false, DANGEROUS_allowBlockedUsers: true }, db),
+    await resolveUserFromSession(
+      { adminOnly: false, DANGEROUS_allowBlockedUsers: true },
+      db,
+      headersList.get('cookie')
+    ),
     loggedOutRedirectUrl
   );
 }
@@ -1097,11 +1105,13 @@ export type BrowserSignIn = {
 export async function getBrowserSignInOrRedirect(
   loggedOutRedirectUrl: string
 ): Promise<BrowserSignIn> {
-  if (authViaTokenFromHeaders(await headers())) {
+  const headersList = await headers();
+  if (authViaTokenFromHeaders(headersList)) {
     redirect(await appendCallbackPath(loggedOutRedirectUrl));
   }
   const opts = { adminOnly: false, DANGEROUS_allowBlockedUsers: true };
-  const scoped = await resolveScopedBrowserSession(opts, db, (await headers()).get('cookie'));
+  const cookieHeader = headersList.get('cookie');
+  const scoped = await resolveScopedBrowserSession(opts, db, cookieHeader);
   if (scoped !== null) {
     return {
       user: await userOrRedirect(scoped.auth, loggedOutRedirectUrl),
@@ -1109,7 +1119,7 @@ export async function getBrowserSignInOrRedirect(
       ssoSourceOrganizationId: scoped.auth.ssoSourceOrganizationId,
     };
   }
-  const uts = await resolveUtsBrowserSession(opts, db);
+  const uts = await resolveUtsBrowserSession(opts, db, cookieHeader);
   if (uts !== null) {
     const user = await userOrRedirect(uts.auth, loggedOutRedirectUrl);
     const { ssoSourceOrganizationId } = uts.auth;
@@ -1683,11 +1693,13 @@ async function resolveUserFromAuth(
   // On apps/ai-gateway `readSession` finds no session, so this is the anonymous result.
   // An admin request reads the row from the primary: the staff admission needs
   // the current role and pepper, and this read then serves both.
+  const cookieHeader = headersList.get('cookie');
   return resolveUserFromSession(
     opts,
     opts.adminOnly ? db : readDb,
+    cookieHeader,
     false,
-    opts.uts === undefined ? undefined : headersList.get('cookie')
+    opts.uts === undefined ? undefined : cookieHeader
   );
 }
 
@@ -1699,14 +1711,14 @@ async function resolveUserFromAuth(
 async function resolveUserFromSession(
   opts: RequiredPermissions,
   fromDb: typeof db,
+  cookieHeader: string | null,
   includeVerifiedExpiry = false,
   discoveryCookieHeader?: string | null
 ): Promise<GetAuthResponse & { verifiedExpiresAt?: string }> {
-  const cookieHeader = acceptsBrowserSessions() ? (await headers()).get('cookie') : null;
   const scoped = await resolveScopedBrowserSession(opts, fromDb, cookieHeader);
   if (scoped !== null) return scoped.auth;
   // A request with a UTS session cookie belongs to the UTS family; no NextAuth session answers it.
-  const utsBrowserSession = await resolveUtsBrowserSession(opts, fromDb);
+  const utsBrowserSession = await resolveUtsBrowserSession(opts, fromDb, cookieHeader);
   if (utsBrowserSession !== null) {
     const { auth, expires } = utsBrowserSession;
     return includeVerifiedExpiry && auth.user && expires !== null

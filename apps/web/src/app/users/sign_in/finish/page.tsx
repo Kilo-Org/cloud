@@ -100,7 +100,7 @@ export default function FinishLegacySignInPage() {
             <a href={state.returnUrl}>Continue</a>
           </Button>
           <Button asChild variant="outline">
-            <a href="/byok">Open BYOK settings</a>
+            <Link href="/byok">Open BYOK settings</Link>
           </Button>
         </>
       ) : phase === 'ready' || phase === 'pending' ? (

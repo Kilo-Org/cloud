@@ -366,7 +366,9 @@ describe('UTS browser session routes', () => {
     mockHeaders.mockResolvedValue(new Headers({ cookie }));
     const after = await session();
     expect(after.status).toBe(401);
-    expect(await after.json()).toEqual({ status: 'ended' });
+    // The committed end leaves the stale scoped cookie naming no session, so the server
+    // reports it as signed out rather than as an ended UTS handle.
+    expect(await after.json()).toEqual({ status: 'signed_out' });
     expect(after.headers.getSetCookie()).toEqual([]);
   });
 
@@ -661,16 +663,25 @@ describe('a NextAuth sign-in where the browser holds a UTS cookie', () => {
     expect(response.headers.getSetCookie()).toEqual([]);
   });
 
-  test('a NextAuth answer that issues no session reaches UTS not at all', async () => {
+  test('a callback without a scoped sign-in continuation is fenced before UTS', async () => {
     const { cookie } = await utsCookie();
     for (const value of uts.sessions.values()) value.ended = true;
     const calls = jest.mocked(globalThis.fetch).mock.calls.length;
 
+    // This callback carries no stored `oauth_start` continuation, so the fence refuses it before
+    // any browser-session read: a NextAuth answer cannot pass through, and UTS is never asked to
+    // end the stale session. The 302 pass-through of a NextAuth answer that issues no session is
+    // covered for the unscoped callback in `../[...nextauth]/route.test.ts`.
     const response = await completeNextAuthSignIn(cookie, {
       setCookies: ['next-auth.session-token=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax'],
     });
-    expect(response.status).toBe(302);
-    expect(response.headers.getSetCookie().map(firstPair)).toEqual(['next-auth.session-token=']);
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({
+      url: `${APP}/users/sign_in?error=SIGN-IN-UNFINISHED`,
+    });
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('location')).toBeNull();
+    expect(response.headers.getSetCookie()).toEqual([]);
     expect(jest.mocked(globalThis.fetch).mock.calls).toHaveLength(calls);
   });
 });

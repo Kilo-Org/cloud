@@ -10,6 +10,7 @@ import type {
   BrowserAuthority,
   BrowserAuthorityRead,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import type * as ServerModule from './server';
 
 // SWC does not hoist `jest.mock` in this module, so the factories are registered explicitly with
 // `jest.doMock` before the deferred import; each factory only reads its mock when the subject
@@ -43,7 +44,7 @@ jest.doMock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
 // A static `import './server'` would evaluate the subject before these doMock factories are
 // registered under SWC, so the subject loads after them; the dynamic import substitutes for the
 // hoisting that `jest.mock` would have provided.
-let server: typeof import('./server');
+let server: typeof ServerModule;
 
 beforeAll(async () => {
   server = await import('./server');

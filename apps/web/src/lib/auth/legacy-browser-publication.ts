@@ -4,7 +4,7 @@ import type { NextRequest } from 'next/server';
 import { encode } from 'next-auth/jwt';
 import type { User } from '@kilocode/db/schema';
 import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
-import { KILO_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
+import { browserSessionPepperBinding } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { browserSessionResponse } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
   publishBrowserAuthority,
@@ -37,17 +37,10 @@ export async function publishLegacyBrowserSignIn(
     secret: NEXTAUTH_SECRET,
     maxAge: MAX_LEGACY_SESSION_SECONDS,
     token: {
-      sub: user.id,
-      kiloUserId: user.id,
-      version: KILO_TOKEN_VERSION,
-      name: user.google_user_name,
-      email: user.google_user_email,
-      picture: user.google_user_image_url,
-      isAdmin: user.is_admin,
       isNewUser,
       webBridgeGeneration: generation,
       webSessionId: randomUUID(),
-      webSessionPepper: user.web_session_pepper ?? null,
+      webBridgePepperBinding: browserSessionPepperBinding(user.web_session_pepper ?? null),
       authProvider: method,
       authenticatedAt: now,
       ssoSourceOrganizationId,

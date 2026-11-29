@@ -8,6 +8,7 @@ import { ProviderSelectView } from '@/components/auth/sign-in/ProviderSelectView
 import { EmailInputForm } from '@/components/auth/sign-in/EmailInputForm';
 import { AuthProviderButtons } from '@/components/auth/sign-in/AuthProviderButtons';
 import { PasskeySignInButton } from '@/components/auth/sign-in/PasskeySignInButton';
+import { useBrowserSessionMode } from '@/lib/auth/browser-sign-out';
 import { SignInButton } from '@/components/auth/SigninButton';
 import { Separator } from '@/components/ui/separator';
 import { FakeLoginForm } from '@/components/auth/FakeLoginForm';
@@ -58,6 +59,8 @@ export function SignInForm({
   storybookInitialState,
   shell = false,
 }: SignInFormProps) {
+  const browserMode = useBrowserSessionMode();
+  const scopedPasskey = checkPasskeyBrowserSession || browserMode === 'uts';
   const flow = useSignInFlow({
     searchParams,
     error: initialError,
@@ -225,7 +228,7 @@ export function SignInForm({
                       </SignInButton>
                       <PasskeySignInButton
                         callbackUrl={passkeyCallbackUrl}
-                        checkBrowserSession={checkPasskeyBrowserSession}
+                        checkBrowserSession={scopedPasskey}
                       />
                     </div>
                   );
@@ -248,7 +251,7 @@ export function SignInForm({
                     {/* A passkey sits beside the remembered provider, never replacing it */}
                     <PasskeySignInButton
                       callbackUrl={passkeyCallbackUrl}
-                      checkBrowserSession={checkPasskeyBrowserSession}
+                      checkBrowserSession={scopedPasskey}
                     />
 
                     {/* Preferred provider button only */}
@@ -393,7 +396,10 @@ export function SignInForm({
                 <>
                   <div className="space-y-2">
                     {/* Passkey sign-in sits above the OAuth providers; none of them move */}
-                    <PasskeySignInButton callbackUrl={passkeyCallbackUrl} />
+                    <PasskeySignInButton
+                      callbackUrl={passkeyCallbackUrl}
+                      checkBrowserSession={scopedPasskey}
+                    />
                     {/* OAuth provider buttons - Google first */}
                     <AuthProviderButtons
                       providers={offeredOAuthProviderIds}

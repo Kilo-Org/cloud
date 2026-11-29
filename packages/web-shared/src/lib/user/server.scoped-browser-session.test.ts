@@ -1,4 +1,11 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, test } from '@jest/globals';
+import { encode } from 'next-auth/jwt';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { browserSessionPepperBinding } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { defineTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { createDeletionInProgressBlockedReason } from '@kilocode/db/user-soft-delete';
+import type { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import type {
   BrowserAuthority,
   BrowserAuthorityRead,
@@ -11,12 +18,20 @@ const mockHeaders = jest.fn<() => Promise<Headers>>();
 const mockGetServerSession = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const mockReadBrowserAuthority =
   jest.fn<(cookieHeader: string | null, secure: boolean) => Promise<BrowserAuthorityRead>>();
+const mockFindUserById = jest.fn<typeof findUserById>();
 
 jest.doMock('next-auth', () => ({
   ...jest.requireActual<Record<string, unknown>>('next-auth'),
   getServerSession: (...args: unknown[]) => mockGetServerSession(...args),
 }));
 jest.doMock('next/headers', () => ({ headers: () => mockHeaders() }));
+jest.doMock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
+  findUserById: (...args: Parameters<typeof findUserById>) => mockFindUserById(...args),
+}));
+jest.doMock('@kilocode/web-shared/lib/user/domain-gates', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/user/domain-gates'),
+  isUserBlacklistedByDomain: async () => false,
+}));
 jest.doMock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   ...jest.requireActual<Record<string, unknown>>(
     '@kilocode/web-shared/lib/uts-bff/web-browser-authority'
@@ -108,4 +123,62 @@ test('a never-established untagged browser keeps the flag-off legacy read', asyn
   mockGetServerSession.mockResolvedValue({ kiloUserId: 'legacy-fixture' });
   expect(await server.getUserFromSession()).toEqual({ id: 'legacy-fixture' });
   expect(mockReadBrowserAuthority).not.toHaveBeenCalled();
+});
+
+test('scoped legacy identity, pepper, and provenance come from primary authority and strict claims', async () => {
+  const original = { ...row(), family: 'nextauth' as const };
+  const user = defineTestUser({
+    id: original.user_id ?? '',
+    web_session_pepper: 'original-pepper',
+  });
+  const sessionId = '083f7f90-b2b9-4a0a-8e73-83c9d3191c86';
+  const claims = {
+    webBridgeGeneration: original.generation,
+    webBridgePepperBinding: browserSessionPepperBinding(user.web_session_pepper),
+    webSessionId: sessionId,
+    authenticatedAt: 10,
+    authProvider: 'workos',
+    ssoSourceOrganizationId: 'fixture-sso-org',
+    isNewUser: true,
+  };
+  const present = async (extras: Record<string, unknown> = {}) => {
+    const credential = await encode({ secret: NEXTAUTH_SECRET, token: { ...claims, ...extras } });
+    mockReadBrowserAuthority.mockResolvedValue({
+      kind: 'current',
+      authority: original,
+      credential,
+    });
+  };
+  mockHeaders.mockResolvedValue(new Headers({ cookie: bindingOnly }));
+  mockFindUserById.mockResolvedValue(user);
+  await present();
+  expect(await server.getBrowserSignInOrRedirect('/users/sign_in')).toEqual({
+    user,
+    authProvider: 'workos',
+    ssoSourceOrganizationId: 'fixture-sso-org',
+  });
+  expect(await server.getUserFromAuth({ adminOnly: false })).toMatchObject({
+    user,
+    webSessionId: sessionId,
+    webSessionPepper: user.web_session_pepper,
+    authenticatedAt: 10,
+    isNewUser: true,
+  });
+  const calls = mockFindUserById.mock.calls;
+  expect(calls.some(([id, conn]) => id === user.id && conn === db)).toBe(true);
+
+  mockFindUserById.mockResolvedValueOnce({ ...user, web_session_pepper: 'rotated-pepper' });
+  expect(await server.getUserFromSession()).toBeNull();
+  mockFindUserById.mockResolvedValueOnce({
+    ...user,
+    blocked_reason: createDeletionInProgressBlockedReason(),
+  });
+  expect(await server.getUserFromSession()).toBeNull();
+  mockFindUserById.mockClear();
+  await present({ sub: 'forged-subject', email: 'older@example.test' });
+  expect(await server.getUserFromSession()).toBeNull();
+  await present({ webBridgeGeneration: 'aac859f3-d8bc-4236-9852-47a390534f43' });
+  expect(await server.getUserFromSession()).toBeNull();
+  expect(mockFindUserById).not.toHaveBeenCalled();
+  expect(mockGetServerSession).not.toHaveBeenCalled();
 });

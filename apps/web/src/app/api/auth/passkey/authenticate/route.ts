@@ -19,6 +19,7 @@ import {
 } from '@/lib/auth/auth-audit';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
 import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
@@ -31,6 +32,8 @@ import {
 import { randomBytes } from 'node:crypto';
 import {
   consumeBrowserContinuation,
+  hasBrowserBinding,
+  hasScopedBrowserAuthority,
   readBrowserAuthority,
   releaseBrowserAuthority,
   readBrowserContinuation,
@@ -80,12 +83,19 @@ const requestSchema = z.discriminatedUnion('action', [
   }),
 ]);
 
+type WebPasskeyRequest = { cookieHeader: string | null; mode: 'issue' | 'reauth' | 'refuse' };
+
 export async function POST(request: NextRequest) {
   const route = '/api/auth/passkey/authenticate';
-  const environment =
-    request.headers.get(PASSKEY_WEB_SIGN_IN_HEADER) === '1' ? utsBrowserSessionEnvironment() : null;
-  const cookieHeader = environment === null ? null : request.headers.get('cookie');
-  const web = environment !== null;
+  const cookieHeader = request.headers.get('cookie');
+  const marked = hasBrowserBinding(cookieHeader) || hasScopedBrowserAuthority(cookieHeader);
+  const optIn = request.headers.get(PASSKEY_WEB_SIGN_IN_HEADER) === '1';
+  const web: WebPasskeyRequest | null =
+    optIn && utsBrowserSessionEnvironment() !== null
+      ? { cookieHeader, mode: 'issue' }
+      : marked
+        ? { cookieHeader, mode: optIn ? 'reauth' : 'refuse' }
+        : null;
   const attempt: AuthAuditAttempt = {
     action: 'auth.sign_in',
     method: 'passkey',
@@ -94,13 +104,13 @@ export async function POST(request: NextRequest) {
   return auditAuthRoute(
     web ? { route, ip: null } : authAuditRequestFromHeaders(request.headers, route),
     attempt,
-    () => authenticate(request, attempt, web ? { cookieHeader } : null)
+    () => authenticate(request, attempt, web)
   );
 }
 
 async function scopedPasskeyRequest(
   request: NextRequest,
-  cookieHeader: string | null,
+  { cookieHeader, mode }: WebPasskeyRequest,
   body: z.infer<typeof requestSchema>
 ): Promise<Response> {
   const bff = await import('@kilocode/web-shared/lib/uts-bff/browser-session');
@@ -111,7 +121,9 @@ async function scopedPasskeyRequest(
       retryAfterSeconds,
     });
   try {
-    const setup = bff.browserSessionSetup();
+    if (mode === 'refuse') return refuse('browser_session_refused');
+    const reauth = mode === 'reauth';
+    const setup = bff.browserSessionSetup(undefined, undefined, reauth ? 'existing' : 'issue');
     if (setup === null) return refuse('browser_session_unavailable');
     const fetchSite = request.headers.get('sec-fetch-site');
     if (
@@ -124,6 +136,7 @@ async function scopedPasskeyRequest(
     const secure = setup.appOrigin.startsWith('https://');
     const selected = await readBrowserAuthority(cookieHeader, secure);
     if (selected.kind === 'unavailable') return refuse('browser_session_unavailable');
+    if (reauth && selected.kind !== 'ended') return refuse('browser_session_ended');
     if (
       selected.kind === 'unbound' ||
       selected.kind === 'recoverable' ||
@@ -146,12 +159,19 @@ async function scopedPasskeyRequest(
       await storeBrowserContinuation(challengeId, authority, {
         kind: 'passkey_start',
         user_id: subject,
+        ...(reauth ? { facts: 'passkey_reauth' } : {}),
       });
       return bff.browserSessionResponse({ status: 200, json: { challengeId, options } });
     }
     let verifiedOwner: string | null = null;
     if (body.action === 'verify') {
-      if (!(await consumeBrowserContinuation(body.challengeId, authority, 'passkey_start', null))) {
+      const claimed = await consumeBrowserContinuation(
+        body.challengeId,
+        authority,
+        'passkey_start',
+        null
+      );
+      if (!claimed || (claimed.facts === 'passkey_reauth') !== reauth) {
         return refuse('browser_session_ended');
       }
       verifiedOwner = await verifyAuthenticationOwner(
@@ -166,7 +186,7 @@ async function scopedPasskeyRequest(
         await storeBrowserContinuation(receipt, authority, {
           kind: 'legacy_sign_in',
           user_id: verifiedOwner,
-          facts: 'passkey',
+          facts: reauth ? 'passkey_reauth' : 'passkey',
         });
         return bff.browserSessionResponse({
           status: 200,
@@ -179,12 +199,17 @@ async function scopedPasskeyRequest(
       if (
         proof?.binding_hash !== authority.binding_hash ||
         proof.generation !== authority.generation ||
-        proof.facts !== 'passkey' ||
+        proof.facts !== (reauth ? 'passkey_reauth' : 'passkey') ||
         proof.user_id === null
       )
         return refuse('browser_session_ended');
       const user = await findUserById(proof.user_id, db);
-      if (!user || isBlockedAccount(user) || (await isUserBlacklistedByDomain(user, db))) {
+      if (
+        !user ||
+        isGoneOrDeletingBlockedReason(user.blocked_reason) ||
+        isBlockedAccount(user) ||
+        (await isUserBlacklistedByDomain(user, db))
+      ) {
         return refuse('browser_session_refused');
       }
       const domain = getLowerDomainFromEmail(user.google_user_email);
@@ -266,7 +291,7 @@ async function scopedPasskeyRequest(
 async function authenticate(
   request: NextRequest,
   attempt: AuthAuditAttempt,
-  web: { cookieHeader: string | null } | null
+  web: WebPasskeyRequest | null
 ): Promise<Response> {
   const body = await request.json().catch(() => undefined);
   const parsed = requestSchema.safeParse(body);
@@ -286,7 +311,7 @@ async function authenticate(
       if (refusal) return refusal;
 
       if (web !== null) {
-        return await scopedPasskeyRequest(request, web.cookieHeader, parsed.data);
+        return await scopedPasskeyRequest(request, web, parsed.data);
       }
       const { challengeId, options } = await createAuthenticationOptions();
       return NextResponse.json({ challengeId, options });
@@ -300,7 +325,7 @@ async function authenticate(
     const refusal = firewallRateLimitRefusal(limit);
     if (refusal) return refusal;
     if (web !== null) {
-      return await scopedPasskeyRequest(request, web.cookieHeader, parsed.data);
+      return await scopedPasskeyRequest(request, web, parsed.data);
     }
     if (parsed.data.action === 'continue') {
       return NextResponse.json({ error: 'INVALID_REQUEST' }, { status: 403 });

@@ -885,6 +885,8 @@ export function preserveSignInRedirectContext(url: string, context: SignInRedire
 }
 
 async function readCallbackUrlCookie(): Promise<string | undefined> {
+  const scopedReturnPath = legacyBrowserAttempt()?.returnPath;
+  if (scopedReturnPath !== undefined) return scopedReturnPath;
   const cookieStore = await cookies();
   return (
     cookieStore.get('__Secure-next-auth.callback-url')?.value ??
@@ -1388,6 +1390,10 @@ export const authOptions: NextAuthOptions = {
         linkingSession = await getAccountLinkingSession();
 
         isAccountLinking = linkingSession && linkingSession.targetProvider === accountInfo.provider;
+        const browserAttempt = legacyBrowserAttempt();
+        if (isAccountLinking && browserAttempt?.mode === 'reauth') {
+          return redirectUrlForCode('LINKING-FAILED');
+        }
 
         // Account linking requires the person who started it: the pending link
         // names a user and the browser session that started it, and the
@@ -1487,9 +1493,9 @@ export const authOptions: NextAuthOptions = {
         if (
           !isAccountLinking &&
           account.provider !== 'openai' &&
-          utsBrowserSessionEnvironment() !== null
+          (browserAttempt !== undefined || utsBrowserSessionEnvironment() !== null)
         ) {
-          const attempt = legacyBrowserAttempt();
+          const attempt = browserAttempt;
           if (attempt === undefined || (!attempt.original && !attempt.savedStart)) {
             refuse('legacy_authority_unavailable');
             return `${SSO_SIGNIN_PATH}?error=SIGN-IN-UNFINISHED`;

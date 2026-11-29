@@ -19,11 +19,24 @@ jest.mock('@/lib/auth/auth-audit', () => ({
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),
   readBrowserAuthority: jest.fn(),
+  reserveBrowserAuthority: jest.fn(),
+  releaseBrowserAuthority: jest.fn(),
+  storeBrowserContinuation: jest.fn(),
 }));
 
 import { NextRequest } from 'next/server';
 import { claimWebSignInDevice } from '@/lib/auth/web-sign-in-device';
-import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import {
+  legacyBrowserAttempt,
+  parkLegacyBrowserVerification,
+} from '@/lib/auth/legacy-browser-attempt';
+import {
+  readBrowserAuthority,
+  releaseBrowserAuthority,
+  reserveBrowserAuthority,
+  storeBrowserContinuation,
+  type BrowserAuthority,
+} from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { GET, POST } from './route';
 
 const originalUtsEnvironment = {
@@ -231,6 +244,94 @@ test('flag-off binding-only discovery does not renew or fall back to an old unsc
     expect(signout.status).toBe(409);
     expect(signout.headers.getSetCookie()).toEqual([]);
     expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
+  } finally {
+    jest.restoreAllMocks();
+  }
+});
+
+test('flag-off only parks a fresh verified email callback on the original ended authority', async () => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    VERCEL_ENV: 'production',
+    VERCEL_TARGET_ENV: 'production',
+    UTS_BROWSER_SESSIONS: 'off',
+  });
+  const app = 'https://app.kilo.ai';
+  const context = { params: Promise.resolve({ nextauth: ['callback', 'email'] }) };
+  const call = (origin: string) =>
+    POST(
+      new NextRequest(`${app}/api/auth/callback/email`, {
+        method: 'POST',
+        headers: {
+          origin,
+          cookie: '__Host-kilo-web-binding-fixture=fixture; next-auth.session-token=older',
+        },
+        body: new URLSearchParams({ csrfToken: 'fixture', token: 'synthetic' }),
+      }),
+      context
+    );
+  const original: BrowserAuthority = {
+    binding_hash: 'fixture-binding',
+    generation: 'ca9727c1-536f-406b-89ef-f26d8fc31d60',
+    state: 'ended',
+    expires_at: '2099-01-01T00:00:00Z',
+    binding_expires_at: '2099-01-01T00:00:00Z',
+    family: null,
+    credential_hash: null,
+    user_id: null,
+    last_end_hash: null,
+    reservation_hash: null,
+    reservation_action: null,
+    reservation_rotated: false,
+    reservation_expires_at: null,
+  };
+  try {
+    jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'unavailable' });
+    expect((await call(app)).status).toBe(503);
+    jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'ended', authority: original });
+    expect((await call('https://other.example')).status).toBe(503);
+    expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
+
+    jest.mocked(reserveBrowserAuthority).mockResolvedValue(true);
+    jest.mocked(releaseBrowserAuthority).mockResolvedValue(undefined);
+    jest.mocked(storeBrowserContinuation).mockResolvedValue(undefined);
+    mockNextAuthHttpHandler.mockImplementationOnce(async () => {
+      expect(legacyBrowserAttempt()).toMatchObject({ mode: 'reauth', original });
+      const location = await parkLegacyBrowserVerification(
+        {
+          account: {
+            provider: 'email',
+            provider_account_id: 'verified-account',
+            google_user_email: 'fixture@gmail.com',
+            google_user_name: 'Fixture',
+            google_user_image_url: '',
+            hosted_domain: null,
+          },
+          returnPath: '/profile',
+          verifiedEmail: true,
+          githubMailboxProof: null,
+        },
+        null,
+        'current-verified-account'
+      );
+      return new Response(null, { status: 302, headers: { location: location ?? '/refused' } });
+    });
+    const result = await call(app);
+    expect(result.status).toBe(302);
+    expect(result.headers.get('location')).toContain('/users/sign_in/finish?attempt=');
+    expect(result.headers.getSetCookie()).toEqual([
+      expect.stringContaining(`__Host-kilo-web-sign-in-proof-${original.generation}-`),
+    ]);
+    expect(storeBrowserContinuation).toHaveBeenCalledWith(
+      expect.any(String),
+      original,
+      expect.objectContaining({
+        kind: 'legacy_sign_in',
+        user_id: 'current-verified-account',
+        facts: expect.objectContaining({ scopedReauth: true }),
+      })
+    );
+    expect(mockGetBrowserSessionState).not.toHaveBeenCalled();
   } finally {
     jest.restoreAllMocks();
   }

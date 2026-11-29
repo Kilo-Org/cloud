@@ -354,6 +354,8 @@ describe('Web passkey browser-session check', () => {
     if (setup === null) throw new Error('Missing fixture setup');
     configured.mockReturnValue(setup);
     const handle = 'a'.repeat(43);
+    const authorityUser =
+      subject === 'missing-browser-user' ? (await insertTestUser()).id : subject;
     const now = Math.floor(Date.now() / 1000);
     issuer.sessions.set(handle, {
       session_id: randomUUID(),
@@ -384,7 +386,7 @@ describe('Web passkey browser-session check', () => {
       {
         generation,
         family: 'uts',
-        userId: subject,
+        userId: authorityUser,
         credential: `${handle}.${browserSessionPepperBinding(pepper)}`,
         expiresAt: new Date((now + 86400 * 20) * 1000).toISOString(),
       },
@@ -400,7 +402,7 @@ describe('Web passkey browser-session check', () => {
           binding_hash: initial.authority.binding_hash,
           generation,
         },
-        { kind: 'passkey_start', user_id: subject }
+        { kind: 'passkey_start', user_id: authorityUser }
       );
     await storeChallenge(verifyBody.challengeId);
     return { issuer, cookie, storeChallenge };

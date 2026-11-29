@@ -20,7 +20,6 @@ import {
   type BrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 
-jest.mock('next/headers', () => ({ cookies: () => ({ get: () => undefined }) }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),
   readBrowserAuthority: jest.fn(),
@@ -81,7 +80,14 @@ beforeEach(() => {
   });
   jest
     .mocked(replaceOAuthStartWithVerification)
-    .mockImplementation(async key => stored.delete(key));
+    .mockImplementation(async (key, proof, expected, facts) => {
+      const row = stored.get(key);
+      if (row?.binding_hash !== expected.binding_hash || row.generation !== expected.generation)
+        return false;
+      stored.delete(key);
+      stored.set(proof, { ...row, kind: 'legacy_sign_in', facts });
+      return true;
+    });
 });
 
 function request(path: string, headers: Record<string, string> = {}, body?: URLSearchParams) {
@@ -112,9 +118,14 @@ function verifiedFacts(provider: Provider): LegacyBrowserFacts {
 const pair = (cookie: string) => cookie.split(';')[0];
 const name = (cookie: string) => cookie.split('=')[0];
 
-async function start(provider: Provider, state: string) {
+async function start(
+  provider: Provider,
+  state: string,
+  returnTo = '/users/after-sign-in',
+  mode: 'issue' | 'reauth' = 'issue'
+) {
   const response = await withLegacyBrowserAttempt(
-    request(`signin/${provider}`),
+    request(`signin/${provider}`, {}, new URLSearchParams({ callbackUrl: returnTo })),
     ['signin', provider],
     async (attempt, secure = false) => {
       if (!attempt) throw new Error('No checked framework attempt');
@@ -148,13 +159,20 @@ async function start(provider: Provider, state: string) {
         expect(options.cookies?.callbackUrl?.options.sameSite).toBe('lax');
       } else expect(stateCookie.options.sameSite).toBe('lax');
       return Response.json({ url: `${authorization}?state=${state}` }, { headers });
-    }
+    },
+    mode
   );
   expect(response.status).toBe(200);
   return response;
 }
 
-function finish(provider: Provider, state: string, cookie: string, verified = true) {
+function finish(
+  provider: Provider,
+  state: string,
+  cookie: string,
+  verified = true,
+  mode: 'issue' | 'reauth' = 'issue'
+) {
   const params = new URLSearchParams({ state, code: 'synthetic-code' });
   const bounced =
     provider === 'apple'
@@ -194,7 +212,8 @@ function finish(provider: Provider, state: string, cookie: string, verified = tr
       });
       const location = await parkLegacyBrowserVerification(verifiedFacts(provider), null, null);
       return new Response(null, { status: 302, headers: location === null ? {} : { location } });
-    }
+    },
+    mode
   );
 }
 
@@ -203,16 +222,21 @@ test.each(['old first', 'old last'])(
   async order => {
     const oldState = 'old-synthetic-state';
     const newState = 'new-synthetic-state';
-    const old = await start('apple', oldState);
-    const next = await start('apple', newState);
+    const old = await start('apple', oldState, `${app}/old?callbackPath=%2Fprofile`);
+    const next = await start('apple', newState, '/new');
     const jar = new Map<string, string>();
     for (const response of order === 'old first' ? [old, next] : [next, old]) {
       for (const header of response.headers.getSetCookie()) jar.set(name(header), pair(header));
     }
     expect(jar.size).toBe(4);
     expect([...stored.values()].map(row => row.facts)).toEqual([
-      { id: expect.any(String), provider: 'apple' },
-      { id: expect.any(String), provider: 'apple' },
+      {
+        id: expect.any(String),
+        provider: 'apple',
+        mode: 'issue',
+        returnPath: '/old?callbackPath=%2Fprofile',
+      },
+      { id: expect.any(String), provider: 'apple', mode: 'issue', returnPath: '/new' },
     ]);
     const cookie = [...jar.values()].join('; ');
     const proofs = await Promise.all([
@@ -244,6 +268,12 @@ test.each(['old first', 'old last'])(
     expect(replay.status).toBe(503);
     expect(replay.headers.getSetCookie()).toEqual([]);
     expect(replaceOAuthStartWithVerification).toHaveBeenCalledTimes(2);
+    expect([...stored.values()].map(row => row.facts)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ returnPath: '/old?callbackPath=%2Fprofile' }),
+        expect.objectContaining({ returnPath: '/new' }),
+      ])
+    );
   }
 );
 
@@ -329,4 +359,42 @@ test('an inconsistent reservation refuses the provider start before calling the 
   expect(response.headers.getSetCookie()).toEqual([]);
   expect(handle).not.toHaveBeenCalled();
   expect(storeBrowserContinuation).not.toHaveBeenCalled();
+});
+
+test('switch-off accepts only an ended generation and its own Apple attempt', async () => {
+  const handle = jest.fn(async () => Response.redirect(authorization));
+  const oldState = 'first-synthetic-state';
+  const old = await start('apple', oldState, '/old');
+  expect(
+    (await withLegacyBrowserAttempt(request('signin/apple'), ['signin', 'apple'], handle, 'reauth'))
+      .status
+  ).toBe(503);
+  expect(handle).not.toHaveBeenCalled();
+  const ended = { ...authority, state: 'ended' } as const;
+  jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'ended', authority: ended });
+  expect(
+    (
+      await finish(
+        'apple',
+        oldState,
+        old.headers.getSetCookie().map(pair).join('; '),
+        true,
+        'reauth'
+      )
+    ).status
+  ).toBe(503);
+
+  const state = 'reauth-synthetic-state';
+  const fresh = await start('apple', state, 'https://other.example/private', 'reauth');
+  const finished = await finish(
+    'apple',
+    state,
+    fresh.headers.getSetCookie().map(pair).join('; '),
+    true,
+    'reauth'
+  );
+  expect(finished.headers.get('location')).toContain(`${LEGACY_BROWSER_CONFIRM_PATH}?attempt=`);
+  expect([...stored.values()].find(row => row.kind === 'legacy_sign_in')?.facts).toEqual(
+    expect.objectContaining({ returnPath: '/users/after-sign-in', scopedReauth: true })
+  );
 });

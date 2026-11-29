@@ -1,8 +1,11 @@
 import { NextRequest } from 'next/server';
 import type { SQL } from 'drizzle-orm';
+import { decode } from 'next-auth/jwt';
+import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import {
   auth_audit_logs,
+  kilocode_users,
   web_browser_authorities,
   web_browser_continuations,
 } from '@kilocode/db/schema';
@@ -80,18 +83,37 @@ beforeEach(() => {
   }) as never);
   jest.spyOn(db, 'select').mockImplementation((() => ({
     from: (table: unknown) => ({
-      where: (predicate: SQL) => ({
-        limit: async () => {
+      where: (predicate: SQL) => {
+        const locked = async (lock: string) => {
           const { params } = dialect.sqlToQuery(predicate);
+          if (table === kilocode_users) {
+            expect(params.some(id => id === oldUser.id || id === newUser.id)).toBe(true);
+            expect(['share', 'update']).toContain(lock);
+            return [{ blockedReason: null }];
+          }
           if (table === web_browser_authorities) {
-            return params.includes(authority.binding_hash) ? [authority] : [];
+            expect(lock).toBe('no key update');
+            return params.includes(authority.generation)
+              ? [{ generation: authority.generation }]
+              : [];
           }
-          if (table === web_browser_continuations) {
-            return pending && params.includes(pending.proof_hash) ? [pending] : [];
-          }
-          throw new Error('Unexpected fixture select');
-        },
-      }),
+          throw new Error('Unexpected fixture lock');
+        };
+        return {
+          for: locked,
+          orderBy: () => ({ for: locked }),
+          limit: async () => {
+            const { params } = dialect.sqlToQuery(predicate);
+            if (table === web_browser_authorities) {
+              return params.includes(authority.binding_hash) ? [authority] : [];
+            }
+            if (table === web_browser_continuations) {
+              return pending && params.includes(pending.proof_hash) ? [pending] : [];
+            }
+            throw new Error('Unexpected fixture select');
+          },
+        };
+      },
     }),
   })) as never);
   jest.spyOn(db, 'update').mockImplementation(((table: unknown) => {
@@ -235,8 +257,18 @@ test.each(['older first', 'older last'])(
 
     for (const response of order === 'older first' ? [old, latest] : [latest, old])
       apply(jar, response);
-    expect(jar.has(issuedName(old))).toBe(true);
+    expect(jar.has(issuedName(old))).toBe(order === 'older last');
     await expectNewest(jar, latest);
+    const final = await publish(jar, newUser, 'issue-after-late-reply');
+    const clears = final.headers.getSetCookie().filter(header => header.includes('Max-Age=0'));
+    const clearedNames = clears.map(header => header.split('=')[0]);
+    expect(clearedNames).toEqual(
+      order === 'older last' ? [issuedName(latest), issuedName(old)] : [issuedName(latest)]
+    );
+    apply(jar, final);
+    expect(jar.has(issuedName(old))).toBe(false);
+    expect(jar.has(issuedName(latest))).toBe(false);
+    await expectNewest(jar, final);
   }
 );
 
@@ -262,5 +294,30 @@ test.each(['older first', 'older last'])(
       apply(jar, response);
     expect(jar.has(issuedName(old))).toBe(false);
     await expectNewest(jar, latest);
+    const replay = await end(jar, { action: 'commit', receipt });
+    expect(replay.headers.getSetCookie()).toEqual([]);
   }
 );
+
+test('the actual bridge writer seals no user identity, profile, roles or raw pepper', async () => {
+  const mintedAt = new Date().getTime();
+  jest.spyOn(Date, 'now').mockReturnValue(mintedAt);
+  const jar = await bootstrap();
+  const user = { ...oldUser, web_session_pepper: 'fixture-pepper', is_admin: true };
+  const session = await publish(jar, user, 'issue-private-claims');
+  const minted = session.headers.getSetCookie()[0].split(';')[0].split('=')[1];
+  const claims = await decode({ token: minted, secret: NEXTAUTH_SECRET });
+  expect(claims).toEqual({
+    webBridgeGeneration: authority.generation,
+    webSessionId: expect.any(String),
+    webBridgePepperBinding: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
+    authenticatedAt: Math.floor(mintedAt / 1000),
+    authProvider: 'fake-login',
+    isNewUser: false,
+    iat: expect.any(Number),
+    exp: expect.any(Number),
+    jti: expect.any(String),
+  });
+  expect(JSON.stringify(claims)).not.toContain(user.id);
+  expect(JSON.stringify(claims)).not.toContain(user.web_session_pepper);
+});

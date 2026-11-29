@@ -8,7 +8,11 @@ import { POST } from './route';
 import { createOrUpdateUser, findUserIdByAuthProvider } from '@/lib/user';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { getBrowserSessionState, getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { endBrowserSession } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import {
+  browserSessionSetup,
+  endBrowserSession,
+  type BrowserSessionSetup,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { recordAuthEvent } from '@/lib/auth/auth-audit';
 import { scheduleNewSignInCheck } from '@/lib/auth/new-sign-in-check';
 import { getImpactTrackingContextFromAuthFlow } from '@/lib/user/next-auth-options';
@@ -53,14 +57,11 @@ jest.mock('@kilocode/web-shared/lib/user/domain-gates', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session'),
-  browserSessionSetup: () => ({
-    appOrigin: 'https://app.example.test',
-    environment: 'staging',
-    cookies: { session: '__Host-kilo-web-session' },
-  }),
+  browserSessionSetup: jest.fn(),
   endBrowserSession: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
+  hasBrowserBinding: (header: string | null) => header?.includes('binding-marker=') ?? false,
   readBrowserAuthority: jest.fn(),
   readBrowserContinuation: jest.fn(),
   ownsBrowserReservation: jest.fn(),
@@ -82,6 +83,11 @@ const authority = {
   state: 'initial',
   reservation_hash: null,
 } as BrowserAuthority;
+const setup = {
+  appOrigin: origin,
+  environment: 'staging',
+  cookies: { session: '__Host-kilo-web-session' },
+} as BrowserSessionSetup;
 const receipt = 'r'.repeat(43);
 const attempt = '8351b4fe-fa96-47d5-ab13-d449828c8e38';
 const cookie = `binding-marker=fixture; __Host-kilo-web-sign-in-proof-${authority.generation}-${attempt}=${receipt}`;
@@ -123,6 +129,7 @@ function complete(header = cookie, sourceOrigin = origin) {
 
 beforeEach(() => {
   jest.resetAllMocks();
+  jest.mocked(browserSessionSetup).mockReturnValue(setup);
   jest.mocked(getImpactTrackingContextFromAuthFlow).mockResolvedValue({
     affiliateTrackingId: null,
     trackingContext: {},
@@ -302,4 +309,37 @@ test('a terminal publication failure cannot replay the consumed account effect',
   expect(releaseBrowserAuthority).toHaveBeenCalledWith(authority, receipt);
   expect(createOrUpdateUser).toHaveBeenCalledTimes(1);
   expect(publishBrowserAuthority).toHaveBeenCalledTimes(1);
+});
+
+test('rollback requires a fresh ended-generation proof and never adopts an older raw session', async () => {
+  jest
+    .mocked(browserSessionSetup)
+    .mockImplementation((_runtime, _fetch, mode) => (mode === 'existing' ? setup : null));
+  const ended = { ...authority, state: 'ended' } as const;
+  const header = `${cookie}; next-auth.session-token=old-unscoped`;
+  jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'ended', authority: ended });
+  expect((await complete(header)).status).toBe(409);
+  expect(consumeBrowserContinuation).not.toHaveBeenCalled();
+
+  const reauthProof = { ...proof, facts: { ...(proof.facts as object), scopedReauth: true } };
+  jest
+    .mocked(readBrowserContinuation)
+    .mockResolvedValue({ ...reauthProof, generation: 'older-generation' });
+  expect((await complete(header)).status).toBe(409);
+  expect(createOrUpdateUser).not.toHaveBeenCalled();
+  expect(publishBrowserAuthority).not.toHaveBeenCalled();
+
+  jest.mocked(readBrowserContinuation).mockResolvedValue(reauthProof);
+  const fresh = await complete(header);
+  expect(fresh.status).toBe(200);
+  expect(fresh.headers.getSetCookie()).toEqual(publishedCookies);
+  expect(consumeBrowserContinuation).toHaveBeenCalledWith(
+    receipt,
+    ended,
+    'legacy_sign_in',
+    'issue'
+  );
+  expect(getUserFromAuth).not.toHaveBeenCalled();
+  expect(getBrowserSessionState).not.toHaveBeenCalled();
+  expect(endBrowserSession).not.toHaveBeenCalled();
 });

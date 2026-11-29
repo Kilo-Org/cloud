@@ -2,8 +2,10 @@ import { NextRequest } from 'next/server';
 import { createHash } from 'node:crypto';
 import { GET } from './route';
 import { completeBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { recordAuthEvent } from '@/lib/auth/auth-audit';
 import {
   consumeBrowserContinuation,
+  publishBrowserAuthority,
   readBrowserAuthority,
   readBrowserContinuation,
   releaseBrowserAuthority,
@@ -12,7 +14,6 @@ import {
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 
 jest.mock('@/lib/auth/auth-audit', () => ({
-  authAuditRequestFromHeaders: () => ({ ip: null, route: '/api/auth/uts/callback' }),
   recordAuthEvent: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
@@ -26,6 +27,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),
   consumeBrowserContinuation: jest.fn(),
+  publishBrowserAuthority: jest.fn(),
   readBrowserAuthority: jest.fn(),
   readBrowserContinuation: jest.fn(),
   releaseBrowserAuthority: jest.fn(),
@@ -61,6 +63,7 @@ function callback(chosenCode = code) {
 
 beforeEach(() => {
   jest.resetAllMocks();
+  jest.mocked(recordAuthEvent).mockResolvedValue(undefined);
   issuer = 'retry';
   authority = initial;
   proof = startProof;
@@ -135,4 +138,49 @@ test('a late callback for a newer generation cannot exchange or release its rese
   expect(response.status).toBe(400);
   expect(response.headers.getSetCookie()).toEqual([]);
   expect(releaseBrowserAuthority).not.toHaveBeenCalled();
+});
+
+test.each(['signed_in', 'failed'] as const)('issuer %s audit carries outcome only', async kind => {
+  const userId = 'synthetic-sensitive-subject';
+  const session = '__Host-kilo-web-session=issuer-credential; Path=/';
+  const cleanup = `__Host-kilo-web-tx-${state}=; Path=/; Max-Age=0; Secure`;
+  const publication = ['__Host-kilo-web-authority-new=synthetic'];
+  jest.mocked(publishBrowserAuthority).mockResolvedValue(publication);
+  jest.mocked(recordAuthEvent).mockRejectedValueOnce(new Error('synthetic audit failure'));
+  jest
+    .mocked(completeBrowserSignIn)
+    .mockImplementationOnce(async (_setup, _request, _admit, reserve) => {
+      expect((await reserve?.(state, code))?.kind).toBe('ready');
+      return kind === 'signed_in'
+        ? {
+            kind,
+            userId,
+            location: 'https://app.example.test/profile',
+            expiresAt: '2099-01-01T00:00:00Z',
+            setCookies: [session, cleanup],
+          }
+        : {
+            kind,
+            userId,
+            reason: 'account_refused',
+            code: 'account_blocked',
+            setCookies: [cleanup],
+          };
+    });
+  const response = await callback();
+  expect(response.status).toBe(kind === 'signed_in' ? 303 : 403);
+  expect(response.headers.getSetCookie()).toEqual(
+    kind === 'signed_in' ? [...publication, cleanup] : [cleanup]
+  );
+  expect(recordAuthEvent).toHaveBeenCalledWith(
+    { route: '/api/auth/uts/callback', ip: null },
+    kind === 'signed_in'
+      ? { action: 'auth.sign_in', method: 'uts', outcome: 'success' }
+      : {
+          action: 'auth.sign_in',
+          method: 'uts',
+          outcome: 'failure',
+          failureReason: 'account_blocked',
+        }
+  );
 });

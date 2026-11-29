@@ -182,7 +182,7 @@ beforeEach(() => {
       return null;
     completed.add(receipt);
     authority = { ...authority, state: 'ended', reservation_hash: null, reservation_action: null };
-    return clearedOld;
+    return [clearedOld];
   });
   jest
     .mocked(endBrowserSession)

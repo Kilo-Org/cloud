@@ -5,7 +5,7 @@ import {
   browserSessionSetup,
   completeBrowserSignIn,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import { authAuditRequestFromHeaders, recordAuthEvent } from '@/lib/auth/auth-audit';
+import { recordAuthEvent } from '@/lib/auth/auth-audit';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
@@ -71,7 +71,7 @@ export async function GET(request: NextRequest): Promise<Response> {
     reason: 'browser_authority_unavailable',
   }));
   const claim = attempt.reservation;
-  const audit = authAuditRequestFromHeaders(request.headers, ROUTE);
+  const audit = { route: ROUTE, ip: null };
 
   switch (outcome.kind) {
     case 'signed_in': {
@@ -101,7 +101,6 @@ export async function GET(request: NextRequest): Promise<Response> {
         action: 'auth.sign_in',
         outcome: 'success',
         method: 'uts',
-        userId: outcome.userId,
       }).catch(() => warnExceptInTest('Could not schedule the UTS sign-in audit'));
       return browserSessionResponse({
         status: 303,
@@ -121,7 +120,7 @@ export async function GET(request: NextRequest): Promise<Response> {
         outcome: 'failure',
         method: 'uts',
         failureReason: outcome.reason,
-      });
+      }).catch(() => warnExceptInTest('Could not schedule the UTS sign-in audit'));
       return browserSessionResponse({
         status: 400,
         text: 'This sign-in can no longer finish. Start the sign-in again.',
@@ -143,8 +142,7 @@ export async function GET(request: NextRequest): Promise<Response> {
         outcome: 'failure',
         method: 'uts',
         failureReason: outcome.code ?? outcome.reason,
-        userId: outcome.userId ?? null,
-      });
+      }).catch(() => warnExceptInTest('Could not schedule the UTS sign-in audit'));
       return browserSessionResponse({
         status: outcome.reason === 'account_refused' ? 403 : 400,
         setCookies: outcome.setCookies,

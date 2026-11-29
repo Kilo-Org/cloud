@@ -166,21 +166,12 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
     }
     if (environment !== null) return nonRenewingSession();
   }
-  if (
+  const scopedReauth =
     environment === null &&
-    action === 'callback' &&
     provider !== 'openai' &&
-    hasScopedOAuthAttempt(cookie)
-  ) {
-    return NextResponse.json({ error: 'browser_action_unavailable' }, { status: 409 });
-  }
-  if (
-    scoped &&
-    (action === 'signout' ||
-      (environment === null &&
-        provider !== 'openai' &&
-        (action === 'signin' || action === 'callback')))
-  ) {
+    ((scoped && (action === 'signin' || action === 'callback')) ||
+      (action === 'callback' && hasScopedOAuthAttempt(cookie)));
+  if (scoped && action === 'signout') {
     return NextResponse.json({ error: 'browser_action_unavailable' }, { status: 409 });
   }
 
@@ -197,7 +188,7 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
   return withWebSignInDevice(
     request,
     async () => {
-      if (environment === null) return nextAuthHttpHandler(authRequest, context);
+      if (environment === null && !scopedReauth) return nextAuthHttpHandler(authRequest, context);
       const response = await withLegacyBrowserAttempt(
         request,
         nextauth,
@@ -207,9 +198,11 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
             authRequest,
             context
           );
-        }
+        },
+        scopedReauth ? 'reauth' : 'issue'
       );
-      return cookieValues(cookie, browserSessionCookieNames(environment).session).length === 0
+      return environment === null ||
+        cookieValues(cookie, browserSessionCookieNames(environment).session).length === 0
         ? response
         : replacingStaleUtsSession(request, response);
     },

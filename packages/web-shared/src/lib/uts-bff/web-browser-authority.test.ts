@@ -2,9 +2,19 @@ import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
+import {
+  kilocode_users,
+  web_browser_authorities,
+  web_browser_continuations,
+} from '@kilocode/db/schema';
+import {
+  createDeletionInProgressBlockedReason,
+  createSoftDeletedBlockedReason,
+} from '@kilocode/db/user-soft-delete';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   cleanupExpiredBrowserAuthorityRows,
+  consumeBrowserContinuation,
   deleteUserBrowserAuthorities,
   createBrowserBinding,
   hasBrowserBinding,
@@ -48,6 +58,16 @@ beforeEach(() => {
     .spyOn(db, 'select')
     .mockImplementation((() => ({ from: () => ({ where: mockSelectWhere }) })) as never);
   jest.spyOn(db, 'update').mockImplementation((() => ({ set: mockUpdate })) as never);
+  const tx = {
+    select: () => ({
+      from: () => ({ where: () => ({ for: async () => [{ blockedReason: null }] }) }),
+    }),
+    update: () => ({ set: mockUpdate }),
+  };
+  jest
+    .spyOn(db, 'transaction')
+    .mockImplementation((async (work: (connection: typeof tx) => Promise<unknown>) =>
+      work(tx)) as never);
 });
 
 afterEach(() => {
@@ -211,7 +231,7 @@ describe('scoped browser binding publication', () => {
     apply(jar, first.result);
 
     const second = await publish(first.row, NEW_GENERATION, cookieHeader(jar));
-    expect(second.result.headers.getSetCookie()).toHaveLength(1);
+    expect(second.result.headers.getSetCookie()).toHaveLength(2);
     expect(mockUpdate.mock.lastCall?.[0]).not.toHaveProperty('binding_expires_at');
     expect(second.row.binding_expires_at).toBe(first.row.binding_expires_at);
     now += INITIAL_TTL + 1000;
@@ -219,7 +239,7 @@ describe('scoped browser binding publication', () => {
     apply(jar, old.result);
     const header = cookieHeader(jar);
     expect(header).not.toContain(responsePair(old.result));
-    expect(header).toContain(responsePair(first.result));
+    expect(header).not.toContain(responsePair(first.result));
     expect(header).toContain(responsePair(second.result));
     mockLimit.mockResolvedValueOnce([second.row]);
     expect(await readBrowserAuthority(header, true)).toEqual({
@@ -251,6 +271,22 @@ describe('scoped browser binding publication', () => {
     expect(
       await publishBrowserAuthority(a.row, 'receipt', issue, true, responsePair(a.result))
     ).toBeNull();
+    expect(mockUpdate).not.toHaveBeenCalled();
+  });
+
+  test('a mismatched or malformed original credential cannot publish or emit a cleanup', async () => {
+    const { result, row } = await bootstrap();
+    const binding = responsePair(result);
+    const live = await publish(row, OLD_GENERATION, binding);
+    const issue = publication(NEW_GENERATION);
+    mockUpdate.mockClear();
+    for (const header of [
+      `${binding}; __Host-kilo-web-authority-${OLD_GENERATION}=bad-digest`,
+      `${binding}; ${binding}; ${responsePair(live.result)}`,
+      binding,
+    ]) {
+      expect(await publishBrowserAuthority(live.row, 'issue', issue, true, header)).toBeNull();
+    }
     expect(mockUpdate).not.toHaveBeenCalled();
   });
 });
@@ -422,6 +458,7 @@ test.each(['absent', 'present', 'probe failure'])(
         return { rows: [{ absent: stage === 'absent' }] };
       }),
       delete: jest.fn(() => ({ where: predicate })),
+      update: jest.fn(() => ({ set: () => ({ where: () => ({ returning: async () => [] }) }) })),
     };
     jest
       .spyOn(db, 'transaction')
@@ -442,6 +479,205 @@ test.each(['absent', 'present', 'probe failure'])(
     }
     expect(globalExecute).not.toHaveBeenCalled();
     expect(transaction.execute).toHaveBeenCalledTimes(2);
-    expect(transaction.delete).toHaveBeenCalledTimes(stage === 'present' ? 4 : 0);
+    expect(transaction.delete).toHaveBeenCalledTimes(stage === 'present' ? 3 : 0);
+    expect(transaction.update).toHaveBeenCalledTimes(stage === 'present' ? 1 : 0);
   }
 );
+
+test.each(['publication first', 'deletion first', 'deletion in progress'] as const)(
+  'user-row fencing protects the binding tombstone in %s',
+  async order => {
+    const { result, row } = await bootstrap();
+    const binding = responsePair(result);
+    const issue = publication(NEW_GENERATION);
+    const current = await publish(row, OLD_GENERATION, binding);
+    let stored: BrowserAuthority = { ...current.row, user_id: issue.userId };
+    const expected = stored;
+    let factsRemain = true;
+    let blockedReason: string | null = null;
+    const operations: string[] = [];
+    const ownerHasLock = Promise.withResolvers<void>();
+    const ownerCanCommit = Promise.withResolvers<void>();
+    const dialect = new PgDialect();
+    const tx = {
+      execute: async () => ({ rows: [{ absent: false }] }),
+      select: () => ({
+        from: (table: unknown) => ({
+          where: (predicate: SQL) => ({
+            for: async (mode: string) => {
+              expect(table).toBe(kilocode_users);
+              expect(dialect.sqlToQuery(predicate).params).toContain(issue.userId);
+              expect(mode).toBe('update');
+              operations.push('publication user lock');
+              if (order === 'publication first') {
+                ownerHasLock.resolve();
+                await ownerCanCommit.promise;
+              }
+              return [{ blockedReason }];
+            },
+          }),
+        }),
+      }),
+      update: (table: unknown) => ({
+        set: (change: Partial<BrowserAuthority>) => ({
+          where: (predicate: SQL) => ({
+            returning: async () => {
+              expect(table).toBe(web_browser_authorities);
+              const params = dialect.sqlToQuery(predicate).params;
+              if (change.state === 'ended') {
+                operations.push('erase authority');
+                expect(params).toContain(issue.userId);
+                expect(change).not.toHaveProperty('binding_expires_at');
+                expect(change).toMatchObject({
+                  user_id: null,
+                  credential_hash: null,
+                  family: null,
+                  reservation_hash: null,
+                  reservation_expires_at: null,
+                  reservation_action: null,
+                  reservation_rotated: false,
+                  last_end_hash: null,
+                });
+                stored = {
+                  ...stored,
+                  ...change,
+                  expires_at: stored.binding_expires_at,
+                  generation: '00000000-0000-4000-8000-000000000003',
+                };
+                return [{ binding: stored.binding_hash }];
+              }
+              operations.push('publish authority');
+              expect(params).toEqual(
+                expect.arrayContaining([expected.binding_hash, expected.generation, 'issue'])
+              );
+              stored = { ...stored, ...change };
+              return [{ generation: stored.generation }];
+            },
+          }),
+        }),
+      }),
+      delete: (table: unknown) => ({
+        where: async (predicate: SQL) => {
+          expect(table).toBe(web_browser_continuations);
+          expect(dialect.sqlToQuery(predicate).params).toEqual(
+            expect.arrayContaining([issue.userId, stored.binding_hash])
+          );
+          operations.push('erase facts');
+          factsRemain = false;
+        },
+      }),
+    };
+    let prior = Promise.resolve();
+    jest.spyOn(db, 'transaction').mockImplementation(((
+      work: (connection: typeof tx) => Promise<unknown>
+    ) => {
+      const queued = prior.then(() => work(tx));
+      prior = queued.then(() => undefined);
+      return queued;
+    }) as never);
+    const anonymize = () =>
+      db.transaction(async connection => {
+        operations.push('deletion user lock');
+        blockedReason = createSoftDeletedBlockedReason();
+        if (order === 'deletion first') {
+          ownerHasLock.resolve();
+          await ownerCanCommit.promise;
+        }
+        await deleteUserBrowserAuthorities(connection, issue.userId);
+      });
+    const publishPending = () =>
+      publishBrowserAuthority(
+        expected,
+        'operation',
+        issue,
+        true,
+        `${binding}; ${responsePair(current.result)}`
+      );
+
+    if (order === 'deletion in progress') {
+      blockedReason = createDeletionInProgressBlockedReason();
+      await expect(publishPending()).resolves.toBeNull();
+      expect(operations).toEqual(['publication user lock']);
+      return;
+    }
+
+    const first = order === 'publication first' ? publishPending() : anonymize();
+    await ownerHasLock.promise;
+    const second = order === 'publication first' ? anonymize() : publishPending();
+    ownerCanCommit.resolve();
+    const [firstResult, secondResult] = await Promise.all([first, second]);
+    if (order === 'publication first') {
+      expect(firstResult).toEqual(
+        expect.arrayContaining([expect.stringContaining(`kilo-web-authority-${NEW_GENERATION}=`)])
+      );
+      expect(operations).toEqual([
+        'publication user lock',
+        'publish authority',
+        'deletion user lock',
+        'erase authority',
+        'erase facts',
+      ]);
+    } else {
+      expect(secondResult).toBeNull();
+      expect(operations).toEqual([
+        'deletion user lock',
+        'erase authority',
+        'erase facts',
+        'publication user lock',
+      ]);
+    }
+    expect(stored.state).toBe('ended');
+    expect(stored.user_id).toBeNull();
+    expect(stored.binding_expires_at).toBe(expected.binding_expires_at);
+    expect(factsRemain).toBe(false);
+    mockLimit.mockResolvedValueOnce([stored]);
+    expect(
+      await readBrowserAuthority(`${binding}; ${responsePair(current.result)}; ${LEGACY}`, true)
+    ).toEqual({ kind: 'ended', authority: stored });
+  }
+);
+
+test('proof loss rolls back the authority-first claim transaction', async () => {
+  const { row } = await bootstrap();
+  const operations: string[] = [];
+  let held = false;
+  const tx = {
+    update: () => ({
+      set: () => ({
+        where: () => ({
+          returning: async () => {
+            operations.push('reserve authority');
+            held = true;
+            return [{ generation: row.generation }];
+          },
+        }),
+      }),
+    }),
+    delete: (table: unknown) => ({
+      where: () => ({
+        returning: async () => {
+          expect(table).toBe(web_browser_continuations);
+          expect(held).toBe(true);
+          operations.push('proof missing');
+          return [];
+        },
+      }),
+    }),
+  };
+  jest.spyOn(db, 'transaction').mockImplementation((async (
+    work: (connection: typeof tx) => Promise<unknown>
+  ) => {
+    try {
+      return await work(tx);
+    } catch (error) {
+      held = false;
+      operations.push('rollback');
+      throw error;
+    }
+  }) as never);
+  await expect(
+    consumeBrowserContinuation('stale-receipt', row, 'legacy_sign_in', 'issue')
+  ).resolves.toBeUndefined();
+  expect(operations).toEqual(['reserve authority', 'proof missing', 'rollback']);
+  expect(held).toBe(false);
+});

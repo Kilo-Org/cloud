@@ -2,6 +2,7 @@ import type { NextRequest } from 'next/server';
 import type { UUID } from 'node:crypto';
 import * as z from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
 import { isEmailBlacklisted } from '@kilocode/web-shared/lib/blacklist-domains-config';
@@ -20,6 +21,7 @@ import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-c
 import {
   ownsBrowserReservation,
   consumeBrowserContinuation,
+  hasBrowserBinding,
   readBrowserAuthority,
   readBrowserContinuation,
   releaseBrowserAuthority,
@@ -47,7 +49,14 @@ import {
 import PostHogClient from '@kilocode/web-shared/lib/posthog';
 
 export async function POST(request: NextRequest): Promise<Response> {
-  const setup = browserSessionSetup();
+  const cookieHeader = request.headers.get('cookie');
+  const issuance = browserSessionSetup();
+  const reauth = issuance === null;
+  const setup =
+    issuance ??
+    (hasBrowserBinding(cookieHeader)
+      ? browserSessionSetup(undefined, undefined, 'existing')
+      : null);
   if (setup === null) return browserSessionResponse({ status: 404 });
   if (!isAppOriginSubmission(setup, request) || request.headers.has('authorization')) {
     return browserSessionResponse({ status: 403 });
@@ -64,11 +73,11 @@ export async function POST(request: NextRequest): Promise<Response> {
       json: { status: 'refused', error, location },
     });
   const secure = setup.appOrigin.startsWith('https://');
-  const cookieHeader = request.headers.get('cookie');
   let claim: { authority: BrowserAuthority; receipt: string } | undefined;
   try {
     const selected = await readBrowserAuthority(cookieHeader, secure);
     if (selected.kind === 'unavailable') return unavailable();
+    if (reauth && selected.kind !== 'ended') return refused(409, 'fresh_sign_in_required');
     if (
       selected.kind === 'unbound' ||
       selected.kind === 'missing_credential' ||
@@ -93,7 +102,8 @@ export async function POST(request: NextRequest): Promise<Response> {
       return refused(409, 'fresh_sign_in_required');
     }
     const facts = legacyBrowserFactsSchema.safeParse(proof.facts);
-    if (!facts.success) return refused(409, 'fresh_sign_in_required');
+    if (!facts.success || (facts.data.scopedReauth === true) !== reauth)
+      return refused(409, 'fresh_sign_in_required');
     const { account, verifiedEmail, githubMailboxProof } = facts.data;
     const location = legacyBrowserReturnPath(facts.data.returnPath, setup.appOrigin);
     const provider = account.provider;
@@ -102,7 +112,9 @@ export async function POST(request: NextRequest): Promise<Response> {
       return refused(409, 'fresh_sign_in_required');
     const existing = existingId ? await findUserById(existingId, db) : null;
     const cookieUts = cookieValues(cookieHeader, setup.cookies.session).length > 0;
-    const browserState = await getBrowserSessionState();
+    const browserState = reauth
+      ? ({ status: 'signed_out' } as const)
+      : await getBrowserSessionState();
     if (browserState.status === 'unavailable') return unavailable(browserState.retryAfterSeconds);
     if (browserState.status === 'refused') return refused(403, 'browser_session_refused');
     if (browserState.status === 'signed_in' && browserState.family === 'uts') {
@@ -138,7 +150,8 @@ export async function POST(request: NextRequest): Promise<Response> {
     )
       return refused(409, 'browser_session_ended');
     if (
-      (existing && isBlockedAccount(existing)) ||
+      (existing &&
+        (isBlockedAccount(existing) || isGoneOrDeletingBlockedReason(existing.blocked_reason))) ||
       (await isEmailBlacklisted(account.google_user_email))
     ) {
       return refused(403, 'BLOCKED');

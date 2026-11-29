@@ -63,11 +63,11 @@ export async function POST(request: Request): Promise<Response> {
     return browserSessionResponse({ status: 400, json: { status: 'invalid_request' } });
 
   const secure = setup.appOrigin.startsWith('https://');
-  const ended = (setCookie?: string) =>
+  const ended = (setCookies: readonly string[] = []) =>
     browserSessionResponse({
       status: 200,
       json: { status: 'ended' },
-      ...(setCookie === undefined ? {} : { setCookies: [setCookie] }),
+      setCookies,
     });
   const refused = () =>
     browserSessionResponse({ status: 409, json: { status: 'fresh_action_required' } });
@@ -178,19 +178,20 @@ export async function POST(request: Request): Promise<Response> {
         return retry(outcome.retryAfterSeconds);
       }
     }
-    const setCookie = await retireBrowserAuthority(
+    const setCookies = await retireBrowserAuthority(
       authority,
       receipt,
       secure,
+      cookieHeader,
       authority.family === 'uts' && selected.kind === 'recoverable' ? 'issuer_expiry' : 'confirmed'
     );
-    if (setCookie === null) return retry();
+    if (setCookies === null) return retry();
     await recordAuthEvent(audit, {
       action: 'auth.sign_out',
       outcome: 'success',
       method: 'uts',
     }).catch(() => warnExceptInTest('Could not schedule the Web sign-out audit'));
-    return ended(setCookie);
+    return ended(setCookies);
   } catch {
     return retry();
   }

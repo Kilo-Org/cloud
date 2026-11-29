@@ -23,6 +23,7 @@ import { decode as decodeNextAuthToken } from 'next-auth/jwt';
 import { IS_DEVELOPMENT, ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import { redirect } from 'next/navigation';
 import type { Organization, User } from '@kilocode/db/schema';
+import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
 import { isDeviceSessionActive } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import { liveDeviceSessionCondition } from '@kilocode/db/device-session-condition';
 import { requestOrganizationId } from '@kilocode/worker-utils/account-access';
@@ -361,6 +362,19 @@ type ScopedBrowserSession = {
   authProvider?: string;
 };
 
+const ScopedLegacyClaims = z.strictObject({
+  webBridgeGeneration: z.uuid(),
+  webBridgePepperBinding: z.string().regex(/^(?:none|[A-Za-z0-9_-]{43})$/),
+  webSessionId: z.uuid(),
+  authenticatedAt: z.int().nonnegative(),
+  isNewUser: z.boolean(),
+  authProvider: z.string(),
+  ssoSourceOrganizationId: z.string().optional(),
+  iat: z.int(),
+  exp: z.int(),
+  jti: z.string(),
+});
+
 async function resolveScopedBrowserSession(
   opts: RequiredPermissions,
   fromDb: typeof db,
@@ -410,39 +424,39 @@ async function resolveScopedBrowserSession(
       authProvider: result.auth.ssoSourceOrganizationId === undefined ? undefined : 'workos',
     };
   }
-  if (current.family !== 'nextauth') return ended();
-  const token = await decodeNextAuthToken({ token: credential, secret: NEXTAUTH_SECRET }).catch(
-    () => null
+  if (current.family !== 'nextauth' || current.user_id === null) return ended();
+  const token = ScopedLegacyClaims.safeParse(
+    await decodeNextAuthToken({ token: credential, secret: NEXTAUTH_SECRET }).catch(() => null)
   );
+  if (!token.success || token.data.webBridgeGeneration !== current.generation) return ended();
+  const user = await findUserById(current.user_id, db);
   if (
-    token === null ||
-    token.webBridgeGeneration !== current.generation ||
-    typeof token.kiloUserId !== 'string' ||
-    token.kiloUserId !== current.user_id ||
-    typeof token.webSessionId !== 'string' ||
-    typeof token.authenticatedAt !== 'number' ||
-    (token.webSessionPepper !== null && typeof token.webSessionPepper !== 'string')
-  )
+    !user ||
+    isGoneOrDeletingBlockedReason(user.blocked_reason) ||
+    !isBrowserSessionBindingCurrent(
+      token.data.webBridgePepperBinding,
+      user.web_session_pepper ?? null
+    )
+  ) {
     return ended();
-  const expires = new Date(current.expires_at).toISOString();
-  const session: Session = {
-    user: { id: token.kiloUserId, name: token.name ?? '', email: token.email ?? '' },
-    expires,
-    kiloUserId: token.kiloUserId,
-    isAdmin: token.isAdmin === true,
-    isNewUser: token.isNewUser === true,
-    webSessionPepper: token.webSessionPepper,
-    webSessionId: token.webSessionId,
-    authenticatedAt: token.authenticatedAt,
-    authProvider: typeof token.authProvider === 'string' ? token.authProvider : undefined,
-    ssoSourceOrganizationId:
-      typeof token.ssoSourceOrganizationId === 'string' ? token.ssoSourceOrganizationId : undefined,
-  };
+  }
   return {
-    auth: await resolveNextAuthSession(session, opts, fromDb),
+    auth: await validateUserAuthorization({
+      kiloUserId: current.user_id,
+      user,
+      opts,
+      fromDb,
+      isNewUser: token.data.isNewUser,
+      webSession: {
+        id: token.data.webSessionId,
+        pepper: user.web_session_pepper ?? null,
+        authenticatedAt: token.data.authenticatedAt,
+        ssoSourceOrganizationId: token.data.ssoSourceOrganizationId,
+      },
+    }),
     family: 'nextauth',
-    expires,
-    authProvider: session.authProvider,
+    expires: new Date(current.expires_at).toISOString(),
+    authProvider: token.data.authProvider,
   };
 }
 

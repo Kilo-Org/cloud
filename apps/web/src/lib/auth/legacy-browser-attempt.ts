@@ -3,7 +3,6 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomBytes } from 'node:crypto';
 import type { NextAuthOptions } from 'next-auth';
 import type { NextRequest } from 'next/server';
-import { cookies } from 'next/headers';
 import { z } from 'zod';
 import {
   browserSessionResponse,
@@ -47,8 +46,14 @@ const credentialProviders = z.enum(['email', 'fake-login']);
 const pendingCookie = 'kilo-web-sign-in-proof';
 const receiptPattern = /^[A-Za-z0-9_-]{43}$/;
 const attemptIdSchema = z.uuid();
-const oauthStartSchema = z.strictObject({ provider: oauthProviders, id: attemptIdSchema });
-type OAuthAttempt = z.infer<typeof oauthStartSchema>;
+const oauthStartSchema = z.strictObject({
+  provider: oauthProviders,
+  id: attemptIdSchema,
+  returnPath: z.string().refine(value => safeReturnPath(value) !== null),
+  mode: z.enum(['issue', 'reauth']),
+});
+type OAuthStart = z.infer<typeof oauthStartSchema>;
+type OAuthAttempt = Pick<OAuthStart, 'id' | 'provider'>;
 
 const providerSchema = z.union([oauthProviders, credentialProviders]);
 export const legacyBrowserFactsSchema = z.strictObject({
@@ -64,6 +69,7 @@ export const legacyBrowserFactsSchema = z.strictObject({
   verifiedEmail: z.boolean(),
   githubMailboxProof: z.boolean().nullable(),
   returnPath: z.string(),
+  scopedReauth: z.literal(true).optional(),
 });
 export type LegacyBrowserFacts = z.infer<typeof legacyBrowserFactsSchema>;
 
@@ -73,6 +79,8 @@ type AttemptContext = {
   savedStart: { binding_hash: string; generation: string; correlation: string } | null;
   returnPath?: string;
   provider: string;
+  secure: boolean;
+  mode: OAuthStart['mode'];
   setProofCookie?: string;
 };
 const attempts = new AsyncLocalStorage<AttemptContext>();
@@ -104,13 +112,13 @@ export async function parkLegacyBrowserVerification(
   if (!attempt || facts.account.provider !== attempt.provider) return null;
   const original = attempt.original ?? attempt.savedStart;
   if (original === null) return null;
-  const setup = browserSessionSetup();
-  if (setup === null) return null;
-  const secure = setup.appOrigin.startsWith('https://');
   const proof = randomBytes(32).toString('base64url');
   const attemptId = crypto.randomUUID();
-  const verifiedFacts =
-    attempt.returnPath === undefined ? facts : { ...facts, returnPath: attempt.returnPath };
+  const verifiedFacts = {
+    ...facts,
+    returnPath: attempt.returnPath ?? facts.returnPath,
+    ...(attempt.mode === 'reauth' ? { scopedReauth: true as const } : {}),
+  } satisfies LegacyBrowserFacts;
   if (attempt.savedStart !== null) {
     if (
       !(await replaceOAuthStartWithVerification(
@@ -132,8 +140,8 @@ export async function parkLegacyBrowserVerification(
       user_id: userId,
     });
   }
-  const name = `${secure ? '__Host-' : ''}${pendingCookie}-${original.generation}-${attemptId}`;
-  attempt.setProofCookie = `${name}=${proof}; Path=/; Max-Age=120; HttpOnly; SameSite=Lax${secure ? '; Secure' : ''}`;
+  const name = `${attempt.secure ? '__Host-' : ''}${pendingCookie}-${original.generation}-${attemptId}`;
+  attempt.setProofCookie = `${name}=${proof}; Path=/; Max-Age=120; HttpOnly; SameSite=Lax${attempt.secure ? '; Secure' : ''}`;
   return `${LEGACY_BROWSER_CONFIRM_PATH}?attempt=${attemptId}`;
 }
 
@@ -221,12 +229,13 @@ async function callbackOAuthKey(
 export async function withLegacyBrowserAttempt(
   request: NextRequest,
   path: string[],
-  handle: (oauth?: OAuthAttempt, secure?: boolean) => Promise<Response>
+  handle: (oauth?: OAuthAttempt, secure?: boolean) => Promise<Response>,
+  mode: OAuthStart['mode'] = 'issue'
 ): Promise<Response> {
   const [action, provider = ''] = path;
   const oauth = oauthProviders.safeParse(provider);
   const credentials = credentialProviders.safeParse(provider).success;
-  const setup = browserSessionSetup();
+  const setup = browserSessionSetup(undefined, undefined, mode === 'reauth' ? 'existing' : 'issue');
   if (setup === null) return browserSessionResponse({ status: 503 });
   const secure = setup.appOrigin.startsWith('https://');
   const cookieHeader = request.headers.get('cookie');
@@ -237,7 +246,8 @@ export async function withLegacyBrowserAttempt(
       json: { url: `${setup.appOrigin}/users/sign_in?error=SIGN-IN-UNFINISHED` },
     });
   try {
-    if (action === 'csrf' && isOrigin) {
+    if (mode === 'reauth' && request.headers.has('authorization')) return unavailable();
+    if (mode === 'issue' && action === 'csrf' && isOrigin) {
       const selected = await readBrowserAuthority(cookieHeader, secure);
       if (selected.kind === 'unavailable') return unavailable();
       const response = await handle();
@@ -248,6 +258,7 @@ export async function withLegacyBrowserAttempt(
     if (action === 'signin' && oauth.success) {
       if (!isOrigin) return unavailable();
       const selected = await readBrowserAuthority(cookieHeader, secure);
+      if (mode === 'reauth' && selected.kind !== 'ended') return unavailable();
       if (
         selected.kind === 'unbound' ||
         selected.kind === 'unavailable' ||
@@ -259,7 +270,23 @@ export async function withLegacyBrowserAttempt(
           ? await recoverBrowserAuthority(selected)
           : selected.authority;
       if (authority === undefined || browserReservationIsLive(authority)) return unavailable();
-      const started = { id: crypto.randomUUID(), provider: oauth.data };
+      const body =
+        request.method === 'POST'
+          ? await request
+              .clone()
+              .formData()
+              .catch(() => null)
+          : null;
+      const returnPath = legacyBrowserReturnPath(
+        body === null ? undefined : onlyString(body.getAll('callbackUrl')),
+        setup.appOrigin
+      );
+      const started: OAuthStart = {
+        id: crypto.randomUUID(),
+        provider: oauth.data,
+        returnPath,
+        mode,
+      };
       const response = await handle(started, secure);
       let location = response.headers.get('location');
       if (location === null && response.ok) {
@@ -292,7 +319,9 @@ export async function withLegacyBrowserAttempt(
       return response;
     }
     if (action === 'callback' && provider === 'passkey') return unavailable();
-    if (action !== 'callback' || (!oauth.success && !credentials)) return handle();
+    if (action !== 'callback' || (!oauth.success && !credentials)) {
+      return mode === 'reauth' ? unavailable() : handle();
+    }
     let original: BrowserAuthority | null = null;
     let savedStart: AttemptContext['savedStart'] = null;
     let credentialReservation: string | null = null;
@@ -310,7 +339,8 @@ export async function withLegacyBrowserAttempt(
       const row = await readBrowserContinuation(correlation, 'oauth_start');
       if (row === undefined) return unavailable();
       const facts = oauthStartSchema.safeParse(row.facts);
-      if (!facts.success || facts.data.provider !== oauth.data) return unavailable();
+      if (!facts.success || facts.data.provider !== oauth.data || facts.data.mode !== mode)
+        return unavailable();
       oauthAttempt = facts.data;
       for (const kind of ['state', 'pkce', 'nonce', 'return']) {
         const name = oauthCookieName(oauthAttempt, secure, kind);
@@ -318,13 +348,11 @@ export async function withLegacyBrowserAttempt(
         if (values.length > 1 || (kind === 'state' && values.length !== 1)) return unavailable();
       }
       savedStart = { binding_hash: row.binding_hash, generation: row.generation, correlation };
-      returnPath = legacyBrowserReturnPath(
-        (await cookies()).get(oauthCookieName(oauthAttempt, secure, 'return'))?.value,
-        setup.appOrigin
-      );
+      returnPath = facts.data.returnPath;
     } else {
       if (!isOrigin || request.method !== 'POST') return unavailable();
       const selected = await readBrowserAuthority(cookieHeader, secure);
+      if (mode === 'reauth' && selected.kind !== 'ended') return unavailable();
       if (
         selected.kind === 'unbound' ||
         selected.kind === 'unavailable' ||
@@ -348,7 +376,15 @@ export async function withLegacyBrowserAttempt(
         return unavailable();
       }
     }
-    const attempt: AttemptContext = { request, original, savedStart, provider, returnPath };
+    const attempt: AttemptContext = {
+      request,
+      original,
+      savedStart,
+      provider,
+      returnPath,
+      secure,
+      mode,
+    };
     try {
       const response = await attempts.run(attempt, () => handle(oauthAttempt, secure));
       if (

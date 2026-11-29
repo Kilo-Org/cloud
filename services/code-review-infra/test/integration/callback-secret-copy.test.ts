@@ -289,10 +289,7 @@ describe('runCallbackSecretCopy on the cron trigger', () => {
 
     const receipts = await Promise.all([run(fake.fetch), run(fake.fetch)]);
 
-    expect(receipts.map(receipt => receipt.outcome).sort()).toEqual([
-      'already_claimed',
-      'created',
-    ]);
+    expect(receipts.map(receipt => receipt.outcome).sort()).toEqual(['already_claimed', 'created']);
     expect(receipts.find(receipt => receipt.outcome === 'already_claimed')?.reason).toBe(
       'claim_exists'
     );

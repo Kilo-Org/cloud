@@ -110,12 +110,11 @@ const COUNTER_ROUTE = 'review';
 /**
  * This Worker's origin in each STS environment: the RFC 9728 `resource` and the base of the
  * challenge's metadata URL. Fixed here, never read from the request. Production is the script's
- * `workers.dev` address (it has no routes); development is the `wrangler dev` port. There is no
- * staging deployment, so an STS mode with `STS_ENVIRONMENT=staging` answers 500.
+ * `workers.dev` address (it has no routes). There is no staging deployment, so an STS mode with
+ * `STS_ENVIRONMENT=staging` answers 500.
  */
 const RESOURCE_ORIGINS: Readonly<Partial<Record<StsEnvironment, string>>> = {
   production: 'https://kilo-code-review-worker.engineering-e11.workers.dev',
-  development: 'http://localhost:8789',
 };
 
 /** RFC 9728 protected-resource metadata path; every STS 401 challenge names it. */

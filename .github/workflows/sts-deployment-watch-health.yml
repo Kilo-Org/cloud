@@ -115,10 +115,12 @@ jobs:
               // No watermark: a verified receipt still holds, as in the script.
             }
             const add = (id, attempt, startedAt) => checks.push({ id, attempt, startedAt });
+            // The pinned github-script Context does not expose the attempt number.
+            const runAttempt = Number(process.env.GITHUB_RUN_ATTEMPT);
             let attemptReads = 0;
-            if (context.runAttempt > 1) {
+            if (Number.isSafeInteger(runAttempt) && runAttempt > 1) {
               for (
-                let number = context.runAttempt - 1;
+                let number = runAttempt - 1;
                 number >= 1 && attemptReads < 3;
                 number -= 1
               ) {

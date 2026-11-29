@@ -1171,6 +1171,7 @@ test('the inline fallback script decides from stubs with the schedule lane and a
     blobResponse = null,
     healthRowsOverride = [healthRow()],
     healthRunReceipts = {},
+    runAttempt = '1',
   } = {}) => {
     const outputs = {};
     const calls = [];
@@ -1207,7 +1208,13 @@ test('the inline fallback script decides from stubs with the schedule lane and a
                 {
                   id: args.run_id,
                   name: 'health',
-                  steps: [{ name: HEALTH_NOTIFY_STEP, conclusion: 'success' }],
+                  steps: [
+                    {
+                      name:
+                        args.run_id === 9 ? 'Notify Slack of a failed check' : HEALTH_NOTIFY_STEP,
+                      conclusion: 'success',
+                    },
+                  ],
                 },
               ],
             },
@@ -1225,7 +1232,6 @@ test('the inline fallback script decides from stubs with the schedule lane and a
       repo: { owner: 'Kilo-Org', repo: 'cloud' },
       serverUrl: 'https://github.com',
       runId: 9,
-      runAttempt: 2,
     };
     const runner = new Function(
       'github',
@@ -1236,6 +1242,7 @@ test('the inline fallback script decides from stubs with the schedule lane and a
       'AbortSignal',
       'URL',
       'console',
+      'process',
       `return (async () => { ${script} })();`
     );
     await runner(
@@ -1253,7 +1260,8 @@ test('the inline fallback script decides from stubs with the schedule lane and a
       Buffer,
       AbortSignal,
       URL,
-      { log: () => {} }
+      { log: () => {} },
+      { env: { GITHUB_RUN_ATTEMPT: runAttempt } }
     );
     return { outputs, calls, fetches };
   };
@@ -1266,6 +1274,15 @@ test('the inline fallback script decides from stubs with the schedule lane and a
   assert.equal(ok.fetches[0].init.redirect, 'error');
   assert.equal(ok.fetches[0].init.signal, requestArgs.request.signal);
   assert.equal(ok.fetches[0].init.headers, undefined);
+  const rerunOnly = await execute({ healthRowsOverride: [], runAttempt: '2' });
+  assert.ok(
+    rerunOnly.calls.some(
+      ([kind, args]) => kind === 'attempt' && args.run_id === 9 && args.attempt_number === 1
+    )
+  );
+  assert.equal(rerunOnly.calls.find(([kind]) => kind === 'request')?.[1].job_id, 9);
+  assert.equal(rerunOnly.outputs.alreadyPaged, 'true');
+  assert.equal(rerunOnly.outputs.notify, undefined);
   // A headerless body over the cap is cancelled and makes no decision.
   let cancelled = false;
   const oversized = {

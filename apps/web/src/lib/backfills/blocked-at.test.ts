@@ -3,6 +3,7 @@ import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users } from '@kilocode/db';
 import { eq } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { explainUserBackfillCandidates } from '@/tests/helpers/user-backfill-plan.helper';
 import { backfillBlockedAtBatch, blockedAtBackfillCandidates } from './blocked-at';
 
 beforeEach(async () => {
@@ -39,6 +40,13 @@ describe('blockedAtBackfillCandidates', () => {
     expect(matches).not.toContain(alreadyBackfilled.id);
     expect(matches).not.toContain(softDeleted.id);
     expect(matches).not.toContain(deletionInProgress.id);
+  });
+
+  it('reads candidates from their partial index instead of scanning the table', async () => {
+    const plan = await explainUserBackfillCandidates(blockedAtBackfillCandidates);
+
+    expect(plan).toContain('IDX_kilocode_users_missing_blocked_at');
+    expect(plan).not.toContain('Seq Scan');
   });
 });
 

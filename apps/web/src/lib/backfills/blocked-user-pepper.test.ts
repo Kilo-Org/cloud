@@ -3,6 +3,7 @@ import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users } from '@kilocode/db';
 import { eq } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { explainUserBackfillCandidates } from '@/tests/helpers/user-backfill-plan.helper';
 import {
   backfillBlockedUserPepperBatch,
   blockedUserPepperBackfillCandidates,
@@ -42,6 +43,13 @@ describe('blockedUserPepperBackfillCandidates', () => {
     expect(matches).not.toContain(blockedWithPepper.id);
     expect(matches).not.toContain(unblockedNullPepper.id);
     expect(matches).not.toContain(softDeleted.id);
+  });
+
+  it('reads candidates from their partial index instead of scanning the table', async () => {
+    const plan = await explainUserBackfillCandidates(blockedUserPepperBackfillCandidates);
+
+    expect(plan).toContain('IDX_kilocode_users_missing_api_token_pepper');
+    expect(plan).not.toContain('Seq Scan');
   });
 });
 

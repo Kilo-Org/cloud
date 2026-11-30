@@ -162,6 +162,7 @@ import type {
   ByokApiKeySettings,
 } from './schema-types';
 import { KILOCLAW_PRICE_VERSIONS, type KiloClawPriceVersion } from './kiloclaw-pricing-catalog';
+import { goneOrDeletingBlockedReasonSql } from './user-soft-delete';
 import type {
   OrganizationModeConfig,
   OrganizationGroupPolicies,
@@ -631,6 +632,24 @@ export const kilocode_users = pgTable(
       .where(sql`${table.vercel_downstream_safety_identifier} IS NOT NULL`),
     index('IDX_kilocode_users_normalized_email').on(table.normalized_email),
     index('IDX_kilocode_users_email_domain').on(table.email_domain),
+    // Each predicate matches a scheduled backfill's candidates in apps/web/src/lib/backfills, so the
+    // backfill reads them from a near-empty index instead of scanning the table.
+    index('IDX_kilocode_users_missing_blocked_at')
+      .on(table.id)
+      .where(
+        sql`${table.blocked_reason} IS NOT NULL AND ${table.blocked_at} IS NULL AND NOT ${goneOrDeletingBlockedReasonSql(table.blocked_reason)}`.inlineParams()
+      )
+      .concurrently(),
+    index('IDX_kilocode_users_missing_api_token_pepper')
+      .on(table.id)
+      .where(sql`${table.blocked_reason} IS NOT NULL AND ${table.api_token_pepper} IS NULL`)
+      .concurrently(),
+    index('IDX_kilocode_users_missing_safety_identifiers')
+      .on(table.id)
+      .where(
+        sql`${table.openrouter_upstream_safety_identifier} IS NULL OR ${table.openrouter_downstream_safety_identifier} IS NULL OR ${table.vercel_downstream_safety_identifier} IS NULL`
+      )
+      .concurrently(),
   ]
 );
 

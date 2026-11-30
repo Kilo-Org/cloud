@@ -7,9 +7,11 @@ import {
   generateVercelDownstreamSafetyIdentifier,
 } from '@kilocode/web-shared/lib/ai-gateway/providerHash';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { explainUserBackfillCandidates } from '@/tests/helpers/user-backfill-plan.helper';
 import {
   backfillSafetyIdentifiersBatch,
   countMissingSafetyIdentifiers,
+  safetyIdentifierBackfillCandidates,
 } from './safety-identifiers';
 
 const originalOrg = process.env.OPENROUTER_ORG_ID;
@@ -58,6 +60,15 @@ describe('countMissingSafetyIdentifiers', () => {
 
   it('returns zero for an empty table', async () => {
     await expect(countMissingSafetyIdentifiers()).resolves.toBe(0);
+  });
+});
+
+describe('safetyIdentifierBackfillCandidates', () => {
+  it('reads candidates from their partial index instead of scanning the table', async () => {
+    const plan = await explainUserBackfillCandidates(safetyIdentifierBackfillCandidates);
+
+    expect(plan).toContain('IDX_kilocode_users_missing_safety_identifiers');
+    expect(plan).not.toContain('Seq Scan');
   });
 });
 

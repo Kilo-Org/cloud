@@ -6,7 +6,6 @@ export const IS_IN_AUTOMATED_TEST = !!getEnvVariable('IS_IN_AUTOMATED_TEST');
 export const PAID_CREDIT_EXPIRATION_EFFECTIVE_AT =
   getEnvVariable('PAID_CREDIT_EXPIRATION_EFFECTIVE_AT') || null;
 export const NEXTAUTH_URL = APP_URL;
-export const MAILGUN_API_KEY = getEnvVariable('MAILGUN_API_KEY');
 export const MAILGUN_DOMAIN = getEnvVariable('MAILGUN_DOMAIN');
 export const NEVERBOUNCE_API_KEY = getEnvVariable('NEVERBOUNCE_API_KEY');
 export const WORKOS_API_KEY = getEnvVariable('WORKOS_API_KEY');
@@ -16,7 +15,6 @@ export const GOOGLE_CLIENT_SECRET = getEnvVariable('GOOGLE_CLIENT_SECRET');
 export const ANACONDA_CLIENT_ID = getEnvVariable('ANACONDA_CLIENT_ID');
 export const ANACONDA_CLIENT_SECRET = getEnvVariable('ANACONDA_CLIENT_SECRET');
 export const OPENAI_CLIENT_ID = getEnvVariable('OPENAI_CLIENT_ID');
-export const OPENAI_CLIENT_SECRET = getEnvVariable('OPENAI_CLIENT_SECRET');
 export const GOOGLE_WORKSPACE_OAUTH_CLIENT_ID = getEnvVariable('GOOGLE_WORKSPACE_OAUTH_CLIENT_ID');
 export const GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET = getEnvVariable(
   'GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET'
@@ -71,7 +69,6 @@ export const CLOUD_AGENT_DISPATCH_HEALTH_SECRET = getEnvVariable(
   'CLOUD_AGENT_DISPATCH_HEALTH_SECRET'
 );
 export const USAGE_INGEST_URL = getEnvVariable('USAGE_INGEST_URL');
-export const USAGE_INGEST_PUBLISH_SECRET = getEnvVariable('USAGE_INGEST_PUBLISH_SECRET');
 // The STS issuer of this deployment's environment (https://sts.kiloapps.io, staging
 // https://sts-staging.kiloapps.io): the STS canary route verifies tokens it issued, for the
 // environment `STS_ISSUERS` names it under, and mints from it with the function's Vercel identity.
@@ -189,7 +186,6 @@ export const BYOK_ENCRYPTION_KEY = requireEnv(
 
 // Artificial Analysis API
 export const ARTIFICIAL_ANALYSIS_API_KEY = getEnvVariable('ARTIFICIAL_ANALYSIS_API_KEY');
-export const ENKRYPT_API_KEY = getEnvVariable('ENKRYPT_API_KEY');
 export const ENKRYPT_SYNC_ENABLED = getEnvVariable('ENKRYPT_SYNC_ENABLED') === 'true';
 export const ENKRYPT_PUBLICATION_ENABLED = getEnvVariable('ENKRYPT_PUBLICATION_ENABLED') === 'true';
 
@@ -227,11 +223,6 @@ export const SLACK_ENCRYPTION_KEY = getEnvVariable('SLACK_ENCRYPTION_KEY');
  * `apps/web/src/lib/integrations/platforms/slack/credential-keyset.ts`.
  */
 export const SLACK_CREDENTIAL_KEYSET_JSON = getEnvVariable('SLACK_CREDENTIAL_KEYSET_JSON');
-// Posts notifications from server-side Admin UI code to a fixed Slack channel.
-// Expected to be a Slack Incoming Webhook URL. Keep this server-only.
-export const SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL = getEnvVariable(
-  'SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL'
-);
 
 // Linear (bot integration)
 // The adapter stores installations (including OAuth tokens) via the configured

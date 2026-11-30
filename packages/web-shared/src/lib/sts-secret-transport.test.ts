@@ -358,6 +358,21 @@ describe('installSelectedSecretRead', () => {
     }
   );
 
+  it('rejects a bundle with an empty enrolled replica URL rather than using env', async () => {
+    setRuntime({
+      VERCEL_ENV: 'production',
+      VERCEL_TARGET_ENV: 'production',
+      SECRETS_SOURCE: 'sts',
+    });
+    installSelectedSecretRead(['POSTGRES_REPLICA_US_URL'], { requireCompleteBundle: true });
+    answer(okBundle({ INTERNAL_API_SECRET: DELIVERED, POSTGRES_REPLICA_US_URL: '' }), 200);
+
+    await expect(readInternalApiSecret()).rejects.toMatchObject({ reason: 'missing' });
+    await expect(
+      readServerSecret('POSTGRES_REPLICA_US_URL', 'postgres://legacy.example.test/db')
+    ).rejects.toMatchObject({ reason: 'missing' });
+  });
+
   it('refuses a staging deployment whose STS_URL is production without any request', async () => {
     setRuntime({ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging', SECRETS_SOURCE: 'sts' });
     await expect(readInternalApiSecret()).rejects.toThrow(

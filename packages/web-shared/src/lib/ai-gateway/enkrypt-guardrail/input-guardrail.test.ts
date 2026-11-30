@@ -38,7 +38,11 @@ import type {
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/report';
 import type { EnkryptDetectRequestDetectors } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detectors';
 import { readJsonBody } from '@kilocode/web-shared/tests/helpers/request-body.helper';
-import { recordEnkryptUsageRecords, startEnkryptInputGuardrail } from './input-guardrail';
+import {
+  readEnkryptApiKey,
+  recordEnkryptUsageRecords,
+  startEnkryptInputGuardrail,
+} from './input-guardrail';
 
 jest.mock('next/server', () => ({
   ...jest.requireActual<Record<string, unknown>>('next/server'),
@@ -55,9 +59,6 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detect', () => 
     '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detect'
   ),
   scanRequest: jest.fn(),
-}));
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  ENKRYPT_API_KEY: 'test-enkrypt-key',
 }));
 jest.mock('@kilocode/web-shared/lib/redis', () => {
   const redisClient = { mget: jest.fn(), set: jest.fn() };
@@ -278,6 +279,7 @@ async function runAfterTasks() {
 }
 
 beforeEach(() => {
+  jest.replaceProperty(process, 'env', { ...process.env, ENKRYPT_API_KEY: 'test-enkrypt-key' });
   mockedAfter.mockReset();
   mockedRecordUsage.mockReset().mockResolvedValue(undefined);
   mockedScanRequest.mockReset();
@@ -289,6 +291,35 @@ beforeEach(() => {
 afterEach(() => {
   globalThis.__kilocodeServerSecretRead = undefined;
   jest.restoreAllMocks();
+});
+
+describe('readEnkryptApiKey', () => {
+  it('does not access the legacy environment value when selected by STS', async () => {
+    const readEnv = jest.fn(() => 'legacy-enkrypt-key');
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      get ENKRYPT_API_KEY() {
+        return readEnv();
+      },
+    });
+    const read = jest.fn(async (_name: string, _envValue: string) => 'sts-enkrypt-key');
+    installServerSecretRead(
+      Object.assign(read, { fromSts: (name: string) => name === 'ENKRYPT_API_KEY' })
+    );
+
+    await expect(readEnkryptApiKey(signal)).resolves.toEqual({
+      kind: 'ready',
+      value: 'sts-enkrypt-key',
+    });
+    expect(read).toHaveBeenCalledWith('ENKRYPT_API_KEY', '');
+    expect(readEnv).not.toHaveBeenCalled();
+  });
+
+  it('preserves the exact legacy value', async () => {
+    const key = '  synthetic+key%:/=  ';
+    process.env.ENKRYPT_API_KEY = key;
+    await expect(readEnkryptApiKey(signal)).resolves.toEqual({ kind: 'ready', value: key });
+  });
 });
 
 describe('startEnkryptInputGuardrail', () => {

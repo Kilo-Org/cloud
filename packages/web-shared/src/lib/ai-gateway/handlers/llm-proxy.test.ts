@@ -349,7 +349,6 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   get AUTO_ROUTING_DECISION_SECRET() {
     return mockDecisionSecret;
   },
-  ENKRYPT_API_KEY: 'test-enkrypt-key',
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/processUsage', () => {
   const actual = jest.requireActual('@kilocode/web-shared/lib/ai-gateway/processUsage');
@@ -387,11 +386,19 @@ const mockedResolveOpenRouterModelAlias = jest.mocked(resolveOpenRouterModelAlia
 /** Like the OpenRouter catalog stub, Vercel's list accepts every model unless a test narrows it. */
 const everyVercelModel = { has: () => true } as unknown as ReadonlySet<string>;
 
+const originalEnkryptKey = process.env.ENKRYPT_API_KEY;
+
 beforeEach(() => {
+  process.env.ENKRYPT_API_KEY = 'test-enkrypt-key';
   mockedGetVercelLanguageModelIds.mockResolvedValue(everyVercelModel);
   jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue({});
   mockedResolveOpenRouterModelAlias.mockImplementation(async modelId => modelId);
 });
+afterEach(() => {
+  if (originalEnkryptKey === undefined) delete process.env.ENKRYPT_API_KEY;
+  else process.env.ENKRYPT_API_KEY = originalEnkryptKey;
+});
+
 const mockedEmitApiMetricsForResponse = jest.mocked(emitApiMetricsForResponse);
 const mockedAccountForMicrodollarUsage = jest.mocked(accountForMicrodollarUsage);
 function usageAccountingResult(

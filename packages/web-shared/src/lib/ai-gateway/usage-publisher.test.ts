@@ -1,6 +1,5 @@
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   USAGE_INGEST_URL: 'https://usage.example.test/usage',
-  USAGE_INGEST_PUBLISH_SECRET: 'synthetic-publisher-secret',
 }));
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 
@@ -90,18 +89,19 @@ const payload: LlmUsageQueueMessage = {
 
 const config = jest.requireMock<{
   USAGE_INGEST_URL: string;
-  USAGE_INGEST_PUBLISH_SECRET: string;
 }>('@kilocode/web-shared/lib/config.server');
 const mockFetch = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>();
 const nativeFetch = globalThis.fetch;
-const originalRegion = process.env.VERCEL_REGION;
 let warn: jest.SpiedFunction<typeof console.warn>;
 let info: jest.SpiedFunction<typeof console.info>;
 
 beforeEach(() => {
-  delete process.env.VERCEL_REGION;
   config.USAGE_INGEST_URL = 'https://usage.example.test/usage';
-  config.USAGE_INGEST_PUBLISH_SECRET = 'synthetic-publisher-secret';
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    VERCEL_REGION: undefined,
+    USAGE_INGEST_PUBLISH_SECRET: 'synthetic-publisher-secret',
+  });
   mockFetch.mockReset();
   jest.mocked(captureException).mockClear();
   jest.spyOn(globalThis, 'fetch').mockImplementation(mockFetch);
@@ -110,8 +110,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  if (originalRegion === undefined) delete process.env.VERCEL_REGION;
-  else process.env.VERCEL_REGION = originalRegion;
   jest.restoreAllMocks();
   jest.useRealTimers();
 });
@@ -121,7 +119,7 @@ function expectUnavailableWarning(
   duplicatePossible = false,
   configured: { url?: string; secret?: string } = {
     url: config.USAGE_INGEST_URL,
-    secret: config.USAGE_INGEST_PUBLISH_SECRET,
+    secret: process.env.USAGE_INGEST_PUBLISH_SECRET,
   }
 ) {
   expect(warn.mock.calls).toEqual([
@@ -218,7 +216,8 @@ describe('enqueueUsage', () => {
   test.each(['USAGE_INGEST_URL', 'USAGE_INGEST_PUBLISH_SECRET'] as const)(
     'reports publisher_not_configured without %s and makes no network call',
     async key => {
-      config[key] = '';
+      if (key === 'USAGE_INGEST_URL') config.USAGE_INGEST_URL = '';
+      else delete process.env.USAGE_INGEST_PUBLISH_SECRET;
       expect(await enqueueUsage(payload)).toEqual({
         kind: 'unavailable',
         reason: 'publisher_not_configured',
@@ -384,8 +383,12 @@ describe('enqueueUsage transient retries', () => {
   test.each(['USAGE_INGEST_URL', 'USAGE_INGEST_PUBLISH_SECRET'] as const)(
     'does not attempt or retry missing %s',
     async key => {
-      const configured = { ...config };
-      config[key] = '';
+      const configured = {
+        url: config.USAGE_INGEST_URL,
+        secret: process.env.USAGE_INGEST_PUBLISH_SECRET,
+      };
+      if (key === 'USAGE_INGEST_URL') config.USAGE_INGEST_URL = '';
+      else delete process.env.USAGE_INGEST_PUBLISH_SECRET;
       expect(await enqueueUsage(payload, { retryTransientFailures: true })).toEqual({
         kind: 'unavailable',
         reason: 'publisher_not_configured',
@@ -393,11 +396,8 @@ describe('enqueueUsage transient retries', () => {
       expect(mockFetch).not.toHaveBeenCalled();
       // Check the value that is still set; the emptied one would match any string.
       expectUnavailableWarning('publisher_not_configured', false, {
-        url: key === 'USAGE_INGEST_URL' ? undefined : configured.USAGE_INGEST_URL,
-        secret:
-          key === 'USAGE_INGEST_PUBLISH_SECRET'
-            ? undefined
-            : configured.USAGE_INGEST_PUBLISH_SECRET,
+        url: key === 'USAGE_INGEST_URL' ? undefined : configured.url,
+        secret: key === 'USAGE_INGEST_PUBLISH_SECRET' ? undefined : configured.secret,
       });
     }
   );
@@ -475,7 +475,7 @@ describe('enqueueUsage transient retries', () => {
         expect(received).toEqual([
           {
             method: 'POST',
-            authorization: `Bearer ${config.USAGE_INGEST_PUBLISH_SECRET}`,
+            authorization: `Bearer ${process.env.USAGE_INGEST_PUBLISH_SECRET}`,
             body: JSON.stringify(wirePayload),
           },
         ]);

@@ -35,7 +35,6 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   USAGE_INGEST_URL: 'https://usage.example.test/usage',
-  USAGE_INGEST_PUBLISH_SECRET: 'synthetic-local-secret',
 }));
 jest.mock('./usage-publisher', () => {
   const actual = jest.requireActual<typeof UsagePublisher>('./usage-publisher');
@@ -107,7 +106,6 @@ const {
 const publisher = jest.requireMock<typeof UsagePublisher>('./usage-publisher');
 const config = jest.requireMock<typeof ServerConfig>('@kilocode/web-shared/lib/config.server') as {
   USAGE_INGEST_URL: string;
-  USAGE_INGEST_PUBLISH_SECRET: string;
 };
 const { db } = jest.requireMock<{
   db: { transaction: jest.Mock; query: { microdollar_usage: { findFirst: jest.Mock } } };
@@ -253,7 +251,7 @@ beforeEach(() => {
   process.env.VERCEL_ENV = 'preview';
   bouncer.deliverBouncerUsageEventNow.mockResolvedValue(true);
   config.USAGE_INGEST_URL = 'https://usage.example.test/usage';
-  config.USAGE_INGEST_PUBLISH_SECRET = 'synthetic-local-secret';
+  process.env.USAGE_INGEST_PUBLISH_SECRET = 'synthetic-local-secret';
   process.env.VERCEL_REGION = 'fra1';
   sent = [];
   autoTopUpUser = null;
@@ -327,7 +325,7 @@ function configureQueueEnvironment(overrides: Record<string, string | undefined>
     else process.env[key] = value;
   }
   config.USAGE_INGEST_URL = 'https://usage.example.test/usage';
-  config.USAGE_INGEST_PUBLISH_SECRET = 'synthetic-local-secret';
+  process.env.USAGE_INGEST_PUBLISH_SECRET = 'synthetic-local-secret';
 }
 
 const personalBouncer: NonNullable<MicrodollarUsageContext['bouncer']> = {
@@ -711,7 +709,7 @@ describe('production queued transport details', () => {
 
   test('writes every unconfigured-publisher row but reports at most once per interval', async () => {
     configureQueueEnvironment();
-    config.USAGE_INGEST_PUBLISH_SECRET = '';
+    delete process.env.USAGE_INGEST_PUBLISH_SECRET;
     const record = async () => {
       const lifetime = requestLifetime();
       const result = await lifetime.run(() =>
@@ -1409,7 +1407,7 @@ describe('queued usage accounting', () => {
         }
         if (failure.startsWith('missing')) advancePublisherReportClock();
         if (failure === 'missing_url') config.USAGE_INGEST_URL = '';
-        else if (failure === 'missing_secret') config.USAGE_INGEST_PUBLISH_SECRET = '';
+        else if (failure === 'missing_secret') delete process.env.USAGE_INGEST_PUBLISH_SECRET;
         else if (failure === 'unexpected_rejection')
           jest
             .mocked(publisher.enqueueUsage)

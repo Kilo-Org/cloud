@@ -42,10 +42,6 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detect', () => 
   ),
   ENKRYPT_GUARDRAIL_TIMEOUT_MS: 100,
 }));
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/config.server'),
-  ENKRYPT_API_KEY: 'test-enkrypt-key',
-}));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/call-counter', () => ({
   countEnkryptCalls: () => ({
     fetch: (...args: Parameters<typeof fetch>) => fetch(...args),
@@ -390,6 +386,7 @@ const ONE_MIB = new Uint8Array(1024 * 1024);
 const OVER_LIMIT_CHUNKS = MAX_HELD_OUTPUT_BYTES / ONE_MIB.byteLength + 1;
 
 beforeEach(() => {
+  jest.replaceProperty(process, 'env', { ...process.env, ENKRYPT_API_KEY: 'test-enkrypt-key' });
   mockedAfter.mockReset();
   mockedRecordUsage.mockReset().mockResolvedValue(undefined);
   jest.spyOn(console, 'debug').mockImplementation(() => {});

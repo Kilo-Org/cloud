@@ -197,3 +197,34 @@ describe('resolveLegacyWorkerUrl', () => {
     });
   });
 });
+
+describe('Gateway credentials', () => {
+  it('does not read migrated credentials at configuration import', () => {
+    const secretNames = [
+      'MAILGUN_API_KEY',
+      'OPENAI_CLIENT_SECRET',
+      'USAGE_INGEST_PUBLISH_SECRET',
+      'ENKRYPT_API_KEY',
+      'SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL',
+    ];
+    const secretReads: string[] = [];
+    const env = jest.replaceProperty(
+      process,
+      'env',
+      new Proxy(process.env, {
+        get(target, key, receiver) {
+          if (typeof key === 'string' && secretNames.includes(key)) secretReads.push(key);
+          return Reflect.get(target, key, receiver);
+        },
+      })
+    );
+    try {
+      jest.isolateModules(() => {
+        jest.requireActual('./config.server');
+      });
+      expect(secretReads).toEqual([]);
+    } finally {
+      env.restore();
+    }
+  });
+});

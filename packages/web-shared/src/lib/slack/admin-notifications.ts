@@ -1,6 +1,5 @@
 import 'server-only';
 
-import { SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import type { AnyBlock, MessageAttachment } from '@slack/types';
 
@@ -66,10 +65,7 @@ export async function sendAdminSlackNotification(
   notification: AdminSlackNotification,
   options: { requireConfigured?: boolean } = {}
 ): Promise<void> {
-  const url = await readServerSecret(
-    'SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL',
-    SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL
-  ).catch(() => {
+  const url = await readServerSecret('SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL').catch(() => {
     throw new AdminSlackNotificationError('configuration');
   });
   if (!url) {

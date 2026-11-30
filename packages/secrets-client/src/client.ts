@@ -379,7 +379,11 @@ export function createSecrets(
     async get(name, ctx) {
       const bundle = await currentBundle(ctx);
       if (requiredNames !== undefined && !bundle.checkedRequiredNames) {
-        for (const requiredName of requiredNames) value(bundle, requiredName);
+        for (const requiredName of requiredNames) {
+          if (value(bundle, requiredName) === '') {
+            throw new SecretUnavailableError('missing', { secretName: requiredName });
+          }
+        }
         bundle.checkedRequiredNames = true;
       }
       return value(bundle, name);

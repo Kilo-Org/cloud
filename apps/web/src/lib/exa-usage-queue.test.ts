@@ -16,7 +16,6 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
   EXA_API_KEY: 'synthetic-exa-key',
   USAGE_INGEST_URL: 'https://ingest.synthetic.invalid/usage',
-  USAGE_INGEST_PUBLISH_SECRET: 'synthetic-publish-secret',
 }));
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@kilocode/web-shared/lib/organizations/organization-usage', () => ({
@@ -127,6 +126,10 @@ async function accountingState(userId: string) {
 }
 
 beforeEach(() => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    USAGE_INGEST_PUBLISH_SECRET: 'synthetic-publish-secret',
+  });
   afterCallbacks = [];
   queued.length = 0;
   requestedUrls.length = 0;

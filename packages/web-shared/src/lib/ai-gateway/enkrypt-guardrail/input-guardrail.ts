@@ -25,7 +25,6 @@ import {
   type EnkryptVerdictCacheStore,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/verdict-cache';
 import { countEnkryptCalls } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/call-counter';
-import { ENKRYPT_API_KEY } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { getRedisClient, type RedisClient } from '@kilocode/web-shared/lib/redis';
 import { untilAborted } from '@kilocode/web-shared/lib/until-aborted';
@@ -119,7 +118,7 @@ async function acquire<T>(read: () => Promise<T>, signal: AbortSignal): Promise<
 }
 
 export function readEnkryptApiKey(signal: AbortSignal): Promise<Acquisition<string>> {
-  return acquire(() => readServerSecret('ENKRYPT_API_KEY', ENKRYPT_API_KEY), signal);
+  return acquire(() => readServerSecret('ENKRYPT_API_KEY'), signal);
 }
 
 function verdictCacheStore(signal: AbortSignal, stop: AbortSignal): EnkryptVerdictCacheStore {

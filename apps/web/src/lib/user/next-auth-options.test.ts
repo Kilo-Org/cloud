@@ -304,6 +304,23 @@ describe('OpenAI (ChatGPT) OAuth provider', () => {
     expect(provider?.client.redirect_uris).toEqual([OPENAI_REDIRECT_URI]);
     expect(provider?.token.request).toBeInstanceOf(Function);
   });
+
+  test('reads the legacy client secret lazily without changing its bytes', () => {
+    const provider = authOptions.providers.find(p => p.id === 'openai');
+    if (provider?.type !== 'oauth') throw new Error('Expected an OpenAI OAuth provider');
+    const secret = '  synthetic+client%:/=  ';
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      OPENAI_CLIENT_SECRET: secret,
+    });
+    try {
+      expect(provider.clientSecret).toBe(secret);
+      delete process.env.OPENAI_CLIENT_SECRET;
+      expect(provider.clientSecret).toBe('');
+    } finally {
+      env.restore();
+    }
+  });
 });
 
 describe('sessionAuthOptions', () => {

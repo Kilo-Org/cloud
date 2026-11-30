@@ -491,34 +491,33 @@ async function sendUpstreamFetch({
   for (const [key, value] of Object.entries(ATTRIBUTION_HEADERS)) {
     headers.set(key, value);
   }
-  if (provider.secureProxy) {
-    for (const [key, value] of Object.entries(provider.secureProxy.upstreamAuthHeaders)) {
-      headers.set(key, value);
-    }
-  } else if (!provider.awsBedrock) {
-    let apiKey: string;
-    try {
+  try {
+    if (provider.secureProxy) {
+      for (const [key, value] of Object.entries(provider.secureProxy.upstreamAuthHeaders)) {
+        headers.set(key, value);
+      }
+    } else if (!provider.awsBedrock) {
       // The read itself is left to finish when the wait ends, since other requests may share it.
-      apiKey =
+      const apiKey =
         typeof provider.apiKey === 'string'
           ? provider.apiKey
           : await untilAborted(resolveProviderApiKey(provider.apiKey), combinedSignal);
-    } catch {
-      budgetSignal.removeEventListener('abort', onBudgetExceeded);
-      // Nothing was dialled. The abort that fired first decides the answer, as for a fetch.
-      const abortedByClient = signal !== undefined && combinedSignal.reason === signal.reason;
-      return {
-        type: 'error',
-        response: !combinedSignal.aborted
-          ? upstreamCredentialUnavailableResponse(vercelRequestId)
-          : abortedByClient
-            ? clientDisconnectResponse(vercelRequestId)
-            : upstreamFetchFailureResponse('request_timeout', vercelRequestId, reasoningEffort),
-        notInvoked: true,
-      };
+      if (provider.apiKeyHeader === 'x-api-key') headers.set('x-api-key', apiKey);
+      else headers.set('Authorization', `Bearer ${apiKey}`);
     }
-    if (provider.apiKeyHeader === 'x-api-key') headers.set('x-api-key', apiKey);
-    else headers.set('Authorization', `Bearer ${apiKey}`);
+  } catch {
+    budgetSignal.removeEventListener('abort', onBudgetExceeded);
+    // Header validation errors can include the credential. Never log or return the error.
+    const abortedByClient = signal !== undefined && combinedSignal.reason === signal.reason;
+    return {
+      type: 'error',
+      response: !combinedSignal.aborted
+        ? upstreamCredentialUnavailableResponse(vercelRequestId)
+        : abortedByClient
+          ? clientDisconnectResponse(vercelRequestId)
+          : upstreamFetchFailureResponse('request_timeout', vercelRequestId, reasoningEffort),
+      notInvoked: true,
+    };
   }
   if (!isMultipartBody) {
     headers.set('Content-Type', 'application/json');

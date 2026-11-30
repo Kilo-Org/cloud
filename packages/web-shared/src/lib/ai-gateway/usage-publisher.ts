@@ -1,10 +1,8 @@
 import 'server-only';
 
 import { captureException } from '@sentry/nextjs';
-import {
-  USAGE_INGEST_URL,
-  USAGE_INGEST_PUBLISH_SECRET,
-} from '@kilocode/web-shared/lib/config.server';
+import { USAGE_INGEST_URL } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 import {
   toUsageRecordWireBody,
@@ -236,7 +234,7 @@ export async function enqueueEnkryptUsage(
 /**
  * True when the Exa queue fallback is configured: under `legacy` the ingest URL maps to the
  * sibling `/exa-usage` path and the publish secret is enrolled or set in the environment;
- * under `sts` the STS destination is valid. This preflight never reads the credential.
+ * under `sts` the STS destination is valid. This preflight never fetches a credential from STS.
  */
 export function isExaUsagePublicationConfigured(): boolean {
   const target = publisherTarget(EXA_USAGE_INGEST_PATH);
@@ -244,7 +242,7 @@ export function isExaUsagePublicationConfigured(): boolean {
     target !== null &&
     (target.kind === 'sts' ||
       serverSecretFromSts('USAGE_INGEST_PUBLISH_SECRET') ||
-      Boolean(USAGE_INGEST_PUBLISH_SECRET))
+      Boolean(getEnvVariable('USAGE_INGEST_PUBLISH_SECRET')))
   );
 }
 
@@ -316,7 +314,7 @@ function publisherTarget(path: IngestPath): PublisherTarget | null {
 async function publisherCredential(path: IngestPath): Promise<PublisherCredential | null> {
   const target = publisherTarget(path);
   if (!target || target.kind === 'sts') return target;
-  const secret = await readServerSecret('USAGE_INGEST_PUBLISH_SECRET', USAGE_INGEST_PUBLISH_SECRET);
+  const secret = await readServerSecret('USAGE_INGEST_PUBLISH_SECRET');
   return secret ? { ...target, secret } : null;
 }
 

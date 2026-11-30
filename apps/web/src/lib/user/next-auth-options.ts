@@ -120,7 +120,6 @@ import {
   ANACONDA_CLIENT_ID,
   ANACONDA_CLIENT_SECRET,
   OPENAI_CLIENT_ID,
-  OPENAI_CLIENT_SECRET,
   LINKEDIN_CLIENT_ID,
   LINKEDIN_CLIENT_SECRET,
   WORKOS_API_KEY,
@@ -134,6 +133,7 @@ import {
   APPLE_KEY_ID,
   APPLE_PRIVATE_KEY,
 } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { NEXTAUTH_SECRET } from '@/lib/web-config.server';
 import jwt from 'jsonwebtoken';
 import type { UUID } from 'node:crypto';
@@ -1042,7 +1042,9 @@ const openAiProvider: OAuthConfig<Profile> & { callbackUrl: string } = {
     redirect_uris: [OPENAI_REDIRECT_URI],
   },
   clientId: OPENAI_CLIENT_ID,
-  clientSecret: OPENAI_CLIENT_SECRET,
+  get clientSecret() {
+    return getEnvVariable('OPENAI_CLIENT_SECRET');
+  },
   callbackUrl: OPENAI_REDIRECT_URI,
   authorization: { params: { scope: OPENAI_IDENTITY_SCOPE, resource: OPENAI_RESOURCE } },
   token: {

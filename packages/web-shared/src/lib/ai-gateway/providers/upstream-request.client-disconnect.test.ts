@@ -266,6 +266,21 @@ describe('upstreamRequest provider key read', () => {
     expectNoUpstreamFailureLogged();
   });
 
+  it('rejects a multiline provider key without exposing it', async () => {
+    const pending = request(new AbortController().signal);
+    keyRead.resolve('fixture-first-line\r\nfixture-second-line');
+    const result = await pending;
+
+    if (result.type !== 'error') throw new Error('expected an error result');
+    expect(result.response.status).toBe(503);
+    expect(result.notInvoked).toBe(true);
+    const body = await result.response.text();
+    expect(body).toContain('temporarily_unavailable');
+    expect(body).not.toMatch(/fixture-(first|second)-line/);
+    expect(global.fetch).not.toHaveBeenCalled();
+    expectNoUpstreamFailureLogged();
+  });
+
   it('sends the key it read', async () => {
     const pending = request(new AbortController().signal);
     keyRead.resolve('test-gateway-key');

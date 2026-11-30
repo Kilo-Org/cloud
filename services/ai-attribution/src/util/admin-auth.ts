@@ -29,7 +29,7 @@ export function validateAdminSecret(
 export const adminAuthMiddleware = createMiddleware<HonoContext>(async (c, next) => {
   const secretHeader = c.req.header(ADMIN_SECRET_HEADER);
   const ctx = requestContext(c);
-  const expectedSecret = await readAiAttributionSecret(c.env, 'AI_ATTRIBUTION_ADMIN_SECRET', ctx);
+  const expectedSecret = await readAiAttributionSecret(c.env, 'ADMIN_SECRET', ctx);
 
   const result = validateAdminSecret(secretHeader ?? null, expectedSecret);
 
@@ -37,7 +37,7 @@ export const adminAuthMiddleware = createMiddleware<HonoContext>(async (c, next)
     logger.warn('Admin authentication failed', { error: result.error });
     return c.json({ success: false, error: result.error }, 401);
   }
-  compareAdmittedSecret(c.env, ctx, 'AI_ATTRIBUTION_ADMIN_SECRET', expectedSecret);
+  compareAdmittedSecret(c.env, ctx, 'ADMIN_SECRET', expectedSecret);
 
   logger.info('Admin request authenticated');
   observeInternalAuth(

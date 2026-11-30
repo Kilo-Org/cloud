@@ -277,26 +277,28 @@ async function briefingPriceRates(
   if (aliasTarget && !targetExtra && !target) throw new Error('model_pricing_unavailable');
   let rates: TextPricingRates[];
   try {
-    rates = [entry, ...(targetExtra ? [targetExtra] : target ? [target] : [])].map(item =>
-      applyTieredPricingRates(
-        item.id,
-        textPricingRates(
-          applyCustomPricingToPricing(
-            customPricingConfig,
-            item.id,
-            item === extra || item === targetExtra
-              ? item.pricing
-              : pickerModelPricing(
-                  item,
-                  endpointsMetadata,
-                  preferredProviderOrderConfig,
-                  vercelPricing,
-                  'worstCase'
-                )
-          )
-        ),
-        customPricingConfig,
-        inputTokensBound
+    rates = await Promise.all(
+      [entry, ...(targetExtra ? [targetExtra] : target ? [target] : [])].map(async item =>
+        applyTieredPricingRates(
+          item.id,
+          textPricingRates(
+            applyCustomPricingToPricing(
+              customPricingConfig,
+              item.id,
+              item === extra || item === targetExtra
+                ? item.pricing
+                : await pickerModelPricing(
+                    item,
+                    endpointsMetadata,
+                    preferredProviderOrderConfig,
+                    vercelPricing,
+                    'worstCase'
+                  )
+            )
+          ),
+          customPricingConfig,
+          inputTokensBound
+        )
       )
     );
   } catch {

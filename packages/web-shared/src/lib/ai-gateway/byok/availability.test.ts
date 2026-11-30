@@ -12,6 +12,7 @@ import {
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
   getVercelModelsMetadataFromDatabase: jest.fn(),
+  getOpenRouterModelsMetadataFromDatabase: jest.fn(async () => ({})),
   getVercelLanguageModelIdsFromDatabase: jest.fn(),
   isValidOpenRouterModelId: jest.fn(),
 }));
@@ -21,6 +22,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVerc
 
 import {
   getVercelLanguageModelIdsFromDatabase,
+  getOpenRouterModelsMetadataFromDatabase,
   getVercelModelsMetadataFromDatabase,
   isValidOpenRouterModelId,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
@@ -77,6 +79,7 @@ beforeEach(() => {
   // Gateway keys are covered in model-providers.test.ts; keep them out of these cases.
   jest.mocked(getVercelLanguageModelIdsFromDatabase).mockResolvedValue(new Set());
   jest.mocked(isValidOpenRouterModelId).mockResolvedValue(false);
+  jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValue({});
 });
 
 describe('addUserByokAvailability', () => {

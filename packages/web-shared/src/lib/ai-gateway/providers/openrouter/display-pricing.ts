@@ -153,6 +153,16 @@ export function maxEndpointPricing(
   return result;
 }
 
+/** Whether an endpoint charges nothing at any time of day or context length. A missing price is free. */
+export function isZeroEndpointPricing(pricing: EndpointPricing | undefined): boolean {
+  const worstCase = getWorstCaseModelPricing(pricing);
+  if (!worstCase) return false;
+  return PRICE_KEYS.every(key => {
+    const price = worstCase[key];
+    return price === undefined || Number.parseFloat(price) === 0;
+  });
+}
+
 /** Which price of an endpoint to show: the likely short-context one, or the highest it can charge. */
 export type PricingMode = 'shortContext' | 'worstCase';
 

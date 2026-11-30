@@ -81,7 +81,7 @@ function combineRates(a: TextPricingRates, b: TextPricingRates): TextPricingRate
   };
 }
 
-function pickerRequestPrice(
+async function pickerRequestPrice(
   modelId: string,
   models: GatewayModelMap,
   catalog: OpenRouterCatalogModel[],
@@ -89,7 +89,7 @@ function pickerRequestPrice(
   vercelPricingMetadata: VercelPricingMetadata,
   customPricingConfig: CustomPricingConfig,
   inputTokenCeiling: number
-): TextPricingRates {
+): Promise<TextPricingRates> {
   const extra = pickerExtraModel(modelId);
   const model = extra ?? catalog.find(entry => entry.id === modelId);
   if (!model) throw new Error('Model pricing is unavailable');
@@ -98,7 +98,7 @@ function pickerRequestPrice(
     model.id,
     extra
       ? model.pricing
-      : pickerModelPricing(
+      : await pickerModelPricing(
           model,
           models,
           preferredProviderOrderConfig,
@@ -367,7 +367,7 @@ export async function enforceRequestCostLimit(
       return refused('Model alias target changed before bounded spending admission');
 
     const inputTokenCeiling = requestTextBytes(body) + 2048;
-    const requestedPrice = pickerRequestPrice(
+    const requestedPrice = await pickerRequestPrice(
       model,
       models,
       rawCatalog.data,
@@ -377,7 +377,7 @@ export async function enforceRequestCostLimit(
       inputTokenCeiling
     );
     const targetPrice = aliasTarget
-      ? pickerRequestPrice(
+      ? await pickerRequestPrice(
           aliasTarget,
           models,
           rawCatalog.data,

@@ -11,9 +11,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
   return {
     ...actual,
     isValidOpenRouterModelId: jest.fn(async () => true),
-    getOpenRouterModelsMetadataFromDatabase: jest.fn(
-      actual.getOpenRouterModelsMetadataFromDatabase
-    ),
+    getOpenRouterModelsMetadataFromDatabase: jest.fn(async () => ({})),
     getVercelModelsMetadataFromDatabase: jest.fn(actual.getVercelModelsMetadataFromDatabase),
     getVercelLanguageModelIdsFromDatabase: jest.fn(actual.getVercelLanguageModelIdsFromDatabase),
   };
@@ -2104,6 +2102,13 @@ describe('BYOK Router', () => {
         ...fillerEndpointsRows(VERCEL_AI_GATEWAY),
       ];
       await db.insert(ai_gateway_metadata_cache).values(rows);
+      jest
+        .mocked(getOpenRouterModelsMetadataFromDatabase)
+        .mockImplementation(
+          jest.requireActual<typeof GatewayModelsCache>(
+            '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache'
+          ).getOpenRouterModelsMetadataFromDatabase
+        );
 
       try {
         const caller = await createCallerForUser(ownerUser.id);
@@ -2127,6 +2132,7 @@ describe('BYOK Router', () => {
             rows.map(row => row.url)
           )
         );
+        jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockImplementation(async () => ({}));
       }
     });
 
@@ -2194,9 +2200,7 @@ describe('BYOK Router', () => {
         const actual = jest.requireActual<typeof GatewayModelsCache>(
           '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache'
         );
-        jest
-          .mocked(getOpenRouterModelsMetadataFromDatabase)
-          .mockImplementation(actual.getOpenRouterModelsMetadataFromDatabase);
+        jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockImplementation(async () => ({}));
         jest
           .mocked(getVercelModelsMetadataFromDatabase)
           .mockImplementation(actual.getVercelModelsMetadataFromDatabase);

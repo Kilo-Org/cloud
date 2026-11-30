@@ -10,6 +10,7 @@ import { isByokServableCatalogModelId, isKiloCatalogModelId } from './servable-c
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
   isValidOpenRouterModelId: jest.fn(),
   getVercelLanguageModelIdsFromDatabase: jest.fn(),
+  getOpenRouterModelsMetadataFromDatabase: jest.fn(async () => ({})),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel', () => ({
   isValidVercelModelId: jest.fn(),

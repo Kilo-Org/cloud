@@ -192,7 +192,7 @@ describe('POST /api/fim/completions', () => {
     jest.resetAllMocks();
     globalThis.fetch = mockedFetch;
     mockedLogMicrodollarUsage.mockResolvedValue(null);
-    jest.mocked(isFreeModel).mockReturnValue(false);
+    jest.mocked(isFreeModel).mockResolvedValue(false);
     mockedDecide.mockResolvedValue(null);
     mockedReleaseDecideLease.mockResolvedValue(undefined);
     mockedResolveOrganizationMemberModelDecision.mockResolvedValue({

@@ -882,7 +882,7 @@ describe('getProvider routing decision', () => {
       model: { ...model, id: 'kimi-k2.6-free' },
     });
     const requestedModel = 'zai-coding/kimi-k2.6-free';
-    expect(isFreeModel(requestedModel)).toBe(true);
+    await expect(isFreeModel(requestedModel)).resolves.toBe(true);
     const decisions: ProviderRoutingDecision[] = [];
 
     const result = await getProvider(

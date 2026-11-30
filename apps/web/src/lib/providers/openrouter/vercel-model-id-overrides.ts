@@ -30,15 +30,15 @@ function compareByOpenRouterModelId(a: VercelModelIdOverride, b: VercelModelIdOv
 }
 
 /** Free and paid models share a canonical ID, so they are indexed apart and never paired. */
-function canonicalIndexKey(canonicalId: string, modelId: string) {
-  return `${isFreeModel(modelId) ? 'free' : 'paid'}:${canonicalId}`;
+async function canonicalIndexKey(canonicalId: string, modelId: string) {
+  return `${(await isFreeModel(modelId)) ? 'free' : 'paid'}:${canonicalId}`;
 }
 
-function indexIdsByCanonicalId(
+async function indexIdsByCanonicalId(
   entry: unknown,
   providerId: string,
   availableModelIds: ReadonlySet<string>
-): ReadonlyMap<string, string> {
+): Promise<ReadonlyMap<string, string>> {
   const index = new Map<string, string>();
   const provider = ModelsDevProviderSchema.safeParse(entry);
   if (!provider.success) {
@@ -48,24 +48,24 @@ function indexIdsByCanonicalId(
   for (const model of Object.values(provider.data.models)) {
     if (!model.canonical_model_id) continue;
     if (!availableModelIds.has(model.id)) continue;
-    const key = canonicalIndexKey(model.canonical_model_id, model.id);
+    const key = await canonicalIndexKey(model.canonical_model_id, model.id);
     index.set(key, preferredModelId(index.get(key), model.id));
   }
   return index;
 }
 
-export function buildVercelModelIdOverrides(params: {
+export async function buildVercelModelIdOverrides(params: {
   modelsDevCatalog: ModelsDevCatalog;
   openrouterModelIds: ReadonlySet<string>;
   vercelModelIds: ReadonlySet<string>;
-}): VercelModelIdOverride[] {
+}): Promise<VercelModelIdOverride[]> {
   const { modelsDevCatalog, openrouterModelIds, vercelModelIds } = params;
-  const openrouterByCanonicalId = indexIdsByCanonicalId(
+  const openrouterByCanonicalId = await indexIdsByCanonicalId(
     modelsDevCatalog[MODELS_DEV_OPENROUTER_PROVIDER],
     MODELS_DEV_OPENROUTER_PROVIDER,
     openrouterModelIds
   );
-  const vercelByCanonicalId = indexIdsByCanonicalId(
+  const vercelByCanonicalId = await indexIdsByCanonicalId(
     modelsDevCatalog[MODELS_DEV_VERCEL_PROVIDER],
     MODELS_DEV_VERCEL_PROVIDER,
     vercelModelIds

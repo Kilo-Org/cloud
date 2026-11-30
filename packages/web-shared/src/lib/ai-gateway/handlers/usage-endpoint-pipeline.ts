@@ -185,11 +185,12 @@ export async function handleUsageEndpointRequest<Body>(
     );
   }
 
+  const isFreeRequestedModel = await isFreeModel(requestedModelLowerCased);
   const authSpan = startInactiveSpan({ name: 'auth-check' });
   const auth = await getUserFromAuth({ adminOnly: false, expectedAudience: KILO_GATEWAY_AUDIENCE });
   const caller = endpoint.allowAnonymousFreeModels
     ? resolveGatewayCaller(auth, {
-        allowAnonymous: isFreeModel(requestedModelLowerCased),
+        allowAnonymous: isFreeRequestedModel,
         ipAddress,
       })
     : resolveGatewayCaller(auth, { allowAnonymous: false, passThroughAuthFailure: true });
@@ -210,7 +211,7 @@ export async function handleUsageEndpointRequest<Body>(
   const feature = validateFeatureHeader(
     request.headers.get(FEATURE_HEADER) || endpoint.defaultFeature
   );
-  if (isFreeModel(requestedModelLowerCased)) {
+  if (isFreeRequestedModel) {
     const rateLimited = await freeModelRateLimitRejection({
       request,
       caller,

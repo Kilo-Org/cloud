@@ -165,18 +165,18 @@ export function formatName(model: OpenRouterCatalogModel, preferredIndex: number
  * short-context peak route price when the gateway metadata knows one, otherwise the entry's own
  * undiscounted catalog price. In `worstCase` mode, long-context surcharges count too.
  */
-export function pickerModelPricing(
+export async function pickerModelPricing(
   model: OpenRouterCatalogModel,
   endpointsMetadata: GatewayModelMap,
   preferredProviderOrderConfig: PreferredProviderOrderConfig,
   vercel: VercelPricingMetadata,
   mode: PricingMode
-): OpenRouterCatalogModel['pricing'] {
+): Promise<OpenRouterCatalogModel['pricing']> {
   const preferredProvider = resolvePreferredProviderOrder(
     preferredProviderOrderConfig,
     model.id
   ).at(0);
-  const vercelModel = getVercelModelForPricing(vercel, model.id);
+  const vercelModel = await getVercelModelForPricing(vercel, model.id);
   const openRouterModel = endpointsMetadata[model.id];
   if (!openRouterModel && vercelModel) {
     // A model only Vercel serves is priced like its preferred provider's Vercel endpoint.
@@ -275,8 +275,10 @@ async function listCatalogModels(
       definition.public.inference_providers,
     ])
   );
-  const publicCustomLlmModels = publicCustomLlms.map(({ public_id, definition }) =>
-    convertCustomLlmToCatalogModel(public_id, definition)
+  const publicCustomLlmModels = await Promise.all(
+    publicCustomLlms.map(({ public_id, definition }) =>
+      convertCustomLlmToCatalogModel(public_id, definition)
+    )
   );
   const isListableGatewayModelId = (modelId: string) =>
     // OpenRouter may add a model after a custom LLM claimed its id, and
@@ -297,9 +299,9 @@ async function listCatalogModels(
     }),
     getTerminalBenchSummaries({ fromDb }),
   ]);
-  const gatewayModels = listedModels
-    .map((model): OpenRouterCatalogModel => {
-      const pricing = pickerModelPricing(
+  const listedGatewayModels = await Promise.all(
+    listedModels.map(async (model): Promise<OpenRouterCatalogModel> => {
+      const pricing = await pickerModelPricing(
         model,
         endpointsMetadata,
         preferredProviderOrderConfig,
@@ -325,21 +327,22 @@ async function listCatalogModels(
         alias_target: aliasTarget,
       };
     })
-    .concat(
-      vercelOnlyCatalogModels
-        .filter(model => isListableGatewayModelId(model.id))
-        .map(model => ({
-          ...model,
-          pricing: pickerModelPricing(
-            model,
-            endpointsMetadata,
-            preferredProviderOrderConfig,
-            vercelPricingMetadata,
-            'shortContext'
-          ),
-        }))
-    )
-    .concat(autoModels);
+  );
+  const vercelOnlyGatewayModels = await Promise.all(
+    vercelOnlyCatalogModels
+      .filter(model => isListableGatewayModelId(model.id))
+      .map(async model => ({
+        ...model,
+        pricing: await pickerModelPricing(
+          model,
+          endpointsMetadata,
+          preferredProviderOrderConfig,
+          vercelPricingMetadata,
+          'shortContext'
+        ),
+      }))
+  );
+  const gatewayModels = listedGatewayModels.concat(vercelOnlyGatewayModels, autoModels);
   // Kept beside its own entry because ids may repeat; only the alias lookup below goes by id.
   const gatewayModelsWithPricing = gatewayModels.map(model => ({
     model,
@@ -391,7 +394,7 @@ async function enrichCatalogModels(
       const isPublicCustomLlmModel = publicCustomLlmProviders.has(model.id);
       // The free class belongs to the model that is served and billed, which a `~` alias names by its target.
       const servedModelId = providerLookupId(model);
-      const isFree = isFreeModel(servedModelId);
+      const isFree = await isFreeModel(servedModelId);
       const addPdf =
         !isPublicCustomLlmModel &&
         isPdfSupportingModel(model.id) &&

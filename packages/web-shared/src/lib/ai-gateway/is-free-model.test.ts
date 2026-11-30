@@ -6,11 +6,25 @@ import {
   isDeniedByProviderPrivacy,
   isFreeModel,
 } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
+import type * as GatewayModelsCache from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
+import { getOpenRouterModelsMetadataFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import {
   customLlmDefinition,
   deleteCustomLlmForTest,
   insertCustomLlmForTest,
 } from '@kilocode/web-shared/tests/helpers/custom-llm.helper';
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => {
+  const actual = jest.requireActual<typeof GatewayModelsCache>(
+    '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache'
+  );
+  return {
+    ...actual,
+    getOpenRouterModelsMetadataFromDatabase: jest.fn(
+      actual.getOpenRouterModelsMetadataFromDatabase
+    ),
+  };
+});
 
 const pricing: CustomPricingTiers = [
   {
@@ -44,10 +58,10 @@ afterEach(() => {
 });
 
 describe('isFreeModel', () => {
-  test('judges custom LLM ids by the same rules as other ids', () => {
-    expect(isFreeModel('acme/custom-model')).toBe(false);
-    expect(isFreeModel('acme/custom-model-free')).toBe(true);
-    expect(isFreeModel('stealth/custom-model')).toBe(true);
+  test('judges custom LLM ids by the same rules as other ids', async () => {
+    await expect(isFreeModel('acme/custom-model')).resolves.toBe(false);
+    await expect(isFreeModel('acme/custom-model-free')).resolves.toBe(true);
+    await expect(isFreeModel('stealth/custom-model')).resolves.toBe(true);
   });
 
   test.each([
@@ -55,34 +69,133 @@ describe('isFreeModel', () => {
     ['acme/x:free', true],
     ['stealth/model-alpha', true],
     ['anthropic/claude-haiku-4.5', false],
-  ])('judges %s -> %s without reading the environment', (model, expected) => {
-    expect(isFreeModel(model)).toBe(expected);
+  ])('judges %s -> %s without reading the environment', async (model, expected) => {
+    await expect(isFreeModel(model)).resolves.toBe(expected);
   });
 
-  test('charges nothing for the local fake models while the fake LLM is enabled', () => {
+  test('charges nothing for the local fake models while the fake LLM is enabled', async () => {
     stubFakeLlmEnvironment('local');
 
-    expect(isFreeModel('fake-deterministic')).toBe(true);
-    expect(isFreeModel('kilo/fake-deterministic')).toBe(true);
+    await expect(isFreeModel('fake-deterministic')).resolves.toBe(true);
+    await expect(isFreeModel('kilo/fake-deterministic')).resolves.toBe(true);
     for (const model of LOCAL_FAKE_TRANSCRIPTION_MODEL_IDS) {
-      expect(isFreeModel(model)).toBe(true);
-      expect(isFreeModel(`kilo/${model}`)).toBe(true);
+      await expect(isFreeModel(model)).resolves.toBe(true);
+      await expect(isFreeModel(`kilo/${model}`)).resolves.toBe(true);
     }
   });
 
-  test('charges for the local fake ids once the fake LLM is not reachable', () => {
+  test('charges for the local fake ids once the fake LLM is not reachable', async () => {
     stubFakeLlmEnvironment('local-without-url');
 
-    expect(isFreeModel('fake-deterministic')).toBe(false);
+    await expect(isFreeModel('fake-deterministic')).resolves.toBe(false);
     for (const model of LOCAL_FAKE_TRANSCRIPTION_MODEL_IDS) {
-      expect(isFreeModel(model)).toBe(false);
+      await expect(isFreeModel(model)).resolves.toBe(false);
     }
   });
 
-  test('charges for the local fake ids on a deployment, where a fake is never served', () => {
+  test('charges for the local fake ids on a deployment, where a fake is never served', async () => {
     stubFakeLlmEnvironment('on-vercel');
 
-    expect(isFreeModel('fake-deterministic')).toBe(false);
+    await expect(isFreeModel('fake-deterministic')).resolves.toBe(false);
+  });
+});
+
+describe('isFreeModel model metadata', () => {
+  const zeroPricing = { prompt: '0', completion: '0' };
+  const paidPricing = { prompt: '0.000001', completion: '0.000002' };
+
+  function mockMetadata(
+    endpoints: ReadonlyArray<{ tag: string; pricing?: Record<string, unknown> }> | undefined
+  ) {
+    jest
+      .mocked(getOpenRouterModelsMetadataFromDatabase)
+      .mockResolvedValueOnce(
+        (endpoints
+          ? { 'acme/metered-model': { id: 'acme/metered-model', name: 'Metered', endpoints } }
+          : {}) as Awaited<ReturnType<typeof getOpenRouterModelsMetadataFromDatabase>>
+      );
+  }
+
+  test('is free when every endpoint is priced at zero', async () => {
+    mockMetadata([
+      { tag: 'a', pricing: zeroPricing },
+      { tag: 'b', pricing: { ...zeroPricing, request: '0', input_cache_read: '0' } },
+    ]);
+
+    await expect(isFreeModel('acme/metered-model')).resolves.toBe(true);
+  });
+
+  test('is not free when one endpoint is priced', async () => {
+    mockMetadata([
+      { tag: 'a', pricing: zeroPricing },
+      { tag: 'b', pricing: paidPricing },
+    ]);
+
+    await expect(isFreeModel('acme/metered-model')).resolves.toBe(false);
+  });
+
+  test('is not free when an endpoint has no pricing', async () => {
+    mockMetadata([{ tag: 'a' }]);
+
+    await expect(isFreeModel('acme/metered-model')).resolves.toBe(false);
+  });
+
+  test('is not free when the model is absent from the metadata', async () => {
+    mockMetadata(undefined);
+
+    await expect(isFreeModel('acme/metered-model')).resolves.toBe(false);
+  });
+
+  test('is not free when the model has no endpoints', async () => {
+    mockMetadata([]);
+
+    await expect(isFreeModel('acme/metered-model')).resolves.toBe(false);
+  });
+
+  test('is not free when a zero base price has a long-context override', async () => {
+    mockMetadata([
+      {
+        tag: 'a',
+        pricing: {
+          ...zeroPricing,
+          overrides: [{ min_prompt_tokens: 200000, prompt: '0.000001', completion: '0.000002' }],
+        },
+      },
+    ]);
+
+    await expect(isFreeModel('acme/metered-model')).resolves.toBe(false);
+  });
+
+  test('is not free when a zero base price has a peak tier', async () => {
+    mockMetadata([
+      {
+        tag: 'a',
+        pricing: {
+          ...zeroPricing,
+          overrides: [{ prompt: '0.000001', completion: '0' }],
+        },
+      },
+    ]);
+
+    await expect(isFreeModel('acme/metered-model')).resolves.toBe(false);
+  });
+
+  test('is not free when a zero base price has a Vercel price tier', async () => {
+    mockMetadata([
+      {
+        tag: 'a',
+        pricing: { ...zeroPricing, prompt_tiers: [{ cost: '0.000004', min: 256000 }] },
+      },
+    ]);
+
+    await expect(isFreeModel('acme/metered-model')).resolves.toBe(false);
+  });
+
+  test('does not read the metadata for an id the name rules already free', async () => {
+    jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockClear();
+
+    await expect(isFreeModel('acme/model:free')).resolves.toBe(true);
+    expect(getOpenRouterModelsMetadataFromDatabase).not.toHaveBeenCalled();
   });
 });
 

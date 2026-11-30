@@ -205,7 +205,7 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
   beforeEach(() => {
     jest.resetAllMocks();
     globalThis.fetch = mockedFetch;
-    mockedIsFreeModel.mockReturnValue(false);
+    mockedIsFreeModel.mockResolvedValue(false);
     mockedIsAutoTopUpInFlight.mockResolvedValue(false);
     jest.mocked(getRuntimeOrganizationFeatures).mockResolvedValue(DEFAULT_ORGANIZATION_FEATURES);
     storeKeys();
@@ -246,7 +246,7 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
 
   it('limits signed-in callers of a free model per account before proxying', async () => {
     setUserAuth();
-    mockedIsFreeModel.mockReturnValue(true);
+    mockedIsFreeModel.mockResolvedValue(true);
     jest.mocked(isFreeModelRateLimited).mockResolvedValue(true);
 
     const { handleAudioTranscriptionsRequest } = await import('./audio-transcriptions');
@@ -480,7 +480,7 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
 
     it('is not used for a free model', async () => {
       setUserAuth();
-      mockedIsFreeModel.mockReturnValue(true);
+      mockedIsFreeModel.mockResolvedValue(true);
       storeKeys({ providerId: 'openrouter', isEnabled: true });
       mockedFetch.mockResolvedValue(makeUpstreamResponse({ text: 'hello world' }));
 
@@ -623,7 +623,7 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
 
   it('reports no cost for a free model', async () => {
     setUserAuth();
-    mockedIsFreeModel.mockReturnValue(true);
+    mockedIsFreeModel.mockResolvedValue(true);
     mockedFetch.mockResolvedValue(
       makeUpstreamResponse({
         text: 'hello world',
@@ -1018,7 +1018,7 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
       settings: undefined,
       plan: undefined,
     });
-    mockedIsFreeModel.mockReturnValue(true);
+    mockedIsFreeModel.mockResolvedValue(true);
     mockedFetch.mockResolvedValue(makeUpstreamResponse({ text: 'hello world' }));
 
     const { handleAudioTranscriptionsRequest } = await import('./audio-transcriptions');
@@ -1041,7 +1041,7 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
       settings: undefined,
       plan: undefined,
     });
-    mockedIsFreeModel.mockReturnValue(false);
+    mockedIsFreeModel.mockResolvedValue(false);
 
     const { handleAudioTranscriptionsRequest } = await import('./audio-transcriptions');
     const response = await handleAudioTranscriptionsRequest(
@@ -1062,7 +1062,7 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
       settings: undefined,
       plan: undefined,
     });
-    mockedIsFreeModel.mockReturnValue(false);
+    mockedIsFreeModel.mockResolvedValue(false);
     mockedIsAutoTopUpInFlight.mockResolvedValue(true);
 
     const { handleAudioTranscriptionsRequest } = await import('./audio-transcriptions');

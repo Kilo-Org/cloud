@@ -4,6 +4,7 @@ import type { GatewayModelWithEndpoints } from '@kilocode/web-shared/lib/ai-gate
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
   getVercelModelsMetadataFromDatabase: jest.fn(async () => ({})),
+  getOpenRouterModelsMetadataFromDatabase: jest.fn(async () => ({})),
   resolveOpenRouterModelAlias: jest.fn(async (modelId: string) => modelId),
 }));
 
@@ -278,37 +279,43 @@ describe('getVercelModelForPricing', () => {
     overrides,
   });
 
-  it('maps the OpenRouter model prefix to the Vercel one', () => {
-    expect(getVercelModelForPricing(vercel({ 'zai/glm-5': model }), 'z-ai/glm-5')).toBe(model);
+  it('maps the OpenRouter model prefix to the Vercel one', async () => {
+    expect(await getVercelModelForPricing(vercel({ 'zai/glm-5': model }), 'z-ai/glm-5')).toBe(
+      model
+    );
   });
 
-  it('keeps ids that need no mapping', () => {
-    expect(getVercelModelForPricing(vercel({ 'vendor/model': model }), 'vendor/model')).toBe(model);
+  it('keeps ids that need no mapping', async () => {
+    expect(await getVercelModelForPricing(vercel({ 'vendor/model': model }), 'vendor/model')).toBe(
+      model
+    );
   });
 
-  it('uses a model id override', () => {
+  it('uses a model id override', async () => {
     expect(
-      getVercelModelForPricing(
+      await getVercelModelForPricing(
         vercel({ 'vendor/other-name': model }, new Map([['vendor/model', 'vendor/other-name']])),
         'vendor/model'
       )
     ).toBe(model);
   });
 
-  it('returns undefined for a model Vercel does not list', () => {
-    expect(getVercelModelForPricing(vercel({ 'vendor/model': model }), 'vendor/unknown')).toBe(
+  it('returns undefined for a model Vercel does not list', async () => {
+    expect(
+      await getVercelModelForPricing(vercel({ 'vendor/model': model }), 'vendor/unknown')
+    ).toBe(undefined);
+    expect(await getVercelModelForPricing(EMPTY_VERCEL_PRICING_METADATA, 'vendor/model')).toBe(
       undefined
     );
-    expect(getVercelModelForPricing(EMPTY_VERCEL_PRICING_METADATA, 'vendor/model')).toBe(undefined);
   });
 
-  it('does not read inherited object properties', () => {
-    expect(getVercelModelForPricing(vercel({}), 'constructor')).toBe(undefined);
+  it('does not read inherited object properties', async () => {
+    expect(await getVercelModelForPricing(vercel({}), 'constructor')).toBe(undefined);
   });
 
-  it('returns undefined for a free model, whatever Vercel charges for its paid sibling', () => {
+  it('returns undefined for a free model, whatever Vercel charges for its paid sibling', async () => {
     expect(
-      getVercelModelForPricing(
+      await getVercelModelForPricing(
         vercel({ 'zai/glm-5': model, 'zai/glm-5:free': model }),
         'z-ai/glm-5:free'
       )

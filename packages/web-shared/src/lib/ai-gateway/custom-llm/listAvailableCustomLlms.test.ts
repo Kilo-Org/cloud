@@ -28,21 +28,24 @@ const FREE_PRICING = {
 };
 
 describe('convertCustomLlmToCatalogModel pricing', () => {
-  test('lists a custom LLM with a free id as free', () => {
-    const model = convertCustomLlmToCatalogModel('acme/model-free', customLlmDefinition());
+  test('lists a custom LLM with a free id as free', async () => {
+    const model = await convertCustomLlmToCatalogModel('acme/model-free', customLlmDefinition());
 
     expect(model.isFree).toBe(true);
     expect(model.pricing).toEqual(FREE_PRICING);
   });
 
-  test('lists an unpriced custom LLM without a free id at zero prices but not as free', () => {
-    const model = convertCustomLlmToCatalogModel('acme/unpriced-model', customLlmDefinition());
+  test('lists an unpriced custom LLM without a free id at zero prices but not as free', async () => {
+    const model = await convertCustomLlmToCatalogModel(
+      'acme/unpriced-model',
+      customLlmDefinition()
+    );
 
     expect(model.isFree).toBe(false);
     expect(model.pricing).toEqual(FREE_PRICING);
   });
 
-  test('prices a custom LLM from its first pricing tier', () => {
+  test('prices a custom LLM from its first pricing tier', async () => {
     const pricing: CustomPricingTiers = [
       {
         start_context_length: 0,
@@ -64,7 +67,7 @@ describe('convertCustomLlmToCatalogModel pricing', () => {
       },
     ];
 
-    const model = convertCustomLlmToCatalogModel(
+    const model = await convertCustomLlmToCatalogModel(
       'acme/priced-model',
       customLlmDefinition({ pricing })
     );
@@ -79,7 +82,7 @@ describe('convertCustomLlmToCatalogModel pricing', () => {
     });
   });
 
-  test('leaves cache prices undefined when the first pricing tier has none', () => {
+  test('leaves cache prices undefined when the first pricing tier has none', async () => {
     const pricing: CustomPricingTiers = [
       {
         start_context_length: 0,
@@ -92,7 +95,7 @@ describe('convertCustomLlmToCatalogModel pricing', () => {
       },
     ];
 
-    const model = convertCustomLlmToCatalogModel(
+    const model = await convertCustomLlmToCatalogModel(
       'acme/priced-model',
       customLlmDefinition({ pricing })
     );
@@ -118,8 +121,8 @@ describe('convertCustomLlmToCatalogModel training', () => {
     },
   ];
 
-  test('assumes a custom LLM may train on prompts by default', () => {
-    const model = convertCustomLlmToCatalogModel(
+  test('assumes a custom LLM may train on prompts by default', async () => {
+    const model = await convertCustomLlmToCatalogModel(
       'acme/priced-model',
       customLlmDefinition({ pricing })
     );
@@ -127,8 +130,8 @@ describe('convertCustomLlmToCatalogModel training', () => {
     expect(model.mayTrainOnYourPrompts).toBe(true);
   });
 
-  test('honors may_train_on_prompts: false', () => {
-    const model = convertCustomLlmToCatalogModel(
+  test('honors may_train_on_prompts: false', async () => {
+    const model = await convertCustomLlmToCatalogModel(
       'acme/priced-model',
       customLlmDefinition({ pricing, may_train_on_prompts: false })
     );

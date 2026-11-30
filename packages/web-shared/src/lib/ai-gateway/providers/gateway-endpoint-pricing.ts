@@ -74,11 +74,11 @@ export async function getVercelPricingMetadata(): Promise<VercelPricingMetadata>
  * The Vercel model whose endpoint prices count for the resolved model id. Kilo charges nothing for
  * a free model, whatever Vercel charges for its paid sibling.
  */
-export function getVercelModelForPricing(
+export async function getVercelModelForPricing(
   vercel: VercelPricingMetadata,
   resolvedModelId: string
-): GatewayModelWithEndpoints | undefined {
-  if (isFreeModel(resolvedModelId)) return undefined;
+): Promise<GatewayModelWithEndpoints | undefined> {
+  if (await isFreeModel(resolvedModelId)) return undefined;
   const vercelModelId = mapResolvedModelIdToVercel(resolvedModelId, vercel.overrides);
   return Object.hasOwn(vercel.models, vercelModelId) ? vercel.models[vercelModelId] : undefined;
 }

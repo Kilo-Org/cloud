@@ -232,7 +232,7 @@ export async function renderProviders(params: {
     unavailableModelIds
   );
 
-  injectVercelModels({
+  await injectVercelModels({
     vercelModels,
     openRouterCatalogModels,
     openRouterModelIds: [
@@ -244,7 +244,7 @@ export async function renderProviders(params: {
     updatedAt: new Date().toISOString(),
   });
 
-  const mappedExtraModels = buildPublicCustomLlmSnapshotModels(
+  const mappedExtraModels = await buildPublicCustomLlmSnapshotModels(
     customLlms,
     unavailableModelIds,
     new Date().toISOString()
@@ -367,7 +367,7 @@ async function generateVercelModelIdOverrides(
   vercelModels: GatewayModelMap
 ): Promise<VercelModelIdOverride[] | null> {
   try {
-    return buildVercelModelIdOverrides({
+    return await buildVercelModelIdOverrides({
       modelsDevCatalog: await loadModelsDevCatalog(),
       openrouterModelIds: new Set(Object.keys(openrouterModels)),
       vercelModelIds: new Set(Object.keys(vercelModels)),

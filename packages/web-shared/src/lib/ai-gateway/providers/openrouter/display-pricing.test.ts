@@ -5,6 +5,7 @@ import {
   getPeakPricing,
   getWorstCaseModelPricing,
   getWorstCasePeakPricing,
+  isZeroEndpointPricing,
   maxEndpointPricing,
   undoPricingDiscount,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/display-pricing';
@@ -419,5 +420,75 @@ describe('maxEndpointPricing', () => {
     maxEndpointPricing(a, b);
     expect(a).toEqual({ prompt: '0.000001', completion: '0.000002' });
     expect(b).toEqual({ prompt: '0.000002', completion: '0.000001' });
+  });
+});
+
+describe('isZeroEndpointPricing', () => {
+  it('is true when every price is zero', () => {
+    expect(
+      isZeroEndpointPricing({
+        prompt: '0',
+        completion: '0',
+        request: '0',
+        input_cache_read: '0',
+        web_search: '0.000000',
+      })
+    ).toBe(true);
+  });
+
+  it('is false without pricing', () => {
+    expect(isZeroEndpointPricing(undefined)).toBe(false);
+  });
+
+  it.each([
+    ['prompt', { prompt: '0.000001', completion: '0' }],
+    ['completion', { prompt: '0', completion: '0.000001' }],
+    ['request', { prompt: '0', completion: '0', request: '0.01' }],
+    ['web search', { prompt: '0', completion: '0', web_search: '0.01' }],
+  ])('is false when the %s price is not zero', (_name, pricing) => {
+    expect(isZeroEndpointPricing(pricing)).toBe(false);
+  });
+
+  it('is false when a long-context override charges although the base price is zero', () => {
+    expect(
+      isZeroEndpointPricing({
+        prompt: '0',
+        completion: '0',
+        overrides: [{ min_prompt_tokens: 200000, prompt: '0.000001', completion: '0.000002' }],
+      })
+    ).toBe(false);
+  });
+
+  it('is false when a time-of-day override charges although the base price is zero', () => {
+    expect(
+      isZeroEndpointPricing({
+        prompt: '0',
+        completion: '0',
+        overrides: [{ prompt: '0.000001', completion: '0' }],
+      })
+    ).toBe(false);
+  });
+
+  it('is false when a Vercel price tier charges although the base price is zero', () => {
+    expect(
+      isZeroEndpointPricing({
+        prompt: '0',
+        completion: '0',
+        prompt_tiers: [
+          { cost: '0', min: 0, max: 256000 },
+          { cost: '0.000004', min: 256000 },
+        ],
+      })
+    ).toBe(false);
+  });
+
+  it('stays true for a peak multiplier on zero prices', () => {
+    expect(
+      isZeroEndpointPricing({ prompt: '0', completion: '0', peak_pricing: { multiplier: 2 } })
+    ).toBe(true);
+  });
+
+  it('ignores a discount on zero prices', () => {
+    expect(isZeroEndpointPricing({ prompt: '0', completion: '0', discount: 0.5 })).toBe(true);
   });
 });

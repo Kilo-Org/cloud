@@ -164,7 +164,7 @@ async function getGatewayRoutedByokCandidateProviders(
   if (isAutoSmallFreeModel(requestedModel)) return [];
   return [
     ...(await getModelInferenceUserByokProviders(requestedModel)),
-    ...(includeGatewayKeys && isGatewayUserByokEligibleModel(requestedModel)
+    ...(includeGatewayKeys && (await isGatewayUserByokEligibleModel(requestedModel))
       ? GatewayUserByokProviderIdSchema.options
       : []),
   ];

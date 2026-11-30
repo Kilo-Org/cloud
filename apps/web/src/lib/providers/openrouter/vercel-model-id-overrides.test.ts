@@ -20,32 +20,32 @@ function catalog(params: { openrouter: CatalogModel[]; vercel: CatalogModel[] })
   };
 }
 
-function build(
+async function build(
   modelsDevCatalog: ModelsDevCatalog,
   openrouterModelIds: string[],
   vercelModelIds: string[]
 ) {
-  return buildVercelModelIdOverrides({
+  return await buildVercelModelIdOverrides({
     modelsDevCatalog,
     openrouterModelIds: new Set(openrouterModelIds),
     vercelModelIds: new Set(vercelModelIds),
   });
 }
 
-function buildGenerated(
+async function buildGenerated(
   modelsDevCatalog: ModelsDevCatalog,
   openrouterModelIds: string[],
   vercelModelIds: string[]
 ) {
-  return build(modelsDevCatalog, openrouterModelIds, vercelModelIds).filter(
+  return (await build(modelsDevCatalog, openrouterModelIds, vercelModelIds)).filter(
     override => !(override.openrouter_model_id in LEGACY_OPENROUTER_MODEL_ID_OVERRIDES)
   );
 }
 
 describe('buildVercelModelIdOverrides', () => {
-  it('matches OpenRouter and Vercel models that share a canonical ID', () => {
+  it('matches OpenRouter and Vercel models that share a canonical ID', async () => {
     expect(
-      buildGenerated(
+      await buildGenerated(
         catalog({
           openrouter: [{ id: 'vendor/old-name', canonical_model_id: 'vendor/new-name' }],
           vercel: [{ id: 'vendor/new-name', canonical_model_id: 'vendor/new-name' }],
@@ -56,9 +56,9 @@ describe('buildVercelModelIdOverrides', () => {
     ).toEqual([{ openrouter_model_id: 'vendor/old-name', vercel_model_id: 'vendor/new-name' }]);
   });
 
-  it('picks the shortest model ID on both sides when several share a canonical ID', () => {
+  it('picks the shortest model ID on both sides when several share a canonical ID', async () => {
     expect(
-      buildGenerated(
+      await buildGenerated(
         catalog({
           openrouter: [
             { id: 'vendor/a-much-longer-name', canonical_model_id: 'vendor/model' },
@@ -75,9 +75,9 @@ describe('buildVercelModelIdOverrides', () => {
     ).toEqual([{ openrouter_model_id: 'vendor/short', vercel_model_id: 'other/b' }]);
   });
 
-  it('matches free variants with free variants of the same canonical model', () => {
+  it('matches free variants with free variants of the same canonical model', async () => {
     expect(
-      buildGenerated(
+      await buildGenerated(
         catalog({
           openrouter: [
             { id: 'vendor/model:free', canonical_model_id: 'vendor/model' },
@@ -100,9 +100,9 @@ describe('buildVercelModelIdOverrides', () => {
     ]);
   });
 
-  it('never pairs a free model with a paid model', () => {
+  it('never pairs a free model with a paid model', async () => {
     expect(
-      buildGenerated(
+      await buildGenerated(
         catalog({
           openrouter: [
             { id: 'vendor/paid-only', canonical_model_id: 'vendor/paid-only' },
@@ -119,9 +119,9 @@ describe('buildVercelModelIdOverrides', () => {
     ).toEqual([]);
   });
 
-  it('picks the shortest free model ID without considering paid ones', () => {
+  it('picks the shortest free model ID without considering paid ones', async () => {
     expect(
-      buildGenerated(
+      await buildGenerated(
         catalog({
           openrouter: [
             { id: 'vendor/m', canonical_model_id: 'vendor/model' },
@@ -141,9 +141,9 @@ describe('buildVercelModelIdOverrides', () => {
     ]);
   });
 
-  it('skips identical IDs', () => {
+  it('skips identical IDs', async () => {
     expect(
-      buildGenerated(
+      await buildGenerated(
         catalog({
           openrouter: [{ id: 'vendor/model', canonical_model_id: 'vendor/model' }],
           vercel: [{ id: 'vendor/model', canonical_model_id: 'vendor/model' }],
@@ -154,9 +154,9 @@ describe('buildVercelModelIdOverrides', () => {
     ).toEqual([]);
   });
 
-  it('skips IDs already handled by the prefix rewrite', () => {
+  it('skips IDs already handled by the prefix rewrite', async () => {
     expect(
-      buildGenerated(
+      await buildGenerated(
         catalog({
           openrouter: [
             { id: 'qwen/qwen3-32b', canonical_model_id: 'qwen/qwen3-32b' },
@@ -173,9 +173,9 @@ describe('buildVercelModelIdOverrides', () => {
     ).toEqual([]);
   });
 
-  it('only matches models present in the gateway model lists', () => {
+  it('only matches models present in the gateway model lists', async () => {
     expect(
-      buildGenerated(
+      await buildGenerated(
         catalog({
           openrouter: [{ id: 'vendor/model', canonical_model_id: 'vendor/model' }],
           vercel: [{ id: 'other/model', canonical_model_id: 'vendor/model' }],
@@ -186,9 +186,9 @@ describe('buildVercelModelIdOverrides', () => {
     ).toEqual([]);
   });
 
-  it('ignores models without a canonical ID', () => {
+  it('ignores models without a canonical ID', async () => {
     expect(
-      buildGenerated(
+      await buildGenerated(
         catalog({
           openrouter: [{ id: 'vendor/model' }],
           vercel: [{ id: 'other/model' }],
@@ -199,17 +199,17 @@ describe('buildVercelModelIdOverrides', () => {
     ).toEqual([]);
   });
 
-  it('rejects a models.dev catalog without the expected provider entries', () => {
-    expect(() => build({ openrouter: { models: {} } }, [], [])).toThrow(
+  it('rejects a models.dev catalog without the expected provider entries', async () => {
+    await expect(build({ openrouter: { models: {} } }, [], [])).rejects.toThrow(
       /missing a valid vercel provider entry/
     );
-    expect(() => build({ vercel: { models: {} } }, [], [])).toThrow(
+    await expect(build({ vercel: { models: {} } }, [], [])).rejects.toThrow(
       /missing a valid openrouter provider entry/
     );
   });
 
-  it('maps every hardcoded legacy OpenRouter alias that needs an override', () => {
-    const overrides = build(catalog({ openrouter: [], vercel: [] }), [], []);
+  it('maps every hardcoded legacy OpenRouter alias that needs an override', async () => {
+    const overrides = await build(catalog({ openrouter: [], vercel: [] }), [], []);
 
     for (const [alias, vercelModelId] of Object.entries(LEGACY_OPENROUTER_MODEL_ID_OVERRIDES)) {
       expect(legacyOpenRouterAliases.has(alias)).toBe(true);
@@ -230,7 +230,7 @@ describe('buildVercelModelIdOverrides', () => {
     }
   });
 
-  it('sorts overrides and truncates generated entries to the configured maximum', () => {
+  it('sorts overrides and truncates generated entries to the configured maximum', async () => {
     const count = VERCEL_MODEL_ID_OVERRIDES_MAX_COUNT + 1;
     jest.spyOn(console, 'warn').mockImplementation(() => {});
     const openrouter = Array.from({ length: count }, (_, index) => ({
@@ -242,7 +242,7 @@ describe('buildVercelModelIdOverrides', () => {
       canonical_model_id: `canonical-${index}`,
     }));
 
-    const overrides = build(
+    const overrides = await build(
       catalog({ openrouter, vercel }),
       openrouter.map(model => model.id),
       vercel.map(model => model.id)

@@ -14,6 +14,7 @@ import type { GatewayModelWithEndpoints } from '@kilocode/web-shared/lib/ai-gate
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
   getVercelModelsMetadataFromDatabase: jest.fn(),
+  getOpenRouterModelsMetadataFromDatabase: jest.fn(async () => ({})),
   getVercelLanguageModelIdsFromDatabase: jest.fn(),
   isValidOpenRouterModelId: jest.fn(),
   resolveOpenRouterModelAlias: jest.fn(async (modelId: string) => modelId),

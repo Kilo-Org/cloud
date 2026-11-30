@@ -184,7 +184,7 @@ export async function handleSystemOneRequest(request: NextRequest) {
   }
   // The free class belongs to the model that is served and billed, which a `~` alias names by its target.
   const resolvedModel = await resolveOpenRouterModelAlias(requestedModel);
-  const isFree = isFreeModel(resolvedModel);
+  const isFree = await isFreeModel(resolvedModel);
   const feature = validateFeatureHeader(request.headers.get(FEATURE_HEADER) || '');
   if (isFree) {
     const rateLimited = await freeModelRateLimitRejection({

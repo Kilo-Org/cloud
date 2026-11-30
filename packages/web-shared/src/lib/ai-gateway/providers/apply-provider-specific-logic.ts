@@ -293,7 +293,7 @@ export async function applyProviderSpecificLogic({
   // Kilo's paid server features are removed for a free model, and for a user BYOK
   // key that is not a gateway key. A user gateway key keeps them: the gateway
   // runs them on that account's key.
-  if (isFreeModel(servedModel) || payer === 'user_byok') {
+  if ((await isFreeModel(servedModel)) || payer === 'user_byok') {
     removePaidServerFeatures(provider, servedModel, requestToMutate, userId);
   }
   applyTrackingIds(requestToMutate, provider, userId, taskId);

@@ -76,14 +76,14 @@ async function deriveModelInferenceUserByokProviders(
  * gateway catalog model, so callers that may see custom LLM ids exclude them
  * separately.
  */
-export function isGatewayUserByokEligibleModel(modelId: string): boolean {
-  return !isKiloFundedModel(modelId);
+export async function isGatewayUserByokEligibleModel(modelId: string): Promise<boolean> {
+  return !(await isKiloFundedModel(modelId));
 }
 
 export async function getModelGatewayUserByokProviders(
   modelId: string
 ): Promise<GatewayUserByokProviderId[]> {
-  if (!isGatewayUserByokEligibleModel(modelId)) {
+  if (!(await isGatewayUserByokEligibleModel(modelId))) {
     return [];
   }
   const [vercelModels, vercelModelId, isOpenRouterModel] = await Promise.all([

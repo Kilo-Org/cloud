@@ -43,7 +43,13 @@ test('workflows use Blacksmith and only reference valid local actions', () => {
   const manifests = readdirSync(actionDirectory, { recursive: true })
     .filter(file => /(?:^|\/)action\.ya?ml$/.test(file))
     .toSorted();
-  const installedActions = new Set(manifests.map(file => `.github/actions/${file}`));
+  const localReference = /^[.$]\/(\.github\/actions\/.+)$/;
+  const localActions = new Map(
+    manifests.map(file => [
+      `.github/actions/${file.replace(/\/action\.ya?ml$/, '')}`,
+      load(readFileSync(new URL(file, actionDirectory), 'utf8')).runs,
+    ])
+  );
   const violations = [];
   const inspectSteps = (steps, location) => {
     for (const { uses } of steps ?? []) {
@@ -51,19 +57,29 @@ test('workflows use Blacksmith and only reference valid local actions', () => {
         violations.push(`${location} uses ${uses}`);
       }
       if (/^(?:[.$]\/|\.github\/actions\/)/.test(uses ?? '')) {
-        const local = /^[.$]\/(\.github\/actions\/.+)$/.exec(uses)?.[1];
-        if (!local || !installedActions.has(`${local}/action.yml`)) {
-          violations.push(`${location} uses ${uses}, which does not resolve to a local action.yml`);
+        const local = localReference.exec(uses)?.[1];
+        if (!localActions.has(local)) {
+          violations.push(
+            `${location} uses ${uses}, which does not resolve to a local action manifest`
+          );
         }
       }
     }
   };
+  const mountsStickyDisk = (steps, visited = new Set()) =>
+    (steps ?? []).some(({ uses = '' }) => {
+      if (/^useblacksmith\/stickydisk@/i.test(uses)) return true;
+      const local = localReference.exec(uses)?.[1];
+      if (!local || visited.has(local)) return false;
+      visited.add(local);
+      return mountsStickyDisk(localActions.get(local)?.steps, visited);
+    });
   const workflows = readdirSync(workflowDirectory)
     .filter(file => /\.ya?ml$/.test(file))
     .toSorted();
   for (const file of workflows) {
-    const { jobs } = load(readFileSync(new URL(file, workflowDirectory), 'utf8'));
-    for (const [name, job] of Object.entries(jobs)) {
+    const document = load(readFileSync(new URL(file, workflowDirectory), 'utf8'));
+    for (const [name, job] of Object.entries(document.jobs)) {
       const location = `${file}:${name}`;
       const runner = job['runs-on'];
       const reuse = job.uses && runner === undefined;
@@ -71,13 +87,18 @@ test('workflows use Blacksmith and only reference valid local actions', () => {
         violations.push(`${location} runs-on: ${JSON.stringify(runner)}`);
       }
       inspectSteps(job.steps, location);
+      const permissions = job.permissions ?? document.permissions;
+      const hasOidc = permissions === 'write-all' || permissions?.['id-token'] === 'write';
+      const hasSecrets = /\$\{\{[^}]*\bsecrets\s*(?:\.|\[)/i.test(
+        JSON.stringify([document.env, job])
+      );
+      if ((hasOidc || hasSecrets) && mountsStickyDisk(job.steps)) {
+        violations.push(`${location} must not mount a sticky disk with secrets or OIDC write`);
+      }
     }
   }
-  for (const file of manifests) {
-    const { runs } = load(readFileSync(new URL(file, actionDirectory), 'utf8'));
-    if (runs.using === 'composite') {
-      inspectSteps(runs.steps, `.github/actions/${file}`);
-    }
+  for (const [location, runs] of localActions) {
+    if (runs.using === 'composite') inspectSteps(runs.steps, location);
   }
   assert.deepEqual(violations, []);
 });
@@ -812,13 +833,7 @@ test('deploy jobs use the pinned Blacksmith checkout and keep its required optio
       for (const step of job.steps ?? []) {
         if (!step.uses?.includes('/checkout@')) continue;
         assert.equal(step.uses, blacksmithCheckout, `${document.name} / ${name}`);
-        if (job !== mobile.jobs.preflight) {
-          assert.equal(
-            step.env?.BLACKSMITH_VM_ID,
-            '',
-            `${document.name} / ${name} skips the mirror`
-          );
-        }
+        assert.equal(step.env?.BLACKSMITH_VM_ID, '', `${document.name} / ${name} skips the mirror`);
       }
     }
   }

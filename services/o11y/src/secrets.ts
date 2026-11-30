@@ -25,7 +25,7 @@ export type O11ySecretName =
  */
 export type O11ySecretsEnv = {
   STS: BundleBinding;
-  O11Y_AE_SECRET_NAME?: 'O11Y_CF_AE_API_TOKEN';
+  SECRETS_SOURCE?: 'legacy' | 'sts';
 };
 
 /** One client per binding keeps one bundle per isolate across requests. */
@@ -59,5 +59,9 @@ export function readO11yAnalyticsToken(
   env: O11ySecretsEnv,
   ctx?: SecretsExecutionContext
 ): Promise<string> {
-  return readO11ySecret(env, env.O11Y_AE_SECRET_NAME ?? 'CF_ANALYTICS_ENGINE_TOKEN', ctx);
+  return readO11ySecret(
+    env,
+    env.SECRETS_SOURCE === 'sts' ? 'CF_ANALYTICS_ENGINE_TOKEN' : 'O11Y_CF_AE_API_TOKEN',
+    ctx
+  );
 }

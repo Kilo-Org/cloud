@@ -206,23 +206,19 @@ describe('every o11y secret read site over the STS source', () => {
     await expect(readO11ySecret(env, name)).rejects.toThrow(`${name} secret is not configured`);
   });
 
-  it.each(['CF_ANALYTICS_ENGINE_TOKEN', 'O11Y_CF_AE_API_TOKEN'] as const)(
-    'queries Analytics Engine with the %s bundle token',
-    async name => {
-      const { env, reads } = stsOnlyEnv();
-      const { requests, fetchFn } = capturingFetch();
-      vi.spyOn(globalThis, 'fetch').mockImplementation(fetchFn);
+  it.each([
+    ['unset', {}, 'O11Y_CF_AE_API_TOKEN'],
+    ['legacy', { SECRETS_SOURCE: 'legacy' }, 'O11Y_CF_AE_API_TOKEN'],
+    ['sts', { SECRETS_SOURCE: 'sts' }, 'CF_ANALYTICS_ENGINE_TOKEN'],
+  ] as const)('queries Analytics Engine with selector %s', async (_source, overrides, name) => {
+    const { env, reads } = stsOnlyEnv();
+    const { requests, fetchFn } = capturingFetch();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(fetchFn);
 
-      await expect(
-        queryErrorRates(5, 1, {
-          ...env,
-          ...(name === 'O11Y_CF_AE_API_TOKEN' && { O11Y_AE_SECRET_NAME: name }),
-        })
-      ).rejects.toBe(stop);
-      expect(requests[0]?.authorization).toBe(['Bearer', `bundle-${name}`].join(' '));
-      expect(reads).toEqual([]);
-    }
-  );
+    await expect(queryErrorRates(5, 1, { ...env, ...overrides })).rejects.toBe(stop);
+    expect(requests[0]?.authorization).toBe(['Bearer', `bundle-${name}`].join(' '));
+    expect(reads).toEqual([]);
+  });
 
   const sloPageAlert: SloAlertPayload = {
     alertType: 'error_rate',

@@ -102,6 +102,8 @@
   "vars": {
     "O11Y_CF_ACCOUNT_ID": "e115e769bcdd4c3d66af59d3332cb394",
     "O11Y_API_BASE_URL": "https://api.kilo.ai",
+    // Selects the canonical Analytics Engine key only. Unset restores the original STS lookup.
+    "SECRETS_SOURCE": "sts",
   },
   /**
    * Alert deployment requirements:
@@ -188,8 +190,6 @@
       "vars": {
         "O11Y_CF_ACCOUNT_ID": "e115e769bcdd4c3d66af59d3332cb394",
         "O11Y_API_BASE_URL": "https://api.kilo.ai",
-        // The local broker runs with staging grants and keeps the staging analytics name.
-        "O11Y_AE_SECRET_NAME": "O11Y_CF_AE_API_TOKEN",
       },
       // Canonical secret names (design 4.7) in a local placeholder store, never the production
       // one. Nothing reads them: the local run reads sts-local. `pnpm dev:env` still seeds them.

@@ -54,9 +54,8 @@
   "services": [
     // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
     // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
-    // kilo-ai-attribution.yaml grants NEXTAUTH_SECRET and ADMIN_SECRET. In production, runtime
-    // reads reach it only when SECRETS_SOURCE is `sts`, and the comparison above also reads the
-    // bundle while SECRETS_SOURCE stays `secrets-store`.
+    // kilo-ai-attribution.yaml grants NEXTAUTH_SECRET and AI_ATTRIBUTION_ADMIN_SECRET. The Secrets
+    // Store bindings remain available for rollback.
     {
       "binding": "STS",
       "service": "sts",

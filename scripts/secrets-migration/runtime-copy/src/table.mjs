@@ -36,12 +36,6 @@ export const TABLE = tableOf(
       '/workloads/session-ingest/SESSION_SHARE_JWT_SECRET'
     ),
     row(
-      'kilo-ai-attribution',
-      'ADMIN_SECRET',
-      'AI_ATTRIBUTION_ADMIN_SECRET_PROD',
-      '/workloads/kilo-ai-attribution/ADMIN_SECRET'
-    ),
-    row(
       'session-sync',
       'SESSION_SYNC_SECRET',
       'SESSION_SYNC_SECRET_PROD',

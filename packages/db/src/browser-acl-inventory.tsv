@@ -559,7 +559,7 @@ apps/web/src/lib/organizations/organization-member-removal.ts	9b9963261960c57485
 apps/web/src/lib/organizations/organization-promotions.test.ts	52276442068386c70edb349e95ad44b84720385d6c2b8eff6252920308d4eae2	none
 apps/web/src/lib/organizations/organization-seats.ts	87de3fded9ccfa55c9868e5eef3bea35ec229148dc23429f0f9f3f84347ffd12	none
 apps/web/src/lib/organizations/organization-subscription-event.test.ts	88e093e6d5e448369192df27cc3a8b164158c9b92b5344785402c6e68f95ef25	none
-apps/web/src/lib/organizations/sales-demo-usage.ts	4eaa97786aba5842d13a91fae2eca351dadb658c355e99b54adcfaaa06d7fb10	none
+apps/web/src/lib/organizations/sales-demo-usage.ts	481badbd21c282ecc9369453289f3842547818d0e9be34afec3173d264ff4077	none
 apps/web/src/lib/organizations/sub-organizations/model-policy.test.ts	bb7dfbe43cb94b65e568b249376c3aab7daa93b1345bbf3ce54299abdc830309	none
 apps/web/src/lib/organizations/sub-organizations/model-policy.ts	3c6cbc47f6b2211e2426c12b469669d22d3f17441c723de8f39a122995978f2d	none
 apps/web/src/lib/organizations/support-access-needed-content.ts	3b1ac1f85eec6532ba1bbb66424819d98cf9a9a489ab989fc058f3870a1f732c	none
@@ -588,8 +588,8 @@ apps/web/src/lib/stytch.test.ts	e5185e2129c2be15cc233b31146d53a2ea6f334236cf6034
 apps/web/src/lib/stytch.ts	ea9031046e0c0799658e416827687db8c47e026e2f42457e11db749980a54908	none
 apps/web/src/lib/usage-record-auth.test.ts	00b6f01a3ea552af5a9d8f226b3382ca0840bf932848a3d087b88a78adc39f7b	none
 apps/web/src/lib/usage-record-auth.ts	871a651c205852e57cb09875116a3681389979b8b6a9f4c216095c4026dae8cf	none
-apps/web/src/lib/user/index.test.ts	ba44926789657d9b78e1f3e9417243775dd11fdfd6c300af6094b81bbcf93e16	none
-apps/web/src/lib/user/index.ts	b08f1347ee17f98a1ab30a84c223cc5c03e46206a67e4c4cbf80a90c54460359	none
+apps/web/src/lib/user/index.test.ts	a609e6a912fccb6dc956b8f5c80d70a25dbea3b066dea2becc21963c0fac80c1	none
+apps/web/src/lib/user/index.ts	b0c559d598de33e3b4d3ca9f7d7c540bba3472c84f7ddece22ab72907982afac	none
 apps/web/src/lib/user/next-auth-options.test.ts	04c7ff6f32fdbec0b4b9274a7a0bc3133ea0dfdac0d7fc0aa542f0bf28d8b316	none
 apps/web/src/lib/user/next-auth-options.ts	7049e0095800b46ff10a540031d0413a849777463dcaf49c4ca0ca930bbcfab4	none
 apps/web/src/lib/user/recompute-balances.test.ts	4f1dc5fca14de1b2d5cff92d7db67df4e8c8a75981dec2aec6634044afbc9f6e	none
@@ -746,7 +746,7 @@ packages/db/src/migrations/0338_support_access_%67rants.sql	25affea5b172627689e2
 packages/db/src/migrations/0353_claude_billing_connection_%67rants.sql	a9623d8a1a7503cc43420f51bcab4df4a40561473e00cf1b187790c8921ebbba	none
 packages/db/src/schema-types.ts	af1db01bb8dbf432ea056c122f2ab1cbc001d53e2a49f64b471491923bf30441	none
 packages/db/src/schema.test.ts	9d0467205de9fd79e221528e7deb15c9375f6176a810fe99b78fff82d3355fb9	none
-packages/db/src/schema.ts	fbbe75e54f010ff079752f2cdd17c66ce6b956ab264d91fcc2d3483c80022632	none
+packages/db/src/schema.ts	53193ecdd3c6f2e741a35b32a73c577c695a771b926d786eac11aedeaaa9410b	none
 packages/harness-sdk/src/plugins/remote-mcp/remote-mcp-oauth-fixture.ts	d7c2df2c2c6e6ee76724fe58a4e1404a22cfbb4f2fb383cfc5e38a241128e99f	none
 packages/harness-sdk/src/plugins/store/expo.ts	a9f407b67f4bb70b5061dd4e508c8c8ff8043eccf56efcfc27bc0c475e95f76f	none
 packages/secrets-client/src/client.ts	8a03f1f05332f65ac594aeeaf86b807fc7d4aad61a04261e7989764a51e12b47	none

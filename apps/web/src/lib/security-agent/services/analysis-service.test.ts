@@ -56,9 +56,9 @@ jest.mock('@/lib/security-agent/db/security-analysis', () => ({
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   isResourceTokenIssuanceEnabled: () => false,
 }));
-jest.mock('@/lib/web-config.server', () => ({
-  CALLBACK_TOKEN_SECRET: 'test-callback-token-secret',
-}));
+beforeEach(() => {
+  process.env.CALLBACK_TOKEN_SECRET = 'test-callback-token-secret';
+});
 
 jest.mock('./triage-service', () => ({
   triageSecurityFinding: mockTriageSecurityFinding,

@@ -5,11 +5,14 @@ import { db, sql } from '@kilocode/web-shared/lib/drizzle';
 import { fetchMetadata } from '@kilocode/web-shared/lib/ai-gateway/metadata-cache';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import {
   NO_ENDPOINTS_RESOURCE,
   formatModelIds,
+  gatewayModelEndpointsSource,
   gatewayModelEndpointsUrl,
   gatewayModelsSource,
+  openRouterGatewayModelsSource,
   joinGatewayModelEndpoints,
   readStoredGatewayModels,
   retainPreviousEntries,
@@ -111,7 +114,50 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  globalThis.__kilocodeServerSecretRead = undefined;
   jest.restoreAllMocks();
+});
+
+it('does not read a key for stored OpenRouter metadata, but uses it on the live list and endpoints', async () => {
+  const readSecret = jest.fn(async (_name: string, _fallback: string) => 'selected-openrouter');
+  installServerSecretRead(Object.assign(readSecret, { fromSts: () => true }));
+  const modelList = { data: [upstreamModel, ...fillerModels] };
+  await storeRows([[openRouterGatewayModelsSource.url, modelList]]);
+  const fetch = jest
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(Response.json(modelList))
+    .mockResolvedValueOnce(Response.json(endpointsBody(upstreamEndpoints)));
+
+  await expect(
+    readStoredGatewayModels(OPENROUTER, openRouterGatewayModelsSource, db)
+  ).resolves.not.toBeNull();
+  expect(readSecret).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
+
+  await fetchMetadata(openRouterGatewayModelsSource);
+  await fetchMetadata(gatewayModelEndpointsSource(OPENROUTER, 'vendor/full'));
+
+  expect(readSecret.mock.calls).toEqual([
+    ['OPENROUTER_API_KEY', ''],
+    ['OPENROUTER_API_KEY', ''],
+  ]);
+  expect(
+    fetch.mock.calls.map(([, init]) => new Headers(init?.headers).get('authorization'))
+  ).toEqual(['Bearer selected-openrouter', 'Bearer selected-openrouter']);
+});
+
+it('rejects a malformed OpenRouter key before fetching live metadata', async () => {
+  const readSecret = async () => 'synthetic-credential-marker\r\ninvalid';
+  installServerSecretRead(Object.assign(readSecret, { fromSts: () => true }));
+  const fetch = jest.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({}));
+
+  await expect(fetchMetadata(openRouterGatewayModelsSource)).rejects.toThrow(
+    /^Invalid provider credential header$/
+  );
+  await expect(
+    fetchMetadata(gatewayModelEndpointsSource(OPENROUTER, 'vendor/full'))
+  ).rejects.toThrow(/^Invalid provider credential header$/);
+  expect(fetch).not.toHaveBeenCalled();
 });
 
 it('never fetches model metadata with a malformed selected Gateway credential', async () => {

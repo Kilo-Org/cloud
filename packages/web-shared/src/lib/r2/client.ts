@@ -24,10 +24,7 @@ if (!R2_CLI_SESSIONS_BUCKET_NAME) {
 }
 
 async function sharedR2Credentials() {
-  const secretAccessKey = await readServerSecret(
-    'R2_SECRET_ACCESS_KEY',
-    getEnvVariable('R2_SECRET_ACCESS_KEY')
-  );
+  const secretAccessKey = await readServerSecret('R2_SECRET_ACCESS_KEY');
   if (!secretAccessKey) {
     throw new Error('R2_SECRET_ACCESS_KEY environment variable is required');
   }

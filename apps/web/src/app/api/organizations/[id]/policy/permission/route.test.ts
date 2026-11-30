@@ -6,6 +6,7 @@ import {
   organizations,
   type User,
 } from '@kilocode/db/schema';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   createNamedOrganizationPolicy,
@@ -14,6 +15,7 @@ import {
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { eq, inArray } from 'drizzle-orm';
 import { NextRequest } from 'next/server';
+import { createHmac } from 'node:crypto';
 import { GET } from './route';
 
 let owner: User;
@@ -223,8 +225,16 @@ test('scopes the validator to the execution OS even for identical responses', as
 
   const windows = await request({ token, query: '?os=windows' });
   const linux = await request({ token, query: '?os=linux' });
-  expect(await windows.text()).toBe(await linux.text());
+  const body = await windows.text();
+  expect(body).toBe(await linux.text());
   const windowsTag = requireTag(windows);
+  const digest = createHmac('sha256', getEnvVariable('NEXTAUTH_SECRET'))
+    .update(
+      JSON.stringify(['organization-permission-policy', member.id, organizationId, 'windows'])
+    )
+    .update(body)
+    .digest('base64url');
+  expect(windowsTag).toBe(`"${digest}"`);
   expect(windowsTag).not.toBe(requireTag(linux));
   expect((await request({ token, query: '?os=linux', tag: windowsTag })).status).toBe(200);
   expect((await request({ token, query: '?os=windows', tag: windowsTag })).status).toBe(304);

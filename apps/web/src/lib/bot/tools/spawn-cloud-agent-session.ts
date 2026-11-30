@@ -30,8 +30,6 @@ import {
 import type { CloudAgentAttachments } from '@/lib/cloud-agent/constants';
 import { linkUploadedAttachments, releaseRefusedAttachments } from '@/lib/bot/attachments';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
-import { serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
-import { CALLBACK_TOKEN_SECRET } from '@/lib/web-config.server';
 import { deriveBotCallbackToken } from '@/lib/bot/callback-token';
 import { parseBotCallbackStep } from '@/lib/bot/step-budget';
 import { ownerFromIntegration } from '@/lib/integrations/core/owner';
@@ -118,27 +116,11 @@ export default async function spawnCloudAgentSession(
 ): Promise<SpawnCloudAgentResult> {
   console.log('[KiloBot] spawnCloudAgentSession called with args:', JSON.stringify(args, null, 2));
 
-  if (!CALLBACK_TOKEN_SECRET && !serverSecretFromSts('CALLBACK_TOKEN_SECRET')) {
-    const error = new Error(
-      'CALLBACK_TOKEN_SECRET missing - bot callbacks would be silently dropped'
-    );
-    captureException(error, {
-      tags: { component: 'kilo-bot', op: 'spawn-cloud-agent-session' },
-      extra: { botRequestId },
-    });
-    throw error;
-  }
-
   // Build platform-specific prepare input
   let prepareInput: PrepareSessionInput;
   const mode: AgentMode = args.mode;
   const chatPlatform = options?.chatPlatform ?? 'slack';
   const payerUserId = options?.payerUserId;
-  const callbackTarget = {
-    url: buildBotCallbackUrl(botRequestId, options?.currentStep),
-    headers: { 'X-Bot-Callback-Token': await deriveBotCallbackToken(botRequestId) },
-  };
-
   if (!args.githubRepo && !args.gitlabProject) {
     return { response: 'Error: You must specify either a githubRepo or a gitlabProject.' };
   }
@@ -256,7 +238,6 @@ export default async function spawnCloudAgentSession(
       platform: 'gitlab',
       kilocodeOrganizationId,
       createdOnPlatform: chatPlatform,
-      callbackTarget,
       attachments: options?.attachments,
     };
   } else {
@@ -294,10 +275,21 @@ export default async function spawnCloudAgentSession(
       githubAccessPurpose,
       kilocodeOrganizationId,
       createdOnPlatform: chatPlatform,
-      callbackTarget,
       attachments: options?.attachments,
     };
   }
+
+  const callbackToken = await deriveBotCallbackToken(botRequestId).catch(error => {
+    captureException(error, {
+      tags: { component: 'kilo-bot', op: 'spawn-cloud-agent-session' },
+      extra: { botRequestId },
+    });
+    throw error;
+  });
+  prepareInput.callbackTarget = {
+    url: buildBotCallbackUrl(botRequestId, options?.currentStep),
+    headers: { 'X-Bot-Callback-Token': callbackToken },
+  };
 
   // Mirror the web router: free and BYOK-billable models skip the worker-side
   // $1 balance minimum (they cost the payer nothing); paid models use the

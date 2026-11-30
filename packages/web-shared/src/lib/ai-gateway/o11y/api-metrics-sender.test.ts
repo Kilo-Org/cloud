@@ -61,7 +61,12 @@ const params: ApiMetricsParams = {
   statusCode: 200,
 };
 
-const runtimeNames = ['VERCEL_ENV', 'VERCEL_TARGET_ENV', 'SECRETS_SOURCE'] as const;
+const runtimeNames = [
+  'VERCEL_ENV',
+  'VERCEL_TARGET_ENV',
+  'SECRETS_SOURCE',
+  'O11Y_KILO_GATEWAY_CLIENT_SECRET',
+] as const;
 type Runtime = Partial<Record<(typeof runtimeNames)[number], string>>;
 const savedRuntime = Object.fromEntries(runtimeNames.map(name => [name, process.env[name]]));
 const originalFetch = globalThis.fetch;
@@ -86,11 +91,13 @@ async function loadSender(config: {
   runtime?: Runtime;
   stsUrl?: string;
 }) {
-  setRuntime(config.runtime ?? PRODUCTION);
+  setRuntime({
+    ...(config.runtime ?? PRODUCTION),
+    O11Y_KILO_GATEWAY_CLIENT_SECRET: config.secret ?? SECRET,
+  });
   jest.resetModules();
   jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
     O11Y_SERVICE_URL: config.url ?? PRODUCTION_URL,
-    O11Y_KILO_GATEWAY_CLIENT_SECRET: config.secret ?? SECRET,
     O11Y_API_METRICS_SENDER_AUTH: config.auth ?? '',
     STS_URL: config.stsUrl ?? '',
   }));
@@ -275,15 +282,21 @@ describe('api metrics sender, legacy', () => {
     expect(mockTokenGet).not.toHaveBeenCalled();
   });
 
-  test('never sends the environment key on an installed reader error', async () => {
-    const { sender } = await loadSender({});
-    installServerSecretRead(async () => {
-      throw new Error('read failed');
-    });
-    sender.emitGatewayApiMetrics(params);
-    await runDeferred();
-    expect(mockFetch).not.toHaveBeenCalled();
-  });
+  test.each(['blank', 'denied'])(
+    'never sends the environment key when the selection is %s',
+    async failure => {
+      const { sender } = await loadSender({});
+      const read = jest.fn(async (_name: string, _fallback: string) => {
+        if (failure === 'denied') throw new Error('private reader detail');
+        return '  ';
+      });
+      installServerSecretRead(Object.assign(read, { fromSts: () => true }));
+      sender.emitGatewayApiMetrics(params);
+      await runDeferred();
+      expect(read).toHaveBeenCalledWith('O11Y_KILO_GATEWAY_CLIENT_SECRET', '');
+      expect(mockFetch).not.toHaveBeenCalled();
+    }
+  );
 });
 
 describe('api metrics sender, sts', () => {

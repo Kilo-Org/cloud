@@ -2,7 +2,7 @@ import jwt from 'jsonwebtoken';
 import { eq } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users } from '@kilocode/db/schema';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { GET as getCloudAgentBalance } from '@/app/api/cloud-agent-next/balance/route';
 import { GET as getBalance } from '@/app/api/profile/balance/route';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
@@ -73,7 +73,7 @@ test('null-pepper modern credentials enforce audiences and genuine rotation revo
     [gatewayToken, 'kilo-gateway', 'delegated-workload'],
     [controlToken, 'cloud-agent-next', 'internal-service'],
   ]) {
-    const claims = jwt.verify(token, NEXTAUTH_SECRET);
+    const claims = jwt.verify(token, getEnvVariable('NEXTAUTH_SECRET'));
     expect(claims).toMatchObject({
       aud: audience,
       apiTokenPepper: null,

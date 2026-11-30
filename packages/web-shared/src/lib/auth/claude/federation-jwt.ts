@@ -42,8 +42,8 @@ async function loadSigner(): Promise<FederationSigner> {
   if (!issuer || !subject || !keyId) {
     throw new ClaudeFederationConfigError('Claude federation signing is not configured');
   }
-  const pem = await readServerSecret('CLAUDE_FEDERATION_PRIVATE_KEY');
-  if (!pem) {
+  const pem = await readServerSecret('CLAUDE_FEDERATION_PRIVATE_KEY').catch(() => '');
+  if (!pem.trim()) {
     throw new ClaudeFederationConfigError('Claude federation signing is not configured');
   }
   if (
@@ -55,7 +55,12 @@ async function loadSigner(): Promise<FederationSigner> {
     return cachedSigner;
   }
 
-  const privateKey = createPrivateKey(pem.replace(/\\n/g, '\n'));
+  let privateKey: KeyObject;
+  try {
+    privateKey = createPrivateKey(pem.replace(/\\n/g, '\n'));
+  } catch {
+    throw new ClaudeFederationConfigError('CLAUDE_FEDERATION_PRIVATE_KEY must be a P-256 key');
+  }
   if (
     privateKey.asymmetricKeyType !== 'ec' ||
     privateKey.asymmetricKeyDetails?.namedCurve !== 'prime256v1'

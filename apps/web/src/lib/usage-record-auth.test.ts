@@ -11,7 +11,8 @@ import {
   STS_WEB_USAGE_RECORD_REGION_HANDOFF,
 } from '@kilocode/sts-contracts';
 import { ENKRYPT_USAGE_WRITE_PATH, EXA_USAGE_WRITE_PATH } from '@kilocode/usage-contracts';
-import { INTERNAL_API_SECRET, STS_URL } from '@kilocode/web-shared/lib/config.server';
+import { STS_URL } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import {
   queueWriterAdmission,
@@ -139,7 +140,9 @@ async function bearer(options?: TokenOptions): Promise<Record<string, string>> {
   return { authorization: `Bearer ${await stsToken(options)}` };
 }
 
-const secret = { 'x-internal-api-key': INTERNAL_API_SECRET };
+const internalApiSecret = getEnvVariable('INTERNAL_API_SECRET');
+
+const secret = { 'x-internal-api-key': internalApiSecret };
 const queue = { 'x-usage-write-source': 'queue' };
 
 const ROUTES = [
@@ -194,10 +197,10 @@ describe.each(ROUTES)('%s with USAGE_RECORD_AUTH absent, empty or legacy', (path
     if (mode !== undefined) process.env.USAGE_RECORD_AUTH = mode;
     await expectAdmitted(await send(path, post, secret));
     await expectAdmitted(
-      await send(path, post, { 'x-internal-secret': INTERNAL_API_SECRET, ...queue })
+      await send(path, post, { 'x-internal-secret': internalApiSecret, ...queue })
     );
     await expectLegacyRefusal(
-      await send(path, post, { 'x-internal-api-key': `${INTERNAL_API_SECRET}-wrong` })
+      await send(path, post, { 'x-internal-api-key': `${internalApiSecret}-wrong` })
     );
     await expectLegacyRefusal(await send(path, post, {}));
     // A valid STS token is not a credential here, and beside the secret it changes nothing.
@@ -220,7 +223,7 @@ describe.each(ROUTES)('%s with USAGE_RECORD_AUTH=dual', (path, post) => {
     await expectAdmitted(
       await send(path, post, { ...secret, 'x-usage-write-source': 'region_handoff' })
     );
-    await expectAdmitted(await send(path, post, { 'x-internal-secret': INTERNAL_API_SECRET }));
+    await expectAdmitted(await send(path, post, { 'x-internal-secret': internalApiSecret }));
     expect(mockSecretChecks).toHaveLength(4);
   });
 
@@ -239,10 +242,10 @@ describe.each(ROUTES)('%s with USAGE_RECORD_AUTH=dual', (path, post) => {
   it('answers an empty or wrong secret exactly as before', async () => {
     await expectLegacyRefusal(await send(path, post, { 'x-internal-api-key': '', ...queue }));
     await expectLegacyRefusal(
-      await send(path, post, { 'x-internal-api-key': `${INTERNAL_API_SECRET}-wrong`, ...queue })
+      await send(path, post, { 'x-internal-api-key': `${internalApiSecret}-wrong`, ...queue })
     );
     await expectLegacyRefusal(
-      await send(path, post, { 'x-internal-secret': `${INTERNAL_API_SECRET}-wrong` })
+      await send(path, post, { 'x-internal-secret': `${internalApiSecret}-wrong` })
     );
   });
 
@@ -404,8 +407,8 @@ describe.each(ROUTES)('%s with USAGE_RECORD_AUTH=sts', (path, post) => {
     ['the correct secret', secret],
     ['the correct secret with the queue source', { ...secret, ...queue }],
     ['the region handoff', { ...secret, 'x-usage-write-source': 'region_handoff' }],
-    ['x-internal-secret', { 'x-internal-secret': INTERNAL_API_SECRET }],
-    ['a wrong secret', { 'x-internal-api-key': `${INTERNAL_API_SECRET}-wrong`, ...queue }],
+    ['x-internal-secret', { 'x-internal-secret': internalApiSecret }],
+    ['a wrong secret', { 'x-internal-api-key': `${internalApiSecret}-wrong`, ...queue }],
     ['no credential', queue],
   ])('refuses %s with the 401 and the route challenge', async (_name, headers) => {
     const fetchesBefore = keySetFetches.length;

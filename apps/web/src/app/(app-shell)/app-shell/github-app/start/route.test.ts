@@ -7,9 +7,6 @@ import type * as AppShellFlowModule from '@/lib/integrations/oauth/app-shell-flo
 import type * as StartRouteModule from './route';
 import { shellUser } from '@/tests/helpers/shell-user.helper';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: 'synthetic-install-start-signing-secret',
-}));
 jest.mock('@/lib/app-shell/session', () => ({
   ...jest.requireActual<typeof SessionModule>('@/lib/app-shell/session'),
   requireAppShellUser: jest.fn(),

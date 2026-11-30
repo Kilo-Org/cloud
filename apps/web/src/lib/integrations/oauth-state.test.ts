@@ -1,12 +1,8 @@
 import { createHmac } from 'node:crypto';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { createOAuthState, verifyOAuthState, verifyOAuthStateDetailed } from './oauth-state';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: 'synthetic-oauth-signing-secret',
-}));
-
-function signPayload(payload: string, secret = NEXTAUTH_SECRET): string {
+function signPayload(payload: string, secret = getEnvVariable('NEXTAUTH_SECRET')): string {
   const encoded = Buffer.from(payload).toString('base64url');
   return `${encoded}.${createHmac('sha256', secret).update(encoded).digest('base64url')}`;
 }

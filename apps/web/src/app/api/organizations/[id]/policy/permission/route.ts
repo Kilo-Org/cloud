@@ -1,12 +1,11 @@
 import { createHmac } from 'node:crypto';
 import { TRPCError } from '@trpc/server';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
 import {
   PERMISSION_POLICY_MAX_AGE_SECONDS,
   PermissionPolicyExecutionOsSchema,
 } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/permission-policy.schema';
 import { getNamedPolicyMemberSnapshot } from '@kilocode/web-shared/lib/organizations/group-policies/permission-policy/named-policy.server';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { getUserFromAccountBearer, uuidSchema } from '@kilocode/web-shared/lib/user/server';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
@@ -57,7 +56,7 @@ export async function GET(
       policy: snapshot.policy,
     };
     const body = JSON.stringify(response);
-    const digest = createHmac('sha256', await readServerSecret('NEXTAUTH_SECRET', NEXTAUTH_SECRET))
+    const digest = createHmac('sha256', await readNextAuthSecret())
       .update(
         JSON.stringify(['organization-permission-policy', auth.user.id, organizationId, os.data])
       )

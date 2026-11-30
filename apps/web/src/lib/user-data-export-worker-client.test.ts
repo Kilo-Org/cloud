@@ -1,12 +1,21 @@
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'test-secret',
-  NEXTAUTH_SECRET: 'test-nextauth-secret',
   USER_DATA_EXPORT_WORKER_URL: 'http://127.0.0.1:8787',
   isBoundedInternalServiceTokenIssuanceEnabled: () => false,
 }));
 
 import jwt from 'jsonwebtoken';
 import { __test__ } from '@/lib/user-data-export-worker-client';
+
+const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
+
+beforeEach(() => {
+  process.env.INTERNAL_API_SECRET = 'test-secret';
+});
+
+afterEach(() => {
+  if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
+  else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
+});
 
 describe('user data export Worker client', () => {
   it.each([

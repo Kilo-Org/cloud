@@ -50,6 +50,14 @@ function latestMessagesCreateMock(): jest.Mock {
   return client.messages.create;
 }
 
+const originalAutomatedTest = process.env.IS_IN_AUTOMATED_TEST;
+const originalNodeEnvironment = process.env.NODE_ENV;
+const originalTargetEnvironment = process.env.VERCEL_TARGET_ENV;
+const originalStagingSink = process.env.STAGING_EMAIL_REDIRECT_TO;
+const originalVercelEnvironment = process.env.VERCEL_ENV;
+const originalAutomatedTestOutbox = process.env.LOCAL_EMAIL_OUTBOX_IN_AUTOMATED_TEST;
+const originalMailgunKey = process.env.MAILGUN_API_KEY;
+
 function restoreEnvironmentVariable(name: string, value: string | undefined): void {
   if (value === undefined) {
     delete process.env[name];
@@ -59,16 +67,20 @@ function restoreEnvironmentVariable(name: string, value: string | undefined): vo
 }
 
 beforeEach(() => {
-  jest.replaceProperty(process, 'env', {
-    ...process.env,
-    IS_IN_AUTOMATED_TEST: undefined,
-    MAILGUN_API_KEY: 'test-mailgun-key',
-  });
+  delete process.env.IS_IN_AUTOMATED_TEST;
+  process.env.MAILGUN_API_KEY = 'test-mailgun-key';
 });
 
 afterEach(() => {
-  jest.restoreAllMocks();
+  restoreEnvironmentVariable('IS_IN_AUTOMATED_TEST', originalAutomatedTest);
+  restoreEnvironmentVariable('NODE_ENV', originalNodeEnvironment);
+  restoreEnvironmentVariable('VERCEL_TARGET_ENV', originalTargetEnvironment);
+  restoreEnvironmentVariable('STAGING_EMAIL_REDIRECT_TO', originalStagingSink);
+  restoreEnvironmentVariable('VERCEL_ENV', originalVercelEnvironment);
+  restoreEnvironmentVariable('LOCAL_EMAIL_OUTBOX_IN_AUTOMATED_TEST', originalAutomatedTestOutbox);
+  restoreEnvironmentVariable('MAILGUN_API_KEY', originalMailgunKey);
   globalThis.__kilocodeServerSecretRead = undefined;
+  jest.restoreAllMocks();
   mailgunClientMock.mockClear();
   writeEmailToLocalOutboxMock.mockClear();
   captureMessageMock.mockClear();
@@ -115,6 +127,40 @@ describe('Mailgun email boundary', () => {
       subject: 'Transactional message',
       html: '<p>Hello</p>',
     });
+  });
+
+  it('uses the exact selected credential, not the environment key', async () => {
+    restoreEnvironmentVariable('NODE_ENV', 'production');
+    process.env.VERCEL_TARGET_ENV = 'production';
+    const read = jest.fn(async () => ' selected-key ');
+    installServerSecretRead(Object.assign(read, { fromSts: () => true }));
+
+    await expect(sendViaMailgun(message)).resolves.toBe(true);
+    expect(read).toHaveBeenCalledWith('MAILGUN_API_KEY', '');
+    expect(mailgunClientMock).toHaveBeenCalledWith({ username: 'api', key: ' selected-key ' });
+  });
+
+  it.each(['denied', 'blank'])('fails closed when the selected key is %s', async failure => {
+    restoreEnvironmentVariable('NODE_ENV', 'production');
+    process.env.VERCEL_TARGET_ENV = 'production';
+    const read = jest.fn(async () => {
+      if (failure === 'denied') throw new Error('provider diagnostics must not escape');
+      return ' \t';
+    });
+    installServerSecretRead(Object.assign(read, { fromSts: () => true }));
+
+    await expect(sendViaMailgun(message)).rejects.toThrow(/^Mailgun API key is unavailable$/);
+    expect(read).toHaveBeenCalledWith('MAILGUN_API_KEY', '');
+    expect(mailgunClientMock).not.toHaveBeenCalled();
+  });
+
+  it('returns a configuration failure when the unselected environment key is unset', async () => {
+    restoreEnvironmentVariable('NODE_ENV', 'production');
+    process.env.VERCEL_TARGET_ENV = 'production';
+    delete process.env.MAILGUN_API_KEY;
+
+    await expect(sendViaMailgun(message)).resolves.toBe(false);
+    expect(mailgunClientMock).not.toHaveBeenCalled();
   });
 
   it('does not access the legacy key when selected by STS', async () => {
@@ -338,12 +384,15 @@ describe('Mailgun email boundary', () => {
     async target => {
       restoreEnvironmentVariable('NODE_ENV', 'production');
       process.env.VERCEL_TARGET_ENV = target;
+      const read = jest.fn(async () => 'unneeded');
+      installServerSecretRead(Object.assign(read, { fromSts: () => true }));
 
       expect(getEmailVerificationRecipient(message.to)).toBeNull();
       await expect(sendViaMailgun(message)).resolves.toBe(true);
 
       expect(writeEmailToLocalOutboxMock).not.toHaveBeenCalled();
       expect(mailgunClientMock).not.toHaveBeenCalled();
+      expect(read).not.toHaveBeenCalled();
     }
   );
 });

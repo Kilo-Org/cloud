@@ -26,9 +26,6 @@ import {
 import type { PlatformBot } from '@/lib/bot';
 import { handleLinearOAuthCallback } from './linear-callback';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: 'linear-callback-role-matrix-secret',
-}));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromAuth: jest.fn(),
 }));

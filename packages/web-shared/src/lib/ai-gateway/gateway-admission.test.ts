@@ -501,7 +501,7 @@ describe('gatewayAccountRateLimitRejection', () => {
   const request = new NextRequest('http://localhost:3000/api/v1/embeddings', { method: 'POST' });
 
   beforeEach(() => {
-    jest.mocked(gatewayRateLimitKey).mockReset().mockReturnValue('account-key');
+    jest.mocked(gatewayRateLimitKey).mockReset().mockResolvedValue('account-key');
     jest.mocked(isGatewayAccountRateLimited).mockReset();
   });
 

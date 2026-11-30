@@ -106,7 +106,7 @@ describe('Kilo-Org/cloud deploy policies', () => {
     }
   });
 
-  it('gives zone lookup only to production deploys and Workers AI only to the catalog index', () => {
+  it('gives zone lookup only to production deploys and AI and Vectorize only to the catalog index', () => {
     for (const [workload, groups] of [
       [
         'ci-deploy-cloud',
@@ -131,6 +131,7 @@ describe('Kilo-Org/cloud deploy policies', () => {
         'ci-deploy-cloud-mcp-catalog',
         [
           ['Vectorize Write', 'account'],
+          ['Vectorize Read', 'account'],
           ['Workers AI Read', 'account'],
           ['Workers AI Write', 'account'],
         ],

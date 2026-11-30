@@ -18,6 +18,13 @@ import { RequestCookies } from 'next/dist/server/web/spec-extension/cookies';
 import type { ReadonlyRequestCookies } from 'next/dist/server/web/spec-extension/adapters/request-cookies';
 import { encode } from 'next-auth/jwt';
 import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import {
+  createBrowserBinding,
+  readBrowserAuthority,
+  reserveBrowserAuthority,
+} from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import { publishLegacyBrowserSignIn } from '@/lib/auth/legacy-browser-publication';
 import {
   createFakeUts,
   generateKiloWebTestKey,
@@ -280,6 +287,38 @@ describe('UTS browser session routes', () => {
     expect(await response.json()).toEqual({ status: 'signed_out' });
     expect(response.headers.getSetCookie()).toEqual([]);
     expect(uts.calls).toEqual([]);
+  });
+
+  test('reads a scoped legacy session minted with the selected browser signer', async () => {
+    const priorRead = globalThis.__kilocodeServerSecretRead;
+    const selected = 'scoped-session-signer-fixture';
+    try {
+      installServerSecretRead(async (name, env) => (name === 'NEXTAUTH_SECRET' ? selected : env));
+      const user = await insertTestUser();
+      const binding = firstPair(await createBrowserBinding(false));
+      const initial = await readBrowserAuthority(binding, false);
+      if (initial.kind !== 'initial') throw new Error('Expected an initial browser binding');
+      const operation = 'issue-selected-session';
+      const { binding_hash, generation } = initial.authority;
+      const reserved = await reserveBrowserAuthority(binding_hash, generation, operation, 'issue');
+      if (!reserved) throw new Error('Could not reserve the initial browser binding');
+
+      const issued = await publishLegacyBrowserSignIn(
+        navigation(`${APP}/api/auth/uts/legacy-complete`, { cookie: binding }),
+        initial.authority,
+        operation,
+        { user, method: 'fake-login', isNewUser: false },
+        false
+      );
+      const [sessionCookie] = issued.headers.getSetCookie();
+      if (!sessionCookie) throw new Error('Expected a scoped browser session cookie');
+      browserSends(`${binding}; ${firstPair(sessionCookie)}`);
+      const response = await session();
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ status: 'signed_in', family: 'nextauth' });
+    } finally {
+      globalThis.__kilocodeServerSecretRead = priorRead;
+    }
   });
 
   test('a delayed status read of a signed-out NextAuth session writes no cookie a newer sign-in set', async () => {

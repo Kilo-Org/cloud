@@ -4,7 +4,7 @@ import { inspect } from 'node:util';
 import type { Account, LoggerInstance, NextAuthOptions } from 'next-auth';
 import jwt from 'jsonwebtoken';
 import { defineTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { NEXTAUTH_SECRET } from '@/lib/web-config.server';
+import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
 import {
   OPENAI_IDENTITY_SCOPE,
   OPENAI_ISSUER,

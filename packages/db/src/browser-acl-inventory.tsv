@@ -458,7 +458,7 @@ apps/web/src/lib/auth/claude/sign-in-provider.ts	5f935dd36ea5727ba2caf4a14d6d4ae
 apps/web/src/lib/auth/cloud-agent-authority.test.ts	4294324c0d3785eae11848e09a8e1a6914fbf4f3cf0504acc95b8524570a5184	none
 apps/web/src/lib/auth/native-admission-google.ts	73a03b3b11a03d6b997e4a884e32a2cc0183b8372c008c1e971f7be3f76722f4	none
 apps/web/src/lib/auth/native-id-tokens.test.ts	8d544d510fec4a9d344151dbfd77e151f47818c074a68ceec93b8599481eec0f	none
-apps/web/src/lib/auth/openai/browser-flow.test.ts	900afa293bbe952cc3fd5cd85b126251232711dbb63566ba659e288b7692f65a	none
+apps/web/src/lib/auth/openai/browser-flow.test.ts	e6c50a6282dd2cda54b2c94aff03065453a739c95ba58d8092a8616c17daceaa	none
 apps/web/src/lib/auth/passkey-management.test.ts	76c176520acb31f848daf7d39c93ee823a5feda5ede6bdcbb76bccfec3fe1d53	none
 apps/web/src/lib/auth/passkey-management.ts	2d60fd7269b98be0b74065bdce8cd492aea3a77f11d2723a9adf75a2da40a96f	none
 apps/web/src/lib/auth/passkey.test.ts	ff2e9858a0b36c59c50be806b85ad1f7a22929c57e46720c98ba2a5c338d67c6	none
@@ -593,8 +593,8 @@ apps/web/src/lib/usage-record-auth.ts	871a651c205852e57cb09875116a3681389979b8b6
 apps/web/src/lib/user/deletion-queue/deletion-identity-fence.test.ts	1c027517ba48ed81aa9e2e9bc00f40e857ce1f57a55d8fa2ff25914fb2ae7d5c	none
 apps/web/src/lib/user/index.test.ts	1b9a4fe5ffd8e871e650cd1b714355fae013832df1635c5f1570c7f390c6ee56	none
 apps/web/src/lib/user/index.ts	db6e8da240768ce2bfc9d115fd78d0e7b2ff672c53151f009a28453563339682	none
-apps/web/src/lib/user/next-auth-options.test.ts	3e1910b48389edee1b7b36a5d7505dd1a2d6cd3f7f0d105336d6023cdac79a62	none
-apps/web/src/lib/user/next-auth-options.ts	a41f053629f8428fccc7d6439b6daeaf1e1bd269128595b397fdf15499f3fc9f	none
+apps/web/src/lib/user/next-auth-options.test.ts	51ac130d50d3b17e408d25afa36eac317787a723aa702b94bf4c54756383f97c	none
+apps/web/src/lib/user/next-auth-options.ts	8d01149e5c87d363538bb843a8fdb4af753d70b7eaaa1c192165fd05e20e5255	none
 apps/web/src/lib/user/recompute-balances.test.ts	4f1dc5fca14de1b2d5cff92d7db67df4e8c8a75981dec2aec6634044afbc9f6e	none
 apps/web/src/lib/user/recompute-balances.ts	17cd0558d3be8535740600ebffc0c2df7742388280cc75e987e131b1e0b9b2d8	none
 apps/web/src/lib/user/server-signin-callback.test.ts	a63e30a81c962b0df90ae7cb36083cd2f82f54a38aff871cf632a1c971d329c4	none
@@ -1414,7 +1414,7 @@ services/sts/test/worker/identity.test.ts	331cb33f91b4615489a2341951fca751f6da54
 services/sts/test/worker/lease.test.ts	5e42ecddff35be7aa17706a53b3bbfd91d9cf5cb84c1c2fd9b9888020c56755a	none
 services/sts/test/worker/migration-policy.test.ts	b8a784a207eb84b15a241486cfbbb030a6ef65a825156625518a3f69e9cb4231	none
 services/sts/test/worker/mint.test.ts	addd3da5c3a3622662401e55a197fd6e6701e899545154f7916c6e7c26b2341f	none
-services/sts/test/worker/policy.test.ts	d95ea3e2667b0b85e27408ef5084489061e464a7cd7862b41917b24c288e5aba	none
+services/sts/test/worker/policy.test.ts	ea10e53c4d12c3d4a91c8e61766d0ff676f02408c8d62426eb6b4aa901adf69d	none
 services/sts/test/worker/refresher.test.ts	d17efeb9edf989f6e38f78edc5affd919a8232e9cca29753736bada7eaaa9b60	none
 services/sts/test/worker/replica-sweep.test.ts	29ba852ef1b4061559b22c3420db5b80ecb5e41f1008d18dd0eb72718399906d	none
 services/sts/test/worker/uts-policy.test.ts	f9292123e8415219803aaf84cf881510d7486f03f375c83349d2738515b0c70b	none

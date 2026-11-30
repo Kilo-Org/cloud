@@ -134,8 +134,9 @@ import {
   APPLE_KEY_ID,
   APPLE_PRIVATE_KEY,
 } from '@kilocode/web-shared/lib/config.server';
-import { NEXTAUTH_SECRET } from '@/lib/web-config.server';
+import { requireEnv } from '@kilocode/web-shared/lib/dotenvx';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import jwt from 'jsonwebtoken';
 import type { UUID } from 'node:crypto';
 import { logExceptInTest, sentryLogger } from '@kilocode/web-shared/lib/utils.server';
@@ -1597,13 +1598,9 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
             if (!captcha) return redirectUrlForCode('TURNSTILE_REQUIRED');
             let claim: unknown;
             try {
-              claim = jwt.verify(
-                captcha,
-                await readServerSecret('NEXTAUTH_SECRET', NEXTAUTH_SECRET),
-                {
-                  algorithms: ['HS256'],
-                }
-              );
+              claim = jwt.verify(captcha, await readNextAuthSecret(), {
+                algorithms: ['HS256'],
+              });
             } catch {
               return redirectUrlForCode('INVALID_VERIFICATION');
             }
@@ -1831,11 +1828,9 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
           }
 
           try {
-            verifiedToken = jwt.verify(
-              turnstileJwtCookie.value,
-              await readServerSecret('NEXTAUTH_SECRET', NEXTAUTH_SECRET),
-              { algorithms: ['HS256'] }
-            ) as unknown as TurnstileJwtPayload;
+            verifiedToken = jwt.verify(turnstileJwtCookie.value, await readNextAuthSecret(), {
+              algorithms: ['HS256'],
+            }) as unknown as TurnstileJwtPayload;
           } catch {
             sentryLogger('turnstile-auth')('SECURITY: Invalid Turnstile JWT', {
               provider: accountInfo.provider,
@@ -2185,11 +2180,8 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
 };
 
 export async function readAuthOptions(): Promise<NextAuthOptions> {
-  const [secret, providers] = await Promise.all([
-    readServerSecret('NEXTAUTH_SECRET', sessionAuthOptions.secret),
-    readAuthProviders(),
-  ]);
-  return { ...baseAuthOptions, secret, providers };
+  const [secret, providers] = await Promise.all([readNextAuthSecret(), readAuthProviders()]);
+  return { ...baseAuthOptions, secret: requireEnv('NEXTAUTH_SECRET', secret), providers };
 }
 
 export async function nextAuthHttpHandler(

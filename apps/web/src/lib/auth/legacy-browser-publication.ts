@@ -3,8 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { NextRequest } from 'next/server';
 import { encode } from 'next-auth/jwt';
 import type { User } from '@kilocode/db/schema';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { browserSessionPepperBinding } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { browserSessionResponse } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
@@ -35,7 +34,7 @@ export async function publishLegacyBrowserSignIn(
   const generation = randomUUID();
   const { user, method, isNewUser, ssoSourceOrganizationId } = account;
   const token = await encode({
-    secret: await readServerSecret('NEXTAUTH_SECRET', NEXTAUTH_SECRET),
+    secret: await readNextAuthSecret(),
     maxAge: MAX_LEGACY_SESSION_SECONDS,
     token: {
       isNewUser,

@@ -90,7 +90,7 @@ import {
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { and, eq, isNull } from 'drizzle-orm';
 import type { Account, NextAuthOptions, Profile } from 'next-auth';
-import type { JWT } from 'next-auth/jwt';
+import { encode as encodeNextAuthToken, type JWT } from 'next-auth/jwt';
 import jwt from 'jsonwebtoken';
 import { NEXTAUTH_SECRET, OPENAI_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
 import {
@@ -363,6 +363,28 @@ describe('sessionAuthOptions', () => {
     } finally {
       if (previous === undefined) delete process.env.OPENAI_CLIENT_SECRET;
       else process.env.OPENAI_CLIENT_SECRET = previous;
+    }
+  });
+
+  test('decodes a browser session with the selected NextAuth signer', async () => {
+    const priorRead = globalThis.__kilocodeServerSecretRead;
+    const selected = 'selected-session-fixture';
+    try {
+      installServerSecretRead(async (name, env) => (name === 'NEXTAUTH_SECRET' ? selected : env));
+
+      const signIn = await readAuthOptions();
+      if (!signIn.secret) throw new Error('Expected a session signer');
+      const token = await encodeNextAuthToken({
+        token: { sub: 'fixture-user' },
+        secret: signIn.secret,
+      });
+      const session = await userServer.readSessionAuthOptions();
+      await expect(session.jwt.decode({ token, secret: session.secret })).resolves.toMatchObject({
+        sub: 'fixture-user',
+      });
+      expect(session.secret).toBe(selected);
+    } finally {
+      globalThis.__kilocodeServerSecretRead = priorRead;
     }
   });
 

@@ -45,6 +45,7 @@
     // value refuses every read. The `sts` source never falls back to the legacy binding.
     "SECRETS_SOURCE": "sts",
     "KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED": "true",
+    "USER_BEARER_ACCEPT": "legacy-and-uts",
   },
   "services": [
     {
@@ -60,6 +61,12 @@
       "binding": "STS",
       "service": "sts",
       "entrypoint": "SecretsBroker",
+      "props": { "caller": "session-sync" },
+    },
+    {
+      "binding": "UTS_FEED",
+      "service": "uts-feed",
+      "entrypoint": "FeedReader",
       "props": { "caller": "session-sync" },
     },
   ],

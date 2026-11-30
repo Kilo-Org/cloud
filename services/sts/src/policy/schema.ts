@@ -297,6 +297,60 @@ function usesCiBundleCarveOut(policy: Policy, identity: GithubIdentity): boolean
 }
 
 /**
+ * M64 (Igor, 2026-11-28): the Vercel decision job reads both projects' tokens to compare each
+ * serving deployment against the candidate, so it accepts `workflow_run` with `schedule` and
+ * `workflow_dispatch` and grants production. It is not in `D53_M112_CI_BUNDLE_CARVE_OUT`: that list
+ * is a broad allowance any later policy over the same file would inherit, while this job is the one
+ * exact caller. The exception is policy-local and pinned to the whole policy: one workload, one
+ * repository, one GitHub environment, one ref, one workflow file, its events, its manager
+ * environments and its secret names, with no token, dynamic or environment grant.
+ *
+ * The decision workflow is reusable, so its token carries its own `job_workflow_ref` whatever
+ * caller invoked it; the GitHub environment's `main`-only branch policy is what bounds the caller.
+ * That is why the environment is part of this entry and why the calling jobs pass only their own
+ * guarded inputs.
+ *
+ * A later exception, with its own workload, environment and secrets, is one more entry here; it
+ * must not widen an existing entry.
+ */
+export const CI_VERCEL_DECISION_BUNDLE_EXCEPTION = [
+  {
+    workload: 'ci-vercel-decision',
+    repository: 'Kilo-Org/cloud',
+    repositoryId: '1145038391',
+    repositoryOwnerId: '201822503',
+    environment: 'production-vercel-decision',
+    refs: ['refs/heads/main'],
+    jobWorkflowRefs: ['Kilo-Org/cloud/.github/workflows/decide-vercel-apps.yml@refs/heads/main'],
+    events: ['workflow_run', 'schedule', 'workflow_dispatch'],
+    environments: ['production'],
+    secrets: ['VERCEL_TOKEN_APP', 'VERCEL_TOKEN_AI_GATEWAY'],
+  },
+] as const;
+
+/** True for the policy inside one `CI_VERCEL_DECISION_BUNDLE_EXCEPTION` entry. */
+function usesVercelDecisionException(policy: Policy, identity: GithubIdentity): boolean {
+  return CI_VERCEL_DECISION_BUNDLE_EXCEPTION.some(
+    exception =>
+      policy.workload === exception.workload &&
+      identity.repository === exception.repository &&
+      identity.repositoryId === exception.repositoryId &&
+      identity.repositoryOwnerId === exception.repositoryOwnerId &&
+      identity.environment === exception.environment &&
+      sameList(identity.refs, exception.refs) &&
+      sameList(identity.jobWorkflowRefs, exception.jobWorkflowRefs) &&
+      sameList(identity.events, exception.events) &&
+      identity.jobWorkflowEvents === undefined &&
+      sameList(policy.environments, exception.environments) &&
+      sameList(policy.secrets, exception.secrets) &&
+      policy.audiences.length === 0 &&
+      policy.scopes.length === 0 &&
+      policy.dynamic.length === 0 &&
+      Object.keys(policy.environmentGrants).length === 0
+  );
+}
+
+/**
  * The most active leases a policy may allow per grant: `replica-read` covers bouncer-watch's hourly
  * and daily runs, which overlap.
  */
@@ -833,10 +887,12 @@ function githubProblems(policy: Policy, identity: GithubIdentity): string[] {
   // (design Q64a). So it alone may list workflow_run with other events and grant production.
   // Q71b (Igor, 2026-11-27): the deploy-only policies of Q71_CLOUDFLARE_DEPLOY_CARVE_OUT may too.
   // D53/M112: the secret-bundle policies of D53_M112_CI_BUNDLE_CARVE_OUT may too.
+  // M64: the one Vercel decision policy may too (CI_VERCEL_DECISION_BUNDLE_EXCEPTION).
   const carvedOut =
     holdsMigrationRun(policy) ||
     usesCloudflareDeployCarveOut(policy, identity) ||
-    usesCiBundleCarveOut(policy, identity);
+    usesCiBundleCarveOut(policy, identity) ||
+    usesVercelDecisionException(policy, identity);
   if (!carvedOut && identity.events.includes('workflow_run') && identity.events.length > 1) {
     problems.push('a github-oidc policy that accepts workflow_run accepts no other event');
   }

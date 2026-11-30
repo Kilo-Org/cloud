@@ -50,6 +50,11 @@ jobs:
     needs: check-changes
     # Guard: privileged workflow — only the canonical repo may run it.
     if: github.repository == 'Kilo-Org/cloud' && needs.check-changes.outputs.should_deploy == 'true'
+    # The called verify job reads its bundle with a GitHub OIDC token; nothing
+    # else in this workflow may request one.
+    permissions:
+      contents: read
+      id-token: write
     uses: ./.github/workflows/decide-vercel-apps.yml
     with:
       target_environment: production

@@ -1325,34 +1325,50 @@ test('a Vercel app stages only when its own build inputs changed', () => {
   // The tokens stay optional: a run without them stages both apps.
   assert.equal(appGate.on.workflow_call.secrets.VERCEL_APP_TOKEN.required, false);
   assert.equal(appGate.on.workflow_call.secrets.VERCEL_AI_GATEWAY_TOKEN.required, false);
-  assert.equal(appGate.jobs.decide['timeout-minutes'], 8);
+  for (const job of ['verify', 'decide']) {
+    assert.equal(appGate.jobs[job]['timeout-minutes'], 8);
+  }
 
-  const steps = appGate.jobs.decide.steps;
-  const fingerprint = steps.find(step => step.id === 'fingerprint');
+  // The trusted read is its own job, before any candidate checkout or package
+  // install: it is the only job with the bundle tokens and the OIDC scope.
+  const verify = appGate.jobs.verify;
+  assert.deepEqual(verify.environment, { name: 'production-vercel-decision', deployment: false });
+  assert.deepEqual(verify.permissions, { contents: 'read', 'id-token': 'write' });
+  const verifySteps = verify.steps;
+  const fingerprint = verifySteps.find(step => step.id === 'fingerprint');
   assert.ok(fingerprint, 'the decision fingerprints the stage workflow it compares against');
   assert.match(fingerprint.run, /scripts\/workflow-fingerprint\.mjs/);
   assert.match(fingerprint.run, /--path \.github\/workflows\/stage-vercel-deployment\.yml/);
   assert.match(fingerprint.run, /--ref "\$WORKFLOW_SHA"/);
   assert.equal(fingerprint.env.WORKFLOW_SHA, '${{ github.workflow_sha || github.sha }}');
 
-  const checkout = steps.find(step => step.name === 'Checkout code');
+  const checkout = verifySteps.find(step => step.name === 'Checkout code');
   assert.equal(checkout.with['fetch-depth'], 0);
   assert.equal(checkout.with['persist-credentials'], false);
 
-  const live = steps.find(step => step.id === 'live');
-  const candidate = steps.find(step => step.id === 'candidate');
-  const decide = steps.find(step => step.id === 'decide');
-  assert.ok(live && candidate && decide, 'the decision reads, checks out, then decides');
-  assert.ok(steps.indexOf(fingerprint) < steps.indexOf(live), 'the fingerprint precedes the read');
+  const bundle = verifySteps.find(step => step.id === 'bundle');
+  const live = verifySteps.find(step => step.id === 'live');
+  assert.ok(bundle && live, 'the verify job reads the bundle and the serving commits');
+  assert.equal(bundle.uses, './.github/actions/sts-bundle');
+  assert.equal(bundle.with.workload, 'ci-vercel-decision');
+  assert.equal(bundle.with.secrets, 'VERCEL_TOKEN_APP\nVERCEL_TOKEN_AI_GATEWAY\n');
+  assert.equal(bundle.if, "vars.VERCEL_DECISION_SECRET_SOURCE == 'sts'");
+  assert.ok(verifySteps.indexOf(fingerprint) < verifySteps.indexOf(bundle));
+  assert.ok(verifySteps.indexOf(bundle) < verifySteps.indexOf(live));
   assert.equal(live.env.WORKFLOW_FINGERPRINT, '${{ steps.fingerprint.outputs.sha }}');
   assert.match(live.run, /--workflow-sha "\$WORKFLOW_FINGERPRINT"/);
   assert.match(live.run, /no fingerprint for the running stage workflow/);
 
-  // The tokens can deploy, so they exist only in the step that reads the
-  // serving commits, before any candidate checkout. Every later step is free of
-  // them.
-  assert.equal(live.env.APP_TOKEN, '${{ secrets.VERCEL_APP_TOKEN }}');
-  assert.equal(live.env.AI_GATEWAY_TOKEN, '${{ secrets.VERCEL_AI_GATEWAY_TOKEN }}');
+  // The token source is explicit: `sts` reads only the bundle, anything else
+  // reads only the legacy secrets, and a failing bundle never falls through.
+  assert.equal(
+    live.env.APP_TOKEN,
+    "${{ steps.bundle.outputs.VERCEL_TOKEN_APP || (vars.VERCEL_DECISION_SECRET_SOURCE != 'sts' && secrets.VERCEL_APP_TOKEN) || '' }}"
+  );
+  assert.equal(
+    live.env.AI_GATEWAY_TOKEN,
+    "${{ steps.bundle.outputs.VERCEL_TOKEN_AI_GATEWAY || (vars.VERCEL_DECISION_SECRET_SOURCE != 'sts' && secrets.VERCEL_AI_GATEWAY_TOKEN) || '' }}"
+  );
   assert.equal(live.env.APP_PROJECT_ID, '${{ vars.VERCEL_PROJECT_ID_APP }}');
   assert.equal(live.env.AI_GATEWAY_PROJECT_ID, '${{ vars.VERCEL_PROJECT_ID_AI_GATEWAY }}');
   assert.equal(live.env.TARGET_ENVIRONMENT, '${{ inputs.target_environment }}');
@@ -1360,23 +1376,48 @@ test('a Vercel app stages only when its own build inputs changed', () => {
   assert.doesNotMatch(live.run, /git checkout/);
   assert.match(live.run, /echo "app=\$app" >> "\$GITHUB_OUTPUT"/);
   assert.match(live.run, /echo "ai_gateway=\$ai_gateway" >> "\$GITHUB_OUTPUT"/);
-  for (const step of steps) {
+  for (const step of verifySteps) {
     if (step === live) continue;
+    assert.doesNotMatch(JSON.stringify(step), /secrets\.VERCEL/, step.name);
+  }
+  // The verify job never checks out the candidate or installs a package.
+  for (const step of verifySteps) {
     assert.doesNotMatch(
       JSON.stringify(step),
-      /VERCEL_APP_TOKEN|VERCEL_AI_GATEWAY_TOKEN|secrets\.VERCEL/,
+      /pnpm\/action-setup|setup-node|pnpm --filter|git checkout --detach/,
+      step.name
+    );
+  }
+
+  // Candidate code runs in the second job, which holds no token permission and
+  // no secret.
+  const decideJob = appGate.jobs.decide;
+  assert.equal(decideJob.needs, 'verify');
+  assert.deepEqual(decideJob.permissions, { contents: 'read' });
+  assert.equal(decideJob.environment, undefined);
+  const steps = decideJob.steps;
+  const candidate = steps.find(step => step.id === 'candidate');
+  const decide = steps.find(step => step.id === 'decide');
+  assert.ok(candidate && decide, 'the decide job checks out the candidate, then decides');
+  for (const step of steps) {
+    assert.doesNotMatch(
+      JSON.stringify(step),
+      /secrets\.|sts-bundle|id-token|VERCEL_APP_TOKEN|VERCEL_AI_GATEWAY_TOKEN/,
       step.name
     );
   }
   // Every step is best effort: a failure leaves the flags absent, which the
   // callers read as "stage", and the job never holds the release.
-  for (const step of steps) assert.equal(step['continue-on-error'], true, step.name);
-  assert.ok(steps.indexOf(live) < steps.indexOf(candidate));
+  for (const step of [...verifySteps, ...steps]) {
+    assert.equal(step['continue-on-error'], true, step.name);
+  }
   assert.ok(steps.indexOf(candidate) < steps.indexOf(decide));
   assert.equal(candidate.run, 'git checkout --detach "$SOURCE_SHA"');
   assert.equal(decide.env.CANDIDATE, '${{ steps.candidate.outcome }}');
-  assert.equal(decide.env.LIVE_APP, '${{ steps.live.outputs.app }}');
-  assert.equal(decide.env.LIVE_AI_GATEWAY, '${{ steps.live.outputs.ai_gateway }}');
+  assert.equal(decide.env.LIVE_APP, '${{ needs.verify.outputs.app }}');
+  assert.equal(decide.env.LIVE_AI_GATEWAY, '${{ needs.verify.outputs.ai_gateway }}');
+  assert.equal(decide.env.LIVE_APP_REASON, '${{ needs.verify.outputs.app_reason }}');
+  assert.equal(decide.env.LIVE_AI_GATEWAY_REASON, '${{ needs.verify.outputs.ai_gateway_reason }}');
   // The decision runs the detector-backed script for each role and writes the
   // reason for each app to the run summary.
   assert.match(decide.run, /node scripts\/vercel-app-decision\.mjs/);
@@ -1387,17 +1428,17 @@ test('a Vercel app stages only when its own build inputs changed', () => {
   // Only an exact `false` skips.
   assert.match(decide.run, /if \[ "\$deploy" = "false" \]; then/);
 
-  // The workflow states the token trust boundary, the missing environment
-  // protection, the two configuration changes the selector cannot see, and the
-  // remedy for them.
+  // The workflow states the token trust boundary, the environment that bounds
+  // the reusable workflow's token, the two configuration changes the selector
+  // cannot see, and the remedy for them.
   const decideSource = readFileSync(
     new URL('../.github/workflows/decide-vercel-apps.yml', import.meta.url),
     'utf8'
   );
   assert.match(decideSource, /trust boundary is Vercel deploy rights/);
-  assert.match(decideSource, /without an `environment:` protection rule/);
   assert.match(decideSource, /deleted environment variable/);
   assert.match(decideSource, /Redeploy from the Vercel dashboard/);
+  assert.match(decideSource, /A selected source has no fallback/);
   assert.doesNotMatch(decideSource, /force/i);
 
   // Each caller decides in its own job, beside the database gate. The Worker
@@ -1424,6 +1465,9 @@ test('a Vercel app stages only when its own build inputs changed', () => {
     assert.equal(decision.needs, 'check-changes');
     assert.match(decision.if, /should_deploy == 'true'/);
     assert.equal(decision.if.includes('force'), false);
+    // The called verify job reads its bundle with an OIDC token; no other job in
+    // the pipeline may request one.
+    assert.deepEqual(decision.permissions, { contents: 'read', 'id-token': 'write' });
     const decisionCondition = decision.if.replace(/needs\.([\w-]+)\./g, 'needs["$1"].');
     const runsDecision = shouldDeploy =>
       runInNewContext(decisionCondition, {
@@ -1480,6 +1524,19 @@ test('a Vercel app stages only when its own build inputs changed', () => {
       assert.equal(evaluate('false', 'true'), false, `${id} runs only on a release`);
     }
   }
+
+  // Only the two deploy pipelines call the decision workflow. A new caller would
+  // also need its own OIDC grant and would have to fit the STS policy's pinned
+  // environment and events.
+  const callers = readdirSync(new URL('../.github/workflows/', import.meta.url))
+    .filter(file => file.endsWith('.yml'))
+    .filter(file =>
+      readFileSync(new URL(`../.github/workflows/${file}`, import.meta.url), 'utf8').includes(
+        './.github/workflows/decide-vercel-apps.yml'
+      )
+    )
+    .sort();
+  assert.deepEqual(callers, ['deploy-production.yml', 'deploy-staging.yml']);
 });
 
 test('the decision step stages anything but an exact false', () => {
@@ -1570,7 +1627,7 @@ test('the serving read keeps warnings off stdout', () => {
   // Stdout of the selector is the commit; a warning written there would be read
   // as a serving commit. With no token, the step warns on stderr and publishes
   // empty outputs, which the decision reads as "stage".
-  const step = appGate.jobs.decide.steps.find(candidate => candidate.id === 'live');
+  const step = appGate.jobs.verify.steps.find(candidate => candidate.id === 'live');
   const directory = mkdtempSync(join(tmpdir(), 'live-warning-'));
   try {
     const output = join(directory, 'output');
@@ -2965,7 +3022,7 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
 // environment's switch (DEPLOY_TOKEN_SOURCE_STAGING for `staging`, DEPLOY_TOKEN_SOURCE_PRODUCTION
 // for every other target, each falling back to the repo-wide DEPLOY_TOKEN_SOURCE while it is
 // unset) picks the deploy job (unset or `secret`) or its `-sts` twin (exactly `sts`).
-test('only the Worker deploy calls may hold an OIDC token in a deploy workflow', () => {
+test('only the decision and Worker calls may hold OIDC in a deploy workflow', () => {
   // Each deploy-workers call carries id-token as the ceiling of its called jobs, of which only the
   // `-sts` twins request it (see the STS twin tests below); their tokens name deploy-workers.yml.
   // Detection calls the same workflow, and GitHub checks every job in it, so the ceiling is needed
@@ -2981,6 +3038,7 @@ test('only the Worker deploy calls may hold an OIDC token in a deploy workflow',
     assert.deepEqual(
       minting.sort(),
       [
+        ['decide-apps', 'write'],
         ['deploy-workers', 'write'],
         ['detect-workers', 'write'],
       ].sort(),

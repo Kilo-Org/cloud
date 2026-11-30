@@ -71,6 +71,17 @@ export const POLICY_SNAPSHOT = {
   'ci-kiloclaw-dev-push': { environments: ['staging'], secrets: ['FLY_DEV_API_TOKEN'] },
 };
 
+// Policies that read the copied names from the manager's `/shared` folder, with no `/ci` row: D115
+// forbids recreating a local duplicate. Each entry is pinned exactly like a snapshot entry (its
+// manager environments and secret names) and may name only secrets the copy list targets, so a
+// rename or a split still fails the check. A later shared-only policy is one more entry here.
+export const SHARED_ONLY_POLICIES = {
+  'ci-vercel-decision': {
+    environments: ['production'],
+    secrets: ['VERCEL_TOKEN_APP', 'VERCEL_TOKEN_AI_GATEWAY'],
+  },
+};
+
 // The rows of ALL_ROWS in a copy step's script, each with the GitHub secret its variable is bound to.
 export function workflowRows(step) {
   const table = step.run.match(/readonly ALL_ROWS=\(\n([\s\S]*?)\n\s*\)\n/);
@@ -127,8 +138,38 @@ export function assertPoliciesMatchSnapshot() {
     ])
   );
   const present = Object.keys(POLICY_SNAPSHOT).filter(workload => policies[workload]);
+  const sharedOnly = Object.keys(SHARED_ONLY_POLICIES).filter(workload => policies[workload]);
   if (REQUIRE_POLICIES) {
     assert.deepEqual(present, Object.keys(POLICY_SNAPSHOT), 'every snapshot policy is present');
+    assert.deepEqual(
+      sharedOnly,
+      Object.keys(SHARED_ONLY_POLICIES),
+      'every shared-only policy is present'
+    );
+  }
+  for (const workload of Object.keys(SHARED_ONLY_POLICIES)) {
+    assert.equal(
+      POLICY_SNAPSHOT[workload],
+      undefined,
+      `${workload} is both a copied row and a shared-only policy`
+    );
+  }
+  const copied = new Set(COPY_LIST.map(row => row.split(' ')[3]));
+  // A shared-only policy reads the manager's `/shared` values, so it pins exactly the names the
+  // copy list sources and no `/ci` row targets it.
+  for (const workload of sharedOnly) {
+    const policy = policies[workload];
+    assert.equal(policy.workload, workload);
+    assert.equal(policy.identity.kind, 'github-oidc', workload);
+    assert.equal(policy.identity.repository, 'Kilo-Org/cloud', workload);
+    assert.deepEqual(
+      { environments: policy.environments, secrets: policy.secrets },
+      SHARED_ONLY_POLICIES[workload],
+      workload
+    );
+    for (const secret of policy.secrets ?? []) {
+      assert.ok(copied.has(secret), `${workload} reads ${secret}, which this copy does not source`);
+    }
   }
   for (const workload of present) {
     const policy = policies[workload];
@@ -143,9 +184,13 @@ export function assertPoliciesMatchSnapshot() {
   }
   // No other cloud CI policy reads one of the copied names: a renamed or split folder (a stage
   // policy shared by several projects, say) would leave the copy targeting a folder no job reads.
-  const copied = new Set(COPY_LIST.map(row => row.split(' ')[3]));
   for (const [workload, policy] of Object.entries(policies)) {
-    if (POLICY_SNAPSHOT[workload] || policy?.identity?.repository !== 'Kilo-Org/cloud') continue;
+    if (
+      POLICY_SNAPSHOT[workload] ||
+      SHARED_ONLY_POLICIES[workload] ||
+      policy?.identity?.repository !== 'Kilo-Org/cloud'
+    )
+      continue;
     for (const secret of policy.secrets ?? []) {
       assert.ok(
         !copied.has(secret),

@@ -24,6 +24,12 @@ outputs:
   E2E_ACCESS_CLIENT_SECRET:
     description: 'Cloudflare Access service token client secret of the Cloud Agent e2e Worker (ci-cloud-agent-e2e)'
     value: ${{ steps.bundle.outputs.E2E_ACCESS_CLIENT_SECRET }}
+  VERCEL_TOKEN_APP:
+    description: 'Vercel token for the kilocode-app project (ci-vercel-decision)'
+    value: ${{ steps.bundle.outputs.VERCEL_TOKEN_APP }}
+  VERCEL_TOKEN_AI_GATEWAY:
+    description: 'Vercel token for the kilocode-ai-gateway project (ci-vercel-decision)'
+    value: ${{ steps.bundle.outputs.VERCEL_TOKEN_AI_GATEWAY }}
 runs:
   using: 'composite'
   steps:

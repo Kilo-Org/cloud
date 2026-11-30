@@ -1,7 +1,55 @@
 import { createRedisState } from '@chat-adapter/state-redis';
 import { createMemoryState } from '@chat-adapter/state-memory';
 import type { StateAdapter } from 'chat';
+import {
+  readServerSecret,
+  serverSecretFromSts,
+  serverSecretReadInstalled,
+} from '@kilocode/web-shared/lib/server-secret';
 
 export function createChatState(): StateAdapter {
-  return process.env.REDIS_URL ? createRedisState() : createMemoryState();
+  const source = process.env.SECRETS_SOURCE;
+  if (source === undefined || source === 'env') {
+    return process.env.REDIS_URL ? createRedisState() : createMemoryState();
+  }
+
+  // Chat holds one state for its lifetime. Do not swap Redis connections between operations
+  // such as acquiring and releasing the same lock.
+  let state: Promise<StateAdapter> | undefined;
+  async function createState(): Promise<StateAdapter> {
+    if (!serverSecretReadInstalled()) throw new Error('The server secret read is not installed');
+    const url = await readServerSecret('REDIS_URL');
+    if (url) return createRedisState({ url });
+    if (serverSecretFromSts('REDIS_URL')) throw new Error('REDIS_URL is not configured');
+    return createMemoryState();
+  }
+
+  function use<T>(operation: (adapter: StateAdapter) => Promise<T>): Promise<T> {
+    state ??= createState().catch((error: unknown) => {
+      state = undefined;
+      throw error;
+    });
+    return state.then(operation);
+  }
+
+  return {
+    acquireLock: (...args) => use(adapter => adapter.acquireLock(...args)),
+    appendToList: (...args) => use(adapter => adapter.appendToList(...args)),
+    connect: () => use(adapter => adapter.connect()),
+    delete: (...args) => use(adapter => adapter.delete(...args)),
+    dequeue: (...args) => use(adapter => adapter.dequeue(...args)),
+    disconnect: async () => (await state)?.disconnect(),
+    enqueue: (...args) => use(adapter => adapter.enqueue(...args)),
+    extendLock: (...args) => use(adapter => adapter.extendLock(...args)),
+    forceReleaseLock: (...args) => use(adapter => adapter.forceReleaseLock(...args)),
+    get: <T>(key: string) => use(adapter => adapter.get<T>(key)),
+    getList: <T>(key: string) => use(adapter => adapter.getList<T>(key)),
+    isSubscribed: (...args) => use(adapter => adapter.isSubscribed(...args)),
+    queueDepth: (...args) => use(adapter => adapter.queueDepth(...args)),
+    releaseLock: (...args) => use(adapter => adapter.releaseLock(...args)),
+    set: (...args) => use(adapter => adapter.set(...args)),
+    setIfNotExists: (...args) => use(adapter => adapter.setIfNotExists(...args)),
+    subscribe: (...args) => use(adapter => adapter.subscribe(...args)),
+    unsubscribe: (...args) => use(adapter => adapter.unsubscribe(...args)),
+  };
 }

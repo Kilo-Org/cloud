@@ -268,6 +268,62 @@ describe('createByokPrivateProviderDirectProvider', () => {
   });
 });
 
+describe('private provider request URLs', () => {
+  async function upstreamOf(privateProvider: ByokPrivateProviderDefinition) {
+    const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
+    return provider.resolveUpstream({
+      credential: JSON.stringify(API_KEY),
+      model: await firstModel(privateProvider),
+      stream: false,
+    });
+  }
+
+  it('inserts the API path before the query of a base URL', async () => {
+    const upstream = await upstreamOf(
+      definition({ base_url: 'https://acme.openai.azure.com/openai/v1?api-version=preview' })
+    );
+
+    expect(upstream).toMatchObject({
+      apiUrl: 'https://acme.openai.azure.com/openai/v1?api-version=preview',
+      apiUrlOverrides: {
+        chat_completions:
+          'https://acme.openai.azure.com/openai/v1/chat/completions?api-version=preview',
+        messages: 'https://acme.openai.azure.com/openai/v1/messages?api-version=preview',
+        responses: 'https://acme.openai.azure.com/openai/v1/responses?api-version=preview',
+      },
+      // The overrides are complete URLs; the gateway merges the client's query into them.
+      disableUrlSuffix: true,
+    });
+  });
+
+  it('uses the base URL as the full request URL when the API path is turned off', async () => {
+    const base_url =
+      'https://acme.openai.azure.com/openai/deployments/gpt/chat/completions?api-version=2025-04-01';
+    const upstream = await upstreamOf(
+      definition({ base_url, api_kinds: ['chat_completions'], disable_url_suffix: true })
+    );
+
+    expect(upstream).toMatchObject({
+      apiUrl: base_url,
+      apiUrlOverrides: {},
+      disableUrlSuffix: true,
+    });
+  });
+
+  it('lets a model turn the full request URL off', async () => {
+    const base = definition();
+    const upstream = await upstreamOf(
+      definition({
+        disable_url_suffix: true,
+        api_kinds: ['chat_completions'],
+        models: [{ ...base.models[0], disable_url_suffix: false }],
+      })
+    );
+
+    expect(upstream).toMatchObject({ apiUrlOverrides: {}, disableUrlSuffix: false });
+  });
+});
+
 describe('private provider model lists', () => {
   it('lists the models of private providers outside catalog mode like direct BYOK models', async () => {
     const base = definition();

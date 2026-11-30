@@ -5,13 +5,16 @@ import type {
   ByokPrivateProviderId,
 } from '@kilocode/db/schema-types';
 import {
+  appendByokPrivateProviderApiPath,
   getByokPrivateModelApiKinds,
   getByokPrivateModelBaseUrl,
   getByokPrivateModelClientApiKind,
+  getByokPrivateModelDisablesUrlSuffix,
   getByokPrivateModelResponseTransform,
   getByokPrivateModelSendsPromptCacheKey,
   parseByokPrivateProviderCredentials,
 } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider';
+import { CHAT_API_PATHS } from '@kilocode/web-shared/lib/ai-gateway/providers/chat-api-paths';
 import { getGoogleServiceAccountAccessToken } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/google-service-account';
 import {
   credentialHeaders,
@@ -68,6 +71,33 @@ function toDirectByokModel(model: ByokPrivateModel): DirectByokModel {
   };
 }
 
+/**
+ * Where requests for `model` go. A base URL with a query gets each API path inserted before the
+ * query. In both of those cases the gateway merges the client's query into the URL, as it does for
+ * custom LLMs. Every URL keeps the base URL's origin.
+ */
+function getByokPrivateModelUpstreamUrls(
+  definition: ByokPrivateProviderDefinition,
+  model: ByokPrivateModel
+): Pick<DirectByokUpstream, 'apiUrl' | 'apiUrlOverrides' | 'disableUrlSuffix'> {
+  const baseUrl = getByokPrivateModelBaseUrl(definition, model);
+  if (getByokPrivateModelDisablesUrlSuffix(definition, model)) {
+    return { apiUrl: baseUrl, apiUrlOverrides: {}, disableUrlSuffix: true };
+  }
+  if (!baseUrl.includes('?')) {
+    return { apiUrl: baseUrl, apiUrlOverrides: {}, disableUrlSuffix: false };
+  }
+  return {
+    apiUrl: baseUrl,
+    apiUrlOverrides: {
+      chat_completions: appendByokPrivateProviderApiPath(baseUrl, CHAT_API_PATHS.chat_completions),
+      messages: appendByokPrivateProviderApiPath(baseUrl, CHAT_API_PATHS.messages),
+      responses: appendByokPrivateProviderApiPath(baseUrl, CHAT_API_PATHS.responses),
+    },
+    disableUrlSuffix: true,
+  };
+}
+
 /** The upstream authentication for private provider credentials. */
 export async function resolveByokPrivateProviderUpstreamAuth(
   credentials: ByokPrivateProviderCredentials
@@ -110,19 +140,18 @@ function createProvider(
     async resolveUpstream({ credential, model }) {
       const served = privateModel(model);
       return {
-        apiUrl: getByokPrivateModelBaseUrl(definition, served),
-        apiUrlOverrides: {},
-        disableUrlSuffix: false,
+        ...getByokPrivateModelUpstreamUrls(definition, served),
         ...(await resolveByokPrivateProviderUpstreamAuth(parseCredentials(providerId, credential))),
         supportedChatApis: getByokPrivateModelApiKinds(definition, served),
         responseTransforms: getByokPrivateModelResponseTransform(definition, served),
       };
     },
     transformRequest({ request, extraHeaders, directByokModel }) {
+      const served = privateModel(directByokModel);
       const body = request.body as Record<string, unknown>;
       // An organization's upstream has no use for the user and session ids Kilo adds.
       removeTrackingIds(body);
-      if (!getByokPrivateModelSendsPromptCacheKey(definition, privateModel(directByokModel))) {
+      if (!getByokPrivateModelSendsPromptCacheKey(definition, served)) {
         delete body.prompt_cache_key;
       }
       // Anthropic's own API rejects Messages requests without it; compatible upstreams ignore it.

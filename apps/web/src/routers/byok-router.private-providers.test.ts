@@ -536,6 +536,40 @@ describe('BYOK private providers', () => {
       );
     });
 
+    test('checks the host of a base URL with a query, not its query', async () => {
+      const created = await createPrivateProvider();
+      const caller = await createCallerForUser(owner.id);
+
+      await expect(
+        caller.byok.updatePrivateProvider({
+          organizationId: organization.id,
+          id: created.id,
+          definition: {
+            ...DEFINITION,
+            base_url: 'https://attacker.example.com/v1?origin=https://llm.example.com',
+          },
+        })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: 'Enter the credentials again to use a different host',
+      });
+
+      const definition = {
+        ...DEFINITION,
+        base_url:
+          'https://llm.example.com/openai/deployments/gpt/chat/completions?api-version=2025-04-01',
+        disable_url_suffix: true,
+      };
+      await caller.byok.updatePrivateProvider({
+        organizationId: organization.id,
+        id: created.id,
+        definition,
+      });
+      const row = await storedRow(created.id);
+      expect(row.settings.private_provider).toEqual(definition);
+      expect(JSON.parse(decryptStoredKey(row))).toEqual(API_KEY_CREDENTIALS);
+    });
+
     describe('with model base URLs', () => {
       const RUNTIME_URL = 'https://runtime.example.com/anthropic/v1';
       const withModelUrl = (base_url: string, providerUrl = DEFINITION.base_url) => ({
@@ -880,11 +914,30 @@ describe('BYOK private providers', () => {
       expect(headers.has('authorization')).toBe(false);
     });
 
+    test('uses the stored credentials for a base URL with a query on the stored host', async () => {
+      const created = await createPrivateProvider();
+      const upstream = mockUpstream(() => Response.json(MODELS_RESPONSE));
+      restoreFetch = upstream.restore;
+      const caller = await createCallerForUser(owner.id);
+
+      await caller.byok.listModelsFromPrivateProvider({
+        organizationId: organization.id,
+        base_url: 'https://llm.example.com/v1?api-version=preview',
+        id: created.id,
+      });
+
+      expect(upstream.calls[0].url).toBe('https://llm.example.com/v1/models?api-version=preview');
+    });
+
     test.each([
       ['another host', 'https://attacker.example.com/v1'],
       ['another port', 'https://llm.example.com:8443/v1'],
       ['another scheme', 'http://llm.example.com/v1'],
       ['a host that only looks the same', 'https://llm.example.com.attacker.example/v1'],
+      [
+        'another host with the stored host in its query',
+        'https://attacker.example.com/v1?h=https://llm.example.com',
+      ],
     ])('does not send the stored credentials to %s', async (_case, base_url) => {
       const created = await createPrivateProvider();
       const upstream = mockUpstream(() => Response.json(MODELS_RESPONSE));

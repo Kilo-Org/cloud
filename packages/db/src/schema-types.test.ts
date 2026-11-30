@@ -382,11 +382,58 @@ describe('ByokPrivateProviderDefinitionSchema', () => {
     ['https://user:pass@other.acme.example/v1', 'must not contain a username or password'],
     ['https://other.acme.example/models/{model}', 'must not contain { or }'],
     ['https://other.acme.example/v1/', 'must not end with a slash'],
-    ['https://other.acme.example/v1?x=1', 'must not have a query or fragment'],
+    ['https://other.acme.example/v1#x', 'must not have a fragment'],
+    ['https://other.acme.example/v1/?x=1', 'must not end with a slash'],
+    ['https://other.acme.example/v1?', 'must not end with ?'],
   ])('validates a model base URL like the provider base URL (%s)', (base_url, message) => {
     const result = ByokPrivateProviderDefinitionSchema.safeParse(withModel({ base_url }));
 
     expect(result.error?.issues[0]).toMatchObject({ path: ['models', 0, 'base_url'], message });
+  });
+
+  it.each([
+    'https://acme.openai.azure.com/openai/deployments/gpt/chat/completions?api-version=2025-04-01',
+    'https://llm.acme.example?region=eu',
+  ])('accepts a base URL with a query (%s)', base_url => {
+    expect(ByokPrivateProviderDefinitionSchema.safeParse(definition({ base_url })).success).toBe(
+      true
+    );
+  });
+
+  describe('disable_url_suffix', () => {
+    it('accepts a full request URL for a model with one API', () => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(
+        definition({ disable_url_suffix: true })
+      );
+
+      expect(result.data?.disable_url_suffix).toBe(true);
+    });
+
+    it('rejects a provider-level full request URL with several APIs', () => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(
+        definition({ disable_url_suffix: true, api_kinds: ['chat_completions', 'responses'] })
+      );
+
+      expect(result.error?.issues[0]).toMatchObject({ path: ['api_kinds'] });
+    });
+
+    it('reports a per-model full request URL with several APIs on the model', () => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse({
+        ...withModel({ disable_url_suffix: true }),
+        api_kinds: ['chat_completions', 'responses'],
+      });
+
+      expect(result.error?.issues[0]).toMatchObject({ path: ['models', 0] });
+    });
+
+    it('lets a model with several APIs turn the provider-level setting off', () => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse({
+        ...withModel({ disable_url_suffix: false, api_kinds: ['chat_completions', 'responses'] }),
+        disable_url_suffix: true,
+      });
+
+      expect(result.success).toBe(true);
+    });
   });
 });
 

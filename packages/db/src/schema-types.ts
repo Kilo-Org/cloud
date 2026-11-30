@@ -3465,14 +3465,20 @@ function hasNoUserInfo(url: string): boolean {
   }
 }
 
-/** The API root of a private provider, or of one of its models, without a trailing slash. */
+/**
+ * The API root of a private provider, or of one of its models, without a trailing slash. It may
+ * have a query, such as Azure OpenAI's `?api-version=…`: the gateway inserts the API path before
+ * it (`appendByokPrivateProviderApiPath`).
+ */
 // Plain HTTP is accepted so local development can reach local servers. Deployed gateways refuse
 // non-HTTPS and non-public upstreams at request time (`isUpstreamUrlPolicyEnforced`), as they do
 // for every configurable upstream.
 export const ByokPrivateProviderBaseUrlSchema = z
   .url({ protocol: /^https?$/ })
-  .refine(url => !url.endsWith('/'), 'must not end with a slash')
-  .refine(url => !url.includes('?') && !url.includes('#'), 'must not have a query or fragment')
+  .max(2000)
+  .refine(url => !url.replace(/\?.*$/, '').endsWith('/'), 'must not end with a slash')
+  .refine(url => !url.includes('#'), 'must not have a fragment')
+  .refine(url => !url.endsWith('?'), 'must not end with ?')
   .refine(hasNoUserInfo, 'must not contain a username or password')
   // Nothing substitutes URL templates such as `{model}`; the URL is used verbatim.
   .refine(url => !/[{}]/.test(url), 'must not contain { or }');
@@ -3492,6 +3498,11 @@ const ByokPrivateModelOverridesSchema = z.object({
    * Some upstreams reject the field, so it is sent only when turned on.
    */
   send_prompt_cache_key: z.boolean().optional(),
+  /**
+   * Sends requests to the base URL itself instead of appending `/chat/completions`, `/messages` or
+   * `/responses`, for full deployment URLs such as Azure OpenAI's. The model then supports one API.
+   */
+  disable_url_suffix: z.boolean().optional(),
 });
 
 export const ByokPrivateModelSchema = DirectByokModelSchema.pick({ flags: true })
@@ -3526,6 +3537,7 @@ export const ByokPrivateProviderDefinitionSchema = z
     client_provider: CustomLlmProviderSchema,
     reasoning_format: ByokPrivateProviderReasoningFormatSchema,
     send_prompt_cache_key: ByokPrivateModelOverridesSchema.shape.send_prompt_cache_key,
+    disable_url_suffix: ByokPrivateModelOverridesSchema.shape.disable_url_suffix,
     models: z.array(ByokPrivateModelSchema).min(1).max(BYOK_PRIVATE_PROVIDER_MAX_MODELS),
   })
   .superRefine((definition, ctx) => {
@@ -3548,6 +3560,23 @@ export const ByokPrivateProviderDefinitionSchema = z
           code: 'custom',
           path: model.api_kinds || model.client_provider ? ['models', index] : ['api_kinds'],
           message: `The supported APIs must include ${clientApiKind}, the API clients use`,
+        });
+      }
+    }
+  })
+  .superRefine((definition, ctx) => {
+    for (const [index, model] of definition.models.entries()) {
+      // The base URL is the request URL of one API only.
+      const disablesUrlSuffix = model.disable_url_suffix ?? definition.disable_url_suffix ?? false;
+      if (disablesUrlSuffix && (model.api_kinds ?? definition.api_kinds).length !== 1) {
+        ctx.addIssue({
+          code: 'custom',
+          path:
+            model.api_kinds || model.disable_url_suffix !== undefined
+              ? ['models', index]
+              : ['api_kinds'],
+          message:
+            'A base URL used as the full request URL supports one API only; select one supported API',
         });
       }
     }

@@ -77,6 +77,26 @@ export function getByokPrivateModelSendsPromptCacheKey(
   return model.send_prompt_cache_key ?? definition.send_prompt_cache_key ?? false;
 }
 
+/**
+ * `baseUrl` with the API path `path` (such as `/chat/completions` or `/models`) appended to its
+ * path, before any query, such as Azure OpenAI's `?api-version=…`. Only the path changes, so the
+ * URL keeps the base URL's origin.
+ */
+export function appendByokPrivateProviderApiPath(baseUrl: string, path: string): string {
+  const query = baseUrl.indexOf('?');
+  return query === -1
+    ? `${baseUrl}${path}`
+    : `${baseUrl.slice(0, query)}${path}${baseUrl.slice(query)}`;
+}
+
+/** Whether requests for `model` go to its base URL itself, without an API path. */
+export function getByokPrivateModelDisablesUrlSuffix(
+  definition: ByokPrivateProviderDefinition,
+  model: ByokPrivateModel
+): boolean {
+  return model.disable_url_suffix ?? definition.disable_url_suffix ?? false;
+}
+
 export function parseByokPrivateProviderCredentials(
   decrypted: string
 ): ByokPrivateProviderCredentials | null {

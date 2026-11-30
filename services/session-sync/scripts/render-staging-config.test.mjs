@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
+import { parse } from 'jsonc-parser';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
@@ -30,13 +31,9 @@ for (const cachingDisabled of [undefined, false, true]) {
       if (cachingDisabled === true) {
         // Exercise production with comparison enabled: staging must strip it and keep the store source.
         const sourcePath = join(directory, 'wrangler.jsonc');
-        const source = readFileSync(sourcePath, 'utf8');
-        const withComparison = source.replace(
-          '"SECRETS_SOURCE": "sts"',
-          '"SECRETS_SOURCE": "sts", "SECRETS_COMPARE_ENABLED": "true"'
-        );
-        assert.notEqual(withComparison, source, 'expected production STS');
-        writeFileSync(sourcePath, withComparison);
+        const source = parse(readFileSync(sourcePath, 'utf8'));
+        source.vars = { ...source.vars, SECRETS_SOURCE: 'sts', SECRETS_COMPARE_ENABLED: 'true' };
+        writeFileSync(sourcePath, JSON.stringify(source));
       }
       const manifest = {
         accountID: '0123456789abcdef0123456789abcdef',

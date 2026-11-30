@@ -3975,7 +3975,6 @@
                       "type": "string",
                       "enum": [
                         "alibaba-token-plan",
-                        "bedrock-byok",
                         "byteplus-coding",
                         "chutes-byok",
                         "edenai",
@@ -3988,7 +3987,6 @@
                         "opencode-go",
                         "orcarouter",
                         "synthetic",
-                        "vertex-byok",
                         "xiaomi-token-plan-ams",
                         "xiaomi-token-plan-sgp",
                         "zai-coding",
@@ -4378,28 +4376,6 @@
     ],
     "searchBlob": "byok.delete Remove a stored BYOK provider API key belonging to the current user or an organization. Deletes the saved credential so it can no longer be used for inference. byok delete organizationid id organizationId id"
   },
-  "byok.experimentalByokEnabled": {
-    "path": "byok.experimentalByokEnabled",
-    "kind": "query",
-    "summary": "Check whether experimental BYOK providers, such as direct Amazon Bedrock and Google Vertex AI, can be added for the current user or a specified organization. Use before offering those providers when adding a key.",
-    "inputSchema": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "object",
-      "properties": {
-        "organizationId": {
-          "type": "string",
-          "format": "uuid",
-          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-        }
-      }
-    },
-    "tags": [
-      "byok",
-      "experimentalbyokenabled",
-      "organizationid"
-    ],
-    "searchBlob": "byok.experimentalByokEnabled Check whether experimental BYOK providers, such as direct Amazon Bedrock and Google Vertex AI, can be added for the current user or a specified organization. Use before offering those providers when adding a key. byok experimentalbyokenabled organizationid organizationId"
-  },
   "byok.list": {
     "path": "byok.list",
     "kind": "query",
@@ -4659,7 +4635,7 @@
   "byok.listProviders": {
     "path": "byok.listProviders",
     "kind": "query",
-    "summary": "List the AI model providers you can connect with your own API key (bring your own key), optionally scoped to an organization. Includes experimental providers only when experimental BYOK is enabled.",
+    "summary": "List the AI model providers you can connect with your own API key (bring your own key), optionally scoped to an organization.",
     "inputSchema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -4676,7 +4652,7 @@
       "listproviders",
       "organizationid"
     ],
-    "searchBlob": "byok.listProviders List the AI model providers you can connect with your own API key (bring your own key), optionally scoped to an organization. Includes experimental providers only when experimental BYOK is enabled. byok listproviders organizationid organizationId"
+    "searchBlob": "byok.listProviders List the AI model providers you can connect with your own API key (bring your own key), optionally scoped to an organization. byok listproviders organizationid organizationId"
   },
   "byok.listSupportedModels": {
     "path": "byok.listSupportedModels",

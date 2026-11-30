@@ -12,13 +12,13 @@ import {
   AWS_BEDROCK_ENDPOINTS,
   AwsBedrockEndpointSchema,
   getAwsBedrockResponseTransforms,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/bedrock-byok';
+} from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/bedrock';
 import {
   GcpVertexEndpointSchema,
   toGcpVertexOpenApiModelId,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/vertex-byok';
+} from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/vertex';
 import { isGeminiModel } from '@kilocode/web-shared/lib/ai-gateway/providers/google';
-import { parseAwsBedrockModelsDevModels } from '@/lib/providers/direct-byok/bedrock-models';
+import { parseAwsBedrockModelsDevModels } from '@/lib/byok/private-provider-bedrock-models';
 import {
   isUsableModelsDevModel,
   normalizeRawModel,
@@ -32,7 +32,7 @@ import {
   indexCatalogModelIdsByCanonicalId,
   mapModelsDevModelsToCatalogIds,
 } from '@/lib/providers/direct-byok/sync-direct-byok';
-import { parseGcpVertexModelsDevModels } from '@/lib/providers/direct-byok/vertex-models';
+import { parseGcpVertexModelsDevModels } from '@/lib/byok/private-provider-vertex-models';
 import {
   MAX_LISTED_MODELS,
   toByokPrivateModelId,

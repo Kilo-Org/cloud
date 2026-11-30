@@ -26,7 +26,7 @@ import {
   getGcpVertexRawPredictUrl,
   toGcpVertexAnthropicRequest,
   toMistralChatCompletionsBody,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/vertex-byok';
+} from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/vertex';
 import { getFallbackReasoningOptions } from '@kilocode/web-shared/lib/ai-gateway/providers/reasoning-options';
 
 const ANTHROPIC_VERSION = '2023-06-01';
@@ -153,7 +153,7 @@ function createProvider(
         apiUrlOverrides: {},
         ...(await resolveByokPrivateProviderUpstreamAuth(parseCredentials(providerId, credential))),
         supportedChatApis: getByokPrivateModelApiKinds(definition, served),
-        // The Vertex AI formats return Anthropic Messages or Mistral's reasoning as is, like `vertex-byok`.
+        // The Vertex AI formats return Anthropic Messages or Mistral's reasoning as is.
         responseTransforms:
           getByokPrivateModelRequestFormat(definition, served) === 'standard'
             ? getByokPrivateModelResponseTransform(definition, served)

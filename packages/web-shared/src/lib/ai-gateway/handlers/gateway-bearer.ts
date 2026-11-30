@@ -114,7 +114,7 @@ async function resolveDualBearer(
     return LEGACY_IN_DUAL;
   }
   const { verifyGatewayUtsBearer } = await import('./gateway-uts-verifier');
-  const result = await verifyGatewayUtsBearer(authorization, token);
+  const result = await verifyGatewayUtsBearer(authorization);
   return result.kind === 'refused' ? { kind: 'refused', auth: refuse(result) } : result;
 }
 

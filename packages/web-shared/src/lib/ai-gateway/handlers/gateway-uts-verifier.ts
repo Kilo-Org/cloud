@@ -1,6 +1,6 @@
 import 'server-only';
 import { waitUntil } from '@vercel/functions';
-import { createVerifier, type Verifier, type WaitUntil } from '@kilocode/verify';
+import { createVerifier, type Verifier } from '@kilocode/verify';
 import {
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_INFERENCE_SCOPE,
@@ -8,19 +8,13 @@ import {
   resourceOriginOf,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
-import { prewarmsFeedToken } from '@kilocode/web-shared/lib/user/kilo-api-uts-transport';
 import { KILO_API_RESOURCE_METADATA_PATH } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { utsEnvironmentTransport } from '@kilocode/web-shared/lib/user/uts-environment-transport';
 
 const SCOPE = KILO_GATEWAY_INFERENCE_SCOPE;
 const scopeEntry = utsScopeEntry(SCOPE);
 
-type GatewayVerifier = {
-  verifier: Verifier<false>;
-  prewarmFeedToken: (waitUntil: WaitUntil) => void;
-};
-
-function configureVerifier(): GatewayVerifier | null {
+function configureVerifier(): Verifier<false> | null {
   const config = utsEnvironmentTransport();
   if (config.status === 'unconfigured') return null;
   const transport = config.transport;
@@ -28,26 +22,23 @@ function configureVerifier(): GatewayVerifier | null {
   if (!resource || !UTS_FEED_HTTPS_WORKLOADS[transport.environment].includes('ai-gateway')) {
     return null;
   }
-  return {
-    verifier: createVerifier({
-      audience: KILO_GATEWAY_AUDIENCE,
-      environment: transport.environment,
-      resourceMetadataUrl: `${resource}${KILO_API_RESOURCE_METADATA_PATH}`,
-      uts: {
-        issuer: transport.issuer,
-        jwks: transport.jwks,
-        revocation: transport.revocation,
-        bootstrap: transport.bootstrap,
-        scopeRegistry: transport.scopeRegistry,
-      },
-    }),
-    prewarmFeedToken: transport.prewarmFeedToken,
-  };
+  return createVerifier({
+    audience: KILO_GATEWAY_AUDIENCE,
+    environment: transport.environment,
+    resourceMetadataUrl: `${resource}${KILO_API_RESOURCE_METADATA_PATH}`,
+    uts: {
+      issuer: transport.issuer,
+      jwks: transport.jwks,
+      revocation: transport.revocation,
+      bootstrap: transport.bootstrap,
+      scopeRegistry: transport.scopeRegistry,
+    },
+  });
 }
 
-let state: GatewayVerifier | null | undefined;
+let state: Verifier<false> | null | undefined;
 
-export async function verifyGatewayUtsBearer(authorization: string, token: string) {
+export async function verifyGatewayUtsBearer(authorization: string) {
   if (state === undefined) state = configureVerifier();
   if (state === null) {
     return {
@@ -58,12 +49,9 @@ export async function verifyGatewayUtsBearer(authorization: string, token: strin
       retryAfter: '60',
     } as const;
   }
-  if (prewarmsFeedToken(token)) state.prewarmFeedToken(waitUntil);
-  const result = await state.verifier.verify(
-    authorization,
-    { issuer: 'uts', scope: SCOPE },
-    { waitUntil }
-  );
+  // Only the transport's bootstrap/head/list reads need the STS credential. A verifier cache hit
+  // must not touch the token client, even when its held feed credential is due for renewal.
+  const result = await state.verify(authorization, { issuer: 'uts', scope: SCOPE }, { waitUntil });
   if (!result.ok) {
     return {
       kind: 'refused',

@@ -30,10 +30,6 @@ import {
   reconcilePaidUsageReceipts,
   registerPaidBenchmarkRoutes,
 } from './paid-benchmark';
-import {
-  isWorkerExportSchedule,
-  runWorkerExporter,
-} from '../../../scripts/secrets-migration/batch-copy/worker-exporter.mjs';
 
 // Queue name of the dead-letter queue, matched against batch.queue.
 const DLQ_NAME = 'auto-routing-benchmark-dlq';
@@ -178,10 +174,6 @@ export default {
     env: Env,
     ctx?: ExecutionContext
   ): Promise<void> {
-    if (isWorkerExportSchedule(controller)) {
-      await runWorkerExporter(controller, env, 'auto-routing-benchmark');
-      return;
-    }
     const errors: unknown[] = [];
     const production =
       controller.cron === PLATFORM_SYNC_CRON ? await fetchProductionAutoMetrics(env, ctx) : null;

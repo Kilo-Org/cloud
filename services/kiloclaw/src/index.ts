@@ -50,9 +50,9 @@ import { timingMiddleware } from './middleware/analytics';
 import type { RegistryEntry } from './durable-objects/kiloclaw-registry';
 import type { ProviderRoutingTarget } from './providers/types';
 import {
-  isWorkerExportSchedule,
-  runWorkerExporter,
-} from '../../../scripts/secrets-migration/batch-copy/worker-exporter.mjs';
+  SECRET_EXPORT_PATH,
+  exportSecrets,
+} from '../../../scripts/secrets-migration/batch-copy/secret-export.mjs';
 
 // Export DOs (match wrangler.jsonc class_name bindings)
 export { KiloClawInstance } from './durable-objects/kiloclaw-instance';
@@ -1087,6 +1087,14 @@ app.all('*', async c => {
 
 export default class extends WorkerEntrypoint<KiloClawEnv> {
   fetch(request: Request) {
+    if (!request.url.endsWith(SECRET_EXPORT_PATH)) return this.#serve(request);
+    return exportSecrets(request, this.env, 'workers/kiloclaw').then(
+      response => response ?? this.#serve(request)
+    );
+  }
+
+  // A true private method: not exposed over RPC like the entrypoint's public methods.
+  #serve(request: Request) {
     if (!didLogGoogleBrokerConfig) {
       const missing = missingGoogleBrokerEnv(this.env);
       if (missing.length > 0) {
@@ -1128,11 +1136,7 @@ export default class extends WorkerEntrypoint<KiloClawEnv> {
    * its own try/catch so a failing sweep doesn't poison subsequent
    * crons or any other handler running on this entrypoint.
    */
-  async scheduled(event: ScheduledController): Promise<void> {
-    if (isWorkerExportSchedule(event)) {
-      await runWorkerExporter(event, this.env, 'kiloclaw');
-      return;
-    }
+  async scheduled(_event: ScheduledController): Promise<void> {
     compareScheduledSecrets(this.env, this.ctx);
     try {
       const result = await runScheduledActionNoticesSweep(this.env);

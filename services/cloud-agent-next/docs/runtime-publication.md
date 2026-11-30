@@ -85,9 +85,12 @@ for rendering, isolated qualification and rollback.
 Deployment preparation uses the exact checked-out SHA. Eligible main CI runs publish through one queue
 across SHAs; each publisher writes only its own handoff. Cloud Agent Worker jobs have a 90-minute
 timeout. Up to 70 minutes of that is available for handoff waiting, leaving 20 minutes for job setup
-and deployment. The STS path waits up to 65 minutes for the exact publisher before minting any runtime
-credentials. It reserves the last five minutes for checking R2, and never polls R2 for more than
-55 minutes after obtaining temporary credentials. These limits share the same 70-minute deadline.
+and deployment. The STS path runs the wait and validation tooling from the workflow revision,
+against the selected SHA's source. It waits up to 65 minutes for the publisher before minting runtime
+credentials, then checks R2 even if the publisher is still active. Both waits share the same
+70-minute deadline. Once it has temporary credentials, it polls for at most 40 minutes and finishes
+credentialed preparation within 55 minutes. That reserves 15 minutes for artifact and registry
+validation if polling uses its full budget.
 
 Preparation follows the exact publisher while it is queued or running, including a rerun. When it
 finishes, preparation checks R2 before failing: a run may have written the handoff before it stopped.

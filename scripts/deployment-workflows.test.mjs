@@ -4130,13 +4130,15 @@ test('cloud-agent-next mints its deploy token after the runtime handoff wait', (
     const publisherWait = at(
       step => step.name === 'Wait for the pinned runtime publisher before minting credentials'
     );
+    const tooling = at(step => step.with?.path === '.wrangler/runtime-deploy-workflow');
     const runtimeMint = at(step => step.id === 'sts_runtime');
     const r2 = at(step => step.id === 'r2');
     const handoff = at(step => step.id === 'runtime');
     const runtimeRevoke = at(step => step.name === 'Revoke the runtime token');
     const deployMint = at(step => step.id === 'sts');
     assert.ok(
-      publisherWait >= 0 &&
+      tooling >= 0 &&
+        tooling < publisherWait &&
         publisherWait < runtimeMint &&
         runtimeMint < r2 &&
         r2 < handoff &&
@@ -4145,10 +4147,30 @@ test('cloud-agent-next mints its deploy token after the runtime handoff wait', (
     );
     assert.equal(steps[publisherWait].env.SOURCE_SHA, '${{ inputs.source_sha || github.sha }}');
     assert.equal(steps[publisherWait].env.GITHUB_TOKEN, '${{ github.token }}');
+    assert.deepEqual(steps[tooling].with, {
+      ref: '${{ github.workflow_sha }}',
+      path: '.wrangler/runtime-deploy-workflow',
+      'persist-credentials': false,
+    });
+    assert.ok(steps.some(step => step.with?.ref === '${{ inputs.source_sha || github.sha }}'));
     assert.match(
       steps[publisherWait].run,
-      /scripts\/wait-for-runtime-publication\.ts "\$SOURCE_SHA"/
+      /tooling="\$GITHUB_WORKSPACE\/\.wrangler\/runtime-deploy-workflow"/
     );
+    assert.doesNotMatch(steps[publisherWait].run, /-f scripts\/wait-for-runtime-publication\.ts/);
+    assert.match(
+      steps[publisherWait].run,
+      /pnpm --dir "\$tooling\/services\/cloud-agent-next" exec tsx scripts\/wait-for-runtime-publication\.ts "\$SOURCE_SHA"/
+    );
+    assert.match(
+      steps[handoff].run,
+      /timeout --kill-after=10s 55m pnpm --dir "\$GITHUB_WORKSPACE\/\.wrangler\/runtime-deploy-workflow\/services\/cloud-agent-next"/
+    );
+    assert.match(
+      steps[handoff].run,
+      /scripts\/prepare-runtime-deploy\.ts "\$TARGET_ENVIRONMENT" "\$SOURCE_SHA" "\$PWD"/
+    );
+    assert.equal(steps[handoff]['working-directory'], 'services/cloud-agent-next');
     assert.match(String(workers.jobs[id]['timeout-minutes']), /\b90\b/);
     assert.ok(deployMint > handoff, `${id}: the deploy token is minted after the handoff step`);
     assert.equal(steps[runtimeRevoke].if, "always() && steps.sts_runtime.outputs.token_id != ''");
@@ -4164,6 +4186,7 @@ test('cloud-agent-next mints its deploy token after the runtime handoff wait', (
       }
     });
   }
+  assert.equal(workflow('cloud-agent-e2e').jobs.deploy['timeout-minutes'], 90);
   const publisher = runtimePublish.jobs['publish-sts'].steps.find(step => step.id === 'r2');
   assert.equal(
     publisher.env.RUNTIME_R2_PERMISSION,

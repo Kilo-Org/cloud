@@ -1296,6 +1296,16 @@ jobs:
           done
           exit 1
 
+      - name: Checkout runtime preparation tooling from the workflow revision
+        if: inputs.worker == 'services/cloud-agent-next'
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .wrangler/runtime-deploy-workflow
+          persist-credentials: false
+
       - name: Wait for the pinned runtime publisher before minting credentials
         if: inputs.worker == 'services/cloud-agent-next'
         working-directory: services/cloud-agent-next
@@ -1303,8 +1313,10 @@ jobs:
           SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          if [ -f scripts/wait-for-runtime-publication.ts ]; then
-            pnpm exec tsx scripts/wait-for-runtime-publication.ts "$SOURCE_SHA"
+          if [ -f scripts/prepare-runtime-deploy.ts ] || [ -f runtime-targets.json ]; then
+            tooling="$GITHUB_WORKSPACE/.wrangler/runtime-deploy-workflow"
+            pnpm --dir "$tooling" install --frozen-lockfile --ignore-scripts --filter 'cloud-agent-next...'
+            pnpm --dir "$tooling/services/cloud-agent-next" exec tsx scripts/wait-for-runtime-publication.ts "$SOURCE_SHA"
           fi
 
       - name: Get a runtime token from STS
@@ -1345,7 +1357,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           if [ -f scripts/prepare-runtime-deploy.ts ] || [ -f runtime-targets.json ]; then
-            pnpm exec tsx scripts/prepare-runtime-deploy.ts "$TARGET_ENVIRONMENT" "$SOURCE_SHA"
+            timeout --kill-after=10s 55m pnpm --dir "$GITHUB_WORKSPACE/.wrangler/runtime-deploy-workflow/services/cloud-agent-next" exec tsx scripts/prepare-runtime-deploy.ts "$TARGET_ENVIRONMENT" "$SOURCE_SHA" "$PWD"
           fi
 
       - name: Revoke the runtime token
@@ -1580,6 +1592,16 @@ jobs:
           done
           exit 1
 
+      - name: Checkout runtime preparation tooling from the workflow revision
+        if: matrix.worker == 'services/cloud-agent-next'
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .wrangler/runtime-deploy-workflow
+          persist-credentials: false
+
       - name: Wait for the pinned runtime publisher before minting credentials
         if: matrix.worker == 'services/cloud-agent-next'
         working-directory: services/cloud-agent-next
@@ -1587,8 +1609,10 @@ jobs:
           SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          if [ -f scripts/wait-for-runtime-publication.ts ]; then
-            pnpm exec tsx scripts/wait-for-runtime-publication.ts "$SOURCE_SHA"
+          if [ -f scripts/prepare-runtime-deploy.ts ] || [ -f runtime-targets.json ]; then
+            tooling="$GITHUB_WORKSPACE/.wrangler/runtime-deploy-workflow"
+            pnpm --dir "$tooling" install --frozen-lockfile --ignore-scripts --filter 'cloud-agent-next...'
+            pnpm --dir "$tooling/services/cloud-agent-next" exec tsx scripts/wait-for-runtime-publication.ts "$SOURCE_SHA"
           fi
 
       - name: Get a runtime token from STS
@@ -1629,7 +1653,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           if [ -f scripts/prepare-runtime-deploy.ts ] || [ -f runtime-targets.json ]; then
-            pnpm exec tsx scripts/prepare-runtime-deploy.ts "$TARGET_ENVIRONMENT" "$SOURCE_SHA"
+            timeout --kill-after=10s 55m pnpm --dir "$GITHUB_WORKSPACE/.wrangler/runtime-deploy-workflow/services/cloud-agent-next" exec tsx scripts/prepare-runtime-deploy.ts "$TARGET_ENVIRONMENT" "$SOURCE_SHA" "$PWD"
           fi
 
       - name: Revoke the runtime token
@@ -2005,14 +2029,25 @@ jobs:
           done
           exit 1
 
+      - name: Checkout runtime preparation tooling from the workflow revision
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .wrangler/runtime-deploy-workflow
+          persist-credentials: false
+
       - name: Wait for the pinned runtime publisher before minting credentials
         working-directory: services/cloud-agent-next
         env:
           SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
-          if [ -f scripts/wait-for-runtime-publication.ts ]; then
-            pnpm exec tsx scripts/wait-for-runtime-publication.ts "$SOURCE_SHA"
+          if [ -f scripts/prepare-runtime-deploy.ts ] || [ -f runtime-targets.json ]; then
+            tooling="$GITHUB_WORKSPACE/.wrangler/runtime-deploy-workflow"
+            pnpm --dir "$tooling" install --frozen-lockfile --ignore-scripts --filter 'cloud-agent-next...'
+            pnpm --dir "$tooling/services/cloud-agent-next" exec tsx scripts/wait-for-runtime-publication.ts "$SOURCE_SHA"
           fi
 
       - name: Get a runtime token from STS
@@ -2050,7 +2085,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           if [ -f scripts/prepare-runtime-deploy.ts ] || [ -f runtime-targets.json ]; then
-            pnpm exec tsx scripts/prepare-runtime-deploy.ts "$TARGET_ENVIRONMENT" "$SOURCE_SHA"
+            timeout --kill-after=10s 55m pnpm --dir "$GITHUB_WORKSPACE/.wrangler/runtime-deploy-workflow/services/cloud-agent-next" exec tsx scripts/prepare-runtime-deploy.ts "$TARGET_ENVIRONMENT" "$SOURCE_SHA" "$PWD"
           fi
 
       - name: Revoke the runtime token

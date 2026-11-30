@@ -62,19 +62,23 @@ export async function prepareRuntimeDeployment(input: {
 
 export const RUNTIME_HANDOFF_WAIT_MS = 70 * 60_000;
 const R2_CHECK_RESERVE_MS = 5 * 60_000;
-const TEMPORARY_CREDENTIAL_WAIT_MS = 55 * 60_000;
+const TEMPORARY_CREDENTIAL_POLL_MS = 40 * 60_000;
 const HANDOFF_POLL_MS = 5_000;
 const PUBLICATION_PROBE_MS = 30_000;
 
-type PublicationProbe = (waitedMs: number) => Promise<string | null>;
+type PublicationProbe = (waitedMs: number, signal: AbortSignal) => Promise<string | null>;
 
-async function beforeDeadline(deadline: number, error: string, run: () => Promise<void>) {
+async function beforeDeadline(deadline: number, run: (signal: AbortSignal) => Promise<void>) {
   const remaining = deadline - Date.now();
-  if (remaining <= 0) throw new Error(error);
-  const { promise, reject } = Promise.withResolvers<never>();
-  const timer = setTimeout(() => reject(new Error(error)), remaining);
+  if (remaining <= 0) return false;
+  const abort = new AbortController();
+  const { promise, resolve } = Promise.withResolvers<false>();
+  const timer = setTimeout(() => {
+    resolve(false);
+    abort.abort();
+  }, remaining);
   try {
-    await Promise.race([promise, run()]);
+    return await Promise.race([promise, run(abort.signal).then(() => true)]);
   } finally {
     clearTimeout(timer);
   }
@@ -95,20 +99,21 @@ export async function waitForRuntimePublication(
 ): Promise<void> {
   const started = Date.now();
   const cutoff = deadline - R2_CHECK_RESERVE_MS;
-  const error = `Runtime publication for ${sourceSha} did not finish before the R2 check reserve`;
-  await beforeDeadline(cutoff, error, async () => {
+  const completed = await beforeDeadline(cutoff, async signal => {
     while (Date.now() < cutoff) {
       try {
         // Even a terminal run may have published the handoff before it stopped.
-        if ((await probe(Date.now() - started)) !== null) return;
+        if ((await probe(Date.now() - started, signal)) !== null) return;
       } catch (error) {
-        console.warn('Runtime publication status is unavailable; checking R2 instead', error);
+        if (!signal.aborted) {
+          console.warn('Runtime publication status is unavailable; checking R2 instead', error);
+        }
         return;
       }
       await delayUntil(cutoff, PUBLICATION_PROBE_MS);
     }
-    throw new Error(error);
   });
+  if (!completed) console.info(`Checking R2 for ${sourceSha} after the publisher wait cutoff`);
 }
 
 /**
@@ -124,13 +129,13 @@ export async function waitForRuntimeHandoff(
   const key = runtimeHandoffKey(sourceSha);
   const started = Date.now();
   const error = `Exact-SHA runtime publication for ${sourceSha} did not complete before the handoff deadline`;
-  await beforeDeadline(deadline, error, async () => {
+  const completed = await beforeDeadline(deadline, async signal => {
     let probedAt = Number.NEGATIVE_INFINITY;
     while (Date.now() < deadline) {
       if ((await store.getBytes(key)) !== null) return;
       if (probe && Date.now() < deadline && Date.now() - probedAt >= PUBLICATION_PROBE_MS) {
         probedAt = Date.now();
-        const failure = await probe(probedAt - started);
+        const failure = await probe(probedAt - started, signal);
         if (failure && Date.now() < deadline) {
           // The publication may have written the handoff just before its run completed.
           if ((await store.getBytes(key)) !== null) return;
@@ -141,6 +146,7 @@ export async function waitForRuntimeHandoff(
     }
     throw new Error(error);
   });
+  if (!completed) throw new Error(error);
 }
 
 async function writeDeploymentConfig(packageRoot: string, environment: string, config: unknown) {
@@ -196,7 +202,7 @@ export async function main(
     .parse(process.env.RUNTIME_HANDOFF_DEADLINE_MS);
   const deadline = Math.min(
     overallDeadline ?? Infinity,
-    Date.now() + (sessionToken ? TEMPORARY_CREDENTIAL_WAIT_MS : RUNTIME_HANDOFF_WAIT_MS)
+    Date.now() + (sessionToken ? TEMPORARY_CREDENTIAL_POLL_MS : RUNTIME_HANDOFF_WAIT_MS)
   );
   const store = remoteArtifactStore({
     accountId,
@@ -211,11 +217,20 @@ export async function main(
     store,
     sourceSha,
     token && repository
-      ? async waitedMs => {
+      ? async (waitedMs, signal) => {
           try {
-            return await probePublication(sourceSha, repository, token, waitedMs);
+            return await probePublication(
+              sourceSha,
+              repository,
+              token,
+              waitedMs,
+              undefined,
+              signal
+            );
           } catch (error) {
-            console.warn('Runtime publication status is unavailable; still waiting', error);
+            if (!signal.aborted) {
+              console.warn('Runtime publication status is unavailable; still waiting', error);
+            }
             return null;
           }
         }
@@ -238,4 +253,4 @@ export async function main(
   });
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url))
-  await main();
+  await main(process.argv.slice(2), process.argv[4]);

@@ -16,7 +16,7 @@ const { GITHUB_TOKEN, GITHUB_REPOSITORY, GITHUB_ENV } = z
   })
   .parse(process.env);
 const deadline = started + RUNTIME_HANDOFF_WAIT_MS;
-await waitForRuntimePublication(sourceSha, deadline, waitedMs =>
-  probePublication(sourceSha, GITHUB_REPOSITORY, GITHUB_TOKEN, waitedMs)
-);
 await appendFile(GITHUB_ENV, `RUNTIME_HANDOFF_DEADLINE_MS=${deadline}\n`);
+await waitForRuntimePublication(sourceSha, deadline, (waitedMs, signal) =>
+  probePublication(sourceSha, GITHUB_REPOSITORY, GITHUB_TOKEN, waitedMs, undefined, signal)
+);

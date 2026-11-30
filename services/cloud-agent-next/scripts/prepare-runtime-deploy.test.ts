@@ -13,7 +13,7 @@ import { publicationFailure, publicationRunTitle } from './runtime-publication-r
 import type { ArtifactObjectStore } from '../src/sandbox-control/runtime-artifact-keys.js';
 
 const { lookup } = vi.hoisted(() => ({
-  lookup: vi.fn(async () => {
+  lookup: vi.fn<ArtifactObjectStore['getBytes']>(async () => {
     throw new Error('Unexpected publication lookup');
   }),
 }));
@@ -166,22 +166,46 @@ describe('exact-SHA handoff wait', () => {
       expect(wait).resolves.toBeUndefined(),
       vi.advanceTimersByTimeAsync(settled),
     ]);
-    expect(probe).toHaveBeenLastCalledWith(settled);
+    expect(probe).toHaveBeenLastCalledWith(settled, expect.any(AbortSignal));
     const store = handoffStore([null, new Uint8Array([1])]);
     await expect(
       waitForRuntimeHandoff(store, sha, async () => 'publication completed', deadline)
     ).resolves.toBeUndefined();
   });
 
-  it('stops pre-mint polling even if the exact publisher stays queued or its probe stalls', async () => {
+  it('finds a handoff written at minute 67 after an active publisher reaches the pre-mint cutoff', async () => {
     vi.useFakeTimers();
-    for (const probe of [async () => null, () => Promise.withResolvers<null>().promise]) {
-      const deadline = Date.now() + RUNTIME_HANDOFF_WAIT_MS;
-      const wait = waitForRuntimePublication(sha, deadline, probe);
-      const rejection = expect(wait).rejects.toThrow('did not finish before the R2 check reserve');
-      await vi.advanceTimersByTimeAsync(RUNTIME_HANDOFF_WAIT_MS - 5 * 60_000);
-      await rejection;
-    }
+    const started = Date.now();
+    const deadline = started + RUNTIME_HANDOFF_WAIT_MS;
+    const store = {
+      getBytes: vi.fn(async () =>
+        Date.now() < started + 67 * 60_000 ? null : new Uint8Array([1])
+      ),
+      putIfAbsent: vi.fn(),
+    } satisfies ArtifactObjectStore;
+    const probe = vi.fn(async () => null);
+    const wait = waitForRuntimePublication(sha, deadline, probe).then(() =>
+      waitForRuntimeHandoff(store, sha, probe, deadline)
+    );
+    const success = expect(wait).resolves.toBeUndefined();
+    await vi.advanceTimersByTimeAsync(65 * 60_000);
+    expect(store.getBytes).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(2 * 60_000);
+    await success;
+    expect(Date.now() - started).toBe(67 * 60_000);
+  });
+
+  it('aborts a stalled pre-mint probe without failing the deployment', async () => {
+    vi.useFakeTimers();
+    const deadline = Date.now() + RUNTIME_HANDOFF_WAIT_MS;
+    let probeSignal: AbortSignal | undefined;
+    const wait = waitForRuntimePublication(sha, deadline, (_elapsed, signal) => {
+      probeSignal = signal;
+      return Promise.withResolvers<null>().promise;
+    });
+    await vi.advanceTimersByTimeAsync(65 * 60_000);
+    await expect(wait).resolves.toBeUndefined();
+    expect(probeSignal?.aborted).toBe(true);
   });
 
   it('advances immediately to the R2 check on a cancelled publisher and keeps its hint', async () => {
@@ -192,6 +216,29 @@ describe('exact-SHA handoff wait', () => {
     expect(probe).toHaveBeenCalledTimes(1);
     await expect(waitForRuntimeHandoff(handoffStore([null]), sha, probe, deadline)).rejects.toThrow(
       failure
+    );
+  });
+
+  it('stops R2 polling at 40 minutes when the credentials are temporary', async () => {
+    const f = await checkout(config(), 'FROM debian:trixie-slim\n');
+    vi.stubEnv('RUNTIME_R2_SESSION_TOKEN', 'fixture-session-token');
+    vi.stubEnv('GITHUB_TOKEN', '');
+    vi.useFakeTimers();
+    const firstRead = Promise.withResolvers<void>();
+    await lookup.withImplementation(
+      async () => {
+        firstRead.resolve();
+        return null;
+      },
+      async () => {
+        const wait = main(['production', f.sha], f.root);
+        const failure = expect(wait).rejects.toThrow(
+          'did not complete before the handoff deadline'
+        );
+        await firstRead.promise;
+        await vi.advanceTimersByTimeAsync(40 * 60_000);
+        await failure;
+      }
     );
   });
 });

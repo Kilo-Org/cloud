@@ -109,6 +109,7 @@ export type OAuthDeps = {
   sign: SignerAccess;
   /** The scope registry the endpoints enforce: `UTS_SCOPE_REGISTRY` in every deployed Worker. */
   scopes: ScopeRegistry;
+  recordMintCompletion?: MintOptions['recordMintCompletion'];
   /** Writes a committed statement's feed entries to the feed objects (src/revocation/publish.ts). */
   publish: FeedPublish;
   tickets: TicketDeps;
@@ -232,7 +233,7 @@ export function oauthService(
         secret.status === 'on'
           ? {
               status: 'served',
-              grant: deviceCodeGrant({ config, sign: signer, scopes }, signInStore),
+              grant: deviceCodeGrant(service.deps, signInStore),
               pages: { ...signIn, userCodeSecret: secret.secret },
             }
           : { status: secret.status },
@@ -245,7 +246,7 @@ export function oauthService(
     };
   };
   let secretDeps: Promise<SecretDeps> | null = null;
-  return {
+  const service: Extract<OAuthService, { kind: 'ready' }> = {
     kind: 'ready',
     deps: {
       config,
@@ -296,6 +297,10 @@ export function oauthService(
       },
     },
   };
+  if (options.recordMintCompletion !== undefined) {
+    service.deps.recordMintCompletion = options.recordMintCompletion;
+  }
+  return service;
 }
 
 /** GET /signin/passkeys: the add-a-passkey page for a signed-in user, else the sign-in page. */

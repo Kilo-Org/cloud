@@ -2678,7 +2678,7 @@ export const kiloPassRouter = createTRPCRouter({
       }
 
       return {
-        hash: computeChurnkeyAuthHash(stripeCustomerId),
+        hash: await computeChurnkeyAuthHash(stripeCustomerId),
         customerId: stripeCustomerId,
       };
     }),

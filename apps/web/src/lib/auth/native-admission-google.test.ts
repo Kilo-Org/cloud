@@ -86,6 +86,7 @@ describe('verifyPlayIntegrity without credentials', () => {
   const configured: typeof mockConfig = { ...mockConfig };
 
   afterEach(() => {
+    globalThis.__kilocodeServerSecretRead = undefined;
     Object.assign(mockConfig, configured);
   });
 
@@ -98,6 +99,26 @@ describe('verifyPlayIntegrity without credentials', () => {
     );
     expect(mockCaptureMessage).toHaveBeenCalledWith('google_play_integrity_missing_credentials');
     expect(aggregateLines()).toStrictEqual([]);
+  });
+
+  test('fails closed when the enrolled service-account read rejects', async () => {
+    mockCaptureMessage.mockClear();
+    mockConfig.GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY = 'env-fixture';
+    globalThis.__kilocodeServerSecretRead = Object.assign(
+      async () => {
+        throw new Error('sts unavailable');
+      },
+      { fromSts: (name: string) => name === 'GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY' }
+    );
+
+    // The environment fixture still holds a key; a failed enrolled read must
+    // surface as an infrastructure fault, never fall back to it.
+    await expect(verifyPlayIntegrity('fake-token', 'fake-challenge')).rejects.toThrow(
+      'sts unavailable'
+    );
+    expect(mockCaptureMessage).not.toHaveBeenCalledWith(
+      'google_play_integrity_missing_credentials'
+    );
   });
 
   test.each([undefined, '', ' , , '])(

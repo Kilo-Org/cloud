@@ -6,6 +6,7 @@ import {
   GOOGLE_PLAY_INTEGRITY_CERT_DIGESTS,
   GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY,
 } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 import { z } from 'zod';
 import { countAdmissionCondition } from './native-admission-counters';
 
@@ -253,14 +254,22 @@ interface PlayIntegrityConfig {
   expectedCertDigests: string[];
 }
 
-function getPlayIntegrityConfig(): PlayIntegrityConfig | null {
+async function getPlayIntegrityConfig(): Promise<PlayIntegrityConfig | null> {
   const expectedCertDigests = parseCertDigestAllowlist();
   if (isCredentialConfigMissing() || expectedCertDigests.length === 0) {
     return null;
   }
 
+  const serviceAccountKey = await readServerSecret(
+    'GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY',
+    GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY
+  );
+  if (!serviceAccountKey) {
+    return null;
+  }
+
   return {
-    serviceAccountKey: GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY,
+    serviceAccountKey,
     expectedPackageName: GOOGLE_PLAY_INTEGRITY_PACKAGE_NAME,
     expectedCertDigests,
   };
@@ -268,7 +277,11 @@ function getPlayIntegrityConfig(): PlayIntegrityConfig | null {
 
 /** True when a credential input the verifier cannot work without is absent. */
 function isCredentialConfigMissing(): boolean {
-  return !GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY || !GOOGLE_PLAY_INTEGRITY_PACKAGE_NAME;
+  return (
+    (!GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY &&
+      !serverSecretFromSts('GOOGLE_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY')) ||
+    !GOOGLE_PLAY_INTEGRITY_PACKAGE_NAME
+  );
 }
 
 /** The configured signing-certificate digests, or an empty list when unset. */
@@ -308,7 +321,7 @@ export async function verifyPlayIntegrity(
   integrityToken: string,
   challenge: string
 ): Promise<PlayIntegrityResult> {
-  const config = getPlayIntegrityConfig();
+  const config = await getPlayIntegrityConfig();
 
   if (!config) {
     // Report the credential inputs first: they are what the verifier cannot

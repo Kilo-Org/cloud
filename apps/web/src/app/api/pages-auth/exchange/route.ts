@@ -1,7 +1,6 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import { getProfileOrganizations } from '@kilocode/web-shared/lib/organizations/organizations';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
@@ -68,14 +67,10 @@ function parseExchange(body: unknown): Exchange | null {
 /** The user a Pages token names, or null when it is not a valid, unexpired token for `audience`. */
 async function userIdFromPagesToken(token: string, audience: string): Promise<string | null> {
   try {
-    const verified = await verifyKiloTokenForPolicy(
-      token,
-      await readServerSecret('NEXTAUTH_SECRET', NEXTAUTH_SECRET),
-      {
-        audience,
-        mode: 'required',
-      }
-    );
+    const verified = await verifyKiloTokenForPolicy(token, await readNextAuthSecret(), {
+      audience,
+      mode: 'required',
+    });
     const { claims } = verified;
     if (
       claims.aud !== audience ||

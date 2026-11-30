@@ -124,6 +124,28 @@ afterEach(async () => {
   jest.clearAllMocks();
 });
 
+describe('Discord gateway cron authorization', () => {
+  it.each([
+    ['fixture-cron', 401, 'Unauthorized'],
+    [undefined, 500, 'CRON_SECRET not configured'],
+  ] as const)('rejects invalid authorization with secret %p', async (secret, status, body) => {
+    if (secret === undefined) delete process.env.CRON_SECRET;
+    else process.env.CRON_SECRET = secret;
+
+    const response = await GET(
+      new NextRequest('http://localhost:3000/api/discord/gateway', {
+        headers: { authorization: 'Bearer fixture-wrong' },
+      })
+    );
+
+    expect(response.status).toBe(status);
+    expect(await response.text()).toBe(body);
+    expect(Client).not.toHaveBeenCalled();
+    expect(mockClaim).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
 describe('Discord gateway delivery', () => {
   it('uses the same selected credential for login and forwarding', async () => {
     const selectedToken = 'fixture-selected-bot';

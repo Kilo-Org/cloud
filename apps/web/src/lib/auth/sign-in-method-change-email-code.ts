@@ -3,8 +3,7 @@ import { and, eq, isNull, sql } from 'drizzle-orm';
 import { createHmac, randomInt, randomUUID, timingSafeEqual } from 'crypto';
 import { magic_link_tokens } from '@kilocode/db/schema';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import {
@@ -55,7 +54,7 @@ export type SignInMethodChangeCodeBinding = {
  * a person test codes offline.
  */
 async function hashCode(binding: SignInMethodChangeCodeBinding, code: string): Promise<string> {
-  return createHmac('sha256', await readServerSecret('NEXTAUTH_SECRET', NEXTAUTH_SECRET))
+  return createHmac('sha256', await readNextAuthSecret())
     .update(
       [
         CODE_PURPOSE,

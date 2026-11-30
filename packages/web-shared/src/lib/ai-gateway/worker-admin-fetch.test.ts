@@ -1,10 +1,9 @@
-import { beforeEach, describe, expect, test } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import * as z from 'zod';
 import { createWorkerAdminFetch, WORKER_ADMIN_TIMEOUT_MS } from './worker-admin-fetch';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'test-internal-secret',
-}));
+// Leave the sender switches unset so these requests use legacy auth.
+jest.mock('@kilocode/web-shared/lib/config.server', () => ({}));
 
 const mockFetch = jest.fn();
 global.fetch = mockFetch as unknown as typeof fetch;
@@ -18,12 +17,20 @@ function configuredFetch(workerUrl: string | undefined) {
 
 describe('createWorkerAdminFetch', () => {
   beforeEach(() => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      INTERNAL_API_SECRET: 'test-internal-secret',
+    });
     mockFetch.mockReset();
     mockFetch.mockResolvedValue({
       ok: true,
       status: 200,
       json: () => Promise.resolve({ ok: true }),
     });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
   });
 
   test('sends an admin request to an https worker endpoint', async () => {

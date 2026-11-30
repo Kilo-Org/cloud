@@ -1,15 +1,12 @@
-import { afterEach, describe, expect, it } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 
 // These mocks must use the global `jest` (not the one imported from
 // `@jest/globals`): the transform hoists `jest.mock` above the imports only
 // when it resolves to the global, and the module under test reads both values
 // at load time.
 jest.mock('@kilocode/web-shared/lib/dotenvx', () => ({
-  getEnvVariable: () => 'http://cloud-agent-next',
-}));
-
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'test-secret',
+  getEnvVariable: (name: string) =>
+    name === 'CLOUD_AGENT_NEXT_API_URL' ? 'http://cloud-agent-next' : (process.env[name] ?? ''),
 }));
 
 // The jest setup file loads these shared modules before this test file runs, and
@@ -27,6 +24,17 @@ import {
   getVercelRuntimeIdentity,
   readCloudAgentWidgetApprovalKey,
 } from './cloud-agent-internal-api';
+
+const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
+
+beforeEach(() => {
+  process.env.INTERNAL_API_SECRET = 'test-secret';
+});
+
+afterEach(() => {
+  if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
+  else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
+});
 
 describe('closeCloudAgentOrgStreams', () => {
   const originalFetch = global.fetch;

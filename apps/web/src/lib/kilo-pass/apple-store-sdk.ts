@@ -100,7 +100,7 @@ export function createAppleStoreSignedDataVerifier(): SignedDataVerifier {
 export async function createAppleStoreServerApiClient(): Promise<AppStoreServerAPIClient> {
   const privateKey = requireEnv(
     'APPLE_IAP_PRIVATE_KEY',
-    await readServerSecret('APPLE_IAP_PRIVATE_KEY', getEnvVariable('APPLE_IAP_PRIVATE_KEY'))
+    await readServerSecret('APPLE_IAP_PRIVATE_KEY')
   ).replace(/\\n/g, '\n');
   const keyId = requireEnv('APPLE_IAP_KEY_ID', getEnvVariable('APPLE_IAP_KEY_ID'));
   const issuerId = requireEnv('APPLE_IAP_ISSUER_ID', getEnvVariable('APPLE_IAP_ISSUER_ID'));

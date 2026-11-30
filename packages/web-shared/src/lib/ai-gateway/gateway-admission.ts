@@ -101,10 +101,9 @@ export async function gatewayAccountRateLimitRejection(
   const bearer = extractBearerToken(request.headers.get('authorization'));
   let accountKey: string;
   try {
-    accountKey =
-      bearer === null
-        ? gatewayRateLimitKey(request.headers, ipAddress)
-        : gatewayRateLimitKey(request.headers, ipAddress, await readKiloBearerSecret(bearer));
+    accountKey = await (bearer === null
+      ? gatewayRateLimitKey(request.headers, ipAddress)
+      : gatewayRateLimitKey(request.headers, ipAddress, await readKiloBearerSecret(bearer)));
   } catch {
     return temporarilyUnavailableResponse();
   }

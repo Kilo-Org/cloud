@@ -4,8 +4,10 @@ import { user_deletion_requests } from '@kilocode/db/schema';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
-import { USER_DELETION_AUDIT_HMAC_KEY } from '@/lib/web-config.server';
-import { hmacDeletionEmail } from '@/lib/user/deletion-queue/deletion-hmac';
+import {
+  hmacDeletionEmail,
+  isDeletionHmacParseError,
+} from '@/lib/user/deletion-queue/deletion-hmac';
 import { normalizeDeletionEmail } from '@/lib/user/deletion-queue/deletion-intake';
 import { ACTIVE_REQUEST_STATUSES } from '@/lib/user/deletion-queue/deletion-types';
 
@@ -99,7 +101,7 @@ export async function authPassesDeletionFence(params: {
     hmac = await hmacDeletionEmail(normalizeDeletionEmail(params.email));
   } catch (error) {
     const unavailable =
-      serverSecretFromSts('USER_DELETION_AUDIT_HMAC_KEY') || !USER_DELETION_AUDIT_HMAC_KEY;
+      serverSecretFromSts('USER_DELETION_AUDIT_HMAC_KEY') || !isDeletionHmacParseError(error);
     captureException(unavailable ? new Error('Deletion fence credential unavailable') : error, {
       tags: { source: 'deletion-identity-fence' },
     });

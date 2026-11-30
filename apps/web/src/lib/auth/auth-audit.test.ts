@@ -41,29 +41,28 @@ describe('authAuditEmailHash', () => {
 
   test('makes no hash, and stores none, when the key is empty, reporting that once', async () => {
     const captureException = jest.fn();
-    await jest.isolateModulesAsync(async () => {
-      jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
-        ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
-        NEXTAUTH_SECRET: '',
-      }));
-      jest.doMock('@sentry/nextjs', () => ({
-        ...jest.requireActual<object>('@sentry/nextjs'),
-        captureException,
-      }));
-      // The same database client as the rest of the file, not a second pool.
-      jest.doMock('@kilocode/web-shared/lib/drizzle', () => drizzle);
-      // Loaded again inside the isolated registry so it reads the empty key.
-      const unkeyed = await import('@/lib/auth/auth-audit');
+    const env = jest.replaceProperty(process, 'env', { ...process.env, NEXTAUTH_SECRET: '' });
+    await jest
+      .isolateModulesAsync(async () => {
+        jest.doMock('@sentry/nextjs', () => ({
+          ...jest.requireActual<object>('@sentry/nextjs'),
+          captureException,
+        }));
+        // The same database client as the rest of the file, not a second pool.
+        jest.doMock('@kilocode/web-shared/lib/drizzle', () => drizzle);
+        // Reload to give this test its own once-per-process reporting flag.
+        const unkeyed = await import('@/lib/auth/auth-audit');
 
-      expect(await unkeyed.authAuditEmailHash('someone@example.com')).toBeNull();
-      await unkeyed.recordAuthEvent(request, {
-        action: 'auth.sign_in',
-        outcome: 'failure',
-        method: 'google',
-        failureReason: 'account_blocked',
-        email: 'someone@example.com',
-      });
-    });
+        expect(await unkeyed.authAuditEmailHash('someone@example.com')).toBeNull();
+        await unkeyed.recordAuthEvent(request, {
+          action: 'auth.sign_in',
+          outcome: 'failure',
+          method: 'google',
+          failureReason: 'account_blocked',
+          email: 'someone@example.com',
+        });
+      })
+      .finally(() => env.restore());
 
     const rows = await db.select().from(auth_audit_logs);
     expect(rows).toEqual([

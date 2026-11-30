@@ -5,7 +5,7 @@ import {
   verifyKiloTokenForPolicy,
   verifyKiloTokenForResource,
 } from '@kilocode/worker-utils/kilo-token-policy';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import {
   deleteSession,
   fetchSessionMessagesPage,
@@ -82,7 +82,7 @@ function bearerToken(init: RequestInit | undefined): string {
 }
 
 function verifiedClaims(token: string): jwt.JwtPayload {
-  const claims = jwt.verify(token, NEXTAUTH_SECRET, { algorithms: ['HS256'] });
+  const claims = jwt.verify(token, getEnvVariable('NEXTAUTH_SECRET'), { algorithms: ['HS256'] });
   if (typeof claims === 'string') throw new Error('Expected JWT payload claims');
   return claims;
 }
@@ -150,13 +150,13 @@ describe('session-ingest client token issuance', () => {
       expect(claims.organizationId).toBeUndefined();
 
       await expect(
-        verifyKiloTokenForResource(token, NEXTAUTH_SECRET, {
+        verifyKiloTokenForResource(token, getEnvVariable('NEXTAUTH_SECRET'), {
           audience: SESSION_INGEST_AUDIENCE,
           mode: 'allow-legacy',
         })
       ).resolves.toMatchObject({ kiloUserId: userId });
 
-      const policyAuth = await verifyKiloTokenForPolicy(token, NEXTAUTH_SECRET, {
+      const policyAuth = await verifyKiloTokenForPolicy(token, getEnvVariable('NEXTAUTH_SECRET'), {
         audience: SESSION_INGEST_AUDIENCE,
         mode: 'allow-legacy',
       });
@@ -169,7 +169,7 @@ describe('session-ingest client token issuance', () => {
           credentialExchange: false,
         });
         await expect(
-          verifyKiloTokenForResource(token, NEXTAUTH_SECRET, {
+          verifyKiloTokenForResource(token, getEnvVariable('NEXTAUTH_SECRET'), {
             audience: 'session-ingest:user-deletion',
             mode: 'required',
           })

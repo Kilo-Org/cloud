@@ -7,10 +7,6 @@ jest.mock('@kilocode/web-shared/lib/sts-secret-transport', () => {
   return { createVercelStsSecretReader: () => mockReadSts };
 });
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'env-only-secret',
-}));
-
 import {
   REPORT_WINDOW_MS,
   resetReportWindowsForTest,
@@ -27,8 +23,10 @@ import {
 } from './sts-secret-reader';
 
 const DELIVERED = 'sts-delivered-secret';
+const originalEnv = process.env;
 
 beforeEach(() => {
+  process.env = { ...originalEnv, INTERNAL_API_SECRET: 'env-only-secret' };
   delete process.env.SECRETS_SOURCE;
   mockReadSts.mockReset();
   mockReadSts.mockResolvedValue(DELIVERED);
@@ -36,7 +34,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  delete process.env.SECRETS_SOURCE;
+  process.env = originalEnv;
   globalThis.__kilocodeServerSecretRead = undefined;
   jest.useRealTimers();
 });

@@ -8,7 +8,7 @@ import {
   STS_USAGE_RECORD,
 } from '@kilocode/sts-contracts';
 import { ENKRYPT_USAGE_WRITE_PATH, EXA_USAGE_WRITE_PATH } from '@kilocode/usage-contracts';
-import { INTERNAL_API_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { resetInternalAuthObservation } from '@kilocode/worker-utils/internal-auth-observation';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
@@ -184,7 +184,9 @@ async function bearer(options: TokenOptions): Promise<Record<string, string>> {
 }
 
 const SCIM = { workload: 'cloudflare-scim-sync', scope: 'web:scim.sync' };
-const secret = { 'x-internal-api-key': INTERNAL_API_SECRET };
+const internalApiSecret = getEnvVariable('INTERNAL_API_SECRET');
+
+const secret = { 'x-internal-api-key': internalApiSecret };
 
 /** Runs the shared receiver with the standard secret check as the legacy check, counting calls. */
 async function authorize(
@@ -264,7 +266,7 @@ describe('dual', () => {
     const apiKey = await authorize('scim_sync', secret);
     expect(apiKey.result).toEqual({ credential: 'legacy' });
     const internalSecret = await authorize('scim_sync', {
-      'x-internal-secret': INTERNAL_API_SECRET,
+      'x-internal-secret': internalApiSecret,
     });
     expect(internalSecret.result).toEqual({ credential: 'legacy' });
     const wrong = await authorize('scim_sync', { 'x-internal-api-key': 'wrong' });
@@ -323,7 +325,7 @@ describe('dual', () => {
     for (const authorization of [await bearer(SCIM), { authorization: 'Bearer not-a-token' }]) {
       const outcome = await authorize('scim_sync', {
         ...authorization,
-        [header]: INTERNAL_API_SECRET,
+        [header]: internalApiSecret,
       });
       await expectRefused(outcome, 400, { error: 'invalid_request' });
       expect(outcome.legacyCalls).toBe(0);
@@ -355,7 +357,7 @@ describe('sts', () => {
 
   it.each([
     ['the correct secret', secret],
-    ['x-internal-secret', { 'x-internal-secret': INTERNAL_API_SECRET }],
+    ['x-internal-secret', { 'x-internal-secret': internalApiSecret }],
     ['no credential', {}],
   ])(
     'refuses %s with 401 and the challenge, never running the legacy check',

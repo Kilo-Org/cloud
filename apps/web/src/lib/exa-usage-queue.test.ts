@@ -35,7 +35,7 @@ jest.mock('@sentry/nextjs', () => ({
 }));
 
 import type * as ExaUsageModule from '@/lib/exa-usage';
-import { INTERNAL_API_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
@@ -43,6 +43,8 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { getExaMonthlyUsage, recordExaUsage } from '@/lib/exa-usage';
 import { POST as proxyExaRoute } from '@/app/api/exa/[...path]/route';
 import { POST as writeExaUsageRoute } from '@/app/api/internal/exa-usage/record/route';
+
+const internalApiSecret = getEnvVariable('INTERNAL_API_SECRET');
 
 const EXA_UPSTREAM_URL = 'https://api.exa.ai/search';
 const INGEST_URL = 'https://ingest.synthetic.invalid/exa-usage';
@@ -207,7 +209,7 @@ describe('Exa usage fallback through the usage queue', () => {
       },
       {
         USAGE_WRITER_URL: `${WRITER_ORIGIN}/api/internal/usage/record`,
-        USAGE_WRITER_SECRET: INTERNAL_API_SECRET,
+        USAGE_WRITER_SECRET: internalApiSecret,
       }
     );
 

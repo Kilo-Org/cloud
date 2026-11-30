@@ -54,7 +54,7 @@ import {
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { browserSessionCookieNames } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import jwt from 'jsonwebtoken';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { KILO_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
 import type { User } from '@kilocode/db/schema';
 
@@ -210,7 +210,7 @@ function legacyTokenWithAudience(user: User, aud: string | string[]): string {
       version: KILO_TOKEN_VERSION,
       aud,
     },
-    NEXTAUTH_SECRET,
+    getEnvVariable('NEXTAUTH_SECRET'),
     { algorithm: 'HS256', expiresIn: 3600 }
   );
 }

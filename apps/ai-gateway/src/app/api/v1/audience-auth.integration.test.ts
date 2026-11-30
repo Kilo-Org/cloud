@@ -47,7 +47,7 @@ import jwt from 'jsonwebtoken';
 import { NextRequest } from 'next/server';
 import { GET as models } from './models/route';
 import { GET as organizationModels } from './organizations/[id]/models/route';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   KILO_API_AUDIENCE,
@@ -69,6 +69,7 @@ const { getAvailableModelsForOrganization } = jest.requireMock(
 );
 
 const publicCatalog = { data: [{ id: 'public/model' }] };
+const NEXTAUTH_SECRET = getEnvVariable('NEXTAUTH_SECRET');
 
 function signToken(
   userId: string,

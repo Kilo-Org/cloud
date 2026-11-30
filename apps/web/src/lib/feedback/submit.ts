@@ -4,7 +4,6 @@ import { desc, eq } from 'drizzle-orm';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { user_feedback } from '@kilocode/db/schema';
 import { FeedbackFor, FeedbackSource } from '@/lib/feedback/enums';
-import { SLACK_USER_FEEDBACK_WEBHOOK_URL } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { waitUntil } from '@vercel/functions';
 import { enforceFeedbackRateLimit } from '@/lib/feedback/rate-limit';
@@ -52,10 +51,7 @@ const RATE_LIMIT_NAMESPACE = 'user_feedback_rate_limit';
  * or fails the submission.
  */
 async function notifySlack(input: SubmitUserFeedbackInput): Promise<void> {
-  const url = await readServerSecret(
-    'SLACK_USER_FEEDBACK_WEBHOOK_URL',
-    SLACK_USER_FEEDBACK_WEBHOOK_URL
-  );
+  const url = await readServerSecret('SLACK_USER_FEEDBACK_WEBHOOK_URL');
   if (!url) return;
 
   const textLines = [

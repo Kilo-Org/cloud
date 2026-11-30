@@ -64,19 +64,16 @@ jobs:
           SOURCE_SHA: ${{ steps.admit.outputs.source_sha }}
         run: node services/cloud-agent-next/scripts/runtime-publication-need.mjs
 
-  # The repository variable DEPLOY_TOKEN_SOURCE_PRODUCTION picks `publish` (unset or `secret`: the
-  # stored CLOUDFLARE_API_TOKEN and CLOUD_AGENT_RUNTIME_R2_* secrets) or `publish-sts` (`sts`: a
-  # token STS mints for the job over GitHub OIDC, policy ci-deploy-cloud-runtime, and temporary R2
-  # credentials from it), falling back to the repo-wide DEPLOY_TOKEN_SOURCE while it is unset. This
-  # publication is production-only, so it reads the production variable alone; a staging trial
-  # leaves it alone. scripts/deployment-workflows.test.mjs holds the twin to this job.
+  # DEPLOY_TOKEN_SOURCE_RUNTIME selects the publisher independently of Worker deployments.
+  # Unset or `secret` uses the GitHub Cloudflare and R2 secrets; `sts` mints a scoped token
+  # (ci-deploy-cloud-runtime) and exchanges it for temporary R2 write credentials.
   publish:
     needs: admit
     # Automatic runs need a downloaded catalog target; manual runs are explicit operator actions.
     if: >-
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' || needs.admit.outputs.needed == 'true') &&
-      (vars.DEPLOY_TOKEN_SOURCE_PRODUCTION || vars.DEPLOY_TOKEN_SOURCE) != 'sts'
+      (vars.DEPLOY_TOKEN_SOURCE_RUNTIME) != 'sts'
     environment: cloud-agent-runtime-publication
     runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'ubuntu-24.04-8core' }}
     timeout-minutes: 45
@@ -119,7 +116,7 @@ jobs:
     if: >-
       github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' || needs.admit.outputs.needed == 'true') &&
-      (vars.DEPLOY_TOKEN_SOURCE_PRODUCTION || vars.DEPLOY_TOKEN_SOURCE) == 'sts'
+      (vars.DEPLOY_TOKEN_SOURCE_RUNTIME) == 'sts'
     environment: cloud-agent-runtime-publication
     runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'ubuntu-24.04-8core' }}
     timeout-minutes: 45
@@ -133,10 +130,10 @@ jobs:
       # Exactly `sts`: job conditions compare without case, so `STS` passes them and stops here.
       - name: Check DEPLOY_TOKEN_SOURCE
         env:
-          DEPLOY_TOKEN_SOURCE: ${{ vars.DEPLOY_TOKEN_SOURCE_PRODUCTION || vars.DEPLOY_TOKEN_SOURCE }}
+          DEPLOY_TOKEN_SOURCE: ${{ vars.DEPLOY_TOKEN_SOURCE_RUNTIME }}
         run: |
           if [[ $DEPLOY_TOKEN_SOURCE != sts ]]; then
-            echo "::error::DEPLOY_TOKEN_SOURCE must be unset, secret or sts"
+            echo "::error::DEPLOY_TOKEN_SOURCE_RUNTIME must be unset, secret or sts"
             exit 1
           fi
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
@@ -157,8 +154,7 @@ jobs:
       # thousands of unrelated packages and fails publication when the registry is slow.
       - run: pnpm install --frozen-lockfile --filter 'cloud-agent-next...' --filter '@kilocode/cloud-agent-wrapper...'
       # Masks the token and hands it on only as a step output. A refusal fails the job: it never
-      # falls back to the secret; rolling back means setting DEPLOY_TOKEN_SOURCE_PRODUCTION to
-      # `secret`.
+      # falls back to the secret; set DEPLOY_TOKEN_SOURCE_RUNTIME to `secret` to roll back.
       - name: Get a deploy token from STS
         id: sts
         env:

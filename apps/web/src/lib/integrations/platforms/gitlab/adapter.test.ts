@@ -26,11 +26,13 @@ import {
   createProjectAccessToken,
   deleteProjectWebhook,
   fetchGitLabProjects,
+  fetchGitLabBranchHead,
   fetchGitLabBranches,
   fetchGitLabBoundToAddress,
   fetchGitLabRootTextFileAtRef,
   fetchGitLabRepositorySize,
   fetchGitLabProjectAccessLevel,
+  fetchGitLabUser,
   findKiloProjectAccessToken,
   findKiloReviewNote,
   findKiloWebhook,
@@ -40,6 +42,8 @@ import {
   GitLabWebhookPermissionError,
   getMRDiffRefs,
   getMRHeadCommit,
+  getProjectAccessToken,
+  isMergeCommit,
   listProjectAccessTokens,
   listProjectWebhooks,
   rotateProjectAccessToken,
@@ -208,6 +212,19 @@ describe('GitLab OAuth endpoint safety', () => {
     ).rejects.toThrow('Custom GitLab OAuth credentials are required for self-hosted instances');
     expect(mockFetch).not.toHaveBeenCalled();
   });
+
+  it('rejects malformed OAuth token JSON without exposing the body or parser cause', async () => {
+    mockSelfHostedGitLabResponse({ status: 200, body: 'synthetic-gitlab-token-detail' });
+    const request = exchangeGitLabOAuthCode('authorization-code', 'https://gitlab.example.com', {
+      clientId: 'fixture-client-id',
+      clientSecret: 'fixture-client-secret',
+    });
+    await expect(request).rejects.toHaveProperty(
+      'message',
+      'GitLab OAuth token exchange returned an invalid response'
+    );
+    await expect(request).rejects.not.toHaveProperty('cause');
+  });
 });
 
 describe('validateGitLabInstance', () => {
@@ -311,6 +328,22 @@ describe('validateGitLabInstance', () => {
 
     expect(result.valid).toBe(false);
     expect(result.error).toContain('does not appear to be from a GitLab instance');
+  });
+
+  it('returns the existing validation error for malformed JSON without logging the parser error', async () => {
+    mockLogExceptInTest.mockClear();
+    mockSelfHostedGitLabResponse({ status: 200, body: 'synthetic-gitlab-version-detail' });
+
+    await expect(validateGitLabInstance('https://gitlab.example.com')).resolves.toEqual({
+      valid: false,
+      error: 'Failed to validate GitLab instance. Please verify the URL is correct and accessible.',
+    });
+    expect(mockLogExceptInTest.mock.calls).toEqual([
+      [
+        '[validateGitLabInstance] Error validating instance',
+        { instanceUrl: 'https://gitlab.example.com' },
+      ],
+    ]);
   });
 
   it('should return invalid for 404 responses', async () => {
@@ -1191,15 +1224,16 @@ describe('deleteProjectWebhook', () => {
     );
   });
 
-  it('rejects self-hosted response stream errors', async () => {
+  it('rejects self-hosted response stream errors without exposing the response error', async () => {
+    const marker = 'synthetic-gitlab-response-error';
     mockSelfHostedGitLabResponse({
       status: 200,
-      responseError: new Error('response interrupted'),
+      responseError: new Error(marker, { cause: new Error(marker) }),
     });
 
-    await expect(
-      deleteProjectWebhook('test-token', 123, 456, 'https://gitlab.example.com')
-    ).rejects.toThrow('response interrupted');
+    const request = deleteProjectWebhook('test-token', 123, 456, 'https://gitlab.example.com');
+    await expect(request).rejects.toHaveProperty('message', 'GitLab response read failed');
+    await expect(request).rejects.not.toHaveProperty('cause');
   });
 
   it('rejects oversized self-hosted responses', async () => {
@@ -1664,72 +1698,160 @@ describe('provider failure content', () => {
     mockLogExceptInTest.mockReset();
   });
 
-  function mockFailureResponse(status: number, body: string) {
-    mockFetch.mockResolvedValueOnce({
-      ok: false,
-      status,
-      text: async () => body,
+  function mockFailureResponse(status: number) {
+    const text = jest.fn(async () => 'synthetic-gitlab-response-body');
+    const json = jest.fn(async () => {
+      throw new SyntaxError('synthetic-gitlab-response-body');
     });
+    mockFetch.mockResolvedValueOnce({ ok: false, status, text, json });
+    return { text, json };
   }
 
-  it('writes one log line with the operation, status, and a capped message', async () => {
-    mockFailureResponse(500, 'message: branch is protected\n  details: second line');
+  it('logs a numeric status without reading a failed webhook response body', async () => {
+    const { text, json } = mockFailureResponse(500);
 
     await expect(
       createProjectWebhook('test-token', 123, 'https://example.com/webhook', 'webhook-secret')
     ).rejects.toThrow(/^GitLab create webhook failed: 500$/);
 
-    expect(mockLogExceptInTest).toHaveBeenCalledWith('GitLab create webhook failed:', {
-      status: 500,
-      bodyExcerpt: 'message: branch is protected details: second line',
-      projectId: 123,
-    });
+    expect(mockLogExceptInTest.mock.calls).toEqual([
+      ['GitLab create webhook failed:', { status: 500, projectId: 123 }],
+    ]);
+    expect(text).not.toHaveBeenCalled();
+    expect(json).not.toHaveBeenCalled();
   });
 
-  it('truncates a long provider message in the log line', async () => {
-    const providerBody = `message: ${'x'.repeat(400)}`;
-    mockFailureResponse(500, providerBody);
-
-    await expect(
-      createProjectWebhook('test-token', 123, 'https://example.com/webhook', 'webhook-secret')
-    ).rejects.toThrow(/^GitLab create webhook failed: 500$/);
-
-    expect(mockLogExceptInTest).toHaveBeenCalledWith('GitLab create webhook failed:', {
-      status: 500,
-      bodyExcerpt: `${providerBody.slice(0, 199)}…`,
-      projectId: 123,
-    });
+  it('preserves the missing branch and webhook permission outcomes without reading their bodies', async () => {
+    const branch = mockFailureResponse(404);
+    const hooks = mockFailureResponse(403);
+    await expect(fetchGitLabBranchHead('test-token', 123, 'main')).resolves.toBeNull();
+    await expect(listProjectWebhooks('test-token', 123)).rejects.toBeInstanceOf(
+      GitLabWebhookPermissionError
+    );
+    for (const { text, json } of [branch, hooks]) {
+      expect(text).not.toHaveBeenCalled();
+      expect(json).not.toHaveBeenCalled();
+    }
   });
 
-  it('keeps a provider message at the excerpt limit unchanged', async () => {
-    const providerBody = 'x'.repeat(200);
-    mockFailureResponse(500, providerBody);
-
-    await expect(
-      createProjectWebhook('test-token', 123, 'https://example.com/webhook', 'webhook-secret')
-    ).rejects.toThrow(/^GitLab create webhook failed: 500$/);
-
-    expect(mockLogExceptInTest).toHaveBeenCalledWith('GitLab create webhook failed:', {
-      status: 500,
-      bodyExcerpt: providerBody,
-      projectId: 123,
-    });
+  it('keeps the established fail-open merge check without logging a malformed response', async () => {
+    mockFetch.mockResolvedValueOnce(new Response('synthetic-gitlab-response-body'));
+    await expect(isMergeCommit('test-token', 123, 'fixture-sha')).resolves.toBe(false);
+    expect(mockLogExceptInTest.mock.calls).toEqual([
+      ['[isMergeCommit] Failed to check commit parents, proceeding with review'],
+    ]);
   });
+
+  it('does not expose errors reading a successful raw-file response', async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      text: async () => {
+        throw new Error('synthetic-gitlab-file-detail');
+      },
+    });
+    const request = fetchGitLabRootTextFileAtRef(
+      'test-token',
+      'group/project',
+      'REVIEW.md',
+      'main'
+    );
+    await expect(request).rejects.toHaveProperty(
+      'message',
+      'GitLab repository file response read failed'
+    );
+    await expect(request).rejects.not.toHaveProperty('cause');
+  });
+
+  it.each([
+    { operation: 'user fetch', run: () => fetchGitLabUser('test-token') },
+    { operation: 'projects fetch', run: () => fetchGitLabProjects('test-token') },
+    { operation: 'branches fetch', run: () => fetchGitLabBranches('test-token', 123) },
+    { operation: 'branch head fetch', run: () => fetchGitLabBranchHead('test-token', 123, 'main') },
+    { operation: 'list webhooks', run: () => listProjectWebhooks('test-token', 123) },
+    {
+      operation: 'create webhook',
+      run: () => createProjectWebhook('test-token', 123, 'https://example.com/webhook', 'fixture'),
+    },
+    {
+      operation: 'update webhook',
+      run: () =>
+        updateProjectWebhook('test-token', 123, 7, 'https://example.com/webhook', 'fixture'),
+    },
+    { operation: 'MR fetch', run: () => getMRHeadCommit('test-token', 123, 7) },
+    {
+      operation: 'MR notes fetch',
+      preceding: () => [Response.json(TOKEN_USER)],
+      run: () => findKiloReviewNote('test-token', 123, 7),
+    },
+    {
+      operation: 'MR notes fetch',
+      preceding: () => [Response.json(TOKEN_USER)],
+      run: () => hasMRNoteWithMarker('test-token', 123, 7, 'fixture-marker'),
+    },
+    { operation: 'MR discussions fetch', run: () => fetchMRInlineComments('test-token', 123, 7) },
+    {
+      operation: 'project repository size fetch',
+      run: () => fetchGitLabRepositorySize('test-token', 'group/project'),
+    },
+    {
+      operation: 'project access level fetch',
+      run: () => fetchGitLabProjectAccessLevel('test-token', 'group/project'),
+    },
+    {
+      operation: 'create Project Access Token',
+      run: () => createProjectAccessToken('test-token', 123, 'fixture', '2027-01-01'),
+    },
+    {
+      operation: 'list Project Access Tokens',
+      run: () => listProjectAccessTokens('test-token', 123),
+    },
+    {
+      operation: 'get Project Access Token',
+      run: () => getProjectAccessToken('test-token', 123, 7),
+    },
+    {
+      operation: 'rotate Project Access Token',
+      run: () => rotateProjectAccessToken('test-token', 123, 7, '2027-01-01'),
+    },
+    {
+      operation: 'Personal Access Token info fetch',
+      run: () => validatePersonalAccessToken('fixture'),
+    },
+    {
+      operation: 'Personal Access Token user fetch',
+      preceding: () => [Response.json({ active: true, revoked: false, scopes: ['api'] })],
+      run: () => validatePersonalAccessToken('fixture'),
+    },
+  ])(
+    'rejects malformed success JSON from $operation without exposing it',
+    async ({ operation, preceding, run }) => {
+      for (const response of preceding?.() ?? []) mockFetch.mockResolvedValueOnce(response);
+      mockFetch.mockResolvedValueOnce(new Response('synthetic-gitlab-response-body'));
+
+      const request = run();
+      await expect(request).rejects.toHaveProperty(
+        'message',
+        `GitLab ${operation} returned an invalid response`
+      );
+      await expect(request).rejects.not.toHaveProperty('cause');
+    }
+  );
 
   it('returns a fixed message when a token check fails', async () => {
-    mockFailureResponse(500, 'message: token check unavailable');
+    mockFailureResponse(500);
 
     const result = await validatePersonalAccessToken('pat-token');
 
     expect(result).toEqual({ valid: false, error: 'Failed to validate token: 500' });
     expect(mockLogExceptInTest).toHaveBeenCalledWith(
       '[validatePersonalAccessToken] Token info fetch failed',
-      { status: 500, bodyExcerpt: 'message: token check unavailable' }
+      { status: 500 }
     );
   });
 
   it('writes one log line when a note creation request fails', async () => {
-    mockFailureResponse(400, 'message: invalid note payload');
+    mockFailureResponse(400);
 
     await expect(createMRNote('test-token', 123, 7, 'body')).rejects.toThrow(
       /^GitLab MR note creation failed: 400$/
@@ -1737,7 +1859,6 @@ describe('provider failure content', () => {
 
     expect(mockLogExceptInTest).toHaveBeenCalledWith('GitLab MR note creation failed:', {
       status: 400,
-      bodyExcerpt: 'message: invalid note payload',
       projectId: 123,
       mrIid: 7,
     });

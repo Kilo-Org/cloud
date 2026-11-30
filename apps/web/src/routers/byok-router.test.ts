@@ -1,4 +1,5 @@
 import { describe, test, expect, beforeAll, beforeEach, afterAll, afterEach } from '@jest/globals';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { sealedInventoryColumns } from '@/tests/helpers/coding-plan-inventory.helper';
 import { randomBytes } from 'crypto';
 // Catalog-mode code reads the catalog snapshot through a process-wide cache. Stubbing those reads
@@ -21,12 +22,19 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/embeddings/openrouter-embedding-m
   getKiloEmbeddingModelCatalogFromDatabase: jest.fn(async () => null),
 }));
 
+jest.mock('@kilocode/web-shared/lib/ai-gateway/byok/data-key-cache', () => ({
+  ...jest.requireActual<typeof ByokDataKeyCache>(
+    '@kilocode/web-shared/lib/ai-gateway/byok/data-key-cache'
+  ),
+}));
+
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/openrouter', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/ai-gateway/providers/openrouter'),
   getOpenRouterTranscriptionModels: jest.fn(async () => ({ data: [] })),
 }));
 
 import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
+import type * as ByokDataKeyCache from '@kilocode/web-shared/lib/ai-gateway/byok/data-key-cache';
 import type * as GatewayModelsCache from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import {
   getOpenRouterModelsMetadataFromDatabase,
@@ -1925,6 +1933,61 @@ describe('BYOK Router', () => {
         { status: 200, headers: { 'content-type': 'application/json' } }
       );
     }
+
+    test.each(['empty', 'rejected', 'malformed'] as const)(
+      'does not fetch from Gateway when the selected platform key read is %s',
+      async failure => {
+        const caller = await createCallerForUser(ownerUser.id);
+        const [key] = await db
+          .insert(byok_api_keys)
+          .values({
+            kilo_user_id: ownerUser.id,
+            provider_id: 'minimax',
+            encrypted_api_key_envelope: testByokEnvelope('synthetic-minimax-key'),
+            created_by: ownerUser.id,
+          })
+          .returning({ id: byok_api_keys.id });
+        const name = 'AI_GATEWAY_PROVIDER_API_KEY';
+        const previousReader = globalThis.__kilocodeServerSecretRead;
+        const read = jest.fn(async (keyName: string, fallback: string) => {
+          if (keyName !== name) return fallback;
+          if (failure === 'rejected') throw new Error('synthetic-private-reader-error');
+          if (failure === 'malformed') return 'prefix\nsynthetic-byok-header-marker';
+          return '';
+        });
+        // Keep cache traffic off the fetch spy without bypassing KMS decryption.
+        const dataKeyCache = jest.requireMock<typeof ByokDataKeyCache>(
+          '@kilocode/web-shared/lib/ai-gateway/byok/data-key-cache'
+        );
+        const cacheRead = jest.spyOn(dataKeyCache, 'getCachedByokDataKey').mockResolvedValue(null);
+        const cacheWrite = jest
+          .spyOn(dataKeyCache, 'cacheByokDataKey')
+          .mockResolvedValue(undefined);
+        const fakeKms = globalThis.fetch;
+        const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+          if (isFakeByokKmsRequest(input)) return fakeKms(input, init);
+          throw new Error('unexpected upstream fetch');
+        });
+        installServerSecretRead(Object.assign(read, { fromSts: (key: string) => key === name }));
+        try {
+          await expect(caller.byok.testApiKey({ id: key.id })).resolves.toMatchObject({
+            outcome: 'failed',
+            success: false,
+            detail:
+              failure === 'malformed'
+                ? 'BYOK key test request failed'
+                : 'Gateway platform credential is unavailable',
+          });
+          expect(read).toHaveBeenCalledWith(name, '');
+          expect(fetchSpy.mock.calls.filter(([input]) => !isFakeByokKmsRequest(input))).toEqual([]);
+        } finally {
+          globalThis.__kilocodeServerSecretRead = previousReader;
+          fetchSpy.mockRestore();
+          cacheWrite.mockRestore();
+          cacheRead.mockRestore();
+        }
+      }
+    );
 
     test.each([
       { owner: 'user', providerId: 'openrouter' },

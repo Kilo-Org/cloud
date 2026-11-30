@@ -1,5 +1,4 @@
-import NextAuth from 'next-auth';
-import { nextAuthHttpHandler, readAuthOptions } from '@/lib/user/next-auth-options';
+import { nextAuthHttpHandler } from '@/lib/user/next-auth-options';
 import { withWebSignInDevice } from '@/lib/auth/web-sign-in-device';
 import { getUserFromSession } from '@kilocode/web-shared/lib/user/server';
 import { getAccountLinkingSession } from '@/lib/account-linking-session';
@@ -77,9 +76,9 @@ async function scopedCallback(request: NextRequest): Promise<Response> {
     ['callback', 'openai'],
     async (attempt, secure = false) => {
       if (!attempt) return browserSessionResponse({ status: 503 });
-      const response = await NextAuth(
-        legacyOAuthAttemptOptions(await readAuthOptions(), attempt, secure)
-      )(rewritten, NEXT_AUTH_CALLBACK_CONTEXT);
+      const response = await nextAuthHttpHandler(rewritten, NEXT_AUTH_CALLBACK_CONTEXT, options =>
+        legacyOAuthAttemptOptions(options, attempt, secure)
+      );
       const location = response.headers.get('location');
       if (attempt.openAiLink?.kind !== 'connect' || location === null) return response;
       const failure = new URL(location, request.url);

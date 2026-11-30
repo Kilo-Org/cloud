@@ -56,12 +56,10 @@ jest.mock('ai', () => ({
   generateText: jest.fn(async () => ({ text: 'Audit dependencies' })),
 }));
 jest.mock('@/lib/bot/platforms', () => ({
-  botPlatforms: {
-    requireByAdapter: () => ({
-      getConversationContext: async () => '',
-      documentationUrl: 'https://example.test/docs',
-    }),
-  },
+  getBotPlatform: async () => ({
+    getConversationContext: async () => '',
+    documentationUrl: 'https://example.test/docs',
+  }),
 }));
 jest.mock('@/lib/bot/organization-model', () => ({
   resolveOrganizationBotModel: jest.fn(

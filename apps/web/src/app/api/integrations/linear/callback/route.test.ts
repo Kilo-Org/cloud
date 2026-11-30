@@ -6,7 +6,7 @@ import { kilocode_users, platform_integrations } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { verifyOAuthState, createOAuthState } from '@/lib/integrations/oauth-state';
-import { bot } from '@/lib/bot';
+import type { PlatformBot } from '@/lib/bot';
 import {
   exchangeLinearOAuthCode,
   fetchLinearOAuthIdentity,
@@ -34,13 +34,14 @@ const mockConsumeProviderOAuthAttempt = jest.fn(async (_input: unknown) => true)
 const mockCancelProviderOAuthAttempt = jest.fn(async (_input: unknown) => true);
 
 jest.mock('@kilocode/web-shared/lib/user/server');
-jest.mock('@/lib/bot', () => ({
-  bot: {
+jest.mock('@/lib/bot', () => {
+  const bot = {
     initialize: jest.fn(async () => undefined),
     getAdapter: jest.fn(),
     getState: jest.fn(() => ({ kind: 'state' })),
-  },
-}));
+  };
+  return { getBot: async () => bot, bot };
+});
 jest.mock('@/lib/integrations/linear-service', () => {
   const actual = jest.requireActual('@/lib/integrations/linear-service');
   return {
@@ -69,9 +70,7 @@ jest.mock('@/lib/bot/platform-helpers', () => ({
   canKiloUserAccessPlatformIntegration: jest.fn(),
 }));
 jest.mock('@/lib/bot/platforms', () => ({
-  botPlatforms: {
-    require: jest.fn(() => ({ isEnabledForBot: mockIsEnabledForBot })),
-  },
+  getBotPlatform: async () => ({ isEnabledForBot: mockIsEnabledForBot }),
 }));
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
   ensureMemberOrganizationAccess: jest.fn(),
@@ -85,6 +84,7 @@ jest.mock('@sentry/nextjs', () => ({
 }));
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
+const bot = jest.requireMock<{ bot: PlatformBot<'linear'> }>('@/lib/bot').bot;
 const mockedBotGetAdapter = jest.mocked(bot.getAdapter);
 const mockedUpsertLinearInstallation = jest.mocked(upsertLinearInstallation);
 const mockedUnlinkTeamKiloUsers = jest.mocked(unlinkTeamKiloUsers);

@@ -27,7 +27,6 @@ jest.mock('@sentry/nextjs', () => ({
   captureMessage: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: 'synthetic-auth-secret',
   NEXTAUTH_URL: 'http://localhost:3000',
   USAGE_INGEST_URL: 'https://synthetic.invalid/usage',
   USAGE_INGEST_PUBLISH_SECRET: 'synthetic-secret',
@@ -102,6 +101,10 @@ const context: MicrodollarUsageContext = {
 };
 
 beforeEach(() => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    NEXTAUTH_SECRET: 'synthetic-auth-secret',
+  });
   jest.clearAllMocks();
   jest.mocked(findUserById).mockResolvedValue(user);
   jest.mocked(hasEffectiveOrganizationAccess).mockResolvedValue(true);

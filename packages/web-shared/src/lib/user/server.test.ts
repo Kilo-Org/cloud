@@ -41,6 +41,7 @@ import {
   getUserFromSession,
   sessionAuthOptions,
   getUserFromBearerForCredentialExchange,
+  getUserFromAccountBearer,
   getUserFromSessionForCredentialIssuance,
   getUserFromSessionForCredentialIssuanceOrRedirect,
   getUserFromSessionForStepUp,
@@ -1594,6 +1595,23 @@ describe('credential issuance authentication guards', () => {
 });
 
 describe('credential exchange bearer authentication guard', () => {
+  test('rejects both bearer paths when the selected signer is unavailable', async () => {
+    const headers = new Headers({ authorization: 'Bearer fixture-token' });
+    const read = jest.fn<Promise<string>, [string, string]>(async () => {
+      throw new Error('STS unavailable');
+    });
+    installServerSecretRead(read);
+    try {
+      const exchange = await getUserFromBearerForCredentialExchange(headers, { legacy: 'deny' });
+      const account = await getUserFromAccountBearer(headers);
+      expect(exchange.authFailedResponse?.status).toBe(503);
+      expect(account.authFailedResponse?.status).toBe(503);
+      expect(read).toHaveBeenCalledWith('NEXTAUTH_SECRET', NEXTAUTH_SECRET);
+    } finally {
+      globalThis.__kilocodeServerSecretRead = undefined;
+    }
+  });
+
   async function createModernToken(user: User, pepper = user.api_token_pepper) {
     const now = Math.floor(Date.now() / 1000);
     return signPolicyClaims(

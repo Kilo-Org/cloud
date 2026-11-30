@@ -1,5 +1,7 @@
 import { describe, test, expect, beforeAll, afterAll, beforeEach } from '@jest/globals';
 import { randomUUID } from 'crypto';
+import { inspect } from 'node:util';
+import { captureException } from '@sentry/nextjs';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { code_indexing_manifest, kilocode_users } from '@kilocode/db/schema';
 import { eq, inArray } from 'drizzle-orm';
@@ -12,6 +14,7 @@ import {
   type AdminAccessEvent,
 } from '@kilocode/web-shared/lib/admin/admin-access-log';
 import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
   ALLOWED_ADMIN_ADDRESS,
   OFF_NETWORK_ADDRESS,
@@ -21,9 +24,25 @@ import {
 /** The one account the configured list enables; see the config mock below. */
 const ALLOWLISTED_USER_ID = '0b6f5c1e-7d1a-4c55-9a43-2f1b2b6d9e01';
 
+jest.mock('@sentry/nextjs', () => {
+  const captureException = jest.fn();
+  return {
+    ...jest.requireActual<Record<string, unknown>>('@sentry/nextjs'),
+    captureException,
+    trpcMiddleware:
+      () =>
+      async ({ next }: { next: () => Promise<{ ok: boolean; error?: Error }> }) => {
+        const result = await next();
+        if (!result.ok) captureException(result.error);
+        return result;
+      },
+  };
+});
+
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/config.server'),
   CODE_INDEXING_ENABLED_USER_IDS: '0b6f5c1e-7d1a-4c55-9a43-2f1b2b6d9e01',
+  QDRANT_HOST: 'qdrant.invalid',
 }));
 
 jest.mock('@/lib/code-indexing/availability.server', () => ({
@@ -135,6 +154,171 @@ describe('codeIndexing.deleteBeforeDate authorization', () => {
           admin.id,
         ])
       );
+  });
+
+  test.each(['empty', 'rejected'] as const)(
+    'does not fetch telemetry when the selected Qdrant key read is %s',
+    async failure => {
+      await withEnforcedAdminNetwork(async () => {
+        const caller = await createSessionCallerForUser(admin.id, {
+          headers: ALLOWED_ADMIN_ADDRESS,
+        });
+        const name = 'QDRANT_API_KEY';
+        const previousReader = globalThis.__kilocodeServerSecretRead;
+        const read = jest.fn(async (_name: string, _fallback: string) => {
+          if (failure === 'rejected') throw new Error('synthetic-private-reader-error');
+          return '';
+        });
+        const fetchSpy = jest
+          .spyOn(globalThis, 'fetch')
+          .mockRejectedValue(new Error('unexpected fetch'));
+        installServerSecretRead(Object.assign(read, { fromSts: (key: string) => key === name }));
+        try {
+          await expect(caller.codeIndexing.admin.getClusterStatus()).rejects.toThrow(
+            'Qdrant platform credential is unavailable'
+          );
+          expect(read).toHaveBeenCalledWith(name, '');
+          expect(fetchSpy).not.toHaveBeenCalled();
+        } finally {
+          globalThis.__kilocodeServerSecretRead = previousReader;
+          fetchSpy.mockRestore();
+        }
+      });
+    }
+  );
+
+  test.each(['malformed header', 'transport rejection'] as const)(
+    'redacts selected Qdrant credentials on %s',
+    async failure => {
+      await withEnforcedAdminNetwork(async () => {
+        const caller = await createSessionCallerForUser(admin.id, {
+          headers: ALLOWED_ADMIN_ADDRESS,
+        });
+        const name = 'QDRANT_API_KEY';
+        const marker = 'synthetic-qdrant-header-marker';
+        const malformed = failure === 'malformed header';
+        const previousReader = globalThis.__kilocodeServerSecretRead;
+        const read = jest.fn(async (_name: string, _fallback: string) =>
+          malformed ? `prefix\n${marker}` : marker
+        );
+        const fetchSpy = jest
+          .spyOn(globalThis, 'fetch')
+          .mockRejectedValue(new TypeError(marker, { cause: new Error(marker) }));
+        const capture = jest.mocked(captureException);
+        capture.mockClear();
+        installServerSecretRead(Object.assign(read, { fromSts: (key: string) => key === name }));
+        try {
+          const error = await caller.codeIndexing.admin.getClusterStatus().catch((e: unknown) => e);
+          expect(error).toMatchObject({
+            code: 'INTERNAL_SERVER_ERROR',
+            message: 'Qdrant telemetry request failed',
+          });
+          expect(inspect(error)).not.toContain(marker);
+          expect(capture).toHaveBeenCalledWith(
+            expect.objectContaining({ message: 'Qdrant telemetry request failed' })
+          );
+          expect(inspect(capture.mock.calls)).not.toContain(marker);
+          expect(read).toHaveBeenCalledWith(name, '');
+          expect(fetchSpy).toHaveBeenCalledTimes(malformed ? 0 : 1);
+        } finally {
+          globalThis.__kilocodeServerSecretRead = previousReader;
+          fetchSpy.mockRestore();
+        }
+      });
+    }
+  );
+
+  test('uses the runtime legacy Qdrant key and reports only the upstream status code', async () => {
+    await withEnforcedAdminNetwork(async () => {
+      const caller = await createSessionCallerForUser(admin.id, { headers: ALLOWED_ADMIN_ADDRESS });
+      const name = 'QDRANT_API_KEY';
+      const key = 'synthetic-legacy-qdrant-key';
+      const previousEnv = process.env[name];
+      process.env[name] = key;
+      const fetchSpy = jest
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(
+          new Response(null, { status: 401, statusText: 'synthetic-private-provider-text' })
+        );
+      try {
+        await expect(caller.codeIndexing.admin.getClusterStatus()).rejects.toThrow(
+          /^Failed to fetch telemetry: 401$/
+        );
+        expect(fetchSpy).toHaveBeenCalledWith('https://qdrant.invalid/telemetry?details_level=1', {
+          method: 'GET',
+          headers: { 'api-key': key },
+        });
+      } finally {
+        if (previousEnv === undefined) delete process.env[name];
+        else process.env[name] = previousEnv;
+        fetchSpy.mockRestore();
+      }
+    });
+  });
+
+  test.each([
+    ['invalid JSON', () => new Response('synthetic-qdrant-provider-detail')],
+    [
+      'invalid telemetry fields',
+      () =>
+        Response.json({ result: { memory: { active_bytes: 'synthetic-qdrant-provider-detail' } } }),
+    ],
+  ] as const)(
+    'redacts an HTTP 200 telemetry response with %s in tRPC and Sentry',
+    async (_name, response) => {
+      await withEnforcedAdminNetwork(async () => {
+        const caller = await createSessionCallerForUser(admin.id, {
+          headers: ALLOWED_ADMIN_ADDRESS,
+        });
+        const fetchSpy = jest.spyOn(globalThis, 'fetch').mockResolvedValue(response());
+        const capture = jest.mocked(captureException);
+        capture.mockClear();
+        try {
+          const error = await caller.codeIndexing.admin.getClusterStatus().catch((e: unknown) => e);
+          const diagnostic = {
+            code: 'INTERNAL_SERVER_ERROR',
+            message: 'Qdrant telemetry returned an invalid response',
+          };
+          expect(error).toMatchObject(diagnostic);
+          expect(capture).toHaveBeenCalledWith(expect.objectContaining(diagnostic));
+          expect(inspect([error, capture.mock.calls], { depth: null })).not.toContain(
+            'synthetic-qdrant-provider-detail'
+          );
+          expect(fetchSpy).toHaveBeenCalledTimes(1);
+        } finally {
+          fetchSpy.mockRestore();
+        }
+      });
+    }
+  );
+
+  test('preserves normalized Qdrant telemetry and missing-field defaults', async () => {
+    await withEnforcedAdminNetwork(async () => {
+      const caller = await createSessionCallerForUser(admin.id, { headers: ALLOWED_ADMIN_ADDRESS });
+      const fetchSpy = jest.spyOn(globalThis, 'fetch').mockResolvedValue(
+        Response.json({
+          status: 'ok',
+          result: {
+            memory: { active_bytes: 100 },
+            app: { version: '1.10.0', system: { cores: 4 } },
+            collections: { collections: [{ vectors: 2, optimizers_status: 'ok' }] },
+          },
+        })
+      );
+      try {
+        await expect(caller.codeIndexing.admin.getClusterStatus()).resolves.toMatchObject({
+          memoryActiveBytes: 100,
+          memoryAllocatedBytes: 0,
+          cpuCores: 4,
+          distribution: 'unknown',
+          qdrantVersion: '1.10.0',
+          mainCollectionPoints: 2,
+          mainCollectionOptimizersStatus: 'ok',
+        });
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    });
   });
 
   test('refuses an ordinary organization member and leaves the index intact', async () => {

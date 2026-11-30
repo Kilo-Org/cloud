@@ -167,7 +167,7 @@ export const githubAppsRouter = createTRPCRouter({
         userId: ctx.user.id,
         stage: 'discover',
       });
-      const credentials = getGitHubAppCredentials(githubAppType);
+      const credentials = await getGitHubAppCredentials(githubAppType);
       if (!credentials.clientId)
         throw new TRPCError({
           code: 'INTERNAL_SERVER_ERROR',
@@ -204,7 +204,7 @@ export const githubAppsRouter = createTRPCRouter({
         stage: 'confirm',
         selectedInstallationId: input.installationId,
       });
-      const credentials = getGitHubAppCredentials(attempt.github_app_type);
+      const credentials = await getGitHubAppCredentials(attempt.github_app_type);
       if (!credentials.clientId)
         throw new TRPCError({
           code: 'INTERNAL_SERVER_ERROR',
@@ -352,7 +352,7 @@ export const githubAppsRouter = createTRPCRouter({
         message: 'Disconnect your current GitHub identity before connecting another account',
       });
     }
-    const credentials = getGitHubAppCredentials('standard');
+    const credentials = await getGitHubAppCredentials('standard');
     if (!credentials.clientId) {
       throw new TRPCError({
         code: 'INTERNAL_SERVER_ERROR',

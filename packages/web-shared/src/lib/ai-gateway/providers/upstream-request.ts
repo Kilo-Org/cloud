@@ -1,4 +1,3 @@
-import { debugSaveProxyResponseStream } from '../../debugUtils';
 import { fetchWithBackoff } from '../../fetchWithBackoff';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -37,6 +36,7 @@ import type { Dispatcher } from 'undici';
 import { fetchClaudeWithRetry } from '@kilocode/web-shared/lib/auth/claude/http';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
+import { providerApiKeyHeaderValue } from './provider-api-key-header';
 
 type UpstreamFetchFailureFamily =
   | 'request_timeout'
@@ -406,6 +406,7 @@ type UpstreamFetchInput = {
   /** Incoming `x-vercel-id`, used to correlate failures with the platform logs. */
   vercelRequestId?: string | null;
   reasoningEffort?: string | null;
+  requestErrorMessage?: string;
   /**
    * Hard cap on the call, from the fetch through the last body byte. It must leave the route's
    * `maxDuration` room for the deferred usage work; see `UPSTREAM_DURATION_BUDGET_MS`.
@@ -424,6 +425,7 @@ async function sendUpstreamFetch({
   signal,
   vercelRequestId,
   reasoningEffort = null,
+  requestErrorMessage,
   durationBudgetMs,
 }: UpstreamFetchInput & {
   /** Reported with fetch failures, along with `path`. */
@@ -661,13 +663,14 @@ async function sendUpstreamFetch({
     try {
       const cause = error instanceof Error ? error.cause : undefined;
       const errorName = getErrorName(error);
-      const errorMessage = getErrorMessage(error);
+      const errorMessage = requestErrorMessage ?? getErrorMessage(error);
       const causeCode = getCauseCode(cause);
       const causeName = getCauseName(cause);
-      const causeMessage = getCauseMessage(cause);
+      const causeMessage = requestErrorMessage === undefined ? getCauseMessage(cause) : undefined;
       failureFamily = abortedByClient
         ? 'abort'
         : classifyUpstreamFetchFailure({ errorName, causeCode, causeName });
+      const reportedName = requestErrorMessage === undefined ? errorName : 'Error';
       const failureMetadata = {
         providerId: provider.type,
         targetHost: getProviderTargetHost(apiUrl),
@@ -676,17 +679,19 @@ async function sendUpstreamFetch({
         }),
         path,
         failureFamily,
-        errorName,
+        errorName: reportedName,
         errorMessage,
         ...(vercelRequestId && { vercelRequestId }),
-        ...(causeCode && { causeCode }),
-        ...(causeName && { causeName }),
-        ...(causeMessage && { causeMessage }),
+        ...(requestErrorMessage === undefined && {
+          ...(causeCode && { causeCode }),
+          ...(causeName && { causeName }),
+          ...(causeMessage && { causeMessage }),
+        }),
       };
 
       if (!(failureFamily === 'abort' && clientDisconnected)) {
         errorExceptInTest('AI gateway upstream fetch failed', failureMetadata);
-        captureException(createLoggedFetchFailure(errorName, errorMessage), {
+        captureException(createLoggedFetchFailure(reportedName, errorMessage), {
           level: 'error',
           tags: {
             source: 'ai-gateway-upstream-fetch',
@@ -808,7 +813,7 @@ export async function fetchGeneration(messageId: string, provider: Provider) {
       {
         method: 'GET',
         headers: {
-          Authorization: `Bearer ${provider.apiKey}`,
+          Authorization: providerApiKeyHeaderValue(provider.apiKey, 'bearer'),
           ...ATTRIBUTION_HEADERS,
         },
       },
@@ -816,33 +821,30 @@ export async function fetchGeneration(messageId: string, provider: Provider) {
         baseDelayMs: 5_000,
         maxDelayMs: GENERATION_FETCH_MAX_DELAY_MS,
         retryResponse: r => r.status >= 400,
+        requestErrorMessage: 'Generation lookup request failed',
       }
     );
-  } catch (error) {
-    captureException(error, {
+  } catch {
+    captureException(new Error('Generation lookup request failed'), {
       level: 'info',
       tags: { source: `${provider.type}_generation_fetch` },
-      extra: { messageId },
     });
     return;
   }
 
   if (!response.ok) {
-    const responseText = await response.text();
+    void response.body?.cancel().catch(() => {});
     captureMessage(`Timed out fetching openrouter generation`, {
       level: 'info',
       tags: { source: `${provider.type}_generation_fetch` },
-      extra: {
-        messageId,
-        status: response.status,
-        statusText: response.statusText,
-        responseText,
-      },
+      extra: { status: response.status },
     });
     return;
   }
 
-  debugSaveProxyResponseStream(response, `-${messageId}.log.generation.json`);
-
-  return (await response.json()) as OpenRouterGeneration;
+  try {
+    return (await response.json()) as OpenRouterGeneration;
+  } catch {
+    throw new Error('Generation lookup returned invalid JSON');
+  }
 }

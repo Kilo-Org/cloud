@@ -11,6 +11,7 @@ import { resolveWorkloadSecrets } from '../../src/bundle/resolve';
 import { loadPolicies } from '../../src/policy/load';
 import { policyFor, policyIndex } from '../../src/policy';
 import { PolicySnapshotSchema, bundleFolder } from '../../src/policy/schema';
+import { WEB_PRODUCTION_SECRET_NAMES } from '../../../../apps/web/src/production-secret-names';
 
 const REGISTRY = {
   gateway: { scopes: ['gateway:models.read', 'gateway:usage.write'] },
@@ -1242,6 +1243,12 @@ describe('dual-accept grants of the shipped policies', () => {
       });
     }
   );
+
+  it('grants exactly the production Web runtime secret names to Web', () => {
+    expect(policyFor('production', 'web')?.secrets.toSorted()).toEqual(
+      WEB_PRODUCTION_SECRET_NAMES.toSorted()
+    );
+  });
 });
 
 describe('database URL grants of the shipped policies (decision D67)', () => {

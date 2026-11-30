@@ -1,4 +1,5 @@
 import { createHash, createHmac } from 'crypto';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { USER_DELETION_AUDIT_HMAC_KEY } from '@/lib/web-config.server';
 
 export class DeletionHmacError extends Error {
@@ -20,12 +21,16 @@ export function parseDeletionHmacKey(raw: string): Buffer {
   return key;
 }
 
-export function getDeletionHmacKey(raw = USER_DELETION_AUDIT_HMAC_KEY): Buffer {
-  return parseDeletionHmacKey(raw);
+export async function readDeletionHmacKey(): Promise<Buffer> {
+  return parseDeletionHmacKey(
+    await readServerSecret('USER_DELETION_AUDIT_HMAC_KEY', USER_DELETION_AUDIT_HMAC_KEY)
+  );
 }
 
-export function hmacDeletionEmail(normalizedEmail: string, key = getDeletionHmacKey()): string {
-  return createHmac('sha256', key).update(normalizedEmail, 'utf8').digest('hex');
+export async function hmacDeletionEmail(normalizedEmail: string, key?: Buffer): Promise<string> {
+  return createHmac('sha256', key ?? (await readDeletionHmacKey()))
+    .update(normalizedEmail, 'utf8')
+    .digest('hex');
 }
 
 export function deletionAdvisoryLockKey(normalizedEmail: string): bigint {
@@ -39,10 +44,10 @@ export function deletionTicketAdvisoryLockKey(ticket: string): bigint {
     .readBigInt64BE(0);
 }
 
-export function deletionRequestAuditHmac(params: {
+export async function deletionRequestAuditHmac(params: {
   targetEmailHmac?: string | null;
   pylonTicketRef?: string | null;
-}): string {
+}): Promise<string> {
   if (params.targetEmailHmac) return params.targetEmailHmac;
   if (params.pylonTicketRef) {
     return hmacDeletionEmail(`ticket:${params.pylonTicketRef.replace(/^#/, '')}`);
@@ -50,6 +55,8 @@ export function deletionRequestAuditHmac(params: {
   return hmacDeletionEmail('unresolved');
 }
 
-export function hmacResourceRef(resourceId: string, key = getDeletionHmacKey()): string {
-  return createHmac('sha256', key).update(resourceId, 'utf8').digest('hex');
+export async function hmacResourceRef(resourceId: string): Promise<string> {
+  return createHmac('sha256', await readDeletionHmacKey())
+    .update(resourceId, 'utf8')
+    .digest('hex');
 }

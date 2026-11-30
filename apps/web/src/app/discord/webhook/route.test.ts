@@ -1,5 +1,6 @@
 import { after, NextRequest } from 'next/server';
 import type { PlatformIntegration } from '@kilocode/db';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { processDiscordBotMessage } from '@/lib/discord-bot';
 import {
   addDiscordReaction,
@@ -20,7 +21,6 @@ jest.mock('next/server', () => ({
   after: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  DISCORD_BOT_TOKEN: 'test-bot-token',
   DISCORD_PUBLIC_KEY: 'test-public-key',
 }));
 jest.mock('@kilocode/web-shared/lib/redis', () => {
@@ -121,6 +121,7 @@ describe('Discord forwarded message admission', () => {
   const acceptedUntil = new Map<string, number>();
   const afterCallbacks: Array<() => unknown> = [];
   let nowMs = 0;
+  const originalSecretReader = globalThis.__kilocodeServerSecretRead;
 
   async function finishBackgroundWork() {
     await Promise.all(afterCallbacks.splice(0).map(callback => callback()));
@@ -128,6 +129,7 @@ describe('Discord forwarded message admission', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    jest.replaceProperty(process, 'env', { ...process.env, DISCORD_BOT_TOKEN: 'test-bot-token' });
     acceptedUntil.clear();
     afterCallbacks.length = 0;
     nowMs = 0;
@@ -162,7 +164,35 @@ describe('Discord forwarded message admission', () => {
   });
 
   afterEach(() => {
+    globalThis.__kilocodeServerSecretRead = originalSecretReader;
     jest.restoreAllMocks();
+  });
+
+  it('authenticates forwarded events with the selected token instead of the env token', async () => {
+    const selectedToken = 'fixture-selected-bot';
+    installServerSecretRead(Object.assign(async () => selectedToken, { fromSts: () => true }));
+
+    expect((await deliver(makeEvent())).status).toBe(401);
+    expect(mockRedisSet).not.toHaveBeenCalled();
+    expect((await deliver(makeEvent(), selectedToken)).status).toBe(200);
+    expect(mockRedisSet).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a forwarded event without claiming it when the selected token is unavailable', async () => {
+    installServerSecretRead(
+      Object.assign(
+        async () => {
+          throw new Error('fixture access denied');
+        },
+        { fromSts: () => true }
+      )
+    );
+
+    const response = await deliver(makeEvent());
+    expect(response.status).toBe(503);
+    await expect(response.text()).resolves.toBe('Service unavailable');
+    expect(mockRedisSet).not.toHaveBeenCalled();
+    expect(after).not.toHaveBeenCalled();
   });
 
   it('processes and replies once for repeated accepted deliveries', async () => {

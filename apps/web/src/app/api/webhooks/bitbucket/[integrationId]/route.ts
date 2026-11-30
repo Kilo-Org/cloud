@@ -5,6 +5,7 @@ import { agent_configs, platform_integrations } from '@kilocode/db/schema';
 import { CodeReviewAgentConfigSchema } from '@kilocode/db/schema-types';
 import { BITBUCKET_MAX_REPOSITORY_ITEMS } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
 import { getUnblockedBotUserForOrg } from '@/lib/bot-users/bot-user-service';
@@ -287,7 +288,12 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
   let keyring;
   try {
-    keyring = parseBitbucketWebhookSigningKeyring(BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS);
+    keyring = parseBitbucketWebhookSigningKeyring(
+      await readServerSecret(
+        'BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS',
+        BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS
+      )
+    );
   } catch {
     return NextResponse.json({ error: 'Webhook unavailable' }, { status: 503 });
   }

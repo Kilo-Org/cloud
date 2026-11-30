@@ -152,6 +152,26 @@ describe('createStsSecretReader', () => {
     };
   }
 
+  it('drops the cause of an invalid STS response before rethrowing', async () => {
+    const marker = 'synthetic-credential-marker';
+    const secrets = fakeSecrets();
+    jest
+      .mocked(secrets.get)
+      .mockRejectedValue(
+        new SecretUnavailableError('unavailable', { cause: new SyntaxError(marker) })
+      );
+    const read = createStsSecretReader({
+      runtime: { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' },
+      stsUrl: STS_ISSUERS.production,
+      createSecrets: () => secrets,
+      waitUntil: () => undefined,
+    });
+    const result = read('INTERNAL_API_SECRET');
+    await expect(result).rejects.toMatchObject({ reason: 'unavailable', retryable: true });
+    await expect(result).rejects.not.toHaveProperty('cause');
+    await expect(result).rejects.not.toHaveProperty('message', expect.stringContaining(marker));
+  });
+
   it.each([
     ['staging with production STS', 'staging', STS_ISSUERS.production],
     ['production with staging STS', 'production', STS_ISSUERS.staging],

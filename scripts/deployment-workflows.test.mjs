@@ -3269,7 +3269,7 @@ test('the STS twins check the switch their environment reads, and only exactly `
   assert.equal(effectiveText({ DEPLOY_TOKEN_SOURCE_PRODUCTION: 'sts' }, 'production'), 'sts');
 });
 
-test('only the STS twins hold an OIDC token, and none reads the stored deploy secrets', () => {
+test('only the STS twins and catalog verifier hold OIDC and none reads stored deploy secrets', () => {
   const twins = [
     ...STS_TWINS.map(([file, id]) => [file, `${id}-sts`]),
     [mcpCatalog, 'catalog-index-sts'],
@@ -3278,7 +3278,13 @@ test('only the STS twins hold an OIDC token, and none reads the stored deploy se
     assert.equal(file.permissions['id-token'], undefined, 'no workflow-level id-token');
     for (const [id, job] of Object.entries(file.jobs)) {
       const sts = twins.some(([twinFile, twinId]) => twinFile === file && twinId === id);
-      assert.equal(job.permissions?.['id-token'], sts ? 'write' : undefined, `${id} id-token`);
+      const catalogVerifier = file === mcpCatalog && id === 'catalog-merge';
+      assert.equal(
+        job.permissions?.['id-token'],
+        sts || catalogVerifier ? 'write' : undefined,
+        `${id} id-token`
+      );
+      if (catalogVerifier) assert.doesNotMatch(JSON.stringify(job), STORED_DEPLOY_SECRET);
       const text = JSON.stringify(job);
       if (sts) {
         assert.doesNotMatch(text, STORED_DEPLOY_SECRET, `${id} reads no stored deploy secret`);

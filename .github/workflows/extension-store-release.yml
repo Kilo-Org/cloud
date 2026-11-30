@@ -46,6 +46,8 @@ jobs:
       VITE_POSTHOG_API_KEY: ${{ secrets.VITE_POSTHOG_API_KEY }}
     steps:
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+        env:
+          BLACKSMITH_VM_ID: ''
         with:
           lfs: true
 
@@ -213,6 +215,8 @@ jobs:
     steps:
       # Full history and tags: the release range starts at the previous tag.
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+        env:
+          BLACKSMITH_VM_ID: ''
         with:
           fetch-depth: 0
 
@@ -370,6 +374,8 @@ jobs:
       issues: write # PR assignees are an Issues API operation; pull-requests: write alone does not cover --assignee
     steps:
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+        env:
+          BLACKSMITH_VM_ID: ''
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0

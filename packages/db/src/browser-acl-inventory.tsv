@@ -3,8 +3,8 @@
 # Each row applies only to these exact source bytes. Review the complete source before changing a row.
 # For a symlink, the digest covers the link payload, a NUL separator, and the target bytes.
 # Percent-escape the first character of each marker within a path so it is not embedded in this file.
-.github/actions/sts-bundle/README.md	20899f49736b1b241d611b351058bba0f4a390d45849700efa7745743bcc9444	none
-.github/actions/sts-bundle/action.yml	60a9202c31c31387eda06b2eaddc17e03af7761ec9970876795f277b6c66132e	none
+.github/actions/sts-bundle/README.md	9a5d249ee6242ec12cc6f52946e40b50019e777cb5765ff9706b7c92c1e4fac6	none
+.github/actions/sts-bundle/action.yml	942fcad87e575d589b2237ce0674bd333526babf6cce2318fe7b1cb1c452201d	none
 .github/workflows/deploy-production.yml	51748165d088f6aaf3ae914499963169eb255ce46a47e479606a6eed97e803f5	none
 .github/workflows/deploy-staging.yml	491253d311dd752f9ba1958bb5215bf0b7dde0158307f2adf830d88eacec5da5	none
 .plans/contributor-champion-credits.md	755e95413d89df1ce7c56cc44f2736534f19ddad1cd74422ac0e5503752c58e1	none
@@ -899,7 +899,7 @@ patches/expo-share-intent@9.0.0.patch	f538865672438dd17f5213a728ec53af4158fdf93d
 patches/expo-speech-recognition@58.0.1.patch	02130142acc13fd4dbef9c1936578f8aca97fa76e36d2a0cab7a0efb86f5b620	none
 pnpm-workspace.yaml	0c0b774260e4e32c9723b555ae78d58fd6a94ba50507dd2d8c3f9336235462e0	none
 scripts/ci/r2-temp-credentials.sh	c9af6966f7711c087dce4d84d97ec20786705301145d4d258c9c70c13c177924	none
-scripts/deployment-workflows.test.mjs	ca53dbc3cbbbf5bd3e6030e829daeb325ba64285182381c26b94e4b16ba5fed1	none
+scripts/deployment-workflows.test.mjs	dddc1933cbffa0683659db105e1c8abc04fb4b3dfd1b259ffa9727989604f74d	none
 scripts/kilo-app-release-notes.mjs	2852170aa8e363dc4fe7bb813504911451c0bae4b8c438a5a838aa55a842a1ef	none
 scripts/main-workflow-failure.test.mjs	6146d7b74797069695d56c8e9e2cd1c4f1f778887b71b3b93ef7b1e74ffd93a7	none
 scripts/secrets-migration/batch-copy/ci-copy-admission.mjs	226f385ba516679f72d6b02dcde38ab5297f01ae4bef5a920cb2d09f81610bfb	none
@@ -1108,7 +1108,7 @@ services/cloud-agent-next/test/integration/workspace-artifacts-v2.test.ts	562950
 services/cloud-agent-next/test/integration/workspace-snapshot-diagnostics.test.ts	373a65821453d3f87041bb839adc4ba5d36b104dbd9c9542a2a5dc4cf4eb8ed2	none
 services/cloud-agent-next/test/postgres/workspace-history.postgres.test.ts	a77d0d0d97efc03ed2821697adcf3eeafadf53e52dd7871c11c984d4b8567fa7	none
 services/cloud-agent-next/test/runtime-installer/runtime-installer.test.ts	aca44d7cd58ca6b100cdc07f1b7435f584ce3191541feef329fdb1321be0d980	none
-services/cloud-agent-next/wrangler.jsonc	4901741fa41f92bf705a4a84f0c611afa176f43a51c0ac2ddf837e7013312c83	none
+services/cloud-agent-next/wrangler.jsonc	cc891ceea2530cd23d63132c020d14703c01ac7b2c907ba7938b8939916ba14c	none
 services/cloud-agent-next/wrapper/src/control-plane/connection.test.ts	45dc64381a9abba50e0e768a7b65db3ed69e6a5572215019629ceeeb39274ec3	none
 services/cloud-agent-next/wrapper/src/control-plane/connection.ts	40bb6670923bbb38c49b0d465a890e2b2bc9cad5278895a5482d156ff3ce0abb	none
 services/cloud-agent-next/wrapper/src/control-plane/kilo-harness.test.ts	af5cc6c4bf2f7e2563addf3c333e0df72cdeaa7030fc0291545d597428cac3ef	none
@@ -1244,7 +1244,7 @@ services/kilo-ops/wrangler.jsonc	c23925fafc72392cc07f2053fc77c85d9905c3d20f42c8f
 services/kiloclaw-billing/src/bootstrap.test.ts	65ab11aa70857d1bcf5dbbc82ba5ed4a1a65ef9e3f0de262e489173d93df7968	none
 services/kiloclaw-billing/src/provision-bootstrap-shared.ts	19512a820f602a13f316a5bfa361de2b9a985b498a4613606165ca3c4126163f	none
 services/kiloclaw-billing/src/secrets.ts	d34b8e506d5439c46c820ca301be6100cfa316d17adbe26e98338fb358ef73e1	none
-services/kiloclaw-billing/wrangler.jsonc	4a2488910860ea92b5f93d025dfe14f387826085aca10018baccf99198fdca22	none
+services/kiloclaw-billing/wrangler.jsonc	8a4b1705ceb86976f1f82d67bcb68a1878dacd26d6347528e8feb304f91f1c1b	none
 services/kiloclaw-inbound-email/src/secrets.ts	d9c341ed1e47360b5dad3d8598e04b500e3a0d83311bc41ccf2c02b5a56d21b6	none
 services/kiloclaw-inbound-email/wrangler.jsonc	98a8a310d08313114b0d22e6ddb3d10cce0a242438d73a920efad442abb6a321	none
 services/kiloclaw/AGENTS.md	a56b370205af3b5cfc8b300dd0e6635808bf68b61ffe73ce35ae2bbe66593ab7	none
@@ -1391,7 +1391,7 @@ services/sts/test/fixtures/e2e/sts.ts	e673c43a5d92160075b87f464dc9c79b9b5064d6df
 services/sts/test/repo/bouncer-app-scopes.test.ts	c041f7a23c9891d7740a8d7e28aa9778ab3419a899abd28db26760f137a23bc0	none
 services/sts/test/repo/policy-reader-names.test.ts	0928d149bd32145a780be8afdb33c375fdc16a2118181cb8a1f31b1e801548f6	none
 services/sts/test/repo/secrets-copier-batch-d.test.ts	1dc56a15f762d515b8844ddb7095df5ad358ca13091fa125101668543d9e05f3	none
-services/sts/test/repo/secrets-copier-cloud-agent-next.test.ts	61aed92c20d19cac586d0a4febcb487fa6e21e57906baa3da549ac761c9e70b4	none
+services/sts/test/repo/secrets-copier-cloud-agent-next.test.ts	cdd6d6e438baeaaf7279dcd6136c51b097b754dfd1d30839e14ba164bbe6cf12	none
 services/sts/test/repo/secrets-copier-kilo-ops.test.ts	f121511d38941d3edcadd3bb85f453f3db72b817efc16d3804fcf0c985b6d051	none
 services/sts/test/repo/secrets-copier.test.ts	246d00f4c803cdedd949962d323c6fd517236ce1f306cf99be868ee7c95426ef	none
 services/sts/test/repo/worker-configs.ts	74078ec552876b3671f9902984dd3fb33141c2145bde757b44c5e311a831750a	none

@@ -66,14 +66,15 @@ test('workflows use Blacksmith and only reference valid local actions', () => {
       }
     }
   };
-  const mountsStickyDisk = (steps, visited = new Set()) =>
-    (steps ?? []).some(({ uses = '' }) => {
-      if (/^useblacksmith\/stickydisk@/i.test(uses)) return true;
-      const local = localReference.exec(uses)?.[1];
-      if (!local || visited.has(local)) return false;
+  function* actionSteps(steps, visited = new Set()) {
+    for (const step of steps ?? []) {
+      yield step;
+      const local = localReference.exec(step.uses ?? '')?.[1];
+      if (!local || visited.has(local)) continue;
       visited.add(local);
-      return mountsStickyDisk(localActions.get(local)?.steps, visited);
-    });
+      yield* actionSteps(localActions.get(local)?.steps, visited);
+    }
+  }
   const workflows = readdirSync(workflowDirectory)
     .filter(file => /\.ya?ml$/.test(file))
     .toSorted();
@@ -92,8 +93,17 @@ test('workflows use Blacksmith and only reference valid local actions', () => {
       const hasSecrets = /\$\{\{[^}]*\bsecrets\s*(?:\.|\[)/i.test(
         JSON.stringify([document.env, job])
       );
-      if ((hasOidc || hasSecrets) && mountsStickyDisk(job.steps)) {
-        violations.push(`${location} must not mount a sticky disk with secrets or OIDC write`);
+      if (hasOidc || hasSecrets) {
+        for (const { uses = '', env } of actionSteps(job.steps)) {
+          if (/^useblacksmith\/stickydisk@/i.test(uses)) {
+            violations.push(`${location} must not mount a sticky disk with secrets or OIDC write`);
+          }
+          if (/^useblacksmith\/checkout@/i.test(uses) && env?.BLACKSMITH_VM_ID !== '') {
+            violations.push(
+              `${location} must disable the checkout mirror with secrets or OIDC write`
+            );
+          }
+        }
       }
     }
   }
@@ -101,6 +111,36 @@ test('workflows use Blacksmith and only reference valid local actions', () => {
     if (runs.using === 'composite') inspectSteps(runs.steps, location);
   }
   assert.deepEqual(violations, []);
+});
+
+test('the disabled docs workflow reads the webhook bundle only for a qualifying main run', () => {
+  const job = workflow('auto-docs').jobs['call-valtown'];
+  assert.match(job.if, /github\.ref == 'refs\/heads\/main'/);
+  assert.deepEqual(job.environment, { name: 'production', deployment: false });
+  assert.equal(job.permissions['id-token'], 'write');
+  const checkout = job.steps.find(step => step.name === 'Checkout the STS action');
+  const read = job.steps.find(step => step.id === 'sts');
+  const send = job.steps.find(step => step.name === 'Build and send webhook payload');
+  assert.equal(checkout.uses, 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b');
+  assert.equal(checkout.with['persist-credentials'], false);
+  assert.equal(checkout.with['sparse-checkout'], '.github/actions/sts-bundle');
+  assert.equal(read.uses, './.github/actions/sts-bundle');
+  assert.equal(
+    read.if,
+    "steps.pr.outputs.should_send == 'true' && vars.AUTO_DOCS_SECRET_SOURCE == 'sts'"
+  );
+  assert.equal(checkout.if, read.if);
+  assert.deepEqual(read.with, {
+    workload: 'ci-auto-docs',
+    secrets: 'DOC_WEBHOOK_URL\nDOC_WEBHOOK_SECRET\n',
+  });
+  assert.equal(read['continue-on-error'], undefined);
+  for (const key of ['DOC_WEBHOOK_URL', 'DOC_WEBHOOK_SECRET']) {
+    assert.equal(
+      send.env[key],
+      `\${{ steps.sts.outputs.${key} || (vars.AUTO_DOCS_SECRET_SOURCE != 'sts' && secrets.${key}) || '' }}`
+    );
+  }
 });
 
 // The upload's predeploy, skipped when the bundle gate already built the entry

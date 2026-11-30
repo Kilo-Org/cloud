@@ -127,12 +127,12 @@ describe('scanHoles', () => {
     });
   });
 
-  it('keeps the oldest 256 holes and counts overflow, including a split during final recheck', async () => {
+  it('revisits the range deferred by a split during the final recheck at capacity', async () => {
     const f = fixture();
     for (let seq = 4; seq <= 522; seq += 2) await f.put(seq, seq);
     const initial = await f.scan();
     const oldest = { fromSeq: 1, toSeq: 3, firstSeenAtMs: BASE };
-    expect(initial.state).toMatchObject({ highSeq: 522, droppedHoles: 4 });
+    expect(initial.state.highSeq).toBe(514);
     expect(initial.state.holes).toEqual([
       oldest,
       ...Array.from({ length: 255 }, (_, i) => ({
@@ -146,13 +146,22 @@ describe('scanHoles', () => {
     expect(aged.pageCandidate).toEqual(oldest);
     await f.put(2, 2);
     expect(await recheckPageCandidate(archive, f.stream, aged.state, oldest)).toBe('changed');
-    expect({ droppedHoles: aged.state.droppedHoles, holes: aged.state.holes }).toEqual({
-      droppedHoles: 5,
+    expect(aged.state).toMatchObject({
+      highSeq: 512,
       holes: [
         { ...oldest, toSeq: 1 },
         { ...oldest, fromSeq: 3 },
         ...initial.state.holes.slice(1, -1),
       ],
+    });
+
+    await f.put(1, 1);
+    const freed = await f.scan(BASE + 25 * HOUR, aged.state);
+    const resumed = await f.scan(BASE + 26 * HOUR, freed.state);
+    expect(resumed.state.holes.at(-1)).toEqual({
+      fromSeq: 513,
+      toSeq: 513,
+      firstSeenAtMs: BASE + 26 * HOUR,
     });
   });
 

@@ -19,7 +19,6 @@ export type HoleScanState = {
   legacyFloor: number;
   highSeq: number;
   holes: SequenceHole[];
-  droppedHoles: number;
   forwardCursor?: string;
   recheck?: HoleRecheck;
   next: 'forward' | 'recheck';
@@ -42,10 +41,11 @@ function firstHoleAtOrAfter(holes: SequenceHole[], seq: number): number {
   return lo;
 }
 
-function cover(holes: SequenceHole[], fromSeq: number, toSeq: number): number {
+function cover(state: HoleScanState, fromSeq: number, toSeq: number): boolean {
+  const { holes } = state;
   let start = firstHoleAtOrAfter(holes, fromSeq);
   const first = holes[start];
-  if (!first || first.fromSeq > toSeq) return 0;
+  if (!first || first.fromSeq > toSeq) return false;
 
   let end = start + 1;
   while (end < holes.length && holes[end].fromSeq <= toSeq) end++;
@@ -57,13 +57,16 @@ function cover(holes: SequenceHole[], fromSeq: number, toSeq: number): number {
   if (last.toSeq > toSeq) {
     holes.splice(start, end - start, { ...last, fromSeq: toSeq + 1 });
     if (holes.length > MAX_TRACKED_HOLES) {
-      holes.pop();
-      return 1;
+      // Revisit the deferred range with the forward scan instead of forgetting it.
+      state.highSeq = holes[MAX_TRACKED_HOLES].fromSeq - 1;
+      holes.length = MAX_TRACKED_HOLES;
+      state.forwardCursor = undefined;
+      return true;
     }
   } else if (start < end) {
     holes.splice(start, end - start);
   }
-  return 0;
+  return false;
 }
 
 function earliestBatchStart(seq: number): number {
@@ -107,7 +110,7 @@ export async function recheckPageCandidate(
       if (!batch) continue;
       if (batch.fromSeq > hole.toSeq) return changed ? 'changed' : 'missing';
       if (batch.toSeq < hole.fromSeq) continue;
-      state.droppedHoles += cover(state.holes, batch.fromSeq, batch.toSeq);
+      cover(state, batch.fromSeq, batch.toSeq);
       changed = true;
     }
     if (!page.truncated) return changed ? 'changed' : 'missing';
@@ -144,19 +147,21 @@ export async function scanHoles(
 
   const prefix = directBatchPrefix(stream);
 
-  let highSeq = state?.highSeq ?? legacyFloor;
-  const holes = state?.holes.slice(0, MAX_TRACKED_HOLES) ?? [];
-  let droppedHoles = (state?.droppedHoles ?? 0) + (state?.holes.length ?? 0) - holes.length;
-  let forwardCursor = state?.forwardCursor;
-  let recheck = state?.recheck;
-  let next = state?.next ?? 'forward';
+  const progress: HoleScanState = state
+    ? { ...state, holes: state.holes.slice() }
+    : { legacyFloor, highSeq: legacyFloor, holes: [], next: 'forward' };
+  const { holes } = progress;
   let tailDone = false;
   let completedRecheck: HoleRecheck | undefined;
   let pages = 0;
 
   while (pages < maxPages) {
-    if (!completedRecheck && (tailDone || next === 'recheck')) {
-      const pass: HoleRecheck = recheck ?? { startedAtMs: nowMs, highSeq, nextSeq: 1 };
+    if (!completedRecheck && (tailDone || progress.next === 'recheck')) {
+      const pass: HoleRecheck = progress.recheck ?? {
+        startedAtMs: nowMs,
+        highSeq: progress.highSeq,
+        nextSeq: 1,
+      };
       const hole = holes[firstHoleAtOrAfter(holes, pass.nextSeq)];
       if (hole && hole.fromSeq <= pass.highSeq) {
         const page = await listBatches(
@@ -166,12 +171,12 @@ export async function scanHoles(
           pass.cursor
         );
         pages++;
-        next = 'forward';
+        progress.next = 'forward';
         let lastStart = 0;
         for (const { key } of page.objects) {
           const batch = batchOf(stream, key);
           if (!batch) continue;
-          droppedHoles += cover(holes, batch.fromSeq, batch.toSeq);
+          cover(progress, batch.fromSeq, batch.toSeq);
           lastStart = batch.fromSeq;
         }
 
@@ -180,14 +185,18 @@ export async function scanHoles(
         const pending = holes[firstHoleAtOrAfter(holes, nextSeq)];
         if (page.truncated && pending && pending.fromSeq <= pass.highSeq) {
           const seek = earliestBatchStart(Math.max(pending.fromSeq, nextSeq)) > lastStart;
-          recheck = { ...pass, nextSeq, cursor: seek && lastStart > 0 ? undefined : page.cursor };
+          progress.recheck = {
+            ...pass,
+            nextSeq,
+            cursor: seek && lastStart > 0 ? undefined : page.cursor,
+          };
           continue;
         }
       }
-      recheck = undefined;
+      progress.recheck = undefined;
       completedRecheck = pass;
     } else if (!tailDone) {
-      if (highSeq === Number.MAX_SAFE_INTEGER && forwardCursor === undefined) {
+      if (progress.highSeq === Number.MAX_SAFE_INTEGER && progress.forwardCursor === undefined) {
         tailDone = true;
         continue;
       }
@@ -195,27 +204,31 @@ export async function scanHoles(
       const page = await listBatches(
         bucket,
         prefix,
-        highSeq === Number.MAX_SAFE_INTEGER ? highSeq : highSeq + 1,
-        forwardCursor
+        progress.highSeq === Number.MAX_SAFE_INTEGER ? progress.highSeq : progress.highSeq + 1,
+        progress.forwardCursor
       );
       pages++;
+      let paused = false;
       for (const { key } of page.objects) {
         const batch = batchOf(stream, key);
         if (!batch) continue;
         const { fromSeq, toSeq } = batch;
-        droppedHoles += cover(holes, fromSeq, toSeq);
-        if (fromSeq - highSeq > 1) {
-          if (holes.length < MAX_TRACKED_HOLES) {
-            holes.push({ fromSeq: highSeq + 1, toSeq: fromSeq - 1, firstSeenAtMs: nowMs });
-          } else {
-            droppedHoles++;
-          }
+        if (cover(progress, fromSeq, toSeq)) {
+          paused = true;
+          break;
         }
-        if (toSeq > highSeq) highSeq = toSeq;
+        if (fromSeq - progress.highSeq > 1) {
+          if (holes.length === MAX_TRACKED_HOLES) {
+            paused = true;
+            break;
+          }
+          holes.push({ fromSeq: progress.highSeq + 1, toSeq: fromSeq - 1, firstSeenAtMs: nowMs });
+        }
+        if (toSeq > progress.highSeq) progress.highSeq = toSeq;
       }
-      forwardCursor = page.truncated ? page.cursor : undefined;
-      tailDone = !page.truncated;
-      next = 'recheck';
+      progress.forwardCursor = !paused && page.truncated ? page.cursor : undefined;
+      tailDone = paused || !page.truncated;
+      progress.next = 'recheck';
     } else {
       break;
     }
@@ -238,7 +251,7 @@ export async function scanHoles(
     }
   }
   return {
-    state: { legacyFloor, highSeq, holes, droppedHoles, forwardCursor, recheck, next },
+    state: progress,
     agedHoles,
     pageCandidate,
   };

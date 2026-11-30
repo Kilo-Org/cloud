@@ -86,6 +86,50 @@ it('logs after an hour, retries a failed page next hour, then observes cooldown 
   expect(state?.holes).toEqual([]);
 });
 
+it('pages the first deferred hole after the 256 tracked holes fill', async () => {
+  freezeClock();
+  const stream = uniqueStream('hourly-resumed-overflow');
+  const archive = env.AUDIT_ARCHIVE;
+  for (let seq = 2; seq <= 514; seq += 2) {
+    await writeDirectBatch(archive, auditBatch(seq, seq, stream));
+  }
+  const stub = env.AUDIT_VERIFIER.getByName(`holes:${stream}`);
+  const readState = () =>
+    runInDurableObject(stub, (_instance, state) =>
+      state.storage.get<HoleScanState>('sequence_holes')
+    );
+  const http = recordingFetch(axiomOk);
+  vi.stubGlobal('fetch', http.impl);
+  const start = Date.now();
+  await stub.check(stream);
+  expect(await readState()).toMatchObject({
+    highSeq: 512,
+    holes: Array.from({ length: 256 }, (_, i) => ({
+      fromSeq: 2 * i + 1,
+      toSeq: 2 * i + 1,
+      firstSeenAtMs: start,
+    })),
+  });
+
+  await writeDirectBatch(archive, auditBatch(1, 500, stream));
+  await writeDirectBatch(archive, auditBatch(501, 512, stream));
+  vi.setSystemTime(start + HOUR);
+  await stub.check(stream);
+  expect(await readState()).toMatchObject({
+    highSeq: 514,
+    holes: [{ fromSeq: 513, toSeq: 513, firstSeenAtMs: start + HOUR }],
+  });
+
+  vi.setSystemTime(start + 25 * HOUR - 1);
+  await stub.check(stream);
+  expect(pageTexts(http.requests)).toEqual([]);
+  vi.setSystemTime(start + 25 * HOUR);
+  await stub.check(stream);
+  expect(pageTexts(http.requests)).toEqual([
+    expect.stringContaining(`audit stream ${stream}: seq 513..513 missing from the archive`),
+  ]);
+});
+
 it('does not page for an old hole filled behind a paused recheck cursor', async () => {
   freezeClock();
   const stream = uniqueStream('hourly-late-fill');
@@ -108,13 +152,7 @@ it('does not page for an old hole filled behind a paused recheck cursor', async 
       stream,
       legacyFloor: 0,
       nowMs,
-      state: {
-        legacyFloor: 0,
-        highSeq: 1300,
-        holes: [first, second],
-        droppedHoles: 0,
-        next: 'recheck',
-      },
+      state: { legacyFloor: 0, highSeq: 1300, holes: [first, second], next: 'recheck' },
       maxPages: 1,
     }
   );
@@ -173,7 +211,6 @@ it('pages an old hole as unconfirmed when the final LIST budget is exhausted', a
         legacyFloor: 0,
         highSeq: 501,
         holes: [hole],
-        droppedHoles: 0,
         next: 'recheck',
         recheck: { startedAtMs: nowMs - HOUR, highSeq: 501, nextSeq: 501 },
       } satisfies HoleScanState,

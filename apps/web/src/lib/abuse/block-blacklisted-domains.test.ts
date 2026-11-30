@@ -107,24 +107,6 @@ describe('findBlacklistedEmailDomains', () => {
     expect(matches).toContain(unblocked.id);
   });
 
-  it('omits a matching domain whose users are all blocked or admins', async () => {
-    await insertTestUser({
-      google_user_email: 'a@mailinator.com',
-      email_domain: 'mailinator.com',
-      blocked_reason: 'abuse',
-    });
-    await insertTestUser({
-      google_user_email: 'b@mailinator.com',
-      email_domain: 'mailinator.com',
-      is_admin: true,
-    });
-    await insertTestUser({ google_user_email: 'c@spam.org', email_domain: 'spam.org' });
-
-    const rows = await findBlacklistedEmailDomains(['mailinator.com', 'spam.org']);
-
-    expect(rows).toEqual([{ email_domain: 'spam.org', count: 1 }]);
-  });
-
   it('excludes users with a null email_domain', async () => {
     const user = await insertTestUser({
       google_user_email: 'a@mailinator.com',

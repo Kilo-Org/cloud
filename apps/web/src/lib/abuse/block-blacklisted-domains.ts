@@ -32,26 +32,14 @@ export function emailDomainMatchesBlacklist(
  * Matching every blacklist entry against every user is not viable: an imported
  * blocklist makes `email_domain LIKE ANY (patterns)` exceed the statement
  * timeout. The users table holds far fewer distinct email domains than rows, so
- * the distinct domains are read from the `email_domain` index and matched in
- * process. Only users on matching domains are then counted, through the same
- * index, so neither query reads the whole table.
+ * one grouped scan plus an in-process label match returns quickly and hands the
+ * callers a small domain list for the indexed `email_domain` lookups that follow.
  */
 export async function findBlacklistedEmailDomains(
   domains: string[]
 ): Promise<BlacklistedEmailDomain[]> {
   const blacklist = new Set(domains.map(domain => domain.toLowerCase().trim()).filter(Boolean));
   if (blacklist.size === 0) return [];
-
-  const storedDomains = await db
-    .selectDistinct({ email_domain: kilocode_users.email_domain })
-    .from(kilocode_users)
-    .where(isNotNull(kilocode_users.email_domain));
-  const matchingDomains = storedDomains.flatMap(row =>
-    row.email_domain !== null && emailDomainMatchesBlacklist(row.email_domain, blacklist)
-      ? [row.email_domain]
-      : []
-  );
-  if (matchingDomains.length === 0) return [];
 
   const rows = await db
     .select({
@@ -63,20 +51,16 @@ export async function findBlacklistedEmailDomains(
       and(
         isNull(kilocode_users.blocked_reason),
         blockableUserCondition(),
-        emailDomainIn(matchingDomains)
+        isNotNull(kilocode_users.email_domain)
       )
     )
     .groupBy(kilocode_users.email_domain);
 
   return rows.flatMap(row =>
-    row.email_domain === null ? [] : [{ email_domain: row.email_domain, count: row.count }]
+    row.email_domain !== null && emailDomainMatchesBlacklist(row.email_domain, blacklist)
+      ? [{ email_domain: row.email_domain, count: row.count }]
+      : []
   );
-}
-
-// Bind the whole list as one array parameter: a blocklist that matches most
-// stored domains would otherwise approach PostgreSQL's bind-parameter limit.
-function emailDomainIn(domains: string[]): SQL {
-  return sql`${kilocode_users.email_domain} = ANY(${sql.param(domains)}::text[])`;
 }
 
 /**
@@ -114,7 +98,9 @@ export async function backfillBlockBlacklistedDomainsBatch(params: {
   if (matchingDomains.length === 0) {
     return { processed: 0, remaining: false };
   }
-  const condition = emailDomainIn(matchingDomains);
+  // Bind the whole list as one array parameter: a blocklist that matches most
+  // stored domains would otherwise approach PostgreSQL's bind-parameter limit.
+  const condition = sql`${kilocode_users.email_domain} = ANY(${sql.param(matchingDomains)}::text[])`;
   let totalProcessed = 0;
   // Track whether we ever hit a short select, which is the only reliable
   // signal that the result set is exhausted. Basing `remaining` on

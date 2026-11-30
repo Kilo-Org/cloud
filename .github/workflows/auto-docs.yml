@@ -27,7 +27,7 @@ jobs:
   call-valtown:
     # Only trusted main can read the webhook; this workflow stays disabled in GitHub.
     if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 5
     environment:
       name: production
@@ -84,6 +84,8 @@ jobs:
       - name: Checkout the STS action
         if: steps.pr.outputs.should_send == 'true' && vars.AUTO_DOCS_SECRET_SOURCE == 'sts'
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+        env:
+          BLACKSMITH_VM_ID: ''
         with:
           persist-credentials: false
           sparse-checkout: .github/actions/sts-bundle

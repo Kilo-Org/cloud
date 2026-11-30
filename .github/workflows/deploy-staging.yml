@@ -62,7 +62,7 @@ jobs:
     # the web app to staging using repo secrets. Only the canonical repo may
     # run it.
     if: github.repository == 'Kilo-Org/cloud' && needs.check-changes.outputs.should_deploy == 'true'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     environment: staging
 
@@ -72,7 +72,9 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
         with:
           ref: ${{ needs.check-changes.outputs.target_sha }}
           persist-credentials: false
@@ -206,7 +208,7 @@ jobs:
         (needs.deploy-ai-gateway.result == 'success' || needs.deploy-ai-gateway.result == 'skipped') &&
         needs.deploy-workers.result == 'success'
       }}
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 5
     permissions:
       deployments: write

@@ -64,7 +64,7 @@ jobs:
     name: catalog (PR)
     if: github.event_name == 'pull_request'
     # PR-triggered: STS denies PR identities. Keep this credential path until this job needs no secret.
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 20
     # contents: write lets the bot commit the refreshed catalog back to a
     # same-repo PR branch; pull-requests: write lets it comment on fork PRs.
@@ -73,7 +73,9 @@ jobs:
       pull-requests: write
     steps:
       # The PR gate needs base history, not historical blobs or a mirror refresh.
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
         with:
           fetch-depth: 0
           filter: blob:none
@@ -108,18 +110,12 @@ jobs:
         if: steps.catalog_changes.outputs.catalog == 'true'
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
-      # The shared store keeps this install warm when a pull request moves the
-      # lockfile; a lockfile-keyed setup-node cache misses and downloads every
-      # package from the registry.
-      - name: Mount pnpm store
-        if: steps.catalog_changes.outputs.catalog == 'true'
-        uses: ./.github/actions/pnpm-store
-
       - name: Setup Node
         if: steps.catalog_changes.outputs.catalog == 'true'
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
+          cache: 'pnpm'
 
       # The dump shells out to `kilo run` to generate missing summaries.
       # A cold install downloads large platform packages, so it legitimately
@@ -442,7 +438,7 @@ jobs:
   catalog-prepare:
     # This job installs packages and the CLI but cannot read the STS bundle.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -454,7 +450,9 @@ jobs:
     steps:
       # Full history so the change-detection step can diff the pushed commit
       # against `github.event.before`.
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
         with:
           fetch-depth: 0
           filter: blob:none
@@ -486,18 +484,12 @@ jobs:
         if: steps.merge_changes.outputs.catalog == 'true'
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
 
-      # The shared store keeps this install warm when a main push moves the
-      # lockfile; a lockfile-keyed setup-node cache misses and downloads every
-      # package from the registry.
-      - name: Mount pnpm store
-        if: steps.merge_changes.outputs.catalog == 'true'
-        uses: ./.github/actions/pnpm-store
-
       - name: Setup Node
         if: steps.merge_changes.outputs.catalog == 'true'
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         with:
           node-version-file: '.nvmrc'
+          cache: 'pnpm'
 
       # The dump shells out to `kilo run` to fill any straggler summaries. Same
       # version resolution and per-version cache as the PR job: the key and the
@@ -636,7 +628,7 @@ jobs:
     needs: catalog-prepare
     # The required check must report a preparation failure instead of skipping.
     if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 20
     environment:
       name: production-catalog-merge
@@ -651,7 +643,9 @@ jobs:
         if: needs.catalog-prepare.result != 'success'
         run: exit 1
 
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
         if: needs.catalog-prepare.outputs.catalog == 'true'
         with:
           persist-credentials: false
@@ -757,13 +751,15 @@ jobs:
     name: catalog Vectorize index (main)
     needs: catalog-merge
     if: needs.catalog-merge.outputs.catalog == 'true' && (vars.DEPLOY_TOKEN_SOURCE_CATALOG) != 'sts'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 10
     permissions:
       contents: read
     steps:
       # Full history: the id collection walks every version of the catalog.
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
         with:
           fetch-depth: 0
 
@@ -802,7 +798,7 @@ jobs:
     name: catalog Vectorize index (main)
     needs: catalog-merge
     if: needs.catalog-merge.outputs.catalog == 'true' && (vars.DEPLOY_TOKEN_SOURCE_CATALOG) == 'sts'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 10
     # The policy binds this GitHub environment, which admits main only.
     environment: production
@@ -821,7 +817,9 @@ jobs:
           fi
 
       # Full history: the id collection walks every version of the catalog.
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
         with:
           fetch-depth: 0
 

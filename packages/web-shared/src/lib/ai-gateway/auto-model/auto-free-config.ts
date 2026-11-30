@@ -1,7 +1,7 @@
 import { createCachedFetch } from '@kilocode/web-shared/lib/cached-fetch';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { isKiloAutoModel } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
-import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
+import { isFreeModel, isFreeModelId } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import {
   isPublicCustomLlm,
   type CustomLlm,
@@ -38,7 +38,7 @@ export async function isAutoFreeEligibleModelId(
   if (customLlm) {
     return (
       isPublicCustomLlm(customLlm.definition) &&
-      (await isFreeModel(customLlm.public_id)) &&
+      isFreeModelId(customLlm.public_id) &&
       !customLlm.definition.country_deny_list?.length &&
       getCustomLlmApiKinds(customLlm.definition).includes('chat_completions')
     );

@@ -3968,6 +3968,7 @@ export type CustomPricingConfig = z.infer<typeof CustomPricingConfigSchema>;
 // --- Gateway models ---
 
 export const ModelArchitectureSchema = z.object({
+  input_modalities: z.array(z.string()).optional().catch(undefined),
   output_modalities: z.array(z.string()),
 });
 

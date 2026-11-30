@@ -7,11 +7,15 @@ import {
   isFreeModel,
 } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import type * as GatewayModelsCache from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
-import { getOpenRouterModelsMetadataFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
+import {
+  getOpenRouterModelsMetadataFromDatabase,
+  getVercelModelsMetadataFromDatabase,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import {
   customLlmDefinition,
   deleteCustomLlmForTest,
   insertCustomLlmForTest,
+  partnerCustomLlmDefinition,
 } from '@kilocode/web-shared/tests/helpers/custom-llm.helper';
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => {
@@ -23,6 +27,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
     getOpenRouterModelsMetadataFromDatabase: jest.fn(
       actual.getOpenRouterModelsMetadataFromDatabase
     ),
+    getVercelModelsMetadataFromDatabase: jest.fn(async () => ({})),
   };
 });
 
@@ -104,16 +109,24 @@ describe('isFreeModel model metadata', () => {
   const zeroPricing = { prompt: '0', completion: '0' };
   const paidPricing = { prompt: '0.000001', completion: '0.000002' };
 
+  const textOnly = { input_modalities: ['text', 'image'], output_modalities: ['text'] };
+
   function mockMetadata(
-    endpoints: ReadonlyArray<{ tag: string; pricing?: Record<string, unknown> }> | undefined
+    endpoints: ReadonlyArray<{ tag: string; pricing?: Record<string, unknown> }> | undefined,
+    architecture: Record<string, unknown> | null = textOnly
   ) {
-    jest
-      .mocked(getOpenRouterModelsMetadataFromDatabase)
-      .mockResolvedValueOnce(
-        (endpoints
-          ? { 'acme/metered-model': { id: 'acme/metered-model', name: 'Metered', endpoints } }
-          : {}) as Awaited<ReturnType<typeof getOpenRouterModelsMetadataFromDatabase>>
-      );
+    jest.mocked(getOpenRouterModelsMetadataFromDatabase).mockResolvedValueOnce(
+      (endpoints
+        ? {
+            'acme/metered-model': {
+              id: 'acme/metered-model',
+              name: 'Metered',
+              architecture: architecture ?? undefined,
+              endpoints,
+            },
+          }
+        : {}) as Awaited<ReturnType<typeof getOpenRouterModelsMetadataFromDatabase>>
+    );
   }
 
   test('is free when every endpoint is priced at zero', async () => {
@@ -189,6 +202,47 @@ describe('isFreeModel model metadata', () => {
     ]);
 
     await expect(isFreeModel('acme/metered-model')).resolves.toBe(false);
+  });
+
+  test.each([
+    [
+      'audio output, billed per song',
+      { input_modalities: ['text'], output_modalities: ['text', 'audio'] },
+    ],
+    [
+      'image output, billed per image',
+      { input_modalities: ['text'], output_modalities: ['image'] },
+    ],
+    ['audio input', { input_modalities: ['text', 'audio'], output_modalities: ['text'] }],
+    ['unknown input modalities', { output_modalities: ['text'] }],
+    ['no architecture', null],
+  ])('is not free with zero token prices and %s', async (_case, architecture) => {
+    mockMetadata([{ tag: 'a', pricing: zeroPricing }], architecture);
+
+    await expect(isFreeModel('acme/metered-model')).resolves.toBe(false);
+  });
+
+  test('is not free when Vercel also serves the model', async () => {
+    mockMetadata([{ tag: 'a', pricing: zeroPricing }]);
+    jest.mocked(getVercelModelsMetadataFromDatabase).mockResolvedValueOnce({
+      'acme/metered-model': { id: 'acme/metered-model', name: 'Metered', endpoints: [] },
+    });
+
+    await expect(isFreeModel('acme/metered-model')).resolves.toBe(false);
+  });
+
+  test.each([
+    ['a custom LLM', customLlmDefinition({ pricing })],
+    ['a partner', partnerCustomLlmDefinition('acme')],
+  ])('is not free when %s claims the id', async (_case, definition) => {
+    await insertCustomLlmForTest('acme/metered-model', definition);
+    try {
+      mockMetadata([{ tag: 'a', pricing: zeroPricing }]);
+
+      await expect(isFreeModel('acme/metered-model')).resolves.toBe(false);
+    } finally {
+      await deleteCustomLlmForTest('acme/metered-model');
+    }
   });
 
   test('does not read the metadata for an id the name rules already free', async () => {

@@ -275,10 +275,8 @@ async function listCatalogModels(
       definition.public.inference_providers,
     ])
   );
-  const publicCustomLlmModels = await Promise.all(
-    publicCustomLlms.map(({ public_id, definition }) =>
-      convertCustomLlmToCatalogModel(public_id, definition)
-    )
+  const publicCustomLlmModels = publicCustomLlms.map(({ public_id, definition }) =>
+    convertCustomLlmToCatalogModel(public_id, definition)
   );
   const isListableGatewayModelId = (modelId: string) =>
     // OpenRouter may add a model after a custom LLM claimed its id, and

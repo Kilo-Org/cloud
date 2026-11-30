@@ -1,6 +1,6 @@
 import type { CustomLlmDefinition } from '@kilocode/db/schema-types';
 import { applyPricingTiers } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing';
-import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
+import { isFreeModelId } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { withLegacyVariants } from '@kilocode/web-shared/lib/ai-gateway/providers/legacy-variants';
 import { orderOpenCodeSettings } from './order-opencode-variants';
 import { hasCustomLlmAccess } from './access';
@@ -21,7 +21,7 @@ const FREE_PRICING = {
   input_cache_write: '0',
 };
 
-export async function convertCustomLlmToCatalogModel(publicId: string, model: CustomLlmDefinition) {
+export function convertCustomLlmToCatalogModel(publicId: string, model: CustomLlmDefinition) {
   const opencode = orderOpenCodeSettings(model.opencode_settings);
   return {
     id: publicId,
@@ -48,7 +48,7 @@ export async function convertCustomLlmToCatalogModel(publicId: string, model: Cu
     per_request_limits: null,
     supported_parameters: ['max_tokens', 'temperature', 'tools', 'reasoning', 'include_reasoning'],
     default_parameters: {},
-    isFree: await isFreeModel(publicId),
+    isFree: isFreeModelId(publicId),
     mayTrainOnYourPrompts: model.may_train_on_prompts !== false,
     opencode: opencode && withLegacyVariants(opencode),
   };
@@ -64,13 +64,12 @@ export async function listAvailableCustomLlms(
   groupIds: readonly string[],
   countryCode: string | null
 ) {
-  const rows = [...(await getCustomLlmsById()).values()].filter(
-    row =>
-      !isPublicCustomLlm(row.definition) &&
-      hasCustomLlmAccess(row.definition, organizationId, groupIds) &&
-      !isCustomLlmDeniedInCountry(row.definition, countryCode)
-  );
-  return Promise.all(
-    rows.map(row => convertCustomLlmToCatalogModel(row.public_id, row.definition))
-  );
+  return [...(await getCustomLlmsById()).values()]
+    .filter(
+      row =>
+        !isPublicCustomLlm(row.definition) &&
+        hasCustomLlmAccess(row.definition, organizationId, groupIds) &&
+        !isCustomLlmDeniedInCountry(row.definition, countryCode)
+    )
+    .map(row => convertCustomLlmToCatalogModel(row.public_id, row.definition));
 }

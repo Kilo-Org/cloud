@@ -244,7 +244,7 @@ export async function renderProviders(params: {
     updatedAt: new Date().toISOString(),
   });
 
-  const mappedExtraModels = await buildPublicCustomLlmSnapshotModels(
+  const mappedExtraModels = buildPublicCustomLlmSnapshotModels(
     customLlms,
     unavailableModelIds,
     new Date().toISOString()

@@ -748,7 +748,7 @@ packages/db/src/migrations/0291_moaning_wrecker.sql	06534721f9895ef6e9ad44ddb422
 packages/db/src/migrations/0301_contributor_credit_window.sql	4780f5bef9e7ce80a5146469fb7de2befcdcd9659ff1bdca08d659723a9b7a09	none
 packages/db/src/migrations/0338_support_access_%67rants.sql	25affea5b172627689e2c6e4b65bbb138326238859ed80569a629f231246dbed	none
 packages/db/src/migrations/0353_claude_billing_connection_%67rants.sql	a9623d8a1a7503cc43420f51bcab4df4a40561473e00cf1b187790c8921ebbba	none
-packages/db/src/schema-types.ts	f65ce3e084c1eb8173f6121302b9cbd618dd5e451d87d05386b5e9735075ddf3	none
+packages/db/src/schema-types.ts	14bc2b447e3c069e3045731c2a632216201aa76973e74184a6e6ab491aea89bd	none
 packages/db/src/schema.test.ts	9d0467205de9fd79e221528e7deb15c9375f6176a810fe99b78fff82d3355fb9	none
 packages/db/src/schema.ts	53193ecdd3c6f2e741a35b32a73c577c695a771b926d786eac11aedeaaa9410b	none
 packages/harness-sdk/src/plugins/remote-mcp/remote-mcp-oauth-fixture.ts	d7c2df2c2c6e6ee76724fe58a4e1404a22cfbb4f2fb383cfc5e38a241128e99f	none
@@ -814,7 +814,7 @@ packages/web-shared/src/lib/ai-gateway/claude-billing/routing.test.ts	66c06cdf4d
 packages/web-shared/src/lib/ai-gateway/claude-billing/routing.ts	f5b84d036c58e70cad4259c77d9e3331c7836c0d44f2f933e514b7014aad5c91	none
 packages/web-shared/src/lib/ai-gateway/claude-billing/store.ts	5ea50378d55a8226a842a5e59a95e5703e8de9ac47dec0d18ee238ede9485d5a	none
 packages/web-shared/src/lib/ai-gateway/custom-llm/country-deny-list.test.ts	e9f2d9136211b055710e00ed60b7fbb37b7067a67e6248e77d2ba99ebb6a6be7	none
-packages/web-shared/src/lib/ai-gateway/custom-llm/listAvailableCustomLlms.ts	bfe2e8aadf5d7cafc5e93bcb3ca84c4c2c9984940abcbebbb6df093e1f44f1c8	none
+packages/web-shared/src/lib/ai-gateway/custom-llm/listAvailableCustomLlms.ts	6d27935612851560ed5474760cdf2e644b73eb3bed738447663f1f0a38f6a67f	none
 packages/web-shared/src/lib/ai-gateway/enkrypt-guardrail/admission.test.ts	b6949d28a1271c4d641ab9f3e477d061b7ca8b2972555441e38b31f255d105c0	none
 packages/web-shared/src/lib/ai-gateway/enkrypt-guardrail/settings.test.ts	562220d94bb8d2a681c32383716b487e7d5b4ea4aa01d1d099d58be7fa492a4e	none
 packages/web-shared/src/lib/ai-gateway/enkrypt-guardrail/settings.ts	469daa63de5a3648acabced55850b10e6192939dbd1548a091f7c3719b31f774	none

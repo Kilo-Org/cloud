@@ -145,6 +145,15 @@ const CATALOG = {
         id: 'claude-sonnet-5',
         provider: { npm: '@ai-sdk/google-vertex/anthropic' },
       },
+      'claude-sonnet-4-5@20250929': {
+        id: 'claude-sonnet-4-5@20250929',
+        name: 'Claude Sonnet 4.5',
+        provider: { npm: '@ai-sdk/google-vertex/anthropic' },
+      },
+      'claude-bad/id': {
+        id: 'claude-bad/id',
+        provider: { npm: '@ai-sdk/google-vertex/anthropic' },
+      },
       'mistral-large': {
         id: 'mistral-large',
         provider: {
@@ -152,6 +161,26 @@ const CATALOG = {
           api: 'https://${GOOGLE_VERTEX_LOCATION}-aiplatform.googleapis.com/v1/publishers/mistralai/models',
         },
       },
+      'mistral-bad/id': {
+        id: 'mistral-bad/id',
+        provider: { npm: '@ai-sdk/mistral' },
+      },
+    },
+  },
+  'google-vertex-anthropic': {
+    id: 'google-vertex-anthropic',
+    name: 'Vertex Anthropic',
+    npm: '@ai-sdk/google-vertex/anthropic',
+    models: {
+      'claude-sonnet-4-5@20250929': {
+        id: 'claude-sonnet-4-5@20250929',
+        name: 'Claude Sonnet 4.5',
+        reasoning: true,
+        limit: { context: 200_000, output: 64_000 },
+      },
+      'claude-opus-4-1@20250805': { id: 'claude-opus-4-1@20250805' },
+      'claude-old@20240101': { id: 'claude-old@20240101', status: 'deprecated' },
+      'Claude Bad': { id: 'Claude Bad' },
     },
   },
   gemini: {
@@ -192,6 +221,7 @@ function toValidDefinition(
     GOOGLE_VERTEX_PROJECT: 'my-project',
     GOOGLE_VERTEX_LOCATION: 'global',
     GOOGLE_VERTEX_ENDPOINT: 'aiplatform.googleapis.com',
+    GOOGLE_VERTEX_MISTRAL_LOCATION: 'us-central1',
   }
 ) {
   return ByokPrivateProviderDefinitionSchema.parse(applyModelsDevPlaceholders(proposal, values));
@@ -201,6 +231,7 @@ describe('suggested credentials type', () => {
   test.each([
     ['amazon-bedrock', 'aws_bedrock'],
     ['google-vertex', 'service_account'],
+    ['google-vertex-anthropic', 'service_account'],
     ['anthropic', 'x-api-key'],
     ['openai', 'api_key'],
     ['openrouter', 'api_key'],
@@ -220,7 +251,8 @@ describe('listModelsDevProvidersForPrivateProvider', () => {
       { id: 'openai', name: 'OpenAI', model_count: 4 },
       { id: 'openrouter', name: 'OpenRouter', model_count: 2 },
       { id: 'vercel', name: 'Vercel AI Gateway', model_count: 4 },
-      { id: 'google-vertex', name: 'Vertex', model_count: 2 },
+      { id: 'google-vertex', name: 'Vertex', model_count: 5 },
+      { id: 'google-vertex-anthropic', name: 'Vertex Anthropic', model_count: 2 },
     ]);
   });
 
@@ -384,7 +416,7 @@ describe('proposeByokPrivateProviderFromModelsDev', () => {
     );
   });
 
-  test('proposes the OpenAI-compatible endpoint of Google Vertex AI and skips rawPredict models', async () => {
+  test('proposes Google Vertex AI on its OpenAI-compatible endpoint, with Claude and Mistral overrides', async () => {
     const proposal = await propose('google-vertex');
     const { definition } = proposal;
 
@@ -395,11 +427,16 @@ describe('proposeByokPrivateProviderFromModelsDev', () => {
       api_kinds: ['chat_completions'],
       client_provider: 'openrouter',
     });
+    expect(definition).not.toHaveProperty('request_format');
     expect(definition.models.map(({ id, internal_id }) => ({ id, internal_id }))).toEqual([
       { id: 'google/gemini-3-pro', internal_id: 'google/gemini-3-pro' },
       { id: 'zai-org/glm-5-maas', internal_id: 'zai-org/glm-5-maas' },
+      { id: 'claude-sonnet-5', internal_id: 'claude-sonnet-5' },
+      { id: 'claude-sonnet-4-5-20250929', internal_id: 'claude-sonnet-4-5@20250929' },
+      { id: 'mistral-large', internal_id: 'mistral-large' },
     ]);
-    // Gemini is the first of equally common routes; the other model overrides it.
+    // Claude models outnumber each OpenAI-compatible route, but the provider keeps a standard
+    // route: Gemini is the first of equally common ones; the other model overrides it.
     expect(definition.reasoning_format).toBe('gemini-thought');
     expect(modelById(definition.models, 'google/gemini-3-pro')).not.toHaveProperty(
       'reasoning_format'
@@ -407,15 +444,94 @@ describe('proposeByokPrivateProviderFromModelsDev', () => {
     expect(modelById(definition.models, 'zai-org/glm-5-maas').reasoning_format).toBe(
       'reasoning-content'
     );
+    for (const id of ['google/gemini-3-pro', 'zai-org/glm-5-maas']) {
+      expect(modelById(definition.models, id)).not.toHaveProperty('request_format');
+    }
+
+    const vertexRoot =
+      'https://${GOOGLE_VERTEX_ENDPOINT}/v1/projects/${GOOGLE_VERTEX_PROJECT}/locations/${GOOGLE_VERTEX_LOCATION}';
+    for (const id of ['claude-sonnet-5', 'claude-sonnet-4-5-20250929']) {
+      expect(modelById(definition.models, id)).toMatchObject({
+        base_url: vertexRoot,
+        request_format: 'vertex-anthropic',
+        api_kinds: ['messages'],
+        client_provider: 'anthropic',
+        reasoning_format: 'reasoning-details',
+      });
+    }
+    const mistral = modelById(definition.models, 'mistral-large');
+    expect(mistral).toMatchObject({
+      base_url:
+        'https://${GOOGLE_VERTEX_MISTRAL_LOCATION}-aiplatform.googleapis.com/v1/projects/${GOOGLE_VERTEX_PROJECT}/locations/${GOOGLE_VERTEX_MISTRAL_LOCATION}',
+      request_format: 'vertex-mistral',
+      reasoning_format: 'reasoning-details',
+    });
+    expect(mistral).not.toHaveProperty('api_kinds');
+    expect(mistral).not.toHaveProperty('client_provider');
+
     expect(proposal.placeholders).toEqual([
       { name: 'GOOGLE_VERTEX_ENDPOINT', default_value: 'aiplatform.googleapis.com' },
       { name: 'GOOGLE_VERTEX_PROJECT' },
       { name: 'GOOGLE_VERTEX_LOCATION', default_value: 'global' },
+      { name: 'GOOGLE_VERTEX_MISTRAL_LOCATION', default_value: 'us-central1' },
     ]);
 
-    expect(toValidDefinition(proposal).base_url).toBe(
+    const substituted = toValidDefinition(proposal);
+    expect(substituted.base_url).toBe(
       'https://aiplatform.googleapis.com/v1/projects/my-project/locations/global/endpoints/openapi'
     );
+    expect(modelById(substituted.models, 'claude-sonnet-5').base_url).toBe(
+      'https://aiplatform.googleapis.com/v1/projects/my-project/locations/global'
+    );
+    expect(modelById(substituted.models, 'mistral-large').base_url).toBe(
+      'https://us-central1-aiplatform.googleapis.com/v1/projects/my-project/locations/us-central1'
+    );
+  });
+
+  test('proposes Claude on Vertex AI from the Claude-only models.dev provider', async () => {
+    const proposal = await propose('google-vertex-anthropic');
+    const { definition } = proposal;
+
+    expect(definition).toMatchObject({
+      name: 'Vertex Anthropic',
+      base_url:
+        'https://${GOOGLE_VERTEX_ENDPOINT}/v1/projects/${GOOGLE_VERTEX_PROJECT}/locations/${GOOGLE_VERTEX_LOCATION}',
+      request_format: 'vertex-anthropic',
+      api_kinds: ['messages'],
+      client_provider: 'anthropic',
+      reasoning_format: 'reasoning-details',
+    });
+    expect(definition.models.map(({ id, internal_id }) => ({ id, internal_id }))).toEqual([
+      { id: 'claude-sonnet-4-5-20250929', internal_id: 'claude-sonnet-4-5@20250929' },
+      { id: 'claude-opus-4-1-20250805', internal_id: 'claude-opus-4-1@20250805' },
+    ]);
+    for (const model of definition.models) {
+      for (const key of ['base_url', 'request_format', 'api_kinds', 'client_provider']) {
+        expect(model).not.toHaveProperty(key);
+      }
+    }
+    expect(proposal.placeholders.map(({ name }) => name)).toEqual([
+      'GOOGLE_VERTEX_ENDPOINT',
+      'GOOGLE_VERTEX_PROJECT',
+      'GOOGLE_VERTEX_LOCATION',
+    ]);
+    expect(toValidDefinition(proposal).request_format).toBe('vertex-anthropic');
+  });
+
+  test('proposes a request format only for Vertex Claude and Mistral models', async () => {
+    for (const providerId of [
+      'anthropic',
+      'openai',
+      'openrouter',
+      'deepseek',
+      'mistral',
+      'vercel',
+      'amazon-bedrock',
+    ]) {
+      expect(JSON.stringify((await propose(providerId)).definition)).not.toContain(
+        'request_format'
+      );
+    }
   });
 
   test('prefers the Kilo catalog id of a model that private providers may serve', async () => {

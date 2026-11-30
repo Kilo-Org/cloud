@@ -4,6 +4,7 @@ import {
   type ByokPrivateProviderCredentials,
   ByokPrivateProviderDefinitionSchema,
   ByokPrivateProviderReasoningFormatSchema,
+  ByokPrivateProviderRequestFormatSchema,
   ByokPrivateModelSchema,
   CustomLlmApiKindSchema,
   CustomLlmProviderSchema,
@@ -144,6 +145,7 @@ export const ProposeByokPrivateProviderFromModelsDevInputSchema = OrganizationId
 export const ProposedByokPrivateProviderDefinitionSchema = z.object({
   name: z.string(),
   base_url: z.string(),
+  request_format: ByokPrivateProviderRequestFormatSchema.optional(),
   api_kinds: z.array(CustomLlmApiKindSchema).min(1),
   client_provider: CustomLlmProviderSchema,
   reasoning_format: ByokPrivateProviderReasoningFormatSchema,

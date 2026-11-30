@@ -10,6 +10,7 @@ export const MODELS_DEV_PLACEHOLDER_DEFAULTS: Readonly<Record<string, string>> =
   AWS_REGION: 'us-east-1',
   GOOGLE_VERTEX_LOCATION: 'global',
   GOOGLE_VERTEX_ENDPOINT: 'aiplatform.googleapis.com',
+  GOOGLE_VERTEX_MISTRAL_LOCATION: 'us-central1',
 };
 
 const PLACEHOLDER_PATTERN = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g;

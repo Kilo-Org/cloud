@@ -1025,6 +1025,13 @@ secrets: [APP_TWO_SECRET]
       'AUDIT_RELAY_SLACK_WEBHOOK_PAGE',
       'O11Y_SLACK_WEBHOOK_PAGE',
     ]);
+    expect(policyFor('staging', 'o11y')?.secrets).toEqual(
+      o11y?.secrets.filter(name => name !== 'CF_ANALYTICS_ENGINE_TOKEN')
+    );
+    expect(policyFor('staging', 'audit-relay')?.secrets).toEqual([
+      'AUDIT_RELAY_AXIOM_TOKEN',
+      'AUDIT_RELAY_SLACK_WEBHOOK_PAGE',
+    ]);
     expect(policyIndex.has('audit-relay')).toBe(true);
     // The three runtime reads of services/webhook-agent-ingest/src/secrets.ts, production only.
     expect(policyFor('production', 'cloudflare-webhook-agent-ingest')?.secrets).toEqual([

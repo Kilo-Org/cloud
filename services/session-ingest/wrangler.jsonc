@@ -38,6 +38,8 @@
     // and a redeploy.
     "SECRETS_COMPARE_ENABLED": "true",
     "KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED": "true",
+    // USER_BEARER_ACCEPT is unset (`legacy-only`). Attach a named UTS_FEED only when
+    // activating the receiver with its verified resources; staging below remains closed.
     // SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT is unset, which means `legacy-only`:
     // POST /internal/session-access/invalidate accepts only X-Internal-Secret, exactly as before
     // (src/session-access-invalidate-auth.ts). Accepting STS tokens needs the

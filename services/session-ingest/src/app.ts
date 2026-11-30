@@ -8,7 +8,12 @@ import { requestContext } from './request-context';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { z } from 'zod';
 
-import { kiloJwtAuthMiddleware } from './middleware/kilo-jwt-auth';
+import {
+  kiloJwtAuthMiddleware,
+  selectUtsUserRoute,
+  userBearerMetadata,
+  type KiloJwtAuthVariables,
+} from './middleware/kilo-jwt-auth';
 import { api } from './routes/api';
 import { cloudAgentSessionScopeApi } from './routes/cloud-agent-session-scope';
 import { getSessionIngestDO } from './dos/SessionIngestDO';
@@ -59,7 +64,7 @@ async function hasValidInternalSecret(
 
 type AppEnv = {
   Bindings: Env;
-  Variables: { user_id: string; deletionAudience?: boolean };
+  Variables: KiloJwtAuthVariables;
 };
 
 const requireValidInternalSecret = createMiddleware<AppEnv>(async (c, next) => {
@@ -99,14 +104,49 @@ const requireSessionAccessInvalidate = createInvalidateAuth<AppEnv>(requireValid
 
 export const app = new Hono<AppEnv>();
 
-// The RFC 9728 document the invalidation route's STS challenge names, served only while an STS
-// mode is configured; otherwise the ordinary 404.
-app.get(
-  RESOURCE_METADATA_PATH,
-  async (c, next) => protectedResourceMetadata(c.env) ?? (await next())
-);
+const resourceMetadataSchema = z.object({
+  resource: z.string(),
+  authorization_servers: z.array(z.string()),
+  bearer_methods_supported: z.array(z.literal('header')),
+  scopes_supported: z.array(z.string()),
+});
 
-// Protect all /api routes with Kilo user API JWT auth.
+app.get(RESOURCE_METADATA_PATH, async (c, next) => {
+  const sts = protectedResourceMetadata(c.env);
+  const uts = userBearerMetadata(c.env);
+  if (!sts || !uts) return sts ?? uts ?? (await next());
+
+  const legacy = resourceMetadataSchema.parse(await sts.clone().json());
+  const user = resourceMetadataSchema.parse(await uts.json());
+  // Hosted STS and UTS name the same resource. Local fixtures may use different origins.
+  if (legacy.resource !== user.resource) return sts;
+  return c.json(
+    {
+      ...legacy,
+      authorization_servers: [...legacy.authorization_servers, ...user.authorization_servers],
+      scopes_supported: [...legacy.scopes_supported, ...user.scopes_supported],
+    },
+    200,
+    { 'cache-control': 'public, max-age=300' }
+  );
+});
+
+// Opt in by method and path. Unlisted endpoints keep accepting only their existing credentials.
+app.on('POST', '/api/session', selectUtsUserRoute('write'));
+app.on(
+  'GET',
+  [
+    '/api/session/:sessionId/export',
+    '/api/session/:sessionId/diff',
+    '/api/session/:sessionId/messages',
+  ],
+  selectUtsUserRoute('read')
+);
+app.on(
+  'POST',
+  ['/api/session/:sessionId/share', '/api/session/:sessionId/unshare'],
+  selectUtsUserRoute('share')
+);
 app.use('/api/*', kiloJwtAuthMiddleware);
 app.route('/api', api);
 

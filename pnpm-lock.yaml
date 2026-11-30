@@ -3920,6 +3920,9 @@ importers:
       '@kilocode/worker-utils':
         specifier: workspace:*
         version: link:../../packages/worker-utils
+      '@kilocode/worker-uts-auth':
+        specifier: workspace:*
+        version: link:../../packages/worker-uts-auth
       '@streamparser/json':
         specifier: 0.0.22
         version: 0.0.22

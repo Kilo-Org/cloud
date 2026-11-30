@@ -2,6 +2,7 @@ import { STS_ISSUERS } from '@kilocode/sts-contracts';
 import { resetInternalAuthObservation } from '@kilocode/worker-utils/internal-auth-observation';
 import { Hono } from 'hono';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
 
 vi.mock('cloudflare:workers', () => ({
   DurableObject: class DurableObject {
@@ -403,6 +404,37 @@ describe.each(['legacy-and-sts', 'sts-only'])('mode %s', mode => {
     expect(challenge.headers.get('www-authenticate')).toContain(
       `resource_metadata="${METADATA_URL}"`
     );
+  });
+
+  it('advertises both issuer families without reading either feed on a jointly configured origin', async () => {
+    const fetches = stubFetch();
+    const { env, reads } = makeEnv(vars);
+    const fixture = await createUtsFixture('production');
+    const metadata = await app.request(
+      METADATA_URL,
+      {},
+      {
+        ...env,
+        WORKER_ENV: 'production',
+        USER_BEARER_ACCEPT: 'legacy-and-uts',
+        UTS_FEED: fixture.feed,
+      }
+    );
+    expect(metadata.status).toBe(200);
+    expect(await metadata.json()).toEqual({
+      resource: 'https://ingest.kilosessions.ai',
+      authorization_servers: [ISSUER, fixture.issuer],
+      bearer_methods_supported: ['header'],
+      scopes_supported: [
+        'session-ingest:session-access.invalidate',
+        'session-ingest:sessions.read',
+        'session-ingest:sessions.write',
+        'session-ingest:sessions.share',
+      ],
+    });
+    expect(reads()).toBe(0);
+    expect(fetches).toEqual([]);
+    expect(fixture.calls).toEqual({ bootstrap: 0, jwks: 0, head: 0, list: 0 });
   });
 
   it('names the local origin and issuer when the deployment names the local STS', async () => {

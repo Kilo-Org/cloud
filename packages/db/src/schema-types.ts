@@ -1869,15 +1869,16 @@ const OrganizationSettingsSchema = z.object({
   // `packages/web-shared/src/lib/organizations/group-policies/model-access/model-access.server.ts`.
   provider_allow_list: z.array(z.string()).optional(),
 
-  // Without `disable_new_models`, the models the admin disabled; with it, a mirror of the catalog
-  // models `model_allow_list` leaves out. See `apps/web/src/lib/organizations/model-allow-list.ts`.
+  // Derived from `model_allow_list` for display and older clients: the catalog models the
+  // organization has seen that are not on it, plus older entries outside the catalog. Enforced
+  // only while `model_allow_list` is not initialized. See
+  // `apps/web/src/lib/organizations/model-allow-list.ts`.
   model_deny_list: z.array(z.string()).optional(),
 
   // The sorted, normalized ids of the current models catalog an enterprise organization may use,
-  // independent of `provider_allow_list`; model access is enforced from it. Without
-  // `disable_new_models` it is the catalog minus `model_deny_list`; with it, new catalog models are
-  // never added. Trusted only when `model_allow_list_version` is set; otherwise it is not
-  // initialized yet and `model_deny_list` alone applies. See
+  // independent of `provider_allow_list`. It is authoritative: model access is enforced from it,
+  // whatever `disable_new_models` says. Trusted only when `model_allow_list_version` is set;
+  // otherwise it is not initialized yet and `model_deny_list` applies. See
   // `packages/web-shared/src/lib/organizations/organization-model-allow-list.ts` and
   // `apps/web/src/lib/organizations/model-allow-list.ts`.
   model_allow_list: z.array(z.string()).optional(),
@@ -1942,10 +1943,10 @@ const OrganizationSettingsSchema = z.object({
   // lets members of that domain link sign-in methods other than SSO. Absent
   // means members can not link them.
   allow_non_sso_sign_in_methods: z.boolean().optional(),
-  // Enterprise-only advanced policy, independent of `gateway_settings`. When true, the provider
-  // sync never adds models new to the catalog to `model_allow_list`, mirrors them on
-  // `model_deny_list`, and records the ones that become available to the organization in the
-  // audit log. See `apps/web/src/lib/organizations/auto-model-change-log.ts`.
+  // Enterprise-only advanced policy, independent of `gateway_settings`. Models new to the catalog
+  // are added to `model_allow_list` unless this is true; then they are put on `model_deny_list`
+  // instead, and the ones that become available to the organization are recorded in the audit log.
+  // See `apps/web/src/lib/organizations/auto-model-change-log.ts`.
   disable_new_models: z.boolean().optional(),
 });
 

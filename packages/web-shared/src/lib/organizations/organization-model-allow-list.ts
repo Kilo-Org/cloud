@@ -5,8 +5,10 @@ import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-util
 /*
  * An enterprise organization's model access is enforced from `model_allow_list`: a model that
  * model policy covers is admitted at the organization level only when its normalized id is on the
- * list (and not on `model_deny_list`, which writers keep disjoint from it). The provider sync and
- * the settings router maintain the list; see `apps/web/src/lib/organizations/model-allow-list.ts`.
+ * list. The list is authoritative whatever `disable_new_models` says; `model_deny_list` is derived
+ * from it for display and older clients and is not consulted while the list applies. The provider
+ * sync and the settings router maintain the list; see
+ * `apps/web/src/lib/organizations/model-allow-list.ts`.
  * Public custom LLMs are covered like any other catalog model, so one is admitted only once the
  * snapshot lists it and the sync has added it, even though it pins its own providers.
  *

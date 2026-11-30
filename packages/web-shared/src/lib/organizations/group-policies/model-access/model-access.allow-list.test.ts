@@ -119,10 +119,10 @@ describe('organization model allow list enforcement', () => {
     await expect(decide(settings, 'openai/gpt-4o:free')).resolves.toEqual({ allowed: true });
   });
 
-  it('still refuses a model on both lists', async () => {
+  it('decides from the list alone, without consulting the derived deny list', async () => {
     await expect(
       decide({ ...marked(['openai/o3']), model_deny_list: ['openai/o3'] }, 'openai/o3')
-    ).resolves.toEqual({ allowed: false, denialSource: 'organization_model' });
+    ).resolves.toEqual({ allowed: true });
   });
 
   it('falls back to the deny list for an unmarked or absent list', async () => {

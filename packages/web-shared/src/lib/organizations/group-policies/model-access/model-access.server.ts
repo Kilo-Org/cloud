@@ -32,8 +32,9 @@ export type EffectiveOrganizationModelPolicy = {
   requireModelInCurrentSnapshot: boolean;
   organizationModelDenyList: string[];
   /**
-   * The enterprise organization's `model_allow_list` (`getEnforcedModelAllowList`). When set, the
-   * organization baseline admits only models on it; absent, the deny list alone decides.
+   * The enterprise organization's `model_allow_list` (`getEnforcedModelAllowList`). When set, it
+   * alone decides which models the organization baseline admits, and `organizationModelDenyList`,
+   * which is derived from it, is not consulted; absent, the deny list decides.
    */
   organizationModelAllowList?: ReadonlySet<string>;
   organizationProviderCeiling?: string[];
@@ -147,14 +148,14 @@ export async function getEffectiveModelDecision(
     denialSource: 'organization_model',
   });
   /**
-   * The organization allow and deny lists, checked before any provider is resolved and again in
-   * the baseline. A model new to the catalog stays off the allow list until a provider sync adds
-   * it, so a missed or failed sync leaves it denied.
+   * The organization model list, checked before any provider is resolved and again in the
+   * baseline. A model new to the catalog stays off the allow list until a writer adds it, so a
+   * missed or failed provider sync leaves it denied.
    */
   const isOrganizationModelDenied = () =>
-    policy.organizationModelDenyList.includes(normalizedModelId) ||
-    (policy.organizationModelAllowList !== undefined &&
-      !policy.organizationModelAllowList.has(normalizedModelId));
+    policy.organizationModelAllowList
+      ? !policy.organizationModelAllowList.has(normalizedModelId)
+      : policy.organizationModelDenyList.includes(normalizedModelId);
   /** A model that no provider serves cannot be routed, whichever list admitted it. */
   const hasNoProvider = (providers: ReadonlySet<string> | undefined) => providers?.size === 0;
   // An unrestricted grant admits every model, and `evaluateEffectiveModelAccessPolicy`

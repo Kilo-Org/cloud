@@ -33,8 +33,8 @@ export type ModelRestrictions = {
   providerAllowList?: string[];
   modelDenyList: string[];
   /**
-   * Normalized model ids the restrictions admit (`getEnforcedModelAllowList`). When set, a model
-   * that model policy covers must be on it as well as off `modelDenyList`.
+   * Normalized model ids the restrictions admit (`getEnforcedModelAllowList`). When set, it alone
+   * decides which models model policy admits, and `modelDenyList` is not consulted.
    */
   modelAllowList?: ReadonlySet<string>;
   /** Without a grantee no custom LLM is exempt from these restrictions. */
@@ -180,10 +180,9 @@ export function createAllowPredicateFromRestrictions(
       return true;
     }
     if (await isModelRestrictionExempt(modelId, customLlmGrantee)) return true;
-    if (modelDenySet.has(normalizedModelId)) {
-      return false;
-    }
-    if (modelAllowList && !modelAllowList.has(normalizedModelId)) {
+    if (
+      modelAllowList ? !modelAllowList.has(normalizedModelId) : modelDenySet.has(normalizedModelId)
+    ) {
       return false;
     }
     // Providers resolve only after the exemption and the model lists decide, so

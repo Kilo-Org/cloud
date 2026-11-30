@@ -22,6 +22,7 @@ import {
   type ProviderLookup,
 } from '@kilocode/web-shared/lib/model-allow.server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { getEnforcedModelAllowList } from '@kilocode/web-shared/lib/organizations/organization-model-allow-list';
 import {
   getOrganizationGroupPolicyContext,
   type OrganizationGroupPolicyContext,
@@ -30,6 +31,11 @@ import {
 export type EffectiveOrganizationModelPolicy = {
   requireModelInCurrentSnapshot: boolean;
   organizationModelDenyList: string[];
+  /**
+   * The enterprise organization's `model_allow_list` (`getEnforcedModelAllowList`). When set, the
+   * organization baseline admits only models on it; absent, the deny list alone decides.
+   */
+  organizationModelAllowList?: ReadonlySet<string>;
   organizationProviderCeiling?: string[];
   memberGrant:
     | { mode: 'unrestricted' }
@@ -71,11 +77,13 @@ export function evaluateEffectiveModelAccessPolicy(
     organizationRestrictionsEnabled && configuredProviderAllowList !== undefined
       ? normalizeInferenceProviderIds(configuredProviderAllowList)
       : undefined;
-  // `organizationModelDenyList` and `organizationProviderCeiling` set the default
-  // model and provider access for organization members. Group policies set the
-  // access of their own members. Organization admins manage both.
+  // `organizationModelAllowList`, `organizationModelDenyList` and
+  // `organizationProviderCeiling` set the default model and provider access for
+  // organization members. Group policies set the access of their own members.
+  // Organization admins manage both.
   const organizationFields = {
     organizationModelDenyList,
+    organizationModelAllowList: getEnforcedModelAllowList(context.organization),
     organizationProviderCeiling,
     dataCollection: context.organization.settings.data_collection,
     policyRevision: context.policyRevision,
@@ -138,9 +146,15 @@ export async function getEffectiveModelDecision(
     allowed: false,
     denialSource: 'organization_model',
   });
-  /** The organization deny list, checked before any provider is resolved and again in the baseline. */
+  /**
+   * The organization allow and deny lists, checked before any provider is resolved and again in
+   * the baseline. A model new to the catalog stays off the allow list until a provider sync adds
+   * it, so a missed or failed sync leaves it denied.
+   */
   const isOrganizationModelDenied = () =>
-    policy.organizationModelDenyList.includes(normalizedModelId);
+    policy.organizationModelDenyList.includes(normalizedModelId) ||
+    (policy.organizationModelAllowList !== undefined &&
+      !policy.organizationModelAllowList.has(normalizedModelId));
   /** A model that no provider serves cannot be routed, whichever list admitted it. */
   const hasNoProvider = (providers: ReadonlySet<string> | undefined) => providers?.size === 0;
   // An unrestricted grant admits every model, and `evaluateEffectiveModelAccessPolicy`

@@ -5,7 +5,10 @@ import type { ByokPrivateModel } from '@kilocode/db/schema-types';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
-import { addToImportSelection } from '@/lib/byok/private-provider-form';
+import {
+  PRIVATE_PROVIDER_REQUEST_FORMAT_LABELS,
+  addToImportSelection,
+} from '@/lib/byok/private-provider-form';
 import { API_KIND_LABELS } from '@/lib/api-kind-labels';
 
 function matchesSearch(model: ByokPrivateModel, search: string) {
@@ -20,6 +23,7 @@ function matchesSearch(model: ByokPrivateModel, search: string) {
 function describeOverrides(model: ByokPrivateModel): string | null {
   const parts = [
     model.base_url,
+    model.request_format && PRIVATE_PROVIDER_REQUEST_FORMAT_LABELS[model.request_format],
     model.api_kinds?.map(kind => API_KIND_LABELS[kind]).join(', '),
   ].filter(Boolean);
   return parts.length > 0 ? parts.join(' · ') : null;

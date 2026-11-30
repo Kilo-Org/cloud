@@ -19,6 +19,7 @@ import {
   type ByokPrivateProviderDefinition,
   type ByokPrivateModel,
   type ByokPrivateProviderReasoningFormat,
+  type ByokPrivateProviderRequestFormat,
   type CustomLlmApiKind,
   type CustomLlmProvider,
 } from '@kilocode/db/schema-types';
@@ -52,6 +53,7 @@ import {
   privateProviderClientProviderLabel,
   PRIVATE_PROVIDER_CREDENTIALS_TYPE_LABELS,
   PRIVATE_PROVIDER_REASONING_FORMAT_LABELS,
+  PRIVATE_PROVIDER_REQUEST_FORMAT_LABELS,
   buildPrivateProviderCredentials,
   applyModelsDevProposal,
   buildPrivateProviderDefinition,
@@ -61,6 +63,7 @@ import {
   mergeImportedModels,
   sendsPromptCacheKeyOver,
   setPrivateModelFlag,
+  settingsForRequestFormat,
   suggestCredentialsType,
   toPrivateProviderForm,
   toPrivateModelRow,
@@ -177,6 +180,39 @@ function ReasoningFormatSelect({
       <SelectContent>
         {inheritLabel ? <SelectItem value={INHERIT}>{inheritLabel}</SelectItem> : null}
         {Object.entries(PRIVATE_PROVIDER_REASONING_FORMAT_LABELS).map(([format, label]) => (
+          <SelectItem key={format} value={format}>
+            {label}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+}
+
+function RequestFormatSelect({
+  id,
+  value,
+  onChange,
+  inheritLabel,
+}: {
+  id: string;
+  value: ByokPrivateProviderRequestFormat | null;
+  onChange: (value: ByokPrivateProviderRequestFormat | null) => void;
+  inheritLabel?: string;
+}) {
+  return (
+    <Select
+      value={value ?? INHERIT}
+      onValueChange={next =>
+        onChange(next === INHERIT ? null : (next as ByokPrivateProviderRequestFormat))
+      }
+    >
+      <SelectTrigger id={id}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {inheritLabel ? <SelectItem value={INHERIT}>{inheritLabel}</SelectItem> : null}
+        {Object.entries(PRIVATE_PROVIDER_REQUEST_FORMAT_LABELS).map(([format, label]) => (
           <SelectItem key={format} value={format}>
             {label}
           </SelectItem>
@@ -442,6 +478,25 @@ function ModelOverrides({
   return (
     <div className="grid gap-4 sm:grid-cols-3">
       <div className="space-y-2">
+        <Label htmlFor={`${idPrefix}-request-format`}>Request format</Label>
+        <RequestFormatSelect
+          id={`${idPrefix}-request-format`}
+          value={row.request_format}
+          onChange={request_format =>
+            onChange({
+              request_format,
+              ...(request_format && settingsForRequestFormat(request_format)),
+            })
+          }
+          inheritLabel="Private provider setting"
+        />
+        {row.request_format && row.request_format !== 'standard' ? (
+          <p className="text-muted-foreground text-xs">
+            Sets this model&apos;s supported APIs and preferred client API.
+          </p>
+        ) : null}
+      </div>
+      <div className="space-y-2">
         <label className="flex items-center gap-2 text-sm">
           <Checkbox
             checked={row.api_kinds !== null}
@@ -525,6 +580,7 @@ function hasOverrides(row: PrivateModelRow) {
   return (
     row.base_url.trim() !== '' ||
     row.serve_catalog_models !== null ||
+    row.request_format !== null ||
     row.api_kinds !== null ||
     row.client_provider !== null ||
     row.reasoning_format !== null ||
@@ -737,6 +793,12 @@ function ByokPrivateProviderForm({
   const [modelsDevOpen, setModelsDevOpen] = useState(false);
   const updateForm = (update: Partial<PrivateProviderForm>) =>
     setForm(current => ({ ...current, ...update }));
+  const handleRequestFormatChange = (request_format: ByokPrivateProviderRequestFormat) => {
+    updateForm({ request_format, ...settingsForRequestFormat(request_format) });
+    if (request_format !== 'standard' && !keepsSavedCredentials) {
+      setCredentials(current => suggestCredentialsType(current, 'service_account'));
+    }
+  };
   // Saved credentials only go to the host they were saved for.
   const hostChanged = editingKey
     ? !editingKey.private_provider ||
@@ -855,14 +917,44 @@ function ByokPrivateProviderForm({
               id="private-provider-base-url"
               value={form.base_url}
               onChange={e => updateForm({ base_url: e.target.value })}
-              placeholder="https://api.example.com/v1"
+              placeholder={
+                form.request_format === 'standard'
+                  ? 'https://api.example.com/v1'
+                  : 'https://us-central1-aiplatform.googleapis.com/v1/projects/my-project/locations/us-central1'
+              }
               inputMode="url"
               className="font-mono text-xs"
             />
           </div>
+          <div className="space-y-2">
+            <Label htmlFor="private-provider-request-format">Request format</Label>
+            <RequestFormatSelect
+              id="private-provider-request-format"
+              value={form.request_format}
+              onChange={request_format =>
+                request_format && handleRequestFormatChange(request_format)
+              }
+            />
+          </div>
           <p className="text-muted-foreground text-xs sm:col-span-2">
-            The API root, without a trailing slash; requests go to /chat/completions, /messages, or
-            /responses under it.
+            {form.request_format === 'standard' ? (
+              <>
+                The API root, without a trailing slash; requests go to /chat/completions, /messages,
+                or /responses under it.
+              </>
+            ) : (
+              <>
+                The Vertex AI root, ending at <code>/locations/&lt;location&gt;</code> without a
+                trailing slash. Requests go to{' '}
+                <code>
+                  &lt;base URL&gt;/publishers/
+                  {form.request_format === 'vertex-anthropic' ? 'anthropic' : 'mistralai'}
+                  /models/&lt;upstream model ID&gt;:rawPredict
+                </code>
+                . Use a Google service account key as the credentials. Individual models can
+                override the request format.
+              </>
+            )}
           </p>
           <p className="text-muted-foreground text-xs sm:col-span-2">
             Kilo does not verify or enforce the private provider&apos;s data retention or zero data
@@ -987,7 +1079,11 @@ function ByokPrivateProviderForm({
                 variant="outline"
                 size="sm"
                 onClick={handleImport}
-                disabled={!form.base_url.trim() || listModelsMutation.isPending}
+                disabled={
+                  !form.base_url.trim() ||
+                  form.request_format !== 'standard' ||
+                  listModelsMutation.isPending
+                }
               >
                 <Download />
                 {listModelsMutation.isPending ? 'Importing…' : 'Import from /models'}

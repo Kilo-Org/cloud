@@ -24,6 +24,7 @@ import {
 import {
   addToImportSelection,
   PRIVATE_PROVIDER_REASONING_FORMAT_LABELS,
+  PRIVATE_PROVIDER_REQUEST_FORMAT_LABELS,
   privateProviderClientProviderLabel,
 } from '@/lib/byok/private-provider-form';
 import type {
@@ -145,6 +146,12 @@ function SettingsPreview({ definition }: { definition: ProposedByokPrivateProvid
       <dd className="font-mono text-xs break-all">
         {definition.base_url || <span className="font-sans">Not known</span>}
       </dd>
+      {definition.request_format && definition.request_format !== 'standard' ? (
+        <>
+          <dt className="text-muted-foreground">Request format</dt>
+          <dd>{PRIVATE_PROVIDER_REQUEST_FORMAT_LABELS[definition.request_format]}</dd>
+        </>
+      ) : null}
       <dt className="text-muted-foreground">Supported APIs</dt>
       <dd>{definition.api_kinds.map(kind => API_KIND_LABELS[kind]).join(', ')}</dd>
       <dt className="text-muted-foreground">Preferred client API</dt>

@@ -9,7 +9,12 @@ export async function register() {
     // Installing builds nothing: SECRETS_SOURCE is checked per read (`sts-secret-reader.ts`).
     const { installSelectedSecretRead } =
       await import('@kilocode/web-shared/lib/sts-secret-reader');
-    installSelectedSecretRead();
+    installSelectedSecretRead([
+      'CLOUD_AGENT_DISPATCH_HEALTH_SECRET',
+      'CODE_REVIEW_HEALTH_SECRET',
+      'MODELS_HEALTH_SECRET',
+      'UPTIME_PROBE_SECRET',
+    ]);
     // Names this app in `x-kilo-caller` on every Bouncer call; BOUNCER_CLIENT_AUTH is checked per
     // call (`bouncer/sts-auth.ts`), and unset sends the legacy key alone. The scopes come from
     // `BOUNCER_APP_SCOPES`, which a test keeps equal to the production grant of `web.yaml`.

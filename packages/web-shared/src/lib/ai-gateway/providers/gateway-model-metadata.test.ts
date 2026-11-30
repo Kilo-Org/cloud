@@ -146,6 +146,20 @@ it('does not read a key for stored OpenRouter metadata, but uses it on the live 
   ).toEqual(['Bearer selected-openrouter', 'Bearer selected-openrouter']);
 });
 
+it('rejects a malformed OpenRouter key before fetching live metadata', async () => {
+  const readSecret = async () => 'synthetic-credential-marker\r\ninvalid';
+  installServerSecretRead(Object.assign(readSecret, { fromSts: () => true }));
+  const fetch = jest.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({}));
+
+  await expect(fetchMetadata(openRouterGatewayModelsSource)).rejects.toThrow(
+    /^Invalid provider credential header$/
+  );
+  await expect(fetchMetadata(gatewayModelEndpointsSource(OPENROUTER, 'vendor/full'))).rejects.toThrow(
+    /^Invalid provider credential header$/
+  );
+  expect(fetch).not.toHaveBeenCalled();
+});
+
 describe('readStoredGatewayModels', () => {
   it('returns null when the list is not stored', async () => {
     await storeRows([endpointsRow('vendor/a', endpointsBody([]))]);

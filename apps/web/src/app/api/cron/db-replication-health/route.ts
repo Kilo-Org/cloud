@@ -1,3 +1,4 @@
+import { isCronAuthorizationValid } from '@/lib/cron-auth';
 import { captureException } from '@sentry/nextjs';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { NextResponse } from 'next/server';
@@ -21,7 +22,7 @@ import { collectReplicationHealth, isReplicationSlotMonitored } from '@/lib/repl
 export async function GET(request: Request) {
   const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
   const authHeader = request.headers.get('authorization');
-  if (!cronSecret || authHeader !== `Bearer ${cronSecret}`) {
+  if (!isCronAuthorizationValid(authHeader, cronSecret)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 

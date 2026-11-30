@@ -1,3 +1,4 @@
+import { isCronAuthorizationValid } from '@/lib/cron-auth';
 import { NextResponse } from 'next/server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
@@ -27,9 +28,7 @@ export async function GET(request: Request) {
   const authHeader = request.headers.get('authorization');
 
   // Check if authorization header matches the secret
-  // Vercel sends: Authorization: Bearer <CRON_SECRET>
-  const expectedAuth = `Bearer ${cronSecret}`;
-  if (!cronSecret || authHeader !== expectedAuth) {
+  if (!isCronAuthorizationValid(authHeader, cronSecret)) {
     sentryLogger(
       'cron',
       'warning'

@@ -54,13 +54,16 @@ function signalFrom(init: RequestInit | undefined): AbortSignal {
 
 /** Upstream that never sends headers; the fetch rejects with the abort reason. */
 function headersNeverArrive() {
+  const started = Promise.withResolvers<void>();
   global.fetch = jest.fn(
     (_input: RequestInfo | URL, init?: RequestInit) =>
       new Promise<Response>((_resolve, reject) => {
         const signal = signalFrom(init);
         signal.addEventListener('abort', () => reject(signal.reason));
+        started.resolve();
       })
   );
+  return started.promise;
 }
 
 /** Upstream that sends headers, then a chunk each time `push` is called; the body errors on abort. */
@@ -98,9 +101,10 @@ describe('upstreamRequest duration budget', () => {
   });
 
   it('logs the header message when the budget runs out before the headers arrive', async () => {
-    headersNeverArrive();
+    const started = headersNeverArrive();
 
     const pending = request(false);
+    await started;
     budgetTimer.abort();
     const result = await pending;
 
@@ -113,7 +117,7 @@ describe('upstreamRequest duration budget', () => {
     );
     expect(mockErrorExceptInTest).toHaveBeenCalledWith(
       'AI gateway upstream fetch failed',
-      expect.objectContaining({ failureFamily: 'request_timeout', errorName: 'TimeoutError' })
+      expect.objectContaining({ failureFamily: 'request_timeout', errorName: 'Error' })
     );
     if (result.type !== 'error') throw new Error('expected an error result');
     expect(result.response.status).toBe(503);
@@ -155,9 +159,10 @@ describe('upstreamRequest duration budget', () => {
   });
 
   it('aborts at a smaller budget an earlier attempt left', async () => {
-    headersNeverArrive();
+    const started = headersNeverArrive();
 
     const pending = request(false, 90_000);
+    await started;
     budgetTimer.abort();
     const result = await pending;
 

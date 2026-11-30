@@ -1,8 +1,7 @@
 import { z } from 'zod';
 import type { CreditTransactionForBlocks } from '@kilocode/web-shared/lib/creditExpiration';
 import {
-  createPromoCreditCategoryLookup,
-  getPromoCreditCategory,
+  createPromoCreditCategoryDisplayLookup,
   type PromoCreditCategoryLookup,
 } from '@kilocode/web-shared/lib/promoCreditCategories';
 import { CREDIT_CAMPAIGN_CATEGORY_PREFIX } from '@/lib/credit-campaigns-shared';
@@ -205,7 +204,7 @@ export async function getCreditBlocks(
   // An expiry row points at the grant it closed through
   // `original_transaction_id`, so the row can show the purchase it ended.
   const transactionById = new Map(transactions.map(transaction => [transaction.id, transaction]));
-  const lookupPromoCategory = createPromoCreditCategoryLookup();
+  const lookupPromoCategory = createPromoCreditCategoryDisplayLookup();
   const deductions = transactions
     .filter(tx => tx.amount_microdollars < 0)
     .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime())
@@ -354,7 +353,7 @@ const WELCOME_CREDIT_CATEGORIES: Readonly<Record<string, true>> = {
  */
 export async function creditGrantReasonOf(
   creditCategory: string | null,
-  lookupPromoCategory: PromoCreditCategoryLookup = getPromoCreditCategory
+  lookupPromoCategory?: PromoCreditCategoryLookup
 ): Promise<CreditGrantReason> {
   // `referral` is the admin Referral/Review grant; the two self-service bonuses
   // carry the `referral-` prefix.
@@ -380,7 +379,8 @@ export async function creditGrantReasonOf(
     // so the registry is the only place that knows them. `obsolete` still marks
     // member-visible grants that predate the current catalogue, so it does not
     // disqualify one; only a category written as a debit does.
-    const promo = await lookupPromoCategory(creditCategory);
+    const lookup = lookupPromoCategory ?? createPromoCreditCategoryDisplayLookup();
+    const promo = await lookup(creditCategory);
     if (promo != null && !promo.expect_negative_amount) {
       return 'promotional';
     }

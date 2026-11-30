@@ -8,6 +8,7 @@ import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { db, sql } from '@kilocode/web-shared/lib/drizzle';
 import { discord_gateway_listener } from '@kilocode/db';
 import { readDiscordBotToken } from '@/lib/discord-bot/credentials';
+import { isCronAuthorizationValid } from '@/lib/cron-auth';
 import {
   parseForwardedGatewayMessageEvent,
   type ForwardedGatewayEvent,
@@ -59,7 +60,7 @@ export async function GET(request: NextRequest) {
     return new NextResponse('CRON_SECRET not configured', { status: 500 });
   }
 
-  if (authHeader !== `Bearer ${cronSecret}`) {
+  if (!isCronAuthorizationValid(authHeader, cronSecret)) {
     return new NextResponse('Unauthorized', { status: 401 });
   }
 

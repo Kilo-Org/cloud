@@ -11,6 +11,7 @@ import {
 } from '@kilocode/worker-utils/scheduled-job-observability';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getPostgresErrorCode } from '@/lib/db-errors';
+import { isCronAuthorizationValid } from '@/lib/cron-auth';
 
 // About six months.
 const RETENTION_DAYS = 183;
@@ -81,7 +82,7 @@ export function auditLogRetentionCron(params: {
 }): (request: Request) => Promise<NextResponse> {
   return async function GET(request: Request) {
     const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
-    if (!cronSecret || request.headers.get('authorization') !== `Bearer ${cronSecret}`) {
+    if (!isCronAuthorizationValid(request.headers.get('authorization'), cronSecret)) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 

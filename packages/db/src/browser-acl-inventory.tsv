@@ -403,7 +403,7 @@ apps/web/src/app/api/cloud-agent/sessions/stream-ticket/route.ts	2e4cc0f7b2ca748
 apps/web/src/app/api/code-indexing/delete/route.ts	074d521f21f4d09033c10f3df95ae67dc93517f0abb2a9247c0383205b33fa82	none
 apps/web/src/app/api/cron/backfill-users/route.test.ts	973092e71077fad166386fbe676197aca4fdc2a332b2ab3b5f30da824d3b04c0	none
 apps/web/src/app/api/cron/oss-monthly-reset/route.test.ts	c384d7d86a548851a0fbaa64fea861576dc8e17e370122fade2aca18a002df66	none
-apps/web/src/app/api/cron/oss-monthly-reset/route.ts	930e97c01b8962e6cabe43e472a1695e242ad65b6d700a42aed8612a02fa32ea	none
+apps/web/src/app/api/cron/oss-monthly-reset/route.ts	4186fff469470d322c6cd04f16d6a3103ae3ad47227d03bd4c183d0847164cfc	none
 apps/web/src/app/api/integrations/github/callback/route.ts	8534f2988f0720305c52b69c88a9b1e141adcb9bd5bab789ca0a9d766e739a4b	none
 apps/web/src/app/api/integrations/github/connection/callback/route.ts	bd485623c60e19e1338b6d801d368858053d53e8eeb0ee9be11cdb2d04206c58	none
 apps/web/src/app/api/integrations/google/callback/route.test.ts	29f52ef41c5ef650f9903f38cae3955cfa6d530020f149b6e175308b08c4dea3	none
@@ -498,7 +498,7 @@ apps/web/src/lib/credits/store-verifier.test.ts	7435643f3a2c2c23ffcf243a10c4fdc9
 apps/web/src/lib/credits/store-verifier.ts	101aad336e77139f0bd3a60ff7a221e0b81ba7627b73827ade222d2e26b69540	none
 apps/web/src/lib/feedback/rate-limit.ts	e899065006ccbfcd13ead7121fa5068b9792ff063b8927bbc06ad18e1c8b8d0e	none
 apps/web/src/lib/getCreditBlocks.test.ts	08bba6e5afbdb20e4783e9eac7d5ee62de8414b354e34b329fe853d97e912fe8	none
-apps/web/src/lib/getCreditBlocks.ts	98adeb76094bfc8a3828c30c44f7c9a756808e911c9395625cb5394de48eee11	none
+apps/web/src/lib/getCreditBlocks.ts	f706da21f120fa657032b1340d55db08aefbf7d39d3c408126ab00dae6d924ae	none
 apps/web/src/lib/impact/kilo-pass-referrals.test.ts	30d0a85118bb941e99de08eee3ac8fb1c71e9f7be519c77ae244c97534c28cdd	none
 apps/web/src/lib/impact/kilo-pass-referrals.ts	e18ff39e1ff34582f09ddd57347bfaa39394bb6c288406a9c5d6f440f6e8b5ca	none
 apps/web/src/lib/integrations/db/github-installations.test.ts	84dc70a2e585e2586de5d3b80ed3c31b504f083e2b7c82730620ecfbbcbb21c0	none
@@ -668,8 +668,8 @@ apps/web/src/routers/unified-sessions-router.ts	b9789fa2cc0f87d1aec9d117e8f09014
 apps/web/src/routers/user-exports-router.test.ts	777ea65ab401f20e160fb409e5f3a1ea9e7aa256dceef4447436c797bd4e80b2	none
 apps/web/src/routers/user-exports-router.ts	c59114324b0fba501b146ab8688c629a40129238b5b31d32c4feeeeefe698b37	none
 apps/web/src/routers/user-router-auth-audit.test.ts	7e85b0a3d9fb0426d80ab50b125e59e07855e500404bacd6934e826a4b312c83	none
-apps/web/src/routers/user-router.test.ts	5764fdb0c1b35b50226ed8ba47cff74c00e1d691e7095437e307bfcc2aa51b66	none
-apps/web/src/routers/user-router.ts	6ca360bfd8f2880b5474642b1456f7d8e48e220b3d268a25773e9f1d30cca7b7	none
+apps/web/src/routers/user-router.test.ts	9ac4971eca3e927ac97e6ad79e23642b610f5f524eaf71860df67edd1ecebd37	none
+apps/web/src/routers/user-router.ts	41efbe61d4bc6e708401cf5463b0f08c95933eceb748f757c36ff1993ad978c4	none
 apps/web/src/routers/workspace-folders-router.scoped.test.ts	9b1d3296703965cc427aa0519f6fe07b535326a8aafec3cb151d05446d6d9c1e	none
 apps/web/src/routers/workspace-folders-router.test.ts	5b085cbe9fcbd26c35bb0bf2df5412b33cd6d0f50a457ede6fb48fcb0f7787be	none
 apps/web/src/scripts/d2025-07-15_fix-failed-top-ups.ts	5ac8674e68ce44abc917515d0ee812020e781ccd897868300fc0ab50592ff029	none
@@ -686,7 +686,7 @@ apps/web/src/scripts/mcp-catalog/catalog.test.ts	fbb5a59ed1db94b79b615e9a6d54fbd
 apps/web/src/scripts/mcp-catalog/catalog.ts	fbf4fc3475ff9279a3c9031a20cb2be1c973b5fe560975ed796161d65879c1ac	none
 apps/web/src/tests/account-verification-redirect.test.ts	dc71d30ecd8ab7cf2e3f94879ee070f63dd096efeb9f16d1deaca2811c964a24	none
 apps/web/src/tests/cloud-agent-profile/profile-import-service.test.ts	4a6c162c90e69b5a2b3d7eff9601d0862b0d9f29d1f30203df9b708a595e7db2	none
-apps/web/src/tests/promotionalCredits.test.ts	4b887e56a6a94e5df9c29164cb969641b62e8d4bb320e2c027c28e4e59d48489	none
+apps/web/src/tests/promotionalCredits.test.ts	4a665838df76e27cbdc73b70c0155a821e1e140fe107f8ebc9f747c8ac81e071	none
 dev/local/design-gate/batches/coverage.tsv	c83254abe5b23bd16af1d6dab5de6f8ef4657aa9ca136dd38e4b0a2e0e008901	none
 dev/local/env-sync/output.test.ts	e4f0536c2fded02fe17f9250c134c46ac00c267b8920b5259017caf2fd4134b1	none
 dev/local/native-snapshot-blob-cache-e2e.ts	046577ef8a2175818d24c612d7a24a8b6fa7e77016dfcb9fc3467a071c89aa11	none
@@ -829,7 +829,7 @@ packages/web-shared/src/lib/ai-gateway/openai-chatgpt/refresh.test.ts	fd3fe13d49
 packages/web-shared/src/lib/ai-gateway/openai-chatgpt/refresh.ts	be82b1f40d236ebe751a23031d672346257cfc11c6c332944a941e92fbfe6c3b	none
 packages/web-shared/src/lib/ai-gateway/providers/get-provider.public-custom-llm.test.ts	d4581bc33f1bcd2ec21889a7ea53469a364a8bb7e6e7223bad82a19c8c5891c7	none
 packages/web-shared/src/lib/ai-gateway/providers/secure-proxy-sender.ts	b04bc798b53ecbbe7aa83772d75d7eb247c5add88593278905c9a8679c0237a6	none
-packages/web-shared/src/lib/ai-gateway/providers/upstream-request.ts	9d41bafb08bbf09a9ea28c45430442b02003741c269222ee45c7ff518921dbff	none
+packages/web-shared/src/lib/ai-gateway/providers/upstream-request.ts	edd619435b5595c7253961e86fea9763e5467809a22981e7f203401c954c549f	none
 packages/web-shared/src/lib/ai-gateway/typesafe/handler.test.ts	e22585ab0f5157c94757e3ac42fff44c7ce6a96a038c551480d78d9012c5b25a	none
 packages/web-shared/src/lib/ai-gateway/usage-writer-admission.test.ts	a5d285b73556f2892a6f80c0a50299e0c8a8372e8a21dff6c9754e3e7b75e620	none
 packages/web-shared/src/lib/ai-gateway/usage-writer-admission.ts	b6d13061b91d470e6937497e512a2827d3af2464829d3722e42ef10df987436e	none
@@ -866,7 +866,7 @@ packages/web-shared/src/lib/paidCreditAccounting.test.ts	2b7cbd93abf081af2625ae5
 packages/web-shared/src/lib/paidCreditPolicy.test.ts	0afc12a1b6723b1e77e094d927aad5df7d8eec1307746064d317b4e184f7803d	none
 packages/web-shared/src/lib/paidCreditPolicy.ts	03c028633f0d9a0737402b5e3a755b7a1fb0ebb53b153e5a7c2fa395d7610bd4	none
 packages/web-shared/src/lib/posthog-feature-flags.ts	491515293b209a16c2a2d5dd2f39f7ab7c64cce28e9df11b97e47e49a324c837	none
-packages/web-shared/src/lib/promoCreditCategories.ts	5e9621321b38d8aa32e3edc198b99e96ac5b73c02c913cc1907184fc89ffdda6	none
+packages/web-shared/src/lib/promoCreditCategories.ts	4a2910cf0faab8adf6efa5b95ab20025e457d4dc29a103bd67a53585628c36b3	none
 packages/web-shared/src/lib/promotionalCredits.ts	a6b7a3f484b04ce77ed9ada160619162f0d1c2a38671d869ccfc623569b461e7	none
 packages/web-shared/src/lib/service-fees/checkout.test.ts	be9f32dc4f718cb692523cc0384f905b719a2a9ba5f24526b83764f7e57cb6cd	none
 packages/web-shared/src/lib/service-fees/checkout.ts	66d098ce11a68a3f532717d11ad80e62da2c19456852588d7a783311dadc7e5a	none

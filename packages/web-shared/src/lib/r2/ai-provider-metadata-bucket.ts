@@ -69,10 +69,7 @@ async function readBucketCredentials(
   logSource: string
 ): Promise<Pick<AiProviderMetadataBucket, 'accessKeyId' | 'secretAccessKey'> | undefined> {
   const accessKeyId = getEnvVariable('R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID');
-  const secretAccessKey = await readServerSecret(
-    'R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY',
-    getEnvVariable('R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY')
-  );
+  const secretAccessKey = await readServerSecret('R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY');
   if (!accessKeyId || !secretAccessKey) {
     console.debug(`[${logSource}] capture disabled: missing configuration`, {
       accessKeyIdConfigured: Boolean(accessKeyId),

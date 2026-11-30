@@ -23,6 +23,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import { providerApiKeyHeaderValue } from './provider-api-key-header';
 
 export type GatewayModelWithEndpoints = GatewayModel & { endpoints: Endpoint[] };
 
@@ -64,12 +65,12 @@ function gatewayHeaders(gateway: Provider) {
   if (gateway === OPENROUTER) {
     return readOpenRouterApiKey().then(apiKey => ({
       ...ATTRIBUTION_HEADERS,
-      authorization: `Bearer ${apiKey}`,
+      authorization: providerApiKeyHeaderValue(apiKey, 'bearer'),
     }));
   }
   return {
     ...ATTRIBUTION_HEADERS,
-    authorization: `Bearer ${gateway.apiKey}`,
+    authorization: providerApiKeyHeaderValue(gateway.apiKey, 'bearer'),
   };
 }
 

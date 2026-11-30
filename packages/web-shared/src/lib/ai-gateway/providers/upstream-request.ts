@@ -450,9 +450,9 @@ async function sendUpstreamFetch({
     for (const [key, value] of Object.entries(provider.secureProxy.upstreamAuthHeaders)) {
       headers.set(key, value);
     }
-  } else if (provider.apiKeyHeader === 'x-api-key') {
+  } else if (provider.type !== 'openrouter' && provider.apiKeyHeader === 'x-api-key') {
     headers.set('x-api-key', provider.apiKey);
-  } else if (!provider.awsBedrock && provider !== OPENROUTER) {
+  } else if (!provider.awsBedrock && provider.type !== 'openrouter') {
     headers.set('Authorization', `Bearer ${provider.apiKey}`);
   }
   if (!isMultipartBody) {
@@ -483,21 +483,34 @@ async function sendUpstreamFetch({
 
   try {
     const targetUrl = resolveUrl();
-    if (provider === OPENROUTER) {
-      combinedSignal.throwIfAborted();
-      const key = await untilAborted(readOpenRouterApiKey(), combinedSignal).catch(error => {
-        if (combinedSignal.aborted) throw error;
-        return null;
-      });
-      if (key === null) {
+    if (provider.type === 'openrouter' && !provider.secureProxy && !provider.awsBedrock) {
+      try {
+        combinedSignal.throwIfAborted();
+        const key =
+          provider === OPENROUTER
+            ? await untilAborted(readOpenRouterApiKey(), combinedSignal)
+            : provider.apiKey;
+        combinedSignal.throwIfAborted();
+        if (provider.apiKeyHeader === 'x-api-key') {
+          headers.set('x-api-key', providerApiKeyHeaderValue(key, 'raw'));
+        } else {
+          headers.set('Authorization', providerApiKeyHeaderValue(key, 'bearer'));
+        }
+      } catch {
         budgetSignal.removeEventListener('abort', onBudgetExceeded);
+        const clientDisconnected = signal?.aborted && combinedSignal.reason === signal.reason;
         return {
           type: 'error',
-          response: upstreamFetchFailureResponse('unknown', vercelRequestId, reasoningEffort),
+          response: clientDisconnected
+            ? clientDisconnectResponse(vercelRequestId)
+            : upstreamFetchFailureResponse(
+                combinedSignal.aborted ? 'request_timeout' : 'unknown',
+                vercelRequestId,
+                reasoningEffort
+              ),
           notInvoked: true,
         };
       }
-      headers.set('Authorization', `Bearer ${key}`);
     }
     Object.entries(extraHeaders).forEach(([key, value]) => {
       headers.set(key, value);
@@ -638,6 +651,8 @@ async function sendUpstreamFetch({
     // No response body to bound; a later fallback attempt must not be blamed
     // for this attempt's budget.
     budgetSignal.removeEventListener('abort', onBudgetExceeded);
+    const reportedErrorMessage =
+      provider.type === 'openrouter' ? 'OpenRouter upstream request failed' : requestErrorMessage;
     // A refused connection is the gateway's own decision, not a provider fault,
     // so it is reported apart from the upstream fetch failures. The client
     // answer stays the generic upstream failure response.
@@ -652,7 +667,8 @@ async function sendUpstreamFetch({
           ...(vercelRequestId && { vercelRequestId }),
         };
         errorExceptInTest('AI gateway upstream connection refused', metadata);
-        captureException(unverified, {
+        const reportedError = reportedErrorMessage ? new Error(reportedErrorMessage) : unverified;
+        captureException(reportedError, {
           level: 'error',
           tags: {
             source: 'ai-gateway-upstream-connection',
@@ -682,14 +698,14 @@ async function sendUpstreamFetch({
     try {
       const cause = error instanceof Error ? error.cause : undefined;
       const errorName = getErrorName(error);
-      const errorMessage = requestErrorMessage ?? getErrorMessage(error);
+      const errorMessage = reportedErrorMessage ?? getErrorMessage(error);
       const causeCode = getCauseCode(cause);
       const causeName = getCauseName(cause);
-      const causeMessage = requestErrorMessage === undefined ? getCauseMessage(cause) : undefined;
+      const causeMessage = reportedErrorMessage === undefined ? getCauseMessage(cause) : undefined;
       failureFamily = abortedByClient
         ? 'abort'
         : classifyUpstreamFetchFailure({ errorName, causeCode, causeName });
-      const reportedName = requestErrorMessage === undefined ? errorName : 'Error';
+      const reportedName = reportedErrorMessage === undefined ? errorName : 'Error';
       const failureMetadata = {
         providerId: provider.type,
         targetHost: getProviderTargetHost(apiUrl),
@@ -701,7 +717,7 @@ async function sendUpstreamFetch({
         errorName: reportedName,
         errorMessage,
         ...(vercelRequestId && { vercelRequestId }),
-        ...(requestErrorMessage === undefined && {
+        ...(reportedErrorMessage === undefined && {
           ...(causeCode && { causeCode }),
           ...(causeName && { causeName }),
           ...(causeMessage && { causeMessage }),

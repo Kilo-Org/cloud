@@ -13,6 +13,7 @@ import { benchmarkProjectId } from '@kilocode/auto-routing-contracts';
 import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import type { MicrodollarUsageContext } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<typeof ServerConfig>('@kilocode/web-shared/lib/config.server'),
@@ -130,9 +131,45 @@ function provider(overrides: Partial<Provider> = {}): Provider {
 
 /**
  * The provider layer's own proof. `notInvoked` must mean "no connection was opened", so a real
- * fetch call that throws is never marked, and only the two pre-connection refusals are.
+ * fetch call that throws is never marked, while pre-connection refusals are.
  */
 describe('provider layer marks only provable no-dial outcomes', () => {
+  it('counts a disconnect during OpenRouter key resolution as terminal no-charge', async () => {
+    // Use the same module instance as fetchUpstream, loaded after jest.resetModules().
+    const { OPENROUTER } =
+      await import('@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter');
+    const key = Promise.withResolvers<string>();
+    const readSecret = jest.fn(() => key.promise);
+    const previousRead = globalThis.__kilocodeServerSecretRead;
+    installServerSecretRead(Object.assign(readSecret, { fromSts: () => true }));
+    const fetchSpy = jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}'));
+    const controller = new AbortController();
+    try {
+      const pending = fetchUpstream({
+        provider: OPENROUTER,
+        method: 'POST',
+        body: { model: 'openai/gpt-4o' },
+        signal: controller.signal,
+        path: '/chat/completions',
+        durationBudgetMs: 1_000,
+      });
+      expect(readSecret).toHaveBeenCalledTimes(1);
+      controller.abort();
+
+      const result = await pending;
+      if (result.type !== 'error') throw new Error('expected an error result');
+      expect(result.response.status).toBe(499);
+      expect(result.notInvoked).toBe(true);
+      expect(result.fetchFailure).toBeUndefined();
+      expect(benchmarkTerminalNoChargeStatus(benchmark, result)).toBe(499);
+      key.resolve('synthetic-key');
+      await key.promise;
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = previousRead;
+    }
+  });
+
   it('marks an already-aborted signal without calling fetch', async () => {
     const spy = jest.spyOn(globalThis, 'fetch');
     try {

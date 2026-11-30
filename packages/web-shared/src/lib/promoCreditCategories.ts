@@ -21,7 +21,11 @@ import {
   has_used1usd_andHoldOrPayment,
 } from './promoCustomerRequirement';
 import { team_topup_bonus_requirement } from './organizations/organizationRequirement';
-import { getPromoCodeDecryptor } from './promoCreditEncryption';
+import {
+  decryptPromoCode,
+  PromoCreditKeyUnavailableError,
+  readPromoCodeKey,
+} from './promoCreditEncryption';
 
 /**
  * Type for encrypted self-service promo configuration.
@@ -764,15 +768,41 @@ export function buildSelfServicePromos(
   return promos;
 }
 
-async function getSelfServicePromos(): Promise<readonly SelfServicePromoCreditCategoryConfig[]> {
-  return buildSelfServicePromos(encryptedSelfServicePromos, await getPromoCodeDecryptor());
+type SelfServicePromoCatalogue = {
+  key: string;
+  allowPlaceholder: boolean;
+  entries: readonly SelfServicePromoCreditCategoryConfig[];
+  byKey: ReadonlyMap<string, SelfServicePromoCreditCategoryConfig>;
+};
+
+let cachedCatalogue: SelfServicePromoCatalogue | undefined;
+
+async function getSelfServicePromos(): Promise<SelfServicePromoCatalogue> {
+  // A fresh key read must succeed before any cached codes can be used.
+  const decryption = await readPromoCodeKey();
+  if (
+    cachedCatalogue?.key === decryption.key &&
+    cachedCatalogue.allowPlaceholder === decryption.allowPlaceholder
+  ) {
+    return cachedCatalogue;
+  }
+
+  const entries = buildSelfServicePromos(encryptedSelfServicePromos, encrypted =>
+    decryptPromoCode(encrypted, decryption)
+  );
+  const byKey = new Map<string, SelfServicePromoCreditCategoryConfig>();
+  for (const category of entries) {
+    byKey.set(category.credit_category, category);
+  }
+  cachedCatalogue = { ...decryption, entries, byKey };
+  return cachedCatalogue;
 }
 
 export async function getPromoCreditCategories(): Promise<readonly PromoCreditCategoryConfig[]> {
   return [
     ...promoCategoriesOld,
     ...adminUI_goodwill_promoCodes,
-    ...(await getSelfServicePromos()),
+    ...(await getSelfServicePromos()).entries,
     ...nonSelfServicePromos,
   ];
 }
@@ -785,27 +815,23 @@ const staticPromoCategoriesByKey = new Map<string, PromoCreditCategoryConfig>(
 );
 
 export async function getPromoCreditCategory(key: string) {
-  return (
-    staticPromoCategoriesByKey.get(key) ??
-    (await getSelfServicePromos()).find(category => category.credit_category === key)
-  );
+  return staticPromoCategoriesByKey.get(key) ?? (await getSelfServicePromos()).byKey.get(key);
 }
 
 export type PromoCreditCategoryLookup = (
   key: string
 ) => Promise<PromoCreditCategoryConfig | undefined>;
 
-/** Share one decrypt operation across a batch of lookups without caching secrets across requests. */
-export function createPromoCreditCategoryLookup(): PromoCreditCategoryLookup {
-  let selfServicePromosByKey:
-    | Promise<Map<string, SelfServicePromoCreditCategoryConfig>>
-    | undefined;
+/** Share a lazy lookup across one display request; an unavailable key leaves unknown categories unclassified. */
+export function createPromoCreditCategoryDisplayLookup(): PromoCreditCategoryLookup {
+  let catalogue: Promise<SelfServicePromoCatalogue | undefined> | undefined;
   return async key => {
     const staticCategory = staticPromoCategoriesByKey.get(key);
     if (staticCategory) return staticCategory;
-    selfServicePromosByKey ??= getSelfServicePromos().then(
-      promos => new Map(promos.map(category => [category.credit_category, category]))
-    );
-    return (await selfServicePromosByKey).get(key);
+    catalogue ??= getSelfServicePromos().catch((error: unknown) => {
+      if (error instanceof PromoCreditKeyUnavailableError) return undefined;
+      throw error;
+    });
+    return (await catalogue)?.byKey.get(key);
   };
 }

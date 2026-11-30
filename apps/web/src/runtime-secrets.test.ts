@@ -1,5 +1,5 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join, relative, resolve, sep } from 'node:path';
 import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 import { installWebRuntimeSecrets } from './runtime-secrets';
 import { WEB_PRODUCTION_SECRET_NAMES } from './production-secret-names';
@@ -108,3 +108,106 @@ it.each(['lib/web-config.server.ts', '../../../packages/web-shared/src/lib/confi
     expect(WEB_PRODUCTION_SECRET_NAMES.filter(name => identifiers.has(name))).toEqual([]);
   }
 );
+
+function directEnvironmentNames(text: string): Set<string> {
+  const names = new Set<string>();
+  const constants = [...text.matchAll(/\bconst\s+([\w$]+)\s*=\s*['"`]([A-Z][A-Z0-9_]*)['"`]/g)];
+  for (const [, literal, alias] of text.matchAll(
+    /(?:\bgetEnvVariable\s*\(|\bprocess\s*\.\s*env\s*\[)\s*(?:['"`]([A-Z][A-Z0-9_]*)['"`]|([\w$]+)\s*(?=[)\]]))/g
+  )) {
+    if (literal) names.add(literal);
+    else {
+      for (const [, variable, value] of constants) {
+        if (variable === alias) names.add(value);
+      }
+    }
+  }
+  for (const [, name] of text.matchAll(/\bprocess\s*\.\s*env\s*\.\s*([A-Z][A-Z0-9_]*)\b/g)) {
+    names.add(name);
+  }
+  for (const [, fields] of text.matchAll(/\{([^{}]+)\}\s*=\s*process\s*\.\s*env\b/g)) {
+    for (const field of fields.split(',')) {
+      const name = field.trim().match(/^([A-Z][A-Z0-9_]*)\b/)?.[1];
+      if (name) names.add(name);
+    }
+  }
+  return names;
+}
+
+it('recognizes literal, named, and destructured direct environment reads', () => {
+  const fixture = `
+    const localName = 'CRON_SECRET';
+    const cron = process.env[localName];
+    const auth = process.env.NEXTAUTH_SECRET;
+    const url = getEnvVariable('POSTGRES_URL');
+    const token = process.env['UPSTASH_REDIS_REST_TOKEN'];
+    const { StripeConfig, STRIPE_SECRET_KEY: key } = process.env;
+    const selected = readServerSecret('ENKRYPT_API_KEY');
+  `;
+  expect([...directEnvironmentNames(fixture)].sort()).toEqual([
+    'CRON_SECRET',
+    'NEXTAUTH_SECRET',
+    'POSTGRES_URL',
+    'STRIPE_SECRET_KEY',
+    'UPSTASH_REDIS_REST_TOKEN',
+  ]);
+});
+
+it('keeps enrolled credentials behind a runtime reader outside explicitly approved env paths', () => {
+  const repo = resolve(__dirname, '../../..');
+  const enrolled = new Set<string>(WEB_PRODUCTION_SECRET_NAMES);
+  const readers: Record<string, true> = {
+    'apps/web/src/runtime-secrets.ts': true,
+    'packages/web-shared/src/lib/dotenvx.ts': true,
+    'packages/web-shared/src/lib/server-secret.ts': true,
+    'packages/web-shared/src/lib/sts-secret-reader.ts': true,
+  };
+  const exceptions: Record<string, true> = {
+    // The local DB reset command must validate its explicitly supplied target.
+    'apps/web/src/db/require-reset-target.ts: POSTGRES_URL': true,
+    // Unselected mode chooses the in-memory or Redis backend during construction.
+    'apps/web/src/lib/bot/state.ts: REDIS_URL': true,
+    // Environment-only availability checks; selected arms check enrollment instead.
+    'apps/web/src/lib/coding-plans/inventory-validation.ts: BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY': true,
+    'apps/web/src/lib/coding-plans/usage.ts: BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY': true,
+    'apps/web/src/lib/impact/advocate.ts: IMPACT_ADVOCATE_AUTH_TOKEN': true,
+    'apps/web/src/lib/impact/index.ts: IMPACT_AUTH_TOKEN': true,
+    'apps/web/src/lib/model-stats/enkrypt-status.ts: ENKRYPT_API_KEY': true,
+    'apps/web/src/lib/providers/metadata-cache/refresh-metadata-cache.ts: OPENAI_CHATGPT_API_KEY': true,
+    'packages/web-shared/src/lib/ai-gateway/o11y/api-metrics.server.ts: O11Y_KILO_GATEWAY_CLIENT_SECRET': true,
+    'packages/web-shared/src/lib/ai-gateway/openai-chatgpt/refresh.ts: OPENAI_CLIENT_SECRET': true,
+    'packages/web-shared/src/lib/r2/ai-provider-metadata-bucket.ts: R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY': true,
+    // The database bootstrap parses the rollback URL only in env and local script modes.
+    'apps/web/src/lib/data-export/db.ts: DATA_EXPORT_POSTGRES_URL': true,
+    // The rollback arm supports the existing alternate environment names.
+    'apps/web/src/middleware/withAuthenticatedAdminApiRoutes.ts: NEXTAUTH_SECRET': true,
+    'packages/web-shared/src/lib/redis.ts: UPSTASH_REDIS_REST_TOKEN': true,
+    // The Gateway reader migration (#13283) replaces this legacy shared consumer.
+    'packages/web-shared/src/lib/ai-gateway/openai-chatgpt/upstream.ts: OPENAI_CHATGPT_API_KEY': true,
+  };
+  const unexpected: string[] = [];
+  for (const sourceRoot of ['apps/web/src', 'packages/web-shared/src']) {
+    for (const entry of readdirSync(resolve(repo, sourceRoot), {
+      recursive: true,
+      withFileTypes: true,
+    })) {
+      if (!entry.isFile() || !/\.[cm]?[jt]sx?$/.test(entry.name)) continue;
+      const path = join(entry.parentPath, entry.name);
+      const file = relative(repo, path).split(sep).join('/');
+      if (
+        Object.hasOwn(readers, file) ||
+        /\/(?:scripts|tests|__tests__|fixtures|__fixtures__|__mocks__)\//.test(file) ||
+        /\.(?:test|spec)\.[^/]+$|-test-env\.[^/]+$/.test(file)
+      ) {
+        continue;
+      }
+      for (const name of directEnvironmentNames(readFileSync(path, 'utf8'))) {
+        const credentialRead = `${file}: ${name}`;
+        if (enrolled.has(name) && !Object.hasOwn(exceptions, credentialRead)) {
+          unexpected.push(credentialRead);
+        }
+      }
+    }
+  }
+  expect(unexpected.sort()).toEqual([]);
+});

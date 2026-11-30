@@ -52,7 +52,7 @@ function attemptedAtIso(value: Date | string): string {
  */
 async function isStripeTestModeKey(): Promise<boolean> {
   const key = (
-    await readServerSecret('STRIPE_SECRET_KEY', process.env.STRIPE_SECRET_KEY ?? '').catch(() => '')
+    await readServerSecret('STRIPE_SECRET_KEY').catch(() => '')
   ).trim();
   return key.startsWith('sk_test_') || key.startsWith('rk_test_');
 }

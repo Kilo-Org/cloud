@@ -122,7 +122,7 @@ import {
   CreditGrantReasonSchema,
   CreditDeductionReasonSchema,
 } from '@/lib/getCreditBlocks';
-import { createPromoCreditCategoryLookup } from '@kilocode/web-shared/lib/promoCreditCategories';
+import { createPromoCreditCategoryDisplayLookup } from '@kilocode/web-shared/lib/promoCreditCategories';
 import { getCodingPlanPrice } from '@/lib/coding-plans/pricing';
 import { resolveStripeReceiptUrl } from '@kilocode/web-shared/lib/credits';
 import { getBalanceForUser } from '@kilocode/web-shared/lib/user/balance';
@@ -1469,7 +1469,7 @@ export const userRouter = createTRPCRouter({
         .limit(CREDIT_GRANT_HISTORY_LIMIT + 1);
 
       const hasMore = rows.length > CREDIT_GRANT_HISTORY_LIMIT;
-      const lookupPromoCategory = createPromoCreditCategoryLookup();
+      const lookupPromoCategory = createPromoCreditCategoryDisplayLookup();
       const grants = await Promise.all(
         rows.slice(0, CREDIT_GRANT_HISTORY_LIMIT).map(async row => ({
           id: row.id,

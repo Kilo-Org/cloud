@@ -1,3 +1,4 @@
+import { isCronAuthorizationValid } from '@/lib/cron-auth';
 import { NextResponse } from 'next/server';
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -8,8 +9,7 @@ import { runCodingPlanBillingLifecycleCron } from '@/lib/coding-plans/billing-li
 export async function GET(request: Request) {
   const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
   const authHeader = request.headers.get('authorization');
-  const expectedAuth = `Bearer ${cronSecret}`;
-  if (!cronSecret || authHeader !== expectedAuth) {
+  if (!isCronAuthorizationValid(authHeader, cronSecret)) {
     sentryLogger(
       'cron',
       'warning'

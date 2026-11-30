@@ -6,10 +6,12 @@ import {
 } from '@kilocode/web-shared/lib/encryption';
 import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 
+type PromoCodeKey = Readonly<{ key: string; allowPlaceholder: boolean }>;
+
 const activeKeyName = 'CREDIT_CATEGORIES_ENCRYPTION_KEY_V2';
 const legacyKeyName = 'CREDIT_CATEGORIES_ENCRYPTION_KEY';
 const placeholderCodes = new Map<string, string>();
-const keyUnavailableMessage = 'Promo credit category encryption key is unavailable';
+const placeholderKey: PromoCodeKey = { key: '', allowPlaceholder: true };
 
 function placeholderPromoCode(encrypted: string): string {
   const previous = placeholderCodes.get(encrypted);
@@ -19,12 +21,19 @@ function placeholderPromoCode(encrypted: string): string {
   return code;
 }
 
+export class PromoCreditKeyUnavailableError extends Error {
+  constructor() {
+    super('Promo credit category encryption key is unavailable');
+    this.name = 'PromoCreditKeyUnavailableError';
+  }
+}
+
 /** Resolve the key once for each catalogue load, before attempting to decrypt any entries. */
-export async function getPromoCodeDecryptor(): Promise<(encrypted: string) => string> {
+export async function readPromoCodeKey(): Promise<PromoCodeKey> {
   const activeKeySelected = serverSecretFromSts(activeKeyName);
   const legacyKeySelected = serverSecretFromSts(legacyKeyName);
   if (!activeKeySelected && !legacyKeySelected && process.env.NODE_ENV === 'test') {
-    return placeholderPromoCode;
+    return placeholderKey;
   }
 
   let key: string;
@@ -39,29 +48,31 @@ export async function getPromoCodeDecryptor(): Promise<(encrypted: string) => st
       selected = legacyKeySelected;
     }
   } catch {
-    throw new Error(keyUnavailableMessage);
+    throw new PromoCreditKeyUnavailableError();
   }
-  if (!key) return placeholderPromoCode;
+  if (!key) return placeholderKey;
 
   // Local development keys may be valid but not match the committed ciphertexts.
-  const allowPlaceholder = !selected && process.env.NODE_ENV !== 'production';
-  return encrypted => {
-    try {
-      return decryptWithSymmetricKey(encrypted, key);
-    } catch (error) {
-      if (
-        !allowPlaceholder ||
-        error instanceof EncryptionFormatError ||
-        error instanceof EncryptionConfigurationError
-      ) {
-        throw error;
-      }
-      if (!placeholderCodes.has(encrypted)) {
-        console.warn(
-          '[promo-credits] CREDIT_CATEGORIES_ENCRYPTION_KEY cannot decrypt a stored promo code; using a placeholder outside production'
-        );
-      }
-      return placeholderPromoCode(encrypted);
+  return { key, allowPlaceholder: !selected && process.env.NODE_ENV !== 'production' };
+}
+
+export function decryptPromoCode(encrypted: string, { key, allowPlaceholder }: PromoCodeKey): string {
+  if (!key) return placeholderPromoCode(encrypted);
+  try {
+    return decryptWithSymmetricKey(encrypted, key);
+  } catch (error) {
+    if (
+      !allowPlaceholder ||
+      error instanceof EncryptionFormatError ||
+      error instanceof EncryptionConfigurationError
+    ) {
+      throw error;
     }
-  };
+    if (!placeholderCodes.has(encrypted)) {
+      console.warn(
+        '[promo-credits] CREDIT_CATEGORIES_ENCRYPTION_KEY cannot decrypt a stored promo code; using a placeholder outside production'
+      );
+    }
+    return placeholderPromoCode(encrypted);
+  }
 }

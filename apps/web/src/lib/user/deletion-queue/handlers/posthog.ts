@@ -368,10 +368,7 @@ export const handlePosthog: DeletionHandler = async ({ request, step, context })
   }
 
   const apiKey = (
-    await readServerSecret(
-      'POSTHOG_PERSONAL_API_KEY',
-      getEnvVariable('POSTHOG_PERSONAL_API_KEY')
-    ).catch(() => '')
+    await readServerSecret('POSTHOG_PERSONAL_API_KEY').catch(() => '')
   ).trim();
   const environmentId = getEnvVariable('POSTHOG_ENVIRONMENT_ID').trim();
   if (!apiKey || !environmentId) return posthogManual();

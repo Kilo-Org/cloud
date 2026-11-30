@@ -24,7 +24,7 @@ export const handleCustomerio: DeletionHandler = async ({ request, context }) =>
 
   const siteId = getEnvVariable('CUSTOMERIO_SITE_ID').trim();
   const apiKey = (
-    await readServerSecret('CUSTOMERIO_API_KEY', getEnvVariable('CUSTOMERIO_API_KEY')).catch(
+    await readServerSecret('CUSTOMERIO_API_KEY').catch(
       () => ''
     )
   ).trim();

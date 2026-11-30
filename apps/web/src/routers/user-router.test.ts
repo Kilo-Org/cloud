@@ -52,6 +52,7 @@ import {
 } from '@kilocode/web-shared/lib/notifications-worker-client';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import type * as FindUserByIdModule from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
 jest.mock('@kilocode/web-shared/lib/email', () => {
   const actual = jest.requireActual('@kilocode/web-shared/lib/email');
@@ -1047,6 +1048,50 @@ describe('user router - credit grant history', () => {
       },
     ]);
     expect(result.hasMore).toBe(false);
+  });
+
+  it('shows unknown grants as adjustments when the promo key is denied', async () => {
+    const staticGrantId = crypto.randomUUID();
+    const unknownGrantId = crypto.randomUUID();
+    const otherUnknownGrantId = crypto.randomUUID();
+    const caller = await createCallerForUser(viewer.id);
+    await db.insert(credit_transactions).values([
+      grantRow(staticGrantId, viewer.id, Date.UTC(2026, 6, 8, 10), {
+        credit_category: 'github-promo-2025-07-03',
+      }),
+      grantRow(unknownGrantId, viewer.id, Date.UTC(2026, 6, 9, 10), {
+        credit_category: 'unknown-grant-history-credit',
+      }),
+      grantRow(otherUnknownGrantId, viewer.id, Date.UTC(2026, 6, 10, 10), {
+        credit_category: 'another-unknown-grant-history-credit',
+      }),
+    ]);
+
+    const activeKeyName = 'CREDIT_CATEGORIES_ENCRYPTION_KEY_V2';
+    const read = jest.fn(async (name: string, envValue: string) => {
+      if (name === activeKeyName) throw new Error('denied');
+      return envValue;
+    });
+    const originalRead = globalThis.__kilocodeServerSecretRead;
+    installServerSecretRead(Object.assign(read, { fromSts: (name: string) => name === activeKeyName }));
+    try {
+      const result = await caller.user.getCreditGrantHistory({});
+      expect(result.grants.map(({ id, kind }) => [id, kind])).toEqual([
+        [otherUnknownGrantId, 'adjustment'],
+        [unknownGrantId, 'adjustment'],
+        [staticGrantId, 'promotional'],
+        [referralGrantId, 'referral'],
+        [welcomeGrantId, 'welcome'],
+      ]);
+      expect(read.mock.calls.filter(([name]) => name === activeKeyName)).toEqual([
+        [activeKeyName, ''],
+      ]);
+    } finally {
+      globalThis.__kilocodeServerSecretRead = originalRead;
+      await db
+        .delete(credit_transactions)
+        .where(inArray(credit_transactions.id, [staticGrantId, unknownGrantId, otherUnknownGrantId]));
+    }
   });
 
   it('returns a grant expiry as the ISO instant the column stores, and null for none', async () => {

@@ -657,8 +657,8 @@ apps/web/src/routers/organizations/organization-guardrails-router.test.ts	70fd0f
 apps/web/src/routers/organizations/organization-kilo-pass-router.ts	c41f65f6223245fc20f3158d336ca93c060e316adc3752756fc5570f0bcf05c1	none
 apps/web/src/routers/organizations/organization-members-router.test.ts	47b7fe31507afe82f0e200dda5d86a4b8b3925e5780a196c32d418aaca49cb49	none
 apps/web/src/routers/organizations/organization-members-router.ts	d2824e00e809cb96092d6a714ae68a0448dba95d415cc5fb66b795348dc23147	none
-apps/web/src/routers/organizations/organization-settings-router.test.ts	cf5c2f11ff42ad99e9b44cb87c332f6362f54ad091714cd5d6e40cf57766144e	none
-apps/web/src/routers/organizations/organization-settings-router.ts	c61b0c48ac61cc1b7c4dce39e1a85add6b000213bd90c366a5df6fcb556f0949	none
+apps/web/src/routers/organizations/organization-settings-router.test.ts	8059a1ebdf97ea0416b49832ca0ccbb4f13ec49a57eb21c76ab988b6ce4d0fc2	none
+apps/web/src/routers/organizations/organization-settings-router.ts	fa87c59696ca1451603efc1789481c6568a11bc048d92b89f1db68b4d058256b	none
 apps/web/src/routers/organizations/organization-sso-router.test.ts	7ebbeaf8f29b3c65f34c24dcfbe8cc5ce0b1a4711d3dd1d6c419ee54b9567af5	none
 apps/web/src/routers/organizations/organization-sso-router.ts	976fb7e88ce9b32f25948956f4e7dc2de29124d620faf36c02c5493972c0dfc9	none
 apps/web/src/routers/organizations/organization-sub-organizations-router.test.ts	95f51bb2e05bd8a6d606b525d3b46584d418ffcddc57ecdcbb5720099bc85fd7	none
@@ -855,6 +855,7 @@ packages/web-shared/src/lib/kilo-pass/issuance.ts	a77df52962a20a86bb1a002ba48ecb
 packages/web-shared/src/lib/model-allow.server.test.ts	7cf9899764635bac837a596c0b874d0de232d8eb3ab539e60c16861e17e3d605	none
 packages/web-shared/src/lib/model-allow.server.ts	f60c1ea5db8365924aac3072e032a7949b6dc4e37798370df12486f447ece2f8	none
 packages/web-shared/src/lib/observability/sentry-secret-patterns.test.ts	310434e1380b8c07d0d0a55fbbb59590397740f094106bfc4763f5ff0d53b2f0	none
+packages/web-shared/src/lib/organizations/group-policies/model-access/model-access.allow-list.test.ts	94c1395c83cd9876dbb32a053c7c395a2cbd7508c66cef0e072a2cf8618002e2	none
 packages/web-shared/src/lib/organizations/group-policies/model-access/model-access.evaluation.test.ts	1b58a6a67bd2eb8bd0fb78472f3f390066ccb07995f4c9b7dbee91ad25813206	none
 packages/web-shared/src/lib/organizations/group-policies/model-access/model-access.server.ts	cc755679ee80270fb38bff17c9c3a6fabf5c9a96d50d9a9c6c113f53274133e2	none
 packages/web-shared/src/lib/organizations/group-policies/model-access/model-access.unrestricted.test.ts	34ec01d210047a20175e294c4c59c44592c192fc7a1983ad169c19a261bb9981	none

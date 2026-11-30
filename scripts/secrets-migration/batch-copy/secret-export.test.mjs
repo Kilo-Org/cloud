@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { jsoncToJson } from '../../jsonc.mjs';
+import { ALLOWED, RUN as COMMITTED, exportSecrets } from './secret-export.mjs';
 
 const BEARER = 'b'.repeat(64);
 const RUN = {
@@ -13,9 +14,7 @@ const RUN = {
   windowEnd: 1_000_000 + 2 * 60 * 60_000,
 };
 const URL_OK = 'https://worker.example/__step1-secret-export';
-let copies = 0;
-// The one-use flag is per isolate (module instance): each test loads its own.
-const load = () => import(`./secret-export.mjs?copy=${++copies}`);
+const FOLDER = 'workers/kilo-mcp';
 
 /** Infisical stand-in recording every request; `stored` maps "<path>/<name>" to a value. */
 function infisical() {
@@ -27,7 +26,9 @@ function infisical() {
     const name = decodeURIComponent(pathname.split('/').at(-1));
     if (init.method === 'POST') {
       const body = JSON.parse(init.body);
-      stored[`${body.secretPath}/${name}`] = body.secretValue;
+      const key = `${body.secretPath}/${name}`;
+      if (Object.hasOwn(stored, key)) return Response.json({}, { status: 400 });
+      stored[key] = body.secretValue;
       return Response.json({ secret: { secretKey: name, version: 1 } });
     }
     const value = stored[`${searchParams.get('secretPath')}/${name}`];
@@ -38,12 +39,28 @@ function infisical() {
   return { fetchImpl, stored, calls };
 }
 
+/** An env that records every binding name the export looks at. */
+function recordingEnv(values) {
+  const reads = [];
+  const env = new Proxy(values, {
+    get(target, key) {
+      reads.push(String(key));
+      return target[key];
+    },
+    getOwnPropertyDescriptor(target, key) {
+      reads.push(String(key));
+      return Object.getOwnPropertyDescriptor(target, key);
+    },
+  });
+  return { env, reads };
+}
+
 const request = ({
   url = URL_OK,
   method = 'POST',
   bearer = BEARER,
   token = 'writer-token',
-  names = ['API_KEY'],
+  names = ['MCP_TOKEN_SECRET'],
 } = {}) =>
   new Request(url, {
     method,
@@ -55,10 +72,9 @@ const request = ({
   });
 
 test('anything but an authenticated POST to the exact path inside the window falls through', async () => {
-  const { exportSecrets } = await load();
   const fake = infisical();
   const options = { run: RUN, fetchImpl: fake.fetchImpl, now: () => RUN.windowStart + 1 };
-  const env = { API_KEY: 'value-1' };
+  const env = { MCP_TOKEN_SECRET: 'value-1' };
   for (const req of [
     request({ method: 'GET' }),
     request({ url: 'https://worker.example/other/__step1-secret-export' }),
@@ -67,47 +83,84 @@ test('anything but an authenticated POST to the exact path inside the window fal
     request({ bearer: null }),
     request({ token: null }),
   ]) {
-    assert.equal(await exportSecrets(req, env, 'workers/demo', options), undefined);
+    assert.equal(await exportSecrets(req, env, FOLDER, options), undefined);
   }
   for (const time of [RUN.windowStart - 1, RUN.windowEnd]) {
     assert.equal(
-      await exportSecrets(request(), env, 'workers/demo', { ...options, now: () => time }),
+      await exportSecrets(request(), env, FOLDER, { ...options, now: () => time }),
       undefined
     );
   }
   assert.deepEqual(fake.calls, []);
 });
 
-test('copies the requested names once, names-only, then falls through', async () => {
-  const { exportSecrets } = await load();
+test('the window is checked again after the bearer digest', async () => {
+  let time = RUN.windowEnd - 1;
   const fake = infisical();
-  const options = { run: RUN, fetchImpl: fake.fetchImpl, now: () => RUN.windowStart + 1 };
-  const env = { API_KEY: 'value-1', STORE_ONE: { get: async () => 'store-value' } };
-  const response = await exportSecrets(
-    request({ names: ['API_KEY', 'STORE_ONE', 'MISSING'] }),
-    env,
-    'workers/demo',
-    options
+  // The digest await is the only await before the second window check.
+  const now = () => {
+    const current = time;
+    time = RUN.windowEnd;
+    return current;
+  };
+  assert.equal(
+    await exportSecrets(request(), { MCP_TOKEN_SECRET: 'v' }, FOLDER, {
+      run: RUN,
+      fetchImpl: fake.fetchImpl,
+      now,
+    }),
+    undefined
   );
+  assert.deepEqual(fake.calls, []);
+});
+
+test('copies only allowlisted string values; other names are never read', async () => {
+  const fake = infisical();
+  let called = false;
+  const { env, reads } = recordingEnv({
+    MCP_TOKEN_SECRET: 'value-1',
+    PREVIEW_HOST_SUFFIX: 'plain-var',
+    OAUTH_KV: {
+      get: () => {
+        called = true;
+        return 'kv';
+      },
+    },
+  });
+  const options = { run: RUN, fetchImpl: fake.fetchImpl, now: () => RUN.windowStart + 1 };
+  const names = ['MCP_TOKEN_SECRET', 'PREVIEW_HOST_SUFFIX', 'OAUTH_KV'];
+  const response = await exportSecrets(request({ names }), env, FOLDER, options);
   const text = await response.text();
   assert.deepEqual(JSON.parse(text), {
     batchId: 'step1-test',
-    folder: 'workers/demo',
-    rows: { API_KEY: 'created_equal', STORE_ONE: 'created_equal', MISSING: 'failed' },
+    folder: FOLDER,
+    rows: {
+      MCP_TOKEN_SECRET: 'created_equal',
+      PREVIEW_HOST_SUFFIX: 'not_allowed',
+      OAUTH_KV: 'not_allowed',
+    },
   });
-  assert.equal(fake.stored['/migration-temp/workers/demo/API_KEY'], 'value-1');
-  assert.equal(fake.stored['/migration-temp/workers/demo/STORE_ONE'], 'store-value');
-  for (const secret of ['value-1', 'store-value', 'writer-token', BEARER])
+  assert.deepEqual(reads, ['MCP_TOKEN_SECRET']);
+  assert.equal(called, false);
+  assert.equal(fake.stored['/migration-temp/workers/kilo-mcp/MCP_TOKEN_SECRET'], 'value-1');
+  for (const secret of ['value-1', 'plain-var', 'writer-token', BEARER])
     assert.ok(!text.includes(secret));
-  // One use per isolate.
-  assert.equal(await exportSecrets(request(), env, 'workers/demo', options), undefined);
+  // A repeated request is harmless: the copy already exists and is equal.
+  const again = await exportSecrets(request(), env, FOLDER, options);
+  assert.deepEqual((await again.json()).rows, { MCP_TOKEN_SECRET: 'exists_equal' });
+  // An allowlisted name bound to an object is not called: it fails.
+  const objectEnv = { MCP_TOKEN_SECRET: { get: () => assert.fail('called') } };
+  const objectResponse = await exportSecrets(request(), objectEnv, FOLDER, options);
+  assert.deepEqual((await objectResponse.json()).rows, { MCP_TOKEN_SECRET: 'failed' });
+  // A folder without an allowlist exports nothing.
+  const other = await exportSecrets(request(), { MCP_TOKEN_SECRET: 'v' }, 'workers/other', options);
+  assert.deepEqual((await other.json()).rows, { MCP_TOKEN_SECRET: 'not_allowed' });
 });
 
-test('an authenticated request with bad names gets 400 and copies nothing', async () => {
-  for (const names of [[], ['A', 'A'], ['STS_KEY'], ['UTS_KEY'], ['bad-name'], 'API_KEY']) {
-    const { exportSecrets } = await load();
+test('an authenticated request with a malformed name list gets 400 and copies nothing', async () => {
+  for (const names of [[], ['A', 'A'], 'MCP_TOKEN_SECRET', [1]]) {
     const fake = infisical();
-    const response = await exportSecrets(request({ names }), { A: 'v' }, 'workers/demo', {
+    const response = await exportSecrets(request({ names }), { A: 'v' }, FOLDER, {
       run: RUN,
       fetchImpl: fake.fetchImpl,
       now: () => RUN.windowStart,
@@ -119,7 +172,6 @@ test('an authenticated request with bad names gets 400 and copies nothing', asyn
 });
 
 test('no Infisical request starts after the window end, retries included', async () => {
-  const { exportSecrets } = await load();
   let time = RUN.windowStart;
   const calls = [];
   const fetchImpl = async (url, init) => {
@@ -128,23 +180,22 @@ test('no Infisical request starts after the window end, retries included', async
     return new Response('', { status: 503 });
   };
   const response = await exportSecrets(
-    request({ names: ['A', 'B'] }),
-    { A: 'a', B: 'b' },
-    'workers/demo',
+    request({ names: ['MCP_TOKEN_SECRET'] }),
+    { MCP_TOKEN_SECRET: 'a' },
+    FOLDER,
     { run: RUN, fetchImpl, sleep: async () => {}, now: () => time }
   );
-  assert.deepEqual((await response.json()).rows, { A: 'failed', B: 'failed' });
+  assert.deepEqual((await response.json()).rows, { MCP_TOKEN_SECRET: 'failed' });
   assert.deepEqual(calls, ['POST']);
 });
 
-test('the committed run is a two-hour window and a bearer digest', async () => {
-  const { RUN: committed } = await load();
-  assert.match(committed.bearerSha256, /^[0-9a-f]{64}$/);
-  assert.ok(committed.windowEnd > committed.windowStart);
-  assert.ok(committed.windowEnd - committed.windowStart <= 2 * 60 * 60_000);
+test('the committed run is a two-hour window and a bearer digest', () => {
+  assert.match(COMMITTED.bearerSha256, /^[0-9a-f]{64}$/);
+  assert.ok(COMMITTED.windowEnd > COMMITTED.windowStart);
+  assert.ok(COMMITTED.windowEnd - COMMITTED.windowStart <= 2 * 60 * 60_000);
 });
 
-test('each hooked Worker checks the path first and exports into its own folder', () => {
+test('each hooked Worker checks the path first and exports into its own allowlisted folder', () => {
   const hooks = {
     'services/cloud-agent-next': 'src/server.ts',
     'services/code-review-infra': 'src/index.ts',
@@ -161,5 +212,11 @@ test('each hooked Worker checks the path first and exports into its own folder',
       folder
     );
     assert.ok(source.includes(`'workers/${name}'`), `${folder} exports into workers/${name}`);
+    assert.ok(ALLOWED[`workers/${name}`]?.length > 0, `workers/${name} has an allowlist`);
+  }
+  for (const names of Object.values(ALLOWED)) {
+    assert.ok(
+      names.every(n => /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(n) && !/^(?:STS|UTS)_/.test(n))
+    );
   }
 });

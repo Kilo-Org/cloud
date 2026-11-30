@@ -5,6 +5,7 @@ export const RUN: Readonly<{
   windowStart: number;
   windowEnd: number;
 }>;
+export const ALLOWED: Readonly<Record<string, readonly string[]>>;
 
 export function exportSecrets(
   request: Request,

@@ -1082,6 +1082,7 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
         sessionId: parsed.data,
         publicId,
         ...shareOptions.data,
+        ...(personalOnly && { personalOnly }),
       },
       { now: () => new Date(sharedAt) },
       requestContext(c)

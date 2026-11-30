@@ -455,6 +455,44 @@ describe.each(['legacy-and-sts', 'sts-only'])('mode %s', mode => {
     });
   });
 
+  it('serves the respective local STS and UTS documents when their resource origins differ', async () => {
+    const fetches = stubFetch();
+    const { env, reads } = makeEnv({
+      ...vars,
+      STS_ENVIRONMENT: 'staging',
+      STS_ISSUER: 'http://localhost:8825',
+    });
+    const fixture = await createUtsFixture('development');
+    const dualEnv = {
+      ...env,
+      WORKER_ENV: 'development',
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
+      UTS_FEED: fixture.feed,
+    };
+    const path = '/.well-known/oauth-protected-resource';
+    const sts = await app.request(`http://localhost:8800${path}`, {}, dualEnv);
+    const uts = await app.request(`http://localhost:8821${path}`, {}, dualEnv);
+    expect(sts.status).toBe(200);
+    expect(await sts.json()).toMatchObject({
+      resource: 'http://localhost:8800',
+      authorization_servers: ['http://localhost:8825'],
+      scopes_supported: ['session-ingest:session-access.invalidate'],
+    });
+    expect(uts.status).toBe(200);
+    expect(await uts.json()).toMatchObject({
+      resource: 'http://localhost:8821',
+      authorization_servers: [fixture.issuer],
+      scopes_supported: [
+        'session-ingest:sessions.read',
+        'session-ingest:sessions.write',
+        'session-ingest:sessions.share',
+      ],
+    });
+    expect(reads()).toBe(0);
+    expect(fetches).toEqual([]);
+    expect(fixture.calls).toEqual({ bootstrap: 0, jwks: 0, head: 0, list: 0 });
+  });
+
   it('leaves the other internal routes on the shared secret', async () => {
     stubFetch();
     const { env } = makeEnv(vars);

@@ -10,6 +10,7 @@ import { z } from 'zod';
 
 import {
   kiloJwtAuthMiddleware,
+  rejectUnscopedUtsBearer,
   selectUtsUserRoute,
   userBearerMetadata,
   type KiloJwtAuthVariables,
@@ -117,9 +118,12 @@ app.get(RESOURCE_METADATA_PATH, async (c, next) => {
   if (!sts || !uts) return sts ?? uts ?? (await next());
 
   const legacy = resourceMetadataSchema.parse(await sts.clone().json());
-  const user = resourceMetadataSchema.parse(await uts.json());
-  // Hosted STS and UTS name the same resource. Local fixtures may use different origins.
-  if (legacy.resource !== user.resource) return sts;
+  const user = resourceMetadataSchema.parse(await uts.clone().json());
+  // Different local resources each serve their own RFC 9728 document. Neither
+  // document derives its resource from the request URL.
+  if (legacy.resource !== user.resource) {
+    return new URL(c.req.url).origin === user.resource ? uts : sts;
+  }
   return c.json(
     {
       ...legacy,
@@ -147,11 +151,12 @@ app.on(
   ['/api/session/:sessionId/share', '/api/session/:sessionId/unshare'],
   selectUtsUserRoute('share')
 );
-app.use('/api/*', kiloJwtAuthMiddleware);
+app.use('/api/*', rejectUnscopedUtsBearer, kiloJwtAuthMiddleware);
 app.route('/api', api);
 
 // Scoped session routes are internet-reachable. The caller credential authenticates the
 // proxy; the JWT identifies the owning user.
+app.use('/internal/cloud-agent/v1/*', rejectUnscopedUtsBearer);
 app.use(
   '/internal/cloud-agent/v1/*',
   createMiddleware<AppEnv>((c, next) =>
@@ -252,15 +257,20 @@ app.post('/internal/session-access/invalidate', requireSessionAccessInvalidate, 
   return c.body(null, 204);
 });
 
-app.get('/internal/session/:sessionId/export', requireCloudAgentCaller, async c => {
-  const kiloUserId = c.req.header('X-Kilo-User-Id');
-  if (!kiloUserId) return c.json({ success: false, error: 'Missing X-Kilo-User-Id' }, 400);
+app.get(
+  '/internal/session/:sessionId/export',
+  rejectUnscopedUtsBearer,
+  requireCloudAgentCaller,
+  async c => {
+    const kiloUserId = c.req.header('X-Kilo-User-Id');
+    if (!kiloUserId) return c.json({ success: false, error: 'Missing X-Kilo-User-Id' }, 400);
 
-  const parsed = sessionIdSchema.safeParse(c.req.param('sessionId'));
-  if (!parsed.success) return c.json({ success: false, error: 'Invalid sessionId' }, 400);
+    const parsed = sessionIdSchema.safeParse(c.req.param('sessionId'));
+    if (!parsed.success) return c.json({ success: false, error: 'Invalid sessionId' }, 400);
 
-  const result = await getSessionExport(c.env, parsed.data, kiloUserId);
-  if (result.status !== 'ok') return c.json({ success: false, error: 'Session not found' }, 404);
+    const result = await getSessionExport(c.env, parsed.data, kiloUserId);
+    if (result.status !== 'ok') return c.json({ success: false, error: 'Session not found' }, 404);
 
-  return c.body(result.stream, 200, { 'content-type': 'application/json; charset=utf-8' });
-});
+    return c.body(result.stream, 200, { 'content-type': 'application/json; charset=utf-8' });
+  }
+);

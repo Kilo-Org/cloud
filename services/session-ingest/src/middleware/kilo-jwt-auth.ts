@@ -14,7 +14,11 @@ import {
   verifyRuntimeProxyAttestation,
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
 import { decodeJwt } from 'jose';
-import { createUtsUserGate, userBearerAcceptance } from '@kilocode/worker-uts-auth';
+import {
+  createUtsUserGate,
+  userBearerAcceptance,
+  userBearerFamily,
+} from '@kilocode/worker-uts-auth';
 
 import type { Env } from '../env';
 import { readSessionIngestSecret } from '../secrets';
@@ -50,9 +54,10 @@ export function userBearerMetadata(env: Env): Response | null {
 }
 
 export function selectUtsUserRoute(route: NonNullable<KiloJwtAuthVariables['utsRoute']>) {
+  const method = route === 'read' ? 'GET' : 'POST';
   return createMiddleware<KiloJwtAuthEnv>((c, next) => {
     const mode = c.env.USER_BEARER_ACCEPT;
-    if (mode && mode !== 'legacy-only') c.set('utsRoute', route);
+    if (mode && mode !== 'legacy-only' && c.req.raw.method === method) c.set('utsRoute', route);
     return next();
   });
 }
@@ -79,11 +84,25 @@ function rejectCliWebsocket(reason: 'missing-token' | 'invalid-token'): Response
   return new Response(null, { status: 101, webSocket: pair[0] });
 }
 
+export const rejectUnscopedUtsBearer = createMiddleware<KiloJwtAuthEnv>(async (c, next) => {
+  const mode = c.env.USER_BEARER_ACCEPT;
+  if (!mode || mode === 'legacy-only' || c.get('utsRoute') !== undefined) return next();
+
+  const upgrade = c.req.header('Upgrade') === 'websocket';
+  const token =
+    extractBearerToken(c.req.header('Authorization')) ?? (upgrade ? c.req.query('token') : null);
+  if (!token || userBearerFamily(token) !== 'uts') return next();
+
+  if (upgrade && c.req.raw.method === 'GET' && c.req.path === CLI_WEBSOCKET_PATH) {
+    return rejectCliWebsocket('invalid-token');
+  }
+  return c.json({ success: false, error: 'Invalid or expired token' }, 401, {
+    'cache-control': 'no-store',
+  });
+});
+
 export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, next) => {
-  // One-use web ticket path. The /api/user/web websocket upgrade consumes an
-  // opaque ticket minted by POST /api/user/web-ticket. This branch runs before
-  // the JWT path so a missing ticket is not mistaken for a missing JWT, and so
-  // the Authorization header / ?token= query are never read on this path.
+  // An admitted legacy web upgrade consumes only the one-use ticket, not a bearer.
   const websocketUpgrade = c.req.header('Upgrade') === 'websocket';
   if (websocketUpgrade && c.req.path === WEB_WEBSOCKET_PATH) {
     const ticket = c.req.query('ticket');

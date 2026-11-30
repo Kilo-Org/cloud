@@ -1,16 +1,14 @@
-import {
-  API_BASE,
-  INFISICAL_REFERENCE,
-  PROJECT_ID,
-  infisicalStoredForm,
-} from '../runtime-copy/src/core.mjs';
-
 // Shared Infisical writer for the step 1 exporters (Cloudflare Workers and Secrets Store, Vercel,
 // GitHub). Every exporter writes under EXPORT_ROOT in the production environment with the one
 // temporary identity: secrets Create + Read and folder Create on EXPORT_ROOT/**. EXPORT_ROOT itself
 // is created by the operator. Per value: create (never overwrite), read back, compare in memory.
 // Nothing here logs or returns a value, prefix, length or digest; callers report outcome names.
 
+const API_BASE = 'https://eu.infisical.com';
+export const PROJECT_ID = '8cf601df-1c5a-4c8f-9e21-7e9af6728b06';
+// Create refuses values Infisical would trim or interpret as secret references.
+const infisicalStoredForm = value => (value.at(-1) === '\n' ? `${value.trim()}\n` : value.trim());
+const INFISICAL_REFERENCE = /\$\{[a-zA-Z0-9-_.]+\}/;
 export const INFISICAL_ENVIRONMENT = 'production';
 export const EXPORT_ROOT = '/migration-temp';
 export const EXPORT_OUTCOMES = Object.freeze([

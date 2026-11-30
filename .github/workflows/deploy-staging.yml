@@ -103,6 +103,14 @@ jobs:
       - name: Run Drizzle migrations
         run: NODE_ENV=production pnpm run drizzle migrate
 
+  # The Vercel CLI for both calls below, installed once without id-token.
+  vercel-cli:
+    needs: check-changes
+    # Guard: privileged workflow — only the canonical repo may run it.
+    if: github.repository == 'Kilo-Org/cloud' && needs.check-changes.outputs.should_deploy == 'true'
+    permissions: {}
+    uses: ./.github/workflows/install-vercel-cli.yml
+
   # Both Vercel staging deploys start as soon as check-changes publishes the
   # SHAs, beside the database gate, which is how deploy-production.yml already
   # starts its stage jobs. A custom environment cannot separate the build from
@@ -121,33 +129,49 @@ jobs:
   # release. The condition names `!cancelled()` so a failed decision job (empty
   # output, never `false`) still deploys the app.
   deploy-app:
-    needs: [check-changes, decide-apps]
+    needs: [check-changes, decide-apps, vercel-cli]
     # Guard: privileged workflow — only the canonical repo may run it.
     if: >-
       github.repository == 'Kilo-Org/cloud' &&
       !cancelled() &&
       needs.check-changes.outputs.should_deploy == 'true' &&
       needs.decide-apps.outputs.app != 'false'
+    # Ceiling for the called workflow: its stage job reads the STS bundle when
+    # the family variable selects it, and keeps the legacy secret otherwise.
+    permissions:
+      contents: read
+      id-token: write
     uses: ./.github/workflows/stage-vercel-deployment.yml
     with:
       target_environment: staging
+      vercel_project: app
       vercel_project_id_var: VERCEL_PROJECT_ID_APP
+      vercel_cli_artifact: ${{ needs.vercel-cli.outputs.artifact }}
+      vercel_cli_sha256: ${{ needs.vercel-cli.outputs.sha256 }}
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
     secrets:
       VERCEL_PROJECT_TOKEN: ${{ secrets.VERCEL_TOKEN_APP }}
 
   deploy-ai-gateway:
-    needs: [check-changes, decide-apps]
+    needs: [check-changes, decide-apps, vercel-cli]
     # Guard: privileged workflow — only the canonical repo may run it.
     if: >-
       github.repository == 'Kilo-Org/cloud' &&
       !cancelled() &&
       needs.check-changes.outputs.should_deploy == 'true' &&
       needs.decide-apps.outputs.ai_gateway != 'false'
+    # Ceiling for the called workflow: its stage job reads the STS bundle when
+    # the family variable selects it, and keeps the legacy secret otherwise.
+    permissions:
+      contents: read
+      id-token: write
     uses: ./.github/workflows/stage-vercel-deployment.yml
     with:
       target_environment: staging
+      vercel_project: ai-gateway
       vercel_project_id_var: VERCEL_PROJECT_ID_AI_GATEWAY
+      vercel_cli_artifact: ${{ needs.vercel-cli.outputs.artifact }}
+      vercel_cli_sha256: ${{ needs.vercel-cli.outputs.sha256 }}
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
     secrets:
       VERCEL_PROJECT_TOKEN: ${{ secrets.VERCEL_TOKEN_AI_GATEWAY }}

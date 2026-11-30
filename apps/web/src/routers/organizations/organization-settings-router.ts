@@ -214,7 +214,8 @@ async function assertActiveOrganizationAutoTargetsAllowed(
 }
 
 // Current clients send both model lists, split from the catalog they show; older mobile clients
-// send only `model_deny_list`. See `modelAccessListsForUpdate` for how each is applied.
+// send only `model_deny_list`, which is obsolete but still accepted. See
+// `modelAccessListsForUpdate` for how each is applied.
 const UpdateAllowListsInputSchema = OrganizationIdInputSchema.extend({
   provider_allow_list: z.array(z.string()).optional(),
   model_deny_list: z.array(z.string()).optional(),

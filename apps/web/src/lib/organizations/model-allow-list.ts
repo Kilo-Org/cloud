@@ -27,7 +27,8 @@ import type { NormalizedOpenRouterResponse } from '@kilocode/web-shared/lib/ai-g
  * when `model_allow_list_version` is set (`readModelAllowList`), and every writer sets the marker in
  * the same write as the list (`withModelAllowList`).
  *
- * `model_deny_list` is derived: it lists the catalog models the organization has seen and that
+ * `model_deny_list` is obsolete and kept only as a derived compatibility field, to be removed once
+ * older clients no longer send it and the "seen" record below has a replacement. It lists the catalog models the organization has seen and that
  * are not on the allow list, plus older entries outside the catalog, which keep a model disabled
  * if it comes back. It serves the admin-facing readers (the web and mobile forms, audit diffs and
  * older clients) and the fallback; enforcement does not read it once the allow list applies. A

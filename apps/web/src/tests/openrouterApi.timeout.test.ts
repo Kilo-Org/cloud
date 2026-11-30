@@ -509,8 +509,8 @@ describe('upstreamRequest timeout', () => {
 
     expect(mockCaptureException).toHaveBeenCalledWith(
       expect.objectContaining({
-        name: 'TimeoutError',
-        message: 'The operation was aborted due to timeout',
+        name: 'Error',
+        message: 'OpenRouter upstream request failed',
       }),
       expect.objectContaining({
         tags: expect.objectContaining({ failure_family: 'request_timeout' }),
@@ -575,6 +575,7 @@ describe('upstreamRequest timeout', () => {
       extraHeaders: {},
       provider: {
         ...OPENROUTER,
+        type: 'custom',
         apiUrl: 'https://gateway.example.test/v1?token=url-secret',
       },
     });
@@ -630,14 +631,11 @@ describe('upstreamRequest timeout', () => {
     expect(result.type).toBe('error');
 
     expect(mockCaptureException).toHaveBeenCalledWith(
-      expect.objectContaining({ name: 'TypeError', message: 'fetch failed' }),
+      expect.objectContaining({ name: 'Error', message: 'OpenRouter upstream request failed' }),
       expect.objectContaining({
         tags: expect.objectContaining({ failure_family: 'read_timeout' }),
         extra: expect.objectContaining({
           failureFamily: 'read_timeout',
-          causeCode: 'ETIMEDOUT',
-          causeName: 'SocketTimeoutError',
-          causeMessage: 'socket read timed out',
         }),
       })
     );
@@ -673,7 +671,7 @@ describe('upstreamRequest timeout', () => {
     expect(result.type).toBe('error');
 
     expect(mockCaptureException).toHaveBeenCalledWith(
-      expect.objectContaining({ name: 'TypeError', message: 'fetch failed' }),
+      expect.objectContaining({ name: 'Error', message: 'OpenRouter upstream request failed' }),
       expect.objectContaining({
         level: 'error',
         tags: expect.objectContaining({
@@ -686,16 +684,15 @@ describe('upstreamRequest timeout', () => {
           targetHost: 'gateway.example.test',
           path: '/chat/completions',
           failureFamily: 'headers_timeout',
-          errorName: 'TypeError',
-          errorMessage: 'fetch failed',
-          causeCode: 'UND_ERR_HEADERS_TIMEOUT',
-          causeName: 'HeadersTimeoutError',
-          causeMessage: 'Headers Timeout Error',
+          errorName: 'Error',
+          errorMessage: 'OpenRouter upstream request failed',
         }),
       })
     );
 
     const capturedOptions = JSON.stringify(mockCaptureException.mock.calls[0]?.[1]);
+    expect(mockCaptureException.mock.calls[0]?.[0]).not.toHaveProperty('cause');
+    expect(capturedOptions).not.toContain('Headers Timeout Error');
     expect(capturedOptions).not.toContain('provider-api-key-secret');
     expect(capturedOptions).not.toContain('url-secret');
     expect(capturedOptions).not.toContain('search-secret');

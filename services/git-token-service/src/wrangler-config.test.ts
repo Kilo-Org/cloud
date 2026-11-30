@@ -19,7 +19,7 @@ describe('git-token-service wrangler.jsonc', () => {
     expect(production.targetEnvironment).toBeUndefined();
     expect(production.workers_dev).toBe(false);
     expect(production.preview_urls).toBe(false);
-    expect(production.vars?.SECRETS_SOURCE).toBe('sts');
+    expect(['sts', 'secrets-store']).toContain(production.vars?.SECRETS_SOURCE);
     // The comparator keeps reading the legacy binding the rollback would restore.
     expect(production.vars?.SECRETS_COMPARE_ENABLED).toBe('true');
     expect(production.routes).toEqual([

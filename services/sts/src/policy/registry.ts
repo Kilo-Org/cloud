@@ -62,7 +62,6 @@ export const POLICY_FILES = [
   'ci-vercel-stage-staging-ai-gateway.yaml',
   'ci-vercel-promote.yaml',
   'ci-vercel-decision.yaml',
-  'ci-vercel-promote-secure-proxy.yaml',
   'ci-cloud-agent-sentry.yaml',
   'ci-cloud-agent-sentry-staging.yaml',
   'ci-cloud-extension-release.yaml',

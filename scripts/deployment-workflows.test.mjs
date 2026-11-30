@@ -751,11 +751,12 @@ test('both deploys admit only canonical main push CI completions and keep the ho
 });
 
 test('deploy jobs check out without a mirror refresh on their critical path', () => {
+  const stage = workflow('stage-vercel-deployment');
   for (const document of [
     production,
     staging,
     workers,
-    workflow('stage-vercel-deployment'),
+    stage,
     workflow('cloud-agent-runtime-publish'),
     workflow('kilo-mcp-release'),
     workflow('kilo-app-release'),
@@ -764,12 +765,12 @@ test('deploy jobs check out without a mirror refresh on their critical path', ()
     for (const [name, job] of Object.entries(document.jobs)) {
       for (const step of job.steps ?? []) {
         if (!step.uses?.includes('/checkout@')) continue;
+        if (document === stage && step.name === 'Checkout trusted workflow inputs') continue;
         assert.match(step.uses, /^actions\/checkout@/, `${document.name} / ${name}`);
       }
     }
   }
-  const stage = workflow('stage-vercel-deployment').jobs.stage.steps;
-  const checkout = stage.find(step => step.uses?.startsWith('actions/checkout@'));
+  const checkout = stage.jobs.stage.steps.find(step => step.name === 'Checkout code');
   assert.equal(checkout.with.ref, '${{ inputs.source_sha || github.sha }}');
   assert.equal(checkout.with.lfs, true, 'the Vercel upload still needs Git LFS objects');
 });
@@ -3210,6 +3211,15 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
     assert.equal(securePromote.secrets.AXIOM_ANNOTATION_TOKEN, undefined);
 
     const stage = workflow('stage-vercel-deployment');
+    const blacksmithCheckout = 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b';
+    const promotionCheckout = promote.jobs.promote.steps.find(
+      step => step.name === 'Checkout the STS action'
+    );
+    assert.equal(promotionCheckout.uses, blacksmithCheckout);
+    assert.equal(
+      workflow('install-vercel-cli').jobs.install['runs-on'],
+      'blacksmith-2vcpu-ubuntu-2404'
+    );
     for (const document of [stage, promote]) {
       const unpack = findStep(document, 'Unpack Vercel CLI');
       assert.match(unpack.run, /sha256sum --check/);
@@ -3248,6 +3258,7 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
       sideCheckout < stageRead && stageRead < sourceCheckout,
       'read before the deploy tree'
     );
+    assert.equal(stageSteps[sideCheckout].uses, blacksmithCheckout);
     assert.equal(stageSteps[sideCheckout].with.ref, '${{ github.workflow_sha || github.sha }}');
     assert.match(
       stageSteps[sideCheckout].with['sparse-checkout'],

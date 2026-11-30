@@ -65,7 +65,7 @@ jobs:
       # Only for the local sts-bundle action; nothing else is read from the tree.
       - name: Checkout the STS action
         if: env.SECRET_SOURCE == 'sts' && github.ref == 'refs/heads/main'
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
         with:
           persist-credentials: false
           sparse-checkout: .github/actions/sts-bundle

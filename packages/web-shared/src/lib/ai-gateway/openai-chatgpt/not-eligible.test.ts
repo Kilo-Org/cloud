@@ -80,6 +80,16 @@ describe('probeOpenAiChatGptEligibility', () => {
     });
   });
 
+  it('keeps trimming line endings around an environment partner key', async () => {
+    process.env.OPENAI_CHATGPT_API_KEY = '\r\n  partner-key\r\n';
+    fetchMock.mockResolvedValue(new Response('{}'));
+
+    await expect(probeOpenAiChatGptEligibility('token')).resolves.toBe(true);
+    expect(fetchMock.mock.calls[0]?.[1]?.headers).toMatchObject({
+      Authorization: 'Bearer partner-key',
+    });
+  });
+
   it.each([
     ['a usage limit', 429],
     ['an outage', 503],
@@ -98,7 +108,9 @@ describe('probeOpenAiChatGptEligibility', () => {
 
   it('does not trim away a line break in the selected partner key or make a request', async () => {
     const previousReader = globalThis.__kilocodeServerSecretRead;
-    installServerSecretRead(async () => 'partner-fixture\r\n');
+    installServerSecretRead(
+      Object.assign(async () => 'partner-fixture\r\n', { fromSts: () => true })
+    );
     fetchMock.mockResolvedValue(new Response('{}'));
 
     try {

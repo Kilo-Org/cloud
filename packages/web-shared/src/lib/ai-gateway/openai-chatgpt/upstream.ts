@@ -1,6 +1,6 @@
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 
 /**
  * The partner key that lets this deployment share a ChatGPT plan, or null when
@@ -16,10 +16,9 @@ import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
  * path inherits the other's project, quota, or billing.
  */
 export async function readOpenAiChatGptPartnerKey(): Promise<string | null> {
-  const key = providerApiKeyHeaderValue(
-    await readServerSecret('OPENAI_CHATGPT_API_KEY'),
-    'raw'
-  ).trim();
+  const name = 'OPENAI_CHATGPT_API_KEY';
+  const raw = await readServerSecret(name);
+  const key = (serverSecretFromSts(name) ? providerApiKeyHeaderValue(raw, 'raw') : raw).trim();
   return key.length === 0 ? null : key;
 }
 

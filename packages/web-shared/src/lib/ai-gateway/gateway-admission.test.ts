@@ -453,7 +453,6 @@ describe('gatewayUsageContextBase', () => {
       requestStartedAt: 42,
       custom_llm_pricing: null,
       max_tokens: null,
-      has_middle_out_transform: null,
       reasoning_setting: null,
       inference_region: null,
       status_code: null,

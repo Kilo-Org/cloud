@@ -78,11 +78,9 @@ export type NotYetCostedUsageStats = {
   responseContent: string;
   hasError: boolean;
   inference_provider: string | null;
-  upstream_id: string | null;
   /** Unvalidated upstream value; `toInsertableDbUsageRecord` records a non-string as null. */
   finish_reason: unknown;
   latency: number | null;
-  moderation_latency: number | null;
   generation_time: number | null;
   streamed: boolean | null;
   cancelled: boolean | null;
@@ -94,7 +92,6 @@ export type NotYetCostedUsageStats = {
 
 export type JustTheCostsUsageStats = {
   cost_mUsd: number;
-  cacheDiscount_mUsd?: number;
   /**
    * The real cost before any free/BYOK/promo zeroing. Set by processTokenData.
    * In microdollars, the same unit as `cost_mUsd`; the row stores it in `market_cost`.
@@ -128,7 +125,6 @@ export type PromptInfo = {
  */
 export type SharedUsageRecordFields = {
   max_tokens: number | null;
-  has_middle_out_transform: boolean | null;
   status_code: number | null;
   editor_name: string | null;
   machine_id: string | null;
@@ -236,8 +232,11 @@ export type BouncerUsageContext = {
   spendWatch?: boolean;
 };
 
+/** A `microdollar_usage` row as usage accounting records it, without the retired columns. */
+export type CoreUsage = Omit<MicrodollarUsage, 'cache_discount' | 'abuse_classification'>;
+
 export type CoreUsageWithMetaData = {
-  core: MicrodollarUsage;
+  core: CoreUsage;
   metadata: UsageMetaData;
 };
 
@@ -281,15 +280,11 @@ export type UsageMetaData = SharedUsageRecordFields & {
   http_x_forwarded_for: string | null;
   http_x_vercel_ip_city: string | null;
   http_x_vercel_ip_country: string | null;
-  http_x_vercel_ip_latitude: number | null;
-  http_x_vercel_ip_longitude: number | null;
   http_x_vercel_ja4_digest: string | null;
   system_prompt_length: number | null;
   http_user_agent: string | null;
-  upstream_id: string | null;
   finish_reason: string | null;
   latency: number | null;
-  moderation_latency: number | null;
   generation_time: number | null;
   is_byok: boolean | null;
   /** Carries the context's `user_byok`. */

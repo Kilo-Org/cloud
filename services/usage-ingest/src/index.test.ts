@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { usage } from './usage.test-fixture';
+import { toUsageRecordWireBody } from '@kilocode/usage-contracts';
+import { usage, wireUsage } from './usage.test-fixture';
 import worker from './index';
 import { MAX_USAGE_BYTES, type Env } from './publish-usage';
 
@@ -52,10 +53,38 @@ describe('usage publisher', () => {
       responded = true;
       return value;
     });
-    await vi.waitFor(() => expect(send).toHaveBeenCalledWith(usage, { contentType: 'json' }));
+    await vi.waitFor(() => expect(send).toHaveBeenCalledWith(wireUsage, { contentType: 'json' }));
     expect(responded).toBe(false);
     accepted.resolve(queueResult);
     expect((await response).status).toBe(202);
+  });
+
+  it('enqueues the retired usage keys as placeholders, replacing any legacy values', async () => {
+    const { send, env } = setup();
+    const body = JSON.stringify({
+      ...usage,
+      core: { ...usage.core, cache_discount: -2500, abuse_classification: 200 },
+      metadata: {
+        ...usage.metadata,
+        http_x_vercel_ip_latitude: 52.37,
+        http_x_vercel_ip_longitude: 4.89,
+        has_middle_out_transform: true,
+        upstream_id: 'chatcmpl-legacy',
+        moderation_latency: 12.5,
+      },
+    });
+    expect((await worker.fetch(request(body), env)).status).toBe(202);
+    expect(send.mock.calls[0][0]).toMatchObject({
+      core: { cache_discount: null, abuse_classification: 0 },
+      metadata: {
+        message_id: usage.metadata.message_id,
+        http_x_vercel_ip_latitude: null,
+        http_x_vercel_ip_longitude: null,
+        has_middle_out_transform: null,
+        upstream_id: null,
+        moderation_latency: null,
+      },
+    });
   });
 
   it('strips unknown keys before enqueueing the validated event', async () => {
@@ -67,7 +96,7 @@ describe('usage publisher', () => {
       metadata: { ...usage.metadata, extra: 'discard' },
     });
     expect((await worker.fetch(request(body), env)).status).toBe(202);
-    expect(send).toHaveBeenCalledExactlyOnceWith(usage, { contentType: 'json' });
+    expect(send).toHaveBeenCalledExactlyOnceWith(wireUsage, { contentType: 'json' });
   });
 
   it.each([null, 'Bearer wrong'])('rejects auth %s before accessing the body', async auth => {
@@ -153,8 +182,9 @@ describe('usage publisher', () => {
   it('accepts the serialized boundary but rejects JSON expansion beyond it', async () => {
     const { send, env } = setup();
     const event = { ...usage, posthog_distinct_id: '' };
+    // The queued body carries the retired usage keys, so the boundary is measured on it.
     event.posthog_distinct_id = 'x'.repeat(
-      MAX_USAGE_BYTES - Buffer.byteLength(JSON.stringify(event))
+      MAX_USAGE_BYTES - Buffer.byteLength(JSON.stringify(toUsageRecordWireBody(event)))
     );
     expect((await worker.fetch(request(JSON.stringify(event)), env)).status).toBe(202);
     send.mockClear();

@@ -50,10 +50,11 @@ import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { STS_ISSUERS, STS_USAGE_PUBLISH } from '@kilocode/sts-contracts';
 import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
 import type * as ServiceTokenClient from '@kilocode/service-token-client';
-import type {
-  EnkryptUsageWriteInput,
-  ExaUsageRecord,
-  LlmUsageQueueMessage,
+import {
+  toUsageRecordWireBody,
+  type EnkryptUsageWriteInput,
+  type ExaUsageRecord,
+  type LlmUsageQueueMessage,
 } from '@kilocode/usage-contracts';
 import type * as PublisherModule from './usage-publisher';
 import type * as CredentialModule from './usage-publish-credential';
@@ -282,7 +283,7 @@ describe('USAGE_PUBLISHER_AUTH legacy', () => {
         {
           method: 'POST',
           headers: { 'content-type': 'application/json', Authorization: `Bearer ${lateEnvValue}` },
-          body: JSON.stringify(payload),
+          body: JSON.stringify(toUsageRecordWireBody(payload)),
           signal: expect.any(AbortSignal),
           cache: 'no-store',
           redirect: 'manual',
@@ -401,7 +402,7 @@ describe('USAGE_PUBLISHER_AUTH sts', () => {
           'content-type': 'application/json',
           Authorization: 'Bearer synthetic-sts-token-1',
         },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(toUsageRecordWireBody(payload)),
         signal: expect.any(AbortSignal),
         cache: 'no-store',
         redirect: 'manual',

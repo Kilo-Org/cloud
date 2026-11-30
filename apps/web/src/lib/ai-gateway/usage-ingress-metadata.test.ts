@@ -56,7 +56,6 @@ const context: MicrodollarUsageContext = {
   is_free: false,
   custom_llm_pricing: null,
   max_tokens: null,
-  has_middle_out_transform: null,
   isStreaming: false,
   prior_microdollar_usage: 0,
   project_id: null,

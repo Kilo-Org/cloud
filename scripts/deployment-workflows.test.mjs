@@ -42,6 +42,8 @@ test('the disabled docs workflow reads the webhook bundle only for a qualifying 
   const checkout = job.steps.find(step => step.name === 'Checkout the STS action');
   const read = job.steps.find(step => step.id === 'sts');
   const send = job.steps.find(step => step.name === 'Build and send webhook payload');
+  assert.equal(checkout.uses, 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b');
+  assert.equal(checkout.with['persist-credentials'], false);
   assert.equal(checkout.with['sparse-checkout'], '.github/actions/sts-bundle');
   assert.equal(read.uses, './.github/actions/sts-bundle');
   assert.equal(

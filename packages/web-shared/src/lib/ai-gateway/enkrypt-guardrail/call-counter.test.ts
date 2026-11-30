@@ -1,3 +1,4 @@
+import { setImmediate as flushPromises } from 'node:timers/promises';
 import {
   countEnkryptCalls,
   createEnkryptCallRateLimiter,
@@ -14,15 +15,23 @@ import {
   type RedisClient,
 } from '@kilocode/web-shared/lib/redis';
 import { enkryptCallsMinuteRedisKey } from '@kilocode/web-shared/lib/redis-keys';
+import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { Redis } from '@upstash/redis';
 
 jest.mock('@kilocode/web-shared/lib/redis', () => ({
   getRedisClient: jest.fn(),
   getDeferredRedisClient: jest.fn(),
 }));
 
+jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/utils.server'),
+  warnExceptInTest: jest.fn(),
+}));
+
 beforeEach(() => {
   jest.mocked(getDeferredRedisClient).mockReset();
   jest.mocked(getRedisClient).mockReset();
+  jest.mocked(warnExceptInTest).mockClear();
 });
 
 function memoryStore() {
@@ -94,10 +103,18 @@ describe('Enkrypt call counter', () => {
   });
 
   it.each([
-    ['fails', new Error('redis down')],
-    ['times out', new DOMException('The operation timed out.', 'TimeoutError')],
-    ['is aborted', new DOMException('The operation was aborted.', 'AbortError')],
-  ])('never rejects when the write %s', async (_, error) => {
+    ['fails', new Error('redis down'), 'failed; counts lost'],
+    [
+      'times out',
+      new DOMException('The operation timed out.', 'TimeoutError'),
+      'timed out; counts may be lost',
+    ],
+    [
+      'is aborted',
+      new DOMException('The operation was aborted.', 'AbortError'),
+      'failed; counts lost',
+    ],
+  ])('never rejects when the write %s', async (_, error, category) => {
     const store: EnkryptCallCountStore = {
       pipeline: () => ({
         incrby: () => {},
@@ -107,6 +124,8 @@ describe('Enkrypt call counter', () => {
       mget: async () => [],
     };
     await expect(recordEnkryptCalls(new Map([[MINUTE_OF_NOW, 1]]), store)).resolves.toBe(false);
+    const warning = `[enkrypt-guardrail] call count write ${category}`;
+    expect(warnExceptInTest).toHaveBeenCalledWith(warning, { calls: 1 });
   });
 
   it('uses the deferred client and reports a failed credential read', async () => {
@@ -191,8 +210,6 @@ describe('Enkrypt call counter', () => {
 });
 
 describe('Enkrypt call rate limiter', () => {
-  const flushPromises = () => new Promise(resolve => setImmediate(resolve));
-
   function rateStore(values: Record<string, string | null> = {}) {
     const get = jest.fn(async (key: string) => values[key] ?? null);
     return { store: { get }, get, values };
@@ -274,6 +291,9 @@ describe('Enkrypt call rate limiter', () => {
     now += ENKRYPT_CALL_RATE_REFRESH_MS;
     expect(limiter.tryAcquire(10)).toBe(false);
     await flushPromises();
+    expect(warnExceptInTest).toHaveBeenCalledWith(
+      '[enkrypt-guardrail] call rate count read timed out; using the last count'
+    );
     expect(get).toHaveBeenCalledTimes(1);
     expect(limiter.tryAcquire(10)).toBe(false);
 
@@ -366,6 +386,26 @@ describe('Enkrypt call rate limiter', () => {
 
     expect(limiter.tryAcquire(5)).toBe(true);
   });
+});
+
+it('does not include the malformed Redis URL in refresh or flush warnings', async () => {
+  const url = 'not-a-redis-url/fixture-token';
+  const buildClient = async () => new Redis({ url, token: 'fixture-redis-token' });
+  jest.mocked(getRedisClient).mockImplementationOnce(buildClient);
+  jest.mocked(getDeferredRedisClient).mockImplementationOnce(buildClient);
+  const limiter = createEnkryptCallRateLimiter(undefined, () => NOW);
+  const fetchFixture = jest.fn<typeof fetch>().mockResolvedValue(new Response());
+  const counter = countEnkryptCalls(fetchFixture, undefined, limiter);
+
+  expect(limiter.tryAcquire(2)).toBe(true);
+  await flushPromises();
+  await counter.fetch(DETECT_URL);
+  await counter.flush();
+
+  expect(jest.mocked(warnExceptInTest).mock.calls).toEqual([
+    ['[enkrypt-guardrail] call rate count read failed; using the last count'],
+    ['[enkrypt-guardrail] call count write failed; counts lost', { calls: 1 }],
+  ]);
 });
 
 describe('Enkrypt call counter and rate limiter', () => {

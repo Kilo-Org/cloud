@@ -47,14 +47,14 @@ export async function recordEnkryptCalls(
     await pipeline.exec();
     return true;
   } catch (error) {
-    const timedOut = error instanceof Error && error.name === 'TimeoutError';
+    const timedOut =
+      (error instanceof DOMException || error instanceof Error) && error.name === 'TimeoutError';
     warnExceptInTest(
       timedOut
         ? '[enkrypt-guardrail] call count write timed out; counts may be lost'
         : '[enkrypt-guardrail] call count write failed; counts lost',
       {
         calls: [...callsByMinute.values()].reduce((sum, calls) => sum + calls, 0),
-        error: error instanceof Error ? error.message : String(error),
       }
     );
     return false;
@@ -158,9 +158,14 @@ export function createEnkryptCallRateLimiter(
         }
       })
       .catch((error: unknown) => {
-        warnExceptInTest('[enkrypt-guardrail] call rate count read failed; using the last count', {
-          error: error instanceof Error ? error.message : String(error),
-        });
+        const timedOut =
+          (error instanceof DOMException || error instanceof Error) &&
+          error.name === 'TimeoutError';
+        warnExceptInTest(
+          timedOut
+            ? '[enkrypt-guardrail] call rate count read timed out; using the last count'
+            : '[enkrypt-guardrail] call rate count read failed; using the last count'
+        );
       })
       .finally(() => {
         reading = false;

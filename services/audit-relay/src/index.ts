@@ -1,4 +1,5 @@
-import { AUDIT_CHECKPOINT_KEYS_PATH, readPublicKeys } from './checkpoint';
+import { withDORetry } from '@kilocode/worker-utils';
+import { getSignerDOStub } from './dos/SignerDO';
 import type { Env } from './env';
 import { handleQueue } from './queue';
 import { handleScheduled } from './scheduled';
@@ -13,9 +14,13 @@ export default {
     const url = new URL(request.url);
     if (
       (request.method === 'GET' || request.method === 'HEAD') &&
-      url.pathname === AUDIT_CHECKPOINT_KEYS_PATH
+      url.pathname === '/.well-known/audit-checkpoint-keys.json'
     ) {
-      const keys = await readPublicKeys(env);
+      const keys = await withDORetry(
+        () => getSignerDOStub(env),
+        stub => stub.publicKeys(),
+        'publicKeys'
+      );
       return Response.json({ keys }, { headers: { 'cache-control': 'public, max-age=60' } });
     }
     return new Response('Not Found', { status: 404 });

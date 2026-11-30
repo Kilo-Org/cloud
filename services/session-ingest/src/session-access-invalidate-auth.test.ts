@@ -51,10 +51,12 @@ const BODY = JSON.stringify({
 });
 
 let signer: TestSigner;
+let prefixShapedStsSigner: TestSigner;
 let invalidateOrganization: Mock<(organizationId: string) => Promise<undefined>>;
 
 beforeAll(async () => {
   signer = await testSigner();
+  prefixShapedStsSigner = await testSigner('uts-token-'.padEnd(43, 'A'));
 });
 
 beforeEach(() => {
@@ -82,7 +84,9 @@ function stubFetch() {
     vi.fn(async (input: RequestInfo | URL) => {
       const url = input instanceof Request ? input.url : String(input);
       urls.push(url);
-      if (url === JWKS_URL) return Response.json(signer.jwks);
+      if (url === JWKS_URL) {
+        return Response.json({ keys: [...signer.jwks.keys, ...prefixShapedStsSigner.jwks.keys] });
+      }
       return new Response('unexpected', { status: 599 });
     })
   );
@@ -239,6 +243,21 @@ describe('invalidation while the UTS user receiver is active', () => {
       STS_ENVIRONMENT: 'production',
     });
     const response = await call(env, { Authorization: `Bearer ${await token()}` });
+    expect(response.status).toBe(204);
+    expect(reads()).toBe(0);
+    expect(invalidateOrganization).toHaveBeenCalledOnce();
+  });
+
+  it('admits a signed STS bearer whose 43-character kid starts with the UTS prefix', async () => {
+    stubFetch();
+    const { env, reads } = makeEnv({
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
+      SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+      STS_ENVIRONMENT: 'production',
+    });
+    const response = await call(env, {
+      Authorization: `Bearer ${await token({}, 'web', prefixShapedStsSigner)}`,
+    });
     expect(response.status).toBe(204);
     expect(reads()).toBe(0);
     expect(invalidateOrganization).toHaveBeenCalledOnce();

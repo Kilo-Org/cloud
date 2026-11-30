@@ -19,7 +19,8 @@ import {
   userBearerAcceptance,
   userBearerFamily,
 } from '@kilocode/worker-uts-auth';
-import { PAT_PREFIX, UTS_TOKEN_KID_PREFIX } from '@kilocode/verify';
+import { signerOfTokenKid } from '@kilocode/uts-contracts';
+import { PAT_PREFIX } from '@kilocode/verify';
 
 import type { Env } from '../env';
 import { readSessionIngestSecret } from '../secrets';
@@ -98,7 +99,7 @@ function namesUtsCredential(token: string): boolean {
   if (token.startsWith(PAT_PREFIX)) return true;
   try {
     const { kid } = decodeProtectedHeader(token);
-    return typeof kid === 'string' && kid.startsWith(UTS_TOKEN_KID_PREFIX);
+    return typeof kid === 'string' && signerOfTokenKid(kid) !== null;
   } catch {
     return false;
   }

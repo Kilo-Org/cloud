@@ -66,7 +66,9 @@ describe('syncArtificialAnalysisBenchmarks', () => {
   it('rejects a malformed selected key before entering the fetch retry loop', async () => {
     const name = 'ARTIFICIAL_ANALYSIS_API_KEY';
     const previousReader = globalThis.__kilocodeServerSecretRead;
-    const read = jest.fn(async () => 'prefix\nsynthetic-aa-header-marker');
+    const read = jest.fn(
+      async (_name: string, _fallback: string) => 'prefix\nsynthetic-aa-header-marker'
+    );
     installServerSecretRead(Object.assign(read, { fromSts: (key: string) => key === name }));
     try {
       await expect(syncArtificialAnalysisBenchmarks()).rejects.toThrow(

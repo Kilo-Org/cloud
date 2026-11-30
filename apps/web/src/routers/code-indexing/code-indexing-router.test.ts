@@ -198,7 +198,9 @@ describe('codeIndexing.deleteBeforeDate authorization', () => {
         const marker = 'synthetic-qdrant-header-marker';
         const malformed = failure === 'malformed header';
         const previousReader = globalThis.__kilocodeServerSecretRead;
-        const read = jest.fn(async () => (malformed ? `prefix\n${marker}` : marker));
+        const read = jest.fn(async (_name: string, _fallback: string) =>
+          malformed ? `prefix\n${marker}` : marker
+        );
         const fetchSpy = jest
           .spyOn(globalThis, 'fetch')
           .mockRejectedValue(new TypeError(marker, { cause: new Error(marker) }));

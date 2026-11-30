@@ -90,7 +90,7 @@ describe('Enkrypt call counter', () => {
       }),
       mget: async () => [],
     };
-    await expect(recordEnkryptCalls(new Map([[MINUTE_OF_NOW, 1]]), store)).resolves.toBeUndefined();
+    await expect(recordEnkryptCalls(new Map([[MINUTE_OF_NOW, 1]]), store)).resolves.toBe(false);
   });
 
   it('counts each fetch in the minute it starts, and writes them all on flush', async () => {
@@ -180,7 +180,8 @@ describe('Enkrypt call rate limiter', () => {
     expect(limiter.tryAcquire(10)).toBe(false);
     expect(get).toHaveBeenCalledTimes(1);
 
-    // Once this instance's calls are flushed, a later read counts them only once.
+    // Once this instance's calls are written, a later read counts them only once.
+    limiter.recorded(new Map([[Math.floor(NOW / MINUTE), 2]]));
     values[key] = '10';
     now += ENKRYPT_CALL_RATE_REFRESH_MS;
     limiter.tryAcquire(20);
@@ -198,6 +199,37 @@ describe('Enkrypt call rate limiter', () => {
       true,
       false,
     ]);
+  });
+
+  it('keeps counting its own calls that a read does not include yet', async () => {
+    let now = NOW;
+    const { store, get } = rateStore();
+    const limiter = createEnkryptCallRateLimiter(store, () => now);
+
+    expect(limiter.tryAcquire(1)).toBe(true);
+    await flushPromises();
+    now += ENKRYPT_CALL_RATE_REFRESH_MS;
+    // The call's count is not written yet, so the shared count read now does not include it.
+    expect(limiter.tryAcquire(1)).toBe(false);
+    await flushPromises();
+    expect(get).toHaveBeenCalledTimes(2);
+
+    expect(limiter.tryAcquire(1)).toBe(false);
+  });
+
+  it('ignores written calls of an earlier minute', async () => {
+    let now = NOW;
+    const { store } = rateStore();
+    const limiter = createEnkryptCallRateLimiter(store, () => now);
+    limiter.tryAcquire(2);
+    now += MINUTE;
+    limiter.tryAcquire(2);
+    limiter.recorded(new Map([[Math.floor(NOW / MINUTE), 1]]));
+    now += ENKRYPT_CALL_RATE_REFRESH_MS;
+    limiter.tryAcquire(2);
+    await flushPromises();
+
+    expect(limiter.tryAcquire(2)).toBe(false);
   });
 
   it('starts every minute afresh', async () => {
@@ -249,5 +281,36 @@ describe('Enkrypt call rate limiter', () => {
     await flushPromises();
 
     expect(limiter.tryAcquire(5)).toBe(true);
+  });
+});
+
+describe('Enkrypt call counter and rate limiter', () => {
+  it('tells the limiter about calls only once their counts are written', async () => {
+    jest.useFakeTimers({ now: NOW, doNotFake: ['queueMicrotask', 'nextTick'] });
+    const limiter = { recorded: jest.fn() };
+    const baseFetch = jest.fn(async () => new Response('{}'));
+    const { store } = memoryStore();
+    const counter = countEnkryptCalls(baseFetch as unknown as typeof fetch, store, limiter);
+    await counter.fetch('https://enkrypt.invalid');
+    await counter.flush();
+    expect(limiter.recorded).toHaveBeenCalledWith(new Map([[MINUTE_OF_NOW, 1]]));
+
+    const failing: EnkryptCallCountStore = {
+      ...store,
+      pipeline: () => ({
+        incrby: () => {},
+        expire: () => {},
+        exec: () => Promise.reject(new Error('redis down')),
+      }),
+    };
+    const failingCounter = countEnkryptCalls(
+      baseFetch as unknown as typeof fetch,
+      failing,
+      limiter
+    );
+    await failingCounter.fetch('https://enkrypt.invalid');
+    await failingCounter.flush();
+    expect(limiter.recorded).toHaveBeenCalledTimes(1);
+    jest.useRealTimers();
   });
 });

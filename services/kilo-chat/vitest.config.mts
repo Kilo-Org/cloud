@@ -8,10 +8,9 @@ const kCurrentWorker = Symbol.for('miniflare.kCurrentWorker');
 export default defineConfig({
   plugins: [
     cloudflareTest({
-      wrangler: { configPath: './wrangler.jsonc' },
+      wrangler: { configPath: './wrangler.jsonc', environment: 'local' },
       remoteBindings: false,
       miniflare: {
-        bindings: { SECRETS_SOURCE: 'secrets-store' },
         // Point the KILOCLAW service binding at the stub worker below.
         // It must be a named worker reference (not a plain Response function)
         // because the queue handler calls KILOCLAW.deliverChatWebhook() via

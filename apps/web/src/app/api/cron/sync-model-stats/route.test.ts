@@ -99,7 +99,7 @@ describe('GET /api/cron/sync-model-stats', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockEnabled = false;
-    mockCronSecret = 'cron-secret';
+    jest.replaceProperty(process, 'env', { ...process.env, CRON_SECRET: 'cron-secret' });
     mockMonitoredModels = [monitoredModel.id];
     mockMonitoredModelsError = null;
     mockFetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected fetch'));
@@ -388,7 +388,7 @@ describe('GET /api/cron/sync-model-stats', () => {
   );
 
   it('rejects requests when the cron secret is not configured', async () => {
-    mockCronSecret = undefined;
+    delete process.env.CRON_SECRET;
 
     expect((await GET(request('Bearer undefined'))).status).toBe(401);
     expect(createScheduledJobRun).not.toHaveBeenCalled();

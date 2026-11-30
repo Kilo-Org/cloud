@@ -92,7 +92,7 @@ describe('getPromoCodeDecryptor', () => {
 
   test('reads the selected active key once without reading either environment value or the legacy key', async () => {
     setEnvironment('production', MISMATCHED_KEY, MISMATCHED_KEY);
-    const read = jest.fn(async () => FIXTURE_KEY);
+    const read = jest.fn(async (_name: string, _fallback: string) => FIXTURE_KEY);
     installServerSecretRead(Object.assign(read, { fromSts: () => true }));
 
     const decrypt = await getPromoCodeDecryptor();
@@ -122,7 +122,7 @@ describe('getPromoCodeDecryptor', () => {
     'does not fall back when the selected active key is %s',
     async failure => {
       setEnvironment('development', FIXTURE_KEY, FIXTURE_KEY);
-      const read = jest.fn(async () => {
+      const read = jest.fn(async (_name: string, _fallback: string) => {
         if (failure === 'denied') throw new Error('provider diagnostics must not escape');
         return ' \t';
       });

@@ -14,9 +14,9 @@ const KEY_ID = 'test-key-id';
 const AUDIENCE = 'https://claude.example.test/operator';
 const jwtOptions = { audience: AUDIENCE, lifetimeSeconds: 300 };
 const envKey = generateKeyPairSync('ec', { namedCurve: 'P-256' });
-const envPem = envKey.privateKey.export({ type: 'pkcs8', format: 'pem' });
+const envPem = envKey.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
 const selectedKey = generateKeyPairSync('ec', { namedCurve: 'P-256' });
-const selectedPem = selectedKey.privateKey.export({ type: 'pkcs8', format: 'pem' });
+const selectedPem = selectedKey.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
 let priorRead: ServerSecretRead | undefined;
 
 beforeEach(() => {
@@ -57,7 +57,7 @@ test('signs unchanged ES256 claims with the environment PEM and escaped newlines
 
 test('uses only the selected PEM and observes rotation without reloading the module', async () => {
   const rotatedKey = generateKeyPairSync('ec', { namedCurve: 'P-256' });
-  const rotatedPem = rotatedKey.privateKey.export({ type: 'pkcs8', format: 'pem' });
+  const rotatedPem = rotatedKey.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
   const read = jest.fn<ServerSecretRead>().mockResolvedValue(selectedPem);
   installServerSecretRead(
     Object.assign(read, { fromSts: (name: string) => name === PRIVATE_KEY_NAME })
@@ -95,7 +95,9 @@ test.each([
     read.mockRejectedValue(new Error('private provider diagnostics'));
   } else if (failure === 'wrong curve') {
     const wrongCurve = generateKeyPairSync('ec', { namedCurve: 'P-384' });
-    read.mockResolvedValue(wrongCurve.privateKey.export({ type: 'pkcs8', format: 'pem' }));
+    read.mockResolvedValue(
+      wrongCurve.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString()
+    );
   } else {
     read.mockResolvedValue(failure === 'blank' ? ' \t ' : 'private malformed key fixture');
   }

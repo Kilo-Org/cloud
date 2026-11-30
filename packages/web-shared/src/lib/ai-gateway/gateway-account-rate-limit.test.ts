@@ -13,6 +13,20 @@ import { gatewayRateLimitKey, isGatewayAccountRateLimited } from './gateway-acco
 const mockCheckRateLimit = jest.mocked(checkRateLimit);
 const mockCaptureMessage = jest.mocked(captureMessage);
 const mockValidateAuthorizationHeader = jest.mocked(validateAuthorizationHeader);
+
+const verifiedUser = {
+  kiloUserId: 'user-123',
+  apiTokenPepper: null,
+  organizationId: undefined,
+  organizationRole: undefined,
+  internalApiUse: undefined,
+  createdOnPlatform: undefined,
+  botId: undefined,
+  tokenSource: undefined,
+  deviceSessionId: undefined,
+  cloudAgentAuthority: undefined,
+  cloudAgentRuntimeProxied: false,
+};
 const request = new NextRequest('https://gateway.example.com/api/gateway/chat/completions', {
   headers: {
     authorization: 'Bearer token',
@@ -32,14 +46,14 @@ describe('gatewayRateLimitKey', () => {
   });
 
   it('keys on the signed account id, so rotating the address does not buy an allowance', async () => {
-    mockValidateAuthorizationHeader.mockResolvedValue({ kiloUserId: 'user-123', version: 3 });
+    mockValidateAuthorizationHeader.mockResolvedValue(verifiedUser);
 
     await expect(gatewayRateLimitKey(authed('t'), '1.1.1.1')).resolves.toBe('user-123');
     await expect(gatewayRateLimitKey(authed('t'), '2.2.2.2')).resolves.toBe('user-123');
   });
 
   it('never resolves the account, so the cap costs no database read', async () => {
-    mockValidateAuthorizationHeader.mockResolvedValue({ kiloUserId: 'user-123', version: 3 });
+    mockValidateAuthorizationHeader.mockResolvedValue(verifiedUser);
 
     await gatewayRateLimitKey(authed('t'), '1.1.1.1');
 

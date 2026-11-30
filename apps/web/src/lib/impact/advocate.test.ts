@@ -155,7 +155,7 @@ describe('impact advocate', () => {
     process.env.IMPACT_ADVOCATE_KILO_PASS_PROGRAM_ID = '52766';
     process.env.IMPACT_ADVOCATE_TENANT_ALIAS = 'shared-tenant';
     process.env.IMPACT_ADVOCATE_KILO_PASS_WIDGET_ID = 'p/52766/w/referrerWidget';
-    const read = jest.fn(async () => ' sts-advocate-token ');
+    const read = jest.fn(async (_name: string, _fallback: string) => ' sts-advocate-token ');
     installServerSecretRead(
       Object.assign(read, { fromSts: (name: string) => name === 'IMPACT_ADVOCATE_AUTH_TOKEN' })
     );
@@ -186,7 +186,7 @@ describe('impact advocate', () => {
       process.env.IMPACT_ADVOCATE_KILO_PASS_PROGRAM_ID = '52766';
       process.env.IMPACT_ADVOCATE_TENANT_ALIAS = 'shared-tenant';
       process.env.IMPACT_ADVOCATE_KILO_PASS_WIDGET_ID = 'p/52766/w/referrerWidget';
-      const read = jest.fn(async () => {
+      const read = jest.fn(async (_name: string, _fallback: string) => {
         if (failure === 'denied') throw new Error('provider diagnostics must not escape');
         return ' \t';
       });

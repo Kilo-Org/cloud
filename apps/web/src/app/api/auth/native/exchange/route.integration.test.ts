@@ -90,7 +90,7 @@ describe('POST /api/auth/native/exchange integration', () => {
 
   test('answers 429 to a limited address and writes no device session', async () => {
     const user = await insertTestUser({ api_token_pepper: null });
-    const token = generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
+    const token = await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
     mockAddressRateLimited.mockResolvedValue(true);
 
     const response = await POST(createRequest({ Authorization: `Bearer ${token}` }));
@@ -106,7 +106,7 @@ describe('POST /api/auth/native/exchange integration', () => {
 
   test('exchanges a legacy generated API token with a null pepper and device authorization code', async () => {
     const user = await insertTestUser({ api_token_pepper: null });
-    const token = generateApiToken(
+    const token = await generateApiToken(
       user,
       { deviceAuthRequestCode: 'ABCD-EFGH' },
       { expiresIn: TOKEN_EXPIRY.thirtyDays }
@@ -246,7 +246,7 @@ describe('POST /api/auth/native/exchange integration', () => {
 
     const response = await POST(
       createRequest({
-        Authorization: `Bearer ${generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })}`,
+        Authorization: `Bearer ${await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })}`,
       })
     );
 
@@ -271,7 +271,7 @@ describe('POST /api/auth/native/exchange integration', () => {
 
     const response = await POST(
       createRequest({
-        Authorization: `Bearer ${generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })}`,
+        Authorization: `Bearer ${await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })}`,
       })
     );
 

@@ -81,7 +81,9 @@ describe('createSignedToken', () => {
       installServerSecretRead(async () => {
         throw missing;
       });
-      await expect(createSignedToken(payload)).rejects.toBe(missing);
+      await expect(createSignedToken(payload)).rejects.toThrow(
+        /^The Web token signer is not configured$/
+      );
       await expect(verifySignedTokenDetailed(fromEnv, options)).resolves.toEqual({
         status: 'invalid',
         reason: 'signature_invalid',

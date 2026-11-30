@@ -1,6 +1,5 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import ts from 'typescript';
 import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 import { installWebRuntimeSecrets } from './runtime-secrets';
 import { WEB_PRODUCTION_SECRET_NAMES } from './production-secret-names';
@@ -105,16 +104,7 @@ it.each(['lib/web-config.server.ts', '../../../packages/web-shared/src/lib/confi
   relativePath => {
     const path = resolve(__dirname, relativePath);
     const text = readFileSync(path, 'utf8');
-    const file = ts.createSourceFile(path, text, ts.ScriptTarget.Latest);
-    const names = new Set<string>(WEB_PRODUCTION_SECRET_NAMES);
-    const referenced = new Set<string>();
-    function visit(node: ts.Node): void {
-      if ((ts.isIdentifier(node) || ts.isStringLiteralLike(node)) && names.has(node.text)) {
-        referenced.add(node.text);
-      }
-      ts.forEachChild(node, visit);
-    }
-    visit(file);
-    expect([...referenced].sort()).toEqual([]);
+    const identifiers = new Set(text.match(/\b[A-Z][A-Z0-9_]*\b/g) ?? []);
+    expect(WEB_PRODUCTION_SECRET_NAMES.filter(name => identifiers.has(name))).toEqual([]);
   }
 );

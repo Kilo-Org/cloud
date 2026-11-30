@@ -4,7 +4,14 @@ import { setImmediate as nextMacrotask } from 'node:timers/promises';
 
 const cookieStore = new Map<string, { name: string; value: string }>();
 jest.mock('next/headers', () => ({
-  headers: async () => new Headers({ 'x-forwarded-for': '203.0.113.7' }),
+  headers: async () => {
+    const headers = new Headers({ 'x-forwarded-for': '203.0.113.7' });
+    const cookie = [...cookieStore.values()]
+      .map(({ name, value }) => `${name}=${value}`)
+      .join('; ');
+    if (cookie) headers.set('cookie', cookie);
+    return headers;
+  },
   cookies: async () => ({
     get: (name: string) => cookieStore.get(name),
     set: (name: string, value: string) => cookieStore.set(name, { name, value }),

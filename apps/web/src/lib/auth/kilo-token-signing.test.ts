@@ -330,7 +330,7 @@ describe('Token Functions', () => {
       try {
         await expect(
           generateApiToken(mockUser, undefined, { expiresIn: TOKEN_EXPIRY.oneHour })
-        ).rejects.toBe(missing);
+        ).rejects.toThrow(/^The Web token signer is not configured$/);
       } finally {
         globalThis.__kilocodeServerSecretRead = priorRead;
       }

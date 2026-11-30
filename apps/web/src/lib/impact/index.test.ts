@@ -200,7 +200,7 @@ describe('impact', () => {
   });
 
   it('reads the exact selected auth token without supplying the environment token', async () => {
-    const read = jest.fn(async () => ' sts-impact-token ');
+    const read = jest.fn(async (_name: string, _fallback: string) => ' sts-impact-token ');
     installServerSecretRead(
       Object.assign(read, { fromSts: (name: string) => name === 'IMPACT_AUTH_TOKEN' })
     );
@@ -230,7 +230,7 @@ describe('impact', () => {
   });
 
   it.each(['denied', 'blank'])('fails closed when the selected auth token is %s', async failure => {
-    const read = jest.fn(async () => {
+    const read = jest.fn(async (_name: string, _fallback: string) => {
       if (failure === 'denied') throw new Error('provider diagnostics must not escape');
       return ' \t';
     });

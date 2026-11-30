@@ -5,11 +5,6 @@ jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
 }));
 
-jest.mock('@kilocode/web-shared/lib/dotenvx', () => ({
-  getEnvVariable: (name: string) => `test-${name}`,
-  requireEnv: (name: string) => `test-${name}`,
-}));
-
 let mockMonitoredModelsError: Error | null = null;
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/preferred-models', () => ({
@@ -40,7 +35,12 @@ describe('GET /api/models/up', () => {
   let fetchSpy: jest.SpyInstance;
 
   beforeEach(() => {
-    process.env.MODELS_HEALTH_SECRET = 'test-models-monitor-secret';
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      MODELS_HEALTH_SECRET: 'test-models-monitor-secret',
+      R2_ACCOUNT_ID: 'test-analytics-account',
+      CF_ANALYTICS_ENGINE_TOKEN: 'test-analytics-token',
+    });
     mockMonitoredModelsError = null;
     fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(
       analyticsEngineResponse([
@@ -61,7 +61,7 @@ describe('GET /api/models/up', () => {
   });
 
   afterEach(() => {
-    fetchSpy.mockRestore();
+    jest.restoreAllMocks();
   });
 
   it('reports monitored models under their normalized Analytics Engine IDs', async () => {
@@ -86,17 +86,21 @@ describe('GET /api/models/up', () => {
   });
 
   it('accepts the selected models probe key instead of the environment key', async () => {
+    const prior = globalThis.__kilocodeServerSecretRead;
     installServerSecretRead(
-      Object.assign(async () => 'selected-models-key', {
-        fromSts: (name: string) => name === 'MODELS_HEALTH_SECRET',
-      })
+      Object.assign(
+        async (name: string, fallback: string) =>
+          name === 'MODELS_HEALTH_SECRET' ? 'selected-models-key' : fallback,
+        { fromSts: (name: string) => name === 'MODELS_HEALTH_SECRET' }
+      )
     );
     try {
       expect((await GET(makeRequest())).status).toBe(401);
       expect(fetchSpy).not.toHaveBeenCalled();
       expect((await GET(makeRequest('selected-models-key'))).status).toBe(200);
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
     } finally {
-      globalThis.__kilocodeServerSecretRead = undefined;
+      globalThis.__kilocodeServerSecretRead = prior;
     }
   });
 

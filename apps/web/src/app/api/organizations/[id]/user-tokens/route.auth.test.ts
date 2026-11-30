@@ -110,6 +110,10 @@ function bearer(token: string) {
   return new Headers({ authorization: `Bearer ${token}` });
 }
 
+function sessionHeaders() {
+  return new Headers({ cookie: 'next-auth.session-token=test-session' });
+}
+
 function signedClaims(extra: Record<string, unknown>, secret = getEnvVariable('NEXTAUTH_SECRET')) {
   const now = Math.floor(Date.now() / 1000);
   return jwt.sign(
@@ -426,7 +430,7 @@ describe('explicit organization access', () => {
     async role => {
       await inherited(role);
       for (const headers of [
-        new Headers(),
+        sessionHeaders(),
         bearer(await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })),
       ]) {
         const response = await request(headers, '{"resource":"api"}');
@@ -452,7 +456,7 @@ describe('explicit organization access', () => {
     'denies inherited %s explicit issuance',
     async role => {
       await inherited(role);
-      const response = await request(new Headers(), '{"resource":"api"}');
+      const response = await request(sessionHeaders(), '{"resource":"api"}');
       expect(response.status).toBe(role === 'member' ? 404 : 403);
       expect(await auditLogs()).toEqual([]);
     }
@@ -483,7 +487,7 @@ describe('explicit organization access', () => {
       .update(organizations)
       .set({ deleted_at: new Date().toISOString() })
       .where(eq(organizations.id, orgId));
-    expect((await request(new Headers(), '{"resource":"api"}')).status).toBe(404);
+    expect((await request(sessionHeaders(), '{"resource":"api"}')).status).toBe(404);
     expect(await auditLogs()).toEqual([]);
   });
 
@@ -494,7 +498,7 @@ describe('explicit organization access', () => {
     await db.update(kilocode_users).set({ is_admin: true }).where(eq(kilocode_users.id, user.id));
     for (const body of ['{"resource":"api"}', undefined]) {
       for (const headers of [
-        new Headers(),
+        sessionHeaders(),
         bearer(await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })),
       ]) {
         const response = await request(headers, body);
@@ -508,7 +512,7 @@ describe('explicit organization access', () => {
   test('keeps a global admin to the real organization role', async () => {
     await inherited('billing_manager');
     await db.update(kilocode_users).set({ is_admin: true }).where(eq(kilocode_users.id, user.id));
-    const response = await request(new Headers(), '{"resource":"api"}');
+    const response = await request(sessionHeaders(), '{"resource":"api"}');
     expect(response.status).toBe(403);
     expect(await response.json()).not.toHaveProperty('token');
     expect(await auditLogs()).toEqual([]);
@@ -517,7 +521,7 @@ describe('explicit organization access', () => {
   test('issues to a global admin who is a real organization owner', async () => {
     await inherited('owner');
     await db.update(kilocode_users).set({ is_admin: true }).where(eq(kilocode_users.id, user.id));
-    const response = await request(new Headers(), '{"resource":"api"}');
+    const response = await request(sessionHeaders(), '{"resource":"api"}');
     expect(response.status).toBe(200);
     expect(
       jwt.verify((await response.json()).token, getEnvVariable('NEXTAUTH_SECRET'))
@@ -531,7 +535,7 @@ describe('explicit organization access', () => {
     'preserves inherited %s attribution policy',
     async role => {
       await inherited(role);
-      const response = await request(new Headers(), '{"resource":"attribution"}');
+      const response = await request(sessionHeaders(), '{"resource":"attribution"}');
       expect(response.status).toBe(role === 'owner' ? 200 : 403);
       if (role === 'owner') {
         const { token } = await response.json();

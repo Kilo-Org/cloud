@@ -2227,7 +2227,13 @@ describe('binary step-up enforcement (REST)', () => {
     await sessionAdmin();
     // `proxy.ts` forwards the page request's path and method, so a page render
     // is an admin read.
-    mockHeaders.mockResolvedValue(new Headers({ 'x-pathname': '/admin', 'x-http-method': 'GET' }));
+    mockHeaders.mockResolvedValue(
+      new Headers({
+        cookie: 'next-auth.session-token=test-session',
+        'x-pathname': '/admin',
+        'x-http-method': 'GET',
+      })
+    );
     evaluateStepUp.mockResolvedValueOnce({
       state: { status: 'required' },
       proof: null,

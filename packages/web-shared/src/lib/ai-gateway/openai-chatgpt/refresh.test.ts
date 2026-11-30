@@ -209,8 +209,9 @@ describe('resolveOpenAiChatGptAccessToken', () => {
     storedRow = encryptedRow(buildConnection());
     const previousReader = globalThis.__kilocodeServerSecretRead;
     const name = 'OPENAI_CLIENT_SECRET';
-    const read = jest.fn(async (_name: string, _fallback: string): Promise<string> => {
-      throw new Error('synthetic-denied-marker');
+    const read = jest.fn(async (requestedName: string, fallback: string) => {
+      if (requestedName === name) throw new Error('synthetic-denied-marker');
+      return fallback;
     });
     installServerSecretRead(Object.assign(read, { fromSts: (key: string) => key === name }));
     try {

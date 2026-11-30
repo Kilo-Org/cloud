@@ -12,7 +12,14 @@ const REQUEST_HEADERS = {
   'x-vercel-ip-country': 'US',
 };
 jest.mock('next/headers', () => ({
-  headers: async () => new Headers(REQUEST_HEADERS),
+  headers: async () => {
+    const headers = new Headers(REQUEST_HEADERS);
+    const cookie = [...cookieStore.values()]
+      .map(({ name, value }) => `${name}=${value}`)
+      .join('; ');
+    if (cookie) headers.set('cookie', cookie);
+    return headers;
+  },
   cookies: async () => ({
     get: (name: string) => cookieStore.get(name),
     set: (name: string, value: string) => cookieStore.set(name, { name, value }),

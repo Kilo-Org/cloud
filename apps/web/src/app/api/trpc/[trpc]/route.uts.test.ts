@@ -593,7 +593,7 @@ describe('a selected UTS browser session beside a valid NextAuth session', () =>
   }
 
   test('the NextAuth fixture alone authenticates the request', async () => {
-    const response = await cookieBatch({}, 'theme=dark');
+    const response = await cookieBatch({}, 'theme=dark; next-auth.session-token=test-session');
 
     expect(response.status).toBe(200);
     expect(await response.text()).toContain(user.id);

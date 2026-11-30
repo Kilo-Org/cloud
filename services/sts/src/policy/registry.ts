@@ -66,6 +66,7 @@ export const POLICY_FILES = [
   'ci-cloud-extension-release.yaml',
   'ci-kilo-app-release.yaml',
   'ci-kilo-mcp-release.yaml',
+  'ci-kilo-app-release-preflight.yaml',
   'ci-auto-docs.yaml',
   'ci-kiloclaw-dev-push.yaml',
 ] as const;

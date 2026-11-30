@@ -748,17 +748,28 @@ test('both deploys admit only canonical main push CI completions and keep the ho
   assert.notEqual(production.concurrency.group, staging.concurrency.group);
 });
 
-test('deploy jobs check out without a mirror refresh on their critical path', () => {
+test('deploy jobs keep the required checkout and checkout options', () => {
+  const mobile = workflow('kilo-app-release');
   for (const document of [
     production,
     staging,
     workers,
     workflow('stage-vercel-deployment'),
     workflow('cloud-agent-runtime-publish'),
-    workflow('kilo-app-release'),
+    mobile,
     workflow('sts-deployment-watch'),
   ]) {
     for (const [name, job] of Object.entries(document.jobs)) {
+      if (document === mobile && name === 'preflight') {
+        const checkouts = job.steps.filter(step => step.uses?.includes('/checkout@'));
+        assert.equal(checkouts.length, 1, 'mobile preflight must check out once');
+        assert.equal(
+          checkouts[0].uses,
+          'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b'
+        );
+        assert.equal(checkouts[0].with.lfs, true, 'mobile preflight still needs Git LFS objects');
+        continue;
+      }
       for (const step of job.steps ?? []) {
         if (!step.uses?.includes('/checkout@')) continue;
         assert.match(step.uses, /^actions\/checkout@/, `${document.name} / ${name}`);

@@ -174,9 +174,19 @@ function validate(workflow) {
   assert.equal(mint['continue-on-error'], true, 'a failed mint must not fail the release');
   assert.equal(
     mint.env?.MCP_CATALOG_TOKEN_SECRET,
-    '${{ secrets.MCP_CATALOG_TOKEN_SECRET }}',
+    "${{ steps.sts-notes.outputs.MCP_CATALOG_TOKEN_SECRET || (vars.RELEASE_CATALOG_SECRET_SOURCE != 'sts' && secrets.MCP_CATALOG_TOKEN_SECRET) || '' }}",
     'the mint must authenticate with the shared MCP catalog secret'
   );
+  const mintKey = step(workflow, 'check-changes', 'sts-notes');
+  assert.equal(workflow.jobs['check-changes'].environment.name, 'release-catalog-notes');
+  assert.equal(workflow.jobs['check-changes'].permissions['id-token'], 'write');
+  assert.match(workflow.jobs['check-changes'].if, /github\.ref == 'refs\/heads\/main'/);
+  assert.deepEqual(mintKey.with, {
+    workload: 'ci-kilo-app-release-notes',
+    secrets: 'MCP_CATALOG_TOKEN_SECRET',
+  });
+  assert.match(mintKey.if, /vars\.RELEASE_CATALOG_SECRET_SOURCE == 'sts'/);
+  assert.match(mint.if, /steps\.sts-notes\.outcome == 'success'/);
   assert.match(
     mint.run,
     /\/api\/internal\/mcp-catalog\/token/,
@@ -1919,16 +1929,28 @@ test('the changelog history workflow rewrites through the mint and opens a PR', 
   );
   assert.ok(history.on.workflow_dispatch !== undefined, 'the rewrite must be manual only');
   assert.equal(history.on.push, undefined, 'a push must never rewrite the shipped notes');
-  assert.equal(history.permissions.contents, 'write');
-  assert.equal(history.permissions['pull-requests'], 'write');
-  // `gh pr create --assignee` is an Issues API operation.
-  assert.equal(history.permissions.issues, 'write', 'the PR assignee needs issues: write');
-
-  const jobSteps = history.jobs.rewrite.steps;
+  const job = history.jobs.rewrite;
+  assert.equal(job.permissions.contents, 'write');
+  assert.equal(job.permissions['pull-requests'], 'write');
+  assert.equal(job.permissions.issues, 'write', 'the PR assignee needs issues: write');
+  assert.equal(job.permissions['id-token'], 'write');
+  assert.equal(job.environment.name, 'release-catalog-notes');
+  assert.match(job.if, /github\.ref == 'refs\/heads\/main'/);
+  const jobSteps = job.steps;
+  const mintKey = jobSteps.find(item => item.id === 'sts-notes');
+  assert.deepEqual(mintKey.with, {
+    workload: 'ci-kilo-app-changelog-history',
+    secrets: 'MCP_CATALOG_TOKEN_SECRET',
+  });
+  assert.equal(mintKey.if, "vars.RELEASE_CATALOG_SECRET_SOURCE == 'sts'");
+  assert.equal(mintKey['continue-on-error'], undefined);
   const mint = jobSteps.find(item => item.id === 'mint');
   assert.ok(mint, 'the history workflow must mint its own token');
   assert.equal(mint['continue-on-error'], true);
-  assert.equal(mint.env.MCP_CATALOG_TOKEN_SECRET, '${{ secrets.MCP_CATALOG_TOKEN_SECRET }}');
+  assert.equal(
+    mint.env.MCP_CATALOG_TOKEN_SECRET,
+    "${{ steps.sts-notes.outputs.MCP_CATALOG_TOKEN_SECRET || (vars.RELEASE_CATALOG_SECRET_SOURCE != 'sts' && secrets.MCP_CATALOG_TOKEN_SECRET) || '' }}"
+  );
   assert.match(mint.run, /::add-mask::\$token/);
 
   const rewrite = jobSteps.find(item =>

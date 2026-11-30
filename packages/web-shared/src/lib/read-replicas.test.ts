@@ -1,4 +1,8 @@
-import { readReplicaInventory } from '@kilocode/web-shared/lib/read-replicas';
+import {
+  readReplicaInventory,
+  readReplicaInventoryFromSecrets,
+  readReplicaSlots,
+} from '@kilocode/web-shared/lib/read-replicas';
 
 const ALL_URLS = {
   POSTGRES_REPLICA_US_URL: 'postgres://us',
@@ -47,5 +51,83 @@ describe('readReplicaInventory', () => {
 
     expect(inventory.enabled).toHaveLength(3);
     expect(inventory.unknownDisabled).toEqual(['eu-central-3']);
+  });
+});
+
+describe('readReplicaSlots', () => {
+  it('lists every non-disabled replica without needing its URL', () => {
+    const slots = readReplicaSlots(envOf({ POSTGRES_REPLICAS_DISABLED: 'eu-central-2' }));
+
+    expect(slots.enabled.map(slot => slot.urlVariable)).toEqual([
+      'POSTGRES_REPLICA_US_URL',
+      'POSTGRES_REPLICA_EU_URL',
+    ]);
+    expect(slots.disabled).toEqual(['eu-central-2']);
+  });
+});
+
+describe('readReplicaInventoryFromSecrets', () => {
+  const originalDisabled = process.env.POSTGRES_REPLICAS_DISABLED;
+  const originalSource = process.env.SECRETS_SOURCE;
+  const originalRead = globalThis.__kilocodeServerSecretRead;
+
+  afterEach(() => {
+    if (originalDisabled === undefined) {
+      delete process.env.POSTGRES_REPLICAS_DISABLED;
+    } else {
+      process.env.POSTGRES_REPLICAS_DISABLED = originalDisabled;
+    }
+    if (originalSource === undefined) {
+      delete process.env.SECRETS_SOURCE;
+    } else {
+      process.env.SECRETS_SOURCE = originalSource;
+    }
+    globalThis.__kilocodeServerSecretRead = originalRead;
+  });
+
+  it('reads each enabled replica and omits one with an unset environment value', async () => {
+    delete process.env.POSTGRES_REPLICAS_DISABLED;
+    const read = jest.fn(async (name: string) => {
+      if (name === 'POSTGRES_REPLICA_EU_URL_2') return '';
+      return `postgres://sts/${name}`;
+    });
+
+    const inventory = await readReplicaInventoryFromSecrets(read);
+
+    expect(inventory.enabled.map(replica => replica.url)).toEqual([
+      'postgres://sts/POSTGRES_REPLICA_US_URL',
+      'postgres://sts/POSTGRES_REPLICA_EU_URL',
+    ]);
+  });
+
+  it('never reads a disabled replica', async () => {
+    process.env.POSTGRES_REPLICAS_DISABLED = 'us-west,eu-central-1,eu-central-2';
+    const read = jest.fn(async () => 'postgres://sts/db');
+
+    const inventory = await readReplicaInventoryFromSecrets(read);
+
+    expect(read).not.toHaveBeenCalled();
+    expect(inventory.enabled).toEqual([]);
+    expect(inventory.disabled).toHaveLength(3);
+  });
+
+  it.each(['missing', 'denied'])('rejects an STS %s failure instead of using env', async reason => {
+    delete process.env.POSTGRES_REPLICAS_DISABLED;
+    const failure = Object.assign(new Error(reason), { name: 'SecretUnavailableError', reason });
+    const read = jest.fn(async () => {
+      throw failure;
+    });
+
+    await expect(readReplicaInventoryFromSecrets(read)).rejects.toBe(failure);
+  });
+
+  it('fails closed when STS is selected but no secret read is installed', async () => {
+    delete process.env.POSTGRES_REPLICAS_DISABLED;
+    process.env.SECRETS_SOURCE = 'sts';
+    globalThis.__kilocodeServerSecretRead = undefined;
+
+    await expect(readReplicaInventoryFromSecrets()).rejects.toThrow(
+      'The server secret read is not installed, so the replica URL source cannot be selected'
+    );
   });
 });

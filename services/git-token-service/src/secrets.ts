@@ -8,9 +8,10 @@ import {
 
 /**
  * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
- * environment suffix) mapped to the binding it reads today. `NEXTAUTH_SECRET` resolves from
- * `/shared`; every other name resolves from `/workloads/git-token-service`.
- * services/sts/policy/git-token-service.yaml grants them all.
+ * environment suffix) mapped to the binding it reads today. `NEXTAUTH_SECRET`,
+ * `GITHUB_APP_CLIENT_SECRET` and `GITLAB_CLIENT_SECRET` resolve from `/shared`; every other name
+ * resolves from `/workloads/git-token-service`. services/sts/policy/git-token-service.yaml grants
+ * them all.
  *
  * Config-like identifiers stay on `env`: the GitHub client and app ids, `GITLAB_CLIENT_ID` and the
  * active key ids and public keys name no credential.
@@ -36,10 +37,10 @@ type BindingName = (typeof BINDINGS)[GitTokenServiceSecretName];
 type LegacySecretValue = string | { get(): Promise<string> };
 
 /**
- * `SECRETS_SOURCE` selects where every read goes: `secrets-store` reads the binding the deployment
- * holds today, `sts` reads the bundle over the `STS` service binding. An absent value means
- * `secrets-store`, so merging this path changes nothing until secrets-cutover flips the variable.
- * The `sts` source never falls back to the legacy binding: a failed bundle read fails the read.
+ * `SECRETS_SOURCE` selects where every read goes: `sts` reads the bundle over the `STS` service
+ * binding, `secrets-store` reads the binding the deployment holds today. Production sets `sts`;
+ * an absent value means `secrets-store`, so rollback is the reverse redeploy. The `sts` source
+ * never falls back to the legacy binding: a failed bundle read fails the read.
  */
 export type GitTokenServiceSecretsEnv = Partial<Record<BindingName, LegacySecretValue>> & {
   SECRETS_SOURCE?: string;

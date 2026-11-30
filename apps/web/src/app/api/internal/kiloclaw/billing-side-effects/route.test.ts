@@ -24,13 +24,14 @@ jest.mock('@kilocode/web-shared/lib/kiloclaw/stripe-price-ids.server', () => ({
   isIntroPriceId: jest.fn().mockReturnValue(true),
 }));
 
-jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
-  client: {
+jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
+  const client = {
     subscriptions: {
       retrieve: jest.fn(),
     },
-  },
-}));
+  };
+  return { getStripeClient: async () => client };
+});
 
 jest.mock('@/lib/impact/affiliate-events', () => ({
   enqueueAffiliateEventForUser: jest.fn(),

@@ -48,9 +48,14 @@ const mockCreateCloudAgentNextClient = jest.fn<
   cleanupSession: mockCleanupSession,
 }));
 
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: { get: jest.fn(async () => null) },
-}));
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const redisClient = { get: jest.fn(async () => null) };
+  return {
+    redisClient,
+    getRedisClient: async () => redisClient,
+    getDeferredRedisClient: async () => redisClient,
+  };
+});
 
 jest.mock('../db/security-findings', () => ({
   getSecurityFindingById: mockGetSecurityFindingById,

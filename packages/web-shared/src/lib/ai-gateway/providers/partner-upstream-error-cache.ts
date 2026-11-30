@@ -1,9 +1,11 @@
 import { createHash } from 'crypto';
 import { after } from 'next/server';
-import { redisClient } from '@kilocode/web-shared/lib/redis';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { partnerUpstreamErrorRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import { claimReportWindow } from '@kilocode/web-shared/lib/ai-gateway/report-window';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
+
+const CACHE_READ_TIMEOUT_MS = 200;
 
 /**
  * How long a session keeps passing over a partner after the partner's upstream failed for it. Each
@@ -59,7 +61,8 @@ export function rememberPartnerUpstreamError(session: PartnerSession): void {
   try {
     after(async () => {
       try {
-        await redisClient.set(key, '1', { ex: PARTNER_UPSTREAM_ERROR_TTL_SECONDS });
+        const redis = await getRedisClient();
+        await redis.set(key, '1', { ex: PARTNER_UPSTREAM_ERROR_TTL_SECONDS });
       } catch (error) {
         warn('write', error);
       }
@@ -70,18 +73,42 @@ export function rememberPartnerUpstreamError(session: PartnerSession): void {
   }
 }
 
+function cacheReadTimeoutError(): DOMException {
+  return new DOMException('Partner cache read timed out', 'TimeoutError');
+}
+
 /**
  * Whether the partner failed for the session recently; a hit restarts the window. Best effort: the
- * read uses the local Redis replica, whose lag may miss a recent failure, and Redis trouble is a
- * miss, so the partner is tried as usual.
+ * read uses the local Redis replica, whose lag may miss a recent failure. Redis trouble or expiry
+ * of the shared credential and command deadline is a miss, so the partner is tried as usual.
  */
 export async function hasRecentPartnerUpstreamError(session: PartnerSession): Promise<boolean> {
+  const deadline = performance.now() + CACHE_READ_TIMEOUT_MS;
+  const timeout = Promise.withResolvers<never>();
+  let expired = false;
+  const timer = setTimeout(() => {
+    expired = true;
+    timeout.reject(cacheReadTimeoutError());
+  }, CACHE_READ_TIMEOUT_MS);
   let hit: boolean;
   try {
-    hit = (await redisClient.exists(cacheKey(session))) > 0;
+    const exists = await Promise.race([
+      timeout.promise,
+      getRedisClient().then(redis => {
+        if (expired) return 0;
+        const key = cacheKey(session);
+        // A promise can resume after the deadline but before the timer callback runs.
+        if (performance.now() >= deadline) throw cacheReadTimeoutError();
+        return redis.exists(key);
+      }),
+    ]);
+    if (performance.now() >= deadline) throw cacheReadTimeoutError();
+    hit = exists > 0;
   } catch (error) {
     warn('read', error);
     return false;
+  } finally {
+    clearTimeout(timer);
   }
   if (hit) rememberPartnerUpstreamError(session);
   return hit;

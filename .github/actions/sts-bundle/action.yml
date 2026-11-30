@@ -18,6 +18,12 @@ inputs:
 # its consumer reads from a file would be declared as `<KEY>_FILE`; the script writes it to a mode
 # 0600 file under RUNNER_TEMP and sets the path.
 outputs:
+  DOC_WEBHOOK_SECRET:
+    description: 'Auto-docs webhook authentication key (ci-auto-docs)'
+    value: ${{ steps.bundle.outputs.DOC_WEBHOOK_SECRET }}
+  DOC_WEBHOOK_URL:
+    description: 'Auto-docs webhook URL (ci-auto-docs)'
+    value: ${{ steps.bundle.outputs.DOC_WEBHOOK_URL }}
   E2E_ACCESS_CLIENT_ID:
     description: 'Cloudflare Access service token client id of the Cloud Agent e2e Worker (ci-cloud-agent-e2e)'
     value: ${{ steps.bundle.outputs.E2E_ACCESS_CLIENT_ID }}
@@ -25,7 +31,7 @@ outputs:
     description: 'Cloudflare Access service token client secret of the Cloud Agent e2e Worker (ci-cloud-agent-e2e)'
     value: ${{ steps.bundle.outputs.E2E_ACCESS_CLIENT_SECRET }}
   MCP_CATALOG_TOKEN_SECRET:
-    description: 'Scoped production catalog token mint key (ci-cloud-catalog-merge)'
+    description: 'Scoped production mint key for the catalog and release notes'
     value: ${{ steps.bundle.outputs.MCP_CATALOG_TOKEN_SECRET }}
   SENTRY_AUTH_TOKEN:
     description: 'Cloud Agent source-map upload token (ci-cloud-agent-sentry or ci-cloud-agent-sentry-staging)'

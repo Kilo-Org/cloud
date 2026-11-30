@@ -2752,6 +2752,13 @@
       "when": 1795953999207,
       "tag": "0392_restrict_web_browser_readers",
       "breakpoints": true
+    },
+    {
+      "idx": 393,
+      "version": "7",
+      "when": 1796034451434,
+      "tag": "0393_drop_leaderboard_usage_daily",
+      "breakpoints": true
     }
   ]
 }

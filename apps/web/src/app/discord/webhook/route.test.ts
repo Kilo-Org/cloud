@@ -23,12 +23,13 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   DISCORD_BOT_TOKEN: 'test-bot-token',
   DISCORD_PUBLIC_KEY: 'test-public-key',
 }));
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: {
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const redisClient = {
     set: (key: string, value: string, options: { nx: boolean; ex: number }) =>
       mockRedisSet(key, value, options),
-  },
-}));
+  };
+  return { redisClient, getRedisClient: async () => redisClient };
+});
 jest.mock('@/lib/discord-bot', () => ({ processDiscordBotMessage: jest.fn() }));
 jest.mock('@/lib/integrations/discord-service', () => ({
   getInstallationByGuildId: (guildId: string) => mockGetInstallationByGuildId(guildId),

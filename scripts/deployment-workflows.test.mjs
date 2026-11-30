@@ -63,7 +63,10 @@ test('workflows use Blacksmith and only reference valid local actions', () => {
         violations.push(`${location} uses ${uses}`);
       }
       if (/^useblacksmith\/checkout@/i.test(uses)) {
-        const lfs = String(options?.lfs ?? '').trim().toLowerCase() === 'true';
+        const lfs =
+          String(options?.lfs ?? '')
+            .trim()
+            .toLowerCase() === 'true';
         if (lfs && String(options?.filter ?? '').trim() === 'blob:none') {
           violations.push(`${location} must not combine checkout LFS with blob:none`);
         }

@@ -24,9 +24,12 @@ it('states the exact range, first observation, read-only next step, and existing
 });
 
 it.each([
-  ['production', 'O11Y_SLACK_WEBHOOK_PAGE'],
-  ['staging', 'AUDIT_RELAY_SLACK_WEBHOOK_PAGE'],
-] as const)('uses the paging secret for %s', async (environment, name) => {
+  ['production', undefined, 'AUDIT_RELAY_SLACK_WEBHOOK_PAGE'],
+  ['production', 'legacy', 'AUDIT_RELAY_SLACK_WEBHOOK_PAGE'],
+  ['production', 'sts', 'O11Y_SLACK_WEBHOOK_PAGE'],
+  ['staging', undefined, 'AUDIT_RELAY_SLACK_WEBHOOK_PAGE'],
+  ['staging', 'sts', 'AUDIT_RELAY_SLACK_WEBHOOK_PAGE'],
+] as const)('uses the paging key in %s with selector %s', async (environment, source, name) => {
   const STS: BundleBinding = {
     async getBundle() {
       return {
@@ -43,9 +46,12 @@ it.each([
   };
   const http = recordingFetch(axiomOk);
   vi.stubGlobal('fetch', http.impl);
-  expect(await pageArchiveHole({ STS, AUDIT_ENVIRONMENT: environment }, 'sts:tokens', hole)).toBe(
-    true
-  );
+  const bindings = {
+    STS,
+    AUDIT_ENVIRONMENT: environment,
+    ...(source === undefined ? {} : { SECRETS_SOURCE: source }),
+  };
+  expect(await pageArchiveHole(bindings, 'sts:tokens', hole)).toBe(true);
   expect(http.requests).toHaveLength(1);
 });
 
@@ -62,7 +68,7 @@ it('does not post when the secret becomes available after the deadline', async (
   const http = recordingFetch(axiomOk);
   vi.stubGlobal('fetch', http.impl);
   const attempt = pageArchiveHole(
-    { STS, AUDIT_ENVIRONMENT: 'production' },
+    { STS, AUDIT_ENVIRONMENT: 'production', SECRETS_SOURCE: 'sts' },
     'sts:production:tokens:0',
     hole
   );

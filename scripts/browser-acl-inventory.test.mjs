@@ -1,24 +1,15 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { lstatSync, readFileSync, realpathSync } from 'node:fs';
-import { join } from 'node:path';
+import { realpathSync } from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import {
-  auditInventory,
-  manifest,
-  migration,
-  readReviews,
-  reviewSource,
-} from './browser-acl-inventory.mjs';
+import { auditInventory, migration, readReviews, reviewSource } from './browser-acl-inventory.mjs';
 
 const root = realpathSync(fileURLToPath(new URL('..', import.meta.url)));
 
 test('revokes PUBLIC and every reviewed broad table reader from both browser tables', () => {
-  const manifestPath = join(root, manifest);
-  assert(lstatSync(manifestPath).isFile(), `${manifest}: expected regular file`);
-  const reviewed = readReviews(readFileSync(manifestPath));
+  const { reviews: reviewed, missing, stale, migrationSql } = auditInventory(root);
   assert.deepEqual(reviewed.get('services/sts/sql/leases/setup.sql')?.readers, [
     'kilo_lease_replica_read',
   ]);
@@ -26,7 +17,6 @@ test('revokes PUBLIC and every reviewed broad table reader from both browser tab
     'uts_reader',
   ]);
 
-  const { missing, stale, migrationSql } = auditInventory(root);
   assert.equal(missing.length, 0, missing.slice(0, 20).join('\n'));
   assert.equal(stale.length, 0, `Stale review rows: ${stale.slice(0, 20).join(', ')}`);
 

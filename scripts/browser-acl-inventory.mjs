@@ -2,18 +2,44 @@
 // check and its fix mode. The manifest path and review format are the contract;
 // the check trusts nothing else.
 
+import { isUtf8 } from 'node:buffer';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { lstatSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  ftruncateSync,
+  lstatSync,
+  openSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  writeFileSync,
+} from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
 
 export const manifest = 'packages/db/src/browser-acl-inventory.tsv';
 export const migration = 'packages/db/src/migrations/0392_restrict_web_browser_readers.sql';
 
 const aclMarker = /gr[a]nt|default\s+[p]rivileges/i;
-const accessStatement =
-  /\bgr[a]nt\s+(?:all(?:\s+privileges)?|[a-z_]+(?:\s*\([^)]*\))?)(?:\s*,\s*[a-z_]+(?:\s*\([^)]*\))?)*\s+(?:on|to)\b/i;
-const defaultPrivilegesStatement = /\balter\s+default\s+[p]rivileges\b[^;]*?\bgr[a]nt\b/i;
+const sqlChunk = /[ \t\r\n\f]+|--[^\r\n]*|([a-z_][a-z_0-9.,()[\] \t\r\n\f]*;)/iy;
+const role = '[a-z_][a-z_0-9]*';
+const roles = `${role}(?: *, *${role})*`;
+const privilege = `${role}(?: *\\([a-z_0-9, ]+\\))?`;
+const privilegeList = `(?:all(?: privileges)?|${privilege}(?: *, *${privilege})*)`;
+const accessStatement = new RegExp(
+  `^gr[a]nt ${privilegeList}(?: on [a-z_0-9.,()[\\] ]+)? to ${roles}(?: with (?:gr[a]nt|admin) option)? *;$`,
+  'i'
+);
+const defaultPrivilegesStatement = new RegExp(
+  `^alter default [p]rivileges(?: for (?:role|user) ${roles})?(?: in schema ${roles})? (.+)$`,
+  'i'
+);
+const defaultPrivilegesRevocation = new RegExp(
+  `^revoke (?:gr[a]nt option for )?${privilegeList} on (?:schemas|tables|sequences|functions|routines|types) from ${roles}(?: cascade| restrict)? *;$`,
+  'i'
+);
 const generatedDbMetadata =
   /^packages\/db\/src\/migrations\/meta\/(?:\d{4}_snapshot|_journal)\.json$/;
 
@@ -27,14 +53,58 @@ export function hasAclMarker(source) {
   return sourceTexts(source).some(text => aclMarker.test(text));
 }
 
-// A file that hands database access to a role needs a human disposition. Only
-// closed statement forms count: a privilege list over an object, a role
-// membership statement, and a statement inside an ALTER DEFAULT ... PRIVILEGES
-// block. Prose such as "allows a token" does not.
-export function hasDatabaseAccess(source) {
-  return sourceTexts(source).some(
-    text => accessStatement.test(text) || defaultPrivilegesStatement.test(text)
-  );
+// Prove only a standalone SQL script of known ACL statements and marker-free
+// line comments. Opaque blocks, strings, and markers in prose require review.
+export function extractDatabaseAccess(source) {
+  if (source.includes(0) || !isUtf8(source)) return undefined;
+  const text = source.toString('utf8');
+  const statements = [];
+  let hasAccess = false;
+  sqlChunk.lastIndex = 0;
+  while (sqlChunk.lastIndex < text.length) {
+    const chunk = sqlChunk.exec(text);
+    if (chunk === null) return undefined;
+    const statement = chunk[1];
+    if (statement === undefined) {
+      if (aclMarker.test(chunk[0])) return undefined;
+      continue;
+    }
+    const flat = statement.replace(/[ \t\r\n\f]+/g, ' ');
+    const defaults = defaultPrivilegesStatement.exec(flat);
+    if (accessStatement.test(defaults?.[1] ?? flat)) hasAccess = true;
+    else if (defaults === null || !defaultPrivilegesRevocation.test(defaults[1])) return undefined;
+    statements.push(statement);
+  }
+  return { statements, hasAccess };
+}
+
+export function findPinnedSource(root, file, sha256) {
+  const historyLimit = 100;
+  let commits;
+  try {
+    commits = execFileSync(
+      'git',
+      ['--literal-pathspecs', 'log', `--max-count=${historyLimit}`, '--format=%H', '--', file],
+      { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }
+    ).trim();
+  } catch {
+    return undefined;
+  }
+  if (!commits) return undefined;
+  for (const commit of commits.split('\n')) {
+    let source;
+    try {
+      source = execFileSync('git', ['cat-file', 'blob', `${commit}:${file}`], {
+        cwd: root,
+        maxBuffer: 16 * 1024 * 1024,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+    } catch {
+      continue;
+    }
+    if (fingerprint(source) === sha256) return source;
+  }
+  return undefined;
 }
 
 function fingerprint(source, link) {
@@ -77,22 +147,10 @@ export function reviewSource(file, source, reviewed, link) {
   return review;
 }
 
-// The manifest must not contain a marker, so a path row percent-escapes the
-// first character of every marker occurrence. readReviews() decodes the row.
+// Escape record delimiters as well as markers; the reader decodes each path.
 export function encodeManifestPath(file) {
-  const marker = new RegExp(aclMarker.source, 'gi');
-  let encoded = '';
-  let offset = 0;
-  for (const match of file.matchAll(marker)) {
-    encoded += escapePercent(file.slice(offset, match.index));
-    encoded += `%${file[match.index].codePointAt(0).toString(16)}`;
-    offset = match.index + 1;
-  }
-  return encoded + escapePercent(file.slice(offset));
-}
-
-function escapePercent(text) {
-  return text.split('%').join('%25');
+  const reserved = new RegExp(`^#|[%\\t\\r\\n]|(?=${aclMarker.source}).`, 'gi');
+  return file.replace(reserved, char => `%${char.charCodeAt(0).toString(16).padStart(2, '0')}`);
 }
 
 function trackedPaths(root) {
@@ -123,6 +181,28 @@ function checkoutPath(root, file, checkedDirectories) {
   return path;
 }
 
+function manifestPath(root, tracked, checkedDirectories) {
+  const mode = tracked.get(manifest);
+  if (mode !== '100644' && mode !== '100755') {
+    throw new Error(`${manifest}: expected tracked regular file`);
+  }
+  const path = checkoutPath(root, manifest, checkedDirectories);
+  if (!lstatSync(path).isFile()) throw new Error(`${manifest}: expected regular checkout file`);
+  return path;
+}
+
+export function writeManifest(root, content) {
+  const path = manifestPath(root, trackedPaths(root), new Set());
+  const fd = openSync(path, constants.O_WRONLY | constants.O_NOFOLLOW);
+  try {
+    if (!fstatSync(fd).isFile()) throw new Error(`${manifest}: expected regular checkout file`);
+    ftruncateSync(fd);
+    writeFileSync(fd, content);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function trackedSymlinks(root, tracked, checkedDirectories) {
   const byTarget = new Map();
   for (const [file, mode] of tracked) {
@@ -144,17 +224,24 @@ function trackedSymlinks(root, tracked, checkedDirectories) {
   return byTarget;
 }
 
-// Every tracked source that needs a review row, in `git ls-files` order. A
-// symlink row follows its target's row.
-export function discoverAclSources(root) {
-  return scanInventory(root).entries;
-}
-
-function scanInventory(root) {
+// Scans one source at a time; the fixer only inspects absent or changed rows.
+export function auditInventory(root, onUnmatched) {
   const checkedDirectories = new Set();
   const tracked = trackedPaths(root);
+  const path = manifestPath(root, tracked, checkedDirectories);
+  const original = readFileSync(path, { flag: constants.O_RDONLY | constants.O_NOFOLLOW });
+  const reviews = readReviews(original);
+  const unseen = new Set(reviews.keys());
+  const missing = [];
+  function check(file, source, link) {
+    unseen.delete(file);
+    const review = reviews.get(file);
+    const sha256 = fingerprint(source, link);
+    if (review?.sha256 === sha256) return;
+    missing.push(`${file}: ${review ? 'changed' : 'unreviewed'} ACL source (${sha256})`);
+    onUnmatched?.({ file, source, link, sha256, review });
+  }
   const symlinks = trackedSymlinks(root, tracked, checkedDirectories);
-  const entries = [];
   let migrationSql;
   for (const [file, mode] of tracked) {
     if (mode === '120000') continue;
@@ -165,43 +252,21 @@ function scanInventory(root) {
       file.split('/').includes('node_modules');
     if (excluded && aliases === undefined) continue;
 
-    const path = checkoutPath(root, file, checkedDirectories);
-    if (!lstatSync(path).isFile()) throw new Error(`${file}: tracked type does not match checkout`);
-    const source = readFileSync(path);
-    if (file === migration) migrationSql = source.toString('utf8');
-    if (!excluded && hasAclMarker(source)) {
-      entries.push({ file, source, sha256: fingerprint(source) });
+    let source = original;
+    if (file !== manifest) {
+      const path = checkoutPath(root, file, checkedDirectories);
+      if (!lstatSync(path).isFile())
+        throw new Error(`${file}: tracked type does not match checkout`);
+      source = readFileSync(path);
     }
+    if (file === migration) migrationSql = source.toString('utf8');
+    const marked = hasAclMarker(source);
+    if (!excluded && marked) check(file, source);
     if (aliases !== undefined) {
       for (const alias of aliases) {
-        if (!hasAclMarker(source) && !hasAclMarker(alias.link)) continue;
-        entries.push({
-          file: alias.file,
-          source,
-          link: alias.link,
-          sha256: fingerprint(source, alias.link),
-        });
+        if (marked || hasAclMarker(alias.link)) check(alias.file, source, alias.link);
       }
     }
   }
-  return { entries, migrationSql };
-}
-
-// What the inventory check compares: detected sources whose row is absent or
-// stale, and rows that no longer match a detected source.
-export function auditInventory(root) {
-  const reviews = readReviews(readFileSync(join(root, manifest)));
-  const { entries, migrationSql } = scanInventory(root);
-  const missing = [];
-  for (const entry of entries) {
-    const review = reviews.get(entry.file);
-    if (review?.sha256 !== entry.sha256) {
-      missing.push(
-        `${entry.file}: ${review ? 'changed' : 'unreviewed'} ACL source (${entry.sha256})`
-      );
-    } else {
-      reviews.delete(entry.file);
-    }
-  }
-  return { missing, stale: [...reviews.keys()], migrationSql };
+  return { original, reviews, missing, stale: [...unseen], migrationSql };
 }

@@ -4,22 +4,23 @@
 //
 //   pnpm check:browser-acl-inventory --fix
 //
-// --fix rewrites the hash column of existing rows whose source bytes changed
-// and appends a `none` row for a newly detected file only when that file
-// contains no database access statement. An existing disposition is never
-// changed, and a row is never removed without --prune. Without --fix the script
-// reports what it would change and exits non-zero when the manifest is stale.
+// --fix renews existing hashes only when the pinned and current sources have
+// the same recognized access statements, and adds `none` only for sources
+// proven to contain no access statement. Dispositions never change; --prune
+// is required to remove rows. Without --fix, pending changes cause failure.
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 
 import {
-  discoverAclSources,
+  auditInventory,
   encodeManifestPath,
-  hasDatabaseAccess,
+  extractDatabaseAccess,
+  findPinnedSource,
+  hasAclMarker,
   manifest,
-  readReviews,
+  writeManifest,
 } from './browser-acl-inventory.mjs';
 
 const options = new Set(process.argv.slice(2));
@@ -31,13 +32,14 @@ for (const option of options) {
 }
 const fix = options.has('--fix');
 const prune = options.has('--prune');
+if (prune && !fix) {
+  console.error('browser-acl-inventory: --prune requires --fix');
+  process.exit(2);
+}
 
 const root = realpathSync(
   execFileSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).trim()
 );
-const manifestPath = join(root, manifest);
-const original = readFileSync(manifestPath);
-readReviews(original);
 
 function parseRows(text) {
   const lines = text.split('\n');
@@ -49,42 +51,47 @@ function parseRows(text) {
   });
 }
 
-const rows = parseRows(original.toString('utf8'));
-const detected = discoverAclSources(root);
-const detectedByFile = new Map(detected.map(entry => [entry.file, entry]));
-const rowFiles = new Set(rows.filter(row => row.file !== undefined).map(row => row.file));
-
 const rewrites = new Map();
-const staleRows = [];
-for (const row of rows) {
-  if (row.file === undefined) continue;
-  const entry = detectedByFile.get(row.file);
-  if (entry === undefined) {
-    staleRows.push(row);
-  } else if (entry.sha256 !== row.sha256) {
-    rewrites.set(row.file, entry.sha256);
-  }
-}
-
 const needsReview = [];
 const additions = [];
-for (const entry of detected) {
-  if (rowFiles.has(entry.file)) continue;
-  if (hasDatabaseAccess(entry.source)) needsReview.push(entry.file);
-  else additions.push({ file: entry.file, sha256: entry.sha256 });
-}
+const { original, stale } = auditInventory(root, ({ file, source, link, sha256, review }) => {
+  function requireReview(reason) {
+    needsReview.push(`NEEDS REVIEW: ${file} (${reason})`);
+  }
 
-const removed = prune ? staleRows : [];
-const kept = prune ? [] : staleRows;
-const staleReport = kept.map(row =>
-  existsSync(join(root, row.file))
-    ? `STALE ROW: ${row.file} no longer contains an ACL marker (pass --prune to remove the row)`
-    : `DELETED: ${row.file} is not in the checkout (pass --prune to remove the row)`
+  if (review && link !== undefined) return requireReview('changed symlink fingerprint');
+  const current = extractDatabaseAccess(source);
+  if (current === undefined || (link !== undefined && hasAclMarker(link))) {
+    return requireReview('unrecognized ACL source syntax');
+  }
+  if (!review) {
+    if (current.hasAccess) return requireReview('contains a database access statement');
+    additions.push({ file, sha256 });
+    return;
+  }
+
+  const pinned = findPinnedSource(root, file, review.sha256);
+  if (pinned === undefined) return requireReview('pinned source not found in git history');
+  const previous = extractDatabaseAccess(pinned);
+  if (previous === undefined) return requireReview('unrecognized pinned ACL source syntax');
+  // Checking order as well as membership keeps revocations and repeated statements intact.
+  if (
+    previous.statements.length !== current.statements.length ||
+    previous.statements.some((statement, index) => statement !== current.statements[index])
+  ) {
+    return requireReview('database access statements changed');
+  }
+  rewrites.set(file, sha256);
+});
+const removed = prune ? stale : [];
+const kept = prune ? [] : stale;
+const staleReport = kept.map(file =>
+  existsSync(join(root, file))
+    ? `STALE ROW: ${file} no longer contains an ACL marker (pass --prune to remove the row)`
+    : `DELETED: ${file} is not in the checkout (pass --prune to remove the row)`
 );
 
-let exitCode = 0;
-if (needsReview.length > 0) exitCode = 1;
-if (staleRows.length > 0 && !prune) exitCode = 1;
+let exitCode = needsReview.length > 0 || kept.length > 0 ? 1 : 0;
 
 if (rewrites.size > 0) {
   console.log(`${fix ? 'rewrote' : 'stale'} hash: ${[...rewrites.keys()].join(', ')}`);
@@ -95,10 +102,10 @@ if (additions.length > 0) {
   );
 }
 if (removed.length > 0) {
-  console.log(`removed row: ${removed.map(row => row.file).join(', ')}`);
+  console.log(`removed row: ${removed.join(', ')}`);
 }
 for (const line of staleReport) console.error(line);
-for (const file of needsReview) console.error(`NEEDS REVIEW: ${file}`);
+for (const line of needsReview) console.error(line);
 
 if (!fix) {
   if (rewrites.size > 0 || additions.length > 0) exitCode = 1;
@@ -108,13 +115,13 @@ if (!fix) {
 }
 
 if (rewrites.size === 0 && additions.length === 0 && removed.length === 0) {
-  console.log('inventory: up to date');
+  if (exitCode === 0) console.log('inventory: up to date');
   process.exit(exitCode);
 }
 
-const removedFiles = new Set(removed.map(row => row.file));
+const removedFiles = new Set(removed);
 const lines = [];
-for (const row of rows) {
+for (const row of parseRows(original.toString('utf8'))) {
   if (row.file === undefined) {
     lines.push(row.raw);
     continue;
@@ -126,6 +133,6 @@ for (const row of rows) {
 for (const entry of additions) {
   lines.push(`${encodeManifestPath(entry.file)}\t${entry.sha256}\tnone`);
 }
-writeFileSync(manifestPath, `${lines.join('\n')}\n`);
+writeManifest(root, `${lines.join('\n')}\n`);
 console.log(`wrote ${manifest}`);
 process.exit(exitCode);

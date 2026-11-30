@@ -63,7 +63,7 @@ function RequestSection({
             label: 'Inference cost',
             value: inference ? formatMicrodollarsAsUsd(inference.cost_microdollars) : ABSENT,
           },
-          { label: 'API', value: apiKindLabel(call.api_kind) },
+          { label: 'API', value: call.api_kind ? apiKindLabel(call.api_kind) : ABSENT },
           copyableItem('Session', call.session_id),
           copyableItem('Request ID', call.request_id),
         ]}

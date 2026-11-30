@@ -1,0 +1,1 @@
+ALTER TABLE "enkrypt_usage" ALTER COLUMN "api_kind_id" DROP NOT NULL;

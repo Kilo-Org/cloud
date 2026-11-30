@@ -2780,6 +2780,13 @@
       "when": 1796070574693,
       "tag": "0396_numeric_id_defaults",
       "breakpoints": true
+    },
+    {
+      "idx": 397,
+      "version": "7",
+      "when": 1796076476882,
+      "tag": "0397_enkrypt_usage_nullable_api_kind",
+      "breakpoints": true
     }
   ]
 }

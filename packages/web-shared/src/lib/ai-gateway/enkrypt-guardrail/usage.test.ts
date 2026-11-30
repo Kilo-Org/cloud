@@ -2,7 +2,6 @@ import { describe, expect, it, jest } from '@jest/globals';
 import { randomUUID } from 'crypto';
 import { eq } from 'drizzle-orm';
 import {
-  api_kind,
   enkrypt_usage,
   enkrypt_usage_decision,
   enkrypt_usage_detector,
@@ -66,7 +65,7 @@ describe('recordEnkryptUsage', () => {
         kilo_user_id: enkrypt_usage.kilo_user_id,
         session_id: enkrypt_usage.session_id,
         microdollar_usage_id: enkrypt_usage.microdollar_usage_id,
-        api_kind: api_kind.api_kind,
+        api_kind_id: enkrypt_usage.api_kind_id,
         decision: enkrypt_usage_decision.decision,
         enkrypt_credits_cost: enkrypt_usage.enkrypt_credits_cost,
         charged_microdollars: enkrypt_usage.charged_microdollars,
@@ -77,7 +76,6 @@ describe('recordEnkryptUsage', () => {
         total_characters: enkrypt_usage.total_characters,
       })
       .from(enkrypt_usage)
-      .innerJoin(api_kind, eq(api_kind.api_kind_id, enkrypt_usage.api_kind_id))
       .innerJoin(
         enkrypt_usage_guardrail,
         eq(enkrypt_usage_guardrail.guardrail_id, enkrypt_usage.guardrail_id)
@@ -92,7 +90,7 @@ describe('recordEnkryptUsage', () => {
         kilo_user_id: usageRecord.kiloUserId,
         session_id: 'ses_guardrail',
         microdollar_usage_id: microdollarUsageId,
-        api_kind: 'messages',
+        api_kind_id: null,
         decision: 'blocked',
         enkrypt_credits_cost: 7,
         charged_microdollars: 7 * MICRODOLLARS_PER_ENKRYPT_CREDIT,
@@ -151,11 +149,9 @@ describe('recordEnkryptUsage', () => {
 
   it('creates and reuses lookup values for concurrent usage records without losing a debit', async () => {
     const microdollarUsageId = randomUUID();
-    const apiKind = `test-api-${randomUUID()}` as EnkryptUsageRecord['apiKind'];
     const decision = `test-decision-${randomUUID()}` as EnkryptUsageRecord['decision'];
     const detector = `test-detector-${randomUUID()}` as EnkryptDetectorId;
     const usageRecord = await enkryptUsageRecordForNewOrganization({
-      apiKind,
       decision,
       microdollarUsageId,
       detectorsFired: [detector, 'pii'],
@@ -164,12 +160,10 @@ describe('recordEnkryptUsage', () => {
 
     await Promise.all(Array.from({ length: 5 }, () => recordEnkryptUsage(usageRecord)));
 
-    const apiKinds = await db.select().from(api_kind).where(eq(api_kind.api_kind, apiKind));
     const decisions = await db
       .select()
       .from(enkrypt_usage_decision)
       .where(eq(enkrypt_usage_decision.decision, decision));
-    expect(apiKinds).toHaveLength(1);
     expect(decisions).toHaveLength(1);
     expect(
       await db
@@ -191,7 +185,7 @@ describe('recordEnkryptUsage', () => {
     expect(rows).toHaveLength(5);
     expect(rows).toEqual(
       Array.from({ length: 5 }, () => ({
-        api_kind_id: apiKinds[0].api_kind_id,
+        api_kind_id: null,
         decision_id: decisions[0].decision_id,
         microdollar_usage_id: microdollarUsageId,
       }))
@@ -205,7 +199,6 @@ describe('recordEnkryptUsage', () => {
   it('does not block another organization sharing lookups while a debit transaction is held open', async () => {
     const first = await enkryptUsageRecordForNewOrganization();
     const second = await enkryptUsageRecordForNewOrganization();
-    await db.insert(api_kind).values({ api_kind: 'messages' }).onConflictDoNothing();
     await db.insert(enkrypt_usage_decision).values({ decision: 'blocked' }).onConflictDoNothing();
 
     const debitHeld = Promise.withResolvers<void>();
@@ -289,9 +282,8 @@ describe('recordEnkryptUsage', () => {
   });
 
   it('rolls back lookup values, usage, and financial changes when the transaction fails', async () => {
-    const apiKind = `test-api-${randomUUID()}` as EnkryptUsageRecord['apiKind'];
     const decision = `test-decision-${randomUUID()}` as EnkryptUsageRecord['decision'];
-    const usageRecord = await enkryptUsageRecordForNewOrganization({ apiKind, decision });
+    const usageRecord = await enkryptUsageRecordForNewOrganization({ decision });
     const { organizationId } = usageRecord;
     const transaction = db.transaction.bind(db);
     const failure = jest.spyOn(db, 'transaction').mockImplementationOnce(callback =>
@@ -312,7 +304,6 @@ describe('recordEnkryptUsage', () => {
     expect(
       await db.select().from(enkrypt_usage).where(eq(enkrypt_usage.organization_id, organizationId))
     ).toEqual([]);
-    expect(await db.select().from(api_kind).where(eq(api_kind.api_kind, apiKind))).toEqual([]);
     expect(
       await db
         .select()

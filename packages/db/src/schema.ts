@@ -11861,9 +11861,7 @@ export const enkrypt_usage = pgTable(
     session_id: text(),
     // Scans can commit before inference accounting, or reject a request without inference usage.
     microdollar_usage_id: uuid(),
-    api_kind_id: integer()
-      .notNull()
-      .references(() => api_kind.api_kind_id),
+    api_kind_id: integer().references(() => api_kind.api_kind_id),
     decision_id: integer()
       .notNull()
       .references(() => enkrypt_usage_decision.decision_id),

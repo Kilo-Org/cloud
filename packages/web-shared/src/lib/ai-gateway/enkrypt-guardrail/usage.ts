@@ -4,7 +4,6 @@ import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import { after } from 'next/server';
 import { eq, inArray } from 'drizzle-orm';
 import {
-  api_kind,
   enkrypt_usage,
   enkrypt_usage_decision,
   enkrypt_usage_detector,
@@ -208,19 +207,6 @@ export async function recordEnkryptUsageLocally(
     : enkryptCreditsToMicrodollars(usageWrite.creditsCost);
 
   const outcome = await fromDb.transaction(async tx => {
-    const apiKindId = await lookupId(
-      () =>
-        tx
-          .select({ id: api_kind.api_kind_id })
-          .from(api_kind)
-          .where(eq(api_kind.api_kind, usageWrite.apiKind)),
-      () =>
-        tx
-          .insert(api_kind)
-          .values({ api_kind: usageWrite.apiKind })
-          .onConflictDoNothing({ target: api_kind.api_kind })
-          .returning({ id: api_kind.api_kind_id })
-    );
     const decisionId = await lookupId(
       () =>
         tx
@@ -259,7 +245,6 @@ export async function recordEnkryptUsageLocally(
         kilo_user_id: usageWrite.kiloUserId,
         session_id: usageWrite.sessionId,
         microdollar_usage_id: usageWrite.microdollarUsageId ?? null,
-        api_kind_id: apiKindId,
         decision_id: decisionId,
         enkrypt_credits_cost: usageWrite.creditsCost,
         charged_microdollars: chargedMicrodollars,

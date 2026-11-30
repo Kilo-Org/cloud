@@ -154,7 +154,7 @@ function selectEnkryptCalls(tx: typeof readDb, where: SQL | undefined) {
       added_latency_ms: enkrypt_usage.added_latency_ms,
     })
     .from(enkrypt_usage)
-    .innerJoin(api_kind, eq(api_kind.api_kind_id, enkrypt_usage.api_kind_id))
+    .leftJoin(api_kind, eq(api_kind.api_kind_id, enkrypt_usage.api_kind_id))
     .innerJoin(
       enkrypt_usage_decision,
       eq(enkrypt_usage_decision.decision_id, enkrypt_usage.decision_id)

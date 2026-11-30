@@ -923,6 +923,31 @@ describe('organizations.requestLogs trpc router', () => {
       ).resolves.toEqual([]);
     });
 
+    it('returns calls with and without an API kind', async () => {
+      const lookups = await enkryptLookups();
+      const withoutApiKind = enkryptRow(lookups, {
+        organization_id: organization.id,
+        api_kind_id: null,
+        created_at: minutesAgo(1),
+      });
+      const historical = enkryptRow(lookups, {
+        organization_id: organization.id,
+        api_kind_id: lookups.apiKind.messages,
+        created_at: minutesAgo(2),
+      });
+      await db.insert(enkrypt_usage).values([withoutApiKind, historical]);
+
+      const caller = await createCallerForUser(owner.id);
+      const rows = await caller.organizations.requestLogs.listEnkryptUsage({
+        organizationId: organization.id,
+      });
+
+      expect(rows.map(row => ({ id: row.id, api_kind: row.api_kind }))).toEqual([
+        { id: withoutApiKind.id, api_kind: null },
+        { id: historical.id, api_kind: 'messages' },
+      ]);
+    });
+
     it("returns the organization's guardrail calls from the last 24 hours, newest first", async () => {
       const lookups = await enkryptLookups();
       const tooOldAt = hoursAgo(25);
@@ -1176,6 +1201,36 @@ describe('organizations.requestLogs trpc router', () => {
           })
         ).rejects.toMatchObject({ code: 'NOT_FOUND' });
       }
+    });
+
+    it('returns request details when all calls lack an API kind', async () => {
+      const lookups = await enkryptLookups();
+      const requestId = randomUUID();
+      const first = enkryptRow(lookups, {
+        organization_id: organization.id,
+        microdollar_usage_id: requestId,
+        api_kind_id: null,
+        created_at: minutesAgo(2),
+      });
+      const second = enkryptRow(lookups, {
+        organization_id: organization.id,
+        microdollar_usage_id: requestId,
+        api_kind_id: null,
+        created_at: minutesAgo(1),
+      });
+      await db.insert(enkrypt_usage).values([second, first]);
+
+      const caller = await createCallerForUser(owner.id);
+      const result = await caller.organizations.requestLogs.getEnkryptRequestDetails({
+        organizationId: organization.id,
+        requestId,
+      });
+
+      expect(result.calls.map(row => ({ id: row.id, api_kind: row.api_kind }))).toEqual([
+        { id: first.id, api_kind: null },
+        { id: second.id, api_kind: null },
+      ]);
+      expect(result.inference).toBeNull();
     });
 
     it('returns the calls of a blocked request without inference usage, oldest first', async () => {

@@ -99,7 +99,7 @@ environmentGrants:
     const stub = getBundleStub(env, config, 'fixture-web');
     await runInDurableObject(stub, async (_instance, state) => {
       const object = new TargetBundleDO(state, env);
-      await object.putBundle({
+      const bundle = {
         ...(await workloadBundle({
           APP_STAGE_KEY: { version: 1 },
           APP_PREVIEW_KEY: { version: 2 },
@@ -107,7 +107,8 @@ environmentGrants:
         workload: 'fixture-web',
         policyHash: await index.workloadHash('staging', 'fixture-web'),
         missing: ['STAGE_MISSING_KEY', 'PREVIEW_MISSING_KEY'],
-      });
+      };
+      await object.putBundle(bundle);
       const custom = await object.getBundle(
         'fixture-web',
         'staging',
@@ -130,6 +131,46 @@ environmentGrants:
       expect(Object.keys(preview.secrets)).toEqual(['APP_PREVIEW_KEY']);
       expect(preview.missing).toEqual(['PREVIEW_MISSING_KEY']);
       expect(preview.etag).not.toEqual(custom.etag);
+
+      const refreshedAt = new Date(Date.parse(bundle.fetchedAt) + 1_000).toISOString();
+      expect(
+        await object.putBundle({ ...bundle, fetchedAt: refreshedAt, stale: true })
+      ).toMatchObject({ status: 'stored', changed: false });
+      const decrypt = vi.spyOn(crypto.subtle, 'decrypt');
+      const sign = vi.spyOn(crypto.subtle, 'sign');
+      for (const [target, etag] of [
+        ['preview', preview.etag],
+        ['custom:env_Stage1', custom.etag],
+      ] as const) {
+        expect(
+          await object.getBundle('fixture-web', 'staging', { ifNoneMatch: etag }, null, target)
+        ).toEqual({ status: 'not_modified', etag, stale: true, fetchedAt: refreshedAt });
+      }
+      expect({ decrypts: decrypt.mock.calls.length, hmacs: sign.mock.calls.length }).toEqual({
+        decrypts: 0,
+        hmacs: 0,
+      });
+
+      await object.putBundle({
+        ...bundle,
+        secrets: {
+          ...bundle.secrets,
+          APP_PREVIEW_KEY: { value: 'rotated-fixture-value', version: 2, id: 'id-APP_PREVIEW_KEY' },
+        },
+      });
+      const updated = await object.getBundle(
+        'fixture-web',
+        'staging',
+        { ifNoneMatch: preview.etag },
+        null,
+        'preview'
+      );
+      if (updated.status !== 'ok')
+        throw new Error(`expected updated bundle, got ${updated.status}`);
+      expect(updated.etag).not.toBe(preview.etag);
+      expect(updated).toMatchObject({
+        secrets: { APP_PREVIEW_KEY: { value: 'rotated-fixture-value', version: 2 } },
+      });
       expect(await object.getBundle('fixture-web', 'staging', {}, null)).toEqual({
         status: 'denied',
         reason: 'identity_rejected',

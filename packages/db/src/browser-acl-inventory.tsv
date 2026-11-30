@@ -593,8 +593,8 @@ apps/web/src/lib/usage-record-auth.ts	871a651c205852e57cb09875116a3681389979b8b6
 apps/web/src/lib/user/deletion-queue/deletion-identity-fence.test.ts	1c027517ba48ed81aa9e2e9bc00f40e857ce1f57a55d8fa2ff25914fb2ae7d5c	none
 apps/web/src/lib/user/index.test.ts	b090ae7baeffb592dcf0111db5c7ed119452e1566a7473af7d61b34db73a084d	none
 apps/web/src/lib/user/index.ts	c19fb33a9a49c3157f526898eb1b53e576c93c88e86cf63d4cbf08e6039a2c42	none
-apps/web/src/lib/user/next-auth-options.test.ts	a36908f501e42686f2730955615f0999be15b999ef51e191e752ff7e593e0e1d	none
-apps/web/src/lib/user/next-auth-options.ts	71edc211ee7bd3cac0cac634164085607310eb3f64cce45375c778136115fd78	none
+apps/web/src/lib/user/next-auth-options.test.ts	622f580fb90a37bf3c1fffdbfb9449603ee7379601a61009a9977dc6b87f5b18	none
+apps/web/src/lib/user/next-auth-options.ts	a41f053629f8428fccc7d6439b6daeaf1e1bd269128595b397fdf15499f3fc9f	none
 apps/web/src/lib/user/recompute-balances.test.ts	4f1dc5fca14de1b2d5cff92d7db67df4e8c8a75981dec2aec6634044afbc9f6e	none
 apps/web/src/lib/user/recompute-balances.ts	17cd0558d3be8535740600ebffc0c2df7742388280cc75e987e131b1e0b9b2d8	none
 apps/web/src/lib/user/server-signin-callback.test.ts	a63e30a81c962b0df90ae7cb36083cd2f82f54a38aff871cf632a1c971d329c4	none

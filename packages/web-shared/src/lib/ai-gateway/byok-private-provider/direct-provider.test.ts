@@ -61,7 +61,7 @@ async function transform(privateProvider: ByokPrivateProviderDefinition, request
   const extraHeaders: Record<string, string> = {};
   const directByokModel = await firstModel(privateProvider);
   provider.transformRequest({
-    provider: gatewayProvider,
+    provider: { ...gatewayProvider, apiKey: 'synthetic-private-provider-key' },
     model: `${PROVIDER_ID}/acme/coder`,
     request,
     originalHeaders: EmptyFraudDetectionHeaders,

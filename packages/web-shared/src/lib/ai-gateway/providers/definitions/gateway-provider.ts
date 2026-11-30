@@ -25,7 +25,9 @@ export async function resolveProviderApiKey(
     typeof apiKey === 'string'
       ? apiKey
       : apiKey.serverSecret === 'AI_GATEWAY_PROVIDER_API_KEY'
-        ? await readServerSecret(apiKey.serverSecret, () => getEnvVariable('VERCEL_AI_GATEWAY_API_KEY'))
+        ? await readServerSecret(apiKey.serverSecret, () =>
+            getEnvVariable('VERCEL_AI_GATEWAY_API_KEY')
+          )
         : await readServerSecret(apiKey.serverSecret);
   return providerApiKeyHeaderValue(key, format);
 }

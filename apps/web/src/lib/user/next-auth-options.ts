@@ -134,7 +134,6 @@ import {
   APPLE_KEY_ID,
   APPLE_PRIVATE_KEY,
 } from '@kilocode/web-shared/lib/config.server';
-import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { NEXTAUTH_SECRET } from '@/lib/web-config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import jwt from 'jsonwebtoken';

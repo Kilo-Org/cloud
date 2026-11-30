@@ -50,9 +50,10 @@ jobs:
       version: ${{ steps.check.outputs.version }}
       notes: ${{ steps.notes.outputs.notes }}
     steps:
-      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           fetch-depth: 0
+          filter: blob:none
 
       - name: Check for changes since last release
         id: check
@@ -424,7 +425,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           lfs: true
 
@@ -507,7 +508,7 @@ jobs:
       ios_build: ${{ steps.identity.outputs.ios_build }}
       android_build: ${{ steps.identity.outputs.android_build }}
     steps:
-      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           lfs: true
 
@@ -789,7 +790,7 @@ jobs:
     outputs:
       branch: ${{ steps.pending.outputs.branch || steps.bump.outputs.branch }}
     steps:
-      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
       # Reuse the branch even when a retry has not opened its PR yet.
       - name: Look for the next version branch
@@ -867,7 +868,7 @@ jobs:
       pull-requests: write # open or refresh the version-bump PR
       issues: write # PR assignees are an Issues API operation; pull-requests: write alone does not cover --assignee
     steps:
-      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
       - name: Land the changelog section on the version-bump branch
         id: land

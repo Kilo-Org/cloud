@@ -1,4 +1,5 @@
 import { NextRequest } from 'next/server';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
 const mockFindFirst = jest.fn();
 let mockProbeSecret = 'test-probe-secret';
@@ -66,6 +67,27 @@ describe('GET /api/up', () => {
     await expect(response.json()).resolves.toEqual(UNHEALTHY);
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(mockFindFirst).not.toHaveBeenCalled();
+  });
+
+  it('uses only the installed uptime key when the reader is selected', async () => {
+    const read = jest
+      .fn<Promise<string>, [string, string]>()
+      .mockResolvedValue('installed-probe-key');
+    installServerSecretRead(read);
+    try {
+      expect((await GET(makeRequest(null))).status).toBe(401);
+      expect(read).not.toHaveBeenCalled();
+      expect((await GET(makeRequest())).status).toBe(401);
+      expect(mockFindFirst).not.toHaveBeenCalled();
+      mockFindFirst.mockResolvedValue({ id: 'usage-1' });
+      expect((await GET(makeRequest('installed-probe-key'))).status).toBe(200);
+      expect(read).toHaveBeenCalledWith('UPTIME_PROBE_SECRET', mockProbeSecret);
+      read.mockRejectedValue(new Error('bundle denied'));
+      expect((await GET(makeRequest())).status).toBe(401);
+      expect(mockFindFirst).toHaveBeenCalledTimes(1);
+    } finally {
+      globalThis.__kilocodeServerSecretRead = undefined;
+    }
   });
 
   it('rejects a caller with a different credential', async () => {

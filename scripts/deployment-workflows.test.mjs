@@ -791,7 +791,11 @@ test('deploy jobs use the pinned Blacksmith checkout and keep its required optio
         if (!step.uses?.includes('/checkout@')) continue;
         assert.equal(step.uses, blacksmithCheckout, `${document.name} / ${name}`);
         if (job !== mobile.jobs.preflight) {
-          assert.equal(step.env?.BLACKSMITH_VM_ID, '', `${document.name} / ${name} skips the mirror`);
+          assert.equal(
+            step.env?.BLACKSMITH_VM_ID,
+            '',
+            `${document.name} / ${name} skips the mirror`
+          );
         }
       }
     }

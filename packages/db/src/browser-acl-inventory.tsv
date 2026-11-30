@@ -829,7 +829,7 @@ packages/web-shared/src/lib/ai-gateway/openai-chatgpt/refresh.test.ts	9ec30ea785
 packages/web-shared/src/lib/ai-gateway/openai-chatgpt/refresh.ts	1763ed446d651e2584a54dbbe328eaba29432c4fa6ec43480b0d1aec94a5ca12	none
 packages/web-shared/src/lib/ai-gateway/providers/get-provider.public-custom-llm.test.ts	d4581bc33f1bcd2ec21889a7ea53469a364a8bb7e6e7223bad82a19c8c5891c7	none
 packages/web-shared/src/lib/ai-gateway/providers/secure-proxy-sender.ts	b04bc798b53ecbbe7aa83772d75d7eb247c5add88593278905c9a8679c0237a6	none
-packages/web-shared/src/lib/ai-gateway/providers/upstream-request.ts	8b85abec9a0de72c8f32f76feae16d1fa019d09d176055c830b7083755626a71	none
+packages/web-shared/src/lib/ai-gateway/providers/upstream-request.ts	232ef289f0c75eeba7b1459f18fa9367f36452b32bdf4a5132a9780083abf11b	none
 packages/web-shared/src/lib/ai-gateway/typesafe/handler.test.ts	f4e76d4b8348d72d24541b8c0a998ff20a35c9f891d9b1f1edc1ae6264b49289	none
 packages/web-shared/src/lib/ai-gateway/usage-writer-admission.test.ts	a5d285b73556f2892a6f80c0a50299e0c8a8372e8a21dff6c9754e3e7b75e620	none
 packages/web-shared/src/lib/ai-gateway/usage-writer-admission.ts	b6d13061b91d470e6937497e512a2827d3af2464829d3722e42ef10df987436e	none

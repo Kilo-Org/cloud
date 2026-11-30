@@ -1,0 +1,10 @@
+workload: kilocode-landing
+environments: [production]
+identity:
+  kind: vercel-oidc
+  teamSlug: kilocode
+  teamId: team_ItxRShuUkJaEd9GmXMEEgunb
+  projectId: prj_Z7Vq949IRB5i3VG2moWvHC76yTff
+  projectName: kilocode-landing
+  environments: [production]
+secrets: [IMPACT_ACCOUNT_SID, IMPACT_AUTH_TOKEN, PYLON_API_TOKEN]

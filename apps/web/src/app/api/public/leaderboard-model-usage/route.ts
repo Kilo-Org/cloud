@@ -3,6 +3,7 @@ import { z } from 'zod';
 
 import {
   LEADERBOARD_MODEL_SQL,
+  LEADERBOARD_PUBLIC_MODEL_SQL,
   LEADERBOARD_SERVED_MODEL_SQL,
   resolveLeaderboardModel,
 } from '@/lib/leaderboard-model';
@@ -35,11 +36,7 @@ select
 from ${LEADERBOARD_WINDOW_USAGE_SQL} as mu
 where
     mu.input_tokens > 0
-    and (
-        mu.provider != 'custom'
-        or coalesce(mu.requested_model, mu.model) = 'reflection/beam-free'
-        or coalesce(mu.requested_model, mu.model) = 'stealth/glyph-cluster'
-    )
+    and ${sql.raw(LEADERBOARD_PUBLIC_MODEL_SQL)}
 group by 1, 2, 3, 5
 `;
 

@@ -243,12 +243,9 @@ describe('POST /api/auth/native/exchange integration', () => {
       ...credentials,
       sessionId: 'device-session-id',
     });
+    const token = await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
 
-    const response = await POST(
-      createRequest({
-        Authorization: `Bearer ${await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })}`,
-      })
-    );
+    const response = await POST(createRequest({ Authorization: `Bearer ${token}` }));
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual(credentials);
@@ -268,12 +265,9 @@ describe('POST /api/auth/native/exchange integration', () => {
       keyId: 'ios-key',
       existingKeyUserId: 'another-account',
     });
+    const token = await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays });
 
-    const response = await POST(
-      createRequest({
-        Authorization: `Bearer ${await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })}`,
-      })
-    );
+    const response = await POST(createRequest({ Authorization: `Bearer ${token}` }));
 
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({ error: 'ADMISSION_REQUIRED' });

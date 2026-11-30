@@ -11,6 +11,7 @@ a port of Kilo-Org/kilocode's `.github/actions/kilo-credentials` with this repos
 | `.github/workflows/stage-vercel-deployment.yml` | `stage` | `ci-vercel-stage-<environment>-<project>`, one per caller's `target_environment` and `vercel_project`, in GitHub environment `<environment>-vercel-<project>` | that project's token only: `VERCEL_TOKEN_APP`, `VERCEL_TOKEN_AI_GATEWAY` or `VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY` |
 | `.github/workflows/promote-vercel-deployment.yml` | `promote` | `ci-vercel-promote` | `VERCEL_TOKEN`, `AXIOM_ANNOTATION_TOKEN` (best-effort) |
 | `.github/workflows/promote-vercel-deployment.yml` | `promote` (secure proxy) | `ci-vercel-promote-secure-proxy` | `VERCEL_TOKEN` only |
+| `.github/workflows/kilo-mcp-release.yml` | `tag` | `ci-kilo-mcp-release` | `KILOCODE_MAINTAINER_APP_KEY` |
 | `.github/workflows/kilo-mcp-catalog.yml` | `catalog-merge` | `ci-cloud-catalog-merge` | `MCP_CATALOG_TOKEN_SECRET` |
 | `.github/workflows/cloud-agent-sentry-sourcemaps.yml` | `upload` | `ci-cloud-agent-sentry` or `ci-cloud-agent-sentry-staging` | `SENTRY_AUTH_TOKEN` |
 | `.github/workflows/extension-store-release.yml` | `release` | `ci-cloud-extension-release` | `KILOCODE_MAINTAINER_APP_KEY` |
@@ -36,6 +37,13 @@ variable `VERCEL_CI_SECRET_SOURCE` (production; staging uses `VERCEL_CI_SECRET_S
 so production and staging switch on their own variable and either can be rolled back alone. The flag
 selects the source before the action runs; the action itself never falls back, and when the STS arm
 is selected a failed read fails the job even though the legacy secret is still configured.
+
+The `ci-kilo-mcp-release` policy pins `kilo-mcp-release.yml` at `refs/heads/main`, the environment
+`release-kilo-mcp` and the events `workflow_run`, `schedule` and `workflow_dispatch`. Its key lives
+in Infisical production `/shared/KILOCODE_MAINTAINER_APP_KEY`. The workflow reads it only in the
+`tag` job, which installs nothing and runs no candidate code; the repository variable
+`CLOUD_MCP_RELEASE_KEY_SOURCE` selects it. Unset or `secret` keeps the legacy
+`KILO_MAINTAINER_APP_SECRET` in environment `release`, so the workflow moves one arm at a time.
 
 `RELEASE_CATALOG_SECRET_SOURCE=sts` selects STS separately for release notes and the manual
 changelog history rewrite. These two jobs use `release-catalog-notes` and receive neither the

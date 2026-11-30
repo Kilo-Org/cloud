@@ -35,6 +35,94 @@ const WORKFLOW_FINGERPRINT = 'f00dface'.repeat(8);
 const workers = workflow('deploy-workers');
 const ci = workflow('ci');
 const extensionCi = workflow('extension-ci');
+const blacksmithCheckout = 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b';
+const blacksmithRunner =
+  /^(?:blacksmith-[a-z0-9-]+|\$\{\{ vars\.RUNNER_(?:DEFAULT|MEDIUM|LARGE)_LABEL \|\| 'blacksmith-[a-z0-9-]+' \}\})$/;
+
+test('workflows use Blacksmith and only reference valid local actions', () => {
+  const workflowDirectory = new URL('../.github/workflows/', import.meta.url);
+  const actionDirectory = new URL('../.github/actions/', import.meta.url);
+  const manifests = readdirSync(actionDirectory, { recursive: true })
+    .filter(file => /(?:^|\/)action\.ya?ml$/.test(file))
+    .toSorted();
+  const localReference = /^(?:\.\/(.+\/)?|\$\/)(\.github\/actions\/.+)$/;
+  const localActions = new Map(
+    manifests.map(file => [
+      `.github/actions/${file.replace(/\/action\.ya?ml$/, '')}`,
+      load(readFileSync(new URL(file, actionDirectory), 'utf8')).runs,
+    ])
+  );
+  const violations = [];
+  function inspectSteps(
+    steps,
+    location,
+    privileged = false,
+    roots = new Set(),
+    visited = new Set()
+  ) {
+    for (const { uses = '', with: options, env } of steps ?? []) {
+      if (/^actions\/checkout@/i.test(uses)) {
+        violations.push(`${location} uses ${uses}`);
+      }
+      if (/^useblacksmith\/checkout@/i.test(uses)) {
+        const lfs =
+          String(options?.lfs ?? '')
+            .trim()
+            .toLowerCase() === 'true';
+        if (lfs && String(options?.filter ?? '').trim() === 'blob:none') {
+          violations.push(`${location} must not combine checkout LFS with blob:none`);
+        }
+        if (privileged && env?.BLACKSMITH_VM_ID !== '') {
+          violations.push(
+            `${location} must disable the checkout mirror with secrets or OIDC write`
+          );
+        }
+        if (typeof options?.path === 'string' && options.repository === undefined) {
+          roots.add(`${options.path}/`);
+        }
+      }
+      if (privileged && /^useblacksmith\/stickydisk@/i.test(uses)) {
+        violations.push(`${location} must not mount a sticky disk with secrets or OIDC write`);
+      }
+      if (/^(?:[.$]\/|\.github\/actions\/)/.test(uses)) {
+        const match = localReference.exec(uses);
+        const local = match && (!match[1] || roots.has(match[1])) ? match[2] : undefined;
+        if (!localActions.has(local)) {
+          violations.push(
+            `${location} uses ${uses}, which does not resolve to a local action manifest`
+          );
+        } else if (!visited.has(local)) {
+          visited.add(local);
+          inspectSteps(localActions.get(local).steps, location, privileged, roots, visited);
+        }
+      }
+    }
+  }
+  const workflows = readdirSync(workflowDirectory)
+    .filter(file => /\.ya?ml$/.test(file))
+    .toSorted();
+  for (const file of workflows) {
+    const document = load(readFileSync(new URL(file, workflowDirectory), 'utf8'));
+    for (const [name, job] of Object.entries(document.jobs)) {
+      const location = `${file}:${name}`;
+      const runner = job['runs-on'];
+      const reuse = job.uses && runner === undefined;
+      if (!reuse && (typeof runner !== 'string' || !blacksmithRunner.test(runner))) {
+        violations.push(`${location} runs-on: ${JSON.stringify(runner)}`);
+      }
+      const permissions = job.permissions ?? document.permissions;
+      const hasOidc = permissions === 'write-all' || permissions?.['id-token'] === 'write';
+      const hasSecrets = /\$\{\{[^}]*\bsecrets\s*(?:\.|\[)/i.test(
+        JSON.stringify([document.env, job])
+      );
+      inspectSteps(job.steps, location, hasOidc || hasSecrets);
+    }
+  }
+  for (const [location, runs] of localActions) {
+    if (runs.using === 'composite') inspectSteps(runs.steps, location);
+  }
+  assert.deepEqual(violations, []);
+});
 
 test('the disabled docs workflow reads the webhook bundle only for a qualifying main run', () => {
   const job = workflow('auto-docs').jobs['call-valtown'];
@@ -780,7 +868,7 @@ test('both deploys admit only canonical main push CI completions and keep the ho
   assert.notEqual(production.concurrency.group, staging.concurrency.group);
 });
 
-test('deploy jobs keep the required checkout and checkout options', () => {
+test('deploy jobs use the pinned Blacksmith checkout and keep its required options', () => {
   const stage = workflow('stage-vercel-deployment');
   const mobile = workflow('kilo-app-release');
   for (const document of [
@@ -794,37 +882,31 @@ test('deploy jobs keep the required checkout and checkout options', () => {
     workflow('sts-deployment-watch'),
   ]) {
     for (const [name, job] of Object.entries(document.jobs)) {
-      if (document === mobile && name === 'preflight') {
-        const checkouts = job.steps.filter(step => step.uses?.includes('/checkout@'));
-        assert.equal(checkouts.length, 1, 'mobile preflight must check out once');
-        assert.equal(
-          checkouts[0].uses,
-          'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b'
-        );
-        assert.equal(checkouts[0].with.lfs, true, 'mobile preflight still needs Git LFS objects');
-        continue;
-      }
       for (const step of job.steps ?? []) {
         if (!step.uses?.includes('/checkout@')) continue;
-        if (document === stage && step.name === 'Checkout trusted workflow inputs') continue;
-        assert.match(step.uses, /^actions\/checkout@/, `${document.name} / ${name}`);
+        assert.equal(step.uses, blacksmithCheckout, `${document.name} / ${name}`);
+        assert.equal(step.env?.BLACKSMITH_VM_ID, '', `${document.name} / ${name} skips the mirror`);
       }
     }
   }
   const checkout = stage.jobs.stage.steps.find(step => step.name === 'Checkout code');
-  assert.equal(checkout.with.ref, '${{ inputs.source_sha || github.sha }}');
-  assert.equal(checkout.with.lfs, true, 'the Vercel upload still needs Git LFS objects');
+  assert.deepEqual(
+    checkout.with,
+    { lfs: true, ref: '${{ inputs.source_sha || github.sha }}', 'persist-credentials': false },
+    'Vercel staging needs an unfiltered LFS checkout of the selected source'
+  );
+  const preflight = mobile.jobs.preflight.steps.filter(step => step.uses?.includes('/checkout@'));
+  assert.equal(preflight.length, 1, 'mobile preflight must check out once');
+  assert.equal(preflight[0].with.lfs, true, 'mobile preflight still needs Git LFS objects');
 });
 
 test('change-detection gates keep full history on a checkout without a mirror refresh', () => {
   // These jobs diff the candidate against a base the run does not own, so they
   // need every commit: a shallow clone makes `git merge-base --is-ancestor`
   // unresolvable there, which for the deploy gate leaves target_sha empty and
-  // silently stops every deployment. They also run on a short budget, and
-  // useblacksmith/checkout's post-step mirror refresh (~400 s: 3 x 120 s fetch
-  // attempts plus waits) cancelled them in a slowdown, taking the deployment
-  // behind the gate with it. actions/checkout has no mirror to refresh; blobs
-  // stay lazy because the diffs compare trees only.
+  // silently stops every deployment. The direct checkout leaves blobs lazy
+  // because the diffs compare trees only. The mirror's background refresh
+  // can hold the job open long enough to exceed the gate's budget.
   for (const [workflow, job] of [
     [gate, 'check'],
     [workers, 'detect-changes'],
@@ -836,11 +918,8 @@ test('change-detection gates keep full history on a checkout without a mirror re
     const checkouts = steps.filter(step => step.uses?.includes('checkout@'));
     assert.equal(checkouts.length, 1, `${name} must check out once`);
     const [checkout] = checkouts;
-    assert.equal(
-      checkout.uses,
-      'actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd',
-      `${name} must not use a checkout that refreshes a runner mirror`
-    );
+    assert.equal(checkout.uses, blacksmithCheckout, `${name} must use the pinned checkout`);
+    assert.equal(checkout.env?.BLACKSMITH_VM_ID, '', `${name} must not refresh the mirror`);
     assert.equal(checkout.with['fetch-depth'], 0, `${name} must keep full history`);
     assert.equal(checkout.with.filter, 'blob:none', `${name} must not download blobs up front`);
     assert.equal(checkout.with['persist-credentials'], false, `${name} never pushes`);
@@ -2001,9 +2080,9 @@ test('one database gate per deployment checks out, installs and migrates once', 
     assert.equal(job.env.DATABASE_CA, '${{ secrets.DATABASE_CA }}');
 
     const steps = job.steps;
-    assert.equal(steps.filter(step => step.uses?.startsWith('actions/checkout@')).length, 1);
+    assert.equal(steps.filter(step => step.uses === blacksmithCheckout).length, 1);
     assert.equal(steps.filter(step => step.run === dbGateInstall).length, 1);
-    const checkout = steps.find(step => step.uses?.startsWith('actions/checkout@'));
+    const checkout = steps.find(step => step.uses === blacksmithCheckout);
     assert.equal(checkout.with.ref, '${{ needs.check-changes.outputs.target_sha }}');
     // The job installs two workspaces and migrates; it never builds apps/web, so
     // it must not pay for the LFS objects only the web build reads.
@@ -3480,9 +3559,7 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
 // environment's switch (DEPLOY_TOKEN_SOURCE_STAGING for `staging`, DEPLOY_TOKEN_SOURCE_PRODUCTION
 // for every other target, each falling back to the repo-wide DEPLOY_TOKEN_SOURCE while it is
 // unset) picks the deploy job (unset or `secret`) or its `-sts` twin (exactly `sts`).
-test('only the Vercel and Worker deploy calls may hold an OIDC token in a deploy workflow', () => {
-  // The Vercel stage and promote jobs read their bundle from STS when their family variable
-  // selects it (D53/M112), so each carries id-token as the ceiling of the called job it runs.
+test('only Vercel, Worker deploy and MCP release calls may hold OIDC in a deploy workflow', () => {
   // Each deploy-workers call carries id-token as the ceiling of its called jobs, of which only the
   // `-sts` twins request it (see the STS twin tests below); their tokens name deploy-workers.yml.
   // Detection calls the same workflow, and GitHub checks every job in it, so the ceiling is needed
@@ -3511,6 +3588,7 @@ test('only the Vercel and Worker deploy calls may hold an OIDC token in a deploy
               ['detect-workers', 'write'],
             ]
           : []),
+        ...(name === 'production' ? [['kilo-mcp-release', 'write']] : []),
       ].sort(),
       `${name} jobs with id-token`
     );

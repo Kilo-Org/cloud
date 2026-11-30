@@ -25,6 +25,7 @@ afterEach(() => {
 
 const MANAGER: MockSecret[] = [
   secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', 'ae-token'),
+  secret('/shared', 'CF_ANALYTICS_ENGINE_TOKEN', 'ae-token'),
   secret('/workloads/o11y', 'O11Y_KILO_GATEWAY_CLIENT_SECRET', 'gateway-secret'),
   secret('/workloads/o11y', 'O11Y_SLACK_WEBHOOK_PAGE', 'https://hooks.example/o11y-page'),
   secret('/shared', 'O11Y_SLACK_WEBHOOK_PAGE', 'https://hooks.example/shared-page'),
@@ -33,6 +34,7 @@ const MANAGER: MockSecret[] = [
   secret('/workloads/audit-relay', 'AUDIT_RELAY_AXIOM_TOKEN', 'axiom-token'),
   secret('/workloads/audit-relay', 'O11Y_CF_AE_API_TOKEN', 'another-workloads-value'),
   secret('/shared', 'AUDIT_RELAY_SLACK_WEBHOOK_PAGE', 'https://hooks.example/audit'),
+  secret('/workloads/audit-relay', 'O11Y_SLACK_WEBHOOK_PAGE', 'https://hooks.example/audit'),
   secret('/shared', 'UNRELATED_SECRET', 'must-never-ship'),
 ];
 
@@ -140,6 +142,7 @@ describe('manager reads', () => {
     const o11y = await o11yBundle();
     expect(o11y.stale).toBe(false);
     expect(o11y.secrets).toEqual({
+      CF_ANALYTICS_ENGINE_TOKEN: { value: 'ae-token', version: 1 },
       O11Y_CF_AE_API_TOKEN: { value: 'ae-token', version: 1 },
       O11Y_KILO_GATEWAY_CLIENT_SECRET: { value: 'gateway-secret', version: 1 },
       O11Y_SLACK_WEBHOOK_PAGE: { value: 'https://hooks.example/o11y-page', version: 1 },
@@ -156,6 +159,7 @@ describe('manager reads', () => {
     expect(auditRelay.secrets).toEqual({
       AUDIT_RELAY_AXIOM_TOKEN: { value: 'axiom-token', version: 1 },
       AUDIT_RELAY_SLACK_WEBHOOK_PAGE: { value: 'https://hooks.example/audit', version: 1 },
+      O11Y_SLACK_WEBHOOK_PAGE: { value: 'https://hooks.example/audit', version: 1 },
     });
   });
 

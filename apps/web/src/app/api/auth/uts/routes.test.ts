@@ -79,6 +79,14 @@ function browserSends(cookie: string | null) {
   } as ReadonlyRequestCookies);
 }
 
+function selectBrowserSigner(value: string) {
+  installServerSecretRead(
+    Object.assign(async (name: string, env: string) => (name === 'NEXTAUTH_SECRET' ? value : env), {
+      fromSts: (name: string) => name === 'NEXTAUTH_SECRET',
+    })
+  );
+}
+
 async function startWithBinding() {
   const url = `${APP}/api/auth/uts/start?callbackPath=/profile`;
   const bootstrap = await start(navigation(url));
@@ -289,11 +297,11 @@ describe('UTS browser session routes', () => {
     expect(uts.calls).toEqual([]);
   });
 
-  test('reads a scoped legacy session minted with the selected browser signer', async () => {
+  test('checks a scoped legacy session with the selected signer and keeps its cookie when the signer is missing', async () => {
     const priorRead = globalThis.__kilocodeServerSecretRead;
     const selected = 'scoped-session-signer-fixture';
     try {
-      installServerSecretRead(async (name, env) => (name === 'NEXTAUTH_SECRET' ? selected : env));
+      selectBrowserSigner(selected);
       const user = await insertTestUser();
       const binding = firstPair(await createBrowserBinding(false));
       const initial = await readBrowserAuthority(binding, false);
@@ -316,6 +324,63 @@ describe('UTS browser session routes', () => {
       const response = await session();
       expect(response.status).toBe(200);
       expect(await response.json()).toMatchObject({ status: 'signed_in', family: 'nextauth' });
+
+      selectBrowserSigner('   ');
+      const unavailable = await session();
+      expect(unavailable.status).toBe(503);
+      expect(unavailable.headers.get('Retry-After')).toBe('60');
+      expect(await unavailable.json()).toEqual({ status: 'unavailable' });
+      expect(unavailable.headers.getSetCookie()).toEqual([]);
+    } finally {
+      globalThis.__kilocodeServerSecretRead = priorRead;
+    }
+  });
+
+  test('a pre-deploy NextAuth cookie survives moving the same signer bytes to the selected source', async () => {
+    const user = await insertTestUser();
+    const preDeploySigner = '  pre-deploy-browser-signer-fixture  ';
+    const token = {
+      sub: user.id,
+      kiloUserId: user.id,
+      webSessionPepper: await readWebSessionPepper(user.id),
+    };
+    const existing = await encode({ token, secret: preDeploySigner });
+    const wrongKey = await encode({ token, secret: 'different-browser-signer-fixture' });
+    const priorRead = globalThis.__kilocodeServerSecretRead;
+    try {
+      selectBrowserSigner(preDeploySigner);
+
+      browserSends(`next-auth.session-token=${existing}`);
+      const live = await session();
+      expect(live.status).toBe(200);
+      expect(await live.json()).toEqual({
+        status: 'signed_in',
+        family: 'nextauth',
+        expires: expect.any(String),
+      });
+      expect(live.headers.getSetCookie()).toEqual([]);
+
+      browserSends(`next-auth.session-token=${wrongKey}`);
+      const rejected = await session();
+      expect(rejected.status).toBe(401);
+      expect(await rejected.json()).toEqual({ status: 'signed_out' });
+      expect(rejected.headers.getSetCookie()).toEqual([]);
+    } finally {
+      globalThis.__kilocodeServerSecretRead = priorRead;
+    }
+  });
+
+  test('a legacy NextAuth session read is unavailable with no cookie mutation if the selected signer is empty', async () => {
+    browserSends('next-auth.session-token=existing-legacy-cookie');
+    const priorRead = globalThis.__kilocodeServerSecretRead;
+    try {
+      selectBrowserSigner('');
+      const response = await session();
+      expect(response.status).toBe(503);
+      expect(response.headers.get('Cache-Control')).toBe('no-store');
+      expect(response.headers.get('Retry-After')).toBe('60');
+      expect(await response.json()).toEqual({ status: 'unavailable' });
+      expect(response.headers.getSetCookie()).toEqual([]);
     } finally {
       globalThis.__kilocodeServerSecretRead = priorRead;
     }

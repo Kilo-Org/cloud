@@ -172,7 +172,7 @@ beforeAll(async () => {
   ));
   ({ createAccountLinkingSession } = await import('@/lib/account-linking-session'));
   const { readAuthOptions } = await import('@/lib/user/next-auth-options');
-  authOptions = await readAuthOptions();
+  authOptions = await readAuthOptions('openai');
   ({ POST: startRoute, GET: directCallback } = await import('@/app/api/auth/[...nextauth]/route'));
   ({ GET: callbackRoute } = await import('@/app/auth/openai/callback/route'));
   ({ recordAuthEvent } = jest.mocked(await import('@/lib/auth/auth-audit')));
@@ -950,9 +950,7 @@ test('flag-off keeps raw NextAuth options and the combined delegated sign-in', a
     callbacks: authOptions.callbacks,
     logger: authOptions.logger,
   });
-  expect(options.providers.map(provider => provider.id)).toEqual(
-    authOptions.providers.map(provider => provider.id)
-  );
+  expect(options.providers.map(provider => provider.id)).toEqual(['openai']);
   expect(browser.storeBrowserContinuation).not.toHaveBeenCalled();
   connections.saveOpenAiChatGptConnection.mockResolvedValue({ credentialKeyId: 'fixture-key' });
   await expect(

@@ -1289,7 +1289,8 @@ describe('sign-in audit rows', () => {
   it('records a magic link that authorize refuses as the log line only, since it names no account', async () => {
     // A Credentials provider keeps its configured id and authorize under
     // `options`; next-auth's provider type does not expose that authorize.
-    const provider = authOptions.providers.find(
+    const emailOptions = await readAuthOptions('email');
+    const provider = emailOptions.providers.find(
       candidate =>
         'options' in candidate &&
         typeof candidate.options === 'object' &&

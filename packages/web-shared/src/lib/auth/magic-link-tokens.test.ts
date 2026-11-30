@@ -11,6 +11,7 @@ import {
   verifyAndConsumeMagicLinkToken,
 } from './magic-link-tokens';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { sql, eq, and, isNull } from 'drizzle-orm';
 import { magic_link_tokens } from '@kilocode/db/schema';
 import { createHash } from 'crypto';
@@ -45,6 +46,30 @@ describe('Magic Link Tokens', () => {
   });
 
   describe('createMagicLinkToken', () => {
+    it.each(['', ' \t '])(
+      'does not mint or store a token for a blank selected signer (%j)',
+      async value => {
+        const priorRead = globalThis.__kilocodeServerSecretRead;
+        try {
+          installServerSecretRead(
+            Object.assign(
+              async (name: string, env: string) => (name === 'NEXTAUTH_SECRET' ? value : env),
+              { fromSts: (name: string) => name === 'NEXTAUTH_SECRET' }
+            )
+          );
+          await expect(createMagicLinkToken(testEmail)).rejects.toMatchObject({
+            name: 'SecretUnavailableError',
+            reason: 'missing',
+          });
+          expect(
+            await db.select().from(magic_link_tokens).where(eq(magic_link_tokens.email, testEmail))
+          ).toEqual([]);
+        } finally {
+          globalThis.__kilocodeServerSecretRead = priorRead;
+        }
+      }
+    );
+
     it('should create a magic link token with plaintext and hash', async () => {
       const result = await createMagicLinkToken(testEmail);
 

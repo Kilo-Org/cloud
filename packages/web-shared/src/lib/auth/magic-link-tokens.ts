@@ -126,6 +126,8 @@ export async function createMagicLinkToken(
   email: string,
   expiresInMinutes: number = 30
 ): Promise<MagicLinkTokenWithPlaintext> {
+  // Don't issue a link when its sign-in callback cannot mint a browser session.
+  await readNextAuthSecret();
   const plaintext_token = randomBytes(32).toString('hex');
   const token_hash = hashMagicLinkToken(plaintext_token);
   const expires_at = new Date(Date.now() + expiresInMinutes * 60 * 1000).toISOString();

@@ -38,6 +38,7 @@ import {
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { admitStaff } from '@kilocode/web-shared/lib/admin/admin-guard';
 import {
   SessionCheckUnavailableError,
@@ -369,6 +370,28 @@ describe('one session family per browser', () => {
 });
 
 describe('outage', () => {
+  test('a signer rejection is unavailable, not a credential rejection or a sign-in redirect', async () => {
+    requestWith('next-auth.session-token=legacy-cookie');
+    const priorRead = globalThis.__kilocodeServerSecretRead;
+    try {
+      installServerSecretRead(async (name, env) => {
+        if (name === 'NEXTAUTH_SECRET') throw new Error('synthetic signer supplier failure');
+        return env;
+      });
+
+      const result = await getUserFromAuth({ adminOnly: false });
+      expect(result.user).toBeNull();
+      expect(result.authFailedResponse?.status).toBe(503);
+      expect(result.sessionCheckUnavailable).toEqual({ retryAfterSeconds: 60 });
+      expect(result.credentialsRejected).toBe(false);
+      await expect(getUserFromAuthOrRedirect()).rejects.toBeInstanceOf(SessionCheckUnavailableError);
+      expect(mockRedirect).not.toHaveBeenCalled();
+      expect(mockGetServerSession).not.toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = priorRead;
+    }
+  });
+
   test('a UTS outage is 503 with Retry-After, even with a NextAuth session present', async () => {
     const user = await insertTestUser();
     const legacyUser = await insertTestUser();

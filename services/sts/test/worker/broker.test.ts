@@ -32,7 +32,7 @@ function standInBundleObject(answer: () => Promise<BundleResult>): void {
 const OK_BUNDLE: BundleResult = {
   status: 'ok',
   workload: 'o11y',
-  environment: 'development',
+  environment: 'staging',
   etag: '"etag-for-the-stand-in"',
   stale: false,
   fetchedAt: new Date(0).toISOString(),
@@ -57,7 +57,7 @@ describe('SecretsBroker', () => {
       secrets: { O11Y_CF_AE_API_TOKEN: { value: 'ae-token', version: 7, id: 'id-ae' } },
       missing: [],
       fetchedAt: new Date().toISOString(),
-      policyHash: await workloadPolicyHash('development', 'o11y'),
+      policyHash: await workloadPolicyHash('staging', 'o11y'),
       stale: false,
     });
 

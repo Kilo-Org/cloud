@@ -63,6 +63,52 @@ it('passes through authorization refusals', async () => {
   expect(await response.json()).toEqual({ success: false, error: 'Access denied (R1)' });
 });
 
+it.each<[string, number, string, string | null, Record<string, unknown>]>([
+  [
+    'its rejected-cookie 401',
+    401,
+    'Reauthentication required',
+    null,
+    { credentialsRejected: true },
+  ],
+  [
+    'its unchecked 503 with Retry-After',
+    503,
+    'Session check unavailable',
+    '60',
+    { sessionCheckUnavailable: { retryAfterSeconds: 60 } },
+  ],
+])(
+  'passes through a selected UTS browser session refusal: %s',
+  async (_label, status, error, retryAfter, fields) => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const refused = NextResponse.json(failureResult(error), {
+      status,
+      headers: {
+        'cache-control': 'no-store',
+        ...(retryAfter !== null && { 'retry-after': retryAfter }),
+      },
+    });
+    auth.mockResolvedValue({
+      user: null,
+      authFailedResponse: refused,
+      utsBrowserRefusal: true,
+      ...fields,
+    } as never);
+
+    const response = await GET(request());
+
+    expect(response).toBe(refused);
+    expect(response.status).toBe(status);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(response.headers.get('retry-after')).toBe(retryAfter);
+    expect(await response.json()).toEqual({ success: false, error });
+    expect(generate).not.toHaveBeenCalled();
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  }
+);
+
 it('returns the user notifications when authenticated', async () => {
   const user = defineTestUser();
   auth.mockResolvedValue({ user, authFailedResponse: null });

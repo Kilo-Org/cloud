@@ -48,12 +48,27 @@ BEGIN
 END
 $$;
 
--- replica-read: every lease role is a member of this role. SELECT on the application schema,
--- today's tables and every table `postgres` creates later; no other grant.
+-- Default privileges cannot exclude table names. Grant SELECT for each approved new relation in its
+-- creating migration, guarded if the lease role may be absent. Later setup grants eligible existing relations.
 CREATE ROLE kilo_lease_replica_read NOLOGIN;
 GRANT USAGE ON SCHEMA public TO kilo_lease_replica_read;
-GRANT SELECT ON ALL TABLES IN SCHEMA public TO kilo_lease_replica_read;
-ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT SELECT ON TABLES TO kilo_lease_replica_read;
+DO $$
+DECLARE
+  relation record;
+BEGIN
+  FOR relation IN
+    SELECT n.nspname, c.relname
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public'
+      AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+      AND c.relname NOT IN ('web_browser_authorities', 'web_browser_continuations')
+  LOOP
+    EXECUTE pg_catalog.format('GRANT SELECT ON TABLE %I.%I TO kilo_lease_replica_read',
+      relation.nspname, relation.relname);
+  END LOOP;
+END
+$$;
 
 -- The login Infisical creates and drops replica-read lease roles with. CREATEROLE lets it create,
 -- alter and drop the roles it created; ADMIN on its template

@@ -12,11 +12,10 @@
   "placement": { "mode": "smart" },
   "dev": { "port": 8809 },
   "vars": {
+    // Also fixes where every runtime secret read goes (src/secrets.ts): `production` reads the
+    // STS bundle over the `STS` binding and never falls back; `development` (local dev sets it in
+    // .dev.vars) reads the Secrets Store binding below. Any other value refuses every read.
     "WORKER_ENV": "production",
-    // Where every runtime secret read goes: `secrets-store` (the Secrets Store binding below) or
-    // `sts` (the bundle over the `STS` binding). An absent value means `secrets-store`; any other
-    // value refuses every read. The `sts` source never falls back to the Secrets Store.
-    "SECRETS_SOURCE": "secrets-store",
   },
   "routes": [
     {
@@ -49,7 +48,7 @@
 
   // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
   // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
-  // event-service.yaml grants NEXTAUTH_SECRET. Nothing reads it while SECRETS_SOURCE is `secrets-store`.
+  // event-service.yaml grants NEXTAUTH_SECRET. Production reads its secrets only here.
   "services": [
     {
       "binding": "STS",
@@ -59,6 +58,9 @@
     },
   ],
 
+  // Production never reads this binding (src/secrets.ts); it stays bound so reverting the change
+  // that fixed production on STS needs no binding change. Local dev reads the local Secrets Store
+  // copy `pnpm dev:env` seeds.
   "secrets_store_secrets": [
     {
       "binding": "NEXTAUTH_SECRET",

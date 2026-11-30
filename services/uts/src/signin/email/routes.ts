@@ -3,6 +3,7 @@ import {
   UTS_EMAIL_LINK_PATH,
   UTS_EMAIL_START_PATH,
 } from '@kilocode/uts-contracts';
+import { z } from 'zod';
 import { classifyFailure } from '../../oauth/errors';
 import { jsonResponse } from '../../responses';
 import { isRandomCredential, randomCredential, sha256 } from '../../token/credentials';
@@ -18,11 +19,13 @@ import {
   rateLimitedPage,
   upstreamFailurePage,
 } from '../flows';
-import { escapeHtml, messagePage, page, unavailablePage } from '../pages';
+import { emailLinkLandingPage, escapeHtml, messagePage, page, unavailablePage } from '../pages';
 import { logMisconfigured, recipientAllowed } from '../providers/config';
 import { requestNetwork } from '../network';
 import { isSameOriginPost } from '../requests';
 import { anonymousWriteRetryAfter } from '../limits';
+import { clientReturnOrigin } from '../form-action';
+import { emailReturnPath, openReturnPath, plainReturnPath } from '../device/continuation';
 import { mailAddress } from './address';
 import { TURNSTILE_RESPONSE_FIELD } from './turnstile';
 
@@ -41,8 +44,19 @@ import { TURNSTILE_RESPONSE_FIELD } from './turnstile';
  *   the address's owner out (design 5.3). A client network (IPv4 /24, IPv6 /48) may enter 30
  *   wrong codes an hour over all addresses (`network_limited` past that), so one network cannot
  *   guess across many addresses.
- * * `GET /signin/email/link` only shows a confirmation page: a mail scanner that opens the link
- *   changes nothing. Its button posts the token to `POST /signin/email/link`.
+ * * The emailed link is `GET /signin/email/link#t=<token>`. The token sits in the fragment, which
+ *   the browser never sends, so no request URL, log or `Referer` holds it. The landing page reads
+ *   nothing from the store; its script (src/signin/script.ts) drops the fragment from the address
+ *   bar and posts the token with `step=review`, which shows the confirmation page. A mail scanner
+ *   that opens the link, even one that runs the script, changes nothing: only the confirmation
+ *   page's own POST (`step=confirm`) consumes the link. A link from before the fragment form
+ *   (`?token=`) is answered as expired, without the token and without a store call: links live
+ *   10 minutes, the same email carries the code, and no route takes a link token from a URL.
+ * * From the device page's sign-in, the start also takes the tab's device code (`device_code`, a
+ *   body field) and stores it sealed in the email's return path; the code or the link opens it in
+ *   the browser that finishes the sign-in (src/signin/device/continuation.ts), so a link opened in
+ *   another tab or browser returns to a filled device page. Every stored return path is opened
+ *   or stripped before a page or redirect uses it.
  *
  * The address and the code are stored only as HMAC-SHA-256 values under `SIGNIN_EMAIL_HASH_KEY`
  * (a code has a million values, so a plain hash would fall to a table), and the link token as its
@@ -101,7 +115,17 @@ function emailCookieName(linkHash: Uint8Array): string {
 
 const EMAIL_COOKIE_MAX_AGE_SECONDS = 600;
 
-function codeEntryPage(email: string, withCode: boolean, message: string | null, status = 200) {
+/**
+ * The code entry. The code's POST redirects to the sign-in's `returnTo`, so the page's
+ * `form-action` names that request's `clientOrigin` (`clientReturnOrigin`) beside `'self'`.
+ */
+function codeEntryPage(
+  email: string,
+  withCode: boolean,
+  clientOrigin: string | null,
+  message: string | null,
+  status = 200
+) {
   const address = maskedAddress(email);
   const intro = withCode
     ? `We sent a sign-in link and a six-digit code to ${address}. Open the link, or enter the code here. Both work for 10 minutes.`
@@ -119,16 +143,39 @@ function codeEntryPage(email: string, withCode: boolean, message: string | null,
     'Check your email',
     'email-code',
     `${note}<p>${escapeHtml(intro)}</p>\n${form}`,
-    status
+    status,
+    clientOrigin
   );
+}
+
+/**
+ * The answer to a link with its token in the query, the form before the fragment. It shows no
+ * token, and `no-referrer` keeps the page's URL out of the `Referer` of its script request.
+ */
+function queryLinkPage(): Response {
+  const response = messagePage(
+    'Sign in to Kilo',
+    'This link has expired. Request a new link.',
+    400,
+    null
+  );
+  response.headers.set('Referrer-Policy', 'no-referrer');
+  return response;
 }
 
 /**
  * The link's confirmation page. It names the account's address; opened in another browser than
  * the one that asked for the email, it says so and its button confirms that, because a link
- * someone else asked for would sign the reader into that person's account.
+ * someone else asked for would sign the reader into that person's account. Its POST redirects to
+ * the email's `returnTo`, whose `clientOrigin` the page's `form-action` names beside `'self'`.
+ * The token travels in the form body only.
  */
-function linkConfirmPage(token: string, email: string, sameBrowser: boolean): Response {
+function linkConfirmPage(
+  token: string,
+  email: string,
+  sameBrowser: boolean,
+  clientOrigin: string | null
+): Response {
   const address = escapeHtml(maskedAddress(email));
   const text = sameBrowser
     ? `<p>Sign in as ${address}?</p>`
@@ -138,11 +185,17 @@ function linkConfirmPage(token: string, email: string, sameBrowser: boolean): Re
     'email-link',
     `${text}
 <form method="post" action="${UTS_EMAIL_LINK_PATH}">
+<input type="hidden" name="step" value="confirm">
 <input type="hidden" name="token" value="${escapeHtml(token)}">
 ${sameBrowser ? '' : '<input type="hidden" name="other_browser" value="confirmed">\n'}<button type="submit">Sign in as ${address}</button>
-</form>`
+</form>`,
+    200,
+    clientOrigin
   );
 }
+
+/** The link form's step: `review` from the landing page, `confirm` from the confirmation page. */
+const LinkStepSchema = z.enum(['review', 'confirm']);
 
 function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
   return left.length === right.length && left.every((byte, index) => byte === right[index]);
@@ -171,19 +224,9 @@ export async function handleEmailRequest(
   const { environment, endpoints } = methods.config;
 
   if (pathname === UTS_EMAIL_LINK_PATH && request.method === 'GET') {
-    const token = new URL(request.url).searchParams.get('token');
-    if (token === null || !isRandomCredential(token)) return refusalPage('invalid_link', null);
-    const linkHash = await sha256(token);
-    let read;
-    try {
-      read = await methods.store(store => store.readEmailLink(linkHash));
-    } catch (error) {
-      return unavailablePage(classifyFailure(error, 'email_link_page') === 'retryable');
-    }
-    if (read === null) return refusalPage('invalid_link', null);
-    const binder = flowBinder(request, emailCookieName(linkHash));
-    const sameBrowser = binder !== null && sameBytes(await sha256(binder), read.binderHash);
-    return linkConfirmPage(token, read.email, sameBrowser);
+    return new URL(request.url).searchParams.has('token')
+      ? queryLinkPage()
+      : emailLinkLandingPage();
   }
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
@@ -224,6 +267,8 @@ export async function handleEmailRequest(
     const code = newCode();
     const { emailHash, codeHash } = await emailHashes(hashKey, email, code);
     let stored;
+    // Only the device page's sign-in returns with the tab's code.
+    const storedReturnTo = await emailReturnPath(hashKey, returnTo, form.get('device_code'));
     try {
       stored = await methods.store(async store =>
         store.startEmail({
@@ -232,7 +277,7 @@ export async function handleEmailRequest(
           linkHash,
           codeHash,
           binderHash: await sha256(binder),
-          returnTo,
+          returnTo: storedReturnTo,
         })
       );
     } catch (error) {
@@ -244,7 +289,7 @@ export async function handleEmailRequest(
     }
     const sent = await delivery.mailer({
       to: email,
-      link: `${endpoints.issuer}${UTS_EMAIL_LINK_PATH}?token=${linkToken}`,
+      link: `${endpoints.issuer}${UTS_EMAIL_LINK_PATH}#t=${linkToken}`,
       code: stored.withCode ? code : null,
       expiresAt: stored.expiresAt,
     });
@@ -252,7 +297,12 @@ export async function handleEmailRequest(
       console.error(JSON.stringify({ event: 'uts.signin.mail_failed', result: sent }));
       return upstreamFailurePage(sent === 'retryable', returnTo);
     }
-    const response = codeEntryPage(email, stored.withCode, null);
+    const response = codeEntryPage(
+      email,
+      stored.withCode,
+      clientReturnOrigin(returnTo, environment),
+      null
+    );
     // Ties the email to this browser: its link signs in here without the other-browser warning.
     response.headers.append(
       'Set-Cookie',
@@ -261,10 +311,9 @@ export async function handleEmailRequest(
     return response;
   }
 
-  const sessionToken = randomCredential();
-  const sessionTokenHash = await sha256(sessionToken);
-
   if (pathname === UTS_EMAIL_CODE_PATH) {
+    const sessionToken = randomCredential();
+    const sessionTokenHash = await sha256(sessionToken);
     const email = mailAddress(form.get('email'));
     const code = form.get('code')?.trim() ?? '';
     if (email === null || !CODE_FORMAT.test(code)) {
@@ -286,24 +335,57 @@ export async function handleEmailRequest(
     } catch (error) {
       return unavailablePage(classifyFailure(error, 'email_code') === 'retryable');
     }
-    if (result.outcome === 'signed_in') return signedInRedirect(sessionToken, result.returnTo);
+    if (result.outcome === 'signed_in') {
+      const back = await openReturnPath(hashKey, result.returnTo);
+      return signedInRedirect(sessionToken, back.returnTo, back.cookies);
+    }
     logSignInOutcome('email_code', null, result.outcome);
     if (result.outcome === 'invalid_code') {
       const message =
         result.entriesLeft > 0
           ? `That code is not right. ${result.entriesLeft} tries left.`
           : 'No code is waiting for this address. Request a new email.';
-      return codeEntryPage(email, result.entriesLeft > 0, message, 400);
+      return codeEntryPage(
+        email,
+        result.entriesLeft > 0,
+        clientReturnOrigin(
+          result.returnTo === null ? null : plainReturnPath(result.returnTo),
+          environment
+        ),
+        message,
+        400
+      );
     }
     if (result.outcome === 'codes_stopped') return refusalPage('codes_stopped', null);
     if (result.outcome === 'network_limited') return refusalPage('network_limited', null);
-    return refusalPage(result.outcome, result.returnTo);
+    return refusalPage(result.outcome, plainReturnPath(result.returnTo));
   }
 
+  const step = LinkStepSchema.safeParse(form.get('step'));
   const token = form.get('token');
-  if (token === null || !isRandomCredential(token)) return refusalPage('invalid_link', null);
+  if (!step.success || token === null || !isRandomCredential(token)) {
+    return refusalPage('invalid_link', null);
+  }
   const linkHash = await sha256(token);
   const binder = flowBinder(request, emailCookieName(linkHash));
+  if (step.data === 'review') {
+    let read;
+    try {
+      read = await methods.store(store => store.readEmailLink(linkHash));
+    } catch (error) {
+      return unavailablePage(classifyFailure(error, 'email_link_page') === 'retryable');
+    }
+    if (read === null) return refusalPage('invalid_link', null);
+    const sameBrowser = binder !== null && sameBytes(await sha256(binder), read.binderHash);
+    return linkConfirmPage(
+      token,
+      read.email,
+      sameBrowser,
+      clientReturnOrigin(plainReturnPath(read.returnTo), environment)
+    );
+  }
+  const sessionToken = randomCredential();
+  const sessionTokenHash = await sha256(sessionToken);
   let result;
   try {
     result = await methods.store(async store =>
@@ -321,8 +403,10 @@ export async function handleEmailRequest(
     return unavailablePage(classifyFailure(error, 'email_link') === 'retryable');
   }
   if (result.outcome === 'signed_in') {
-    return signedInRedirect(sessionToken, result.returnTo, [
+    const back = await openReturnPath(hashKey, result.returnTo);
+    return signedInRedirect(sessionToken, back.returnTo, [
       `${emailCookieName(linkHash)}=; Path=/; Max-Age=0; Secure; HttpOnly; SameSite=Lax`,
+      ...back.cookies,
     ]);
   }
   logSignInOutcome('email_link', null, result.outcome);
@@ -334,5 +418,8 @@ export async function handleEmailRequest(
       null
     );
   }
-  return refusalPage(result.outcome, result.outcome === 'invalid_link' ? null : result.returnTo);
+  return refusalPage(
+    result.outcome,
+    result.outcome === 'invalid_link' ? null : plainReturnPath(result.returnTo)
+  );
 }

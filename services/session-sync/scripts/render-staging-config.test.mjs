@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
+import { parse } from 'jsonc-parser';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
@@ -28,15 +29,11 @@ for (const cachingDisabled of [undefined, false, true]) {
       copyFileSync(join(root, 'wrangler.jsonc'), join(directory, 'wrangler.jsonc'));
       symlinkSync(join(root, 'node_modules'), join(directory, 'node_modules'));
       if (cachingDisabled === true) {
-        // Production may flip `SECRETS_SOURCE` to `sts`; staging binds no STS, so the renderer must
-        // pin the store source instead of copying the flip into a Worker that would refuse reads.
+        // Exercise production with comparison enabled: staging must strip it and keep the store source.
         const sourcePath = join(directory, 'wrangler.jsonc');
-        const flipped = readFileSync(sourcePath, 'utf8').replaceAll(
-          '"SECRETS_SOURCE": "secrets-store"',
-          '"SECRETS_SOURCE": "sts"'
-        );
-        assert.notEqual(flipped, readFileSync(sourcePath, 'utf8'), 'the flip must reach the copy');
-        writeFileSync(sourcePath, flipped);
+        const source = parse(readFileSync(sourcePath, 'utf8'));
+        source.vars = { ...source.vars, SECRETS_SOURCE: 'sts', SECRETS_COMPARE_ENABLED: 'true' };
+        writeFileSync(sourcePath, JSON.stringify(source));
       }
       const manifest = {
         accountID: '0123456789abcdef0123456789abcdef',
@@ -90,6 +87,7 @@ for (const cachingDisabled of [undefined, false, true]) {
         });
         // The rendered staging Worker reads its own Secrets Store items and binds no STS.
         assert.equal(config.vars.SECRETS_SOURCE, 'secrets-store');
+        assert.equal(config.vars.SECRETS_COMPARE_ENABLED, undefined);
         assert.equal(config.services, undefined);
       } else {
         assert.match(result.stderr, /caching disabled/);

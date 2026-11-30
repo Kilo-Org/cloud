@@ -6,6 +6,9 @@ import {
   STS_ISSUERS,
   STS_USAGE_PUBLISH,
   STS_USAGE_RECORD,
+  STS_WEB_USAGE_RECORD_BENCHMARK_GRADER,
+  STS_WEB_USAGE_RECORD_CLASSIFIER,
+  STS_WEB_USAGE_RECORD_REGION_HANDOFF,
 } from '@kilocode/sts-contracts';
 import { ENKRYPT_USAGE_WRITE_PATH, EXA_USAGE_WRITE_PATH } from '@kilocode/usage-contracts';
 import { INTERNAL_API_SECRET, STS_URL } from '@kilocode/web-shared/lib/config.server';
@@ -18,7 +21,7 @@ import { POST as recordUsage } from '@/app/api/internal/usage/record/route';
 import { POST as recordEnkryptUsage } from '@/app/api/internal/enkrypt-usage/record/route';
 import { POST as recordExaUsage } from '@/app/api/internal/exa-usage/record/route';
 import { GET as resourceMetadata } from '@/app/.well-known/oauth-protected-resource/api/internal/[product]/record/route';
-import type { authorizeInternalApiRequest as AuthorizeInternalApiRequest } from '@/lib/internal-api-auth';
+import type * as InternalApiSecret from '@kilocode/web-shared/lib/internal-api-secret';
 import type { authorizeUsageRecordRequest as AuthorizeUsageRecordRequest } from './usage-record-auth';
 
 // The three record routes and the metadata route against a real verifier. Only the STS key-set
@@ -27,27 +30,31 @@ import type { authorizeUsageRecordRequest as AuthorizeUsageRecordRequest } from 
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/config.server'),
-  // STS_ISSUERS.development: outside Vercel this process's STS environment is development.
-  STS_URL: 'http://localhost:8825',
+  // STS_ISSUERS.staging: outside Vercel this process's STS environment is staging.
+  STS_URL: 'https://sts-staging.kiloapps.io',
 }));
 
-// Counts every internal API secret check, so `sts` can show it never compares the secret.
-const mockSecretChecks: Request[] = [];
-jest.mock('@/lib/internal-api-auth', () => {
-  const actual = jest.requireActual<{
-    authorizeInternalApiRequest: typeof AuthorizeInternalApiRequest;
-  }>('@/lib/internal-api-auth');
+// Counts every read of the internal API secret, so `sts` can show it never compares the secret.
+// The legacy check reads it exactly when a secret header is present. This wraps the secret read,
+// not `@/lib/internal-api-auth`, so each isolated module instance below loads that module, and
+// with it the shared verifier and its key-set cache, fresh.
+const mockSecretChecks: unknown[] = [];
+jest.mock('@kilocode/web-shared/lib/internal-api-secret', () => {
+  const actual = jest.requireActual<typeof InternalApiSecret>(
+    '@kilocode/web-shared/lib/internal-api-secret'
+  );
   return {
-    authorizeInternalApiRequest: (request: Request) => {
-      mockSecretChecks.push(request);
-      return actual.authorizeInternalApiRequest(request, 'usage_record');
+    ...actual,
+    readInternalApiSecret: () => {
+      mockSecretChecks.push(true);
+      return actual.readInternalApiSecret();
     },
   };
 });
 
 const KID = 'usage-record-test';
 const ORIGIN = new URL(APP_URL).origin;
-const JWKS_URL = `${STS_ISSUERS.development}${JWKS_PATH}`;
+const JWKS_URL = `${STS_ISSUERS.staging}${JWKS_PATH}`;
 const ENV_NAMES = [
   'USAGE_RECORD_AUTH',
   'VERCEL_ENV',
@@ -115,11 +122,11 @@ async function stsToken(options: TokenOptions = {}): Promise<string> {
   return await new SignJWT({
     client_id: workload,
     req: workload,
-    env: options.env ?? 'development',
+    env: options.env ?? 'staging',
     scope: options.scope ?? STS_USAGE_RECORD.scope,
   })
     .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: KID })
-    .setIssuer(options.issuer ?? STS_ISSUERS.development)
+    .setIssuer(options.issuer ?? STS_ISSUERS.staging)
     .setSubject(`service:${workload}`)
     .setAudience(options.audience ?? STS_USAGE_RECORD.audience)
     .setJti(crypto.randomUUID())
@@ -175,8 +182,8 @@ async function expectLegacyRefusal(result: Sent) {
   expect(result.response.headers.get('www-authenticate')).toBeNull();
 }
 
-it('pins the test deployment to the development issuer and a loopback origin', () => {
-  expect(STS_URL).toBe(STS_ISSUERS.development);
+it('pins the test deployment to the staging issuer and a loopback origin', () => {
+  expect(STS_URL).toBe(STS_ISSUERS.staging);
   expect(['localhost', '127.0.0.1']).toContain(new URL(ORIGIN).hostname);
 });
 
@@ -280,8 +287,8 @@ describe.each(ROUTES)('%s with USAGE_RECORD_AUTH=dual', (path, post) => {
   });
 
   it.each([
-    ['another environment', { env: 'staging' }],
-    ['another issuer', { issuer: STS_ISSUERS.staging }],
+    ['another environment', { env: 'production' }],
+    ['another issuer', { issuer: STS_ISSUERS.production }],
     ['an expired token', { issuedAt: Math.floor(Date.now() / 1000) - 1_000 }],
   ])('refuses %s with 401 and no fallback to the secret', async (_name, options) => {
     const result = await send(path, post, { ...(await bearer(options)), ...queue });
@@ -297,6 +304,64 @@ describe.each(ROUTES)('%s with USAGE_RECORD_AUTH=dual', (path, post) => {
     const malformed = await send(path, post, { authorization: 'Bearer not-a-token', ...queue });
     expectRefusedEarly(malformed, 401);
     expect(malformed.response.headers.get('www-authenticate')).toContain(challenge);
+  });
+
+  it('admits each registered writer only on its own route, source and workload', async () => {
+    const writers = [
+      ['auto-routing', STS_WEB_USAGE_RECORD_CLASSIFIER.scope],
+      ['auto-routing-benchmark', STS_WEB_USAGE_RECORD_BENCHMARK_GRADER.scope],
+      ['ai-gateway', STS_WEB_USAGE_RECORD_REGION_HANDOFF.scope],
+    ] as const;
+    // The source each writer's grant requires on this route; absent: the route refuses the writer.
+    const granted: Record<string, Record<string, string | null>> = {
+      '/api/internal/usage/record': {
+        'auto-routing': null,
+        'auto-routing-benchmark': null,
+        'ai-gateway': 'region_handoff',
+      },
+      [ENKRYPT_USAGE_WRITE_PATH]: { 'ai-gateway': null },
+      [EXA_USAGE_WRITE_PATH]: {},
+    };
+    const withSource = (source: string | null): Record<string, string> =>
+      source === null ? {} : { 'x-usage-write-source': source };
+    const expectInsufficientScope = async (result: Sent) => {
+      expectRefusedEarly(result, 403);
+      expect((await result.response.json()) as unknown).toMatchObject({
+        error: 'insufficient_scope',
+      });
+    };
+    for (const [workload, scope] of writers) {
+      const sources = [null, 'queue', 'region_handoff', 'queue_vercel'];
+      if (workload in granted[path]) {
+        const source = granted[path][workload];
+        await expectAdmitted(
+          await send(path, post, { ...(await bearer({ workload, scope })), ...withSource(source) })
+        );
+        for (const other of sources.filter(candidate => candidate !== source)) {
+          await expectInsufficientScope(
+            await send(path, post, { ...(await bearer({ workload, scope })), ...withSource(other) })
+          );
+        }
+        for (const [otherWorkload] of writers.filter(([candidate]) => candidate !== workload)) {
+          await expectInsufficientScope(
+            await send(path, post, {
+              ...(await bearer({ workload: otherWorkload, scope })),
+              ...withSource(source),
+            })
+          );
+        }
+      } else {
+        for (const source of sources) {
+          await expectInsufficientScope(
+            await send(path, post, {
+              ...(await bearer({ workload, scope })),
+              ...withSource(source),
+            })
+          );
+        }
+      }
+    }
+    expect(mockSecretChecks).toEqual([]);
   });
 
   it('refuses both credential families on one request', async () => {
@@ -361,8 +426,8 @@ describe.each(ROUTES)('%s with USAGE_RECORD_AUTH=sts', (path, post) => {
       'insufficient_scope',
     ],
     ['another web scope', { scope: 'web:sts.canary' }, 403, 'insufficient_scope'],
-    ['another issuer', { issuer: STS_ISSUERS.staging }, 401, 'invalid_token'],
-    ['another environment', { env: 'staging' }, 401, 'invalid_token'],
+    ['another issuer', { issuer: STS_ISSUERS.production }, 401, 'invalid_token'],
+    ['another environment', { env: 'production' }, 401, 'invalid_token'],
     ['a forged token', { key: otherKey }, 401, 'invalid_token'],
   ])('refuses %s with no fallback to the secret', async (_name, options, status, error) => {
     // `otherKey` is assigned in beforeAll, after `it.each` captured this table.
@@ -533,6 +598,16 @@ describe('protected-resource metadata', () => {
       new Request(`${ORIGIN}/.well-known/oauth-protected-resource/api/internal/${product}/record`),
       { params: Promise.resolve({ product }) }
     );
+  const SCOPES_SUPPORTED: Record<string, string[]> = {
+    '/api/internal/usage/record': [
+      STS_USAGE_RECORD.scope,
+      'web:usage.region-handoff.record',
+      'web:usage.classifier.record',
+      'web:usage.benchmark-grader.record',
+    ],
+    [ENKRYPT_USAGE_WRITE_PATH]: [STS_USAGE_RECORD.scope, 'web:usage.region-handoff.record'],
+    [EXA_USAGE_WRITE_PATH]: [STS_USAGE_RECORD.scope],
+  };
 
   it('is a 404 unless USAGE_RECORD_AUTH is dual or sts', async () => {
     expect((await metadata('usage')).status).toBe(404);
@@ -555,8 +630,8 @@ describe('protected-resource metadata', () => {
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(await response.json()).toEqual({
       resource: `${ORIGIN}${path}`,
-      authorization_servers: [STS_ISSUERS.development],
-      scopes_supported: [STS_USAGE_RECORD.scope],
+      authorization_servers: [STS_ISSUERS.staging],
+      scopes_supported: SCOPES_SUPPORTED[path],
       bearer_methods_supported: ['header'],
     });
   });

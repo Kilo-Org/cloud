@@ -537,8 +537,7 @@ export async function advancePasskeyCounter(
 }
 
 /**
- * Verify a passkey assertion against the challenge stored on the row and mint
- * a one-time sign-in ticket for the credential's owner.
+ * Verify a passkey assertion against its stored challenge.
  *
  * Refuses a challenge that is missing, consumed or expired, refuses an unknown
  * credential, refuses an assertion that does not verify against the stored
@@ -547,12 +546,14 @@ export async function advancePasskeyCounter(
  *
  * `onCredentialOwner` learns the account of a stored credential as soon as the
  * assertion names one, so a refusal after that point can be attributed to it.
+ * The callers settle the verified counter before using the owner.
  */
-export async function verifyAuthentication(
+async function verifyAuthenticationAssertion(
   challengeId: string,
   response: AuthenticationResponseJSON,
-  onCredentialOwner?: (kiloUserId: string) => void
-): Promise<{ ticket: string }> {
+  onCredentialOwner?: (kiloUserId: string) => void,
+  webOrigin?: string
+) {
   // The route hands the assertion over straight from an untrusted body, and the
   // credential id below is used as a query parameter before the WebAuthn
   // library ever validates the response. A non-string id is not a credential
@@ -562,7 +563,10 @@ export async function verifyAuthentication(
     throw new PasskeyVerificationError('VERIFICATION_FAILED');
   }
 
-  const { rpId, expectedOrigins } = getRelyingParty();
+  const { rpId, expectedOrigins } =
+    webOrigin === undefined
+      ? getRelyingParty()
+      : { rpId: nextAuthRelyingParty().rpId, expectedOrigins: webOrigin };
 
   const challenge = await consumeChallenge(challengeId, 'authentication');
 
@@ -601,6 +605,30 @@ export async function verifyAuthentication(
     throw new PasskeyVerificationError('VERIFICATION_FAILED');
   }
 
+  return { credential, newCounter: authenticationInfo.newCounter };
+}
+
+async function commitAuthenticationCounter(
+  credential: PasskeyCredential,
+  newCounter: number,
+  fromDb: DrizzleConnection
+): Promise<void> {
+  if (!(await advancePasskeyCounter(credential, newCounter, fromDb))) {
+    throw new PasskeyVerificationError('VERIFICATION_FAILED');
+  }
+}
+
+export async function verifyAuthentication(
+  challengeId: string,
+  response: AuthenticationResponseJSON,
+  onCredentialOwner?: (kiloUserId: string) => void
+): Promise<{ ticket: string }> {
+  const { credential, newCounter } = await verifyAuthenticationAssertion(
+    challengeId,
+    response,
+    onCredentialOwner
+  );
+
   // Advance the counter as a compare-and-set against the value that was
   // verified, and mint the ticket in the same transaction. A concurrent
   // assertion for the same credential read the same counter and reaches this
@@ -613,12 +641,27 @@ export async function verifyAuthentication(
   // row, or wait for this commit and then delete the ticket minted here.
   // Neither can leave a ticket that outlives the removed credential.
   const ticket = await db.transaction(async tx => {
-    if (!(await advancePasskeyCounter(credential, authenticationInfo.newCounter, tx))) {
-      throw new PasskeyVerificationError('VERIFICATION_FAILED');
-    }
+    await commitAuthenticationCounter(credential, newCounter, tx);
     return createSignInTicket(credential.kilo_user_id, tx);
   });
   return { ticket };
+}
+
+/** Verify the owner for an existing Web session, without issuing a sign-in ticket. */
+export async function verifyAuthenticationOwner(
+  challengeId: string,
+  response: AuthenticationResponseJSON,
+  appOrigin: string,
+  onCredentialOwner?: (kiloUserId: string) => void
+): Promise<string> {
+  const { credential, newCounter } = await verifyAuthenticationAssertion(
+    challengeId,
+    response,
+    onCredentialOwner,
+    appOrigin
+  );
+  await commitAuthenticationCounter(credential, newCounter, db);
+  return credential.kilo_user_id;
 }
 
 /**

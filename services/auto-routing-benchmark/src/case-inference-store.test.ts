@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  BENCHMARK_CASE_ADMIT_PATH,
   BENCHMARK_CASE_INFERENCE_PATH,
   BENCHMARK_MODEL_REQUEST_ID_HEADER,
   BENCHMARK_PLATFORM_PROJECT_ID,
@@ -12,7 +13,6 @@ import type { HonoEnv } from './hono-env';
 import { BENCHMARK_CASE_HEADER, issueCaseInferenceCapability } from './case-inference-capability';
 import {
   createCaseInferenceDeps,
-  handleCaseAdmit,
   handleCaseInference,
   registerCaseInferenceRoutes,
   type CaseInferenceBindings,
@@ -44,6 +44,22 @@ type Bindings = CaseInferenceBindings;
 let sqlite: ReturnType<typeof openPaidDatabase>['sqlite'];
 let db: D1Database;
 let bindings: Bindings;
+
+function handleCaseAdmit(env: Bindings, authorization: string, body: unknown): Promise<Response> {
+  const app = new Hono<HonoEnv>();
+  registerCaseInferenceRoutes(app);
+  return Promise.resolve(
+    app.request(
+      `https://benchmark.test${BENCHMARK_CASE_ADMIT_PATH}`,
+      {
+        method: 'POST',
+        headers: { authorization, 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      },
+      env as Env
+    )
+  );
+}
 
 function planJson(projectId: string): string {
   return JSON.stringify({

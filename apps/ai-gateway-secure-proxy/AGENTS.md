@@ -26,7 +26,7 @@ functions run in `sfo1` only (`vercel.json`), via the manually triggered
   origin answers 500 to every request that reaches the STS check: under
   `legacy-and-sts`, every request the secret does not match, including one
   without a bearer; under `sts-only`, every request. Only off Vercel,
-  `KILO_AI_GATEWAY_SECURE_PROXY_LOCAL_STS_FIXTURE=1` selects the development
+  `KILO_AI_GATEWAY_SECURE_PROXY_LOCAL_STS_FIXTURE=1` selects the staging
   issuer, with `http://localhost:3020` when no origin is set. A refusal is
   final and carries `Cache-Control: no-store`; a key-set outage answers 503
   with `Retry-After`.

@@ -53,6 +53,9 @@ import {
 } from '@kilocode/worker-utils/web-internal-credential';
 import { and, asc, desc, eq, inArray, isNull, isNotNull, lte, sql } from 'drizzle-orm';
 import { z } from 'zod';
+import type { SecurityCallbackTarget } from '@kilocode/worker-utils/security-callback-binding';
+import { hashToken, remediationAttemptState } from './callback-attempt.js';
+import { securityBindingTarget } from './callback-credential.js';
 import {
   getAnalysisActorById,
   getSecurityFindingById,
@@ -174,6 +177,7 @@ export const SecurityRemediationCallbackMessageSchema = z.object({
   attemptId: z.string().uuid(),
   attemptToken: z.string().min(1),
   payload: SecurityRemediationCallbackPayloadSchema,
+  requireRunning: z.literal(true).optional(),
 });
 
 export type SecurityRemediationCallbackMessage = z.infer<
@@ -569,7 +573,7 @@ export function buildRemediationPrepareSessionBody(params: {
   repoFullName: string;
   organizationId: string | undefined;
   githubIntegrationId: string;
-  callbackTarget: { url: string; headers: Record<string, string> };
+  callbackTarget: SecurityCallbackTarget | { url: string; headers: Record<string, string> };
 }) {
   return {
     prompt: params.prompt,
@@ -582,12 +586,6 @@ export function buildRemediationPrepareSessionBody(params: {
     autoCommit: false,
     callbackTarget: params.callbackTarget,
   };
-}
-
-async function hashToken(token: string): Promise<string> {
-  const encoded = new TextEncoder().encode(token);
-  const digest = await crypto.subtle.digest('SHA-256', encoded);
-  return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
 async function enqueueRemediationAttempt(
@@ -1368,24 +1366,25 @@ async function launchAttempt(params: {
     params.owner.type === 'org' ? params.owner.id : undefined
   );
   const attemptToken = randomUUID();
-  const callbackToken = await deriveCallbackToken({
-    secret: callbackTokenSecret,
-    scope: 'security-remediation-callback',
-    resourceParts: [params.attempt.id, attemptToken],
-  });
-  const callbackTarget = buildRemediationCallbackTarget(
-    params.env,
-    params.attempt.id,
-    callbackToken,
-    attemptToken
-  );
+  const callbackTarget =
+    securityBindingTarget(params.env, 'remediation', params.attempt.id, attemptToken) ??
+    buildRemediationCallbackTarget(
+      params.env,
+      params.attempt.id,
+      await deriveCallbackToken({
+        secret: callbackTokenSecret,
+        scope: 'security-remediation-callback',
+        resourceParts: [params.attempt.id, attemptToken],
+      }),
+      attemptToken
+    );
   const prompt = buildRemediationPrompt({
     finding: params.finding,
     branchName: params.attempt.branch_name,
     findingUrl: buildFindingUrl(params.env, params.finding.id),
   });
 
-  const prepareResponse = await params.env.CLOUD_AGENT_NEXT.fetch(
+  const prepare = params.env.CLOUD_AGENT_NEXT.fetch(
     new Request('https://cloud-agent-next/trpc/prepareSession', {
       method: 'POST',
       headers: {
@@ -1406,13 +1405,20 @@ async function launchAttempt(params: {
       ),
     })
   );
+  const prepareResponse =
+    'securityCallback' in callbackTarget
+      ? await prepare.catch((error: unknown) => {
+          const message = error instanceof Error ? error.message : String(error);
+          throw new Error(message.replaceAll(attemptToken, '[redacted]'));
+        })
+      : await prepare;
   if (!prepareResponse.ok) {
-    const text = await prepareResponse.text();
+    const text = (await prepareResponse.text()).replaceAll(attemptToken, '[redacted]');
     throw new Error(text || `prepareSession failed with ${prepareResponse.status}`);
   }
-  const prepare = PrepareSessionResponseSchema.safeParse(await prepareResponse.json());
-  if (!prepare.success) throw new Error('Invalid prepareSession response shape');
-  const { cloudAgentSessionId, kiloSessionId } = prepare.data.result.data;
+  const parsedPrepare = PrepareSessionResponseSchema.safeParse(await prepareResponse.json());
+  if (!parsedPrepare.success) throw new Error('Invalid prepareSession response shape');
+  const { cloudAgentSessionId, kiloSessionId } = parsedPrepare.data.result.data;
   if (await getAttemptCancellationRequestedAt(params.db, params.attempt.id)) {
     const cancelled = await finalizeAttemptCancellation({
       db: params.db,
@@ -1844,6 +1850,22 @@ type ExpectedAttemptFence = {
   status: 'launching' | 'running';
 };
 
+type AttemptWriteFence =
+  | ExpectedAttemptFence
+  | { status: 'running'; callbackHash: string; sessionId: string };
+
+function attemptOutcomeCondition(id: string, fence: AttemptWriteFence) {
+  const attempt = security_remediation_attempts;
+  const state = and(eq(attempt.id, id), eq(attempt.status, fence.status));
+  return 'callbackHash' in fence
+    ? and(
+        state,
+        eq(attempt.callback_attempt_token_hash, fence.callbackHash),
+        eq(attempt.cloud_agent_session_id, fence.sessionId)
+      )
+    : and(state, eq(attempt.claim_token, fence.claimToken));
+}
+
 async function finalizeAttemptOutcome(params: {
   db: WorkerDb;
   finding: SecurityFindingRecord;
@@ -1851,7 +1873,7 @@ async function finalizeAttemptOutcome(params: {
   result: StructuredRemediationResult;
   finalAssistantMessage: string | undefined;
   actor: SecurityFindingAuditActor;
-  expectedAttempt?: ExpectedAttemptFence;
+  expectedAttempt?: AttemptWriteFence;
 }): Promise<boolean> {
   const status = params.result.status;
   const auditAction =
@@ -1889,13 +1911,7 @@ async function finalizeAttemptOutcome(params: {
 
     if (params.expectedAttempt) {
       const rows = await attemptUpdate
-        .where(
-          and(
-            eq(security_remediation_attempts.id, params.attempt.id),
-            eq(security_remediation_attempts.claim_token, params.expectedAttempt.claimToken),
-            eq(security_remediation_attempts.status, params.expectedAttempt.status)
-          )
-        )
+        .where(attemptOutcomeCondition(params.attempt.id, params.expectedAttempt))
         .returning({ id: security_remediation_attempts.id });
       if (rows.length === 0) return false;
     } else {
@@ -1954,18 +1970,24 @@ async function finalizeAttemptAsFailed(params: {
   attempt: SecurityRemediationAttempt;
   failureCode: string;
   message: string;
-}): Promise<void> {
-  await params.db.transaction(async tx => {
-    await tx
-      .update(security_remediation_attempts)
-      .set({
-        status: 'failed',
-        failure_code: params.failureCode,
-        last_error_redacted: params.message,
-        completed_at: sql`now()`,
-        updated_at: sql`now()`,
-      })
-      .where(eq(security_remediation_attempts.id, params.attempt.id));
+  expectedAttempt?: AttemptWriteFence;
+}): Promise<boolean> {
+  return params.db.transaction(async tx => {
+    const attemptUpdate = tx.update(security_remediation_attempts).set({
+      status: 'failed',
+      failure_code: params.failureCode,
+      last_error_redacted: params.message,
+      completed_at: sql`now()`,
+      updated_at: sql`now()`,
+    });
+    if (params.expectedAttempt) {
+      const rows = await attemptUpdate
+        .where(attemptOutcomeCondition(params.attempt.id, params.expectedAttempt))
+        .returning({ id: security_remediation_attempts.id });
+      if (rows.length === 0) return false;
+    } else {
+      await attemptUpdate.where(eq(security_remediation_attempts.id, params.attempt.id));
+    }
     await tx
       .update(security_remediations)
       .set({
@@ -1986,6 +2008,7 @@ async function finalizeAttemptAsFailed(params: {
       afterState: { remediation_status: 'failed', failure_code: params.failureCode },
       metadata: { failure_code: params.failureCode },
     });
+    return true;
   });
 }
 
@@ -2373,6 +2396,7 @@ export async function finalizeRemediationCallbackFromEnv(params: {
   attemptToken: string;
   payload: SecurityRemediationCallbackPayload;
   ctx?: ExecutionContext;
+  requireRunning?: true;
 }): Promise<{ status: string }> {
   const db = getWorkerDb(params.env.HYPERDRIVE.connectionString, { statement_timeout: 30_000 });
   const [attempt] = await db
@@ -2381,17 +2405,22 @@ export async function finalizeRemediationCallbackFromEnv(params: {
     .where(eq(security_remediation_attempts.id, params.attemptId))
     .limit(1);
   if (!attempt) return { status: 'missing' };
-  if (attempt.callback_attempt_token_hash !== (await hashToken(params.attemptToken))) {
+  const callbackHash = await hashToken(params.attemptToken);
+  if (attempt.callback_attempt_token_hash !== callbackHash) {
     return { status: 'stale-attempt' };
   }
   if (attempt.cloud_agent_session_id !== params.payload.cloudAgentSessionId) {
     return { status: 'stale-session' };
   }
+  if (params.requireRunning && attempt.status !== 'running') return { status: 'stale-attempt' };
   if (
     !(attempt.status === 'running' || attempt.status === 'launching' || attempt.status === 'queued')
   ) {
     return { status: 'already-terminal' };
   }
+  const expectedAttempt: AttemptWriteFence | undefined = params.requireRunning
+    ? { status: 'running', callbackHash, sessionId: params.payload.cloudAgentSessionId }
+    : undefined;
   const finding = await getSecurityFindingById(db, attempt.finding_id);
   const owner =
     attempt.owned_by_organization_id !== null
@@ -2403,7 +2432,7 @@ export async function finalizeRemediationCallbackFromEnv(params: {
 
   if (params.payload.status === 'interrupted') {
     if (attempt.cancellation_requested_at) {
-      await finalizeAttemptOutcome({
+      const applied = await finalizeAttemptOutcome({
         db,
         finding,
         attempt,
@@ -2414,7 +2443,9 @@ export async function finalizeRemediationCallbackFromEnv(params: {
         },
         finalAssistantMessage: params.payload.lastAssistantMessageText,
         actor: SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
+        expectedAttempt,
       });
+      if (!applied) return { status: 'stale-attempt' };
       await settleSecurityRemediationLedgerRow({
         db,
         finding,
@@ -2430,13 +2461,15 @@ export async function finalizeRemediationCallbackFromEnv(params: {
       });
       return { status: 'cancelled-finalized' };
     }
-    await finalizeAttemptAsFailed({
+    const applied = await finalizeAttemptAsFailed({
       db,
       finding,
       attempt,
       failureCode: 'CLOUD_AGENT_INTERRUPTED',
       message: params.payload.errorMessage ?? 'Cloud Agent interrupted',
+      expectedAttempt,
     });
+    if (!applied) return { status: 'stale-attempt' };
     await settleSecurityRemediationLedgerRow({ db, finding, attempt, terminalStatus: 'failed' });
     await emitRemediationTerminalLifecycleEvent({
       env: params.env,
@@ -2449,13 +2482,15 @@ export async function finalizeRemediationCallbackFromEnv(params: {
   }
 
   if (params.payload.status === 'failed') {
-    await finalizeAttemptAsFailed({
+    const applied = await finalizeAttemptAsFailed({
       db,
       finding,
       attempt,
       failureCode: 'CLOUD_AGENT_FAILED',
       message: params.payload.errorMessage ?? 'Cloud Agent failed',
+      expectedAttempt,
     });
+    if (!applied) return { status: 'stale-attempt' };
     await settleSecurityRemediationLedgerRow({ db, finding, attempt, terminalStatus: 'failed' });
     await emitRemediationTerminalLifecycleEvent({
       env: params.env,
@@ -2476,7 +2511,7 @@ export async function finalizeRemediationCallbackFromEnv(params: {
     result = await recoverPrByExpectedBranch({ env: params.env, db, attempt, owner });
   }
   if (!result) {
-    await finalizeAttemptAsFailed({
+    const applied = await finalizeAttemptAsFailed({
       db,
       finding,
       attempt,
@@ -2484,7 +2519,9 @@ export async function finalizeRemediationCallbackFromEnv(params: {
       message: parsed
         ? 'Remediation result PR could not be verified'
         : 'Remediation result block missing or malformed',
+      expectedAttempt,
     });
+    if (!applied) return { status: 'stale-attempt' };
     await settleSecurityRemediationLedgerRow({ db, finding, attempt, terminalStatus: 'failed' });
     await emitRemediationTerminalLifecycleEvent({
       env: params.env,
@@ -2495,14 +2532,16 @@ export async function finalizeRemediationCallbackFromEnv(params: {
     });
     return { status: 'failed-finalized' };
   }
-  await finalizeAttemptOutcome({
+  const applied = await finalizeAttemptOutcome({
     db,
     finding,
     attempt,
     result,
     finalAssistantMessage: params.payload.lastAssistantMessageText,
     actor: SECURITY_FINDING_AUDIT_SYSTEM_ACTOR,
+    expectedAttempt,
   });
+  if (!applied) return { status: 'stale-attempt' };
   await settleSecurityRemediationLedgerRow({ db, finding, attempt, terminalStatus: result.status });
   await emitRemediationTerminalLifecycleEvent({
     env: params.env,
@@ -2964,18 +3003,38 @@ export async function consumeRemediationCallbackBatch(
       continue;
     }
     try {
+      if (parsed.data.requireRunning) {
+        const state = await remediationAttemptState(
+          env,
+          parsed.data.attemptId,
+          parsed.data.attemptToken
+        );
+        if (state !== 'running') {
+          logger.warn('Security remediation binding callback dropped', {
+            attempt_id: parsed.data.attemptId,
+            state,
+          });
+          message.ack();
+          continue;
+        }
+      }
       await finalizeRemediationCallbackFromEnv({
         env,
         attemptId: parsed.data.attemptId,
         attemptToken: parsed.data.attemptToken,
         payload: parsed.data.payload,
         ctx,
+        requireRunning: parsed.data.requireRunning,
       });
       message.ack();
     } catch (error) {
       logger.error('Security remediation callback failed', {
         attempt_id: parsed.data.attemptId,
-        error: error instanceof Error ? error.message : String(error),
+        error: parsed.data.requireRunning
+          ? 'binding_callback_failed'
+          : error instanceof Error
+            ? error.message
+            : String(error),
       });
       message.retry();
     }

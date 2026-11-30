@@ -1,6 +1,6 @@
 'use client';
 
-import { useSession } from 'next-auth/react';
+import { useBrowserViewer } from './UtsSessionProvider';
 import { useEffect, useRef } from 'react';
 import { useSignInHint } from '@/hooks/useSignInHint';
 
@@ -10,7 +10,7 @@ import { useSignInHint } from '@/hooks/useSignInHint';
  * used direct OAuth (e.g., "Continue with Google") without entering email first.
  */
 export function SignInHintEmailSyncer() {
-  const { data: session, status } = useSession();
+  const { status, email, identityPending } = useBrowserViewer();
   const { saveHint } = useSignInHint();
   const previousStatusRef = useRef<string | undefined>(undefined);
 
@@ -18,16 +18,16 @@ export function SignInHintEmailSyncer() {
     const previousStatus = previousStatusRef.current;
 
     // When user becomes authenticated, save their email
-    if (status === 'authenticated' && session?.user?.email) {
+    if (status === 'authenticated' && email) {
       // Only update if transitioning from unauthenticated/loading to authenticated
       // to avoid redundant saves on every render
       if (previousStatus !== 'authenticated') {
-        saveHint({ lastEmail: session.user.email });
+        saveHint({ lastEmail: email });
       }
     }
 
-    previousStatusRef.current = status;
-  }, [session, status, saveHint]);
+    if (!identityPending || status !== 'authenticated') previousStatusRef.current = status;
+  }, [email, status, identityPending, saveHint]);
 
   return null;
 }

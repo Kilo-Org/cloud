@@ -16,8 +16,20 @@ import {
   USER_DATA_EXPORT_AUDIENCE,
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { logExportEvent, safeError } from './observability';
-import { readUserDataExportSecret } from './secrets';
+import { compareUserDataExportSecrets, readUserDataExportSecret } from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import {
+  RESOURCE_METADATA_PATH,
+  userBearerAcceptance,
+  type UserBearerEnv,
+  type UtsUserGate,
+} from '@kilocode/worker-uts-auth';
+import {
+  userDataExportGate,
+  userDataExportUtsRouteName,
+  withinExportAssertionBounds,
+  type UserDataExportUtsRouteName,
+} from './uts-route';
 
 const DOWNLOAD_EXPIRES_SECONDS = 300;
 const DOWNLOAD_CONTENT_DISPOSITION = 'attachment; filename="kilo-data-export.jsonl.gz"';
@@ -39,17 +51,54 @@ function authorized(request: Request, expected: string): boolean {
  * The outcome of authenticating one request. A secret read that fails (a missing binding, an
  * unrecognised `SECRETS_SOURCE`, an unavailable STS bundle) is a dependency failure the sender
  * retries; a bad or missing credential is the caller's problem. They answer differently, so a
- * cutover rollback or an STS outage is not reported as an authorization failure.
+ * cutover rollback or an STS outage is not reported as an authorization failure. A refused UTS
+ * token answers the gate's own response: 401/403 with its challenge, 503 with Retry-After while
+ * the feed is down, or 500 for an unknown mode.
  */
 type Authentication =
   | { status: 'authenticated'; userId: string }
   | { status: 'unauthorized' }
-  | { status: 'unavailable' };
+  | { status: 'unavailable' }
+  | { status: 'refused'; response: Response };
 
+function userBearerEnv(env: ExportEnv): UserBearerEnv {
+  return { mode: env.USER_BEARER_ACCEPT, environment: env.WORKER_ENV, feed: env.UTS_FEED };
+}
+
+/** The legacy assertion's user, held to its 5-minute bound; null when it does not verify. */
+async function legacyUserId(token: string, nextAuthSecret: string): Promise<string | null> {
+  const verified = await verifyKiloToken(token, nextAuthSecret, {
+    audience: USER_DATA_EXPORT_AUDIENCE,
+  }).then(
+    payload => ({ payload }),
+    () => undefined
+  );
+  if (verified === undefined) return null;
+  const { payload } = verified;
+  const now = Math.floor(Date.now() / 1000);
+  if (
+    payload.iat === undefined ||
+    payload.exp === undefined ||
+    payload.iat > now + 30 ||
+    payload.exp - payload.iat > USER_DATA_EXPORT_ASSERTION_TTL_SECONDS
+  ) {
+    return null;
+  }
+  return payload.kiloUserId;
+}
+
+/**
+ * Two independent proofs: the internal API key shows the web server sent the request, and the
+ * bearer names the user. The key is checked first, whatever the bearer. The bearer is a legacy
+ * assertion, or, on a route with a UTS contract and in a mode that admits it, a UTS access token
+ * held to the same 5-minute bound. In `legacy-only` mode (the default) the UTS branch is skipped
+ * without any lookup.
+ */
 async function authenticatedUserId(
   request: Request,
   env: ExportEnv,
-  ctx?: SecretsExecutionContext
+  ctx?: SecretsExecutionContext,
+  gate: UtsUserGate<UserDataExportUtsRouteName> = userDataExportGate
 ): Promise<Authentication> {
   // Both secrets are read before any credential is judged: when the second read fails, answering
   // 401 to a wrong key and 503 to a right one would tell the caller its candidate key is valid.
@@ -64,33 +113,50 @@ async function authenticatedUserId(
   }
   if (!authorized(request, internalApiSecret)) return { status: 'unauthorized' };
   const token = extractBearerToken(request.headers.get('authorization'));
-  if (!token) return { status: 'unauthorized' };
 
-  const verified = await verifyKiloToken(token, nextAuthSecret, {
-    audience: USER_DATA_EXPORT_AUDIENCE,
-  }).then(
-    payload => ({ payload }),
-    () => undefined
-  );
-  if (verified === undefined) return { status: 'unauthorized' };
-  const { payload } = verified;
-  const now = Math.floor(Date.now() / 1000);
-  if (
-    payload.iat === undefined ||
-    payload.exp === undefined ||
-    payload.iat > now + 30 ||
-    payload.exp - payload.iat > USER_DATA_EXPORT_ASSERTION_TTL_SECONDS
-  ) {
-    return { status: 'unauthorized' };
+  let userId: string | null;
+  const acceptance = userBearerAcceptance(env.USER_BEARER_ACCEPT);
+  const legacyOnly = acceptance?.legacy === true && !acceptance.uts;
+  const compare = env.SECRETS_COMPARE_ENABLED === 'true' && ctx !== undefined;
+  const route =
+    compare || !legacyOnly
+      ? userDataExportUtsRouteName(request.method, new URL(request.url).pathname)
+      : null;
+  const decision =
+    legacyOnly || route === null
+      ? ({ kind: 'legacy' } as const)
+      : await gate.decide(token, userBearerEnv(env), route, promise => ctx?.waitUntil(promise));
+  if (decision.kind === 'refused') return { status: 'refused', response: decision.response };
+  if (decision.kind === 'uts') {
+    if (!withinExportAssertionBounds(decision.claims)) return { status: 'unauthorized' };
+    userId = decision.caller.userId;
+  } else {
+    if (!token) return { status: 'unauthorized' };
+    userId = await legacyUserId(token, nextAuthSecret);
+    if (userId === null) return { status: 'unauthorized' };
   }
-  // Both credentials are accepted: the shared secret and the caller's own assertion.
+  // Both credentials are accepted: the shared secret and the caller's own user proof.
   observeInternalAuth(
     'user-data-export',
     'internal',
     'legacy_shared_secret',
     callerLabel(request.headers.get(INTERNAL_CALLER_HEADER))
   );
-  return { status: 'authenticated', userId: payload.kiloUserId };
+  if (compare && route !== null) {
+    compareUserDataExportSecrets(env, ctx, {
+      route,
+      secret: 'INTERNAL_API_SECRET',
+      selected: internalApiSecret,
+    });
+    if (decision.kind === 'legacy') {
+      compareUserDataExportSecrets(env, ctx, {
+        route,
+        secret: 'NEXTAUTH_SECRET',
+        selected: nextAuthSecret,
+      });
+    }
+  }
+  return { status: 'authenticated', userId };
 }
 
 async function dispatchExport(
@@ -142,6 +208,14 @@ export default {
     if (request.method === 'GET' && url.pathname === '/health') {
       return Response.json({ ok: true, service: 'user-data-export' });
     }
+    // RFC 9728 metadata, named by every UTS 401 challenge; absent while the Worker admits no UTS.
+    if (
+      request.method === 'GET' &&
+      url.pathname === RESOURCE_METADATA_PATH &&
+      userBearerAcceptance(env.USER_BEARER_ACCEPT)?.uts === true
+    ) {
+      return userDataExportGate.metadata(userBearerEnv(env));
+    }
     const authentication = await authenticatedUserId(request, env, ctx);
     if (authentication.status === 'unavailable') {
       logExportEvent('error', 'export_http_auth_unavailable', {
@@ -158,7 +232,9 @@ export default {
         method: request.method,
         path: url.pathname,
       });
-      return Response.json({ error: 'Unauthorized' }, { status: 401 });
+      return authentication.status === 'refused'
+        ? authentication.response
+        : Response.json({ error: 'Unauthorized' }, { status: 401 });
     }
     const kiloUserId = authentication.userId;
     try {
@@ -241,6 +317,9 @@ export default {
           expiration.expiresIn,
           { responseContentDisposition: DOWNLOAD_CONTENT_DISPOSITION }
         );
+        if (env.SECRETS_COMPARE_ENABLED === 'true') {
+          compareUserDataExportSecrets(env, ctx, { route: 'download_signing', selected: keyPair });
+        }
         logExportEvent('info', 'export_download_signed', {
           exportId: parsed.data.exportId,
           expiresInSeconds: expiration.expiresIn,

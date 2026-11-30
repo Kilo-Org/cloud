@@ -20,3 +20,8 @@ export type ServiceTokens = {
    */
   get(request: ServiceTokenRequest, ctx?: ServiceTokensExecutionContext): Promise<string>;
 };
+
+export type InvalidatableServiceTokens = ServiceTokens & {
+  /** Drop this audience and scope's held token only if it matches the rejected token. */
+  invalidate(target: ServiceTokenRequest, rejectedToken: string): void;
+};

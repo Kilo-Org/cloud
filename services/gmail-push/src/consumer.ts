@@ -47,8 +47,8 @@ async function reportHistoryId(
     if (!res.ok) {
       console.warn(`[gmail-push] Failed to record historyId for ${userId}: ${res.status}`);
     }
-  } catch (err) {
-    console.warn(`[gmail-push] Failed to report historyId for user ${userId}:`, err);
+  } catch {
+    console.warn(`[gmail-push] Failed to report historyId for user ${userId}`);
   }
 }
 
@@ -189,8 +189,8 @@ async function processMessage(
     console.error(`[gmail-push] Controller returned ${controllerRes.status} for user ${userId}`);
     await retryWithBackoff(env, msg, attempt);
     message.ack();
-  } catch (err) {
-    console.error(`[gmail-push] Error delivering to user ${userId}:`, err);
+  } catch {
+    console.error(`[gmail-push] Error delivering to user ${userId}`);
     await retryWithBackoff(env, msg, attempt);
     message.ack();
   }

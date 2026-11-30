@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import jwt from 'jsonwebtoken';
 import { TRPCError } from '@trpc/server';
 import type { Env } from './types.js';
+import { authMiddleware } from './middleware/auth.js';
 import {
   mintControlLogUploadGrant,
   mintSandboxTransferGrant,
@@ -175,6 +176,10 @@ type MockEnv = {
     idFromName: ReturnType<typeof vi.fn>;
     get: ReturnType<typeof vi.fn>;
   };
+  INTERNAL_CREDENTIAL_ACCEPT?: Env['INTERNAL_CREDENTIAL_ACCEPT'];
+  INTERNAL_ROUTES_CREDENTIAL_ACCEPT?: Env['INTERNAL_ROUTES_CREDENTIAL_ACCEPT'];
+  STS_ENVIRONMENT?: Env['STS_ENVIRONMENT'];
+  STS_ISSUER?: Env['STS_ISSUER'];
 };
 
 function createEnv(): MockEnv {
@@ -2290,6 +2295,130 @@ describe('server /kilo facade route', () => {
   });
 });
 
+describe('server /internal/* credential mode', () => {
+  const routes: Array<[string, string]> = [
+    ['GET', '/internal/code-review/billing/user/usr_1'],
+    ['GET', '/internal/containers/billing/user/usr_1/standard-1'],
+    ['GET', '/internal/byoc/vercel-enrollment/123e4567-e89b-12d3-a456-426614174000'],
+    ['GET', '/internal/byoc/vercel-enrollment/user/usr_1'],
+    ['GET', '/internal/byoc/vercel-runtime-identity'],
+    ['POST', '/internal/byoc/vercel-snapshot-build/start'],
+    ['POST', '/internal/byoc/vercel-snapshot-build/cleanup'],
+    ['POST', '/internal/streams/close'],
+    ['POST', '/internal/widgets/approval-key'],
+  ];
+
+  it.each(routes)('%s %s refuses the shared secret under sts-only', async (method, path) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const env = {
+      ...createEnv(),
+      INTERNAL_ROUTES_CREDENTIAL_ACCEPT: 'sts-only',
+      STS_ENVIRONMENT: 'production',
+    };
+    const response = await fetchWorker(
+      new Request(`http://worker.test${path}`, {
+        method,
+        headers: { 'x-internal-api-key': 'test-internal-secret' },
+      }),
+      env
+    );
+
+    expect(response.status).toBe(401);
+    expect(response.headers.get('www-authenticate')).toContain(
+      'resource_metadata="https://cloud-agent-next.kilosessions.ai/.well-known/oauth-protected-resource/internal"'
+    );
+    expect(getPgDbMock).not.toHaveBeenCalled();
+  });
+
+  it('routes the challenge metadata URL to the scoped STS metadata of the enabled guards', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const env = {
+      ...createEnv(),
+      INTERNAL_ROUTES_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+      STS_ENVIRONMENT: 'production',
+    };
+    const challenge = await fetchWorker(
+      new Request('http://worker.test/internal/streams/close', {
+        method: 'POST',
+        headers: { 'x-kilo-service-authorization': 'Bearer not-a-token' },
+      }),
+      env
+    );
+    const metadataUrl = /resource_metadata="([^"]+)"/.exec(
+      challenge.headers.get('www-authenticate') ?? ''
+    )?.[1];
+    expect(metadataUrl).toBe(
+      'https://cloud-agent-next.kilosessions.ai/.well-known/oauth-protected-resource/internal'
+    );
+
+    const routesOnly = await fetchWorker(new Request(metadataUrl ?? ''), env);
+    expect(routesOnly.status).toBe(200);
+    expect(routesOnly.headers.get('cache-control')).toBe('public, max-age=300');
+    await expect(routesOnly.json()).resolves.toEqual({
+      resource: 'https://cloud-agent-next.kilosessions.ai/internal',
+      authorization_servers: ['https://sts.kiloapps.io'],
+      scopes_supported: [
+        'cloud-agent-next:code-review-billing.read',
+        'cloud-agent-next:container-billing.read',
+        'cloud-agent-next:byoc-enrollment.read',
+        'cloud-agent-next:byoc-runtime-identity.read',
+        'cloud-agent-next:byoc-snapshot-build.start',
+        'cloud-agent-next:byoc-snapshot-build.cleanup',
+        'cloud-agent-next:streams.close',
+        'cloud-agent-next:widget-approval-key.read',
+      ],
+    });
+
+    const both = await fetchWorker(new Request(metadataUrl ?? ''), {
+      ...env,
+      INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+    });
+    const body = (await both.json()) as { scopes_supported: string[] };
+    expect(body.scopes_supported).toHaveLength(12);
+    expect(body.scopes_supported).toEqual(
+      expect.arrayContaining([
+        'cloud-agent-next:session.prepare',
+        'cloud-agent-next:session.update',
+        'cloud-agent-next:session.cleanup',
+        'cloud-agent-next:balance.bypass',
+      ])
+    );
+  });
+
+  it('serves STS metadata only for a configured environment, and never at the root user-metadata path', async () => {
+    const metadata =
+      'https://cloud-agent-next.kilosessions.ai/.well-known/oauth-protected-resource';
+    const legacy = await fetchWorker(new Request(`${metadata}/internal`), createEnv());
+    expect(legacy.status).toBe(404);
+    // Staging has no deployment and no explicit local issuer, so STS stays closed there.
+    const staging = await fetchWorker(new Request(`${metadata}/internal`), {
+      ...createEnv(),
+      INTERNAL_ROUTES_CREDENTIAL_ACCEPT: 'sts-only',
+      STS_ENVIRONMENT: 'staging',
+    });
+    expect(staging.status).toBe(404);
+    // An explicit local issuer opens the loopback resource and names that same issuer.
+    const local = await fetchWorker(new Request(`${metadata}/internal`), {
+      ...createEnv(),
+      INTERNAL_ROUTES_CREDENTIAL_ACCEPT: 'sts-only',
+      STS_ENVIRONMENT: 'staging',
+      STS_ISSUER: 'http://localhost:8825',
+    });
+    expect(local.status).toBe(200);
+    expect(await local.json()).toMatchObject({
+      resource: 'http://localhost:8794/internal',
+      authorization_servers: ['http://localhost:8825'],
+    });
+    const root = await fetchWorker(new Request(metadata), {
+      ...createEnv(),
+      INTERNAL_ROUTES_CREDENTIAL_ACCEPT: 'sts-only',
+      INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
+      STS_ENVIRONMENT: 'production',
+    });
+    expect(root.status).toBe(404);
+  });
+});
+
 describe('server /internal/streams/close', () => {
   it('rejects without the internal API key', async () => {
     const env = createEnv();
@@ -2576,6 +2705,48 @@ describe('server /internal/streams/close', () => {
   });
 });
 
+describe('early tRPC internal caller admission', () => {
+  it.each([
+    { path: 'prepareSession', bypass: false, props: {}, status: 401 },
+    { path: 'updat%65Session', bypass: false, props: { caller: 'web' }, status: 401 },
+    {
+      path: 'prepareSession',
+      bypass: false,
+      props: { caller: 'kilo-code-review-worker', extra: true },
+      status: 401,
+    },
+    {
+      path: 'initiateFromKilocodeSessionV2',
+      bypass: true,
+      props: { caller: 'web' },
+      status: 400,
+    },
+  ])('refuses $path before JWT or body work', async ({ path, bypass, props, status }) => {
+    vi.mocked(authMiddleware).mockClear();
+    const request = new Request(`https://worker.test/trpc/${path}`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${signKiloToken()}`,
+        'content-type': 'application/json',
+        'x-kilo-caller': 'kilo-code-review-worker',
+        ...(bypass ? { 'x-skip-balance-check': 'true' } : {}),
+      },
+      body: 'not JSON',
+    });
+    const clone = vi.spyOn(request, 'clone');
+    const response = await worker.fetch(
+      request,
+      { ...createEnv(), INTERNAL_API_CALLER_ACCEPT: 'binding-only' } as unknown as Env,
+      { props } as ExecutionContext
+    );
+
+    expect(response.status).toBe(status);
+    expect(authMiddleware).not.toHaveBeenCalled();
+    expect(clone).not.toHaveBeenCalled();
+    expect(request.bodyUsed).toBe(false);
+  });
+});
+
 describe('server /internal/widgets/approval-key', () => {
   const cloudAgentSessionId = 'workspace_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
   const kiloSessionId = 'ses_0123456789abcdefghijklmnop';
@@ -2617,6 +2788,21 @@ describe('server /internal/widgets/approval-key', () => {
     expect(requireCurrentSessionAccessMock).not.toHaveBeenCalled();
     expect(getPendingInteractions).not.toHaveBeenCalled();
   });
+
+  it.each([{ caller: 'kilo-code-review-worker' }, { caller: 'web' }, {}])(
+    'does not treat binding props as the widget service credential: %j',
+    async props => {
+      const { env, getPendingInteractions } = envWithPending([{ id: 'per_widget_1' }]);
+      const response = await worker.fetch(
+        approvalKeyRequest(body, null),
+        { ...env, INTERNAL_API_CALLER_ACCEPT: 'legacy-and-binding' } as unknown as Env,
+        { props } as ExecutionContext
+      );
+      expect(response.status).toBe(401);
+      expect(requireCurrentSessionAccessMock).not.toHaveBeenCalled();
+      expect(getPendingInteractions).not.toHaveBeenCalled();
+    }
+  );
 
   it.each([
     { ...body, organizationId: undefined },

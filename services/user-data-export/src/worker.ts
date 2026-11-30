@@ -31,8 +31,13 @@ import {
 import type { SourceAdapter } from './source-adapters';
 import { uploadGzipStream } from './gzip';
 import { classifyFetchFailure, logExportEvent, safeError, withSpan } from './observability';
-import { readUserDataExportSecret, type UserDataExportSecretsEnv } from './secrets';
+import {
+  compareUserDataExportSecrets,
+  readUserDataExportSecret,
+  type UserDataExportSecretsEnv,
+} from './secrets';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import type { UtsFeedBinding } from '@kilocode/worker-uts-auth';
 
 /**
  * The wall-clock deadlines, and the reason tuning past this point does not help.
@@ -158,6 +163,12 @@ export type ExportEnv = UserDataExportSecretsEnv & {
   R2_ACCOUNT_ID: string;
   R2_BUCKET_NAME: string;
   USER_DATA_EXPORT_WEB_URL?: string;
+  /** Which bearer families the user routes accept; unset means `legacy-only`. */
+  USER_BEARER_ACCEPT?: string;
+  /** The UTS environment of this deployment: `production`, `staging` or `development`. */
+  WORKER_ENV?: string;
+  /** The UTS feed Worker's `FeedReader` entrypoint; absent until that Worker is deployed. */
+  UTS_FEED?: UtsFeedBinding;
 } & WebInternalAuthEnv;
 
 function objectKey(exportId: string): string {
@@ -1001,7 +1012,11 @@ export function redirectTargetHost(response: Response, requestUrl: URL): string 
 export async function dispatchReadyNotifications(
   env: Pick<
     ExportEnv,
-    'USER_DATA_EXPORT_WEB_URL' | 'INTERNAL_API_SECRET' | 'SECRETS_SOURCE' | 'STS'
+    | 'USER_DATA_EXPORT_WEB_URL'
+    | 'INTERNAL_API_SECRET'
+    | 'SECRETS_SOURCE'
+    | 'SECRETS_COMPARE_ENABLED'
+    | 'STS'
   > &
     WebInternalAuthEnv,
   state: Pick<StateDb, 'pendingNotifications'>,
@@ -1070,6 +1085,17 @@ export async function dispatchReadyNotifications(
           redirectHost: redirectTargetHost(response, callbackUrl),
         });
         continue;
+      }
+      if (
+        env.SECRETS_COMPARE_ENABLED === 'true' &&
+        response.ok &&
+        credential.header === 'x-internal-api-key'
+      ) {
+        compareUserDataExportSecrets(env, ctx, {
+          route: 'ready_notification',
+          secret: 'INTERNAL_API_SECRET',
+          selected: credential.value,
+        });
       }
       logExportEvent(response.ok ? 'info' : 'warn', 'export_notification_callback_completed', {
         exportId: item.id,

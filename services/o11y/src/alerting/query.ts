@@ -7,11 +7,31 @@
 
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { z } from 'zod';
-import { readO11ySecret, type O11ySecretsEnv } from '../secrets';
+import { readO11yAnalyticsToken, type O11ySecretsEnv } from '../secrets';
 
 export type AeQueryEnv = O11ySecretsEnv & {
   O11Y_CF_ACCOUNT_ID: string;
 };
+
+const WeightedCount = z
+  .union([
+    z.number(),
+    z
+      .string()
+      .regex(/^\d+(?:\.\d+)?$/)
+      .transform(Number),
+  ])
+  .pipe(z.number().nonnegative());
+
+const WeightedDimension = z.object({
+  provider: z.string(),
+  model: z.string(),
+  client_name: z.string(),
+  weighted_total: WeightedCount,
+});
+
+const ErrorRateRowSchema = WeightedDimension.extend({ weighted_errors: WeightedCount });
+const TtfbExceedRowSchema = WeightedDimension.extend({ weighted_slow: WeightedCount });
 
 export type ErrorRateRow = {
   provider: string;
@@ -38,7 +58,7 @@ async function queryAnalyticsEngine<T>(
   env: AeQueryEnv,
   ctx?: SecretsExecutionContext
 ): Promise<T[]> {
-  const apiToken = await readO11ySecret(env, 'O11Y_CF_AE_API_TOKEN', ctx);
+  const apiToken = await readO11yAnalyticsToken(env, ctx);
   const url = `https://api.cloudflare.com/client/v4/accounts/${env.O11Y_CF_ACCOUNT_ID}/analytics_engine/sql`;
 
   const response = await fetch(url, {
@@ -56,6 +76,21 @@ async function queryAnalyticsEngine<T>(
     .object({ data: z.array(z.record(z.string(), z.unknown())) })
     .parse(await response.json());
   return data as T[];
+}
+
+async function queryWeightedRows<T>(
+  sql: string,
+  schema: z.ZodType<T>,
+  env: AeQueryEnv,
+  ctx?: SecretsExecutionContext
+): Promise<T[]> {
+  const rows = await queryAnalyticsEngine<unknown>(sql, env, ctx);
+  const result: T[] = [];
+  for (const row of rows) {
+    const sample = schema.safeParse(row);
+    if (sample.success) result.push(sample.data);
+  }
+  return result;
 }
 
 /**
@@ -81,7 +116,7 @@ export function queryErrorRates(
 		HAVING weighted_total >= ${minRequests}
 		FORMAT JSON
 	`;
-  return queryAnalyticsEngine<ErrorRateRow>(sql, env, ctx);
+  return queryWeightedRows(sql, ErrorRateRowSchema, env, ctx);
 }
 
 const MODEL_ID_PATTERN = /^[A-Za-z0-9._:/@~-]+$/;
@@ -179,7 +214,7 @@ export function queryTtfbExceedRates(
 		HAVING weighted_total >= ${minRequests}
 		FORMAT JSON
 	`;
-  return queryAnalyticsEngine<TtfbExceedRow>(sql, env, ctx);
+  return queryWeightedRows(sql, TtfbExceedRowSchema, env, ctx);
 }
 
 export type TtfbBaselineRow = {

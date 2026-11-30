@@ -37,10 +37,7 @@ const RUN_PATH =
  */
 function runObject(env: Env, config: ProxyConfig) {
   // workerd implements no jurisdictions, so only the local stack addresses the plain namespace.
-  const namespace =
-    config.environment === 'development'
-      ? env.MIGRATION_RUN_DO
-      : env.MIGRATION_RUN_DO.jurisdiction('eu');
+  const namespace = config.local ? env.MIGRATION_RUN_DO : env.MIGRATION_RUN_DO.jurisdiction('eu');
   return namespace.getByName('runs');
 }
 

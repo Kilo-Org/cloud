@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BundleBinding } from '@kilocode/secrets-client';
 import { clearSecretCacheForTest, signKiloToken } from '@kilocode/worker-utils';
 import { CONTROL_PLANE_DEADLINE_MS } from '@kilocode/event-service';
+import { createUtsFixture, FIXTURE_REVOKED_SUBJECT } from '@kilocode/worker-uts-auth/testing';
 import type { ConnectionTicketDO } from '../do/connection-ticket-do';
 import { TICKET_MINT_BUDGET_MS } from '../ticket-mint-budget';
 
@@ -131,6 +132,104 @@ describe('event-service WebSocket connection tickets', () => {
 
     const replay = await connect(ticket);
     expect(replay.status).toBe(401);
+  });
+
+  it('mints dual-reader tickets for the authenticated user and serves their stream', async () => {
+    const userId = 'user-uts-ticket';
+    const otherId = 'other-uts-ticket';
+    const fixture = await createUtsFixture('production');
+    const scope = 'event-service:events.subscribe';
+    const claims = { aud: 'event-service', scope, sub: userId };
+    const valid = await fixture.mint(claims);
+    const legacy = await chatToken(userId);
+    const post = (token: string) =>
+      SELF.fetch('https://events.test/connect-ticket', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}` },
+      });
+    const metadata = () => SELF.fetch('https://events.test/.well-known/oauth-protected-resource');
+    const calls = { head: 0, list: 0, bootstrap: 0, jwks: 0 };
+    const mode = Object.getOwnPropertyDescriptor(env, 'USER_BEARER_ACCEPT');
+    const feed = Object.getOwnPropertyDescriptor(env, 'UTS_FEED');
+    const mint = vi.spyOn(ticketNamespace(), 'newUniqueId');
+    try {
+      Object.defineProperty(env, 'USER_BEARER_ACCEPT', { configurable: true, value: undefined });
+      Object.defineProperty(env, 'UTS_FEED', { configurable: true, value: fixture.feed });
+      expect((await metadata()).status).toBe(404);
+      expect((await post(legacy)).status).toBe(200);
+      expect((await post(valid)).status).toBe(401);
+      expect(fixture.calls).toEqual(calls);
+      expect(mint).toHaveBeenCalledTimes(1);
+
+      Object.defineProperty(env, 'USER_BEARER_ACCEPT', {
+        configurable: true,
+        value: 'legacy-and-uts',
+      });
+      Reflect.deleteProperty(env, 'UTS_FEED');
+      expect((await post(valid)).status).toBe(500);
+      expect((await metadata()).status).toBe(404);
+      Object.defineProperty(env, 'UTS_FEED', { configurable: true, value: fixture.feed });
+      const resource = await metadata();
+      expect(resource.status).toBe(200);
+      await expect(resource.json()).resolves.toEqual({
+        resource: 'https://events.kiloapps.io',
+        authorization_servers: [fixture.issuer],
+        bearer_methods_supported: ['header'],
+        scopes_supported: [scope],
+      });
+      expect(fixture.calls).toEqual(calls);
+
+      for (const [token, status] of [
+        [await fixture.mint({ ...claims, scope: 'event-service:events.publish' }), 403],
+        [await fixture.mint({ ...claims, iat: 1_000, exp: 1_600 }), 401],
+        [await fixture.mint({ ...claims, sub: FIXTURE_REVOKED_SUBJECT }), 401],
+      ] as const) {
+        expect((await post(token)).status).toBe(status);
+      }
+      expect(mint).toHaveBeenCalledTimes(1);
+      expect(fixture.calls).toEqual({ ...calls, bootstrap: 1 });
+
+      expect((await post(legacy)).status).toBe(200);
+      const response = await post(valid);
+      expect(response.status).toBe(200);
+      expect(fixture.calls).toEqual({ ...calls, bootstrap: 1 });
+      expect(mint).toHaveBeenCalledTimes(3);
+
+      const { ticket } = await response.json<{ ticket: string }>();
+      const upgrade = await connect(ticket);
+      expect(upgrade.status).toBe(101);
+      expect(upgrade.headers.get('Sec-WebSocket-Protocol')).toBe(ACCEPTED_PROTOCOL);
+      const ws = upgrade.webSocket;
+      if (ws === null) throw new Error('expected an upgraded WebSocket');
+      ws.accept();
+      try {
+        const context = 'fixture:uts-ticket';
+        const user = env.USER_SESSION_DO.get(env.USER_SESSION_DO.idFromName(userId));
+        const other = env.USER_SESSION_DO.get(env.USER_SESSION_DO.idFromName(otherId));
+        const { promise: message, resolve } = Promise.withResolvers<MessageEvent>();
+        ws.addEventListener('message', resolve, { once: true });
+        ws.send(JSON.stringify({ type: 'context.subscribe', contexts: [context] }));
+        await expect.poll(() => user.hasContext(context)).toBe(true);
+        await expect(other.pushEvent(context, 'sample', { expected: false })).resolves.toBe(false);
+        await expect(user.pushEvent(context, 'sample', { expected: true })).resolves.toBe(true);
+        expect(JSON.parse((await message).data)).toEqual({
+          type: 'event',
+          context,
+          event: 'sample',
+          payload: { expected: true },
+          seq: 1,
+        });
+        expect((await connect(ticket)).status).toBe(401);
+      } finally {
+        ws.close();
+      }
+    } finally {
+      mint.mockRestore();
+      if (mode === undefined) Reflect.deleteProperty(env, 'USER_BEARER_ACCEPT');
+      else Object.defineProperty(env, 'USER_BEARER_ACCEPT', mode);
+      if (feed === undefined) Reflect.deleteProperty(env, 'UTS_FEED');
+      else Object.defineProperty(env, 'UTS_FEED', feed);
+    }
   });
 
   it('rejects invalid tickets', async () => {

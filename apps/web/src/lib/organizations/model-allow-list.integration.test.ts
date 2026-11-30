@@ -90,7 +90,12 @@ describe('backfillModelAllowLists', () => {
 
     const first = await backfillModelAllowLists({ execute: true });
 
-    expect(first).toEqual({ snapshotId: expect.any(Number), scannedCount: 3, changedCount: 3 });
+    expect(first).toEqual({
+      snapshotId: expect.any(Number),
+      scannedCount: 3,
+      changedCount: 3,
+      failedCount: 0,
+    });
     expect((await settingsOf(unrestricted.id)).model_allow_list).toEqual([
       'openai/gpt-4.1',
       'openai/gpt-4o',
@@ -111,7 +116,12 @@ describe('backfillModelAllowLists', () => {
     expect((await settingsOf(deleted.id)).model_allow_list).toBeUndefined();
 
     const second = await backfillModelAllowLists({ execute: true });
-    expect(second).toEqual({ snapshotId: first.snapshotId, scannedCount: 3, changedCount: 0 });
+    expect(second).toEqual({
+      snapshotId: first.snapshotId,
+      scannedCount: 3,
+      changedCount: 0,
+      failedCount: 0,
+    });
   });
 
   test('only counts the changes in a dry run', async () => {
@@ -125,13 +135,39 @@ describe('backfillModelAllowLists', () => {
     expect((await settingsOf(org.id)).model_allow_list).toBeUndefined();
   });
 
+  test('reports an org it cannot update and carries on with the rest', async () => {
+    await db.insert(modelsByProvider).values({ data: snapshot });
+    const owner = await insertTestUser();
+    const broken = await createTestOrganization('Backfill Broken', owner.id, 0, {
+      data_collection: 'not-a-valid-value',
+    });
+    const healthy = await createTestOrganization('Backfill Healthy', owner.id, 0);
+    const failures: string[] = [];
+
+    const result = await backfillModelAllowLists({
+      execute: true,
+      onProgress: (organizationId, outcome) => {
+        if (outcome === 'failed') failures.push(organizationId);
+      },
+    });
+
+    expect(result).toMatchObject({ scannedCount: 2, changedCount: 1, failedCount: 1 });
+    expect(failures).toEqual([broken.id]);
+    expect((await settingsOf(broken.id)).model_allow_list).toBeUndefined();
+    expect((await settingsOf(healthy.id)).model_allow_list).toEqual([
+      'openai/gpt-4.1',
+      'openai/gpt-4o',
+      'z-ai/glm-5',
+    ]);
+  });
+
   test('changes nothing without a snapshot', async () => {
     const owner = await insertTestUser();
     const org = await createTestOrganization('Backfill No Snapshot', owner.id, 0);
 
     const result = await backfillModelAllowLists({ execute: true });
 
-    expect(result).toEqual({ snapshotId: null, scannedCount: 0, changedCount: 0 });
+    expect(result).toEqual({ snapshotId: null, scannedCount: 0, changedCount: 0, failedCount: 0 });
     expect((await settingsOf(org.id)).model_allow_list).toBeUndefined();
   });
 });

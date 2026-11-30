@@ -498,7 +498,7 @@ export async function applySnapshotChangesAndAudit(params: {
   });
 
   try {
-    await logAutoModelChangesForAllOrgs(previousSnapshot, providers);
+    await logAutoModelChangesForAllOrgs(previousSnapshot, providers, row.id);
   } catch (err) {
     console.error('[sync-providers] auto-change audit logging failed', err);
     captureException(err, { tags: { component: 'sync-providers-auto-audit' } });

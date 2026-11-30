@@ -788,6 +788,62 @@ describe('logAutoModelChangesForAllOrgs model_allow_list maintenance', () => {
     }
   });
 
+  test('repairs a missed model for an org without the policy but not for one with it', async () => {
+    const owner = await insertTestUser();
+    const plain = await createTestOrganization('Allow List Repair Org', owner.id, 0, {
+      model_allow_list: ['z-ai/glm-4.0'],
+    });
+    const policy = await createTestOrganization('Allow List No Repair Org', owner.id, 0, {
+      disable_new_models: true,
+      model_allow_list: ['z-ai/glm-4.0'],
+    });
+
+    await logAutoModelChangesForAllOrgs(oldSnapshot, newSnapshot);
+
+    expect((await getOrganizationById(plain.id))?.settings.model_allow_list).toEqual([
+      'z-ai/glm-5',
+      'z-ai/glm-5.1',
+    ]);
+    const policySettings = (await getOrganizationById(policy.id))?.settings;
+    expect(policySettings?.model_deny_list).toEqual(['z-ai/glm-5.1']);
+    expect(policySettings?.model_allow_list).toEqual([]);
+  });
+
+  test('does not undo the allow lists of a newer sync when it finishes late', async () => {
+    const [olderRow] = await db
+      .insert(modelsByProvider)
+      .values({ data: newSnapshot })
+      .returning({ id: modelsByProvider.id });
+    await db.insert(modelsByProvider).values({
+      data: buildSnapshot([{ slug: 'z-ai', models: ['z-ai/glm-5', 'z-ai/glm-5.1', 'z-ai/glm-6'] }]),
+    });
+    const owner = await insertTestUser();
+    const plain = await createTestOrganization('Allow List Superseded Org', owner.id, 0, {
+      model_allow_list: ['z-ai/glm-5', 'z-ai/glm-5.1', 'z-ai/glm-6'],
+    });
+    const policy = await createTestOrganization('Allow List Superseded Policy Org', owner.id, 0, {
+      disable_new_models: true,
+      provider_allow_list: ['z-ai'],
+      model_allow_list: ['z-ai/glm-5', 'z-ai/glm-5.1'],
+    });
+
+    // The older sync newly offers glm-5.1 through z-ai, while the newer one already published glm-6.
+    const olderPrevious = buildSnapshot([
+      { slug: 'z-ai', models: ['z-ai/glm-5'] },
+      { slug: 'other', models: ['z-ai/glm-5.1'] },
+    ]);
+    await logAutoModelChangesForAllOrgs(olderPrevious, newSnapshot, olderRow.id);
+
+    expect((await getOrganizationById(plain.id))?.settings.model_allow_list).toEqual([
+      'z-ai/glm-5',
+      'z-ai/glm-5.1',
+      'z-ai/glm-6',
+    ]);
+    const policySettings = (await getOrganizationById(policy.id))?.settings;
+    expect(policySettings?.model_deny_list).toEqual(['z-ai/glm-5.1']);
+    expect(policySettings?.model_allow_list).toEqual(['z-ai/glm-5']);
+  });
+
   test('does nothing when the catalog did not change', async () => {
     const owner = await insertTestUser();
     const org = await createTestOrganization('Allow List No Diff Org', owner.id, 0);

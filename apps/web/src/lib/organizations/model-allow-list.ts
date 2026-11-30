@@ -21,9 +21,10 @@ import type { NormalizedOpenRouterResponse } from '@kilocode/web-shared/lib/ai-g
  *
  * Writers keep it in step with the deny list:
  * - `updateAllowLists` recomputes it from the current snapshot whenever it writes the deny list.
- * - The provider sync adds models that are new to the catalog unless they are denied, which
- *   includes the models it denies for an organization with `disable_new_models`, and drops models
- *   that left the catalog (`updateModelAllowListForCatalogChange`).
+ * - The provider sync updates it for every enterprise organization whenever the catalog changes
+ *   (`modelAllowListAfterSync`). Models new to the catalog are added unless they are denied, which
+ *   includes the models it denies for an organization with `disable_new_models`, and models that
+ *   left the catalog are dropped.
  * - `backfillModelAllowLists` recomputes it for every enterprise organization.
  * An absent list means not initialized yet; the next sync with catalog changes initializes it.
  */
@@ -71,6 +72,37 @@ export function updateModelAllowListForCatalogChange(params: {
   return [...next].toSorted();
 }
 
+/**
+ * The allow list a provider sync writes for an organization, after the catalog moved from
+ * `previousCatalog` to `currentCatalog`:
+ * - Without `disable_new_models` it is recomputed from the current catalog and deny list, which
+ *   also repairs a list that missed an earlier sync.
+ * - With the policy, it follows only this catalog change, so a model an earlier sync missed stays
+ *   off the list, which is the safe direction for that policy.
+ * - When a newer snapshot has already been published (`superseded`), the newer sync owns the
+ *   catalog change, so denied models are only removed. Returns `undefined` to leave an
+ *   uninitialized list alone.
+ */
+export function modelAllowListAfterSync(params: {
+  modelAllowList: readonly string[] | undefined;
+  modelDenyList: readonly string[] | undefined;
+  disablesNewModels: boolean;
+  superseded: boolean;
+  previousCatalog: ReadonlySet<string>;
+  currentCatalog: ReadonlySet<string>;
+}): string[] | undefined {
+  const { modelAllowList, modelDenyList, disablesNewModels, superseded } = params;
+  if (superseded) {
+    if (modelAllowList === undefined) return undefined;
+    const denied = new Set((modelDenyList ?? []).map(normalizeModelId));
+    return modelAllowList.filter(modelId => !denied.has(normalizeModelId(modelId)));
+  }
+  if (!disablesNewModels) {
+    return computeModelAllowList(params.currentCatalog, modelDenyList);
+  }
+  return updateModelAllowListForCatalogChange(params);
+}
+
 export function modelAllowListsEqual(
   current: readonly string[] | undefined,
   next: readonly string[]
@@ -82,7 +114,7 @@ export function modelAllowListsEqual(
   );
 }
 
-async function readCurrentSnapshotId(executor: Executor): Promise<number | null> {
+export async function readCurrentSnapshotId(executor: Executor): Promise<number | null> {
   const [row] = await executor
     .select({ id: modelsByProvider.id })
     .from(modelsByProvider)
@@ -91,12 +123,6 @@ async function readCurrentSnapshotId(executor: Executor): Promise<number | null>
   return row?.id ?? null;
 }
 
-/**
- * Reads the current snapshot from the primary. A writer that recomputes an organization's list
- * reads it after taking the organization row lock: the sync commits a snapshot before it locks
- * the organizations it updates, so either its update is already visible together with the new
- * snapshot, or it waits for the lock and applies its additions on top of this write.
- */
 export async function readCurrentModelCatalog(executor: Executor): Promise<ModelCatalog | null> {
   const [row] = await executor
     .select({ id: modelsByProvider.id, data: modelsByProvider.data })
@@ -106,31 +132,80 @@ export async function readCurrentModelCatalog(executor: Executor): Promise<Model
   return row ? { snapshotId: row.id, modelIds: getCatalogModelIds(row.data) } : null;
 }
 
+/**
+ * The current catalog, for a writer that recomputes an organization's list while it holds the
+ * organization row lock. The sync commits a snapshot before it locks the organizations it updates,
+ * so either its update is already visible together with the new snapshot, or it waits for the lock
+ * and applies its change on top of this write. `prefetched`, read before the lock, is reused when
+ * it is still current, so the snapshot itself is rarely read under the lock.
+ */
+export async function readModelCatalogUnderLock(
+  tx: DrizzleTransaction,
+  prefetched: ModelCatalog | null
+): Promise<ModelCatalog | null> {
+  const snapshotId = await readCurrentSnapshotId(tx);
+  if (snapshotId === null) return null;
+  if (prefetched?.snapshotId === snapshotId) return prefetched;
+  return readCurrentModelCatalog(tx);
+}
+
 export type ModelAllowListBackfillResult = {
   snapshotId: number | null;
   scannedCount: number;
   changedCount: number;
+  failedCount: number;
 };
+
+export type ModelAllowListBackfillOutcome = 'unchanged' | 'changed' | 'failed';
 
 const BACKFILL_PAGE_SIZE = 500;
 
 /**
  * Recomputes `model_allow_list` from the current snapshot and deny list for every enterprise
  * organization that is not deleted. Idempotent: an organization whose list already matches is
- * not written. Without `execute` it only counts the organizations it would change.
+ * not written. Without `execute` it only counts the organizations it would change. An
+ * organization that fails is reported and skipped, so a re-run retries it.
  */
 export async function backfillModelAllowLists(options: {
   execute: boolean;
-  onProgress?: (organizationId: string, changed: boolean) => void;
+  onProgress?: (
+    organizationId: string,
+    outcome: ModelAllowListBackfillOutcome,
+    error?: unknown
+  ) => void;
 }): Promise<ModelAllowListBackfillResult> {
   const initialCatalog = await readCurrentModelCatalog(db);
   if (!initialCatalog) {
-    return { snapshotId: null, scannedCount: 0, changedCount: 0 };
+    return { snapshotId: null, scannedCount: 0, changedCount: 0, failedCount: 0 };
   }
   let catalog: ModelCatalog = initialCatalog;
 
+  const updateOrganization = async (organizationId: string): Promise<boolean> => {
+    let changed = false;
+    await db.transaction(async tx => {
+      await mutateOrganizationSettings(
+        organizationId,
+        async locked => {
+          if (locked.plan !== 'enterprise' || locked.deleted_at !== null) {
+            return locked.settings;
+          }
+          catalog = (await readModelCatalogUnderLock(tx, catalog)) ?? catalog;
+          const next = computeModelAllowList(catalog.modelIds, locked.settings.model_deny_list);
+          if (modelAllowListsEqual(locked.settings.model_allow_list, next)) {
+            return locked.settings;
+          }
+          changed = true;
+          return { ...locked.settings, model_allow_list: next };
+        },
+        tx
+      );
+    });
+    return changed;
+  };
+
   let scannedCount = 0;
   let changedCount = 0;
+  let failedCount = 0;
   let afterId: string | null = null;
   for (;;) {
     const page: Array<Pick<typeof organizations.$inferSelect, 'id' | 'settings'>> = await db
@@ -155,42 +230,24 @@ export async function backfillModelAllowLists(options: {
         organization.settings.model_deny_list
       );
       if (modelAllowListsEqual(organization.settings.model_allow_list, unlockedNext)) {
-        options.onProgress?.(organization.id, false);
+        options.onProgress?.(organization.id, 'unchanged');
         continue;
       }
       if (!options.execute) {
         changedCount++;
-        options.onProgress?.(organization.id, true);
+        options.onProgress?.(organization.id, 'changed');
         continue;
       }
-
-      let changed = false;
-      await db.transaction(async tx => {
-        await mutateOrganizationSettings(
-          organization.id,
-          async locked => {
-            if (locked.plan !== 'enterprise' || locked.deleted_at !== null) {
-              return locked.settings;
-            }
-            // A sync that committed a newer snapshot meanwhile may already have updated this
-            // organization, so recompute from that snapshot rather than overwrite its additions.
-            if ((await readCurrentSnapshotId(tx)) !== catalog.snapshotId) {
-              catalog = (await readCurrentModelCatalog(tx)) ?? catalog;
-            }
-            const next = computeModelAllowList(catalog.modelIds, locked.settings.model_deny_list);
-            if (modelAllowListsEqual(locked.settings.model_allow_list, next)) {
-              return locked.settings;
-            }
-            changed = true;
-            return { ...locked.settings, model_allow_list: next };
-          },
-          tx
-        );
-      });
-      if (changed) changedCount++;
-      options.onProgress?.(organization.id, changed);
+      try {
+        const changed = await updateOrganization(organization.id);
+        if (changed) changedCount++;
+        options.onProgress?.(organization.id, changed ? 'changed' : 'unchanged');
+      } catch (error) {
+        failedCount++;
+        options.onProgress?.(organization.id, 'failed', error);
+      }
     }
   }
 
-  return { snapshotId: catalog.snapshotId, scannedCount, changedCount };
+  return { snapshotId: catalog.snapshotId, scannedCount, changedCount, failedCount };
 }

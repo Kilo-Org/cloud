@@ -21,8 +21,9 @@ async function main() {
   try {
     const result = await backfillModelAllowLists({
       execute,
-      onProgress: (organizationId, changed) => {
-        if (changed) console.log(JSON.stringify({ organizationId, changed }));
+      onProgress: (organizationId, outcome, error) => {
+        if (outcome === 'changed') console.log(JSON.stringify({ organizationId, outcome }));
+        if (outcome === 'failed') console.error(JSON.stringify({ organizationId, outcome }), error);
       },
     });
     if (result.snapshotId === null) {
@@ -31,6 +32,7 @@ async function main() {
       return;
     }
     console.log(JSON.stringify({ execute, ...result }));
+    if (result.failedCount > 0) process.exitCode = 1;
     if (!execute) console.log('Dry run. Re-run with --execute to write the changes.');
   } finally {
     await closeAllDrizzleConnections();

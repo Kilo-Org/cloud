@@ -6,6 +6,7 @@ import type {
 import {
   computeModelAllowList,
   getCatalogModelIds,
+  modelAllowListAfterSync,
   modelAllowListsEqual,
   updateModelAllowListForCatalogChange,
 } from '@/lib/organizations/model-allow-list';
@@ -120,6 +121,56 @@ describe('updateModelAllowListForCatalogChange', () => {
         currentCatalog,
       })
     ).toEqual(['a/model', 'b/model', 'd/model']);
+  });
+});
+
+describe('modelAllowListAfterSync', () => {
+  const previousCatalog = new Set(['a/model', 'b/model', 'c/model']);
+  const currentCatalog = new Set(['a/model', 'b/model', 'd/model']);
+
+  test('recomputes the list for an org without the policy, repairing a missed model', () => {
+    expect(
+      modelAllowListAfterSync({
+        modelAllowList: ['a/model', 'c/model'],
+        modelDenyList: ['d/model'],
+        disablesNewModels: false,
+        superseded: false,
+        previousCatalog,
+        currentCatalog,
+      })
+    ).toEqual(['a/model', 'b/model']);
+  });
+
+  test('only applies the catalog change for an org with the policy', () => {
+    expect(
+      modelAllowListAfterSync({
+        modelAllowList: ['a/model', 'c/model'],
+        modelDenyList: [],
+        disablesNewModels: true,
+        superseded: false,
+        previousCatalog,
+        currentCatalog,
+      })
+    ).toEqual(['a/model', 'd/model']);
+  });
+
+  test('only removes denied models when a newer snapshot was published', () => {
+    const params = {
+      modelDenyList: ['b/model'],
+      superseded: true,
+      previousCatalog,
+      currentCatalog,
+    };
+    expect(
+      modelAllowListAfterSync({
+        ...params,
+        modelAllowList: ['a/model', 'b/model', 'c/model'],
+        disablesNewModels: false,
+      })
+    ).toEqual(['a/model', 'c/model']);
+    expect(
+      modelAllowListAfterSync({ ...params, modelAllowList: undefined, disablesNewModels: true })
+    ).toBeUndefined();
   });
 });
 

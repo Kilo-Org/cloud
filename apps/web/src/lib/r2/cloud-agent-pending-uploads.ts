@@ -3,7 +3,7 @@ import { TRPCError } from '@trpc/server';
 import { randomUUID } from 'crypto';
 import { and, asc, count, eq, gt, inArray, like, ne, not, sql, type SQL } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { r2Client, r2CloudAgentAttachmentsBucketName } from '@kilocode/web-shared/lib/r2/client';
+import { getR2Client, r2CloudAgentAttachmentsBucketName } from '@kilocode/web-shared/lib/r2/client';
 import {
   CLOUD_AGENT_ATTACHMENT_MAX_COUNT,
   CLOUD_AGENT_ATTACHMENT_MAX_SIZE_BYTES,
@@ -344,7 +344,9 @@ async function deletePendingUploadObjects(
   const failedKeys: string[] = [];
   for (const objectKey of objectKeys) {
     try {
-      await r2Client.send(
+      await (
+        await getR2Client()
+      ).send(
         new DeleteObjectCommand({
           Bucket: r2CloudAgentAttachmentsBucketName,
           Key: objectKey,

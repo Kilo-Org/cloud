@@ -15,7 +15,7 @@ const mockDeleteObjectCommand = jest.fn<(input: unknown) => { input: unknown; na
 );
 
 jest.mock('@kilocode/web-shared/lib/r2/client', () => ({
-  r2Client: { send: mockSend },
+  getR2Client: async () => ({ send: mockSend }),
   r2CloudAgentAttachmentsBucketName: 'attachment-bucket',
 }));
 

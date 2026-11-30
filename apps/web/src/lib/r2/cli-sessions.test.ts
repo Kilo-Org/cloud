@@ -1,8 +1,10 @@
 import { describe, test, expect, beforeEach } from '@jest/globals';
 import { Readable } from 'node:stream';
 
+const mockR2Client = { send: jest.fn() };
+
 jest.mock('@kilocode/web-shared/lib/r2/client', () => ({
-  r2Client: { send: jest.fn() },
+  getR2Client: async () => mockR2Client,
   r2CliSessionsBucketName: 'test-bucket',
 }));
 
@@ -38,10 +40,9 @@ import {
   copyBlobs,
   SessionBlobCopyTooLargeError,
 } from './cli-sessions';
-import { r2Client } from '@kilocode/web-shared/lib/r2/client';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
-const mockSend = r2Client.send as jest.Mock;
+const mockSend = mockR2Client.send;
 const mockGetSignedUrl = getSignedUrl as jest.Mock;
 
 describe('cli-sessions', () => {
@@ -201,7 +202,7 @@ describe('cli-sessions', () => {
 
       expect(mockGetSignedUrl).toHaveBeenCalledTimes(1);
       const signedUrlCall = mockGetSignedUrl.mock.calls[0] as unknown[];
-      expect(signedUrlCall?.[0]).toBe(r2Client);
+      expect(signedUrlCall?.[0]).toBe(mockR2Client);
       expect(signedUrlCall?.[2]).toEqual({
         expiresIn: 900,
         signableHeaders: new Set(['content-length']),

@@ -22,10 +22,14 @@ import {
   type EnkryptCachedScanResult,
   type EnkryptGuardrailRequest,
   type EnkryptVerdictCacheEntry,
+  type EnkryptVerdictCacheStore,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/verdict-cache';
 import { countEnkryptCalls } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/call-counter';
 import { ENKRYPT_API_KEY } from '@kilocode/web-shared/lib/config.server';
-import { redisClient } from '@kilocode/web-shared/lib/redis';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { getRedisClient, type RedisClient } from '@kilocode/web-shared/lib/redis';
+import { untilAborted } from '@kilocode/web-shared/lib/until-aborted';
+import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { EnkryptRequestLog } from '@kilocode/web-shared/lib/r2/api-request-log';
 
 export type EnkryptInputGuardrail = {
@@ -95,6 +99,62 @@ export async function recordEnkryptUsageRecords(
   );
 }
 
+type Acquisition<T> = { kind: 'ready'; value: T } | { kind: 'aborted' } | { kind: 'failed' };
+
+async function acquire<T>(read: () => Promise<T>, signal: AbortSignal): Promise<Acquisition<T>> {
+  if (signal.aborted) return { kind: 'aborted' };
+  try {
+    // Observe the promise before starting the read, even if the reader aborts synchronously.
+    const value = await untilAborted(
+      Promise.resolve().then(() => {
+        signal.throwIfAborted();
+        return read();
+      }),
+      signal
+    );
+    return signal.aborted ? { kind: 'aborted' } : { kind: 'ready', value };
+  } catch {
+    return { kind: signal.aborted ? 'aborted' : 'failed' };
+  }
+}
+
+export function readEnkryptApiKey(signal: AbortSignal): Promise<Acquisition<string>> {
+  return acquire(() => readServerSecret('ENKRYPT_API_KEY', ENKRYPT_API_KEY), signal);
+}
+
+function verdictCacheStore(signal: AbortSignal, stop: AbortSignal): EnkryptVerdictCacheStore {
+  let acquiredClient: RedisClient | undefined;
+  return {
+    async mget(keys) {
+      const result = await acquire(getRedisClient, stop);
+      if (stop.aborted) throw new Error(signal.aborted ? 'client_aborted' : 'timeout');
+      if (result.kind !== 'ready') throw new Error('cache_lookup_failed');
+      acquiredClient = result.value;
+      try {
+        // An in-flight lookup can still find a cached block. Let Redis's timeout bound it.
+        return await result.value.mget(keys);
+      } catch {
+        throw new Error('cache_lookup_failed');
+      }
+    },
+    async set(key, value, options) {
+      if (signal.aborted) throw new Error('client_aborted');
+      if (!stop.aborted) {
+        const result = await acquire(getRedisClient, stop);
+        if (!stop.aborted) {
+          if (result.kind !== 'ready') throw new Error('cache_client_read_failed');
+          acquiredClient = result.value;
+        }
+      }
+      if (signal.aborted) throw new Error('client_aborted');
+      // Keep the existing cache writes on timeout, but without a new credential read. The
+      // command itself remains subject to Redis's own deadline.
+      if (!acquiredClient) throw new Error('timeout');
+      return acquiredClient.set(key, value, options);
+    },
+  };
+}
+
 /**
  * Starts the organization's input guardrail scans. A null scan (no organization, or the guardrail
  * is off) makes no Enkrypt call. Blocking detectors and log-only detectors are scanned separately,
@@ -124,35 +184,69 @@ export function startEnkryptInputGuardrail(
   const requestLogs: Promise<EnkryptRequestLog>[] = [];
   const captureResponse = Promise.withResolvers<boolean>();
   const calls = countEnkryptCalls();
+  let acquiredApiKey: string | undefined;
+  const scans = scan.then(resolved => {
+    if (!resolved) return null;
+    const deadline = AbortSignal.timeout(ENKRYPT_GUARDRAIL_TIMEOUT_MS);
+    const stop = AbortSignal.any([signal, deadline]);
+    return { ...splitScan(resolved), deadline, stop, store: verdictCacheStore(signal, stop) };
+  });
   const runScan = async (
     resolved: EnkryptGuardrailRequest | null,
-    deadline: AbortSignal | null,
+    context: NonNullable<Awaited<typeof scans>>,
     writes: CacheWrites
-  ): Promise<EnkryptCachedScanResult[]> =>
-    resolved && deadline
-      ? scanRequestWithVerdictCache(resolved, {
-          apiKey: ENKRYPT_API_KEY,
-          fetch: calls.fetch,
-          timeoutMs: ENKRYPT_GUARDRAIL_TIMEOUT_MS,
-          deadline,
-          signal,
-          store: redisClient,
-          onCacheEntry: entry => writes.set(entry, rememberRequestVerdict(entry, redisClient)),
-          requestLog: {
-            guardrail: 'input',
-            capture: entry => requestLogs.push(entry),
-            captureResponse: captureResponse.promise,
-          },
-        })
-      : [];
-  const scans = scan.then(resolved => ({
-    ...splitScan(resolved),
-    deadline: resolved && AbortSignal.timeout(ENKRYPT_GUARDRAIL_TIMEOUT_MS),
-  }));
+  ): Promise<EnkryptCachedScanResult[]> => {
+    if (!resolved) return [];
+    const { deadline, stop, store } = context;
+    // With a previously acquired key the scan planner can still report calls the deadline
+    // prevented, without another key read or an outbound scan.
+    const key =
+      deadline.aborted && !signal.aborted && acquiredApiKey !== undefined
+        ? { kind: 'ready' as const, value: acquiredApiKey }
+        : await readEnkryptApiKey(stop);
+    if (key.kind === 'failed') throw new Error('key_read_failed');
+    const { parts, config } = resolved;
+    if (
+      key.kind === 'aborted' &&
+      config.status === 'ready' &&
+      (parts.conversation.length > 0 || parts.system.length > 0 || parts.tools.length > 0)
+    ) {
+      const fields = { error: signal.aborted ? 'client_aborted' : 'key_read_timeout' };
+      if (signal.aborted) console.debug('[enkrypt-guardrail] input key read interrupted', fields);
+      else warnExceptInTest('[enkrypt-guardrail] input key read interrupted', fields);
+      return [
+        {
+          verdict:
+            config.blockingDetectors.length === 0
+              ? { action: 'allow' }
+              : { action: 'unavailable', reason: 'failed' },
+          usageRecords: [],
+          report: null,
+          cacheEntries: [],
+        },
+      ];
+    }
+    const apiKey = key.kind === 'ready' ? key.value : undefined;
+    if (apiKey !== undefined) acquiredApiKey = apiKey;
+    return scanRequestWithVerdictCache(resolved, {
+      apiKey,
+      fetch: calls.fetch,
+      timeoutMs: ENKRYPT_GUARDRAIL_TIMEOUT_MS,
+      deadline,
+      signal,
+      store,
+      onCacheEntry: entry => writes.set(entry, rememberRequestVerdict(entry, store)),
+      requestLog: {
+        guardrail: 'input',
+        capture: entry => requestLogs.push(entry),
+        captureResponse: captureResponse.promise,
+      },
+    });
+  };
   const blockingWrites: CacheWrites = new Map();
   const logOnlyWrites: CacheWrites = new Map();
   const blockingResults = scans
-    .then(({ blocking, deadline }) => runScan(blocking, deadline, blockingWrites))
+    .then(context => (context ? runScan(context.blocking, context, blockingWrites) : []))
     .catch((error: unknown): EnkryptCachedScanResult[] => {
       console.error('[enkrypt-guardrail] scan failed unexpectedly; request rejected', {
         error: error instanceof Error ? error.message : String(error),
@@ -168,9 +262,9 @@ export function startEnkryptInputGuardrail(
     });
   const logOnlyResults = scans
     .then(
-      async ({ logOnly, deadline }) => {
+      async context => {
         await blockingResults;
-        return runScan(logOnly, deadline, logOnlyWrites);
+        return context ? runScan(context.logOnly, context, logOnlyWrites) : [];
       },
       // The blocking result already logs and rejects a request whose scan could not be prepared.
       () => []
@@ -213,12 +307,12 @@ export function startEnkryptInputGuardrail(
    * once every scan has.
    */
   const latencyMs = async (): Promise<number | null> => {
-    const [{ blocking, logOnly }, finishedAt] = await Promise.all([
-      scans.catch(() => ({ blocking: null, logOnly: null })),
+    const [context, finishedAt] = await Promise.all([
+      scans.catch(() => null),
       logOnlyFinishedAt,
       blockingResults,
     ]);
-    return !blocking && logOnly && waitStartedAt !== null
+    return context && !context.blocking && context.logOnly && waitStartedAt !== null
       ? Math.max(0, Math.round(finishedAt - waitStartedAt))
       : addedLatencyMs;
   };

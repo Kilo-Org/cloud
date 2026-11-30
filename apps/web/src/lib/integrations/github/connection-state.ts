@@ -7,7 +7,7 @@ import {
   OAUTH_STATE_TTL_SECONDS,
   verifyOAuthStateDetailed,
 } from '@/lib/integrations/oauth-state';
-import { redisClient } from '@kilocode/web-shared/lib/redis';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { githubConnectionPkceRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 
 const PREFIX = 'github-connection:';
@@ -30,7 +30,8 @@ export async function createGitHubConnectionOAuthState(
 ) {
   const verifier = randomBytes(32).toString('base64url');
   const verifierRef = randomBytes(16).toString('base64url');
-  const stored = await redisClient.set(githubConnectionPkceRedisKey(verifierRef), verifier, {
+  const redis = await getRedisClient();
+  const stored = await redis.set(githubConnectionPkceRedisKey(verifierRef), verifier, {
     ex: OAUTH_STATE_TTL_SECONDS + 5,
   });
   if (!stored) throw new Error('GitHub connection requires configured transient state storage');
@@ -68,7 +69,8 @@ export async function consumeGitHubConnectionOAuthState(state: string | null, us
       )
     );
     if (!parsed.success) return null;
-    const codeVerifier = await redisClient.getdel<string>(
+    const redis = await getRedisClient();
+    const codeVerifier = await redis.getdel<string>(
       githubConnectionPkceRedisKey(parsed.data.verifierRef)
     );
     return codeVerifier ? { ...parsed.data, codeVerifier } : null;

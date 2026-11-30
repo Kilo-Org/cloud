@@ -111,7 +111,7 @@ export const GET = auditedAdminRoute(
       return jsonError('Invalid organization ID. Use a UUID.', 400);
     }
 
-    if (!getAiProviderMetadataBucket(LOG_SOURCE)) {
+    if (!(await getAiProviderMetadataBucket(LOG_SOURCE))) {
       return jsonError('The AI provider metadata bucket is not configured', 503);
     }
 

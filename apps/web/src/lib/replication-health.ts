@@ -4,7 +4,7 @@ import { sql } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   KNOWN_READ_REPLICA_COUNT,
-  readReplicaInventory,
+  readReplicaInventoryFromSecrets,
   type ReadReplicaInventory,
 } from '@kilocode/web-shared/lib/read-replicas';
 
@@ -325,10 +325,21 @@ export async function collectReplicationHealth(options?: {
   probe?: (target: ReplicaTarget) => Promise<ReplicaHealth>;
   inventory?: ReadReplicaInventory;
 }): Promise<ReplicationHealthReport> {
-  const inventory = options?.inventory ?? readReplicaInventory();
+  const errors: string[] = [];
+  let inventory = options?.inventory;
+  if (!inventory) {
+    try {
+      inventory = await readReplicaInventoryFromSecrets();
+    } catch {
+      // Like the primary-side queries below: a failed inventory read (an STS failure once the
+      // replica names are enrolled) degrades the report instead of blanking it, and the
+      // production count check below still flags the missing replicas.
+      errors.push('read replica inventory could not be read');
+      inventory = { enabled: [], disabled: [], unknownDisabled: [] };
+    }
+  }
   const targets = inventory.enabled;
   const probe = options?.probe ?? probeReplica;
-  const errors: string[] = [];
 
   // A disable request that matches no replica leaves the intended replica serving reads.
   if (inventory.unknownDisabled.length > 0) {

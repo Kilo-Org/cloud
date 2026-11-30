@@ -26,7 +26,7 @@
 CONTEXT.md	3c4ffd489b9ecce72c6195199023eeddb6ce6c8f8add7a98ad028f2274468938	none
 CONTRIBUTING.md	bbc20b02d892a4215cba33a8af9f0c4f114048be0462376167abe5d37b7de330	none
 DEVELOPMENT.md	840d32734ead7ccbd6b68427a03e095390ecd1d5f07b718f52ba787699bfb0dc	none
-ENVIRONMENT.md	dc0290b42b8a590effb65c9553f0e7c3b912a0c7f39d8a3b1bec2a991d92bd91	none
+ENVIRONMENT.md	ade7c6e0c8e048fa9d6904977dd40ee2febf62bb05cb7fda62a10662111f6f03	none
 apps/ai-gateway-secure-proxy/src/lib/credential-admission.ts	29611ebeba94d09d79ca1a5fa6ba733dae812a61310650df1480bb4846bdcd77	none
 apps/ai-gateway/AGENTS.md	676f6a6657c4b7b2815da9d23f140167cbb6e6e965c4fc9950847a5c164b7a62	none
 apps/ai-gateway/next.config.mjs	bbf8412063d3881bd7d7bb6fb507425ab6f515158a858b4e6a26dea2e4c6108a	none
@@ -531,8 +531,8 @@ apps/web/src/lib/integrations/platforms/gitlab/oauth-integration-writer.test.ts	
 apps/web/src/lib/integrations/platforms/gitlab/oauth-integration-writer.ts	f0cfd3e613d3112eb1e7244e691517d943e3e1695755995def186b4aafd60499	none
 apps/web/src/lib/integrations/platforms/slack/credential-store.ts	e67b0442840a567c68f6c3f8cb7dd270e3ec76e7ed76bd0e3be6f666939994e3	none
 apps/web/src/lib/integrations/slack-service.ts	827a81f9e5a7d86fe0bf21f742bc0c3f848a8915a291664a2c7d673b980bfe62	none
-apps/web/src/lib/internal-api-auth.sts.test.ts	872c9ddada9c2c9427618c806463989ffb75fdf9cf830c0394b46c8f17db42ae	none
-apps/web/src/lib/internal-api-auth.ts	770bfc289a9075c9b5943fc9b66d9ce3c55374abd1362b08d444310239c3cc46	none
+apps/web/src/lib/internal-api-auth.sts.test.ts	34aa12abb49b96a03e13f0a0808169c7e579ac23ac78e9ce41644a0aa7280c1f	none
+apps/web/src/lib/internal-api-auth.ts	5cb65bce2cd9e95f77e6266cefa43fec849bc0260869a618b36048b57ec1102e	none
 apps/web/src/lib/kilo-pass-org/service.test.ts	676288eac437de763f97959c66288ce7ae1ac3b6549bbafee189899be6b8a22d	none
 apps/web/src/lib/kilo-pass-org/service.ts	9e3fe66d6b7d609d8d0015e6e24e185661882e6a66c58a880c70889bcb58e8e4	none
 apps/web/src/lib/kilo-pass-org/stripe-adapter.test.ts	64379c90650d912714514570e08343495b6b230ea9e69e538ce52dfed1c73ba5	none
@@ -872,7 +872,7 @@ packages/web-shared/src/lib/service-fees/organization-exemptions.test.ts	816ec00
 packages/web-shared/src/lib/service-sender-auth.ts	714614d167f1e641c2e91b35b17e558fca2804c996d4eee7661876e8df5d28de	none
 packages/web-shared/src/lib/sts-secret-read-failure.ts	79160eadfcd754d58435956fe50bb34a797c3edb3300a2e474c4a4b48739f0d1	none
 packages/web-shared/src/lib/sts-secret-reader.test.ts	402c46f2703090cd0b42e361fe3640d7a8326a757ef9014194037c87fe1e95ae	none
-packages/web-shared/src/lib/sts-secret-transport.test.ts	b7de3cc248c52fd9606fc0ed5b0367bbee7a3bd90182a169b3d877ab429d12d1	none
+packages/web-shared/src/lib/sts-secret-transport.test.ts	c745fdcf06c2a64f71e3b67e2cc27403947b47181a1880f55db18e2ee33e67b7	none
 packages/web-shared/src/lib/trpc/init.test.ts	dffb6fd39173effe6a3a894f9bcb7315acbbcadd36262650d98034877faf08c8	none
 packages/web-shared/src/lib/trpc/init.ts	2ed23926e29b68b756e6a03c6aad976517d04fe551935e0ef66188244de10c5e	none
 packages/web-shared/src/lib/trpc/transport.test.ts	a32a7313c4089cee2d6e2efebf94f5be4e67c9e424d86242bfefcd41940bb4a7	none

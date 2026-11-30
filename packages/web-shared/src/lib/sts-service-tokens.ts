@@ -84,8 +84,8 @@ export type HeldTokenRead =
   | { kind: 'failed'; error: unknown };
 
 /**
- * Reads still waiting for a token, one per STS environment and scope. While one waits the client
- * holds no usable token for that scope, so a later read answers `not_held` without asking it.
+ * Reads still waiting for a token, one per STS issuer and scope. While one waits the client holds
+ * no usable token for that scope, so a later read answers `not_held` without asking it.
  */
 const waiting = new Map<string, Promise<unknown>>();
 
@@ -94,15 +94,26 @@ const waiting = new Map<string, Promise<unknown>>();
  * or its refusal when it refuses at once (a denial, or a backoff after a failed mint), both
  * answered within the current turn of the event loop. Otherwise `not_held` at once: the read, and
  * the mint it started, run on under `waitUntil`, so a later send finds the token. One such read
- * waits per environment and scope; others answer `not_held` without a read of their own.
+ * waits per issuer and scope; others answer `not_held` without a read of their own.
  */
 export async function stsServiceTokenIfHeld(
   environment: StsEnvironment,
   request: ServiceTokenRequest
 ): Promise<HeldTokenRead> {
-  const key = `${environment} ${request.scope}`;
+  return stsServiceTokenIfHeldFrom(STS_ISSUERS[environment], request);
+}
+
+/**
+ * `stsServiceTokenIfHeld` from one explicit issuer: the loopback issuer a local run's `sts-local`
+ * serves, which a local web build names in its own `STS_URL`.
+ */
+export async function stsServiceTokenIfHeldFrom(
+  issuer: string,
+  request: ServiceTokenRequest
+): Promise<HeldTokenRead> {
+  const key = `${issuer} ${request.scope}`;
   if (waiting.has(key)) return { kind: 'not_held' };
-  const read: Promise<HeldTokenRead> = stsServiceToken(environment, request).then(
+  const read: Promise<HeldTokenRead> = stsServiceTokenFrom(issuer, request).then(
     token => ({ kind: 'token', token }),
     (error: unknown) => ({ kind: 'failed', error })
   );

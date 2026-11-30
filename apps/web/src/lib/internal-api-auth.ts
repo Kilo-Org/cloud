@@ -2,7 +2,6 @@ import { timingSafeEqual } from '@kilocode/encryption';
 import { NextResponse } from 'next/server';
 import { waitUntil } from '@vercel/functions';
 import {
-  STS_ISSUERS,
   STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
@@ -74,15 +73,16 @@ export type WebStsDeployment = { environment: StsEnvironment; issuer: string; or
 
 /**
  * This deployment's STS environment by the internal API secret's own rule
- * (`stsEnvironmentOfDeployment`), its issuer, which `STS_URL` must equal, and the app's canonical
- * origin from `APP_URL`: the production or staging app origin, or an `http:` or `https:` loopback
- * origin outside Vercel. Never the request's Host. Null: no STS token can be accepted (503).
+ * (`stsEnvironmentOfDeployment`), its issuer, which `STS_URL` must name (its environment's, or the
+ * loopback `sts-local` issuer a local run serves), and the app's canonical origin from `APP_URL`:
+ * the production or staging app origin, or an `http:` or `https:` loopback origin outside Vercel.
+ * Never the request's Host. Null: no STS token can be accepted (503).
  */
 export async function webStsDeployment(): Promise<WebStsDeployment | null> {
   // Loaded on the first STS request only. Not a static import: that would load the transport's
   // secrets client and Vercel OIDC exchange on every legacy request; `sts-secret-reader.ts` defers
   // this module the same way.
-  const { stsEnvironmentOfDeployment } =
+  const { stsEnvironmentOfDeployment, stsIssuerOfDeployment } =
     await import('@kilocode/web-shared/lib/sts-secret-transport');
   let environment: StsEnvironment;
   try {
@@ -90,8 +90,8 @@ export async function webStsDeployment(): Promise<WebStsDeployment | null> {
   } catch {
     return null;
   }
-  const issuer = STS_ISSUERS[environment];
-  if (STS_URL !== issuer) return null;
+  const issuer = stsIssuerOfDeployment(process.env, STS_URL);
+  if (issuer === null) return null;
   // A bad local `PORT` leaves `APP_URL` unparsable: no STS deployment rather than a thrown request.
   if (!URL.canParse(APP_URL)) return null;
   const app = new URL(APP_URL);
@@ -115,12 +115,12 @@ function internalMetadataUrl(origin: string): string {
 
 /**
  * One verifier, so one STS key-set cache, for every internal route of audience `web` (design
- * section 7), rebuilt only if the deployment's environment or origin changes.
+ * section 7), rebuilt only if the deployment's issuer, environment or origin changes.
  */
 let verifier: { key: string; instance: Verifier<false> } | null = null;
 
 function verifierFor(deployment: WebStsDeployment): Verifier<false> {
-  const key = `${deployment.environment}|${deployment.origin}`;
+  const key = `${deployment.issuer}|${deployment.environment}|${deployment.origin}`;
   if (verifier?.key !== key) {
     verifier = {
       key,

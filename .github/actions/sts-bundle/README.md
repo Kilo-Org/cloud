@@ -19,7 +19,7 @@ The `ci-kilo-mcp-release` policy pins `kilo-mcp-release.yml` at `refs/heads/main
 in Infisical production `/shared/KILOCODE_MAINTAINER_APP_KEY`. The workflow reads it only in the
 `tag` job, which installs nothing and runs no candidate code; the repository variable
 `CLOUD_MCP_RELEASE_KEY_SOURCE` selects it. Unset or `secret` keeps the legacy
-`KILO_APP_RELEASE_TOKEN` in environment `release`, so the workflow moves one arm at a time.
+`KILO_MAINTAINER_APP_SECRET` in environment `release`, so the workflow moves one arm at a time.
 
 ## What it does
 

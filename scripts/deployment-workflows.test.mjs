@@ -551,7 +551,6 @@ test('deploy jobs check out without a mirror refresh on their critical path', ()
     workers,
     workflow('stage-vercel-deployment'),
     workflow('cloud-agent-runtime-publish'),
-    workflow('kilo-mcp-release'),
     workflow('kilo-app-release'),
     workflow('sts-deployment-watch'),
   ]) {

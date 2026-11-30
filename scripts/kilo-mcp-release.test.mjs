@@ -432,6 +432,24 @@ function stepNamed(job, name) {
   return step;
 }
 
+const blacksmithCheckout = 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b';
+
+test('the release jobs run on Blacksmith and use the pinned checkout', () => {
+  const jobs = releaseWorkflow().jobs;
+  for (const [name, count] of [
+    ['prepare', 1],
+    ['tag', 2],
+    ['publish', 1],
+  ]) {
+    assert.equal(jobs[name]['runs-on'], 'blacksmith-2vcpu-ubuntu-2404');
+    assert.deepEqual(
+      jobs[name].steps.filter(step => step.uses?.includes('/checkout@')).map(step => step.uses),
+      Array(count).fill(blacksmithCheckout),
+      name
+    );
+  }
+});
+
 test('the App key is read from STS only by the isolated tag job', () => {
   const { prepare, tag } = releaseWorkflow().jobs;
 
@@ -480,7 +498,7 @@ test('the App key is read from STS only by the isolated tag job', () => {
       step.uses === undefined ||
         step.uses === './.sts-bundle/.github/actions/sts-bundle' ||
         step.uses.startsWith('actions/create-github-app-token@') ||
-        step.uses.startsWith('actions/checkout@'),
+        step.uses === blacksmithCheckout,
       `tag job must not use another action: ${step.uses}`
     );
     if (step.run !== undefined) {

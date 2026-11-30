@@ -2,8 +2,8 @@
 # deploy-production.yml and run in GitHub environment release-kilo-mcp when the repository
 # variable CLOUD_MCP_RELEASE_KEY_SOURCE is `sts`. It reads the Kilo Maintainer app key, the one
 # private key that pushes the release tag; the release job installs nothing and runs no candidate
-# code before it. workflow_run with schedule and workflow_dispatch in production: D53/M112
-# (D53_M112_CI_BUNDLE_CARVE_OUT in src/policy/schema.ts).
+# code before it. The production event exception is scoped to this workload (M64,
+# usesKiloMcpReleaseBundleException in src/policy/schema.ts).
 workload: ci-kilo-mcp-release
 environments: [production]
 identity:

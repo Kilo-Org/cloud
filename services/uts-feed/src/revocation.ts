@@ -229,7 +229,14 @@ async function coalesceHttpsRead<T extends HeadRead | ListRead>(
 ): Promise<T | FeedUnavailable> {
   const now = Date.now();
   const held = slots.get(key);
-  if (held?.result !== undefined && now < held.result.until) return held.result.value;
+  const result = held?.result;
+  if (
+    result !== undefined &&
+    now < result.until &&
+    (!('issuedAt' in result.value) || servable(result.value.issuedAt, now))
+  ) {
+    return result.value;
+  }
   if (held !== undefined && held.result === undefined && now < held.deadline) {
     return await waitForHttpsRead(held);
   }
@@ -250,11 +257,10 @@ async function coalesceHttpsRead<T extends HeadRead | ListRead>(
       ? await read(slot.deadline)
       : UPSTREAM_BUSY;
     slot.result = { value, until: Date.now() + HTTPS_RESULT_MS };
-    // Existing waiters can take a large list; don't retain it in isolate memory for later requests.
+    // Joined waiters still hold this slot, but new requests must re-read failures and large lists.
     if (
-      value.status === 'ok' &&
-      'bytes' in value &&
-      value.bytes.byteLength > HTTPS_MAX_HELD_LIST_BYTES &&
+      (value.status !== 'ok' ||
+        ('bytes' in value && value.bytes.byteLength > HTTPS_MAX_HELD_LIST_BYTES)) &&
       slots.get(key) === slot
     ) {
       slots.delete(key);

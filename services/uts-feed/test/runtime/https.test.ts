@@ -12,7 +12,7 @@ import { handleRequest } from '../../src/http';
 import { FEED_HTTPS_OFF_RETRY_SECONDS, resetFeedVerifier } from '../../src/https-auth';
 import { resetIsolate } from '../../src/jwks';
 import { FeedReader } from '../../src/reader';
-import { feedCacheKey, resetFeedFailures } from '../../src/revocation';
+import { FEED_HEAD_MAX_SERVED_AGE_MS, feedCacheKey, resetFeedFailures } from '../../src/revocation';
 import { TEST_STS_ISSUER, serveStsKeySet, stsToken } from './sts';
 
 /** The HTTPS feed's switch, its STS issuer, the caller check and the conditional answers. */
@@ -95,16 +95,19 @@ const bearer = async (options: Parameters<typeof stsToken>[0] = {}) => ({
 const pathOf = (path: (typeof PATHS)[number]) =>
   path === '/revocation/list/' ? `${path}${listHash}` : path;
 
+function makeHead(issuedAt: number, listHash: string): string {
+  const encoder = new TextEncoder();
+  return [
+    encodeBase64Url(encoder.encode('{"alg":"EdDSA"}')),
+    encodeBase64Url(encoder.encode(JSON.stringify({ iat: issuedAt, list_hash: listHash }))),
+    'signature',
+  ].join('.');
+}
+
 beforeEach(async () => {
   listHash = await feedListHash(new Uint8Array(new TextEncoder().encode(LIST)));
   issuedAt = Math.floor(Date.now() / 1000) - 3;
-  head = [
-    encodeBase64Url(new TextEncoder().encode('{"alg":"EdDSA"}')),
-    encodeBase64Url(
-      new TextEncoder().encode(JSON.stringify({ iat: issuedAt, list_hash: listHash }))
-    ),
-    'signature',
-  ].join('.');
+  head = makeHead(issuedAt, listHash);
   resetFeedFailures();
   resetFeedVerifier();
   resetIsolate();
@@ -446,20 +449,58 @@ describe('the production feed as deployed', () => {
     expect(reads.calls).toEqual(['head 0', 'head 0', 'list 0']);
   });
 
-  it('briefly caches a confirmed missing list only for HTTPS', async () => {
+  it.each([
+    ['list', 404],
+    ['bootstrap', 503],
+  ] as const)(
+    'refills a %s immediately after a missing list appears',
+    async (route, missingStatus) => {
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+      await serveStsKeySet();
+      const reads = feedReads();
+      let available = false;
+      const env = envOf(
+        {},
+        {
+          head: reads.binding.head,
+          list: (feed, hash) => reads.binding.list(feed, available ? hash : 'A'.repeat(43)),
+        }
+      );
+      const headers = await bearer();
+      const path = route === 'list' ? `/revocation/list/${listHash}` : '/revocation/bootstrap';
+      expect((await get(path, env, headers)).status).toBe(missingStatus);
+      expect(reads.calls.filter(call => call.startsWith('list'))).toEqual(['list 0', 'list 1']);
+
+      available = true;
+      const recovered = await get(path, env, headers);
+      expect(recovered.status).toBe(200);
+      expect(reads.calls.filter(call => call.startsWith('list'))).toEqual([
+        'list 0',
+        'list 1',
+        'list 0',
+      ]);
+    }
+  );
+
+  it('refills a retained HTTPS head when it crosses the freshness limit', async () => {
     await serveStsKeySet();
+    const lastFreshMs = issuedAt * 1000 + FEED_HEAD_MAX_SERVED_AGE_MS;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(lastFreshMs);
     const reads = feedReads();
     const env = envOf({}, reads.binding);
     const headers = await bearer();
-    const hash = 'A'.repeat(43);
-    const path = `/revocation/list/${hash}`;
-    expect((await get(path, env, headers)).status).toBe(404);
-    expect((await get(path, env, headers)).status).toBe(404);
-    expect(reads.calls).toEqual(['list 0', 'list 1']);
+    const cold = await get('/revocation/head', env, headers);
+    expect(cold.status).toBe(200);
+    expect(await cold.text()).toBe(head);
+    expect(reads.calls).toEqual(['head 0']);
 
-    const ctx = Object.assign(createExecutionContext(), { props: { caller: 'session-sync' } });
-    expect(await new FeedReader(ctx, env).list(hash)).toEqual({ status: 'not_found' });
-    expect(reads.calls).toEqual(['list 0', 'list 1', 'list 0', 'list 1']);
+    clock.mockReturnValue(lastFreshMs + 1);
+    issuedAt = Math.floor(Date.now() / 1000);
+    head = makeHead(issuedAt, listHash);
+    const fresh = await get('/revocation/head', env, headers);
+    expect(fresh.status).toBe(200);
+    expect(await fresh.text()).toBe(head);
+    expect(reads.calls).toEqual(['head 0', 'head 0']);
   });
 
   it('shares one HTTPS allowance across routes without limiting the Session Sync RPC reader', async () => {

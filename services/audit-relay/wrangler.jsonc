@@ -49,35 +49,16 @@
         "queue": "kilo-audit",
         "max_batch_size": 10,
         "max_batch_timeout": 5,
-        // 24 retries: an archive failure backs off to 15 minutes and spans about 5.25 hours.
+        // Actual sink failures retry; delivery never waits for sequence order.
         "max_retries": 24,
         "retry_delay": 60,
-        // One consumer: one active delivery at a time. This reduces overtaking but does not
-        // prevent gap retries or DLQ traffic (Queues does not guarantee publish order). At 6,
-        // later batches of a stream overtook an earlier one, each gap-retried every 30 s
-        // (StreamDO), and the retries kept the consumers busy until batches reached the DLQ (the
-        // retry spiral of 2026-11-28). Concurrency 1 is safe only once STS relays every 30 s:
-        // RELAY_DELAY_MS must not return to 5 s while this is 1. Both Workers deploy in parallel
-        // in one run, so the overlap with STS at 5 s lasts only until the STS deploy job
-        // finishes. Rollback: revert this first and confirm the queue consumer setting changed
-        // (a Worker version rollback does not change it), then STS's delay (README "Rollback").
-        // Each delivery applies its streams in parallel, each stream's messages in delivery
-        // order (src/queue.ts), so the one consumer serves up to max_batch_size streams at once.
-        "max_concurrency": 1,
         "dead_letter_queue": "kilo-audit-dlq",
       },
-      // Offers each dead letter to its stream again (streams in parallel, each in sequence
-      // order), and keeps its raw bytes in R2 under dead-letter/. One still behind a gap retries
-      // after 30 s while its stream's head advances, else (and after an R2 failure) every 15
-      // minutes, for up to the Queues maximum of 100 retries;
-      // one that cannot recover is paged and acked. One consumer: several would hold later
-      // chunks of a stream while an earlier chunk still archives, and push them all back behind
-      // its gap; one consumer with 100 messages per batch, streams in parallel, drains in order.
+      // Live dead letters run the same writer as primary messages.
       {
         "queue": "kilo-audit-dlq",
         "max_batch_size": 100,
         "max_batch_timeout": 30,
-        "max_concurrency": 1,
         "max_retries": 100,
         "retry_delay": 900,
       },
@@ -88,14 +69,12 @@
         "max_batch_timeout": 5,
         "max_retries": 24,
         "retry_delay": 60,
-        "max_concurrency": 6,
         "dead_letter_queue": "kilo-audit-uts-dlq",
       },
       {
         "queue": "kilo-audit-uts-dlq",
         "max_batch_size": 100,
         "max_batch_timeout": 30,
-        "max_concurrency": 1,
         "max_retries": 100,
         "retry_delay": 900,
       },
@@ -107,14 +86,12 @@
         "max_batch_timeout": 5,
         "max_retries": 24,
         "retry_delay": 60,
-        "max_concurrency": 6,
         "dead_letter_queue": "kilo-audit-migration-proxy-dlq",
       },
       {
         "queue": "kilo-audit-migration-proxy-dlq",
         "max_batch_size": 100,
         "max_batch_timeout": 30,
-        "max_concurrency": 1,
         "max_retries": 100,
         "retry_delay": 900,
       },
@@ -157,7 +134,7 @@
     },
   ],
   "triggers": {
-    "crons": ["0 * * * *", "30 3 * * *", "0 4 1 * *"],
+    "crons": ["0 * * * *"],
   },
   "env": {
     // Deploy with: wrangler deploy --env staging
@@ -187,15 +164,12 @@
             "max_batch_timeout": 5,
             "max_retries": 24,
             "retry_delay": 60,
-            // One consumer, as in production (one active delivery at a time; see there).
-            "max_concurrency": 1,
             "dead_letter_queue": "kilo-audit-staging-dlq",
           },
           {
             "queue": "kilo-audit-staging-dlq",
             "max_batch_size": 100,
             "max_batch_timeout": 30,
-            "max_concurrency": 1,
             "max_retries": 100,
             "retry_delay": 900,
           },
@@ -206,14 +180,12 @@
             "max_batch_timeout": 5,
             "max_retries": 24,
             "retry_delay": 60,
-            "max_concurrency": 6,
             "dead_letter_queue": "kilo-audit-uts-staging-dlq",
           },
           {
             "queue": "kilo-audit-uts-staging-dlq",
             "max_batch_size": 100,
             "max_batch_timeout": 30,
-            "max_concurrency": 1,
             "max_retries": 100,
             "retry_delay": 900,
           },
@@ -223,14 +195,12 @@
             "max_batch_timeout": 5,
             "max_retries": 24,
             "retry_delay": 60,
-            "max_concurrency": 6,
             "dead_letter_queue": "kilo-audit-migration-proxy-staging-dlq",
           },
           {
             "queue": "kilo-audit-migration-proxy-staging-dlq",
             "max_batch_size": 100,
             "max_batch_timeout": 30,
-            "max_concurrency": 1,
             "max_retries": 100,
             "retry_delay": 900,
           },
@@ -260,7 +230,7 @@
         },
       ],
       "triggers": {
-        "crons": ["0 * * * *", "30 3 * * *", "0 4 1 * *"],
+        "crons": ["0 * * * *"],
       },
     },
     // Local development only (`wrangler dev --env local`); no deploy workflow targets this name.
@@ -292,7 +262,6 @@
             "queue": "kilo-audit-local-dlq",
             "max_batch_size": 100,
             "max_batch_timeout": 30,
-            "max_concurrency": 1,
             "max_retries": 100,
             "retry_delay": 900,
           },
@@ -309,7 +278,6 @@
             "queue": "kilo-audit-uts-local-dlq",
             "max_batch_size": 100,
             "max_batch_timeout": 30,
-            "max_concurrency": 1,
             "max_retries": 100,
             "retry_delay": 900,
           },
@@ -325,7 +293,6 @@
             "queue": "kilo-audit-migration-proxy-local-dlq",
             "max_batch_size": 100,
             "max_batch_timeout": 30,
-            "max_concurrency": 1,
             "max_retries": 100,
             "retry_delay": 900,
           },

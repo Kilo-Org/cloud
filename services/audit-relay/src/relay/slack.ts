@@ -1,9 +1,6 @@
 import { timedFetch } from './timed-fetch';
 
-/**
- * One page gives up after this long. Pages are sent inside a StreamDO's lock on the relay's
- * single consumer, so a hung webhook would otherwise hold back every stream's archive writes.
- */
+/** A bounded post never extends the hourly check beyond its own deadline. */
 export const SLACK_PAGE_TIMEOUT_MS = 3_000;
 
 /** The caller's deadline and cancellation, and the remaining time it leaves for this post. */
@@ -28,7 +25,7 @@ export async function pageSlack(
   const timeoutMs = Math.min(SLACK_PAGE_TIMEOUT_MS, options.timeoutMs ?? SLACK_PAGE_TIMEOUT_MS);
   if (timeoutMs <= 0 || options.signal?.aborted) return false;
   try {
-    const response = await timedFetch(
+    return await timedFetch(
       http,
       webhookUrl,
       {
@@ -38,10 +35,12 @@ export async function pageSlack(
         signal: options.signal,
       },
       timeoutMs,
-      'Slack page'
+      'Slack page',
+      async response => {
+        await response.body?.cancel();
+        return response.ok;
+      }
     );
-    await response.body?.cancel();
-    return response.ok;
   } catch {
     return false;
   }

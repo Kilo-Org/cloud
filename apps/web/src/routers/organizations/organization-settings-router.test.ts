@@ -485,6 +485,22 @@ describe('organizations settings trpc router', () => {
         expect(result.settings.model_allow_list_version).toBe(1);
       });
 
+      it('keeps the obsolete provider_deny_list through a settings write', async () => {
+        await mutateOrganizationSettings(allowListOrg.id, () => ({
+          provider_deny_list: ['legacy-provider'],
+        }));
+        await storeCatalogSnapshot();
+        const caller = await createCallerForUser(owner.id);
+
+        await caller.organizations.settings.updateAllowLists({
+          organizationId: allowListOrg.id,
+          model_deny_list: ['openai/gpt-4o'],
+        });
+
+        const updatedOrg = await getOrganizationById(allowListOrg.id);
+        expect(updatedOrg?.settings.provider_deny_list).toEqual(['legacy-provider']);
+      });
+
       it('takes an allow list sent alone and derives the deny list', async () => {
         await mutateOrganizationSettings(allowListOrg.id, () => ({
           model_deny_list: ['not/in-catalog', 'openai/gpt-4o'],

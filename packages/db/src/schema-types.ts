@@ -1868,12 +1868,17 @@ const OrganizationSettingsSchema = z.object({
   // both. See `evaluateEffectiveModelAccessPolicy` in
   // `packages/web-shared/src/lib/organizations/group-policies/model-access/model-access.server.ts`.
   provider_allow_list: z.array(z.string()).optional(),
+  // Obsolete: the provider deny list that `provider_allow_list` replaced in #2826; nothing reads it.
+  // Kept in the schema so that settings writes, which parse through this schema, do not drop the
+  // values organizations still carry.
+  provider_deny_list: z.array(z.string()).optional(),
 
-  // Derived from `model_allow_list` for display and older clients: the catalog models the
-  // organization has seen that are not on it, plus older entries outside the catalog. Writers also
-  // read it to tell disabled models from ones the organization has not seen yet. Enforced only
-  // while `model_allow_list` is not initialized. See
-  // `apps/web/src/lib/organizations/model-allow-list.ts`.
+  // Obsolete: replaced by `model_allow_list`, which is authoritative. Writers still keep it derived
+  // from that list (the catalog models the organization has seen that are not on it, plus older
+  // entries outside the catalog) for the forms, audit diffs and older mobile builds, and use it to
+  // tell disabled models from ones the organization has not seen yet. No access decision reads it
+  // once `model_allow_list` is initialized, and new code must not depend on it; it is removed once
+  // older clients no longer send it and the "seen" record has a replacement. See `apps/web/src/lib/organizations/model-allow-list.ts`.
   model_deny_list: z.array(z.string()).optional(),
 
   // The sorted, normalized ids of the current models catalog an enterprise organization may use,

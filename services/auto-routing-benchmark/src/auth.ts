@@ -18,7 +18,8 @@ import {
   STS_AUTO_ROUTING_BENCHMARK_ADMIN_WRITE,
   STS_AUTO_ROUTING_BENCHMARK_CASE_INFERENCE,
   STS_AUTO_ROUTING_BENCHMARK_ROUTING_TABLES_READ,
-  STS_ISSUERS,
+  LOCAL_STS_ISSUER,
+  stsIssuerOf,
   StsEnvironmentSchema,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
@@ -172,13 +173,15 @@ export function routeFamily(method: string, path: string): RouteFamily | null {
 /**
  * This Worker's origin in each STS environment: the RFC 9728 `resource` and the base of the
  * challenge's metadata URL. Fixed here, never read from the request (the auto-routing Worker's
- * binding calls name another host). There is no staging deployment, so an STS mode there answers
- * 500 until one exists.
+ * binding calls name another host). There is no staging deployment, so staging names the local
+ * Worker, on loopback.
  */
 const RESOURCE_ORIGINS: Readonly<Partial<Record<StsEnvironment, string>>> = {
   production: 'https://auto-routing-benchmark.kiloapps.io',
-  development: 'http://localhost:8814',
 };
+
+/** The local run's origin: `wrangler dev` on its fixed port, never a deployment. */
+const LOCAL_ORIGIN = 'http://localhost:8814';
 
 /** RFC 9728 protected-resource metadata path; every STS 401 challenge names it. */
 export const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
@@ -192,16 +195,20 @@ export type AdminCredentialEnv = {
   ADMIN_CREDENTIAL_ACCEPT?: string;
   CASE_ADMIT_CREDENTIAL_ACCEPT?: string;
   STS_ENVIRONMENT?: string;
+  /** This deployment's STS issuer; absent, `STS_ISSUERS` of the environment. */
+  STS_ISSUER?: string;
 };
 
-type StsRouteConfig = { environment: StsEnvironment; origin: string };
+type StsRouteConfig = { environment: StsEnvironment; issuer: string; origin: string };
 
 function stsRouteConfig(env: AdminCredentialEnv): StsRouteConfig | { error: string } {
   const environment = StsEnvironmentSchema.safeParse(env.STS_ENVIRONMENT);
   if (!environment.success) return { error: 'sts_environment' };
-  const origin = RESOURCE_ORIGINS[environment.data];
+  const issuer = stsIssuerOf(environment.data, env.STS_ISSUER);
+  if (issuer === null) return { error: 'sts_issuer' };
+  const origin = issuer === LOCAL_STS_ISSUER ? LOCAL_ORIGIN : RESOURCE_ORIGINS[environment.data];
   if (origin === undefined) return { error: 'resource_origin' };
-  return { environment: environment.data, origin };
+  return { environment: environment.data, issuer, origin };
 }
 
 /**
@@ -219,7 +226,7 @@ export function protectedResourceMetadata(env: Env & AdminCredentialEnv): Respon
   return Response.json(
     {
       resource: config.origin,
-      authorization_servers: [STS_ISSUERS[config.environment]],
+      authorization_servers: [config.issuer],
       bearer_methods_supported: ['header'],
       scopes_supported: Object.entries(ROUTE_CONTRACTS)
         .filter(([family]) => (family === 'caseAdmit' ? caseSts : adminSts))
@@ -294,12 +301,12 @@ export function createAuthMiddleware(): MiddlewareHandler<HonoEnv> {
     c => readAutoRoutingBenchmarkSecret(c.env, 'INTERNAL_API_SECRET', requestContext(c)),
     { receiver: RECEIVER, route: COUNTER_ROUTE }
   );
-  const verifiers = new Map<StsEnvironment, Verifier<false>>();
+  const verifiers = new Map<string, Verifier<false>>();
 
-  function verifierFor({ environment, origin }: StsRouteConfig): Verifier<false> {
-    const held = verifiers.get(environment);
+  function verifierFor({ environment, issuer, origin }: StsRouteConfig): Verifier<false> {
+    const key = `${environment}|${issuer}`;
+    const held = verifiers.get(key);
     if (held !== undefined) return held;
-    const issuer = STS_ISSUERS[environment];
     // The key set comes from the issuer's own origin: STS exposes only `SecretsBroker` to other
     // Workers over a binding, which serves no key set.
     const verifier = createVerifier({
@@ -309,7 +316,7 @@ export function createAuthMiddleware(): MiddlewareHandler<HonoEnv> {
       // The default registry, `STS_SCOPE_REGISTRY`, lists this Worker's route scopes.
       sts: { issuer, jwks: httpJwksSource(issuer) },
     });
-    verifiers.set(environment, verifier);
+    verifiers.set(key, verifier);
     return verifier;
   }
 

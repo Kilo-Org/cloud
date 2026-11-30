@@ -8,7 +8,7 @@ import type { ServiceSenderStsEnvironment, ServiceSenderToken } from './service-
  * - unset, empty or `legacy`: the edge's shared credential, exactly as before the switch existed;
  * - `sts`: only an STS service token in `Authorization: Bearer`, never the shared credential and no
  *   return to it when the mint or the request fails. Vercel production mints from production STS
- *   and a process outside Vercel (local development) from development STS. The staging custom
+ *   and a process outside Vercel (local development) from staging STS. The staging custom
  *   environment and previews refuse `sts`, since no receiver verifies staging STS tokens.
  * Any other value is refused: nothing is sent.
  *
@@ -27,8 +27,9 @@ export type VercelRuntime = Readonly<Record<string, string | undefined>> & {
 };
 
 /**
- * The STS environment a sender mints from: Vercel production is production, and a process outside
- * Vercel (local development) is development. Every other deployment has none.
+ * The sender's environment, which picks the STS it mints from: Vercel production is production,
+ * and a process outside Vercel (local development) is development, which mints from staging STS.
+ * Every other deployment has none.
  */
 function stsEnvironmentOf(runtime: VercelRuntime): ServiceSenderStsEnvironment | null {
   const { VERCEL_ENV: environment, VERCEL_TARGET_ENV: target } = runtime;

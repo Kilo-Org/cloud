@@ -193,11 +193,11 @@ describe('O11Y_API_METRICS_SENDER_AUTH', () => {
     });
   });
 
-  test('a process outside Vercel maps to development STS and the local o11y origin', () => {
+  test('a process outside Vercel maps to staging STS and the local o11y origin', () => {
     const local = new URL(`${LOCAL_URL}/ingest/api-metrics`);
     expect(
       resolveApiMetricsSender({ auth: 'sts', url: local, secret: '', runtime: LOCAL })
-    ).toEqual({ kind: 'sts', url: local, environment: 'development' });
+    ).toEqual({ kind: 'sts', url: local, environment: 'staging' });
     expect(resolveApiMetricsSender({ auth: 'sts', url, secret: '', runtime: LOCAL })).toEqual({
       kind: 'misconfigured',
       reason: 'origin_mismatch',
@@ -263,13 +263,13 @@ describe('api metrics sender, sts', () => {
     expect(sentHeaders().get('authorization')).toBe(`Bearer ${TOKEN}`);
   });
 
-  test('a local process mints from development STS for the local o11y origin', async () => {
+  test('a local process mints from staging STS for the local o11y origin', async () => {
     mockTokenGet.mockResolvedValue(TOKEN);
     const { sender } = await loadSender({ auth: 'sts', url: LOCAL_URL, runtime: LOCAL });
     sender.emitApiMetrics(params);
     await runDeferred();
 
-    expect(mockCreateHttpServiceTokens.mock.calls[0]?.[0].stsUrl).toBe(STS_ISSUERS.development);
+    expect(mockCreateHttpServiceTokens.mock.calls[0]?.[0].stsUrl).toBe(STS_ISSUERS.staging);
     expect(sentTarget()).toBe(`${LOCAL_URL}/ingest/api-metrics`);
   });
 

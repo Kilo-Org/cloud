@@ -49,7 +49,7 @@ describe('protected-resource metadata', () => {
       USER_BEARER_ACCEPT: 'legacy-and-uts',
       UTS_FEED: feed,
       INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-      STS_ENVIRONMENT: 'development',
+      STS_ENVIRONMENT: 'staging',
       STS_RESOURCE_ORIGIN: 'http://localhost:8817',
     };
 
@@ -66,7 +66,7 @@ describe('protected-resource metadata', () => {
     expect(internal.status).toBe(200);
     await expect(internal.json()).resolves.toEqual({
       resource: 'http://localhost:8817/internal',
-      authorization_servers: [STS_ISSUERS.development],
+      authorization_servers: [STS_ISSUERS.staging],
       bearer_methods_supported: ['header'],
       scopes_supported: [STS_SESSION_SYNC_INTERNAL_CALL.scope],
     });
@@ -80,7 +80,7 @@ describe('protected-resource metadata', () => {
       USER_BEARER_ACCEPT: undefined,
       UTS_FEED: feed,
       INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-      STS_ENVIRONMENT: 'development',
+      STS_ENVIRONMENT: 'staging',
       STS_RESOURCE_ORIGIN: 'http://localhost:8817',
     };
     expect((await app.request(METADATA_URL, {}, stsOnly)).status).toBe(404);

@@ -26,7 +26,8 @@ it. Before any stream sees a batch, the consumer checks it against its queue
 | `kilo-audit-uts[-staging\|-local]` | `uts:<env>:<0-7>`, the 8 UTS audit shards | `kilo:uts:<env>` |
 | `kilo-audit-migration-proxy[-staging\|-local]` (design Q66) | `migration-proxy:<env>:<rest>` | `kilo:migration-proxy:<env>` |
 
-`<env>` is `production`, `staging` or `development` (for `-local`). A batch that fails is refused
+`<env>` is `production` or `staging`; the `-local` queues carry `staging`, the environment local
+development uses. A batch that fails is refused
 like an undecodable body: its bytes go to `dead-letter/unknown/`, and it pages
 (`refused_queue_not_allowed`, `refused_stream_not_allowed` or `refused_source_mismatch`) through
 the unknown bucket's hourly budget. It is acked only with proven R2 retention or backup custody,

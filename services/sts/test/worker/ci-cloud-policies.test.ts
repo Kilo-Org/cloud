@@ -16,7 +16,7 @@ const WORKFLOWS = 'Kilo-Org/cloud/.github/workflows';
 const MAIN = 'refs/heads/main';
 const CARVE_OUT_EVENTS = ['workflow_run', 'schedule', 'workflow_dispatch'];
 
-type StsEnvironment = 'production' | 'staging' | 'development';
+type StsEnvironment = 'production' | 'staging';
 
 type Expected = {
   workload: string;
@@ -225,7 +225,7 @@ describe('shipped Kilo-Org/cloud CI bundle policies', () => {
         throw new Error(`${expected.workload} is not served in ${expected.stsEnvironment}`);
       }
       expect(policy.identity.environment).toBe(expected.environment);
-      for (const other of ['production', 'staging', 'development'] as const) {
+      for (const other of ['production', 'staging'] as const) {
         if (other !== expected.stsEnvironment) {
           expect(policyIndex.get(other, expected.workload)).toBeNull();
         }
@@ -346,7 +346,7 @@ describe('shipped Kilo-Org/cloud CI bundle policies', () => {
     });
 
     it('opens at most the project token of the GitHub environment a stage or promote job runs in', async () => {
-      for (const stsEnvironment of ['production', 'staging', 'development'] as const) {
+      for (const stsEnvironment of ['production', 'staging'] as const) {
         const { verify } = await fixture(stsEnvironment);
         for (const file of ['stage-vercel-deployment.yml', 'promote-vercel-deployment.yml']) {
           for (const environment of GITHUB_ENVIRONMENTS) {

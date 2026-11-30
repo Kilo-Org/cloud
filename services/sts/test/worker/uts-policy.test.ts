@@ -56,13 +56,12 @@ describe('the uts policy', () => {
     }
   );
 
-  it('is a policy, not a registration, and serves nothing in development', () => {
+  it('is a policy, not a registration', () => {
     expect(policyIndex.has('uts')).toBe(true);
     expect(policyIndex.registered()).not.toContain('uts');
-    expect(policyFor('development', 'uts')).toBeNull();
   });
 
-  it.each(['development', 'staging', 'production'] as const)(
+  it.each(['staging', 'production'] as const)(
     'grants no UTS secret to any other workload in %s',
     environment => {
       for (const policy of policyIndex.forEnvironment(environment)) {
@@ -86,12 +85,11 @@ describe('the uts policy', () => {
     }
   );
 
-  it('refuses the uts caller on development STS and the other UTS deployment names everywhere', async () => {
-    expect(config.environment).toBe('development');
+  it('refuses the other UTS deployment names', async () => {
+    expect(config.environment).toBe('staging');
     const pending: Promise<unknown>[] = [];
     const bundle = (caller: string) =>
       new SecretsBroker(bindingContext(caller, pending), env).getBundle({});
-    expect(await bundle('uts')).toEqual({ status: 'denied', reason: 'environment_mismatch' });
     for (const caller of ['uts-staging', 'uts-local', 'uts-test']) {
       expect(await bundle(caller), caller).toEqual({
         status: 'denied',

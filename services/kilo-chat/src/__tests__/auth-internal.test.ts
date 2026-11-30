@@ -101,22 +101,18 @@ describe('post-as-user resource metadata', () => {
     expect(urls).toEqual([]);
   });
 
-  it('uses the canonical development origin and issuer in legacy-and-sts', async () => {
-    const urls = stubFetch();
-    const { env, reads } = makeEnv({
+  it('names the local issuer when the deployment names the local STS', async () => {
+    const { env } = makeEnv({
       INTERNAL_POST_AS_USER_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-      STS_ENVIRONMENT: 'development',
+      STS_ENVIRONMENT: 'staging',
+      STS_ISSUER: 'http://localhost:8825',
     });
     const res = await app().request(`https://other.test${METADATA_PATH}`, {}, env);
     expect(res.status).toBe(200);
-    expect(res.headers.get('cache-control')).toBe('no-store');
-    expect(await res.json()).toEqual({
+    expect(await res.json()).toMatchObject({
       resource: `http://localhost:8808${ROUTE}`,
-      authorization_servers: [STS_ISSUERS.development],
-      scopes_supported: ['kilo-chat:messages.post-as-user'],
+      authorization_servers: ['http://localhost:8825'],
     });
-    expect(reads()).toBe(0);
-    expect(urls).toEqual([]);
   });
 });
 

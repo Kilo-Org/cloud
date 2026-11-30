@@ -45,7 +45,7 @@ export async function stsToken(options: TokenOptions = {}): Promise<string> {
     client_id: workload,
     req: workload,
     scope: options.scope ?? UTS_FEED_READ_SCOPE,
-    env: options.environment ?? 'development',
+    env: options.environment ?? 'staging',
   })
     .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: KID })
     .setIssuer(options.issuer ?? TEST_STS_ISSUER)

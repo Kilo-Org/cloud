@@ -17,12 +17,11 @@ import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
  * sender's STS mode, so a deployment on its legacy credential never loads the client or the Vercel
  * OIDC exchange.
  */
-const clients = new Map<StsEnvironment, ServiceTokens>();
+const clients = new Map<string, ServiceTokens>();
 
-function clientFor(environment: StsEnvironment): ServiceTokens {
-  const held = clients.get(environment);
+function clientFor(issuer: string): ServiceTokens {
+  const held = clients.get(issuer);
   if (held !== undefined) return held;
-  const issuer = STS_ISSUERS[environment];
   const client = createHttpServiceTokens({
     stsUrl: issuer,
     getIdentityToken: vercelIdentity({
@@ -31,7 +30,7 @@ function clientFor(environment: StsEnvironment): ServiceTokens {
       cache: getCache({ namespace: 'sts-exchange', keyHashFunction: key => key }),
     }),
   });
-  clients.set(environment, client);
+  clients.set(issuer, client);
   return client;
 }
 
@@ -51,7 +50,15 @@ export function stsServiceToken(
   environment: StsEnvironment,
   request: ServiceTokenRequest
 ): Promise<string> {
-  return clientFor(environment).get(request, lifetime);
+  return clientFor(STS_ISSUERS[environment]).get(request, lifetime);
+}
+
+/**
+ * The token for `request` from one explicit issuer: the loopback issuer a local run's `sts-local`
+ * serves, which a local web build names in its own `STS_URL`.
+ */
+export function stsServiceTokenFrom(issuer: string, request: ServiceTokenRequest): Promise<string> {
+  return clientFor(issuer).get(request, lifetime);
 }
 
 /** Why there was no token: the error's name and the token client's closed reasons, never a message. */

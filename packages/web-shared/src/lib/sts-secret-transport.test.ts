@@ -89,8 +89,8 @@ describe('stsEnvironmentOfDeployment', () => {
   it.each([
     ['production', 'production', 'production'],
     ['preview', 'staging', 'staging'],
-    ['preview', 'preview', 'development'],
-    [undefined, undefined, 'development'],
+    ['preview', 'preview', 'staging'],
+    [undefined, undefined, 'staging'],
   ] as const)('maps VERCEL_ENV=%s VERCEL_TARGET_ENV=%s to %s', (environment, target, expected) => {
     expect(stsEnvironmentOfDeployment({ VERCEL_ENV: environment, VERCEL_TARGET_ENV: target })).toBe(
       expected

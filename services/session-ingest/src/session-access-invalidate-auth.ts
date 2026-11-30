@@ -1,5 +1,6 @@
 import {
-  STS_ISSUERS,
+  LOCAL_STS_ISSUER,
+  stsIssuerOf,
   STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
   StsEnvironmentSchema,
   type StsEnvironment,
@@ -69,13 +70,15 @@ const INVALIDATE_ROUTE_LABEL = 'cloud_agent_internal';
 
 /**
  * This Worker's origin in each STS environment: the RFC 9728 `resource` and the base of the
- * challenge's metadata URL. Fixed here, never read from the request. Staging is closed (no route,
- * no internal secret), so an STS mode with `STS_ENVIRONMENT=staging` answers 500.
+ * challenge's metadata URL. Fixed here, never read from the request. It has a production
+ * deployment only.
  */
 const RESOURCE_ORIGINS: Readonly<Partial<Record<StsEnvironment, string>>> = {
   production: 'https://ingest.kilosessions.ai',
-  development: 'http://localhost:8800',
 };
+
+/** The local run's origin: `wrangler dev` on its fixed port, never a deployment. */
+const LOCAL_ORIGIN = 'http://localhost:8800';
 
 /** RFC 9728 protected-resource metadata path; every STS 401 challenge names it. */
 export const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
@@ -88,17 +91,24 @@ export const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
 export type InvalidateCredentialEnv = {
   SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT?: string;
   STS_ENVIRONMENT?: string;
+  /** This deployment's STS issuer; absent, `STS_ISSUERS` of the environment. */
+  STS_ISSUER?: string;
 };
 
-type StsRouteConfig = { environment: StsEnvironment; origin: string };
+type StsRouteConfig = { environment: StsEnvironment; issuer: string; origin: string };
 
-/** The STS environment and this Worker's origin there, or the configuration error. No I/O. */
+/**
+ * The STS environment, issuer and this Worker's origin there, or the configuration error. No I/O.
+ * A local run names the loopback issuer `sts-local` serves and its own origin.
+ */
 function stsRouteConfig(env: InvalidateCredentialEnv): StsRouteConfig | { error: string } {
   const environment = StsEnvironmentSchema.safeParse(env.STS_ENVIRONMENT);
   if (!environment.success) return { error: 'sts_environment' };
-  const origin = RESOURCE_ORIGINS[environment.data];
+  const issuer = stsIssuerOf(environment.data, env.STS_ISSUER);
+  if (issuer === null) return { error: 'sts_issuer' };
+  const origin = issuer === LOCAL_STS_ISSUER ? LOCAL_ORIGIN : RESOURCE_ORIGINS[environment.data];
   if (origin === undefined) return { error: 'resource_origin' };
-  return { environment: environment.data, origin };
+  return { environment: environment.data, issuer, origin };
 }
 
 /**
@@ -116,7 +126,7 @@ export function protectedResourceMetadata(env: InvalidateCredentialEnv): Respons
   return Response.json(
     {
       resource: config.origin,
-      authorization_servers: [STS_ISSUERS[config.environment]],
+      authorization_servers: [config.issuer],
       bearer_methods_supported: ['header'],
       scopes_supported: [SESSION_ACCESS_INVALIDATE_SCOPE],
     },
@@ -145,12 +155,12 @@ function refusedLog(status: number, reason: string): void {
 export function createInvalidateAuth<E extends { Bindings: InvalidateCredentialEnv }>(
   legacy: MiddlewareHandler<E>
 ): MiddlewareHandler<E> {
-  const verifiers = new Map<StsEnvironment, Verifier<false>>();
+  const verifiers = new Map<string, Verifier<false>>();
 
-  function verifierFor({ environment, origin }: StsRouteConfig): Verifier<false> {
-    const held = verifiers.get(environment);
+  function verifierFor({ environment, issuer, origin }: StsRouteConfig): Verifier<false> {
+    const key = `${environment}|${issuer}`;
+    const held = verifiers.get(key);
     if (held !== undefined) return held;
-    const issuer = STS_ISSUERS[environment];
     // The key set comes from the issuer's own origin; the STS binding serves no key set.
     const verifier = createVerifier({
       audience: SESSION_INGEST_STS_AUDIENCE,
@@ -159,7 +169,7 @@ export function createInvalidateAuth<E extends { Bindings: InvalidateCredentialE
       // The registry is the default `STS_SCOPE_REGISTRY`, where the invalidation scope lives.
       sts: { issuer, jwks: httpJwksSource(issuer) },
     });
-    verifiers.set(environment, verifier);
+    verifiers.set(key, verifier);
     return verifier;
   }
 

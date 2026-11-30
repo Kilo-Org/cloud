@@ -1,5 +1,5 @@
 import { createExecutionContext } from 'cloudflare:test';
-import { STS_ISSUERS } from '@kilocode/sts-contracts';
+import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
 import {
   UTS_APP_EVENTS_SCOPE,
   UTS_AUTHORITY_SCOPE,
@@ -43,7 +43,7 @@ function configFor(environment: UtsEnvironment): UtsConfig {
 async function stsToken(
   workload: string,
   scope: string,
-  options: { environment?: UtsEnvironment; audience?: string; foreignKey?: boolean } = {}
+  options: { environment?: StsEnvironment; audience?: string; foreignKey?: boolean } = {}
 ): Promise<string> {
   const environment = options.environment ?? 'staging';
   const key = options.foreignKey

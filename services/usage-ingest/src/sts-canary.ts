@@ -120,8 +120,8 @@ function environmentOf(stsUrl: string | undefined): StsEnvironment | undefined {
 
 /**
  * The environment the verify route accepts: `STS_ENVIRONMENT` when `STS_ISSUERS` names `STS_URL`
- * under that same environment. An issuer outside `STS_ISSUERS` is accepted only on loopback and
- * only for `development` (the runtime test's stand-in). `null`: the route is not configured.
+ * under that same environment. Outside production, an issuer outside `STS_ISSUERS` is accepted on
+ * a loopback host (the local run and the runtime test's stand-in). `null`: not configured.
  */
 function verifyEnvironment(
   env: StsCanaryEnv
@@ -132,7 +132,8 @@ function verifyEnvironment(
   if (listed !== undefined) {
     return listed === environment.data ? { stsUrl: env.STS_URL, environment: listed } : null;
   }
-  if (environment.data !== 'development') return null;
+  // Production names its own issuer: a deployed block never accepts a loopback stand-in.
+  if (environment.data === 'production') return null;
   let hostname: string;
   try {
     hostname = new URL(env.STS_URL).hostname;

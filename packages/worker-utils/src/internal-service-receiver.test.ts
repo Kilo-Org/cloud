@@ -158,6 +158,19 @@ describe('closed set', () => {
       500
     );
   });
+
+  it('accepts a loopback http origin in any configured environment', async () => {
+    const loopback = { ...env('legacy-and-sts'), STS_RESOURCE_ORIGIN: 'http://127.0.0.1:8825' };
+    const req = request({ authorization: `Bearer ${await token()}` });
+    expect(await receiver().admit(req, loopback, ROUTE, legacyFor(req), options)).toBeNull();
+
+    const metadata = receiver().protectedResourceMetadata(loopback);
+    expect(metadata?.status).toBe(200);
+    expect(await metadata?.json()).toMatchObject({
+      resource: 'http://127.0.0.1:8825',
+      authorization_servers: [STS_ISSUERS.staging],
+    });
+  });
 });
 
 describe('legacy-and-sts', () => {

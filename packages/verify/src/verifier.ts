@@ -3,16 +3,14 @@ import {
   ACCESS_TOKEN_TYPE,
   AccessTokenClaimsSchema,
   AudienceSchema,
+  STS_ENVIRONMENTS,
   STS_SCOPE_REGISTRY,
   ScopeSchema,
   ServiceTokenClaimsSchema,
-  StsEnvironmentSchema,
   TOKEN_CLOCK_SKEW_SECONDS,
   isRegisteredStsScope,
   scopeAudience,
-  type AccessTokenClaims,
   type Actor,
-  type StsEnvironment,
   type StsScopeRegistry,
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
@@ -46,6 +44,24 @@ import {
 
 export type IssuerKind = 'sts' | 'uts';
 
+/**
+ * The environments a verifier may run in: an STS environment, or the `development` of a local UTS
+ * deployment. UTS keeps its own three environments; STS has staging and production only.
+ */
+const ACCEPTED_ENVIRONMENTS = [...STS_ENVIRONMENTS, 'development'] as const;
+const AcceptedEnvironmentSchema = z.enum(ACCEPTED_ENVIRONMENTS);
+export type AcceptedEnvironment = z.infer<typeof AcceptedEnvironmentSchema>;
+
+/**
+ * A verified access token's claims: the shared RFC 9068 profile, whose `env` may name a UTS
+ * `development`. An STS token still parses with `ServiceTokenClaimsSchema`, whose `env` is the
+ * narrower `StsEnvironment`, so STS never yields one.
+ */
+const VerifiedAccessTokenClaimsSchema = AccessTokenClaimsSchema.extend({
+  env: AcceptedEnvironmentSchema,
+});
+export type VerifiedAccessTokenClaims = z.infer<typeof VerifiedAccessTokenClaimsSchema>;
+
 /** What the UTS scope registry says about one scope of one audience (phase 3 supplies it). */
 export type UtsScopeEntry = {
   /** A token for this scope must name a live grant or session in `sid`. */
@@ -59,8 +75,11 @@ export type UtsScopeRegistry = (audience: string, scope: string) => UtsScopeEntr
 export type VerifierConfig = {
   /** This service: the one audience it accepts. */
   audience: string;
-  /** The environment this service runs in: the one `env` claim it accepts, from either issuer. */
-  environment: StsEnvironment;
+  /**
+   * The environment this service runs in: the one `env` claim it accepts, from either issuer. A
+   * UTS-only verifier of a local deployment names `development`.
+   */
+  environment: AcceptedEnvironment;
   /** RFC 9728 protected-resource metadata URL, sent in every 401 challenge. */
   resourceMetadataUrl: string;
   sts?: {
@@ -143,7 +162,7 @@ export type VerifySuccess =
       ok: true;
       credential: 'access_token';
       issuerKind: IssuerKind;
-      claims: AccessTokenClaims;
+      claims: VerifiedAccessTokenClaims;
       caller: Caller;
     }
   | { ok: true; credential: 'pat'; issuerKind: 'uts'; pat: PatRecord; caller: Caller };
@@ -226,7 +245,7 @@ const IssuerUrlSchema = z.url().refine(value => {
 
 const ConfigSchema = z.object({
   audience: AudienceSchema,
-  environment: StsEnvironmentSchema,
+  environment: AcceptedEnvironmentSchema,
   resourceMetadataUrl: z.url().refine(url => !/["\\]/.test(url), 'must not contain quotes'),
   sts: z.object({ issuer: IssuerUrlSchema }).optional(),
   uts: z.object({ issuer: IssuerUrlSchema }).optional(),
@@ -415,7 +434,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
    * Row 6: a positive lifetime (`exp` after `iat` and after any `nbf`), then `exp` in the future,
    * `iat` and `nbf` not in the future, with 60 s of skew.
    */
-  function timeFailure(claims: AccessTokenClaims): VerifyFailure | null {
+  function timeFailure(claims: VerifiedAccessTokenClaims): VerifyFailure | null {
     if (claims.exp <= claims.iat || (claims.nbf !== undefined && claims.nbf >= claims.exp)) {
       return failures.invalidToken('time');
     }
@@ -481,7 +500,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     if (cold !== null) return cold;
     const signed = await verifySignedToken(token, issuer, sts?.issuer ?? null, scope);
     if (!signed.ok) return signed;
-    const parsed = AccessTokenClaimsSchema.safeParse(signed.payload);
+    const parsed = VerifiedAccessTokenClaimsSchema.safeParse(signed.payload);
     if (!parsed.success) return failures.invalidToken(claimsReason(parsed.error));
     const claims = parsed.data;
     // Row 3 on the verified claims, and the environment this service runs in.

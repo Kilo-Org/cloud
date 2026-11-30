@@ -294,7 +294,7 @@ export type CloudflareDeployGroupPin = { id: string; scope: 'account' | 'zone' }
 export type CloudflareDeployPins = {
   forbiddenGroupIds: readonly string[];
   allowedGroups: readonly CloudflareDeployGroupPin[];
-  allowedZones: Readonly<Record<'development' | 'staging' | 'production', readonly string[]>>;
+  allowedZones: Readonly<Record<'staging' | 'production', readonly string[]>>;
 };
 
 // Copied on 2026-11-26 from `GET /accounts/e115e769bcdd4c3d66af59d3332cb394/tokens/permission_groups`,
@@ -327,7 +327,6 @@ export const CLOUDFLARE_DEPLOY_PINS: CloudflareDeployPins = {
     { id: 'a92d2450e05d4e7bb7d0a64968f83d11', scope: 'account' }, // Workers AI Read
   ],
   allowedZones: {
-    development: [],
     staging: ['9f7103cbcadbe93a052c120f231e8507'], // kiloapps.io
     production: [
       '9f7103cbcadbe93a052c120f231e8507', // kiloapps.io

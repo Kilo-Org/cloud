@@ -390,7 +390,7 @@ describe('environment: the env claim equals the environment the verifier runs in
     },
     {
       name: 'a UTS token of another environment is refused',
-      token: h => sign(h.uts, utsClaims({ env: 'development' })),
+      token: h => sign(h.uts, utsClaims({ env: 'staging' })),
       route: uts,
       expected: invalid('environment'),
     },
@@ -401,6 +401,22 @@ describe('environment: the env claim equals the environment the verifier runs in
       expected: OK,
     },
   ]);
+});
+
+describe('environment: a local UTS deployment keeps its development', () => {
+  it('accepts a development UTS token in a verifier that runs development', async () => {
+    const local = await harness({ environment: 'development' });
+    const result = await local.verifier.verify(
+      bearer(await sign(local.uts, utsClaims({ env: 'development' }))),
+      { issuer: 'uts', scope: SCOPE },
+      local.ctx
+    );
+    expect(result).toMatchObject({
+      ok: true,
+      issuerKind: 'uts',
+      claims: { env: 'development' },
+    });
+  });
 });
 
 describe('row 7: sub, jti and client_id present', () => {

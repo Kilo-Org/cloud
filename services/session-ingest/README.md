@@ -45,8 +45,8 @@ in `Authorization: Bearer`. `SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT`
 
 The STS token must carry audience `session-ingest`, scope
 `session-ingest:session-access.invalidate` and the `web` workload, from the issuer of
-`STS_ENVIRONMENT` (`production`, or `development` for `wrangler dev`; staging is closed). In an STS
-mode, `GET /.well-known/oauth-protected-resource` serves the RFC 9728 document that every STS
+`STS_ENVIRONMENT` (`production` only: staging is closed, and the local stack runs as staging). In an
+STS mode, `GET /.well-known/oauth-protected-resource` serves the RFC 9728 document that every STS
 challenge names. Admissions are counted in `kilo_internal_auth` lines (`@kilocode/worker-utils`,
 aggregated per minute; the first admission of a bucket is written at once) under route
 `cloud_agent_internal`, as before and as the other internal routes, with `auth`

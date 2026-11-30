@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
+import { LOCAL_STS_ISSUER, STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import { EnvVarsSchema } from '../../src/env';
 import type { Policy } from '../../src/policy/schema';
@@ -14,7 +14,7 @@ export const STS_DEPLOYMENTS: ReadonlyMap<string, StsEnvironment> = new Map<stri
   [
     ['sts', 'production'],
     ['sts-staging', 'staging'],
-    ['sts-local', 'development'],
+    ['sts-local', 'staging'],
   ]
 );
 
@@ -1206,8 +1206,9 @@ export function internalWorkerProblems(configs: readonly WorkerConfig[]): string
  * Problems with the vars of each STS deployment block: Wrangler inherits no vars into an env
  * block, and `readConfig` refuses every request when one is missing or malformed (a bad kid in
  * `TOKEN_SIGNING_KIDS_REVOKED`, say), so each block must pass `EnvVarsSchema` on its own, and its
- * `STS_ISSUER` must be the issuer verifiers expect for its environment (`STS_ISSUERS`). Each
- * replica `LEASE_REPLICA_SWEEP_BINDINGS` names must be a Hyperdrive binding of the same block.
+ * `STS_ISSUER` must be the issuer verifiers expect for its environment (`STS_ISSUERS`), or the
+ * local block's own loopback issuer, which only a local run serves. Each replica
+ * `LEASE_REPLICA_SWEEP_BINDINGS` names must be a Hyperdrive binding of the same block.
  */
 export function stsVarProblems(configs: readonly WorkerConfig[]): string[] {
   const problems: string[] = [];
@@ -1218,7 +1219,8 @@ export function stsVarProblems(configs: readonly WorkerConfig[]): string[] {
         problems.push(`${block.where}: vars do not pass EnvVarsSchema: ${vars.error.message}`);
         continue;
       }
-      const expected = STS_ISSUERS[vars.data.STS_ENVIRONMENT];
+      const expected =
+        block.env === 'local' ? LOCAL_STS_ISSUER : STS_ISSUERS[vars.data.STS_ENVIRONMENT];
       if (vars.data.STS_ISSUER !== expected) {
         problems.push(
           `${block.where}: STS_ISSUER is ${vars.data.STS_ISSUER}, expected ${expected}`

@@ -11,6 +11,8 @@ export type Env = {
   MIGRATION_RUN_DO: DurableObjectNamespace<MigrationRunDO>;
   AUDIT_QUEUE: Queue;
   MIGRATION_PROXY_ENVIRONMENT?: string;
+  /** `1` only in the local stack's wrangler fixture; readConfig refuses fakes without it. */
+  MIGRATION_PROXY_LOCAL?: string;
   MIGRATION_DB_TARGET?: string;
   MIGRATION_DB_USER?: string;
   MIGRATION_DB_LOGIN_MODE?: string;
@@ -20,7 +22,7 @@ export type Env = {
   MIGRATION_PROXY_GITHUB_APP_ID?: string;
   MIGRATION_PROXY_GITHUB_INSTALLATION_ID?: string;
   MIGRATION_REVIEW_BASELINE_SHA?: string;
-  /** The local stack's fake GitHub; readConfig refuses it outside `development`. */
+  /** The local stack's fake GitHub; readConfig refuses it without `MIGRATION_PROXY_LOCAL`. */
   MIGRATION_PROXY_GITHUB_API_URL?: string;
   /** Empty: reads go straight to GitHub; else the GitHub relay (readConfig pins the value). */
   MIGRATION_PROXY_GITHUB_RELAY_URL?: string;

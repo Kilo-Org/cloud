@@ -34,8 +34,10 @@ import type { NormalizedOpenRouterResponse } from '@kilocode/web-shared/lib/ai-g
  * - With the policy, the allow list holds the models the organization may use, and new catalog
  *   models are never added to it. `model_deny_list` mirrors it for the admin-facing readers (the
  *   web and mobile forms, audit diffs and older clients): every catalog model not on the allow
- *   list is appended to it (`policyModelAccessLists`). The mirror is not read for safety, so a
- *   mirror write that is missed only delays what admins see; the next reconcile repairs it.
+ *   list is appended to it (`policyModelAccessLists`). Enforcement does not depend on the mirror,
+ *   and neither does `updateAllowLists`, which enables only models the organization has already
+ *   seen classified, so a mirror write that is missed only delays what admins see; the next
+ *   reconcile repairs it.
  * Enforcement also refuses a model on the deny list, and writers keep the two lists disjoint.
  *
  * Writers:
@@ -43,8 +45,8 @@ import type { NormalizedOpenRouterResponse } from '@kilocode/web-shared/lib/ai-g
  *   other one (`modelAccessListsForUpdate`). It clears the list with its marker when there is no
  *   snapshot yet.
  * - `updateNewModelsPolicy` recomputes the list as the catalog minus the deny list when the policy
- *   is turned on. Turning it off needs no write, because the mirror already denies every catalog
- *   model the allow list leaves out.
+ *   is turned on, and completes the mirror when it is turned off, so that the deny list, which is
+ *   authoritative again, keeps every model the allow list left out disabled.
  * - Each provider sync first applies its catalog change (`logAutoModelChangesForAllOrgs`): for an
  *   organization with the policy that gains models it audits as disabled, the same row-locked write
  *   records them on the deny list and updates both lists (`modelAccessListsAfterSync`).
@@ -172,17 +174,19 @@ export function modelAccessListsAfterSync(params: {
 /**
  * The lists `updateAllowLists` writes for an organization from what the client sent, at least one
  * of `modelAllowList` and `modelDenyList`. The current web and mobile clients send both: the models
- * of their catalog split into enabled and disabled ones. Older mobile clients send only the deny
+ * their form shows split into enabled and disabled ones. Older mobile clients send only the deny
  * list.
  * - Without `disable_new_models` the deny list is authoritative and the allow list is the catalog
  *   minus it. A client that sends only an allow list disables every catalog model that is not on
  *   it; deny entries outside the catalog that it does not allow are kept.
  * - With the policy, the allow list is authoritative and the deny list mirrors it
- *   (`policyModelAccessLists`). When both are sent, a catalog model the client listed in neither,
- *   such as one new since it loaded the form, keeps its current state, so it stays disabled unless
- *   it was enabled. An allow list sent alone is the complete list. A deny list sent alone enables
- *   only the models it no longer denies compared with the stored deny list; a model the policy
- *   disabled after such a client loaded the form is therefore enabled by its save.
+ *   (`policyModelAccessLists`). A client can only enable a model the organization has already
+ *   classified, that is one on the stored allow or deny list: a catalog model on neither, such as
+ *   one new since the client loaded its form whose mirror entry has not been written yet, stays
+ *   disabled whatever the client sends. A deny list sent alone keeps the current list and enables
+ *   the models it no longer denies compared with the stored deny list; a model the policy disabled
+ *   after such a client loaded its form is therefore enabled by its save, as it was before the
+ *   allow list was enforced.
  * An uninitialized allow list counts as the catalog minus the stored deny list, which is what the
  * fallback enforces.
  */
@@ -212,18 +216,20 @@ export function modelAccessListsForUpdate(params: {
     return { modelAllowList: computeModelAllowList(catalog, modelDenyList), modelDenyList };
   }
 
-  const current =
-    readModelAllowList(settings) ?? computeModelAllowList(catalog, settings.model_deny_list);
-  let allowed: Iterable<string>;
+  const current = new Set(
+    readModelAllowList(settings) ?? computeModelAllowList(catalog, settings.model_deny_list)
+  );
+  const storedDenied = normalizedSet(storedDenyList);
+  let allowed: string[];
   if (requestedAllowed === undefined) {
     const stillDenied = normalizedSet(requestedDenyList);
-    const undenied = [...normalizedSet(storedDenyList)].filter(
-      modelId => !stillDenied.has(modelId)
+    allowed = [...current, ...[...storedDenied].filter(modelId => !stillDenied.has(modelId))];
+  } else if (requestedDenyList === undefined) {
+    allowed = [...requestedAllowed].filter(
+      modelId => current.has(modelId) || storedDenied.has(modelId)
     );
-    allowed = [...current, ...undenied];
   } else {
-    allowed =
-      requestedDenyList === undefined ? requestedAllowed : [...current, ...requestedAllowed];
+    allowed = [...current, ...[...requestedAllowed].filter(modelId => storedDenied.has(modelId))];
   }
   const modelDenyList =
     requestedDenyList ??

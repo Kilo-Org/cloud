@@ -554,7 +554,12 @@ export const organizationsSettingsRouter = createTRPCRouter({
     .output(SettingsResponseSchema)
     .mutation(async ({ input, ctx }) => {
       const { organizationId, disable_new_models } = input;
-      const prefetchedCatalog = await readCurrentModelCatalog(db);
+      // The catalog is only needed when the policy changes, which is rechecked under the row lock.
+      const existingOrg = await getOrganizationById(organizationId);
+      const prefetchedCatalog =
+        existingOrg && (existingOrg.settings.disable_new_models === true) !== disable_new_models
+          ? await readCurrentModelCatalog(db)
+          : null;
       const updatedSettings = await db.transaction(async tx => {
         let previousSettings: OrganizationSettings = {};
         const settings = await mutateOrganizationSettings(

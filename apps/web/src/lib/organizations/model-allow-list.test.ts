@@ -239,6 +239,22 @@ describe('modelAccessListsForUpdate', () => {
       });
     });
 
+    test('does not enable a catalog model the organization has not classified yet', () => {
+      // What the forms send for a model new since they loaded: it is not on the loaded deny list,
+      // so it is listed as allowed.
+      expect(
+        modelAccessListsForUpdate({
+          settings: { ...settings, model_deny_list: ['c/model'] },
+          catalog,
+          modelDenyList: ['c/model'],
+          modelAllowList: ['a/model', 'b/model', 'new/model'],
+        })
+      ).toEqual({
+        modelAllowList: ['a/model', 'b/model'],
+        modelDenyList: ['c/model', 'new/model'],
+      });
+    });
+
     test('treats an allow list sent alone as the complete list', () => {
       expect(
         modelAccessListsForUpdate({

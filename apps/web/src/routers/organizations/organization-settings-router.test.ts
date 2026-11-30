@@ -531,6 +531,26 @@ describe('organizations settings trpc router', () => {
           });
         });
 
+        it('keeps a model new since the form loaded disabled with the payload the forms send', async () => {
+          await mutateOrganizationSettings(allowListOrg.id, () => policySettings);
+          await storeCatalogSnapshot();
+          const caller = await createCallerForUser(owner.id);
+
+          // The form's catalog has openai/gpt-4.1, which is on neither stored list, so it lists it
+          // as allowed. An unrelated change must not enable it.
+          const result = await caller.organizations.settings.updateAllowLists({
+            organizationId: allowListOrg.id,
+            model_deny_list: ['anthropic/claude-3-opus'],
+            model_allow_list: ['openai/gpt-4.1', 'openai/gpt-4o'],
+            provider_allow_list: ['openai'],
+          });
+
+          expect(result.settings).toMatchObject({
+            model_allow_list: ['openai/gpt-4o'],
+            model_deny_list: ['anthropic/claude-3-opus', 'openai/gpt-4.1'],
+          });
+        });
+
         it('enables only the models a deny list sent alone no longer denies', async () => {
           await mutateOrganizationSettings(allowListOrg.id, () => ({
             ...policySettings,

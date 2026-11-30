@@ -1,5 +1,6 @@
 import {
-  STS_ISSUERS,
+  LOCAL_STS_ISSUER,
+  stsIssuerOf,
   STS_WEBHOOK_AGENT_INGEST_EXECUTION_CALLBACK,
   StsEnvironmentSchema,
   type StsEnvironment,
@@ -61,31 +62,36 @@ const OBSERVATION_ROUTE = 'webhook-execution-callback';
 /**
  * This Worker's origin per STS environment, the base of the metadata URL the verifier's challenges
  * name (the verifier requires one; this Worker serves no metadata route). Fixed here, never read
- * from the request. The Worker has no staging deployment, so staging has none and an STS mode there
- * answers 500.
+ * from the request. The Worker has a production deployment only.
  */
 const RESOURCE_ORIGINS: Readonly<Partial<Record<StsEnvironment, string>>> = {
   production: 'https://hooks.kilosessions.ai',
-  development: 'http://localhost:8793',
 };
+
+/** The local run's origin: `wrangler dev` on its fixed port, never a deployment. */
+const LOCAL_ORIGIN = 'http://localhost:8793';
 
 const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
 
 /** The Worker vars this check reads, only from its own configuration. */
 export type CallbackCredentialEnv = {
   EXECUTION_CALLBACK_CREDENTIAL_ACCEPT?: string;
-  /** The one `env` claim and issuer STS tokens must carry. */
+  /** The one `env` claim STS tokens must carry. */
   STS_ENVIRONMENT?: string;
+  /** This deployment's STS issuer; absent, `STS_ISSUERS` of the environment. */
+  STS_ISSUER?: string;
 };
 
-type StsConfig = { environment: StsEnvironment; origin: string };
+type StsConfig = { environment: StsEnvironment; issuer: string; origin: string };
 
 function stsConfig(env: CallbackCredentialEnv): StsConfig | { error: string } {
   const environment = StsEnvironmentSchema.safeParse(env.STS_ENVIRONMENT);
   if (!environment.success) return { error: 'sts_environment' };
-  const origin = RESOURCE_ORIGINS[environment.data];
+  const issuer = stsIssuerOf(environment.data, env.STS_ISSUER);
+  if (issuer === null) return { error: 'sts_issuer' };
+  const origin = issuer === LOCAL_STS_ISSUER ? LOCAL_ORIGIN : RESOURCE_ORIGINS[environment.data];
   if (origin === undefined) return { error: 'resource_origin' };
-  return { environment: environment.data, origin };
+  return { environment: environment.data, issuer, origin };
 }
 
 const NO_STORE = { 'cache-control': 'no-store' };
@@ -114,12 +120,12 @@ export type ExecutionCallbackStsCheck = (input: {
  * callback token.
  */
 export function createExecutionCallbackStsCheck(): ExecutionCallbackStsCheck {
-  const verifiers = new Map<StsEnvironment, Verifier<false>>();
+  const verifiers = new Map<string, Verifier<false>>();
 
   function verifierFor(config: StsConfig): Verifier<false> {
-    const held = verifiers.get(config.environment);
+    const key = `${config.environment}|${config.issuer}`;
+    const held = verifiers.get(key);
     if (held !== undefined) return held;
-    const issuer = STS_ISSUERS[config.environment];
     // The key set comes from the issuer's own origin: the `STS` binding's `SecretsBroker` entrypoint
     // serves no key set.
     const verifier = createVerifier({
@@ -127,9 +133,9 @@ export function createExecutionCallbackStsCheck(): ExecutionCallbackStsCheck {
       environment: config.environment,
       resourceMetadataUrl: `${config.origin}${RESOURCE_METADATA_PATH}`,
       // The registry is the default `STS_SCOPE_REGISTRY`, where this scope is registered.
-      sts: { issuer, jwks: httpJwksSource(issuer) },
+      sts: { issuer: config.issuer, jwks: httpJwksSource(config.issuer) },
     });
-    verifiers.set(config.environment, verifier);
+    verifiers.set(key, verifier);
     return verifier;
   }
 

@@ -414,7 +414,7 @@ describe('the installed Bouncer auth with the real transport', () => {
   });
 
   it.each([
-    ['a preview', { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' }, STS_ISSUERS.development],
+    ['a preview', { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' }, STS_ISSUERS.staging],
     ['staging', { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' }, STS_ISSUERS.staging],
   ])(
     'makes no STS or Bouncer call from %s deployment, even with its own STS_URL',
@@ -461,7 +461,7 @@ describe('createBouncerTransportFor', () => {
     [{ VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' }, STS_ISSUERS.staging],
     [{ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' }, STS_ISSUERS.staging],
     [{ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' }, STS_ISSUERS.production],
-    [{ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' }, STS_ISSUERS.development],
+    [{ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' }, STS_ISSUERS.staging],
   ])('refuses %j with STS_URL %s', (runtime, stsUrl) => {
     connect.mockClear();
     expect(() => createBouncerTransportFor({ runtime, stsUrl, connect })).toThrow(
@@ -474,7 +474,7 @@ describe('createBouncerTransportFor', () => {
     expect(() =>
       createBouncerTransportFor({
         runtime: { VERCEL_ENV: 'development', VERCEL_TARGET_ENV: 'development' },
-        stsUrl: STS_ISSUERS.development,
+        stsUrl: STS_ISSUERS.staging,
         connect,
       })
     ).toThrow(BouncerStsConfigError);

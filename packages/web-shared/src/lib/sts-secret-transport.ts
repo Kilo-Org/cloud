@@ -25,16 +25,14 @@ type VercelRuntime = Readonly<Record<string, string | undefined>> & {
 /**
  * The STS environment whose bundle this deployment may read, from the deployment's own runtime
  * variables (design 6.2, `services/sts/policy/web.yaml` and `ai-gateway.yaml`): Vercel production
- * reads production, the `staging` custom environment reads staging, a preview reads development,
- * and a process outside Vercel (local development) reads development. Any other pair has no STS
- * environment.
+ * reads production, and the `staging` custom environment, a preview and a process outside Vercel
+ * all read staging. Any other pair has no STS environment.
  */
 export function stsEnvironmentOfDeployment(runtime: VercelRuntime): StsEnvironment {
   const { VERCEL_ENV: environment, VERCEL_TARGET_ENV: target } = runtime;
   if (environment === 'production' && target === 'production') return 'production';
-  if (environment === 'preview' && target === 'staging') return 'staging';
-  if (environment === 'preview' && target === 'preview') return 'development';
-  if (environment === undefined && target === undefined) return 'development';
+  if (environment === 'preview' && (target === 'staging' || target === 'preview')) return 'staging';
+  if (environment === undefined && target === undefined) return 'staging';
   throw new StsSecretReadConfigError(
     'This deployment environment has no STS environment to read secrets from'
   );

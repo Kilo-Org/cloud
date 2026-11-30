@@ -4,7 +4,8 @@ import {
   STS_CODE_REVIEW_DISPATCH,
   STS_CODE_REVIEW_RETRY_FRESH,
   STS_CODE_REVIEW_STATUS_READ,
-  STS_ISSUERS,
+  LOCAL_STS_ISSUER,
+  stsIssuerOf,
   StsEnvironmentSchema,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
@@ -110,13 +111,14 @@ const COUNTER_ROUTE = 'review';
 /**
  * This Worker's origin in each STS environment: the RFC 9728 `resource` and the base of the
  * challenge's metadata URL. Fixed here, never read from the request. Production is the script's
- * `workers.dev` address (it has no routes); development is the `wrangler dev` port. There is no
- * staging deployment, so an STS mode with `STS_ENVIRONMENT=staging` answers 500.
+ * `workers.dev` address (it has no routes); there is no staging deployment.
  */
 const RESOURCE_ORIGINS: Readonly<Partial<Record<StsEnvironment, string>>> = {
   production: 'https://kilo-code-review-worker.engineering-e11.workers.dev',
-  development: 'http://localhost:8789',
 };
+
+/** The local run's origin: `wrangler dev` on its fixed port, never a deployment. */
+const LOCAL_ORIGIN = 'http://localhost:8789';
 
 /** RFC 9728 protected-resource metadata path; every STS 401 challenge names it. */
 export const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
@@ -129,17 +131,24 @@ export const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
 export type BackendCredentialEnv = {
   BACKEND_CREDENTIAL_ACCEPT?: string;
   STS_ENVIRONMENT?: string;
+  /** This deployment's STS issuer; absent, `STS_ISSUERS` of the environment. */
+  STS_ISSUER?: string;
 };
 
-type StsRouteConfig = { environment: StsEnvironment; origin: string };
+type StsRouteConfig = { environment: StsEnvironment; issuer: string; origin: string };
 
-/** The STS environment and this Worker's origin there, or the configuration error. No I/O. */
+/**
+ * The STS environment, issuer and this Worker's origin there, or the configuration error. No I/O.
+ * A local run names the loopback issuer `sts-local` serves and its own origin.
+ */
 function stsRouteConfig(env: BackendCredentialEnv): StsRouteConfig | { error: string } {
   const environment = StsEnvironmentSchema.safeParse(env.STS_ENVIRONMENT);
   if (!environment.success) return { error: 'sts_environment' };
-  const origin = RESOURCE_ORIGINS[environment.data];
+  const issuer = stsIssuerOf(environment.data, env.STS_ISSUER);
+  if (issuer === null) return { error: 'sts_issuer' };
+  const origin = issuer === LOCAL_STS_ISSUER ? LOCAL_ORIGIN : RESOURCE_ORIGINS[environment.data];
   if (origin === undefined) return { error: 'resource_origin' };
-  return { environment: environment.data, origin };
+  return { environment: environment.data, issuer, origin };
 }
 
 /**
@@ -154,7 +163,7 @@ export function protectedResourceMetadata(env: BackendCredentialEnv): Response |
   return Response.json(
     {
       resource: config.origin,
-      authorization_servers: [STS_ISSUERS[config.environment]],
+      authorization_servers: [config.issuer],
       bearer_methods_supported: ['header'],
       scopes_supported: REVIEW_ROUTE_NAMES.map(name => REVIEW_ROUTES[name].scope),
     },
@@ -204,7 +213,7 @@ export function createBackendAuth<E extends { Bindings: BackendCredentialEnv & S
     receiver: RECEIVER,
     route: COUNTER_ROUTE,
   });
-  const verifiers = new Map<StsEnvironment, Verifier<false>>();
+  const verifiers = new Map<string, Verifier<false>>();
 
   /**
    * Runs `next`, then starts the one shadow comparison after an admitted review request. It reads
@@ -223,10 +232,10 @@ export function createBackendAuth<E extends { Bindings: BackendCredentialEnv & S
     });
   }
 
-  function verifierFor({ environment, origin }: StsRouteConfig): Verifier<false> {
-    const held = verifiers.get(environment);
+  function verifierFor({ environment, issuer, origin }: StsRouteConfig): Verifier<false> {
+    const key = `${environment}|${issuer}`;
+    const held = verifiers.get(key);
     if (held !== undefined) return held;
-    const issuer = STS_ISSUERS[environment];
     // The key set comes from the issuer's own origin; the STS binding serves no key set.
     const verifier = createVerifier({
       audience: CODE_REVIEW_STS_AUDIENCE,
@@ -235,7 +244,7 @@ export function createBackendAuth<E extends { Bindings: BackendCredentialEnv & S
       // The registry is the default `STS_SCOPE_REGISTRY`, where the four review scopes live.
       sts: { issuer, jwks: httpJwksSource(issuer) },
     });
-    verifiers.set(environment, verifier);
+    verifiers.set(key, verifier);
     return verifier;
   }
 

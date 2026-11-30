@@ -10,7 +10,7 @@ import { z } from 'zod';
  *   `Authorization: Bearer`, only to o11y's production origin; never the secret, and no return to
  *   it when the token or the send fails. o11y has no staging or preview deployment, so a staging or
  *   preview deployment set to `sts` sends nothing. A process outside Vercel (local development)
- *   uses development STS and o11y's local origin.
+ *   uses staging STS and o11y's local origin.
  * Any other value sends nothing. o11y must accept STS (`ADMIN_CREDENTIAL_ACCEPT=legacy-and-sts`
  * with its `STS_ENVIRONMENT`) before a sender moves to `sts`; rollback is this switch back to
  * `legacy`, before touching o11y.
@@ -25,12 +25,13 @@ export const ApiMetricsSenderAuthSchema = z.preprocess(
 
 /**
  * o11y's origin in each STS environment it serves, the `RESOURCE_ORIGINS` of
- * `services/o11y/src/admin-middleware.ts`: the only places an STS token is sent.
+ * `services/o11y/src/admin-middleware.ts`: the only places an STS token is sent. o11y has no
+ * Vercel staging deployment, so staging STS serves only the local o11y, on loopback.
  */
 export const O11Y_STS_ORIGINS = {
   production: 'https://o11y.kiloapps.io',
-  development: 'http://localhost:8801',
-} as const satisfies Partial<Record<StsEnvironment, string>>;
+  staging: 'http://localhost:8801',
+} as const satisfies Record<StsEnvironment, string>;
 
 export type O11yStsEnvironment = keyof typeof O11Y_STS_ORIGINS;
 
@@ -42,14 +43,14 @@ export type VercelRuntime = Readonly<Record<string, string | undefined>> & {
 
 /**
  * The STS environment an `sts` sender to o11y mints from: Vercel production is production, and a
- * process outside Vercel (local development) is development. Every other deployment, the `staging`
+ * process outside Vercel (local development) is staging. Every other deployment, the `staging`
  * custom environment and previews included, has none: o11y has no deployment there. The API-metrics
  * and admin-alerting senders both use it.
  */
 export function o11yStsEnvironmentOf(runtime: VercelRuntime): O11yStsEnvironment | null {
   const { VERCEL_ENV: environment, VERCEL_TARGET_ENV: target } = runtime;
   if (environment === 'production' && target === 'production') return 'production';
-  if (environment === undefined && target === undefined) return 'development';
+  if (environment === undefined && target === undefined) return 'staging';
   return null;
 }
 

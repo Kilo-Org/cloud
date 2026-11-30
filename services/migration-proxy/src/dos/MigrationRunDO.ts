@@ -932,7 +932,7 @@ export class MigrationRunDO extends DurableObject<Env> {
     // runs on whatever Docker gives it.
     container.start({
       image,
-      ...(config.environment === 'development' ? {} : { instance: 'basic' as const }),
+      ...(config.local ? {} : { instance: 'basic' as const }),
       enableInternet: true,
     });
     await container.setInactivityTimeout(INACTIVITY_TIMEOUT_MS);
@@ -1168,7 +1168,7 @@ export class MigrationRunDO extends DurableObject<Env> {
 
   private environment(): StsEnvironment | null {
     const value = this.env.MIGRATION_PROXY_ENVIRONMENT;
-    return value === 'production' || value === 'staging' || value === 'development' ? value : null;
+    return value === 'production' || value === 'staging' ? value : null;
   }
 
   private secret(name: string): Promise<string> {

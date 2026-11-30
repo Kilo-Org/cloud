@@ -67,7 +67,6 @@ describe('migration-run policies', () => {
       });
     }
     expect(policyIndex.registered()).not.toContain('migration-proxy');
-    expect(policyIndex.get('development', 'migration-proxy')).toBeNull();
   });
 
   it('grants the migration proxy its GitHub relay reads in staging only', () => {

@@ -76,7 +76,7 @@ export type WebStsDeployment = { environment: StsEnvironment; issuer: string; or
  * This deployment's STS environment by the internal API secret's own rule
  * (`stsEnvironmentOfDeployment`), its issuer, which `STS_URL` must equal, and the app's canonical
  * origin from `APP_URL`: the production or staging app origin, or an `http:` or `https:` loopback
- * origin in development. Never the request's Host. Null: no STS token can be accepted (503).
+ * origin outside Vercel. Never the request's Host. Null: no STS token can be accepted (503).
  */
 export async function webStsDeployment(): Promise<WebStsDeployment | null> {
   // Loaded on the first STS request only. Not a static import: that would load the transport's
@@ -95,14 +95,17 @@ export async function webStsDeployment(): Promise<WebStsDeployment | null> {
   // A bad local `PORT` leaves `APP_URL` unparsable: no STS deployment rather than a thrown request.
   if (!URL.canParse(APP_URL)) return null;
   const app = new URL(APP_URL);
-  const canonical =
-    environment === 'development'
-      ? (app.protocol === 'http:' || app.protocol === 'https:') &&
-        LOOPBACK_HOSTNAMES[app.hostname] === true
-      : app.origin ===
-        resolveAppUrl(
-          environment === 'production' ? { nodeEnv: 'production' } : { vercelTargetEnv: 'staging' }
-        );
+  // Outside Vercel is the local deployment: it accepts a loopback origin. A Vercel deployment must
+  // serve the canonical app origin of its STS environment, staging included, so a preview's own
+  // origin never accepts a token.
+  const local = process.env.VERCEL_ENV === undefined && process.env.VERCEL_TARGET_ENV === undefined;
+  const canonical = local
+    ? (app.protocol === 'http:' || app.protocol === 'https:') &&
+      LOOPBACK_HOSTNAMES[app.hostname] === true
+    : app.origin ===
+      resolveAppUrl(
+        environment === 'production' ? { nodeEnv: 'production' } : { vercelTargetEnv: 'staging' }
+      );
   return canonical ? { environment, issuer, origin: app.origin } : null;
 }
 

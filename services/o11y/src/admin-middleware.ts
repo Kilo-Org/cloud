@@ -1,8 +1,9 @@
 import { timingSafeEqual } from '@kilocode/encryption';
 import {
-  STS_ISSUERS,
   STS_O11Y_ALERTING_READ,
   STS_O11Y_ALERTING_WRITE,
+  LOCAL_STS_ISSUER,
+  stsIssuerOf,
   STS_O11Y_API_METRICS_WRITE,
   StsEnvironmentSchema,
   type StsEnvironment,
@@ -83,12 +84,14 @@ const ADMIN_ROUTE_LABELS: Readonly<Record<AdminRoute, string>> = {
 /**
  * This Worker's origin in each STS environment: the RFC 9728 `resource` and the base of the
  * challenge's metadata URL. Fixed here, never read from the request. o11y has no isolated staging
- * deployment, so staging has none and an STS mode there answers 500 until that deployment exists.
+ * deployment, so staging names the local Worker, on loopback.
  */
 const RESOURCE_ORIGINS: Readonly<Partial<Record<StsEnvironment, string>>> = {
   production: 'https://o11y.kiloapps.io',
-  development: 'http://localhost:8801',
 };
+
+/** The local run's origin: `wrangler dev` on its fixed port, never a deployment. */
+const LOCAL_ORIGIN = 'http://localhost:8801';
 
 /** RFC 9728 protected-resource metadata path; every STS 401 challenge names it. */
 export const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
@@ -105,6 +108,8 @@ export type AdminCredentialEnv = {
   ADMIN_CREDENTIAL_ACCEPT?: string;
   API_METRICS_CREDENTIAL_ACCEPT?: string;
   STS_ENVIRONMENT?: string;
+  /** This deployment's STS issuer; absent, `STS_ISSUERS` of the environment. */
+  STS_ISSUER?: string;
 };
 
 /**
@@ -123,7 +128,7 @@ function routeAcceptance(
   return isAcceptMode(override) ? ACCEPTANCE[override] : { error: 'api_metrics_accept_mode' };
 }
 
-type StsRouteConfig = { environment: StsEnvironment; origin: string };
+type StsRouteConfig = { environment: StsEnvironment; issuer: string; origin: string };
 
 /**
  * The STS environment this deployment accepts tokens of and its fixed origin there, or the
@@ -133,9 +138,11 @@ type StsRouteConfig = { environment: StsEnvironment; origin: string };
 function stsRouteConfig(env: Env & AdminCredentialEnv): StsRouteConfig | { error: string } {
   const environment = StsEnvironmentSchema.safeParse(env.STS_ENVIRONMENT);
   if (!environment.success) return { error: 'sts_environment' };
-  const origin = RESOURCE_ORIGINS[environment.data];
+  const issuer = stsIssuerOf(environment.data, env.STS_ISSUER);
+  if (issuer === null) return { error: 'sts_issuer' };
+  const origin = issuer === LOCAL_STS_ISSUER ? LOCAL_ORIGIN : RESOURCE_ORIGINS[environment.data];
   if (origin === undefined) return { error: 'resource_origin' };
-  return { environment: environment.data, origin };
+  return { environment: environment.data, issuer, origin };
 }
 
 /**
@@ -155,7 +162,7 @@ export function protectedResourceMetadata(env: Env & AdminCredentialEnv): Respon
   return Response.json(
     {
       resource: config.origin,
-      authorization_servers: [STS_ISSUERS[config.environment]],
+      authorization_servers: [config.issuer],
       bearer_methods_supported: ['header'],
       scopes_supported: scopes,
     },
@@ -213,12 +220,12 @@ export type AdminAuth = {
  * route in `legacy-only` builds nothing and fetches nothing.
  */
 export function createAdminAuth(): AdminAuth {
-  const verifiers = new Map<StsEnvironment, Verifier<false>>();
+  const verifiers = new Map<string, Verifier<false>>();
 
-  function verifierFor(environment: StsEnvironment, origin: string): Verifier<false> {
-    const held = verifiers.get(environment);
+  function verifierFor({ environment, issuer, origin }: StsRouteConfig): Verifier<false> {
+    const key = `${environment}|${issuer}`;
+    const held = verifiers.get(key);
     if (held !== undefined) return held;
-    const issuer = STS_ISSUERS[environment];
     // The key set comes from the issuer's own origin. A service binding cannot reach it: STS
     // exposes only `SecretsBroker` to other Workers, which serves no key set.
     const verifier = createVerifier({
@@ -228,7 +235,7 @@ export function createAdminAuth(): AdminAuth {
       // The registry is the default `STS_SCOPE_REGISTRY`, where the three o11y scopes live.
       sts: { issuer, jwks: httpJwksSource(issuer) },
     });
-    verifiers.set(environment, verifier);
+    verifiers.set(key, verifier);
     return verifier;
   }
 
@@ -239,9 +246,9 @@ export function createAdminAuth(): AdminAuth {
   async function stsCheck(
     c: Context<{ Bindings: Env }>,
     route: AdminRoute,
-    environment: StsEnvironment,
-    origin: string
+    config: StsRouteConfig
   ): Promise<Response | null> {
+    const { origin } = config;
     const metadata = `resource_metadata="${origin}${RESOURCE_METADATA_PATH}"`;
     const authorization = c.req.header('Authorization') ?? null;
     if (authorization !== null && c.req.header('X-O11Y-ADMIN-TOKEN') !== undefined) {
@@ -259,7 +266,7 @@ export function createAdminAuth(): AdminAuth {
       );
     }
     const { scope, workloads } = ADMIN_ROUTES[route];
-    const result = await verifierFor(environment, origin).verify(
+    const result = await verifierFor(config).verify(
       authorization,
       { issuer: 'sts', scope },
       { waitUntil: promise => c.executionCtx.waitUntil(promise) }
@@ -307,7 +314,7 @@ export function createAdminAuth(): AdminAuth {
 
         const config = stsRouteConfig(env);
         if ('error' in config) return misconfigured(config.error);
-        return (await stsCheck(c, route, config.environment, config.origin)) ?? (await next());
+        return (await stsCheck(c, route, config)) ?? (await next());
       };
     },
   };

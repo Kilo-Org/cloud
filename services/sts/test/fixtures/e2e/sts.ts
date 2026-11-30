@@ -28,14 +28,14 @@ const E2E_PINS: CloudflareDeployPins = {
     { id: 'e2e0000000000000000000000000a002', scope: 'account' },
     { id: 'e2e0000000000000000000000000a003', scope: 'zone' },
   ],
-  allowedZones: { development: ['e2e0000000000000000000000000c001'], staging: [], production: [] },
+  allowedZones: { staging: ['e2e0000000000000000000000000c001'], production: [] },
 };
 
 const E2E_POLICIES = loadPolicies(
   {
     'secrets-broker-e2e-probe.yaml': `
 workload: secrets-broker-e2e-probe
-environments: [development]
+environments: [staging]
 identity:
   kind: worker-binding
 secrets: []
@@ -49,7 +49,7 @@ dynamic:
 `,
     'ci-e2e-release.yaml': `
 workload: ci-e2e-release
-environments: [development]
+environments: [staging]
 identity:
   kind: github-oidc
   repository: kilo-e2e/ci-fixture
@@ -64,7 +64,7 @@ secrets: [E2E_RELEASE_KEY, E2E_SHARED_WEBHOOK]
 `,
     'ci-e2e-deploy.yaml': `
 workload: ci-e2e-deploy
-environments: [development]
+environments: [staging]
 identity:
   kind: github-oidc
   repository: kilo-e2e/ci-fixture
@@ -89,7 +89,7 @@ dynamic:
 `,
     'ci-e2e-deploy-short.yaml': `
 workload: ci-e2e-deploy-short
-environments: [development]
+environments: [staging]
 identity:
   kind: github-oidc
   repository: kilo-e2e/other-fixture

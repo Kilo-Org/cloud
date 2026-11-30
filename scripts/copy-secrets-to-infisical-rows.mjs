@@ -78,8 +78,8 @@ export const POLICY_SNAPSHOT = {
 // These policies read canonical /shared values; the one-shot copiers must not create another row.
 export const SHARED_ONLY_POLICIES = {
   'ci-kilo-app-release-preflight': { environments: ['production'], secrets: ['EXPO_TOKEN'] },
-  'ci-vercel-promote-secure-proxy': { environments: ['production'], secrets: ['VERCEL_TOKEN'] },
 };
+
 // The rows of ALL_ROWS in a copy step's script, each with the GitHub secret its variable is bound to.
 export function workflowRows(step) {
   const table = step.run.match(/readonly ALL_ROWS=\(\n([\s\S]*?)\n\s*\)\n/);

@@ -122,13 +122,23 @@ let memoizedKeys: Promise<StoredByokKeys> | undefined;
 const loadStoredByokKeys = () => (memoizedKeys ??= readStoredKeys());
 const isNonTrialEnterprise = jest.fn(async () => true);
 
-type KeyFixture = { providerId: string; serveCatalogModels?: boolean; isEnabled?: boolean };
+type KeyFixture = {
+  providerId: string;
+  serveCatalogModels?: boolean;
+  isEnabled?: boolean;
+  privateProvider?: ByokKeyState['privateProvider'];
+};
 
 function stored(keys: KeyFixture[]): StoredByokKeys {
   return {
     keys: keys.map(
-      ({ providerId, serveCatalogModels = false, isEnabled = true }) =>
-        ({ providerId, serveCatalogModels, isEnabled }) as ByokKeyState
+      ({ providerId, serveCatalogModels = false, isEnabled = true, privateProvider }) =>
+        ({
+          providerId,
+          serveCatalogModels,
+          isEnabled,
+          ...(privateProvider && { privateProvider }),
+        }) as ByokKeyState
     ),
     decrypt: async () => Promise.reject(new Error('not used')),
   };
@@ -558,6 +568,64 @@ describe('gatewaySettingsIneligibleCandidates', () => {
       useKeys({ providerId: 'synthetic', serveCatalogModels: false });
 
       await expect(ineligible([US_ONLY], withKeys())).resolves.toEqual([US_ONLY]);
+    });
+  });
+
+  describe('with an organization private provider', () => {
+    const PRIVATE_PROVIDER_ID = 'private-a1b2c3d4e5';
+    const BESPOKE = `${PRIVATE_PROVIDER_ID}/acme/kimi`;
+    const privateProvider = {
+      name: 'Acme',
+      base_url: 'https://llm.acme.example/v1',
+      api_kinds: ['chat_completions'],
+      client_provider: 'openrouter',
+      reasoning_format: 'reasoning-details',
+      models: [
+        { id: 'acme/kimi', internal_id: 'kimi', context_length: 1, max_completion_tokens: 1 },
+      ],
+    } as NonNullable<ByokKeyState['privateProvider']>;
+
+    function privateCatalogModel() {
+      const catalog = catalogModel(PRIVATE_PROVIDER_ID, ['chat_completions']);
+      return {
+        ...catalog,
+        provider: { ...catalog.provider, private_provider: { name: 'Acme' } },
+      } as DirectByokCatalogModel;
+    }
+
+    it('does not deny a private model id the private provider serves as it is', async () => {
+      useKeys({ providerId: PRIVATE_PROVIDER_ID, privateProvider });
+      mockProviderModels({ [BESPOKE]: BESPOKE }, PRIVATE_PROVIDER_ID);
+
+      await expect(ineligible([BESPOKE], withKeys())).resolves.toEqual([]);
+    });
+
+    it('does not deny a private model id no private provider of the organization serves', async () => {
+      await expect(ineligible([BESPOKE], withKeys())).resolves.toEqual([]);
+      await expect(ineligible([BESPOKE])).resolves.toEqual([]);
+    });
+
+    it('evaluates a catalog-mode rewrite by the model policy alone, never a provider allow-list', async () => {
+      useKeys({ providerId: PRIVATE_PROVIDER_ID, serveCatalogModels: true, privateProvider });
+      mockProviderModels({ [BESPOKE]: US_ONLY }, PRIVATE_PROVIDER_ID);
+      jest.mocked(findDirectByokCatalogModels).mockResolvedValue([privateCatalogModel()]);
+      jest.mocked(isModelAllowedForProviderKey).mockResolvedValue(false);
+
+      await expect(ineligible([BESPOKE], withKeys({ policy }))).resolves.toEqual([]);
+      expect(isModelAllowedForProviderKey).not.toHaveBeenCalled();
+    });
+
+    it('denies the rewrite when the model policy excludes the organization’s keys', async () => {
+      useKeys({ providerId: PRIVATE_PROVIDER_ID, serveCatalogModels: true, privateProvider });
+      mockProviderModels({ [BESPOKE]: US_ONLY }, PRIVATE_PROVIDER_ID);
+      jest.mocked(findDirectByokCatalogModels).mockResolvedValue([privateCatalogModel()]);
+      jest
+        .mocked(getEffectiveModelDecision)
+        .mockResolvedValue({ allowed: false, denialSource: 'organization_model' } as Awaited<
+          ReturnType<typeof getEffectiveModelDecision>
+        >);
+
+      await expect(ineligible([BESPOKE], withKeys({ policy }))).resolves.toEqual([BESPOKE]);
     });
   });
 

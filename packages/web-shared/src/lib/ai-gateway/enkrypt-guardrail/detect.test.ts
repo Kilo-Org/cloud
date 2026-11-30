@@ -125,6 +125,16 @@ describe('scanRequest', () => {
     });
   });
 
+  it('does not send a request with a malformed API key', async () => {
+    const dependencies = deps(async () => detectResponse({ summary: {} }), {
+      apiKey: 'enkrypt-fixture-first\r\nenkrypt-fixture-second',
+    });
+
+    await scanRequest(makeScan(), dependencies);
+
+    expect(dependencies.fetch).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['an implausibly large', '1e40', MAX_ENKRYPT_CREDITS_PER_CALL],
     ['a negative', '-3', null],

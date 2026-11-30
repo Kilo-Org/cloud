@@ -12,7 +12,6 @@ jest.mock('mailgun.js', () =>
 );
 jest.mock('form-data', () => jest.fn());
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  MAILGUN_API_KEY: 'test-mailgun-key',
   MAILGUN_DOMAIN: 'mail.example.test',
   NEXTAUTH_URL: 'https://app.example.test',
 }));
@@ -27,6 +26,7 @@ jest.mock('@kilocode/web-shared/lib/email-neverbounce', () => ({
 }));
 
 import Mailgun from 'mailgun.js';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { sendAccountDeletionCompletedEmail } from '@kilocode/web-shared/lib/email';
 import { sendStoreCreditWebTipEmail } from '@kilocode/web-shared/lib/store-credit-web-tip-email';
 import { sendAutoRoutingPoolNoticeEmail } from '@kilocode/web-shared/lib/auto-routing-pool-notice-email';
@@ -50,13 +50,6 @@ function latestMessagesCreateMock(): jest.Mock {
   return client.messages.create;
 }
 
-const originalAutomatedTest = process.env.IS_IN_AUTOMATED_TEST;
-const originalNodeEnvironment = process.env.NODE_ENV;
-const originalTargetEnvironment = process.env.VERCEL_TARGET_ENV;
-const originalStagingSink = process.env.STAGING_EMAIL_REDIRECT_TO;
-const originalVercelEnvironment = process.env.VERCEL_ENV;
-const originalAutomatedTestOutbox = process.env.LOCAL_EMAIL_OUTBOX_IN_AUTOMATED_TEST;
-
 function restoreEnvironmentVariable(name: string, value: string | undefined): void {
   if (value === undefined) {
     delete process.env[name];
@@ -66,16 +59,16 @@ function restoreEnvironmentVariable(name: string, value: string | undefined): vo
 }
 
 beforeEach(() => {
-  delete process.env.IS_IN_AUTOMATED_TEST;
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    IS_IN_AUTOMATED_TEST: undefined,
+    MAILGUN_API_KEY: 'test-mailgun-key',
+  });
 });
 
 afterEach(() => {
-  restoreEnvironmentVariable('IS_IN_AUTOMATED_TEST', originalAutomatedTest);
-  restoreEnvironmentVariable('NODE_ENV', originalNodeEnvironment);
-  restoreEnvironmentVariable('VERCEL_TARGET_ENV', originalTargetEnvironment);
-  restoreEnvironmentVariable('STAGING_EMAIL_REDIRECT_TO', originalStagingSink);
-  restoreEnvironmentVariable('VERCEL_ENV', originalVercelEnvironment);
-  restoreEnvironmentVariable('LOCAL_EMAIL_OUTBOX_IN_AUTOMATED_TEST', originalAutomatedTestOutbox);
+  jest.restoreAllMocks();
+  globalThis.__kilocodeServerSecretRead = undefined;
   mailgunClientMock.mockClear();
   writeEmailToLocalOutboxMock.mockClear();
   captureMessageMock.mockClear();
@@ -108,9 +101,12 @@ describe('Mailgun email boundary', () => {
   it('delivers the original message in the production target', async () => {
     restoreEnvironmentVariable('NODE_ENV', 'production');
     process.env.VERCEL_TARGET_ENV = 'production';
+    const key = '  synthetic+key%:/=  ';
+    process.env.MAILGUN_API_KEY = key;
 
     expect(getEmailVerificationRecipient(message.to)).toBe(message.to);
     await expect(sendViaMailgun(message)).resolves.toBe(true);
+    expect(mailgunClientMock).toHaveBeenCalledWith({ username: 'api', key });
 
     expect(latestMessagesCreateMock()).toHaveBeenCalledWith('mail.example.test', {
       from: 'Kilo Code <hi@app.kilocode.ai>',
@@ -119,6 +115,27 @@ describe('Mailgun email boundary', () => {
       subject: 'Transactional message',
       html: '<p>Hello</p>',
     });
+  });
+
+  it('does not access the legacy key when selected by STS', async () => {
+    const readEnv = jest.fn(() => 'legacy-mailgun-key');
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      NODE_ENV: 'production',
+      VERCEL_TARGET_ENV: 'production',
+      get MAILGUN_API_KEY() {
+        return readEnv();
+      },
+    });
+    const read = jest.fn(async (_name: string, _envValue: string) => 'sts-mailgun-key');
+    installServerSecretRead(
+      Object.assign(read, { fromSts: (name: string) => name === 'MAILGUN_API_KEY' })
+    );
+
+    await expect(sendViaMailgun(message)).resolves.toBe(true);
+    expect(mailgunClientMock).toHaveBeenCalledWith({ username: 'api', key: 'sts-mailgun-key' });
+    expect(read).toHaveBeenCalledWith('MAILGUN_API_KEY', '');
+    expect(readEnv).not.toHaveBeenCalled();
   });
 
   it('scopes marketing suppression to marketing messages, not receipts', async () => {

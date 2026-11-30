@@ -80,14 +80,13 @@ async function fetchScores(apiKey: string): Promise<unknown> {
 
 export async function syncEnkryptBenchmarks(): Promise<SyncEnkryptResult> {
   if (!ENKRYPT_SYNC_ENABLED) return { status: 'disabled' };
-  const selectedApiKey = await readServerSecret('ENKRYPT_API_KEY');
-  if (!selectedApiKey.trim()) throw new EnkryptSyncError('configuration');
   let apiKey: string;
   try {
-    apiKey = providerApiKeyHeaderValue(selectedApiKey, 'raw');
+    apiKey = providerApiKeyHeaderValue(await readServerSecret('ENKRYPT_API_KEY'), 'raw');
   } catch {
     throw new EnkryptSyncError('configuration');
   }
+  if (!apiKey.trim()) throw new EnkryptSyncError('configuration');
 
   const attemptAt = new Date().toISOString();
   const attemptId = randomUUID();

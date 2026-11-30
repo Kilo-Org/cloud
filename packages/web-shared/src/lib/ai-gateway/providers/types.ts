@@ -79,6 +79,14 @@ export type SecureProxyRoute = {
   upstreamAuthHeaders: Record<string, string>;
 };
 
+/**
+ * A Kilo-owned gateway key, named rather than held: `resolveProviderApiKey` reads it per request,
+ * only on a request that sends it.
+ */
+export type ServerSecretApiKey = {
+  serverSecret: 'OPENROUTER_API_KEY' | 'AI_GATEWAY_PROVIDER_API_KEY';
+};
+
 export type Provider = {
   type: ProviderType;
   inferenceProviderId?: string;
@@ -106,7 +114,8 @@ export type Provider = {
   apiUrl: string;
   apiUrlOverrides: ProviderApiUrlOverrides;
   disableUrlSuffix: boolean;
-  apiKey: string;
+  /** A literal key (BYOK, custom, local fake), or the Kilo gateway key read per request. */
+  apiKey: string | ServerSecretApiKey;
   /** Uses bearer authorization unless the provider requires an x-api-key header. */
   apiKeyHeader: 'x-api-key' | null;
   /**

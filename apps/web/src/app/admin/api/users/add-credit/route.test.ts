@@ -3,11 +3,19 @@ import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { admin_action_audit_logs, credit_transactions, kilocode_users } from '@kilocode/db/schema';
-import { promoCreditCategoriesByKey } from '@kilocode/web-shared/lib/promoCreditCategories';
+import { getPromoCreditCategoriesByKey } from '@kilocode/web-shared/lib/promoCreditCategories';
+import type { PromoCreditCategoryConfig } from '@kilocode/web-shared/lib/PromoCreditCategoryConfig';
 import { eq } from 'drizzle-orm';
 import { POST } from './route';
 
 jest.mock('@kilocode/web-shared/lib/user/server');
+
+// The catalogue is memoized per key value, so this is the same map the route and the grant read;
+// spying on its `get` reaches both.
+let promoCreditCategoriesByKey: ReadonlyMap<string, PromoCreditCategoryConfig>;
+beforeAll(async () => {
+  promoCreditCategoriesByKey = await getPromoCreditCategoriesByKey();
+});
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 

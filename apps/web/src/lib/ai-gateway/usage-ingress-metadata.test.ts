@@ -11,7 +11,6 @@ jest.mock('@sentry/nextjs', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   USAGE_INGEST_URL: 'https://synthetic.invalid/usage',
-  USAGE_INGEST_PUBLISH_SECRET: 'synthetic-secret',
 }));
 
 import {
@@ -25,6 +24,7 @@ import { enqueueUsage } from '@kilocode/web-shared/lib/ai-gateway/usage-publishe
 // Every input below is a synthetic reproduction of a rejection class (path, code and received
 // type) seen at ingress. The rejected production values were never captured.
 
+const publishSecret = 'synthetic-secret';
 const send = jest
   .fn<Promise<void>, [LlmUsageQueueMessage, { contentType: 'json' }]>()
   .mockResolvedValue(undefined);
@@ -75,12 +75,17 @@ const context: MicrodollarUsageContext = {
 };
 
 beforeEach(() => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    USAGE_PUBLISHER_AUTH: 'legacy',
+    USAGE_INGEST_PUBLISH_SECRET: publishSecret,
+  });
   send.mockClear();
   jest.spyOn(console, 'info').mockImplementation(() => {});
   jest.spyOn(console, 'warn').mockImplementation(() => {});
   jest.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) =>
     handleFetch(new Request(String(url), init), {
-      USAGE_INGEST_PUBLISH_SECRET: 'synthetic-secret',
+      USAGE_INGEST_PUBLISH_SECRET: publishSecret,
       USAGE_INGEST_QUEUE: { send },
     })
   );

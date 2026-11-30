@@ -2,6 +2,7 @@ import 'server-only';
 import { randomUUID, createPrivateKey, type KeyObject } from 'node:crypto';
 import { SignJWT } from 'jose';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 
 /**
  * Kilo's own identity provider for Claude Platform OAuth.
@@ -28,21 +29,30 @@ type FederationSigner = {
   privateKey: KeyObject;
 };
 
-let cachedSigner: FederationSigner | null = null;
+let cachedSigner: (FederationSigner & { pem: string }) | null = null;
 
 export class ClaudeFederationConfigError extends Error {
   override readonly name = 'ClaudeFederationConfigError';
 }
 
-function loadSigner(): FederationSigner {
-  if (cachedSigner) return cachedSigner;
-
+async function loadSigner(): Promise<FederationSigner> {
   const issuer = getEnvVariable('CLAUDE_FEDERATION_ISSUER');
   const subject = getEnvVariable('CLAUDE_FEDERATION_SUBJECT');
   const keyId = getEnvVariable('CLAUDE_FEDERATION_KEY_ID');
-  const pem = getEnvVariable('CLAUDE_FEDERATION_PRIVATE_KEY');
-  if (!issuer || !subject || !keyId || !pem) {
+  if (!issuer || !subject || !keyId) {
     throw new ClaudeFederationConfigError('Claude federation signing is not configured');
+  }
+  const pem = await readServerSecret('CLAUDE_FEDERATION_PRIVATE_KEY');
+  if (!pem) {
+    throw new ClaudeFederationConfigError('Claude federation signing is not configured');
+  }
+  if (
+    cachedSigner?.pem === pem &&
+    cachedSigner.keyId === keyId &&
+    cachedSigner.issuer === issuer &&
+    cachedSigner.subject === subject
+  ) {
+    return cachedSigner;
   }
 
   const privateKey = createPrivateKey(pem.replace(/\\n/g, '\n'));
@@ -53,14 +63,14 @@ function loadSigner(): FederationSigner {
     throw new ClaudeFederationConfigError('CLAUDE_FEDERATION_PRIVATE_KEY must be a P-256 key');
   }
 
-  cachedSigner = { issuer, subject, keyId, privateKey };
+  cachedSigner = { issuer, subject, keyId, privateKey, pem };
   return cachedSigner;
 }
 
 /** Whether a JWT can be signed: every federation value is present and usable. */
-export function isClaudeFederationConfigured(): boolean {
+export async function isClaudeFederationConfigured(): Promise<boolean> {
   try {
-    loadSigner();
+    await loadSigner();
     return true;
   } catch {
     return false;
@@ -81,7 +91,7 @@ export async function signClaudeFederationJwt({
   if (!audience) {
     throw new ClaudeFederationConfigError('Claude federation audience is not configured');
   }
-  const signer = loadSigner();
+  const signer = await loadSigner();
   const now = Math.floor(Date.now() / 1000);
   return await new SignJWT({})
     .setProtectedHeader({ alg: ALGORITHM, kid: signer.keyId, typ: 'JWT' })

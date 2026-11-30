@@ -5,7 +5,7 @@ import type { User, Organization } from '@kilocode/db/schema';
 import { credit_transactions, kilocode_users, organizations } from '@kilocode/db/schema';
 import { and, count, eq, sql } from 'drizzle-orm';
 import { createAuditLog } from './organizations/organization-audit-logs';
-import { promoCreditCategoriesByKey } from './promoCreditCategories';
+import { getPromoCreditCategoriesByKey } from './promoCreditCategories';
 import PostHogClient from '@kilocode/web-shared/lib/posthog';
 import type { PromoCreditCategoryConfig } from './PromoCreditCategoryConfig';
 import { toMicrodollars } from '@kilocode/web-shared/lib/microdollars';
@@ -117,7 +117,7 @@ export async function grantEntityCreditForCategory(
   entity: CreditEntity,
   options: GrantCreditOptions
 ): Promise<GrantCreditResult> {
-  const promotion = promoCreditCategoriesByKey.get(options.credit_category);
+  const promotion = (await getPromoCreditCategoriesByKey()).get(options.credit_category);
 
   if (!promotion) {
     return {

@@ -101,7 +101,6 @@ test('the checked-in table: the admitted D69 rows, Session Ingest preserved', ()
   assert.deepEqual(TABLE.problems, []);
   assert.deepEqual(TABLE.workers, [
     'session-ingest',
-    'kilo-ai-attribution',
     'session-sync',
     'cloudflare-scim-sync',
     'kilo-chat',
@@ -118,12 +117,6 @@ test('the checked-in table: the admitted D69 rows, Session Ingest preserved', ()
         'SESSION_SHARE_JWT_SECRET_PROD',
         'SESSION_SHARE_JWT_SECRET_PROD',
         '/workloads/session-ingest/SESSION_SHARE_JWT_SECRET',
-      ],
-      [
-        'kilo-ai-attribution',
-        'ADMIN_SECRET',
-        'AI_ATTRIBUTION_ADMIN_SECRET_PROD',
-        '/workloads/kilo-ai-attribution/ADMIN_SECRET',
       ],
       [
         'session-sync',
@@ -235,7 +228,12 @@ function textsOf(worker, src) {
     wranglerText: JSON.stringify({
       name: worker,
       account_id: ACCOUNT_ID,
-      vars: src.productionVars,
+      vars: Object.fromEntries(
+        Object.entries(src.productionVars).map(([key, value]) => [
+          key,
+          Array.isArray(value) ? value[0] : value,
+        ])
+      ),
       secrets_store_secrets: [...src.names, ...src.legacyStoreBindings].map(store),
       env: { staging: { secrets_store_secrets: src.stagingStoreBindings } },
     }),

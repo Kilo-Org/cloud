@@ -53,10 +53,11 @@
     // Where a container posts a case outcome after losing its caller (for
     // example during a version rollout). Local dev overrides it via .dev.vars.
     "BENCH_RESULT_URL": "https://auto-routing-benchmark.kiloapps.io/container/case-result",
-    // Where every runtime secret read goes: `secrets-store` (the Secrets Store binding below) or
-    // `sts` (the bundle over the `STS` binding). An absent value means `secrets-store`; any other
-    // value refuses every read. The `sts` source never falls back to the Secrets Store.
-    "SECRETS_SOURCE": "secrets-store",
+    // Where every runtime secret read goes: `secrets-store` (the Secrets Store bindings below) or
+    // `sts` (the bundle over the `STS` binding). Production reads `sts`; an absent value means
+    // `secrets-store`, and any other value refuses every read. The `sts` source never falls back
+    // to the Secrets Store. Rollback is a redeploy with this set back to `secrets-store`.
+    "SECRETS_SOURCE": "sts",
     // Background check that the STS bundle and the Secrets Store hold the same OPENROUTER_API_KEY
     // bytes, under either source (src/secrets-compare.ts): once per isolate, after OpenRouter
     // accepted a classifier benchmark call sent with the serving key and its result was stored.
@@ -67,8 +68,9 @@
   // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
   // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
   // auto-routing-benchmark.yaml grants INTERNAL_API_SECRET, BOT_TOKEN_MINT_SECRET and
-  // OPENROUTER_API_KEY. While SECRETS_SOURCE is `secrets-store`, only the source comparison
-  // reads it.
+  // OPENROUTER_API_KEY, each resolved from /shared. SECRETS_SOURCE is `sts`: every runtime read
+  // goes through this binding, and the background comparison SECRETS_COMPARE_ENABLED turns on
+  // reads the Secrets Store as the other source.
   "services": [
     {
       "binding": "STS",

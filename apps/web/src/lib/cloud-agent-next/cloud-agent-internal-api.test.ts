@@ -17,7 +17,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 // registry so the module under test reads the mocked values.
 jest.resetModules();
 
-import { installInternalApiSecretRead } from '@kilocode/web-shared/lib/internal-api-secret';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { ServiceFetchTimeoutError } from '../bounded-service-fetch';
 import {
   cleanupVercelSnapshotBuild,
@@ -214,12 +214,12 @@ describe('readCloudAgentWidgetApprovalKey', () => {
 
   describe('with the web app read installed', () => {
     afterEach(() => {
-      globalThis.__kilocodeInternalApiSecretRead = undefined;
+      globalThis.__kilocodeServerSecretRead = undefined;
     });
 
     it('sends the installed secret under the same deadline', async () => {
       const fetchMock = respond(new Response(JSON.stringify({ approvalKey: 'b'.repeat(64) })));
-      installInternalApiSecretRead(async () => 'sts-delivered-secret');
+      installServerSecretRead(async () => 'sts-delivered-secret');
 
       await readCloudAgentWidgetApprovalKey(input);
 
@@ -232,7 +232,7 @@ describe('readCloudAgentWidgetApprovalKey', () => {
     it('lets the caller abort end a pending secret read and never sends afterwards', async () => {
       const fetchMock = respond(new Response(JSON.stringify({ approvalKey: 'b'.repeat(64) })));
       const secret = Promise.withResolvers<string>();
-      installInternalApiSecretRead(() => secret.promise);
+      installServerSecretRead(() => secret.promise);
       const caller = new AbortController();
       const callerReason = new Error('request went away');
 
@@ -249,7 +249,7 @@ describe('readCloudAgentWidgetApprovalKey', () => {
 
     it('ends a secret read that outlasts the widget budget without a request', async () => {
       const fetchMock = respond(new Response(JSON.stringify({ approvalKey: 'b'.repeat(64) })));
-      installInternalApiSecretRead(() => new Promise<string>(() => undefined));
+      installServerSecretRead(() => new Promise<string>(() => undefined));
 
       const error = await readCloudAgentWidgetApprovalKey(input).catch((cause: unknown) => cause);
 

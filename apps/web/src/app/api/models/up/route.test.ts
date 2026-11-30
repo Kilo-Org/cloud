@@ -1,4 +1,5 @@
 import { NextRequest } from 'next/server';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
 jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
@@ -91,6 +92,19 @@ describe('GET /api/models/up', () => {
       healthy: true,
       currentRequests: 80,
     });
+  });
+
+  it('accepts the selected models probe key instead of the environment key', async () => {
+    installServerSecretRead(async name =>
+      name === 'MODELS_HEALTH_SECRET' ? 'selected-models-key' : ''
+    );
+    try {
+      expect((await GET(makeRequest())).status).toBe(401);
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect((await GET(makeRequest('selected-models-key'))).status).toBe(200);
+    } finally {
+      globalThis.__kilocodeServerSecretRead = undefined;
+    }
   });
 
   it('fails closed without querying when the monitored model list is unavailable', async () => {

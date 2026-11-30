@@ -8,11 +8,28 @@ a port of Kilo-Org/kilocode's `.github/actions/kilo-credentials` with this repos
 | Workflow | Job | Workload | Keys |
 |---|---|---|---|
 | `.github/workflows/cloud-agent-e2e.yml` | `tests` | `ci-cloud-agent-e2e` | `E2E_ACCESS_CLIENT_ID`, `E2E_ACCESS_CLIENT_SECRET` |
+| `.github/workflows/kilo-mcp-catalog.yml` | `catalog-merge` | `ci-cloud-catalog-merge` | `MCP_CATALOG_TOKEN_SECRET` |
+| `.github/workflows/cloud-agent-sentry-sourcemaps.yml` | `upload` | `ci-cloud-agent-sentry` or `ci-cloud-agent-sentry-staging` | `SENTRY_AUTH_TOKEN` |
+| `.github/workflows/extension-store-release.yml` | `release` | `ci-cloud-extension-release` | `KILOCODE_MAINTAINER_APP_KEY` |
+| `.github/workflows/kilo-app-release.yml` | `check-changes` | `ci-kilo-app-release-notes` | `MCP_CATALOG_TOKEN_SECRET` |
+| `.github/workflows/kilo-app-release.yml` | `preflight` | `ci-kilo-app-release-preflight` | `EXPO_TOKEN` |
+| `.github/workflows/kilo-app-release.yml` | `build-and-submit` | `ci-kilo-app-release` | `EXPO_TOKEN`, `KILOCODE_MAINTAINER_APP_KEY` |
+| `.github/workflows/kilo-app-changelog-history.yml` | `rewrite` | `ci-kilo-app-changelog-history` | `MCP_CATALOG_TOKEN_SECRET` |
 | `.github/workflows/auto-docs.yml` | `call-valtown` (disabled) | `ci-auto-docs` | `DOC_WEBHOOK_URL`, `DOC_WEBHOOK_SECRET` |
 
-The `ci-cloud-agent-e2e` policy (`services/sts/policy/`) pins `cloud-agent-e2e.yml` at
-`refs/heads/main`, the environment `cloud-agent-e2e` and the event `workflow_dispatch`. Its values
-live in Infisical production `/ci/ci-cloud-agent-e2e`.
+Each policy (`services/sts/policy/`) pins its one workflow file at `refs/heads/main`, the GitHub
+environment and events it runs on; values live in Infisical production under `/ci/<workload>`
+or `/shared`. The `ci-cloud-agent-e2e` policy pins `cloud-agent-e2e.yml` at `refs/heads/main`, the
+environment `cloud-agent-e2e` and the event `workflow_dispatch`. The two Expo release
+policies split the token readers by GitHub environment: `ci-kilo-app-release-preflight` binds
+`release-expo-preflight` to the `preflight` job, and `ci-kilo-app-release` binds `release` to the
+`build-and-submit` job, so the App key in the `release` bundle never reaches preflight.
+Both accept `push`, `schedule` and `workflow_dispatch`. `EXPO_CI_SECRET_SOURCE=sts` selects STS for
+both jobs; unset or `secret` selects their original GitHub secrets.
+
+`RELEASE_CATALOG_SECRET_SOURCE=sts` selects STS separately for release notes and the manual
+changelog history rewrite. These two jobs use `release-catalog-notes` and receive neither the
+Expo token nor the App key.
 
 ## What it does
 
@@ -62,8 +79,9 @@ requests it. Outputs of keys the job did not request are empty strings.
 
 - It runs in the GitHub environment that its STS policy names, whose deployment branch policy
   allows `main` only, and it has `permissions: id-token: write`.
-- Its workflow is never callable with `workflow_call`: the OIDC token of a reusable workflow carries
-  that workflow's `job_workflow_ref`, so any workflow allowed to call it would receive its bundle.
+- A reusable workflow may read only with an explicit policy exception. GitHub gives any caller
+  that workflow's `job_workflow_ref`, so pin the full caller list in CI. `deploy-workers.yml` is
+  the only caller of `cloud-agent-sentry-sourcemaps.yml` under the D53/M112 exception.
 - `secrets:` lists every key the job reads.
 - Each value goes to the step that needs it, with `env:` on that step only, never in the job's
   `env:` or in `GITHUB_ENV`.
@@ -80,6 +98,10 @@ job therefore installs nothing: the `build` job installs with `--frozen-lockfile
 has no `id-token`, and hands the installed workspace over as an artifact. The `tests` job reads the
 bundle, downloads that workspace and runs the driver with the package's own `tsx`, without a
 package manager. The exposure left is the runtime code of packages pinned by the lockfile.
+
+`catalog-merge` exchanges its bundle key for a short-lived catalog token before unpacking a
+verified same-run workspace. `catalog-prepare` installs the CLI and package tree without OIDC.
+The scripts run with the OIDC request variables removed and never receive the bundle key.
 
 ## Tests
 

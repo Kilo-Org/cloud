@@ -6,6 +6,7 @@
 export const POLICY_FILES = [
   'o11y.yaml',
   'audit-relay.yaml',
+  'bouncer.yaml',
   'bouncer-watch.yaml',
   'notifications.yaml',
   'usage-ingest.yaml',
@@ -16,6 +17,7 @@ export const POLICY_FILES = [
   'ci-deploy-cloud-staging.yaml',
   'ci-deploy-cloud-runtime.yaml',
   'ci-deploy-cloud-mcp-catalog.yaml',
+  'ci-cloud-catalog-merge.yaml',
   'ci-kilocode-release.yaml',
   'ci-kilocode-release-jetbrains.yaml',
   'ci-kilocode-app-key.yaml',
@@ -61,7 +63,11 @@ export const POLICY_FILES = [
   'ci-vercel-promote.yaml',
   'ci-cloud-agent-sentry.yaml',
   'ci-cloud-agent-sentry-staging.yaml',
+  'ci-cloud-extension-release.yaml',
   'ci-kilo-app-release.yaml',
+  'ci-kilo-app-release-preflight.yaml',
+  'ci-kilo-app-release-notes.yaml',
+  'ci-kilo-app-changelog-history.yaml',
   'ci-auto-docs.yaml',
   'ci-kiloclaw-dev-push.yaml',
 ] as const;

@@ -106,6 +106,47 @@ describe('Kilo-Org/cloud deploy policies', () => {
     }
   });
 
+  it('gives zone lookup only to production deploys and AI and Vectorize only to the catalog index', () => {
+    for (const [workload, groups] of [
+      [
+        'ci-deploy-cloud',
+        [
+          ['Workers Scripts Write', 'account'],
+          ['Workers Containers Write', 'account'],
+          ['Workers Routes Write', 'zone'],
+          ['Zone Read', 'zone'],
+          ['Queues Write', 'account'],
+          ['D1 Write', 'account'],
+          ['Workers R2 Storage Write', 'account'],
+        ],
+      ],
+      [
+        'ci-deploy-cloud-runtime',
+        [
+          ['Workers Containers Write', 'account'],
+          ['Workers R2 Storage Write', 'account'],
+        ],
+      ],
+      [
+        'ci-deploy-cloud-mcp-catalog',
+        [
+          ['Vectorize Write', 'account'],
+          ['Vectorize Read', 'account'],
+          ['Workers AI Read', 'account'],
+          ['Workers AI Write', 'account'],
+        ],
+      ],
+    ] as const) {
+      const grant = policyIndex.get('production', workload)?.dynamic[0];
+      expect(
+        grant?.grant === 'cloudflare-deploy' &&
+          grant.permissionGroups.map(group => [group.name, group.scope]),
+        workload
+      ).toEqual(groups);
+      if (workload !== 'ci-deploy-cloud') expect(grant).toMatchObject({ zones: [] });
+    }
+  });
+
   it('keep every grant within the design limits, and count the Worker deploys per run', () => {
     const production = policyIndex.get('production', 'ci-deploy-cloud')?.dynamic[0];
     expect(production).toMatchObject({

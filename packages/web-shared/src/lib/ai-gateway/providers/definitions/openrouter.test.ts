@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import { resolveProviderApiKey } from './gateway-provider';
 import { createUserOpenRouterProvider, OPENROUTER } from './openrouter';
 
 const originalApiKey = process.env.OPENROUTER_API_KEY;
@@ -37,13 +38,15 @@ describe('createUserOpenRouterProvider', () => {
 });
 
 describe('OPENROUTER', () => {
-  test('binds the key that is present before the module is imported', async () => {
-    process.env.OPENROUTER_API_KEY = 'stubbed-openrouter-key';
-    jest.resetModules();
+  test('names the gateway key instead of holding its value', () => {
+    expect(OPENROUTER.apiKey).toEqual({ serverSecret: 'OPENROUTER_API_KEY' });
+  });
 
-    // The import-time environment read is the subject, so the module must load here.
-    const imported = await import('./openrouter');
+  test('reads the key per request, so a rotated value applies without a reload', async () => {
+    process.env.OPENROUTER_API_KEY = 'first-openrouter-key';
+    await expect(resolveProviderApiKey(OPENROUTER.apiKey)).resolves.toBe('first-openrouter-key');
 
-    expect(imported.OPENROUTER.apiKey).toBe('stubbed-openrouter-key');
+    process.env.OPENROUTER_API_KEY = 'rotated-openrouter-key';
+    await expect(resolveProviderApiKey(OPENROUTER.apiKey)).resolves.toBe('rotated-openrouter-key');
   });
 });

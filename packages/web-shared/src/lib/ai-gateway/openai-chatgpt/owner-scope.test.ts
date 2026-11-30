@@ -2,13 +2,12 @@ jest.mock('./served-models', () => ({
   isOpenAiModelServed: jest.fn(async () => true),
 }));
 // The real walk resolves the stored credential through refresh.ts, which reads
-// the OpenAI client configuration. The fixture's `expires_at` is far in the
-// future, so the resolver takes its fast path and never contacts the network;
-// the mock only satisfies the config guard.
+// the OpenAI client configuration (the client secret per call, from this
+// environment). The fixture's `expires_at` is far in the future, so the resolver
+// takes its fast path and never contacts the network; the values only satisfy
+// the config guard.
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  BYOK_ENCRYPTION_KEY: process.env.BYOK_ENCRYPTION_KEY,
   OPENAI_CLIENT_ID: 'test-client-id',
-  OPENAI_CLIENT_SECRET: 'test-client-secret',
 }));
 
 import { afterAll, beforeAll, describe, expect, it } from '@jest/globals';
@@ -27,6 +26,7 @@ import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/provide
 
 const REQUESTED_MODEL = 'openai/gpt-5-nano';
 const originalPartnerKey = process.env.OPENAI_CHATGPT_API_KEY;
+const originalClientSecret = process.env.OPENAI_CLIENT_SECRET;
 
 function connection(email: string): OpenAiChatGptConnection {
   return {
@@ -61,6 +61,7 @@ describe('openai-chatgpt owner scope (real database)', () => {
 
   beforeAll(async () => {
     process.env.OPENAI_CHATGPT_API_KEY = 'partner-project-key';
+    process.env.OPENAI_CLIENT_SECRET = 'test-client-secret';
     user = await insertTestUser({
       google_user_email: `chatgpt-owner-${randomUUID()}@example.com`,
     });
@@ -95,6 +96,8 @@ describe('openai-chatgpt owner scope (real database)', () => {
     } else {
       process.env.OPENAI_CHATGPT_API_KEY = originalPartnerKey;
     }
+    if (originalClientSecret === undefined) delete process.env.OPENAI_CLIENT_SECRET;
+    else process.env.OPENAI_CLIENT_SECRET = originalClientSecret;
     await db
       .delete(openai_chatgpt_connections)
       .where(inArray(openai_chatgpt_connections.organization_id, [orgA.id, orgB.id]));

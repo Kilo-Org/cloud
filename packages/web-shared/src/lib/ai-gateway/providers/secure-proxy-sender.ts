@@ -5,6 +5,7 @@ import {
   SECURE_PROXY_SENDER_AUTH,
 } from '@kilocode/web-shared/lib/config.server';
 import type { StsTokenFailure } from '@kilocode/web-shared/lib/sts-service-tokens';
+import { providerApiKeyHeaderValue } from './provider-api-key-header';
 
 /**
  * The credential the AI Gateway presents to `apps/ai-gateway-secure-proxy` (design 6.5: the shared
@@ -102,7 +103,7 @@ export type SecureProxyCredentialOptions = {
    * The custom LLM credential's stored proxy secret, read only in `legacy` mode: an `sts` send
    * never touches it.
    */
-  legacySecret: () => string;
+  legacySecret: () => string | Promise<string>;
   /** The exact proxy destination (`provider.secureProxy.url`); pinned under `sts`. */
   proxyUrl: string;
   /** The request's abort signal: a client that went away or a spent budget ends the cold wait. */
@@ -144,7 +145,8 @@ export async function secureProxyCredential(
   const mode = secureProxySenderAuth(options.auth ?? SECURE_PROXY_SENDER_AUTH);
   if (mode === null) return unavailable('auth_misconfigured');
   if (mode === 'legacy') {
-    return { kind: 'ready', mode, authorization: `Bearer ${options.legacySecret()}` };
+    const authorization = providerApiKeyHeaderValue(await options.legacySecret(), 'bearer');
+    return { kind: 'ready', mode, authorization };
   }
   const destination = expectedProxyOrigin(SECURE_PROXY_EXPECTED_ORIGIN);
   if (destination === null || originOf(options.proxyUrl) !== destination) {

@@ -100,7 +100,6 @@ async function holdNonLlmSlots(): Promise<HeldSlot[]> {
   for (let attempt = 0; attempt <= SHARED_LIMIT; attempt++) {
     const slot = await taggedWriterAdmission.acquire('queue', randomUUID(), {
       maxWaitMs: 0,
-      writerClass: 'non_llm',
     });
     if (!slot.admitted) break;
     held.push(slot);
@@ -298,7 +297,6 @@ describe('POST /api/internal/enkrypt-usage/record', () => {
     expect(acquire).toHaveBeenCalledWith('queue', usageWrite.id, {
       maxWaitMs: 250,
       signal: expect.any(AbortSignal),
-      writerClass: 'non_llm',
     });
     expect(transaction).not.toHaveBeenCalled();
     expect(await ledgerRows(usageWrite.organizationId)).toEqual([]);

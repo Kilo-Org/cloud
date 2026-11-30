@@ -1973,10 +1973,7 @@ describe('BYOK Router', () => {
           await expect(caller.byok.testApiKey({ id: key.id })).resolves.toMatchObject({
             outcome: 'failed',
             success: false,
-            detail:
-              failure === 'malformed'
-                ? 'BYOK key test request failed'
-                : 'Gateway platform credential is unavailable',
+            detail: 'Gateway platform credential is unavailable',
           });
           expect(read).toHaveBeenCalledWith(name, '');
           expect(fetchSpy.mock.calls.filter(([input]) => !isFakeByokKmsRequest(input))).toEqual([]);

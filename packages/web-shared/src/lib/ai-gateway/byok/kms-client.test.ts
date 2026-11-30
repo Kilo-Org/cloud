@@ -137,16 +137,16 @@ describe('byok kms client', () => {
     delete process.env.BYOK_KMS_SERVICE_URL;
     const { fakeFetch } = installFakeKms();
 
-    expect(() => getByokKmsClientConfig()).toThrow('BYOK_KMS_SERVICE_URL is required');
+    await expect(getByokKmsClientConfig()).rejects.toThrow('BYOK_KMS_SERVICE_URL is required');
     await expect(
       encryptByokForStorage({ apiKey: 'sk-test', context, actorUserId })
     ).rejects.toThrow('BYOK_KMS_SERVICE_URL is required');
     expect(fakeFetch).not.toHaveBeenCalled();
   });
 
-  test('requires a token when the service URL is set', () => {
+  test('requires a token when the service URL is set', async () => {
     delete process.env.BYOK_KMS_SERVICE_TOKEN;
-    expect(() => getByokKmsClientConfig()).toThrow('BYOK_KMS_SERVICE_TOKEN');
+    await expect(getByokKmsClientConfig()).rejects.toThrow('BYOK_KMS_SERVICE_TOKEN');
   });
 
   test('creates a data key with identifiers and builds the envelope locally', async () => {

@@ -36,7 +36,9 @@ import type { Dispatcher } from 'undici';
 import { fetchClaudeWithRetry } from '@kilocode/web-shared/lib/auth/claude/http';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
-import { providerApiKeyHeaderValue } from './provider-api-key-header';
+import { resolveProviderApiKey } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/gateway-provider';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
+import { untilAborted } from '@kilocode/web-shared/lib/until-aborted';
 
 type UpstreamFetchFailureFamily =
   | 'request_timeout'
@@ -346,6 +348,27 @@ function secureProxyCredentialResponse(
   );
 }
 
+/**
+ * The gateway could not read its own key for this provider (the Kilo gateway key, read per
+ * request), so nothing was sent and no provider was billed. The reader reported the failure; a
+ * retry reads it again.
+ */
+function upstreamCredentialUnavailableResponse(vercelRequestId: string | null | undefined) {
+  const error = withRequestId(
+    'The gateway could not read its credential for the upstream provider, so the request was not sent upstream. Retry the request.',
+    vercelRequestId
+  );
+  return NextResponse.json(
+    {
+      error,
+      error_type: ProxyErrorType.temporarily_unavailable,
+      message: error,
+      ...(vercelRequestId && { vercel_request_id: vercelRequestId }),
+    },
+    { status: 503 }
+  );
+}
+
 async function buildSignedBedrockRequest({
   url,
   method,
@@ -385,9 +408,10 @@ export type UpstreamFetchResult =
       fetchFailure?: { timedOut: boolean };
       /**
        * Affirmative proof that nothing was dialled: the gateway refused the target before it
-       * opened a connection. The URL-policy refusal and a missing secure-proxy credential set it.
-       * A redirect refusal and every fetch failure leave it unset because the request reached the
-       * network, so "no `fetchFailure`" alone never means "the provider was not called".
+       * opened a connection. The URL-policy refusal, a missing secure-proxy credential and an
+       * unreadable or interrupted provider key read set it. A redirect refusal and every fetch
+       * failure leave it unset because the request reached the network, so "no `fetchFailure`"
+       * alone never means "the provider was not called".
        */
       notInvoked?: true;
     };
@@ -437,28 +461,12 @@ async function sendUpstreamFetch({
   if (isMultipartBody && (provider.secureProxy || provider.awsBedrock)) {
     throw new Error(`Provider ${provider.type} cannot send a multipart upstream body`);
   }
-
-  const headers = new Headers();
-  for (const [key, value] of Object.entries(ATTRIBUTION_HEADERS)) {
-    headers.set(key, value);
-  }
-  if (provider.secureProxy) {
-    for (const [key, value] of Object.entries(provider.secureProxy.upstreamAuthHeaders)) {
-      headers.set(key, value);
-    }
-  } else if (provider.apiKeyHeader === 'x-api-key') {
-    headers.set('x-api-key', provider.apiKey);
-  } else if (!provider.awsBedrock) {
-    headers.set('Authorization', `Bearer ${provider.apiKey}`);
-  }
-  if (!isMultipartBody) {
-    headers.set('Content-Type', 'application/json');
+  if (signal?.aborted) {
+    return { type: 'error', response: clientDisconnectResponse(vercelRequestId), notInvoked: true };
   }
 
-  Object.entries(extraHeaders).forEach(([key, value]) => {
-    headers.set(key, value);
-  });
-
+  // The budget starts before the provider key is read, so a stalled read spends this attempt's
+  // budget rather than escaping it, and a client that goes away ends the wait.
   const fetchStartedAt = performance.now();
   let headersReceivedAfterMs: number | null = null;
   // AbortSignal.timeout keeps its timer unref'd; re-aborting through our own
@@ -481,6 +489,45 @@ async function sendUpstreamFetch({
     ? AbortSignal.any([signal, timeoutController.signal])
     : timeoutController.signal;
 
+  const headers = new Headers();
+  for (const [key, value] of Object.entries(ATTRIBUTION_HEADERS)) {
+    headers.set(key, value);
+  }
+  try {
+    if (provider.secureProxy) {
+      for (const [key, value] of Object.entries(provider.secureProxy.upstreamAuthHeaders)) {
+        headers.set(key, value);
+      }
+    } else if (!provider.awsBedrock) {
+      const format = provider.apiKeyHeader === 'x-api-key' ? 'raw' : 'bearer';
+      // The read itself is left to finish when the wait ends, since other requests may share it.
+      const value =
+        typeof provider.apiKey === 'string'
+          ? providerApiKeyHeaderValue(provider.apiKey, format)
+          : await untilAborted(resolveProviderApiKey(provider.apiKey, format), combinedSignal);
+      headers.set(provider.apiKeyHeader ?? 'Authorization', value);
+    }
+  } catch {
+    budgetSignal.removeEventListener('abort', onBudgetExceeded);
+    const abortedByClient = signal !== undefined && combinedSignal.reason === signal.reason;
+    return {
+      type: 'error',
+      response: !combinedSignal.aborted
+        ? upstreamCredentialUnavailableResponse(vercelRequestId)
+        : abortedByClient
+          ? clientDisconnectResponse(vercelRequestId)
+          : upstreamFetchFailureResponse('request_timeout', vercelRequestId, reasoningEffort),
+      notInvoked: true,
+    };
+  }
+  if (!isMultipartBody) {
+    headers.set('Content-Type', 'application/json');
+  }
+
+  Object.entries(extraHeaders).forEach(([key, value]) => {
+    headers.set(key, value);
+  });
+
   try {
     const targetUrl = resolveUrl();
 
@@ -488,7 +535,10 @@ async function sendUpstreamFetch({
     let credentialMode: 'legacy' | 'sts' | null = null;
     if (provider.secureProxy) {
       const credential = await secureProxyCredential({
-        legacySecret: () => provider.apiKey,
+        legacySecret: () =>
+          typeof provider.apiKey === 'string'
+            ? provider.apiKey
+            : resolveProviderApiKey(provider.apiKey),
         proxyUrl: provider.secureProxy.url,
         signal: combinedSignal,
       });
@@ -499,9 +549,10 @@ async function sendUpstreamFetch({
         if (combinedSignal.aborted) {
           return {
             type: 'error',
-            response: signal?.aborted
-              ? clientDisconnectResponse(vercelRequestId)
-              : upstreamFetchFailureResponse('request_timeout', vercelRequestId, reasoningEffort),
+            response:
+              signal?.aborted && combinedSignal.reason === signal.reason
+                ? clientDisconnectResponse(vercelRequestId)
+                : upstreamFetchFailureResponse('request_timeout', vercelRequestId, reasoningEffort),
             notInvoked: true,
           };
         }
@@ -586,9 +637,10 @@ async function sendUpstreamFetch({
       budgetSignal.removeEventListener('abort', onBudgetExceeded);
       return {
         type: 'error',
-        response: signal?.aborted
-          ? clientDisconnectResponse(vercelRequestId)
-          : upstreamFetchFailureResponse('request_timeout', vercelRequestId, reasoningEffort),
+        response:
+          signal?.aborted && combinedSignal.reason === signal.reason
+            ? clientDisconnectResponse(vercelRequestId)
+            : upstreamFetchFailureResponse('request_timeout', vercelRequestId, reasoningEffort),
         notInvoked: true,
       };
     }
@@ -808,12 +860,14 @@ export async function fetchGeneration(messageId: string, provider: Provider) {
   //ref: https://openrouter.ai/docs/api-reference/get-a-generation
   let response: Response;
   try {
+    // A failed key read is reported like a failed lookup: the generation cost is not fetched.
+    const authorization = await resolveProviderApiKey(provider.apiKey, 'bearer');
     response = await fetchWithBackoff(
       `${provider.apiUrl}/generation?id=${encodeURIComponent(messageId)}`,
       {
         method: 'GET',
         headers: {
-          Authorization: providerApiKeyHeaderValue(provider.apiKey, 'bearer'),
+          Authorization: authorization,
           ...ATTRIBUTION_HEADERS,
         },
       },

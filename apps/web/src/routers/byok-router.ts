@@ -67,8 +67,9 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { createGateway, generateText } from 'ai';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
-import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
-import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
+import { resolveProviderApiKey } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/gateway-provider';
+import { serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { ATTRIBUTION_HEADERS } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/attribution-headers';
 import { getVercelInferenceProviderConfigForUserByok } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
@@ -1267,16 +1268,15 @@ export const byokRouter = createTRPCRouter({
         }
 
         const [finalProvider, byokList] = getVercelInferenceProviderConfigForUserByok(decryptedKey);
-        const secretName = 'AI_GATEWAY_PROVIDER_API_KEY';
-        const apiKey = await readServerSecret(secretName, () =>
-          getEnvVariable('VERCEL_AI_GATEWAY_API_KEY')
-        ).catch((error: unknown) => {
-          if (!serverSecretFromSts(secretName)) throw error;
-          throw platformCredentialUnavailable;
-        });
+        const apiKey = await resolveProviderApiKey(VERCEL_AI_GATEWAY.apiKey).catch(
+          (error: unknown) => {
+            if (!serverSecretFromSts('AI_GATEWAY_PROVIDER_API_KEY')) throw error;
+            throw platformCredentialUnavailable;
+          }
+        );
         return {
           finalProvider,
-          model: createGateway({ apiKey: providerApiKeyHeaderValue(apiKey, 'raw') })(model),
+          model: createGateway({ apiKey })(model),
           providerOptions: {
             gateway: {
               only: [finalProvider],

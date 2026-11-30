@@ -151,11 +151,48 @@ it('recognizes literal, named, and destructured direct environment reads', () =>
     'STRIPE_SECRET_KEY',
     'UPSTASH_REDIS_REST_TOKEN',
   ]);
+  expect(unapprovedEnvironmentReads('fixture.ts', fixture, {})).toHaveLength(5);
 });
+
+it.each([
+  [
+    'an aliased reader import',
+    "import { getEnvVariable as g } from './dotenvx'; g('CRON_SECRET');",
+    'aliased getEnvVariable import',
+  ],
+  ['a process.env alias', 'const env = process.env; env.CRON_SECRET;', 'aliased process.env'],
+  ['destructuring', 'const { CRON_SECRET } = process.env;', 'CRON_SECRET'],
+])('flags credential reads via %s', (_, fixture, violation) => {
+  expect(unapprovedEnvironmentReads('fixture.ts', fixture, {})).toEqual([
+    `fixture.ts: ${violation}`,
+  ]);
+});
+
+const enrolled = new Set<string>(WEB_PRODUCTION_SECRET_NAMES);
+
+function unapprovedEnvironmentReads(file: string, text: string, exceptions: Record<string, true>) {
+  const violations: string[] = [];
+  if (
+    /\bimport\s+(?:[\w$]+\s*,\s*)?\{[^{}]*\bgetEnvVariable\s+as\s+[\w$]+[^{}]*\}\s*from\b/.test(
+      text
+    )
+  ) {
+    violations.push(`${file}: aliased getEnvVariable import`);
+  }
+  if (/\b(?:const|let|var)\s+[\w$]+\s*=\s*process\s*\.\s*env\b(?!\s*(?:[.?]|\[))/.test(text)) {
+    violations.push(`${file}: aliased process.env`);
+  }
+  for (const name of directEnvironmentNames(text)) {
+    const credentialRead = `${file}: ${name}`;
+    if (enrolled.has(name) && !Object.hasOwn(exceptions, credentialRead)) {
+      violations.push(credentialRead);
+    }
+  }
+  return violations;
+}
 
 it('keeps enrolled credentials behind a runtime reader outside explicitly approved env paths', () => {
   const repo = resolve(__dirname, '../../..');
-  const enrolled = new Set<string>(WEB_PRODUCTION_SECRET_NAMES);
   const readers: Record<string, true> = {
     'apps/web/src/runtime-secrets.ts': true,
     'packages/web-shared/src/lib/dotenvx.ts': true,
@@ -201,12 +238,7 @@ it('keeps enrolled credentials behind a runtime reader outside explicitly approv
       ) {
         continue;
       }
-      for (const name of directEnvironmentNames(readFileSync(path, 'utf8'))) {
-        const credentialRead = `${file}: ${name}`;
-        if (enrolled.has(name) && !Object.hasOwn(exceptions, credentialRead)) {
-          unexpected.push(credentialRead);
-        }
-      }
+      unexpected.push(...unapprovedEnvironmentReads(file, readFileSync(path, 'utf8'), exceptions));
     }
   }
   expect(unexpected.sort()).toEqual([]);

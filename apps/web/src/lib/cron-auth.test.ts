@@ -21,17 +21,19 @@ describe('cron authorization', () => {
   });
 });
 
-it('delegates cron route authorization to the shared comparator', () => {
-  const cronDirectory = join(__dirname, '../app/api/cron');
-  const routes = readdirSync(cronDirectory, { encoding: 'utf8', recursive: true }).filter(file =>
-    /(?:^|[/\\])route\.ts$/.test(file)
-  );
+it('delegates cron and Discord gateway authorization to the shared comparator', () => {
+  const sourceRoot = join(__dirname, '..');
+  const cronPath = 'app/api/cron';
+  const routes = readdirSync(join(sourceRoot, cronPath), { encoding: 'utf8', recursive: true })
+    .filter(file => /(?:^|[/\\])route\.ts$/.test(file))
+    .map(file => join(cronPath, file));
   expect(routes.length).toBeGreaterThan(0);
 
-  const violations = routes.filter(file => {
-    const source = readFileSync(join(cronDirectory, file), 'utf8');
+  const requiredFiles = ['lib/audit-log-retention.ts', 'app/api/discord/gateway/route.ts'];
+  const violations = [...routes, ...requiredFiles].filter(file => {
+    const source = readFileSync(join(sourceRoot, file), 'utf8');
     if (/['"`]Bearer\s/.test(source)) return true;
-    if (!/['"`]CRON_SECRET['"`]/.test(source)) return false;
+    if (!requiredFiles.includes(file) && !/['"`]CRON_SECRET['"`]/.test(source)) return false;
 
     const bindings = [
       ...source.matchAll(

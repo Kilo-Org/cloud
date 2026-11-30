@@ -10,6 +10,7 @@ import {
   OPENROUTER,
   readOpenRouterApiKey,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import {
   OpenRouterModelsResponseSchema,
@@ -493,7 +494,12 @@ async function fetchOpenRouterModels(
   init: Parameters<typeof fetch>[1],
   { subject, endpoint }: { subject: OpenRouterCatalogueSubject; endpoint: string }
 ): Promise<OpenRouterModelsResponse> {
-  const response = await fetch(url, init);
+  let response: Response;
+  try {
+    response = await fetch(url, init);
+  } catch {
+    throw new Error(`OpenRouter ${subject} request failed`);
+  }
 
   if (!response.ok) {
     const errorMessage = `Failed to fetch OpenRouter ${subject}: ${response.status} ${response.statusText}`;
@@ -522,25 +528,25 @@ async function fetchOpenRouterModels(
   }
 }
 
-function openRouterCatalogueHeaders(authorization: string) {
-  return { Authorization: authorization, ...ATTRIBUTION_HEADERS };
+function openRouterCatalogueHeaders(apiKey: string) {
+  return { Authorization: providerApiKeyHeaderValue(apiKey, 'bearer'), ...ATTRIBUTION_HEADERS };
 }
 
 /**
  * The transport policy of one live OpenRouter catalogue request: a GET, no cache, and the
  * catalogue timeout. Only the credential differs between the readers.
  */
-function openRouterCatalogueFetchInit(authorization: string): RequestInit {
+function openRouterCatalogueFetchInit(apiKey: string): RequestInit {
   return {
     method: 'GET',
-    headers: openRouterCatalogueHeaders(authorization),
+    headers: openRouterCatalogueHeaders(apiKey),
     cache: 'no-store',
     signal: AbortSignal.timeout(OPENROUTER_MODELS_FETCH_TIMEOUT_MS),
   };
 }
 
 async function openRouterModelsHeaders() {
-  return openRouterCatalogueHeaders(`Bearer ${await readOpenRouterApiKey()}`);
+  return openRouterCatalogueHeaders(await readOpenRouterApiKey());
 }
 
 function parseOpenRouterModels(
@@ -591,7 +597,7 @@ function createOpenRouterModelsReader(
     fetchFallback: async () =>
       fetchOpenRouterModels(
         source.url,
-        openRouterCatalogueFetchInit(`Bearer ${await readOpenRouterApiKey()}`),
+        openRouterCatalogueFetchInit(await readOpenRouterApiKey()),
         { subject, endpoint }
       ),
   });
@@ -670,7 +676,7 @@ export async function getOpenRouterTranscriptionModels(): Promise<OpenRouterMode
   }
   return fetchOpenRouterModels(
     localFakeModelsUrl,
-    openRouterCatalogueFetchInit(`Bearer ${LOCAL_FAKE_LLM_API_KEY}`),
+    openRouterCatalogueFetchInit(LOCAL_FAKE_LLM_API_KEY),
     TRANSCRIPTION_CATALOGUE
   );
 }

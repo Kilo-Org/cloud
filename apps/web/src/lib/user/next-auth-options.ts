@@ -13,7 +13,7 @@ import { claimWebSignInDevice } from '@/lib/auth/web-sign-in-device';
 import type { NextAuthOptions, Account, User as NextUser, Profile } from 'next-auth';
 import NextAuth from 'next-auth';
 import type { GoogleProfile } from 'next-auth/providers/google';
-import type { OAuthConfig, OAuthUserConfig } from 'next-auth/providers/oauth';
+import type { OAuthConfig } from 'next-auth/providers/oauth';
 import GoogleProvider from 'next-auth/providers/google';
 import GithubProvider, { type GithubEmail } from 'next-auth/providers/github';
 import type { DiscordProfile } from 'next-auth/providers/discord';
@@ -1103,24 +1103,13 @@ type AuthProviderDefinition = {
   readClientSecret?: () => Promise<string>;
 };
 
-function oauthProvider<P>(
-  create: (options: OAuthUserConfig<P>) => OAuthConfig<P>,
-  options: Omit<OAuthUserConfig<P>, 'clientSecret'>,
-  readClientSecret: () => Promise<string>
-): AuthProviderDefinition {
-  return {
-    // The v4 factories build config without using the secret. The same config
-    // serves metadata-only GETs; requests that run OAuth supply the real secret.
-    create: clientSecret => create({ ...options, clientSecret } as OAuthUserConfig<P>),
-    readClientSecret,
-  };
-}
-
 const authProviders = new Map<string, AuthProviderDefinition>(
   Object.entries({
-    google: oauthProvider(GoogleProvider, { clientId: GOOGLE_CLIENT_ID }, () =>
-      readServerSecret('GOOGLE_CLIENT_SECRET')
-    ),
+    google: {
+      create: clientSecret =>
+        GoogleProvider({ clientId: GOOGLE_CLIENT_ID, clientSecret: clientSecret ?? '' }),
+      readClientSecret: () => readServerSecret('GOOGLE_CLIENT_SECRET'),
+    },
     openai: {
       create: clientSecret => ({ ...openAiProvider, clientSecret }),
       readClientSecret: () => readServerSecret('OPENAI_CLIENT_SECRET'),
@@ -1148,62 +1137,76 @@ const authProviders = new Map<string, AuthProviderDefinition>(
       }),
       readClientSecret: () => readServerSecret('ANACONDA_CLIENT_SECRET'),
     },
-    apple: oauthProvider(AppleProvider, { clientId: APPLE_CLIENT_ID ?? '' }, readAppleClientSecret),
-    github: oauthProvider(GithubProvider, { clientId: GITHUB_CLIENT_ID }, () =>
-      readServerSecret('GITHUB_CLIENT_SECRET')
-    ),
-    gitlab: oauthProvider(GitlabProvider, { clientId: GITLAB_CLIENT_ID }, () =>
-      readServerSecret('GITLAB_CLIENT_SECRET')
-    ),
-    discord: oauthProvider(
-      DiscordProvider,
-      { clientId: DISCORD_OAUTH_CLIENT_ID ?? '', issuer: 'https://discord.com' },
-      () => readServerSecret('DISCORD_OAUTH_CLIENT_SECRET')
-    ),
-    linkedin: oauthProvider(
-      LinkedInProvider,
-      {
-        clientId: LINKEDIN_CLIENT_ID,
-        issuer: 'https://www.linkedin.com/oauth',
-        wellKnown: 'https://www.linkedin.com/oauth/.well-known/openid-configuration',
-        client: {
-          token_endpoint_auth_method: 'client_secret_post',
-        },
-        authorization: {
-          params: {
-            scope: 'openid profile email',
+    apple: {
+      create: clientSecret =>
+        AppleProvider({ clientId: APPLE_CLIENT_ID ?? '', clientSecret: clientSecret ?? '' }),
+      readClientSecret: readAppleClientSecret,
+    },
+    github: {
+      create: clientSecret =>
+        GithubProvider({ clientId: GITHUB_CLIENT_ID, clientSecret: clientSecret ?? '' }),
+      readClientSecret: () => readServerSecret('GITHUB_CLIENT_SECRET'),
+    },
+    gitlab: {
+      create: clientSecret =>
+        GitlabProvider({ clientId: GITLAB_CLIENT_ID, clientSecret: clientSecret ?? '' }),
+      readClientSecret: () => readServerSecret('GITLAB_CLIENT_SECRET'),
+    },
+    discord: {
+      create: clientSecret =>
+        DiscordProvider({
+          clientId: DISCORD_OAUTH_CLIENT_ID ?? '',
+          clientSecret: clientSecret ?? '',
+          issuer: 'https://discord.com',
+        }),
+      readClientSecret: () => readServerSecret('DISCORD_OAUTH_CLIENT_SECRET'),
+    },
+    linkedin: {
+      create: clientSecret =>
+        LinkedInProvider({
+          clientSecret: clientSecret ?? '',
+          clientId: LINKEDIN_CLIENT_ID,
+          issuer: 'https://www.linkedin.com/oauth',
+          wellKnown: 'https://www.linkedin.com/oauth/.well-known/openid-configuration',
+          client: {
+            token_endpoint_auth_method: 'client_secret_post',
           },
-        },
-        userinfo: {
-          // Use OpenID Connect userinfo endpoint instead of legacy REST API
-          url: 'https://api.linkedin.com/v2/userinfo',
-        },
-        profile(profile) {
-          // LinkedIn OpenID Connect returns profile in this format
-          const email = profile.email || profile.email_address;
-          const name = parseLinkedInProfileName(profile);
-          const picture = profile.picture || profile.profile_picture;
+          authorization: {
+            params: {
+              scope: 'openid profile email',
+            },
+          },
+          userinfo: {
+            // Use OpenID Connect userinfo endpoint instead of legacy REST API
+            url: 'https://api.linkedin.com/v2/userinfo',
+          },
+          profile(profile) {
+            // LinkedIn OpenID Connect returns profile in this format
+            const email = profile.email || profile.email_address;
+            const name = parseLinkedInProfileName(profile);
+            const picture = profile.picture || profile.profile_picture;
 
-          return {
-            id: profile.sub,
-            email: email,
-            name: name,
-            image: picture,
-          };
-        },
-      },
-      () => readServerSecret('LINKEDIN_CLIENT_SECRET')
-    ),
-    workos: oauthProvider(
-      WorkOSProvider,
-      {
-        clientId: WORKOS_CLIENT_ID,
-        client: {
-          token_endpoint_auth_method: 'client_secret_post',
-        },
-      },
-      () => readServerSecret('WORKOS_API_KEY')
-    ),
+            return {
+              id: profile.sub,
+              email: email,
+              name: name,
+              image: picture,
+            };
+          },
+        }),
+      readClientSecret: () => readServerSecret('LINKEDIN_CLIENT_SECRET'),
+    },
+    workos: {
+      create: clientSecret =>
+        WorkOSProvider({
+          clientSecret: clientSecret ?? '',
+          clientId: WORKOS_CLIENT_ID,
+          client: {
+            token_endpoint_auth_method: 'client_secret_post',
+          },
+        }),
+      readClientSecret: () => readServerSecret('WORKOS_API_KEY'),
+    },
     // The magic-link flow uses CredentialsProvider because EmailProvider requires an adapter.
     email: {
       create: () =>

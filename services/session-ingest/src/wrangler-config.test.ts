@@ -101,7 +101,7 @@ describe('session-ingest wrangler.jsonc', () => {
     expect(production.placement).toEqual({ mode: 'smart' });
     expect(production.vars).toEqual({
       ...VARS,
-      SECRETS_SOURCE: 'secrets-store',
+      SECRETS_SOURCE: 'sts',
       SECRETS_COMPARE_ENABLED: 'true',
       KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED: 'true',
     });

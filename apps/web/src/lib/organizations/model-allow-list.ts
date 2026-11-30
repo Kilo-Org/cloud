@@ -1,4 +1,4 @@
-import { desc, inArray, sql } from 'drizzle-orm';
+import { desc, inArray, sql, type SQL } from 'drizzle-orm';
 import type { OrganizationSettings } from '@kilocode/db/schema-types';
 import { modelsByProvider, organizations } from '@kilocode/db/schema';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
@@ -35,13 +35,17 @@ import type { NormalizedOpenRouterResponse } from '@kilocode/web-shared/lib/ai-g
  *   initialized there from the current catalog minus the updated deny list.
  * - Then it reconciles the rest in batched, set-based updates (`reconcileModelAllowLists`): every
  *   enterprise organization without `disable_new_models` gets the catalog minus its deny list, and
- *   every organization with the policy whose list is unmarked is initialized the same way. The deny
- *   list was written first, so a model the cycle disabled stays off. The pass runs every cycle,
- *   whether or not the catalog changed: when every list is current it is one read query that
- *   writes nothing, and running it every cycle also finishes a backlog an earlier cycle left and
- *   repairs lists that unlocked settings writers reverted, without state kept between cycles. It
- *   has a time budget (`MODEL_ALLOW_LIST_RECONCILE_BUDGET_MS`, well under the cron's limit) and
- *   leaves what it does not reach to the next cycle.
+ *   every organization with the policy whose list is still unmarked is initialized from the
+ *   catalog without the models new to it this cycle, minus its deny list. Such an organization is
+ *   one whose catalog-change write failed or that the step did not see, so a model the cycle should
+ *   have disabled stays off, which is the safe direction for that policy. A model the step did
+ *   disable is on the deny list, which was written first, so it stays off too.
+ *   The pass runs every cycle, whether or not the catalog changed: when every list is current it
+ *   is a snapshot id read and one read query that write nothing, and running it every cycle also
+ *   finishes a backlog an earlier cycle left and repairs lists that unlocked settings writers
+ *   reverted, without state kept between cycles. It has a time budget
+ *   (`MODEL_ALLOW_LIST_RECONCILE_BUDGET_MS`, well under the cron's limit) and leaves what it does
+ *   not reach to the next cycle.
  */
 
 type Executor = typeof db | DrizzleTransaction;
@@ -209,51 +213,58 @@ export async function isSnapshotSuperseded(
 export const MODEL_ALLOW_LIST_RECONCILE_BATCH_SIZE = 1_000;
 export const MODEL_ALLOW_LIST_RECONCILE_BUDGET_MS = 60_000;
 
-const settingsColumn = organizations.settings;
-const modelDenyList = sql`${settingsColumn}->'model_deny_list'`;
-const storedModelAllowList = sql`${settingsColumn}->'model_allow_list'`;
-const hasMarkedModelAllowList = sql`coalesce(
-  ${settingsColumn}->'model_allow_list_version' = ${String(MODEL_ALLOW_LIST_VERSION)}::jsonb
-  AND jsonb_typeof(${storedModelAllowList}) = 'array',
-  false
-)`;
-const disablesNewModels = sql`coalesce(${settingsColumn}->>'disable_new_models' = 'true', false)`;
-
 /**
- * Enterprise organizations the reconcile pass owns: every one without `disable_new_models`, and
- * the ones with the policy whose list is not initialized. The sync's catalog change maintains
- * marked lists of organizations with the policy.
+ * The reconcile conditions and target list over `settings`, an organization's settings, in a query
+ * whose `params` relation has `catalog` (the catalog ids sorted by `toSorted()`) and
+ * `policy_catalog` (the same without the models new to it this cycle).
  */
-const isReconciled = sql`(
-  ${organizations.plan} = 'enterprise'
-  AND ${organizations.deleted_at} IS NULL
-  AND (NOT ${disablesNewModels} OR NOT ${hasMarkedModelAllowList})
-)`;
+function reconcileSql(settings: SQL) {
+  const modelDenyList = sql`${settings}->'model_deny_list'`;
+  const storedModelAllowList = sql`${settings}->'model_allow_list'`;
+  const hasMarkedModelAllowList = sql`coalesce(
+    ${settings}->'model_allow_list_version' = ${String(MODEL_ALLOW_LIST_VERSION)}::jsonb
+    AND jsonb_typeof(${storedModelAllowList}) = 'array',
+    false
+  )`;
+  const disablesNewModels = sql`coalesce(${settings}->>'disable_new_models' = 'true', false)`;
+  const baseCatalog = sql`(CASE WHEN ${disablesNewModels} THEN params.policy_catalog ELSE params.catalog END)`;
 
-/**
- * `computeModelAllowList` in SQL, for the row being read or updated, with `params.catalog` holding
- * the catalog ids sorted by `toSorted()`. Deny list entries are normalized like `normalizeModelId`,
- * and `COLLATE "C"` sorts these ASCII ids in the same order as `toSorted()`. Without a deny list the
- * sorted catalog is the result, which keeps the pass cheap for most organizations.
- */
-const targetModelAllowList = sql`(CASE
-  WHEN jsonb_typeof(${modelDenyList}) IS DISTINCT FROM 'array' THEN params.catalog
-  WHEN jsonb_array_length(${modelDenyList}) = 0 THEN params.catalog
-  ELSE coalesce((
-    SELECT jsonb_agg(catalog_model.id ORDER BY catalog_model.id COLLATE "C")
-    FROM jsonb_array_elements_text(params.catalog) AS catalog_model(id)
-    WHERE NOT EXISTS (
-      SELECT 1
-      FROM jsonb_array_elements_text(${modelDenyList}) AS denied_model(id)
-      WHERE split_part(denied_model.id, ':', 1) = catalog_model.id
-    )
-  ), '[]'::jsonb)
-END)`;
+  /**
+   * `computeModelAllowList` in SQL. Deny list entries are normalized like `normalizeModelId`, and
+   * `COLLATE "C"` sorts these ASCII ids in the same order as `toSorted()`. Without a deny list the
+   * presorted catalog is the result, which keeps the pass cheap for most organizations.
+   */
+  const target = sql`(CASE
+    WHEN jsonb_typeof(${modelDenyList}) IS DISTINCT FROM 'array' THEN ${baseCatalog}
+    WHEN jsonb_array_length(${modelDenyList}) = 0 THEN ${baseCatalog}
+    ELSE coalesce((
+      SELECT jsonb_agg(catalog_model.id ORDER BY catalog_model.id COLLATE "C")
+      FROM jsonb_array_elements_text(${baseCatalog}) AS catalog_model(id)
+      WHERE NOT EXISTS (
+        SELECT 1
+        FROM jsonb_array_elements_text(${modelDenyList}) AS denied_model(id)
+        WHERE split_part(denied_model.id, ':', 1) = catalog_model.id
+      )
+    ), '[]'::jsonb)
+  END)`;
 
-const needsWrite = sql`(
-  ${storedModelAllowList} IS DISTINCT FROM ${targetModelAllowList}
-  OR NOT ${hasMarkedModelAllowList}
-)`;
+  return {
+    /**
+     * Enterprise organizations the pass owns: every one without `disable_new_models`, and the ones
+     * with the policy whose list is not initialized. The sync's catalog change maintains marked
+     * lists of organizations with the policy.
+     */
+    owned: sql`(
+      ${organizations.plan} = 'enterprise'
+      AND ${organizations.deleted_at} IS NULL
+      AND (NOT ${disablesNewModels} OR NOT ${hasMarkedModelAllowList})
+    )`,
+    needsWrite: sql`(
+      NOT ${hasMarkedModelAllowList} OR ${storedModelAllowList} IS DISTINCT FROM ${target}
+    )`,
+    target,
+  };
+}
 
 export type ReconcileModelAllowListsResult = {
   updatedCount: number;
@@ -262,31 +273,45 @@ export type ReconcileModelAllowListsResult = {
 };
 
 /**
- * Sets `model_allow_list` to the current catalog minus the deny list, with its marker, for every
- * organization the pass owns (`isReconciled`) whose stored list or marker differs. The provider
- * sync runs it every cycle after it applied its catalog change, so the deny list already holds the
- * models the cycle disabled. When everything is current it is one query that writes nothing.
+ * Sets `model_allow_list` to the catalog minus the deny list, with its marker, for every
+ * organization the pass owns whose stored list or marker differs: every enterprise organization
+ * without `disable_new_models`, and the ones with the policy whose list is unmarked. For the
+ * latter the catalog leaves out `newModelIds`, the models new to it this cycle (see the header).
+ * The provider sync runs it every cycle after it applied its catalog change, so the deny list
+ * already holds the models the cycle disabled.
  *
  * It works in batches of `batchSize` organizations ordered by id, each one `UPDATE` that computes
  * the list in SQL and only writes rows that still differ. Under READ COMMITTED, a row that changed
  * after the batch was selected is re-checked and recomputed from its committed settings, so a
- * concurrent `updateAllowLists` deny list change is kept. A batch writes nothing once a newer
- * snapshot than `snapshotId` is visible, and the pass then stops. A newer sync that publishes while
- * a batch runs can still have a few of its rows overwritten with this catalog; those are only
- * organizations without `disable_new_models` (a list the newer sync marked for one with the policy
- * no longer qualifies when the row is re-checked), and its own pass or the next one repairs them.
- * It starts no new batch after
- * `deadline` (epoch milliseconds), but always runs the first one; whatever it does not reach is
- * picked up by the next cycle.
+ * concurrent `updateAllowLists` deny list change is kept, and a list another writer marked for an
+ * organization with the policy is left alone. A batch writes nothing once a newer snapshot than
+ * `snapshotId` is visible, and the pass then stops. A newer sync that publishes while a batch runs
+ * can still have a few of its rows overwritten with this catalog; those are only organizations
+ * without `disable_new_models`, and its own pass or the next one repairs them. It starts no new
+ * batch after `deadline` (epoch milliseconds), but always runs the first one; whatever it does not
+ * reach is picked up by the next cycle.
  */
 export async function reconcileModelAllowLists(params: {
   snapshotId: number;
   catalogModelIds: ReadonlySet<string>;
+  newModelIds?: ReadonlySet<string>;
   deadline: number;
   batchSize?: number;
 }): Promise<ReconcileModelAllowListsResult> {
   const { snapshotId, deadline, batchSize = MODEL_ALLOW_LIST_RECONCILE_BATCH_SIZE } = params;
-  const catalog = sql`(SELECT ${JSON.stringify([...params.catalogModelIds].toSorted())}::jsonb AS catalog)`;
+  const catalog = [...params.catalogModelIds].toSorted();
+  const newModelIds = params.newModelIds ?? new Set<string>();
+  const policyCatalog = catalog.filter(modelId => !newModelIds.has(modelId));
+  const paramsCte = sql`params AS (
+    SELECT ${JSON.stringify(catalog)}::jsonb AS catalog,
+      ${JSON.stringify(policyCatalog)}::jsonb AS policy_catalog
+  )`;
+  // Every `settings->` on a TOASTed value fetches and decompresses it again, so the scan over all
+  // enterprise organizations reads it once through a lateral copy. The UPDATE re-checks its rows
+  // against the committed settings column, so it has to read the column itself.
+  const scan = reconcileSql(sql`detoasted.settings`);
+  const update = reconcileSql(sql`${organizations.settings}`);
+
   let updatedCount = 0;
   let afterId: string | null = null;
   for (let batch = 0; ; batch++) {
@@ -299,11 +324,15 @@ export async function reconcileModelAllowLists(params: {
     }
 
     const { rows: candidates }: { rows: Array<{ id: string }> } = await db.execute(sql`
-      WITH params AS ${catalog}
+      WITH ${paramsCte}
       SELECT ${organizations.id} AS id
-      FROM ${organizations}, params
-      WHERE ${isReconciled}
-        AND ${needsWrite}
+      FROM ${organizations}
+      CROSS JOIN params
+      CROSS JOIN LATERAL (
+        SELECT ${organizations.settings} || '{}'::jsonb AS settings OFFSET 0
+      ) AS detoasted
+      WHERE ${scan.owned}
+        AND ${scan.needsWrite}
         ${afterId === null ? sql`` : sql`AND ${organizations.id} > ${afterId}`}
       ORDER BY ${organizations.id}
       LIMIT ${batchSize}
@@ -312,10 +341,10 @@ export async function reconcileModelAllowLists(params: {
     afterId = candidates[candidates.length - 1].id;
 
     const { rows: updated } = await db.execute<{ id: string }>(sql`
-      WITH params AS ${catalog}
+      WITH ${paramsCte}
       UPDATE ${organizations}
-      SET settings = ${settingsColumn} || jsonb_build_object(
-            'model_allow_list', ${targetModelAllowList},
+      SET settings = ${organizations.settings} || jsonb_build_object(
+            'model_allow_list', ${update.target},
             'model_allow_list_version', ${MODEL_ALLOW_LIST_VERSION}::int
           ),
           updated_at = now()
@@ -324,8 +353,8 @@ export async function reconcileModelAllowLists(params: {
         organizations.id,
         candidates.map(candidate => candidate.id)
       )}
-        AND ${isReconciled}
-        AND ${needsWrite}
+        AND ${update.owned}
+        AND ${update.needsWrite}
         AND NOT EXISTS (SELECT 1 FROM ${modelsByProvider} WHERE ${modelsByProvider.id} > ${snapshotId})
       RETURNING ${organizations.id} AS id
     `);

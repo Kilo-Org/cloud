@@ -455,13 +455,14 @@ function assertPlausibleSnapshot(snapshot: NormalizedOpenRouterResponse) {
  * database has replaced. The next sync cycle renders the newer targets.
  *
  * After the snapshot commits, the cycle's catalog change is applied (`logAutoModelChangesForAllOrgs`)
- * and then `model_allow_list` is reconciled within a time budget (`reconcileModelAllowLists`);
- * `modelAllowListReconcile` overrides its batch size and budget.
+ * and then `model_allow_list` is reconciled (`reconcileModelAllowLists`) for at most
+ * `MODEL_ALLOW_LIST_RECONCILE_BUDGET_MS`, and not past `modelAllowListReconcile.deadline` (epoch
+ * milliseconds), which the cron sets from its own start so the whole run fits its time limit.
  */
 export async function applySnapshotChangesAndAudit(params: {
   providers: NormalizedOpenRouterResponse;
   aliasTargets?: readonly LatestAliasTarget[];
-  modelAllowListReconcile?: { batchSize?: number; budgetMs?: number };
+  modelAllowListReconcile?: { batchSize?: number; deadline?: number };
 }): Promise<{
   id: number;
   data: NormalizedOpenRouterResponse;
@@ -519,11 +520,20 @@ export async function applySnapshotChangesAndAudit(params: {
   }
 
   try {
+    const catalogModelIds = getCatalogModelIds(providers);
+    const previousCatalogModelIds = previousSnapshot
+      ? getCatalogModelIds(previousSnapshot)
+      : catalogModelIds;
     const result = await reconcileModelAllowLists({
       snapshotId: row.id,
-      catalogModelIds: getCatalogModelIds(providers),
-      deadline:
-        Date.now() + (modelAllowListReconcile?.budgetMs ?? MODEL_ALLOW_LIST_RECONCILE_BUDGET_MS),
+      catalogModelIds,
+      newModelIds: new Set(
+        [...catalogModelIds].filter(modelId => !previousCatalogModelIds.has(modelId))
+      ),
+      deadline: Math.min(
+        Date.now() + MODEL_ALLOW_LIST_RECONCILE_BUDGET_MS,
+        modelAllowListReconcile?.deadline ?? Number.POSITIVE_INFINITY
+      ),
       batchSize: modelAllowListReconcile?.batchSize,
     });
     if (result.status !== 'complete') {
@@ -564,8 +574,16 @@ export async function resolveSnapshot(params: {
   return { providers: rendered, aliasTargets: [...targets] };
 }
 
+/**
+ * How long after a sync starts its allow list reconcile may start a new batch. The cron route's
+ * `maxDuration` is 240 seconds, so this leaves room for a last batch and `recordSyncCompleted`
+ * however long the provider fetches and the catalog change took.
+ */
+const MODEL_ALLOW_LIST_RECONCILE_CUTOFF_MS = 180_000;
+
 export async function syncAndStoreProviders() {
   const startTime = performance.now();
+  const reconcileDeadline = Date.now() + MODEL_ALLOW_LIST_RECONCILE_CUTOFF_MS;
 
   const openRouterModels = await fetchGatewayModels(OPENROUTER, openRouterGatewayModelsSource);
   const vercelModels = await fetchGatewayModels(VERCEL_AI_GATEWAY, vercelGatewayModelsSource);
@@ -630,9 +648,11 @@ export async function syncAndStoreProviders() {
   if (generatedVercelModelIdOverrides) {
     await storeVercelModelIdOverrides(generatedVercelModelIdOverrides);
   }
-  const result = await applySnapshotChangesAndAudit(
-    snapshotTargets ? { providers, aliasTargets: snapshotTargets } : { providers }
-  );
+  const result = await applySnapshotChangesAndAudit({
+    providers,
+    ...(snapshotTargets ? { aliasTargets: snapshotTargets } : {}),
+    modelAllowListReconcile: { deadline: reconcileDeadline },
+  });
 
   const completed_at = await recordSyncCompleted('providers');
 

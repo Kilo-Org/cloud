@@ -956,6 +956,22 @@ describe('logAutoModelChangesForAllOrgs model_allow_list maintenance', () => {
     expect(updated?.settings.model_allow_list_version).toBe(1);
   });
 
+  test('keeps new models off a policy org whose catalog-change write failed', async () => {
+    const owner = await insertTestUser();
+    const org = await createTestOrganization('Allow List Failed Policy Org', owner.id, 0, {
+      disable_new_models: true,
+      // Fails settings validation, so the row-locked catalog-change write throws.
+      data_collection: 'not-a-valid-value',
+    });
+
+    await syncCatalogChange();
+
+    const settings = (await getOrganizationById(org.id))?.settings;
+    expect(settings?.model_deny_list).toBeUndefined();
+    expect(settings?.model_allow_list).toEqual(['z-ai/glm-5']);
+    expect(settings?.model_allow_list_version).toBe(1);
+  });
+
   test('applies the catalog change even when the allow list backlog exceeds the budget', async () => {
     const owner = await insertTestUser();
     const backlog = await Promise.all(
@@ -979,7 +995,7 @@ describe('logAutoModelChangesForAllOrgs model_allow_list maintenance', () => {
       return count;
     }
 
-    await syncCatalogChange({ batchSize: 1, budgetMs: 0 });
+    await syncCatalogChange({ batchSize: 1, deadline: 0 });
 
     expect((await fetchAutoChangeLogs(restricted.id)).map(log => log.message)).toEqual([
       'Added models from provider z-ai: z-ai/glm-5.1; Removed models (no longer available): z-ai/glm-4.0',

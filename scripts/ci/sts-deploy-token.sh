@@ -12,8 +12,8 @@
 # audience and the host every request goes to.
 #
 # Each call exchanges a fresh GitHub OIDC token (the job needs `permissions: id-token: write`).
-# STS mint requests are never retried because each counts against the policy's limits. Needs bash,
-# curl and jq.
+# By default mint is one attempt. The runtime publisher uses STS_DEPLOY_TOKEN_WAIT_FOR_ACTIVE_SLOT=1
+# to wait for a confirmed active-slot refusal to clear. Needs bash, curl and jq.
 #
 # Requests go over HTTPS. Only local tests can point STS and Cloudflare at the same HTTP stub;
 # the script refuses test mode inside GitHub Actions. The OIDC audience never changes.
@@ -37,6 +37,8 @@ readonly TOKEN_ID_PATTERN='^[0-9a-f]{32}$'
 readonly TOKEN_ID_JQ='^[0-9a-f]{32}\z'
 # One line of printable ASCII: a newline would end the mask early and inject a step output.
 readonly TOKEN_JQ='^[!-~]+\z'
+readonly ACTIVE_SLOT_WAIT_SECONDS=600
+readonly ACTIVE_SLOT_POLL_SECONDS=30
 
 fail() {
   printf '::error::%s\n' "$1"
@@ -133,9 +135,26 @@ wait_for_active_token() {
   fail "Cloudflare did not verify deploy token $token_id as active within ${VERIFY_TIMEOUT_SECONDS}s (last HTTP status: $status)"
 }
 
+mint_with_active_slot_wait() {
+  local deadline=$((SECONDS + ACTIVE_SLOT_WAIT_SECONDS))
+  while :; do
+    sts_post "$MINT_PATH" '{}'
+    if [[ ${STS_DEPLOY_TOKEN_WAIT_FOR_ACTIVE_SLOT:-} != 1 || $HTTP_STATUS != 429 ]] ||
+      ! jq -e 'type == "object" and .status == "limited" and .reason == "too_many_active" and .tokenId == null and .token == null' <<<"$BODY" >/dev/null; then
+      return
+    fi
+    if (( SECONDS + ACTIVE_SLOT_POLL_SECONDS > deadline )); then
+      return
+    fi
+    # Retry-After is the current holder's expiry, but it normally revokes much sooner.
+    printf 'STS deploy token slot is busy; checking again in %s s\n' "$ACTIVE_SLOT_POLL_SECONDS"
+    sleep "$ACTIVE_SLOT_POLL_SECONDS"
+  done
+}
+
 mint() {
   [[ -n ${GITHUB_OUTPUT:-} ]] || fail "GITHUB_OUTPUT is not set"
-  sts_post "$MINT_PATH" '{}'
+  mint_with_active_slot_wait
   local token token_id
   # Any one-line token is masked first, whatever the rest of the answer: a minted token whose id
   # is unusable cannot be revoked and stays valid until STS deletes it at its expiry.

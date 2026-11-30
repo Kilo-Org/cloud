@@ -14,6 +14,11 @@ on:
         required: true
         type: string
 
+concurrency:
+  group: cloud-agent-runtime-publisher
+  queue: max
+  cancel-in-progress: false
+
 permissions:
   contents: read
   actions: read
@@ -75,9 +80,6 @@ jobs:
     environment: cloud-agent-runtime-publication
     runs-on: ${{ vars.RUNNER_LARGE_LABEL || 'blacksmith-8vcpu-ubuntu-2404' }}
     timeout-minutes: 45
-    concurrency:
-      group: cloud-agent-runtime-publisher-${{ needs.admit.outputs.source_sha }}
-      cancel-in-progress: false
     steps:
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
         env:
@@ -123,9 +125,6 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    concurrency:
-      group: cloud-agent-runtime-publisher-${{ needs.admit.outputs.source_sha }}
-      cancel-in-progress: false
     steps:
       # Exactly `sts`: job conditions compare without case, so `STS` passes them and stops here.
       - name: Check DEPLOY_TOKEN_SOURCE
@@ -155,12 +154,12 @@ jobs:
       # Only the publisher and wrapper dependency graphs; the full workspace install pulls
       # thousands of unrelated packages and fails publication when the registry is slow.
       - run: pnpm install --frozen-lockfile --filter 'cloud-agent-next...' --filter '@kilocode/cloud-agent-wrapper...'
-      # Masks the token and hands it on only as a step output. A refusal fails the job: it never
-      # falls back to the secret; set DEPLOY_TOKEN_SOURCE_RUNTIME to `secret` to roll back.
+      # No fallback to stored credentials. Only a confirmed active-slot refusal is retryable.
       - name: Get a deploy token from STS
         id: sts
         env:
           STS_ENVIRONMENT: production
+          STS_DEPLOY_TOKEN_WAIT_FOR_ACTIVE_SLOT: '1'
         run: bash scripts/ci/sts-deploy-token.sh mint
       # Temporary R2 credentials for the runtime bucket, from the deploy token: this job never
       # reads the stored CLOUD_AGENT_RUNTIME_R2_* keys.

@@ -3969,6 +3969,24 @@ test('the deploy-token switch isolates Worker targets, runtime publication and t
   }
 });
 
+test('runtime publication shares one queue and waits for the STS slot without changing cleanup', () => {
+  assert.deepEqual(runtimePublish.concurrency, {
+    group: 'cloud-agent-runtime-publisher',
+    queue: 'max',
+    'cancel-in-progress': false,
+  });
+  for (const id of ['publish', 'publish-sts']) {
+    assert.equal(runtimePublish.jobs[id].concurrency, undefined);
+  }
+  const { steps } = runtimePublish.jobs['publish-sts'];
+  const mint = steps.find(step => step.id === 'sts');
+  assert.equal(mint.env.STS_DEPLOY_TOKEN_WAIT_FOR_ACTIVE_SLOT, '1');
+  assert.equal(mint.run, 'bash scripts/ci/sts-deploy-token.sh mint');
+  const revoke = steps.at(-1);
+  assert.equal(revoke.if, "always() && steps.sts.outputs.token_id != ''");
+  assert.equal(revoke.run, 'bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"');
+});
+
 test('the STS twins check the switch their environment reads, and only exactly `sts`', () => {
   const check = workers.jobs['deploy-manual-sts'].steps[0];
   assert.equal(check.name, 'Check DEPLOY_TOKEN_SOURCE');

@@ -91,6 +91,25 @@ describe('createSignedToken', () => {
     }
   });
 
+  it('rejects an empty selected signer for minting and verification', async () => {
+    const previousRead = globalThis.__kilocodeServerSecretRead;
+    const payload = { subject: 'synthetic' };
+    const raw = encode({ ...payload, iat: NOW_SECONDS, nonce: 'synthetic-nonce' });
+    installServerSecretRead(Object.assign(async () => '', { fromSts: () => true }));
+    try {
+      await expect(createSignedToken(payload)).rejects.toThrow(
+        'The Web token signer is not configured'
+      );
+      await expect(verifySignedTokenDetailed(sign(raw, ''), options)).resolves.toEqual({
+        status: 'invalid',
+        reason: 'signature_invalid',
+      });
+      await expect(verifySignedToken(sign(raw), options)).resolves.toBeNull();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = previousRead;
+    }
+  });
+
   it('gives two tokens for the same payload different nonces', async () => {
     const first = decodePayload(await createSignedToken({ subject: 'synthetic' }));
     const second = decodePayload(await createSignedToken({ subject: 'synthetic' }));

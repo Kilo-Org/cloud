@@ -33,7 +33,7 @@ import type { EnkryptUsageWriteInput, UsageRecordRequest } from '@kilocode/usage
 import { getAuthoritativeClaudeBillingState } from './ai-gateway/claude-billing/payer-state';
 import { recordEnkryptUsageInPrimaryRegion } from './ai-gateway/enkrypt-guardrail/usage-primary-region';
 import { ATTEMPT_TIMEOUT_MS, recordUsageInPrimaryRegion } from './ai-gateway/usage-record-client';
-import { installInternalApiSecretRead } from './internal-api-secret';
+import { installServerSecretRead } from './server-secret';
 import { stsServiceToken, stsServiceTokenIfHeld } from './sts-service-tokens';
 import {
   REGION_HANDOFF_TOKEN_WAIT_MS,
@@ -86,14 +86,14 @@ beforeEach(() => {
   heldToken.mockReset();
   fetchMock.mockReset();
   secretRead.mockReset().mockResolvedValue('installed-internal-secret');
-  installInternalApiSecretRead(secretRead);
+  installServerSecretRead(secretRead);
   globalThis.fetch = fetchMock as unknown as typeof fetch;
   // As `apps/ai-gateway/next.config.mjs` inlines it; a `kilocode-app` test deletes it.
   process.env.KILO_STS_WORKLOAD = 'ai-gateway';
 });
 
 afterEach(() => {
-  globalThis.__kilocodeInternalApiSecretRead = undefined;
+  globalThis.__kilocodeServerSecretRead = undefined;
   globalThis.fetch = nativeFetch;
   delete process.env.KILO_STS_WORKLOAD;
   delete process.env.VERCEL_ENV;

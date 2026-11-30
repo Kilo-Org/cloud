@@ -11,6 +11,9 @@ a port of Kilo-Org/kilocode's `.github/actions/kilo-credentials` with this repos
 | `.github/workflows/stage-vercel-deployment.yml` | `stage` | `ci-vercel-stage-<environment>-<project>`, one per caller's `target_environment` and `vercel_project`, in GitHub environment `<environment>-vercel-<project>` | that project's token only: `VERCEL_TOKEN_APP`, `VERCEL_TOKEN_AI_GATEWAY` or `VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY` |
 | `.github/workflows/promote-vercel-deployment.yml` | `promote` | `ci-vercel-promote` | `VERCEL_TOKEN`, `AXIOM_ANNOTATION_TOKEN` (best-effort) |
 | `.github/workflows/promote-vercel-deployment.yml` | `promote` (secure proxy) | `ci-vercel-promote-secure-proxy` | `VERCEL_TOKEN` only |
+| `.github/workflows/kilo-mcp-catalog.yml` | `catalog-merge` | `ci-cloud-catalog-merge` | `MCP_CATALOG_TOKEN_SECRET` |
+| `.github/workflows/cloud-agent-sentry-sourcemaps.yml` | `upload` | `ci-cloud-agent-sentry` or `ci-cloud-agent-sentry-staging` | `SENTRY_AUTH_TOKEN` |
+| `.github/workflows/extension-store-release.yml` | `release` | `ci-cloud-extension-release` | `KILOCODE_MAINTAINER_APP_KEY` |
 
 The `ci-cloud-agent-e2e` policy (`services/sts/policy/`) pins `cloud-agent-e2e.yml` at
 `refs/heads/main`, the environment `cloud-agent-e2e` and the event `workflow_dispatch`. Its values
@@ -71,12 +74,12 @@ requests it. Outputs of keys the job did not request are empty strings.
 
 - It runs in the GitHub environment that its STS policy names, whose deployment branch policy
   allows `main` only, and it has `permissions: id-token: write`.
-- Its workflow is never callable with `workflow_call`: the OIDC token of a reusable workflow carries
-  that workflow's `job_workflow_ref`, so any workflow allowed to call it would receive its bundle.
-  Exception: `stage-vercel-deployment.yml` and `promote-vercel-deployment.yml` are reusable, because
-  a deploy workflow's own file belongs to its trigger-only migration policy; a caller passes the
-  legacy secret for rollback and grants `id-token: write` as the ceiling of the called reader job,
-  and the reader reads no bundle unless its family variable is `sts`.
+- A reusable workflow may read only with an explicit policy exception. GitHub gives any caller
+  that workflow's `job_workflow_ref`, so pin the full caller list in CI. `deploy-workers.yml` is
+  the only caller of `cloud-agent-sentry-sourcemaps.yml` under the D53/M112 exception.
+  The stage and promotion workflows also have explicit caller lists. A caller passes the legacy
+  secret for rollback and grants `id-token: write` as the ceiling of the called reader job;
+  the reader reads no bundle unless its family variable is `sts`.
 - `secrets:` lists every key the job reads.
 - Each value goes to the step that needs it, with `env:` on that step only, never in the job's
   `env:` or in `GITHUB_ENV`.
@@ -107,6 +110,10 @@ the tool by its path, without a package manager and without adding it to `PATH`.
   job checks out the deployed commit, so it loads this action from a side checkout of the run's
   own commit (`sts-action/`) and reads the bundle before the deployed commit reaches the runner.
   Both credential sources use the same verified CLI artifact; no reader installs packages.
+
+`catalog-merge` exchanges its bundle key for a short-lived catalog token before unpacking a
+verified same-run workspace. `catalog-prepare` installs the CLI and package tree without OIDC.
+The scripts run with the OIDC request variables removed and never receive the bundle key.
 
 ## Tests
 

@@ -39,6 +39,15 @@ outputs:
   AXIOM_ANNOTATION_TOKEN:
     description: 'Axiom token that writes deployment annotations (ci-vercel-promote)'
     value: ${{ steps.bundle.outputs.AXIOM_ANNOTATION_TOKEN }}
+  MCP_CATALOG_TOKEN_SECRET:
+    description: 'Scoped production catalog token mint key (ci-cloud-catalog-merge)'
+    value: ${{ steps.bundle.outputs.MCP_CATALOG_TOKEN_SECRET }}
+  SENTRY_AUTH_TOKEN:
+    description: 'Cloud Agent source-map upload token (ci-cloud-agent-sentry or ci-cloud-agent-sentry-staging)'
+    value: ${{ steps.bundle.outputs.SENTRY_AUTH_TOKEN }}
+  KILOCODE_MAINTAINER_APP_KEY:
+    description: 'Kilo maintainer GitHub App private key for authorized release jobs'
+    value: ${{ steps.bundle.outputs.KILOCODE_MAINTAINER_APP_KEY }}
 runs:
   using: 'composite'
   steps:

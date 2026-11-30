@@ -7,6 +7,8 @@ import bouncerWatchPolicy from '../../policy/bouncer-watch.yaml';
 import ciAutoDocsPolicy from '../../policy/ci-auto-docs.yaml';
 import ciCloudAgentSentryStagingPolicy from '../../policy/ci-cloud-agent-sentry-staging.yaml';
 import ciCloudAgentSentryPolicy from '../../policy/ci-cloud-agent-sentry.yaml';
+import ciCloudCatalogMergePolicy from '../../policy/ci-cloud-catalog-merge.yaml';
+import ciCloudExtensionReleasePolicy from '../../policy/ci-cloud-extension-release.yaml';
 import ciDbMigrateStagingPolicy from '../../policy/ci-db-migrate-staging.yaml';
 import ciDbMigratePolicy from '../../policy/ci-db-migrate.yaml';
 import ciDeployBouncerPolicy from '../../policy/ci-deploy-bouncer.yaml';
@@ -81,6 +83,8 @@ const sources: Record<PolicyFile, string> = {
   'ci-vercel-promote-secure-proxy.yaml': ciVercelPromoteSecureProxyPolicy,
   'ci-cloud-agent-sentry.yaml': ciCloudAgentSentryPolicy,
   'ci-cloud-agent-sentry-staging.yaml': ciCloudAgentSentryStagingPolicy,
+  'ci-cloud-catalog-merge.yaml': ciCloudCatalogMergePolicy,
+  'ci-cloud-extension-release.yaml': ciCloudExtensionReleasePolicy,
   'ci-kilo-app-release.yaml': ciKiloAppReleasePolicy,
   'ci-auto-docs.yaml': ciAutoDocsPolicy,
   'ci-kiloclaw-dev-push.yaml': ciKiloclawDevPushPolicy,

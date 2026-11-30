@@ -118,7 +118,9 @@ async function acquire<T>(read: () => Promise<T>, signal: AbortSignal): Promise<
   }
 }
 
-export function readEnkryptApiKey(signal: AbortSignal): Promise<Acquisition<string>> {
+export type EnkryptApiKeyRead = Acquisition<string>;
+
+export function readEnkryptApiKey(signal: AbortSignal): Promise<EnkryptApiKeyRead> {
   return acquire(() => readServerSecret('ENKRYPT_API_KEY'), signal);
 }
 

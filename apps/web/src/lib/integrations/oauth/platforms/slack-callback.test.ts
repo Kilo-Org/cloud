@@ -7,9 +7,6 @@ const mockExchangeSlackOAuthCode = jest.fn();
 const mockCaptureException = jest.fn();
 const mockCaptureMessage = jest.fn();
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: 'test-nextauth-secret',
-}));
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
   ensureMemberOrganizationAccess: (...args: unknown[]) =>

@@ -22,7 +22,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   USAGE_INGEST_URL: 'https://ingest.synthetic.invalid/usage',
 }));
 
-import { INTERNAL_API_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { db, isUSRegion } from '@kilocode/web-shared/lib/drizzle';
 import {
   MICRODOLLARS_PER_ENKRYPT_CREDIT,
@@ -33,6 +33,8 @@ import {
   organizationMicrodollarsUsed,
 } from '@kilocode/web-shared/tests/helpers/enkrypt-usage.helper';
 import { POST as writeEnkryptUsageRoute } from '@/app/api/internal/enkrypt-usage/record/route';
+
+const internalApiSecret = getEnvVariable('INTERNAL_API_SECRET');
 
 const INGEST_URL = 'https://ingest.synthetic.invalid/enkrypt-usage';
 const WRITER_ORIGIN = 'https://app.synthetic.invalid';
@@ -145,7 +147,7 @@ describe('Enkrypt usage from the gateway through the usage queue', () => {
         },
         {
           USAGE_WRITER_URL: `${WRITER_ORIGIN}/api/internal/usage/record`,
-          USAGE_WRITER_SECRET: INTERNAL_API_SECRET,
+          USAGE_WRITER_SECRET: internalApiSecret,
         }
       );
 

@@ -53,8 +53,9 @@ export async function GET(
 
   const promoCreditCategories = await getPromoCreditCategories();
   const promoCreditCategoriesByKey = new Map(
-    promoCreditCategories.map(config => [config.credit_category, config])
+    promoCreditCategories.map(category => [category.credit_category, category])
   );
+
   const creditCategoriesWithCounts: GuiCreditCategoryStatistics[] = creditCategoryStats.map(
     stats => {
       const credit_category = stats.credit_category ?? '<null:paid>';

@@ -16,7 +16,6 @@ import { getAuthorizedOrgContext } from '@/lib/organizations/organization-auth';
 
 const shared = { enabled: true };
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: 'resource-delegation-test-secret',
   isResourceTokenIssuanceEnabled: jest.fn(() => shared.enabled),
 }));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
@@ -43,6 +42,7 @@ import {
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
 const secret = 'resource-delegation-test-secret';
+const originalEnv = process.env;
 const cleanups: string[] = [];
 const { validateKiloToken } = jest.requireActual<{
   validateKiloToken: (header: string, secret: string) => Promise<{ success: boolean }>;
@@ -137,7 +137,12 @@ test('rejects the retired html-deploy resource on both issuance routes', async (
   }
 });
 
+beforeEach(() => {
+  process.env = { ...originalEnv, NEXTAUTH_SECRET: secret };
+});
+
 afterEach(async () => {
+  process.env = originalEnv;
   if (cleanups.length) {
     await db.delete(kilocode_users).where(inArray(kilocode_users.id, cleanups));
     cleanups.length = 0;

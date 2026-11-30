@@ -390,7 +390,7 @@ describe('handleSystemOneRequest', () => {
     mockVerdict(null);
     jest.mocked(getBalanceAndOrgSettings).mockResolvedValue({ balance: 1_000_000 });
     jest.mocked(isGatewayAccountRateLimited).mockResolvedValue(false);
-    jest.mocked(gatewayRateLimitKey).mockReturnValue('test-rate-limit-key');
+    jest.mocked(gatewayRateLimitKey).mockResolvedValue('test-rate-limit-key');
     jest.mocked(getRuntimeOrganizationFeatures).mockResolvedValue(DEFAULT_ORGANIZATION_FEATURES);
     jest.mocked(resolveOrganizationMemberModelDecision).mockResolvedValue(memberDecision);
     jest

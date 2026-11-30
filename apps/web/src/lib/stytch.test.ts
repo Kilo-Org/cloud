@@ -1,4 +1,4 @@
-import { describe, test, expect, beforeEach } from '@jest/globals';
+import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -9,20 +9,54 @@ import {
 } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import type { FraudFingerprintLookupResponse } from 'stytch';
+import { Client } from 'stytch';
 import { OPENCLAW_SECURITY_ADVISOR_BONUS_EXPIRY_HRS } from '@kilocode/web-shared/lib/constants';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
 import {
   saveFingerprints,
   isKnownFingerprintOfOtherUser,
   getStoredFingerprint,
+  getStytchStatus,
   handleSignupPromotion,
   emailLocalPartHasTooManyDigits,
 } from '@/lib/stytch';
+
+jest.mock('stytch', () => ({
+  ...jest.requireActual<Record<string, unknown>>('stytch'),
+  Client: jest.fn(),
+}));
 
 beforeEach(async () => {
   // Clean up any existing fingerprint data before each test
   // eslint-disable-next-line drizzle/enforce-delete-with-where
   await db.delete(stytch_fingerprints);
+});
+
+describe('getStytchStatus credentials', () => {
+  afterEach(() => {
+    globalThis.__kilocodeServerSecretRead = undefined;
+    jest.restoreAllMocks();
+  });
+
+  test.each(['blank', 'denied'])('does not fall back for a %s selected secret', async failure => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      STYTCH_PROJECT_SECRET: 'legacy-fixture',
+    });
+    const read = jest.fn(async (_name: string, _fallback: string) => {
+      if (failure === 'denied') throw new Error('private reader detail');
+      return '  ';
+    });
+    installServerSecretRead(Object.assign(read, { fromSts: () => true }));
+    const user = await insertTestUser();
+
+    await expect(
+      getStytchStatus({ ...user, has_validation_stytch: null }, 'test-telemetry-id', new Headers())
+    ).rejects.toThrow(/^Stytch credential unavailable$/);
+    expect(read).toHaveBeenCalledWith('STYTCH_PROJECT_SECRET', '');
+    expect(Client).not.toHaveBeenCalled();
+  });
 });
 
 function createMockFingerprintData(): FraudFingerprintLookupResponse {

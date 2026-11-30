@@ -1,6 +1,7 @@
 import { describe, expect, it, jest, beforeAll, afterEach } from '@jest/globals';
 import jwt from 'jsonwebtoken';
 import { TRPCError } from '@trpc/server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { and, eq } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -180,17 +181,17 @@ describe('active-sessions-router', () => {
           headers: { 'Content-Type': 'application/json' },
         })
       );
-      const { NEXTAUTH_SECRET } = await import('@kilocode/web-shared/lib/config.server');
+      const secret = getEnvVariable('NEXTAUTH_SECRET');
       const caller = await createCallerForUser(regularUser.id);
 
       const result = await invoke(caller);
 
       expect(fetchSpy.mock.calls[0]?.[0]).toBe(`https://test-ingest.example.com${path}`);
       const token = authorizationToken(fetchSpy);
-      expectSessionIngestAssertion(token, NEXTAUTH_SECRET, enabled);
+      expectSessionIngestAssertion(token, secret, enabled);
       if (path === '/api/user/web-ticket') {
         expect(result).toEqual({ token: 'opaque-web-ticket', expiresAt: 1_700_000_060 });
-        expect(() => jwt.verify('opaque-web-ticket', NEXTAUTH_SECRET)).toThrow();
+        expect(() => jwt.verify('opaque-web-ticket', secret)).toThrow();
       }
     });
   });

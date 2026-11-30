@@ -6,7 +6,6 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   get BOUNCER_URL() {
     return mockConfigState.bouncerUrl;
   },
-  INTERNAL_API_SECRET: 'test-internal-secret',
 }));
 
 import type * as BouncerClient from '@kilocode/web-shared/lib/bouncer/client';
@@ -53,6 +52,13 @@ beforeAll(() => {
 
 const mockFetch = jest.fn() as jest.MockedFunction<typeof fetch>;
 global.fetch = mockFetch;
+
+beforeEach(() => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    INTERNAL_API_SECRET: 'test-internal-secret',
+  });
+});
 
 afterEach(() => {
   mockFetch.mockReset();
@@ -984,6 +990,7 @@ describe('STS headers from the installed Bouncer auth', () => {
   describe('in sts', () => {
     beforeEach(() => {
       mode.value = 'sts';
+      delete process.env.INTERNAL_API_SECRET;
       // No legacy secret anywhere: a read of it would fail the call.
       globalThis.__kilocodeServerSecretRead = jest.fn(async () => {
         throw new Error('the legacy secret was read');

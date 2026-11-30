@@ -5,9 +5,8 @@ import type {
   KiloclawStartReason,
   KiloclawStopReason,
 } from '@kilocode/worker-utils';
-import { INTERNAL_API_SECRET, KILOCLAW_API_URL } from '@kilocode/web-shared/lib/config.server';
+import { KILOCLAW_API_URL } from '@kilocode/web-shared/lib/config.server';
 import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
-import { internalApiSecretFromSts } from '@kilocode/web-shared/lib/sts-secret-reader';
 import type {
   ImageVersionEntry,
   ProvisionInput,
@@ -128,10 +127,6 @@ export class KiloClawInternalClient {
   constructor() {
     if (!KILOCLAW_API_URL) {
       throw new Error('KILOCLAW_API_URL is not configured');
-    }
-    // The env source is known here; an STS secret is read, and checked, on each request.
-    if (!internalApiSecretFromSts() && !INTERNAL_API_SECRET) {
-      throw new Error('INTERNAL_API_SECRET is not configured');
     }
     this.baseUrl = KILOCLAW_API_URL;
   }

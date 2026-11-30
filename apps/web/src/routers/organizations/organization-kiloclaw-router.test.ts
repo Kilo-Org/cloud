@@ -1,5 +1,4 @@
 process.env.KILOCLAW_API_URL ||= 'https://claw.test';
-process.env.INTERNAL_API_SECRET ||= 'test-secret';
 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
@@ -75,7 +74,6 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => {
     ...actual,
     KILOCLAW_API_URL: 'https://claw.test',
     KILOCLAW_LEGACY_WORKER_URL: 'https://claw.test',
-    INTERNAL_API_SECRET: 'test-secret',
   };
 });
 
@@ -151,6 +149,17 @@ const kiloclawUserClientMock = jest.requireMock<KiloClawUserClientMock>(
 // (destroy, patchWebSearchConfig, restartMachine, setMyPin, removeMyPin,
 // etc.) without transcribing each procedure signature.
 let createCallerForUser: typeof TestUtilsCallerFactory;
+
+const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
+
+beforeEach(() => {
+  process.env.INTERNAL_API_SECRET = 'test-secret';
+});
+
+afterEach(() => {
+  if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
+  else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
+});
 
 beforeAll(async () => {
   const mod = await import('@/routers/test-utils');

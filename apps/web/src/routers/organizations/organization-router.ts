@@ -62,7 +62,6 @@ import {
   getCreditTransactionsForOrganizationPage,
 } from '@kilocode/web-shared/lib/creditTransactions';
 import { getCreditBlocks } from '@/lib/getCreditBlocks';
-import { getPromoCreditCategoriesByKey } from '@kilocode/web-shared/lib/promoCreditCategories';
 import { ORGANIZATION_CREDIT_ACTOR } from '@kilocode/db/credit-expiration';
 import { processOrganizationExpirations } from '@kilocode/web-shared/lib/creditExpiration';
 import { credit_transactions } from '@kilocode/db/schema';
@@ -657,8 +656,7 @@ export const organizationsRouter = createTRPCRouter({
         microdollars_used: org.microdollars_used,
         total_microdollars_acquired: org.total_microdollars_acquired,
       },
-      ORGANIZATION_CREDIT_ACTOR,
-      await getPromoCreditCategoriesByKey()
+      ORGANIZATION_CREDIT_ACTOR
     );
   }),
 

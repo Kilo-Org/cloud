@@ -4,6 +4,7 @@ import { FEATURE_HEADER, validateFeatureHeader } from '@kilocode/web-shared/lib/
 import type { MicrodollarUsageContext } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import {
   createAnonymousContext,
+  getAnonymousUserId,
   type AnonymousUserContext,
 } from '@kilocode/web-shared/lib/anonymous';
 import { canSpendPaidUsage } from '@kilocode/worker-utils/account-access';
@@ -54,6 +55,7 @@ import {
   gatewayRateLimitKey,
   isGatewayAccountRateLimited,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-account-rate-limit';
+import type { GatewayBearer } from '@kilocode/web-shared/lib/ai-gateway/handlers/gateway-bearer';
 import {
   freeModelRateLimitKey,
   isFreeModelRateLimited,
@@ -90,21 +92,25 @@ export type GatewayCaller = SignedInGatewayCaller | AnonymousGatewayCaller | Rej
 
 /**
  * Caps one account's inference request rate across every source address. Routes
- * call this before authentication: the key comes from the signed token, so a
- * flooded request costs no database query. See `isGatewayAccountRateLimited`.
+ * call this before reading the account. The key comes from the signed legacy
+ * token or the verified UTS subject, so a flooded request costs no database query.
  * Autocomplete routes skip it; see `packages/web-shared/AGENTS.md`.
  */
 export async function gatewayAccountRateLimitRejection(
   request: NextRequest,
-  ipAddress: string | undefined
+  ipAddress: string | undefined,
+  gatewayBearer?: GatewayBearer
 ): Promise<NextResponse | null> {
-  const bearer = extractBearerToken(request.headers.get('authorization'));
   let accountKey: string;
   try {
-    accountKey =
-      bearer === null
+    if (gatewayBearer?.kind === 'uts') accountKey = gatewayBearer.subject;
+    else if (gatewayBearer?.kind === 'refused') accountKey = getAnonymousUserId(ipAddress ?? '');
+    else {
+      const bearer = extractBearerToken(request.headers.get('authorization'));
+      accountKey = await (bearer === null
         ? gatewayRateLimitKey(request.headers, ipAddress)
-        : gatewayRateLimitKey(request.headers, ipAddress, await readKiloBearerSecret(bearer));
+        : gatewayRateLimitKey(request.headers, ipAddress, await readKiloBearerSecret(bearer)));
+    }
   } catch {
     return temporarilyUnavailableResponse();
   }
@@ -180,9 +186,8 @@ export async function resolveOrganizationGatewaySettings(params: {
  * Who an inference request runs as. A presented credential that failed
  * verification is never downgraded to anonymous; see `invalidTokenResponse`.
  *
- * This rule covers inference requests only. The public model catalog routes
- * return the catalog to every caller, and a verified organization member
- * receives it filtered to that member's own model access.
+ * Flag-off public catalogs keep their legacy fallback to public data. Opted-in
+ * catalogs use `getGatewayCatalogAuth` to refuse a presented bearer explicitly.
  *
  * A refused authorization always returns the authentication layer's response,
  * whether or not `passThroughAuthFailure` is set. That covers a blocked
@@ -211,6 +216,7 @@ export function resolveGatewayCaller(
       cloudAgentRuntimeProxied: auth.cloudAgentRuntimeProxied === true,
     };
   }
+  if (auth.utsRefusal) return { kind: 'rejected', response: auth.authFailedResponse };
   if (auth.rejectionReason === 'empty_organization_context') {
     return { kind: 'rejected', response: auth.authFailedResponse };
   }

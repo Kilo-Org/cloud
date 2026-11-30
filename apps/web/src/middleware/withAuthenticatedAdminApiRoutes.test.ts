@@ -147,10 +147,13 @@ test('installs runtime secrets before authenticating a protected proxy route', a
     expect(name).toBe('NEXTAUTH_SECRET');
     return 'selected-proxy-secret';
   });
-  mockInstallWebRuntimeSecrets.mockImplementationOnce(() => installServerSecretRead(read));
+  mockInstallWebRuntimeSecrets.mockImplementationOnce(() =>
+    installServerSecretRead(Object.assign(read, { fromSts: () => true }))
+  );
   try {
     await callMiddleware('/admin/api/users-export', 'admin');
     expect(read).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledWith('NEXTAUTH_SECRET', '');
     expect(mockOptions?.secret).toBe('selected-proxy-secret');
   } finally {
     globalThis.__kilocodeServerSecretRead = priorRead;
@@ -161,9 +164,14 @@ test('a missing selected signer prevents the protected middleware from running',
   const priorRead = globalThis.__kilocodeServerSecretRead;
   const missing = new Error('Selected signer is missing');
   mockOptions = undefined;
-  installServerSecretRead(async () => {
-    throw missing;
-  });
+  installServerSecretRead(
+    Object.assign(
+      async () => {
+        throw missing;
+      },
+      { fromSts: () => true }
+    )
+  );
   try {
     await expect(callMiddleware('/admin/api/users-export', 'admin')).rejects.toBe(missing);
     expect(mockOptions).toBeUndefined();

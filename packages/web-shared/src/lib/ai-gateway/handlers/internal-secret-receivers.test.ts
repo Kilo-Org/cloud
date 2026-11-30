@@ -1,7 +1,6 @@
 // Do not import `jest` from '@jest/globals': the SWC transform hoists these `jest.mock` calls only
 // with the global `jest`.
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'env-only-secret',
   AUTO_ROUTING_BENCHMARK_WORKER_URL: 'https://benchmark.example.com',
 }));
 
@@ -32,6 +31,7 @@ import { handleBenchmarkCaseInference } from './benchmark-case-inference';
 // credential refusal, with no proxy call, no log and no error text in the response.
 
 const ENV_SECRET = 'env-only-secret';
+const originalEnv = process.env;
 const DELIVERED = 'sts-delivered-secret';
 const READ_ERROR = 'STS denied the bundle request for this workload';
 const installedRead = jest.fn<Promise<string>, []>();
@@ -108,13 +108,14 @@ function deniedModels(authorization?: string): Promise<Response> {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  process.env = { ...originalEnv, INTERNAL_API_SECRET: ENV_SECRET };
   delete process.env.SECRETS_SOURCE;
   installedRead.mockResolvedValue(DELIVERED);
   globalThis.__kilocodeServerSecretRead = undefined;
 });
 
 afterEach(() => {
-  delete process.env.SECRETS_SOURCE;
+  process.env = originalEnv;
   globalThis.__kilocodeServerSecretRead = undefined;
 });
 

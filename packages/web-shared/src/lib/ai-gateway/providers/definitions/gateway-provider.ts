@@ -28,7 +28,9 @@ export async function resolveProviderApiKey(
         ? await readServerSecret(apiKey.serverSecret, () =>
             getEnvVariable('VERCEL_AI_GATEWAY_API_KEY')
           )
-        : await readServerSecret(apiKey.serverSecret);
+        : await readServerSecret(apiKey.serverSecret).catch(() => {
+            throw new Error('OpenRouter credential unavailable');
+          });
   return providerApiKeyHeaderValue(key, format);
 }
 

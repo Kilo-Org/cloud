@@ -101,10 +101,13 @@ async function refreshSource(
     ({ raw } = await fetchMetadata(source, { signal }));
     // jsonb rejects NUL characters, so such a payload would fail the write on every run.
     if (ESCAPED_NUL_PATTERN.test(JSON.stringify(raw))) {
-      throw new Error(`${source.url} returned a NUL character, which jsonb cannot store`);
+      console.error(
+        `[refresh-metadata-cache] ${source.url} returned a NUL character, which jsonb cannot store`
+      );
+      return false;
     }
-  } catch (error) {
-    console.error(`[refresh-metadata-cache] refreshing ${source.url} failed`, error);
+  } catch {
+    console.error(`[refresh-metadata-cache] refreshing ${source.url} failed`);
     return false;
   }
   await db

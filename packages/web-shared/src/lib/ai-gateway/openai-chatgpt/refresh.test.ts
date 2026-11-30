@@ -210,6 +210,29 @@ describe('resolveOpenAiChatGptAccessToken', () => {
     );
   });
 
+  afterEach(() => jest.restoreAllMocks());
+
+  it('does not refresh or take the lock when the selected client secret is denied', async () => {
+    storedRow = encryptedRow(buildConnection());
+    const previousReader = globalThis.__kilocodeServerSecretRead;
+    const name = 'OPENAI_CLIENT_SECRET';
+    const read = jest.fn(async (requestedName: string, fallback: string) => {
+      if (requestedName === name) throw new Error('synthetic-denied-marker');
+      return fallback;
+    });
+    installServerSecretRead(Object.assign(read, { fromSts: (key: string) => key === name }));
+    try {
+      await expect(resolveOpenAiChatGptAccessToken(USER_OWNER)).resolves.toEqual({
+        kind: 'failed',
+      });
+      expect(read).toHaveBeenCalledWith(name, '');
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(mockDb.transaction).not.toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = previousReader;
+    }
+  });
+
   it('returns a fresh access token without any network call', async () => {
     storedRow = encryptedRow(buildConnection({ expires_at: nowSeconds() + 3600 }));
 

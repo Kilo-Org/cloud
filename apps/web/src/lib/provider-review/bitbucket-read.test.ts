@@ -1,6 +1,6 @@
 import { describe, expect, it, beforeEach, afterEach } from '@jest/globals';
 import crypto from 'node:crypto';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { createSignedToken } from '@/lib/signed-token';
 import {
   getMergeRestrictions,
@@ -28,7 +28,6 @@ jest.mock('@/lib/integrations/platforms/bitbucket/workspace-access-token-reposit
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   GIT_TOKEN_SERVICE_API_URL: 'https://token-service.example.com',
-  NEXTAUTH_SECRET: 'bitbucket-inbox-test-secret',
 }));
 
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
@@ -2004,7 +2003,7 @@ describe('listInbox', () => {
       })
     ).toString('base64url');
     const signature = crypto
-      .createHmac('sha256', NEXTAUTH_SECRET)
+      .createHmac('sha256', getEnvVariable('NEXTAUTH_SECRET'))
       .update(encoded)
       .digest('base64url');
     const page = await listInbox(ORG_OWNER, `${encoded}.${signature}`);

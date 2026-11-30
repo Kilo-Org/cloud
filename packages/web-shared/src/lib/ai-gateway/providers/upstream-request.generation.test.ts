@@ -61,6 +61,7 @@ describe('fetchGeneration', () => {
       expect.objectContaining({
         baseDelayMs: 5_000,
         maxDelayMs: 75 * 1_000,
+        requestErrorMessage: 'Generation lookup request failed',
       })
     );
 

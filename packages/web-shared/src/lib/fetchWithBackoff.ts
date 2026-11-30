@@ -18,6 +18,7 @@ export async function fetchWithBackoff(
   const startedAt = performance.now();
   const hasElapsed = () => performance.now() - startedAt > maxDelayMs - nextDelay;
   const retryResponse = options?.retryResponse ?? (r => r.status >= 500);
+  const requestErrorMessage = options?.requestErrorMessage;
 
   let nextDelay = baseDelayMs * (1 + (Math.random() - 0.5) / 10);
   while (true) {
@@ -27,6 +28,11 @@ export async function fetchWithBackoff(
         return response;
       }
       if (hasElapsed()) {
+        if (requestErrorMessage !== undefined) {
+          console.warn(`${requestErrorMessage}: HTTP ${response.status}`);
+          return response;
+        }
+
         let status = -1;
         let statusText = 'failed to even get headers';
         try {
@@ -53,16 +59,19 @@ export async function fetchWithBackoff(
       }
     } catch (err) {
       if (hasElapsed()) {
-        const error =
-          options?.requestErrorMessage === undefined ? err : new Error(options.requestErrorMessage);
-        captureException(error, {
+        if (requestErrorMessage !== undefined) {
+          const error = new Error(requestErrorMessage);
+          captureException(error, { tags: { source: 'fetch_with_backoff' } });
+          throw error;
+        }
+        captureException(err, {
           tags: { source: 'fetch_with_backoff' },
           extra: {
             input: typeof input === 'string' ? input : 'Request object',
             elapsedMs: performance.now() - startedAt,
           },
         });
-        throw error;
+        throw err;
       }
     }
     await new Promise(res => setTimeout(res, nextDelay));

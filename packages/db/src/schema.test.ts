@@ -1049,6 +1049,14 @@ describe('database schema', () => {
     const rollback = new Error('rollback Enkrypt partition fixtures');
     await expect(
       schemaTestDb.db.transaction(async tx => {
+        const [apiKind] = await tx
+          .insert(schema.api_kind)
+          .values({ api_kind: 'chat_completions' })
+          .onConflictDoUpdate({
+            target: schema.api_kind.api_kind,
+            set: { api_kind: 'chat_completions' },
+          })
+          .returning();
         const [decision] = await tx
           .insert(schema.enkrypt_usage_decision)
           .values({ decision: 'allowed' })
@@ -1057,7 +1065,7 @@ describe('database schema', () => {
             set: { decision: 'allowed' },
           })
           .returning();
-        if (!decision) throw new Error('Missing Enkrypt decision fixture');
+        if (!apiKind || !decision) throw new Error('Missing Enkrypt lookup fixtures');
 
         const now = new Date();
         const timestamps = [0, 1].map(offset =>
@@ -1068,6 +1076,7 @@ describe('database schema', () => {
           organization_id: crypto.randomUUID(),
           kilo_user_id: 'oauth/enkrypt-partition-test',
           microdollar_usage_id: crypto.randomUUID(),
+          api_kind_id: apiKind.api_kind_id,
           decision_id: decision.decision_id,
           charged_microdollars: 100,
         };

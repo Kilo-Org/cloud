@@ -16,6 +16,9 @@ jest.mock('@/lib/auth/device-sessions', () => ({
 jest.mock('@/lib/auth/passkey', () => ({
   cleanupExpiredPasskeyRows: jest.fn(),
 }));
+jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
+  cleanupExpiredBrowserAuthorityRows: jest.fn(),
+}));
 jest.mock('@/lib/kiloclaw/access-codes', () => ({ cleanupExpiredAccessCodes: jest.fn() }));
 jest.mock('@/lib/integrations/github/install-state', () => ({
   cleanupExpiredInstallStates: jest.fn(),

@@ -16,7 +16,7 @@ const WORKFLOWS = 'Kilo-Org/cloud/.github/workflows';
 const MAIN = 'refs/heads/main';
 const CARVE_OUT_EVENTS = ['workflow_run', 'schedule', 'workflow_dispatch'];
 
-type StsEnvironment = 'production' | 'staging' | 'development';
+type StsEnvironment = 'production' | 'staging';
 
 type Expected = {
   workload: string;
@@ -88,6 +88,24 @@ const EXPECTED: Expected[] = [
     carveOut: true,
   },
   {
+    workload: 'ci-cloud-catalog-merge',
+    stsEnvironment: 'production',
+    environment: 'production-catalog-merge',
+    workflow: 'kilo-mcp-catalog.yml',
+    events: ['push'],
+    secrets: ['MCP_CATALOG_TOKEN_SECRET'],
+    carveOut: false,
+  },
+  {
+    workload: 'ci-cloud-extension-release',
+    stsEnvironment: 'production',
+    environment: 'release',
+    workflow: 'extension-store-release.yml',
+    events: ['workflow_dispatch'],
+    secrets: ['KILOCODE_MAINTAINER_APP_KEY'],
+    carveOut: false,
+  },
+  {
     workload: 'ci-kilo-app-release',
     stsEnvironment: 'production',
     environment: 'release',
@@ -119,6 +137,7 @@ const EXPECTED: Expected[] = [
 const GITHUB_ENVIRONMENTS = [
   'production',
   'staging',
+  'production-catalog-merge',
   ...VERCEL_STAGE.map(stage => stage.environment),
   'release',
   'kilo-mcp-release',
@@ -225,7 +244,7 @@ describe('shipped Kilo-Org/cloud CI bundle policies', () => {
         throw new Error(`${expected.workload} is not served in ${expected.stsEnvironment}`);
       }
       expect(policy.identity.environment).toBe(expected.environment);
-      for (const other of ['production', 'staging', 'development'] as const) {
+      for (const other of ['production', 'staging'] as const) {
         if (other !== expected.stsEnvironment) {
           expect(policyIndex.get(other, expected.workload)).toBeNull();
         }
@@ -300,6 +319,11 @@ describe('shipped Kilo-Org/cloud CI bundle policies', () => {
         { workload: policy.workload }
       );
       if (outcome.status === 'verified') {
+        if (policy.workload === 'ci-cloud-catalog-merge' && environment === 'production') {
+          expect(outcome.workload).toBe('ci-deploy-cloud-mcp-catalog');
+          expect(policyIndex.get('production', outcome.workload)?.secrets).toEqual([]);
+          continue;
+        }
         expect(
           EXPECTED.some(
             other =>
@@ -346,7 +370,7 @@ describe('shipped Kilo-Org/cloud CI bundle policies', () => {
     });
 
     it('opens at most the project token of the GitHub environment a stage or promote job runs in', async () => {
-      for (const stsEnvironment of ['production', 'staging', 'development'] as const) {
+      for (const stsEnvironment of ['production', 'staging'] as const) {
         const { verify } = await fixture(stsEnvironment);
         for (const file of ['stage-vercel-deployment.yml', 'promote-vercel-deployment.yml']) {
           for (const environment of GITHUB_ENVIRONMENTS) {

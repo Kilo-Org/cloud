@@ -1,3 +1,4 @@
+import { timingSafeEqual } from '@kilocode/encryption';
 import {
   createWorkerSecrets,
   type BundleBinding,
@@ -33,6 +34,7 @@ type LegacySecretValue = string | { get(): Promise<string> };
  */
 export type UserDataExportSecretsEnv = Partial<Record<BindingName, LegacySecretValue>> & {
   SECRETS_SOURCE?: string;
+  SECRETS_COMPARE_ENABLED?: string;
   STS?: BundleBinding;
 };
 
@@ -63,22 +65,114 @@ export async function readUserDataExportSecret(
   name: UserDataExportSecretName,
   ctx?: SecretsExecutionContext
 ): Promise<string> {
-  if (secretsSource(env) === 'sts') {
-    const binding = env.STS;
-    if (binding === undefined) {
-      throw new Error('SECRETS_SOURCE is "sts" but the STS service binding is missing');
-    }
-    let client = stsClients.get(binding);
-    if (client === undefined) {
-      client = createWorkerSecrets(binding);
-      stsClients.set(binding, client);
-    }
-    return client.get(name, ctx);
-  }
+  if (secretsSource(env) === 'sts') return readBundleSecret(env.STS, name, ctx);
   const bindingName = BINDINGS[name];
   const value = env[bindingName];
   if (value === undefined) {
     throw new Error(`${bindingName} is not configured`);
   }
   return typeof value === 'string' ? value : value.get();
+}
+
+async function readBundleSecret(
+  binding: BundleBinding | undefined,
+  name: UserDataExportSecretName,
+  ctx?: SecretsExecutionContext
+): Promise<string> {
+  if (binding === undefined) {
+    throw new Error('SECRETS_SOURCE is "sts" but the STS service binding is missing');
+  }
+  let client = stsClients.get(binding);
+  if (client === undefined) {
+    client = createWorkerSecrets(binding);
+    stsClients.set(binding, client);
+  }
+  return client.get(name, ctx);
+}
+
+const R2_PAIR = 'R2_ACCESS_KEY_ID+R2_SECRET_ACCESS_KEY';
+const COMPARE_DEADLINE_MS = 25_000;
+
+type AuthSecret = 'INTERNAL_API_SECRET' | 'NEXTAUTH_SECRET';
+type Comparison = 'match' | 'mismatch' | 'unproven';
+type AdmittedRead =
+  | { route: 'dispatch' | 'download'; secret: AuthSecret; selected: string }
+  | { route: 'ready_notification'; secret: 'INTERNAL_API_SECRET'; selected: string }
+  | { route: 'download_signing'; selected: readonly [string, string] };
+
+const compared = new WeakMap<BundleBinding, Set<AuthSecret | typeof R2_PAIR>>();
+
+/** Observe a serving value from an admitted export operation without changing its response. */
+export function compareUserDataExportSecrets(
+  env: UserDataExportSecretsEnv,
+  ctx: SecretsExecutionContext | undefined,
+  read: AdmittedRead
+): void {
+  if (env.SECRETS_COMPARE_ENABLED !== 'true' || !ctx) return;
+  const source = env.SECRETS_SOURCE ?? 'secrets-store';
+  const binding = env.STS;
+  if (source !== 'secrets-store' || !binding) return;
+  const secret = read.route === 'download_signing' ? R2_PAIR : read.secret;
+  const started = compared.get(binding) ?? new Set<AuthSecret | typeof R2_PAIR>();
+  if (started.has(secret)) return;
+
+  const gate = Promise.withResolvers<boolean>();
+  const work = gate.promise
+    .then(async registered => {
+      if (!registered) return;
+      const result = await compareWithDeadline(binding, read);
+      console.log('user_data_export_secrets_compare', {
+        route: read.route,
+        secret,
+        source,
+        result,
+      });
+    })
+    .catch(() => undefined);
+  try {
+    ctx.waitUntil(work);
+  } catch {
+    gate.resolve(false);
+    return;
+  }
+  started.add(secret);
+  compared.set(binding, started);
+  gate.resolve(true);
+}
+
+async function compareWithDeadline(
+  binding: BundleBinding,
+  read: AdmittedRead
+): Promise<Comparison> {
+  const deadline = Promise.withResolvers<Comparison>();
+  const timer = setTimeout(() => deadline.resolve('unproven'), COMPARE_DEADLINE_MS);
+  try {
+    return await Promise.race([compareAdmittedRead(binding, read), deadline.promise]);
+  } catch {
+    return 'unproven';
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function compareAdmittedRead(
+  binding: BundleBinding,
+  read: AdmittedRead
+): Promise<Comparison> {
+  if (read.route !== 'download_signing') {
+    return compareValue(read.selected, await readBundleSecret(binding, read.secret));
+  }
+  const [accessKeyId, secretAccessKey] = await Promise.all([
+    readBundleSecret(binding, 'R2_ACCESS_KEY_ID'),
+    readBundleSecret(binding, 'R2_SECRET_ACCESS_KEY'),
+  ]);
+  const idResult = compareValue(read.selected[0], accessKeyId);
+  const secretResult = compareValue(read.selected[1], secretAccessKey);
+  if (idResult === 'unproven' || secretResult === 'unproven') return 'unproven';
+  return idResult === 'match' && secretResult === 'match' ? 'match' : 'mismatch';
+}
+
+function compareValue(selected: string, bundled: string): Comparison {
+  if (!selected || !bundled) return 'unproven';
+  return timingSafeEqual(selected, bundled) ? 'match' : 'mismatch';
 }

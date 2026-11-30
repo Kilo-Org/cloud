@@ -77,6 +77,8 @@ import {
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { KILO_TOKEN_ADMISSION_OBSERVATION_FLAG } from '@kilocode/worker-utils/kilo-token-admission-observation';
 import { gatewayRateLimitKey } from '@kilocode/web-shared/lib/ai-gateway/gateway-account-rate-limit';
+import { resolveGatewayCaller } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
   KILO_TOKEN_MAX_LIFETIME_SECONDS,
   KILO_TOKEN_VERSION,
@@ -509,6 +511,41 @@ describe('getUserFromAuth', () => {
 
     expect(result.user).toBeNull();
     expect(result.credentialsRejected).toBe(true);
+  });
+
+  test('returns 503 instead of anonymous access when a bearer signer is unavailable', async () => {
+    const token = signPolicyClaims({
+      version: KILO_TOKEN_VERSION,
+      kiloUserId: 'signer-unavailable-fixture',
+      apiTokenPepper: 'fixture-pepper',
+      env: process.env.NODE_ENV,
+      aud: KILO_GATEWAY_AUDIENCE,
+    });
+    mockHeaders.mockResolvedValue(new Headers({ authorization: `Bearer ${token}` }));
+    const read = jest
+      .fn<Promise<string>, [string, string]>()
+      .mockRejectedValue(new Error('STS denied'));
+    installServerSecretRead(read);
+    try {
+      const auth = await getUserFromAuth({
+        adminOnly: false,
+        expectedAudience: KILO_GATEWAY_AUDIENCE,
+      });
+      const caller = resolveGatewayCaller(auth, { allowAnonymous: true, ipAddress: '192.0.2.1' });
+
+      expect(read).toHaveBeenCalledWith('NEXTAUTH_SECRET', NEXTAUTH_SECRET);
+      expect(caller.kind).toBe('rejected');
+      if (caller.kind !== 'rejected') return;
+      expect(caller.response).toBe(auth.authFailedResponse);
+      expect(caller.response.status).toBe(503);
+      await expect(caller.response.json()).resolves.toEqual({
+        success: false,
+        error: 'Token verification unavailable',
+      });
+      expect(mockGetServerSession).not.toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = undefined;
+    }
   });
 
   test('does not flag a request that presented no credential', async () => {
@@ -1221,6 +1258,10 @@ describe('getUserFromAuth', () => {
 });
 
 describe('getUserFromSession', () => {
+  beforeEach(() => {
+    mockHeaders.mockResolvedValue(new Headers());
+  });
+
   test('returns the session user id for a valid session', async () => {
     mockGetServerSession.mockResolvedValue({ kiloUserId: 'session-user-id' });
 
@@ -1359,6 +1400,46 @@ describe('credential issuance authentication guards', () => {
     expect(result.user?.id).toBe(user.id);
     expect(result.webSessionId).toBe('per-session-id');
     expect(result.webSessionPepper).toBe('current-web-session-pepper');
+  });
+
+  test('returns the presented token expiry, not the renewed session expiry, when requested', async () => {
+    const user = await insertTestUser({ web_session_pepper: 'current-web-session-pepper' });
+    mockHeaders.mockResolvedValue(new Headers());
+    const exp = Math.floor(Date.now() / 1000) + 60;
+    mockGetServerSession.mockImplementationOnce(async (opts: typeof sessionAuthOptions) =>
+      opts.callbacks.session({
+        session: {
+          user: { id: user.id, name: user.google_user_name, email: user.google_user_email },
+          expires: new Date((exp + 3600) * 1000).toISOString(),
+          kiloUserId: user.id,
+          isNewUser: false,
+          isAdmin: false,
+        },
+        token: {
+          sub: user.id,
+          kiloUserId: user.id,
+          webSessionId: 'per-session-id',
+          webSessionPepper: 'current-web-session-pepper',
+          exp,
+          iat: exp - 60,
+          isAdmin: false,
+          version: KILO_TOKEN_VERSION,
+        },
+        user: { id: user.id, email: user.google_user_email, emailVerified: null },
+        trigger: 'update',
+        newSession: {},
+      })
+    );
+
+    await expect(
+      getUserFromSessionForCredentialIssuance({ includeVerifiedExpiry: true })
+    ).resolves.toMatchObject({
+      user: { id: user.id },
+      webSessionId: 'per-session-id',
+      webSessionPepper: 'current-web-session-pepper',
+      verifiedExpiresAt: new Date(exp * 1000).toISOString(),
+    });
+    expect(mockGetServerSession).toHaveBeenCalledTimes(1);
   });
 
   test('a bearer credential carries no webSessionId', async () => {

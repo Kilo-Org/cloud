@@ -5,6 +5,7 @@ import {
   cookieValues,
   isBrowserSessionBindingCurrent,
   utsBrowserSessionEnvironment,
+  utsBrowserSessionServingEnvironment,
 } from './browser-session-config';
 
 describe('utsBrowserSessionEnvironment', () => {
@@ -38,6 +39,19 @@ describe('utsBrowserSessionEnvironment', () => {
   ])('%j serves %s', (runtime, expected) => {
     expect(utsBrowserSessionEnvironment(runtime)).toBe(expected);
   });
+});
+
+test('switch-off serving is limited to registered deployments without enabling issuance', () => {
+  const staging = {
+    UTS_BROWSER_SESSIONS: 'off',
+    VERCEL_ENV: 'preview',
+    VERCEL_TARGET_ENV: 'staging',
+  };
+  expect(utsBrowserSessionEnvironment(staging)).toBeNull();
+  expect(utsBrowserSessionServingEnvironment(staging)).toBe('staging');
+  expect(
+    utsBrowserSessionServingEnvironment({ ...staging, VERCEL_TARGET_ENV: 'preview' })
+  ).toBeNull();
 });
 
 describe('browserSessionCookieNames', () => {

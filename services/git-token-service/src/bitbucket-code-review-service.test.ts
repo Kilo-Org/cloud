@@ -507,6 +507,45 @@ describe('BitbucketCodeReviewService.getPullRequest', () => {
     ).resolves.toEqual({ success: false, reason: 'temporarily_unavailable' });
   });
 
+  it.each([
+    {
+      name: 'network failure naming the repository',
+      thrown: new TypeError(
+        'fetch failed: https://api.bitbucket.org/2.0/repositories/acme/widgets/pullrequests/42?q=secret'
+      ),
+      errorClass: 'TypeError',
+    },
+    {
+      name: 'timeout',
+      thrown: new DOMException('acme/widgets timed out', 'TimeoutError'),
+      errorClass: 'TimeoutError',
+    },
+    {
+      name: 'custom error class',
+      thrown: Object.assign(new Error('acme/widgets'), { name: 'acme/widgets' }),
+      errorClass: 'other',
+    },
+    { name: 'non-Error rejection', thrown: 'acme/widgets', errorClass: 'other' },
+  ])('logs only fixed transport failure labels for a $name', async ({ thrown, errorClass }) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const fetchMock = vi.fn().mockRejectedValueOnce(thrown);
+
+      await expect(
+        service(fetchMock).codeReviewService.getPullRequest(pullRequestTarget)
+      ).resolves.toEqual({ success: false, reason: 'temporarily_unavailable' });
+      expect(warn).toHaveBeenCalledWith('[bitbucket-code-review] Provider failure', {
+        providerErrorCode: 'request_failed',
+        providerStatus: null,
+        mappedReason: 'temporarily_unavailable',
+        providerTransportFailure: { method: 'GET', errorClass, signalAborted: false },
+      });
+      expect(JSON.stringify(warn.mock.calls)).not.toMatch(/acme|widgets|secret/);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it('rejects a fork source returned by the exact pull request endpoint', async () => {
     const fetchMock = vi.fn().mockResolvedValueOnce(
       jsonResponse(

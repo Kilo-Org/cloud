@@ -1,4 +1,6 @@
+import { setImmediate } from 'node:timers/promises';
 import { NextRequest } from 'next/server';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
 const mockCaptureException = jest.fn();
 let mockHealthSecret = 'test-monitor-secret';
@@ -101,6 +103,18 @@ describe('GET /api/code-reviews/up', () => {
     await expect(response.json()).resolves.toEqual({ healthy: false });
   });
 
+  it('accepts the selected review probe key instead of the environment key', async () => {
+    installServerSecretRead(async name =>
+      name === 'CODE_REVIEW_HEALTH_SECRET' ? 'selected-review-key' : ''
+    );
+    try {
+      expect((await GET(makeRequest())).status).toBe(401);
+      expect((await GET(makeRequest('selected-review-key'))).status).toBe(200);
+    } finally {
+      globalThis.__kilocodeServerSecretRead = undefined;
+    }
+  });
+
   it('returns healthy when no detectors trip', async () => {
     const response = await GET(makeRequest());
 
@@ -173,6 +187,7 @@ describe('GET /api/code-reviews/up', () => {
     const first = GET(makeRequest());
     const second = GET(makeRequest());
     try {
+      await setImmediate();
       expect(transactionSpy).toHaveBeenCalledTimes(2);
     } finally {
       release();

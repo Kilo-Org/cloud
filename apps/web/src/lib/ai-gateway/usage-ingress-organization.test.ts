@@ -28,6 +28,7 @@ jest.mock('@sentry/nextjs', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   NEXTAUTH_SECRET: 'synthetic-auth-secret',
+  NEXTAUTH_URL: 'http://localhost:3000',
   USAGE_INGEST_URL: 'https://synthetic.invalid/usage',
   USAGE_INGEST_PUBLISH_SECRET: 'synthetic-secret',
 }));

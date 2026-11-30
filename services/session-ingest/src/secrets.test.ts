@@ -1,8 +1,13 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
 import {
+  readBundleSecret,
+  readLegacySecret,
   readSessionIngestSecret,
+  resetStsReadMarkerForTest,
   secretsSource,
+  secretsSourceLabel,
+  STS_SOURCE_READ_EVENT,
   type SessionIngestSecretName,
   type SessionIngestSecretsEnv,
 } from './secrets';
@@ -65,6 +70,12 @@ describe('secretsSource', () => {
 
   it('fails closed on an unknown source', () => {
     expect(() => secretsSource({ SECRETS_SOURCE: 'infisical' })).toThrow(/SECRETS_SOURCE/);
+  });
+
+  it('labels an unknown source as invalid instead of echoing it', () => {
+    expect(secretsSourceLabel({})).toBe('secrets-store');
+    expect(secretsSourceLabel({ SECRETS_SOURCE: 'sts' })).toBe('sts');
+    expect(secretsSourceLabel({ SECRETS_SOURCE: 'infisical' })).toBe('invalid');
   });
 });
 
@@ -144,5 +155,68 @@ describe('readSessionIngestSecret', () => {
     expect(await readSessionIngestSecret(env, 'INTERNAL_API_SECRET')).toBe('bundle-internal');
     expect(await readSessionIngestSecret(env, 'INTERNAL_API_SECRET')).toBe('bundle-internal');
     expect(sts.getBundle).toHaveBeenCalledOnce();
+  });
+});
+
+describe('the raw readers', () => {
+  it('read their own source whatever SECRETS_SOURCE selects', async () => {
+    const store = storeSecret('legacy-share');
+    const sts = stsBinding(okBundle({ SESSION_SHARE_JWT_SECRET: 'bundle-share' }));
+    const env = {
+      ...legacyEnv('SESSION_SHARE_JWT_SECRET', store.secret),
+      STS: sts.binding,
+      SECRETS_SOURCE: 'sts',
+    };
+
+    expect(await readLegacySecret(env, 'SESSION_SHARE_JWT_SECRET')).toBe('legacy-share');
+    expect(await readBundleSecret(sts.binding, 'SESSION_SHARE_JWT_SECRET')).toBe('bundle-share');
+    expect(store.get).toHaveBeenCalledOnce();
+    expect(sts.getBundle).toHaveBeenCalledOnce();
+  });
+});
+
+describe('the selected STS read marker', () => {
+  beforeEach(() => {
+    resetStsReadMarkerForTest();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function markerLines(log: { mock: { calls: unknown[][] } }) {
+    return log.mock.calls.filter(call => call[0] === STS_SOURCE_READ_EVENT);
+  }
+
+  it('logs once, on the first non-empty value the sts source serves', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const empty = stsBinding(okBundle({ SESSION_SHARE_JWT_SECRET: '' }));
+    const served = stsBinding(okBundle({ SESSION_SHARE_JWT_SECRET: 'bundle-share' }));
+
+    await readSessionIngestSecret(
+      { STS: empty.binding, SECRETS_SOURCE: 'sts' },
+      'SESSION_SHARE_JWT_SECRET'
+    );
+    expect(markerLines(log)).toEqual([]);
+
+    const env = { STS: served.binding, SECRETS_SOURCE: 'sts' };
+    await readSessionIngestSecret(env, 'SESSION_SHARE_JWT_SECRET');
+    await readSessionIngestSecret(env, 'SESSION_SHARE_JWT_SECRET');
+
+    expect(markerLines(log)).toEqual([[STS_SOURCE_READ_EVENT, { source: 'sts' }]]);
+    expect(JSON.stringify(log.mock.calls)).not.toContain('bundle-share');
+  });
+
+  it('is never logged by the legacy source or a raw read', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const store = storeSecret('legacy-share');
+    const sts = stsBinding(okBundle({ SESSION_SHARE_JWT_SECRET: 'bundle-share' }));
+    const env = { ...legacyEnv('SESSION_SHARE_JWT_SECRET', store.secret), STS: sts.binding };
+
+    expect(await readSessionIngestSecret(env, 'SESSION_SHARE_JWT_SECRET')).toBe('legacy-share');
+    expect(await readBundleSecret(sts.binding, 'SESSION_SHARE_JWT_SECRET')).toBe('bundle-share');
+    expect(await readLegacySecret(env, 'SESSION_SHARE_JWT_SECRET')).toBe('legacy-share');
+
+    expect(markerLines(log)).toEqual([]);
   });
 });

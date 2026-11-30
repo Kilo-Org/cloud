@@ -4,14 +4,19 @@ import {
 } from '@kilocode/worker-utils/internal-auth-observation';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { z } from 'zod';
-import { readO11ySecret, type O11ySecretsEnv } from './secrets';
+import { readO11yAnalyticsToken, type O11ySecretsEnv } from './secrets';
 
 /**
- * Item 9 of the secrets design (section 9.4), read side. `notifications` and `usage-ingest` have no
- * Logpush, so their `kilo_internal_auth` counter lines also become Analytics Engine data points in
- * the shared `kilo_internal_auth` dataset. This Worker already has Logpush and the Analytics Engine
- * SQL credentials its alerting uses, so once a minute it reads one closed window and writes the
- * same line shape to the log, where Logpush ships it to Axiom beside every other receiver's lines.
+ * Item 9 of the secrets design (section 9.4), read side. `notifications` and `usage-ingest` also
+ * write each `kilo_internal_auth` counter line as an Analytics Engine data point in the shared
+ * `kilo_internal_auth` dataset. This Worker has Logpush and the Analytics Engine SQL credentials
+ * its alerting uses, so once a minute it reads one closed window and writes the same line shape,
+ * with `source: 'analytics_engine'` and its `window`, to the log, where Logpush ships it to Axiom.
+ *
+ * Both writers have Logpush as well, so their own lines (no `source`) reach Axiom directly too.
+ * Per-receiver totals for `notifications` and `usage-ingest` use only this relay stream: take the
+ * `source: 'analytics_engine'` lines and drop the direct ones, or each request counts twice. Every
+ * other receiver has only its direct stream.
  *
  * A data point can reach Analytics Engine after the minute it counts for, so the reader runs two
  * minutes behind: it reads the window `[T-3m, T-2m)` for the cron's own scheduled time `T` (not the
@@ -90,7 +95,7 @@ export async function summarizeInternalAuthCounter(
   const window = windowStartSeconds(scheduledTimeMs);
   let token: string;
   try {
-    token = await readO11ySecret(env, 'O11Y_CF_AE_API_TOKEN', ctx);
+    token = await readO11yAnalyticsToken(env, ctx);
   } catch {
     log('o11y_internal_auth_summary_failed', { reason: 'token' });
     return;

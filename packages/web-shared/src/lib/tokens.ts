@@ -13,6 +13,7 @@ import { z } from 'zod';
 import jwt from 'jsonwebtoken';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 
 /**
  * @deprecated Use `KILO_TOKEN_VERSION`. One test file outside this change holds
@@ -32,6 +33,11 @@ const jwtSigningAlgorithm = 'HS256';
  * treated as the former. Delete this constant once no released client sends it.
  */
 const ANONYMOUS_BEARER_SENTINEL = 'anonymous';
+
+export async function readKiloBearerSecret(bearer: string | null): Promise<string> {
+  if (bearer === null || bearer === ANONYMOUS_BEARER_SENTINEL) return NEXTAUTH_SECRET;
+  return readServerSecret('NEXTAUTH_SECRET', NEXTAUTH_SECRET);
+}
 
 /**
  * The claims a verified Kilo bearer carries, taken from the shared payload
@@ -70,9 +76,9 @@ export type JWTTokenExtraPayload = Pick<
   | 'orgMemberships'
 >;
 
-function tryJwtVerify(token: string) {
+function tryJwtVerify(token: string, secret: string) {
   try {
-    const verified = jwt.verify(token, NEXTAUTH_SECRET, {
+    const verified = jwt.verify(token, secret, {
       algorithms: [jwtSigningAlgorithm],
     });
     const parsed = kiloTokenClaims.safeParse(verified);
@@ -114,6 +120,7 @@ export function isRejectedCredentialReason(reason: string | undefined): boolean 
 }
 
 type AuthorizationHeaderOptions = {
+  secret?: string;
   expectedAudience?: string;
   runtimeProxyAttestationVerified?: boolean;
   // Derive from an actual Request URL or fixed route path, never a request header.
@@ -124,6 +131,15 @@ type AuthorizationHeaderOptions = {
    * does not report the decision twice.
    */
   observeAdmission?: boolean;
+  /**
+   * Set only for a route that opted in to UTS while the mode admits both families
+   * (`legacy-and-uts`). A token the audience policy admitted but that names more
+   * than one audience is then refused, even when the expected one is among them
+   * (design 9.1, Q40), and only that refusal carries `multipleAudiencesRefused`.
+   * A token without an audience stays accepted, as everywhere the legacy path
+   * accepts it today.
+   */
+  singleLegacyAudience?: boolean;
 };
 
 export function validateAuthorizationHeader(
@@ -148,7 +164,7 @@ export function validateAuthorizationHeader(
     };
   }
 
-  const payload = tryJwtVerify(token);
+  const payload = tryJwtVerify(token, options?.secret ?? NEXTAUTH_SECRET);
 
   if (!payload) {
     const traceability_logging_id = crypto.randomUUID();
@@ -181,6 +197,22 @@ function admitVerifiedToken(
     return {
       error: `Invalid token (${traceability_logging_id})`,
       reason: 'audience_not_allowed',
+    };
+  }
+
+  // Q40 on a dual-mode route. The reason stays the existing audience refusal, so the
+  // admission telemetry gains no outcome; the flag tells the caller this refusal apart.
+  if (
+    options?.singleLegacyAudience === true &&
+    Array.isArray(payload.aud) &&
+    payload.aud.length > 1
+  ) {
+    const traceability_logging_id = crypto.randomUUID();
+    warnExceptInTest(`Invalid token (${traceability_logging_id})`);
+    return {
+      error: `Invalid token (${traceability_logging_id})`,
+      reason: 'audience_not_allowed',
+      multipleAudiencesRefused: true as const,
     };
   }
 

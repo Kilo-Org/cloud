@@ -71,12 +71,12 @@
     // `sts` (the bundle over the `STS` binding). An absent value means `secrets-store`; any other
     // value refuses every read. The `sts` source never falls back to the Secrets Store.
     // `env.staging` deploys no STS binding, so it keeps the default.
-    "SECRETS_SOURCE": "secrets-store",
+    "SECRETS_SOURCE": "sts",
   },
   // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is
   // what STS authorizes on and must equal this Worker's top-level name; services/sts/policy/
   // cloudflare-scim-sync.yaml grants WORKOS_API_KEY, WORKOS_CLIENT_ID and INTERNAL_API_SECRET.
-  // Nothing reads it while SECRETS_SOURCE is `secrets-store`.
+  // The Secrets Store bindings remain available for rollback.
   "services": [
     {
       "binding": "STS",
@@ -142,6 +142,7 @@
   "env": {
     "staging": {
       "name": "cloudflare-scim-sync-staging",
+      "logpush": true,
       "workers_dev": false,
       // A config that binds STS names its schedule in every block
       // (services/sts/test/repo/worker-configs.ts); staging keeps the same watchdog cron as

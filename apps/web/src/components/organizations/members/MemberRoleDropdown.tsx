@@ -18,7 +18,7 @@ import {
   useIsKiloAdmin,
   useUserOrganizationRole,
 } from '@/components/organizations/OrganizationContext';
-import { useSession } from 'next-auth/react';
+import { useBrowserViewer } from '@/components/auth/UtsSessionProvider';
 import { toast } from 'sonner';
 
 const getRoleBadgeVariant = (role: string) => {
@@ -72,9 +72,7 @@ export function MemberRoleDropdown({
 }: MemberRoleDropdownProps) {
   const currentUserRole = useUserOrganizationRole();
   const isKiloAdmin = useIsKiloAdmin();
-  const session = useSession();
-  const kiloUserId = session?.data?.user?.id;
-  const kiloUserEmail = session?.data?.user?.email;
+  const { id: kiloUserId, email: kiloUserEmail, identityPending } = useBrowserViewer();
 
   const mutation = useUpdateMemberRole();
 
@@ -110,6 +108,7 @@ export function MemberRoleDropdown({
 
   // Show as read-only badge if explicitly requested or if user doesn't have permission to edit
   if (
+    identityPending ||
     showAsReadOnly ||
     member.status !== 'active' ||
     !canEditRole ||

@@ -36,10 +36,10 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import { bytesToBase64url } from '@kilocode/worker-utils/base64url';
 import { deriveCallbackToken } from '@kilocode/worker-utils/callback-token';
-import { observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import type { Context, Hono } from 'hono';
 import * as z from 'zod';
+import { authMiddleware } from './auth';
 import type { HonoEnv } from './hono-env';
 import { BENCHMARK_CASE_HEADER, verifyCaseInferenceCapability } from './case-inference-capability';
 import { readAutoRoutingBenchmarkSecret, requestContext } from './secrets';
@@ -52,6 +52,7 @@ import {
   refusePaidModelRequestStatements,
   selectPaidModelRequestPayerStatements,
   type PaidCaseKey,
+  type PaidCaseRunRow,
   type PaidModelRequestRow,
 } from './paid-case-store';
 import { PaidBenchmarkPlanSchema } from './paid-benchmark-plan';
@@ -59,9 +60,6 @@ import { reconcilePaidPayerReceipts } from './paid-benchmark';
 
 /** A disconnected runner's drain stops here; the writer has already seen the real usage. */
 const ADMITTED_DRAIN_MAX_BYTES = 32 * 1024 * 1024;
-
-/** An internal bearer longer than this is not a secret anyone provisioned. */
-const MAX_INTERNAL_BEARER_LENGTH = 512;
 
 /** Request bodies are JSON; a larger body is not a benchmark case prompt. */
 export const CASE_INFERENCE_BODY_MAX_BYTES = 8 * 1024 * 1024;
@@ -1126,38 +1124,6 @@ export async function createCaseInferenceDeps(
 }
 
 /**
- * The gateway's authenticated admission callback: consume the exact assignment once, before
- * a provider call may start. A refusal here is terminal for that attempt (`retryable: false`),
- * so the gateway fences instead of reassigning an ambiguous call.
- */
-
-/**
- * Constant-time check of the internal bearer the gateway sends. A plain string compare would
- * leak the shared secret's prefix through timing, so both sides are digested first (fixed
- * length) and then compared byte by byte with no early exit. An absent, malformed or
- * oversized header is rejected before any digest work.
- */
-async function authorizedInternalBearer(
-  authorization: string | null,
-  secret: string
-): Promise<boolean> {
-  const prefix = 'Bearer ';
-  if (!authorization || !authorization.startsWith(prefix)) return false;
-  const presented = authorization.slice(prefix.length);
-  if (presented.length === 0 || presented.length > MAX_INTERNAL_BEARER_LENGTH) return false;
-  const encoder = new TextEncoder();
-  const [a, b] = await Promise.all([
-    crypto.subtle.digest('SHA-256', encoder.encode(presented)),
-    crypto.subtle.digest('SHA-256', encoder.encode(secret)),
-  ]);
-  const left = new Uint8Array(a);
-  const right = new Uint8Array(b);
-  let mismatch = 0;
-  for (let index = 0; index < left.length; index += 1) mismatch |= left[index] ^ right[index];
-  return mismatch === 0 && presented.length === secret.length;
-}
-
-/**
  * Whether this pool account already holds an *outstanding* permit, anywhere.
  *
  * This mirrors `noOutstanding` in `paid-case-store.ts` exactly — the authoritative guard that
@@ -1250,18 +1216,51 @@ async function awaitPriorReceiptBooking(
  * Both are trusted, pre-provider, and must retire the attempt without marking the account
  * failed — only a real payment refusal does that.
  */
-async function supersededSelectionReason(
-  db: D1Database,
-  key: PaidCaseKey,
+function supersededSelectionReason(
+  stored: PaidModelRequestRow,
+  run: PaidCaseRunRow,
   assignment: BenchmarkGatewayAssignment
-): Promise<'platform_joined' | 'payer_changed' | null> {
-  const stored = await readPaidModelRequest(db, assignment.modelRequestId);
-  if (!stored || stored.state !== 'selecting') return null;
+): 'platform_joined' | 'payer_changed' | null {
+  if (stored.state !== 'selecting') return null;
   if (stored.assignment_id !== null && stored.assignment_id !== assignment.assignmentId)
     return 'payer_changed';
-  const latched = await readPaidCaseRun(db, key);
-  if (assignment.payer !== null && latched?.platform_covered === 1) return 'platform_joined';
-  return null;
+  return assignment.payer !== null && run.platform_covered === 1 ? 'platform_joined' : null;
+}
+
+function storedCaseKey(
+  stored: PaidModelRequestRow,
+  assignment: BenchmarkGatewayAssignment
+): PaidCaseKey | null {
+  if (
+    stored.engine_identity !== assignment.engineIdentity ||
+    stored.model !== assignment.model ||
+    stored.variant !== assignment.variant ||
+    stored.rep !== assignment.repetition ||
+    stored.case_id !== assignment.caseId ||
+    stored.generation !== assignment.generation
+  )
+    return null;
+  return {
+    engineIdentity: stored.engine_identity,
+    model: stored.model,
+    variant: stored.variant,
+    rep: stored.rep,
+    caseId: stored.case_id,
+  };
+}
+
+/** A superseded assignment may only name the payer in its own attempt trail. */
+async function previousPoolRequest(
+  db: D1Database,
+  assignment: BenchmarkGatewayAssignment
+): Promise<{ pool_request_id: string } | null> {
+  return db
+    .prepare(
+      `SELECT pool_request_id FROM paid_model_request_attempts
+       WHERE model_request_id = ? AND assignment_id = ?`
+    )
+    .bind(assignment.modelRequestId, assignment.assignmentId)
+    .first<{ pool_request_id: string }>();
 }
 
 /**
@@ -1278,77 +1277,87 @@ async function supersededSelectionReason(
  */
 async function authoritativeCaseIdentity(
   db: D1Database,
-  assignment: BenchmarkGatewayAssignment
-): Promise<{ actorUserId: string; executorUserId: string; projectId: string } | null> {
-  const run = await readPaidCaseRun(db, caseKeyFromInvocation(assignment));
-  if (!run || !run.executor_run_id) return null;
-  const runIdentity = await readRunBenchmarkIdentity(db, run.executor_run_id);
+  runId: string,
+  poolRequestId: string | null
+): Promise<{
+  actorUserId: string;
+  executorUserId: string;
+  projectId: string;
+  platformOrgId: string | null;
+} | null> {
+  const runIdentity = await readRunBenchmarkIdentity(db, runId);
   if (!runIdentity || !runIdentity.benchmarkUserId) return null;
-  if (assignment.requestId === null) {
+  if (poolRequestId === null) {
     if (!runIdentity.benchmarkOrgId) return null;
     return {
       actorUserId: runIdentity.benchmarkUserId,
       executorUserId: runIdentity.benchmarkUserId,
       projectId: BENCHMARK_PLATFORM_PROJECT_ID,
+      platformOrgId: runIdentity.benchmarkOrgId,
     };
   }
-  const poolActor = await readPoolRequestActorUserId(db, assignment.requestId);
-  const poolProject = await readPoolProjectFor(db, assignment.requestId);
+  const poolActor = await readPoolRequestActorUserId(db, poolRequestId);
+  const poolProject = await readPoolProjectFor(db, poolRequestId);
   if (poolActor === null || poolProject === null) return null;
   return {
     actorUserId: poolActor,
     executorUserId: runIdentity.benchmarkUserId,
     projectId: poolProject,
+    platformOrgId: null,
   };
 }
 
-export async function handleCaseAdmit(
-  env: CaseInferenceBindings,
-  authorization: string | null,
-  body: unknown,
-  ctx?: SecretsExecutionContext
-): Promise<Response> {
-  const secret = await readAutoRoutingBenchmarkSecret(env, 'INTERNAL_API_SECRET', ctx);
-  if (!(await authorizedInternalBearer(authorization, secret)))
-    return jsonResponse({ error: { code: 'unauthorized', message: 'Not authorized.' } }, 401);
-  observeInternalAuth('auto-routing-benchmark', 'case_admit', 'legacy_shared_secret');
+/** Consumes the authenticated gateway's exact assignment before a provider call may start. */
+async function handleCaseAdmit(env: CaseInferenceBindings, body: unknown): Promise<Response> {
   const parsed = BenchmarkCaseAdmitRequestSchema.safeParse(body);
   if (!parsed.success)
     return jsonResponse({ error: { code: 'invalid_admit', message: 'Invalid admission.' } }, 400);
   const assignment = parsed.data.assignment;
-  const key = caseKeyFromInvocation(assignment);
+  const attemptSuperseded = () =>
+    jsonResponse({ decision: 'refuse', reason: 'attempt_superseded', retryable: false }, 409);
+  const stored = await readPaidModelRequest(env.BENCH_DB, assignment.modelRequestId);
+  if (!stored) return attemptSuperseded();
+  const key = storedCaseKey(stored, assignment);
+  if (!key) return attemptSuperseded();
   const run = await readPaidCaseRun(env.BENCH_DB, key);
-  if (!run || run.status !== 'running' || run.generation !== assignment.generation)
+  if (
+    !run ||
+    run.status !== 'running' ||
+    run.generation !== stored.generation ||
+    run.executor_run_id !== assignment.runId
+  )
     return jsonResponse({ decision: 'refuse', reason: 'case_paused', retryable: false }, 409);
-  // A selection Kilo has since covered, or replaced, is not a duplicate: the same model
-  // request continues under the new authority, and the old attempt is retired without
-  // marking its account failed. This is checked before the identity test so a superseded row
-  // never reports as a terminal duplicate.
   // The signed actor, executor and project must each match their authoritative source: the
   // selected request's own actor (a human member for an organization pool), the run's
   // benchmark identity, and that request's frozen quote project. Validating only the owner
   // would let an attempt be re-signed with a different actor.
-  const authoritative = await authoritativeCaseIdentity(env.BENCH_DB, assignment);
+  let poolRequestId = stored.pool_request_id;
+  if (stored.assignment_id !== assignment.assignmentId) {
+    const prior = await previousPoolRequest(env.BENCH_DB, assignment);
+    if (!prior) return attemptSuperseded();
+    poolRequestId = prior.pool_request_id || null;
+  }
+  if (poolRequestId !== assignment.requestId) return attemptSuperseded();
+  const authoritative = await authoritativeCaseIdentity(
+    env.BENCH_DB,
+    run.executor_run_id,
+    poolRequestId
+  );
   if (
     !authoritative ||
     assignment.actorUserId !== authoritative.actorUserId ||
     assignment.executorUserId !== authoritative.executorUserId ||
-    assignment.projectId !== authoritative.projectId
+    assignment.projectId !== authoritative.projectId ||
+    assignment.platformOrganizationId !== authoritative.platformOrgId
   )
-    return jsonResponse(
-      { decision: 'refuse', reason: 'attempt_superseded', retryable: false },
-      409
-    );
-  const superseded = await supersededSelectionReason(env.BENCH_DB, key, assignment);
+    return attemptSuperseded();
+  const superseded = supersededSelectionReason(stored, run, assignment);
   if (superseded !== null)
     return jsonResponse({ decision: 'refuse', reason: superseded, retryable: true }, 409);
-  // What was signed must be exactly what this case selected: same native call, API, actor,
-  // project, usage id, platform organization and payer. Anything else is not this attempt.
-  const stored = await readPaidModelRequest(env.BENCH_DB, assignment.modelRequestId);
+
+  // The remaining assignment fields must match this exact persisted selection.
   const sameSignedAttempt =
-    stored !== null &&
     stored.assignment_id === assignment.assignmentId &&
-    stored.generation === assignment.generation &&
     stored.api === assignment.api &&
     stored.usage_id === assignment.usageId &&
     stored.project_id === assignment.projectId &&
@@ -1358,11 +1367,7 @@ export async function handleCaseAdmit(
     (stored.platform_covered === 1 ? null : stored.owner_type) ===
       (assignment.payer?.type ?? null) &&
     (stored.platform_covered === 1 ? null : stored.owner_id) === (assignment.payer?.id ?? null);
-  if (!sameSignedAttempt)
-    return jsonResponse(
-      { decision: 'refuse', reason: 'attempt_superseded', retryable: false },
-      409
-    );
+  if (!sameSignedAttempt) return attemptSuperseded();
   // This exact attempt was already consumed (admitted, settled, refused or cancelled). A
   // redelivery of the same signed call is a duplicate, not a new permit, and never a
   // supersession: the signature named exactly this attempt, so no second provider call runs.
@@ -1371,9 +1376,11 @@ export async function handleCaseAdmit(
   const results = await env.BENCH_DB.batch(
     admitPaidModelRequestStatements(env.BENCH_DB, {
       key,
-      generation: assignment.generation,
+      generation: stored.generation,
+      runId: run.executor_run_id,
       modelRequestId: assignment.modelRequestId,
       assignmentId: assignment.assignmentId,
+      verified: stored,
     })
   );
   // Only the one-time `selecting → admitted` transition may admit a call. The store's typed
@@ -1389,9 +1396,22 @@ export async function handleCaseAdmit(
   //   signed: the platform pays, so the user attempt must not run and the account must not be
   //   marked failed. The Worker reselects the same model request as a platform call.
   // - the selection was replaced by a newer assignment: the same, through a fresh selection.
-  const raced = await supersededSelectionReason(env.BENCH_DB, key, assignment);
+  const racedRow = await readPaidModelRequest(env.BENCH_DB, assignment.modelRequestId);
+  if (!racedRow || !storedCaseKey(racedRow, assignment)) return attemptSuperseded();
+  const racedRun = await readPaidCaseRun(env.BENCH_DB, key);
+  if (
+    !racedRun ||
+    racedRun.status !== 'running' ||
+    racedRun.generation !== racedRow.generation ||
+    racedRun.executor_run_id !== run.executor_run_id
+  )
+    return jsonResponse({ decision: 'refuse', reason: 'case_paused', retryable: false }, 409);
+  const raced = supersededSelectionReason(racedRow, racedRun, assignment);
   if (raced !== null)
     return jsonResponse({ decision: 'refuse', reason: raced, retryable: true }, 409);
+  if (racedRow.assignment_id !== assignment.assignmentId) return attemptSuperseded();
+  if (racedRow.state !== 'selecting')
+    return jsonResponse({ decision: 'refuse', reason: 'duplicate_attempt', retryable: false }, 409);
   // The row is still `selecting` under this exact assignment and nothing superseded it, so a
   // store guard refused. Distinguish the one recoverable cause before answering generically.
   //
@@ -1412,7 +1432,6 @@ export async function handleCaseAdmit(
   // Every other cause (detached pool, inactive request, no eligible candidate) stays the
   // generic retryable pre-provider answer, which carries no money verdict.
   if (
-    stored !== null &&
     stored.platform_covered === 0 &&
     (await hasOutstandingPoolPermit(
       env.BENCH_DB,
@@ -1432,9 +1451,8 @@ export async function handleCaseAdmit(
 }
 
 /**
- * Register the proxy routes. They come before the backend-secret middleware because the
- * runner container and the gateway cannot hold it; the case capability and the signed
- * assignment are their credentials.
+ * The runner routes authenticate with their own case capability. The case-admit callback has
+ * its own exact route guard before body parsing and the assignment/store checks.
  */
 export function registerCaseInferenceRoutes(app: Hono<HonoEnv>): void {
   const handleInference = async (c: Context<HonoEnv>) => {
@@ -1460,12 +1478,7 @@ export function registerCaseInferenceRoutes(app: Hono<HonoEnv>): void {
   };
   for (const api of BenchmarkInferenceApiSchema.options)
     app.post(`${BENCHMARK_CASE_INFERENCE_PATH}/${api}`, handleInference);
-  app.post(BENCHMARK_CASE_ADMIT_PATH, async c =>
-    handleCaseAdmit(
-      c.env,
-      c.req.header('authorization') ?? null,
-      await c.req.json().catch(() => null),
-      requestContext(c)
-    )
+  app.post(BENCHMARK_CASE_ADMIT_PATH, authMiddleware, async c =>
+    handleCaseAdmit(c.env, await c.req.json().catch(() => null))
   );
 }

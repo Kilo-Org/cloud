@@ -87,6 +87,7 @@ try {
   const vars = { ...source.vars, ENVIRONMENT: 'staging', SECRETS_SOURCE: 'secrets-store' };
   // Q9 admission observation is production-only; staging never inherits it.
   delete vars.KILO_TOKEN_ADMISSION_OBSERVATION_ENABLED;
+  delete vars.SECRETS_COMPARE_ENABLED;
   // Select only service code/runtime settings. Never inherit local credentials,
   // resource bindings, routes, environments, or a future production service binding.
   const config = {

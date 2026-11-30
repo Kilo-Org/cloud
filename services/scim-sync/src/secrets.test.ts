@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError, type BundleBinding } from '@kilocode/secrets-client';
 import {
+  compareAdmittedSecret,
   readScimSyncSecret,
   secretsSource,
   type ScimSyncSecretName,
@@ -124,5 +125,71 @@ describe('readScimSyncSecret', () => {
     expect(await readScimSyncSecret(env, 'INTERNAL_API_SECRET')).toBe('bundle-internal');
     expect(await readScimSyncSecret(env, 'INTERNAL_API_SECRET')).toBe('bundle-internal');
     expect(sts.getBundle).toHaveBeenCalledOnce();
+  });
+});
+
+describe('passive secret comparison', () => {
+  it.each([
+    ['synthetic-legacy', 'match'],
+    ['synthetic-other', 'mismatch'],
+    ['', 'unproven'],
+    [undefined, 'unproven'],
+  ] as const)('reports only the comparison result (%#)', async (other, result) => {
+    const secret = 'WORKOS_API_KEY';
+    const { binding, getBundle } = stsBinding(
+      other === undefined ? okBundle({}, [secret]) : okBundle({ [secret]: other })
+    );
+    const env = { ENVIRONMENT: 'production', SECRETS_COMPARE_ENABLED: 'true', STS: binding };
+    const work: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil(promise: Promise<unknown>) {
+        work.push(promise);
+      },
+    };
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    try {
+      compareAdmittedSecret(env, ctx, secret, 'synthetic-legacy');
+      compareAdmittedSecret(env, ctx, secret, 'synthetic-other');
+      expect(work).toHaveLength(1);
+      await Promise.all(work);
+      expect(getBundle).toHaveBeenCalledTimes(1);
+      expect(log.mock.calls).toEqual([['scim_sync_secrets_compare', { secret, result }]]);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('does not read when off, in staging, or when waitUntil refuses the work', async () => {
+    const { binding, getBundle } = stsBinding();
+    const env = { ENVIRONMENT: 'production', SECRETS_COMPARE_ENABLED: 'true', STS: binding };
+    const work: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil(promise: Promise<unknown>) {
+        work.push(promise);
+      },
+    };
+    const refused = {
+      waitUntil(promise: Promise<unknown>) {
+        work.push(promise);
+        throw new Error('fixture refusal');
+      },
+    };
+    compareAdmittedSecret(
+      { ...env, SECRETS_COMPARE_ENABLED: 'false' },
+      ctx,
+      'WORKOS_API_KEY',
+      'synthetic-legacy'
+    );
+    compareAdmittedSecret(
+      { ...env, ENVIRONMENT: 'staging' },
+      ctx,
+      'WORKOS_API_KEY',
+      'synthetic-legacy'
+    );
+    expect(work).toHaveLength(0);
+    compareAdmittedSecret(env, refused, 'WORKOS_API_KEY', 'synthetic-legacy');
+    expect(work).toHaveLength(1);
+    await Promise.all(work);
+    expect(getBundle).not.toHaveBeenCalled();
   });
 });

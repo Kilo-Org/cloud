@@ -91,7 +91,7 @@ function publishingJobs(workflow) {
   }));
 }
 
-test('each required check name is published by exactly one pull-request workflow', () => {
+test('each required check has one publisher on every pull request and merge group', () => {
   const directory = new URL('../.github/workflows/', import.meta.url);
   const publishers = new Map(requiredContexts.map(name => [name, []]));
   for (const file of readdirSync(directory)
@@ -103,7 +103,12 @@ test('each required check name is published by exactly one pull-request workflow
     // merge-queue entry, so its job names cannot satisfy the ruleset there.
     if (!('pull_request' in triggers) && !('merge_group' in triggers)) continue;
     for (const { id, name } of publishingJobs(workflow)) {
-      publishers.get(name)?.push(`${file}:${id}`);
+      if (!publishers.has(name)) continue;
+      for (const event of ['pull_request', 'merge_group']) {
+        assert.ok(event in triggers, `${file}:${id} must report ${name} on ${event}`);
+        assert.deepEqual(triggers[event] ?? {}, {}, `${file}:${id} must not filter ${event}`);
+      }
+      publishers.get(name).push(`${file}:${id}`);
     }
   }
   for (const [name, found] of publishers) {
@@ -577,18 +582,8 @@ test('kilo-app CI builds the harness SDK once and every suite downloads it', () 
   );
   const producer = jobs[harnessProducer];
   assert.ok(producer, 'the harness producer exists');
-  // No step of the producer reads a detection output, so it starts beside
-  // change detection instead of behind it.
-  assert.equal(
-    producer.needs,
-    undefined,
-    'the producer starts beside change detection because no step reads a detection output'
-  );
-  assert.equal(
-    producer.if,
-    undefined,
-    'the producer starts beside change detection because no step reads a detection output'
-  );
+  assert.equal(producer.needs, 'mobile-changes');
+  assert.equal(producer.if, "needs.mobile-changes.outputs.mobile == 'true'");
   const producerSteps = producer.steps;
   const producerInstall = producerSteps.findIndex(step =>
     /^pnpm install --frozen-lockfile\b/.test(step.run ?? '')
@@ -685,144 +680,46 @@ test('kilo-app CI builds the harness SDK once and every suite downloads it', () 
     );
   }
 
-  // The producer cannot fail its own job: the release reuses only a run that
-  // concluded successfully, and the producer now runs on every run. Pin the
-  // wiring that reports the failure instead: the build step swallows its own
-  // failure, a mark step writes the output, the upload is skipped, and the job
-  // publishes the mark step's output. A failed job would fail a run the release
-  // reuses.
-  const buildStep = producerSteps.find(step => step.uses === './.github/actions/harness-sdk-build');
-  assert.equal(
-    buildStep.id,
-    'build',
-    'the build step is addressable, or the mark step below finds nothing'
-  );
-  assert.equal(
-    buildStep['continue-on-error'],
-    true,
-    'a failed build must not fail the job, because a failed job fails a run the release reuses'
-  );
-  const markStep = producerSteps.find(step => step.name === 'Record a failed build');
-  assert.ok(markStep, 'a failed build must publish the failure as an output');
-  assert.equal(
-    markStep.if,
-    "steps.build.outcome == 'failure'",
-    'the mark step records exactly a failed build outcome'
-  );
-  assert.match(markStep.run, /failed=true/, 'the mark step writes the failed output');
-  assert.match(
-    markStep.run,
-    /\$GITHUB_OUTPUT/,
-    'the mark step publishes the output GitHub can collect'
-  );
-  const sdkUpload = producerSteps.find(
-    step => step.uses?.startsWith('actions/upload-artifact@') && step.with?.name === sdkArtifact
-  );
-  assert.equal(
-    sdkUpload.if,
-    "steps.build.outcome == 'success'",
-    'a failed build publishes no artifact, so consumers fail on the missing artifact'
-  );
-  assert.equal(
-    jobs[harnessProducer].outputs.failed,
-    '${{ steps.mark.outputs.failed }}',
-    'the job output publishes the mark step output'
-  );
+  const buildStep = producerSteps[actionIndex];
+  assert.equal(buildStep['continue-on-error'], undefined, 'a failed build fails its job');
+  assert.equal(upload.if, undefined, 'the upload requires a successful build');
 
-  // The aggregator reads the whole `needs` object. One scan counts each need's
-  // job result and, for the producer, its reported build failure.
   const aggregateStep = jobs['mobile-test-result'].steps.find(
     step => step.name === 'Check test results'
   );
   assert.equal(
     aggregateStep.env.RESULTS,
-    '${{ toJSON(needs) }}',
-    'the aggregator reads every needed job with its result and its outputs'
-  );
-  assert.equal(
-    aggregateStep.env.MOBILE,
-    '${{ needs.mobile-changes.outputs.mobile }}',
-    'the aggregator takes that flag from change detection'
-  );
-  assert.equal(
-    aggregateStep.env.SDK_FAILED,
-    undefined,
-    'the job result and the reported output are both read from needs'
+    '${{ toJSON(needs.*.result) }}',
+    'the aggregator reads each needed job result'
   );
 });
 
 // The assertions above pin the wiring, not the predicate: a rewrite of the run
 // block could pass unnoticed. This fixture runs the step's own script against
 // result fixtures, so an edit to the predicate cannot pass unnoticed.
-test('the required check fails on a shard or producer failure only when the suite was selected', t => {
+test('the required mobile test check passes skips and rejects failures', t => {
   const work = mkdtempSync(join(tmpdir(), 'kilo-app-aggregate-'));
   t.after(() => rmSync(work, { recursive: true, force: true }));
   const step = workflows['kilo-app-ci.yml'].jobs['mobile-test-result'].steps.find(
     step => step.name === 'Check test results'
   );
-  // `toJSON(needs)` expands to an object keyed by job name, holding each
-  // job's result and outputs; run the step with `RESULTS` holding that same
-  // object and `jq` reading it back.
-  const aggregate = (needs, { mobile = 'true' } = {}) =>
+  const aggregate = results =>
     spawnSync('bash', ['-c', step.run], {
       encoding: 'utf8',
       cwd: work,
-      env: {
-        ...process.env,
-        RESULTS: JSON.stringify({
-          'mobile-changes': { result: 'success', outputs: { mobile } },
-          'prepare-harness-sdk': { result: 'success', outputs: {} },
-          'prepare-trpc': { result: 'success', outputs: {} },
-          'mobile-test': { result: 'success', outputs: {} },
-          'i18n-catalogs': { result: 'success', outputs: {} },
-          ...needs,
-        }),
-        MOBILE: mobile,
-      },
+      env: { ...process.env, RESULTS: JSON.stringify(results) },
     }).status;
 
-  assert.equal(aggregate({}), 0, 'all shards pass');
-  assert.notEqual(
-    aggregate({ 'mobile-test': { result: 'failure', outputs: {} } }),
-    0,
-    'a failed shard fails the check'
-  );
-  assert.notEqual(
-    aggregate({ 'mobile-test': { result: 'cancelled', outputs: {} } }),
-    0,
-    'a cancelled shard fails the check'
-  );
-  assert.notEqual(
-    aggregate({ 'prepare-harness-sdk': { result: 'failure', outputs: {} } }),
-    0,
-    'a failed producer job fails the check when detection selected the suite'
-  );
-  assert.equal(
-    aggregate({ 'prepare-harness-sdk': { result: 'failure', outputs: {} } }, { mobile: 'false' }),
-    0,
-    'the producer failure escapes the check only when detection selected no suite'
-  );
-  assert.notEqual(
-    aggregate({ 'prepare-harness-sdk': { result: 'success', outputs: { failed: 'true' } } }),
-    0,
-    'a reported build failure fails the check when detection selected the suite'
-  );
-  assert.equal(
-    aggregate(
-      { 'prepare-harness-sdk': { result: 'success', outputs: { failed: 'true' } } },
-      {
-        mobile: 'false',
-      }
-    ),
-    0,
-    'a reported build failure without a selected suite passes'
-  );
-  assert.equal(aggregate({}, { mobile: 'false' }), 0, 'a run without a selected suite passes');
-  assert.notEqual(
-    aggregate({ 'prepare-trpc': { result: 'failure', outputs: {} } }, { mobile: 'false' }),
-    0,
-    'only the harness producer is exempt, not the declaration producer'
-  );
+  assert.equal(aggregate(['success', 'success']), 0);
+  assert.equal(aggregate(['success', 'skipped', 'skipped', 'skipped', 'skipped']), 0);
+  assert.equal(aggregate(['success', 'success', 'success', 'skipped', 'skipped']), 0);
+  for (const bad of ['failure', 'cancelled']) {
+    for (let index = 0; index < 5; index++) {
+      const results = Array(5).fill('skipped');
+      results[index] = bad;
+      assert.equal(aggregate(results), 1, `needed job ${index} returned ${bad}`);
+    }
+  }
 });
 
 // mobile-native-build needs the same single producer for a different reason:
@@ -1754,7 +1651,15 @@ test('test-scripts starts only for the inputs its two step groups read', () => {
     assert.ok(step, `changes: the ${id} step is missing`);
     return load(step.with.filters);
   };
-  const matches = (patterns, path) => patterns.some(pattern => posix.matchesGlob(path, pattern));
+  const matches = (patterns, path) =>
+    patterns.some(pattern => {
+      // Node's matcher cannot parse a slash inside the paths-filter extglob.
+      // Interpret its exact exclusion before using the normal glob matcher.
+      const exclude = 'packages/db/!(src/browser-acl-inventory.tsv)';
+      return pattern === exclude
+        ? path.startsWith('packages/db/') && path !== 'packages/db/src/browser-acl-inventory.tsv'
+        : posix.matchesGlob(path, pattern);
+    });
 
   const scripts = filtersOf('filter_test_scripts').test_scripts;
   assert.deepEqual(
@@ -1789,6 +1694,9 @@ test('test-scripts starts only for the inputs its two step groups read', () => {
     assert.equal(matches(scripts, path), false, `no script suite reads ${path}`);
     assert.equal(matches(data, path), false, `no data regression reads ${path}`);
   }
+  const inventory = 'packages/db/src/browser-acl-inventory.tsv';
+  assert.equal(matches(scripts, inventory), false);
+  assert.equal(matches(data, inventory), false);
   assert.equal(
     matches(scripts, 'services/session-ingest/src/index.ts'),
     false,

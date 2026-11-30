@@ -316,11 +316,17 @@ function detectionPattern(step, jobName) {
 }
 
 /**
- * Compiles a `dorny/paths-filter` entry (`**` across directories, `*` within
- * one) into a matcher for a repo-relative path.
+ * Compiles the paths-filter patterns the backend uses: `**` across directories,
+ * `*` within one and `prefix/!(literal/path)` for one exact exclusion.
  */
 function globToRegExp(glob) {
-  const escaped = glob.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  const escape = text => text.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  const exclusion = /^([^*]+\/)!\(([^*()]+)\)$/.exec(glob);
+  if (exclusion) {
+    const [, prefix, excluded] = exclusion;
+    return new RegExp(`^${escape(prefix)}(?!${escape(excluded)}$).+$`);
+  }
+  const escaped = escape(glob);
   // One pass: a `**` replaced first would leave a `*` behind for the single
   // star rule to eat.
   const body = escaped.replace(/\*\*\/|\*\*|\*/g, token =>
@@ -849,6 +855,14 @@ test('workflow file exists', () => {
 
 test('catalog workflow wiring is valid', () => {
   validate(readWorkflow());
+});
+
+test('the backend filter keeps database source but not the ACL review inventory', () => {
+  const patterns = webTestFilterPaths().map(globToRegExp);
+  const matches = path => patterns.some(pattern => pattern.test(path));
+  assert.equal(matches('packages/db/src/index.ts'), true);
+  assert.equal(matches('packages/db/src/subdir/browser-acl-inventory.tsv'), true);
+  assert.equal(matches('packages/db/src/browser-acl-inventory.tsv'), false);
 });
 
 test('change detection covers every workspace a catalog source reads', () => {

@@ -63,6 +63,52 @@ function earliestBatchStart(seq: number): number {
   return Math.max(1, seq - (AUDIT_BATCH_MAX_EVENTS - 1));
 }
 
+function listBatches(
+  bucket: Pick<R2Bucket, 'list'>,
+  prefix: string,
+  seq: number,
+  cursor?: string
+): Promise<R2Objects> {
+  return bucket.list({
+    prefix,
+    limit: LIST_LIMIT,
+    ...(cursor === undefined
+      ? { startAfter: `${prefix}${String(earliestBatchStart(seq)).padStart(16, '0')}` }
+      : { cursor }),
+  });
+}
+
+function batchOf(stream: string, key: string) {
+  const batch = describeDirectBatchKey(stream, key);
+  return batch && batch.toSeq - batch.fromSeq < AUDIT_BATCH_MAX_EVENTS ? batch : null;
+}
+
+/** A resumed scan may have missed an insert behind its cursor. Recheck only the range it would page. */
+export async function recheckPageCandidate(
+  bucket: Pick<R2Bucket, 'list'>,
+  stream: string,
+  state: HoleScanState,
+  hole: SequenceHole
+): Promise<'missing' | 'changed' | 'incomplete'> {
+  const prefix = directBatchPrefix(stream);
+  let cursor: string | undefined;
+  let changed = false;
+  for (let i = 0; i < DEFAULT_PAGE_BUDGET; i++) {
+    const page = await listBatches(bucket, prefix, hole.fromSeq, cursor);
+    for (const { key } of page.objects) {
+      const batch = batchOf(stream, key);
+      if (!batch) continue;
+      if (batch.fromSeq > hole.toSeq) return changed ? 'changed' : 'missing';
+      if (batch.toSeq < hole.fromSeq) continue;
+      cover(state.holes, batch.fromSeq, batch.toSeq);
+      changed = true;
+    }
+    if (!page.truncated) return changed ? 'changed' : 'missing';
+    cursor = page.cursor;
+  }
+  return changed ? 'changed' : 'incomplete';
+}
+
 /**
  * Rechecks missing ranges, not the covered history. Pass state back for the same stream.
  * Use the returned aged holes and page candidate for reporting, not the provisional state.
@@ -90,18 +136,6 @@ export async function scanHoles(
   }
 
   const prefix = directBatchPrefix(stream);
-  const list = (seq: number, cursor: string | undefined) =>
-    bucket.list({
-      prefix,
-      limit: LIST_LIMIT,
-      ...(cursor === undefined
-        ? { startAfter: `${prefix}${String(earliestBatchStart(seq)).padStart(16, '0')}` }
-        : { cursor }),
-    });
-  const batchOf = (key: string) => {
-    const batch = describeDirectBatchKey(stream, key);
-    return batch && batch.toSeq - batch.fromSeq < AUDIT_BATCH_MAX_EVENTS ? batch : null;
-  };
 
   let highSeq = state?.highSeq ?? legacyFloor;
   const holes = state?.holes.slice() ?? [];
@@ -117,12 +151,17 @@ export async function scanHoles(
       const pass: HoleRecheck = recheck ?? { startedAtMs: nowMs, highSeq, nextSeq: 1 };
       const hole = holes[firstHoleAtOrAfter(holes, pass.nextSeq)];
       if (hole && hole.fromSeq <= pass.highSeq) {
-        const page = await list(Math.max(hole.fromSeq, pass.nextSeq), pass.cursor);
+        const page = await listBatches(
+          bucket,
+          prefix,
+          Math.max(hole.fromSeq, pass.nextSeq),
+          pass.cursor
+        );
         pages++;
         next = 'forward';
         let lastStart = 0;
         for (const { key } of page.objects) {
-          const batch = batchOf(key);
+          const batch = batchOf(stream, key);
           if (!batch) continue;
           cover(holes, batch.fromSeq, batch.toSeq);
           lastStart = batch.fromSeq;
@@ -145,13 +184,15 @@ export async function scanHoles(
         continue;
       }
       // New coverage can start before the high sequence when the producer resegments a batch.
-      const page = await list(
+      const page = await listBatches(
+        bucket,
+        prefix,
         highSeq === Number.MAX_SAFE_INTEGER ? highSeq : highSeq + 1,
         forwardCursor
       );
       pages++;
       for (const { key } of page.objects) {
-        const batch = batchOf(key);
+        const batch = batchOf(stream, key);
         if (!batch) continue;
         const { fromSeq, toSeq } = batch;
         cover(holes, fromSeq, toSeq);

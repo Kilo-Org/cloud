@@ -3,7 +3,7 @@ import { withDORetry } from '@kilocode/worker-utils';
 import type { Env } from '../env';
 import { pageArchiveHole } from '../page';
 import { archiveObjectKey, archiveSequenceOf, archiveStreamPrefix } from '../relay/archive';
-import { scanHoles, type HoleScanState } from '../relay/holes';
+import { recheckPageCandidate, scanHoles, type HoleScanState } from '../relay/holes';
 import { getRegistryDOStub } from './RegistryDO';
 import { getStreamDOStub } from './StreamDO';
 
@@ -74,6 +74,9 @@ export class VerifierDO extends DurableObject<Env> {
     // Do not page for a range it covered, even if the old registry write was interrupted.
     const latest = await this.completeLegacyFloor(stream, legacyFloor);
     if (latest === null || latest > legacyFloor) return;
+    const fresh = await recheckPageCandidate(this.env.AUDIT_ARCHIVE, stream, result.state, hole);
+    if (fresh === 'changed') await this.ctx.storage.put(STATE, result.state);
+    if (fresh !== 'missing') return;
     const posted = await pageArchiveHole(this.env, stream, hole, this.ctx);
     if (posted) await this.ctx.storage.put(LAST_PAGE, Date.now());
     console.warn(

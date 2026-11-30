@@ -4,7 +4,7 @@ import worker from '../src';
 import { getSignerDOStub } from '../src/dos/SignerDO';
 import { archiveObjectKey } from '../src/relay/archive';
 import { writeDirectBatch } from '../src/relay/direct-archive';
-import type { HoleScanState } from '../src/relay/holes';
+import { scanHoles, type HoleScanState } from '../src/relay/holes';
 import {
   auditBatch,
   axiomOk,
@@ -84,6 +84,52 @@ it('logs after an hour, retries a failed page next hour, then observes cooldown 
     storage.storage.get<HoleScanState>('sequence_holes')
   );
   expect(state?.holes).toEqual([]);
+});
+
+it('does not page for an old hole filled behind a paused recheck cursor', async () => {
+  freezeClock();
+  const stream = uniqueStream('hourly-late-fill');
+  const archive = env.AUDIT_ARCHIVE;
+  for (const [fromSeq, toSeq] of [
+    [3, 500],
+    [501, 799],
+    [801, 1300],
+  ]) {
+    await writeDirectBatch(archive, auditBatch(fromSeq, toSeq, stream));
+  }
+
+  const nowMs = Date.now();
+  const firstSeenAtMs = nowMs - 25 * HOUR;
+  const first = { fromSeq: 1, toSeq: 2, firstSeenAtMs };
+  const second = { fromSeq: 800, toSeq: 800, firstSeenAtMs };
+  const paused = await scanHoles(
+    { list: options => archive.list({ ...options, limit: 2 }) },
+    {
+      stream,
+      legacyFloor: 0,
+      nowMs,
+      state: { legacyFloor: 0, highSeq: 1300, holes: [first, second], next: 'recheck' },
+      maxPages: 1,
+    }
+  );
+  expect(paused.pageCandidate).toBeNull();
+  expect(paused.state.recheck).toMatchObject({ nextSeq: 501 });
+  await writeDirectBatch(archive, auditBatch(1, 1, stream));
+  await writeDirectBatch(archive, auditBatch(2, 2, stream));
+  vi.setSystemTime(nowMs + HOUR);
+
+  const stub = env.AUDIT_VERIFIER.getByName(`holes:${stream}`);
+  await runInDurableObject(stub, (_instance, state) =>
+    state.storage.put({ legacy_floor: 0, sequence_holes: paused.state })
+  );
+  const http = recordingFetch(axiomOk);
+  vi.stubGlobal('fetch', http.impl);
+  await stub.check(stream);
+  expect(pageTexts(http.requests)).toEqual([]);
+  const state = await runInDurableObject(stub, (_instance, state) =>
+    state.storage.get<HoleScanState>('sequence_holes')
+  );
+  expect(state?.holes).toEqual([second]);
 });
 
 it('still serves an existing historical public key without its private bytes', async () => {

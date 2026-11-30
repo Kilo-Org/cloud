@@ -26,6 +26,8 @@ function workflow(name) {
 
 const production = workflow('deploy-production');
 const staging = workflow('deploy-staging');
+const redeploy = workflow('redeploy-web');
+const secureProxy = workflow('deploy-ai-gateway-secure-proxy');
 const gate = workflow('check-deployment-changes');
 const appGate = workflow('decide-vercel-apps');
 // A sha256-shaped fingerprint for the stage workflow stamp tests.
@@ -779,12 +781,13 @@ test('both deploys admit only canonical main push CI completions and keep the ho
 });
 
 test('deploy jobs keep the required checkout and checkout options', () => {
+  const stage = workflow('stage-vercel-deployment');
   const mobile = workflow('kilo-app-release');
   for (const document of [
     production,
     staging,
     workers,
-    workflow('stage-vercel-deployment'),
+    stage,
     workflow('cloud-agent-runtime-publish'),
     workflow('kilo-mcp-release'),
     mobile,
@@ -803,14 +806,15 @@ test('deploy jobs keep the required checkout and checkout options', () => {
       }
       for (const step of job.steps ?? []) {
         if (!step.uses?.includes('/checkout@')) continue;
+        if (document === stage && step.name === 'Checkout trusted workflow inputs') continue;
         assert.match(step.uses, /^actions\/checkout@/, `${document.name} / ${name}`);
       }
     }
   }
-  const stage = workflow('stage-vercel-deployment').jobs.stage.steps;
-  const checkout = stage.find(step => step.uses?.startsWith('actions/checkout@'));
+  const checkout = stage.jobs.stage.steps.find(step => step.name === 'Checkout code');
   assert.equal(checkout.with.ref, '${{ inputs.source_sha || github.sha }}');
   assert.equal(checkout.with.lfs, true, 'the Vercel upload still needs Git LFS objects');
+  assert.equal(checkout.with.filter, undefined, 'the Git LFS scan needs the candidate blobs');
 });
 
 test('change-detection gates keep full history on a checkout without a mirror refresh', () => {
@@ -966,10 +970,13 @@ test('web promotion waits for a completed or deliberately skipped gateway rollou
 
 test('ai-gateway deploys with each scheduled release and its promotion waits for the gate', () => {
   const stageAiGateway = production.jobs['stage-ai-gateway'];
-  assert.deepEqual(stageAiGateway.needs, ['check-changes', 'decide-apps']);
+  assert.deepEqual(stageAiGateway.needs, ['check-changes', 'decide-apps', 'vercel-cli']);
   assert.match(stageAiGateway.if, /should_deploy == 'true'/);
   assert.equal(stageAiGateway.with.target_environment, 'production');
+  assert.equal(stageAiGateway.with.vercel_project, 'ai-gateway');
   assert.equal(stageAiGateway.with.vercel_project_id_var, 'VERCEL_PROJECT_ID_AI_GATEWAY');
+  assert.equal(stageAiGateway.with.vercel_cli_artifact, '${{ needs.vercel-cli.outputs.artifact }}');
+  assert.equal(stageAiGateway.with.vercel_cli_sha256, '${{ needs.vercel-cli.outputs.sha256 }}');
   assert.equal(stageAiGateway.with.source_sha, '${{ needs.check-changes.outputs.target_sha }}');
   assert.equal(
     stageAiGateway.secrets.VERCEL_PROJECT_TOKEN,
@@ -977,21 +984,30 @@ test('ai-gateway deploys with each scheduled release and its promotion waits for
   );
 
   const promoteAiGateway = production.jobs['promote-ai-gateway'];
-  assert.deepEqual(promoteAiGateway.needs, ['stage-ai-gateway', 'db-gate']);
+  assert.deepEqual(promoteAiGateway.needs, ['stage-ai-gateway', 'db-gate', 'vercel-cli']);
   assert.deepEqual(promoteAiGateway.with, {
     deployment_url: '${{ needs.stage-ai-gateway.outputs.deployment_url }}',
     axiom_annotation_dataset: 'vercel',
     axiom_expected_project: 'kilocode-ai-gateway',
+    vercel_cli_artifact: '${{ needs.vercel-cli.outputs.artifact }}',
+    vercel_cli_sha256: '${{ needs.vercel-cli.outputs.sha256 }}',
   });
   assert.equal(
     promoteAiGateway.secrets.AXIOM_ANNOTATION_TOKEN,
     '${{ secrets.AXIOM_ANNOTATION_TOKEN }}'
   );
+  assert.equal(promoteAiGateway.secrets.VERCEL_TOKEN, '${{ secrets.VERCEL_TOKEN }}');
 
   const deployAiGateway = staging.jobs['deploy-ai-gateway'];
-  assert.deepEqual(deployAiGateway.needs, ['check-changes', 'decide-apps']);
+  assert.deepEqual(deployAiGateway.needs, ['check-changes', 'decide-apps', 'vercel-cli']);
   assert.equal(deployAiGateway.with.target_environment, 'staging');
+  assert.equal(deployAiGateway.with.vercel_project, 'ai-gateway');
   assert.equal(deployAiGateway.with.vercel_project_id_var, 'VERCEL_PROJECT_ID_AI_GATEWAY');
+  assert.equal(
+    deployAiGateway.with.vercel_cli_artifact,
+    '${{ needs.vercel-cli.outputs.artifact }}'
+  );
+  assert.equal(deployAiGateway.with.vercel_cli_sha256, '${{ needs.vercel-cli.outputs.sha256 }}');
   assert.equal(deployAiGateway.with.source_sha, '${{ needs.check-changes.outputs.target_sha }}');
   assert.equal(
     deployAiGateway.secrets.VERCEL_PROJECT_TOKEN,
@@ -1577,6 +1593,7 @@ test('a Vercel app stages only when its own build inputs changed', () => {
   assert.ok(fingerprint, 'the decision fingerprints the stage workflow it compares against');
   assert.match(fingerprint.run, /scripts\/workflow-fingerprint\.mjs/);
   assert.match(fingerprint.run, /--path \.github\/workflows\/stage-vercel-deployment\.yml/);
+  assert.match(fingerprint.run, /--path \.github\/workflows\/install-vercel-cli\.yml/);
   assert.match(fingerprint.run, /--ref "\$WORKFLOW_SHA"/);
   assert.equal(fingerprint.env.WORKFLOW_SHA, '${{ github.workflow_sha || github.sha }}');
 
@@ -1700,7 +1717,7 @@ test('a Vercel app stages only when its own build inputs changed', () => {
 
     for (const [id, output] of legs) {
       const job = deployment.jobs[id];
-      assert.deepEqual(job.needs, ['check-changes', 'decide-apps']);
+      assert.deepEqual(job.needs, ['check-changes', 'decide-apps', 'vercel-cli']);
       assert.ok(job.if.includes(`${output} != 'false'`), `${id} gates on ${output}`);
       assert.ok(job.if.includes('!cancelled()'), `${id} runs when the decision failed`);
       const condition = job.if.replace(/needs\.([\w-]+)\./g, 'needs["$1"].');
@@ -2031,10 +2048,11 @@ test('one database gate per deployment checks out, installs and migrates once', 
   for (const job of ['deploy-app', 'deploy-ai-gateway']) {
     assert.deepEqual(
       [...staging.jobs[job].needs].sort(),
-      ['check-changes', 'decide-apps'],
+      ['check-changes', 'decide-apps', 'vercel-cli'],
       `${job} must start beside db-gate`
     );
   }
+  assert.deepEqual(staging.jobs['vercel-cli'].needs, 'check-changes');
   // Production names the gate result explicitly so a skipped gate cannot let the
   // Worker deploy run ahead of the migrations; staging relies on the default
   // needs-success behaviour for the same gate.
@@ -2487,6 +2505,9 @@ test('deployment gate only deploys changes since the last complete run', () => {
       mkdirSync(join(directory, path), { recursive: true });
       writeFileSync(join(directory, path, 'file'), 'initial');
     }
+    mkdirSync(join(directory, '.github', 'workflows'), { recursive: true });
+    const installer = join(directory, '.github', 'workflows', 'install-vercel-cli.yml');
+    writeFileSync(installer, 'VERCEL_VERSION: 59.5.0\n');
     commit('initial');
     const deployedSha = git('rev-parse', 'HEAD');
     assert.equal(runGate(deployedSha).should_deploy, 'false');
@@ -2514,7 +2535,6 @@ test('deployment gate only deploys changes since the last complete run', () => {
     assert.equal(runGate(deployedSha).should_deploy, 'false');
 
     // Another workflow and a wiring script stay outside the deploy inputs.
-    mkdirSync(join(directory, '.github', 'workflows'), { recursive: true });
     writeFileSync(join(directory, '.github', 'workflows', 'build.yml'), 'name: Build\n');
     commit('other workflow');
     assert.equal(runGate(deployedSha).should_deploy, 'false');
@@ -2523,9 +2543,18 @@ test('deployment gate only deploys changes since the last complete run', () => {
     commit('wiring suite');
     assert.equal(runGate(deployedSha).should_deploy, 'false');
 
+    const originalPin = git('rev-parse', 'HEAD');
+    writeFileSync(installer, 'VERCEL_VERSION: 59.5.1\n');
+    commit('update only the CLI pin');
+    assert.equal(runGate(originalPin).should_deploy, 'true');
+    const updatedPin = git('rev-parse', 'HEAD');
+    writeFileSync(installer, 'VERCEL_VERSION: 59.5.0\n');
+    commit('revert only the CLI pin');
+    assert.equal(runGate(updatedPin).should_deploy, 'true');
+
     // The files that build and stage the Vercel artifacts are deploy inputs:
-    // the decision workflow, the selector scripts and the stage workflow (the
-    // CLI pin and build flags) reach the admission on their own.
+    // the decision workflow, the selector scripts and the stage workflow reach
+    // admission on their own.
     writeFileSync(
       join(directory, '.github', 'workflows', 'decide-vercel-apps.yml'),
       'name: Decide Vercel Apps\n'
@@ -2976,6 +3005,8 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
   // output the stage step writes.
   const VERCEL_STUB = [
     '#!/usr/bin/env bash',
+    'printf \'BIN %s\\n\' "$0" >> "$ARGV_LOG"',
+    'printf \'PROJECT %s\\n\' "${VERCEL_PROJECT_ID:-}" >> "$ARGV_LOG"',
     'for argument in "$@"; do',
     '  printf \'%s\\n\' "$argument" >> "$ARGV_LOG"',
     'done',
@@ -2988,25 +3019,34 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
 
   // Reads one step of a loaded workflow by its name, with the job-level env the
   // runner exports around it.
-  const namedStep = (document, name) => {
+  const findStep = (document, name) => {
     for (const job of Object.values(document.jobs)) {
       const step = (job.steps ?? []).find(candidate => candidate.name === name);
-      if (step) return { env: { ...(job.env ?? {}), ...(step.env ?? {}) }, run: step.run };
+      if (step) return { jobEnv: job.env ?? {}, stepEnv: step.env ?? {}, run: step.run };
     }
     assert.fail(`the workflow must define a step named ${name}`);
   };
 
-  // Applies the runner expression substitution with the supplied values.
-  const substituteExpressions = (text, values) =>
-    text.replace(/\$\{\{\s*([^{}]*?)\s*\}\}/g, (_, expression) => {
-      assert.ok(expression in values, `the test supplies no value for ${expression}`);
-      return values[expression];
+  // Evaluates a GitHub expression the way the runner does for these workflows,
+  // which only use comparison, `&&`/`||`, `!`, indexing and `format`.
+  const evaluate = (expression, context) =>
+    runInNewContext(expression, {
+      ...context,
+      format: (template, ...args) =>
+        template.replace(/\{(\d+)\}/g, (_, index) => String(args[Number(index)])),
     });
 
-  // Runs a step the way the runner does: bash -e, a stub vercel first on PATH,
-  // the substituted env, and a temporary GITHUB_OUTPUT.
-  const runStep = ({ document, name, values, deployOutput, githubSha }) => {
-    const step = namedStep(document, name);
+  // Applies the runner expression substitution against that context.
+  const substituteExpressions = (text, context) =>
+    text.replace(/\$\{\{\s*([\s\S]*?)\s*\}\}/g, (_, expression) =>
+      String(evaluate(expression, context) ?? '')
+    );
+
+  // Runs a step the way the runner does: bash -e, a stub vercel first on PATH
+  // and at the handed-over location, the evaluated env, and a temporary
+  // GITHUB_OUTPUT.
+  const runStep = ({ document, name, context, deployOutput, githubSha }) => {
+    const { jobEnv, stepEnv, run } = findStep(document, name);
     const directory = mkdtempSync(join(tmpdir(), 'vercel-step-'));
     try {
       const bin = join(directory, 'bin');
@@ -3014,20 +3054,20 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
       const argvLog = join(directory, 'argv');
       const githubOutput = join(directory, 'github-output');
       mkdirSync(bin);
-      mkdirSync(runnerTemp);
+      mkdirSync(join(runnerTemp, 'vercel-cli', 'bin'), { recursive: true });
       writeFileSync(argvLog, '');
       writeFileSync(githubOutput, '');
       writeFileSync(join(bin, 'vercel'), VERCEL_STUB, { mode: 0o755 });
-      const substitutions = {
-        'runner.temp': runnerTemp,
-        'steps.vercel-cli-cache.outputs.cache-hit': 'false',
-        'steps.fingerprint.outputs.sha': WORKFLOW_FINGERPRINT,
-        'vars.VERCEL_ORG_ID': 'team_test',
-        'vars[inputs.vercel_project_id_var]': 'prj_test',
-        ...values,
-      };
+      writeFileSync(join(runnerTemp, 'vercel-cli', 'bin', 'vercel'), VERCEL_STUB, { mode: 0o755 });
+      const stepContext = { ...context, runner: { temp: runnerTemp } };
+      const evaluatedJobEnv = {};
+      for (const [key, value] of Object.entries(jobEnv)) {
+        evaluatedJobEnv[key] = substituteExpressions(value, stepContext);
+      }
+      stepContext.env = evaluatedJobEnv;
       const env = {
         ...process.env,
+        ...evaluatedJobEnv,
         PATH: `${bin}:${process.env.PATH}`,
         ARGV_LOG: argvLog,
         DEPLOY_OUTPUT: deployOutput ?? '',
@@ -3039,23 +3079,21 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
       // not from whatever environment the suite happens to run in.
       delete env.GITHUB_SHA;
       if (githubSha) env.GITHUB_SHA = githubSha;
-      for (const [key, value] of Object.entries(step.env)) {
-        env[key] = substituteExpressions(value, substitutions);
+      for (const [key, value] of Object.entries(stepEnv)) {
+        env[key] = substituteExpressions(value, stepContext);
       }
-      const result = spawnSync(
-        'bash',
-        ['-e', '-c', substituteExpressions(step.run, substitutions)],
-        {
-          cwd: directory,
-          encoding: 'utf8',
-          env,
-        }
-      );
+      const result = spawnSync('bash', ['-e', '-c', substituteExpressions(run, stepContext)], {
+        cwd: directory,
+        encoding: 'utf8',
+        env,
+      });
       return {
         status: result.status,
         stderr: result.stderr,
         argv: readFileSync(argvLog, 'utf8').split('\n').filter(Boolean),
         output: readFileSync(githubOutput, 'utf8'),
+        legacyBin: join(bin, 'vercel'),
+        handedOverBin: join(runnerTemp, 'vercel-cli', 'bin', 'vercel'),
       };
     } finally {
       rmSync(directory, { recursive: true, force: true });
@@ -3074,55 +3112,231 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
   const markerDirectory = mkdtempSync(join(tmpdir(), 'vercel-marker-'));
   try {
     const marker = join(markerDirectory, 'marker');
+    const probeUrl = `https://probe.vercel.app"; touch ${marker}; echo "`;
+    const stagedSha = 'c0ffee'.repeat(6) + 'c0ff';
+
+    // The repository variables, secrets and step outputs both arms read. The
+    // STS arm's outputs are absent unless the test supplies them, so a missing
+    // output exercises the no-fallback path.
+    const contextFor = ({
+      productionSource = 'legacy',
+      stagingSource = 'legacy',
+      target = 'production',
+      ref = 'refs/heads/main',
+      stsToken,
+      stsAxiom,
+      deploymentUrl = probeUrl,
+      sourceSha = stagedSha,
+      annotationDataset = 'kilocode-app',
+    } = {}) => ({
+      vars: {
+        VERCEL_CI_SECRET_SOURCE: productionSource,
+        VERCEL_CI_SECRET_SOURCE_STAGING: stagingSource,
+        VERCEL_ORG_ID: 'team_test',
+        VERCEL_PROJECT_ID_APP: 'prj_legacy',
+        VERCEL_PROJECT_ID_APP_STS: 'prj_sts',
+      },
+      secrets: {
+        VERCEL_PROJECT_TOKEN: 'legacy-token',
+        VERCEL_TOKEN: 'legacy-token',
+        AXIOM_ANNOTATION_TOKEN: 'legacy-axiom',
+      },
+      steps: {
+        sts: {
+          outputs:
+            stsToken === undefined ? {} : { VERCEL_TOKEN: stsToken, VERCEL_TOKEN_APP: stsToken },
+        },
+        project: {
+          outputs: { token_key: 'VERCEL_TOKEN_APP', project_id_var: 'VERCEL_PROJECT_ID_APP_STS' },
+        },
+        sts_axiom: {
+          outputs: stsAxiom === undefined ? {} : { AXIOM_ANNOTATION_TOKEN: stsAxiom },
+        },
+        fingerprint: { outputs: { sha: WORKFLOW_FINGERPRINT } },
+        'vercel-cli-cache': { outputs: { 'cache-hit': 'false' } },
+      },
+      inputs: {
+        target_environment: target,
+        vercel_project: 'app',
+        vercel_project_id_var: 'VERCEL_PROJECT_ID_APP',
+        source_sha: sourceSha,
+        deployment_url: deploymentUrl,
+        axiom_annotation_dataset: annotationDataset,
+      },
+      // The job env the runner exports to each step, as the workflow computes it.
+      env: { SECRET_SOURCE: target === 'staging' ? stagingSource : productionSource },
+      github: { ref, sha: sourceSha },
+    });
+
+    // Reads a step's env value as the runner evaluates it.
+    const envValue = (raw, context) => {
+      const match = raw.match(/^\$\{\{\s*([\s\S]*?)\s*\}\}$/);
+      assert.ok(match, `the env value must be one expression: ${raw}`);
+      return evaluate(match[1], context);
+    };
 
     const promote = workflow('promote-vercel-deployment');
-    const probeUrl = `https://probe.vercel.app"; touch ${marker}; echo "`;
-    const promoted = runStep({
+    const promoteStep = findStep(promote, 'Promote Vercel deployment');
+    const promotedLegacy = runStep({
       document: promote,
       name: 'Promote Vercel deployment',
-      values: {
-        'inputs.deployment_url': probeUrl,
-        'secrets.VERCEL_TOKEN': 'probe-token',
-      },
+      context: contextFor(),
     });
-    assert.equal(promoted.status, 0, promoted.stderr);
+    assert.equal(promotedLegacy.status, 0, promotedLegacy.stderr);
     assert.equal(markerExists(marker), false, 'the step passes the URL verbatim');
-    const promoteIndex = promoted.argv.indexOf('promote');
-    assert.ok(promoteIndex >= 0, `the stub must run promote: ${promoted.argv.join(' | ')}`);
+    const promoteIndex = promotedLegacy.argv.indexOf('promote');
+    assert.ok(promoteIndex >= 0, `the stub must run promote: ${promotedLegacy.argv.join(' | ')}`);
     assert.equal(
-      promoted.argv[promoteIndex + 1],
+      promotedLegacy.argv[promoteIndex + 1],
       probeUrl,
       'the deployment URL arrives as one argv element'
     );
     assert.ok(
-      promoted.argv.includes('--token=probe-token'),
-      'the token arrives as its own argv element'
+      promotedLegacy.argv.includes('--token=legacy-token'),
+      'the legacy arm promotes with the legacy secret'
     );
-    assert.ok(promoted.argv.includes('--scope=kilocode'), 'the scope stays on the command');
+    assert.ok(promotedLegacy.argv.includes('--scope=kilocode'), 'the scope stays on the command');
+    assert.equal(
+      promotedLegacy.argv.find(entry => entry.startsWith('BIN ')),
+      `BIN ${promotedLegacy.handedOverBin}`,
+      'rollback uses the same verified CLI'
+    );
+
+    // The STS arm runs the handed-over CLI with the bundle token, on main only.
+    const promotedSts = runStep({
+      document: promote,
+      name: 'Promote Vercel deployment',
+      context: contextFor({ productionSource: 'sts', stsToken: 'sts-token' }),
+    });
+    assert.equal(promotedSts.status, 0, promotedSts.stderr);
+    assert.ok(promotedSts.argv.includes('--token=sts-token'), 'the STS arm uses the bundle');
+    assert.equal(
+      promotedSts.argv.find(entry => entry.startsWith('BIN ')),
+      `BIN ${promotedSts.handedOverBin}`,
+      'the STS arm runs the handed-over CLI'
+    );
+    const promotedOffMain = runStep({
+      document: promote,
+      name: 'Promote Vercel deployment',
+      context: contextFor({ productionSource: 'sts', ref: 'refs/heads/feature' }),
+    });
+    assert.equal(promotedOffMain.status, 0, promotedOffMain.stderr);
+    assert.ok(
+      promotedOffMain.argv.includes('--token=legacy-token'),
+      'a run off main keeps the legacy secret even with the flag set'
+    );
+
+    // A missing STS output never falls back to the legacy secret in the STS arm.
+    assert.equal(
+      envValue(promoteStep.stepEnv.VERCEL_TOKEN, contextFor({ productionSource: 'sts' })),
+      ''
+    );
+    assert.equal(envValue(promoteStep.stepEnv.VERCEL_TOKEN, contextFor()), 'legacy-token');
+
+    // Annotation reads its token only when a dataset is requested, and a
+    // failed read skips the annotation instead of falling back.
+    const promoteSteps = promote.jobs.promote.steps;
+    const tokenRead = promoteSteps.find(step => step.id === 'sts');
+    const axiomRead = promoteSteps.find(step => step.id === 'sts_axiom');
+    const annotated = contextFor({ productionSource: 'sts' });
+    const unannotated = contextFor({ productionSource: 'sts', annotationDataset: '' });
+    assert.equal(envValue(promote.jobs.promote.environment, annotated), 'production');
+    assert.equal(
+      envValue(promote.jobs.promote.environment, unannotated),
+      'production-vercel-promote-secure-proxy'
+    );
+    assert.equal(envValue(tokenRead.with.workload, annotated), 'ci-vercel-promote');
+    assert.equal(envValue(tokenRead.with.workload, unannotated), 'ci-vercel-promote-secure-proxy');
+    assert.equal(tokenRead.with.secrets, 'VERCEL_TOKEN');
+    assert.equal(tokenRead['continue-on-error'], undefined, 'the promote token read fails closed');
+    assert.equal(axiomRead['continue-on-error'], true, 'a failed annotation read only skips');
+    assert.match(axiomRead.if, /inputs\.axiom_annotation_dataset != ''/);
+    const annotate = findStep(promote, 'Annotate production deployment in Axiom');
+    assert.equal(
+      envValue(annotate.stepEnv.AXIOM_ANNOTATION_TOKEN, contextFor({ productionSource: 'sts' })),
+      '',
+      'a missing annotation token never falls back to the legacy secret'
+    );
+    assert.equal(envValue(annotate.stepEnv.AXIOM_ANNOTATION_TOKEN, contextFor()), 'legacy-axiom');
+
+    // The secure proxy promotes without annotation: no dataset, no Axiom secret.
+    const securePromote = secureProxy.jobs['promote-secure-proxy'];
+    assert.equal(securePromote.with.axiom_annotation_dataset, undefined);
+    assert.equal(securePromote.secrets.AXIOM_ANNOTATION_TOKEN, undefined);
 
     const stage = workflow('stage-vercel-deployment');
+    const blacksmithCheckout = 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b';
+    const promotionCheckout = promote.jobs.promote.steps.find(
+      step => step.name === 'Checkout the STS action'
+    );
+    assert.equal(promotionCheckout.uses, blacksmithCheckout);
+    assert.equal(
+      workflow('install-vercel-cli').jobs.install['runs-on'],
+      'blacksmith-2vcpu-ubuntu-2404'
+    );
+    for (const document of [stage, promote]) {
+      const unpack = findStep(document, 'Unpack Vercel CLI');
+      assert.match(unpack.run, /sha256sum --check/);
+      assert.doesNotMatch(unpack.run, /\/bin\/vercel\b|--version\b/);
+    }
+
     const stageFingerprint = stage.jobs.stage.steps.find(step => step.id === 'fingerprint');
     assert.ok(stageFingerprint, 'the stage job fingerprints the running workflow');
     assert.match(stageFingerprint.run, /scripts\/workflow-fingerprint\.mjs/);
     assert.match(stageFingerprint.run, /--path \.github\/workflows\/stage-vercel-deployment\.yml/);
+    assert.match(stageFingerprint.run, /--path \.github\/workflows\/install-vercel-cli\.yml/);
     assert.match(stageFingerprint.run, /--ref "\$WORKFLOW_SHA"/);
     assert.equal(stageFingerprint['continue-on-error'], true);
     assert.equal(stageFingerprint.env.WORKFLOW_SHA, '${{ github.workflow_sha || github.sha }}');
-    const stagedSha = 'c0ffee'.repeat(6) + 'c0ff';
-    const stageValues = {
-      'secrets.VERCEL_PROJECT_TOKEN': 'probe-token',
-      'inputs.source_sha': stagedSha,
-      'inputs.target_environment': 'production',
-    };
+
+    const stageStep = findStep(stage, 'Stage Vercel deployment');
+    assert.equal(
+      envValue(stageStep.stepEnv.VERCEL_PROJECT_TOKEN, contextFor({ productionSource: 'sts' })),
+      '',
+      'a missing stage token never falls back to the legacy secret'
+    );
+    assert.equal(envValue(stageStep.stepEnv.VERCEL_PROJECT_TOKEN, contextFor()), 'legacy-token');
+    assert.equal(
+      envValue(stageStep.stepEnv.VERCEL_PROJECT_TOKEN, contextFor({ productionSource: undefined })),
+      'legacy-token',
+      'an unset family variable is the legacy arm'
+    );
+    // The stage job reads its bundle from the run-commit action before the
+    // deployed commit reaches the runner, and only in the STS arm.
+    const stageSteps = stage.jobs.stage.steps;
+    const sideCheckout = stageSteps.findIndex(step => step.with?.path === 'sts-action');
+    const stageRead = stageSteps.findIndex(step => step.id === 'sts');
+    const sourceCheckout = stageSteps.findIndex(
+      step => step.with?.ref === '${{ inputs.source_sha || github.sha }}'
+    );
+    assert.ok(
+      sideCheckout < stageRead && stageRead < sourceCheckout,
+      'read before the deploy tree'
+    );
+    assert.equal(stageSteps[sideCheckout].uses, blacksmithCheckout);
+    assert.equal(stageSteps[sideCheckout].with.ref, '${{ github.workflow_sha || github.sha }}');
+    assert.match(
+      stageSteps[sideCheckout].with['sparse-checkout'],
+      /\.github\/actions\/sts-bundle\//
+    );
+    assert.equal(stageFingerprint['working-directory'], 'sts-action');
+    assert.equal(stageSteps[stageRead].uses, './sts-action/.github/actions/sts-bundle');
+    assert.equal(
+      stageSteps[stageRead].if,
+      "env.SECRET_SOURCE == 'sts' && github.ref == 'refs/heads/main'"
+    );
+    assert.equal(stageSteps[stageRead]['continue-on-error'], undefined);
 
     const staged = runStep({
       document: stage,
       name: 'Stage Vercel deployment',
-      values: stageValues,
+      context: contextFor(),
       deployOutput: 'Vercel CLI 59.5.0\nhttps://probe-deployment.vercel.app',
     });
     assert.equal(staged.status, 0, staged.stderr);
     assert.equal(staged.output, 'deployment_url=https://probe-deployment.vercel.app\n');
+    assert.ok(staged.argv.includes('--token=legacy-token'));
+    assert.ok(staged.argv.includes('PROJECT prj_legacy'), 'the legacy arm uses its project var');
     // The deployment carries the commit it built and the fingerprint of the
     // stage workflow that built it, so the app gate can refuse a deployment
     // built by a different workflow revision.
@@ -3138,11 +3352,27 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
     assert.ok(staged.argv.includes('--prod'));
     assert.ok(staged.argv.includes('--skip-domain'));
 
-    // A staging deploy stamps the same commit without the production-only flags.
+    // The STS arm runs the handed-over CLI with the bundle project token.
+    const stagedSts = runStep({
+      document: stage,
+      name: 'Stage Vercel deployment',
+      context: contextFor({ productionSource: 'sts', stsToken: 'sts-token' }),
+      deployOutput: 'https://probe-sts.vercel.app',
+    });
+    assert.equal(stagedSts.status, 0, stagedSts.stderr);
+    assert.ok(stagedSts.argv.includes('--token=sts-token'));
+    assert.ok(stagedSts.argv.includes('PROJECT prj_sts'));
+    assert.equal(
+      stagedSts.argv.find(entry => entry.startsWith('BIN ')),
+      `BIN ${stagedSts.handedOverBin}`
+    );
+
+    // A staging deploy stamps the same commit without the production-only flags,
+    // and switches on its own variable.
     const stagingStep = runStep({
       document: stage,
       name: 'Stage Vercel deployment',
-      values: { ...stageValues, 'inputs.target_environment': 'staging' },
+      context: contextFor({ target: 'staging' }),
       deployOutput: 'https://probe-staging.vercel.app',
     });
     assert.equal(stagingStep.status, 0, stagingStep.stderr);
@@ -3152,13 +3382,53 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
     );
     assert.ok(stagingStep.argv.includes('--target=staging'));
     assert.ok(!stagingStep.argv.includes('--prod'));
+    assert.ok(
+      stagingStep.argv.includes('--token=legacy-token'),
+      'production sts does not switch staging'
+    );
+    assert.equal(
+      stagingStep.argv.find(entry => entry.startsWith('BIN ')),
+      `BIN ${stagingStep.handedOverBin}`
+    );
+    const stagingStsStep = runStep({
+      document: stage,
+      name: 'Stage Vercel deployment',
+      context: contextFor({ stagingSource: 'sts', target: 'staging', stsToken: 'sts-token' }),
+      deployOutput: 'https://probe-staging-sts.vercel.app',
+    });
+    assert.equal(stagingStsStep.status, 0, stagingStsStep.stderr);
+    assert.ok(stagingStsStep.argv.includes('--token=sts-token'));
+    assert.equal(
+      stagingStsStep.argv.find(entry => entry.startsWith('BIN ')),
+      `BIN ${stagingStsStep.handedOverBin}`
+    );
+
+    // The job's GitHub environment picks the fence of the arm it runs.
+    const stageJob = stage.jobs.stage;
+    const environment = stageJob.environment.match(/^\$\{\{\s*([\s\S]*?)\s*\}\}$/);
+    assert.ok(environment, 'the stage environment is one expression');
+    assert.equal(evaluate(environment[1], contextFor()), 'production');
+    assert.equal(
+      evaluate(environment[1], contextFor({ productionSource: 'sts' })),
+      'production-vercel-app'
+    );
+    assert.equal(evaluate(environment[1], contextFor({ target: 'staging' })), 'staging');
+    assert.equal(
+      evaluate(environment[1], contextFor({ target: 'staging', stagingSource: 'sts' })),
+      'staging-vercel-app'
+    );
+    assert.equal(
+      evaluate(environment[1], contextFor({ productionSource: 'sts', ref: 'refs/heads/feature' })),
+      'production',
+      'off main the flag keeps the legacy environment'
+    );
 
     // Anything but a full SHA would poison the stamp the gate reads back.
     for (const bad of ['', 'main', '5ab290ae']) {
       const unstamped = runStep({
         document: stage,
         name: 'Stage Vercel deployment',
-        values: { ...stageValues, 'inputs.source_sha': bad },
+        context: contextFor({ sourceSha: bad }),
         deployOutput: 'https://probe.vercel.app',
       });
       assert.notEqual(unstamped.status, 0, `a stage with source sha "${bad}" must fail`);
@@ -3172,7 +3442,7 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
     const fallback = runStep({
       document: stage,
       name: 'Stage Vercel deployment',
-      values: { ...stageValues, 'inputs.source_sha': '' },
+      context: contextFor({ sourceSha: '' }),
       githubSha: runnerSha,
       deployOutput: 'https://probe-fallback.vercel.app',
     });
@@ -3182,7 +3452,7 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
     const rejected = runStep({
       document: stage,
       name: 'Stage Vercel deployment',
-      values: stageValues,
+      context: contextFor(),
       deployOutput: `https://probe.vercel.app; touch ${marker}`,
     });
     assert.notEqual(rejected.status, 0, 'the stage step accepts only a single https host');
@@ -3197,7 +3467,7 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
     const substituted = runStep({
       document: stage,
       name: 'Stage Vercel deployment',
-      values: stageValues,
+      context: contextFor(),
       deployOutput: 'https://probe.vercel.app$(id)',
     });
     assert.notEqual(substituted.status, 0, 'the stage step accepts only a single https host');
@@ -3211,14 +3481,22 @@ test('Vercel deployment steps pass the deployment URL as one argument', () => {
 // environment's switch (DEPLOY_TOKEN_SOURCE_STAGING for `staging`, DEPLOY_TOKEN_SOURCE_PRODUCTION
 // for every other target, each falling back to the repo-wide DEPLOY_TOKEN_SOURCE while it is
 // unset) picks the deploy job (unset or `secret`) or its `-sts` twin (exactly `sts`).
-test('only the Worker deploy calls may hold an OIDC token in a deploy workflow', () => {
+test('only the Vercel and Worker deploy calls may hold an OIDC token in a deploy workflow', () => {
+  // The Vercel stage and promote jobs read their bundle from STS when their family variable
+  // selects it (D53/M112), so each carries id-token as the ceiling of the called job it runs.
   // Each deploy-workers call carries id-token as the ceiling of its called jobs, of which only the
   // `-sts` twins request it (see the STS twin tests below); their tokens name deploy-workers.yml.
   // Detection calls the same workflow, and GitHub checks every job in it, so the ceiling is needed
   // even though the matrix-only call skips those jobs.
-  for (const [name, deployment] of [
-    ['production', production],
-    ['staging', staging],
+  for (const [name, deployment, bundles] of [
+    [
+      'production',
+      production,
+      ['stage-app', 'stage-ai-gateway', 'promote-app', 'promote-ai-gateway'],
+    ],
+    ['staging', staging, ['deploy-app', 'deploy-ai-gateway']],
+    ['redeploy-web', redeploy, ['stage-app', 'promote-app']],
+    ['deploy-ai-gateway-secure-proxy', secureProxy, ['stage-secure-proxy', 'promote-secure-proxy']],
   ]) {
     assert.equal(deployment.permissions['id-token'], undefined, `${name} workflow-level block`);
     const minting = Object.entries(deployment.jobs)
@@ -3227,14 +3505,28 @@ test('only the Worker deploy calls may hold an OIDC token in a deploy workflow',
     assert.deepEqual(
       minting.sort(),
       [
-        ['deploy-workers', 'write'],
-        ['detect-workers', 'write'],
+        ...bundles.map(id => [id, 'write']),
+        ...(name === 'production' || name === 'staging'
+          ? [
+              ['deploy-workers', 'write'],
+              ['detect-workers', 'write'],
+            ]
+          : []),
       ].sort(),
       `${name} jobs with id-token`
     );
-    // Both calls must grant what every job of the called workflow requests, even
-    // the jobs a detection-only call skips: GitHub validates the whole workflow.
+    for (const id of bundles) {
+      assert.deepEqual(deployment.jobs[id].permissions, {
+        contents: 'read',
+        'id-token': 'write',
+      });
+    }
+    // The CLI helper installs the same pinned version and holds no token.
+    const install = deployment.jobs['vercel-cli'];
+    assert.equal(install.uses, './.github/workflows/install-vercel-cli.yml', name);
+    assert.deepEqual(install.permissions, {}, `${name}: the CLI install holds no token`);
     for (const id of ['detect-workers', 'deploy-workers']) {
+      if (!(id in deployment.jobs)) continue;
       assert.deepEqual(deployment.jobs[id].permissions, {
         contents: 'read',
         actions: 'read',

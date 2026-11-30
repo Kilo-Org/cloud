@@ -205,6 +205,46 @@ describe.each([undefined, '', 'legacy-only'])('mode %j (the default)', mode => {
   });
 });
 
+describe('invalidation while the UTS user receiver is active', () => {
+  it('refuses a UTS bearer before invalidation credentials, even with a valid shared secret', async () => {
+    const fetches = stubFetch();
+    const { env: vars, reads } = makeEnv({
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
+      WORKER_ENV: 'production',
+    });
+    const fixture = await createUtsFixture('production');
+    const env = { ...vars, UTS_FEED: fixture.feed };
+    const minted = await fixture.mint({
+      aud: 'session-ingest',
+      scope: 'session-ingest:sessions.read',
+    });
+    const Authorization = `Bearer ${minted}`;
+
+    expect((await call(env, { Authorization })).status).toBe(401);
+    expect((await call(env, { Authorization, 'X-Internal-Secret': SECRET })).status).toBe(401);
+    expect(reads()).toBe(0);
+    expect(fetches).toEqual([]);
+    expect(fixture.calls).toEqual({ bootstrap: 0, jwks: 0, head: 0, list: 0 });
+    expect(invalidateOrganization).not.toHaveBeenCalled();
+
+    expect((await call(env, { 'X-Internal-Secret': SECRET })).status).toBe(204);
+    expect(reads()).toBe(1);
+  });
+
+  it('still admits a valid STS bearer in an STS mode', async () => {
+    stubFetch();
+    const { env, reads } = makeEnv({
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
+      SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+      STS_ENVIRONMENT: 'production',
+    });
+    const response = await call(env, { Authorization: `Bearer ${await token()}` });
+    expect(response.status).toBe(204);
+    expect(reads()).toBe(0);
+    expect(invalidateOrganization).toHaveBeenCalledOnce();
+  });
+});
+
 describe('a mode outside the set, and disabled', () => {
   it('answers 500 for an unknown mode without reading the secret', async () => {
     stubFetch();

@@ -11,6 +11,7 @@ import { z } from 'zod';
 import {
   kiloJwtAuthMiddleware,
   rejectUnscopedUtsBearer,
+  rejectUtsBearerOnInvalidation,
   selectUtsUserRoute,
   userBearerMetadata,
   type KiloJwtAuthVariables,
@@ -240,22 +241,27 @@ app.get('/session/:shareToken/metadata', async c => {
   );
 });
 
-app.post('/internal/session-access/invalidate', requireSessionAccessInvalidate, async c => {
-  const parsed = invalidateSessionAccessSchema.safeParse(await c.req.json().catch(() => null));
-  if (!parsed.success) {
-    return c.json({ success: false, error: 'Invalid request', issues: parsed.error.issues }, 400);
+app.post(
+  '/internal/session-access/invalidate',
+  rejectUtsBearerOnInvalidation,
+  requireSessionAccessInvalidate,
+  async c => {
+    const parsed = invalidateSessionAccessSchema.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) {
+      return c.json({ success: false, error: 'Invalid request', issues: parsed.error.issues }, 400);
+    }
+
+    await withDORetry(
+      () => getSessionAccessCacheDO(c.env, { kiloUserId: parsed.data.kiloUserId }),
+      sessionCache => sessionCache.invalidateOrganization(parsed.data.organizationId),
+      'SessionAccessCacheDO.invalidateOrganization'
+    );
+
+    await getUserConnectionDO(c.env, { kiloUserId: parsed.data.kiloUserId }).closeViewerSockets();
+
+    return c.body(null, 204);
   }
-
-  await withDORetry(
-    () => getSessionAccessCacheDO(c.env, { kiloUserId: parsed.data.kiloUserId }),
-    sessionCache => sessionCache.invalidateOrganization(parsed.data.organizationId),
-    'SessionAccessCacheDO.invalidateOrganization'
-  );
-
-  await getUserConnectionDO(c.env, { kiloUserId: parsed.data.kiloUserId }).closeViewerSockets();
-
-  return c.body(null, 204);
-});
+);
 
 app.get(
   '/internal/session/:sessionId/export',

@@ -246,6 +246,24 @@ describe('Session Ingest user bearer boundaries', () => {
     expect(consumeTicket).toHaveBeenCalledOnce();
   });
 
+  it('refuses the web ticket when a legacy header hides a UTS query token', async () => {
+    const path = '/api/user/web?ticket=object.secret';
+    const upgrade = { headers: { Upgrade: 'websocket' } };
+    const token = encodeURIComponent(readBearer);
+    const calls = { ...fixture.calls };
+    consumeTicket.mockResolvedValue({ userId });
+
+    expect((await request(`${path}&token=${token}`, legacyBearer, upgrade)).status).toBe(401);
+    expect(
+      (await request(`${path}&token=legacy&token=${token}`, legacyBearer, upgrade)).status
+    ).toBe(401);
+    expect(consumeTicket).not.toHaveBeenCalled();
+    expect(fixture.calls).toEqual(calls);
+
+    expect((await request(path, legacyBearer, upgrade)).status).toBe(204);
+    expect(consumeTicket).toHaveBeenCalledOnce();
+  });
+
   it('refuses UTS HEAD but still serves UTS GET and legacy HEAD', async () => {
     const id = await seedSession();
     const path = `/api/session/${id}/export`;

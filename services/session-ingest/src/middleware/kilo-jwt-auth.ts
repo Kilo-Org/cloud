@@ -13,12 +13,13 @@ import {
   RUNTIME_PROXY_ATTESTATION_HEADER,
   verifyRuntimeProxyAttestation,
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
-import { decodeJwt } from 'jose';
+import { decodeJwt, decodeProtectedHeader } from 'jose';
 import {
   createUtsUserGate,
   userBearerAcceptance,
   userBearerFamily,
 } from '@kilocode/worker-uts-auth';
+import { PAT_PREFIX, UTS_TOKEN_KID_PREFIX } from '@kilocode/verify';
 
 import type { Env } from '../env';
 import { readSessionIngestSecret } from '../secrets';
@@ -84,21 +85,56 @@ function rejectCliWebsocket(reason: 'missing-token' | 'invalid-token'): Response
   return new Response(null, { status: 101, webSocket: pair[0] });
 }
 
+function refuseUtsBearer(): Response {
+  return Response.json(
+    { success: false, error: 'Invalid or expired token' },
+    { status: 401, headers: { 'cache-control': 'no-store' } }
+  );
+}
+
+// STS and UTS share the EdDSA access-token header. Only invalidation has to
+// distinguish them here; the unverified key namespace can only cause refusal.
+function namesUtsCredential(token: string): boolean {
+  if (token.startsWith(PAT_PREFIX)) return true;
+  try {
+    const { kid } = decodeProtectedHeader(token);
+    return typeof kid === 'string' && kid.startsWith(UTS_TOKEN_KID_PREFIX);
+  } catch {
+    return false;
+  }
+}
+
+export const rejectUtsBearerOnInvalidation = createMiddleware<KiloJwtAuthEnv>(async (c, next) => {
+  const mode = c.env.USER_BEARER_ACCEPT;
+  if (!mode || mode === 'legacy-only') return next();
+
+  const token = extractBearerToken(c.req.header('Authorization'));
+  return token && namesUtsCredential(token) ? refuseUtsBearer() : next();
+});
+
+function isUtsFamily(token: string | null | undefined): boolean {
+  return !!token && userBearerFamily(token) === 'uts';
+}
+
 export const rejectUnscopedUtsBearer = createMiddleware<KiloJwtAuthEnv>(async (c, next) => {
   const mode = c.env.USER_BEARER_ACCEPT;
   if (!mode || mode === 'legacy-only' || c.get('utsRoute') !== undefined) return next();
 
   const upgrade = c.req.header('Upgrade') === 'websocket';
-  const token =
-    extractBearerToken(c.req.header('Authorization')) ?? (upgrade ? c.req.query('token') : null);
-  if (!token || userBearerFamily(token) !== 'uts') return next();
+  const headerToken = extractBearerToken(c.req.header('Authorization'));
+  if (!isUtsFamily(headerToken)) {
+    const queryHasUtsBearer =
+      upgrade &&
+      (c.req.path === WEB_WEBSOCKET_PATH
+        ? c.req.queries('token')?.some(isUtsFamily)
+        : headerToken === null && isUtsFamily(c.req.query('token')));
+    if (!queryHasUtsBearer) return next();
+  }
 
   if (upgrade && c.req.raw.method === 'GET' && c.req.path === CLI_WEBSOCKET_PATH) {
     return rejectCliWebsocket('invalid-token');
   }
-  return c.json({ success: false, error: 'Invalid or expired token' }, 401, {
-    'cache-control': 'no-store',
-  });
+  return refuseUtsBearer();
 });
 
 export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, next) => {

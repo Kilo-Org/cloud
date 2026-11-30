@@ -59,10 +59,12 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
-      # Compare the stamp from the stage workflow and CLI installer at the
-      # running workflow revision. An old build (for example, from before a
-      # CLI pin change) does not name a commit this gate may diff from.
-      # Empty means the decision cannot verify it, and every app stages.
+      # The fingerprint the stage job stamps on its deployment: the content of
+      # the staging workflow at the revision that is running (this checkout is
+      # the workflow revision with full history). A live deployment built by a
+      # different revision — a reverted CLI pin, for example — does not name a
+      # commit this gate may diff from. Empty means the decision cannot verify
+      # it, and every app stages.
       - name: Fingerprint the stage workflow
         id: fingerprint
         continue-on-error: true
@@ -72,7 +74,6 @@ jobs:
         run: |
           sha=$(node scripts/workflow-fingerprint.mjs \
             --path .github/workflows/stage-vercel-deployment.yml \
-            --path .github/workflows/install-vercel-cli.yml \
             --ref "$WORKFLOW_SHA" 2>/dev/null || true)
           if [ -z "$sha" ]; then
             echo "::warning::could not fingerprint the running stage workflow; staging both apps" >&2

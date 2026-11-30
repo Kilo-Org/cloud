@@ -199,13 +199,13 @@ jobs:
     # A branch dispatch must not tag: the version it built is main's, and the
     # tag pins that commit. Same canonical-repo guard as bump-version.
     if: github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud'
-    # The release environment admits only main and holds the kilo-maintainer
-    # app key (KILO_MAINTAINER_APP_SECRET) that the tag push mints a token with.
+    # Release is main-only and keeps the environment App key for rollback.
     environment: release
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
     timeout-minutes: 15
     permissions:
       contents: write # push the release tag, publish the release
+      id-token: write
     # The changelog section the bump PR carries: the same notes the release
     # shows, so a reader of either sees one list.
     outputs:
@@ -273,16 +273,23 @@ jobs:
       # A kilo-maintainer GitHub App token, as for the kilo-app and kilo-mcp
       # release tags: GitHub refuses a GITHUB_TOKEN tag push when the tagged
       # commit's .github/workflows differs from every branch tip, so the token
-      # needs Workflows: write as well as Contents: write. The app key is a
-      # secret of the release environment, available only to main. The token
-      # reaches only the tag step, never .git/config.
+      # needs Workflows: write as well as Contents: write. The token reaches only
+      # the tag step, never .git/config.
+      - name: Read release App key from STS
+        id: sts-release-key
+        if: vars.CLOUD_EXTENSION_RELEASE_KEY_SOURCE == 'sts' && steps.tag.outputs.exists != 'true'
+        uses: ./.github/actions/sts-bundle
+        with:
+          workload: ci-cloud-extension-release
+          secrets: KILOCODE_MAINTAINER_APP_KEY
+
       - name: Mint the release tag token
         id: release-token
         if: steps.tag.outputs.exists != 'true'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: Iv23liaoCOSZgYYc58tR # kilo-maintainer
-          private-key: ${{ secrets.KILO_MAINTAINER_APP_SECRET }}
+          private-key: ${{ steps.sts-release-key.outputs.KILOCODE_MAINTAINER_APP_KEY || (vars.CLOUD_EXTENSION_RELEASE_KEY_SOURCE != 'sts' && secrets.KILO_MAINTAINER_APP_SECRET) || '' }}
           repositories: cloud
           permission-contents: write
           permission-workflows: write

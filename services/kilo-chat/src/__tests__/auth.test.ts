@@ -4,6 +4,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { signKiloToken } from '@kilocode/worker-utils';
 import { getWorkerDb } from '@kilocode/db/client';
 import { createPatString } from '@kilocode/verify';
+import { LOCAL_STS_ISSUER, ServiceTokenClaimsSchema } from '@kilocode/sts-contracts';
+import { ulid } from 'ulid';
+import { z } from 'zod';
 import {
   EVENT_SERVICE_AUDIENCE,
   KILO_CHAT_AUDIENCE,
@@ -12,11 +15,16 @@ import {
 } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
   FIXTURE_REVOKED_SESSION,
+  FIXTURE_REVOKED_SUBJECT,
+  FIXTURE_SESSION,
   createUtsFixture,
   type FixtureClaims,
 } from '@kilocode/worker-uts-auth/testing';
 import { authMiddleware, type AuthContext } from '../auth';
+import { POST_AS_USER_STS } from '../auth-internal';
 import { KiloChatService } from '../index';
+import { bootstrapConversationForTest, unwrap } from './helpers';
+import { serviceClaims, signToken as signAccessToken, testSigner } from './sts-token-fixture';
 
 type MockEnv = {
   NEXTAUTH_SECRET: { get: () => Promise<string> };
@@ -252,7 +260,28 @@ describe('authMiddleware', () => {
 
 describe('UTS bearer on the chat routes', () => {
   const CHAT = 'kilo-chat:chat.use';
-  const fixture = createUtsFixture();
+  const fixture = Promise.all([
+    createUtsFixture(),
+    testSigner('uts-token-01-audience-fixture'),
+  ]).then(([uts, signer]) => {
+    const keySetReply = z.looseObject({
+      status: z.literal('ok'),
+      jwks: z.object({ keys: z.array(z.unknown()) }),
+    });
+    function withSigner(answer: unknown) {
+      const reply = keySetReply.parse(answer);
+      return { ...reply, jwks: { keys: [...reply.jwks.keys, ...signer.jwks.keys] } };
+    }
+    return {
+      ...uts,
+      signer,
+      feed: {
+        ...uts.feed,
+        bootstrap: async () => withSigner(await uts.feed.bootstrap()),
+        jwks: async () => withSigner(await uts.feed.jwks()),
+      },
+    };
+  });
   // The local service bindings expose the chat RPCs, which Wrangler types as plain Fetchers.
   const workerEnv = env as Env;
 
@@ -333,20 +362,21 @@ describe('UTS bearer on the chat routes', () => {
     expect(downstreamCalls).toBe(0);
   });
 
-  it.each([
+  it.each<[string, Partial<FixtureClaims>, number]>([
     ['a revoked session', { sid: FIXTURE_REVOKED_SESSION }, 401],
+    ['a revoked subject with a live session', { sub: FIXTURE_REVOKED_SUBJECT }, 401],
     ['a delegated actor', { act: { sub: 'sandbox-1' } }, 403],
     ['an unregistered scope of this audience', { scope: 'kilo-chat:badges.read' }, 403],
     ['a combined scope', { scope: `${CHAT} kilo-chat:badges.read` }, 401],
     ['the wrong environment', { env: 'staging' }, 401],
-    [
-      'an STS issuer and scope',
-      { iss: 'http://localhost:8825', scope: 'kilo-chat:messages.post-as-user' },
-      401,
-    ],
     ['an expired token', { iat: 1, exp: 2 }, 401],
     ['the mobile client', { client_id: 'kilo-mobile' }, 403],
     ['no session', { sid: undefined }, 401],
+    [
+      'a bot identity',
+      { bot_user: true, sub: 'bot-user-1', client_id: 'kiloclaw', sid: undefined },
+      401,
+    ],
     ['an organization claim', { org: 'other-org' }, 403],
   ])('refuses %s before the database and the route', async (_name, claims, status) => {
     const { response, downstreamCalls } = await utsRequest(await mint(claims));
@@ -357,13 +387,54 @@ describe('UTS bearer on the chat routes', () => {
 
   it('refuses a token for another audience with 403 insufficient_scope', async () => {
     const { response, downstreamCalls } = await utsRequest(
-      await mint({ aud: EVENT_SERVICE_AUDIENCE, scope: 'event-service:events.subscribe' })
+      await mint({ aud: EVENT_SERVICE_AUDIENCE })
     );
     expect(response.status).toBe(403);
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(response.headers.get('www-authenticate')).toContain(
       `error="insufficient_scope", scope="${CHAT}"`
     );
+    expect(dbState.lookupCount).toBe(0);
+    expect(downstreamCalls).toBe(0);
+  });
+
+  it('refuses a signed token with multiple audiences', async () => {
+    const { signer, issuer, environment } = await fixture;
+    const now = Math.floor(Date.now() / 1000);
+    const claims = {
+      ...chatClaims,
+      iss: issuer,
+      env: environment,
+      sid: FIXTURE_SESSION,
+      jti: crypto.randomUUID(),
+      iat: now,
+      exp: now + 300,
+    };
+    const token = await signAccessToken(signer, {
+      ...claims,
+      aud: [KILO_CHAT_AUDIENCE, EVENT_SERVICE_AUDIENCE],
+    });
+    const { response, downstreamCalls } = await utsRequest(token);
+    expect(response.status).toBe(401);
+    expect(dbState.lookupCount).toBe(0);
+    expect(downstreamCalls).toBe(0);
+
+    const singleAudience = await signAccessToken(signer, { ...claims, jti: crypto.randomUUID() });
+    expect((await utsRequest(singleAudience)).response.status).toBe(200);
+  });
+
+  it('refuses a signed STS service token before the account lookup', async () => {
+    const claims = ServiceTokenClaimsSchema.parse(
+      serviceClaims({
+        ...POST_AS_USER_STS,
+        issuer: LOCAL_STS_ISSUER,
+        workload: 'web',
+        environment: 'staging',
+      })
+    );
+    const token = await signAccessToken(await testSigner(), claims);
+    const { response, downstreamCalls } = await utsRequest(token);
+    expect(response.status).toBe(401);
     expect(dbState.lookupCount).toBe(0);
     expect(downstreamCalls).toBe(0);
   });
@@ -412,6 +483,76 @@ describe('UTS bearer on the chat routes', () => {
     expect(response.headers.get('retry-after')).not.toBeNull();
     expect(dbState.lookupCount).toBe(0);
     expect(downstreamCalls).toBe(0);
+  });
+
+  it('refuses a non-member with a valid UTS bearer before chat writes and fanout', async () => {
+    const conversationId = ulid();
+    const ownerId = 'fixture-member';
+    const sandboxId = 'fixture-sandbox';
+    const conversation = workerEnv.CONVERSATION_DO.getByName(conversationId);
+    const seeded = await bootstrapConversationForTest(conversation, {
+      conversationId,
+      creatorId: ownerId,
+      otherMembers: [{ id: `bot:kiloclaw:${sandboxId}`, kind: 'bot' }],
+    });
+    if (!seeded.ok) throw new Error(seeded.error);
+    const { messageId } = await unwrap(
+      conversation.createMessage({ senderId: ownerId, content: [{ type: 'text', text: 'Seed' }] })
+    );
+    const ownerMembership = workerEnv.MEMBERSHIP_DO.getByName(ownerId);
+    await ownerMembership.addConversation({
+      conversationId,
+      title: null,
+      sandboxId,
+      joinedAt: Date.now(),
+    });
+    const outsiderMembership = workerEnv.MEMBERSHIP_DO.getByName(chatClaims.sub);
+    const before = await Promise.all([
+      conversation.getInfo(),
+      ownerMembership.listConversations(),
+      outsiderMembership.listConversations(),
+    ]);
+
+    const pushEvent = vi.fn(async () => true);
+    const clearBadgeBucketForUser = vi.fn(async () => ({ badgeCount: 0 }));
+    const ctx = createExecutionContext();
+    const worker = new KiloChatService(ctx, {
+      ...workerEnv,
+      WORKER_ENV: 'development',
+      USER_BEARER_ACCEPT: 'legacy-and-uts',
+      UTS_FEED: (await fixture).feed,
+      EVENT_SERVICE: { ...workerEnv.EVENT_SERVICE, pushEvent },
+      NOTIFICATIONS: { ...workerEnv.NOTIFICATIONS, clearBadgeBucketForUser },
+    });
+    const token = await mint();
+    const url = `http://localhost:8808/v1/conversations/${conversationId}`;
+    const headers = { authorization: `Bearer ${token}`, 'content-type': 'application/json' };
+    const rename = await worker.fetch(
+      new Request(url, {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({ title: 'Refused title' }),
+      })
+    );
+    const markRead = await worker.fetch(
+      new Request(`${url}/mark-read`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ lastSeenMessageId: messageId }),
+      })
+    );
+    await waitOnExecutionContext(ctx);
+
+    expect([rename.status, markRead.status]).toEqual([403, 403]);
+    expect(dbState.lookupCount).toBe(2);
+    const after = await Promise.all([
+      conversation.getInfo(),
+      ownerMembership.listConversations(),
+      outsiderMembership.listConversations(),
+    ]);
+    expect(after).toEqual(before);
+    expect(pushEvent).not.toHaveBeenCalled();
+    expect(clearBadgeBucketForUser).not.toHaveBeenCalled();
   });
 
   it('does not accept the user bearer on bot HTTP, internal HTTP, or an RPC-shaped URL', async () => {

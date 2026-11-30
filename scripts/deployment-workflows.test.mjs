@@ -2684,6 +2684,7 @@ test('production deploys cloud-agent-next after the session-ingest job', () => {
   // The order is a job dependency, so no job holds a runner while it waits: no
   // step reads the run's jobs or sleeps.
   for (const [name, job] of Object.entries(workers.jobs)) {
+    if (job.uses) continue;
     for (const step of job.steps) {
       assert.doesNotMatch(step.name ?? '', /Wait for session-ingest/, name);
       assert.doesNotMatch(step.run ?? '', /actions\/runs\/.*\/jobs|sleep \d/, name);

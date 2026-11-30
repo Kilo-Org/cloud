@@ -3,8 +3,8 @@
 # Each row applies only to these exact source bytes. Review the complete source before changing a row.
 # For a symlink, the digest covers the link payload, a NUL separator, and the target bytes.
 # Percent-escape the first character of each marker within a path so it is not embedded in this file.
-.github/actions/sts-bundle/README.md	ad51704c9dcbad656f320299fee9f19485785e8b9913c5f66bc84e619cffdc9e	none
-.github/actions/sts-bundle/action.yml	577ec7d377cf4766c8055e982b2ffe5bf8a990c48a387e0f7c33e5a9cf7e06b2	none
+.github/actions/sts-bundle/README.md	eb36ae919daa492b95c95fcb3fba58624201d6af5a142204924080178922e132	none
+.github/actions/sts-bundle/action.yml	aeca9dae9a1c79d2a89838f7510565f43644a3a721a86f7c51f7c24ad3d32c1d	none
 .github/workflows/deploy-production.yml	37eed519cbe3b0b21d863592b137e1b68cfaf3ce70a4625f1f4287062ef4cbcd	none
 .github/workflows/deploy-staging.yml	8d533ace4856468c55d82612e9f40d16d9390514c0dfd94b845b3144bd8e4e59	none
 .github/workflows/kilo-app-changelog-history.yml	3036a034040f33f37028e633cd025c623301b8cafece408511375f2c1063f196	none
@@ -26,7 +26,7 @@
 CONTEXT.md	3c4ffd489b9ecce72c6195199023eeddb6ce6c8f8add7a98ad028f2274468938	none
 CONTRIBUTING.md	bbc20b02d892a4215cba33a8af9f0c4f114048be0462376167abe5d37b7de330	none
 DEVELOPMENT.md	840d32734ead7ccbd6b68427a03e095390ecd1d5f07b718f52ba787699bfb0dc	none
-ENVIRONMENT.md	2bcd67aebf3f9e6e4d7d3656d84087e3b66168ef34fa7733fb6d3040faac8941	none
+ENVIRONMENT.md	88081a801b0cbc673762e54ba4fb2a6f1bcfc37d560631af998fd4fbd8756708	none
 apps/ai-gateway-secure-proxy/src/lib/credential-admission.ts	29611ebeba94d09d79ca1a5fa6ba733dae812a61310650df1480bb4846bdcd77	none
 apps/ai-gateway/AGENTS.md	aa97a9eead0e3489ed31f3664ddd2353e77fcde478fa6f864ae08877d1e5ac4e	none
 apps/ai-gateway/next.config.mjs	bbf8412063d3881bd7d7bb6fb507425ab6f515158a858b4e6a26dea2e4c6108a	none
@@ -446,7 +446,7 @@ apps/web/src/components/referrals/KiloPassReferralPageContent.tsx	a2095f56a38a97
 apps/web/src/components/security-agent/SecurityAgentLayout.tsx	48dee01549e32b120d81f6e6fd9cb037c3bba201d446e1891223082c36990311	none
 apps/web/src/components/subscriptions/org-kilo-pass/types.ts	e8419625abcc15b2f17b1c1e08809b75fc7ffec36c3c4e03d25a7a619526dd43	none
 apps/web/src/components/subscriptions/org-kilo-pass/view-shared.tsx	a235f73595a7472d6a2f3857eb2b38f67c4914c6c0b2cb251590be7813c84617	none
-apps/web/src/instrumentation.ts	6b0a698fed3f3186caf7f4e27358100471fc50d4570ef1611094dcf23c43c036	none
+apps/web/src/instrumentation.ts	e82618e57af2a35877dcae5bcc41e220099a89a6fb05b611a0415301cc146143	none
 apps/web/src/lib/admin/admin-permissions-migration.test.ts	9535f2c4af1445d4275b0fd7425cd1df9ecb355985554aa70665be7e6084aca1	none
 apps/web/src/lib/admin/admin-permissions.ts	d82bcf4a510de0040d6653d2f93851bdd7eda51db543feb3b35bac4cccf1457b	none
 apps/web/src/lib/admin/platform-admin.ts	207c7d35ee019dc293bf1944b225033ceeda93d53ffb9afe8b29153b2b9da9f9	none
@@ -899,7 +899,7 @@ patches/expo-share-intent@9.0.0.patch	f538865672438dd17f5213a728ec53af4158fdf93d
 patches/expo-speech-recognition@58.0.1.patch	02130142acc13fd4dbef9c1936578f8aca97fa76e36d2a0cab7a0efb86f5b620	none
 pnpm-workspace.yaml	0c0b774260e4e32c9723b555ae78d58fd6a94ba50507dd2d8c3f9336235462e0	none
 scripts/ci/r2-temp-credentials.sh	c9af6966f7711c087dce4d84d97ec20786705301145d4d258c9c70c13c177924	none
-scripts/deployment-workflows.test.mjs	4737fc0f30ceaedd87ab5d71118dff656955ebb855114272f24ca4a91240aac1	none
+scripts/deployment-workflows.test.mjs	21220c353a1c39c5736303839a369e379fa84f0286b530141debf0b48b12af19	none
 scripts/kilo-app-release-notes.mjs	2852170aa8e363dc4fe7bb813504911451c0bae4b8c438a5a838aa55a842a1ef	none
 scripts/main-workflow-failure.test.mjs	6146d7b74797069695d56c8e9e2cd1c4f1f778887b71b3b93ef7b1e74ffd93a7	none
 scripts/secrets-migration/batch-copy/ci-copy-admission.mjs	226f385ba516679f72d6b02dcde38ab5297f01ae4bef5a920cb2d09f81610bfb	none
@@ -1365,7 +1365,7 @@ services/sts/policy/migration-proxy.yaml	6cedc8726bfdfee685c29810c31f29822445173
 services/sts/policy/o11y.yaml	98291baa427c21e632e89dd9874ea642e5eea0a55b6b66ce4d8253283f045238	none
 services/sts/policy/pages-dev.yaml	ae0dc29344407fc9016feb7b80074cca027afb6f58d860c38804bbc4582cb8bb	none
 services/sts/policy/uts.yaml	ca4a1a1bba0cd38ea5d6dfb52ea662ebf51e69437079c588dcf3281a5daea988	none
-services/sts/policy/web.yaml	385d7ba6b08a649226eb4ac452f8d9dd9a5a13b6f812d12aaa6bb1621a24f1cc	none
+services/sts/policy/web.yaml	6851af466e363d9ad95143e195ff9cd39dd365491038a180c09278a83814e2bb	none
 services/sts/sql/leases/browser-acl-matrix.sql	0c56ce71a956a2a3aa7f558a904b3b1bece17236413326e7bab419c5e1c1343a	inert
 services/sts/sql/leases/check-browser-acl.sh	221cce7f9babd93865cfd9f39aa38246c2320c7eeb74ccf077ceb36c078f563b	inert
 services/sts/sql/leases/check.sh	a2abc3237a9503363e40ccff75eb0d873ed42785364fcd4769972a21e9664111	inert
@@ -1410,7 +1410,7 @@ services/sts/test/worker/identity.test.ts	331cb33f91b4615489a2341951fca751f6da54
 services/sts/test/worker/lease.test.ts	5e42ecddff35be7aa17706a53b3bbfd91d9cf5cb84c1c2fd9b9888020c56755a	none
 services/sts/test/worker/migration-policy.test.ts	b8a784a207eb84b15a241486cfbbb030a6ef65a825156625518a3f69e9cb4231	none
 services/sts/test/worker/mint.test.ts	addd3da5c3a3622662401e55a197fd6e6701e899545154f7916c6e7c26b2341f	none
-services/sts/test/worker/policy.test.ts	89c099fc82e43fd1619bbf83bfb25debe8685025ba86cee6113249270afbaae5	none
+services/sts/test/worker/policy.test.ts	297cf2ff4a04b87b923c28a7c7457fdb1999e626a0d994da78f14e175d6a0e46	none
 services/sts/test/worker/refresher.test.ts	d17efeb9edf989f6e38f78edc5affd919a8232e9cca29753736bada7eaaa9b60	none
 services/sts/test/worker/replica-sweep.test.ts	29ba852ef1b4061559b22c3420db5b80ecb5e41f1008d18dd0eb72718399906d	none
 services/sts/test/worker/uts-policy.test.ts	f9292123e8415219803aaf84cf881510d7486f03f375c83349d2738515b0c70b	none

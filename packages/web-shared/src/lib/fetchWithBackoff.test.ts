@@ -12,20 +12,48 @@ afterEach(() => {
 });
 
 it('captures and throws only the fixed error when the request fails', async () => {
-  jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('transport exposed fixture-token'));
+  const marker = 'synthetic-provider-marker';
+  const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  jest
+    .spyOn(globalThis, 'fetch')
+    .mockRejectedValue(new Error(marker, { cause: new Error(marker) }));
 
-  const error: unknown = await fetchWithBackoff('https://provider.example.test', undefined, {
-    maxDelayMs: 0,
-    requestErrorMessage: 'Provider request failed',
-  }).catch((error: unknown) => error);
+  const error: unknown = await fetchWithBackoff(
+    `https://provider.example.test/?id=${marker}`,
+    undefined,
+    { maxDelayMs: 0, requestErrorMessage: 'Provider request failed' }
+  ).catch((error: unknown) => error);
 
   expect(error).toEqual(new Error('Provider request failed'));
   expect(error).not.toHaveProperty('cause');
   expect(captureException).toHaveBeenCalledTimes(1);
-  expect(captureException).toHaveBeenCalledWith(
-    error,
-    expect.objectContaining({ tags: { source: 'fetch_with_backoff' } })
-  );
+  expect(captureException).toHaveBeenCalledWith(error, { tags: { source: 'fetch_with_backoff' } });
+  expect(warn).not.toHaveBeenCalled();
+});
+
+it('does not log provider or URL details when an HTTP retry exhausts its budget', async () => {
+  jest.useFakeTimers();
+  try {
+    jest.spyOn(Math, 'random').mockReturnValue(0.5);
+    const marker = 'synthetic-provider-marker';
+    const response = new Response(marker, { status: 503, statusText: marker });
+    const fetch = jest.spyOn(globalThis, 'fetch').mockResolvedValue(response);
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const result = fetchWithBackoff(`https://provider.example.test/?id=${marker}`, undefined, {
+      baseDelayMs: 10,
+      maxDelayMs: 20,
+      requestErrorMessage: 'Provider request failed',
+    });
+
+    await jest.advanceTimersByTimeAsync(10);
+    await expect(result).resolves.toBe(response);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith('Provider request failed: HTTP 503');
+    expect(captureException).not.toHaveBeenCalled();
+  } finally {
+    jest.useRealTimers();
+  }
 });
 
 it('still retries eligible HTTP responses and returns the final upstream status', async () => {

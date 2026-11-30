@@ -843,13 +843,13 @@ export async function fetchGeneration(messageId: string, provider: Provider) {
         baseDelayMs: 5_000,
         maxDelayMs: GENERATION_FETCH_MAX_DELAY_MS,
         retryResponse: r => r.status >= 400,
+        requestErrorMessage: 'Generation lookup request failed',
       }
     );
   } catch {
     captureException(new Error('Generation lookup request failed'), {
       level: 'info',
       tags: { source: `${provider.type}_generation_fetch` },
-      extra: { messageId },
     });
     return;
   }
@@ -859,10 +859,7 @@ export async function fetchGeneration(messageId: string, provider: Provider) {
     captureMessage(`Timed out fetching openrouter generation`, {
       level: 'info',
       tags: { source: `${provider.type}_generation_fetch` },
-      extra: {
-        messageId,
-        status: response.status,
-      },
+      extra: { status: response.status },
     });
     return;
   }

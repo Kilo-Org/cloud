@@ -229,6 +229,13 @@ describe('organization model allow list enforcement', () => {
     await expect(isAllowed('anthropic/claude')).resolves.toBe(true);
     await expect(isAllowed('new/model')).resolves.toBe(false);
     await expect(isAllowed(PRIVATE_MODEL)).resolves.toBe(true);
+    // The derived deny list is not consulted while the allow list applies.
+    await expect(
+      createAllowPredicateFromRestrictions(
+        { ...restrictions, modelDenyList: ['anthropic/claude'] },
+        catalogLookup
+      )('anthropic/claude')
+    ).resolves.toBe(true);
   });
 
   /**

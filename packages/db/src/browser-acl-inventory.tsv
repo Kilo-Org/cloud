@@ -749,7 +749,7 @@ packages/db/src/migrations/0291_moaning_wrecker.sql	06534721f9895ef6e9ad44ddb422
 packages/db/src/migrations/0301_contributor_credit_window.sql	4780f5bef9e7ce80a5146469fb7de2befcdcd9659ff1bdca08d659723a9b7a09	none
 packages/db/src/migrations/0338_support_access_%67rants.sql	25affea5b172627689e2c6e4b65bbb138326238859ed80569a629f231246dbed	none
 packages/db/src/migrations/0353_claude_billing_connection_%67rants.sql	a9623d8a1a7503cc43420f51bcab4df4a40561473e00cf1b187790c8921ebbba	none
-packages/db/src/schema-types.ts	4fd054c7305b0777226c30623f64037d1bf651169eafd9cecd7ca0abf7434310	none
+packages/db/src/schema-types.ts	5d9edf2df7aac62514f5978ea20bb4e4bda7fcd011cc68f9e34fcbb6fbfeec86	none
 packages/db/src/schema.test.ts	9d0467205de9fd79e221528e7deb15c9375f6176a810fe99b78fff82d3355fb9	none
 packages/db/src/schema.ts	1f849b323bc0a02420c4d1129a7ea8397339a3bbc93f021aafe4fab573c599e1	none
 packages/harness-sdk/src/plugins/remote-mcp/remote-mcp-oauth-fixture.ts	d7c2df2c2c6e6ee76724fe58a4e1404a22cfbb4f2fb383cfc5e38a241128e99f	none
@@ -855,7 +855,7 @@ packages/web-shared/src/lib/kilo-pass/issuance.ts	a77df52962a20a86bb1a002ba48ecb
 packages/web-shared/src/lib/model-allow.server.test.ts	7cf9899764635bac837a596c0b874d0de232d8eb3ab539e60c16861e17e3d605	none
 packages/web-shared/src/lib/model-allow.server.ts	7d2e12f737b78d36ea06edad540a5bcd027e8dbe03bb9b228d7e2efe3048eb82	none
 packages/web-shared/src/lib/observability/sentry-secret-patterns.test.ts	310434e1380b8c07d0d0a55fbbb59590397740f094106bfc4763f5ff0d53b2f0	none
-packages/web-shared/src/lib/organizations/group-policies/model-access/model-access.allow-list.test.ts	ac6047da742b5ca679e6b682395147af96fcdde1d576878dd72455292444221c	none
+packages/web-shared/src/lib/organizations/group-policies/model-access/model-access.allow-list.test.ts	78c24a5cb6adb21e561831f45c0ff161b93917b6abf830c97aa09a6ee58dc2f3	none
 packages/web-shared/src/lib/organizations/group-policies/model-access/model-access.evaluation.test.ts	1b58a6a67bd2eb8bd0fb78472f3f390066ccb07995f4c9b7dbee91ad25813206	none
 packages/web-shared/src/lib/organizations/group-policies/model-access/model-access.server.ts	27229245dd6dedb6b1d8578f0a6f7ba6b08ca69c60138f0348a3318c1d523b9e	none
 packages/web-shared/src/lib/organizations/group-policies/model-access/model-access.unrestricted.test.ts	34ec01d210047a20175e294c4c59c44592c192fc7a1983ad169c19a261bb9981	none

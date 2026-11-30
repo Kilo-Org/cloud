@@ -1870,8 +1870,9 @@ const OrganizationSettingsSchema = z.object({
   provider_allow_list: z.array(z.string()).optional(),
 
   // Derived from `model_allow_list` for display and older clients: the catalog models the
-  // organization has seen that are not on it, plus older entries outside the catalog. Enforced
-  // only while `model_allow_list` is not initialized. See
+  // organization has seen that are not on it, plus older entries outside the catalog. Writers also
+  // read it to tell disabled models from ones the organization has not seen yet. Enforced only
+  // while `model_allow_list` is not initialized. See
   // `apps/web/src/lib/organizations/model-allow-list.ts`.
   model_deny_list: z.array(z.string()).optional(),
 

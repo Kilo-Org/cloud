@@ -85,12 +85,12 @@ describe('impact advocate', () => {
     expect(isImpactAdvocateConfigured()).toBe(false);
     expect(getImpactAdvocateProgramId()).toBeNull();
     expect(getImpactAdvocateWidgetId()).toBeNull();
-    expect(
+    await expect(
       issueImpactAdvocateVerifiedAccessToken(
         { id: 'user_123', google_user_email: 'referrer@example.com' },
         new Date('2026-04-23T12:00:00.000Z')
       )
-    ).toBeNull();
+    ).resolves.toBeNull();
   });
 
   it('never configures the retired KiloClaw Advocate program', async () => {
@@ -109,13 +109,13 @@ describe('impact advocate', () => {
     for (const scope of [{ product: 'kiloclaw' as const }, { programKey: 'kiloclaw' as const }]) {
       expect(isImpactAdvocateConfigured(scope)).toBe(false);
       expect(getImpactAdvocateWidgetId(scope)).toBeNull();
-      expect(
+      await expect(
         issueImpactAdvocateVerifiedAccessToken(
           { id: 'user_123', google_user_email: 'referrer@example.com' },
           new Date('2026-04-23T12:00:00.000Z'),
           scope
         )
-      ).toBeNull();
+      ).resolves.toBeNull();
     }
   });
 
@@ -136,7 +136,7 @@ describe('impact advocate', () => {
     expect(getImpactAdvocateProgramId(scope)).toBe('52766');
     expect(getImpactAdvocateWidgetId(scope)).toBe('p/52766/w/referrerWidget');
 
-    const token = issueImpactAdvocateVerifiedAccessToken(
+    const token = await issueImpactAdvocateVerifiedAccessToken(
       { id: 'user_123', google_user_email: 'referrer@example.com' },
       new Date('2026-04-23T12:00:00.000Z'),
       scope
@@ -189,7 +189,7 @@ describe('impact advocate', () => {
       user: { id: 'user_123', google_user_email: 'referee@example.com' },
       referralCookieValue: 'opaque-cookie-value',
     });
-    issueImpactAdvocateVerifiedAccessToken(
+    await issueImpactAdvocateVerifiedAccessToken(
       { id: 'user_456', google_user_email: 'referrer@example.com' },
       new Date('2026-04-23T12:00:00.000Z')
     );
@@ -217,7 +217,7 @@ describe('impact advocate', () => {
     const { getImpactAdvocateWidgetId, issueImpactAdvocateVerifiedAccessToken } =
       await import('@/lib/impact/advocate');
 
-    const token = issueImpactAdvocateVerifiedAccessToken(
+    const token = await issueImpactAdvocateVerifiedAccessToken(
       { id: 'user_123', google_user_email: 'referrer@example.com' },
       new Date('2026-04-23T12:00:00.000Z')
     );

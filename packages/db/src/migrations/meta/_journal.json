@@ -2759,6 +2759,13 @@
       "when": 1796034451434,
       "tag": "0393_drop_leaderboard_usage_daily",
       "breakpoints": true
+    },
+    {
+      "idx": 394,
+      "version": "7",
+      "when": 1796042895127,
+      "tag": "0394_drop_retired_usage_metadata_columns",
+      "breakpoints": true
     }
   ]
 }

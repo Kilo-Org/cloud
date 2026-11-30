@@ -3,11 +3,14 @@ import { NextResponse } from 'next/server';
 import * as z from 'zod';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import {
+  addAdminAuditMetadata,
   adminActionContextFromHeaders,
   auditedAdminRoute,
+  recordAdminAction,
   recordAdminActions,
   redactEmailAddressesInAuditText,
   setAdminAuditActor,
+  setAdminAuditOutcome,
   userActionTarget,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { bulkBlockUsers, type BulkBlockResponse } from '@/lib/abuse/bulkBlock';
@@ -37,10 +40,11 @@ export const POST = auditedAdminRoute(
       );
     const { kilo_user_emails_or_ids, block_reason } = parsed.data;
     const blockReason = redactEmailAddressesInAuditText(block_reason);
+    const audit = adminActionContextFromHeaders(user, request.headers);
     // One row per user the update actually blocked.
     const result = await bulkBlockUsers(kilo_user_emails_or_ids, block_reason, user.id, userIds =>
       recordAdminActions(
-        adminActionContextFromHeaders(user, request.headers),
+        audit,
         userIds.map(userId => ({
           action: 'user.bulk_block',
           target: userActionTarget(userId),
@@ -49,6 +53,25 @@ export const POST = auditedAdminRoute(
         }))
       )
     );
+    if (result.success && result.updatedCount === 0) {
+      await recordAdminAction(audit, {
+        action: 'user.bulk_block',
+        target: null,
+        message: 'Bulk block made no changes',
+        metadata: {
+          blockReason,
+          alreadyBlockedCount: result.alreadyBlockedCount,
+          skippedCount: result.skippedCount,
+        },
+      });
+    } else if (!result.success && result.batchFailure) {
+      addAdminAuditMetadata({ blockReason, batchSize: result.batchFailure.batchSize });
+      setAdminAuditOutcome({
+        outcome: 'failure',
+        errorCode: result.batchFailure.code,
+        inputRejected: false,
+      });
+    }
     const status = result.success ? 200 : result.batchFailure ? 500 : 400;
     return NextResponse.json(result, { status });
   }

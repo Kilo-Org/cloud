@@ -108,20 +108,26 @@ describe('bulkBlockUsers (integration)', () => {
     ).toMatchObject({ revoked_at: expect.any(String), revoked_reason: 'user_blocked' });
   });
 
-  test('rejects a timestamp-only block at preflight without changing the block group', async () => {
+  test('skips both types of existing block without changing either group', async () => {
     const admin = await insertTestUser({ is_admin: true });
     const alreadyBlocked = await insertTestUser({
       blocked_at: '2025-01-01T00:00:00.000Z',
       api_token_pepper: 'initial-pepper',
     });
+    const reasonOnly = await insertTestUser({ blocked_reason: 'existing reason' });
     const unblocked = await insertTestUser();
 
-    const result = await bulkBlockUsers([alreadyBlocked.id, unblocked.id], 'new group', admin.id);
+    const result = await bulkBlockUsers(
+      [alreadyBlocked.id, reasonOnly.id, unblocked.id],
+      'new group',
+      admin.id
+    );
 
     expect(result).toEqual({
-      success: false,
-      error: `1 users already blocked: ${alreadyBlocked.id}`,
-      foundIds: [unblocked.id],
+      success: true,
+      updatedCount: 1,
+      alreadyBlockedCount: 2,
+      skippedCount: 0,
     });
     expect(
       await db.query.kilocode_users.findFirst({ where: eq(kilocode_users.id, alreadyBlocked.id) })
@@ -133,7 +139,14 @@ describe('bulkBlockUsers (integration)', () => {
     });
     expect(
       await db.query.kilocode_users.findFirst({ where: eq(kilocode_users.id, unblocked.id) })
-    ).toMatchObject({ blocked_at: null, blocked_reason: null });
+    ).toMatchObject({ blocked_reason: 'new group', blocked_by_kilo_user_id: admin.id });
+    expect(
+      await db.query.kilocode_users.findFirst({ where: eq(kilocode_users.id, reasonOnly.id) })
+    ).toMatchObject({
+      blocked_at: null,
+      blocked_reason: 'existing reason',
+      api_token_pepper: reasonOnly.api_token_pepper,
+    });
   });
 
   test('commits and reports batches of up to 1,000 while preserving one unblock group', async () => {
@@ -164,7 +177,12 @@ describe('bulkBlockUsers (integration)', () => {
       committedCounts.push(total);
     });
 
-    expect(result).toEqual({ success: true, updatedCount: 1001 });
+    expect(result).toEqual({
+      success: true,
+      updatedCount: 1001,
+      alreadyBlockedCount: 0,
+      skippedCount: 0,
+    });
     expect({ batchSizes, committedCounts }).toEqual({
       batchSizes: [1000, 1],
       committedCounts: [1000, 1001],

@@ -1,9 +1,10 @@
 import { NextRequest } from 'next/server';
-import { eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { admin_action_audit_logs, kilocode_users } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { blockUser } from '@/lib/user/block';
 import { POST } from './route';
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({ getUserFromAuth: jest.fn() }));
@@ -59,11 +60,11 @@ describe('POST /admin/api/abuse/bulk-block audit rows', () => {
 
   it('records a failure row when the request is refused with a 400', async () => {
     const admin = await insertTestUser({ is_admin: true });
-    const alreadyBlocked = await insertTestUser({ blocked_reason: 'earlier block' });
+    const missingUserId = crypto.randomUUID();
     mockedGetUserFromAuth.mockResolvedValue({ user: admin, authFailedResponse: null });
 
     const response = await POST(
-      bulkBlockRequest({ kilo_user_emails_or_ids: [alreadyBlocked.id], block_reason: 'again' })
+      bulkBlockRequest({ kilo_user_emails_or_ids: [missingUserId], block_reason: 'again' })
     );
 
     expect(response.status).toBe(400);
@@ -79,10 +80,11 @@ describe('POST /admin/api/abuse/bulk-block audit rows', () => {
     ]);
   });
 
-  it('reports committed blocks and lets the operator retry the remaining IDs', async () => {
+  it('allows retry when another admin blocks a user between batches', async () => {
     const admin = await insertTestUser({ is_admin: true });
+    const otherAdmin = await insertTestUser({ is_admin: true });
     mockedGetUserFromAuth.mockResolvedValue({ user: admin, authFailedResponse: null });
-    const ids = Array.from({ length: 1001 }, () => crypto.randomUUID());
+    const ids = Array.from({ length: 1002 }, () => crypto.randomUUID());
     await db.insert(kilocode_users).values(
       ids.map(id => ({
         id,
@@ -107,6 +109,20 @@ describe('POST /admin/api/abuse/bulk-block audit rows', () => {
       END;
       $$
     `);
+    const commitTransaction = db.transaction.bind(db);
+    const transaction = jest.spyOn(db, 'transaction').mockImplementationOnce(async run => {
+      const result = await commitTransaction(run);
+      const user = await db.query.kilocode_users.findFirst({
+        where: and(inArray(kilocode_users.id, ids), isNull(kilocode_users.blocked_reason)),
+      });
+      if (!user) throw new Error('Expected a user in the next batch');
+      await blockUser({
+        kiloUserId: user.id,
+        reason: 'other admin block',
+        blockedByKiloUserId: otherAdmin.id,
+      });
+      return result;
+    });
     let response: Response;
     try {
       // Fail after the second transaction writes the block fields, during revocation.
@@ -116,6 +132,7 @@ describe('POST /admin/api/abuse/bulk-block audit rows', () => {
       `);
       response = await submit(ids);
     } finally {
+      transaction.mockRestore();
       await db.execute(sql`DROP TRIGGER IF EXISTS reject_second_block_batch ON device_sessions`);
       await db.execute(sql`DROP FUNCTION reject_second_block_batch()`);
     }
@@ -136,31 +153,54 @@ describe('POST /admin/api/abuse/bulk-block audit rows', () => {
     expect(remaining).toEqual([
       { id: expect.any(String), reason: null, at: null, pepper: 'initial-pepper' },
     ]);
-    const remainingIds = remaining.map(row => row.id);
     const { foundIds, ...result } = await response.json();
-    expect(foundIds).toEqual(remainingIds);
+    expect([...foundIds].sort()).toEqual(
+      rows
+        .filter(row => row.reason !== reason)
+        .map(row => row.id)
+        .sort()
+    );
     expect(result).toEqual({
       success: false,
       error:
-        'Blocked 1000 of 1001 users. Bulk block was interrupted. Retry with the remaining IDs.',
-      batchFailure: { code: 'batch_write_failed', committedCount: 1000 },
+        'Confirmed 1000 blocks. Already blocked: 0. Batch outcome unknown; re-check and resubmit the IDs shown.',
+      batchFailure: { code: 'batch_outcome_unknown', committedCount: 1000, batchSize: 2 },
     });
-    const successAudits = (await rowsOf(admin.id)).filter(row => row.outcome === 'success');
+    const audits = await rowsOf(admin.id);
+    const successAudits = audits.filter(row => row.outcome === 'success');
     expect(successAudits.map(row => row.target_id).sort()).toEqual(
       committed.map(row => row.id).sort()
     );
+    expect(audits.filter(row => row.outcome === 'failure')).toMatchObject([
+      {
+        target_id: null,
+        metadata: { blockReason: reason, batchSize: 2, errorCode: 'batch_outcome_unknown' },
+      },
+    ]);
 
     const retry = await submit(foundIds);
     expect(retry.status).toBe(200);
-    await expect(retry.json()).resolves.toEqual({ success: true, updatedCount: 1 });
-    const [retried] = await db
-      .select({ id: kilocode_users.id, reason: kilocode_users.blocked_reason })
-      .from(kilocode_users)
-      .where(inArray(kilocode_users.id, remainingIds));
-    expect(retried).toEqual({ id: remainingIds[0], reason });
+    await expect(retry.json()).resolves.toEqual({
+      success: true,
+      updatedCount: 1,
+      alreadyBlockedCount: 1,
+      skippedCount: 0,
+    });
+    const concurrent = rows.find(row => row.reason === 'other admin block');
+    if (!concurrent) throw new Error('Expected the concurrent block');
+    const afterRetry = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, concurrent.id),
+    });
+    expect(afterRetry).toMatchObject({
+      blocked_reason: concurrent.reason,
+      blocked_at: concurrent.at,
+      blocked_by_kilo_user_id: otherAdmin.id,
+      api_token_pepper: concurrent.pepper,
+    });
+    expect((await rowsOf(admin.id)).filter(row => row.outcome === 'success')).toHaveLength(1001);
   });
 
-  it.each([false, true])('handles a lost commit result (read fails: %s)', async readFails => {
+  it('reports a lost acknowledgement without claiming per-user success', async () => {
     const admin = await insertTestUser({ is_admin: true });
     const user = await insertTestUser();
     const reason = 'commit acknowledgement test';
@@ -170,11 +210,6 @@ describe('POST /admin/api/abuse/bulk-block audit rows', () => {
     const select = jest.spyOn(db, 'select');
     const transaction = jest.spyOn(db, 'transaction').mockImplementationOnce(async run => {
       await commitTransaction(run);
-      if (readFails) {
-        select.mockImplementationOnce(() => {
-          throw new Error('synthetic reconciliation read failure');
-        });
-      }
       throw new Error('synthetic lost commit acknowledgement');
     });
     let response: Response;
@@ -183,6 +218,7 @@ describe('POST /admin/api/abuse/bulk-block audit rows', () => {
         bulkBlockRequest({ kilo_user_emails_or_ids: [user.id], block_reason: reason })
       );
       expect(transaction).toHaveBeenCalledTimes(1);
+      expect(select).toHaveBeenCalledTimes(1);
     } finally {
       transaction.mockRestore();
       select.mockRestore();
@@ -191,21 +227,30 @@ describe('POST /admin/api/abuse/bulk-block audit rows', () => {
     expect(
       await db.query.kilocode_users.findFirst({ where: eq(kilocode_users.id, user.id) })
     ).toMatchObject({ blocked_reason: reason, blocked_by_kilo_user_id: admin.id });
-    const successAudits = (await rowsOf(admin.id)).filter(row => row.outcome === 'success');
-    if (readFails) {
-      expect(response.status).toBe(500);
-      await expect(response.json()).resolves.toEqual({
-        success: false,
-        error:
-          "Confirmed 0 of 1 blocks. The last batch's outcome is unknown. Re-check these accounts before retrying.",
-        foundIds: [],
-        batchFailure: { code: 'batch_outcome_unknown', committedCount: 0 },
-      });
-      expect(successAudits).toEqual([]);
-    } else {
-      expect(response.status).toBe(200);
-      await expect(response.json()).resolves.toEqual({ success: true, updatedCount: 1 });
-      expect(successAudits).toMatchObject([{ action: 'user.bulk_block', target_id: user.id }]);
-    }
+    expect(response.status).toBe(500);
+    await expect(response.json()).resolves.toEqual({
+      success: false,
+      error:
+        'Confirmed 0 blocks. Already blocked: 0. Batch outcome unknown; re-check and resubmit the IDs shown.',
+      foundIds: [user.id],
+      batchFailure: { code: 'batch_outcome_unknown', committedCount: 0, batchSize: 1 },
+    });
+    expect(await rowsOf(admin.id)).toMatchObject([
+      {
+        outcome: 'failure',
+        target_id: null,
+        metadata: { blockReason: reason, batchSize: 1, errorCode: 'batch_outcome_unknown' },
+      },
+    ]);
+    const retry = await POST(
+      bulkBlockRequest({ kilo_user_emails_or_ids: [user.id], block_reason: reason })
+    );
+    expect(retry.status).toBe(200);
+    await expect(retry.json()).resolves.toEqual({
+      success: true,
+      updatedCount: 0,
+      alreadyBlockedCount: 1,
+      skippedCount: 0,
+    });
   });
 });

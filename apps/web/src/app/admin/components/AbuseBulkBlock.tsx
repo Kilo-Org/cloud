@@ -121,7 +121,10 @@ function BulkBlockTab() {
             <Alert className="mt-2">
               <AlertDescription>
                 Updated {result.updatedCount.toLocaleString()} users with reason &ldquo;
-                {reason.trim()}&rdquo;.
+                {reason.trim()}&rdquo;. Already blocked:{' '}
+                {result.alreadyBlockedCount.toLocaleString()}.
+                {result.skippedCount > 0 &&
+                  ` No longer eligible: ${result.skippedCount.toLocaleString()}.`}
               </AlertDescription>
             </Alert>
           )}

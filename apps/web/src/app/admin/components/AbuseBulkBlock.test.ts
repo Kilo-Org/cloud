@@ -99,20 +99,23 @@ async function clickAndFlush(button: HTMLButtonElement) {
   });
 }
 
-it.each([false, true])('protects retry after a batch stops (unknown: %s)', async unknown => {
+it('resubmits only unconfirmed IDs and shows the already-blocked count', async () => {
   mockAdminFetch.mockReset();
   const failure = {
     success: false,
-    error: unknown ? 'Outcome unknown. Re-check the accounts.' : 'Retry the remaining IDs.',
-    foundIds: unknown ? [] : ['remaining'],
+    error: 'Batch outcome unknown; re-check and resubmit the IDs shown.',
+    foundIds: ['unconfirmed', 'unattempted'],
     batchFailure: {
-      code: unknown ? 'batch_outcome_unknown' : 'batch_write_failed',
+      code: 'batch_outcome_unknown',
       committedCount: 1,
+      batchSize: 1,
     },
   } satisfies BulkBlockResponse;
   mockAdminFetch
     .mockResolvedValueOnce(Response.json(failure, { status: 500 }))
-    .mockResolvedValueOnce(Response.json({ success: true, updatedCount: 1 }));
+    .mockResolvedValueOnce(
+      Response.json({ success: true, updatedCount: 1, alreadyBlockedCount: 1, skippedCount: 0 })
+    );
 
   await withForm(async container => {
     const ids = container.querySelector<HTMLTextAreaElement>('textarea#ids');
@@ -120,23 +123,20 @@ it.each([false, true])('protects retry after a batch stops (unknown: %s)', async
     const button = container.querySelector<HTMLButtonElement>('button');
     if (!ids || !reason || !button) throw new Error('Missing bulk block form controls');
     await act(async () => {
-      setInput(ids, 'committed\nremaining');
+      setInput(ids, 'committed\nunconfirmed\nunattempted');
       setInput(reason, 'test reason');
     });
     expect(button.disabled).toBe(false);
     await clickAndFlush(button);
     expect(container.textContent).toContain(failure.error);
-    expect(ids.value).toBe(unknown ? '' : 'remaining');
-    expect(button.disabled).toBe(unknown);
-    if (unknown) {
-      expect(mockAdminFetch).toHaveBeenCalledTimes(1);
-    } else {
-      await clickAndFlush(button);
-      expect(mockAdminFetch).toHaveBeenCalledTimes(2);
-      expect(JSON.parse(String(mockAdminFetch.mock.calls[1]?.[1].body))).toEqual({
-        kilo_user_emails_or_ids: ['remaining'],
-        block_reason: 'test reason',
-      });
-    }
+    expect(ids.value).toBe('unconfirmed\nunattempted');
+    expect(button.disabled).toBe(false);
+    await clickAndFlush(button);
+    expect(mockAdminFetch).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(String(mockAdminFetch.mock.calls[1]?.[1].body))).toEqual({
+      kilo_user_emails_or_ids: ['unconfirmed', 'unattempted'],
+      block_reason: 'test reason',
+    });
+    expect(container.textContent).toContain('Already blocked: 1.');
   });
 });

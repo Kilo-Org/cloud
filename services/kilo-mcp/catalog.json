@@ -4053,6 +4053,14 @@
               "type": "string",
               "format": "uri"
             },
+            "request_format": {
+              "type": "string",
+              "enum": [
+                "standard",
+                "vertex-anthropic",
+                "vertex-mistral"
+              ]
+            },
             "api_kinds": {
               "minItems": 1,
               "type": "array",
@@ -4136,6 +4144,14 @@
                   "base_url": {
                     "type": "string",
                     "format": "uri"
+                  },
+                  "request_format": {
+                    "type": "string",
+                    "enum": [
+                      "standard",
+                      "vertex-anthropic",
+                      "vertex-mistral"
+                    ]
                   },
                   "api_kinds": {
                     "minItems": 1,
@@ -4980,6 +4996,14 @@
               "type": "string",
               "format": "uri"
             },
+            "request_format": {
+              "type": "string",
+              "enum": [
+                "standard",
+                "vertex-anthropic",
+                "vertex-mistral"
+              ]
+            },
             "api_kinds": {
               "minItems": 1,
               "type": "array",
@@ -5063,6 +5087,14 @@
                   "base_url": {
                     "type": "string",
                     "format": "uri"
+                  },
+                  "request_format": {
+                    "type": "string",
+                    "enum": [
+                      "standard",
+                      "vertex-anthropic",
+                      "vertex-mistral"
+                    ]
                   },
                   "api_kinds": {
                     "minItems": 1,

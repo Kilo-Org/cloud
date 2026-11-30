@@ -1,5 +1,6 @@
 import {
   UTS_APPS_PAGE_PATH,
+  UTS_DEVICE_SIGN_OUT_PATH,
   UTS_DEVICE_VERIFICATION_PATH,
   UTS_EMAIL_START_PATH,
   UTS_SSO_START_PATH,
@@ -338,7 +339,8 @@ export function deviceApprovalPage(
   source: UserCodeSource,
   clientName: string,
   device: PendingDevice,
-  rpId: string
+  rpId: string,
+  approvalSession: string
 ): Response {
   const place = [device.city, device.country].filter(part => part !== null).join(', ');
   const scopes = device.scopes.map(scope => `<li><code>${escapeHtml(scope)}</code></li>`).join('');
@@ -351,8 +353,12 @@ export function deviceApprovalPage(
     'Approve a device sign-in',
     'device-approval',
     `<p>Only approve this if you started the sign-in yourself and the code matches your device.</p>${linkNotice}
+<p>Signed in as <strong>${escapeHtml(device.accountEmail)}</strong></p>
+<form method="post" action="${UTS_DEVICE_SIGN_OUT_PATH}">
+<button type="submit">Not you? Sign out</button>
+</form>
 <dl>
-<dt>Code</dt><dd id="device-user-code" data-user-code="${escapeHtml(userCode)}" data-code-source="${source}">${escapeHtml(userCode)}</dd>
+<dt>Code</dt><dd id="device-user-code" data-user-code="${escapeHtml(userCode)}" data-code-source="${source}" data-approval-session="${escapeHtml(approvalSession)}">${escapeHtml(userCode)}</dd>
 <dt>Application</dt><dd>${escapeHtml(clientName)}</dd>
 <dt>Requested</dt><dd>${escapeHtml(device.createdAt.toISOString())}</dd>
 <dt>From</dt><dd>${escapeHtml(place === '' ? 'unknown location' : place)}</dd>

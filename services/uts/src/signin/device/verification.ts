@@ -3,8 +3,10 @@ import { z } from 'zod';
 import { identifyClient } from '../../oauth/clients';
 import { classifyFailure } from '../../oauth/errors';
 import { readForm } from '../../oauth/params';
+import type { FeedPublish } from '../../revocation/publish';
 import { jsonResponse } from '../../responses';
-import { sha256 } from '../../token/credentials';
+import { base64url, sha256 } from '../../token/credentials';
+import type { SignInDeps } from '../deps';
 import { signInChoices } from '../flows';
 import { requestSession } from '../handoff';
 import { requestNetwork } from '../network';
@@ -16,7 +18,7 @@ import {
   unavailablePage,
 } from '../pages';
 import { isSameOriginPost, readSameOriginJson } from '../requests';
-import { sessionCookieValue } from '../session';
+import { endSessionCookie, sessionCookieValue } from '../session';
 import type { UserCodeSource } from '../store';
 import type { DeviceDeps } from './authorization';
 import { continuationOf, newContinuation } from './continuation';
@@ -39,11 +41,17 @@ import { formatUserCode, importUserCodeKey, normalizeUserCode, userCodeHash } fr
 const DecisionSchema = z.strictObject({
   user_code: z.string().max(32),
   source: z.enum(['typed', 'link']),
+  approval_session: z.string().length(43),
   approve: z.boolean(),
 });
 
 const UNKNOWN_CODE = 'That code is unknown or has expired. Check the code on your device.';
 const TOO_MANY = 'Too many wrong codes. Try again in an hour.';
+
+// Tie the decision to the displayed sign-in, without exposing the cookie or its store hash.
+async function approvalSession(cookie: string): Promise<string> {
+  return base64url(await sha256(`uts-device-approval:${cookie}`));
+}
 
 /** GET /device shows the code entry page; POST /device, from that page, looks the code up. */
 export async function handleDevicePage(request: Request, deps: DeviceDeps): Promise<Response> {
@@ -147,7 +155,8 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
           source,
           name,
           read,
-          deps.config.relyingParty.rpId
+          deps.config.relyingParty.rpId,
+          await approvalSession(cookie)
         );
       }
       case 'no_session':
@@ -162,6 +171,36 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
   }
 }
 
+/** POST from the approval form. End only the issuer session in this request's cookie. */
+export async function handleDeviceSignOut(
+  request: Request,
+  deps: SignInDeps,
+  publish: FeedPublish
+): Promise<Response> {
+  if (request.method !== 'POST') {
+    return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
+  }
+  if (!isSameOriginPost(request)) return deviceMessagePage('Open this page again.', 403);
+  const cookie = sessionCookieValue(request);
+  if (cookie !== null) {
+    try {
+      const hash = await sha256(cookie);
+      const entries = await deps.signIn(store => store.endSession(deps.config.environment, hash));
+      if ((await publish(entries)) === 'unpublished') return unavailablePage(true);
+    } catch (error) {
+      return unavailablePage(classifyFailure(error, 'device_sign_out') === 'retryable');
+    }
+  }
+  return new Response(null, {
+    status: 303,
+    headers: {
+      Location: new URL(UTS_DEVICE_VERIFICATION_PATH, request.url).toString(),
+      'Cache-Control': 'no-store',
+      'Set-Cookie': endSessionCookie(),
+    },
+  });
+}
+
 const DECISION_STATUS = {
   approved: 200,
   denied: 200,
@@ -171,7 +210,7 @@ const DECISION_STATUS = {
   gate_required: 403,
 } as const;
 
-/** POST /device/decision from the approval page: `{ user_code, source, approve }`. */
+/** POST /device/decision from the approval page. */
 export async function handleDeviceDecision(request: Request, deps: DeviceDeps): Promise<Response> {
   const body = await readSameOriginJson(request, DecisionSchema, 1024);
   if (body instanceof Response) return body;
@@ -180,6 +219,9 @@ export async function handleDeviceDecision(request: Request, deps: DeviceDeps): 
   const normalized = normalizeUserCode(body.user_code);
   if (normalized === null) return jsonResponse({ error: 'unknown_code' }, 404);
   try {
+    if (body.approval_session !== (await approvalSession(cookie))) {
+      return jsonResponse({ error: 'session_changed' }, 409);
+    }
     const key = await importUserCodeKey(deps.userCodeSecret);
     const codeHash = await userCodeHash(key, normalized);
     const sessionHash = await sha256(cookie);

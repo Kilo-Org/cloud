@@ -3,6 +3,7 @@ import {
   UTS_AUTHORIZE_PATH,
   UTS_DEVICE_AUTHORIZATION_PATH,
   UTS_DEVICE_DECISION_PATH,
+  UTS_DEVICE_SIGN_OUT_PATH,
   UTS_DEVICE_VERIFICATION_PATH,
   UTS_INTROSPECT_PATH,
   UTS_PASSKEY_OPTIONS_PATH,
@@ -45,7 +46,11 @@ import type { SignInDeps } from '../signin/deps';
 import { type DeviceDeps, handleDeviceAuthorization } from '../signin/device/authorization';
 import { deviceCodeGrant } from '../signin/device/grant';
 import { userCodeSecret } from '../signin/device/user-code';
-import { handleDeviceDecision, handleDevicePage } from '../signin/device/verification';
+import {
+  handleDeviceDecision,
+  handleDevicePage,
+  handleDeviceSignOut,
+} from '../signin/device/verification';
 import { emailSignIn, platformFetch } from '../signin/email/delivery';
 import { handleEmailRequest } from '../signin/email/routes';
 import { signInChoices } from '../signin/flows';
@@ -346,7 +351,8 @@ function readsSecrets(pathname: string): boolean {
     pathname === UTS_AUTHORIZE_PATH ||
     pathname === UTS_DEVICE_AUTHORIZATION_PATH ||
     pathname === UTS_DEVICE_VERIFICATION_PATH ||
-    pathname === UTS_DEVICE_DECISION_PATH
+    pathname === UTS_DEVICE_DECISION_PATH ||
+    pathname === UTS_DEVICE_SIGN_OUT_PATH
   );
 }
 
@@ -422,6 +428,8 @@ export async function handleOAuthRequest(
       if (device === 'unavailable') return unavailablePage(true);
       return device === null ? null : await handleDeviceDecision(request, device.pages);
     }
+    case UTS_DEVICE_SIGN_OUT_PATH:
+      return await handleDeviceSignOut(request, signIn, deps.publish);
     default:
       return null;
   }

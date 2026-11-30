@@ -320,7 +320,9 @@ async function environmentDifference(project, deployment, custom, read) {
   for (const keys of [localKeys, sharedKeys]) {
     for (const key of keys) if (!built.has(key)) return 'environment-changed';
   }
-  return '';
+  // Deployment key lists do not name the record that supplied a value. An
+  // older shared row could have been shadowed by a project row since removed.
+  return sharedKeys.size > 0 ? 'environment-source-unverified' : '';
 }
 
 async function buildDifference(project, deployment, custom, read) {

@@ -478,9 +478,12 @@ test('a deployment built by another workflow revision stages the app', async () 
   );
 });
 
-test('a promotion-only project update preserves matching project and shared variable revisions', async () => {
+test('a promotion-only project update does not move variable revisions or require staging', async () => {
   const targetDeployment = target({ id: 'dpl_serving' });
-  const env = envs([environment('API_URL', { createdAt: 100, updatedAt: 500 })]);
+  const env = envs([
+    environment('API_URL', { createdAt: 100, updatedAt: 500 }),
+    environment('SHARED_URL', { createdAt: 300, updatedAt: 700 }),
+  ]);
   const shared = sharedPage([sharedEnv('SHARED_URL', { createdAt: 200, updatedAt: 600 })]);
   const aliasRequest = {
     type: 'promote',
@@ -608,6 +611,35 @@ test('linked shared variable addition, removal, retarget and revision each requi
   }
 });
 
+test('an older shared row cannot prove the source of a built key after a local override disappears', async () => {
+  const serving = deployment({ id: 'dpl_serving', build: { env: ['SHARED_URL'] } });
+  const shared = sharedPage([sharedEnv('SHARED_URL', { createdAt: 100, updatedAt: 500 })]);
+  const withOverride = productionRoutes({
+    serving,
+    env: envs([environment('SHARED_URL', { createdAt: 200, updatedAt: 600 })]),
+    shared,
+  });
+  assert.equal(
+    (
+      await liveCommit({
+        project: 'prj_app',
+        environment: 'production',
+        get: api(withOverride).get,
+      })
+    ).sha,
+    SHA
+  );
+
+  const withoutOverride = productionRoutes({ serving, shared });
+  const live = await liveCommit({
+    project: 'prj_app',
+    environment: 'production',
+    get: api(withoutOverride).get,
+  });
+  assert.deepEqual(live, { sha: '', reason: 'environment-source-unverified' });
+  assert.equal(decide({ role: 'app', live: live.sha, target: SHA }).deploy, true);
+});
+
 test('shared metadata follows the cursor, checks the project link and respects local overrides', async () => {
   const routes = productionRoutes({
     serving: deployment({ id: 'dpl_serving', env: ['SHARED_URL', 'LOCAL_URL'] }),
@@ -624,7 +656,10 @@ test('shared metadata follows the cursor, checks the project link and respects l
     ],
   });
   const { get, calls } = api(routes);
-  assert.equal((await liveCommit({ project: 'prj_app', environment: 'production', get })).sha, SHA);
+  assert.deepEqual(await liveCommit({ project: 'prj_app', environment: 'production', get }), {
+    sha: '',
+    reason: 'environment-source-unverified',
+  });
   assert.deepEqual(
     calls.filter(call => call.startsWith('/v1/env?')),
     [SHARED_READ, `${SHARED_READ}&until=500`]
@@ -666,7 +701,10 @@ test('project variable values, unrelated targets and system timestamps are not b
     }
     return api(routes).get(path);
   };
-  assert.equal((await liveCommit({ project: 'prj_app', environment: 'production', get })).sha, SHA);
+  assert.deepEqual(await liveCommit({ project: 'prj_app', environment: 'production', get }), {
+    sha: '',
+    reason: 'environment-source-unverified',
+  });
 });
 
 test('unreadable environment metadata never allows a skip', async () => {
@@ -739,7 +777,10 @@ test('staging is proved by its custom environment domains and project', async ()
     },
     '/v13/deployments/staging.kilocode.ai': staging,
     [SNAPSHOTS]: snapshots(staging),
-    '/v10/projects/prj_app/env': envs([]),
+    [ENV]: envs([
+      environment('STAGING_ONLY', { target: [], customEnvironmentIds: ['env_stg'] }),
+      environment('ALL_CUSTOM', { target: [], customEnvironmentIds: ['env_stg'] }),
+    ]),
     [SHARED]: sharedPage([
       sharedEnv('STAGING_ONLY', { target: [], customEnvironmentIds: ['env_stg'] }),
       sharedEnv('ALL_CUSTOM', { target: [], applyToAllCustomEnvironments: true }),
@@ -758,6 +799,12 @@ test('staging is proved by its custom environment domains and project', async ()
   assert.equal(
     (await liveCommit({ project: 'prj_app', environment: 'env_stg', get: api(routes).get })).sha,
     SHA
+  );
+
+  const sharedOnly = { ...routes, [ENV]: envs([]) };
+  assert.deepEqual(
+    await liveCommit({ project: 'prj_app', environment: 'staging', get: api(sharedOnly).get }),
+    { sha: '', reason: 'environment-source-unverified' }
   );
 });
 

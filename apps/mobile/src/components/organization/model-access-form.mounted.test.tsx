@@ -306,8 +306,22 @@ describe('ModelAccessForm save', () => {
     expect(saved.mutateAsync).toHaveBeenCalledTimes(1);
     expect(saved.mutateAsync.mock.calls[0]?.[0]).toEqual({
       organizationId: 'org-1',
+      model_changes: { enable: [], disable: ['openai/gpt'] },
       model_deny_list: ['openai/gpt'],
-      model_allow_list: ['anthropic/claude'],
+    });
+  });
+
+  it('sends no model fields for a provider-only save', async () => {
+    const root = render(undefined);
+    selectTab(root, 'providers');
+    const providersDraft = list(root, 'ProviderAllowList').props.draft as ModelAccessDraft;
+    changeProviders(root, toggleProvider(providersDraft, 'openai', false));
+    await pressSave(root);
+
+    expect(saved.mutateAsync).toHaveBeenCalledTimes(1);
+    expect(saved.mutateAsync.mock.calls[0]?.[0]).toEqual({
+      organizationId: 'org-1',
+      provider_allow_list: ['anthropic'],
     });
   });
 
@@ -328,8 +342,8 @@ describe('ModelAccessForm save', () => {
     expect(saved.mutateAsync.mock.calls[0]?.[0]).toEqual({
       organizationId: 'org-1',
       provider_allow_list: ['anthropic'],
+      model_changes: { enable: [], disable: ['openai/gpt'] },
       model_deny_list: ['openai/gpt'],
-      model_allow_list: ['anthropic/claude'],
     });
   });
 
@@ -343,8 +357,8 @@ describe('ModelAccessForm save', () => {
     expect(saved.mutateAsync.mock.calls[0]?.[0]).toEqual({
       organizationId: 'org-1',
       provider_allow_list: ['anthropic'],
+      model_changes: { enable: [], disable: ['openai/gpt'] },
       model_deny_list: ['openai/gpt'],
-      model_allow_list: ['anthropic/claude'],
     });
   });
 
@@ -426,8 +440,8 @@ describe('ModelAccessForm without the catalog', () => {
 
     expect(saved.mutateAsync.mock.calls[0]?.[0]).toEqual({
       organizationId: 'org-1',
+      model_changes: { enable: [], disable: ['anthropic/claude'] },
       model_deny_list: ['anthropic/claude'],
-      model_allow_list: [],
     });
   });
 
@@ -440,8 +454,8 @@ describe('ModelAccessForm without the catalog', () => {
 
     expect(saved.mutateAsync.mock.calls[0]?.[0]).toEqual({
       organizationId: 'org-1',
+      model_changes: { enable: [], disable: ['openai/gpt'] },
       model_deny_list: ['openai/gpt'],
-      model_allow_list: [],
     });
   });
 
@@ -464,8 +478,6 @@ describe('ModelAccessForm without the catalog', () => {
     expect(saved.mutateAsync.mock.calls[0]?.[0]).toEqual({
       organizationId: 'org-1',
       provider_allow_list: ['anthropic'],
-      model_deny_list: [],
-      model_allow_list: ['anthropic/claude', 'openai/gpt'],
     });
   });
 });
@@ -498,8 +510,8 @@ describe('ModelAccessForm with both rebases in one render', () => {
 
     expect(saved.mutateAsync.mock.calls[0]?.[0]).toEqual({
       organizationId: 'org-1',
+      model_changes: { enable: [], disable: ['anthropic/claude'] },
       model_deny_list: ['anthropic/claude', 'openai/gpt'],
-      model_allow_list: ['google/gemini'],
     });
   });
 });
@@ -590,8 +602,8 @@ describe('ModelAccessForm with no provider rows', () => {
 
     expect(saved.mutateAsync.mock.calls[0]?.[0]).toEqual({
       organizationId: 'org-1',
+      model_changes: { enable: [], disable: ['openai/gpt'] },
       model_deny_list: ['openai/gpt'],
-      model_allow_list: ['anthropic/claude'],
     });
   });
 
@@ -615,8 +627,8 @@ describe('ModelAccessForm with no provider rows', () => {
     expect(saved.mutateAsync).toHaveBeenCalledTimes(1);
     expect(saved.mutateAsync.mock.calls[0]?.[0]).toEqual({
       organizationId: 'org-1',
+      model_changes: { enable: [], disable: ['openai/gpt'] },
       model_deny_list: ['openai/gpt'],
-      model_allow_list: ['anthropic/claude'],
     });
   });
 
@@ -642,8 +654,6 @@ describe('ModelAccessForm with no provider rows', () => {
     expect(saved.mutateAsync.mock.calls[0]?.[0]).toEqual({
       organizationId: 'org-1',
       provider_allow_list: ['anthropic'],
-      model_deny_list: [],
-      model_allow_list: ['anthropic/claude', 'openai/gpt'],
     });
   });
 
@@ -739,8 +749,8 @@ describe('ModelAccessForm with a catalog that names no provider', () => {
     expect(saved.mutateAsync).toHaveBeenCalledTimes(1);
     expect(saved.mutateAsync.mock.calls[0]?.[0]).toEqual({
       organizationId: 'org-1',
+      model_changes: { enable: [], disable: ['openai/gpt'] },
       model_deny_list: ['openai/gpt'],
-      model_allow_list: ['anthropic/claude', 'anthropic/claude-sonnet'],
     });
   });
 
@@ -835,8 +845,6 @@ describe('ModelAccessForm with a catalog that names every provider', () => {
     expect(saved.mutateAsync.mock.calls.at(-1)?.[0]).toEqual({
       organizationId: 'org-1',
       provider_allow_list: ['anthropic', 'openai'],
-      model_deny_list: [],
-      model_allow_list: ['anthropic/claude', 'openai/gpt'],
     });
   });
 });

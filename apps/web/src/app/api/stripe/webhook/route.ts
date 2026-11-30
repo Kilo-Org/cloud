@@ -1,4 +1,5 @@
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { headers } from 'next/headers';
 import { NextResponse } from 'next/server';
 import { processStripePaymentEventHook } from '@/lib/stripe';
@@ -26,7 +27,10 @@ export async function POST(req: Request): Promise<NextResponse<unknown>> {
     return new NextResponse('Webhook Error', { status: 400 });
   }
 
-  const webhookSecret = getEnvVariable('STRIPE_WEBHOOK_SECRET');
+  const webhookSecret = await readServerSecret(
+    'STRIPE_WEBHOOK_SECRET',
+    getEnvVariable('STRIPE_WEBHOOK_SECRET')
+  ).catch(() => '');
   if (!webhookSecret) {
     const error = new Error('STRIPE_WEBHOOK_SECRET is not set');
     console.error(error.message);

@@ -6,6 +6,7 @@ import {
   IMPACT_AUTH_TOKEN,
   IMPACT_CAMPAIGN_ID,
 } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 import { logImpactReferralDebug, truncateForLog } from '@/lib/impact/debug';
 
 const IMPACT_REVERSAL_DISPOSITION_CODE = 'REJECTED';
@@ -137,20 +138,33 @@ export type ImpactSubmissionResolutionResult =
       error?: string;
     };
 
-function getImpactConfig(): ImpactConfig | null {
-  if (!IMPACT_ACCOUNT_SID || !IMPACT_AUTH_TOKEN || !IMPACT_CAMPAIGN_ID) {
+async function getImpactConfig(): Promise<ImpactConfig | null> {
+  if (
+    !IMPACT_ACCOUNT_SID ||
+    (!IMPACT_AUTH_TOKEN && !serverSecretFromSts('IMPACT_AUTH_TOKEN')) ||
+    !IMPACT_CAMPAIGN_ID
+  ) {
+    return null;
+  }
+
+  const authToken = await readServerSecret('IMPACT_AUTH_TOKEN', IMPACT_AUTH_TOKEN);
+  if (!authToken) {
     return null;
   }
 
   return {
     accountSid: IMPACT_ACCOUNT_SID,
-    authToken: IMPACT_AUTH_TOKEN,
+    authToken,
     campaignId: IMPACT_CAMPAIGN_ID,
   };
 }
 
 export function isImpactConfigured(): boolean {
-  return getImpactConfig() !== null;
+  return Boolean(
+    IMPACT_ACCOUNT_SID &&
+    (IMPACT_AUTH_TOKEN || serverSecretFromSts('IMPACT_AUTH_TOKEN')) &&
+    IMPACT_CAMPAIGN_ID
+  );
 }
 
 function toEventDate(eventDate: Date): string {
@@ -495,7 +509,7 @@ async function sendImpactRequest(params: {
   body?: BodyInit;
   contentType?: string;
 }): Promise<ImpactDispatchResult> {
-  const config = getImpactConfig();
+  const config = await getImpactConfig();
   if (!config) {
     return {
       ok: true,

@@ -454,7 +454,7 @@ apps/web/src/lib/admin/support-access-service.ts	72abe7788992d4e8903071b887f2c5a
 apps/web/src/lib/auth/claude/sign-in-provider.test.ts	ee108ee050d36413579810c40178844d4897634a3c0f076212218ee9b41824be	none
 apps/web/src/lib/auth/claude/sign-in-provider.ts	5f935dd36ea5727ba2caf4a14d6d4ae6dbb92c696e09aef803696714dac1dc0f	none
 apps/web/src/lib/auth/cloud-agent-authority.test.ts	4294324c0d3785eae11848e09a8e1a6914fbf4f3cf0504acc95b8524570a5184	none
-apps/web/src/lib/auth/native-admission-google.ts	a913352211f5a4f2b4f1129bd245f1a450db0574dda0cf0fd60888f979314003	none
+apps/web/src/lib/auth/native-admission-google.ts	73a03b3b11a03d6b997e4a884e32a2cc0183b8372c008c1e971f7be3f76722f4	none
 apps/web/src/lib/auth/native-id-tokens.test.ts	8d544d510fec4a9d344151dbfd77e151f47818c074a68ceec93b8599481eec0f	none
 apps/web/src/lib/auth/openai/browser-flow.test.ts	4ef371ace026b4e6d74c6218c5c43f2763a0c669e8ca52def9d748a8c367ad0c	none
 apps/web/src/lib/auth/passkey-management.test.ts	76c176520acb31f848daf7d39c93ee823a5feda5ede6bdcbb76bccfec3fe1d53	none
@@ -536,7 +536,7 @@ apps/web/src/lib/kilo-pass-org/service.test.ts	fd9079da3ee3e92627c14fdaa0228f702
 apps/web/src/lib/kilo-pass-org/service.ts	9e3fe66d6b7d609d8d0015e6e24e185661882e6a66c58a880c70889bcb58e8e4	none
 apps/web/src/lib/kilo-pass-org/stripe-adapter.test.ts	47df0ef3554e3eefb35382303ce7a6211cd0e39fbc0f3a2ec91ec3d3e67631df	none
 apps/web/src/lib/kilo-pass/apple-store-notifications.test.ts	ddf9006a14cf21446f4668ab1aebbfa8d800ab0f4fa1f6221f72a2afbd4bdb86	none
-apps/web/src/lib/kilo-pass/apple-store-notifications.ts	506916e89920fd27265f024a106cc7ee5b74cdfb25d6f83ecaeb08ba458a75e7	none
+apps/web/src/lib/kilo-pass/apple-store-notifications.ts	c29560abc0e9a9c1eca45cb72d83aec9a903456b2a734a3e67913da0bacc3ee5	none
 apps/web/src/lib/kilo-pass/google-play-notifications.test.ts	cbe08012ecf7cfed0559b6ae359f33288c1557233814e43e1ff22c3e07823551	none
 apps/web/src/lib/kilo-pass/google-play-notifications.ts	f1114682b5ebc668ff9ca67e1186c52bab88706e29ac6e90bd3aa162d82281e3	none
 apps/web/src/lib/kilo-pass/stripe-handlers-invoice-paid.test.ts	eac460385846d1ed5e01de6cf1b2b86772eda1e04b5f5ae6472df1ab49a7ce79	none
@@ -636,7 +636,7 @@ apps/web/src/routers/github-apps-router.test.ts	d8a44a2c5ff8ebec3139599a88994952
 apps/web/src/routers/github-apps-router.ts	d8dd037f48d4889500832a64158a9890b35de9b480a819227740ee18f5f5bf92	none
 apps/web/src/routers/gitlab-router.ts	9fce93f28119d3f103e4d8189aaecd5effa14e5f4e8e9c5ebcb5da3b71fa1f36	none
 apps/web/src/routers/kilo-pass-router.test.ts	336f4656178736332c0e47cb1c4ba28866e86bec4237d7d1b62582e062015259	none
-apps/web/src/routers/kilo-pass-router.ts	9c38c08f9e2017dd94b8371b0b9322df64bbdd8019c4fcec9865abd57bbbe00f	none
+apps/web/src/routers/kilo-pass-router.ts	31ef126c306aea6f45bb7b8738908815afb335ecb20beebc153d0d31d0f9985d	none
 apps/web/src/routers/kiloclaw-billing-router.status.test.ts	052af03a6569cadf16e5237abe5592468259bb136cd695c9a9262f87591e370a	none
 apps/web/src/routers/kiloclaw-router.test.ts	3d82367094c07029d055ed3dd7ca5d7d2172cbc7b41d8d42603ea67b5459cbe2	none
 apps/web/src/routers/kiloclaw-router.ts	3217c6e3bea44710d95b3bf7f3ad46f82fa1bc4dccd8bbf543c9ad8c894d8756	none

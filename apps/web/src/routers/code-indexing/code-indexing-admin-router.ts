@@ -6,6 +6,7 @@ import { getTableName, sql } from 'drizzle-orm';
 import * as z from 'zod';
 import { QDRANT_HOST, QDRANT_CLUSTER_RAM_GB } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import { chunkCountToSizeKbSql } from '@/lib/code-indexing/util';
 import {
   CODE_INDEXING_GONE_MESSAGE,
@@ -299,12 +300,15 @@ export const codeIndexingAdminRouter = createTRPCRouter({
       if (!serverSecretFromSts(secretName)) throw error;
       throw new Error('Qdrant platform credential is unavailable');
     });
-    const telemetryResponse = await fetch(telemetryUrl, {
-      method: 'GET',
-      headers: {
-        'api-key': apiKey,
-      },
-    });
+    let telemetryResponse: Response;
+    try {
+      telemetryResponse = await fetch(telemetryUrl, {
+        method: 'GET',
+        headers: { 'api-key': providerApiKeyHeaderValue(apiKey, 'raw') },
+      });
+    } catch {
+      throw new Error('Qdrant telemetry request failed');
+    }
 
     if (!telemetryResponse.ok) {
       throw new Error(`Failed to fetch telemetry: ${telemetryResponse.status}`);

@@ -1,3 +1,4 @@
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { Mistral } from '@mistralai/mistralai';
 
@@ -9,7 +10,7 @@ let cached: { apiKey: string; client: Mistral } | undefined;
 async function getMistral() {
   const apiKey = await readServerSecret('MISTRAL_API_KEY');
   if (cached?.apiKey === apiKey) return cached.client;
-  const client = new Mistral({ apiKey });
+  const client = new Mistral({ apiKey: providerApiKeyHeaderValue(apiKey, 'raw') });
   cached = { apiKey, client };
   return client;
 }

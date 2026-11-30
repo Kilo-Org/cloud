@@ -1,5 +1,6 @@
 import { DISCORD_OAUTH_BOT_TOKEN, DISCORD_SERVER_ID } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import { buildDiscordApiUrl, parseDiscordSnowflake } from '@/lib/discord-bot/discord-id';
 
 /**
@@ -25,7 +26,7 @@ export async function checkDiscordGuildMembership(discordUserId: string): Promis
 
   const response = await fetch(buildDiscordApiUrl(['guilds', guildId, 'members', userId]), {
     headers: {
-      Authorization: `Bot ${botToken}`,
+      Authorization: `Bot ${providerApiKeyHeaderValue(botToken, 'raw')}`,
     },
     signal: AbortSignal.timeout(5_000),
   }).catch(() => {

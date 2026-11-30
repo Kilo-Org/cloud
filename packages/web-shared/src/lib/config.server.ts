@@ -200,17 +200,6 @@ export const CODE_INDEXING_ENABLED_USER_IDS = getEnvVariable('CODE_INDEXING_ENAB
 
 // Slack
 export const SLACK_CLIENT_ID = getEnvVariable('SLACK_CLIENT_ID');
-export const SLACK_ENCRYPTION_KEY = getEnvVariable('SLACK_ENCRYPTION_KEY');
-/**
- * RSA keyset for encrypting Slack bot credentials at rest, as JSON or base64-encoded
- * JSON: `{ "active": { "keyId": "...", "publicKeyPem": "..." },
- * "decrypt": [{ "keyId": "...", "privateKeyPem": "..." }] }`.
- *
- * Unlike the GitLab/Bitbucket platform-credential keys, web holds the private half
- * because the Slack webhook path decrypts in-process. See
- * `apps/web/src/lib/integrations/platforms/slack/credential-keyset.ts`.
- */
-export const SLACK_CREDENTIAL_KEYSET_JSON = getEnvVariable('SLACK_CREDENTIAL_KEYSET_JSON');
 // Posts notifications from server-side Admin UI code to a fixed Slack channel.
 // Expected to be a Slack Incoming Webhook URL. Keep this server-only.
 export const SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL = getEnvVariable(
@@ -289,8 +278,6 @@ export const BOUNCER_URL =
 export const AGENT_ENV_VARS_PUBLIC_KEY = getEnvVariable('AGENT_ENV_VARS_PUBLIC_KEY') || '';
 
 export const CLOUDFLARE_ACCOUNT_ID = getEnvVariable('CLOUDFLARE_ACCOUNT_ID');
-// Cloudflare Containers GraphQL Analytics (admin reconciliation). Point-of-use only; do not throw at module load.
-export const CLOUDFLARE_ANALYTICS_API_TOKEN = getEnvVariable('CLOUDFLARE_ANALYTICS_API_TOKEN');
 
 // KiloClaw Worker
 export const KILOCLAW_API_URL = getEnvVariable('KILOCLAW_API_URL') || '';
@@ -545,11 +532,6 @@ export const SECURE_PROXY_EXPECTED_ORIGIN = getEnvVariable('SECURE_PROXY_EXPECTE
 // routes (web-internal-sts.ts): absent, empty or `legacy` sends the internal secret; `sts` an STS
 // service token.
 export const WEB_INTERNAL_SENDER_AUTH = getEnvVariable('WEB_INTERNAL_SENDER_AUTH');
-
-// Pylon chat widget (support chat on Code Reviewer pages).
-// PYLON_IDENTITY_SECRET is the shared secret from the Pylon dashboard used to HMAC-sign
-// the user's email so the widget can verify the end user's identity.
-export const PYLON_IDENTITY_SECRET = getEnvVariable('PYLON_IDENTITY_SECRET') || '';
 
 /**
  * Binary session-bound MFA step-up switch.

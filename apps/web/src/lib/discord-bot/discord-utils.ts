@@ -1,4 +1,5 @@
 import 'server-only';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import { readDiscordBotToken } from './credentials';
 import { buildDiscordApiUrl, isDiscordSnowflake, parseDiscordSnowflake } from './discord-id';
 
@@ -24,8 +25,10 @@ export async function replaceDiscordUserMentionsWithNames(
   if (!botToken) return text;
 
   let validatedGuildId: string;
+  let authorization: string;
   try {
     validatedGuildId = parseDiscordSnowflake(guildId, 'guild ID');
+    authorization = `Bot ${providerApiKeyHeaderValue(botToken, 'raw')}`;
   } catch {
     return text;
   }
@@ -45,7 +48,7 @@ export async function replaceDiscordUserMentionsWithNames(
         const response = await fetch(
           buildDiscordApiUrl(['guilds', validatedGuildId, 'members', userId]),
           {
-            headers: { Authorization: `Bot ${botToken}` },
+            headers: { Authorization: authorization },
           }
         );
         if (response.ok) {

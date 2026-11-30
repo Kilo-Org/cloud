@@ -1,5 +1,6 @@
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 
 export type ControllerTelemetryRow = {
   timestamp: string;
@@ -51,14 +52,15 @@ export async function queryDiskUsage(
     `https://api.cloudflare.com/client/v4/accounts/${accountId}/analytics_engine/sql`,
     {
       method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
+      headers: { Authorization: providerApiKeyHeaderValue(token, 'bearer') },
       body: buildDiskUsageQuery(sandboxId),
     }
-  );
+  ).catch(() => {
+    throw new Error('Analytics Engine request failed');
+  });
 
   if (!response.ok) {
-    const errorText = await response.text();
-    console.error('Analytics Engine API error:', response.status, errorText);
+    console.error('Analytics Engine API error:', response.status);
     throw new Error(`Analytics Engine API error: ${response.status}`);
   }
 

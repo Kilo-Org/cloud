@@ -162,6 +162,24 @@ describe('code review worker client, legacy', () => {
     expect(mockFetch).not.toHaveBeenCalled();
   });
 
+  test('rejects a malformed legacy worker token before fetching', async () => {
+    const { client } = await loadClient({ auth: 'legacy', secret: 'prefix\nsynthetic-marker' });
+    await expect(client.codeReviewWorkerClient.getReviewStatus(REVIEW_ID)).rejects.toThrow(
+      /^Invalid provider credential header$/
+    );
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  test('replaces a worker fetch error without retaining its cause', async () => {
+    const { client } = await loadClient({ auth: 'legacy' });
+    mockFetch.mockRejectedValue(new TypeError(SECRET, { cause: new Error(SECRET) }));
+    const error = await client.codeReviewWorkerClient
+      .getReviewStatus(REVIEW_ID)
+      .catch((e: unknown) => e);
+    expect(error).toEqual(new Error('Code review worker request failed'));
+    expect(error).not.toHaveProperty('cause');
+  });
+
   test('a missing worker URL names only the URL', async () => {
     await expect(loadClient({ auth: 'sts', url: '' })).rejects.toThrow(
       /^CODE_REVIEW_WORKER_URL not configured$/

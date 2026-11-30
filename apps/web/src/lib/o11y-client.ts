@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import {
   O11Y_ALERTING_SENDER_AUTH,
   O11Y_KILO_GATEWAY_CLIENT_SECRET,
@@ -85,9 +86,9 @@ async function credentialHeaders(method: O11yAlertingMethod): Promise<Record<str
   switch (sender.kind) {
     case 'legacy':
       return {
-        'X-O11Y-ADMIN-TOKEN': await readServerSecret(
-          'O11Y_KILO_GATEWAY_CLIENT_SECRET',
-          sender.secret
+        'X-O11Y-ADMIN-TOKEN': providerApiKeyHeaderValue(
+          await readServerSecret('O11Y_KILO_GATEWAY_CLIENT_SECRET', sender.secret),
+          'raw'
         ),
       };
     case 'refused':
@@ -120,7 +121,7 @@ async function credentialHeaders(method: O11yAlertingMethod): Promise<Record<str
         console.error('o11y alerting: no STS token; request refused', read.failure);
         throw new O11yRequestError('No STS service token for o11y alerting; try again', 503);
       }
-      return { Authorization: `Bearer ${read.token}` };
+      return { Authorization: providerApiKeyHeaderValue(read.token, 'bearer') };
     }
   }
 }
@@ -165,6 +166,8 @@ export async function fetchO11yJson<T>({
     body: body ? JSON.stringify(body) : undefined,
     // The credential is for this origin only; a redirect never carries it elsewhere.
     redirect: 'error',
+  }).catch(() => {
+    throw new O11yRequestError('o11y alerting request failed', 502);
   });
 
   if (!response.ok) {

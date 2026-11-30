@@ -406,6 +406,7 @@ type UpstreamFetchInput = {
   /** Incoming `x-vercel-id`, used to correlate failures with the platform logs. */
   vercelRequestId?: string | null;
   reasoningEffort?: string | null;
+  requestErrorMessage?: string;
   /**
    * Hard cap on the call, from the fetch through the last body byte. It must leave the route's
    * `maxDuration` room for the deferred usage work; see `UPSTREAM_DURATION_BUDGET_MS`.
@@ -424,6 +425,7 @@ async function sendUpstreamFetch({
   signal,
   vercelRequestId,
   reasoningEffort = null,
+  requestErrorMessage,
   durationBudgetMs,
 }: UpstreamFetchInput & {
   /** Reported with fetch failures, along with `path`. */
@@ -661,13 +663,14 @@ async function sendUpstreamFetch({
     try {
       const cause = error instanceof Error ? error.cause : undefined;
       const errorName = getErrorName(error);
-      const errorMessage = getErrorMessage(error);
+      const errorMessage = requestErrorMessage ?? getErrorMessage(error);
       const causeCode = getCauseCode(cause);
       const causeName = getCauseName(cause);
-      const causeMessage = getCauseMessage(cause);
+      const causeMessage = requestErrorMessage === undefined ? getCauseMessage(cause) : undefined;
       failureFamily = abortedByClient
         ? 'abort'
         : classifyUpstreamFetchFailure({ errorName, causeCode, causeName });
+      const reportedName = requestErrorMessage === undefined ? errorName : 'Error';
       const failureMetadata = {
         providerId: provider.type,
         targetHost: getProviderTargetHost(apiUrl),
@@ -676,17 +679,19 @@ async function sendUpstreamFetch({
         }),
         path,
         failureFamily,
-        errorName,
+        errorName: reportedName,
         errorMessage,
         ...(vercelRequestId && { vercelRequestId }),
-        ...(causeCode && { causeCode }),
-        ...(causeName && { causeName }),
-        ...(causeMessage && { causeMessage }),
+        ...(requestErrorMessage === undefined && {
+          ...(causeCode && { causeCode }),
+          ...(causeName && { causeName }),
+          ...(causeMessage && { causeMessage }),
+        }),
       };
 
       if (!(failureFamily === 'abort' && clientDisconnected)) {
         errorExceptInTest('AI gateway upstream fetch failed', failureMetadata);
-        captureException(createLoggedFetchFailure(errorName, errorMessage), {
+        captureException(createLoggedFetchFailure(reportedName, errorMessage), {
           level: 'error',
           tags: {
             source: 'ai-gateway-upstream-fetch',

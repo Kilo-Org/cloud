@@ -10,6 +10,21 @@ afterEach(() => {
 });
 
 describe('Milvus REST errors', () => {
+  it('rejects a malformed bearer token without dispatch or credential details', async () => {
+    const malformed = new MilvusRestClient({
+      address: 'https://milvus.synthetic.invalid',
+      token: `prefix\n${MARKER}`,
+    });
+    const fetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error(MARKER));
+
+    const failure: unknown = await malformed
+      .hasCollection({ collection_name: 'synthetic-collection' })
+      .catch((reason: unknown) => reason);
+    expect(failure).toEqual(new Error('Milvus API request failed'));
+    expect(failure).not.toHaveProperty('cause');
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it('retains the HTTP status but does not read the error body or include status text', async () => {
     const response = new Response(MARKER, { status: 503, statusText: MARKER });
     const text = jest.spyOn(response, 'text');

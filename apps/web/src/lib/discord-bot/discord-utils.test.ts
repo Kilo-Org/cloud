@@ -2,6 +2,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   DISCORD_BOT_TOKEN: 'bot-token',
 }));
 
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
   buildDiscordMessageLink,
   replaceDiscordUserMentionsWithNames,
@@ -45,5 +46,25 @@ describe('discord-utils', () => {
       'https://discord.com/api/v10/guilds/234567890123456789/members/123456789012345678',
       { headers: { Authorization: 'Bot bot-token' } }
     );
+  });
+
+  it('leaves mentions unchanged without dispatching on a malformed selected token', async () => {
+    const originalReader = globalThis.__kilocodeServerSecretRead;
+    const fetchSpy = jest.spyOn(globalThis, 'fetch');
+    installServerSecretRead(
+      Object.assign(async () => 'fixture-bot\r\ninvalid', {
+        fromSts: (name: string) => name === 'DISCORD_BOT_TOKEN',
+      })
+    );
+    try {
+      const original = '<@123456789012345678>';
+      await expect(
+        replaceDiscordUserMentionsWithNames(original, '234567890123456789')
+      ).resolves.toBe(original);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = originalReader;
+      fetchSpy.mockRestore();
+    }
   });
 });

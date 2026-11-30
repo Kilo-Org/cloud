@@ -236,6 +236,44 @@ describe('discord-service API URL validation', () => {
       expect.objectContaining({ method: 'POST' })
     );
   });
+
+  it('does not dispatch REST requests with a malformed selected Discord bot token', async () => {
+    const originalReader = globalThis.__kilocodeServerSecretRead;
+    const fetchSpy = jest.spyOn(globalThis, 'fetch');
+    installServerSecretRead(
+      Object.assign(async () => 'fixture-bot\r\ninvalid', {
+        fromSts: (name: string) => name === 'DISCORD_BOT_TOKEN',
+      })
+    );
+    const channelId = '123456789012345678';
+    const messageId = '234567890123456789';
+    try {
+      await expect(postDiscordMessage(channelId, 'hello')).resolves.toEqual({
+        ok: false,
+        error: 'Discord message request failed',
+      });
+      await expect(addDiscordReaction(channelId, messageId, '+1')).resolves.toEqual({
+        ok: false,
+        error: 'Discord add reaction request failed',
+      });
+      await expect(removeDiscordReaction(channelId, messageId, '+1')).resolves.toEqual({
+        ok: false,
+        error: 'Discord remove reaction request failed',
+      });
+      await expect(probeBotInGuild(channelId)).resolves.toEqual({
+        status: 'unreachable',
+        reason: 'network',
+      });
+      await expect(removeBotFromGuild(channelId)).resolves.toEqual({
+        status: 'temporary_failure',
+        reason: 'network',
+      });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = originalReader;
+      fetchSpy.mockRestore();
+    }
+  });
 });
 
 describe('discord-service persisted guild ID validation', () => {

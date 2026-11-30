@@ -1,5 +1,7 @@
 import { describe, test, expect, beforeAll, afterAll, beforeEach } from '@jest/globals';
 import { randomUUID } from 'crypto';
+import { inspect } from 'node:util';
+import { captureException } from '@sentry/nextjs';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { code_indexing_manifest, kilocode_users } from '@kilocode/db/schema';
 import { eq, inArray } from 'drizzle-orm';
@@ -21,6 +23,21 @@ import {
 
 /** The one account the configured list enables; see the config mock below. */
 const ALLOWLISTED_USER_ID = '0b6f5c1e-7d1a-4c55-9a43-2f1b2b6d9e01';
+
+jest.mock('@sentry/nextjs', () => {
+  const captureException = jest.fn();
+  return {
+    ...jest.requireActual<Record<string, unknown>>('@sentry/nextjs'),
+    captureException,
+    trpcMiddleware:
+      () =>
+      async ({ next }: { next: () => Promise<{ ok: boolean; error?: Error }> }) => {
+        const result = await next();
+        if (!result.ok) captureException(result.error);
+        return result;
+      },
+  };
+});
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/config.server'),
@@ -162,6 +179,47 @@ describe('codeIndexing.deleteBeforeDate authorization', () => {
           );
           expect(read).toHaveBeenCalledWith(name, '');
           expect(fetchSpy).not.toHaveBeenCalled();
+        } finally {
+          globalThis.__kilocodeServerSecretRead = previousReader;
+          fetchSpy.mockRestore();
+        }
+      });
+    }
+  );
+
+  test.each(['malformed header', 'transport rejection'] as const)(
+    'redacts selected Qdrant credentials on %s',
+    async failure => {
+      await withEnforcedAdminNetwork(async () => {
+        const caller = await createSessionCallerForUser(admin.id, {
+          headers: ALLOWED_ADMIN_ADDRESS,
+        });
+        const name = 'QDRANT_API_KEY';
+        const marker = 'synthetic-qdrant-header-marker';
+        const malformed = failure === 'malformed header';
+        const previousReader = globalThis.__kilocodeServerSecretRead;
+        const read = jest.fn(async (_name: string, _fallback: string) =>
+          malformed ? `prefix\n${marker}` : marker
+        );
+        const fetchSpy = jest
+          .spyOn(globalThis, 'fetch')
+          .mockRejectedValue(new TypeError(marker, { cause: new Error(marker) }));
+        const capture = jest.mocked(captureException);
+        capture.mockClear();
+        installServerSecretRead(Object.assign(read, { fromSts: (key: string) => key === name }));
+        try {
+          const error = await caller.codeIndexing.admin.getClusterStatus().catch((e: unknown) => e);
+          expect(error).toMatchObject({
+            code: 'INTERNAL_SERVER_ERROR',
+            message: 'Qdrant telemetry request failed',
+          });
+          expect(inspect(error)).not.toContain(marker);
+          expect(capture).toHaveBeenCalledWith(
+            expect.objectContaining({ message: 'Qdrant telemetry request failed' })
+          );
+          expect(inspect(capture.mock.calls)).not.toContain(marker);
+          expect(read).toHaveBeenCalledWith(name, '');
+          expect(fetchSpy).toHaveBeenCalledTimes(malformed ? 0 : 1);
         } finally {
           globalThis.__kilocodeServerSecretRead = previousReader;
           fetchSpy.mockRestore();

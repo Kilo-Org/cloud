@@ -4,6 +4,7 @@ import type { NextRequest } from 'next/server';
 import { Client, Events, GatewayIntentBits } from 'discord.js';
 import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { db, sql } from '@kilocode/web-shared/lib/drizzle';
 import { discord_gateway_listener } from '@kilocode/db';
@@ -63,7 +64,9 @@ export async function GET(request: NextRequest) {
     return new NextResponse('Unauthorized', { status: 401 });
   }
 
-  const botToken = await readDiscordBotToken().catch(() => null);
+  const botToken = await readDiscordBotToken()
+    .then(token => providerApiKeyHeaderValue(token, 'raw'))
+    .catch(() => null);
   if (botToken === null) {
     return NextResponse.json({ error: 'Discord Gateway credentials unavailable' }, { status: 503 });
   }
@@ -336,6 +339,6 @@ async function runGatewayListener(
     void forward.finally(() => inFlight.delete(forward));
   });
 
-  client.login(botToken).catch(cleanup);
+  client.login(botToken).catch(() => cleanup(new Error('Discord Gateway login failed')));
   return promise;
 }

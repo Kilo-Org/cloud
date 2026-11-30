@@ -734,8 +734,8 @@ describe('syncEnkryptBenchmarks with PostgreSQL', () => {
     expect(stored?.benchmarks?.enkrypt).toBeDefined();
   });
 
-  it.each([undefined, '', '   '])(
-    'rejects missing key %# without fetch or database access',
+  it.each([undefined, '', '   ', 'prefix\nsynthetic-enkrypt-header-marker'])(
+    'rejects an unusable key %# without fetch or database access',
     async key => {
       process.env.ENKRYPT_API_KEY = key;
       const calls = [

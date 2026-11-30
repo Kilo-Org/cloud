@@ -786,6 +786,28 @@ describe('POST /api/exa/[...path]', () => {
       consoleError.mockRestore();
     });
 
+    it('reports a malformed success body without capturing its credential marker', async () => {
+      setUserAuth();
+      const marker = 'KEYMARK';
+      mockedFetch.mockResolvedValue(
+        new Response(marker, { status: 200, headers: { 'content-type': 'application/json' } })
+      );
+
+      const { POST } = await import('./route');
+      await POST(makeRequest('/search') as never);
+      await flushAfterCallbacks();
+
+      expect(mockedCaptureException).toHaveBeenCalledWith(
+        new Error('Exa usage cost parse failed'),
+        expect.objectContaining({
+          tags: expect.objectContaining({ usage_failure_stage: 'cost_parse' }),
+        })
+      );
+      expect(mockedCaptureException.mock.calls[0]?.[0]).not.toHaveProperty('cause');
+      expect(JSON.stringify(consoleError.mock.calls)).not.toContain(marker);
+      expect(mockedRecordExaUsage).not.toHaveBeenCalled();
+    });
+
     it('logs one bounded line and still reports to Sentry when the usage write fails', async () => {
       setUserAuth();
       const writeError = Object.assign(new Error('duplicate key'), {

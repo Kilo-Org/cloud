@@ -6,6 +6,7 @@ import {
   CODE_REVIEW_WORKER_SENDER_AUTH,
 } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import {
   resolveServiceSenderAuth,
   serviceSenderHeaders,
@@ -121,7 +122,7 @@ class CodeReviewWorkerClient {
           CODE_REVIEW_WORKER_AUTH_TOKEN
         );
         if (!token) throw new Error('CODE_REVIEW_WORKER_AUTH_TOKEN not configured');
-        return { Authorization: `Bearer ${token}` };
+        return { Authorization: providerApiKeyHeaderValue(token, 'bearer') };
       },
     });
     return { ...credential, ...additionalHeaders };
@@ -153,15 +154,22 @@ class CodeReviewWorkerClient {
         ),
         deadline.promise,
       ]);
-      return await Promise.race([
-        fetch(url, {
-          ...init,
-          headers,
-          signal: controller.signal,
-          ...(this.sender.kind === 'sts' ? STS_REQUEST : {}),
-        }),
-        deadline.promise,
-      ]);
+      try {
+        return await Promise.race([
+          fetch(url, {
+            ...init,
+            headers,
+            signal: controller.signal,
+            ...(this.sender.kind === 'sts' ? STS_REQUEST : {}),
+          }),
+          deadline.promise,
+        ]);
+      } catch {
+        if (controller.signal.aborted) {
+          throw new Error(`Request timeout after ${FETCH_TIMEOUT_MS}ms`);
+        }
+        throw new Error('Code review worker request failed');
+      }
     } finally {
       clearTimeout(timer);
     }

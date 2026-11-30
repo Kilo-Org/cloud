@@ -1,4 +1,5 @@
 import { createGateway, generateText } from 'ai';
+import { createAiSdkProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 
 import { listBytePlusSeatsByUsername } from '@/lib/coding-plans/byteplus-control-plane';
 import { validateCodingPlanCredential } from '@/lib/coding-plans/inventory-validation';
@@ -63,8 +64,8 @@ afterEach(() => {
 });
 
 describe('validateCodingPlanCredential', () => {
-  it.each(['', ' \t '])(
-    'rejects a blank selected Gateway key before calling the SDK (%j)',
+  it.each(['', ' \t ', 'prefix\nsynthetic-gateway-header-marker'])(
+    'rejects an unusable selected Gateway key before calling the SDK (%#)',
     async value => {
       const name = 'AI_GATEWAY_PROVIDER_API_KEY';
       const previousReader = globalThis.__kilocodeServerSecretRead;
@@ -87,6 +88,20 @@ describe('validateCodingPlanCredential', () => {
       }
     }
   );
+
+  it('rejects a malformed BytePlus key before dispatching the SDK or looking up seats', async () => {
+    await expect(
+      validateCodingPlanCredential({
+        apiKey: 'prefix\nsynthetic-byteplus-header-marker',
+        planId: 'byteplus-coding-plan-team-lite',
+        providerId: 'byteplus-coding',
+        upstreamPlanId: 'synthetic-byteplus-username',
+      })
+    ).resolves.toEqual({ valid: false });
+    expect(createAiSdkProvider).not.toHaveBeenCalled();
+    expect(generateText).not.toHaveBeenCalled();
+    expect(listBytePlusSeatsByUsername).not.toHaveBeenCalled();
+  });
 
   it('tests MiniMax inventory credentials through ordinary BYOK routing with a minimal request', async () => {
     mockedGenerateText.mockResolvedValueOnce({ finishReason: 'stop' } as never);

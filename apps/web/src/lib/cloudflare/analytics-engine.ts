@@ -3,6 +3,7 @@ import 'server-only';
 import * as z from 'zod';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 
 export type RunAnalyticsEngineQuery = <Row>(
   sql: string,
@@ -26,7 +27,7 @@ export async function queryAnalyticsEngine<Row>(
     `https://api.cloudflare.com/client/v4/accounts/${accountId}/analytics_engine/sql`,
     {
       method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
+      headers: { Authorization: providerApiKeyHeaderValue(token, 'bearer') },
       body: sql,
       signal: AbortSignal.timeout(timeoutMs),
     }

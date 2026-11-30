@@ -111,6 +111,7 @@
   "env": {
     "local": {
       "name": "kilo-chat-local",
+      "logpush": true,
       "routes": [],
       "workers_dev": false,
       "preview_urls": false,
@@ -146,38 +147,32 @@
           "service": "notifications",
           "entrypoint": "NotificationsService",
         },
-        {
-          "binding": "STS",
-          "service": "sts",
-          "entrypoint": "SecretsBroker",
-          "props": { "caller": "kilo-chat" },
-        },
       ],
       "secrets_store_secrets": [
         {
           "binding": "NEXTAUTH_SECRET",
           "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-          "secret_name": "NEXTAUTH_SECRET_PROD",
+          "secret_name": "NEXTAUTH_SECRET_DEV",
         },
         {
           "binding": "GATEWAY_TOKEN_SECRET",
           "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-          "secret_name": "GATEWAY_TOKEN_SECRET",
+          "secret_name": "GATEWAY_TOKEN_SECRET_DEV",
         },
         {
           "binding": "R2_ACCESS_KEY_ID",
           "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-          "secret_name": "R2_ACCESS_KEY_ID_KILOCHAT_MEDIA",
+          "secret_name": "R2_ACCESS_KEY_ID_KILOCHAT_MEDIA_DEV",
         },
         {
           "binding": "R2_SECRET_ACCESS_KEY",
           "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-          "secret_name": "R2_SECRET_ACCESS_KEY_KILOCHAT_MEDIA",
+          "secret_name": "R2_SECRET_ACCESS_KEY_KILOCHAT_MEDIA_DEV",
         },
         {
           "binding": "INTERNAL_API_SECRET",
           "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-          "secret_name": "INTERNAL_API_SECRET_PROD",
+          "secret_name": "INTERNAL_API_SECRET_DEV",
         },
       ],
     },

@@ -8,6 +8,10 @@ import {
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import type { MicrodollarUsageStats } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import { parseInternalServiceUrl } from '@kilocode/web-shared/lib/internal-service-url';
+import {
+  readServerSecret,
+  serverSecretReadInstalled,
+} from '@kilocode/web-shared/lib/server-secret';
 import { resolveApiMetricsSender } from './api-metrics-sender';
 import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
 import type { ApiMetricsTokenRead } from './api-metrics-sts';
@@ -149,12 +153,17 @@ const apiMetricsSender = (() => {
   return resolveApiMetricsSender({
     auth: O11Y_API_METRICS_SENDER_AUTH,
     url: baseUrl ? new URL('/ingest/api-metrics', baseUrl) : null,
-    secret: O11Y_KILO_GATEWAY_CLIENT_SECRET,
     runtime: process.env,
   });
 })();
 
-const sends = apiMetricsSender.kind === 'legacy' || apiMetricsSender.kind === 'sts';
+function sends(): boolean {
+  return (
+    apiMetricsSender.kind === 'sts' ||
+    (apiMetricsSender.kind === 'legacy' &&
+      (!!O11Y_KILO_GATEWAY_CLIENT_SECRET || serverSecretReadInstalled()))
+  );
+}
 
 let senderStateReported = false;
 
@@ -253,11 +262,18 @@ async function stsAuthorization(
 async function sendApiMetrics(params: ApiMetricsParams): Promise<void> {
   const sender = apiMetricsSender;
   if (sender.kind !== 'legacy' && sender.kind !== 'sts') return;
-  const credential =
-    sender.kind === 'legacy'
-      ? { 'X-O11Y-ADMIN-TOKEN': sender.secret }
-      : await stsAuthorization(sender.environment);
-  if (credential === null) return;
+  let credential;
+  if (sender.kind === 'legacy') {
+    const secret = await readServerSecret(
+      'O11Y_KILO_GATEWAY_CLIENT_SECRET',
+      O11Y_KILO_GATEWAY_CLIENT_SECRET
+    ).catch(() => null);
+    if (!secret) return;
+    credential = { 'X-O11Y-ADMIN-TOKEN': secret };
+  } else {
+    credential = await stsAuthorization(sender.environment);
+    if (credential === null) return;
+  }
 
   await fetch(sender.url, {
     method: 'POST',
@@ -274,7 +290,7 @@ async function sendApiMetrics(params: ApiMetricsParams): Promise<void> {
 }
 
 export function emitApiMetrics(params: ApiMetricsParams) {
-  if (!sends) {
+  if (!sends()) {
     reportSenderStateOnce();
     return;
   }
@@ -293,7 +309,7 @@ export function emitApiMetricsForResponse(
   statsPromise: Promise<Pick<MicrodollarUsageStats, 'inference_provider'> | null>,
   requestStartedAt: number
 ) {
-  if (!sends) {
+  if (!sends()) {
     reportSenderStateOnce();
     return;
   }

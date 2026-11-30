@@ -4,6 +4,7 @@ import type { AccountBlockedRefusalReason } from '@kilocode/app-shared/auth';
 import {
   validateAuthorizationHeader,
   isRejectedCredentialReason,
+  readKiloBearerSecret,
 } from '@kilocode/web-shared/lib/tokens';
 import {
   CloudAgentNextRuntimeAuthorizationClaimSchema,
@@ -1575,6 +1576,12 @@ async function resolveUserFromAuth(
     } catch {
       return authError(401, 'Invalid API token', '?', { credentialsRejected: true });
     }
+    let signingSecret: string;
+    try {
+      signingSecret = await readKiloBearerSecret(bearer);
+    } catch {
+      return authError(503, 'Token verification unavailable', '?');
+    }
     const decodedPayload = decoded !== null && typeof decoded !== 'string' ? decoded : null;
     const decodedRuntimeAuthorization: unknown = decodedPayload?.runtimeAuthorization;
     const runtimeAuthorization = CloudAgentNextRuntimeAuthorizationClaimSchema.safeParse(
@@ -1590,7 +1597,7 @@ async function resolveUserFromAuth(
       typeof decodedPayload?.kiloUserId === 'string'
         ? await verifyRuntimeProxyAttestation({
             value: headersList.get('X-Kilo-Runtime-Proxy-Attestation'),
-            secret: NEXTAUTH_SECRET,
+            secret: signingSecret,
             audience: attestationAudience.data,
             userId: decodedPayload.kiloUserId,
             authorizationId: runtimeAuthorization.data.id,
@@ -1599,6 +1606,7 @@ async function resolveUserFromAuth(
           })
         : false;
     const authorizationValidationResult = validateAuthorizationHeader(headersList, {
+      secret: signingSecret,
       expectedAudience: opts.expectedAudience,
       runtimeProxyAttestationVerified,
       requestPathname: opts.requestPathname,

@@ -47,10 +47,11 @@ type PrecomputedRestrictions = {
 };
 
 /**
- * Changes are judged against the deny list, which holds the admin's intent without
- * `disable_new_models` and mirrors the allow list with it (see `model-allow-list.ts`). The allow
- * list of an organization without the policy gains this cycle's new models only in the reconcile
- * that runs after this step, so judging by it would hide them.
+ * Changes are judged against the deny list, which is derived from the allow list: it holds every
+ * catalog model the organization has seen and that is off the allow list (see
+ * `model-allow-list.ts`). A model new to the catalog is on neither list, so it counts as available
+ * until this step or the reconcile pass that follows it classifies it, which is how the audit
+ * reports it: as added, or with `disable_new_models` as disabled.
  */
 function precompute(restrictions: ModelRestrictions): PrecomputedRestrictions {
   return {

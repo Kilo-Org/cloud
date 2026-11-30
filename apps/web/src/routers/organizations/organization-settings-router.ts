@@ -25,16 +25,13 @@ import { getAvailableModelsForOrganization } from '@kilocode/web-shared/lib/orga
 import { bumpOrganizationGroupPolicyRevision } from '@kilocode/web-shared/lib/organizations/organization-groups';
 import { getEffectiveModelRestrictions } from '@/lib/organizations/model-restrictions';
 import {
-  computeModelAllowList,
   dedupeModelIds,
   modelAccessListsForUpdate,
-  policyModelAccessLists,
   readCurrentModelCatalog,
   readModelCatalogUnderLock,
   withModelAllowList,
 } from '@/lib/organizations/model-allow-list';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
-import { readModelAllowList } from '@kilocode/web-shared/lib/organizations/organization-model-allow-list';
 import { normalizeInferenceProviderIds } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -554,14 +551,10 @@ export const organizationsSettingsRouter = createTRPCRouter({
     .output(SettingsResponseSchema)
     .mutation(async ({ input, ctx }) => {
       const { organizationId, disable_new_models } = input;
-      // The catalog is only needed when the policy changes, which is rechecked under the row lock.
-      const existingOrg = await getOrganizationById(organizationId);
-      const prefetchedCatalog =
-        existingOrg && (existingOrg.settings.disable_new_models === true) !== disable_new_models
-          ? await readCurrentModelCatalog(db)
-          : null;
       const updatedSettings = await db.transaction(async tx => {
         let previousSettings: OrganizationSettings = {};
+        // Both policy states store the model lists the same way; the policy only decides how the
+        // next writer classifies models new to the catalog (see `model-allow-list.ts`).
         const settings = await mutateOrganizationSettings(
           organizationId,
           async organization => {
@@ -572,35 +565,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
               });
             }
             previousSettings = organization.settings;
-            const nextSettings = { ...organization.settings, disable_new_models };
-            const wasEnabled = organization.settings.disable_new_models === true;
-            if (disable_new_models === wasEnabled) {
-              return nextSettings;
-            }
-            const catalog = await readModelCatalogUnderLock(tx, prefetchedCatalog);
-            if (disable_new_models) {
-              // With the policy on, the allow list becomes authoritative and new models are never
-              // added, so start it from what the deny list enforced until now.
-              return withModelAllowList(
-                nextSettings,
-                catalog
-                  ? computeModelAllowList(catalog.modelIds, nextSettings.model_deny_list)
-                  : undefined
-              );
-            }
-            // With the policy off, the deny list becomes authoritative again. Complete its mirror
-            // first, so that no catalog model the allow list left out gets enabled.
-            const modelAllowList = readModelAllowList(nextSettings);
-            if (!catalog || modelAllowList === undefined) return nextSettings;
-            const lists = policyModelAccessLists({
-              modelAllowList,
-              modelDenyList: nextSettings.model_deny_list,
-              catalog: catalog.modelIds,
-            });
-            return withModelAllowList(
-              { ...nextSettings, model_deny_list: lists.modelDenyList },
-              lists.modelAllowList
-            );
+            return { ...organization.settings, disable_new_models };
           },
           tx
         );

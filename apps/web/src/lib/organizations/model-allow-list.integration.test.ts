@@ -7,7 +7,7 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import {
   computeModelAllowList,
-  policyModelAccessLists,
+  classifyModelAccessLists,
   reconcileModelAllowLists,
 } from '@/lib/organizations/model-allow-list';
 import type { NormalizedOpenRouterResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
@@ -192,7 +192,7 @@ describe('reconcileModelAllowLists', () => {
     expect(await updatedAtOf(complete.id)).toBe(completeUpdatedAt);
   });
 
-  test('matches policyModelAccessLists for a disable_new_models org', async () => {
+  test('matches classifyModelAccessLists for a disable_new_models org', async () => {
     const snapshotId = await storeSnapshot();
     const settings = {
       disable_new_models: true,
@@ -209,10 +209,11 @@ describe('reconcileModelAllowLists', () => {
       deadline: Number.POSITIVE_INFINITY,
     });
 
-    const expected = policyModelAccessLists({
+    const expected = classifyModelAccessLists({
       modelAllowList: settings.model_allow_list,
       modelDenyList: settings.model_deny_list,
       catalog,
+      disablesNewModels: true,
     });
     expect(await settingsOf(org.id)).toMatchObject({
       model_allow_list: expected.modelAllowList,

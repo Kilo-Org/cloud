@@ -92,6 +92,7 @@ export type AdminAccessAttribution = {
   event: 'admin_access';
   surface: AdminAccessSurface;
   kiloUserId: string;
+  /** Canary account operations replace the email with a redaction marker. */
   email: string;
   adminTier: AdminAccessTier;
   /**
@@ -288,6 +289,10 @@ export type PrivilegedAccessEventInput = AdminAccessEventEnvelope & PrivilegedAc
  * {@link recordKiloAdminElevation} instead of calling this directly.
  */
 export function emitAdminAccessEvent(params: AdminAccessEventInput): void {
+  const redactEmailAndIp =
+    params.surface === 'trpc' &&
+    (params.route === 'admin.utsAccount.importAccount' ||
+      params.route === 'admin.utsAccount.checkAccount');
   const credential =
     params.credential ??
     deriveCredentialKind({
@@ -304,7 +309,7 @@ export function emitAdminAccessEvent(params: AdminAccessEventInput): void {
     userAgentProduct: params.userAgentProduct ?? null,
     route: params.route,
     method: params.method,
-    ip: params.ip,
+    ip: redactEmailAndIp ? null : params.ip,
     supportDecision: params.supportDecision ?? null,
     supportGrantId: params.supportGrantId ?? null,
     supportActionId: params.supportActionId ?? null,
@@ -319,7 +324,7 @@ export function emitAdminAccessEvent(params: AdminAccessEventInput): void {
         event: 'admin_access',
         surface: params.surface,
         kind: 'kilo_admin_elevation',
-        ...attributionFor(params.user),
+        ...attributionFor(params.user, redactEmailAndIp),
         ...transport,
         reason: params.reason,
         target: params.target,
@@ -330,7 +335,7 @@ export function emitAdminAccessEvent(params: AdminAccessEventInput): void {
         event: 'admin_access',
         surface: params.surface,
         kind: 'privileged_access',
-        ...nullableAttributionFor(params.user),
+        ...nullableAttributionFor(params.user, redactEmailAndIp),
         ...transport,
         issuanceId: null,
         credential: params.credential,
@@ -344,7 +349,7 @@ export function emitAdminAccessEvent(params: AdminAccessEventInput): void {
         event: 'admin_access',
         surface: params.surface,
         kind: 'admin_guard',
-        ...attributionFor(params.user),
+        ...attributionFor(params.user, redactEmailAndIp),
         ...transport,
         issuanceId: null,
         reason: null,
@@ -361,10 +366,10 @@ export function adminTierFor(user: Pick<User, 'is_super_admin'>): AdminAccessTie
   return user.is_super_admin ? 'super_admin' : 'platform_admin';
 }
 
-function attributionFor(user: AdminAccessUser) {
+function attributionFor(user: AdminAccessUser, redactEmail: boolean) {
   return {
     kiloUserId: user.id,
-    email: user.google_user_email,
+    email: redactEmail ? '[redacted]' : user.google_user_email,
     adminTier: adminTierFor(user),
   };
 }
@@ -372,14 +377,14 @@ function attributionFor(user: AdminAccessUser) {
 /**
  * Attribution for a credential that may have been refused before a user was
  * resolved. Only the unresolved case nulls every identity field; a resolved
- * caller always records its id and email, and gets a tier only when it carries
- * one (see {@link PrivilegedAccessAttribution}).
+ * caller records its id, an email or redaction marker, and a tier only when
+ * it carries one (see {@link PrivilegedAccessAttribution}).
  */
-function nullableAttributionFor(user: AdminAccessUser | undefined) {
+function nullableAttributionFor(user: AdminAccessUser | undefined, redactEmail: boolean) {
   if (!user) return { kiloUserId: null, email: null, adminTier: null };
   return {
     kiloUserId: user.id,
-    email: user.google_user_email,
+    email: redactEmail ? '[redacted]' : user.google_user_email,
     adminTier: user.is_admin ? adminTierFor(user) : null,
   };
 }

@@ -137,3 +137,29 @@ it.each(['workos', 'openai'] as const)(
     }
   }
 );
+
+it('requires proof of the exact primary mailbox before importing a Discord account', async () => {
+  const user = await insertTestUser({ google_user_email: 'primary+alias@example.test' });
+  try {
+    await db.insert(user_auth_provider).values({
+      kilo_user_id: user.id,
+      provider: 'discord',
+      provider_account_id: 'discord-fixture',
+      email: user.google_user_email,
+      avatar_url: '',
+    });
+    expect((await loadUtsAccountSnapshot(user.id)).outcome).toBe('unverified_primary_email');
+
+    await db.insert(user_auth_provider).values({
+      kilo_user_id: user.id,
+      provider: 'google',
+      provider_account_id: 'google-other-mailbox-fixture',
+      email: 'primary@example.test',
+      avatar_url: '',
+    });
+    expect((await loadUtsAccountSnapshot(user.id)).outcome).toBe('unverified_primary_email');
+  } finally {
+    await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, user.id));
+    await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+  }
+});

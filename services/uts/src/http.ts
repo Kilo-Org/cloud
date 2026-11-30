@@ -221,15 +221,21 @@ export async function handleRequest(
     // The web BFF reads this as "not yet", never as "no such session".
     return webClientUnavailable();
   }
+  const canary = {
+    environment: config.environment,
+    appUserId: env.UTS_ACCOUNT_IMPORT_CANARY_ID ?? null,
+  };
   const internal = await handleInternalRequest(request, pathname, {
     authoritySyncEnabled: env.UTS_AUTHORITY_SYNC_MODE === 'on',
     serviceTokens: mint.serviceTokens,
+    canary,
     subjects: subjectDeps(env, ctx, config),
   });
   if (internal !== null) return internal;
   const replica = env.IDENTITY_STORE_REPLICA;
   const accountCheck = await handleAccountCheckRequest(request, pathname, {
     serviceTokens: mint.serviceTokens,
+    canary,
     check: replica === undefined ? null : replicaAccountCheck(replica.connectionString, ctx),
   });
   if (accountCheck !== null) return accountCheck;

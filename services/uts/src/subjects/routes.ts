@@ -1,4 +1,5 @@
 import {
+  AccountImportRequestSchema,
   AppEventsAckRequestSchema,
   AppEventsReadRequestSchema,
   type AuthorityKind,
@@ -19,6 +20,12 @@ import {
   UTS_SUBJECT_OPERATIONS,
   UTS_SUBJECT_OPERATIONS_PATH_PREFIX,
 } from '@kilocode/uts-contracts';
+import {
+  type AccountCanary,
+  accountCanaryAdmits,
+  accountCanaryRefused,
+  logAccountCanaryRefused,
+} from '../account/canary';
 import { jsonResponse } from '../responses';
 import {
   type AppEventsResult,
@@ -44,6 +51,8 @@ import { NO_VERIFIER_RETRY_SECONDS, type ServiceTokenVerifier } from './service-
 export type InternalDeps = {
   authoritySyncEnabled: boolean;
   serviceTokens: ServiceTokenVerifier;
+  /** The production canary: the one app user id the account import admits, if any. */
+  canary: AccountCanary;
   /** Null until the environment binds its identity store. */
   subjects: SubjectDeps | null;
 };
@@ -170,8 +179,10 @@ function eventsResponse(result: AppEventsResult): Response {
   }
 }
 
+type RoutedRoute = Exclude<Route, { kind: 'import' }>;
+
 async function routeResponse(
-  route: Route,
+  route: RoutedRoute,
   body: unknown,
   deps: SubjectDeps,
   workload: string
@@ -179,8 +190,6 @@ async function routeResponse(
   switch (route.kind) {
     case 'operation':
       return operationResponse(await runSubjectOperation(deps, route.operation, body, workload));
-    case 'import':
-      return importResponse(await runAccountImport(deps, body, workload));
     case 'authority':
       return authorityResponse(await runAuthoritySync(deps, route.authority, body, workload));
     case 'events_read': {
@@ -242,5 +251,15 @@ export async function handleInternalRequest(
   if (!workloads.includes(check.workload)) return workloadRefused(scope, check.workload);
   if (deps.subjects === null) return unavailable(NO_VERIFIER_RETRY_SECONDS);
   const body: unknown = await request.json().catch(() => undefined);
+  if (route.kind === 'import') {
+    const parsed = AccountImportRequestSchema.safeParse(body);
+    if (!parsed.success) return invalidRequest();
+    // The import is pinned to the canary account after its body checks and before any store work.
+    if (!accountCanaryAdmits(deps.canary, parsed.data.app_user_id)) {
+      logAccountCanaryRefused(scope);
+      return accountCanaryRefused();
+    }
+    return importResponse(await runAccountImport(deps.subjects, parsed.data, check.workload));
+  }
   return await routeResponse(route, body, deps.subjects, check.workload);
 }

@@ -42,6 +42,8 @@ it('imports one exact Web subject and refuses email/provider collisions without 
     managerBaseUrl: null,
     loginRotation: { status: 'off' },
   };
+  // The production canary both routes enforce; each scenario below sets its one id.
+  const canary = { environment: 'production' as const, appUserId: null as string | null };
   const { serviceTokens } = deployedStsCallers(config, context, () => async () => ({
     body: { keys: [publicJwk] },
     age: null,
@@ -57,13 +59,17 @@ it('imports one exact Web subject and refuses email/provider collisions without 
   };
   let authoritySyncEnabled = false;
   const scopes: string[] = [];
+  const tokens = new Map<string, string>();
+  let lastStatus: number | undefined;
   const operator = createUtsAccountOperator({
     issuer: 'https://uts-import.test.invalid',
     async mint({ audience, scope }) {
       expect(audience).toBe('uts');
       scopes.push(scope);
+      const held = tokens.get(scope);
+      if (held !== undefined) return held;
       const now = Math.floor(Date.now() / 1000);
-      return new SignJWT({ client_id: 'web', req: 'web', scope, env: 'production' })
+      const signed = await new SignJWT({ client_id: 'web', req: 'web', scope, env: 'production' })
         .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid })
         .setIssuer(STS_ISSUERS.production)
         .setAudience(audience)
@@ -72,6 +78,8 @@ it('imports one exact Web subject and refuses email/provider collisions without 
         .setIssuedAt(now)
         .setExpirationTime(now + 300)
         .sign(key.privateKey);
+      tokens.set(scope, signed);
+      return signed;
     },
     async fetchImpl(input, init) {
       // No network fetch and no Vercel identity; only the local test key and Postgres roles.
@@ -80,19 +88,26 @@ it('imports one exact Web subject and refuses email/provider collisions without 
       const { pathname } = new URL(request.url);
       const checked = await handleAccountCheckRequest(request, pathname, {
         serviceTokens,
+        canary,
         check: replicaAccountCheck(database.url('uts_reader_a'), context),
       });
-      if (checked !== null) return checked;
+      if (checked !== null) {
+        lastStatus = checked.status;
+        return checked;
+      }
       const imported = await handleInternalRequest(request, pathname, {
         authoritySyncEnabled,
         serviceTokens,
+        canary,
         subjects,
       });
       if (imported === null) throw new Error('No UTS test route matched');
+      lastStatus = imported.status;
       return imported;
     },
   });
   const appUserId = randomUUID();
+  canary.appUserId = appUserId;
   const credentialId = randomBytes(32);
   const snapshot: AccountImportRequest = {
     app_user_id: appUserId,
@@ -132,7 +147,30 @@ it('imports one exact Web subject and refuses email/provider collisions without 
   expect(await operator.checkAccount(appUserId)).toEqual({ exists: true });
   expect(await operator.importAccount(snapshot)).toEqual({ outcome: 'already_imported' });
 
+  // Exact same signed token for each scope as above, but this valid snapshot has no collisions.
+  const outsider = randomUUID();
+  expect(
+    await operator.importAccount({
+      ...snapshot,
+      app_user_id: outsider,
+      primary_email: 'outsider.fixture@example.test',
+      verified_identities: [],
+      passkeys: [],
+    })
+  ).toEqual({ outcome: 'unavailable' });
+  expect(lastStatus).toBe(403);
+  expect(await operator.checkAccount(outsider)).toBeNull();
+  expect(lastStatus).toBe(403);
+  expect((await owner.query('SELECT id FROM uts.accounts')).rows).toEqual([{ id: appUserId }]);
+
+  // No configured id fails closed in production, through the full signed-token route.
+  canary.appUserId = null;
+  expect(await operator.importAccount(snapshot)).toEqual({ outcome: 'unavailable' });
+  expect(await operator.checkAccount(appUserId)).toBeNull();
+  canary.appUserId = appUserId;
+
   const emailCollision = randomUUID();
+  canary.appUserId = emailCollision;
   expect(
     await operator.importAccount({
       ...snapshot,
@@ -141,7 +179,9 @@ it('imports one exact Web subject and refuses email/provider collisions without 
       passkeys: [],
     })
   ).toEqual({ outcome: 'refused', error: 'email_taken' });
+  expect(await operator.checkAccount(emailCollision)).toEqual({ exists: false });
   const identityCollision = randomUUID();
+  canary.appUserId = identityCollision;
   expect(
     await operator.importAccount({
       ...snapshot,
@@ -150,8 +190,8 @@ it('imports one exact Web subject and refuses email/provider collisions without 
       passkeys: [],
     })
   ).toEqual({ outcome: 'refused', error: 'identity_taken' });
-  expect(await operator.checkAccount(emailCollision)).toEqual({ exists: false });
   expect(await operator.checkAccount(identityCollision)).toEqual({ exists: false });
+  canary.appUserId = appUserId;
 
   expect((await owner.query('SELECT id, primary_email FROM uts.accounts')).rows).toEqual([
     { id: appUserId, primary_email: snapshot.primary_email },
@@ -169,8 +209,12 @@ it('imports one exact Web subject and refuses email/provider collisions without 
     UTS_ACCOUNT_CHECK_SCOPE,
     UTS_ACCOUNT_IMPORT_SCOPE,
     UTS_ACCOUNT_IMPORT_SCOPE,
+    UTS_ACCOUNT_CHECK_SCOPE,
     UTS_ACCOUNT_IMPORT_SCOPE,
     UTS_ACCOUNT_CHECK_SCOPE,
+    UTS_ACCOUNT_IMPORT_SCOPE,
+    UTS_ACCOUNT_CHECK_SCOPE,
+    UTS_ACCOUNT_IMPORT_SCOPE,
     UTS_ACCOUNT_CHECK_SCOPE,
   ]);
 });

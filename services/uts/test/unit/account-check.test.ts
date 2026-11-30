@@ -5,6 +5,7 @@ import {
   UTS_ACCOUNT_CHECK_SCOPE,
 } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
+import type { AccountCanary } from '../../src/account/canary';
 import { type AccountCheckDeps, handleAccountCheckRequest } from '../../src/account/check';
 import { IdentityStoreError } from '../../src/db/client';
 import type { ServiceTokenVerifier } from '../../src/subjects/service-tokens';
@@ -29,9 +30,10 @@ const tokens: ServiceTokenVerifier = async (authorization, scope) => {
 
 function deps(
   check: AccountCheckDeps['check'],
-  serviceTokens: ServiceTokenVerifier = tokens
+  serviceTokens: ServiceTokenVerifier = tokens,
+  canary: AccountCanary = { environment: 'development', appUserId: null }
 ): AccountCheckDeps {
-  return { serviceTokens, check };
+  return { serviceTokens, canary, check };
 }
 
 const VERIFIED = 'web uts:accounts.read';
@@ -162,6 +164,48 @@ describe('POST /internal/accounts/check', () => {
       expect(await response.json()).toEqual({ error: 'invalid_request' });
     }
     expect(reads).toBe(0);
+  });
+
+  it('admits only the configured production canary account, before reading, and fails closed without one', async () => {
+    const canary: AccountCanary = { environment: 'production', appUserId: 'oauth/canary' };
+    let reads = 0;
+    const reading = async () => {
+      reads += 1;
+      return true;
+    };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const outsider = await call(post({ app_user_id: ACCOUNT }), deps(reading, tokens, canary));
+      expect(outsider.status).toBe(403);
+      expect(await outsider.json()).toEqual({ error: 'account_not_allowed' });
+
+      const absent = await call(
+        post({ app_user_id: ACCOUNT }),
+        deps(reading, tokens, { environment: 'production', appUserId: null })
+      );
+      expect(absent.status).toBe(403);
+      expect(reads).toBe(0);
+
+      // The body checks run first: a malformed body is 400, not the canary's 403.
+      expect((await call(post({}), deps(reading, tokens, canary))).status).toBe(400);
+      expect(reads).toBe(0);
+
+      const admitted = await call(
+        post({ app_user_id: 'oauth/canary' }),
+        deps(reading, tokens, canary)
+      );
+      expect(admitted.status).toBe(200);
+      expect(await admitted.json()).toEqual({ exists: true });
+      expect(reads).toBe(1);
+
+      expect(warn.mock.calls.map(([line]) => JSON.parse(String(line)))).toEqual([
+        { event: 'uts.account_canary.refused', scope: UTS_ACCOUNT_CHECK_SCOPE },
+        { event: 'uts.account_canary.refused', scope: UTS_ACCOUNT_CHECK_SCOPE },
+      ]);
+      expect(warn.mock.calls.map(([line]) => String(line)).join('\n')).not.toContain(ACCOUNT);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('answers one boolean for exactly the given id, with no id and no caching', async () => {

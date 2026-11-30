@@ -94,11 +94,17 @@ export async function loadUtsAccountSnapshot(userId: string) {
         columns: { provider: true, provider_account_id: true, email: true, created_at: true },
         limit: 33,
       });
+      if (methods.length > 32) return { outcome: 'unsupported_snapshot' } as const;
       const identities: ImportedIdentity[] = [];
       for (const row of methods) {
         const identity = identityFor(row);
         if (identity === null) return { outcome: 'unsupported_snapshot' } as const;
         identities.push(identity);
+      }
+      // UTS may attach a newly verified identity using primary_email. Never seed that link
+      // with an address Web only received as unverified profile data.
+      if (!identities.some(identity => identity.verified_email === primaryEmail)) {
+        return { outcome: 'unverified_primary_email' } as const;
       }
       const credentials = await tx.query.passkey_credentials.findMany({
         where: eq(passkey_credentials.kilo_user_id, userId),
@@ -115,11 +121,7 @@ export async function loadUtsAccountSnapshot(userId: string) {
         },
         limit: 17,
       });
-      if (
-        methods.length > 32 ||
-        credentials.length > 16 ||
-        (methods.length === 0 && credentials.length === 0)
-      ) {
+      if (credentials.length > 16) {
         return { outcome: 'unsupported_snapshot' } as const;
       }
       const passkeys: AccountImportRequest['passkeys'] = [];

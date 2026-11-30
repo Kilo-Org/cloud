@@ -1418,13 +1418,17 @@ another organization, or on an inactive connection).
 
 **Single-account canary.** The Web admin user page shows **UTS account canary** to a superadmin
 only for the exact app user id in the production-only `UTS_ACCOUNT_IMPORT_CANARY_ID` setting.
-Leave that setting unset and `UTS_AUTHORITY_SYNC_MODE` off until the rollout starts. At START,
-pin only the preapproved account in Web production and enable the UTS authority gate in a
-separate config change. Check the account, confirm the exact target, and choose **Import this
-account** once. The import reads the Web account, linked identities and passkeys in one snapshot.
-It refuses accounts pending deletion, SSO-managed accounts and unsupported credential snapshots.
-For this canary only Google, GitHub, GitLab, Discord and verified email identities have a known
-common subject format. An account with any other identity is refused, not partially imported.
+Production UTS independently requires the same setting to admit either account route; absent or
+mismatched pins refuse the request before accessing the identity store. Leave both pins unset and
+`UTS_AUTHORITY_SYNC_MODE` off until START. Configure only the preapproved id in both production
+deployments without committing its value, and enable the UTS authority gate in a separate config
+change. Check the account, confirm the exact target, and choose **Import this account** once.
+
+Web reads the account, linked identities and passkeys in one snapshot. It refuses accounts
+pending deletion, SSO-managed accounts and unsupported credential snapshots, including any
+account without a linked identity that verified the exact primary mailbox. Only Google, GitHub,
+GitLab, Discord and verified email identities have a known common subject format for this canary;
+an account with any other identity is refused, not partially imported.
 It uses the Web user's `updated_at` in epoch milliseconds as the source version. No sync scope
 or background sender is granted; do not use this canary for a broader rollout or to reconcile a
 concurrent account change.
@@ -1434,8 +1438,8 @@ briefly report `exists: false`; let it catch up instead of treating `false` as p
 again. Stop on `email_taken` or `identity_taken`: an existing native UTS account is not merged,
 renamed, or reassigned. On an unknown write outcome use the read check before trying again.
 
-To stop new imports, turn off `UTS_AUTHORITY_SYNC_MODE` and remove the Web canary pin. This does
-not undo an import already committed or revoke a canary token. Revoke any canary credentials and
+To stop new imports, turn off `UTS_AUTHORITY_SYNC_MODE` and remove both canary pins. This does not
+undo an import already committed or revoke a canary token. Revoke any canary credentials and
 review an existing imported account separately; do not delete or merge a conflicting account as
 part of rollback. The STS grants and UTS caller admission can be reverted independently to close
 the service paths as well.

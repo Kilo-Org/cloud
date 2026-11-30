@@ -10,6 +10,12 @@ import { z } from 'zod';
 import { IdentityStoreError, type WaitUntil, withIdentityStore } from '../db/client';
 import { jsonResponse } from '../responses';
 import { NO_VERIFIER_RETRY_SECONDS, type ServiceTokenVerifier } from '../subjects/service-tokens';
+import {
+  type AccountCanary,
+  accountCanaryAdmits,
+  accountCanaryRefused,
+  logAccountCanaryRefused,
+} from './canary';
 
 /**
  * `POST /internal/accounts/check`, scope `uts:accounts.read`: whether UTS holds an account with
@@ -50,6 +56,8 @@ export function replicaAccountCheck(
 
 export type AccountCheckDeps = {
   serviceTokens: ServiceTokenVerifier;
+  /** The production canary: whether the one configured app user id is the only one admitted. */
+  canary: AccountCanary;
   /** Null until the environment binds the read-replica config. */
   check: AccountCheckRead | null;
 };
@@ -108,6 +116,10 @@ export async function handleAccountCheckRequest(
   const body: unknown = await request.json().catch(() => undefined);
   const parsed = AccountCheckRequestSchema.safeParse(body);
   if (!parsed.success) return jsonResponse({ error: 'invalid_request' }, 400);
+  if (!accountCanaryAdmits(deps.canary, parsed.data.app_user_id)) {
+    logAccountCanaryRefused(UTS_ACCOUNT_CHECK_SCOPE);
+    return accountCanaryRefused();
+  }
   let exists: boolean;
   try {
     exists = await deps.check(parsed.data.app_user_id);

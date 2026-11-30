@@ -31,6 +31,9 @@ export const SHARED_SECRET_NAMES: readonly string[] = [
   // authenticates with it too, so it cannot live in one Workload's folder.
   'BOT_TOKEN_MINT_SECRET',
   'AUTO_ROUTING_DECISION_SECRET',
+  // Held by git-token-service and apps/web; the D115 shared value is the only copy.
+  'GITHUB_APP_CLIENT_SECRET',
+  'GITLAB_CLIENT_SECRET',
 ];
 
 export function policyFileNames(): string[] {

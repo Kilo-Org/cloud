@@ -474,6 +474,7 @@ function lazyDatabase(
   build: () => Promise<pg.Pool>
 ): LazyDatabase {
   const idle = new pg.Pool(poolConfig);
+  // A database credential change requires a redeploy, just as it does with environment pools.
   let built: pg.Pool | null = null;
   let building: Promise<pg.Pool> | null = null;
   const ready = (): Promise<pg.Pool> => {

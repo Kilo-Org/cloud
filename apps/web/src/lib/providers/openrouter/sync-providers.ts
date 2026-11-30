@@ -34,7 +34,11 @@ import { captureException } from '@sentry/nextjs';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
 import { logAutoModelChangesForAllOrgs } from '@/lib/organizations/auto-model-change-log';
-import { initializeMissingModelAllowLists } from '@/lib/organizations/model-allow-list';
+import {
+  getCatalogModelIds,
+  MODEL_ALLOW_LIST_RECONCILE_BUDGET_MS,
+  reconcileModelAllowLists,
+} from '@/lib/organizations/model-allow-list';
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import {
   LatestAliasTargetsConfigSchema,
@@ -449,16 +453,21 @@ function assertPlausibleSnapshot(snapshot: NormalizedOpenRouterResponse) {
  * between that render and this write, so when given, the stored targets are compared under the
  * same lock and a mismatch stores nothing: the snapshot must never name an alias target the
  * database has replaced. The next sync cycle renders the newer targets.
+ *
+ * After the snapshot commits, the cycle's catalog change is applied (`logAutoModelChangesForAllOrgs`)
+ * and then `model_allow_list` is reconciled within a time budget (`reconcileModelAllowLists`);
+ * `modelAllowListReconcile` overrides its batch size and budget.
  */
 export async function applySnapshotChangesAndAudit(params: {
   providers: NormalizedOpenRouterResponse;
   aliasTargets?: readonly LatestAliasTarget[];
+  modelAllowListReconcile?: { batchSize?: number; budgetMs?: number };
 }): Promise<{
   id: number;
   data: NormalizedOpenRouterResponse;
   previousSnapshot: NormalizedOpenRouterResponse | null;
 }> {
-  const { providers, aliasTargets } = params;
+  const { providers, aliasTargets, modelAllowListReconcile } = params;
 
   const { row, previousSnapshot } = await db.transaction(async tx => {
     await tx.execute(
@@ -498,20 +507,33 @@ export async function applySnapshotChangesAndAudit(params: {
     return { row: results[0], previousSnapshot };
   });
 
-  try {
-    // From the catalog before this cycle, so the cycle's change below then applies to these
-    // organizations like to any other, and a failure leaves new models off the list.
-    await initializeMissingModelAllowLists(previousSnapshot ?? providers, row.id);
-  } catch (err) {
-    console.error('[sync-providers] model allow list initialization failed', err);
-    captureException(err, { tags: { component: 'sync-providers-model-allow-list' } });
-  }
-
+  // The catalog change goes first: the snapshot above already consumed the diff, so audit rows
+  // and deny list writes skipped now would be lost. It also writes the deny list before the
+  // reconcile pass computes catalog minus deny list, so a model this cycle disabled stays off the
+  // allow list of an organization the pass initializes.
   try {
     await logAutoModelChangesForAllOrgs(previousSnapshot, providers, row.id);
   } catch (err) {
     console.error('[sync-providers] auto-change audit logging failed', err);
     captureException(err, { tags: { component: 'sync-providers-auto-audit' } });
+  }
+
+  try {
+    const result = await reconcileModelAllowLists({
+      snapshotId: row.id,
+      catalogModelIds: getCatalogModelIds(providers),
+      deadline:
+        Date.now() + (modelAllowListReconcile?.budgetMs ?? MODEL_ALLOW_LIST_RECONCILE_BUDGET_MS),
+      batchSize: modelAllowListReconcile?.batchSize,
+    });
+    if (result.status !== 'complete') {
+      console.warn(
+        `[sync-providers] model allow list reconcile ${result.status} after ${result.updatedCount} updates; the next cycle continues`
+      );
+    }
+  } catch (err) {
+    console.error('[sync-providers] model allow list reconcile failed', err);
+    captureException(err, { tags: { component: 'sync-providers-model-allow-list' } });
   }
 
   return { id: row.id, data: row.data, previousSnapshot };

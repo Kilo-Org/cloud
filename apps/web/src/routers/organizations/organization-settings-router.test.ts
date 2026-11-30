@@ -425,6 +425,9 @@ describe('organizations settings trpc router', () => {
       }
 
       it('writes the catalog minus the new deny list together with the deny list', async () => {
+        await mutateOrganizationSettings(allowListOrg.id, () => ({
+          model_allow_list: ['legacy/model'],
+        }));
         await storeCatalogSnapshot();
         const caller = await createCallerForUser(owner.id);
 
@@ -438,8 +441,10 @@ describe('organizations settings trpc router', () => {
         const expected = ['anthropic/claude-3-opus', 'openai/gpt-4.1'];
         expect(result.settings.model_deny_list).toEqual(['openai/gpt-4o', 'not/in-catalog']);
         expect(result.settings.model_allow_list).toEqual(expected);
+        expect(result.settings.model_allow_list_version).toBe(1);
         const updatedOrg = await getOrganizationById(allowListOrg.id);
         expect(updatedOrg?.settings.model_allow_list).toEqual(expected);
+        expect(updatedOrg?.settings.model_allow_list_version).toBe(1);
       });
 
       it('recomputes the allow list when models are removed from the deny list', async () => {
@@ -466,6 +471,7 @@ describe('organizations settings trpc router', () => {
         await mutateOrganizationSettings(allowListOrg.id, () => ({
           model_deny_list: ['openai/gpt-4o'],
           model_allow_list: ['openai/gpt-4.1'],
+          model_allow_list_version: 1,
         }));
         await storeCatalogSnapshot();
         const caller = await createCallerForUser(owner.id);
@@ -476,11 +482,13 @@ describe('organizations settings trpc router', () => {
         });
 
         expect(result.settings.model_allow_list).toEqual(['openai/gpt-4.1']);
+        expect(result.settings.model_allow_list_version).toBe(1);
       });
 
-      it('leaves the allow list uninitialized when there is no snapshot', async () => {
+      it('clears the allow list and its marker when there is no snapshot', async () => {
         await mutateOrganizationSettings(allowListOrg.id, () => ({
           model_allow_list: ['stale/model'],
+          model_allow_list_version: 1,
         }));
         const caller = await createCallerForUser(owner.id);
 
@@ -490,8 +498,10 @@ describe('organizations settings trpc router', () => {
         });
 
         expect(result.settings.model_allow_list).toBeUndefined();
+        expect(result.settings.model_allow_list_version).toBeUndefined();
         const updatedOrg = await getOrganizationById(allowListOrg.id);
         expect(updatedOrg?.settings).not.toHaveProperty('model_allow_list');
+        expect(updatedOrg?.settings).not.toHaveProperty('model_allow_list_version');
       });
     });
   });

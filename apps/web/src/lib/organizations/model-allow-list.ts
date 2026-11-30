@@ -1,8 +1,7 @@
-import { captureException } from '@sentry/nextjs';
-import { and, asc, desc, eq, gt, isNull, sql } from 'drizzle-orm';
+import { desc, inArray, sql } from 'drizzle-orm';
+import type { OrganizationSettings } from '@kilocode/db/schema-types';
 import { modelsByProvider, organizations } from '@kilocode/db/schema';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { mutateOrganizationSettings } from '@kilocode/web-shared/lib/organizations/organizations';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { buildModelIdToProviderSlugsIndex } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
 import type { NormalizedOpenRouterResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
@@ -20,20 +19,60 @@ import type { NormalizedOpenRouterResponse } from '@kilocode/web-shared/lib/ai-g
  * bypass model policy, such as private custom LLMs and direct BYOK models, are not in the snapshot
  * and so not on it; snapshot models such as `kilo-auto/*` are listed like any other model.
  *
+ * The `model_allow_list` key was used before, with different semantics, by a feature removed in
+ * April 2026, and some organizations still carry those stale values. The list is therefore trusted
+ * only when `model_allow_list_version` is `MODEL_ALLOW_LIST_VERSION` (`readModelAllowList`); an
+ * unmarked list counts as not initialized and is overwritten. Every writer sets the marker in the
+ * same write as the list (`withModelAllowList`).
+ *
  * Writers keep it in step with the deny list:
- * - `updateAllowLists` recomputes it from the current snapshot whenever it writes the deny list.
- * - The provider sync updates it for every enterprise organization whenever the catalog changes
- *   (`modelAllowListAfterSync`). Models new to the catalog are added unless they are denied, which
- *   includes the models it denies for an organization with `disable_new_models`, and models that
- *   left the catalog are dropped.
- * - Every provider sync also initializes absent lists (`initializeMissingModelAllowLists`), so
- *   existing organizations and organizations that became enterprise get one without a backfill.
- * An absent list means not initialized yet.
+ * - `updateAllowLists` recomputes it from the current snapshot whenever it writes the deny list,
+ *   and clears it with its marker when there is no snapshot yet.
+ * - Each provider sync first applies its catalog change (`logAutoModelChangesForAllOrgs`): for an
+ *   organization with `disable_new_models` it adds the models new to the catalog unless they are
+ *   denied, which includes the models it denies in the same row-locked write, and drops models that
+ *   left the catalog (`modelAllowListAfterSync`). An unmarked list of such an organization is
+ *   initialized there from the current catalog minus the updated deny list.
+ * - Then it reconciles the rest in batched, set-based updates (`reconcileModelAllowLists`): every
+ *   enterprise organization without `disable_new_models` gets the catalog minus its deny list, and
+ *   every organization with the policy whose list is unmarked is initialized the same way. The deny
+ *   list was written first, so a model the cycle disabled stays off. The pass runs every cycle,
+ *   whether or not the catalog changed: when every list is current it is one read query that
+ *   writes nothing, and running it every cycle also finishes a backlog an earlier cycle left and
+ *   repairs lists that unlocked settings writers reverted, without state kept between cycles. It
+ *   has a time budget (`MODEL_ALLOW_LIST_RECONCILE_BUDGET_MS`, well under the cron's limit) and
+ *   leaves what it does not reach to the next cycle.
  */
 
 type Executor = typeof db | DrizzleTransaction;
 
 export type ModelCatalog = { snapshotId: number; modelIds: ReadonlySet<string> };
+
+export const MODEL_ALLOW_LIST_VERSION = 1;
+
+/** The organization's `model_allow_list`, or `undefined` when it is absent or unmarked. */
+export function readModelAllowList(settings: OrganizationSettings): readonly string[] | undefined {
+  return settings.model_allow_list_version === MODEL_ALLOW_LIST_VERSION
+    ? settings.model_allow_list
+    : undefined;
+}
+
+/**
+ * `settings` with `modelAllowList` and its marker, or with both cleared when `modelAllowList` is
+ * `undefined`.
+ */
+export function withModelAllowList(
+  settings: OrganizationSettings,
+  modelAllowList: string[] | undefined
+): OrganizationSettings {
+  return modelAllowList === undefined
+    ? { ...settings, model_allow_list: undefined, model_allow_list_version: undefined }
+    : {
+        ...settings,
+        model_allow_list: modelAllowList,
+        model_allow_list_version: MODEL_ALLOW_LIST_VERSION,
+      };
+}
 
 export function getCatalogModelIds(snapshot: NormalizedOpenRouterResponse): Set<string> {
   return new Set(buildModelIdToProviderSlugsIndex(snapshot).keys());
@@ -84,6 +123,8 @@ export function updateModelAllowListForCatalogChange(params: {
  * - When a newer snapshot has already been published (`superseded`), the newer sync owns the
  *   catalog change, so denied models are only removed. Returns `undefined` to leave an
  *   uninitialized list alone.
+ * `modelAllowList` is the trusted list (`readModelAllowList`), so an unmarked list counts as
+ * uninitialized.
  */
 export function modelAllowListAfterSync(params: {
   modelAllowList: readonly string[] | undefined;
@@ -165,79 +206,130 @@ export async function isSnapshotSuperseded(
   return currentSnapshotId !== null && currentSnapshotId > snapshotId;
 }
 
-const INITIALIZE_PAGE_SIZE = 500;
+export const MODEL_ALLOW_LIST_RECONCILE_BATCH_SIZE = 1_000;
+export const MODEL_ALLOW_LIST_RECONCILE_BUDGET_MS = 60_000;
+
+const settingsColumn = organizations.settings;
+const modelDenyList = sql`${settingsColumn}->'model_deny_list'`;
+const storedModelAllowList = sql`${settingsColumn}->'model_allow_list'`;
+const hasMarkedModelAllowList = sql`coalesce(
+  ${settingsColumn}->'model_allow_list_version' = ${String(MODEL_ALLOW_LIST_VERSION)}::jsonb
+  AND jsonb_typeof(${storedModelAllowList}) = 'array',
+  false
+)`;
+const disablesNewModels = sql`coalesce(${settingsColumn}->>'disable_new_models' = 'true', false)`;
 
 /**
- * Initializes `model_allow_list` for every enterprise organization that is not deleted and has
- * none yet, from the catalog of `snapshot` and the organization's deny list. The provider sync
- * runs it on every cycle, whether or not the catalog changed, before it applies the cycle's
- * catalog change; once every organization has a list, it is one query that returns nothing.
- * `snapshotId` is the `models_by_provider` row the sync published: if a newer one is visible under
- * the row lock, the organization is left to the newer sync. Per-org failures are reported and do
- * not stop the rest.
+ * Enterprise organizations the reconcile pass owns: every one without `disable_new_models`, and
+ * the ones with the policy whose list is not initialized. The sync's catalog change maintains
+ * marked lists of organizations with the policy.
  */
-export async function initializeMissingModelAllowLists(
-  snapshot: NormalizedOpenRouterResponse,
-  snapshotId: number
-): Promise<{ initializedCount: number }> {
-  let catalogModelIds: Set<string> | null = null;
-  let initializedCount = 0;
-  let afterId: string | null = null;
-  for (;;) {
-    const page: Array<{ id: string }> = await db
-      .select({ id: organizations.id })
-      .from(organizations)
-      .where(
-        and(
-          eq(organizations.plan, 'enterprise'),
-          isNull(organizations.deleted_at),
-          sql`${organizations.settings}->'model_allow_list' IS NULL`,
-          afterId === null ? undefined : gt(organizations.id, afterId)
-        )
-      )
-      .orderBy(asc(organizations.id))
-      .limit(INITIALIZE_PAGE_SIZE);
-    if (page.length === 0) break;
-    afterId = page[page.length - 1].id;
-    catalogModelIds ??= getCatalogModelIds(snapshot);
-    const modelIds = catalogModelIds;
+const isReconciled = sql`(
+  ${organizations.plan} = 'enterprise'
+  AND ${organizations.deleted_at} IS NULL
+  AND (NOT ${disablesNewModels} OR NOT ${hasMarkedModelAllowList})
+)`;
 
-    for (const { id } of page) {
-      try {
-        let initialized = false;
-        await db.transaction(async tx => {
-          await mutateOrganizationSettings(
-            id,
-            async organization => {
-              if (
-                organization.plan !== 'enterprise' ||
-                organization.deleted_at !== null ||
-                organization.settings.model_allow_list !== undefined ||
-                (await isSnapshotSuperseded(tx, snapshotId))
-              ) {
-                return organization.settings;
-              }
-              initialized = true;
-              return {
-                ...organization.settings,
-                model_allow_list: computeModelAllowList(
-                  modelIds,
-                  organization.settings.model_deny_list
-                ),
-              };
-            },
-            tx
-          );
-        });
-        if (initialized) initializedCount++;
-      } catch (err) {
-        console.error(`[model-allow-list] failed to initialize org ${id}`, err);
-        captureException(err, {
-          tags: { component: 'model-allow-list' },
-          extra: { organization_id: id },
-        });
-      }
+/**
+ * `computeModelAllowList` in SQL, for the row being read or updated, with `params.catalog` holding
+ * the catalog ids sorted by `toSorted()`. Deny list entries are normalized like `normalizeModelId`,
+ * and `COLLATE "C"` sorts these ASCII ids in the same order as `toSorted()`. Without a deny list the
+ * sorted catalog is the result, which keeps the pass cheap for most organizations.
+ */
+const targetModelAllowList = sql`(CASE
+  WHEN jsonb_typeof(${modelDenyList}) IS DISTINCT FROM 'array' THEN params.catalog
+  WHEN jsonb_array_length(${modelDenyList}) = 0 THEN params.catalog
+  ELSE coalesce((
+    SELECT jsonb_agg(catalog_model.id ORDER BY catalog_model.id COLLATE "C")
+    FROM jsonb_array_elements_text(params.catalog) AS catalog_model(id)
+    WHERE NOT EXISTS (
+      SELECT 1
+      FROM jsonb_array_elements_text(${modelDenyList}) AS denied_model(id)
+      WHERE split_part(denied_model.id, ':', 1) = catalog_model.id
+    )
+  ), '[]'::jsonb)
+END)`;
+
+const needsWrite = sql`(
+  ${storedModelAllowList} IS DISTINCT FROM ${targetModelAllowList}
+  OR NOT ${hasMarkedModelAllowList}
+)`;
+
+export type ReconcileModelAllowListsResult = {
+  updatedCount: number;
+  /** `budget_exhausted` and `superseded` leave the remaining organizations to a later cycle. */
+  status: 'complete' | 'budget_exhausted' | 'superseded';
+};
+
+/**
+ * Sets `model_allow_list` to the current catalog minus the deny list, with its marker, for every
+ * organization the pass owns (`isReconciled`) whose stored list or marker differs. The provider
+ * sync runs it every cycle after it applied its catalog change, so the deny list already holds the
+ * models the cycle disabled. When everything is current it is one query that writes nothing.
+ *
+ * It works in batches of `batchSize` organizations ordered by id, each one `UPDATE` that computes
+ * the list in SQL and only writes rows that still differ. Under READ COMMITTED, a row that changed
+ * after the batch was selected is re-checked and recomputed from its committed settings, so a
+ * concurrent `updateAllowLists` deny list change is kept. A batch writes nothing once a newer
+ * snapshot than `snapshotId` is visible, and the pass then stops. A newer sync that publishes while
+ * a batch runs can still have a few of its rows overwritten with this catalog; those are only
+ * organizations without `disable_new_models` (a list the newer sync marked for one with the policy
+ * no longer qualifies when the row is re-checked), and its own pass or the next one repairs them.
+ * It starts no new batch after
+ * `deadline` (epoch milliseconds), but always runs the first one; whatever it does not reach is
+ * picked up by the next cycle.
+ */
+export async function reconcileModelAllowLists(params: {
+  snapshotId: number;
+  catalogModelIds: ReadonlySet<string>;
+  deadline: number;
+  batchSize?: number;
+}): Promise<ReconcileModelAllowListsResult> {
+  const { snapshotId, deadline, batchSize = MODEL_ALLOW_LIST_RECONCILE_BATCH_SIZE } = params;
+  const catalog = sql`(SELECT ${JSON.stringify([...params.catalogModelIds].toSorted())}::jsonb AS catalog)`;
+  let updatedCount = 0;
+  let afterId: string | null = null;
+  for (let batch = 0; ; batch++) {
+    if (batch > 0 && Date.now() >= deadline) {
+      return { updatedCount, status: 'budget_exhausted' };
     }
+    const currentSnapshotId = await readCurrentSnapshotId(db);
+    if (currentSnapshotId !== null && currentSnapshotId > snapshotId) {
+      return { updatedCount, status: 'superseded' };
+    }
+
+    const { rows: candidates }: { rows: Array<{ id: string }> } = await db.execute(sql`
+      WITH params AS ${catalog}
+      SELECT ${organizations.id} AS id
+      FROM ${organizations}, params
+      WHERE ${isReconciled}
+        AND ${needsWrite}
+        ${afterId === null ? sql`` : sql`AND ${organizations.id} > ${afterId}`}
+      ORDER BY ${organizations.id}
+      LIMIT ${batchSize}
+    `);
+    if (candidates.length === 0) return { updatedCount, status: 'complete' };
+    afterId = candidates[candidates.length - 1].id;
+
+    const { rows: updated } = await db.execute<{ id: string }>(sql`
+      WITH params AS ${catalog}
+      UPDATE ${organizations}
+      SET settings = ${settingsColumn} || jsonb_build_object(
+            'model_allow_list', ${targetModelAllowList},
+            'model_allow_list_version', ${MODEL_ALLOW_LIST_VERSION}::int
+          ),
+          updated_at = now()
+      FROM params
+      WHERE ${inArray(
+        organizations.id,
+        candidates.map(candidate => candidate.id)
+      )}
+        AND ${isReconciled}
+        AND ${needsWrite}
+        AND NOT EXISTS (SELECT 1 FROM ${modelsByProvider} WHERE ${modelsByProvider.id} > ${snapshotId})
+      RETURNING ${organizations.id} AS id
+    `);
+    updatedCount += updated.length;
+    if (candidates.length < batchSize) return { updatedCount, status: 'complete' };
   }
-  return { initializedCount };
 }

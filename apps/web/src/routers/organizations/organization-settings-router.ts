@@ -28,6 +28,7 @@ import {
   computeModelAllowList,
   readCurrentModelCatalog,
   readModelCatalogUnderLock,
+  withModelAllowList,
 } from '@/lib/organizations/model-allow-list';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { normalizeInferenceProviderIds } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
@@ -615,7 +616,7 @@ export const organizationsSettingsRouter = createTRPCRouter({
             }
             previousSettings = organization.settings;
             const currentSettings = organization.settings || {};
-            const settingsUpdate: OrganizationSettings = { ...currentSettings };
+            let settingsUpdate: OrganizationSettings = { ...currentSettings };
             if (provider_allow_list !== undefined) {
               settingsUpdate.provider_allow_list =
                 normalizeInferenceProviderIds(provider_allow_list);
@@ -623,9 +624,12 @@ export const organizationsSettingsRouter = createTRPCRouter({
             if (model_deny_list !== undefined) {
               settingsUpdate.model_deny_list = dedupeModels(model_deny_list);
               const catalog = await readModelCatalogUnderLock(tx, prefetchedCatalog);
-              settingsUpdate.model_allow_list = catalog
-                ? computeModelAllowList(catalog.modelIds, settingsUpdate.model_deny_list)
-                : undefined;
+              settingsUpdate = withModelAllowList(
+                settingsUpdate,
+                catalog
+                  ? computeModelAllowList(catalog.modelIds, settingsUpdate.model_deny_list)
+                  : undefined
+              );
             }
             if (
               (provider_allow_list !== undefined || model_deny_list !== undefined) &&

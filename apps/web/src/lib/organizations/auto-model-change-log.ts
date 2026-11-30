@@ -1,5 +1,5 @@
 import { captureException } from '@sentry/nextjs';
-import { and, asc, eq, gt, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, isNull, or, sql } from 'drizzle-orm';
 import type { Organization } from '@kilocode/db/schema';
 import type { OrganizationSettings } from '@kilocode/db/schema-types';
 import { organization_seats_purchases, organizations } from '@kilocode/db/schema';
@@ -23,6 +23,8 @@ import {
   isSnapshotSuperseded,
   modelAllowListAfterSync,
   modelAllowListsEqual,
+  readModelAllowList,
+  withModelAllowList,
 } from '@/lib/organizations/model-allow-list';
 
 export type RelevantChanges = {
@@ -212,8 +214,9 @@ export type LogResult = {
   orgCount: number;
   logCount: number;
   /**
-   * Organizations whose `model_allow_list` was written on its own. Organizations that had new
-   * models disabled get theirs written with the deny list and are counted in `logCount`.
+   * Organizations with `disable_new_models` whose `model_allow_list` was written on its own.
+   * Organizations that had new models disabled get theirs written with the deny list and are
+   * counted in `logCount`. Other organizations are left to `reconcileModelAllowLists`.
    */
   allowListUpdateCount: number;
 };
@@ -264,8 +267,9 @@ type SyncContext = {
 /**
  * The organization's settings after one sync: when `modelsToDisable` is non-empty they are added
  * to the deny list, and the allow list follows the catalog change and the resulting deny list
- * (`modelAllowListAfterSync`). Returns `settings` itself when nothing changes, which
- * `mutateOrganizationSettings` treats as a no-op.
+ * (`modelAllowListAfterSync`), written with its marker. An unmarked list counts as uninitialized.
+ * Returns `settings` itself when nothing changes, which `mutateOrganizationSettings` treats as a
+ * no-op.
  */
 function settingsAfterSync(
   settings: OrganizationSettings,
@@ -284,8 +288,9 @@ function settingsAfterSync(
       ...(defaultModelDisabled ? { default_model: undefined } : {}),
     };
   }
+  const currentModelAllowList = readModelAllowList(settings);
   const modelAllowList = modelAllowListAfterSync({
-    modelAllowList: settings.model_allow_list,
+    modelAllowList: currentModelAllowList,
     modelDenyList: next.model_deny_list,
     disablesNewModels: settings.disable_new_models === true,
     superseded,
@@ -294,9 +299,9 @@ function settingsAfterSync(
   });
   if (
     modelAllowList !== undefined &&
-    !modelAllowListsEqual(settings.model_allow_list, modelAllowList)
+    !modelAllowListsEqual(currentModelAllowList, modelAllowList)
   ) {
-    next = { ...next, model_allow_list: modelAllowList };
+    next = withModelAllowList(next, modelAllowList);
   }
   return next;
 }
@@ -347,8 +352,8 @@ async function disableAddedModelsAndLog(
 }
 
 /**
- * Update only the organization's allow list. It is not read for access decisions yet, so the
- * group policy revision is left alone.
+ * Update only the allow list of an organization with `disable_new_models`. It is not read for
+ * access decisions yet, so the group policy revision is left alone.
  */
 async function updateModelAllowListAfterSync(organizationId: string, sync: SyncContext) {
   await db.transaction(async tx => {
@@ -391,12 +396,12 @@ const ORGANIZATION_PAGE_SIZE = 500;
  *
  * An enterprise organization with the `disable_new_models` advanced policy is
  * always included, whatever its restrictions or entitlement, and the models that
- * become available to it are also added to its deny list.
- *
- * Every enterprise organization that is not deleted also gets its `model_allow_list`
- * updated for the catalog change (see `model-allow-list.ts`); only organizations whose
- * list changes are written. `snapshotId` is the `models_by_provider` row holding
- * `newSnapshot`, so a sync that finishes after a newer one does not undo its allow lists.
+ * become available to it are also added to its deny list. Its `model_allow_list`
+ * follows the catalog change in its own row-locked write (see `model-allow-list.ts`);
+ * only organizations whose list changes are written. `snapshotId` is the
+ * `models_by_provider` row holding `newSnapshot`, so a sync that finishes after a
+ * newer one does not undo its allow lists. The allow lists of other organizations
+ * are left to `reconcileModelAllowLists`, which the sync runs after this.
  *
  * Safe to call from inside a background job; individual per-org failures are
  * reported to Sentry and do not break the rest of the loop.
@@ -423,38 +428,32 @@ export async function logAutoModelChangesForAllOrgs(
   let allowListUpdateCount = 0;
   let afterId: string | null = null;
   for (;;) {
-    const page: Array<{ organization: Organization; logsChanges: boolean }> = await db
-      .select({
-        organization: organizations,
-        logsChanges: sql<boolean>`((${orgHasModelRestrictions} AND ${orgHasCurrentEntitlement}) OR ${orgDisablesNewModels})`,
-      })
+    const page: Organization[] = await db
+      .select()
       .from(organizations)
       .where(
         and(
           eq(organizations.plan, 'enterprise'),
           isNull(organizations.deleted_at),
+          or(and(orgHasModelRestrictions, orgHasCurrentEntitlement), orgDisablesNewModels),
           afterId === null ? undefined : gt(organizations.id, afterId)
         )
       )
       .orderBy(asc(organizations.id))
       .limit(ORGANIZATION_PAGE_SIZE);
     if (page.length === 0) break;
-    afterId = page[page.length - 1].organization.id;
+    afterId = page[page.length - 1].id;
+    orgCount += page.length;
 
-    for (const { organization, logsChanges } of page) {
-      if (logsChanges) orgCount++;
-      const relevantChanges = logsChanges ? computeRelevantChangesForOrg(organization, diff) : null;
-      const changes =
-        relevantChanges && !relevantChangesIsEmpty(relevantChanges) ? relevantChanges : null;
+    for (const organization of page) {
+      const relevantChanges = computeRelevantChangesForOrg(organization, diff);
+      const changes = relevantChangesIsEmpty(relevantChanges) ? null : relevantChanges;
       const message = changes
         ? buildAutoChangeMessage(changes, { addedModelsDisabled: false })
         : null;
+      const disablesNewModels = organization.settings.disable_new_models === true;
 
-      if (
-        changes &&
-        organization.settings.disable_new_models &&
-        changes.addedByReasonProvider.size > 0
-      ) {
+      if (changes && disablesNewModels && changes.addedByReasonProvider.size > 0) {
         try {
           await disableAddedModelsAndLog(organization.id, changes, sync);
           logCount++;
@@ -481,6 +480,7 @@ export async function logAutoModelChangesForAllOrgs(
         }
       }
 
+      if (!disablesNewModels) continue;
       const nextSettings = settingsAfterSync(organization.settings, [], sync, false);
       if (nextSettings === organization.settings) continue;
       try {

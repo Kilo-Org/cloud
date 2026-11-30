@@ -18,9 +18,6 @@ export const ANACONDA_CLIENT_SECRET = getEnvVariable('ANACONDA_CLIENT_SECRET');
 export const OPENAI_CLIENT_ID = getEnvVariable('OPENAI_CLIENT_ID');
 export const OPENAI_CLIENT_SECRET = getEnvVariable('OPENAI_CLIENT_SECRET');
 export const GOOGLE_WORKSPACE_OAUTH_CLIENT_ID = getEnvVariable('GOOGLE_WORKSPACE_OAUTH_CLIENT_ID');
-export const GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET = getEnvVariable(
-  'GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET'
-);
 export const GOOGLE_WORKSPACE_OAUTH_REDIRECT_URI = getEnvVariable(
   'GOOGLE_WORKSPACE_OAUTH_REDIRECT_URI'
 );
@@ -36,14 +33,11 @@ export const USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY = getEnvVariable(
   'USER_GITHUB_APP_TOKEN_ACTIVE_PUBLIC_KEY'
 );
 export const GIT_TOKEN_SERVICE_API_URL = getEnvVariable('GIT_TOKEN_SERVICE_API_URL') || '';
-// Admin-only GitHub access (used for admin dashboards)
-export const GITHUB_ADMIN_STATS_TOKEN = getEnvVariable('GITHUB_ADMIN_STATS_TOKEN');
 export const CONTRIBUTOR_CHAMPION_TEAM_EMAILS =
   getEnvVariable('CONTRIBUTOR_CHAMPION_TEAM_EMAILS') || '';
 export const GITLAB_CLIENT_ID = getEnvVariable('GITLAB_CLIENT_ID');
 export const GITLAB_CLIENT_SECRET = getEnvVariable('GITLAB_CLIENT_SECRET');
 export const BITBUCKET_CLIENT_ID = getEnvVariable('BITBUCKET_CLIENT_ID');
-export const BITBUCKET_CLIENT_SECRET = getEnvVariable('BITBUCKET_CLIENT_SECRET');
 export const BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID = getEnvVariable(
   'BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID'
 );
@@ -118,7 +112,6 @@ export function isResourceTokenIssuanceEnabled(family: ResourceTokenFamily): boo
 export const USER_DATA_EXPORT_WORKER_URL =
   getEnvVariable('USER_DATA_EXPORT_WORKER_URL') ||
   (process.env.NODE_ENV === 'development' ? 'http://127.0.0.1:8818' : '');
-export const CODE_REVIEW_WORKER_AUTH_TOKEN = getEnvVariable('CODE_REVIEW_WORKER_AUTH_TOKEN');
 export const CODE_REVIEW_WORKER_SENDER_AUTH = getEnvVariable('CODE_REVIEW_WORKER_SENDER_AUTH');
 export const IMPACT_ACCOUNT_SID = getEnvVariable('IMPACT_ACCOUNT_SID') || '';
 export const IMPACT_AUTH_TOKEN = getEnvVariable('IMPACT_AUTH_TOKEN') || '';
@@ -175,8 +168,6 @@ export const STRIPE_ENTERPRISE_ANNUAL_PRICE_ID = getEnvVariable(
   'STRIPE_ENTERPRISE_ANNUAL_PRICE_ID'
 );
 
-// Artificial Analysis API
-export const ARTIFICIAL_ANALYSIS_API_KEY = getEnvVariable('ARTIFICIAL_ANALYSIS_API_KEY');
 export const ENKRYPT_API_KEY = getEnvVariable('ENKRYPT_API_KEY');
 export const ENKRYPT_SYNC_ENABLED = getEnvVariable('ENKRYPT_SYNC_ENABLED') === 'true';
 export const ENKRYPT_PUBLICATION_ENABLED = getEnvVariable('ENKRYPT_PUBLICATION_ENABLED') === 'true';
@@ -220,14 +211,11 @@ export const DOLTHUB_APP_CLIENT_ID = getEnvVariable('DOLTHUB_APP_CLIENT_ID');
 
 // Discord (bot integration — existing)
 export const DISCORD_CLIENT_ID = getEnvVariable('DISCORD_CLIENT_ID');
-export const DISCORD_CLIENT_SECRET = getEnvVariable('DISCORD_CLIENT_SECRET');
-export const DISCORD_BOT_TOKEN = getEnvVariable('DISCORD_BOT_TOKEN');
 export const DISCORD_PUBLIC_KEY = getEnvVariable('DISCORD_PUBLIC_KEY');
 
 // Discord (OAuth user-linking app — separate application for auth + guild membership)
 export const DISCORD_OAUTH_CLIENT_ID = getEnvVariable('DISCORD_OAUTH_CLIENT_ID');
 export const DISCORD_OAUTH_CLIENT_SECRET = getEnvVariable('DISCORD_OAUTH_CLIENT_SECRET');
-export const DISCORD_OAUTH_BOT_TOKEN = getEnvVariable('DISCORD_OAUTH_BOT_TOKEN');
 export const DISCORD_SERVER_ID = getEnvVariable('DISCORD_SERVER_ID');
 
 // Apple Sign In

@@ -3,15 +3,11 @@ import type { fetchWithBackoff as FetchWithBackoff } from '@kilocode/web-shared/
 
 const mockedFetch = jest.fn() as jest.MockedFunction<typeof FetchWithBackoff>;
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  ARTIFICIAL_ANALYSIS_API_KEY: 'test-artificial-analysis-key',
-}));
-
 jest.mock('@kilocode/web-shared/lib/fetchWithBackoff', () => ({
   fetchWithBackoff: mockedFetch,
 }));
 
-import { afterEach, describe, expect, it } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { modelStats } from '@kilocode/db/schema';
 import { eq, inArray } from 'drizzle-orm';
@@ -57,7 +53,15 @@ function model(slug: string, overrides: Record<string, unknown> = {}) {
   };
 }
 
+beforeEach(() => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    ARTIFICIAL_ANALYSIS_API_KEY: 'test-artificial-analysis-key',
+  });
+});
+
 afterEach(async () => {
+  jest.restoreAllMocks();
   mockedFetch.mockReset();
   await db.delete(modelStats).where(inArray(modelStats.openrouterId, openrouterIds));
 });
@@ -92,6 +96,19 @@ describe('syncArtificialAnalysisBenchmarks', () => {
       { headers: { 'x-api-key': 'test-artificial-analysis-key' } },
       expect.objectContaining({ requestErrorMessage: 'Artificial Analysis API request failed' })
     );
+  });
+
+  it.each([
+    'synthetic-aa-payload-marker',
+    '{"pagination":{"has_more":"synthetic-aa-payload-marker"}}',
+  ])('rejects malformed provider data without JSON or schema diagnostics', async body => {
+    mockedFetch.mockResolvedValue(new Response(body));
+    const result = syncArtificialAnalysisBenchmarks();
+    await expect(result).rejects.toHaveProperty(
+      'message',
+      'Artificial Analysis API returned invalid payload'
+    );
+    await expect(result).rejects.not.toHaveProperty('cause');
   });
 
   it('pages the pro language-models endpoint and stores the replacement fields', async () => {

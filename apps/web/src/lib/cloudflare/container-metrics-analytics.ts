@@ -250,9 +250,8 @@ function parseTime(value: string, field: string): number {
   return parsed;
 }
 
-function errorMessages(errors: z.infer<typeof GraphqlErrorsSchema>): string[] {
-  return (errors ?? []).map(error => error.message ?? 'Unknown GraphQL error');
-}
+const SETTINGS_GRAPHQL_ISSUE = 'Cloudflare Analytics settings query reported a GraphQL error.';
+const METRICS_GRAPHQL_ISSUE = 'Cloudflare Analytics metrics query reported a GraphQL error.';
 
 async function postGraphql(args: {
   fetchImpl: typeof fetch;
@@ -282,17 +281,26 @@ async function postGraphql(args: {
         : 'Cloudflare Analytics request failed before receiving a response.'
     );
   }
-  const text = await response.text();
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => {});
+    throw new ContainerMetricsAnalyticsError(
+      'http_error',
+      `Cloudflare Analytics returned HTTP ${response.status}. Verify the token scope and retry.`
+    );
+  }
+  let text: string;
+  try {
+    text = await response.text();
+  } catch {
+    throw new ContainerMetricsAnalyticsError(
+      'network_error',
+      'Cloudflare Analytics response could not be read.'
+    );
+  }
   if (new TextEncoder().encode(text).byteLength > MAX_RESPONSE_BYTES) {
     throw new ContainerMetricsAnalyticsError(
       'response_too_large',
       'Cloudflare Analytics response exceeded the safety limit.'
-    );
-  }
-  if (!response.ok) {
-    throw new ContainerMetricsAnalyticsError(
-      'http_error',
-      `Cloudflare Analytics returned HTTP ${response.status}. Verify the token scope and retry.`
     );
   }
   try {
@@ -380,13 +388,13 @@ export async function queryContainerMetricsAnalytics(
       'Cloudflare Analytics settings response had an unexpected shape.'
     );
   }
-  const settingsErrors = errorMessages(settingsResponse.data.errors);
+  const settingsErrors = settingsResponse.data.errors ?? [];
   const settings =
     settingsResponse.data.data?.viewer?.accounts?.[0]?.settings?.containersMetricsAdaptiveGroups;
   if (!settings || !settings.enabled) {
     throw new ContainerMetricsAnalyticsError(
       'dataset_unavailable',
-      settingsErrors[0] ?? `Cloudflare Analytics dataset ${DATASET} is unavailable.`
+      `Cloudflare Analytics dataset ${DATASET} is unavailable.`
     );
   }
   const missingFields = REQUIRED_FIELDS.filter(field => !settings.availableFields.includes(field));
@@ -397,7 +405,7 @@ export async function queryContainerMetricsAnalytics(
     );
   }
 
-  const issues = [...settingsErrors];
+  const issues = settingsErrors.map(() => SETTINGS_GRAPHQL_ISSUE);
   let partial = settingsErrors.length > 0;
   const oldestAllowed =
     (options.now ?? (() => new Date()))().getTime() - settings.notOlderThan * 1_000;
@@ -456,13 +464,13 @@ export async function queryContainerMetricsAnalytics(
     if (unscopedErrors.length > 0 && batch.length > 1) {
       throw new ContainerMetricsAnalyticsError(
         'graphql_error',
-        `Cloudflare Analytics returned an unscoped batch error: ${errorMessages(unscopedErrors).join('; ')}`
+        'Cloudflare Analytics returned an unscoped batch error.'
       );
     }
     if (!account) {
       throw new ContainerMetricsAnalyticsError(
         'graphql_error',
-        errorMessages(errors)[0] ?? 'Cloudflare Analytics metrics query returned no account data.'
+        'Cloudflare Analytics metrics query returned no account data.'
       );
     }
     for (const [index, plan] of batch.entries()) {
@@ -482,14 +490,14 @@ export async function queryContainerMetricsAnalytics(
           );
         }
         partial = true;
-        issues.push(...errorMessages(aliasErrors));
+        issues.push(...aliasErrors.map(() => METRICS_GRAPHQL_ISSUE));
         continue;
       }
       if (aliasErrors.length > 0 || groups.length >= settings.maxPageSize) {
         partial = true;
         issues.push(
           ...(aliasErrors.length > 0
-            ? errorMessages(aliasErrors)
+            ? aliasErrors.map(() => METRICS_GRAPHQL_ISSUE)
             : [`Container metric window ${plan.key} reached the Cloudflare page limit.`])
         );
       }

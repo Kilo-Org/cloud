@@ -199,24 +199,28 @@ export async function exchangeLinearOAuthCode(code: string): Promise<LinearOAuth
     throw new Error(`Linear token exchange failed: HTTP ${response.status}`);
   }
 
-  const payload = (await response.json().catch(() => {
+  const payload: unknown = await response.json().catch(() => {
     throw new Error('Linear token exchange returned invalid JSON');
-  })) as {
-    access_token?: unknown;
-    refresh_token?: unknown;
-    expires_in?: unknown;
-    scope?: unknown;
-  };
+  });
 
-  if (typeof payload.access_token !== 'string' || payload.access_token.length === 0) {
+  if (
+    typeof payload !== 'object' ||
+    payload === null ||
+    !('access_token' in payload) ||
+    typeof payload.access_token !== 'string' ||
+    payload.access_token.length === 0
+  ) {
     throw new Error('Linear token exchange returned no access_token');
   }
-
   return {
     accessToken: payload.access_token,
-    refreshToken: typeof payload.refresh_token === 'string' ? payload.refresh_token : null,
-    expiresIn: typeof payload.expires_in === 'number' ? payload.expires_in : null,
-    scope: typeof payload.scope === 'string' ? payload.scope : null,
+    refreshToken:
+      'refresh_token' in payload && typeof payload.refresh_token === 'string'
+        ? payload.refresh_token
+        : null,
+    expiresIn:
+      'expires_in' in payload && typeof payload.expires_in === 'number' ? payload.expires_in : null,
+    scope: 'scope' in payload && typeof payload.scope === 'string' ? payload.scope : null,
   };
 }
 

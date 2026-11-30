@@ -79,6 +79,22 @@ describe('dolthub-service', () => {
     });
   });
 
+  test.each([
+    [exchangeDoltHubOAuthCode, 'exchange'],
+    [refreshDoltHubAccessToken, 'refresh'],
+  ] as const)(
+    'reports a fixed invalid payload diagnostic for %p',
+    async (requestToken, operation) => {
+      globalThis.fetch = jest.fn(async () => new Response('synthetic-dolthub-token-marker'));
+      const result = requestToken('fixture');
+      await expect(result).rejects.toHaveProperty(
+        'message',
+        `DoltHub token ${operation} returned invalid payload`
+      );
+      await expect(result).rejects.not.toHaveProperty('cause');
+    }
+  );
+
   test.each([exchangeDoltHubOAuthCode, refreshDoltHubAccessToken])(
     '%p rejects an empty selected client secret without sending Basic auth',
     async requestToken => {
@@ -727,7 +743,7 @@ describe('dolthub-service', () => {
           new Response(
             JSON.stringify({
               query_execution_status: 'Error',
-              query_execution_message: 'no such repository',
+              query_execution_message: 'no such repository: synthetic-dolthub-probe-marker',
             }),
             { status: 400 }
           )
@@ -735,7 +751,7 @@ describe('dolthub-service', () => {
       globalThis.fetch = fetchCalls as unknown as typeof fetch;
 
       const result = await verifyDoltHubUpstreamExists('totally/fake', null);
-      expect(result).toEqual({ exists: false, reason: 'no such repository' });
+      expect(result).toEqual({ exists: false, reason: 'Repository not found (HTTP 400)' });
       expect(fetchCalls).toHaveBeenCalledTimes(1);
     });
 
@@ -817,7 +833,7 @@ describe('dolthub-service', () => {
           new Response(
             JSON.stringify({
               query_execution_status: 'Error',
-              query_execution_message: 'no such repository',
+              query_execution_message: 'no such repository: synthetic-dolthub-probe-marker',
             }),
             { status: 400 }
           )
@@ -825,7 +841,7 @@ describe('dolthub-service', () => {
       globalThis.fetch = fetchCalls as unknown as typeof fetch;
 
       const result = await verifyDoltHubUpstreamExists('me/genuinely-fake', 'tok');
-      expect(result).toEqual({ exists: false, reason: 'no such repository' });
+      expect(result).toEqual({ exists: false, reason: 'Repository not found (HTTP 400)' });
       expect(fetchCalls).toHaveBeenCalledTimes(2);
     });
 

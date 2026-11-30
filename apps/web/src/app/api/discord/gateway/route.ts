@@ -2,7 +2,6 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { Client, Events, GatewayIntentBits } from 'discord.js';
-import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
@@ -52,7 +51,7 @@ const FORWARD_TIMEOUT_MS = 10_000;
  * - Forwarding has a fixed in-flight limit and a per-request deadline
  */
 export async function GET(request: NextRequest) {
-  const cronSecret = await readServerSecret('CRON_SECRET', CRON_SECRET).catch(() => '');
+  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
   // Verify cron secret to prevent unauthorized invocations
   const authHeader = request.headers.get('authorization');
 

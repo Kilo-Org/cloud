@@ -1,5 +1,4 @@
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  DISCORD_OAUTH_BOT_TOKEN: 'bot-token',
   DISCORD_SERVER_ID: '123456789012345678',
 }));
 
@@ -8,6 +7,10 @@ import { checkDiscordGuildMembership } from './discord-guild-membership';
 
 describe('checkDiscordGuildMembership', () => {
   beforeEach(() => {
+    jest.replaceProperty(process, 'env', { ...process.env, DISCORD_OAUTH_BOT_TOKEN: 'bot-token' });
+  });
+
+  afterEach(() => {
     jest.restoreAllMocks();
   });
 

@@ -6,7 +6,6 @@ import { verifyAppleJwtWithJwks } from '@/lib/auth/apple-jwks';
 import {
   APPLE_APP_BUNDLE_ID,
   GOOGLE_CLIENT_ID,
-  GOOGLE_CLIENT_SECRET,
   GOOGLE_IOS_CLIENT_ID,
 } from '@kilocode/web-shared/lib/config.server';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
@@ -329,7 +328,7 @@ export async function verifyNativeGoogleIdToken(idToken: string): Promise<Verifi
 export async function exchangeNativeGoogleAuthCode(
   serverAuthCode: string
 ): Promise<VerifiedGoogleIdToken> {
-  const clientSecret = await readServerSecret('GOOGLE_CLIENT_SECRET', GOOGLE_CLIENT_SECRET);
+  const clientSecret = await readServerSecret('GOOGLE_CLIENT_SECRET');
   if (!GOOGLE_CLIENT_ID || !clientSecret) {
     throw new Error('GOOGLE_CLIENT_ID or GOOGLE_CLIENT_SECRET is not configured');
   }

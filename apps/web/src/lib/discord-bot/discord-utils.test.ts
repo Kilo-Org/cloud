@@ -1,7 +1,3 @@
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  DISCORD_BOT_TOKEN: 'bot-token',
-}));
-
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
   buildDiscordMessageLink,
@@ -11,6 +7,10 @@ import {
 
 describe('discord-utils', () => {
   beforeEach(() => {
+    jest.replaceProperty(process, 'env', { ...process.env, DISCORD_BOT_TOKEN: 'bot-token' });
+  });
+
+  afterEach(() => {
     jest.restoreAllMocks();
   });
 
@@ -47,6 +47,17 @@ describe('discord-utils', () => {
       { headers: { Authorization: 'Bot bot-token' } }
     );
   });
+
+  it.each(['synthetic-mention-marker', '{"nick":{"raw":"synthetic-mention-marker"}}'])(
+    'leaves the mention intact when the member response is malformed',
+    async body => {
+      jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(body));
+      const mention = '<@123456789012345678>';
+      await expect(
+        replaceDiscordUserMentionsWithNames(mention, '234567890123456789')
+      ).resolves.toBe(mention);
+    }
+  );
 
   it('leaves mentions unchanged without dispatching on a malformed selected token', async () => {
     const originalReader = globalThis.__kilocodeServerSecretRead;

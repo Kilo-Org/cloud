@@ -39,8 +39,12 @@ export async function queryAnalyticsEngine<Row>(
     throw new Error(`Analytics Engine query failed (${response.status})`);
   }
 
-  const { data } = ResponseEnvelopeSchema.parse(await response.json());
-  return z.array(rowSchema).parse(data);
+  try {
+    const { data } = ResponseEnvelopeSchema.parse(await response.json());
+    return z.array(rowSchema).parse(data);
+  } catch {
+    throw new Error('Analytics Engine returned an invalid response');
+  }
 }
 
 const LAST_CONTROL_CODE_POINT = 0x1f;

@@ -1,8 +1,8 @@
 import 'server-only';
 
 import { OAuth2Client } from 'google-auth-library';
+import { z } from 'zod';
 import {
-  GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET,
   GOOGLE_WORKSPACE_OAUTH_CLIENT_ID,
   GOOGLE_WORKSPACE_OAUTH_REDIRECT_URI,
 } from '@kilocode/web-shared/lib/config.server';
@@ -20,11 +20,11 @@ const GOOGLE_OAUTH_CALLBACK_PATH = '/api/integrations/google/callback';
 const EXPECTED_GOOGLE_OAUTH_REDIRECT_URI = `${APP_URL}${GOOGLE_OAUTH_CALLBACK_PATH}`;
 const GOOGLE_USERINFO_ENDPOINT = 'https://openidconnect.googleapis.com/v1/userinfo';
 
-type GoogleUserInfoResponse = {
-  sub?: string;
-  email?: string;
-  email_verified?: boolean;
-};
+const GoogleUserInfoSchema = z.object({
+  sub: z.string().optional(),
+  email: z.string().optional(),
+  email_verified: z.boolean().optional(),
+});
 
 type GoogleOAuthExchangeResult = {
   refreshToken: string | null;
@@ -56,10 +56,7 @@ export function resolveGoogleOAuthRedirectURI(): string {
 }
 
 async function createGoogleOAuthClient(): Promise<OAuth2Client> {
-  const clientSecret = await readServerSecret(
-    'GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET',
-    GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET
-  );
+  const clientSecret = await readServerSecret('GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET');
   if (!GOOGLE_WORKSPACE_OAUTH_CLIENT_ID || !clientSecret) {
     throw new Error('Google Workspace OAuth credentials are not configured');
   }
@@ -89,18 +86,22 @@ export async function buildGoogleOAuthUrl(
   });
 }
 
-async function fetchGoogleUserInfo(accessToken: string): Promise<GoogleUserInfoResponse> {
+async function fetchGoogleUserInfo(accessToken: string) {
   const response = await fetch(GOOGLE_USERINFO_ENDPOINT, {
     headers: {
       Authorization: `Bearer ${accessToken}`,
     },
+  }).catch(() => {
+    throw new Error('Google userinfo request failed');
   });
 
   if (!response.ok) {
     throw new Error(`Google userinfo request failed (${response.status})`);
   }
 
-  return (await response.json()) as GoogleUserInfoResponse;
+  const parsed = GoogleUserInfoSchema.safeParse(await response.json().catch(() => null));
+  if (!parsed.success) throw new Error('Google userinfo returned invalid payload');
+  return parsed.data;
 }
 
 export async function exchangeGoogleOAuthCode(

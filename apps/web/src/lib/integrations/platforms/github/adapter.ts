@@ -701,8 +701,11 @@ export async function exchangeGitHubOAuthCode(
       }),
     });
   } catch (error) {
-    logExceptInTest('[exchangeGitHubOAuthCode] Token exchange request failed', { error });
-    throw error;
+    logExceptInTest('[exchangeGitHubOAuthCode] Token exchange request failed');
+    if (error instanceof DOMException && error.name === 'TimeoutError') {
+      throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+    }
+    throw new Error('GitHub OAuth token exchange request failed');
   }
   if (!response.ok) {
     throw new Error(`GitHub OAuth code exchange failed (${response.status})`);
@@ -732,9 +735,15 @@ export async function exchangeGitHubOAuthCode(
     auth: accessToken,
   });
 
-  const { data: githubUser } = await octokit.rest.users.getAuthenticated({
-    request: { signal: AbortSignal.timeout(10_000) },
-  });
+  const { data: githubUser } = await octokit.rest.users
+    .getAuthenticated({ request: { signal: AbortSignal.timeout(10_000) } })
+    .catch((error: unknown) => {
+      const message = 'GitHub OAuth authenticated user lookup failed';
+      if (isHttpError(error)) {
+        throw Object.assign(new Error(`${message} (${error.status})`), { status: error.status });
+      }
+      throw new Error(message);
+    });
 
   return {
     id: githubUser.id.toString(),
@@ -1964,7 +1973,14 @@ export async function fetchBatchedReviewDecisions(args: {
   } catch (error) {
     const rateLimitError = toGitHubRateLimitError(error);
     if (rateLimitError) throw rateLimitError;
-    throw error;
+    if (error instanceof GitHubGraphQlError) throw error;
+    const message = 'GitHub GraphQL request failed while reading review decisions';
+    if (isHttpError(error)) {
+      throw Object.assign(new GitHubGraphQlError(`${message} (${error.status})`), {
+        status: error.status,
+      });
+    }
+    throw new GitHubGraphQlError(message);
   }
 }
 

@@ -1,9 +1,10 @@
 import 'server-only';
 import { captureException } from '@sentry/nextjs';
+import { z } from 'zod';
 import { sanitizeForDelimiters } from '@/lib/bot/platforms/shared';
 import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import { readDiscordBotToken } from './credentials';
-import { buildDiscordApiUrl, parseDiscordSnowflake } from './discord-id';
+import { buildDiscordApiUrl, isDiscordSnowflake, parseDiscordSnowflake } from './discord-id';
 
 export type DiscordEventContext = {
   channelId: string;
@@ -32,22 +33,25 @@ export type DiscordConversationContext = {
   errors: string[];
 };
 
-type DiscordApiChannel = {
-  id: string;
-  name?: string;
-  type: number;
-  topic?: string | null;
-};
-
-type DiscordApiMessage = {
-  id: string;
-  content: string;
-  timestamp: string;
-  author: { id: string; username: string; bot?: boolean };
-};
+const DiscordIdSchema = z.string().refine(isDiscordSnowflake);
+const DiscordChannelSchema = z.object({
+  id: DiscordIdSchema,
+  name: z.string().nullish(),
+  type: z.number(),
+  topic: z.string().nullish(),
+});
+const DiscordMessagesSchema = z.array(
+  z.object({
+    id: DiscordIdSchema,
+    content: z.string(),
+    timestamp: z.string(),
+    author: z.object({ id: DiscordIdSchema }),
+  })
+);
 
 async function fetchDiscordApi<T>(
   pathSegments: string[],
+  schema: z.ZodType<T>,
   query?: Record<string, string | number>
 ): Promise<{ ok: true; data: T } | { ok: false; error: string }> {
   const botToken = await readDiscordBotToken();
@@ -64,8 +68,9 @@ async function fetchDiscordApi<T>(
       return { ok: false, error: `Discord API ${response.status}` };
     }
 
-    const data = (await response.json()) as T;
-    return { ok: true, data };
+    const parsed = schema.safeParse(await response.json().catch(() => null));
+    if (!parsed.success) return { ok: false, error: 'Discord API returned invalid payload' };
+    return { ok: true, data: parsed.data };
   } catch {
     return { ok: false, error: 'Discord API request failed' };
   }
@@ -81,7 +86,7 @@ async function getChannelInfo(
     return { ok: false, error: error instanceof Error ? error.message : 'Invalid channel ID' };
   }
 
-  const result = await fetchDiscordApi<DiscordApiChannel>(['channels', validatedChannelId]);
+  const result = await fetchDiscordApi(['channels', validatedChannelId], DiscordChannelSchema);
   if (!result.ok) return result;
 
   return {
@@ -110,11 +115,10 @@ async function getChannelMessages(
     return { ok: false, error: 'Invalid Discord channel message limit' };
   }
 
-  const result = await fetchDiscordApi<DiscordApiMessage[]>(
+  const result = await fetchDiscordApi(
     ['channels', validatedChannelId, 'messages'],
-    {
-      limit,
-    }
+    DiscordMessagesSchema,
+    { limit }
   );
   if (!result.ok) return result;
 

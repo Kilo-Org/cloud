@@ -1,6 +1,5 @@
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   BITBUCKET_CLIENT_ID: 'bitbucket-client-id',
-  BITBUCKET_CLIENT_SECRET: 'bitbucket-client-secret',
 }));
 
 import {
@@ -22,6 +21,13 @@ function validTokenResponse(overrides: Record<string, unknown> = {}): Response {
 }
 
 describe('Bitbucket OAuth adapter', () => {
+  beforeEach(() => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      BITBUCKET_CLIENT_SECRET: 'bitbucket-client-secret',
+    });
+  });
+
   afterEach(() => {
     jest.restoreAllMocks();
   });
@@ -226,6 +232,21 @@ describe('Bitbucket OAuth adapter', () => {
       'Bitbucket OAuth token exchange returned invalid credentials'
     );
     await expect(exchange).rejects.not.toThrow(providerBody);
+  });
+
+  it('does not log provider-controlled validation details in development', async () => {
+    Object.defineProperty(process.env, 'NODE_ENV', { value: 'development' });
+    const marker = 'synthetic-bitbucket-token-detail';
+    const log = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    jest.spyOn(global, 'fetch').mockResolvedValueOnce(validTokenResponse({ [marker]: marker }));
+
+    const request = exchangeBitbucketOAuthCode('authorization-code');
+    await expect(request).rejects.toHaveProperty(
+      'message',
+      'Bitbucket OAuth token exchange returned invalid credentials: token_response_schema'
+    );
+    await expect(request).rejects.not.toHaveProperty('cause');
+    expect(log.mock.calls).toEqual([['Bitbucket OAuth token response failed validation']]);
   });
 
   it('does not expose failed token response bodies', async () => {

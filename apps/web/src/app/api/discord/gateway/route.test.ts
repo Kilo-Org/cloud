@@ -5,10 +5,6 @@ import { Client, Events } from 'discord.js';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { GET } from './route';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  CRON_SECRET: 'fixture-cron',
-  DISCORD_BOT_TOKEN: 'fixture-bot',
-}));
 jest.mock('@kilocode/web-shared/lib/constants', () => ({ APP_URL: 'http://localhost:3000' }));
 jest.mock('discord.js', () => ({
   Client: jest.fn(),
@@ -88,6 +84,11 @@ async function startListener() {
 }
 
 beforeEach(() => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    CRON_SECRET: 'fixture-cron',
+    DISCORD_BOT_TOKEN: 'fixture-bot',
+  });
   jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'performance'] });
   mockListenerId = undefined;
   mockOwnerRead.mockImplementation(async () =>

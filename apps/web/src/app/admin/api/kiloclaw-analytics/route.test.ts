@@ -58,3 +58,33 @@ it('reports a fixed transport error and keeps numeric upstream status', async ()
   expect(log).toHaveBeenCalledTimes(1);
   expect(log).toHaveBeenCalledWith('Analytics Engine API error:', 403);
 });
+
+it.each([
+  ['invalid JSON', () => new Response('synthetic-analytics-provider-detail')],
+  [
+    'invalid envelope',
+    () => Response.json({ data: [], rows: 'synthetic-analytics-provider-detail', meta: [] }),
+  ],
+] as const)(
+  'returns a fixed HTTP 500 for %s from Analytics Engine',
+  async (_name, providerResponse) => {
+    jest.spyOn(globalThis, 'fetch').mockResolvedValue(providerResponse());
+
+    const response = await GET(request());
+
+    expect(response.status).toBe(500);
+    await expect(response.json()).resolves.toEqual({
+      error: 'Analytics Engine returned an invalid response',
+    });
+  }
+);
+
+it('preserves the Analytics Engine success response, including envelope metadata', async () => {
+  const body = { data: [], meta: [], rows: 0, rows_before_limit_at_least: 0 };
+  jest.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json(body));
+
+  const response = await GET(request());
+
+  expect(response.status).toBe(200);
+  await expect(response.json()).resolves.toEqual(body);
+});

@@ -1,4 +1,5 @@
 import jwt from 'jsonwebtoken';
+import { z } from 'zod';
 
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
@@ -66,9 +67,8 @@ export async function resolveSnowflakeConfig(): Promise<SnowflakeConfig | null> 
   if (getMissingSnowflakeEnvKeys().length > 0) return null;
 
   const selected = serverSecretFromSts('WEB_SNOWFLAKE_PRIVATE_KEY_PEM');
-  const privateKeyRaw = await readServerSecret(
-    'WEB_SNOWFLAKE_PRIVATE_KEY_PEM',
-    selected ? '' : getEnvVariable('SNOWFLAKE_PRIVATE_KEY_PEM')
+  const privateKeyRaw = await readServerSecret('WEB_SNOWFLAKE_PRIVATE_KEY_PEM', () =>
+    getEnvVariable('SNOWFLAKE_PRIVATE_KEY_PEM')
   );
   if (!privateKeyRaw) {
     if (selected) throw new Error('Snowflake signing key unavailable');
@@ -153,16 +153,36 @@ const SNOWFLAKE_MAX_POLL_ATTEMPTS = (() => {
 })();
 const SNOWFLAKE_POLL_BASE_DELAY_MS = 1_000;
 
-type SnowflakeApiResponse = {
-  code?: string;
-  message?: string;
-  statementHandle?: string;
-  statementStatusUrl?: string;
-  resultSetMetaData?: {
-    partitionInfo?: unknown[];
-  };
-  data?: unknown[];
-};
+const SnowflakeApiResponseSchema = z.object({
+  code: z.string().nullish(),
+  statementHandle: z.string().nullish(),
+  statementStatusUrl: z.string().nullish(),
+  resultSetMetaData: z.object({ partitionInfo: z.array(z.unknown()).nullish() }).nullish(),
+  data: z.custom<unknown[]>(Array.isArray).nullish(),
+});
+type SnowflakeApiResponse = z.infer<typeof SnowflakeApiResponseSchema>;
+
+async function readSnowflakeResponse(response: Response): Promise<SnowflakeApiResponse> {
+  const parsed = SnowflakeApiResponseSchema.safeParse(await response.json().catch(() => null));
+  if (!parsed.success) throw new Error('Snowflake returned an invalid response');
+  return parsed.data;
+}
+
+function fetchSnowflake(url: URL, init: RequestInit): Promise<Response> {
+  return fetch(url, init).catch(() => {
+    if (init.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    throw new Error('Snowflake request failed');
+  });
+}
+
+function getStatementUrl(config: SnowflakeConfig, statusUrl: string, kind: 'poll' | 'result'): URL {
+  const url = URL.parse(statusUrl, `https://${config.accountHost}`);
+  if (!url) throw new Error(`Snowflake returned an invalid ${kind} URL`);
+  if (url.hostname !== config.accountHost) {
+    throw new Error(`Snowflake returned unexpected ${kind} host`);
+  }
+  return url;
+}
 
 function parseRows(response: SnowflakeApiResponse): SnowflakeRow[] {
   if (!Array.isArray(response.data)) return [];
@@ -214,26 +234,21 @@ async function parseAllRows(
     throw new Error('Snowflake response missing statement URL for partitioned result');
   }
 
-  const url = new URL(statusUrl, `https://${config.accountHost}`);
-  if (url.hostname !== config.accountHost) {
-    throw new Error(`Snowflake returned unexpected result host: ${url.hostname}`);
-  }
+  const url = getStatementUrl(config, statusUrl, 'result');
 
   for (let partition = 1; partition < partitionCount; partition++) {
     url.searchParams.set('partition', String(partition));
-    const partitionResponse = await fetch(url, {
+    const partitionResponse = await fetchSnowflake(url, {
       headers: authHeaders(token),
       signal,
     });
 
     if (partitionResponse.status !== 200) {
-      const body = await partitionResponse.text().catch(() => '');
-      throw new Error(
-        `Snowflake partition ${partition} failed (${partitionResponse.status}): ${body.slice(0, 500)}`
-      );
+      void partitionResponse.body?.cancel().catch(() => undefined);
+      throw new Error(`Snowflake partition ${partition} failed (${partitionResponse.status})`);
     }
 
-    const payload = (await partitionResponse.json()) as SnowflakeApiResponse;
+    const payload = await readSnowflakeResponse(partitionResponse);
     rows.push(...parseRows(payload));
   }
 
@@ -246,26 +261,23 @@ async function pollStatement(
   statusUrl: string,
   signal?: AbortSignal
 ): Promise<SnowflakeApiResponse> {
-  const url = new URL(statusUrl, `https://${config.accountHost}`);
-
-  if (url.hostname !== config.accountHost) {
-    throw new Error(`Snowflake returned unexpected poll host: ${url.hostname}`);
-  }
+  const url = getStatementUrl(config, statusUrl, 'poll');
 
   for (let attempt = 1; attempt <= SNOWFLAKE_MAX_POLL_ATTEMPTS; attempt++) {
-    const response = await fetch(url, { headers: authHeaders(token), signal });
+    const response = await fetchSnowflake(url, { headers: authHeaders(token), signal });
 
     if (response.status === 200) {
-      return (await response.json()) as SnowflakeApiResponse;
+      return readSnowflakeResponse(response);
     }
+
+    void response.body?.cancel().catch(() => undefined);
 
     if (response.status === 202 || response.status === 429) {
       await sleep(SNOWFLAKE_POLL_BASE_DELAY_MS * attempt, signal);
       continue;
     }
 
-    const body = await response.text().catch(() => '');
-    throw new Error(`Snowflake poll failed (${response.status}): ${body.slice(0, 500)}`);
+    throw new Error(`Snowflake poll failed (${response.status})`);
   }
 
   throw new Error('Snowflake query timed out after polling');
@@ -313,7 +325,7 @@ export async function executeSnowflakeStatement(params: {
     body.timeout = params.timeoutSeconds;
   }
 
-  const response = await fetch(url, {
+  const response = await fetchSnowflake(url, {
     method: 'POST',
     headers: { ...authHeaders(token), 'content-type': 'application/json' },
     body: JSON.stringify(body),
@@ -321,12 +333,12 @@ export async function executeSnowflakeStatement(params: {
   });
 
   if (response.status === 200) {
-    const payload = (await response.json()) as SnowflakeApiResponse;
+    const payload = await readSnowflakeResponse(response);
     return parseAllRows(params.config, token, payload, params.signal);
   }
 
   if (response.status === 202) {
-    const payload = (await response.json()) as SnowflakeApiResponse;
+    const payload = await readSnowflakeResponse(response);
     if (!payload.statementStatusUrl) {
       throw new Error('Snowflake response missing statementStatusUrl');
     }
@@ -339,9 +351,9 @@ export async function executeSnowflakeStatement(params: {
     if (completed.code === '090001' || Array.isArray(completed.data)) {
       return parseAllRows(params.config, token, completed, params.signal);
     }
-    throw new Error(completed.message ?? 'Snowflake async query failed');
+    throw new Error('Snowflake async query failed');
   }
 
-  const body2 = await response.text().catch(() => '');
-  throw new Error(`Snowflake statement failed (${response.status}): ${body2.slice(0, 500)}`);
+  void response.body?.cancel().catch(() => undefined);
+  throw new Error(`Snowflake statement failed (${response.status})`);
 }

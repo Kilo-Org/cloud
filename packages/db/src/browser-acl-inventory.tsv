@@ -3,8 +3,8 @@
 # Each row applies only to these exact source bytes. Review the complete source before changing a row.
 # For a symlink, the digest covers the link payload, a NUL separator, and the target bytes.
 # Percent-escape the first character of each marker within a path so it is not embedded in this file.
-.github/actions/sts-bundle/README.md	05341f989c382d9f82445358bb21544335dd4d07c158bdbcafa2263b93ec63d9	none
-.github/actions/sts-bundle/action.yml	bdd3a1e7a124473c5aab56b3f341f0a2fc89f6f441d8125bf8e1b1bde683782f	none
+.github/actions/sts-bundle/README.md	92fac646665f1ab43b1f12150617741701cc7b3572092d0e42891bf9bf0333d4	none
+.github/actions/sts-bundle/action.yml	d03b52f70cb457c98e5aa2925b7ac3c732da9de03d9951f33586f83c75ac9442	none
 .github/workflows/deploy-production.yml	483f7a3c7952d35116cd616d6a80ea17339ddb54cf11a784e2a3ab30be74f82e	none
 .github/workflows/deploy-staging.yml	a48bffbf22e8d90cfe8b871dc83e96dabaf29ff0159b60a64740dfab49de40d5	none
 .github/workflows/kilo-app-changelog-history.yml	3036a034040f33f37028e633cd025c623301b8cafece408511375f2c1063f196	none
@@ -1284,8 +1284,8 @@ services/notifications/src/lib/glanceable-snapshot-auth.ts	c71499b9bf374762645d5
 services/notifications/src/secrets.ts	f75d4a78a522bc9b9d5aea33d084110fc2aeda7d7450e47d5d4d45d5a5061833	none
 services/notifications/wrangler.jsonc	2590a17f790e9d313d0759a4f83ff28b9bf0dc803cf85f64122c9eee687bbc9a	none
 services/o11y/src/admin-middleware.ts	1322f19be6cdccc5553b20325e57efc29bf9f009dcc817a5283ba10d8d54b13f	none
-services/o11y/test/secrets.spec.ts	47ce3adf91f98b88df138045f21756c3f26b9c1ccd2fd67e1f6994498d8f4539	none
-services/o11y/wrangler.jsonc	8edac4ab3aaa1376c0818dcd2900596f32017708919759c36f643a3e86f4bc20	none
+services/o11y/test/secrets.spec.ts	50ca07fab396968b1c630f01da043937c047b22fa79a56e49ad98b44bb72529f	none
+services/o11y/wrangler.jsonc	ecb3cd58f4a8855a74ef1d95fe352d72c9fb4d820c6eca4cd07a7d146a9f07d7	none
 services/scim-sync/README.md	15a659d1fd9bf3cfbc12ace34c0dc841277fb987cf45df8d5eefb0b410815f94	none
 services/scim-sync/src/db/state.ts	ee02b773ebf889d8933516a26613136dfd92df7864d8f6d8d162e051b21f8d2c	none
 services/scim-sync/src/secrets.ts	8e7c72a0dc3ba28d854201619d0fa02f00ed64718ad9f62eb799f3a03408a45b	none
@@ -1347,7 +1347,7 @@ services/sts/drizzle.lease/meta/0000_snapshot.json	f79b3b3319e503d4f0b82c5826fc1
 services/sts/drizzle.lease/meta/0001_snapshot.json	60179a47565d6c02aa9610fc21673afbccbd6be661357633c616db103f8e0ac1	none
 services/sts/drizzle.lease/meta/0002_snapshot.json	aed34dbc3d5ab163987e8c116c0b87f4cb9081a4ce45a7484b1ed942457b1030	none
 services/sts/policy/ai-gateway-secure-proxy.yaml	ddb7db94596cf59a6c4d867cf7c842c39dd758b8c7a69380649b35dd939b4c97	none
-services/sts/policy/ai-gateway.yaml	3513993bfecfe5887231ec157537c1f7b8ac23629bc36465d10d88a7ae32b228	none
+services/sts/policy/ai-gateway.yaml	2fb2e5f45f6c80e668795b448906b6f54f923384de90203d4603d5ca8e8ac1e9	none
 services/sts/policy/audit-relay.yaml	936be6b346ee71fdc09da1d47a6ffe5f7d80aaa93ac85f34e9c8deb53b134ed2	none
 services/sts/policy/ci-db-migrate-staging.yaml	eef948dbade8a32bd2484d846db2ef62da69789d1a9ac4926f098de490d3998c	none
 services/sts/policy/ci-db-migrate.yaml	71d238e073d471295b80aca9c9fcf449164199ed7071b9e85c039b54569bcd68	none
@@ -1359,13 +1359,14 @@ services/sts/policy/ci-deploy-cloud.yaml	3c33627a7724e5bc8fad932589d572eecd885f3
 services/sts/policy/ci-kilocode-opencode-watch.yaml	8d2a2d713985891748603ecf083f56464237f26de6e31d99c3197d4a51eccc7d	none
 services/sts/policy/cloud-agent-next.yaml	9fa5ec416a7049be6b6d171a2f4ea48fc693cce9b3173c0b980aeaa47ceb11aa	none
 services/sts/policy/git-token-service.yaml	2c1b715610ce00626de75d3b69269222c62057492ff15dc24285f0baa202fee1	none
+services/sts/policy/kilo-code-review-worker.yaml	d45391480573032f4069c8d1cfba4a69882bd3bb7c1c60884e6f61b448e1d09c	none
 services/sts/policy/kilo-mcp.yaml	824aa0607351e0ab02025464391820eeec0bf6a43017cbfa268206e1e05d48f7	none
 services/sts/policy/kiloclaw.yaml	9a24d29a7ec3c18b5c8e1575f61a70baf3ca09ecfb99d6745bbc6257865945d7	none
 services/sts/policy/migration-proxy.yaml	6cedc8726bfdfee685c29810c31f298224451734f047fc0e29369d6079566316	none
 services/sts/policy/o11y.yaml	98291baa427c21e632e89dd9874ea642e5eea0a55b6b66ce4d8253283f045238	none
 services/sts/policy/pages-dev.yaml	ae0dc29344407fc9016feb7b80074cca027afb6f58d860c38804bbc4582cb8bb	none
 services/sts/policy/uts.yaml	ca4a1a1bba0cd38ea5d6dfb52ea662ebf51e69437079c588dcf3281a5daea988	none
-services/sts/policy/web.yaml	6851af466e363d9ad95143e195ff9cd39dd365491038a180c09278a83814e2bb	none
+services/sts/policy/web.yaml	e51002bfdf65eb407823cf8c284b20b8dc4be8f6c6444cb1c5080044e5e283f4	none
 services/sts/sql/leases/browser-acl-matrix.sql	0c56ce71a956a2a3aa7f558a904b3b1bece17236413326e7bab419c5e1c1343a	inert
 services/sts/sql/leases/check-browser-acl.sh	221cce7f9babd93865cfd9f39aa38246c2320c7eeb74ccf077ceb36c078f563b	inert
 services/sts/sql/leases/check.sh	a2abc3237a9503363e40ccff75eb0d873ed42785364fcd4769972a21e9664111	inert
@@ -1394,15 +1395,15 @@ services/sts/test/fixtures/e2e/probe.ts	b580c3227c50549351462069ae1ae61a9521056f
 services/sts/test/fixtures/e2e/replica-sweep-check.ts	153cdda6e44b4a144806020beaf0db1cbdccb4612217f27276972c3416681d87	inert
 services/sts/test/fixtures/e2e/sts.ts	e673c43a5d92160075b87f464dc9c79b9b5064d6df7b8b18f3b86fa02899623c	none
 services/sts/test/repo/bouncer-app-scopes.test.ts	c041f7a23c9891d7740a8d7e28aa9778ab3419a899abd28db26760f137a23bc0	none
-services/sts/test/repo/policy-reader-names.test.ts	f09de1f130791e17a49e079e5764efe599b75c21bf2c6c9387b3647e5ff872f0	none
+services/sts/test/repo/policy-reader-names.test.ts	87b50fc3c1bf4f0ccc9f78809aca40288ddca84eefd868d873b905c70bacc020	none
 services/sts/test/repo/secrets-copier-batch-d.test.ts	1dc56a15f762d515b8844ddb7095df5ad358ca13091fa125101668543d9e05f3	none
 services/sts/test/repo/secrets-copier-cloud-agent-next.test.ts	61aed92c20d19cac586d0a4febcb487fa6e21e57906baa3da549ac761c9e70b4	none
 services/sts/test/repo/secrets-copier-kilo-ops.test.ts	f121511d38941d3edcadd3bb85f453f3db72b817efc16d3804fcf0c985b6d051	none
-services/sts/test/repo/secrets-copier.test.ts	9c354e93decd34e9fe4ecfaa9bc7108eaa8a986324b3b553d50cc798f948a0a7	none
+services/sts/test/repo/secrets-copier.test.ts	a20625fa3b63f4d0fdd671dc12814184847d3554ae54681fd35493b0dc8580a9	none
 services/sts/test/repo/worker-configs.ts	74078ec552876b3671f9902984dd3fb33141c2145bde757b44c5e311a831750a	none
 services/sts/test/worker/attest.test.ts	10c6d640fdb3a24280982167a7ae1ada86fe6ef86ef6996703c9ef21f400068e	none
 services/sts/test/worker/bundle-do.test.ts	7fb654147fffaeb8a0a494e21dd3e33f444857f4ddfc499bd042cdfcfdeb7ae8	none
-services/sts/test/worker/ci-cloud-policies.test.ts	17629f5b32f4d113f143fd68491757ac4797a275cfd96f24919ae684ed7899c1	none
+services/sts/test/worker/ci-cloud-policies.test.ts	980c76b60b399fa538f1de45e1e8c9c56751838b9b3b129c8f6eb897258086fa	none
 services/sts/test/worker/ci-kilocode-policies.test.ts	dd269450838e4aba0493e8618dbdf38ad5a7b491f3d85790c3f0c3ff3b80925e	none
 services/sts/test/worker/cloud-deploy-policy.test.ts	278762cafc553f02e782391f955f3a06b24b2fd00170cc465a24593caaf500db	none
 services/sts/test/worker/deploy-token.test.ts	17b890e78875027e40509d348ff4df7fa211658f0a4a015817cd7c0adf4f4f05	none
@@ -1410,7 +1411,7 @@ services/sts/test/worker/identity.test.ts	331cb33f91b4615489a2341951fca751f6da54
 services/sts/test/worker/lease.test.ts	5e42ecddff35be7aa17706a53b3bbfd91d9cf5cb84c1c2fd9b9888020c56755a	none
 services/sts/test/worker/migration-policy.test.ts	b8a784a207eb84b15a241486cfbbb030a6ef65a825156625518a3f69e9cb4231	none
 services/sts/test/worker/mint.test.ts	addd3da5c3a3622662401e55a197fd6e6701e899545154f7916c6e7c26b2341f	none
-services/sts/test/worker/policy.test.ts	297cf2ff4a04b87b923c28a7c7457fdb1999e626a0d994da78f14e175d6a0e46	none
+services/sts/test/worker/policy.test.ts	d95ea3e2667b0b85e27408ef5084489061e464a7cd7862b41917b24c288e5aba	none
 services/sts/test/worker/refresher.test.ts	d17efeb9edf989f6e38f78edc5affd919a8232e9cca29753736bada7eaaa9b60	none
 services/sts/test/worker/replica-sweep.test.ts	29ba852ef1b4061559b22c3420db5b80ecb5e41f1008d18dd0eb72718399906d	none
 services/sts/test/worker/uts-policy.test.ts	f9292123e8415219803aaf84cf881510d7486f03f375c83349d2738515b0c70b	none

@@ -1749,9 +1749,10 @@ Decided by Igor 2026-11-27 (W5): this reads the design's §3 limits per run for 
 **Kilo-Org/cloud's own deploys** (repository id `1145038391`, owner id `201822503`, each workflow
 pinned to `@refs/heads/main`; the repository variable `DEPLOY_TOKEN_SOURCE_STAGING` decides the
 `deploy-workers.yml` jobs whose target environment is `staging`, and
-`DEPLOY_TOKEN_SOURCE_PRODUCTION` the production ones, including `cloud-agent-runtime-publish.yml`.
-Each falls back to the repo-wide `DEPLOY_TOKEN_SOURCE` while unset. The catalog index is selected
-independently by `DEPLOY_TOKEN_SOURCE_CATALOG`, with no repo-wide fallback.
+`DEPLOY_TOKEN_SOURCE_PRODUCTION` the production ones. Each falls back to the repo-wide
+`DEPLOY_TOKEN_SOURCE` while unset. The Cloud Agent runtime publisher and the catalog index select
+independently through `DEPLOY_TOKEN_SOURCE_RUNTIME` and `DEPLOY_TOKEN_SOURCE_CATALOG`, with no
+repo-wide fallback.
 `sts` runs each deploy job's `-sts` twin, which reads no stored Cloudflare or R2 secret; unset or
 `secret` keeps the stored-secret jobs as the rollback.
 

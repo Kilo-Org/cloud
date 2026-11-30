@@ -54,7 +54,7 @@ export class VerifierDO extends DurableObject<Env> {
       legacyFloor = seed;
     }
     const result = await scanHoles(this.env.AUDIT_ARCHIVE, { stream, legacyFloor, nowMs, state });
-    await this.ctx.storage.put(STATE, result.state);
+    await this.persistHoleState(stream, result.state, state?.droppedHoles ?? 0);
     for (const hole of result.agedHoles) {
       console.warn(
         JSON.stringify({
@@ -74,9 +74,10 @@ export class VerifierDO extends DurableObject<Env> {
     // Do not page for a range it covered, even if the old registry write was interrupted.
     const latest = await this.completeLegacyFloor(stream, legacyFloor);
     if (latest === null || latest > legacyFloor) return;
+    const droppedBeforeRecheck = result.state.droppedHoles;
     const fresh = await recheckPageCandidate(this.env.AUDIT_ARCHIVE, stream, result.state, hole);
     if (fresh === 'changed') {
-      await this.ctx.storage.put(STATE, result.state);
+      await this.persistHoleState(stream, result.state, droppedBeforeRecheck);
       return;
     }
     const unconfirmed = fresh === 'incomplete';
@@ -91,6 +92,23 @@ export class VerifierDO extends DurableObject<Env> {
         posted,
       })
     );
+  }
+
+  private async persistHoleState(
+    stream: string,
+    state: HoleScanState,
+    previousDropped: number
+  ): Promise<void> {
+    await this.ctx.storage.put(STATE, state);
+    if (state.droppedHoles > previousDropped) {
+      console.warn(
+        JSON.stringify({
+          event: 'audit_relay.sequence_hole_overflow',
+          stream,
+          droppedHoles: state.droppedHoles,
+        })
+      );
+    }
   }
 
   private async completeLegacyFloor(stream: string, start: number): Promise<number | null> {

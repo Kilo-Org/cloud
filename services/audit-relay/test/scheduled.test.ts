@@ -108,7 +108,13 @@ it('does not page for an old hole filled behind a paused recheck cursor', async 
       stream,
       legacyFloor: 0,
       nowMs,
-      state: { legacyFloor: 0, highSeq: 1300, holes: [first, second], next: 'recheck' },
+      state: {
+        legacyFloor: 0,
+        highSeq: 1300,
+        holes: [first, second],
+        droppedHoles: 0,
+        next: 'recheck',
+      },
       maxPages: 1,
     }
   );
@@ -167,6 +173,7 @@ it('pages an old hole as unconfirmed when the final LIST budget is exhausted', a
         legacyFloor: 0,
         highSeq: 501,
         holes: [hole],
+        droppedHoles: 0,
         next: 'recheck',
         recheck: { startedAtMs: nowMs - HOUR, highSeq: 501, nextSeq: 501 },
       } satisfies HoleScanState,

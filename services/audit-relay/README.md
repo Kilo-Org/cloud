@@ -33,6 +33,7 @@ Once an hour, the relay lists R2 object **keys only**, by stream. It remembers i
 - A sequence range absent from the archive for at least one hour logs `audit_relay.sequence_hole` with its stream, range, and age. Absence is not proof that no copy exists elsewhere.
 - A range still absent after a completed recheck at least 24 hours later can page, at most one successful delivery per stream per day. If the final targeted LIST exhausts its budget without finding coverage, the page is marked `unconfirmed (recheck incomplete)`. The relay logs `audit_relay.sequence_hole_page` and whether Slack accepted it. A failed send does not start the cooldown; the next hourly check can try again. No other condition pages.
 - A late arrival can close or shrink a hole. Recovery is not paged.
+- The checker tracks at most the 256 oldest ranges per stream. If it drops a newer range to stay within that bound, it logs `audit_relay.sequence_hole_overflow` with the cumulative count of discarded ranges. Those ranges are not individually rechecked or paged; the count is not a count of currently open holes.
 - A missing tail has no later sequence to establish a hole, so this check cannot detect it.
 
 <a id="on-call-runbook-gap"></a>

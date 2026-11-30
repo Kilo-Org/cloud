@@ -2,7 +2,7 @@ import { env } from 'cloudflare:workers';
 import { describe, expect, it } from 'vitest';
 import { archiveObjectKey } from '../src/relay/archive';
 import { directBatchPrefix } from '../src/relay/direct-archive';
-import { scanHoles, type HoleScanState } from '../src/relay/holes';
+import { recheckPageCandidate, scanHoles, type HoleScanState } from '../src/relay/holes';
 
 const BASE = Date.UTC(2026, 10, 30);
 const HOUR = 60 * 60 * 1000;
@@ -124,6 +124,35 @@ describe('scanHoles', () => {
       fromSeq: 3,
       toSeq: 3,
       firstSeenAtMs: BASE + HOUR / 2,
+    });
+  });
+
+  it('keeps the oldest 256 holes and counts overflow, including a split during final recheck', async () => {
+    const f = fixture();
+    for (let seq = 4; seq <= 522; seq += 2) await f.put(seq, seq);
+    const initial = await f.scan();
+    const oldest = { fromSeq: 1, toSeq: 3, firstSeenAtMs: BASE };
+    expect(initial.state).toMatchObject({ highSeq: 522, droppedHoles: 4 });
+    expect(initial.state.holes).toEqual([
+      oldest,
+      ...Array.from({ length: 255 }, (_, i) => ({
+        fromSeq: 5 + i * 2,
+        toSeq: 5 + i * 2,
+        firstSeenAtMs: BASE,
+      })),
+    ]);
+
+    const aged = await f.scan(BASE + 24 * HOUR, initial.state);
+    expect(aged.pageCandidate).toEqual(oldest);
+    await f.put(2, 2);
+    expect(await recheckPageCandidate(archive, f.stream, aged.state, oldest)).toBe('changed');
+    expect({ droppedHoles: aged.state.droppedHoles, holes: aged.state.holes }).toEqual({
+      droppedHoles: 5,
+      holes: [
+        { ...oldest, toSeq: 1 },
+        { ...oldest, fromSeq: 3 },
+        ...initial.state.holes.slice(1, -1),
+      ],
     });
   });
 

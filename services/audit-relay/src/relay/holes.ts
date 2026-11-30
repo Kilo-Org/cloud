@@ -4,6 +4,7 @@ import { describeDirectBatchKey, directBatchPrefix } from './direct-archive';
 const HOUR_MS = 60 * 60 * 1000;
 const LIST_LIMIT = 1000;
 const DEFAULT_PAGE_BUDGET = 4;
+const MAX_TRACKED_HOLES = 256;
 
 export type SequenceHole = { fromSeq: number; toSeq: number; firstSeenAtMs: number };
 
@@ -18,6 +19,7 @@ export type HoleScanState = {
   legacyFloor: number;
   highSeq: number;
   holes: SequenceHole[];
+  droppedHoles: number;
   forwardCursor?: string;
   recheck?: HoleRecheck;
   next: 'forward' | 'recheck';
@@ -40,10 +42,10 @@ function firstHoleAtOrAfter(holes: SequenceHole[], seq: number): number {
   return lo;
 }
 
-function cover(holes: SequenceHole[], fromSeq: number, toSeq: number): void {
+function cover(holes: SequenceHole[], fromSeq: number, toSeq: number): number {
   let start = firstHoleAtOrAfter(holes, fromSeq);
   const first = holes[start];
-  if (!first || first.fromSeq > toSeq) return;
+  if (!first || first.fromSeq > toSeq) return 0;
 
   let end = start + 1;
   while (end < holes.length && holes[end].fromSeq <= toSeq) end++;
@@ -54,9 +56,14 @@ function cover(holes: SequenceHole[], fromSeq: number, toSeq: number): void {
   }
   if (last.toSeq > toSeq) {
     holes.splice(start, end - start, { ...last, fromSeq: toSeq + 1 });
+    if (holes.length > MAX_TRACKED_HOLES) {
+      holes.pop();
+      return 1;
+    }
   } else if (start < end) {
     holes.splice(start, end - start);
   }
+  return 0;
 }
 
 function earliestBatchStart(seq: number): number {
@@ -100,7 +107,7 @@ export async function recheckPageCandidate(
       if (!batch) continue;
       if (batch.fromSeq > hole.toSeq) return changed ? 'changed' : 'missing';
       if (batch.toSeq < hole.fromSeq) continue;
-      cover(state.holes, batch.fromSeq, batch.toSeq);
+      state.droppedHoles += cover(state.holes, batch.fromSeq, batch.toSeq);
       changed = true;
     }
     if (!page.truncated) return changed ? 'changed' : 'missing';
@@ -138,7 +145,8 @@ export async function scanHoles(
   const prefix = directBatchPrefix(stream);
 
   let highSeq = state?.highSeq ?? legacyFloor;
-  const holes = state?.holes.slice() ?? [];
+  const holes = state?.holes.slice(0, MAX_TRACKED_HOLES) ?? [];
+  let droppedHoles = (state?.droppedHoles ?? 0) + (state?.holes.length ?? 0) - holes.length;
   let forwardCursor = state?.forwardCursor;
   let recheck = state?.recheck;
   let next = state?.next ?? 'forward';
@@ -163,7 +171,7 @@ export async function scanHoles(
         for (const { key } of page.objects) {
           const batch = batchOf(stream, key);
           if (!batch) continue;
-          cover(holes, batch.fromSeq, batch.toSeq);
+          droppedHoles += cover(holes, batch.fromSeq, batch.toSeq);
           lastStart = batch.fromSeq;
         }
 
@@ -195,9 +203,13 @@ export async function scanHoles(
         const batch = batchOf(stream, key);
         if (!batch) continue;
         const { fromSeq, toSeq } = batch;
-        cover(holes, fromSeq, toSeq);
+        droppedHoles += cover(holes, fromSeq, toSeq);
         if (fromSeq - highSeq > 1) {
-          holes.push({ fromSeq: highSeq + 1, toSeq: fromSeq - 1, firstSeenAtMs: nowMs });
+          if (holes.length < MAX_TRACKED_HOLES) {
+            holes.push({ fromSeq: highSeq + 1, toSeq: fromSeq - 1, firstSeenAtMs: nowMs });
+          } else {
+            droppedHoles++;
+          }
         }
         if (toSeq > highSeq) highSeq = toSeq;
       }
@@ -226,7 +238,7 @@ export async function scanHoles(
     }
   }
   return {
-    state: { legacyFloor, highSeq, holes, forwardCursor, recheck, next },
+    state: { legacyFloor, highSeq, holes, droppedHoles, forwardCursor, recheck, next },
     agedHoles,
     pageCandidate,
   };

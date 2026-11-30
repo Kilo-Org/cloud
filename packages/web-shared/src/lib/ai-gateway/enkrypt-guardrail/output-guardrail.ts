@@ -290,20 +290,20 @@ export async function guardEnkryptOutput({
   const requestLogs: Promise<EnkryptRequestLog>[] = [];
   const captureResponse = Promise.withResolvers<boolean>();
   const calls = countEnkryptCalls();
-  const limits = await getRuntimeEnkryptLimits();
+  // Awaited only once the body is read, so a refresh of the cached limits never delays a response
+  // that log-only detectors do not hold back.
+  const limits = getRuntimeEnkryptLimits();
   /**
    * A response is scanned in one call, so one longer than a call can hold is blocked without a
    * scan. Checking it here, rather than leaving it to `scanRequest`, words the block for the
    * response and records why the output was not scanned.
    */
-  const isTooLargeToScan = (text: string) => text.length > limits.max_scan_characters;
+  const isTooLargeToScan = (text: string, maxScanCharacters: number) =>
+    text.length > maxScanCharacters;
   const deps = {
     apiKey: ENKRYPT_API_KEY,
     fetch: calls.fetch,
-    timeoutMs: limits.timeout_ms,
     signal,
-    maxScanCharacters: limits.max_scan_characters,
-    admitCall: () => enkryptCallRateLimiter.tryAcquire(limits.calls_per_minute),
     requestLog: captureRequestLogs && {
       guardrail: 'output' as const,
       capture: (entry: Promise<EnkryptRequestLog>) => {
@@ -330,9 +330,15 @@ export async function guardEnkryptOutput({
     config: EnkryptOutputScan['config'],
     text: string
   ): Promise<OutputScanResult> => {
+    const { timeout_ms, max_scan_characters, calls_per_minute } = await limits;
     const result = await scanRequest(
       { ...scan, config, text, coverage: wholeResponseCoverage(text) },
-      deps
+      {
+        ...deps,
+        timeoutMs: timeout_ms,
+        maxScanCharacters: max_scan_characters,
+        admitCall: () => enkryptCallRateLimiter.tryAcquire(calls_per_minute),
+      }
     );
     report.scans.push({ ...result.report, part: 'response' });
     return result;
@@ -382,7 +388,10 @@ export async function guardEnkryptOutput({
           if (copied.overLimit) return notScannedBecause('held_output_too_large');
           const text = extractResponseText(kind, format, bodyText(copied));
           report.output_characters = text.length;
-          if (isTooLargeToScan(text)) return notScannedBecause('output_too_large');
+          const { max_scan_characters } = await limits;
+          if (isTooLargeToScan(text, max_scan_characters)) {
+            return notScannedBecause('output_too_large');
+          }
           const result = await scanOutput(logOnly, text);
           // A guardrail that only logs adds no latency, so it reports its log-only scan time.
           report.added_latency_ms = Math.round(performance.now() - waitStartedAt);
@@ -394,8 +403,11 @@ export async function guardEnkryptOutput({
           });
         }
       })();
+      // The call counts are written as soon as the scan finishes, rather than after the usage
+      // records, so a slow usage write never hides the calls from the rate limit.
+      after(scanned.then(calls.flush));
       const logged = scanned.then(records => recordOutputUsageRecords(records ?? []));
-      after(logged.finally(calls.flush));
+      after(logged);
       captureRequestLogs?.(async (shouldCaptureResponse = true) => {
         captureResponse.resolve(shouldCaptureResponse);
         await scanned;
@@ -430,6 +442,7 @@ export async function guardEnkryptOutput({
       read_failed: report.upstream_read_failed,
       over_limit: buffered.overLimit,
     });
+    const { max_scan_characters: maxScanCharacters } = await limits;
     if (buffered.overLimit) {
       notScannedBecause('held_output_too_large');
       return {
@@ -441,13 +454,13 @@ export async function guardEnkryptOutput({
     const text = Promise.resolve().then(() => {
       const extracted = extractResponseText(kind, format, bodyText(buffered));
       report.output_characters = extracted.length;
-      if (isTooLargeToScan(extracted)) notScannedBecause('output_too_large');
+      if (isTooLargeToScan(extracted, maxScanCharacters)) notScannedBecause('output_too_large');
       return extracted;
     });
     const blockingResult = text
       .then(scannedText =>
-        isTooLargeToScan(scannedText)
-          ? outputTooLarge(limits.max_scan_characters)
+        isTooLargeToScan(scannedText, maxScanCharacters)
+          ? outputTooLarge(maxScanCharacters)
           : scanOutput(blocking, scannedText)
       )
       .catch((error: unknown): OutputScanResult => {
@@ -462,7 +475,9 @@ export async function guardEnkryptOutput({
       });
     const logOnlyResult = text
       .then(scannedText =>
-        logOnly && !isTooLargeToScan(scannedText) ? scanOutput(logOnly, scannedText) : notScanned
+        logOnly && !isTooLargeToScan(scannedText, maxScanCharacters)
+          ? scanOutput(logOnly, scannedText)
+          : notScanned
       )
       .catch((error: unknown): OutputScanResult => {
         console.error('[enkrypt-guardrail] log-only output scan failed unexpectedly', {
@@ -482,8 +497,10 @@ export async function guardEnkryptOutput({
       ),
     };
   })();
-  const recorded = scanned.then(({ usageRecords }) => usageRecords).then(recordOutputUsageRecords);
-  after(recorded.finally(calls.flush));
+  const scansFinished = scanned.then(({ usageRecords }) => usageRecords);
+  after(scansFinished.then(calls.flush, calls.flush));
+  const recorded = scansFinished.then(recordOutputUsageRecords);
+  after(recorded);
   captureRequestLogs?.(async (shouldCaptureResponse = true) => {
     captureResponse.resolve(shouldCaptureResponse);
     const { usageRecords } = await scanned;

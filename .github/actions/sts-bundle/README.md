@@ -8,6 +8,7 @@ a port of Kilo-Org/kilocode's `.github/actions/kilo-credentials` with this repos
 | Workflow | Job | Workload | Keys |
 |---|---|---|---|
 | `.github/workflows/cloud-agent-e2e.yml` | `tests` | `ci-cloud-agent-e2e` | `E2E_ACCESS_CLIENT_ID`, `E2E_ACCESS_CLIENT_SECRET` |
+| `.github/workflows/cloud-agent-sentry-sourcemaps.yml` | `upload` | `ci-cloud-agent-sentry` or `ci-cloud-agent-sentry-staging` | `SENTRY_AUTH_TOKEN` |
 
 The `ci-cloud-agent-e2e` policy (`services/sts/policy/`) pins `cloud-agent-e2e.yml` at
 `refs/heads/main`, the environment `cloud-agent-e2e` and the event `workflow_dispatch`. Its values
@@ -61,8 +62,9 @@ requests it. Outputs of keys the job did not request are empty strings.
 
 - It runs in the GitHub environment that its STS policy names, whose deployment branch policy
   allows `main` only, and it has `permissions: id-token: write`.
-- Its workflow is never callable with `workflow_call`: the OIDC token of a reusable workflow carries
-  that workflow's `job_workflow_ref`, so any workflow allowed to call it would receive its bundle.
+- A reusable workflow may read only with an explicit policy exception. GitHub gives any caller
+  that workflow's `job_workflow_ref`, so pin the full caller list in CI. `deploy-workers.yml` is
+  the only caller of `cloud-agent-sentry-sourcemaps.yml` under the D53/M112 exception.
 - `secrets:` lists every key the job reads.
 - Each value goes to the step that needs it, with `env:` on that step only, never in the job's
   `env:` or in `GITHUB_ENV`.

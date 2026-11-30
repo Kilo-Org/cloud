@@ -40,6 +40,9 @@ const PREDEPLOY =
   'if [ "$(jq -r \'.scripts.predeploy // empty\' package.json)" != "" ] && ' +
   '[ "${{ steps.bundle.outputs.prebuilt }}" != "true" ]; then pnpm run predeploy; fi';
 
+const SENTRY_SOURCE =
+  "vars[inputs.target_environment == 'staging' && 'SENTRY_CI_SECRET_SOURCE_STAGING' || 'SENTRY_CI_SECRET_SOURCE']";
+
 test('Cloud Agent source-map uploads are best-effort without masking build or deploy failures', () => {
   for (const [job, selector] of [
     ['deploy-manual', 'inputs.worker'],
@@ -51,7 +54,11 @@ test('Cloud Agent source-map uploads are best-effort without masking build or de
     const retry = steps.find(step => step.name?.endsWith('(retry)'));
     const maps = steps.find(step => step.name === 'Upload Cloud Agent Sentry source maps');
     assert.equal(maps['continue-on-error'], true);
-    assert.equal(maps.if, selector ? `${selector} == 'services/cloud-agent-next'` : undefined);
+    const worker = selector ? ` && ${selector} == 'services/cloud-agent-next'` : '';
+    assert.equal(
+      maps.if,
+      `(${SENTRY_SOURCE} != 'sts' || github.ref != 'refs/heads/main')${worker}`
+    );
     assert.doesNotMatch(maps.if ?? '', /always\(|failure\(/);
     assert.ok(steps.indexOf(maps) > steps.indexOf(retry));
     assert.equal(maps.run, 'pnpm run sentry:sourcemaps');
@@ -65,6 +72,123 @@ test('Cloud Agent source-map uploads are best-effort without masking build or de
       assert.equal(upload.env.CLOUD_AGENT_DEPLOY_ENVIRONMENT, '${{ inputs.target_environment }}');
       assert.equal(upload.with.preCommands.trim(), PREDEPLOY);
     }
+  }
+});
+
+test('only the isolated upload job reads the Cloud Agent Sentry bundle', () => {
+  const file = 'cloud-agent-sentry-sourcemaps.yml';
+  const jobs = Object.keys(workers.jobs).filter(id =>
+    /^(deploy-manual|deploy-changed|deploy-cloud-agent-after-session-ingest)(-sts)?$/.test(id)
+  );
+  assert.equal(jobs.length, 6);
+  const callers = readdirSync(new URL('../.github/workflows/', import.meta.url))
+    .filter(name => /\.ya?ml$/.test(name))
+    .flatMap(name => {
+      const parsed = load(
+        readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), 'utf8')
+      );
+      return Object.entries(parsed.jobs).flatMap(([id, job]) =>
+        job.uses?.includes(`/.github/workflows/${file}`) ? [`${name}:${id}`] : []
+      );
+    });
+  assert.deepEqual(callers, ['deploy-workers.yml:upload-cloud-agent-sentry']);
+  const caller = workers.jobs['upload-cloud-agent-sentry'];
+  assert.deepEqual(caller.needs.toSorted(), jobs.toSorted());
+  const enabled = `${SENTRY_SOURCE} == 'sts' && github.ref == 'refs/heads/main'`;
+  assert.ok(caller.if.includes(`${enabled} &&`));
+  assert.equal(caller.secrets, undefined);
+  for (const [target_environment, source] of [
+    ['production', 'sts'],
+    ['staging', 'secret'],
+  ]) {
+    assert.equal(
+      evaluateExpression(SENTRY_SOURCE, {
+        inputs: { target_environment },
+        vars: { SENTRY_CI_SECRET_SOURCE: 'sts', SENTRY_CI_SECRET_SOURCE_STAGING: 'secret' },
+      }),
+      source
+    );
+  }
+  for (const id of jobs) {
+    const { steps } = workers.jobs[id];
+    const stage = steps.find(step => step.id === 'sentry-stage');
+    const handoff = steps.find(step => step.name === 'Hand over Cloud Agent Sentry source maps');
+    assert.ok(stage.if.startsWith(enabled));
+    assert.match(stage.run, /pnpm run sentry:sourcemaps "\$stage"/);
+    assert.match(stage.run, /GITHUB_RUN_ID.*GITHUB_RUN_ATTEMPT.*SOURCE_SHA/);
+    assert.doesNotMatch(JSON.stringify(stage), /SENTRY_AUTH_TOKEN|sts-bundle/);
+    assert.equal(handoff.if, "steps.sentry-stage.outcome == 'success'");
+    assert.equal(handoff.with.name, 'cloud-agent-sentry-${{ github.run_attempt }}');
+  }
+  const { upload } = workflow('cloud-agent-sentry-sourcemaps').jobs;
+  assert.deepEqual(upload.environment, {
+    name: '${{ inputs.target_environment }}',
+    deployment: false,
+  });
+  assert.equal(upload.permissions['id-token'], 'write');
+  assert.equal(upload['continue-on-error'], true);
+  const [checkout, bundle, consume] = upload.steps;
+  assert.equal(checkout.with['persist-credentials'], false);
+  assert.equal(checkout.with.ref, undefined, 'trust the workflow commit, not the deployed ref');
+  assert.equal(bundle.uses, './.github/actions/sts-bundle');
+  assert.equal(bundle.with.secrets, 'SENTRY_AUTH_TOKEN');
+  assert.equal(consume.env.SENTRY_AUTH_TOKEN, '${{ steps.sts.outputs.SENTRY_AUTH_TOKEN }}');
+  assert.match(consume.run, /unzip -p.*cloud-agent-sentry\.tgz/);
+  assert.match(consume.run, /\[\[ \$actual == "\$integrity" \]\]/);
+  assert.match(consume.run, /os\.execve\(cli, \[cli, \*argv\], \{/);
+  assert.match(consume.run, /'SENTRY_URL': 'https:\/\/sentry\.io\/'/);
+});
+
+test('the Sentry hand-off permits maps and a fixed upload command only', () => {
+  const root = mkdtempSync(join(tmpdir(), 'sentry-handoff-'));
+  const check = (...args) => spawnSync('bash', ['scripts/ci/check-sentry-handoff.sh', ...args]);
+  try {
+    const stage = join(root, 'stage');
+    mkdirSync(join(stage, '0'), { recursive: true });
+    const upload = [
+      'sourcemaps',
+      'upload',
+      '--org',
+      'kilo-code',
+      '--project',
+      'kilo-cloud-agent',
+      '--strict',
+      '--validate',
+      '--no-rewrite',
+      '--wait-for',
+      '120',
+      '0/index.js',
+      '0/index.js.map',
+    ];
+    writeFileSync(join(stage, '0', 'index.js'), 'code');
+    writeFileSync(join(stage, '0', 'index.js.map'), '{}');
+    writeFileSync(join(stage, 'handoff.json'), '{}');
+    writeFileSync(join(stage, 'uploads.json'), JSON.stringify([upload]));
+    const archive = join(root, 'maps.tgz');
+    const pack = () => execFileSync('tar', ['-czf', archive, '-C', stage, '.']);
+    pack();
+    assert.equal(check(archive).status, 0);
+    assert.equal(check('--workdir', stage).status, 0);
+    assert.equal(check('--upload-args', stage, '0').status, 0);
+    for (const suffix of [
+      ['--url', 'https://example.invalid'],
+      ['0/../index.js'],
+      ['--release', 'bad'],
+      ['0/index.js\u0000x'],
+    ]) {
+      writeFileSync(join(stage, 'uploads.json'), JSON.stringify([[...upload, ...suffix]]));
+      assert.notEqual(check('--upload-args', stage, '0').status, 0);
+    }
+    symlinkSync('index.js', join(stage, '0', 'link.js'));
+    pack();
+    assert.notEqual(check(archive).status, 0, 'links cannot be extracted');
+    rmSync(join(stage, '0', 'link.js'));
+    writeFileSync(join(stage, '.sentryclirc'), '[defaults]');
+    pack();
+    assert.notEqual(check(archive).status, 0, 'config cannot be extracted');
+    assert.notEqual(check('--workdir', stage).status, 0, 'config cannot be loaded');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
 
@@ -3269,7 +3393,7 @@ test('the STS twins check the switch their environment reads, and only exactly `
   assert.equal(effectiveText({ DEPLOY_TOKEN_SOURCE_PRODUCTION: 'sts' }, 'production'), 'sts');
 });
 
-test('only the STS twins hold an OIDC token, and none reads the stored deploy secrets', () => {
+test('only the STS twins and isolated Sentry upload hold OIDC and none reads stored deploy secrets', () => {
   const twins = [
     ...STS_TWINS.map(([file, id]) => [file, `${id}-sts`]),
     [mcpCatalog, 'catalog-index-sts'],
@@ -3278,7 +3402,13 @@ test('only the STS twins hold an OIDC token, and none reads the stored deploy se
     assert.equal(file.permissions['id-token'], undefined, 'no workflow-level id-token');
     for (const [id, job] of Object.entries(file.jobs)) {
       const sts = twins.some(([twinFile, twinId]) => twinFile === file && twinId === id);
-      assert.equal(job.permissions?.['id-token'], sts ? 'write' : undefined, `${id} id-token`);
+      const sentry = file === workers && id === 'upload-cloud-agent-sentry';
+      assert.equal(
+        job.permissions?.['id-token'],
+        sts || sentry ? 'write' : undefined,
+        `${id} id-token`
+      );
+      if (sentry) assert.doesNotMatch(JSON.stringify(job), STORED_DEPLOY_SECRET);
       const text = JSON.stringify(job);
       if (sts) {
         assert.doesNotMatch(text, STORED_DEPLOY_SECRET, `${id} reads no stored deploy secret`);

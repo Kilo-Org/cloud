@@ -253,8 +253,13 @@
       "requestMethod": "GET"
     },
     "backfill-users": {
-      "schedule": "20 * * * *",
+      "schedule": "20 2 * * *",
       "path": "/api/cron/backfill-users",
+      "requestMethod": "GET"
+    },
+    "backfill-numeric-ids": {
+      "schedule": "50 * * * *",
+      "path": "/api/cron/backfill-numeric-ids",
       "requestMethod": "GET"
     },
     "recover-code-reviews": {

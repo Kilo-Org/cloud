@@ -106,7 +106,7 @@ test('emits a success event with per-backfill metadata', async () => {
   const before = Date.now();
   const response = await GET(request('Bearer cron-secret'));
 
-  expect(maxDuration).toBe(420);
+  expect(maxDuration).toBe(300);
   const { deadlineAt } = jest.mocked(runScheduledBackfills).mock.calls[0][0];
   expect(deadlineAt).toBeGreaterThan(before);
   expect(deadlineAt - before).toBeLessThanOrEqual(maxDuration * 1000 - 60_000);

@@ -7,19 +7,14 @@ import { backfillBlockedAtBatch } from '@/lib/backfills/blocked-at';
 import { backfillBlockedUserPepperBatch } from '@/lib/backfills/blocked-user-pepper';
 import { backfillEmailDomainBatch } from '@/lib/backfills/email-domain';
 import { backfillNormalizedEmailBatch } from '@/lib/backfills/normalized-email';
-import {
-  backfillOrganizationNumericIdBatch,
-  backfillUserNumericIdBatch,
-} from '@/lib/backfills/numeric-ids';
 import { backfillSafetyIdentifiersBatch } from '@/lib/backfills/safety-identifiers';
 
 type ScheduledBackfill = {
   name: string;
-  run: (params: { deadlineAt: number }) => Promise<BackfillBatchResult>;
+  run: () => Promise<BackfillBatchResult>;
 };
 
-// Email domains are filled before blacklisted domains are blocked. Numeric ids run last because
-// they batch until the deadline instead of a fixed number of batches.
+// Email domains are filled before blacklisted domains are blocked.
 const scheduledBackfills: ScheduledBackfill[] = [
   { name: 'normalized_email', run: backfillNormalizedEmailBatch },
   { name: 'email_domain', run: backfillEmailDomainBatch },
@@ -31,11 +26,9 @@ const scheduledBackfills: ScheduledBackfill[] = [
         domains: await listBlacklistedDomains(),
       }),
   },
-  { name: 'blocked_at', run: () => backfillBlockedAtBatch() },
-  { name: 'blocked_user_pepper', run: () => backfillBlockedUserPepperBatch() },
+  { name: 'blocked_at', run: backfillBlockedAtBatch },
+  { name: 'blocked_user_pepper', run: backfillBlockedUserPepperBatch },
   { name: 'safety_identifiers', run: backfillSafetyIdentifiersBatch },
-  { name: 'organization_numeric_id', run: backfillOrganizationNumericIdBatch },
-  { name: 'user_numeric_id', run: backfillUserNumericIdBatch },
 ];
 
 export type ScheduledBackfillOutcome = { name: string } & (
@@ -58,7 +51,7 @@ export async function runScheduledBackfills(params: {
       continue;
     }
     try {
-      outcomes.push({ name, status: 'completed', ...(await run(params)) });
+      outcomes.push({ name, status: 'completed', ...(await run()) });
     } catch (error) {
       console.error('Scheduled backfill failed', {
         backfill: name,

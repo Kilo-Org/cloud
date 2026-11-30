@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { signOut } from 'next-auth/react';
+import { useBrowserSignOut } from '@/lib/auth/browser-sign-out';
 import { BlockedNotification } from '@/components/auth/BlockedNotification';
 import { INLINE_LINK_TOUCH_TARGET } from '@/components/auth/touch-targets';
 import { getProviderById } from '@/lib/auth/provider-metadata';
@@ -54,6 +54,8 @@ export function AuthErrorNotification({
   /** True inside the app shell, which renders no link out of itself. */
   shell?: boolean;
 }) {
+  const signOutBrowser = useBrowserSignOut();
+
   if (error === 'BLOCKED') return <BlockedNotification shell={shell} />;
 
   if (error === 'DIFFERENT-OAUTH')
@@ -144,7 +146,7 @@ export function AuthErrorNotification({
                 // A signed-in browser skips the sign-in page, so the old
                 // session ends first; the new sign-in returns to this page.
                 onClick={() =>
-                  void signOut({
+                  void signOutBrowser({
                     callbackUrl: `/users/sign_in?callbackPath=${encodeURIComponent(window.location.pathname)}`,
                   })
                 }

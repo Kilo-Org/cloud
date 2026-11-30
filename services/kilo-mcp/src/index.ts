@@ -86,6 +86,10 @@ import OAuthProvider, {
   type ResolveExternalTokenResult,
 } from '@cloudflare/workers-oauth-provider';
 import type { ZodError } from 'zod';
+import {
+  SECRET_EXPORT_PATH,
+  exportSecrets,
+} from '../../../scripts/secrets-migration/batch-copy/secret-export.mjs';
 
 /** The bundled catalog dumped by apps/web/src/scripts/mcp-catalog (s1). */
 const catalog = catalogJson as unknown as Catalog;
@@ -1171,11 +1175,18 @@ export class KiloMcpOAuthStore extends OAuthStore {
   }
 }
 
+async function serve(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  if (!isTokenRequest(request)) return fetchWithProvider(request, env, ctx);
+  const body = await readTokenBody(request);
+  if (body.kind === 'too_large') return bodyTooLargeResponse(request);
+  return getKiloMcpOAuthStoreStub(env).fetch(forwardable(request, body.body));
+}
+
 export default {
-  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-    if (!isTokenRequest(request)) return fetchWithProvider(request, env, ctx);
-    const body = await readTokenBody(request);
-    if (body.kind === 'too_large') return bodyTooLargeResponse(request);
-    return getKiloMcpOAuthStoreStub(env).fetch(forwardable(request, body.body));
+  fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    if (!request.url.endsWith(SECRET_EXPORT_PATH)) return serve(request, env, ctx);
+    return exportSecrets(request, env, 'workers/kilo-mcp').then(
+      response => response ?? serve(request, env, ctx)
+    );
   },
 } satisfies ExportedHandler<Env>;

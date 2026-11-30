@@ -27,7 +27,7 @@ const authority: MintAuthority = {
   policies: loadPolicies({
     'bouncer-watch.yaml': `
 workload: bouncer-watch
-environments: [development]
+environments: [staging]
 identity:
   kind: worker-binding
 secrets: []
@@ -39,7 +39,7 @@ dynamic:
 `,
     'replica-reader.yaml': `
 workload: replica-reader
-environments: [development]
+environments: [staging]
 identity:
   kind: worker-binding
 secrets: []
@@ -51,21 +51,21 @@ dynamic:
 `,
     'plain-worker.yaml': `
 workload: plain-worker
-environments: [development]
+environments: [staging]
 identity:
   kind: worker-binding
 secrets: []
 `,
     'staging-worker.yaml': `
 workload: staging-worker
-environments: [staging]
+environments: [production]
 identity:
   kind: worker-binding
 secrets: []
 `,
     'ci-migrate.yaml': `
 workload: ci-migrate
-environments: [development]
+environments: [staging]
 identity:
   kind: github-oidc
   repository: acme/repo
@@ -245,7 +245,7 @@ function issued(result: LeaseResult): Extract<LeaseResult, { status: 'ok' }> {
 /** A creation request straight to the lease object, as `serveLease` sends it. */
 function objectRequest(overrides: Partial<LeaseCreateRequest> = {}): LeaseCreateRequest {
   return {
-    environment: 'development',
+    environment: 'staging',
     caller: {
       workload: 'bouncer-watch',
       identity: 'worker-binding',
@@ -363,7 +363,7 @@ describe('worker-binding lease', () => {
         body: {
           dynamicSecretName: 'replica-read',
           projectSlug: 'test-project',
-          environmentSlug: 'development',
+          environmentSlug: 'staging',
           path: '/dynamic/replica-read',
           ttl: '3600s',
         },
@@ -373,7 +373,7 @@ describe('worker-binding lease', () => {
     expect(events.map(event => event.type)).toEqual(['ai.kilo.sts.lease.created']);
     expect(events[0].data.attributes).toEqual({
       workload: 'bouncer-watch',
-      environment: 'development',
+      environment: 'staging',
       identity: 'worker-binding',
       channel: 'worker-binding',
       grant: 'replica-read',
@@ -598,7 +598,7 @@ describe('revoke', () => {
         path: `/api/v1/dynamic-secrets/leases/${created.leaseId}`,
         body: {
           projectSlug: 'test-project',
-          environmentSlug: 'development',
+          environmentSlug: 'staging',
           path: '/dynamic/replica-read',
         },
       },
@@ -955,7 +955,7 @@ describe('revoke', () => {
           {
             statusCode: 404,
             message:
-              "Folder with path '/dynamic/replica-read' in environment with slug 'development' not found",
+              "Folder with path '/dynamic/replica-read' in environment with slug 'staging' not found",
             error: 'NotFound',
           },
           { status: 404 }

@@ -7,13 +7,12 @@ import {
 } from '@kilocode/secrets-client';
 
 /**
- * Every secret this Worker reads, by its STS bundle name (design 4.7: canonical names, no
- * environment suffix) mapped to the binding it reads today. `NEXTAUTH_SECRET` resolves from
+ * STS bundle names mapped to the legacy bindings used for rollback. Both values resolve from
  * `/shared`; services/sts/policy/kilo-ai-attribution.yaml grants both names.
  */
 const BINDINGS = {
   NEXTAUTH_SECRET: 'NEXTAUTH_SECRET',
-  ADMIN_SECRET: 'ADMIN_SECRET',
+  AI_ATTRIBUTION_ADMIN_SECRET: 'ADMIN_SECRET',
 } as const;
 
 export type AiAttributionSecretName = keyof typeof BINDINGS;
@@ -96,7 +95,7 @@ export async function readAiAttributionSecret(
   return typeof value === 'string' ? value : value.get();
 }
 
-type ComparedName = Extract<AiAttributionSecretName, 'ADMIN_SECRET'>;
+type ComparedName = Extract<AiAttributionSecretName, 'AI_ATTRIBUTION_ADMIN_SECRET'>;
 type Comparison = 'match' | 'mismatch' | 'unproven';
 const compared = new WeakMap<BundleBinding, Set<ComparedName>>();
 

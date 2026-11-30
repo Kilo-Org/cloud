@@ -2,10 +2,11 @@ import { putImmutableExact, deadLetterKey } from '../../relay/archive';
 import type { ArchiveBucket, ExactWriteStage } from '../../relay/archive';
 
 /**
- * Dead-letter backup custody: the exact raw bytes of a dead letter whose create-only R2 write
- * failed, held in its StreamDO's SQLite-backed store until R2 confirms them under their immutable
- * key. It is retention only: it never touches the head, pending custody or the hot copy, and it
- * never decides a message's delivery, which stays with the queue.
+ * Dead-letter backup custody left by a previous build: the exact raw bytes of a dead letter whose
+ * create-only R2 write failed, held in its StreamDO's SQLite-backed store until R2 confirms them
+ * under their immutable key. This lane now only drains rows already held: no new backup is
+ * admitted, nothing reads or replays dead-letter objects already in R2, and every outcome is
+ * logged rather than paged. It never decides a message's delivery, which stays with the queue.
  */
 
 /** The StreamDO that holds bodies with no readable stream, and every refused batch. */
@@ -28,8 +29,6 @@ export const DEAD_LETTER_BACKUP_SLICE_BUDGET_MS = 3_000;
 export const DEAD_LETTER_BACKUP_WATCHDOG_MS = 5 * 60 * 1000;
 /** A row still failing its R2 write this long after the handoff is logged as stuck, once. */
 export const DEAD_LETTER_BACKUP_STUCK_AFTER_MS = 60 * 60 * 1000;
-/** Parked-row pages of one object go out at most once per this window, as one summary. */
-export const DEAD_LETTER_BACKUP_PAGE_INTERVAL_MS = 60 * 60 * 1000;
 const ROW_PREFIX = 'dead_letter_backup:';
 /**
  * The due index: one key per active row, `<prefix><notBefore, 15 digits>:<R2 key>`, so a listing
@@ -65,17 +64,6 @@ export type DeadLetterBackupInput = {
   disposition: DeadLetterDisposition;
 };
 
-/**
- * `held` means the exact bytes are durable in this object (`existing`: an identical handoff was
- * already held, verified byte for byte against the stored row). `refused` means nothing new was
- * stored and the caller keeps today's path: `conflict` is the same key with other or no longer
- * verifiable bytes, `full` a cap, `misrouted` a key or object that does not belong together,
- * `too_large` a body above any queue message.
- */
-export type DeadLetterBackupReceipt =
-  | { kind: 'held'; held: 'new' | 'existing'; rows: number; bytes: number }
-  | { kind: 'refused'; reason: 'misrouted' | 'too_large' | 'conflict' | 'full' };
-
 type BackupRetry = {
   attempts: number;
   notBefore: number;
@@ -102,13 +90,14 @@ type ParkDetail = 'size' | 'content' | 'row_integrity';
 type ConflictRow = BackupRow & { conflict: { detail: ParkDetail; at: number } };
 
 /**
- * Rows (parked rows included) and bytes the caps charge; `conflicts` are parked rows, never
- * retried; `unpaged` are parked rows whose summary page has not gone out yet. One read of this
- * record tells the constructor and the alarm whether the object needs a wake.
+ * Rows (parked rows included) and bytes a previous build charged; `conflicts` are parked rows,
+ * never retried; `unpaged` are parked rows a previous build had not yet summarised, which the
+ * drain now logs once and clears. One read of this record tells the alarm whether the object
+ * needs a wake.
  */
 export type BackupCounters = { rows: number; bytes: number; conflicts: number; unpaged: number };
 
-/** The first parked row since the last page: stream, range and class only, never a key or id. */
+/** The first parked row a previous build had not yet summarised: stream, range and class only. */
 type PageSample = {
   stream: string | null;
   fromSeq: number | null;
@@ -116,7 +105,7 @@ type PageSample = {
   detail: ParkDetail;
 };
 
-/** Parked rows noted since the last page, by class, and when that page went out. */
+/** Parked rows noted since a previous build's last summary, by class. */
 type BackupPageState = {
   lastPageAt: number | null;
   conflicts: number;
@@ -129,7 +118,6 @@ export type BackupContext = {
   bucket: ArchiveBucket;
   /** True when this object is `idFromName(name)`; no network. */
   ownsStream(name: string): boolean;
-  page(text: string): Promise<void>;
   backoffMs(attempts: number): number;
 };
 
@@ -147,10 +135,6 @@ function dueStart(notBefore: number): string {
 
 function dueKey(notBefore: number, key: string): string {
   return `${dueStart(notBefore)}:${key}`;
-}
-
-function charged(counters: BackupCounters): number {
-  return counters.bytes + counters.rows * DEAD_LETTER_BACKUP_ROW_OVERHEAD_BYTES;
 }
 
 async function readCounters(storage: DurableObjectStorage): Promise<BackupCounters> {
@@ -186,8 +170,8 @@ export function hasActiveRows(counters: BackupCounters | undefined): boolean {
 }
 
 /**
- * True while the object owes work to a future wake: an R2 write, or a parked-row page that the
- * hourly window held back. The constructor re-arms a lost alarm from this one read.
+ * True while the object owes work to a future wake: an R2 write, or a parked-row summary a
+ * previous build left unwritten, which the next drain logs and clears.
  */
 export function needsWake(counters: BackupCounters | undefined): boolean {
   return hasActiveRows(counters) || (counters?.unpaged ?? 0) > 0;
@@ -215,108 +199,6 @@ async function rowIntact(ctx: BackupContext, key: string, row: BackupRow): Promi
   if (!belongsHere(ctx, row.owner, row.key, row.enqueuedAt, row.messageId)) return false;
   if (!(row.bytes instanceof Uint8Array) || row.bytes.byteLength !== row.size) return false;
   return (await sha256Bytes(row.bytes)) === row.digest;
-}
-
-/** True when an intact stored row holds exactly `bytes`, compared byte for byte. */
-async function rowHolds(
-  ctx: BackupContext,
-  key: string,
-  row: BackupRow,
-  bytes: Uint8Array<ArrayBuffer>,
-  digest: string
-): Promise<boolean> {
-  if (!(await rowIntact(ctx, key, row))) return false;
-  if (row.digest !== digest || row.bytes.byteLength !== bytes.byteLength) return false;
-  return row.bytes.every((byte, index) => byte === bytes[index]);
-}
-
-/**
- * Takes one dead letter's exact bytes into custody. The row, its due-index entry, its counters
- * and (when nothing earlier is scheduled) the alarm for its first R2 retry are one atomic write,
- * done before this returns `held`: the caller may rely on the receipt only after the row and its
- * wake are durable. A repeated handoff is `held` only when the stored row (active or parked) is
- * intact and holds the same bytes; anything else for that key is refused and nothing is replaced.
- */
-export async function retain(
-  ctx: BackupContext,
-  input: DeadLetterBackupInput
-): Promise<DeadLetterBackupReceipt> {
-  if (!belongsHere(ctx, input.owner, input.key, input.enqueuedAt, input.messageId)) {
-    return { kind: 'refused', reason: 'misrouted' };
-  }
-  if (
-    !(input.bytes instanceof Uint8Array) ||
-    input.bytes.byteLength > DEAD_LETTER_BACKUP_MAX_BODY_BYTES
-  ) {
-    return { kind: 'refused', reason: 'too_large' };
-  }
-  // A tight copy: a view's underlying buffer may be larger than the body it describes.
-  const bytes = input.bytes.slice();
-  const digest = await sha256Bytes(bytes);
-  const storage = ctx.storage;
-  const [active, parked, counters] = await Promise.all([
-    storage.get<BackupRow>(rowKey(input.key)),
-    storage.get<ConflictRow>(conflictKey(input.key)),
-    readCounters(storage),
-  ]);
-  const held = active ?? parked;
-  if (held) {
-    if (!(await rowHolds(ctx, input.key, held, bytes, digest))) {
-      return { kind: 'refused', reason: 'conflict' };
-    }
-    if (active) {
-      const scheduled = await storage.getAlarm();
-      if (scheduled === null || scheduled > active.retry.notBefore) {
-        await storage.setAlarm(active.retry.notBefore);
-      }
-    }
-    return { kind: 'held', held: 'existing', rows: counters.rows, bytes: charged(counters) };
-  }
-
-  const after: BackupCounters = {
-    rows: counters.rows + 1,
-    bytes: counters.bytes + bytes.byteLength,
-    conflicts: counters.conflicts,
-    unpaged: counters.unpaged,
-  };
-  if (after.rows > DEAD_LETTER_BACKUP_MAX_ROWS || charged(after) > DEAD_LETTER_BACKUP_MAX_BYTES) {
-    return { kind: 'refused', reason: 'full' };
-  }
-
-  const now = Date.now();
-  const row: BackupRow = {
-    key: input.key,
-    owner: input.owner,
-    enqueuedAt: input.enqueuedAt,
-    messageId: input.messageId,
-    queue: input.queue,
-    disposition: input.disposition,
-    bytes,
-    size: bytes.byteLength,
-    digest,
-    heldAt: now,
-    // The caller's own write just failed: the first retry waits one backoff step.
-    retry: {
-      attempts: 0,
-      notBefore: now + ctx.backoffMs(1),
-      stage: null,
-      error: null,
-      stuck: false,
-    },
-  };
-  const scheduled = await storage.getAlarm();
-  // One atomic write (no await between the calls): the row, its due entry, the counters that cap
-  // it, and the wake, which only ever moves an existing alarm earlier.
-  const commit: Promise<unknown>[] = [
-    storage.put<BackupRow>(rowKey(input.key), row),
-    storage.put<string>(dueKey(row.retry.notBefore, input.key), input.key),
-    storage.put<BackupCounters>(DEAD_LETTER_BACKUP_COUNTERS_KEY, after),
-  ];
-  if (scheduled === null || scheduled > row.retry.notBefore) {
-    commit.push(storage.setAlarm(row.retry.notBefore));
-  }
-  await Promise.all(commit);
-  return { kind: 'held', held: 'new', rows: after.rows, bytes: charged(after) };
 }
 
 function logFields(row: BackupRow) {
@@ -455,35 +337,15 @@ async function settleRow(ctx: BackupContext, indexKey: string, row: BackupRow): 
   }
 }
 
-function pageText(page: BackupPageState): string {
-  const parts: string[] = [];
-  if (page.conflicts > 0) {
-    parts.push(`${page.conflicts} whose R2 key already holds different bytes (R2 conflict)`);
-  }
-  if (page.invalid > 0) {
-    parts.push(
-      `${page.invalid} whose retained row no longer matches its own digest or key (invalid custody row)`
-    );
-  }
-  const sample = page.sample;
-  const range =
-    sample && sample.fromSeq !== null && sample.toSeq !== null
-      ? ` seq ${sample.fromSeq}..${sample.toSeq}`
-      : '';
-  const first = sample
-    ? ` First: ${sample.stream ?? 'unknown stream'}${range} (${sample.detail === 'row_integrity' ? 'invalid custody row' : `R2 conflict, ${sample.detail}`}).`
-    : '';
-  return `audit-relay dead-letter backup custody parked dead letter(s): ${parts.join('; ')}.${first} Parked rows are kept unchanged and never retried`;
-}
-
 /**
  * The backup lane of the shared alarm. Reads only due rows, earliest deadline first, through the
  * due index (so rows still backing off can never hide a due one), writes at most
- * `DEAD_LETTER_BACKUP_ROWS_PER_WAKE` of them within the slice budget, and returns the earliest
- * wake it needs: the next deadline in the index (at once when more rows are already due), the
- * watchdog while any row still owes its write, and the page window for a held-back summary.
- * Parked rows have no due entry and are never read here again. It reads and writes only its own
- * keys. `counters` is the caller's current read, so an object with no backup rows pays nothing.
+ * `DEAD_LETTER_BACKUP_ROWS_PER_WAKE` of them within the slice budget to their existing immutable
+ * keys, and returns the earliest wake it needs: the next deadline in the index (at once when
+ * more rows are already due) and the watchdog while any row still owes its write. Parked rows
+ * have no due entry and are never read here again; a summary a previous build left unwritten is
+ * logged once and cleared. It reads and writes only its own keys. `counters` is the caller's
+ * current read, so an object with no backup rows pays nothing.
  */
 export async function drain(
   ctx: BackupContext,
@@ -520,26 +382,27 @@ export async function drain(
 
   const page = await readPage(storage);
   if (page.conflicts + page.invalid > 0) {
-    const now = Date.now();
-    const openAt =
-      page.lastPageAt === null ? now : page.lastPageAt + DEAD_LETTER_BACKUP_PAGE_INTERVAL_MS;
-    if (openAt <= now) {
-      // The window and the cleared page debt are written before the page goes out, so a retried
-      // run cannot page twice.
-      const counted = await readCounters(storage);
-      await Promise.all([
-        storage.put<BackupPageState>(PAGE_KEY, {
-          lastPageAt: now,
-          conflicts: 0,
-          invalid: 0,
-          sample: null,
-        }),
-        storage.put<BackupCounters>(DEAD_LETTER_BACKUP_COUNTERS_KEY, { ...counted, unpaged: 0 }),
-      ]);
-      await ctx.page(pageText(page));
-    } else {
-      dues.push(openAt);
-    }
+    const counted = await readCounters(storage);
+    await Promise.all([
+      storage.put<BackupPageState>(PAGE_KEY, {
+        lastPageAt: page.lastPageAt,
+        conflicts: 0,
+        invalid: 0,
+        sample: null,
+      }),
+      storage.put<BackupCounters>(DEAD_LETTER_BACKUP_COUNTERS_KEY, { ...counted, unpaged: 0 }),
+    ]);
+    console.error(
+      JSON.stringify({
+        event: 'audit_relay.dead_letter_backup_parked',
+        conflicts: page.conflicts,
+        invalid: page.invalid,
+        stream: page.sample?.stream ?? null,
+        fromSeq: page.sample?.fromSeq ?? null,
+        toSeq: page.sample?.toSeq ?? null,
+        detail: page.sample?.detail ?? null,
+      })
+    );
   }
   return dues.length > 0 ? Math.min(...dues) : null;
 }

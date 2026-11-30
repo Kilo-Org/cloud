@@ -1,6 +1,5 @@
 workload: audit-relay
 environments:
-  - development
   - staging
   - production
 identity:
@@ -8,3 +7,7 @@ identity:
 secrets:
   - AUDIT_RELAY_AXIOM_TOKEN
   - AUDIT_RELAY_SLACK_WEBHOOK_PAGE
+environmentGrants:
+  production:
+    secrets:
+      - O11Y_SLACK_WEBHOOK_PAGE

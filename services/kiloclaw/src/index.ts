@@ -49,6 +49,10 @@ import { KILOCLAW_ACTIVE_INSTANCE_COOKIE } from './config';
 import { timingMiddleware } from './middleware/analytics';
 import type { RegistryEntry } from './durable-objects/kiloclaw-registry';
 import type { ProviderRoutingTarget } from './providers/types';
+import {
+  SECRET_EXPORT_PATH,
+  exportSecrets,
+} from '../../../scripts/secrets-migration/batch-copy/secret-export.mjs';
 
 // Export DOs (match wrangler.jsonc class_name bindings)
 export { KiloClawInstance } from './durable-objects/kiloclaw-instance';
@@ -1083,6 +1087,14 @@ app.all('*', async c => {
 
 export default class extends WorkerEntrypoint<KiloClawEnv> {
   fetch(request: Request) {
+    if (!request.url.endsWith(SECRET_EXPORT_PATH)) return this.#serve(request);
+    return exportSecrets(request, this.env, 'workers/kiloclaw').then(
+      response => response ?? this.#serve(request)
+    );
+  }
+
+  // A true private method: not exposed over RPC like the entrypoint's public methods.
+  #serve(request: Request) {
     if (!didLogGoogleBrokerConfig) {
       const missing = missingGoogleBrokerEnv(this.env);
       if (missing.length > 0) {

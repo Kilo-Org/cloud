@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { z } from 'zod';
 import {
+  LOCAL_STS_ISSUER,
   STS_ISSUERS,
   STS_O11Y_ALERTING_READ,
   STS_O11Y_ALERTING_WRITE,
@@ -63,6 +64,7 @@ async function loadClient(config: {
   secret?: string;
   url?: string;
   runtime?: Runtime;
+  stsUrl?: string;
 }) {
   setRuntime(config.runtime ?? PRODUCTION);
   jest.resetModules();
@@ -70,6 +72,7 @@ async function loadClient(config: {
     O11Y_SERVICE_URL: config.url ?? PRODUCTION_URL,
     O11Y_KILO_GATEWAY_CLIENT_SECRET: config.secret ?? SECRET,
     O11Y_ALERTING_SENDER_AUTH: config.auth ?? '',
+    STS_URL: config.stsUrl ?? '',
   }));
   const client = await import('./o11y-client');
   const { ServiceTokenError } = await import('@kilocode/service-token-client');
@@ -181,10 +184,10 @@ describe('O11Y_ALERTING_SENDER_AUTH', () => {
     ).toEqual({ kind: 'refused', reason: 'sts_production_only' });
   });
 
-  test('a process outside Vercel maps to development STS and the local o11y origin', () => {
+  test('a process outside Vercel maps to staging STS and the local o11y origin', () => {
     expect(
       resolveO11yAlertingSender({ auth: 'sts', serviceUrl: LOCAL_URL, secret: '', runtime: LOCAL })
-    ).toEqual({ kind: 'sts', environment: 'development' });
+    ).toEqual({ kind: 'sts', environment: 'staging' });
   });
 });
 
@@ -232,7 +235,7 @@ describe('o11y alerting client, sts', () => {
     '%s sends only a %o token from production STS, never the secret',
     async (method, scope) => {
       mockTokenGet.mockResolvedValue(TOKEN);
-      const { client } = await loadClient({ auth: 'sts' });
+      const { client } = await loadClient({ auth: 'sts', stsUrl: STS_ISSUERS.production });
       await expect(send(client, method)).resolves.toEqual({ success: true });
 
       expect(mockCreateHttpServiceTokens).toHaveBeenCalledTimes(1);
@@ -250,12 +253,50 @@ describe('o11y alerting client, sts', () => {
     }
   );
 
-  test('a process outside Vercel mints from development STS for the local o11y', async () => {
+  test('a local process naming the sts-local issuer mints from it for the local o11y', async () => {
+    mockTokenGet.mockResolvedValue(TOKEN);
+    const { client } = await loadClient({
+      auth: 'sts',
+      url: LOCAL_URL,
+      runtime: LOCAL,
+      stsUrl: LOCAL_STS_ISSUER,
+    });
+    await send(client, 'GET');
+    expect(mockCreateHttpServiceTokens.mock.calls[0]?.[0].stsUrl).toBe(LOCAL_STS_ISSUER);
+    expect(mockFetch.mock.calls[0]?.[0]).toBe(`${LOCAL_URL}/alerting/config`);
+  });
+
+  test('a local process naming staging STS keeps minting from staging', async () => {
+    mockTokenGet.mockResolvedValue(TOKEN);
+    const { client } = await loadClient({
+      auth: 'sts',
+      url: LOCAL_URL,
+      runtime: LOCAL,
+      stsUrl: STS_ISSUERS.staging,
+    });
+    await send(client, 'GET');
+    expect(mockCreateHttpServiceTokens.mock.calls[0]?.[0].stsUrl).toBe(STS_ISSUERS.staging);
+    expect(mockFetch.mock.calls[0]?.[0]).toBe(`${LOCAL_URL}/alerting/config`);
+  });
+
+  test('a local process naming no issuer mints from its environment STS', async () => {
     mockTokenGet.mockResolvedValue(TOKEN);
     const { client } = await loadClient({ auth: 'sts', url: LOCAL_URL, runtime: LOCAL });
     await send(client, 'GET');
-    expect(mockCreateHttpServiceTokens.mock.calls[0]?.[0].stsUrl).toBe(STS_ISSUERS.development);
+    expect(mockCreateHttpServiceTokens.mock.calls[0]?.[0].stsUrl).toBe(STS_ISSUERS.staging);
     expect(mockFetch.mock.calls[0]?.[0]).toBe(`${LOCAL_URL}/alerting/config`);
+  });
+
+  test('Vercel production never mints from the loopback issuer', async () => {
+    mockTokenGet.mockResolvedValue(TOKEN);
+    const { client } = await loadClient({
+      auth: 'sts',
+      runtime: PRODUCTION,
+      stsUrl: LOCAL_STS_ISSUER,
+    });
+    await send(client, 'GET');
+    expect(mockCreateHttpServiceTokens.mock.calls[0]?.[0].stsUrl).toBe(STS_ISSUERS.production);
+    expect(mockFetch.mock.calls[0]?.[0]).toBe(`${PRODUCTION_URL}/alerting/config`);
   });
 
   test.each([

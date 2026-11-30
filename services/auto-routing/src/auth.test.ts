@@ -340,7 +340,7 @@ describe('STS token checks', () => {
     ['a wrong audience', () => token('decide', { aud: 'o11y' }), 403],
     ['the scope of another route', () => token('adminRead', {}, 'ai-gateway'), 403],
     ['an expired token', () => token('decide', { iat: now - 900, exp: now - 600 }), 401],
-    ['a wrong issuer', () => token('decide', { iss: STS_ISSUERS.development }), 401],
+    ['a wrong issuer', () => token('decide', { iss: STS_ISSUERS.staging }), 401],
     ['another environment', () => token('decide', { env: 'staging' }), 401],
     ['a workload outside the route', () => token('decide', {}, 'web'), 403],
   ];

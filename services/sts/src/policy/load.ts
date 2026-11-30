@@ -1,5 +1,6 @@
 import {
   MIGRATION_RUN_GRANT,
+  STS_ENVIRONMENTS,
   type StsEnvironment,
   type StsScopeRegistry,
 } from '@kilocode/sts-contracts';
@@ -222,7 +223,7 @@ export function loadPolicies(
   // tokens. If every policy held its most at once (maxActive, times maxPerRun under per-run
   // limits), together they must still fit, so no deploy is refused with `account_limit` by
   // another workload's legitimate tokens.
-  for (const environment of ['development', 'staging', 'production'] as const) {
+  for (const environment of STS_ENVIRONMENTS) {
     const most = policies
       .filter(policy => policy.environments.includes(environment))
       .map(policy => cloudflareDeployGrant(policy))

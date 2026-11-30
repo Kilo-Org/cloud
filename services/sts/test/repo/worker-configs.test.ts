@@ -34,7 +34,7 @@ import {
 const readWorkerConfig = (root: string, path: string) =>
   parseWorkerConfig(path, experimental_readRawConfig({ config: join(root, path) }).rawConfig);
 
-const ALL_ENVIRONMENTS = ['development', 'staging', 'production'];
+const ALL_ENVIRONMENTS = ['staging', 'production'];
 const PATH = 'services/consumer/wrangler.jsonc';
 
 const shippedPolicies = () =>
@@ -65,7 +65,7 @@ const stsFixture = () =>
       },
       local: {
         name: 'sts-local',
-        vars: { STS_ENVIRONMENT: 'development' },
+        vars: { STS_ENVIRONMENT: 'staging' },
         queues: { producers: [{ binding: 'AUDIT_QUEUE', queue: 'kilo-audit-local' }] },
       },
     },
@@ -561,6 +561,10 @@ describe('worker config rules', () => {
     expect(stsVarProblems([sts({ ...vars, STS_ISSUER: 'https://sts.kiloapps.io' })])).toEqual([
       'services/sts/wrangler.jsonc (top level): STS_ISSUER is https://sts.kiloapps.io, expected https://sts-staging.kiloapps.io',
     ]);
+    // Only the local block names the loopback issuer; a deployed block never does.
+    expect(stsVarProblems([sts({ ...vars, STS_ISSUER: 'http://localhost:8825' })])).toEqual([
+      'services/sts/wrangler.jsonc (top level): STS_ISSUER is http://localhost:8825, expected https://sts-staging.kiloapps.io',
+    ]);
   });
 
   it('refuses an STS block that sweeps a replica it has no Hyperdrive binding for', () => {
@@ -775,7 +779,7 @@ describe('worker config rules', () => {
     expect(internalWorkerProblems(configs)).toEqual([]);
   });
 
-  it('accepts the UTS mint Worker binding STS as uts in staging and production, and only there', () => {
+  it('accepts the UTS mint Worker binding STS as uts in staging and production', () => {
     const utsBinding = (service: string) => ({
       binding: 'STS',
       service,
@@ -799,10 +803,12 @@ describe('worker config rules', () => {
         },
       });
     expect(workerConfigProblems([uts()], shippedPolicies())).toEqual([]);
+    // sts-local serves staging, so the uts policy now admits a local block that binds it; the
+    // deployment-name rule still refuses a local block in the deployable uts config.
     const withLocal = uts({ local: { services: [utsBinding('sts-local')] } });
-    expect(workerConfigProblems([withLocal], shippedPolicies())).toContain(
-      'services/uts/wrangler.jsonc (env.local): policy uts does not list development, which sts-local serves'
-    );
+    expect(workerConfigProblems([withLocal], shippedPolicies())).toEqual([
+      'services/uts/wrangler.jsonc (env.local) deploys as uts-local, which only the uts-local config deploys',
+    ]);
   });
 
   it('refuses a producer on an audit queue outside its own producer and environment', () => {
@@ -1134,14 +1140,14 @@ describe('deployment lists', () => {
       vars: { STS_ENVIRONMENT: 'production' },
       env: {
         staging: { name: 'sts-staging', vars: { STS_ENVIRONMENT: stagingEnvironment } },
-        local: { name: 'sts-local', vars: { STS_ENVIRONMENT: 'development' } },
+        local: { name: 'sts-local', vars: { STS_ENVIRONMENT: 'staging' } },
       },
     });
 
   it('requires the STS config to deploy exactly the listed names and environments', () => {
     expect(internalWorkerProblems([stsConfig('staging')])).toEqual([]);
     expect(internalWorkerProblems([stsConfig('production')])).toEqual([
-      'services/sts/wrangler.jsonc deploys sts-local=development, sts-staging=production, sts=production; STS_DEPLOYMENTS lists sts-local=development, sts-staging=staging, sts=production',
+      'services/sts/wrangler.jsonc deploys sts-local=staging, sts-staging=production, sts=production; STS_DEPLOYMENTS lists sts-local=staging, sts-staging=staging, sts=production',
     ]);
     expect(internalWorkerProblems([])).toEqual(['expected one config named sts, found 0']);
   });

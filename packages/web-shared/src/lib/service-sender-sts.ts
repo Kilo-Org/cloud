@@ -1,5 +1,6 @@
 import 'server-only';
 import type { ServiceTokenRequest } from '@kilocode/service-token-client';
+import type { StsEnvironment } from '@kilocode/sts-contracts';
 import {
   stsServiceToken,
   stsTokenFailure,
@@ -26,8 +27,11 @@ export async function serviceSenderToken(
   environment: ServiceSenderStsEnvironment,
   request: ServiceTokenRequest
 ): Promise<ServiceSenderToken> {
+  // Local development mints from staging STS, as the staging custom environment does; the
+  // `development` sender still sends that token over loopback only.
+  const stsEnvironment: StsEnvironment = environment === 'production' ? 'production' : 'staging';
   try {
-    return { kind: 'token', token: await stsServiceToken(environment, request) };
+    return { kind: 'token', token: await stsServiceToken(stsEnvironment, request) };
   } catch (error) {
     return { kind: 'failed', failure: stsTokenFailure(error) };
   }

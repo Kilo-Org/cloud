@@ -39,6 +39,10 @@ import {
   CodeReviewOrchestrator as CodeReviewOrchestratorBase,
   isBitbucketCloudReviewSessionInput,
 } from './code-review-orchestrator';
+import {
+  SECRET_EXPORT_PATH,
+  exportSecrets,
+} from '../../../scripts/secrets-migration/batch-copy/secret-export.mjs';
 
 // Export Durable Object (with Sentry instrumentation in production)
 export const CodeReviewOrchestrator = CodeReviewOrchestratorBase;
@@ -302,7 +306,12 @@ app.notFound(createNotFoundHandler());
 export { app };
 
 export default {
-  fetch: app.fetch,
+  fetch(request, env, ctx) {
+    if (!request.url.endsWith(SECRET_EXPORT_PATH)) return app.fetch(request, env, ctx);
+    return exportSecrets(request, env, 'workers/kilo-code-review-worker').then(
+      response => response ?? app.fetch(request, env, ctx)
+    );
+  },
   async scheduled(controller, env) {
     controller.noRetry();
     console.log(JSON.stringify(await runCallbackSecretCopy(controller, env)));

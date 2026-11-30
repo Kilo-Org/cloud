@@ -31,7 +31,7 @@ import {
  *   the deployment's Vercel identity, and only to the receiver's own origin; the secret is never
  *   read, and a missing token never falls back to it. Both Workers serve production only, so Vercel
  *   production mints from production STS and a process outside Vercel (local development) from
- *   development STS against the local Worker on loopback; the staging custom environment and
+ *   staging STS against the local Worker on loopback; the staging custom environment and
  *   previews send nothing. STS grants these scopes to the `ai-gateway` workload, so a build without
  *   `KILO_STS_WORKLOAD=ai-gateway` (inlined by `apps/ai-gateway/next.config.mjs`) sends nothing
  *   rather than ask for a token it cannot hold.
@@ -76,7 +76,11 @@ function resolveEdge(auth: string | undefined, url: string, runtime: VercelRunti
   if (process.env.KILO_STS_WORKLOAD !== 'ai-gateway') {
     return { kind: 'refused', reason: 'not_ai_gateway' };
   }
-  return sender;
+  // Local development reads staging STS, against the local Worker on loopback.
+  return {
+    kind: 'sts',
+    environment: sender.environment === 'production' ? 'production' : 'staging',
+  };
 }
 
 /** Reported once per switch and reason per process: decide and the table reads are hot paths. */

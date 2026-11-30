@@ -79,7 +79,12 @@ at `pg_stat_activity` and `pg_stat_progress_create_index` for progress.
 
 Every environment rule derives from `MIGRATION_PROXY_ENVIRONMENT` (`src/config.ts`), which also
 fixes the identity the attestation re-check expects (`ci-db-migrate` on `deploy-production.yml`,
-or `ci-db-migrate-staging` on `deploy-staging.yml`).
+or `ci-db-migrate-staging` on `deploy-staging.yml`). It accepts `production` and `staging` only:
+the local stack (contract §10 step 5) runs as `staging` and marks itself with
+`MIGRATION_PROXY_LOCAL: "1"` in `test/fixtures/e2e/wrangler.jsonc`, which a deployed
+configuration never sets. That marker, and no environment name, is what lets the fixture use a
+loopback fake GitHub and what makes the Worker address the plain Durable Object namespace and skip
+the deployed container `instance` name, neither of which workerd implements.
 
 | Var | Production | Staging |
 |---|---|---|
@@ -89,6 +94,7 @@ or `ci-db-migrate-staging` on `deploy-staging.yml`).
 | `MIGRATION_SESSION_SAMPLE_MINUTES` | `60` | `0` (required in direct mode) |
 | `MIGRATION_DB_TARGET` | the direct host, `<host>:5432/postgres` (set by setup) | `db.xrcpuwfztrhiazsslhuu.supabase.co:5432/postgres` |
 | `MIGRATION_PROXY_GITHUB_APP_ID`, `..._INSTALLATION_ID`, `MIGRATION_REVIEW_BASELINE_SHA` | set by setup | set by setup |
+| `MIGRATION_PROXY_LOCAL` | unset | unset (only the local fixture sets `"1"`) |
 
 Until setup fills the empty values, every request answers `config_invalid`. The bundle
 (`/workloads/migration-proxy`) holds `MIGRATION_PROXY_DB_PASSWORD` and

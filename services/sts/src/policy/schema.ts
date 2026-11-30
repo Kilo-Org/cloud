@@ -225,12 +225,11 @@ export const VercelIdentitySchema = z.strictObject({
 
 /**
  * The STS environments a Vercel environment may read (design 6.2): only `production` reaches
- * production values; a preview runs code from any branch, so it reads development values; a custom
- * environment reads staging values only.
+ * production values; a preview runs code from any branch, so it reads staging values like a custom
+ * environment.
  */
 export function vercelStsEnvironments(environment: VercelEnvironment): readonly StsEnvironment[] {
-  if (typeof environment !== 'string') return ['staging'];
-  return environment === 'production' ? ['production'] : ['development'];
+  return environment === 'production' ? ['production'] : ['staging'];
 }
 
 export function vercelEnvironmentKey(environment: VercelEnvironment): string {
@@ -467,7 +466,7 @@ const EnvironmentGrantsSchema = z.strictObject({
 
 export const PolicySchema = z.strictObject({
   workload: WorkloadNameSchema,
-  environments: z.array(StsEnvironmentSchema).min(1).max(3),
+  environments: z.array(StsEnvironmentSchema).min(1).max(2),
   identity: PolicyIdentitySchema,
   secrets: z.array(SecretNameSchema).max(256),
   /** Services this workload may mint a token for; empty mints nothing (default deny). */
@@ -485,7 +484,6 @@ export const PolicySchema = z.strictObject({
   /** Grants for one STS environment only, each key one of `environments`; absent adds none. */
   environmentGrants: z
     .strictObject({
-      development: EnvironmentGrantsSchema.optional(),
       staging: EnvironmentGrantsSchema.optional(),
       production: EnvironmentGrantsSchema.optional(),
     })

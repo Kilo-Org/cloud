@@ -371,7 +371,7 @@ const EXCEPTIONS = {
     signals: { primitive: 1 },
     pins: [
       'function sameValue(received: string, expected: string): boolean {',
-      "if (state === null || !sameValue(state, transaction.state)) return restart('state_mismatch');",
+      "if (!sameValue(state, transaction.state)) return restart('state_mismatch');",
     ],
   },
   'packages/web-shared/src/lib/uts-bff/kilo-web-key.ts': {
@@ -425,11 +425,6 @@ const EXCEPTIONS = {
       'Shared Worker user-route gate over the phase 2 library for UTS user tokens only (UTS issuer, no STS issuer, no PAT port); each Worker that adopts it is a listed surface',
     signals: { 'verify-library': 1 },
     pins: ["'@kilocode/verify'", 'issuer: UTS_ENDPOINTS[configured.environment].issuer'],
-  },
-  'services/audit-relay/src/relay/signing.ts': {
-    reason: 'Audit relay: Ed25519 signature of its own checkpoints, not a request credential',
-    signals: { primitive: 1 },
-    pins: ['export async function verifyEd25519('],
   },
   'services/code-review-infra/src/backend-auth.ts': {
     reason:
@@ -535,7 +530,7 @@ const EXCEPTIONS = {
     reason:
       'UTS development entry only (src/dev.ts): stand-in check of STS caller tokens from the local fake STS signer for the local end-to-end run',
     signals: { primitive: 1, 'auth-library-import': 1 },
-    pins: ["const DEVELOPMENT_STS_ISSUER = 'http://localhost:8825';", 'DEV_STS_JWKS_URL'],
+    pins: ["const DEV_STS_ISSUER = 'http://localhost:8825';", 'DEV_STS_JWKS_URL'],
   },
   'services/uts/src/sts-callers.ts': {
     reason:

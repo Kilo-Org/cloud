@@ -375,12 +375,12 @@ at the start of each entry.
 
 | Var | Meaning |
 |---|---|
-| `STS_ENVIRONMENT` | `development`, `staging` or `production`. Also the Durable Object name prefix. |
+| `STS_ENVIRONMENT` | `staging` or `production`. Also the Durable Object name prefix. |
 | `STS_ISSUER` | Public base URL, `https://sts.kiloapps.io` in production. |
 | `MANAGER_BASE_URL` | Infisical Cloud base URL, `https://eu.infisical.com`. |
 | `MANAGER_PROJECT_ID` | The Infisical project `kilo`. |
 | `MANAGER_PROJECT_SLUG` | The same project's slug, which the lease API takes instead of its id. Empty: this environment has no lease, and every lease request answers `unavailable` ([Database leases](#database-leases)). |
-| `MANAGER_ENVIRONMENT_SLUG` | `development`, `staging` or `production`. |
+| `MANAGER_ENVIRONMENT_SLUG` | `staging` or `production`. |
 | `MANAGER_IDENTITY_ID` | The Infisical machine identity STS logs in as, one per environment. |
 | `DO_JURISDICTION` | `eu` in production and staging, `none` locally. |
 | `TOKEN_SIGNING_KIDS_REVOKED` | Comma list of service-token signing kids taken out of service; empty by default (runbook above). |
@@ -422,7 +422,7 @@ Example:
 
 ```yaml
 workload: o11y
-environments: [development, staging, production]
+environments: [staging, production]
 identity:
   kind: worker-binding
 secrets:
@@ -482,7 +482,7 @@ it.
 
 ```yaml
 environmentGrants:
-  development:
+  staging:
     audiences: [uts-feed]
     scopes: ['uts-feed:revocation.read']
     secrets: [UTS_KILO_WEB_CLIENT_KEY]
@@ -519,13 +519,11 @@ Token and secret grants (secrets of the Worker-binding workloads are in their fi
 
 | Workload | Audience: scopes | Secrets | STS environments |
 |---|---|---|---|
-| `usage-ingest` | `web`: `web:sts.canary`, `web:usage.record` | none | development, staging, production |
-| `web` | `usage-ingest`: `usage-ingest:sts.canary`, `usage-ingest:usage.publish` | none | development, staging, production |
-| `web` | `o11y`: `o11y:api-metrics.write`, `o11y:alerting.read`, `o11y:alerting.write` | none | development, staging, production |
-| `web` | `uts-feed`: `uts-feed:revocation.read` | | development and staging (`environmentGrants`) |
-| `web` | `uts`: `uts:subjects.revoke`, `uts:browser-sessions.end`, `uts:api-credentials.revoke` | | development only (`environmentGrants`) |
-| `web` | | `UTS_KILO_WEB_CLIENT_KEY` | development and staging (`environmentGrants`) |
-| `web` | | `UTS_KILO_WEB_CLIENT_KEY_NEXT` (present only during a rotation) | development only (`environmentGrants`) |
+| `usage-ingest` | `web`: `web:sts.canary`, `web:usage.record` | none | staging, production |
+| `web` | `usage-ingest`: `usage-ingest:sts.canary`, `usage-ingest:usage.publish` | none | staging, production |
+| `web` | `o11y`: `o11y:api-metrics.write`, `o11y:alerting.read`, `o11y:alerting.write` | none | staging, production |
+| `web` | `uts-feed`: `uts-feed:revocation.read` | | staging only (`environmentGrants`) |
+| `web` | | `UTS_KILO_WEB_CLIENT_KEY` | staging only (`environmentGrants`) |
 | `web` | | `INTERNAL_API_SECRET` | staging and production only (`environmentGrants`) |
 | `web` | | `POSTGRES_URL`, `POSTGRES_REPLICA_US_URL`, `POSTGRES_REPLICA_EU_URL`, `POSTGRES_REPLICA_EU_URL_2` | staging and production only (`environmentGrants`) |
 | `web` | `bouncer`: `bouncer:decide`, `bouncer:usage.write`, `bouncer:signup.decide` | | production only (`environmentGrants`) |
@@ -534,8 +532,7 @@ Token and secret grants (secrets of the Worker-binding workloads are in their fi
 | `web` | `auto-routing`: `auto-routing:admin.read`, `auto-routing:admin.write`; `auto-routing-benchmark`: `auto-routing-benchmark:admin.read`, `auto-routing-benchmark:admin.write`, `auto-routing-benchmark:routing-tables.read` | | production only (`environmentGrants`) |
 | `web` | `kilo-chat`: `kilo-chat:messages.post-as-user` | | production only (`environmentGrants`) |
 | `kilo-mcp` | `uts`: `uts:token-exchange` (registered, reserved) | none | only those its own policy lists, once its Worker config binds STS (below); until then STS refuses it |
-| `ai-gateway` | `usage-ingest`: `usage-ingest:usage.publish`; `o11y`: `o11y:api-metrics.write`; `ai-gateway-secure-proxy`: `ai-gateway-secure-proxy:request.forward` | none | development, staging, production |
-| `ai-gateway` | `uts-feed`: `uts-feed:revocation.read` | none | development only (`environmentGrants`) |
+| `ai-gateway` | `usage-ingest`: `usage-ingest:usage.publish`; `o11y`: `o11y:api-metrics.write`; `ai-gateway-secure-proxy`: `ai-gateway-secure-proxy:request.forward` | none | staging, production |
 | `ai-gateway` | | `INTERNAL_API_SECRET` | staging and production only (`environmentGrants`) |
 | `ai-gateway` | | `POSTGRES_URL`, `POSTGRES_REPLICA_US_URL`, `POSTGRES_REPLICA_EU_URL`, `POSTGRES_REPLICA_EU_URL_2` | staging and production only (`environmentGrants`) |
 | `ai-gateway` | `bouncer`: `bouncer:decide`, `bouncer:usage.write` | none | production only (`environmentGrants`) |
@@ -588,9 +585,9 @@ Webhook Agent Ingest posts the same way (`postMessageAsUser`), and KiloClaw call
 
 The `kilo-mcp` grant
 is reserved: its registration file becomes its policy (`worker-binding`, `props.caller`
-`kilo-mcp`, development first) once `services/kilo-mcp/wrangler.jsonc` binds STS, because the
+`kilo-mcp`, staging first) once `services/kilo-mcp/wrangler.jsonc` binds STS, because the
 config check below refuses a `worker-binding` policy that no config here binds. Its local block
-must bind `sts-local`, the development STS: its `dev` block may only bind `sts-dev`, which STS does
+must bind `sts-local`, the staging STS: its `dev` block may only bind `sts-dev`, which STS does
 not deploy, so the binding goes in an `env.local` block named `kilo-mcp-local`, with
 `observability.traces.enabled: false` in every block.
 
@@ -605,28 +602,26 @@ workload check, so a grant alone opens no route to another caller.
 
 The `ai-gateway` policy (Vercel project `kilocode-ai-gateway`, see [Vercel callers](#vercel-callers))
 lists the project's `production`, its custom environment `staging` and its previews, mapped to
-production, staging and development STS as for `web`. Its UTS feed read stays development only, in
-`environmentGrants`; staging and production get it with phase 4's activation go. Phase 4 activated
-it for Bouncer: `bouncer:decide` and `bouncer:usage.write` are a production grant in
+production and staging STS as for `web`. It holds no UTS feed read in any environment. Phase 4
+activated it for Bouncer: `bouncer:decide` and `bouncer:usage.write` are a production grant in
 `environmentGrants`, and it holds neither signup scope, since the gateway sends no signup call.
 
 Any preview build of `kilocode-ai-gateway`, from any branch, can obtain every scope `ai-gateway`
-holds on development STS, the same as `web`'s development grants. If fork or outside pull-request
+holds on staging STS, the same as `web`'s staging grants. If fork or outside pull-request
 previews are ever enabled on that project, these grants need a review first.
 
 `web` and `ai-gateway` read `INTERNAL_API_SECRET` from their bundle only when the deployment's
 `SECRETS_SOURCE` is `sts` (`packages/web-shared/src/lib/sts-secret-reader.ts`), from
 `/workloads/web` or `/workloads/ai-gateway` if the name is there, else from `/shared`. The grant is
-in staging and production only: previews read development STS and keep `env`, so no preview build
-can read the key; a preview flip adds a `development` key.
+in staging and production, so a preview build on staging STS reads the same key.
 
 `web` and `ai-gateway` also hold the four database URLs (decision D67): `POSTGRES_URL`, the
 primary (`packages/db/src/database-url.ts`), and `POSTGRES_REPLICA_US_URL`,
 `POSTGRES_REPLICA_EU_URL` and `POSTGRES_REPLICA_EU_URL_2`, the read replicas of
 `packages/web-shared/src/lib/read-replicas.ts` that `packages/web-shared/src/lib/drizzle.ts`
 connects with. They are regular secrets of each workload's own bundle, granted in staging and
-production only for the read under `SECRETS_SOURCE=sts`; that reader change is in the
-secrets-cutover PR, and previews keep `env`. A granted name that comes back `missing` is a
+production for the read under `SECRETS_SOURCE=sts`, so a preview build on staging STS reads them
+too; that reader change is in the secrets-cutover PR. A granted name that comes back `missing` is a
 configuration error for the reader to report: a missing EU replica keeps today's behaviour and
 never routes EU reads to the primary. No other workload holds them: Workers reach the database
 through their Hyperdrive bindings.
@@ -635,12 +630,12 @@ Workloads with a policy, all over `worker-binding`:
 
 | Workload | Environments | Worker config |
 |---|---|---|
-| `o11y` | development, staging, production | `services/o11y/wrangler.jsonc` |
-| `audit-relay` | development, staging, production | `services/audit-relay/wrangler.jsonc` |
-| `usage-ingest` | development, staging, production | `services/usage-ingest/wrangler.jsonc` |
+| `o11y` | staging, production | `services/o11y/wrangler.jsonc` |
+| `audit-relay` | staging, production | `services/audit-relay/wrangler.jsonc` |
+| `usage-ingest` | staging, production | `services/usage-ingest/wrangler.jsonc` |
 | `bouncer-watch` | production | `watch/wrangler.jsonc` in `Kilo-Org/bouncer`; its STS binding arrives with bouncer's step 2 |
 | `notifications` | production | `services/notifications/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts` |
-| `uts` | staging, production | `services/uts/wrangler.jsonc`; reads stay on the Worker secrets until `SECRETS_SOURCE` is `sts`; no development, because the `uts-local` config binds no STS |
+| `uts` | staging, production | `services/uts/wrangler.jsonc`; reads stay on the Worker secrets until `SECRETS_SOURCE` is `sts`; the `uts-local` config binds no STS |
 | `kilo-ai-attribution` | production | `services/ai-attribution/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts` |
 | `auto-routing` | production | `services/auto-routing/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts` |
 | `auto-routing-benchmark` | production | `services/auto-routing-benchmark/wrangler.jsonc`; reads stay on the Secrets Store until `SECRETS_SOURCE` is `sts` |
@@ -749,12 +744,13 @@ triggers; the environments `production`, `staging` and `release` admit deploymen
 only (read back 2026-11-27), and the five `*-vercel-*` environments must be created with the same
 `main`-only branch policy before the first run.
 
-Exceptions that stay outside STS on purpose (criterion 2): `sts-deployment-watch.yml` and
-`sts-deployment-watch-health.yml` (the watcher of STS's own deployments, with its own Cloudflare
-read token) post with the `DEPLOY_NOTIFY_SLACK_WEBHOOK_URL` GitHub secret to `#kilo-on-call`,
-while `notify-main-failure.yml` and `notify-production-deploy-failure.yml` (manager ruling M112b)
-post with `DEPLOY_NOTIFY_SLACK_WEBHOOK_CI_URL` to `#kilo-ci`. The webhooks cannot depend on STS,
-because each alert must still reach Slack when STS is down.
+Out-of-band alerting stays outside STS, like its bootstrap credentials:
+
+| Workflow | GitHub credentials retained | Why |
+|---|---|---|
+| `sts-deployment-watch.yml` | `STS_WATCH_CLOUDFLARE_TOKEN`, `DEPLOY_NOTIFY_SLACK_WEBHOOK_URL` | A replacement STS deployment must not control its own monitoring. |
+| `sts-deployment-watch-health.yml` | `DEPLOY_NOTIFY_SLACK_WEBHOOK_URL` | Pages if the watch cannot run, including failure before checkout. |
+| `notify-main-failure.yml`, `notify-production-deploy-failure.yml` | `DEPLOY_NOTIFY_SLACK_WEBHOOK_CI_URL` | Workflow and deployment failures must reach Slack even if STS is unavailable. |
 
 A Worker whose config lives in another repository is listed in `EXTERNAL_WORKLOADS` in
 `test/repo/worker-configs.ts`. The config check below cannot read that config, so that repository's
@@ -902,7 +898,7 @@ Environment mapping (design 6.2), checked when the policy loads and again on eve
 | Vercel environment | STS environment it may read |
 |---|---|
 | `production` | `production` only |
-| `preview` | `development` only (a preview runs code from any branch) |
+| `preview` | `staging` only (a preview runs code from any branch) |
 | custom environment, by id | `staging` only |
 
 The web app's staging is the custom environment `staging` (id `env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b`,
@@ -1723,13 +1719,11 @@ production policy also accepts only `refs/heads/main`, as every GitHub policy do
 listed twice, a `zone` group without zones or
 zones without a `zone` group, a group whose name matches `API Token` or `member`, and any group or
 zone outside the pins in `CLOUDFLARE_DEPLOY_PINS` (`src/constants.ts`). Those pins hold three
-lists, filled in at setup step 3 and empty until then: `allowedGroups`, the only groups a grant may
-list, each with its scope (the three deploy groups, and for Kilo-Org/cloud's own deploys Queues,
-D1, R2 Storage and Vectorize Write and Workers AI Read on the account); `allowedZones`, per STS environment, the only
-zones a grant of that environment may list (`kiloapps.io` serves staging and production alike, so
-it is in both lists and this check cannot separate them; it keeps every other zone out); and
-`forbiddenGroupIds`, the token, member, role and account-settings groups, which a deploy token
-that can create tokens or manage members could use to make a credential that outlives its hour.
+lists: `allowedGroups` contains the groups a grant may list, each with its scope; `allowedZones`
+limits the zones a grant may list per environment; and `forbiddenGroupIds` covers token, member,
+role and account-settings groups that could create a credential outliving the deploy token.
+The Cloud production Worker grant covers only zones used in committed Wrangler routes and
+custom domains. Staging and Bouncer do not inherit the expanded production zone list.
 `DeployTokenDO` checks the same pins again before it calls Cloudflare. While `allowedGroups` or
 `forbiddenGroupIds` is empty and `CF_DEPLOY_ACCOUNT_ID` is set, it refuses every mint with
 `denied` `not_configured` (403, not retryable) and calls nothing, so setup step 5 cannot take
@@ -1755,18 +1749,18 @@ Decided by Igor 2026-11-27 (W5): this reads the design's §3 limits per run for 
 **Kilo-Org/cloud's own deploys** (repository id `1145038391`, owner id `201822503`, each workflow
 pinned to `@refs/heads/main`; the repository variable `DEPLOY_TOKEN_SOURCE_STAGING` decides the
 `deploy-workers.yml` jobs whose target environment is `staging`, and
-`DEPLOY_TOKEN_SOURCE_PRODUCTION` the production ones — including `cloud-agent-runtime-publish.yml`
-and `kilo-mcp-catalog.yml`, which publish production only. Each falls back to the repo-wide
-`DEPLOY_TOKEN_SOURCE` while it is unset, so with both unset the old single switch is unchanged.
+`DEPLOY_TOKEN_SOURCE_PRODUCTION` the production ones, including `cloud-agent-runtime-publish.yml`.
+Each falls back to the repo-wide `DEPLOY_TOKEN_SOURCE` while unset. The catalog index is selected
+independently by `DEPLOY_TOKEN_SOURCE_CATALOG`, with no repo-wide fallback.
 `sts` runs each deploy job's `-sts` twin, which reads no stored Cloudflare or R2 secret; unset or
-`secret` keeps the stored-secret jobs as the rollback):
+`secret` keeps the stored-secret jobs as the rollback.
 
 | Workload | STS environment | GitHub environment | Workflow file | Events | Permission groups | Limits |
 |---|---|---|---|---|---|---|
-| `ci-deploy-cloud` | production | `production` | `deploy-workers.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Workers Scripts, Containers, Routes (`kiloapps.io`, `kiloapps.ai`), Queues, D1, R2 Storage Write | 1 h, 2 runs, 12 runs/h, 40 per run |
+| `ci-deploy-cloud` | production | `production` | `deploy-workers.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | Workers Scripts, Containers, Queues, D1, R2 Storage Write; Workers Routes Write and Zone Read on `kiloapps.io`, `kiloapps.ai`, `kilosessions.ai`, `kilousercontent.com` | 1 h, 2 runs, 12 runs/h, 40 per run |
 | `ci-deploy-cloud-staging` | staging | `staging` | `deploy-workers.yml` | same | Workers Scripts, Queues Write | 1 h, 2 runs, 12 runs/h, 16 per run |
 | `ci-deploy-cloud-runtime` | production | `cloud-agent-runtime-publication` | `cloud-agent-runtime-publish.yml` | `workflow_run`, `workflow_dispatch` | Containers, R2 Storage Write | 1 h, 1 active, 12/h |
-| `ci-deploy-cloud-mcp-catalog` | production | `production` | `kilo-mcp-catalog.yml` | `push` | Vectorize Write, Workers AI Read | 15 min, 1 active, 12/h |
+| `ci-deploy-cloud-mcp-catalog` | production | `production` | `kilo-mcp-catalog.yml` | `push` | Vectorize Read and Write, Workers AI Read and Write | 15 min, 1 active, 12/h |
 
 - **`workflow_run` (Q71 carve-out, Q71b, decided by Igor 2026-11-27).** Q71 keeps `workflow_run`
   out of production and alone in its list, because STS cannot see the upstream run.
@@ -1799,16 +1793,11 @@ and `kilo-mcp-catalog.yml`, which publish production only. Each falls back to th
   new groups and the zone to `sts-minting-production` (17:40-17:42Z). Setup step 2 lists only the
   bouncer groups, so a recreated minting token needs these again. A STS deploy rides the sts path
   too: if a broken STS cannot mint, set the variable to `secret`.
-- **Rollout and its limits.** Staging moves first: `DEPLOY_TOKEN_SOURCE_STAGING` `sts` runs the
-  staging deploy jobs' twins while production keeps the stored secret, so the trial costs
-  production nothing; rollback is unsetting that variable (or setting it to `secret`). The first
-  production run on `sts` must deploy a Worker with a
-  Custom Domain on `kilosessions.ai` (for example `git-token-service`) and one on
-  `kilousercontent.com` (`nteract-pages-outputs`): their zones are in no grant, and Cloudflare
-  documents Workers Scripts Write as enough for a Custom Domain, which only such a run proves. A
-  direct dispatch of `deploy-workers.yml` from a ref other than `main` (the policies admit `main`
-  alone), and a redeploy of a commit from before this change (it lacks `scripts/ci/`), need
-  `DEPLOY_TOKEN_SOURCE_PRODUCTION` `secret`.
+- **Production Worker routes and domains.** Wrangler uses Zone Read to resolve the committed
+  zone names and Workers Routes Write to publish route and custom-domain changes. A first
+  production rollout must exercise an ordinary deploy of the configured routes and domains,
+  including `kilosessions.ai` and `kilousercontent.com`. A direct dispatch of `deploy-workers.yml`
+  off `main`, or a redeploy of a commit without `scripts/ci/`, needs the legacy `secret` source.
 - **cloud-agent-next's two tokens.** Its runtime preparation can wait up to 45 minutes for the
   runtime handoff, so it gets a token of its own (revoked right after it) and read-only R2
   credentials, and the job mints its deploy token after the wait. Only the runtime publisher's
@@ -1818,11 +1807,18 @@ and `kilo-mcp-catalog.yml`, which publish production only. Each falls back to th
   upsert fails `catalog-index`, not the required `catalog-merge` check. `catalog-index-sts` binds
   the GitHub environment `production`, so each main push that changes the catalog records a
   deployment there.
+  The [Workers AI REST setup guide](https://developers.cloudflare.com/workers-ai/get-started/rest-api/#1-get-api-token-and-account-id)
+  calls for Workers AI Read and Edit for the embedding requests. Vectorize Write covers upsert
+  and pruning. The catalog grant matches the dedicated legacy catalog policy, including Vectorize
+  Read. The general Worker deploy token has none of these permissions.
 - **Recorded for Igor, not taken:** separate grants for the Workers that need R2 Storage or D1
   Write. The matrix deploys every Worker under one workload, so `ci-deploy-cloud` holds both for
   every job.
 
-**Calling it.** The job asks with no body and revokes in an `always()` step:
+**Calling it.** Cloud CI uses `scripts/ci/sts-deploy-token.sh mint` to wait up to 30 seconds for
+Cloudflare to verify the new account token as active before exposing it to deploy steps.
+Verification never retries minting. If it times out, the token ID remains available to the revoke
+step. The job asks with no body and revokes in an `always()` step:
 
 ```sh
 oidc() { curl -sS -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
@@ -2018,7 +2014,7 @@ their reason, the token id for a revoke, and the caller's stable claims.
 
 **Setup, per environment (staging first). Igor approved it on 2026-11-26.** Steps 3 and 7 are in
 the repository: `CLOUDFLARE_DEPLOY_PINS` holds the ids below, `CF_DEPLOY_ACCOUNT_ID` is set in the
-staging and production blocks of `wrangler.jsonc` (development stays empty), and the monitor of
+staging and production blocks of `wrangler.jsonc` (and in the local block), and the monitor of
 step 7 runs as two scheduled workflows. Steps 2 and 4 follow the deploy of that change, staging
 first; the production deploy policy (step 5) follows the staging proof.
 
@@ -2306,7 +2302,7 @@ https://infisical.com/docs/api-reference/endpoints/jwt-auth/login):
 | JWKS URL | `https://sts.kiloapps.io/manager-auth/.well-known/jwks.json` (staging: `https://sts-staging.kiloapps.io/...`) |
 | Issuer | `https://sts.kiloapps.io/manager-auth` (staging: `https://sts-staging.kiloapps.io/manager-auth`) |
 | Audience | `https://eu.infisical.com/identities/<that identity's id>` |
-| Subject | `sts:production:refresher` (staging: `sts:staging:refresher`, local: `sts:development:refresher`) |
+| Subject | `sts:production:refresher` (staging: `sts:staging:refresher`) |
 | Access token TTL and max TTL | 600 seconds |
 
 Every value is exact, with no `*`. STS signs the login JWT (2-minute lifetime, a fresh `jti`) with an
@@ -2382,10 +2378,23 @@ pnpm --filter cloudflare-sts dev     # wrangler dev --env local
 ```
 
 The local block serves `http://localhost:8825` with `DO_JURISDICTION=none` (workerd enforces no data
-residency) and the local queue `kilo-audit-local`. The manager login key set is served at
+residency) and the local queue `kilo-audit-local`. It runs the staging environment: `STS_ENVIRONMENT`
+and `MANAGER_ENVIRONMENT_SLUG` are `staging`, and it logs in as the `sts-staging` identity. Its
+`STS_ISSUER` is its own loopback address, `http://localhost:8825`: the tokens it mints carry that
+issuer and its own key set, served at `http://localhost:8825/.well-known/jwks.json`, so a local
+receiver loads the keys it actually signed with.
+
+A local manager (Infisical) login has one real limitation. The `sts-staging` identity's JWT Auth
+trusts only the hosted staging key set
+(`https://sts-staging.kiloapps.io/manager-auth/.well-known/jwks.json`), while the local `SignerDO`
+generates a different key and serves it at
 `http://localhost:8825/manager-auth/.well-known/jwks.json`. Infisical Cloud cannot fetch a key set
-from `localhost`, so a local manager login needs a public tunnel and an identity configured with
-its URL; without one, a bundle read reports `manager_unreachable_no_copy`.
+from `localhost`, and pointing the shared staging identity at a tunnel would change hosted staging
+for every deployment that uses it. A local cold bundle read therefore needs a developer-scoped
+identity whose JWT Auth names a route that developer serves from their own machine (for example a
+local tunnel to this Worker's login key set); without one, it reports
+`manager_unreachable_no_copy`. This is a documented limit, not a regression: the former development
+identity had no auth method at all.
 
 Local Durable Object state from a revision before the KV key storage cannot move its keys (the
 `0001` migrations drop the old key tables), so wipe it once: `rm -rf services/sts/.wrangler/state`.

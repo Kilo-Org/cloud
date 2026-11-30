@@ -6,7 +6,7 @@ import { exaRecord } from './exa-usage.test-fixture';
 import { publishAuthMode } from './publish-auth';
 import { resetInternalAuthObservation } from '@kilocode/worker-utils/internal-auth-observation';
 import type { Env } from './publish-usage';
-import { RESOURCE_METADATA_PATH, USAGE_INGEST_RESOURCE_ORIGINS } from './sts';
+import { publishVerifyConfig, RESOURCE_METADATA_PATH, USAGE_INGEST_RESOURCE_ORIGINS } from './sts';
 import { serviceClaims, signToken, testSigner, type TestSigner } from './sts-canary.test-fixture';
 import { usage } from './usage.test-fixture';
 
@@ -130,6 +130,17 @@ describe('publishAuthMode', () => {
     for (const value of ['', 'Dual', 'STS', 'true', 'off']) {
       expect(publishAuthMode(value)).toBeNull();
     }
+  });
+});
+
+describe('publishVerifyConfig', () => {
+  it('accepts a loopback issuer outside production, and refuses it in production', () => {
+    const loopback = 'http://127.0.0.1:8825';
+    expect(publishVerifyConfig({ STS_URL: loopback, STS_ENVIRONMENT: 'staging' })).toEqual({
+      stsUrl: loopback,
+      environment: 'staging',
+    });
+    expect(publishVerifyConfig({ STS_URL: loopback, STS_ENVIRONMENT: 'production' })).toBeNull();
   });
 });
 

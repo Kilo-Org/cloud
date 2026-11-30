@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AXIOM_INGEST_TIMEOUT_MS, ingestAuditEvents } from '../src/relay/axiom';
+import {
+  AXIOM_INGEST_TIMEOUT_MS,
+  AXIOM_RECEIPT_MAX_BYTES,
+  ingestAuditEvents,
+} from '../src/relay/axiom';
 import { auditBatch, axiomOk, recordingFetch } from './helpers';
 
 const CONFIG = { url: 'https://api.axiom.co', dataset: 'kilo-audit-test', token: 'token' };
@@ -44,6 +48,42 @@ describe('ingestAuditEvents', () => {
       throw new TypeError('network');
     });
     expect(result).toEqual({ kind: 'unavailable', detail: 'TypeError' });
+  });
+
+  it('never treats an incomplete or oversized 200 ingest receipt as success', async () => {
+    const events = auditBatch(1, 2).events;
+    const ingest = (body: string) =>
+      ingestAuditEvents(CONFIG, events, async () => new Response(body));
+    expect(await ingest('{}')).toEqual({ kind: 'receipt', detail: 'counts_missing' });
+    expect(await ingest('{"ingested":1,"failed":1}')).toEqual({
+      kind: 'partial',
+      detail: 'failed_1',
+    });
+    expect(await ingest('{"ingested":1,"failed":0}')).toEqual({
+      kind: 'partial',
+      detail: 'ingested_1_of_2',
+    });
+    expect(await ingest(' '.repeat(AXIOM_RECEIPT_MAX_BYTES + 1))).toEqual({
+      kind: 'receipt',
+      detail: 'too_large',
+    });
+  });
+
+  it('times out a hung receipt even after Axiom has sent its headers', async () => {
+    vi.useFakeTimers();
+    const received = Promise.withResolvers<void>();
+    const attempt = ingestAuditEvents(CONFIG, auditBatch(1, 1).events, async (_input, init) => {
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          init?.signal?.addEventListener('abort', () => controller.error(init.signal?.reason));
+          received.resolve();
+        },
+      });
+      return new Response(body);
+    });
+    await received.promise;
+    await vi.advanceTimersByTimeAsync(AXIOM_INGEST_TIMEOUT_MS);
+    expect(await attempt).toEqual({ kind: 'unavailable', detail: 'TimeoutError' });
   });
 
   it(

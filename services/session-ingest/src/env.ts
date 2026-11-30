@@ -24,4 +24,6 @@ export type Env = Omit<
   SESSION_ACCESS_INVALIDATE_CREDENTIAL_ACCEPT?: string;
   /** The STS environment whose tokens that route accepts; read only in an STS mode. */
   STS_ENVIRONMENT?: string;
+  /** This deployment's STS issuer; absent, `STS_ISSUERS` of the environment. */
+  STS_ISSUER?: string;
 };

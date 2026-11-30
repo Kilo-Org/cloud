@@ -107,6 +107,10 @@ import {
   registerVercelEgressRoute,
 } from './egress/vercel-egress-route.js';
 import { isAllowedStreamWebSocketOrigin, isAllowedWebSocketOrigin } from './ws-origin.js';
+import {
+  SECRET_EXPORT_PATH,
+  exportSecrets,
+} from '../../../scripts/secrets-migration/batch-copy/secret-export.mjs';
 
 const app = new Hono<HonoContext>();
 
@@ -1081,26 +1085,33 @@ export const OUTCOME_AGGREGATE_CRON = '*/5 * * * *';
 // the collector floors `scheduledTime` to 5-minute buckets, so extra ticks only repeat a bucket.
 export const OUTCOME_AGGREGATE_CRONS = new Set([OUTCOME_AGGREGATE_CRON, '*/3 * * * *']);
 
+function serve(incoming: Request, env: Env, ctx: ExecutionContext): Response | Promise<Response> {
+  // The preview marker selects the physical sandbox DO's port path, so a client
+  // copy never passes ingress, whichever route later forwards the request.
+  const request = withoutPreviewMarkers(incoming);
+  const url = new URL(request.url);
+  if (matchPreviewHost(url.hostname, env.PREVIEW_HOST_SUFFIX) !== null) {
+    return handlePreviewRequest(request, env, undefined, ctx);
+  }
+  if (url.pathname === PREVIEW_OPEN_PATH) {
+    return handlePreviewOpen(request, env, ctx);
+  }
+  if (
+    url.pathname === '/terminal' &&
+    request.headers.get('Upgrade')?.toLowerCase() === 'websocket'
+  ) {
+    return handleTerminalWebSocket(request, env, ctx);
+  }
+
+  return app.fetch(request, env, ctx);
+}
+
 const worker = {
   fetch(incoming: Request, env: Env, ctx: ExecutionContext): Response | Promise<Response> {
-    // The preview marker selects the physical sandbox DO's port path, so a client
-    // copy never passes ingress, whichever route later forwards the request.
-    const request = withoutPreviewMarkers(incoming);
-    const url = new URL(request.url);
-    if (matchPreviewHost(url.hostname, env.PREVIEW_HOST_SUFFIX) !== null) {
-      return handlePreviewRequest(request, env, undefined, ctx);
-    }
-    if (url.pathname === PREVIEW_OPEN_PATH) {
-      return handlePreviewOpen(request, env, ctx);
-    }
-    if (
-      url.pathname === '/terminal' &&
-      request.headers.get('Upgrade')?.toLowerCase() === 'websocket'
-    ) {
-      return handleTerminalWebSocket(request, env, ctx);
-    }
-
-    return app.fetch(request, env, ctx);
+    if (!incoming.url.endsWith(SECRET_EXPORT_PATH)) return serve(incoming, env, ctx);
+    return exportSecrets(incoming, env, 'workers/cloud-agent-next').then(
+      response => response ?? serve(incoming, env, ctx)
+    );
   },
   async queue(batch: MessageBatch<unknown>, env: Env, ctx: ExecutionContext): Promise<void> {
     if (batch.queue.startsWith('cloud-agent-next-callback-queue')) {

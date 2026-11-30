@@ -1,8 +1,38 @@
 import { describe, test, expect } from '@jest/globals';
 import jwt from 'jsonwebtoken';
 import { KILO_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
-import { validateAuthorizationHeader, isRejectedCredentialReason } from './tokens';
+import {
+  readKiloBearerSecret,
+  validateAuthorizationHeader,
+  isRejectedCredentialReason,
+} from './tokens';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+
+test('uses the selected bearer key only for signed callers', async () => {
+  const secret = 'fixture-selected-bearer-key';
+  const token = jwt.sign(
+    { env: process.env.NODE_ENV, kiloUserId: 'signed-test-user', version: KILO_TOKEN_VERSION },
+    secret,
+    { algorithm: 'HS256' }
+  );
+  const headers = new Headers({ authorization: `Bearer ${token}` });
+  const read = jest.fn<Promise<string>, [string, string]>().mockResolvedValue(secret);
+  installServerSecretRead(read);
+  try {
+    await readKiloBearerSecret(null);
+    await readKiloBearerSecret('anonymous');
+    expect(read).not.toHaveBeenCalled();
+    const selected = await readKiloBearerSecret(token);
+    expect(read).toHaveBeenCalledWith('NEXTAUTH_SECRET', getEnvVariable('NEXTAUTH_SECRET'));
+    expect(validateAuthorizationHeader(headers, { secret: selected }).kiloUserId).toBe(
+      'signed-test-user'
+    );
+    expect(validateAuthorizationHeader(headers).reason).toBe('invalid_token');
+  } finally {
+    globalThis.__kilocodeServerSecretRead = undefined;
+  }
+});
 
 describe('validateAuthorizationHeader (C15 device-session compatibility)', () => {
   test('accepts a signed Bearer JWT carrying deviceSessionId', () => {

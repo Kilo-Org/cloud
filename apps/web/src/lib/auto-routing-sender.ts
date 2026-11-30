@@ -7,6 +7,7 @@ import {
 } from '@kilocode/web-shared/lib/config.server';
 import {
   isAutoRoutingReceiverOrigin,
+  type AutoRoutingReceiverEnvironment,
   type AutoRoutingSender,
   type AutoRoutingSenderRoute,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-sender';
@@ -108,7 +109,10 @@ export function createWebAutoRoutingSender(
         serviceSenderRefusalMessage(variable, sender.reason)
       );
     }
-    if (!isAutoRoutingReceiverOrigin(route, url, sender.environment)) {
+    // Local development reads staging STS, against the local Worker on loopback.
+    const environment: AutoRoutingReceiverEnvironment =
+      sender.environment === 'production' ? 'production' : 'staging';
+    if (!isAutoRoutingReceiverOrigin(route, url, environment)) {
       return refusedOnce(variable, 'origin_mismatch', 'destination is not the receiver origin');
     }
     try {

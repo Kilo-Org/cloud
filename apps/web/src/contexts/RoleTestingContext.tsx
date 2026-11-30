@@ -1,7 +1,7 @@
 'use client';
 
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
-import { useSession } from 'next-auth/react';
+import { useBrowserViewer } from '@/components/auth/UtsSessionProvider';
 import type { ReactNode } from 'react';
 import { createContext, useContext, useState } from 'react';
 
@@ -28,8 +28,7 @@ export function RoleTestingProvider({ children }: RoleTestingProviderProps) {
   const [originalRole, setOriginalRole] = useState<OrganizationRole | null>(null);
   const [showRoleDropdown, setShowRoleDropdown] = useState(true);
 
-  const session = useSession();
-  const isAdmin = session?.data?.isAdmin || false;
+  const { isAdmin } = useBrowserViewer();
 
   const isRoleTestingActive = isAdmin && assumedRole !== null;
 

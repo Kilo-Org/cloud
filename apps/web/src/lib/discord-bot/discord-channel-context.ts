@@ -1,7 +1,7 @@
 import 'server-only';
-import { DISCORD_BOT_TOKEN } from '@kilocode/web-shared/lib/config.server';
 import { captureException } from '@sentry/nextjs';
 import { sanitizeForDelimiters } from '@/lib/bot/platforms/shared';
+import { readDiscordBotToken } from './credentials';
 import { buildDiscordApiUrl, parseDiscordSnowflake } from './discord-id';
 
 export type DiscordEventContext = {
@@ -49,25 +49,24 @@ async function fetchDiscordApi<T>(
   pathSegments: string[],
   query?: Record<string, string | number>
 ): Promise<{ ok: true; data: T } | { ok: false; error: string }> {
-  if (!DISCORD_BOT_TOKEN) {
+  const botToken = await readDiscordBotToken();
+  if (!botToken) {
     return { ok: false, error: 'DISCORD_BOT_TOKEN is not configured' };
   }
 
   try {
     const response = await fetch(buildDiscordApiUrl(pathSegments, query), {
-      headers: { Authorization: `Bot ${DISCORD_BOT_TOKEN}` },
+      headers: { Authorization: `Bot ${botToken}` },
     });
 
     if (!response.ok) {
-      const errorText = await response.text();
-      return { ok: false, error: `Discord API ${response.status}: ${errorText}` };
+      return { ok: false, error: `Discord API ${response.status}` };
     }
 
     const data = (await response.json()) as T;
     return { ok: true, data };
-  } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-    return { ok: false, error: errorMessage };
+  } catch {
+    return { ok: false, error: 'Discord API request failed' };
   }
 }
 

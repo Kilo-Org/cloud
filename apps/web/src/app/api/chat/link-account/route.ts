@@ -1,4 +1,4 @@
-import { bot } from '@/lib/bot';
+import { getBot } from '@/lib/bot';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { captureException } from '@sentry/nextjs';
 import { after } from 'next/server';
@@ -13,7 +13,7 @@ import {
   canKiloUserAccessPlatformIntegration,
   getPlatformIntegration,
 } from '@/lib/bot/platform-helpers';
-import { botPlatforms } from '@/lib/bot/platforms';
+import { getBotPlatforms } from '@/lib/bot/platforms';
 import { processLinkedMessage } from '@/lib/bot/run';
 import { Message, ThreadImpl, type Thread } from 'chat';
 import type { User } from '@kilocode/db';
@@ -97,6 +97,7 @@ async function verifyLinkRequest(token: string | null) {
     };
   }
 
+  const bot = await getBot();
   await bot.initialize();
   const linkPayload = await verifyLinkToken(bot.getState(), token);
 
@@ -113,7 +114,7 @@ async function verifyLinkRequest(token: string | null) {
 
   const { identity } = linkPayload;
 
-  if (!botPlatforms.require(identity.platform).usesGenericLinkAccountRoute) {
+  if (!(await getBotPlatforms()).require(identity.platform).usesGenericLinkAccountRoute) {
     return {
       ok: false as const,
       response: errorPage(
@@ -124,7 +125,7 @@ async function verifyLinkRequest(token: string | null) {
     };
   }
 
-  return { ok: true as const, token, linkPayload };
+  return { ok: true as const, token, linkPayload, bot };
 }
 
 /**
@@ -243,7 +244,7 @@ export async function POST(request: Request) {
     return checked.response;
   }
 
-  const { token, linkPayload } = checked;
+  const { token, linkPayload, bot } = checked;
   const { contextKey, identity, thread, message } = linkPayload;
 
   const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: false });
@@ -296,7 +297,7 @@ async function reprocessLinkedMessage(
     const platformIntegration = await getPlatformIntegration(identity);
     if (!platformIntegration) return;
 
-    await botPlatforms.require(platformIntegration.platform).withAuthContext({
+    await (await getBotPlatforms()).require(platformIntegration.platform).withAuthContext({
       platformIntegration,
       fn: async () => {
         await processLinkedMessage({

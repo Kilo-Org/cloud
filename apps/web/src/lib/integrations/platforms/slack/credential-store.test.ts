@@ -96,7 +96,7 @@ describe('writeSlackCredential', () => {
 
     const stored = await getSlackCredentialByIntegrationId(integrationId);
     if (!stored) throw new Error('Expected a stored credential');
-    expect(decryptSlackBotToken(stored, owner)).toBe('xoxb-first-token');
+    expect(await decryptSlackBotToken(stored, owner)).toBe('xoxb-first-token');
   });
 
   it('writes credentials in the supplied installation transaction', async () => {
@@ -186,7 +186,7 @@ describe('writeSlackCredential', () => {
 
     const stored = await getSlackCredentialByIntegrationId(integrationId);
     if (!stored) throw new Error('Expected a stored credential');
-    expect(decryptSlackBotToken(stored, owner)).toBe('xoxb-second-token');
+    expect(await decryptSlackBotToken(stored, owner)).toBe('xoxb-second-token');
   });
 
   it('keeps exactly one row per integration', async () => {
@@ -267,7 +267,7 @@ describe('createSlackCredentialIfAbsent', () => {
 
     if (outcome.status !== 'written') throw new Error('Expected the credential to be written');
     expect(outcome.credential.credential_version).toBe(1);
-    expect(decryptSlackBotToken(outcome.credential, owner)).toBe('xoxb-backfilled-token');
+    expect(await decryptSlackBotToken(outcome.credential, owner)).toBe('xoxb-backfilled-token');
   });
 
   it('leaves an existing credential untouched instead of replacing it', async () => {
@@ -290,7 +290,7 @@ describe('createSlackCredentialIfAbsent', () => {
     const stored = await getSlackCredentialByIntegrationId(integrationId);
     if (!stored) throw new Error('Expected a stored credential');
     expect(stored.credential_version).toBe(1);
-    expect(decryptSlackBotToken(stored, owner)).toBe('xoxb-reinstalled-token');
+    expect(await decryptSlackBotToken(stored, owner)).toBe('xoxb-reinstalled-token');
   });
 });
 
@@ -304,7 +304,7 @@ describe('decryptSlackBotToken', () => {
     });
 
     expect(
-      decryptSlackBotToken({ ...written, revoked_at: new Date().toISOString() }, owner)
+      await decryptSlackBotToken({ ...written, revoked_at: new Date().toISOString() }, owner)
     ).toBeNull();
   });
 
@@ -316,7 +316,7 @@ describe('decryptSlackBotToken', () => {
       botToken: 'xoxb-first-token',
     });
 
-    expect(() => decryptSlackBotToken(written, { type: 'org', id: userId })).toThrow(
+    await expect(decryptSlackBotToken(written, { type: 'org', id: userId })).rejects.toThrow(
       SlackCredentialDecryptionError
     );
   });
@@ -329,8 +329,8 @@ describe('decryptSlackBotToken', () => {
       botToken: 'xoxb-first-token',
     });
 
-    expect(() => decryptSlackBotToken({ ...written, credential_version: 99 }, owner)).toThrow(
-      SlackCredentialDecryptionError
-    );
+    await expect(
+      decryptSlackBotToken({ ...written, credential_version: 99 }, owner)
+    ).rejects.toThrow(SlackCredentialDecryptionError);
   });
 });

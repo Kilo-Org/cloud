@@ -12,6 +12,7 @@ import {
   DOLTHUB_APP_CLIENT_ID,
   DOLTHUB_APP_CLIENT_SECRET,
 } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 
 const DOLTHUB_TOKEN_URL = 'https://www.dolthub.com/api/oauth/access_token';
 const DOLTHUB_AUTHORIZE_URL = 'https://www.dolthub.com/oauth/authorize';
@@ -92,17 +93,21 @@ export async function exchangeDoltHubOAuthCode(code: string): Promise<DoltHubTok
     redirect_uri: DOLTHUB_REDIRECT_URI,
   });
 
+  const clientSecret = await readServerSecret(
+    'DOLTHUB_APP_CLIENT_SECRET',
+    DOLTHUB_APP_CLIENT_SECRET
+  );
   const response = await fetch(DOLTHUB_TOKEN_URL, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
-      Authorization: `Basic ${btoa(`${DOLTHUB_APP_CLIENT_ID}:${DOLTHUB_APP_CLIENT_SECRET}`)}`,
+      Authorization: `Basic ${btoa(`${DOLTHUB_APP_CLIENT_ID}:${clientSecret}`)}`,
     },
     body: body.toString(),
   });
 
   if (!response.ok) {
-    throw new Error(`DoltHub token exchange failed: ${response.status} ${response.statusText}`);
+    throw new Error(`DoltHub token exchange failed: ${response.status}`);
   }
 
   return parseDoltHubTokenPayload(await response.json(), 'exchange');
@@ -117,17 +122,21 @@ export async function refreshDoltHubAccessToken(
     redirect_uri: DOLTHUB_REDIRECT_URI,
   });
 
+  const clientSecret = await readServerSecret(
+    'DOLTHUB_APP_CLIENT_SECRET',
+    DOLTHUB_APP_CLIENT_SECRET
+  );
   const response = await fetch(DOLTHUB_TOKEN_URL, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
-      Authorization: `Basic ${btoa(`${DOLTHUB_APP_CLIENT_ID}:${DOLTHUB_APP_CLIENT_SECRET}`)}`,
+      Authorization: `Basic ${btoa(`${DOLTHUB_APP_CLIENT_ID}:${clientSecret}`)}`,
     },
     body: body.toString(),
   });
 
   if (!response.ok) {
-    throw new Error(`DoltHub token refresh failed: ${response.status} ${response.statusText}`);
+    throw new Error(`DoltHub token refresh failed: ${response.status}`);
   }
 
   return parseDoltHubTokenPayload(await response.json(), 'refresh');

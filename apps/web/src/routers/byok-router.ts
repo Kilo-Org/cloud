@@ -58,7 +58,8 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { createGateway, generateText } from 'ai';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
-import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
+import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { ATTRIBUTION_HEADERS } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/attribution-headers';
 import { getVercelInferenceProviderConfigForUserByok } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
@@ -1017,7 +1018,12 @@ export const byokRouter = createTRPCRouter({
         return {
           finalProvider,
           model: createGateway({
-            apiKey: VERCEL_AI_GATEWAY.apiKey,
+            apiKey: await readServerSecret(
+              'AI_GATEWAY_PROVIDER_API_KEY',
+              serverSecretFromSts('AI_GATEWAY_PROVIDER_API_KEY')
+                ? ''
+                : getEnvVariable('VERCEL_AI_GATEWAY_API_KEY')
+            ),
           })(model),
           providerOptions: {
             gateway: {

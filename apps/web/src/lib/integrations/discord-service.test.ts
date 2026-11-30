@@ -88,6 +88,7 @@ jest.mock('@sentry/nextjs', () => ({
 
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import type { Owner } from '@/lib/integrations/core/types';
 import {
   INSTALLATION_LOCK_WAIT_MS,
@@ -101,6 +102,7 @@ import {
   DISCORD_DISCONNECT_UNCONFIRMED_MESSAGE,
   DISCORD_RELEASE_REMOVAL_TIMEOUT_MS,
   discardDiscordGuildRows,
+  exchangeDiscordCode,
   postDiscordMessage,
   probeBotInGuild,
   releasePreviousDiscordGuild,
@@ -112,6 +114,33 @@ import {
 } from './discord-service';
 
 const owner = { type: 'user', id: 'user-1' } satisfies Owner;
+
+describe('Discord OAuth credentials', () => {
+  it('forwards the selected secret unchanged without surfacing a provider error body', async () => {
+    const secret = '  fixture+secret\r\n';
+    const originalReader = globalThis.__kilocodeServerSecretRead;
+    const fetchSpy = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(secret, { status: 400 }));
+    installServerSecretRead(
+      Object.assign(async () => secret, {
+        fromSts: (name: string) => name === 'DISCORD_CLIENT_SECRET',
+      })
+    );
+    try {
+      await expect(exchangeDiscordCode('fixture-code')).rejects.toHaveProperty(
+        'message',
+        'Discord OAuth error: HTTP 400'
+      );
+      const body = fetchSpy.mock.calls[0]?.[1]?.body;
+      expect(body).toBeInstanceOf(URLSearchParams);
+      expect(new URLSearchParams(String(body)).get('client_secret')).toBe(secret);
+    } finally {
+      globalThis.__kilocodeServerSecretRead = originalReader;
+      fetchSpy.mockRestore();
+    }
+  });
+});
 
 /** The text of a drizzle `sql` statement, so a test can name the statement it ran. */
 function statementText(statement: unknown): string {

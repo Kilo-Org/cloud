@@ -154,10 +154,12 @@ describe('code review worker client, legacy', () => {
     expect(mockCreateHttpServiceTokens).not.toHaveBeenCalled();
   });
 
-  test('legacy without the worker token refuses to load, as before', async () => {
-    await expect(loadClient({ auth: 'legacy', secret: '' })).rejects.toThrow(
+  test('legacy without the worker token refuses the request before fetching', async () => {
+    const { client } = await loadClient({ auth: 'legacy', secret: '' });
+    await expect(client.codeReviewWorkerClient.getReviewStatus(REVIEW_ID)).rejects.toThrow(
       'CODE_REVIEW_WORKER_AUTH_TOKEN not configured'
     );
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 
   test('a missing worker URL names only the URL', async () => {

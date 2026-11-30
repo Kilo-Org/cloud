@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
   O11Y_ALERTING_SENDER_AUTH,
   O11Y_KILO_GATEWAY_CLIENT_SECRET,
@@ -83,7 +84,12 @@ const sender = resolveO11yAlertingSender({
 async function credentialHeaders(method: O11yAlertingMethod): Promise<Record<string, string>> {
   switch (sender.kind) {
     case 'legacy':
-      return { 'X-O11Y-ADMIN-TOKEN': sender.secret };
+      return {
+        'X-O11Y-ADMIN-TOKEN': await readServerSecret(
+          'O11Y_KILO_GATEWAY_CLIENT_SECRET',
+          sender.secret
+        ),
+      };
     case 'refused':
       console.error('o11y alerting: invalid sender configuration; request refused', {
         reason: sender.reason,

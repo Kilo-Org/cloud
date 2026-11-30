@@ -30,7 +30,7 @@ function discardUploadedAttachments(...args: unknown[]) {
 }
 
 jest.mock('@/lib/bot/platforms', () => ({
-  botPlatforms: { requireByAdapter },
+  getBotPlatforms: async () => ({ requireByAdapter }),
 }));
 
 jest.mock('@/lib/bot/agent-runner', () => ({

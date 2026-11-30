@@ -39,6 +39,7 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
 }));
 
 jest.mock('@slack/web-api', () => ({
+  ...jest.requireActual<typeof SlackWebApi>('@slack/web-api'),
   WebClient: jest.fn(() => ({
     auth: {
       revoke: mockAuthRevoke,
@@ -73,7 +74,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Owner } from '@/lib/integrations/core/types';
 import type { SlackInstallation } from '@chat-adapter/slack';
-import type { WebClientOptions } from '@slack/web-api';
+import type * as SlackWebApi from '@slack/web-api';
 import type { PlatformIntegration } from '@kilocode/db/schema';
 import {
   SLACK_DISCONNECT_NEEDS_SUPPORT_MESSAGE,
@@ -81,6 +82,7 @@ import {
 } from '@kilocode/app-shared/integrations-errors';
 import { DEFAULT_BOT_MODEL } from '@/lib/bot/constants';
 import { SlackCredentialDecryptionError } from '@/lib/integrations/platforms/slack/credential-encryption';
+import { SlackCredentialKeysetReadError } from '@/lib/integrations/platforms/slack/credential-keyset';
 import {
   deleteInstallationByTeamId,
   getMissingSlackScopes,
@@ -412,6 +414,15 @@ describe('slack-service readSlackBotToken', () => {
     expect(mockCaptureException).toHaveBeenCalledWith(failure, expect.anything());
   });
 
+  it('rejects a selected keyset read failure instead of treating the credential as absent', async () => {
+    mockDecryptSlackBotToken.mockRejectedValue(new SlackCredentialKeysetReadError());
+
+    await expect(readSlackBotToken(buildSlackIntegration() as PlatformIntegration)).rejects.toThrow(
+      SlackCredentialKeysetReadError
+    );
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
   it('reports a missing owner when the row has no exclusive owner', async () => {
     const read = await readSlackBotToken(
       buildSlackIntegration({
@@ -483,7 +494,7 @@ describe('slack-service revokeSlackToken', () => {
 
   it('answers at once when the real SDK meets a 429 with a retry-after', async () => {
     const { WebClient: ActualWebClient } = jest.requireActual<{
-      WebClient: new (token: string, options: WebClientOptions) => unknown;
+      WebClient: new (token: string, options: SlackWebApi.WebClientOptions) => unknown;
     }>('@slack/web-api');
     // The mock stands in for the SDK, so only the real client shows that a 429
     // turns into an immediate coded error instead of a sleep inside the attempt.
@@ -499,7 +510,7 @@ describe('slack-service revokeSlackToken', () => {
     const { port } = server.address() as AddressInfo;
     const originalImplementation = MockWebClient.getMockImplementation();
     MockWebClient.mockImplementation(
-      (token: string, options: WebClientOptions) =>
+      (token: string, options: SlackWebApi.WebClientOptions) =>
         new ActualWebClient(token, { ...options, slackApiUrl: `http://127.0.0.1:${port}/` })
     );
 
@@ -652,13 +663,13 @@ describe('slack-service testConnection', () => {
     });
   });
 
-  it('returns a failure when the Slack client throws', async () => {
+  it('does not return an SDK error that contains request details', async () => {
     mockLimit.mockResolvedValue([buildSlackIntegration()]);
-    mockAuthTest.mockRejectedValue(new Error('network down'));
+    mockAuthTest.mockRejectedValue(new Error('provider failure with fixture credential'));
 
     await expect(testConnection(owner)).resolves.toEqual({
       success: false,
-      error: 'network down',
+      error: 'Slack connection check failed',
     });
   });
 });

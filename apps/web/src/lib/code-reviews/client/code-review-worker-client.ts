@@ -5,6 +5,7 @@ import {
   CODE_REVIEW_WORKER_AUTH_TOKEN,
   CODE_REVIEW_WORKER_SENDER_AUTH,
 } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
   resolveServiceSenderAuth,
   serviceSenderHeaders,
@@ -98,10 +99,6 @@ class CodeReviewWorkerClient {
       url: CODE_REVIEW_WORKER_URL,
       runtime: process.env,
     });
-    if (this.sender.kind === 'legacy' && !CODE_REVIEW_WORKER_AUTH_TOKEN) {
-      throw new Error('CODE_REVIEW_WORKER_AUTH_TOKEN not configured');
-    }
-
     this.baseUrl = CODE_REVIEW_WORKER_URL;
   }
 
@@ -118,7 +115,14 @@ class CodeReviewWorkerClient {
       variable: 'CODE_REVIEW_WORKER_SENDER_AUTH',
       label: 'code review worker client',
       request: CODE_REVIEW_WORKER_SCOPES[action],
-      legacyHeaders: async () => ({ Authorization: `Bearer ${CODE_REVIEW_WORKER_AUTH_TOKEN}` }),
+      legacyHeaders: async () => {
+        const token = await readServerSecret(
+          'CODE_REVIEW_WORKER_AUTH_TOKEN',
+          CODE_REVIEW_WORKER_AUTH_TOKEN
+        );
+        if (!token) throw new Error('CODE_REVIEW_WORKER_AUTH_TOKEN not configured');
+        return { Authorization: `Bearer ${token}` };
+      },
     });
     return { ...credential, ...additionalHeaders };
   }

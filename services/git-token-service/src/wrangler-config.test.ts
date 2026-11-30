@@ -12,13 +12,16 @@ const PRODUCTION_HOST = 'git-token-service.kilosessions.ai';
 const LOCAL_DATABASE = 'postgres://postgres:postgres@localhost:5432/postgres';
 
 describe('git-token-service wrangler.jsonc', () => {
-  it('keeps the production render as it was', () => {
+  it('renders production on the STS secret source with unchanged resources', () => {
     const production = unstable_readConfig({ config });
 
     expect(production.name).toBe('git-token-service');
     expect(production.targetEnvironment).toBeUndefined();
     expect(production.workers_dev).toBe(false);
     expect(production.preview_urls).toBe(false);
+    expect(production.vars?.SECRETS_SOURCE).toBe('sts');
+    // The comparator keeps reading the legacy binding the rollback would restore.
+    expect(production.vars?.SECRETS_COMPARE_ENABLED).toBe('true');
     expect(production.routes).toEqual([
       { pattern: PRODUCTION_HOST, zone_name: 'kilosessions.ai', custom_domain: true },
     ]);
@@ -43,6 +46,9 @@ describe('git-token-service wrangler.jsonc', () => {
     expect(dev.hyperdrive).toEqual([
       { binding: 'HYPERDRIVE', id: 'local-only', localConnectionString: LOCAL_DATABASE },
     ]);
+    // `vars` are not inherited, so dev never selects the production STS source or comparator.
+    expect(dev.vars?.SECRETS_SOURCE).toBeUndefined();
+    expect(dev.vars?.SECRETS_COMPARE_ENABLED).toBeUndefined();
 
     const rendered = JSON.stringify(dev);
     for (const absentValue of [

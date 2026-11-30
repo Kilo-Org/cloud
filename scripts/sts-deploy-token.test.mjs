@@ -63,7 +63,7 @@ async function stub(answers) {
     request.on('data', chunk => {
       body += chunk;
     });
-    request.on('end', () => {
+    request.on('end', async () => {
       const url = new URL(request.url, 'http://stub');
       requests.push({
         authorization: request.headers.authorization,
@@ -74,7 +74,10 @@ async function stub(answers) {
         query: Object.fromEntries(url.searchParams),
       });
       const route = answers[url.pathname];
-      const answer = (typeof route === 'function' ? route() : route) ?? { body: '', status: 404 };
+      const answer = (typeof route === 'function' ? await route() : route) ?? {
+        body: '',
+        status: 404,
+      };
       response.writeHead(answer.status, { 'content-type': 'application/json' });
       response.end(typeof answer.body === 'string' ? answer.body : JSON.stringify(answer.body));
     });
@@ -454,16 +457,27 @@ test('the opted-in publisher retries an active-slot refusal with fresh OIDC, the
   assertNoLeak(result);
 });
 
-test('the opted-in publisher stops waiting after a bounded budget', async () => {
-  const result = await runAgainst(
-    stsAnswers(MINT_PATH, 429, ACTIVE_SLOT_REFUSAL),
-    ['mint'],
-    WAIT_FOR_SLOT
-  );
+test('the opted-in publisher reserves enough time for both calls and counts elapsed OIDC time', async () => {
+  const answers = stsAnswers(MINT_PATH, 429, ACTIVE_SLOT_REFUSAL);
+  let exchanges = 0;
+  answers['/oidc'] = async () => {
+    if (++exchanges === 17) {
+      const { promise, resolve } = Promise.withResolvers();
+      setTimeout(resolve, 1200);
+      await promise;
+    }
+    return { body: { value: OIDC_TOKEN }, status: 200 };
+  };
+  const result = await runAgainst(answers, ['mint'], { ...WAIT_FOR_SLOT, shim: 'real' });
   assert.equal(result.code, 1);
   const mints = result.requests.filter(request => request.path === MINT_PATH).length;
-  assert.ok(mints >= 20 && mints <= 21, `received ${mints} attempts in the ten-minute budget`);
+  assert.equal(mints, 17);
+  assert.equal(exchanges, 17);
   assert.equal(result.requests.length, 2 * mints);
+  assert.deepEqual(
+    result.curlArgs.map(args => args[args.indexOf('--max-time') + 1]),
+    Array.from({ length: 17 }, () => ['30', '60']).flat()
+  );
   assert.equal(result.written, '');
   assert.match(errorLine(result.stdout), /HTTP 429: limited, too_many_active, retry after 2969 s/);
   assertNoLeak(result);
@@ -473,6 +487,11 @@ test('mint does not retry without opt-in or on other failures', async () => {
   for (const { body, status, options } of [
     { body: ACTIVE_SLOT_REFUSAL, status: 429, options: { fastClock: true } },
     { body: { ...ACTIVE_SLOT_REFUSAL, token: TOKEN }, status: 429, options: WAIT_FOR_SLOT },
+    {
+      body: { ...ACTIVE_SLOT_REFUSAL, retryAfterSeconds: null },
+      status: 429,
+      options: WAIT_FOR_SLOT,
+    },
     ...REFUSALS.map(({ body, status }) => ({ body, status, options: WAIT_FOR_SLOT })),
   ]) {
     const result = await runAgainst(stsAnswers(MINT_PATH, status, body), ['mint'], options);

@@ -141,6 +141,15 @@ jobs:
         with:
           ref: ${{ needs.admit.outputs.source_sha }}
           persist-credentials: false
+      - name: Checkout publisher tooling from the workflow revision
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .wrangler/runtime-publisher-workflow
+          sparse-checkout: scripts/ci
+          persist-credentials: false
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320
       - uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f
         with:
@@ -160,7 +169,7 @@ jobs:
         env:
           STS_ENVIRONMENT: production
           STS_DEPLOY_TOKEN_WAIT_FOR_ACTIVE_SLOT: '1'
-        run: bash scripts/ci/sts-deploy-token.sh mint
+        run: bash "$GITHUB_WORKSPACE/.wrangler/runtime-publisher-workflow/scripts/ci/sts-deploy-token.sh" mint
       # Temporary R2 credentials for the runtime bucket, from the deploy token: this job never
       # reads the stored CLOUD_AGENT_RUNTIME_R2_* keys.
       - name: Get temporary R2 credentials
@@ -192,4 +201,4 @@ jobs:
         env:
           STS_ENVIRONMENT: production
           TOKEN_ID: ${{ steps.sts.outputs.token_id }}
-        run: bash scripts/ci/sts-deploy-token.sh revoke "$TOKEN_ID"
+        run: bash "$GITHUB_WORKSPACE/.wrangler/runtime-publisher-workflow/scripts/ci/sts-deploy-token.sh" revoke "$TOKEN_ID"

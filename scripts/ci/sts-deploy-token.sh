@@ -39,6 +39,9 @@ readonly TOKEN_ID_JQ='^[0-9a-f]{32}\z'
 readonly TOKEN_JQ='^[!-~]+\z'
 readonly ACTIVE_SLOT_WAIT_SECONDS=600
 readonly ACTIVE_SLOT_POLL_SECONDS=30
+readonly OIDC_TIMEOUT_SECONDS=30
+readonly STS_POST_TIMEOUT_SECONDS=60
+readonly MINT_ATTEMPT_SECONDS=$((OIDC_TIMEOUT_SECONDS + STS_POST_TIMEOUT_SECONDS))
 
 fail() {
   printf '::error::%s\n' "$1"
@@ -78,7 +81,7 @@ fetch_oidc() {
   local answer
   # Pass the bearer via stdin and ignore any runner curl config.
   answer=$(printf 'Authorization: Bearer %s\n' "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" |
-    curl -q -sS --fail --proto "$PROTOCOLS" --connect-timeout 10 --max-time 30 -H @- -G \
+    curl -q -sS --fail --proto "$PROTOCOLS" --connect-timeout 10 --max-time "$1" -H @- -G \
       --data-urlencode "audience=$AUDIENCE" "$ACTIONS_ID_TOKEN_REQUEST_URL") ||
     fail "GitHub did not issue an OIDC token"
   answer=$(printf '%s' "$answer" | single_json)
@@ -90,10 +93,17 @@ fetch_oidc() {
 
 # POSTs the JSON body $2 to the STS path $1 with a fresh OIDC token. Sets HTTP_STATUS and BODY.
 sts_post() {
-  fetch_oidc
+  local deadline=${3:-} oidc_timeout=$OIDC_TIMEOUT_SECONDS post_timeout=$STS_POST_TIMEOUT_SECONDS
+  if [[ -n $deadline ]]; then
+    oidc_timeout=$(time_left "$deadline" "$oidc_timeout")
+  fi
+  fetch_oidc "$oidc_timeout"
+  if [[ -n $deadline ]]; then
+    post_timeout=$(time_left "$deadline" "$post_timeout")
+  fi
   local response
   response=$(printf 'Authorization: Bearer %s\n' "$OIDC" |
-    curl -q -sS --proto "$PROTOCOLS" --connect-timeout 10 --max-time 60 -H @- \
+    curl -q -sS --proto "$PROTOCOLS" --connect-timeout 10 --max-time "$post_timeout" -H @- \
       -H 'content-type: application/json' --data "$2" -w '\n%{http_code}' "$STS_URL$1") ||
     fail "STS is unreachable (curl exit $?)"
   HTTP_STATUS=${response##*$'\n'}
@@ -135,18 +145,31 @@ wait_for_active_token() {
   fail "Cloudflare did not verify deploy token $token_id as active within ${VERIFY_TIMEOUT_SECONDS}s (last HTTP status: $status)"
 }
 
+time_left() {
+  local remaining=$(( $1 - SECONDS )) limit=$2
+  (( remaining > 0 )) || fail 'STS deploy token wait deadline reached'
+  printf '%s' "$((remaining < limit ? remaining : limit))"
+}
+
 mint_with_active_slot_wait() {
-  local deadline=$((SECONDS + ACTIVE_SLOT_WAIT_SECONDS))
-  while :; do
+  if [[ ${STS_DEPLOY_TOKEN_WAIT_FOR_ACTIVE_SLOT:-} != 1 ]]; then
     sts_post "$MINT_PATH" '{}'
-    if [[ ${STS_DEPLOY_TOKEN_WAIT_FOR_ACTIVE_SLOT:-} != 1 || $HTTP_STATUS != 429 ]] ||
-      ! jq -e 'type == "object" and .status == "limited" and .reason == "too_many_active" and .tokenId == null and .token == null' <<<"$BODY" >/dev/null; then
+    return
+  fi
+  local deadline=$((SECONDS + ACTIVE_SLOT_WAIT_SECONDS))
+  while (( deadline - SECONDS >= MINT_ATTEMPT_SECONDS )); do
+    sts_post "$MINT_PATH" '{}' "$deadline"
+    if [[ $HTTP_STATUS != 429 ]] || ! jq -e '
+      type == "object" and .status == "limited" and .reason == "too_many_active"
+      and .tokenId == null and .token == null
+      and (.retryAfterSeconds | type == "number" and . > 0 and floor == .)
+    ' <<<"$BODY" >/dev/null; then
       return
     fi
-    if (( SECONDS + ACTIVE_SLOT_POLL_SECONDS > deadline )); then
+    if (( deadline - SECONDS < ACTIVE_SLOT_POLL_SECONDS + MINT_ATTEMPT_SECONDS )); then
       return
     fi
-    # Retry-After is the current holder's expiry, but it normally revokes much sooner.
+    # Retry-After is the holder's expiry and does not account for an earlier revoke.
     printf 'STS deploy token slot is busy; checking again in %s s\n' "$ACTIVE_SLOT_POLL_SECONDS"
     sleep "$ACTIVE_SLOT_POLL_SECONDS"
   done

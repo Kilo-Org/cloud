@@ -97,7 +97,7 @@ jobs:
     # caller job is itself guarded.)
     if: inputs.worker != '' && github.repository == 'Kilo-Org/cloud' && (vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE) != 'sts'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
-    timeout-minutes: ${{ inputs.worker == 'services/cloud-agent-next' && 75 || inputs.worker == 'services/auto-routing-benchmark' && inputs.target_environment == 'production' && 60 || 25 }}
+    timeout-minutes: ${{ inputs.worker == 'services/cloud-agent-next' && 90 || inputs.worker == 'services/auto-routing-benchmark' && inputs.target_environment == 'production' && 60 || 25 }}
     name: Deploy ${{ inputs.worker }}
     environment: ${{ inputs.target_environment }}
     # The gate reads the live version's tag with the token the upload uses
@@ -505,7 +505,7 @@ jobs:
   deploy-changed:
     if: inputs.worker_matrix != '[]' && inputs.worker_matrix != '' && github.repository == 'Kilo-Org/cloud' && (vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE) != 'sts'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
-    timeout-minutes: ${{ matrix.worker == 'services/cloud-agent-next' && 75 || matrix.worker == 'services/auto-routing-benchmark' && inputs.target_environment == 'production' && 60 || 25 }}
+    timeout-minutes: ${{ matrix.worker == 'services/cloud-agent-next' && 90 || matrix.worker == 'services/auto-routing-benchmark' && inputs.target_environment == 'production' && 60 || 25 }}
     environment: ${{ inputs.target_environment }}
     strategy:
       fail-fast: false
@@ -821,7 +821,7 @@ jobs:
       needs.deploy-session-ingest.result == 'success' &&
       (vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE) != 'sts'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
-    timeout-minutes: 75
+    timeout-minutes: 90
     environment: ${{ inputs.target_environment }}
     name: Deploy cloud-agent-next after session-ingest
     # The gate reads the live version's tag with the token the upload uses
@@ -1217,7 +1217,7 @@ jobs:
     # caller job is itself guarded.)
     if: inputs.worker != '' && github.repository == 'Kilo-Org/cloud' && (vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE) == 'sts'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
-    timeout-minutes: ${{ inputs.worker == 'services/cloud-agent-next' && 75 || inputs.worker == 'services/auto-routing-benchmark' && inputs.target_environment == 'production' && 60 || 25 }}
+    timeout-minutes: ${{ inputs.worker == 'services/cloud-agent-next' && 90 || inputs.worker == 'services/auto-routing-benchmark' && inputs.target_environment == 'production' && 60 || 25 }}
     name: Deploy ${{ inputs.worker }}
     environment: ${{ inputs.target_environment }}
     permissions:
@@ -1296,11 +1296,17 @@ jobs:
           done
           exit 1
 
-      # cloud-agent-next's preparation can wait up to 45 minutes for the runtime handoff, so it
-      # gets a token of its own, revoked right after it; the deploy token below is minted after
-      # the wait. Masks each token and hands it on only as a step output; a refusal fails the job
-      # and never falls back to the secret (rolling back means setting the environment's
-      # DEPLOY_TOKEN_SOURCE_* variable to `secret`).
+      - name: Wait for the pinned runtime publisher before minting credentials
+        if: inputs.worker == 'services/cloud-agent-next'
+        working-directory: services/cloud-agent-next
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          if [ -f scripts/wait-for-runtime-publication.ts ]; then
+            pnpm exec tsx scripts/wait-for-runtime-publication.ts "$SOURCE_SHA"
+          fi
+
       - name: Get a runtime token from STS
         id: sts_runtime
         if: inputs.worker == 'services/cloud-agent-next'
@@ -1507,7 +1513,7 @@ jobs:
   deploy-changed-sts:
     if: inputs.worker_matrix != '[]' && inputs.worker_matrix != '' && github.repository == 'Kilo-Org/cloud' && (vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE) == 'sts'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
-    timeout-minutes: ${{ matrix.worker == 'services/cloud-agent-next' && 75 || matrix.worker == 'services/auto-routing-benchmark' && inputs.target_environment == 'production' && 60 || 25 }}
+    timeout-minutes: ${{ matrix.worker == 'services/cloud-agent-next' && 90 || matrix.worker == 'services/auto-routing-benchmark' && inputs.target_environment == 'production' && 60 || 25 }}
     environment: ${{ inputs.target_environment }}
     permissions:
       contents: read
@@ -1574,11 +1580,17 @@ jobs:
           done
           exit 1
 
-      # cloud-agent-next's preparation can wait up to 45 minutes for the runtime handoff, so it
-      # gets a token of its own, revoked right after it; the deploy token below is minted after
-      # the wait. Masks each token and hands it on only as a step output; a refusal fails the job
-      # and never falls back to the secret (rolling back means setting the environment's
-      # DEPLOY_TOKEN_SOURCE_* variable to `secret`).
+      - name: Wait for the pinned runtime publisher before minting credentials
+        if: matrix.worker == 'services/cloud-agent-next'
+        working-directory: services/cloud-agent-next
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          if [ -f scripts/wait-for-runtime-publication.ts ]; then
+            pnpm exec tsx scripts/wait-for-runtime-publication.ts "$SOURCE_SHA"
+          fi
+
       - name: Get a runtime token from STS
         id: sts_runtime
         if: matrix.worker == 'services/cloud-agent-next'
@@ -1933,7 +1945,7 @@ jobs:
       needs.deploy-session-ingest-sts.result == 'success' &&
       (vars[inputs.target_environment == 'staging' && 'DEPLOY_TOKEN_SOURCE_STAGING' || 'DEPLOY_TOKEN_SOURCE_PRODUCTION'] || vars.DEPLOY_TOKEN_SOURCE) == 'sts'
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
-    timeout-minutes: 75
+    timeout-minutes: 90
     environment: ${{ inputs.target_environment }}
     permissions:
       contents: read
@@ -1993,11 +2005,16 @@ jobs:
           done
           exit 1
 
-      # The preparation can wait up to 45 minutes for the runtime handoff, so it gets a token of
-      # its own, revoked right after it; the deploy token below is minted after the wait. Masks
-      # each token and hands it on only as a step output; a refusal fails the job and never falls
-      # back to the secret (rolling back means setting the environment's DEPLOY_TOKEN_SOURCE_*
-      # variable to `secret`).
+      - name: Wait for the pinned runtime publisher before minting credentials
+        working-directory: services/cloud-agent-next
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha || github.sha }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          if [ -f scripts/wait-for-runtime-publication.ts ]; then
+            pnpm exec tsx scripts/wait-for-runtime-publication.ts "$SOURCE_SHA"
+          fi
+
       - name: Get a runtime token from STS
         id: sts_runtime
         env:

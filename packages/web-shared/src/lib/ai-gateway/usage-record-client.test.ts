@@ -110,7 +110,13 @@ describe('recordUsageInPrimaryRegion', () => {
     const [url, init] = mockFetch.mock.calls[0] as [string, RequestInit];
     expect(url).toBe('https://app.example.com/api/internal/usage/record');
     expect(init.method).toBe('POST');
-    expect(init.body).toBe(JSON.stringify(payload));
+    expect(JSON.parse(init.body as string).metadata).toMatchObject({
+      http_x_vercel_ip_latitude: null,
+      http_x_vercel_ip_longitude: null,
+      has_middle_out_transform: null,
+      upstream_id: null,
+      moderation_latency: null,
+    });
     expect((init.headers as Record<string, string>)['x-usage-write-source']).toBe('region_handoff');
     expect((init.headers as Record<string, string>)['x-internal-api-key']).toBe(
       'test-internal-secret'

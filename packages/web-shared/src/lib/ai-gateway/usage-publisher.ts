@@ -3,10 +3,11 @@ import 'server-only';
 import { captureException } from '@sentry/nextjs';
 import { USAGE_INGEST_URL } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
-import type {
-  EnkryptUsageWriteInput,
-  ExaUsageRecord,
-  LlmUsageQueueMessage,
+import {
+  toUsageRecordWireBody,
+  type EnkryptUsageWriteInput,
+  type ExaUsageRecord,
+  type LlmUsageQueueMessage,
 } from '@kilocode/usage-contracts';
 import { parseInternalServiceUrl } from '@kilocode/web-shared/lib/internal-service-url';
 import { getVercelExecutionRegion } from '@kilocode/worker-utils/vercel-execution-region';
@@ -181,9 +182,14 @@ export async function enqueueUsage(
   payload: LlmUsageQueueMessage,
   { retryTransientFailures = false }: { retryTransientFailures?: boolean } = {}
 ): Promise<UsageEnqueueOutcome> {
-  return publishToUsageIngest({ usageId: payload.core.id }, USAGE_INGEST_PATH, payload, {
-    retryTransientFailures,
-  });
+  return publishToUsageIngest(
+    { usageId: payload.core.id },
+    USAGE_INGEST_PATH,
+    toUsageRecordWireBody(payload),
+    {
+      retryTransientFailures,
+    }
+  );
 }
 
 const USAGE_INGEST_PATH = '/usage';

@@ -110,10 +110,8 @@ describe('processOpenRouterUsage', () => {
     hasError: false,
     kiloUserId: 'test-user-id',
     inference_provider: 'Provider',
-    upstream_id: null,
     finish_reason: null,
     latency: null,
-    moderation_latency: null,
     generation_time: null,
     streamed: null,
     cancelled: null,
@@ -732,7 +730,7 @@ describe('parseMicrodollarUsageFromStream approval tests', () => {
     });
   });
 
-  test('records the Vercel upstream provider request id as upstream_id', async () => {
+  test('reads the Vercel inference provider and cost from the routing metadata', async () => {
     const chunk = `data: {"id":"gen_01KYMFY57BAFKZGK45197SCRGD","object":"chat.completion.chunk","created":1785246720,"model":"moonshotai/kimi-k3-fast","choices":[{"index":0,"delta":{"provider_metadata":{"fireworks":{},"gateway":{"routing":{"originalModelId":"moonshotai/kimi-k3-fast","resolvedProvider":"fireworks","fallbacksAvailable":[],"canonicalSlug":"moonshotai/kimi-k3-fast","finalProvider":"fireworks","speed":"fast","modelAttemptCount":1,"modelAttempts":[{"canonicalSlug":"moonshotai/kimi-k3-fast","success":true,"providerAttemptCount":1,"providerAttempts":[{"provider":"fireworks","credentialType":"system","success":true,"startTime":1785246717210,"endTime":1785246721497,"providerRequestId":"chatcmpl-ccebc94c526d4f8797cfe00023478a9a","statusCode":200,"providerResponseId":"chatcmpl-ccebc94c526d4f8797cfe00023478a9a"}]}],"totalProviderAttemptCount":1},"cost":"0.0474822","marketCost":"0.0474822","generationId":"gen_01KYMFY57BAFKZGK45197SCRGD"}}},"logprobs":null,"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":91904,"completion_tokens":134,"total_tokens":92038,"cost":0.0474822,"is_byok":false,"prompt_tokens_details":{"cached_tokens":91136},"cost_details":{"upstream_inference_cost":null},"completion_tokens_details":{"reasoning_tokens":0}},"generationId":"gen_01KYMFY57BAFKZGK45197SCRGD"}\n\ndata: [DONE]\n\n`;
 
     const stream = new ReadableStream<Uint8Array>({
@@ -751,34 +749,11 @@ describe('parseMicrodollarUsageFromStream approval tests', () => {
       false
     );
 
-    expect(result.upstream_id).toBe('chatcmpl-ccebc94c526d4f8797cfe00023478a9a');
     expect(result.inference_provider).toBe('fireworks');
     expect(result.cost_mUsd).toBe(47482);
   });
 
-  test('leaves upstream_id null when the Vercel gateway reports no provider request id', async () => {
-    const chunk = `data: {"id":"gen-1","object":"chat.completion.chunk","created":1,"model":"moonshotai/kimi-k3-fast","choices":[{"index":0,"delta":{"provider_metadata":{"gateway":{"routing":{"finalProvider":"fireworks","modelAttempts":[{"success":true,"providerAttempts":[{"provider":"fireworks","credentialType":"system","success":true}]}]},"marketCost":"0.001"}}},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}\n\ndata: [DONE]\n\n`;
-
-    const stream = new ReadableStream<Uint8Array>({
-      start(controller) {
-        controller.enqueue(new TextEncoder().encode(chunk));
-        controller.close();
-      },
-    });
-
-    const result = await parseMicrodollarUsageFromStream(
-      stream,
-      'fake-user-id',
-      undefined,
-      'vercel',
-      200,
-      false
-    );
-
-    expect(result.upstream_id).toBeNull();
-  });
-
-  test('records the Vercel upstream provider request id for non-streamed responses', () => {
+  test('reads the Vercel inference provider for non-streamed responses', () => {
     const response = JSON.stringify({
       id: 'gen-2',
       object: 'chat.completion',
@@ -822,7 +797,6 @@ describe('parseMicrodollarUsageFromStream approval tests', () => {
 
     const result = parseMicrodollarUsageFromString(response, 'fake-user-id', 200, 'openrouter');
 
-    expect(result.upstream_id).toBe('chatcmpl-non-streamed');
     expect(result.inference_provider).toBe('fireworks');
   });
 
@@ -1019,7 +993,6 @@ describe('usage accounting error reports', () => {
       clientRequestId: contextSentinel.client_request_id,
       project_id: null,
       max_tokens: 200,
-      has_middle_out_transform: null,
       isStreaming: true,
       prior_microdollar_usage: 0,
       status_code: 200,
@@ -1209,10 +1182,8 @@ describe('logMicrodollarUsage', () => {
     model: 'anthropic/claude-3.7-sonnet',
     responseContent: 'Test response content',
     inference_provider: 'Provider',
-    upstream_id: null,
     finish_reason: null,
     latency: null,
-    moderation_latency: null,
     generation_time: null,
     streamed: null,
     cancelled: null,
@@ -1240,7 +1211,6 @@ describe('logMicrodollarUsage', () => {
         system_prompt_kind: null,
       },
       max_tokens: 200,
-      has_middle_out_transform: true,
       status_code: 200,
       editor_name: null,
       machine_id: null,
@@ -1626,7 +1596,6 @@ describe('logMicrodollarUsage', () => {
       expect(usageRecord?.model).toBe('anthropic/claude-3.7-sonnet');
       expect(metadataRecord?.system_prompt_length).toBe(27);
       expect(metadataRecord?.max_tokens).toBe(200);
-      expect(metadataRecord?.has_middle_out_transform).toBe(true);
       if (expected === null) {
         expect(metadataRecord?.reasoning_setting_id).toBeNull();
       } else {
@@ -1766,7 +1735,6 @@ describe('logMicrodollarUsage', () => {
       ...createBaseUsageContext(user),
       requested_model: 'openai/gpt-4.1',
       isStreaming: false,
-      has_middle_out_transform: false,
       promptInfo: { system_prompt_length: 0, system_prompt_kind: null },
     };
 
@@ -1792,7 +1760,6 @@ describe('logMicrodollarUsage', () => {
     expect(metadataRecord?.market_cost).toBe(500);
     expect(usageRecord?.has_error).toBe(true);
     expect(usageRecord?.model).toBe('openai/gpt-4.1');
-    expect(metadataRecord?.has_middle_out_transform).toBe(false);
   });
 
   test('keeps AI source rows when legacy usage owner does not exist', async () => {
@@ -1923,9 +1890,6 @@ describe('logMicrodollarUsage', () => {
     expect(metadata1.max_tokens).toBe(200);
     expect(metadata2.max_tokens).toBe(200);
     expect(metadata3.max_tokens).toBe(200);
-    expect(metadata1.has_middle_out_transform).toBe(true);
-    expect(metadata2.has_middle_out_transform).toBe(true);
-    expect(metadata3.has_middle_out_transform).toBe(true);
   });
 
   test('records organization usage against the organization', async () => {
@@ -2515,7 +2479,6 @@ describe('logMicrodollarUsage', () => {
         ...BASE_USAGE_STATS,
         messageId: null,
         cost_mUsd: 300,
-        cacheDiscount_mUsd: 50,
         is_byok: null,
       },
       {
@@ -2569,7 +2532,6 @@ describe('logMicrodollarUsage', () => {
         model: 'partner-upstream-model',
         messageId: null,
         cost_mUsd: 300,
-        cacheDiscount_mUsd: 50,
         is_byok: null,
       },
       {
@@ -2649,7 +2611,7 @@ describe('logMicrodollarUsage', () => {
         expect(await isCustomLlm(modelId)).toBe(false);
 
         const result = await processTokenData(
-          { ...BASE_USAGE_STATS, cost_mUsd: 700, cacheDiscount_mUsd: 50, is_byok: false },
+          { ...BASE_USAGE_STATS, cost_mUsd: 700, is_byok: false },
           usageContext
         );
         assert(result);
@@ -2661,7 +2623,6 @@ describe('logMicrodollarUsage', () => {
           model: modelId,
           requested_model: modelId,
           cost: 0,
-          cache_discount: 0,
         });
         const metadataRecord = await db.query.microdollar_usage_metadata.findFirst({
           where: eq(microdollar_usage_metadata.id, result.usageId),
@@ -2694,7 +2655,7 @@ describe('logMicrodollarUsage', () => {
       google_user_email: `paid-model-byok-${userByok}@example.com`,
     });
     const result = await processTokenData(
-      { ...BASE_USAGE_STATS, messageId: null, cost_mUsd: 700, cacheDiscount_mUsd: 50 },
+      { ...BASE_USAGE_STATS, messageId: null, cost_mUsd: 700 },
       { ...createBaseUsageContext(user), user_byok: userByok }
     );
 
@@ -2702,10 +2663,7 @@ describe('logMicrodollarUsage', () => {
     const usageRecord = await db.query.microdollar_usage.findFirst({
       where: eq(microdollar_usage.id, result.usageId),
     });
-    expect(usageRecord).toMatchObject({
-      cost: userByok ? 0 : 700,
-      cache_discount: userByok ? 0 : 50,
-    });
+    expect(usageRecord).toMatchObject({ cost: userByok ? 0 : 700 });
     const metadataRecord = await db.query.microdollar_usage_metadata.findFirst({
       where: eq(microdollar_usage_metadata.id, result.usageId),
     });
@@ -3046,14 +3004,14 @@ describe('logMicrodollarUsage', () => {
     try {
       expect(await isCustomLlm(modelId)).toBe(true);
       const result = await processTokenData(
-        { ...BASE_USAGE_STATS, messageId: null, cost_mUsd: 700, cacheDiscount_mUsd: 50 },
+        { ...BASE_USAGE_STATS, messageId: null, cost_mUsd: 700 },
         usageContext
       );
       assert(result);
       const usageRecord = await db.query.microdollar_usage.findFirst({
         where: eq(microdollar_usage.id, result.usageId),
       });
-      expect(usageRecord).toMatchObject({ cost: 700, cache_discount: 50 });
+      expect(usageRecord).toMatchObject({ cost: 700 });
       const metadataRecord = await db.query.microdollar_usage_metadata.findFirst({
         where: eq(microdollar_usage_metadata.id, result.usageId),
       });
@@ -3227,10 +3185,8 @@ describe('toInsertableDbUsageRecord NUL-byte sanitization', () => {
     model: 'provider/model',
     responseContent: '',
     inference_provider: 'prov',
-    upstream_id: 'up',
     finish_reason: 'stop',
     latency: null,
-    moderation_latency: null,
     generation_time: null,
     streamed: null,
     cancelled: null,
@@ -3242,8 +3198,8 @@ describe('toInsertableDbUsageRecord NUL-byte sanitization', () => {
   // `machine_id`, `session_id`, `editor_name`, and `project_id` cannot
   // realistically carry NULs in production. The realistic vector is fields
   // sourced from the JSON request body or upstream LLM responses:
-  // `model`, `requested_model`, `inference_provider`, `upstream_id`,
-  // `finish_reason`, `message_id`.
+  // `model`, `requested_model`, `inference_provider`, `finish_reason`,
+  // `message_id`.
   // The sanitizer still covers every string field defensively.
   const makeUsageContext = (overrides: Partial<MicrodollarUsageContext> = {}) =>
     ({
@@ -3259,7 +3215,6 @@ describe('toInsertableDbUsageRecord NUL-byte sanitization', () => {
       custom_llm_pricing: null,
       promptInfo: { system_prompt_length: 10, system_prompt_kind: null },
       max_tokens: null,
-      has_middle_out_transform: null,
       status_code: null,
       editor_name: 'vscode',
       machine_id: 'machine',
@@ -3284,7 +3239,6 @@ describe('toInsertableDbUsageRecord NUL-byte sanitization', () => {
       messageId: 'msg\u0000id',
       model: 'provider/model\u0000evil',
       inference_provider: 'prov\u0000',
-      upstream_id: 'up\u0000',
       finish_reason: 'stop\u0000',
     };
     const usageContext = makeUsageContext({
@@ -3303,7 +3257,6 @@ describe('toInsertableDbUsageRecord NUL-byte sanitization', () => {
     expect(core.requested_model).toBe('reqmodel');
 
     // metadata fields (from the upstream response)
-    expect(metadata.upstream_id).toBe('up');
     expect(metadata.finish_reason).toBe('stop');
     expect(metadata.message_id).toBe('msgid');
 
@@ -3364,7 +3317,6 @@ describe('toInsertableDbUsageRecord NUL-byte sanitization', () => {
     expect(metadata.machine_id).toBe('machine');
     expect(metadata.session_id).toBe('session');
     expect(metadata.editor_name).toBe('vscode');
-    expect(metadata.upstream_id).toBe('up');
     expect(metadata.finish_reason).toBe('stop');
     expect(metadata.message_id).toBe('msg-id');
   });
@@ -3392,10 +3344,8 @@ describe('toInsertableDbUsageRecord header-derived metadata bounds', () => {
     model: 'provider/model',
     responseContent: '',
     inference_provider: 'prov',
-    upstream_id: 'up',
     finish_reason: 'stop',
     latency: null,
-    moderation_latency: null,
     generation_time: null,
     streamed: null,
     cancelled: null,
@@ -3420,7 +3370,6 @@ describe('toInsertableDbUsageRecord header-derived metadata bounds', () => {
     custom_llm_pricing: null,
     promptInfo: { system_prompt_length: 3, system_prompt_kind: null },
     max_tokens: null,
-    has_middle_out_transform: null,
     status_code: 200,
     editor_name: null,
     machine_id: null,

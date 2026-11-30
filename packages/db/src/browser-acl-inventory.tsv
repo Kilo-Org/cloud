@@ -411,7 +411,7 @@ apps/web/src/app/api/integrations/google/callback/route.test.ts	29f52ef41c5ef650
 apps/web/src/app/api/integrations/google/callback/route.ts	8d1565261d04352f5d9f9a9fd092bdbe521b4a9b881ef3c436b015bfbc120f53	none
 apps/web/src/app/api/integrations/oauth-install-conflict.test.ts	f84488a2cf6404f89d26174116ad8a0e12eccec33bdeb7913bc6f7a588301903	none
 apps/web/src/app/api/internal/claude-billing/payer-state/route.ts	3262d81de1d62a7193493877fa3efc63083ffb8ec90088e9076a23dd44b18873	none
-apps/web/src/app/api/internal/usage/record/route.admission.test.ts	0136547ef44e721cd4254310d8d4e494304c80919d75a9fccf53742be6fd9f70	none
+apps/web/src/app/api/internal/usage/record/route.admission.test.ts	2f68afc38b392af95e3efdca4128c7947ebdc4a441d7539db43d08318f244536	none
 apps/web/src/app/api/organizations/[id]/browser-policy/route.ts	a180b66b568bbd435e1f6bbeb6d71b58c6a2435bfc82c8100a95878b812c937f	none
 apps/web/src/app/api/organizations/[id]/defaults/route.ts	bf8b4034a4a7c79c23398f433f6d0c5a3a9eaeb9e7cc1c2167ba65b06683f66e	none
 apps/web/src/app/api/organizations/[id]/guardrails/mcp-connections/route.test.ts	a6757bc287cf45758cc684f6f112810639bc60dd21e7b2326c07fb214c0e5143	none
@@ -562,7 +562,7 @@ apps/web/src/lib/organizations/organization-member-removal.ts	9b9963261960c57485
 apps/web/src/lib/organizations/organization-promotions.test.ts	52276442068386c70edb349e95ad44b84720385d6c2b8eff6252920308d4eae2	none
 apps/web/src/lib/organizations/organization-seats.ts	87de3fded9ccfa55c9868e5eef3bea35ec229148dc23429f0f9f3f84347ffd12	none
 apps/web/src/lib/organizations/organization-subscription-event.test.ts	88e093e6d5e448369192df27cc3a8b164158c9b92b5344785402c6e68f95ef25	none
-apps/web/src/lib/organizations/sales-demo-usage.ts	481badbd21c282ecc9369453289f3842547818d0e9be34afec3173d264ff4077	none
+apps/web/src/lib/organizations/sales-demo-usage.ts	575367eb16324a9824128f16ce2b4ab280c65b2c8d6f9ebcc7906a37950ca8a4	none
 apps/web/src/lib/organizations/sub-organizations/model-policy.test.ts	bb7dfbe43cb94b65e568b249376c3aab7daa93b1345bbf3ce54299abdc830309	none
 apps/web/src/lib/organizations/sub-organizations/model-policy.ts	3c6cbc47f6b2211e2426c12b469669d22d3f17441c723de8f39a122995978f2d	none
 apps/web/src/lib/organizations/support-access-needed-content.ts	3b1ac1f85eec6532ba1bbb66424819d98cf9a9a489ab989fc058f3870a1f732c	none
@@ -750,7 +750,7 @@ packages/db/src/migrations/0338_support_access_%67rants.sql	25affea5b172627689e2
 packages/db/src/migrations/0353_claude_billing_connection_%67rants.sql	a9623d8a1a7503cc43420f51bcab4df4a40561473e00cf1b187790c8921ebbba	none
 packages/db/src/schema-types.ts	2b559b27d660beb26290a70bf5e9f170ddb5dda037a928e75db5487369c61110	none
 packages/db/src/schema.test.ts	9d0467205de9fd79e221528e7deb15c9375f6176a810fe99b78fff82d3355fb9	none
-packages/db/src/schema.ts	53193ecdd3c6f2e741a35b32a73c577c695a771b926d786eac11aedeaaa9410b	none
+packages/db/src/schema.ts	1f849b323bc0a02420c4d1129a7ea8397339a3bbc93f021aafe4fab573c599e1	none
 packages/harness-sdk/src/plugins/remote-mcp/remote-mcp-oauth-fixture.ts	d7c2df2c2c6e6ee76724fe58a4e1404a22cfbb4f2fb383cfc5e38a241128e99f	none
 packages/harness-sdk/src/plugins/store/expo.ts	a9f407b67f4bb70b5061dd4e508c8c8ff8043eccf56efcfc27bc0c475e95f76f	none
 packages/secrets-client/src/client.ts	077d627240f95749723ba0974dcc82b3c57b605f3103d7265bd1373e5517f4d2	none
@@ -824,14 +824,14 @@ packages/web-shared/src/lib/ai-gateway/handlers/fim-completions.ts	aa3c856b7388b
 packages/web-shared/src/lib/ai-gateway/handlers/llm-proxy.test.ts	a95c7e5a681a22af7efa72cc7c65b2371e0831edf34a9ff32079203c82fb9be3	none
 packages/web-shared/src/lib/ai-gateway/handlers/models-by-provider-catalog-cache.test.ts	c3c70aae5527526f80209b35f44733b50dcb35ae6edab9cc23d3e377f0bb6145	none
 packages/web-shared/src/lib/ai-gateway/handlers/models-by-provider.test.ts	c599af413a123b31b3bc4c7aca206e575784d660633a0098a1ef71a551c0965d	none
-packages/web-shared/src/lib/ai-gateway/llm-proxy-helpers.ts	810608f4d392cb3ae88176f871c349468c89c36bb2ce1799ca797a0d3ca69416	none
+packages/web-shared/src/lib/ai-gateway/llm-proxy-helpers.ts	57fcecb69c1389903d885ad65fd54d34eaf75a50aa3d2c8b198a72605531094c	none
 packages/web-shared/src/lib/ai-gateway/openai-chatgpt/refresh-terminal-race.test.ts	8569346b1cf60570895e6bb4d1ee63116f9a38fadf9d43f2e120eabbeb939f8b	none
 packages/web-shared/src/lib/ai-gateway/openai-chatgpt/refresh.test.ts	479d22ba23faa777af2a163cec7f75e377cba65ef576d8a171059a45958d20a5	none
 packages/web-shared/src/lib/ai-gateway/openai-chatgpt/refresh.ts	282cee79da60aa36dbe73175b4ebd25939a09359cfa5fcce679f6a4ffa7e8846	none
 packages/web-shared/src/lib/ai-gateway/providers/get-provider.public-custom-llm.test.ts	d4581bc33f1bcd2ec21889a7ea53469a364a8bb7e6e7223bad82a19c8c5891c7	none
 packages/web-shared/src/lib/ai-gateway/providers/secure-proxy-sender.ts	da7ab0e4a6b4b57e54883a1fa4ca3a0811fc24dee9ba7c679fd3531d4621ee02	none
 packages/web-shared/src/lib/ai-gateway/providers/upstream-request.ts	0dbb642c6d4f39ca459af031c8c6f677d01281520861b563635a185931f2d96c	none
-packages/web-shared/src/lib/ai-gateway/typesafe/handler.test.ts	0312fc77ed6a8fa177b7f9767d0700d6584eaa4f066c8ed4f7d52f0b5622239c	none
+packages/web-shared/src/lib/ai-gateway/typesafe/handler.test.ts	ce1f51594d25e9c9e521b1af8b2547ea1f878fad2ffcf0298831ee3a0ef830c2	none
 packages/web-shared/src/lib/ai-gateway/usage-writer-admission.test.ts	49ecbd4df15ab88d1122aa7c7f56ef1190dd0a2b0548efd4c4535a62a87e06b9	none
 packages/web-shared/src/lib/ai-gateway/usage-writer-admission.ts	c831772a85ecae3ffbf1d835e8a8179e6d880f0bd1a64430082667e65c821176	none
 packages/web-shared/src/lib/auth/openai/config.test.ts	11b017d7e7abe7e4c186415ce640f3c9a9a4b941ccb6239e00509506ace41e0c	none

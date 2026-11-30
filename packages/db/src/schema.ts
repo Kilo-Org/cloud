@@ -2797,9 +2797,17 @@ export const microdollar_usage = pgTable(
     provider: text(),
     model: text(),
     requested_model: text(),
+    /**
+     * OBSOLETE: OpenRouter's cache discount, only ever known from its generation lookup. Nothing
+     * reads or writes it. Drop it in a later migration.
+     */
     cache_discount: bigint({ mode: 'number' }),
     has_error: boolean().default(false).notNull(),
-    // Abuse classification: positive = abuse, negative = not abuse, 0 = not yet classified
+    /**
+     * OBSOLETE: the abuse classification (positive = abuse, negative = not abuse, 0 = not yet
+     * classified). Nothing has set it since early 2026, and nothing reads or writes it; new rows
+     * get the default 0. Drop it in a later migration, together with its indexes.
+     */
     abuse_classification: smallint().default(0).notNull().$type<AbuseClassification>(),
     organization_id: uuid(),
     inference_provider: text(),
@@ -2956,16 +2964,27 @@ export const microdollar_usage_metadata = pgTable(
     http_ip_id: integer().references(() => http_ip.http_ip_id),
     vercel_ip_city_id: integer().references(() => vercel_ip_city.vercel_ip_city_id),
     vercel_ip_country_id: integer().references(() => vercel_ip_country.vercel_ip_country_id),
+    /** OBSOLETE: nothing reads or writes it. Drop it in a later migration. */
     vercel_ip_latitude: real(),
+    /** OBSOLETE: nothing reads or writes it. Drop it in a later migration. */
     vercel_ip_longitude: real(),
     ja4_digest_id: integer().references(() => ja4_digest.ja4_digest_id),
     system_prompt_length: integer(),
     max_tokens: bigint({ mode: 'number' }),
+    /** OBSOLETE: nothing reads or writes it. Drop it in a later migration. */
     has_middle_out_transform: boolean(),
     status_code: smallint(),
+    /**
+     * OBSOLETE: the serving provider's own request id. Nothing reads or writes it; for Vercel it is
+     * also in the archived AI provider metadata. Drop it in a later migration.
+     */
     upstream_id: text(),
     finish_reason_id: integer(),
     latency: real(),
+    /**
+     * OBSOLETE: OpenRouter's moderation latency, only ever known from its generation lookup.
+     * Nothing reads or writes it. Drop it in a later migration.
+     */
     moderation_latency: real(),
     generation_time: real(),
     is_byok: boolean(),
@@ -3178,7 +3197,9 @@ export const microdollar_usage_view = pgView('microdollar_usage_view', {
   http_x_forwarded_for: text(),
   http_x_vercel_ip_city: text(),
   http_x_vercel_ip_country: text(),
+  /** OBSOLETE: nothing reads it. Drop it in a later migration. */
   http_x_vercel_ip_latitude: real(),
+  /** OBSOLETE: nothing reads it. Drop it in a later migration. */
   http_x_vercel_ip_longitude: real(),
   http_x_vercel_ja4_digest: text(),
   provider: text(),
@@ -3186,18 +3207,23 @@ export const microdollar_usage_view = pgView('microdollar_usage_view', {
   requested_model: text(),
   system_prompt_length: integer(),
   http_user_agent: text(),
+  /** OBSOLETE: nothing reads it. Drop it in a later migration. */
   cache_discount: bigint({ mode: 'number' }),
   max_tokens: bigint({ mode: 'number' }),
+  /** OBSOLETE: nothing reads it. Drop it in a later migration. */
   has_middle_out_transform: boolean(),
   has_error: boolean().notNull(),
+  /** OBSOLETE: nothing reads it. Drop it in a later migration. */
   abuse_classification: smallint().notNull().$type<AbuseClassification>(),
   organization_id: uuid(),
   inference_provider: text(),
   project_id: text(),
   status_code: smallint(),
+  /** OBSOLETE: nothing reads it. Drop it in a later migration. */
   upstream_id: text(),
   finish_reason: text(),
   latency: real(),
+  /** OBSOLETE: nothing reads it. Drop it in a later migration. */
   moderation_latency: real(),
   generation_time: real(),
   is_byok: boolean(),

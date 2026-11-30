@@ -6,8 +6,10 @@ import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { forceImmediateExpirationRecomputation } from '@kilocode/web-shared/lib/balanceCache';
 import { insertUsageRecord } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
-import type { MicrodollarUsage } from '@kilocode/db/schema';
-import type { UsageMetaData } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
+import type {
+  CoreUsage,
+  UsageMetaData,
+} from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import {
   addAdminAuditMetadata,
   auditedAdminRoute,
@@ -56,7 +58,7 @@ export const POST = auditedAdminRoute(
     const id = createUsageId();
     const created_at = new Date().toISOString();
 
-    const coreUsageFields: MicrodollarUsage = {
+    const coreUsageFields: CoreUsage = {
       id,
       kilo_user_id: userId,
       organization_id: null,
@@ -69,9 +71,7 @@ export const POST = auditedAdminRoute(
       created_at,
       model: 'admin-dev-insert-usage',
       requested_model: 'admin-dev-insert-usage',
-      cache_discount: 0,
       has_error: false,
-      abuse_classification: 0,
       inference_provider: 'dev-tools',
       project_id: null,
     };
@@ -83,18 +83,13 @@ export const POST = auditedAdminRoute(
       http_x_forwarded_for: null,
       http_x_vercel_ip_city: null,
       http_x_vercel_ip_country: null,
-      http_x_vercel_ip_latitude: null,
-      http_x_vercel_ip_longitude: null,
       http_x_vercel_ja4_digest: null,
       system_prompt_length: null,
       http_user_agent: 'admin-dev-tools',
       max_tokens: null,
-      has_middle_out_transform: null,
       status_code: 200,
-      upstream_id: null,
       finish_reason: null,
       latency: null,
-      moderation_latency: null,
       generation_time: null,
       is_byok: false,
       is_user_byok: false,

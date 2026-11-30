@@ -7,6 +7,8 @@ import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-util
  * model policy covers is admitted at the organization level only when its normalized id is on the
  * list (and not on `model_deny_list`, which writers keep disjoint from it). The provider sync and
  * the settings router maintain the list; see `apps/web/src/lib/organizations/model-allow-list.ts`.
+ * Public custom LLMs are covered like any other catalog model, so one is admitted only once the
+ * snapshot lists it and the sync has added it, even though it pins its own providers.
  *
  * The `model_allow_list` key was used before, with different semantics, by a feature removed in
  * April 2026, so the list is trusted only when `model_allow_list_version` is
@@ -29,7 +31,11 @@ export function readModelAllowList(settings: OrganizationSettings): readonly str
  * is not initialized yet. That is a new enterprise organization, or one whose settings were
  * replaced wholesale, until the next provider sync cycle initializes its list. Such an
  * organization falls back to `model_deny_list` alone, which is what that initialization computes
- * the list from, so the fallback admits nothing the list will not.
+ * the list from. The fallback is deliberate: failing closed would block every model for these
+ * organizations until the next cycle, and the window is one cycle for an organization whose access
+ * the sync has not had a chance to shape. For an organization with `disable_new_models`, the
+ * initialization leaves out the models new to the catalog in that cycle, so only those can be
+ * admitted by the fallback first and disabled by the list after.
  */
 export function getEnforcedModelAllowList(
   organization: Pick<Organization, 'plan' | 'settings'>

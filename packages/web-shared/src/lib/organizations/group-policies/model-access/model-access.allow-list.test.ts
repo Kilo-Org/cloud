@@ -5,6 +5,7 @@ import {
   customLlmDefinition,
   deleteCustomLlmForTest,
   insertCustomLlmForTest,
+  publicCustomLlmDefinition,
 } from '@kilocode/web-shared/tests/helpers/custom-llm.helper';
 import {
   createAllowPredicateFromRestrictions,
@@ -23,6 +24,7 @@ import {
 const ORG_ID = '00000000-0000-4000-8000-0000000000c1';
 const GROUP_ID = '00000000-0000-4000-8000-0000000000c2';
 const PRIVATE_MODEL = 'test/allow-list-private';
+const PUBLIC_MODEL = 'test/allow-list-public';
 
 /** The catalog the provider index serves: normalized model id to its providers. */
 const CATALOG: Record<string, string[]> = {
@@ -98,10 +100,12 @@ describe('organization model allow list enforcement', () => {
       PRIVATE_MODEL,
       customLlmDefinition({ organization_ids: [ORG_ID] })
     );
+    await insertCustomLlmForTest(PUBLIC_MODEL, publicCustomLlmDefinition(['stepfun']));
   });
 
   afterAll(async () => {
     await deleteCustomLlmForTest(PRIVATE_MODEL);
+    await deleteCustomLlmForTest(PUBLIC_MODEL);
   });
 
   it('denies a catalog model that is not on the list, though no deny list names it', async () => {
@@ -150,6 +154,14 @@ describe('organization model allow list enforcement', () => {
 
     await expect(decide(settings, 'kilo-auto/frontier')).resolves.toEqual({ allowed: true });
     await expect(decide(settings, PRIVATE_MODEL)).resolves.toEqual({ allowed: true });
+  });
+
+  it('covers a public custom LLM like any catalog model, whatever providers it pins', async () => {
+    await expect(decide(marked(['anthropic/claude']), PUBLIC_MODEL)).resolves.toEqual({
+      allowed: false,
+      denialSource: 'organization_model',
+    });
+    await expect(decide(marked([PUBLIC_MODEL]), PUBLIC_MODEL)).resolves.toEqual({ allowed: true });
   });
 
   it('keeps the provider allow list as a separate gate', async () => {

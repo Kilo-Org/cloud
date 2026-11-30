@@ -22,7 +22,14 @@ jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
   ensureOrganizationsAccess: jest.fn(),
   getOrganizationsAccessRoles: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/redis', () => ({ redisClient: {} }));
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const redisClient = {};
+  return {
+    redisClient,
+    getRedisClient: async () => redisClient,
+    getDeferredRedisClient: async () => redisClient,
+  };
+});
 jest.mock('@/lib/snowflake', () => ({
   resolveSnowflakeConfig: jest.fn(),
   executeSnowflakeStatement: jest.fn(),

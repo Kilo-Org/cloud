@@ -10,7 +10,7 @@ import { uploadKeysToInventory } from '@/lib/coding-plans';
 import { getBytePlusUsage } from '@/lib/coding-plans/byteplus-usage';
 import { CodingPlanUsageError } from '@/lib/coding-plans/usage-contract';
 import { CODING_PLAN_IDS } from '@/lib/coding-plans/pricing';
-import { redisClient } from '@kilocode/web-shared/lib/redis';
+import type { RedisClient } from '@kilocode/web-shared/lib/redis';
 import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
 import { sealedInventoryColumns } from '@/tests/helpers/coding-plan-inventory.helper';
 import {
@@ -42,13 +42,17 @@ jest.mock('ai', () => ({
   createGateway: jest.fn(() => jest.fn((modelId: string) => ({ modelId }))),
   generateText: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: {
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const redisClient = {
     get: jest.fn(),
     set: jest.fn(),
     del: jest.fn(),
-  },
-}));
+  };
+  return { redisClient, getRedisClient: async () => redisClient };
+});
+const { redisClient } = jest.requireMock<{ redisClient: RedisClient }>(
+  '@kilocode/web-shared/lib/redis'
+);
 
 const ADMIN_USER_ID = 'admin-user-id';
 const PLAN_ID = 'minimax-token-plan-plus';

@@ -45,7 +45,7 @@ import {
 } from '@kilocode/web-shared/lib/bouncer/credit-events';
 import { assertChargeAllowed } from '@kilocode/web-shared/lib/bouncer/charge-gate';
 import { successResult } from '@kilocode/web-shared/lib/maybe-result';
-import { client } from '@kilocode/web-shared/lib/stripe-client';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { isSeatLineItem } from '@kilocode/web-shared/lib/organizations/stripe-seat-line-items';
 import { getStripePriceIdForKiloPass } from '@kilocode/web-shared/lib/kilo-pass/stripe-price-ids.server';
 import { getOrganizationKiloPassMetadata } from '@kilocode/web-shared/lib/kilo-pass-org/stripe-metadata';
@@ -286,6 +286,7 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
         throw checkoutSessionNotFound();
       }
 
+      const client = await getStripeClient();
       const session = await readStripeOrNotFound(() =>
         client.checkout.sessions.retrieve(sessionId)
       );
@@ -504,7 +505,9 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
         });
       }
 
-      const session = await client.billingPortal.sessions.create({
+      const session = await (
+        await getStripeClient()
+      ).billingPortal.sessions.create({
         customer: customerId,
         return_url: returnUrl,
       });
@@ -523,7 +526,9 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
 
       const customerId = await getOrCreateStripeCustomerIdForOrganization(input.organizationId);
 
-      const invoices = await client.invoices.list({
+      const invoices = await (
+        await getStripeClient()
+      ).invoices.list({
         customer: customerId,
         subscription: latestPurchase.subscription_stripe_id,
         limit: 25,
@@ -550,6 +555,7 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
           message: 'No subscription found for this organization',
         });
       }
+      const client = await getStripeClient();
 
       const subscription = await retrieveSubscription(latestPurchase.subscription_stripe_id);
 
@@ -726,6 +732,7 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
           message: 'No subscription found for this organization',
         });
       }
+      const client = await getStripeClient();
 
       const subscription = await retrieveSubscription(latestPurchase.subscription_stripe_id);
 

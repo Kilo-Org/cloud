@@ -3,10 +3,10 @@
 # Each row applies only to these exact source bytes. Review the complete source before changing a row.
 # For a symlink, the digest covers the link payload, a NUL separator, and the target bytes.
 # Percent-escape the first character of each marker within a path so it is not embedded in this file.
-.github/actions/sts-bundle/README.md	9a5d249ee6242ec12cc6f52946e40b50019e777cb5765ff9706b7c92c1e4fac6	none
-.github/actions/sts-bundle/action.yml	942fcad87e575d589b2237ce0674bd333526babf6cce2318fe7b1cb1c452201d	none
-.github/workflows/deploy-production.yml	51748165d088f6aaf3ae914499963169eb255ce46a47e479606a6eed97e803f5	none
-.github/workflows/deploy-staging.yml	491253d311dd752f9ba1958bb5215bf0b7dde0158307f2adf830d88eacec5da5	none
+.github/actions/sts-bundle/README.md	71fed823a69c3d2362b85fa5acf1e4f25d9d649647f7f21a51135e592af3fe12	none
+.github/actions/sts-bundle/action.yml	47ecb67be279d8af946cd4d68eb7a97d36d6cc529f656c12c4acb895d61321d4	none
+.github/workflows/deploy-production.yml	0ebfb05424f0477131195f06e890945399309d549d449f15df4993fdc334b73d	none
+.github/workflows/deploy-staging.yml	9b824c8bde3e3302ac2af3399f030f05de6d14f0d140969d9216e61b13b1726b	none
 .plans/contributor-champion-credits.md	755e95413d89df1ce7c56cc44f2736534f19ddad1cd74422ac0e5503752c58e1	none
 .plans/kilo-pass-welcome-promo-card-fingerprint-guard.md	6f3360e4967af6a8eb35259e5c99db05317d24b4b41dac88ea95f155457c286a	none
 .plans/kiloclaw-billing-credits.md	fa0de605a4bc0a7fb39f203102b78906df5b0bf6f8163a19344587b6dac92cce	none
@@ -455,7 +455,7 @@ apps/web/src/lib/auth/claude/sign-in-provider.test.ts	ee108ee050d36413579810c401
 apps/web/src/lib/auth/claude/sign-in-provider.ts	5f935dd36ea5727ba2caf4a14d6d4ae6dbb92c696e09aef803696714dac1dc0f	none
 apps/web/src/lib/auth/cloud-agent-authority.test.ts	4294324c0d3785eae11848e09a8e1a6914fbf4f3cf0504acc95b8524570a5184	none
 apps/web/src/lib/auth/native-admission-google.ts	a913352211f5a4f2b4f1129bd245f1a450db0574dda0cf0fd60888f979314003	none
-apps/web/src/lib/auth/native-id-tokens.test.ts	566fd8b0a6e6a96bdbd114be211d0dfab3b1b1fa176a94cad6d4847cc3948061	none
+apps/web/src/lib/auth/native-id-tokens.test.ts	8d544d510fec4a9d344151dbfd77e151f47818c074a68ceec93b8599481eec0f	none
 apps/web/src/lib/auth/openai/browser-flow.test.ts	4ef371ace026b4e6d74c6218c5c43f2763a0c669e8ca52def9d748a8c367ad0c	none
 apps/web/src/lib/auth/passkey-management.test.ts	76c176520acb31f848daf7d39c93ee823a5feda5ede6bdcbb76bccfec3fe1d53	none
 apps/web/src/lib/auth/passkey-management.ts	2d60fd7269b98be0b74065bdce8cd492aea3a77f11d2723a9adf75a2da40a96f	none
@@ -498,7 +498,7 @@ apps/web/src/lib/credits/store-verifier.ts	101aad336e77139f0bd3a60ff7a221e0b81ba
 apps/web/src/lib/feedback/rate-limit.ts	e899065006ccbfcd13ead7121fa5068b9792ff063b8927bbc06ad18e1c8b8d0e	none
 apps/web/src/lib/getCreditBlocks.test.ts	74f0bdd2d3afbb89c1396af7045591575b3eeceb4e2b68a95f9b5c09da921490	none
 apps/web/src/lib/getCreditBlocks.ts	4f1fb699bcb768fb1d43f329970482d06a4374f68fe1c66decf17fcdb8482b54	none
-apps/web/src/lib/impact/kilo-pass-referrals.test.ts	0e9cfcaf07e47cdadeb116d79acd16a901944c0ab60750b85532bf67156d4823	none
+apps/web/src/lib/impact/kilo-pass-referrals.test.ts	30d0a85118bb941e99de08eee3ac8fb1c71e9f7be519c77ae244c97534c28cdd	none
 apps/web/src/lib/impact/kilo-pass-referrals.ts	e18ff39e1ff34582f09ddd57347bfaa39394bb6c288406a9c5d6f440f6e8b5ca	none
 apps/web/src/lib/integrations/db/github-installations.test.ts	84dc70a2e585e2586de5d3b80ed3c31b504f083e2b7c82730620ecfbbcbb21c0	none
 apps/web/src/lib/integrations/discord-service.ts	84b8c188ae9a4ad732e0f03d735b78859943224af7ce98996875b8abf3dcfc6e	none
@@ -521,7 +521,7 @@ apps/web/src/lib/integrations/platforms/bitbucket/workspace-access-token-credent
 apps/web/src/lib/integrations/platforms/github/adapter.test.ts	23c7b8d6d4c214bd33b3b776c4fb26b43397fcbeef7e049b166e2376c4a5b26e	none
 apps/web/src/lib/integrations/platforms/github/adapter.ts	badb8f29b73d279435048f1e539bc7ff20276796b6c36df7db2800b76378060f	none
 apps/web/src/lib/integrations/platforms/github/identity-store.ts	ff638df648ce3444341d0f7c9f1d17287eabd14dcf212d903cdd6b907b861fc3	none
-apps/web/src/lib/integrations/platforms/github/pr-refresh-budget.test.ts	eb20fdebd81d181563b933261cdfa8e8f37e57b1ddeddc422c0138cca26596ce	none
+apps/web/src/lib/integrations/platforms/github/pr-refresh-budget.test.ts	832164ac3e07df413b64592e28e3c2964357962507f47bc694f98beab2fed2f8	none
 apps/web/src/lib/integrations/platforms/github/user-authorization.test.ts	591d132157bc323d08f8b0ee87abaea8f8cf36396c52cb1820c6d34ac33ba357	none
 apps/web/src/lib/integrations/platforms/github/user-authorization.ts	603f3f430e7cbea4ba0440699517200ae62b67d37e440a96e4cc44bf570f9a7f	none
 apps/web/src/lib/integrations/platforms/github/user-token-client.ts	5c2353595aeb82d9b00892042b127ddb246b9c433690ebebeb8a9741dae14d6f	none
@@ -532,9 +532,9 @@ apps/web/src/lib/integrations/platforms/slack/credential-store.ts	e67b0442840a56
 apps/web/src/lib/integrations/slack-service.ts	827a81f9e5a7d86fe0bf21f742bc0c3f848a8915a291664a2c7d673b980bfe62	none
 apps/web/src/lib/internal-api-auth.sts.test.ts	34aa12abb49b96a03e13f0a0808169c7e579ac23ac78e9ce41644a0aa7280c1f	none
 apps/web/src/lib/internal-api-auth.ts	5cb65bce2cd9e95f77e6266cefa43fec849bc0260869a618b36048b57ec1102e	none
-apps/web/src/lib/kilo-pass-org/service.test.ts	676288eac437de763f97959c66288ce7ae1ac3b6549bbafee189899be6b8a22d	none
+apps/web/src/lib/kilo-pass-org/service.test.ts	fd9079da3ee3e92627c14fdaa0228f7023380de1ddc38b8157d7b46ed4a4b125	none
 apps/web/src/lib/kilo-pass-org/service.ts	9e3fe66d6b7d609d8d0015e6e24e185661882e6a66c58a880c70889bcb58e8e4	none
-apps/web/src/lib/kilo-pass-org/stripe-adapter.test.ts	64379c90650d912714514570e08343495b6b230ea9e69e538ce52dfed1c73ba5	none
+apps/web/src/lib/kilo-pass-org/stripe-adapter.test.ts	47df0ef3554e3eefb35382303ce7a6211cd0e39fbc0f3a2ec91ec3d3e67631df	none
 apps/web/src/lib/kilo-pass/apple-store-notifications.test.ts	ddf9006a14cf21446f4668ab1aebbfa8d800ab0f4fa1f6221f72a2afbd4bdb86	none
 apps/web/src/lib/kilo-pass/apple-store-notifications.ts	506916e89920fd27265f024a106cc7ee5b74cdfb25d6f83ecaeb08ba458a75e7	none
 apps/web/src/lib/kilo-pass/google-play-notifications.test.ts	cbe08012ecf7cfed0559b6ae359f33288c1557233814e43e1ff22c3e07823551	none
@@ -547,7 +547,7 @@ apps/web/src/lib/kiloclaw/kiloclaw-subscription-alignment-script.test.ts	ec58888
 apps/web/src/lib/kiloclaw/orphan-volume.test.ts	3eb9c0560cfaa13c78a2839e749ea05fb3add0b287312f1de1355f0cfc7f8ab2	none
 apps/web/src/lib/kiloclaw/orphan-volume.ts	945beb8e3f88af62c06ace6d26182751f8d8175cde7c66c93b388ec020e25575	none
 apps/web/src/lib/kiloclaw/personal-subscription-destroy-collapse.test.ts	7351be0b498b161fa2a11aac852528e3528fc8122918dfbeb6e8050a64f449d1	none
-apps/web/src/lib/kiloclaw/stripe-handlers.ts	07c25bae76fe06f6ff684323ce5026f15dfb0a3ae72d11ab21514296322ade88	none
+apps/web/src/lib/kiloclaw/stripe-handlers.ts	24ad3b46cde1bf5ddff167ba2b2f5468cd4f031983bbcb977ac93e2dec9485f2	none
 apps/web/src/lib/organizations/browser-policy.ts	80da5d2d93bdc5998ef77cedf7c6d4b33abb1c2037dc8a9ffc690961fc1af66e	none
 apps/web/src/lib/organizations/guardrails/guardrails-policy.ts	f9a9be3599c053ebf78d50ae5a3db921cc0a3ff646a2ed367afc45b9fda13ad4	none
 apps/web/src/lib/organizations/kilo-encrypt.ts	ae964e0322b0b411bfa71116daf2f62ff5b63b580b99eb3333f781301bfb1153	none
@@ -557,15 +557,15 @@ apps/web/src/lib/organizations/organization-auth.ts	39f49ba59806a015fd0387118adc
 apps/web/src/lib/organizations/organization-billing.ts	8e23de7c64a1fc95bd4fef0138d2cc00e7cc0ab8246414f85d2f7c4b03f673ee	none
 apps/web/src/lib/organizations/organization-member-removal.ts	9b9963261960c57485eb9ffb76c9f68c5ecf542237f2d9ab7196a3b4ff377822	none
 apps/web/src/lib/organizations/organization-promotions.test.ts	52276442068386c70edb349e95ad44b84720385d6c2b8eff6252920308d4eae2	none
-apps/web/src/lib/organizations/organization-seats.ts	da6a725d05dc8f91c824df2bfcb84c1f8075ad441e3cafc5130c0f0f6e662ca5	none
-apps/web/src/lib/organizations/organization-subscription-event.test.ts	6844398e3d1ba3b2c4ed7443eab387de20b19474e494c9c54c17489170e09a35	none
+apps/web/src/lib/organizations/organization-seats.ts	87de3fded9ccfa55c9868e5eef3bea35ec229148dc23429f0f9f3f84347ffd12	none
+apps/web/src/lib/organizations/organization-subscription-event.test.ts	88e093e6d5e448369192df27cc3a8b164158c9b92b5344785402c6e68f95ef25	none
 apps/web/src/lib/organizations/sales-demo-usage.ts	4eaa97786aba5842d13a91fae2eca351dadb658c355e99b54adcfaaa06d7fb10	none
 apps/web/src/lib/organizations/sub-organizations/model-policy.test.ts	bb7dfbe43cb94b65e568b249376c3aab7daa93b1345bbf3ce54299abdc830309	none
 apps/web/src/lib/organizations/sub-organizations/model-policy.ts	3c6cbc47f6b2211e2426c12b469669d22d3f17441c723de8f39a122995978f2d	none
 apps/web/src/lib/organizations/support-access-needed-content.ts	3b1ac1f85eec6532ba1bbb66424819d98cf9a9a489ab989fc058f3870a1f732c	none
 apps/web/src/lib/pages-auth/pages-auth-code.test.ts	675ce2691b741ecdd34aecfa306b5874c95519434aa9d641de8d58ab12c9ce5e	none
 apps/web/src/lib/pages-auth/pages-auth-code.ts	033280330d25e8f5fb0a671790a97e6876e731b038ef711406e8e88f0c6c509e	none
-apps/web/src/lib/purchase-emails.test.ts	c247d8ec6c55f3b01c4dac1b18bbe9e0e0c673b010835e8e25b204ff3c72dbf3	none
+apps/web/src/lib/purchase-emails.test.ts	b78d7725cc709cefb55dbc2ecb9dbd61e49fc3a89212eddf9ceeb3394f7fb46d	none
 apps/web/src/lib/recomputeOrganizationBalances.test.ts	baa5efd85ee6839c9094e3209419492576a44aca0bf5e5ca450dd13b1d33a6c6	none
 apps/web/src/lib/recomputeOrganizationBalances.ts	f7afd43a9796938c0ccf56572bb11f977e77723dfbf81d33d96cbbd5981fa05c	none
 apps/web/src/lib/referral.ts	3f6e04197b6e16e8e4898b0a1ecbd68bd463ca6e87873be063a1c57944d50671	none
@@ -581,14 +581,14 @@ apps/web/src/lib/signup-source.ts	932299bb2ae98c6bda64f38def8053a20f54f9ef923beb
 apps/web/src/lib/slack-bot/model-allow-list.test.ts	f47eccb19269c6e7de7fe2d2a0c38bbe013fc9c546a80442e1468590be1e9265	none
 apps/web/src/lib/slack-bot/model-allow-list.ts	f74dfa4266fabccbf59a205006d0dc988a3c991ff41b573963fb683b1535f994	none
 apps/web/src/lib/spend-alerts/sweep.ts	2f7556829e5c564b701c7761922d4020ec4d069c09e76e7652f56c39a3c30db1	none
-apps/web/src/lib/stripe/index.test.ts	fbe21830944297544a50c272b309b2695fa7ce0746c96775008b934c9f361a7c	none
-apps/web/src/lib/stripe/index.ts	446bf82b48ff75f19eeae381df89dfa2f17d948edada204ba24ec67aeba60ebe	none
+apps/web/src/lib/stripe/index.test.ts	6e1f8a92f264f50d2c2aec8473e1d8b88bf010c1d3d76658bd2952ac74e83f47	none
+apps/web/src/lib/stripe/index.ts	f13324c760577ed967517ffc9d62996db4797b42e5a496489af4486dfae5acda	none
 apps/web/src/lib/sts-canary.ts	6da127d563235118759dfeb71719656ee26cc0675becdc0542d25abca66f58ac	none
 apps/web/src/lib/stytch.test.ts	e5185e2129c2be15cc233b31146d53a2ea6f334236cf6034bb646202ba608354	none
 apps/web/src/lib/stytch.ts	ea9031046e0c0799658e416827687db8c47e026e2f42457e11db749980a54908	none
 apps/web/src/lib/usage-record-auth.test.ts	00b6f01a3ea552af5a9d8f226b3382ca0840bf932848a3d087b88a78adc39f7b	none
 apps/web/src/lib/usage-record-auth.ts	871a651c205852e57cb09875116a3681389979b8b6a9f4c216095c4026dae8cf	none
-apps/web/src/lib/user/index.test.ts	f4dd50e2215c1d0bf9762a281c368232bad9ad11b8f13f0fe076f08027732412	none
+apps/web/src/lib/user/index.test.ts	ba44926789657d9b78e1f3e9417243775dd11fdfd6c300af6094b81bbcf93e16	none
 apps/web/src/lib/user/index.ts	b08f1347ee17f98a1ab30a84c223cc5c03e46206a67e4c4cbf80a90c54460359	none
 apps/web/src/lib/user/next-auth-options.test.ts	04c7ff6f32fdbec0b4b9274a7a0bc3133ea0dfdac0d7fc0aa542f0bf28d8b316	none
 apps/web/src/lib/user/next-auth-options.ts	7049e0095800b46ff10a540031d0413a849777463dcaf49c4ca0ca930bbcfab4	none
@@ -600,12 +600,12 @@ apps/web/src/routers/__snapshots__/privileged-inventory.test.ts.snap	c662c728b2d
 apps/web/src/routers/active-sessions-router.ts	47c5259773924e59dca7e1afe069345665e7c5472c7d0dbab141c534bcd8ad82	none
 apps/web/src/routers/admin-kiloclaw-instances-router.test.ts	26fc7fac3084492665ce93538e037047436abb911d27f52a4ea8bdba6f4f8a8d	none
 apps/web/src/routers/admin-kiloclaw-instances-router.ts	9252bb3e1a56bc0ac754baae68862fe5c02c9b0e7a204bca33b6645cf719c805	none
-apps/web/src/routers/admin-kiloclaw-user-router.test.ts	e5385ea72f858042b35927a5e229c04698ceba3de2d5fabe09448afbe01aa17d	none
+apps/web/src/routers/admin-kiloclaw-user-router.test.ts	f9e3ea5935cd8d5f5dbfb17050d0eaa74def057d6b1330ef880acef69dafde8a	none
 apps/web/src/routers/admin-platform-admins.test.ts	9ca8dfadb8987e9d2fda7aa674c2e9e004b80ebefc6d51e6e5a06cfcb21f3155	none
 apps/web/src/routers/admin-reset-to-magic-link.test.ts	6a6d2b8a09244c940c86f1d47562972e5e7ae067639e991c89fa60d0cde62fd9	none
-apps/web/src/routers/admin-router.ts	c0151a5aaa0a80175491509a898a24c837dde3e832c917a075d73448414d49f2	none
+apps/web/src/routers/admin-router.ts	796bdd8ab925ecc64b8a0b9d7f620b66510dbe7e4a57ac262b4ccdbaf53797c6	none
 apps/web/src/routers/admin/admin-support-access-router.ts	a1dee8deb9cf2695b946ee0aca86ee4a923c2cf0d0b8fdda8a36c526a6c51bf7	none
-apps/web/src/routers/admin/blacklist-domains-router.test.ts	70a75a81e441b8431086bd84f4b56a836506e75132c3dd09afae700e55a2084f	none
+apps/web/src/routers/admin/blacklist-domains-router.test.ts	d9bd981818fb0df70b5f9e84a326b93f76894c77d35d909b145b645f01574759	none
 apps/web/src/routers/admin/bulk-user-credits-router.test.ts	69b124623a70988fa1273788102d814ce143d4f9cb67938d82a0076ab8049d32	none
 apps/web/src/routers/admin/bulk-user-credits-router.ts	59e048d7a4b23ce7d4272a16a479378b6788f67b2274167e04a4680fd190cc54	none
 apps/web/src/routers/admin/contributor-champions-router.test.ts	3306b7e517fb65e66c743a7dfb8a71d1ca50dc61251b3b44bf80648acdaab012	none
@@ -635,11 +635,11 @@ apps/web/src/routers/dolthub-router.ts	2731375c7b81a25dd07110583b75f2224a83ee20d
 apps/web/src/routers/github-apps-router.test.ts	d8a44a2c5ff8ebec3139599a88994952e1f192f9c4febb252f09b695f064a31c	none
 apps/web/src/routers/github-apps-router.ts	d8dd037f48d4889500832a64158a9890b35de9b480a819227740ee18f5f5bf92	none
 apps/web/src/routers/gitlab-router.ts	9fce93f28119d3f103e4d8189aaecd5effa14e5f4e8e9c5ebcb5da3b71fa1f36	none
-apps/web/src/routers/kilo-pass-router.test.ts	250aa640914e5609ece97e1887995add467252a86ba1feff8248e418231e92c9	none
-apps/web/src/routers/kilo-pass-router.ts	fbbd68f479a10e0f8609e8e7e50c95c68dec5921bd1fc5a986c9751d42944916	none
+apps/web/src/routers/kilo-pass-router.test.ts	336f4656178736332c0e47cb1c4ba28866e86bec4237d7d1b62582e062015259	none
+apps/web/src/routers/kilo-pass-router.ts	9c38c08f9e2017dd94b8371b0b9322df64bbdd8019c4fcec9865abd57bbbe00f	none
 apps/web/src/routers/kiloclaw-billing-router.status.test.ts	052af03a6569cadf16e5237abe5592468259bb136cd695c9a9262f87591e370a	none
-apps/web/src/routers/kiloclaw-router.test.ts	5937b01fb885c71fa96691f6e3cea69f6f512c40701a0f4cca3f9de7531a9294	none
-apps/web/src/routers/kiloclaw-router.ts	f177b721aea1c4d60e9ead24a3569aeb44d0bc1d22e2fbbe2bc16a72c302c3d1	none
+apps/web/src/routers/kiloclaw-router.test.ts	3d82367094c07029d055ed3dd7ca5d7d2172cbc7b41d8d42603ea67b5459cbe2	none
+apps/web/src/routers/kiloclaw-router.ts	3217c6e3bea44710d95b3bf7f3ad46f82fa1bc4dccd8bbf543c9ad8c894d8756	none
 apps/web/src/routers/kiloclaw-start-kilo-cli-run.test.ts	24e5108eeab62ceacfd73a5ab4fe827ac274a0bdaf3697c86806f76022fe67b9	none
 apps/web/src/routers/organizations/organization-admin-router.test.ts	d13f492dbbe8cd0d09e36ccd2bd211420a8026d762c0a5ed1d937c6239190d34	none
 apps/web/src/routers/organizations/organization-admin-router.ts	33792d6b87a27063ad7858c2c320d94ed2fc4d9ff88bc723bb710dfa8cd88f61	none
@@ -649,7 +649,7 @@ apps/web/src/routers/organizations/organization-code-reviews-gitlab-rotate.test.
 apps/web/src/routers/organizations/organization-code-reviews-router.test.ts	657470caf6ae84fb66dcfa92ca574d5babd60c199ccc0dd08e669c3fd340704c	none
 apps/web/src/routers/organizations/organization-funds-router.test.ts	7cc05bf042c382ade5e8c67451395b0878b28bafe21ff610970b41c7030944b5	none
 apps/web/src/routers/organizations/organization-guardrails-router.test.ts	70fd0f46ca6eb7de7354da56facba18fa21cf240beef4c1144e193eafe6eb63d	none
-apps/web/src/routers/organizations/organization-kilo-pass-router.ts	0e1e2ef3cef74cbe02f0828e7a3075551ab55c7e1b333b7e84a725750300ae91	none
+apps/web/src/routers/organizations/organization-kilo-pass-router.ts	c41f65f6223245fc20f3158d336ca93c060e316adc3752756fc5570f0bcf05c1	none
 apps/web/src/routers/organizations/organization-members-router.test.ts	47b7fe31507afe82f0e200dda5d86a4b8b3925e5780a196c32d418aaca49cb49	none
 apps/web/src/routers/organizations/organization-members-router.ts	d2824e00e809cb96092d6a714ae68a0448dba95d415cc5fb66b795348dc23147	none
 apps/web/src/routers/organizations/organization-settings-router.test.ts	c14906ec9690b884fde32c203354523a1044f5dec0a90c8ea7b4ba5fb864dd68	none
@@ -669,7 +669,7 @@ apps/web/src/routers/user-router.test.ts	5764fdb0c1b35b50226ed8ba47cff74c00e1d69
 apps/web/src/routers/user-router.ts	835f8b0ea2c662aeeaf4457e361dcba077beda42be56f191b5410b92d966ba51	none
 apps/web/src/routers/workspace-folders-router.scoped.test.ts	9b1d3296703965cc427aa0519f6fe07b535326a8aafec3cb151d05446d6d9c1e	none
 apps/web/src/routers/workspace-folders-router.test.ts	5b085cbe9fcbd26c35bb0bf2df5412b33cd6d0f50a457ede6fb48fcb0f7787be	none
-apps/web/src/scripts/d2025-07-15_fix-failed-top-ups.ts	104a2edfabfa52933e2e88057a2822f2c38c91a5e10dc124e3fa8101b4959b6e	none
+apps/web/src/scripts/d2025-07-15_fix-failed-top-ups.ts	5ac8674e68ce44abc917515d0ee812020e781ccd897868300fc0ab50592ff029	none
 apps/web/src/scripts/d2025-08-22_%67rant-sonic-usage-compensation.ts	d36fb010dccc63f9d134815a6a7b4224a3cd8a47a17eaa124f8c9fe224a453ec	none
 apps/web/src/scripts/d2025-09-01_backfill-referral-code-usages.ts	5ceb0defcd993a2c9084680d2db8a54e0cdd98fd25d32fb7560e018ddbc521bb	none
 apps/web/src/scripts/d2025-10-07-backfill-github-welcome.ts	a86e96535d153eeddef29a86fa7d051bbcd6befcb9b4ba8432ca653524629ab1	none
@@ -728,7 +728,7 @@ packages/cloud-agent-sdk/src/user-web-connection.test.ts	174d3f429bb0a51ff4ccf47
 packages/db/src/client.ts	cc62b5b717959be9fc7e98bf0bf0a569cc0a8611acaafb7410d08ed5b0cd1671	none
 packages/db/src/credit-refund-repayments.ts	5f9ad301c750b247c9f3bd7585b867aea83aa5b2d7d72d84e658f6125d356025	none
 packages/db/src/github-identity.ts	602cfa73c0bf7a305f60368a348900dacbf915119cc6fc64ed28bdea3de8399c	none
-packages/db/src/index.ts	b5091c5e37e3eafcf0d0ca3dedba3eaea701e9cc398b6c71350b12832fc39cc5	none
+packages/db/src/index.ts	2c2026610e80d7f28f96202bf7c67816928ab3667c7df03a2de6bdc1f536da7c	none
 packages/db/src/kiloclaw-orphan-volume.ts	f2cd461ae9ad332e072ad2a4ccd3796b3ca19b191c394d9ba77e53192f522985	none
 packages/db/src/kiloclaw-personal-subscription-collapse.ts	914d740f48d243ab11c11ee1c6a8761a9909e2fb1a118624bd9a35e8f9854807	none
 packages/db/src/kiloclaw-terminal-renewal-failure-repository.ts	644b85d249335d809fff7d59e674f5e3c3b6f82f28cd980470cbc3ead4f8a73f	none
@@ -817,7 +817,7 @@ packages/web-shared/src/lib/ai-gateway/enkrypt-guardrail/settings.ts	469daa63de5
 packages/web-shared/src/lib/ai-gateway/handlers/embedding-models.test.ts	935ee9ca532937c82bce15dcba0a14523d3e193ef549a3a3750517047e7da91d	none
 packages/web-shared/src/lib/ai-gateway/handlers/embeddings.test.ts	55616cc4101dfa325daff4ff67a6240dbd565db2878783c5984926650de30d2f	none
 packages/web-shared/src/lib/ai-gateway/handlers/fim-completions.ts	0ba315c48364ee0f99e863bedb031e61a1022a54e382c0741c7225bceff4e723	none
-packages/web-shared/src/lib/ai-gateway/handlers/llm-proxy.test.ts	2b2bcc6c0a6bd073fd07d253b662c542e159023052b705b65e707de0804205e8	none
+packages/web-shared/src/lib/ai-gateway/handlers/llm-proxy.test.ts	e68666722b639d52daf3b9a7615221542221fd4ada41c3025d8989cff254ba4b	none
 packages/web-shared/src/lib/ai-gateway/handlers/models-by-provider-catalog-cache.test.ts	c3c70aae5527526f80209b35f44733b50dcb35ae6edab9cc23d3e377f0bb6145	none
 packages/web-shared/src/lib/ai-gateway/handlers/models-by-provider.test.ts	c599af413a123b31b3bc4c7aca206e575784d660633a0098a1ef71a551c0965d	none
 packages/web-shared/src/lib/ai-gateway/llm-proxy-helpers.ts	389bd98ebf0a4bcefdee8afce0d979f60be37cbc943314c8aec90b020471b83d	none
@@ -842,7 +842,7 @@ packages/web-shared/src/lib/creditAdjustments.ts	b01e712dc74b04c2a4fb3833dd292f4
 packages/web-shared/src/lib/creditExpiration.test.ts	fc3dd80938cf9f7078dc82e7c9eb340038da588364bc5eb2dbb87fa8f157e275	none
 packages/web-shared/src/lib/creditExpirationOrg.test.ts	ac16e8d88d8ad354da1cf9bed30ce2bfc17d57d82fe3dec8661db3b90928e776	none
 packages/web-shared/src/lib/creditTransactions.ts	af91407891ec594146fb3bc62679fa1cf1f3c0e5a817c6ab995ac09deb7d1e75	none
-packages/web-shared/src/lib/credits.ts	0db2ec0b75a174f4aa4201481f1054779b20446f094e35715bb6a2ab879f414c	none
+packages/web-shared/src/lib/credits.ts	cf5240b7eef34c71a43ba1e5a42619f57f65b0b6703466f9aba86ba692f26617	none
 packages/web-shared/src/lib/email.ts	9db050b9fcc4feadd15f327026d35e31b3368bd1a23dfe65805dfce0af6d4903	none
 packages/web-shared/src/lib/firstTopupBonus.ts	7c8dc89d6f31113030007f648c929c789369694d1ba059c706d27af456067840	none
 packages/web-shared/src/lib/kilo-pass/issuance.test.ts	4317d4f72ec46ba233488fb1f456ac65d665860f047b44f8aa9e47fa4d49b72b	none
@@ -899,7 +899,7 @@ patches/expo-share-intent@9.0.0.patch	f538865672438dd17f5213a728ec53af4158fdf93d
 patches/expo-speech-recognition@58.0.1.patch	02130142acc13fd4dbef9c1936578f8aca97fa76e36d2a0cab7a0efb86f5b620	none
 pnpm-workspace.yaml	0c0b774260e4e32c9723b555ae78d58fd6a94ba50507dd2d8c3f9336235462e0	none
 scripts/ci/r2-temp-credentials.sh	c9af6966f7711c087dce4d84d97ec20786705301145d4d258c9c70c13c177924	none
-scripts/deployment-workflows.test.mjs	dddc1933cbffa0683659db105e1c8abc04fb4b3dfd1b259ffa9727989604f74d	none
+scripts/deployment-workflows.test.mjs	f1c233779526de5f7ddc6df72f41b75e8ea65113ee53ffa564c14a4d16907ff6	none
 scripts/kilo-app-release-notes.mjs	2852170aa8e363dc4fe7bb813504911451c0bae4b8c438a5a838aa55a842a1ef	none
 scripts/main-workflow-failure.test.mjs	6146d7b74797069695d56c8e9e2cd1c4f1f778887b71b3b93ef7b1e74ffd93a7	none
 scripts/secrets-migration/batch-copy/ci-copy-admission.mjs	226f385ba516679f72d6b02dcde38ab5297f01ae4bef5a920cb2d09f81610bfb	none
@@ -935,7 +935,7 @@ services/auto-routing/src/admin-classifier-analytics.ts	75dd1c3e8c240caa9fb6e5e8
 services/auto-routing/src/auth.ts	b89699da5840e455857d8787f4045ef2ca8153cc66b331787c9181e6cb57247c	none
 services/auto-routing/src/secrets-compare.ts	7ba08234cb794dff3b5a407db9a85a84d77c6710d8598fc543b24f0e17d0e98a	none
 services/auto-routing/src/secrets.ts	3383fa578ddcff9cc3dc47959631b948af135cbf6f4eb9681faed2bd2cc0f77a	none
-services/auto-routing/wrangler.jsonc	af034ab7b212550e4b54a68bac1fb4b234cd4083bf5a686dad80c33fcb2bb276	none
+services/auto-routing/wrangler.jsonc	df06821d1ea6dd0c89c38fd789e820fb245f6feb5e1b214a2303ad04150d37ef	none
 services/cloud-agent-next/.dev.vars.example	87f6750fe4521071e393d905b61206391eee0f27532a4362a270abb99086068a	none
 services/cloud-agent-next/DEBUG.md	ce4aef2963c284ad27e1264e98b5541e7cac6d7ddefa41da350e5d346aaba54f	none
 services/cloud-agent-next/docs/control-plane.md	93653cbc09b649b6733fcfbd9e14a87aab5fcf99f00545346f1ba122e4397389	none
@@ -1176,8 +1176,8 @@ services/git-token-service/src/gitlab-oauth-credential-refresher.test.ts	e1bdfc2
 services/git-token-service/src/gitlab-oauth-credential-refresher.ts	2e532cbc8d22da38f91e9eb0b9862a04cf446bbd0d7d2be3a0f215b87ccd12a8	none
 services/git-token-service/src/index.test.ts	15b4cc09017a291dfc6831642c00afb9e9060ab958d3d0db697c40f34f9c3b5b	none
 services/git-token-service/src/index.ts	c1fcee6f2240e3984ab702f66c83da1dfd51c095e689769da3663a0c9b8c9659	none
-services/git-token-service/src/secrets.ts	b8d2da77487b3e5dc65a2fd403d94da635c6cabdfb84d9b8d50e8102b3dc9853	none
-services/git-token-service/wrangler.jsonc	092589abfff21ea02d4d393abfc9b4b60563b62467691e4aedde67f136d336a4	none
+services/git-token-service/src/secrets.ts	e1f7eace9b8b3ef2e2669ba5f5e3f763886eb17097789395433b7cddf4522f51	none
+services/git-token-service/wrangler.jsonc	d53e7b09c4db0eddef3466f3d7df3e0e93724cc8a9b7cec457ce87c30be8d523	none
 services/github-relay/README.md	74d9a60135f018bb1c60dcca965e87e2affbdb22df8f73256ec0bb41f85dc258	none
 services/github-relay/deploy/github-relay.service	846b6f022236c9955132b9fd7ba8847163e31dacf33567eeab00d6f88e485cfc	none
 services/github-relay/src/callers.ts	1c1dad52778dc07844f2b9b6327a12f41e304fc01d51ef3253cc19f4ccd8da48	none
@@ -1353,7 +1353,7 @@ services/sts/policy/ci-deploy-cloud-staging.yaml	50bbabaf715b6f53db873383c317340
 services/sts/policy/ci-deploy-cloud.yaml	3c33627a7724e5bc8fad932589d572eecd885f33b4b36c8e862086e42424e412	none
 services/sts/policy/ci-kilocode-opencode-watch.yaml	8d2a2d713985891748603ecf083f56464237f26de6e31d99c3197d4a51eccc7d	none
 services/sts/policy/cloud-agent-next.yaml	9fa5ec416a7049be6b6d171a2f4ea48fc693cce9b3173c0b980aeaa47ceb11aa	none
-services/sts/policy/git-token-service.yaml	2c1b715610ce00626de75d3b69269222c62057492ff15dc24285f0baa202fee1	none
+services/sts/policy/git-token-service.yaml	7d5e05913f0d9a29c0b1d05dd2a0023e6767a75b53fa51f5b3b2a5e43b319f04	none
 services/sts/policy/kilo-mcp.yaml	824aa0607351e0ab02025464391820eeec0bf6a43017cbfa268206e1e05d48f7	none
 services/sts/policy/kiloclaw.yaml	9a24d29a7ec3c18b5c8e1575f61a70baf3ca09ecfb99d6745bbc6257865945d7	none
 services/sts/policy/migration-proxy.yaml	6cedc8726bfdfee685c29810c31f298224451734f047fc0e29369d6079566316	none
@@ -1397,7 +1397,7 @@ services/sts/test/repo/secrets-copier.test.ts	246d00f4c803cdedd949962d323c6fd517
 services/sts/test/repo/worker-configs.ts	74078ec552876b3671f9902984dd3fb33141c2145bde757b44c5e311a831750a	none
 services/sts/test/worker/attest.test.ts	10c6d640fdb3a24280982167a7ae1ada86fe6ef86ef6996703c9ef21f400068e	none
 services/sts/test/worker/bundle-do.test.ts	7fb654147fffaeb8a0a494e21dd3e33f444857f4ddfc499bd042cdfcfdeb7ae8	none
-services/sts/test/worker/ci-cloud-policies.test.ts	506cd1078e010cdf751d79da1505bf8f6b4e4cb7cd1d3717c49cbb0819baf99b	none
+services/sts/test/worker/ci-cloud-policies.test.ts	19d8949b3a03057fbecb5ddc3d4e96cb21b986634caea314162dbb7b0da99979	none
 services/sts/test/worker/ci-kilocode-policies.test.ts	dd269450838e4aba0493e8618dbdf38ad5a7b491f3d85790c3f0c3ff3b80925e	none
 services/sts/test/worker/cloud-deploy-policy.test.ts	278762cafc553f02e782391f955f3a06b24b2fd00170cc465a24593caaf500db	none
 services/sts/test/worker/deploy-token.test.ts	17b890e78875027e40509d348ff4df7fa211658f0a4a015817cd7c0adf4f4f05	none

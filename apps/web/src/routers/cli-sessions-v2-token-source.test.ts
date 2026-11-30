@@ -11,9 +11,14 @@ const mockDeleteCloudAgentSession = jest.fn();
 const mockFetchSessionMessagesPage = jest.fn();
 const mockDeleteSessionIngest = jest.fn();
 
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: { get: jest.fn(async () => null) },
-}));
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const redisClient = { get: jest.fn(async () => null) };
+  return {
+    redisClient,
+    getRedisClient: async () => redisClient,
+    getDeferredRedisClient: async () => redisClient,
+  };
+});
 
 // This suite proves a system token cannot be exchanged. A real device proof
 // needs a live App Attest or Play Integrity verdict, so only the verifier is

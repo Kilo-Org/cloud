@@ -1,7 +1,6 @@
 import Stripe from 'stripe';
 import { headers } from 'next/headers';
 import { captureException } from '@sentry/nextjs';
-import { client } from '@kilocode/web-shared/lib/stripe-client';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { processStripePaymentEventHook } from '@/lib/stripe';
 import { POST } from './route';
@@ -25,7 +24,7 @@ const body = JSON.stringify({
 
 function signatureError(): Stripe.errors.StripeSignatureVerificationError {
   try {
-    client.webhooks.constructEvent(body, 'fixture', secret);
+    Stripe.webhooks.constructEvent(body, 'fixture', secret);
   } catch (error) {
     if (error instanceof Stripe.errors.StripeSignatureVerificationError) {
       return error;
@@ -37,7 +36,7 @@ function signatureError(): Stripe.errors.StripeSignatureVerificationError {
 
 async function deliver(
   payload = body,
-  signature: string | null = client.webhooks.generateTestHeaderString({ payload, secret })
+  signature: string | null = Stripe.webhooks.generateTestHeaderString({ payload, secret })
 ) {
   jest
     .mocked(headers)
@@ -77,9 +76,9 @@ describe('Stripe webhook responses', () => {
   test.each([
     () => 'fixture',
     () =>
-      client.webhooks.generateTestHeaderString({ payload: body, secret: 'whsec_other_fixture' }),
+      Stripe.webhooks.generateTestHeaderString({ payload: body, secret: 'whsec_other_fixture' }),
     () =>
-      client.webhooks.generateTestHeaderString({
+      Stripe.webhooks.generateTestHeaderString({
         payload: body,
         secret,
         timestamp: Math.floor(Date.now() / 1000) - 3600,
@@ -100,7 +99,7 @@ describe('Stripe webhook responses', () => {
     await deliver(body, 'fixture');
     await deliver(
       body,
-      client.webhooks.generateTestHeaderString({ payload: body, secret: 'whsec_other_fixture' })
+      Stripe.webhooks.generateTestHeaderString({ payload: body, secret: 'whsec_other_fixture' })
     );
 
     expect(captureException).toHaveBeenCalledTimes(1);
@@ -108,7 +107,7 @@ describe('Stripe webhook responses', () => {
     now += 60_000;
     await deliver(
       body,
-      client.webhooks.generateTestHeaderString({
+      Stripe.webhooks.generateTestHeaderString({
         payload: body,
         secret,
         timestamp: Math.floor(Date.now() / 1000) - 3600,
@@ -158,7 +157,7 @@ describe('Stripe webhook responses', () => {
 
   test('retains unexpected diagnostics', async () => {
     const error = new Error('local verification failure');
-    jest.spyOn(client.webhooks, 'constructEvent').mockImplementationOnce(() => {
+    jest.spyOn(Stripe.webhooks, 'constructEvent').mockImplementationOnce(() => {
       throw error;
     });
     const response = await deliver();

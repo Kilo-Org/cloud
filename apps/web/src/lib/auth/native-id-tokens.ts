@@ -11,7 +11,7 @@ import {
 } from '@kilocode/web-shared/lib/config.server';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { isReleaseToggleEnabled } from '@kilocode/web-shared/lib/posthog-feature-flags';
-import { redisClient } from '@kilocode/web-shared/lib/redis';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { captureMessage } from '@sentry/nextjs';
 
 /** Thrown when a native (mobile) ID token fails verification — maps to 401 INVALID_TOKEN. */
@@ -99,7 +99,8 @@ async function recordSingleUseToken(params: {
 }): Promise<void> {
   let recorded: string | null = null;
   try {
-    recorded = await redisClient.set(params.recordKey, '1', {
+    const redis = await getRedisClient();
+    recorded = await redis.set(params.recordKey, '1', {
       nx: true,
       ex: params.ttlSeconds,
     });
@@ -153,7 +154,8 @@ async function recordSingleUseAppleNonceAcceptance(
   const ex = recordTtlSeconds(exp, NONCE_TTL_CAP_SECONDS);
   let results: [string | null, string | null] = [null, null];
   try {
-    results = (await redisClient
+    const redis = await getRedisClient();
+    results = (await redis
       .multi()
       .set(`auth:apple-signin-nonce:${nonceDigest}`, '1', { nx: true, ex })
       .set(appleTokenRecordKey(idToken), '1', { nx: true, ex })

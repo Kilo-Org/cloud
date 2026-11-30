@@ -1,4 +1,4 @@
-import { deferredRedisClient, redisClient } from '@kilocode/web-shared/lib/redis';
+import { getDeferredRedisClient, getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { enkryptCallsMinuteRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
@@ -26,18 +26,19 @@ export function enkryptCallMinute(at: number): number {
 }
 
 /**
- * Adds the calls to their minute buckets in one round trip, and resolves whether the write is
- * known to have been applied. Never rejects: a failed write only loses the counts. A timed-out
- * write may still have been applied, since the abort does not stop a request Redis already
- * received; it is not retried, so the counts are never added twice.
+ * Adds the calls to their minute buckets in one round trip and returns whether Redis confirmed
+ * the write. An empty batch, a failed client read, or a failed write returns false. A timed-out
+ * write may still have been applied if Redis already received it, so it is not retried.
+ * `store` defaults to the deferred Redis client.
  */
 export async function recordEnkryptCalls(
   callsByMinute: ReadonlyMap<number, number>,
-  store: EnkryptCallCountStore = deferredRedisClient
+  store?: EnkryptCallCountStore
 ): Promise<boolean> {
   if (callsByMinute.size === 0) return false;
   try {
-    const pipeline = store.pipeline();
+    const target: EnkryptCallCountStore = store ?? (await getDeferredRedisClient());
+    const pipeline = target.pipeline();
     for (const [minute, calls] of callsByMinute) {
       const key = enkryptCallsMinuteRedisKey(minute);
       pipeline.incrby(key, calls);
@@ -46,14 +47,14 @@ export async function recordEnkryptCalls(
     await pipeline.exec();
     return true;
   } catch (error) {
-    const timedOut = error instanceof Error && error.name === 'TimeoutError';
+    const timedOut =
+      (error instanceof DOMException || error instanceof Error) && error.name === 'TimeoutError';
     warnExceptInTest(
       timedOut
         ? '[enkrypt-guardrail] call count write timed out; counts may be lost'
         : '[enkrypt-guardrail] call count write failed; counts lost',
       {
         calls: [...callsByMinute.values()].reduce((sum, calls) => sum + calls, 0),
-        error: error instanceof Error ? error.message : String(error),
       }
     );
     return false;
@@ -73,7 +74,7 @@ export type EnkryptCallCounter = {
 
 export function countEnkryptCalls(
   baseFetch: typeof fetch = fetch,
-  store: EnkryptCallCountStore = deferredRedisClient,
+  store?: EnkryptCallCountStore,
   limiter: Pick<EnkryptCallRateLimiter, 'recorded'> = enkryptCallRateLimiter
 ): EnkryptCallCounter {
   let pending = new Map<number, number>();
@@ -123,7 +124,7 @@ export type EnkryptCallRateLimiter = {
  * count, so a Redis outage never stops calls.
  */
 export function createEnkryptCallRateLimiter(
-  store: EnkryptCallRateStore = redisClient,
+  store?: EnkryptCallRateStore,
   now: () => number = Date.now
 ): EnkryptCallRateLimiter {
   let minute = enkryptCallMinute(now());
@@ -143,7 +144,10 @@ export function createEnkryptCallRateLimiter(
     const readMinute = minute;
     const writtenAtRead = written;
     void Promise.resolve()
-      .then(() => store.get(enkryptCallsMinuteRedisKey(readMinute)))
+      .then(() => {
+        const key = enkryptCallsMinuteRedisKey(readMinute);
+        return store ? store.get(key) : getRedisClient().then(client => client.get(key));
+      })
       .then(value => {
         if (readMinute === minute) {
           shared = {
@@ -154,9 +158,14 @@ export function createEnkryptCallRateLimiter(
         }
       })
       .catch((error: unknown) => {
-        warnExceptInTest('[enkrypt-guardrail] call rate count read failed; using the last count', {
-          error: error instanceof Error ? error.message : String(error),
-        });
+        const timedOut =
+          (error instanceof DOMException || error instanceof Error) &&
+          error.name === 'TimeoutError';
+        warnExceptInTest(
+          timedOut
+            ? '[enkrypt-guardrail] call rate count read timed out; using the last count'
+            : '[enkrypt-guardrail] call rate count read failed; using the last count'
+        );
       })
       .finally(() => {
         reading = false;
@@ -211,16 +220,17 @@ function parseCount(value: unknown): number {
 
 /**
  * Calls per minute over the `minutes` complete buckets before the current one, which is still
- * filling up.
+ * filling up. `store` defaults to the Redis client.
  */
 export async function getEnkryptCallCounts(
   now = Date.now(),
   minutes = ENKRYPT_CALL_COUNT_WINDOW_MINUTES,
-  store: EnkryptCallCountStore = redisClient
+  store?: EnkryptCallCountStore
 ): Promise<EnkryptCallCounts> {
   const current = enkryptCallMinute(now);
   const bucketMinutes = Array.from({ length: minutes }, (_, index) => current - minutes + index);
-  const values = await store.mget(bucketMinutes.map(enkryptCallsMinuteRedisKey));
+  const target: EnkryptCallCountStore = store ?? (await getRedisClient());
+  const values = await target.mget(bucketMinutes.map(enkryptCallsMinuteRedisKey));
   return {
     bucketStarts: bucketMinutes.map(minute => minute * MINUTE_MS),
     calls: bucketMinutes.map((_, index) => parseCount(values[index])),

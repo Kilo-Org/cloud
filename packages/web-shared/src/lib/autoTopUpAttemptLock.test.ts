@@ -1,4 +1,3 @@
-import { client } from '@kilocode/web-shared/lib/stripe-client';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { auto_top_up_configs } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
@@ -14,8 +13,8 @@ jest.mock('@kilocode/web-shared/lib/email', () => ({
   sendAutoTopUpFailedEmail: jest.fn().mockResolvedValue({ sent: true }),
 }));
 
-jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
-  client: {
+jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
+  const client = {
     invoices: {
       create: jest.fn(),
       update: jest.fn(),
@@ -24,8 +23,11 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
     invoiceItems: {
       create: jest.fn(),
     },
-  },
-}));
+  };
+  return { client, getStripeClient: async () => client };
+});
+
+const { client } = jest.requireMock<{ client: Stripe }>('@kilocode/web-shared/lib/stripe-client');
 
 // Delegates to the real lookup so the failure-path tests keep reading the seeded rows; a test
 // overrides one call to simulate a row that disappeared between the balance snapshot and the lock.

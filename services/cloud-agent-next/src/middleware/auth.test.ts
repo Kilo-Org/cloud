@@ -330,7 +330,7 @@ describe('UTS session-reader admission', () => {
     const before = { ...calls };
     for (const options of [
       { path: '/trpc/getMessageResult' },
-      { path: '/trpc/getSession,getMessageResult?batch=1' },
+      { path: '/trpc/getSession,start?batch=1' },
       { method: 'POST' },
       { path: '/trpc/prepareSession', method: 'POST' },
       { path: '/trpc/initiateFromKilocodeSessionV2', method: 'POST' },

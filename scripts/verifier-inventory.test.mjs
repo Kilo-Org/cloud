@@ -426,11 +426,6 @@ const EXCEPTIONS = {
     signals: { 'verify-library': 1 },
     pins: ["'@kilocode/verify'", 'issuer: UTS_ENDPOINTS[configured.environment].issuer'],
   },
-  'services/audit-relay/src/relay/signing.ts': {
-    reason: 'Audit relay: Ed25519 signature of its own checkpoints, not a request credential',
-    signals: { primitive: 1 },
-    pins: ['export async function verifyEd25519('],
-  },
   'services/code-review-infra/src/backend-auth.ts': {
     reason:
       'Outside decision Q1: the review routes take the BACKEND_AUTH_TOKEN bearer, a Kilo shared secret, through backendAuthMiddleware (moved here from src/index.ts), or an STS service token for the code-review audience under BACKEND_CREDENTIAL_ACCEPT; recorded for a decision',

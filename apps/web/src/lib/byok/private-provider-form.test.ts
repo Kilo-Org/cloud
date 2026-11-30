@@ -351,6 +351,88 @@ describe('applyModelsDevProposal', () => {
     expect(applied.client_provider).toBe('anthropic');
   });
 
+  test('keeps the settings of the models already in the form as overrides', () => {
+    const stored = toPrivateProviderForm({
+      name: 'Gateway',
+      base_url: 'https://gateway.example.com/v1',
+      api_kinds: ['responses'],
+      client_provider: 'openai',
+      reasoning_format: 'reasoning',
+      models: [
+        { ...MODEL, id: 'plain', internal_id: 'plain' },
+        {
+          ...MODEL,
+          id: 'own',
+          internal_id: 'own',
+          base_url: 'https://other.example.com/v1',
+          api_kinds: ['messages'],
+          client_provider: 'anthropic',
+          reasoning_format: 'reasoning-details',
+        },
+      ],
+    });
+
+    const applied = applyModelsDevProposal(stored, proposal, [
+      { ...MODEL, id: 'new', internal_id: 'new' },
+    ]);
+
+    expect(applied.base_url).toBe(proposal.base_url);
+    const [plain, own, added] = applied.models;
+    expect(plain).toMatchObject({
+      base_url: 'https://gateway.example.com/v1',
+      api_kinds: ['responses'],
+      client_provider: 'openai',
+      reasoning_format: 'reasoning',
+    });
+    expect(own).toMatchObject({
+      base_url: 'https://other.example.com/v1',
+      api_kinds: ['messages'],
+      client_provider: 'anthropic',
+      reasoning_format: 'reasoning-details',
+    });
+    expect(added).toMatchObject({ id: 'new', base_url: '', api_kinds: null });
+  });
+
+  test('pins only the settings that change', () => {
+    const stored = toPrivateProviderForm({
+      name: 'Gateway',
+      base_url: proposal.base_url,
+      api_kinds: ['messages', 'chat_completions'],
+      client_provider: 'anthropic',
+      reasoning_format: 'reasoning',
+      models: [{ ...MODEL, id: 'plain', internal_id: 'plain' }],
+    });
+
+    const [plain] = applyModelsDevProposal(stored, proposal, []).models;
+
+    expect(plain).toMatchObject({
+      base_url: '',
+      api_kinds: null,
+      client_provider: null,
+      reasoning_format: 'reasoning',
+    });
+  });
+
+  test('keeps the base URL of an existing model when the proposal has none', () => {
+    const stored = {
+      ...toPrivateProviderForm(null),
+      base_url: 'https://gateway.example.com/v1',
+      models: [toPrivateModelRow(MODEL)],
+    };
+
+    const [row] = applyModelsDevProposal(stored, { ...proposal, base_url: '' }, []).models;
+
+    expect(row.base_url).toBe('');
+  });
+
+  test('does not make empty rows count as models', () => {
+    const form = { ...toPrivateProviderForm(null), base_url: 'https://gateway.example.com/v1' };
+
+    const applied = applyModelsDevProposal(form, proposal, []);
+
+    expect(applied.models).toEqual([]);
+  });
+
   test('merges into existing models without duplicating upstream ids', () => {
     const form = {
       ...toPrivateProviderForm(null),

@@ -372,9 +372,46 @@ type ModelsDevProposalSettings = {
   reasoning_format: ByokPrivateProviderReasoningFormat;
 };
 
+function sameApiKinds(a: readonly CustomLlmApiKind[], b: readonly CustomLlmApiKind[]): boolean {
+  return a.length === b.length && a.every(kind => b.includes(kind));
+}
+
+/**
+ * Keeps the provider-level settings a row follows in place when the provider's settings change,
+ * by setting them on the row as overrides. Rows that override a setting keep their own.
+ */
+function pinProviderSettings(
+  row: PrivateModelRow,
+  from: PrivateProviderForm,
+  to: Pick<PrivateProviderForm, 'base_url' | 'api_kinds' | 'client_provider' | 'reasoning_format'>
+): PrivateModelRow {
+  if (isUntouchedRow(row)) return row;
+  const oldBaseUrl = from.base_url.trim();
+  return {
+    ...row,
+    base_url:
+      row.base_url.trim() === '' && oldBaseUrl !== '' && oldBaseUrl !== to.base_url.trim()
+        ? oldBaseUrl
+        : row.base_url,
+    api_kinds:
+      row.api_kinds === null && !sameApiKinds(from.api_kinds, to.api_kinds)
+        ? from.api_kinds
+        : row.api_kinds,
+    client_provider:
+      row.client_provider === null && from.client_provider !== to.client_provider
+        ? from.client_provider
+        : row.client_provider,
+    reasoning_format:
+      row.reasoning_format === null && from.reasoning_format !== to.reasoning_format
+        ? from.reasoning_format
+        : row.reasoning_format,
+  };
+}
+
 /**
  * Fills the form from a models.dev proposal once. Keeps a name the user entered and a base URL when
- * the proposal has none; the proposed models are added like imported ones.
+ * the proposal has none; the proposed models are added like imported ones. The models already in
+ * the form keep the settings they had, as overrides where the provider's settings change.
  */
 export function applyModelsDevProposal(
   form: PrivateProviderForm,
@@ -382,14 +419,20 @@ export function applyModelsDevProposal(
   selectedModels: ByokPrivateModel[]
 ): PrivateProviderForm {
   const baseUrl = definition.base_url.trim();
-  return {
-    ...form,
-    name: form.name.trim() === '' ? definition.name : form.name,
+  const settings = {
     base_url: baseUrl === '' ? form.base_url : baseUrl,
     api_kinds: definition.api_kinds,
     client_provider: definition.client_provider,
     reasoning_format: definition.reasoning_format,
-    models: mergeImportedModels(form.models, selectedModels),
+  };
+  return {
+    ...form,
+    ...settings,
+    name: form.name.trim() === '' ? definition.name : form.name,
+    models: mergeImportedModels(
+      form.models.map(row => pinProviderSettings(row, form, settings)),
+      selectedModels
+    ),
   };
 }
 

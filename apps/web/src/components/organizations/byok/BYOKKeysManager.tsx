@@ -74,6 +74,8 @@ import {
   usePrivateProviderCatalogModelIds,
   type PrivateProviderCatalogModelIds,
 } from './usePrivateProviderCatalogModelIds';
+import { canManageOrganization } from '@kilocode/app-shared/organizations';
+import { useUserOrganizationRole } from '../OrganizationContext';
 import { ByokPrivateProviderDialog } from './ByokPrivateProviderDialog';
 
 export {
@@ -378,6 +380,7 @@ function byokKeyTestMessage(result: BYOKKeyTestResult, providerId: string | unde
 }
 
 export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
+  const userRole = useUserOrganizationRole();
   const [dialogState, updateDialogState] = useReducer(
     updateBYOKDialogState,
     INITIAL_BYOK_DIALOG_STATE
@@ -1421,6 +1424,7 @@ export function BYOKKeysManager({ organizationId }: BYOKKeysManagerProps) {
           <ByokPrivateProviderDialog
             organizationId={organizationId}
             open={privateProviderDialog.open}
+            canChangeCatalogMode={canManageOrganization(userRole)}
             editingKey={
               listedKeys?.find(
                 key => key.id === privateProviderDialog.editingKeyId && key.is_private_provider

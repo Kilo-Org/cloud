@@ -18,6 +18,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import {
   applyModelsDevPlaceholders,
+  listModelsDevPlaceholders,
   type ModelsDevPlaceholder,
 } from '@/lib/byok/private-provider-models-dev-placeholders';
 import {
@@ -183,8 +184,18 @@ function ProposalStep({
   );
 
   const definition = applyModelsDevPlaceholders(proposal, values);
+  // Only the base URLs that will be applied need their values.
+  const neededNames = new Set(
+    listModelsDevPlaceholders([
+      proposal.definition.base_url,
+      ...proposal.definition.models
+        .filter(model => selected.has(model.internal_id))
+        .map(model => model.base_url),
+    ]).map(placeholder => placeholder.name)
+  );
   const missing = proposal.placeholders.filter(
-    placeholder => (values[placeholder.name] ?? '').trim() === ''
+    placeholder =>
+      neededNames.has(placeholder.name) && (values[placeholder.name] ?? '').trim() === ''
   );
   const remaining = Math.max(0, capacity - selected.size);
 
@@ -210,7 +221,11 @@ function ProposalStep({
                     onChange={e =>
                       setValues(current => ({ ...current, [placeholder.name]: e.target.value }))
                     }
-                    placeholder={placeholder.default_value ?? 'Required'}
+                    placeholder={
+                      neededNames.has(placeholder.name)
+                        ? (placeholder.default_value ?? 'Required')
+                        : 'Not used by the selected models'
+                    }
                     autoComplete="off"
                     spellCheck={false}
                     className="font-mono text-xs"
@@ -219,7 +234,8 @@ function ProposalStep({
               ))}
             </div>
             <p className="text-muted-foreground text-xs">
-              The base URL of {provider.name} depends on these values. Enter each one to continue.
+              The base URLs of {provider.name} depend on these values. Enter each one the selected
+              models use to continue.
             </p>
           </fieldset>
         ) : null}
@@ -269,6 +285,8 @@ function ProposalStep({
             <TriangleAlert className="size-3.5" />
             Enter {missing.map(placeholder => placeholder.name).join(', ')} to continue.
           </p>
+        ) : selected.size === 0 ? (
+          <p className="text-muted-foreground mr-auto text-xs">Select at least one model.</p>
         ) : null}
         <Button variant="outline" onClick={onBack}>
           Back
@@ -277,7 +295,7 @@ function ProposalStep({
           Cancel
         </Button>
         <Button
-          disabled={missing.length > 0}
+          disabled={selected.size === 0 || missing.length > 0}
           onClick={() =>
             onApply({
               definition,

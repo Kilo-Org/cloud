@@ -579,7 +579,8 @@ describe('tagged ingress with the LLM hedge on', () => {
         expect(selected.send).toHaveBeenCalledExactlyOnceWith(message, { contentType: 'json' });
         expect(hedge).not.toHaveBeenCalled();
         expect(other).not.toHaveBeenCalled();
-        expect(ctx.waitUntil).not.toHaveBeenCalled();
+        // Only the send's completion observation is registered, never a hedge keep-alive.
+        expect(ctx.waitUntil).toHaveBeenCalledOnce();
       }
     }
   );

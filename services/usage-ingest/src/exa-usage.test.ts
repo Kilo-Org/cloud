@@ -311,3 +311,129 @@ describe('other ingress paths with Exa bodies', () => {
     expect(send).not.toHaveBeenCalled();
   });
 });
+
+function executionContext(waitUntil?: (promise: Promise<unknown>) => void) {
+  const pending: Promise<unknown>[] = [];
+  const ctx = {
+    waitUntil: vi.fn(
+      waitUntil ??
+        ((promise: Promise<unknown>) => {
+          pending.push(promise);
+        })
+    ),
+    passThroughOnException: vi.fn(),
+  } as unknown as ExecutionContext;
+  return { ctx, pending };
+}
+
+function observedLogs() {
+  return logs().filter(
+    record =>
+      record.event === 'usage_ingest_enqueue_observed' ||
+      record.event === 'usage_ingest_enqueue_observation_unregistered'
+  );
+}
+
+describe('/exa-usage enqueue completion observation', () => {
+  it('registers one observation that logs the accepted send', async () => {
+    vi.spyOn(performance, 'now').mockReturnValueOnce(0).mockReturnValue(1_250);
+    const { ctx, pending } = executionContext();
+    const response = await handleFetch(
+      post('/exa-usage', JSON.stringify(exaRecord), `Bearer ${secret}`),
+      env(),
+      ctx
+    );
+    expect(response.status).toBe(202);
+    expect(ctx.waitUntil).toHaveBeenCalledOnce();
+    await Promise.all(pending);
+    expect(observedLogs()).toEqual([
+      {
+        level: 'info',
+        event: 'usage_ingest_enqueue_observed',
+        usage_id: exaRecord.id,
+        usage_kind: 'exa_usage',
+        outcome: 'accepted',
+        send_duration_ms: 1_250,
+      },
+    ]);
+  });
+
+  it('logs a rejected send as unavailable and keeps the 503', async () => {
+    send.mockRejectedValue(new Error(secret));
+    const { ctx, pending } = executionContext();
+    const response = await handleFetch(
+      post('/exa-usage', JSON.stringify(exaRecord), `Bearer ${secret}`),
+      env(),
+      ctx
+    );
+    expect(response.status).toBe(503);
+    await Promise.all(pending);
+    expect(observedLogs()).toEqual([
+      {
+        level: 'warn',
+        event: 'usage_ingest_enqueue_observed',
+        usage_id: exaRecord.id,
+        usage_kind: 'exa_usage',
+        outcome: 'unavailable',
+        send_duration_ms: expect.any(Number),
+      },
+    ]);
+    expect(logs()).toContainEqual(
+      expect.objectContaining({ event: 'usage_ingest_enqueue', outcome: 'unavailable' })
+    );
+    expectNoRecordValues();
+  });
+
+  it.each([
+    ['accepted', 202],
+    ['rejected', 503],
+  ] as const)(
+    'logs only the unregistered observation when waitUntil throws and the send is %s',
+    async (outcome, status) => {
+      if (outcome === 'rejected') send.mockRejectedValue(new Error(secret));
+      const { ctx } = executionContext(() => {
+        throw new Error('context closed');
+      });
+      const response = await handleFetch(
+        post('/exa-usage', JSON.stringify(exaRecord), `Bearer ${secret}`),
+        env(),
+        ctx
+      );
+      expect(response.status).toBe(status);
+      await new Promise(resolve => setImmediate(resolve));
+      expect(observedLogs()).toEqual([
+        {
+          level: 'warn',
+          event: 'usage_ingest_enqueue_observation_unregistered',
+          usage_id: exaRecord.id,
+          usage_kind: 'exa_usage',
+          error_name: 'Error',
+        },
+      ]);
+      expectNoRecordValues();
+      expect(JSON.stringify(logs())).not.toContain('context closed');
+    }
+  );
+
+  it('registers nothing when the send throws synchronously and keeps the 503', async () => {
+    send.mockImplementation(() => {
+      throw new Error(secret);
+    });
+    const { ctx } = executionContext();
+    const response = await handleFetch(
+      post('/exa-usage', JSON.stringify(exaRecord), `Bearer ${secret}`),
+      env(),
+      ctx
+    );
+    expect(response.status).toBe(503);
+    expect(ctx.waitUntil).not.toHaveBeenCalled();
+    expect(observedLogs()).toEqual([]);
+    expect(logs().at(-1)).toMatchObject({
+      event: 'usage_ingest_enqueue',
+      usage_kind: 'exa_usage',
+      outcome: 'unavailable',
+      error_name: 'Error',
+    });
+    expectNoRecordValues();
+  });
+});

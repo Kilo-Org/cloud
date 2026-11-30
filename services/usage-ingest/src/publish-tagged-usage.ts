@@ -1,6 +1,6 @@
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import type { EnkryptUsageQueueMessage, ExaUsageQueueMessage } from '@kilocode/usage-contracts';
-import { logSafely, queueMetrics } from './diagnostics';
+import { errorName, logSafely, observeEnqueueCompletion, queueMetrics } from './diagnostics';
 import { authorizePublish, type PublishAuthFields } from './publish-auth';
 import type { Env } from './publish-usage';
 
@@ -16,16 +16,6 @@ export type TaggedUsageIngress<Message extends TaggedUsageQueueMessage> = {
 
 function errorResponse(error: string, status: number): Response {
   return Response.json({ error }, { status });
-}
-
-/** `DOMException` is not always an `Error` instance across realms. */
-function errorName(error: unknown): string {
-  return typeof error === 'object' &&
-    error !== null &&
-    'name' in error &&
-    typeof error.name === 'string'
-    ? error.name
-    : typeof error;
 }
 
 async function readTaggedBody(
@@ -62,7 +52,8 @@ async function enqueueTaggedUsage(
   env: Env,
   message: TaggedUsageQueueMessage,
   entryAtMs: number,
-  auth: PublishAuthFields
+  auth: PublishAuthFields,
+  ctx: ExecutionContext | undefined
 ): Promise<Response> {
   const usageId = message.record.id;
   const kindFields = { usage_kind: message.kind };
@@ -76,16 +67,9 @@ async function enqueueTaggedUsage(
     ...auth,
   }));
   const sendStartedAt = performance.now();
-  let response: unknown;
-  try {
-    const queue =
-      env.USAGE_INGEST_DEDICATED_TAGGED_QUEUE_ENABLED === 'true'
-        ? env.USAGE_INGEST_ENKRYPT_QUEUE
-        : env.USAGE_INGEST_QUEUE;
-    response = await queue.send(message, { contentType: 'json' });
-  } catch (error) {
-    // The send may still have enqueued. The 503 lets the producer resend the same usage id,
-    // which the writer for that kind deduplicates.
+  // The send may still have enqueued. The 503 lets the producer resend the same usage id,
+  // which the writer for that kind deduplicates.
+  const unavailable = (error: unknown) => {
     logSafely('warn', () => ({
       event: 'usage_ingest_enqueue',
       usage_id: usageId,
@@ -96,6 +80,27 @@ async function enqueueTaggedUsage(
       send_duration_ms: Math.round(performance.now() - sendStartedAt),
     }));
     return errorResponse('Queue unavailable', 503);
+  };
+  let pending: Promise<unknown>;
+  try {
+    const queue =
+      env.USAGE_INGEST_DEDICATED_TAGGED_QUEUE_ENABLED === 'true'
+        ? env.USAGE_INGEST_ENKRYPT_QUEUE
+        : env.USAGE_INGEST_QUEUE;
+    pending = queue.send(message, { contentType: 'json' });
+  } catch (error) {
+    // No send started, so there is nothing to observe.
+    return unavailable(error);
+  }
+  observeEnqueueCompletion(pending, sendStartedAt, usageId, ctx, {
+    fields: kindFields,
+    exclusive: true,
+  });
+  let response: unknown;
+  try {
+    response = await pending;
+  } catch (error) {
+    return unavailable(error);
   }
   logSafely('info', () => ({
     event: 'usage_ingest_enqueue',
@@ -141,5 +146,5 @@ export async function handlePublishTaggedUsage<Message extends TaggedUsageQueueM
     return errorResponse('Invalid usage payload', 400);
   }
 
-  return enqueueTaggedUsage(env, parsed.message, entryAtMs, auth);
+  return enqueueTaggedUsage(env, parsed.message, entryAtMs, auth, ctx);
 }

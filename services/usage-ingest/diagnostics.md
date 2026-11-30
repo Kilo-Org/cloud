@@ -23,8 +23,8 @@ or an explicit Workers Logs sampling configuration.
 |---|---|
 | `usage_ingest_enqueue_start` | Validated `usage_id`, `publisher_entry_at_ms`, `before_send_at_ms`; emitted before the existing single send |
 | `usage_ingest_enqueue` | Validated `usage_id`, `accepted` / `unavailable` outcome, `after_send_at_ms`, monotonic `send_duration_ms`; accepted sends also repeat entry/before times and expose valid optional returned `queue_backlog_count`, `queue_backlog_bytes`, `queue_oldest_message_at_ms` |
-| `usage_ingest_enqueue_observed` | Validated `usage_id`, `accepted` (`info`) / `unavailable` (`warn`) outcome and monotonic `send_duration_ms` for the same single send, logged from a promise registered with `ExecutionContext.waitUntil` before that send is awaited; intended to survive a client abort or disconnect while the send is still pending |
-| `usage_ingest_enqueue_observation_unregistered` | `warn` with the validated `usage_id` only, when `ExecutionContext.waitUntil` throws while registering the observation; no exception text |
+| `usage_ingest_enqueue_observed` | Validated `usage_id`, `accepted` (`info`) / `unavailable` (`warn`) outcome and monotonic `send_duration_ms` for the same single send, logged from a promise registered with `ExecutionContext.waitUntil` before that send is awaited; intended to survive a client abort or disconnect while the send is still pending. Tagged `/enkrypt-usage` and `/exa-usage` sends also carry `usage_kind` after `usage_id` |
+| `usage_ingest_enqueue_observation_unregistered` | `warn` with the validated `usage_id`, plus `usage_kind` and the error's `error_name` for tagged sends, when `ExecutionContext.waitUntil` throws while registering the observation; no exception text |
 | `usage_ingest_handler_entry` | `queue`, local invocation `batch_id`, actual `batch_size`, handler entry and per-message start epochs, queue message ID/timestamp, attempts, validated usage ID/event timestamp, optional batch backlog sample; emitted before that message's writer call |
 | `usage_ingest_processing` | Existing per-message writer duration/outcome/disposition plus `queue`, the same batch identity and handler entry |
 
@@ -51,7 +51,11 @@ attaches both a fulfilment and a rejection handler, so it cannot leave an unhand
 rejection, cannot observe a different or second send, and cannot replace the
 awaited send's response or failure. A `waitUntil` registration error does not
 break a send that has already started: it logs `usage_ingest_enqueue_observation_unregistered`
-and the send continues to determine the response. The observation only
+and the send continues to determine the response. Tagged `/enkrypt-usage` and
+`/exa-usage` requests that start a send and carry an `ExecutionContext` now add
+exactly one of these two events per enqueue attempt: when registration fails they
+log only the unregistered event, not a later completion. A synchronous send
+failure starts no send and adds neither. The observation only
 covers time after the response or disconnect while Cloudflare keeps the invocation
 alive, up to the shared 30 s `waitUntil` allowance; a hard kill, platform timeout,
 or a longer stall can drop it. It describes queue acceptance, not a committed

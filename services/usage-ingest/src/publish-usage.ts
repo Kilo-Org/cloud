@@ -6,7 +6,7 @@ import {
   type LlmUsageQueueMessage,
   type UsageQueueMessage,
 } from '@kilocode/usage-contracts';
-import { logSafely, queueMetrics } from './diagnostics';
+import { logSafely, observeEnqueueCompletion, queueMetrics } from './diagnostics';
 import {
   authorizePublish,
   publishResourceMetadata,
@@ -95,36 +95,6 @@ async function readUsageBody(request: Request) {
     logSafely('warn', () => ({ event: 'usage_ingest_rejected', category }));
     return { error: errorResponse('Invalid JSON', 400) };
   }
-}
-
-function observeEnqueueCompletion(
-  pending: Promise<unknown>,
-  sendStartedAt: number,
-  usageId: string,
-  ctx: ExecutionContext | undefined
-): void {
-  if (!ctx) return;
-  const observed = pending.then(
-    () => logCompletion(sendStartedAt, usageId, 'accepted'),
-    () => logCompletion(sendStartedAt, usageId, 'unavailable')
-  );
-  try {
-    ctx.waitUntil(observed);
-  } catch {
-    logSafely('warn', () => ({
-      event: 'usage_ingest_enqueue_observation_unregistered',
-      usage_id: usageId,
-    }));
-  }
-}
-
-function logCompletion(sendStartedAt: number, usageId: string, outcome: string): void {
-  logSafely(outcome === 'accepted' ? 'info' : 'warn', () => ({
-    event: 'usage_ingest_enqueue_observed',
-    usage_id: usageId,
-    outcome,
-    send_duration_ms: Math.round(performance.now() - sendStartedAt),
-  }));
 }
 
 async function handlePublishUsage(

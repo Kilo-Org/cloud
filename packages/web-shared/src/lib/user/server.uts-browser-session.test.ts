@@ -384,7 +384,9 @@ describe('outage', () => {
       expect(result.authFailedResponse?.status).toBe(503);
       expect(result.sessionCheckUnavailable).toEqual({ retryAfterSeconds: 60 });
       expect(result.credentialsRejected).toBe(false);
-      await expect(getUserFromAuthOrRedirect()).rejects.toBeInstanceOf(SessionCheckUnavailableError);
+      await expect(getUserFromAuthOrRedirect()).rejects.toBeInstanceOf(
+        SessionCheckUnavailableError
+      );
       expect(mockRedirect).not.toHaveBeenCalled();
       expect(mockGetServerSession).not.toHaveBeenCalled();
     } finally {

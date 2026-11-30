@@ -1267,7 +1267,11 @@ const authProviders = new Map<string, AuthProviderDefinition>(
 
               const user = await findUserById(ticket.kilo_user_id);
               if (!user) {
-                await recordCredentialsSignInFailure('passkey', 'user_not_found', ticket.kilo_user_id);
+                await recordCredentialsSignInFailure(
+                  'passkey',
+                  'user_not_found',
+                  ticket.kilo_user_id
+                );
                 return null;
               }
 
@@ -2192,7 +2196,10 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
   },
 };
 
-function buildAuthOptions(secret: string, providers: NextAuthOptions['providers']): NextAuthOptions {
+function buildAuthOptions(
+  secret: string,
+  providers: NextAuthOptions['providers']
+): NextAuthOptions {
   return { ...baseAuthOptions, secret: requireEnv('NEXTAUTH_SECRET', secret), providers };
 }
 

@@ -73,7 +73,9 @@ describe('NEXTAUTH_SECRET', () => {
         const { GET } = jest.requireActual<{ GET: typeof getBrowserSession }>(
           '../app/api/auth/uts/session/route'
         );
-        const response = await GET(new Request('http://localhost/api/auth/uts/session', { headers }));
+        const response = await GET(
+          new Request('http://localhost/api/auth/uts/session', { headers })
+        );
         expect(response.status).toBe(503);
         expect(await response.json()).toEqual({ status: 'unavailable' });
         expect(response.headers.getSetCookie()).toEqual([]);

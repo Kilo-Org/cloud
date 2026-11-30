@@ -594,7 +594,7 @@ apps/web/src/lib/user/deletion-queue/deletion-identity-fence.test.ts	ce5f37dcbfe
 apps/web/src/lib/user/index.test.ts	1b9a4fe5ffd8e871e650cd1b714355fae013832df1635c5f1570c7f390c6ee56	none
 apps/web/src/lib/user/index.ts	db6e8da240768ce2bfc9d115fd78d0e7b2ff672c53151f009a28453563339682	none
 apps/web/src/lib/user/next-auth-options.test.ts	761eca8d816ffd0b2e2b5e8269d0f681a8cc15fb7a9ae61a753944c2b20986d3	none
-apps/web/src/lib/user/next-auth-options.ts	d1fc5f482eff93ed1cc18781cc9be530320cb1170f0d48268c9e28cbdf1569a7	none
+apps/web/src/lib/user/next-auth-options.ts	6652d27469cbb54618d431c433d5ce90d554e0c4c66cfb868042861bda41edb7	none
 apps/web/src/lib/user/recompute-balances.test.ts	4f1dc5fca14de1b2d5cff92d7db67df4e8c8a75981dec2aec6634044afbc9f6e	none
 apps/web/src/lib/user/recompute-balances.ts	17cd0558d3be8535740600ebffc0c2df7742388280cc75e987e131b1e0b9b2d8	none
 apps/web/src/lib/user/server-signin-callback.test.ts	d8e83ab7bb2946b7b4c72ca63ad6f77dfed934f35898bf463a773b63b15483eb	none

@@ -1,7 +1,7 @@
 // jest.mock is hoisted above const declarations, so the mocks live inside the factory and the
 // tests reach them through jest.requireMock, like kms-client.test.ts.
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: {
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const redisClient = {
     get: jest.fn(async () => {
       throw new Error('connection refused');
     }),
@@ -11,8 +11,9 @@ jest.mock('@kilocode/web-shared/lib/redis', () => ({
     del: jest.fn(async () => {
       throw new Error('connection refused');
     }),
-  },
-}));
+  };
+  return { redisClient, getRedisClient: jest.fn(async () => redisClient) };
+});
 
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import type { BYOKApiKeyEnvelope } from '@kilocode/db/schema-types';
@@ -20,9 +21,11 @@ import type { ByokKmsContext } from '@kilocode/web-shared/lib/ai-gateway/byok/km
 import { cacheByokDataKey, evictCachedByokDataKey, getCachedByokDataKey } from './data-key-cache';
 import { REPORT_WINDOW_MS } from '../report-window';
 
-const mockRedis = jest.requireMock<{
+const redisModule = jest.requireMock<{
   redisClient: { get: jest.Mock; set: jest.Mock; del: jest.Mock };
-}>('@kilocode/web-shared/lib/redis').redisClient;
+  getRedisClient: jest.Mock;
+}>('@kilocode/web-shared/lib/redis');
+const mockRedis = redisModule.redisClient;
 
 const envelope: BYOKApiKeyEnvelope = {
   encrypted_data: { iv: 'iv', data: 'data', authTag: 'authTag' },
@@ -84,5 +87,15 @@ describe('byok data-key cache warnings', () => {
     expect(warn).toHaveBeenNthCalledWith(1, '[byok-data-key-cache] read failed', 'Error');
     expect(warn).toHaveBeenNthCalledWith(2, '[byok-data-key-cache] write failed', 'Error');
     expect(warn).toHaveBeenLastCalledWith('[byok-data-key-cache] evict failed', 'Error');
+  });
+
+  test('treats a failed Redis token read as a miss, like any Redis failure', async () => {
+    jest.setSystemTime(new Date('2031-03-01T00:00:00Z').getTime());
+    redisModule.getRedisClient.mockRejectedValueOnce(new Error('STS unavailable'));
+
+    await expect(getCachedByokDataKey(envelope, context)).resolves.toBeNull();
+
+    expect(mockRedis.get).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith('[byok-data-key-cache] read failed', 'Error');
   });
 });

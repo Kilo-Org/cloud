@@ -59,7 +59,7 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
     billingPortal: { sessions: { create: jest.fn() } },
     invoices: { list: jest.fn() },
   };
-  return { client: stripeMock };
+  return { getStripeClient: async () => stripeMock };
 });
 
 jest.mock('@kilocode/web-shared/lib/kiloclaw/stripe-price-ids.server', () => ({

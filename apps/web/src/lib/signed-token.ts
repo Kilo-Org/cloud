@@ -7,10 +7,9 @@ const HMAC_ALGORITHM = 'sha256';
 const NONCE_BYTES = 16;
 
 async function hmacSign(data: string): Promise<string> {
-  return crypto
-    .createHmac(HMAC_ALGORITHM, await readServerSecret('NEXTAUTH_SECRET', NEXTAUTH_SECRET))
-    .update(data)
-    .digest('base64url');
+  const key = await readServerSecret('NEXTAUTH_SECRET', NEXTAUTH_SECRET);
+  if (key === '') throw new Error('The Web token signer is not configured');
+  return crypto.createHmac(HMAC_ALGORITHM, key).update(data).digest('base64url');
 }
 
 /**

@@ -86,12 +86,12 @@ export const normalUnconditionalNotifications: KiloNotification[] = [
     showIn: ['extension', 'cli'],
   },
   {
-    id: 'mercury-autocomplete-retired-nov-12',
-    title: 'Mercury Autocomplete Is Being Retired',
+    id: 'autocomplete-removed-dec-2026',
+    title: 'Autocomplete Is Being Removed',
     message:
-      'Autocomplete with Inception Mercury is being retired. Autocomplete will switch to Codestral automatically; no action needed.',
+      'Autocomplete is being removed from Kilo because Mistral and Inception are ending support for the models it relies on.',
     showIn: ['extension'],
-    expiresAt: '2026-12-12T08:00:00Z',
+    expiresAt: '2026-12-31T08:00:00Z',
   },
 ];
 

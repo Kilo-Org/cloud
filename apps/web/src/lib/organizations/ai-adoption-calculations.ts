@@ -3,14 +3,15 @@ export const MAX_DEPTH_SCORE = 40;
 export const MAX_COVERAGE_SCORE = 20;
 export const MAX_TOTAL_SCORE = 100;
 
-export const FREQUENCY_POINTS_PER_COMPONENT = 10;
+export const FREQUENCY_COMPONENT_COUNT = 3; // agent interactions, Cloud Agent sessions, code reviews
+export const FREQUENCY_POINTS_PER_COMPONENT = MAX_FREQUENCY_SCORE / FREQUENCY_COMPONENT_COUNT;
 export const DEPTH_POINTS_PER_COMPONENT = 13.33; // 3 components × 13.33 ≈ 40
 export const COVERAGE_POINTS_PER_COMPONENT = 5;
 
 export const COVERAGE_LOOKBACK_DAYS = 7;
 export const DAYS_IN_WEEK = 7;
 export const MIN_AGENT_TYPES_FOR_TWO_PLUS = 2;
-export const MIN_AGENT_TYPES_FOR_FOUR_PLUS = 4;
+export const MIN_AGENT_TYPES_FOR_THREE_PLUS = 3;
 
 export const STANDARD_WORKDAY_HOURS = 8;
 export const MOCK_SUGGESTIONS_ACCEPTED_PERCENT = 70;
@@ -24,7 +25,6 @@ export const SCORE_ROUNDING_MULTIPLIER = 10;
 export const AI_ADOPTION_THRESHOLDS = {
   frequency: {
     agentInteractionsPerDay: 10,
-    autocompleteAcceptance: 20,
     cloudAgentSessions: 1,
     reviewerAgentRuns: 1,
   },
@@ -36,14 +36,13 @@ export const AI_ADOPTION_THRESHOLDS = {
   coverage: {
     weeklyAIUsagePercent: 100,
     twoAgentAdoptionPercent: 100,
-    fourAgentAdoptionPercent: 100,
+    threeAgentAdoptionPercent: 100,
     weekdayUsageBreadth: 100,
   },
 } as const;
 
 export type UserMetrics = {
   agentInteractionsPerDay: number;
-  autocompleteAcceptance: number;
   cloudAgentSessions: number;
   reviewerAgentRuns: number;
   queriesPerHourWorked: number;
@@ -51,13 +50,12 @@ export type UserMetrics = {
   multiAgentChains: number;
   weeklyAIUsagePercent: number;
   twoAgentAdoptionPercent: number;
-  fourAgentAdoptionPercent: number;
+  threeAgentAdoptionPercent: number;
   weekdayUsageBreadth: number;
 };
 
 export type DailyActivityData = {
   agentInteractions: Map<string, Map<string, number>>; // date -> userId -> count
-  autocomplete: Map<string, Map<string, number>>; // date -> userId -> accepted suggestions count
   cloudAgentSessions: Map<string, Map<string, number>>;
   codeReviews: Map<string, Map<string, number>>;
 };
@@ -78,7 +76,6 @@ export function normalizeComponentScore(
 export function hasActivity(userMetrics: UserMetrics): boolean {
   return (
     userMetrics.agentInteractionsPerDay > 0 ||
-    userMetrics.autocompleteAcceptance > 0 ||
     userMetrics.cloudAgentSessions > 0 ||
     userMetrics.reviewerAgentRuns > 0
   );
@@ -86,13 +83,11 @@ export function hasActivity(userMetrics: UserMetrics): boolean {
 
 export function buildActivityDataMaps(
   agentInteractionsData: Array<{ userId: string; date: string; requestCount: number }>,
-  autocompleteData: Array<{ userId: string; date: string; acceptedCount: number }>,
   cloudAgentSessionsData: Array<{ userId: string; date: string; sessionCount: number }>,
   codeReviewsData: Array<{ userId: string | null; date: string; reviewCount: number }>
 ): DailyActivityData {
   const activityData: DailyActivityData = {
     agentInteractions: new Map(),
-    autocomplete: new Map(),
     cloudAgentSessions: new Map(),
     codeReviews: new Map(),
   };
@@ -104,16 +99,6 @@ export function buildActivityDataMaps(
     const dateMap = activityData.agentInteractions.get(row.date);
     if (dateMap) {
       dateMap.set(row.userId, row.requestCount);
-    }
-  });
-
-  autocompleteData.forEach(row => {
-    if (!activityData.autocomplete.has(row.date)) {
-      activityData.autocomplete.set(row.date, new Map());
-    }
-    const dateMap = activityData.autocomplete.get(row.date);
-    if (dateMap) {
-      dateMap.set(row.userId, row.acceptedCount);
     }
   });
 
@@ -150,13 +135,10 @@ export function calculateUserMetricsForDate(
 ): UserMetrics {
   const agentInteractionsForDay =
     activityData.agentInteractions.get(dateStr)?.get(member.userId) || 0;
-  const autocompleteAcceptedCountForDay =
-    activityData.autocomplete.get(dateStr)?.get(member.userId) || 0;
   const cloudAgentSessionsForDay =
     activityData.cloudAgentSessions.get(dateStr)?.get(member.userId) || 0;
   const codeReviewsForDay = activityData.codeReviews.get(dateStr)?.get(member.userId) || 0;
 
-  // Autocomplete is excluded from queries-per-hour because it is a rate, not a count.
   const queriesPerHourWorked = agentInteractionsForDay / STANDARD_WORKDAY_HOURS;
 
   const suggestionsAcceptedPercent = MOCK_SUGGESTIONS_ACCEPTED_PERCENT;
@@ -177,14 +159,11 @@ export function calculateUserMetricsForDate(
 
     const hasAgentInteractions =
       (activityData.agentInteractions.get(checkDateStr)?.get(member.userId) || 0) > 0;
-    const hasAutocomplete =
-      (activityData.autocomplete.get(checkDateStr)?.get(member.userId) || 0) > 0;
     const hasCloudAgent =
       (activityData.cloudAgentSessions.get(checkDateStr)?.get(member.userId) || 0) > 0;
     const hasCodeReview = (activityData.codeReviews.get(checkDateStr)?.get(member.userId) || 0) > 0;
 
-    const hasAnyActivity =
-      hasAgentInteractions || hasAutocomplete || hasCloudAgent || hasCodeReview;
+    const hasAnyActivity = hasAgentInteractions || hasCloudAgent || hasCodeReview;
 
     if (hasAnyActivity) {
       daysWithActivity++;
@@ -192,7 +171,6 @@ export function calculateUserMetricsForDate(
     }
 
     if (hasAgentInteractions) agentTypesUsed.add('agent');
-    if (hasAutocomplete) agentTypesUsed.add('autocomplete');
     if (hasCloudAgent) agentTypesUsed.add('cloud');
     if (hasCodeReview) agentTypesUsed.add('review');
   }
@@ -201,13 +179,12 @@ export function calculateUserMetricsForDate(
 
   const twoAgentAdoptionPercent = agentTypesUsed.size >= MIN_AGENT_TYPES_FOR_TWO_PLUS ? 100 : 0;
 
-  const fourAgentAdoptionPercent = agentTypesUsed.size >= MIN_AGENT_TYPES_FOR_FOUR_PLUS ? 100 : 0;
+  const threeAgentAdoptionPercent = agentTypesUsed.size >= MIN_AGENT_TYPES_FOR_THREE_PLUS ? 100 : 0;
 
   const weekdayUsageBreadth = (weekdayActivity.size / DAYS_IN_WEEK) * 100;
 
   return {
     agentInteractionsPerDay: agentInteractionsForDay,
-    autocompleteAcceptance: autocompleteAcceptedCountForDay,
     cloudAgentSessions: cloudAgentSessionsForDay,
     reviewerAgentRuns: codeReviewsForDay,
 
@@ -217,7 +194,7 @@ export function calculateUserMetricsForDate(
 
     weeklyAIUsagePercent,
     twoAgentAdoptionPercent,
-    fourAgentAdoptionPercent,
+    threeAgentAdoptionPercent,
     weekdayUsageBreadth,
   };
 }
@@ -253,12 +230,6 @@ export function calculateFrequencyScore(metricsForDay: Map<string, UserMetrics>)
       AI_ADOPTION_THRESHOLDS.frequency.agentInteractionsPerDay,
       FREQUENCY_POINTS_PER_COMPONENT
     ) +
-      calculateMetricScore(
-        metricsForDay,
-        m => m.autocompleteAcceptance,
-        AI_ADOPTION_THRESHOLDS.frequency.autocompleteAcceptance,
-        FREQUENCY_POINTS_PER_COMPONENT
-      ) +
       calculateMetricScore(
         metricsForDay,
         m => m.cloudAgentSessions,
@@ -315,8 +286,8 @@ export function calculateCoverageScore(metricsForDay: Map<string, UserMetrics>):
       ) +
       calculateMetricScore(
         metricsForDay,
-        m => m.fourAgentAdoptionPercent,
-        AI_ADOPTION_THRESHOLDS.coverage.fourAgentAdoptionPercent,
+        m => m.threeAgentAdoptionPercent,
+        AI_ADOPTION_THRESHOLDS.coverage.threeAgentAdoptionPercent,
         COVERAGE_POINTS_PER_COMPONENT
       ) +
       calculateMetricScore(
@@ -410,11 +381,6 @@ export function calculateUserScore(
         FREQUENCY_POINTS_PER_COMPONENT
       ) +
         normalizeComponentScore(
-          metrics.autocompleteAcceptance,
-          AI_ADOPTION_THRESHOLDS.frequency.autocompleteAcceptance,
-          FREQUENCY_POINTS_PER_COMPONENT
-        ) +
-        normalizeComponentScore(
           metrics.cloudAgentSessions,
           AI_ADOPTION_THRESHOLDS.frequency.cloudAgentSessions,
           FREQUENCY_POINTS_PER_COMPONENT
@@ -458,8 +424,8 @@ export function calculateUserScore(
           COVERAGE_POINTS_PER_COMPONENT
         ) +
         normalizeComponentScore(
-          metrics.fourAgentAdoptionPercent,
-          AI_ADOPTION_THRESHOLDS.coverage.fourAgentAdoptionPercent,
+          metrics.threeAgentAdoptionPercent,
+          AI_ADOPTION_THRESHOLDS.coverage.threeAgentAdoptionPercent,
           COVERAGE_POINTS_PER_COMPONENT
         ) +
         normalizeComponentScore(

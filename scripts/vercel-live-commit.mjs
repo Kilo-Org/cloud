@@ -49,12 +49,11 @@
 //
 // The deployment also has to have been built by the staging workflow revision
 // that is running now: `meta.kiloWorkflowSha` must equal the fingerprint this
-// script is given. The workflow is the reusable `stage-vercel-deployment.yml`
-// from the caller's revision, which a checkout of the candidate does not contain
-// — a reverted CLI pin, for example, would otherwise leave a deployment built by
-// a different workflow in service while the candidate's copy looks like the one
-// that ran. A missing stamp, a different stamp, or no fingerprint supplied at
-// all yields no commit.
+// script is given. The stamp covers the reusable `stage-vercel-deployment.yml`
+// and its CLI installer at the caller's workflow revision, not the candidate
+// checkout. A CLI pin change or rollback makes deployments stamped by a
+// different workflow revision ineligible. A missing or different stamp or no
+// fingerprint yields no commit.
 //
 // Any missing deployment, unreadable response, disagreement, state other than
 // `READY`, missing domain, missing or different workflow stamp, or commit that

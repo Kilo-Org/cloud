@@ -594,6 +594,28 @@ describe('ByokPrivateProviderDefinitionSchema', () => {
       ).success
     ).toBe(false);
   });
+
+  describe('reasoning_options', () => {
+    const options = [{ type: 'effort', values: ['low', 'medium', 'high'] }];
+
+    it('accepts reasoning options on a reasoning model', () => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(
+        withModel({ flags: ['reasoning'], reasoning_options: options })
+      );
+
+      expect(result.data?.models[0].reasoning_options).toEqual(options);
+    });
+
+    it('rejects reasoning options without the Reasoning flag', () => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(
+        withModel({ reasoning_options: options })
+      );
+
+      expect(result.error?.issues[0]).toMatchObject({
+        path: ['models', 0, 'reasoning_options'],
+      });
+    });
+  });
 });
 
 describe('OrganizationBrowserAllowedOriginSchema', () => {

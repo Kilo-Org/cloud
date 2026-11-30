@@ -3647,6 +3647,19 @@ export const ByokPrivateModelSchema = DirectByokModelSchema.pick({ flags: true }
      * provider model id.
      */
     serve_catalog_models: z.boolean().optional(),
+    /**
+     * The reasoning options clients offer for the model, for models with the `reasoning` flag.
+     * Without them, they are guessed from the model id.
+     */
+    reasoning_options: z
+      .array(ReasoningOptionSchema)
+      .min(1)
+      .max(2)
+      .refine(
+        options => options.every(option => option.type !== 'effort' || option.values.length <= 10),
+        'At most 10 effort values'
+      )
+      .optional(),
   })
   .extend(ByokPrivateModelOverridesSchema.shape);
 
@@ -3710,6 +3723,13 @@ export const ByokPrivateProviderDefinitionSchema = z
               : ['api_kinds'],
           message:
             'A base URL used as the full request URL supports one API only; select one supported API',
+        });
+      }
+      if (model.reasoning_options && !model.flags?.includes('reasoning')) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['models', index, 'reasoning_options'],
+          message: 'Reasoning options need the Reasoning flag',
         });
       }
     }

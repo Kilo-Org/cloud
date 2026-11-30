@@ -71,7 +71,9 @@ function toDirectByokModel(model: ByokPrivateModel): DirectByokModel {
     // In catalog mode the private provider serves each model under the catalog id it is named after.
     catalog_model_id: model.id,
     reasoning_options: model.flags?.includes('reasoning')
-      ? (getFallbackReasoningOptions(model.id) ?? getFallbackReasoningOptions(model.internal_id))
+      ? (model.reasoning_options ??
+        getFallbackReasoningOptions(model.id) ??
+        getFallbackReasoningOptions(model.internal_id))
       : undefined,
   };
 }

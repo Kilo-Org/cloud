@@ -266,6 +266,26 @@ describe('createByokPrivateProviderDirectProvider', () => {
 
     expect(model.reasoning_options?.length).toBeGreaterThan(0);
   });
+
+  it("uses a model's declared reasoning options instead of the guess", async () => {
+    const base = definition();
+    const reasoning_options = [
+      { type: 'effort' as const, values: ['low' as const, 'high' as const] },
+    ];
+    const declared = await firstModel(
+      definition({
+        models: [
+          {
+            ...base.models[0],
+            internal_id: 'claude-sonnet-4-6',
+            flags: ['reasoning'],
+            reasoning_options,
+          },
+        ],
+      })
+    );
+    expect(declared.reasoning_options).toEqual(reasoning_options);
+  });
 });
 
 describe('private provider request URLs', () => {

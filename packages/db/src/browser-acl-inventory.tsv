@@ -3,8 +3,8 @@
 # Each row applies only to these exact source bytes. Review the complete source before changing a row.
 # For a symlink, the digest covers the link payload, a NUL separator, and the target bytes.
 # Percent-escape the first character of each marker within a path so it is not embedded in this file.
-.github/actions/sts-bundle/README.md	ad51704c9dcbad656f320299fee9f19485785e8b9913c5f66bc84e619cffdc9e	none
-.github/actions/sts-bundle/action.yml	577ec7d377cf4766c8055e982b2ffe5bf8a990c48a387e0f7c33e5a9cf7e06b2	none
+.github/actions/sts-bundle/README.md	99cee50c99021394da71d93f1635cc4c6ba85bd42c7ea162592f04c0559290b1	none
+.github/actions/sts-bundle/action.yml	831ca4a8890ab9de3a70c94affed924675cfc76a69e6e31fcb3c10ce179c96c1	none
 .github/workflows/deploy-production.yml	80cb30a810fd7fd2b9fe3d8f4c5d000159748dd747e3b8654376bbeaf9901876	none
 .github/workflows/deploy-staging.yml	9de0854072df29cbd28b134f2f02d2f7025999e20b9592f54dc7acf956e85ebe	none
 .github/workflows/kilo-app-changelog-history.yml	3036a034040f33f37028e633cd025c623301b8cafece408511375f2c1063f196	none
@@ -1341,7 +1341,7 @@ services/session-sync/test/integration/rate-limit.test.ts	5d70c4764b8c798d7957e5
 services/session-sync/test/integration/session-sync.test.ts	c53c1f8d928a87d4749a0f069a8f7fcbe9e878cb21112b621cc73dfa5862af7d	none
 services/session-sync/test/postgres/exchange.test.ts	def25ba26087d9e0b991e20a80844940940e8a0c9af6f4fd23229ad10fb73d7b	none
 services/session-sync/wrangler.jsonc	ef36be1297e1483bdbff1ab9feeb339c6575a3772c02ec610915f4d0455c4285	none
-services/sts/README.md	8eb4eb23ccbe6a5c509fa33aabfa24c34f8395f6dec78732782e270ede7f2087	none
+services/sts/README.md	7cc2af95fb998a6a1018b0d6edc132c942f73c4f47fcbf0fb1bb9bc57c4fd32b	none
 services/sts/drizzle.lease/0000_mighty_miss_america.sql	121377b59120fe388236ee84c77a6ec3c910d59f82bac077967c2a04b0ffde2a	none
 services/sts/drizzle.lease/meta/0000_snapshot.json	f79b3b3319e503d4f0b82c5826fc11eb44ab6654f79a93d597f405e12e965a74	none
 services/sts/drizzle.lease/meta/0001_snapshot.json	60179a47565d6c02aa9610fc21673afbccbd6be661357633c616db103f8e0ac1	none
@@ -1400,7 +1400,7 @@ services/sts/test/repo/secrets-copier.test.ts	80b11be4fbbcb8ecda97924729c917531d
 services/sts/test/repo/worker-configs.ts	741c6ac1c9ca6e5516913fa8f0a286d94faeebb66d44d013b4e79bb4ea51f49a	none
 services/sts/test/worker/attest.test.ts	10c6d640fdb3a24280982167a7ae1ada86fe6ef86ef6996703c9ef21f400068e	none
 services/sts/test/worker/bundle-do.test.ts	7fb654147fffaeb8a0a494e21dd3e33f444857f4ddfc499bd042cdfcfdeb7ae8	none
-services/sts/test/worker/ci-cloud-policies.test.ts	8cc2eec7f9a1668cbfc8cb8811b7a389a5c0b9479a0c178b7527c5777630b0d1	none
+services/sts/test/worker/ci-cloud-policies.test.ts	40013904e1813e598f843a5ba3315e726c60b7a2dd6a9672a2dd283189732bc9	none
 services/sts/test/worker/ci-kilocode-policies.test.ts	dd269450838e4aba0493e8618dbdf38ad5a7b491f3d85790c3f0c3ff3b80925e	none
 services/sts/test/worker/cloud-deploy-policy.test.ts	43e13c7bfd0b06a17156d2e01d848f962b6f84c7033061aa674f8e4f80aff9db	none
 services/sts/test/worker/deploy-token.test.ts	17b890e78875027e40509d348ff4df7fa211658f0a4a015817cd7c0adf4f4f05	none

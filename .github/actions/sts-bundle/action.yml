@@ -24,6 +24,12 @@ outputs:
   E2E_ACCESS_CLIENT_SECRET:
     description: 'Cloudflare Access service token client secret of the Cloud Agent e2e Worker (ci-cloud-agent-e2e)'
     value: ${{ steps.bundle.outputs.E2E_ACCESS_CLIENT_SECRET }}
+  EXPO_TOKEN:
+    description: 'Expo access token of the kilo-app release (ci-kilo-app-release)'
+    value: ${{ steps.bundle.outputs.EXPO_TOKEN }}
+  KILOCODE_MAINTAINER_APP_KEY:
+    description: 'Kilo maintainer GitHub App private key for authorized release jobs'
+    value: ${{ steps.bundle.outputs.KILOCODE_MAINTAINER_APP_KEY }}
 runs:
   using: 'composite'
   steps:

@@ -29,7 +29,11 @@ export async function pageArchiveHole(
   }, PAGE_DEADLINE_MS);
   const send = async () => {
     try {
-      const webhook = await secretsFor(env).get('AUDIT_RELAY_SLACK_WEBHOOK_PAGE', ctx);
+      const secret =
+        env.AUDIT_ENVIRONMENT === 'production'
+          ? 'O11Y_SLACK_WEBHOOK_PAGE'
+          : 'AUDIT_RELAY_SLACK_WEBHOOK_PAGE';
+      const webhook = await secretsFor(env).get(secret, ctx);
       if (controller.signal.aborted) return false;
       return await pageSlack(webhook, text, fetch, { signal: controller.signal });
     } catch (error) {

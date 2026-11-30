@@ -23,6 +23,32 @@ it('states the exact range, first observation, read-only next step, and existing
   expect(readme).toContain(`<a id="${HOLE_RUNBOOK.split('#')[1]}"></a>`);
 });
 
+it.each([
+  ['production', 'O11Y_SLACK_WEBHOOK_PAGE'],
+  ['staging', 'AUDIT_RELAY_SLACK_WEBHOOK_PAGE'],
+] as const)('uses the paging secret for %s', async (environment, name) => {
+  const STS: BundleBinding = {
+    async getBundle() {
+      return {
+        status: 'ok',
+        workload: 'audit-relay',
+        environment,
+        stale: false,
+        secrets: { [name]: { value: SLACK_WEBHOOK, version: 1 } },
+        missing: [],
+        etag: `"${'a'.repeat(20)}"`,
+        fetchedAt: new Date().toISOString(),
+      };
+    },
+  };
+  const http = recordingFetch(axiomOk);
+  vi.stubGlobal('fetch', http.impl);
+  expect(await pageArchiveHole({ STS, AUDIT_ENVIRONMENT: environment }, 'sts:tokens', hole)).toBe(
+    true
+  );
+  expect(http.requests).toHaveLength(1);
+});
+
 it('does not post when the secret becomes available after the deadline', async () => {
   vi.useFakeTimers();
   const reached = Promise.withResolvers<void>();
@@ -48,7 +74,7 @@ it('does not post when the secret becomes available after the deadline', async (
     workload: 'audit-relay',
     environment: 'production',
     stale: false,
-    secrets: { AUDIT_RELAY_SLACK_WEBHOOK_PAGE: { value: SLACK_WEBHOOK, version: 1 } },
+    secrets: { O11Y_SLACK_WEBHOOK_PAGE: { value: SLACK_WEBHOOK, version: 1 } },
     missing: [],
     etag: `"${'a'.repeat(20)}"`,
     fetchedAt: new Date().toISOString(),

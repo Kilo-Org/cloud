@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
+  closeSync,
   copyFileSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -56,8 +58,12 @@ function createRepo(sources, rows, links = {}) {
   return root;
 }
 
-function run(root, args) {
-  return spawnSync(process.execPath, [fixer, ...args], { cwd: root, encoding: 'utf8' });
+function run(root, args, { nodeArgs = [], env = process.env } = {}) {
+  return spawnSync(process.execPath, [...nodeArgs, fixer, ...args], {
+    cwd: root,
+    encoding: 'utf8',
+    env,
+  });
 }
 
 function sha256(content) {
@@ -86,6 +92,28 @@ function assertRefused(root, reason) {
   assert.deepEqual(readFileSync(path), before);
 }
 
+function changeManifestAfterRead(root, next) {
+  const path = join(root, manifest);
+  const hook = join(root, 'switch-manifest.mjs');
+  writeFileSync(
+    hook,
+    `import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const read = fs.readFileSync;
+let switched = false;
+fs.readFileSync = (path, ...args) => {
+  const bytes = read(path, ...args);
+  if (path === ${JSON.stringify(path)} && !switched) {
+    switched = true;
+    fs.writeFileSync(path, ${JSON.stringify(next)});
+  }
+  return bytes;
+};
+syncBuiltinESMExports();\n`
+  );
+  return hook;
+}
+
 test('renews a prose-only change relative to the pinned historical version', () => {
   const source = 'services/demo/setup.sql';
   const pinned = `${keyword} SELECT ON TABLE public.accounts TO demo_reader;\n`;
@@ -108,6 +136,83 @@ test('renews a prose-only change relative to the pinned historical version', () 
   assert.deepEqual(auditInventory(root).missing, []);
   assert.deepEqual(auditInventory(root).stale, []);
   assert.equal(run(root, []).status, 0, 'the fixed manifest passes the check');
+});
+
+test('looks up pinned versions for multiple paths in one Git batch', () => {
+  const content = `-- Old wording.\n${revocation}`;
+  const files = ['one.sql', 'two.sql'];
+  const sources = Object.fromEntries(files.map(file => [file, content]));
+  const rows = files.map(file => `${file}\t${sha256(content)}\tnone\n`).join('');
+  const root = createRepo(sources, rows);
+  commit(root);
+  for (const file of files) writeFileSync(join(root, file), `-- New wording.\n${revocation}`);
+
+  const trace = join(root, 'git-trace');
+  const result = run(root, ['--fix'], { env: { ...process.env, GIT_TRACE: trace } });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.deepEqual(readFileSync(trace, 'utf8').match(/built-in: git cat-file[^\n]*/g), [
+    'built-in: git cat-file --batch -Z',
+  ]);
+  assert.deepEqual(auditInventory(root).missing, []);
+});
+
+test('limits historical blob lookups across all changed paths', () => {
+  const files = ['a.sql', 'b.sql', 'c.sql'];
+  const version = n => `-- Documentation version ${n}.\n${revocation}`;
+  const sources = Object.fromEntries(files.map(file => [file, version(101)]));
+  const pinned = sha256(version(1));
+  const rows = files.map(file => `${file}\t${pinned}\tnone\n`).join('');
+  const root = createRepo(sources, rows);
+  const history = [];
+  for (let n = 1; n <= 100; n++) {
+    history.push(
+      `commit refs/heads/history\ncommitter Fixture <fixture@example.com> ${n} +0000\ndata 7\nfixture\n`
+    );
+    for (const file of files) {
+      const sql = version(n);
+      history.push(`M 100644 inline ${file}\ndata ${Buffer.byteLength(sql)}\n${sql}\n`);
+    }
+    history.push('\n');
+  }
+  execFileSync('git', ['fast-import', '--quiet'], { cwd: root, input: history.join('') });
+  execFileSync('git', ['symbolic-ref', 'HEAD', 'refs/heads/history'], { cwd: root });
+
+  const result = run(root, ['--fix']);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stderr, /NEEDS REVIEW: c\.sql \(git history budget exhausted\)/);
+  const reviews = readReviews(readFileSync(join(root, manifest)));
+  assert.equal(reviews.get('a.sql')?.sha256, sha256(version(101)));
+  assert.equal(reviews.get('b.sql')?.sha256, sha256(version(101)));
+  assert.equal(reviews.get('c.sql')?.sha256, pinned);
+});
+
+test('times out a slow history walk and leaves the row unchanged', () => {
+  const file = 'slow.sql';
+  const root = createRepo({ [file]: revocation }, `${file}\t${sha256(revocation)}\tnone\n`);
+  commit(root);
+  writeFileSync(join(root, file), `-- New wording.\n${revocation}`);
+  const ref = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' });
+  const hook = join(root, 'slow-history.mjs');
+  const delayed = `setTimeout(() => process.stdout.write(${JSON.stringify(ref)}), 4000)`;
+  writeFileSync(
+    hook,
+    `import child from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+for (const method of ['spawnSync', 'execFileSync']) {
+  const execute = child[method];
+  child[method] = (command, args, options) =>
+    command === 'git' && args[1] === 'log'
+      ? execute(process.execPath, ['-e', ${JSON.stringify(delayed)}], options)
+      : execute(command, args, options);
+}
+syncBuiltinESMExports();\n`
+  );
+
+  const before = readFileSync(join(root, manifest));
+  const result = run(root, ['--fix'], { nodeArgs: ['--import', hook] });
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stderr, /NEEDS REVIEW: slow\.sql \(git history budget exhausted\)/);
+  assert.deepEqual(readFileSync(join(root, manifest)), before);
 });
 
 test('a reviewed source adding a reader stays rejected after fixing', () => {
@@ -183,12 +288,71 @@ for (const [label, source] of [
   ['dynamic SQL', `EXECUTE format('${keyword} %s', clause);`],
   ['prose marker', `Plain prose mentioning ${keyword.toLowerCase()} on its own.`],
   ['marker outside a recognized statement', `${revocation}-- mentions ${keyword}\n`],
+  ['inline migration breakpoint', `${revocation}--> statement-breakpoint SELECT 1;\n`],
 ]) {
   test(`refuses a new source with ${label}`, () => {
     const root = createRepo({ 'source.sql': source }, '');
     assertRefused(root, /NEEDS REVIEW: source\.sql \(unrecognized ACL source syntax\)/);
   });
 }
+
+test('refuses a renewal after SQL is added after a migration breakpoint on the same line', () => {
+  const file = 'source.sql';
+  const root = createRepo({ [file]: revocation }, `${file}\t${sha256(revocation)}\tnone\n`);
+  commit(root);
+  writeFileSync(join(root, file), `${revocation}--> statement-breakpoint SELECT 1;\n`);
+  assertRefused(root, /NEEDS REVIEW: source\.sql \(unrecognized ACL source syntax\)/);
+});
+
+test('keeps trailing blank lines out of the middle of an append', () => {
+  const file = 'new.sql';
+  const root = createRepo({ [file]: revocation }, '\n\n');
+  const result = run(root, ['--fix']);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(run(root, []).status, 0);
+  assert.equal(
+    readReviews(readFileSync(join(root, manifest))).get(file)?.sha256,
+    sha256(revocation)
+  );
+});
+
+test('does not write serialized output that the manifest parser rejects', () => {
+  const root = createRepo({}, '');
+  const path = join(root, manifest);
+  const before = `deleted.sql\t${'0'.repeat(64)}\tnone\n`;
+  writeFileSync(path, before);
+  const result = run(root, ['--fix', '--prune']);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stderr, /malformed review row/);
+  assert.doesNotMatch(result.stdout, /removed row|wrote/);
+  assert.equal(readFileSync(path, 'utf8'), before);
+});
+
+test('refuses to overwrite a manifest edited during the scan', () => {
+  const root = createRepo({ 'new.sql': revocation }, '');
+  const next = '# Concurrently edited manifest\n';
+  const hook = changeManifestAfterRead(root, next);
+  const result = run(root, ['--fix'], { nodeArgs: ['--import', hook] });
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stderr, /changed during inventory scan/);
+  assert.doesNotMatch(result.stdout, /added row|wrote/);
+  assert.equal(readFileSync(join(root, manifest), 'utf8'), next);
+});
+
+test('replaces the manifest atomically rather than truncating open readers', () => {
+  const root = createRepo({ 'new.sql': revocation }, '');
+  const path = join(root, manifest);
+  const before = readFileSync(path);
+  const fd = openSync(path, 'r');
+  try {
+    const result = run(root, ['--fix']);
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.deepEqual(readFileSync(fd), before);
+    assert.ok(readReviews(readFileSync(path)).has('new.sql'));
+  } finally {
+    closeSync(fd);
+  }
+});
 
 test('reports a row for a deleted file and removes it only with --prune', () => {
   const removed = 'docs/removed.md';
@@ -264,23 +428,7 @@ test('uses one manifest snapshot when checking fingerprints and revoked readers'
   for (const name of ['browser-acl-inventory.mjs', 'browser-acl-inventory.test.mjs']) {
     copyFileSync(new URL(name, import.meta.url), join(scripts, name));
   }
-  const hook = join(root, 'switch-manifest.mjs');
-  writeFileSync(
-    hook,
-    `import fs from 'node:fs';
-import { syncBuiltinESMExports } from 'node:module';
-const read = fs.readFileSync;
-let switched = false;
-fs.readFileSync = (path, ...args) => {
-  const bytes = read(path, ...args);
-  if (path === ${JSON.stringify(path)} && !switched) {
-    switched = true;
-    fs.writeFileSync(path, ${JSON.stringify(next)});
-  }
-  return bytes;
-};
-syncBuiltinESMExports();\n`
-  );
+  const hook = changeManifestAfterRead(root, next);
   const result = spawnSync(
     process.execPath,
     ['--import', hook, join(scripts, 'browser-acl-inventory.test.mjs')],

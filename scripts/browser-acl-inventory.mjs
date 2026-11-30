@@ -3,18 +3,19 @@
 // the check trusts nothing else.
 
 import { isUtf8 } from 'node:buffer';
-import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   closeSync,
   constants,
-  fstatSync,
-  ftruncateSync,
+  fchmodSync,
   lstatSync,
   openSync,
   readFileSync,
   readlinkSync,
   realpathSync,
+  renameSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs';
 import { dirname, join, relative, sep } from 'node:path';
@@ -58,6 +59,8 @@ export function hasAclMarker(source) {
 export function extractDatabaseAccess(source) {
   if (source.includes(0) || !isUtf8(source)) return undefined;
   const text = source.toString('utf8');
+  // The migrator splits this delimiter before PostgreSQL interprets comments.
+  if (/--> statement-breakpoint[^\S\r\n]*\S/.test(text)) return undefined;
   const statements = [];
   let hasAccess = false;
   sqlChunk.lastIndex = 0;
@@ -78,33 +81,92 @@ export function extractDatabaseAccess(source) {
   return { statements, hasAccess };
 }
 
-export function findPinnedSource(root, file, sha256) {
-  const historyLimit = 100;
-  let commits;
-  try {
-    commits = execFileSync(
-      'git',
-      ['--literal-pathspecs', 'log', `--max-count=${historyLimit}`, '--format=%H', '--', file],
-      { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }
-    ).trim();
-  } catch {
-    return undefined;
-  }
-  if (!commits) return undefined;
-  for (const commit of commits.split('\n')) {
-    let source;
-    try {
-      source = execFileSync('git', ['cat-file', 'blob', `${commit}:${file}`], {
-        cwd: root,
-        maxBuffer: 16 * 1024 * 1024,
-        stdio: ['ignore', 'pipe', 'ignore'],
-      });
-    } catch {
+export function findPinnedSources(root, wanted) {
+  const deadline = performance.now() + 3000;
+  const budgetExhausted = 'git history budget exhausted';
+  const notFound = 'pinned source not found in git history';
+  const proofs = new Map();
+  const queries = [];
+  let remaining = 200;
+  const timeLeft = () => Math.floor(deadline - performance.now());
+  for (const [file, sha256] of wanted) {
+    const timeout = timeLeft();
+    if (remaining === 0 || timeout <= 0) {
+      proofs.set(file, { reason: budgetExhausted });
       continue;
     }
-    if (fingerprint(source) === sha256) return source;
+    const limit = Math.min(100, remaining);
+    const log = spawnSync(
+      'git',
+      ['--literal-pathspecs', 'log', `--max-count=${limit}`, '--format=%H', '--', file],
+      {
+        cwd: root,
+        timeout,
+        killSignal: 'SIGKILL',
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }
+    );
+    const commits = log.status === 0 && log.stdout.trim() ? log.stdout.trim().split('\n') : [];
+    // Charge an empty walk too, so missing history cannot start unlimited subprocesses.
+    remaining -= Math.max(1, commits.length);
+    const stopped = log.error?.code === 'ETIMEDOUT' || (limit < 100 && commits.length === limit);
+    proofs.set(file, { reason: stopped ? budgetExhausted : notFound });
+    for (const commit of commits) queries.push({ file, sha256, object: `${commit}:${file}` });
   }
-  return undefined;
+  if (queries.length === 0) return proofs;
+
+  const timeout = timeLeft();
+  const batch =
+    timeout > 0 &&
+    spawnSync('git', ['cat-file', '--batch', '-Z'], {
+      cwd: root,
+      input: `${queries.map(query => query.object).join('\0')}\0`,
+      maxBuffer: 16 * 1024 * 1024,
+      timeout,
+      killSignal: 'SIGKILL',
+      stdio: ['pipe', 'pipe', 'ignore'],
+    });
+  if (!batch || batch.status !== 0) {
+    const reason =
+      !batch || ['ETIMEDOUT', 'ENOBUFS'].includes(batch.error?.code)
+        ? budgetExhausted
+        : 'could not read pinned blobs from git history';
+    for (const { file } of queries) proofs.set(file, { reason });
+    return proofs;
+  }
+
+  let offset = 0;
+  const matched = new Set();
+  for (const { file, sha256 } of queries) {
+    const headerEnd = batch.stdout.indexOf(0, offset);
+    if (headerEnd < 0 || timeLeft() <= 0) break;
+    const header = batch.stdout.toString('utf8', offset, headerEnd);
+    offset = headerEnd + 1;
+    if (header.endsWith(' missing')) continue;
+    const entry = /^[0-9a-f]+ (\w+) (\d+)$/.exec(header);
+    if (!entry) break;
+    const end = offset + Number(entry[2]);
+    if (batch.stdout[end] !== 0) break;
+    if (entry[1] === 'blob' && !matched.has(file)) {
+      const source = batch.stdout.subarray(offset, end);
+      if (fingerprint(source) === sha256) {
+        const previous = extractDatabaseAccess(source);
+        proofs.set(
+          file,
+          previous ? { previous } : { reason: 'unrecognized pinned ACL source syntax' }
+        );
+        matched.add(file);
+      }
+    }
+    offset = end + 1;
+  }
+  if (timeLeft() <= 0) {
+    for (const { file } of queries) {
+      if (!matched.has(file)) proofs.set(file, { reason: budgetExhausted });
+    }
+  }
+  return proofs;
 }
 
 function fingerprint(source, link) {
@@ -113,11 +175,15 @@ function fingerprint(source, link) {
   return digest.update(source).digest('hex');
 }
 
-export function readReviews(source) {
+function parseManifest(source) {
   if (hasAclMarker(source)) throw new Error(`${manifest}: encode marker-bearing fields`);
   const reviews = new Map();
+  const rows = [];
   for (const line of source.toString('utf8').trimEnd().split('\n')) {
-    if (line.startsWith('#')) continue;
+    if (line.startsWith('#')) {
+      rows.push({ raw: line });
+      continue;
+    }
     const fields = line.split('\t');
     const [encodedPath, sha256, decision] = fields;
     if (fields.length !== 3 || !encodedPath || !/^[0-9a-f]{64}$/.test(sha256)) {
@@ -133,8 +199,13 @@ export function readReviews(source) {
       throw new Error(`${manifest}: invalid reader list for ${file}`);
     }
     reviews.set(file, { sha256, readers });
+    rows.push({ raw: line, file, encodedPath, decision });
   }
-  return reviews;
+  return { rows, reviews };
+}
+
+export function readReviews(source) {
+  return parseManifest(source).reviews;
 }
 
 export function reviewSource(file, source, reviewed, link) {
@@ -191,15 +262,25 @@ function manifestPath(root, tracked, checkedDirectories) {
   return path;
 }
 
-export function writeManifest(root, content) {
-  const path = manifestPath(root, trackedPaths(root), new Set());
-  const fd = openSync(path, constants.O_WRONLY | constants.O_NOFOLLOW);
+export function writeManifest(root, original, content) {
+  readReviews(content);
+  const tracked = trackedPaths(root);
+  const path = manifestPath(root, tracked, new Set());
+  const temporary = join(dirname(path), `.browser-acl-inventory-${randomUUID()}.tmp`);
+  const fd = openSync(temporary, 'wx', 0o600);
   try {
-    if (!fstatSync(fd).isFile()) throw new Error(`${manifest}: expected regular checkout file`);
-    ftruncateSync(fd);
-    writeFileSync(fd, content);
+    try {
+      writeFileSync(fd, content);
+      fchmodSync(fd, lstatSync(path).mode & 0o777);
+    } finally {
+      closeSync(fd);
+    }
+    const currentPath = manifestPath(root, tracked, new Set());
+    const current = readFileSync(currentPath, { flag: constants.O_RDONLY | constants.O_NOFOLLOW });
+    if (!current.equals(original)) throw new Error(`${manifest}: changed during inventory scan`);
+    renameSync(temporary, currentPath);
   } finally {
-    closeSync(fd);
+    rmSync(temporary, { force: true });
   }
 }
 
@@ -230,7 +311,7 @@ export function auditInventory(root, onUnmatched) {
   const tracked = trackedPaths(root);
   const path = manifestPath(root, tracked, checkedDirectories);
   const original = readFileSync(path, { flag: constants.O_RDONLY | constants.O_NOFOLLOW });
-  const reviews = readReviews(original);
+  const { rows, reviews } = parseManifest(original);
   const unseen = new Set(reviews.keys());
   const missing = [];
   function check(file, source, link) {
@@ -268,5 +349,5 @@ export function auditInventory(root, onUnmatched) {
       }
     }
   }
-  return { original, reviews, missing, stale: [...unseen], migrationSql };
+  return { original, rows, reviews, missing, stale: [...unseen], migrationSql };
 }

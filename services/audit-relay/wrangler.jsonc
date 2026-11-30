@@ -41,6 +41,8 @@
     "AXIOM_DATASET": "kilo-audit",
     "AXIOM_URL": "https://api.axiom.co",
     "AUDIT_ENVIRONMENT": "production",
+    // Selects the canonical paging key only. Unset restores the original STS lookup.
+    "SECRETS_SOURCE": "sts",
   },
   // Production prerequisites: README.md (queues, DLQ, EU R2 bucket with 400-day lock rules).
   "queues": {

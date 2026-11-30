@@ -98,7 +98,7 @@ export async function statusCallbackCredential(
   if (mode.data === 'legacy') {
     return {
       headers: await derivedCallbackHeaders(
-        await readCodeReviewInfraSecret(env, 'CALLBACK_TOKEN_SECRET', ctx),
+        await readCodeReviewInfraSecret(env, 'CODE_REVIEW_CALLBACK_TOKEN_SECRET', ctx),
         reviewId,
         attemptId
       ),

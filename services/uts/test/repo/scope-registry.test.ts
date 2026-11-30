@@ -497,6 +497,46 @@ describe('the UTS scope registry', () => {
 });
 
 describe('Wave 1 resource and grant closure', () => {
+  const workerGrantScopes = {
+    'cloud-agent-next': ['cloud-agent-next:sessions.read'],
+    'event-service': ['event-service:events.subscribe'],
+    'kilo-chat': ['kilo-chat:chat.use'],
+    'session-ingest': [
+      'session-ingest:live.connect',
+      'session-ingest:sessions.read',
+      'session-ingest:sessions.share',
+      'session-ingest:sessions.write',
+    ],
+    'session-sync': ['session-sync:grants.exchange'],
+  } as const;
+
+  function grantScopesForAudience(
+    registry: Readonly<Record<string, UtsScopeEntry>>,
+    audience: string
+  ) {
+    return Object.entries(registry)
+      .filter(([, entry]) => entry.audience === audience && entry.issuance === 'grant')
+      .map(([scope]) => scope)
+      .sort();
+  }
+
+  it.each(Object.entries(workerGrantScopes))(
+    'pins every grant scope for %s',
+    (audience, scopes) => {
+      expect(grantScopesForAudience(UTS_SCOPE_REGISTRY, audience)).toEqual(scopes);
+    }
+  );
+
+  it('detects a policy-valid grant outside the pinned Worker inventory', () => {
+    const allowed = 'session-sync:grants.exchange';
+    const unexpected = 'session-sync:grants.inspect';
+    const registry = { ...UTS_SCOPE_REGISTRY, [unexpected]: UTS_SCOPE_REGISTRY[allowed] };
+    expect(scopeRegistryProblems(registry)).toEqual([]);
+    expect(grantScopesForAudience(registry, 'session-sync')).not.toEqual(
+      workerGrantScopes['session-sync']
+    );
+  });
+
   it.each([
     ['kilo-api', KILO_API_PROFILE_READ_SCOPE, 'kilo-cli', 'https://app.kilo.ai', 3000],
     [

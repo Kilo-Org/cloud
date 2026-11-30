@@ -10,3 +10,7 @@ secrets:
   - O11Y_SLACK_WEBHOOK_PAGE
   - O11Y_SLACK_WEBHOOK_TICKET
   - O11Y_CF_CONTAINERS_API_TOKEN
+environmentGrants:
+  production:
+    secrets:
+      - CF_ANALYTICS_ENGINE_TOKEN

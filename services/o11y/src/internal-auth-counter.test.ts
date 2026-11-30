@@ -8,6 +8,7 @@ const TOKEN = 'test-ae-token';
 /** The real reader over a fake STS bundle: one binding per env, since it caches one per binding. */
 const env: InternalAuthCounterEnv = {
   O11Y_CF_ACCOUNT_ID: 'account',
+  SECRETS_SOURCE: 'sts',
   STS: {
     async getBundle(): Promise<BundleResult> {
       return {
@@ -17,7 +18,7 @@ const env: InternalAuthCounterEnv = {
         etag: '"0123456789abcdef"',
         stale: false,
         fetchedAt: '2026-11-25T00:00:00.000Z',
-        secrets: { O11Y_CF_AE_API_TOKEN: { value: TOKEN, version: 1 } },
+        secrets: { CF_ANALYTICS_ENGINE_TOKEN: { value: TOKEN, version: 1 } },
         missing: [],
       };
     },

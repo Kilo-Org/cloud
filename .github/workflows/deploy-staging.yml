@@ -21,17 +21,16 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # Only a successful CI run may start an automatic deploy; the poll and the
-  # dispatch pass the same guard unchanged. Every later job depends on this one,
-  # so a CI completion that must not deploy skips the whole run.
+  # Only a successful CI run for a canonical main push may start an automatic
+  # deploy. The hourly poll and dispatch still reach the candidate lookup.
   check-changes:
-    # Guard: this workflow_dispatch is reachable from a fork. Only the
-    # canonical repo may run it, and only a successful CI completion may start
-    # an automatic deploy.
     if: >-
       github.repository == 'Kilo-Org/cloud' &&
       (github.event_name != 'workflow_run' ||
-      github.event.workflow_run.conclusion == 'success')
+      (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == 'Kilo-Org/cloud' &&
+      github.event.workflow_run.head_branch == 'main'))
     uses: ./.github/workflows/check-deployment-changes.yml
     with:
       workflow_file: deploy-staging.yml

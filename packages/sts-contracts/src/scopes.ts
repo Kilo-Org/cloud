@@ -718,6 +718,7 @@ export const STS_SCOPE_REGISTRY: StsScopeRegistry = {
       'uts:browser-sessions.end',
       'uts:api-credentials.revoke',
       'uts:token-exchange',
+      'uts:bot-token.mint',
     ],
   },
   [STS_SECURE_PROXY_FORWARD.audience]: { scopes: [STS_SECURE_PROXY_FORWARD.scope] },

@@ -1,6 +1,7 @@
 process.env.NEXTAUTH_SECRET ||= 'test-nextauth-secret';
 
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
 describe('impact', () => {
   beforeEach(() => {
@@ -11,6 +12,7 @@ describe('impact', () => {
   });
 
   afterEach(() => {
+    globalThis.__kilocodeServerSecretRead = undefined;
     jest.useRealTimers();
     jest.restoreAllMocks();
   });
@@ -195,5 +197,37 @@ describe('impact', () => {
       body: expect.stringContaining('ActionId=1000.2000.3000'),
     });
     expect(fetchMock.mock.calls[0]?.[1]?.body).toContain('DispositionCode=REJECTED');
+  });
+
+  it('reads the auth token through the installed secret read when env is unset', async () => {
+    delete process.env.IMPACT_AUTH_TOKEN;
+    installServerSecretRead(
+      Object.assign(
+        async (name: string, envValue: string) =>
+          name === 'IMPACT_AUTH_TOKEN' ? 'sts-impact-token' : envValue,
+        { fromSts: (name: string) => name === 'IMPACT_AUTH_TOKEN' }
+      )
+    );
+    const fetchMock = jest.fn<typeof fetch>().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          Status: 'QUEUED',
+          QueuedUri: '/Advertisers/impact-account-sid/APISubmissions/A-reversal',
+        }),
+        { status: 200 }
+      )
+    );
+    global.fetch = fetchMock;
+
+    const { isImpactConfigured, reverseImpactAction } = await import('@/lib/impact');
+    expect(isImpactConfigured()).toBe(true);
+    await reverseImpactAction({ actionId: '1000.2000.3000' });
+
+    expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({
+      headers: expect.objectContaining({
+        Authorization:
+          'Basic ' + Buffer.from('impact-account-sid:sts-impact-token').toString('base64'),
+      }),
+    });
   });
 });

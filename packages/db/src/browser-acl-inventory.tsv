@@ -1115,7 +1115,7 @@ services/cloud-agent-next/test/integration/workspace-artifacts-v2.test.ts	562950
 services/cloud-agent-next/test/integration/workspace-snapshot-diagnostics.test.ts	373a65821453d3f87041bb839adc4ba5d36b104dbd9c9542a2a5dc4cf4eb8ed2	none
 services/cloud-agent-next/test/postgres/workspace-history.postgres.test.ts	a77d0d0d97efc03ed2821697adcf3eeafadf53e52dd7871c11c984d4b8567fa7	none
 services/cloud-agent-next/test/runtime-installer/runtime-installer.test.ts	aca44d7cd58ca6b100cdc07f1b7435f584ce3191541feef329fdb1321be0d980	none
-services/cloud-agent-next/wrangler.jsonc	cc891ceea2530cd23d63132c020d14703c01ac7b2c907ba7938b8939916ba14c	none
+services/cloud-agent-next/wrangler.jsonc	1fee6d5f82f0ac021dcb02097d1ccb4e741d55508b76f6d9a38f5ee7d1754b89	none
 services/cloud-agent-next/wrapper/src/control-plane/connection.test.ts	45dc64381a9abba50e0e768a7b65db3ed69e6a5572215019629ceeeb39274ec3	none
 services/cloud-agent-next/wrapper/src/control-plane/connection.ts	40bb6670923bbb38c49b0d465a890e2b2bc9cad5278895a5482d156ff3ce0abb	none
 services/cloud-agent-next/wrapper/src/control-plane/kilo-harness.test.ts	af5cc6c4bf2f7e2563addf3c333e0df72cdeaa7030fc0291545d597428cac3ef	none

@@ -489,15 +489,24 @@ describe('device verification page', () => {
     country: 'DE',
     city: 'Berlin',
   };
-  const approvalSessionOf = async (cookie: string) => {
+  const approvalPageHtml = async (cookie: string) => {
     const store = fakeSignIn({ readDeviceCode: async () => pendingDevice });
     const page = await handleDevicePage(
       pageForm('/device', { user_code: 'BCDF-GHJK' }, { cookie }),
       deviceDeps(store.deps)
     );
-    const binding = /data-approval-session="([^"]+)"/.exec(await page.text())?.[1];
+    return await page.text();
+  };
+  const approvalSessionOf = async (cookie: string) => {
+    const binding = /data-approval-session="([^"]+)"/.exec(await approvalPageHtml(cookie))?.[1];
     if (binding === undefined) throw new Error('expected an approval session');
     return binding;
+  };
+  const signOutFormOf = async (cookie: string): Promise<Record<string, string>> => {
+    const binding = /name="approval_session" value="([^"]+)"/.exec(
+      await approvalPageHtml(cookie)
+    )?.[1];
+    return binding === undefined ? {} : { approval_session: binding };
   };
   const EntryInputSchema = z.object({
     userCodeHash: z.instanceof(Uint8Array),
@@ -766,7 +775,7 @@ describe('device verification page', () => {
     const { publish, batches } = recordingPublisher();
     const deps = oauthDeps(fakeGrants().access, { signIn: store.deps, publish });
     const response = await handleOAuthRequest(
-      pageForm(UTS_DEVICE_SIGN_OUT_PATH, {}, { cookie: COOKIE }),
+      pageForm(UTS_DEVICE_SIGN_OUT_PATH, await signOutFormOf(COOKIE), { cookie: COOKIE }),
       UTS_DEVICE_SIGN_OUT_PATH,
       deps
     );
@@ -780,6 +789,25 @@ describe('device verification page', () => {
       { method: 'endSession', input: [config.environment, await sha256(COOKIE)] },
     ]);
     expect(batches).toEqual([entries]);
+  });
+
+  it('does not sign out a different issuer session from a stale approval page', async () => {
+    const store = fakeSignIn({ endSession: async () => [] });
+    const { publish, batches } = recordingPublisher();
+    const response = await handleOAuthRequest(
+      pageForm(UTS_DEVICE_SIGN_OUT_PATH, await signOutFormOf(COOKIE), {
+        cookie: randomCredential(),
+      }),
+      UTS_DEVICE_SIGN_OUT_PATH,
+      oauthDeps(fakeGrants().access, { signIn: store.deps, publish })
+    );
+    expect({
+      status: response?.status,
+      location: response?.headers.get('Location'),
+      setCookie: response?.headers.get('Set-Cookie'),
+      calls: store.calls.map(call => call.method),
+      published: batches.length,
+    }).toEqual({ status: 303, location: pageUrl(), setCookie: null, calls: [], published: 0 });
   });
 
   it('does not sign out on a GET or a cross-origin POST', async () => {
@@ -807,7 +835,7 @@ describe('device verification page', () => {
     const store = fakeSignIn({ endSession: async () => [] });
     const { publish } = recordingPublisher('unpublished');
     const response = await handleOAuthRequest(
-      pageForm(UTS_DEVICE_SIGN_OUT_PATH, {}, { cookie: COOKIE }),
+      pageForm(UTS_DEVICE_SIGN_OUT_PATH, await signOutFormOf(COOKIE), { cookie: COOKIE }),
       UTS_DEVICE_SIGN_OUT_PATH,
       oauthDeps(fakeGrants().access, { signIn: store.deps, publish })
     );

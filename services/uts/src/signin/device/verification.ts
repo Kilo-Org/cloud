@@ -48,7 +48,7 @@ const DecisionSchema = z.strictObject({
 const UNKNOWN_CODE = 'That code is unknown or has expired. Check the code on your device.';
 const TOO_MANY = 'Too many wrong codes. Try again in an hour.';
 
-// Tie the decision to the displayed sign-in, without exposing the cookie or its store hash.
+// Tie approval and sign-out to the displayed sign-in without exposing the cookie or its store hash.
 async function approvalSession(cookie: string): Promise<string> {
   return base64url(await sha256(`uts-device-approval:${cookie}`));
 }
@@ -171,7 +171,7 @@ async function lookUpCode(request: Request, deps: DeviceDeps): Promise<Response>
   }
 }
 
-/** POST from the approval form. End only the issuer session in this request's cookie. */
+/** POST from the approval form. End only the issuer session shown on that page. */
 export async function handleDeviceSignOut(
   request: Request,
   deps: SignInDeps,
@@ -181,24 +181,26 @@ export async function handleDeviceSignOut(
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
   if (!isSameOriginPost(request)) return deviceMessagePage('Open this page again.', 403);
+  const headers = new Headers({
+    Location: new URL(UTS_DEVICE_VERIFICATION_PATH, request.url).toString(),
+    'Cache-Control': 'no-store',
+  });
   const cookie = sessionCookieValue(request);
   if (cookie !== null) {
     try {
-      const hash = await sha256(cookie);
-      const entries = await deps.signIn(store => store.endSession(deps.config.environment, hash));
-      if ((await publish(entries)) === 'unpublished') return unavailablePage(true);
+      const form = await readForm(request);
+      const binding = form.status === 'invalid' ? null : form.params.one('approval_session');
+      if (binding?.status === 'present' && binding.value === (await approvalSession(cookie))) {
+        const hash = await sha256(cookie);
+        const entries = await deps.signIn(store => store.endSession(deps.config.environment, hash));
+        if ((await publish(entries)) === 'unpublished') return unavailablePage(true);
+        headers.set('Set-Cookie', endSessionCookie());
+      }
     } catch (error) {
       return unavailablePage(classifyFailure(error, 'device_sign_out') === 'retryable');
     }
   }
-  return new Response(null, {
-    status: 303,
-    headers: {
-      Location: new URL(UTS_DEVICE_VERIFICATION_PATH, request.url).toString(),
-      'Cache-Control': 'no-store',
-      'Set-Cookie': endSessionCookie(),
-    },
-  });
+  return new Response(null, { status: 303, headers });
 }
 
 const DECISION_STATUS = {

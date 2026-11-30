@@ -361,10 +361,7 @@ async function okResponse(
  * head again, so an unchanged head costs no body. Only an answer to a later request replaces the
  * held head, so a late answer never brings back an older one.
  */
-export function httpsFeedSources(
-  feedOrigin: string,
-  fetcher: FeedFetch = (url, init) => fetch(url, init)
-): UtsFeedSources {
+export function httpsFeedSources(feedOrigin: string, fetcher: FeedFetch): UtsFeedSources {
   const origin = feedOrigin.replace(/\/+$/, '');
   let held: { etag: string; head: string; request: number } | null = null;
   let requests = 0;

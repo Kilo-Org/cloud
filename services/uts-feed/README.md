@@ -92,10 +92,11 @@ this Worker's deployed name as `props.caller`) and serves (`src/revocation.ts`):
 
 Transports (`@kilocode/uts-contracts`, the shapes of `@kilocode/verify`'s ports):
 
-- Workers bind the named entrypoint `FeedReader` (`head()`, `list(hash)`, `bootstrap()`) with their
-  own deployed name as `props.caller`; `services/uts/test/repo` fails any other caller value. A
-  binding without a caller is refused; a failed read answers `unavailable` with
-  `retryAfterSeconds: 5`. `feedReaderSources(binding)` adapts it to the verifier's ports.
+- Workers bind the named entrypoint `FeedReader` (`jwks()`, `head()`, `list(hash)`, `bootstrap()`)
+  with their own deployed name as `props.caller`; `services/uts/test/repo` fails any other caller
+  value. The production feed admits only `cloud-agent-next`, `event-service`, `kilo-chat`,
+  `session-ingest`, and `session-sync`. Staging and local development continue to accept any
+  well-formed caller name. `feedReaderSources(binding)` adapts the answers to the verifier's ports.
 - HTTPS (`httpsFeedSources(origin, fetcher)`): `GET /revocation/head` (`application/jwt`),
   `GET /revocation/list/<hash>`, `GET /revocation/bootstrap` (`{jwks, key_ages, head, list}`, the
   list as base64url of its exact bytes); 503 with `Retry-After: 5` when no object answers, 500 on

@@ -49,7 +49,7 @@ export const POST = auditedAdminRoute(
         }))
       )
     );
-    const status = result.success ? 200 : 400;
+    const status = result.success ? 200 : result.batchFailure ? 500 : 400;
     return NextResponse.json(result, { status });
   }
 );

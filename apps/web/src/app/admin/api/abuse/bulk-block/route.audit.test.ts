@@ -1,6 +1,6 @@
 import { NextRequest } from 'next/server';
-import { eq } from 'drizzle-orm';
-import { admin_action_audit_logs } from '@kilocode/db/schema';
+import { eq, inArray, sql } from 'drizzle-orm';
+import { admin_action_audit_logs, kilocode_users } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -77,5 +77,85 @@ describe('POST /admin/api/abuse/bulk-block audit rows', () => {
         metadata: { errorCode: '400' },
       }),
     ]);
+  });
+
+  it('reports committed blocks and lets the operator retry the remaining IDs', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    mockedGetUserFromAuth.mockResolvedValue({ user: admin, authFailedResponse: null });
+    const ids = Array.from({ length: 1001 }, () => crypto.randomUUID());
+    await db.insert(kilocode_users).values(
+      ids.map(id => ({
+        id,
+        google_user_email: `${id}@example.com`,
+        google_user_name: 'Bulk Block Test',
+        google_user_image_url: '',
+        stripe_customer_id: `fixture-${id}`,
+        api_token_pepper: 'initial-pepper',
+      }))
+    );
+    const reason = 'bulk-partial-failure-test';
+    const submit = (userIds: string[]) =>
+      POST(bulkBlockRequest({ kilo_user_emails_or_ids: userIds, block_reason: reason }));
+
+    await db.execute(sql`
+      CREATE FUNCTION reject_second_block_batch() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF (SELECT count(*) FROM kilocode_users WHERE blocked_reason = 'bulk-partial-failure-test') > 1000 THEN
+          RAISE EXCEPTION 'fixture-only database detail';
+        END IF;
+        RETURN NULL;
+      END;
+      $$
+    `);
+    let response: Response;
+    try {
+      // Fail after the second transaction writes the block fields, during revocation.
+      await db.execute(sql`
+        CREATE TRIGGER reject_second_block_batch BEFORE UPDATE ON device_sessions
+        FOR EACH STATEMENT EXECUTE FUNCTION reject_second_block_batch()
+      `);
+      response = await submit(ids);
+    } finally {
+      await db.execute(sql`DROP TRIGGER IF EXISTS reject_second_block_batch ON device_sessions`);
+      await db.execute(sql`DROP FUNCTION reject_second_block_batch()`);
+    }
+
+    expect(response.status).toBe(500);
+    const rows = await db
+      .select({
+        id: kilocode_users.id,
+        reason: kilocode_users.blocked_reason,
+        at: kilocode_users.blocked_at,
+        pepper: kilocode_users.api_token_pepper,
+      })
+      .from(kilocode_users)
+      .where(inArray(kilocode_users.id, ids));
+    const committed = rows.filter(row => row.reason === reason);
+    const remaining = rows.filter(row => row.reason === null);
+    expect(committed).toHaveLength(1000);
+    expect(remaining).toEqual([
+      { id: expect.any(String), reason: null, at: null, pepper: 'initial-pepper' },
+    ]);
+    const remainingIds = remaining.map(row => row.id);
+    const { foundIds, ...result } = await response.json();
+    expect(foundIds).toEqual(remainingIds);
+    expect(result).toEqual({
+      success: false,
+      error: 'Blocked 1000 of 1001 users. A batch failed; retry with the remaining IDs.',
+      batchFailure: { code: 'batch_write_failed', committedCount: 1000 },
+    });
+    const successAudits = (await rowsOf(admin.id)).filter(row => row.outcome === 'success');
+    expect(successAudits.map(row => row.target_id).sort()).toEqual(
+      committed.map(row => row.id).sort()
+    );
+
+    const retry = await submit(foundIds);
+    expect(retry.status).toBe(200);
+    await expect(retry.json()).resolves.toEqual({ success: true, updatedCount: 1 });
+    const [retried] = await db
+      .select({ id: kilocode_users.id, reason: kilocode_users.blocked_reason })
+      .from(kilocode_users)
+      .where(inArray(kilocode_users.id, remainingIds));
+    expect(retried).toEqual({ id: remainingIds[0], reason });
   });
 });

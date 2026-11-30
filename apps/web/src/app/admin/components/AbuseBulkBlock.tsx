@@ -103,7 +103,7 @@ function BulkBlockTab() {
                   setResult(null);
                 }}
               >
-                Keep only valid ids
+                {result.batchFailure ? 'Use remaining IDs' : 'Keep only valid ids'}
               </Button>
             )}
           </div>

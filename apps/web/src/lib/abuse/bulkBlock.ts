@@ -7,12 +7,16 @@ import { ACCOUNT_BLOCK_BATCH_SIZE, blockUsers } from '@/lib/user/block';
 
 export type BulkBlockResponse = CustomResult<
   { updatedCount: number },
-  { error: string; foundIds: string[] }
+  {
+    error: string;
+    foundIds: string[];
+    batchFailure?: { code: 'batch_write_failed'; committedCount: number };
+  }
 >;
 
 /**
  * `onBlocked` receives the ids actually blocked after each committed batch,
- * including when a concurrent block makes the overall call report failure.
+ * even if a later batch fails or a concurrent block is reported.
  */
 export async function bulkBlockUsers(
   kilo_user_emails_or_ids: string[],
@@ -66,12 +70,23 @@ export async function bulkBlockUsers(
   let updatedCount = 0;
   for (let i = 0; i < valid.length; i += ACCOUNT_BLOCK_BATCH_SIZE) {
     const batch = valid.slice(i, i + ACCOUNT_BLOCK_BATCH_SIZE);
-    const updatedIds = await blockUsers({
-      where: inArray(kilocode_users.id, batch),
-      reason,
-      blockedByKiloUserId,
-      blockedAt,
-    });
+    let updatedIds: string[];
+    try {
+      updatedIds = await blockUsers({
+        where: inArray(kilocode_users.id, batch),
+        reason,
+        blockedByKiloUserId,
+        blockedAt,
+      });
+    } catch {
+      const remainingIds = valid.slice(i);
+      return {
+        success: false,
+        error: `Blocked ${updatedCount} of ${valid.length} users. A batch failed; retry with the remaining IDs.`,
+        foundIds: remainingIds,
+        batchFailure: { code: 'batch_write_failed', committedCount: updatedCount },
+      };
+    }
     updatedCount += updatedIds.length;
     if (updatedIds.length > 0) await onBlocked?.(updatedIds);
 

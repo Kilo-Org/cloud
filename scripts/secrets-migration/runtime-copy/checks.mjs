@@ -77,6 +77,7 @@ const same = (a, b) => JSON.stringify(canon(a)) === JSON.stringify(canon(b));
 export const SHARED_KEYS = Object.freeze([
   'NEXTAUTH_SECRET',
   'INTERNAL_API_SECRET',
+  'AI_ATTRIBUTION_ADMIN_SECRET',
   'OPENROUTER_API_KEY',
   'O11Y_CF_AE_API_TOKEN',
   'AUTO_ROUTING_DECISION_SECRET',
@@ -266,14 +267,14 @@ export const WORKER_SOURCES = Object.freeze({
     folder: '/workloads/kilo-ai-attribution',
     productionVars: Object.freeze({ ENVIRONMENT: 'production' }),
     stagingStoreBindings: NONE,
-    aliases: NO_ALIASES,
+    aliases: Object.freeze({ AI_ATTRIBUTION_ADMIN_SECRET: 'ADMIN_SECRET' }),
     names: names([
       ['NEXTAUTH_SECRET', 'NEXTAUTH_SECRET_PROD', '/shared', 'NEXTAUTH_SECRET'],
       [
         'ADMIN_SECRET',
         'AI_ATTRIBUTION_ADMIN_SECRET_PROD',
-        '/workloads/kilo-ai-attribution',
-        'ADMIN_SECRET',
+        '/shared',
+        'AI_ATTRIBUTION_ADMIN_SECRET',
       ],
     ]),
     legacyStoreBindings: NONE,
@@ -316,7 +317,7 @@ export const WORKER_SOURCES = Object.freeze({
     policy: 'services/sts/policy/auto-routing-benchmark.yaml',
     workload: 'auto-routing-benchmark',
     folder: '/workloads/auto-routing-benchmark',
-    productionVars: Object.freeze({ SECRETS_SOURCE: 'secrets-store' }),
+    productionVars: Object.freeze({ SECRETS_SOURCE: Object.freeze(['sts', 'secrets-store']) }),
     stagingStoreBindings: NONE,
     aliases: Object.freeze({ INTERNAL_API_SECRET: 'INTERNAL_API_SECRET_PROD' }),
     names: names([
@@ -591,7 +592,9 @@ export function checkSource(
   if (
     cfg.name !== worker ||
     cfg.account_id !== ACCOUNT_ID ||
-    Object.entries(src.productionVars).some(([k, v]) => cfg.vars?.[k] !== v)
+    Object.entries(src.productionVars).some(([k, expected]) =>
+      Array.isArray(expected) ? !expected.includes(cfg.vars?.[k]) : cfg.vars?.[k] !== expected
+    )
   ) {
     f.push('source_script_identity');
   }

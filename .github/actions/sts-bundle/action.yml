@@ -24,8 +24,14 @@ outputs:
   E2E_ACCESS_CLIENT_SECRET:
     description: 'Cloudflare Access service token client secret of the Cloud Agent e2e Worker (ci-cloud-agent-e2e)'
     value: ${{ steps.bundle.outputs.E2E_ACCESS_CLIENT_SECRET }}
+  MCP_CATALOG_TOKEN_SECRET:
+    description: 'Scoped production catalog token mint key (ci-cloud-catalog-merge)'
+    value: ${{ steps.bundle.outputs.MCP_CATALOG_TOKEN_SECRET }}
+  SENTRY_AUTH_TOKEN:
+    description: 'Cloud Agent source-map upload token (ci-cloud-agent-sentry or ci-cloud-agent-sentry-staging)'
+    value: ${{ steps.bundle.outputs.SENTRY_AUTH_TOKEN }}
   KILOCODE_MAINTAINER_APP_KEY:
-    description: 'Kilo Maintainer GitHub App key that pushes the kilo-mcp release tag (ci-kilo-mcp-release)'
+    description: 'Kilo maintainer GitHub App private key for authorized release jobs'
     value: ${{ steps.bundle.outputs.KILOCODE_MAINTAINER_APP_KEY }}
 runs:
   using: 'composite'

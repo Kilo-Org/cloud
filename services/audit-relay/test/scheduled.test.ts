@@ -130,6 +130,45 @@ it('pages the first deferred hole after the 256 tracked holes fill', async () =>
   ]);
 });
 
+it('pages an already tracked hole at its original age after a split at capacity', async () => {
+  freezeClock();
+  const stream = uniqueStream('hourly-split-at-capacity');
+  const archive = env.AUDIT_ARCHIVE;
+  for (let seq = 4; seq <= 514; seq += 2) {
+    await writeDirectBatch(archive, auditBatch(seq, seq, stream));
+  }
+  const stub = env.AUDIT_VERIFIER.getByName(`holes:${stream}`);
+  const http = recordingFetch(axiomOk);
+  vi.stubGlobal('fetch', http.impl);
+  const start = Date.now();
+  await stub.check(stream);
+
+  vi.setSystemTime(start + 23 * HOUR);
+  await writeDirectBatch(archive, auditBatch(2, 2, stream));
+  await stub.check(stream);
+  const split = await runInDurableObject(stub, (_instance, state) =>
+    state.storage.get<HoleScanState>('sequence_holes')
+  );
+  expect(split?.holes).toEqual([
+    { fromSeq: 1, toSeq: 1, firstSeenAtMs: start },
+    { fromSeq: 3, toSeq: 3, firstSeenAtMs: start },
+    ...Array.from({ length: 255 }, (_, i) => ({
+      fromSeq: 5 + 2 * i,
+      toSeq: 5 + 2 * i,
+      firstSeenAtMs: start,
+    })),
+  ]);
+  expect(pageTexts(http.requests)).toEqual([]);
+
+  await writeDirectBatch(archive, auditBatch(1, 500, stream));
+  await writeDirectBatch(archive, auditBatch(501, 512, stream));
+  vi.setSystemTime(start + 24 * HOUR);
+  await stub.check(stream);
+  expect(pageTexts(http.requests)).toEqual([
+    expect.stringContaining(`audit stream ${stream}: seq 513..513 missing from the archive`),
+  ]);
+});
+
 it('does not page for an old hole filled behind a paused recheck cursor', async () => {
   freezeClock();
   const stream = uniqueStream('hourly-late-fill');

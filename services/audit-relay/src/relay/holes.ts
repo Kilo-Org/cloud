@@ -4,7 +4,8 @@ import { describeDirectBatchKey, directBatchPrefix } from './direct-archive';
 const HOUR_MS = 60 * 60 * 1000;
 const LIST_LIMIT = 1000;
 const DEFAULT_PAGE_BUDGET = 4;
-const MAX_TRACKED_HOLES = 256;
+const MAX_FORWARD_HOLES = 256;
+const MAX_TRACKED_HOLES = 4096;
 
 export type SequenceHole = { fromSeq: number; toSeq: number; firstSeenAtMs: number };
 
@@ -41,32 +42,36 @@ function firstHoleAtOrAfter(holes: SequenceHole[], seq: number): number {
   return lo;
 }
 
-function cover(state: HoleScanState, fromSeq: number, toSeq: number): boolean {
-  const { holes } = state;
+function cover(
+  holes: SequenceHole[],
+  fromSeq: number,
+  toSeq: number
+): 'unchanged' | 'changed' | 'split-limit' {
   let start = firstHoleAtOrAfter(holes, fromSeq);
   const first = holes[start];
-  if (!first || first.fromSeq > toSeq) return false;
+  if (!first || first.fromSeq > toSeq) return 'unchanged';
 
   let end = start + 1;
   while (end < holes.length && holes[end].fromSeq <= toSeq) end++;
   const last = holes[end - 1];
+  if (
+    holes.length >= MAX_TRACKED_HOLES &&
+    first === last &&
+    first.fromSeq < fromSeq &&
+    last.toSeq > toSeq
+  ) {
+    return 'split-limit';
+  }
   if (first.fromSeq < fromSeq) {
     holes[start] = { ...first, toSeq: fromSeq - 1 };
     start++;
   }
   if (last.toSeq > toSeq) {
     holes.splice(start, end - start, { ...last, fromSeq: toSeq + 1 });
-    if (holes.length > MAX_TRACKED_HOLES) {
-      // Revisit the deferred range with the forward scan instead of forgetting it.
-      state.highSeq = holes[MAX_TRACKED_HOLES].fromSeq - 1;
-      holes.length = MAX_TRACKED_HOLES;
-      state.forwardCursor = undefined;
-      return true;
-    }
   } else if (start < end) {
     holes.splice(start, end - start);
   }
-  return false;
+  return 'changed';
 }
 
 function earliestBatchStart(seq: number): number {
@@ -102,21 +107,22 @@ export async function recheckPageCandidate(
 ): Promise<'missing' | 'changed' | 'incomplete'> {
   const prefix = directBatchPrefix(stream);
   let cursor: string | undefined;
-  let changed = false;
+  let result: 'missing' | 'changed' | 'incomplete' = 'missing';
   for (let i = 0; i < DEFAULT_PAGE_BUDGET; i++) {
     const page = await listBatches(bucket, prefix, hole.fromSeq, cursor);
     for (const { key } of page.objects) {
       const batch = batchOf(stream, key);
       if (!batch) continue;
-      if (batch.fromSeq > hole.toSeq) return changed ? 'changed' : 'missing';
+      if (batch.fromSeq > hole.toSeq) return result;
       if (batch.toSeq < hole.fromSeq) continue;
-      cover(state, batch.fromSeq, batch.toSeq);
-      changed = true;
+      const coverage = cover(state.holes, batch.fromSeq, batch.toSeq);
+      if (coverage === 'changed') result = 'changed';
+      else if (coverage === 'split-limit' && result === 'missing') result = 'incomplete';
     }
-    if (!page.truncated) return changed ? 'changed' : 'missing';
+    if (!page.truncated) return result;
     cursor = page.cursor;
   }
-  return changed ? 'changed' : 'incomplete';
+  return result === 'changed' ? result : 'incomplete';
 }
 
 /**
@@ -176,7 +182,7 @@ export async function scanHoles(
         for (const { key } of page.objects) {
           const batch = batchOf(stream, key);
           if (!batch) continue;
-          cover(progress, batch.fromSeq, batch.toSeq);
+          cover(holes, batch.fromSeq, batch.toSeq);
           lastStart = batch.fromSeq;
         }
 
@@ -213,12 +219,9 @@ export async function scanHoles(
         const batch = batchOf(stream, key);
         if (!batch) continue;
         const { fromSeq, toSeq } = batch;
-        if (cover(progress, fromSeq, toSeq)) {
-          paused = true;
-          break;
-        }
+        cover(holes, fromSeq, toSeq);
         if (fromSeq - progress.highSeq > 1) {
-          if (holes.length === MAX_TRACKED_HOLES) {
+          if (holes.length >= MAX_FORWARD_HOLES) {
             paused = true;
             break;
           }

@@ -127,42 +127,32 @@ describe('scanHoles', () => {
     });
   });
 
-  it('revisits the range deferred by a split during the final recheck at capacity', async () => {
+  it('keeps the original range eligible at the hard split limit and still accepts complete coverage', async () => {
     const f = fixture();
-    for (let seq = 4; seq <= 522; seq += 2) await f.put(seq, seq);
-    const initial = await f.scan();
     const oldest = { fromSeq: 1, toSeq: 3, firstSeenAtMs: BASE };
-    expect(initial.state.highSeq).toBe(514);
-    expect(initial.state.holes).toEqual([
-      oldest,
-      ...Array.from({ length: 255 }, (_, i) => ({
-        fromSeq: 5 + i * 2,
-        toSeq: 5 + i * 2,
-        firstSeenAtMs: BASE,
-      })),
-    ]);
-
-    const aged = await f.scan(BASE + 24 * HOUR, initial.state);
-    expect(aged.pageCandidate).toEqual(oldest);
-    await f.put(2, 2);
-    expect(await recheckPageCandidate(archive, f.stream, aged.state, oldest)).toBe('changed');
-    expect(aged.state).toMatchObject({
-      highSeq: 512,
+    const state: HoleScanState = {
+      legacyFloor: 0,
+      highSeq: 8194,
       holes: [
-        { ...oldest, toSeq: 1 },
-        { ...oldest, fromSeq: 3 },
-        ...initial.state.holes.slice(1, -1),
+        oldest,
+        ...Array.from({ length: 4095 }, (_, i) => ({
+          fromSeq: 5 + i * 2,
+          toSeq: 5 + i * 2,
+          firstSeenAtMs: BASE,
+        })),
       ],
-    });
+      next: 'recheck',
+    };
 
-    await f.put(1, 1);
-    const freed = await f.scan(BASE + 25 * HOUR, aged.state);
-    const resumed = await f.scan(BASE + 26 * HOUR, freed.state);
-    expect(resumed.state.holes.at(-1)).toEqual({
-      fromSeq: 513,
-      toSeq: 513,
-      firstSeenAtMs: BASE + 26 * HOUR,
-    });
+    await f.put(2, 2);
+    const aged = await f.scan(BASE + 24 * HOUR, state);
+    expect(aged.pageCandidate).toEqual(oldest);
+    expect(await recheckPageCandidate(archive, f.stream, aged.state, oldest)).toBe('incomplete');
+    expect(aged.state.holes).toEqual(state.holes);
+
+    await f.put(1, 3);
+    expect(await recheckPageCandidate(archive, f.stream, aged.state, oldest)).toBe('changed');
+    expect(aged.state.holes).toEqual(state.holes.slice(1));
   });
 
   it('bounds both scans, resumes their cursors, and does not promote a partial or too-early recheck', async () => {

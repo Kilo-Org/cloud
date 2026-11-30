@@ -607,7 +607,7 @@ apps/web/src/routers/admin-kiloclaw-instances-router.ts	2fbbfabf162db5f9d7e99a92
 apps/web/src/routers/admin-kiloclaw-user-router.test.ts	f9e3ea5935cd8d5f5dbfb17050d0eaa74def057d6b1330ef880acef69dafde8a	none
 apps/web/src/routers/admin-platform-admins.test.ts	9ca8dfadb8987e9d2fda7aa674c2e9e004b80ebefc6d51e6e5a06cfcb21f3155	none
 apps/web/src/routers/admin-reset-to-magic-link.test.ts	6a6d2b8a09244c940c86f1d47562972e5e7ae067639e991c89fa60d0cde62fd9	none
-apps/web/src/routers/admin-router.ts	0d4269e24160912e474eadb459b9a275999b03a574bda2322441b09607262f5a	none
+apps/web/src/routers/admin-router.ts	9e4bc28d8e345dc555b5c0b3957ac26c9495a1d33acab1df872af6fd880c1086	none
 apps/web/src/routers/admin/admin-support-access-router.ts	a1dee8deb9cf2695b946ee0aca86ee4a923c2cf0d0b8fdda8a36c526a6c51bf7	none
 apps/web/src/routers/admin/blacklist-domains-router.test.ts	d9bd981818fb0df70b5f9e84a326b93f76894c77d35d909b145b645f01574759	none
 apps/web/src/routers/admin/bulk-user-credits-router.test.ts	69b124623a70988fa1273788102d814ce143d4f9cb67938d82a0076ab8049d32	none

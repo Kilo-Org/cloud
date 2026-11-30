@@ -1089,17 +1089,15 @@ export const adminRouter = createTRPCRouter({
             .for('update')
             .limit(1);
 
-          const wasBlocked = Boolean(current?.blocked_reason);
-          didTransition = isBlocking !== wasBlocked;
-
           if (input.blocked_reason) {
-            await blockUser({
+            didTransition = await blockUser({
               kiloUserId: input.userId,
               reason: input.blocked_reason,
               blockedByKiloUserId: ctx.user.id,
               dbOrTx: tx,
             });
           } else {
+            didTransition = Boolean(current?.blocked_reason);
             if (isGoneOrDeletingBlockedReason(current?.blocked_reason ?? null)) {
               throw new TRPCError({
                 code: 'FORBIDDEN',

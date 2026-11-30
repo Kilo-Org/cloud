@@ -100,6 +100,15 @@ const EXPECTED: Expected[] = [
     carveOut: true,
   },
   {
+    workload: 'ci-kilo-mcp-release',
+    stsEnvironment: 'production',
+    environment: 'release-kilo-mcp',
+    workflow: 'kilo-mcp-release.yml',
+    events: ['workflow_run', 'schedule', 'workflow_dispatch'],
+    secrets: ['KILOCODE_MAINTAINER_APP_KEY'],
+    carveOut: false,
+  },
+  {
     workload: 'ci-cloud-catalog-merge',
     stsEnvironment: 'production',
     environment: 'production-catalog-merge',
@@ -180,6 +189,7 @@ const GITHUB_ENVIRONMENTS = [
   'production-catalog-merge',
   ...VERCEL_STAGE.map(stage => stage.environment),
   'release',
+  'release-kilo-mcp',
   'release-expo-preflight',
   'release-catalog-notes',
   'kilo-mcp-release',

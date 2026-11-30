@@ -9,6 +9,7 @@ import { UserByokTestModels } from '@kilocode/web-shared/lib/ai-gateway/provider
 import { createAiSdkProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import byteplusCoding from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/byteplus-coding';
 import { getVercelInferenceProviderConfigForUserByok } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import {
   BYTEPLUS_CODING_PLAN_ACCESS_KEY_ID,
   BYTEPLUS_CODING_PLAN_SECRET_ACCESS_KEY,
@@ -72,11 +73,12 @@ async function validateMiniMaxCodingPlanCredential(
     decryptedAPIKey: apiKey,
   });
 
+  const platformKey = await readServerSecret('AI_GATEWAY_PROVIDER_API_KEY', () =>
+    getEnvVariable('VERCEL_AI_GATEWAY_API_KEY')
+  );
   const output = await generateText({
     model: createGateway({
-      apiKey: await readServerSecret('AI_GATEWAY_PROVIDER_API_KEY', () =>
-        getEnvVariable('VERCEL_AI_GATEWAY_API_KEY')
-      ),
+      apiKey: providerApiKeyHeaderValue(platformKey, 'raw'),
     })(UserByokTestModels[MINIMAX_PROVIDER_ID]),
     prompt: 'Say hi',
     maxOutputTokens: 1,
@@ -114,9 +116,13 @@ async function validateBytePlusCodingPlanCredential(
   let output: Awaited<ReturnType<typeof generateText>>;
   try {
     output = await generateText({
-      model: (await createAiSdkProvider(byteplusCoding, apiKey, 'bytedance-seed-code'))(
-        'bytedance-seed-code'
-      ),
+      model: (
+        await createAiSdkProvider(
+          byteplusCoding,
+          providerApiKeyHeaderValue(apiKey, 'raw'),
+          'bytedance-seed-code'
+        )
+      )('bytedance-seed-code'),
       prompt: 'Say hi',
       maxOutputTokens: 1,
     });

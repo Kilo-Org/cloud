@@ -15,6 +15,7 @@ import {
 } from '@/lib/integrations/oauth/workspace-installation-lock';
 import { DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import { readDiscordBotToken } from '@/lib/discord-bot/credentials';
 import { getDefaultAllowedModel } from '@/lib/slack-bot/model-allow-list';
 import { DEFAULT_BOT_MODEL } from '@/lib/bot/constants';
@@ -539,7 +540,7 @@ export async function removeBotFromGuild(
     const response = await fetch(buildDiscordApiUrl(['users', '@me', 'guilds', validatedGuildId]), {
       method: 'DELETE',
       headers: {
-        Authorization: `Bot ${botToken}`,
+        Authorization: `Bot ${providerApiKeyHeaderValue(botToken, 'raw')}`,
       },
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -630,7 +631,7 @@ export async function probeBotInGuild(
   try {
     const response = await fetch(buildDiscordApiUrl(['guilds', validatedGuildId]), {
       headers: {
-        Authorization: `Bot ${botToken}`,
+        Authorization: `Bot ${providerApiKeyHeaderValue(botToken, 'raw')}`,
       },
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -1038,7 +1039,7 @@ export async function testConnection(owner: Owner): Promise<{ success: boolean; 
     // Verify the bot can access this guild
     const response = await fetch(buildDiscordApiUrl(['guilds', validatedGuildId]), {
       headers: {
-        Authorization: `Bot ${botToken}`,
+        Authorization: `Bot ${providerApiKeyHeaderValue(botToken, 'raw')}`,
       },
     });
 
@@ -1164,7 +1165,7 @@ export async function postDiscordMessage(
     const response = await fetch(buildDiscordApiUrl(['channels', validatedChannelId, 'messages']), {
       method: 'POST',
       headers: {
-        Authorization: `Bot ${botToken}`,
+        Authorization: `Bot ${providerApiKeyHeaderValue(botToken, 'raw')}`,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(body),
@@ -1216,7 +1217,7 @@ export async function addDiscordReaction(
       ]),
       {
         method: 'PUT',
-        headers: { Authorization: `Bot ${botToken}` },
+        headers: { Authorization: `Bot ${providerApiKeyHeaderValue(botToken, 'raw')}` },
       }
     );
 
@@ -1265,7 +1266,7 @@ export async function removeDiscordReaction(
       ]),
       {
         method: 'DELETE',
-        headers: { Authorization: `Bot ${botToken}` },
+        headers: { Authorization: `Bot ${providerApiKeyHeaderValue(botToken, 'raw')}` },
       }
     );
 

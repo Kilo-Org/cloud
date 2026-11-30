@@ -324,6 +324,16 @@ describe('contributor champions service', () => {
     const firstSync = await syncContributorChampionData();
     expect(firstSync.insertedContributionEvents).toBe(1);
     expect(firstSync.fetchedMergedPullRequests).toBe(1);
+    expect(mockedFetchWithBackoff).toHaveBeenNthCalledWith(
+      1,
+      expect.stringContaining('/search/issues'),
+      expect.objectContaining({
+        headers: expect.objectContaining({ Authorization: 'Bearer test-github-token' }),
+      }),
+      expect.objectContaining({
+        requestErrorMessage: 'GitHub contributor champions request failed',
+      })
+    );
 
     const firstEvents = await db.select().from(contributor_champion_events);
     expect(firstEvents).toHaveLength(1);

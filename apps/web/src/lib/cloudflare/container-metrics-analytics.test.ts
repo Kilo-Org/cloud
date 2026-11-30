@@ -2,7 +2,6 @@ import { describe, expect, it, jest } from '@jest/globals';
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   CLOUDFLARE_ACCOUNT_ID: '',
-  CLOUDFLARE_ANALYTICS_API_TOKEN: '',
 }));
 
 import { queryContainerMetricsAnalytics } from './container-metrics-analytics';
@@ -72,6 +71,35 @@ function settingsBody(availableFields = REQUIRED_FIELDS) {
 }
 
 describe('queryContainerMetricsAnalytics', () => {
+  it('reads the environment fallback at request time and rejects a malformed header before dispatch', async () => {
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      CLOUDFLARE_ANALYTICS_API_TOKEN: 'fixture\r\ninvalid',
+    });
+    const fetch = jest
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValue(new Response(null, { status: 403 }));
+    const options = { accountId: 'account-id', fetch };
+    try {
+      await expect(queryContainerMetricsAnalytics(input, options)).rejects.toMatchObject({
+        code: 'network_error',
+        message: 'Cloudflare Analytics request failed before receiving a response.',
+      });
+      expect(fetch).not.toHaveBeenCalled();
+
+      process.env.CLOUDFLARE_ANALYTICS_API_TOKEN = 'fixture-env-token';
+      await expect(queryContainerMetricsAnalytics(input, options)).rejects.toMatchObject({
+        code: 'http_error',
+        message: expect.stringContaining('HTTP 403'),
+      });
+      expect(new Headers(fetch.mock.calls[0]?.[1]?.headers).get('authorization')).toBe(
+        'Bearer fixture-env-token'
+      );
+    } finally {
+      env.restore();
+    }
+  });
+
   it('queries workload metrics by Durable Object ID and normalizes minute samples', async () => {
     const requests: Array<{ query: string; variables: Record<string, unknown> }> = [];
     const fetch = jest.fn(async (_url: string | URL | Request, init?: RequestInit) => {

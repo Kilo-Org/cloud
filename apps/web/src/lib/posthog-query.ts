@@ -1,4 +1,5 @@
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { posthogQueryRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import * as z from 'zod';
@@ -31,7 +32,7 @@ export async function posthogQuery(name: string, query: string): Promise<PostHog
   const response = await fetch('https://us.posthog.com/api/projects/141915/query/', {
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${apiKey}`,
+      Authorization: providerApiKeyHeaderValue(apiKey, 'bearer'),
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({

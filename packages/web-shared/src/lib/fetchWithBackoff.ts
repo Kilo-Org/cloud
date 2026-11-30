@@ -4,6 +4,7 @@ type FetchWithBackoffOptions = {
   baseDelayMs?: number;
   maxDelayMs?: number;
   retryResponse?: (r: Response) => boolean;
+  requestErrorMessage?: string;
 };
 
 export async function fetchWithBackoff(
@@ -52,14 +53,16 @@ export async function fetchWithBackoff(
       }
     } catch (err) {
       if (hasElapsed()) {
-        captureException(err, {
+        const error =
+          options?.requestErrorMessage === undefined ? err : new Error(options.requestErrorMessage);
+        captureException(error, {
           tags: { source: 'fetch_with_backoff' },
           extra: {
             input: typeof input === 'string' ? input : 'Request object',
             elapsedMs: performance.now() - startedAt,
           },
         });
-        throw err;
+        throw error;
       }
     }
     await new Promise(res => setTimeout(res, nextDelay));

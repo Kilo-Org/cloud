@@ -1927,7 +1927,7 @@ describe('BYOK Router', () => {
       );
     }
 
-    test.each(['empty', 'rejected'] as const)(
+    test.each(['empty', 'rejected', 'malformed'] as const)(
       'does not fetch from Gateway when the selected platform key read is %s',
       async failure => {
         const caller = await createCallerForUser(ownerUser.id);
@@ -1945,6 +1945,7 @@ describe('BYOK Router', () => {
         const read = jest.fn(async (keyName: string, fallback: string) => {
           if (keyName !== name) return fallback;
           if (failure === 'rejected') throw new Error('synthetic-private-reader-error');
+          if (failure === 'malformed') return 'prefix\nsynthetic-byok-header-marker';
           return '';
         });
         const fakeKms = globalThis.fetch;
@@ -1957,7 +1958,10 @@ describe('BYOK Router', () => {
           await expect(caller.byok.testApiKey({ id: key.id })).resolves.toMatchObject({
             outcome: 'failed',
             success: false,
-            detail: 'Gateway platform credential is unavailable',
+            detail:
+              failure === 'malformed'
+                ? 'BYOK key test request failed'
+                : 'Gateway platform credential is unavailable',
           });
           expect(read).toHaveBeenCalledWith(name, '');
           expect(fetchSpy.mock.calls.filter(([input]) => !isFakeByokKmsRequest(input))).toEqual([]);

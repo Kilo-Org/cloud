@@ -4,6 +4,7 @@ import { eq, sql, isNotNull } from 'drizzle-orm';
 import { fetchWithBackoff } from '@kilocode/web-shared/lib/fetchWithBackoff';
 import { ARTIFICIAL_ANALYSIS_API_KEY } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import * as z from 'zod';
 
 /**
@@ -120,11 +121,12 @@ const LANGUAGE_MODELS_FREE_URL = 'https://artificialanalysis.ai/api/v2/language/
 const MAX_MODEL_PAGES = 50;
 
 async function fetchArtificialAnalysisModels(apiKey: string): Promise<ArtificialAnalysisModel[]> {
-  const proModels = await fetchModelPages(LANGUAGE_MODELS_URL, apiKey);
+  const apiKeyHeader = providerApiKeyHeaderValue(apiKey, 'raw');
+  const proModels = await fetchModelPages(LANGUAGE_MODELS_URL, apiKeyHeader);
   if (proModels !== 'forbidden') return proModels;
 
   console.log('[artificial-analysis] Pro models endpoint returned 403, using free endpoint');
-  const freeModels = await fetchModelPages(LANGUAGE_MODELS_FREE_URL, apiKey);
+  const freeModels = await fetchModelPages(LANGUAGE_MODELS_FREE_URL, apiKeyHeader);
   if (freeModels === 'forbidden') {
     throw new Error(
       'Artificial Analysis API error: 403 subscription does not cover language models'
@@ -142,15 +144,12 @@ async function fetchModelPages(
   for (let page = 1; page <= MAX_MODEL_PAGES; page++) {
     const response = await fetchWithBackoff(
       `${url}?page=${page}`,
-      {
-        headers: {
-          'x-api-key': apiKey,
-        },
-      },
+      { headers: { 'x-api-key': apiKey } },
       {
         baseDelayMs: 1000,
         maxDelayMs: 10000,
         retryResponse: r => r.status === 429 || r.status >= 500,
+        requestErrorMessage: 'Artificial Analysis API request failed',
       }
     );
 
@@ -163,10 +162,8 @@ async function fetchModelPages(
     }
 
     if (!response.ok) {
-      const errorText = await response.text();
-      throw new Error(
-        `Artificial Analysis API error: ${response.status} ${response.statusText} - ${errorText}`
-      );
+      void response.body?.cancel().catch(() => {});
+      throw new Error(`Artificial Analysis API error: ${response.status}`);
     }
 
     const parsedData = ArtificialAnalysisResponseSchema.parse(await response.json());

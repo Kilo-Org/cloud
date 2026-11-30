@@ -7,6 +7,7 @@ jest.mock('@kilocode/web-shared/lib/fetchWithBackoff', () => ({
     fetch(input, init),
 }));
 
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { parseGithubListPullRequestsSummaryResponse } from '@/lib/github/open-pull-request-counts';
 
 beforeEach(() => {
@@ -34,6 +35,27 @@ function emptyOrgMembersResponse(): Response {
 function orgMembersResponse(logins: string[]): Response {
   return mockGithubJsonResponse(logins.map(login => ({ login })));
 }
+
+it('rejects a malformed selected admin token before the GitHub request', async () => {
+  const originalReader = globalThis.__kilocodeServerSecretRead;
+  const fetchSpy = jest.spyOn(globalThis, 'fetch');
+  installServerSecretRead(
+    Object.assign(async () => 'fixture-token\r\ninvalid', {
+      fromSts: (name: string) => name === 'GITHUB_ADMIN_STATS_TOKEN',
+    })
+  );
+  try {
+    const { getKilocodeRepoOpenPullRequestCounts } = await importModule();
+    await expect(getKilocodeRepoOpenPullRequestCounts()).rejects.toHaveProperty(
+      'message',
+      'Invalid provider credential header'
+    );
+    expect(fetchSpy).not.toHaveBeenCalled();
+  } finally {
+    globalThis.__kilocodeServerSecretRead = originalReader;
+    fetchSpy.mockRestore();
+  }
+});
 
 describe('getKilocodeRepoOpenPullRequestsSummary bot author classification', () => {
   it('treats PRs authored by user.type === Bot as team PRs and excludes them from external list', async () => {

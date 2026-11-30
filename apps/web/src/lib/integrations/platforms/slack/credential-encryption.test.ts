@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { generateKeyPairSync } from 'node:crypto';
 import { SLACK_OAUTH_CREDENTIAL_ENVELOPE_SCHEME } from '@kilocode/worker-utils/slack-credential';
 
@@ -9,18 +9,10 @@ const testKeyPair = generateKeyPairSync('rsa', {
 });
 const TEST_KEY_ID = 'slack-credential-key-v1';
 
-const mockConfig: { keyset: string | undefined } = {
-  keyset: JSON.stringify({
-    active: { keyId: TEST_KEY_ID, publicKeyPem: testKeyPair.publicKey },
-    decrypt: [{ keyId: TEST_KEY_ID, privateKeyPem: testKeyPair.privateKey }],
-  }),
-};
-
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  get SLACK_CREDENTIAL_KEYSET_JSON() {
-    return mockConfig.keyset;
-  },
-}));
+const testKeyset = JSON.stringify({
+  active: { keyId: TEST_KEY_ID, publicKeyPem: testKeyPair.publicKey },
+  decrypt: [{ keyId: TEST_KEY_ID, privateKeyPem: testKeyPair.privateKey }],
+});
 
 import {
   SlackCredentialDecryptionError,
@@ -46,6 +38,14 @@ const BOT_TOKEN = 'xoxb-not-a-real-token';
 describe('Slack credential encryption', () => {
   beforeEach(() => {
     resetSlackCredentialKeysetCacheForTests();
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      SLACK_CREDENTIAL_KEYSET_JSON: testKeyset,
+    });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
   });
 
   it('round-trips a secret and does not leak the plaintext into the envelope', async () => {

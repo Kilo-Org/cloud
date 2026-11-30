@@ -142,11 +142,14 @@ describe('Discord gateway delivery', () => {
     );
   });
 
-  it.each(['missing', 'denied'])('does not start on a selected %s credential', async reason => {
+  it.each(['missing', 'denied', 'malformed'])('refuses a selected %s token', async reason => {
     installServerSecretRead(
       Object.assign(
         async (name: string, env: string) => {
-          if (name === 'DISCORD_BOT_TOKEN') throw new Error(`fixture ${reason}`);
+          if (name === 'DISCORD_BOT_TOKEN') {
+            if (reason === 'malformed') return 'fixture-selected-bot\r\ninvalid';
+            throw new Error(`fixture ${reason}`);
+          }
           return env;
         },
         { fromSts: (name: string) => name === 'DISCORD_BOT_TOKEN' }
@@ -163,6 +166,7 @@ describe('Discord gateway delivery', () => {
     });
     expect(Client).not.toHaveBeenCalled();
     expect(mockClaim).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('reserves bounded forwarding capacity', async () => {

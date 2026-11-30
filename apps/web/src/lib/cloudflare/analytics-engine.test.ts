@@ -55,6 +55,24 @@ describe('queryAnalyticsEngine', () => {
     );
   });
 
+  it('rejects a malformed bearer value before dispatch', async () => {
+    process.env.CF_ANALYTICS_ENGINE_TOKEN = 'fixture\r\ninvalid';
+    const fetchSpy = jest.spyOn(global, 'fetch');
+
+    await expect(
+      queryAnalyticsEngine('SELECT 1 FORMAT JSON', RowSchema, { timeoutMs: 1000 })
+    ).rejects.toThrow('Invalid provider credential header');
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('does not surface transport error details', async () => {
+    jest.spyOn(global, 'fetch').mockRejectedValue(new Error('transport exposed ae-token'));
+
+    await expect(
+      queryAnalyticsEngine('SELECT 1 FORMAT JSON', RowSchema, { timeoutMs: 1000 })
+    ).rejects.toHaveProperty('message', 'Analytics Engine request failed');
+  });
+
   it('fails without calling the API when configuration is missing', async () => {
     delete process.env.CF_ANALYTICS_ENGINE_TOKEN;
     const fetchSpy = jest.spyOn(global, 'fetch');

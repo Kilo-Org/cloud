@@ -9,18 +9,10 @@ const testKeyPair = generateKeyPairSync('rsa', {
 });
 const TEST_KEY_ID = 'slack-credential-key-v1';
 
-const mockConfig: { keyset: string | undefined } = {
-  keyset: JSON.stringify({
-    active: { keyId: TEST_KEY_ID, publicKeyPem: testKeyPair.publicKey },
-    decrypt: [{ keyId: TEST_KEY_ID, privateKeyPem: testKeyPair.privateKey }],
-  }),
-};
-
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  get SLACK_CREDENTIAL_KEYSET_JSON() {
-    return mockConfig.keyset;
-  },
-}));
+const testKeyset = JSON.stringify({
+  active: { keyId: TEST_KEY_ID, publicKeyPem: testKeyPair.publicKey },
+  decrypt: [{ keyId: TEST_KEY_ID, privateKeyPem: testKeyPair.privateKey }],
+});
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -50,6 +42,10 @@ beforeAll(() => {
 });
 
 beforeEach(async () => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    SLACK_CREDENTIAL_KEYSET_JSON: testKeyset,
+  });
   await db.insert(kilocode_users).values({
     id: userId,
     google_user_email: `${userId}@example.com`,
@@ -74,6 +70,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  jest.restoreAllMocks();
   // Cascades platform_integrations → slack_oauth_credentials.
   await db.delete(kilocode_users).where(eq(kilocode_users.id, userId));
 });

@@ -16,6 +16,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { modelStats } from '@kilocode/db/schema';
 import { eq, inArray } from 'drizzle-orm';
 import { insertTestModelStats } from '@/tests/helpers/model-stats.helper';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
 const openrouterIds = ['aa-sync/matched', 'aa-sync/missing'];
 
@@ -62,6 +63,35 @@ afterEach(async () => {
 });
 
 describe('syncArtificialAnalysisBenchmarks', () => {
+  it('rejects a malformed selected key before entering the fetch retry loop', async () => {
+    const name = 'ARTIFICIAL_ANALYSIS_API_KEY';
+    const previousReader = globalThis.__kilocodeServerSecretRead;
+    const read = jest.fn(async () => 'prefix\nsynthetic-aa-header-marker');
+    installServerSecretRead(Object.assign(read, { fromSts: (key: string) => key === name }));
+    try {
+      await expect(syncArtificialAnalysisBenchmarks()).rejects.toThrow(
+        /^Invalid provider credential header$/
+      );
+      expect(read).toHaveBeenCalledWith(name, '');
+      expect(mockedFetch).not.toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = previousReader;
+    }
+  });
+
+  it('reports an upstream status without the response body or status text', async () => {
+    const marker = 'synthetic-aa-upstream-marker';
+    mockedFetch.mockResolvedValue(new Response(marker, { status: 503, statusText: marker }));
+    await expect(syncArtificialAnalysisBenchmarks()).rejects.toThrow(
+      /^Artificial Analysis API error: 503$/
+    );
+    expect(mockedFetch).toHaveBeenCalledWith(
+      'https://artificialanalysis.ai/api/v2/language/models?page=1',
+      { headers: { 'x-api-key': 'test-artificial-analysis-key' } },
+      expect.objectContaining({ requestErrorMessage: 'Artificial Analysis API request failed' })
+    );
+  });
+
   it('pages the pro language-models endpoint and stores the replacement fields', async () => {
     const matched = await insertTestModelStats({
       openrouterId: 'aa-sync/matched',

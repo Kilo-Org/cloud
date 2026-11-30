@@ -408,7 +408,7 @@ apps/web/src/app/api/integrations/github/callback/route.ts	8534f2988f0720305c52b
 apps/web/src/app/api/integrations/github/connection/callback/route.ts	bd485623c60e19e1338b6d801d368858053d53e8eeb0ee9be11cdb2d04206c58	none
 apps/web/src/app/api/integrations/google/callback/route.test.ts	29f52ef41c5ef650f9903f38cae3955cfa6d530020f149b6e175308b08c4dea3	none
 apps/web/src/app/api/integrations/google/callback/route.ts	8d1565261d04352f5d9f9a9fd092bdbe521b4a9b881ef3c436b015bfbc120f53	none
-apps/web/src/app/api/integrations/oauth-install-conflict.test.ts	3395d8101987d0b93c8007ffe289e285294ff3b67adf62e7fc1ccf56e1705530	none
+apps/web/src/app/api/integrations/oauth-install-conflict.test.ts	f84488a2cf6404f89d26174116ad8a0e12eccec33bdeb7913bc6f7a588301903	none
 apps/web/src/app/api/internal/claude-billing/payer-state/route.ts	3262d81de1d62a7193493877fa3efc63083ffb8ec90088e9076a23dd44b18873	none
 apps/web/src/app/api/internal/usage/record/route.admission.test.ts	5ea396823af6692e62049065cdabe7350025779ca48e2288f4c17726d5e3df75	none
 apps/web/src/app/api/organizations/[id]/browser-policy/route.ts	a180b66b568bbd435e1f6bbeb6d71b58c6a2435bfc82c8100a95878b812c937f	none
@@ -477,11 +477,11 @@ apps/web/src/lib/cloud-agent-next/balance-check-eligibility.ts	e927425936a996763
 apps/web/src/lib/cloud-agent-next/cloud-agent-internal-api.ts	47669acb3d0d11b9d72482d43bad8a3f175d16d2885daf70c691f5550aa3912e	none
 apps/web/src/lib/cloud-agent/github-integration-helpers.test.ts	ad9eda030cf13a5da75a83fa9ff1858feca6bc545544679656d5a3d79e51bfff	none
 apps/web/src/lib/cloud-agent/github-integration-helpers.ts	2cdf46db737ed814399b80c96560e7e138ce744aaee60300e1cd46ab11078783	none
-apps/web/src/lib/code-reviews/client/code-review-worker-client.ts	70c23e85b27ee0042a9f492510cadb297de2616e1e94b86eff6ebbca511bae2c	none
+apps/web/src/lib/code-reviews/client/code-review-worker-client.ts	fdde3bb755f0eec602db6a9f61f395fddda4afb1e6987ae13e30e78f0a65eb57	none
 apps/web/src/lib/code-reviews/core/council-entitlement.test.ts	22640d6c66d9e9f73b25c2dd2250de9cd3c51ca383c8f6adc51a72edf87f981a	none
 apps/web/src/lib/code-reviews/core/council-entitlement.ts	f40a4ba70ed95d4abbc53bd918d8172d275c3c18001b02065a6b4420ab9cdce5	none
-apps/web/src/lib/contributor-champions/service.test.ts	dc380b07a853c5094d7decd5c381edc3f28be25f4f65ee9134000936dbb4d738	none
-apps/web/src/lib/contributor-champions/service.ts	5a43991bef0f953eef52dfcb7b6dc74e822f4fb4f5e01d2fcd9cd2c23fde06d7	none
+apps/web/src/lib/contributor-champions/service.test.ts	99e6cd7f1dfeecbb19c4eab503283379a16bad5e8fa8e3829b118b3ed694fafa	none
+apps/web/src/lib/contributor-champions/service.ts	a566290c6f9c9e0e449ab3902b3d966128ef89b7b0f935791c2f7136feace881	none
 apps/web/src/lib/credit-campaigns.test.ts	ee67456e4d504911f9be9cd7d79ef996d323dd91f9716ac544faf4db67ae0650	none
 apps/web/src/lib/credit-campaigns.ts	d819643fafa675d50439608e79c2af67d59d551fd6f0b32c6fed875672452658	none
 apps/web/src/lib/credits/deductionGroups.test.ts	ea809a0feaa25831d0d58f21b90abac55b488b2897aacd61b92419ba10b4df44	none
@@ -502,7 +502,7 @@ apps/web/src/lib/getCreditBlocks.ts	4f1fb699bcb768fb1d43f329970482d06a4374f68fe1
 apps/web/src/lib/impact/kilo-pass-referrals.test.ts	30d0a85118bb941e99de08eee3ac8fb1c71e9f7be519c77ae244c97534c28cdd	none
 apps/web/src/lib/impact/kilo-pass-referrals.ts	e18ff39e1ff34582f09ddd57347bfaa39394bb6c288406a9c5d6f440f6e8b5ca	none
 apps/web/src/lib/integrations/db/github-installations.test.ts	84dc70a2e585e2586de5d3b80ed3c31b504f083e2b7c82730620ecfbbcbb21c0	none
-apps/web/src/lib/integrations/discord-service.ts	32fe1d63e39253c303b4eb50e4278fd59debf06c71d19e2ee7910476853fa28d	none
+apps/web/src/lib/integrations/discord-service.ts	72d39c487361de6faea98e01b626a094a9bf4d2a3bd5fd7358f347ff10246484	none
 apps/web/src/lib/integrations/dolthub-service.test.ts	43d220a5da40de81ddf338b59bdb829e703c24407ab268775a164abbc13c2f23	none
 apps/web/src/lib/integrations/dolthub-service.ts	0d0f994dbec12b94056f2f18da043090bd56f56e107c4536fa59716465d8839e	none
 apps/web/src/lib/integrations/gitlab-service.metadata-lock.db.test.ts	c55f8d69d9ea07817de2615be7e04a7e641e716383d495a660912b5104427046	none
@@ -529,7 +529,7 @@ apps/web/src/lib/integrations/platforms/github/user-token-client.ts	afd3a9317092
 apps/web/src/lib/integrations/platforms/gitlab/adapter.ts	5051ee73d30fea1b0ad874b29edbc2c68c9d9c8a48717ebbd68e0b116d40d15e	none
 apps/web/src/lib/integrations/platforms/gitlab/oauth-integration-writer.test.ts	2ff398dbe61400e6a7a72144ac128120d147b0d88528196aabd1e86c114e6494	none
 apps/web/src/lib/integrations/platforms/gitlab/oauth-integration-writer.ts	f0cfd3e613d3112eb1e7244e691517d943e3e1695755995def186b4aafd60499	none
-apps/web/src/lib/integrations/platforms/slack/credential-keyset.test.ts	f239606baa0b327051403d6ea8bb3fde9970b82f01417b1e07b87fbd5cf4fa4c	none
+apps/web/src/lib/integrations/platforms/slack/credential-keyset.test.ts	b5815cdeb4bf7f0f7dd05d2b0e8600462070900bb1d968fac92af773809df19f	none
 apps/web/src/lib/integrations/platforms/slack/credential-store.ts	34e2d6c7ec4a9f35f9fdef5bd30ccbdcd63eeee02a8d23572cc477caf27f1f5b	none
 apps/web/src/lib/integrations/slack-service.ts	0aca12e9f87898f3f4d126227952e3b4174a1537bfe6b940428aa8b8a93d4035	none
 apps/web/src/lib/internal-api-auth.sts.test.ts	34aa12abb49b96a03e13f0a0808169c7e579ac23ac78e9ce41644a0aa7280c1f	none
@@ -624,7 +624,7 @@ apps/web/src/routers/admin/sales-demo-router.test.ts	945eabb4ec7b9c0d8b8d1248d42
 apps/web/src/routers/admin/support-access-router.test.ts	896c3a59e171e48614d75a8c091a45cc5892f5e3d9a84a8aa6141033036827b1	none
 apps/web/src/routers/admin/user-deletion-queue-router.test.ts	20f0f3e59be601dcbbc68fa699a50e42b9cf728927f2a25385c48c2edcd1d548	none
 apps/web/src/routers/agent-profiles-router.test.ts	c918b83c9d2eb13dbe0e4414650747a70008411b57353881ed4b403794ef9459	none
-apps/web/src/routers/byok-router.ts	6a2e4b88d0093096463452eaecf789109d3a33e3ce1bb0fdf177a95e509c8494	none
+apps/web/src/routers/byok-router.ts	1d9171d565a0f43b156c6450a43aef4ee6896cd7f4a169c97ad9edfe50fa369c	none
 apps/web/src/routers/claude-billing-router.test.ts	77f611a757d70509cba7fbca863f9cb81033b64c37046adfa7136b7df50ddf68	none
 apps/web/src/routers/claude-billing-router.ts	2157b24c9490fd97995fd4744aae6f4162f4fc27cd0b4bd35c35173442c5ef9f	none
 apps/web/src/routers/cli-sessions-router.test.ts	459435c3bad6edd5e39b93bd53e6676bc8f7af73e99c24e6550a209d27da1429	none
@@ -819,7 +819,7 @@ packages/web-shared/src/lib/ai-gateway/enkrypt-guardrail/settings.test.ts	562220
 packages/web-shared/src/lib/ai-gateway/enkrypt-guardrail/settings.ts	469daa63de5a3648acabced55850b10e6192939dbd1548a091f7c3719b31f774	none
 packages/web-shared/src/lib/ai-gateway/handlers/embedding-models.test.ts	935ee9ca532937c82bce15dcba0a14523d3e193ef549a3a3750517047e7da91d	none
 packages/web-shared/src/lib/ai-gateway/handlers/embeddings.test.ts	55616cc4101dfa325daff4ff67a6240dbd565db2878783c5984926650de30d2f	none
-packages/web-shared/src/lib/ai-gateway/handlers/fim-completions.ts	5b4f76b3cfb2eb104f9bb44673d15e8d27de703821c0edcde1244c1bf249db35	none
+packages/web-shared/src/lib/ai-gateway/handlers/fim-completions.ts	aa3c856b7388b786ce9b12798af72ec272433b39f5f6a8330a5086e22ee754a4	none
 packages/web-shared/src/lib/ai-gateway/handlers/llm-proxy.test.ts	e68666722b639d52daf3b9a7615221542221fd4ada41c3025d8989cff254ba4b	none
 packages/web-shared/src/lib/ai-gateway/handlers/models-by-provider-catalog-cache.test.ts	c3c70aae5527526f80209b35f44733b50dcb35ae6edab9cc23d3e377f0bb6145	none
 packages/web-shared/src/lib/ai-gateway/handlers/models-by-provider.test.ts	c599af413a123b31b3bc4c7aca206e575784d660633a0098a1ef71a551c0965d	none
@@ -829,7 +829,7 @@ packages/web-shared/src/lib/ai-gateway/openai-chatgpt/refresh.test.ts	9ec30ea785
 packages/web-shared/src/lib/ai-gateway/openai-chatgpt/refresh.ts	1763ed446d651e2584a54dbbe328eaba29432c4fa6ec43480b0d1aec94a5ca12	none
 packages/web-shared/src/lib/ai-gateway/providers/get-provider.public-custom-llm.test.ts	d4581bc33f1bcd2ec21889a7ea53469a364a8bb7e6e7223bad82a19c8c5891c7	none
 packages/web-shared/src/lib/ai-gateway/providers/secure-proxy-sender.ts	b04bc798b53ecbbe7aa83772d75d7eb247c5add88593278905c9a8679c0237a6	none
-packages/web-shared/src/lib/ai-gateway/providers/upstream-request.ts	69810c5a5991ed25bc486b19d6ebe337827df055cd40b46d2223f78de310e991	none
+packages/web-shared/src/lib/ai-gateway/providers/upstream-request.ts	ffd96d36319be762949ffeb8d372bc350bcf661773c6047ec35d273ccbcbfce0	none
 packages/web-shared/src/lib/ai-gateway/typesafe/handler.test.ts	f4e76d4b8348d72d24541b8c0a998ff20a35c9f891d9b1f1edc1ae6264b49289	none
 packages/web-shared/src/lib/ai-gateway/usage-writer-admission.test.ts	a5d285b73556f2892a6f80c0a50299e0c8a8372e8a21dff6c9754e3e7b75e620	none
 packages/web-shared/src/lib/ai-gateway/usage-writer-admission.ts	b6d13061b91d470e6937497e512a2827d3af2464829d3722e42ef10df987436e	none

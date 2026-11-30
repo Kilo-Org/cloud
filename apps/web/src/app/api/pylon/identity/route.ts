@@ -1,6 +1,5 @@
 import { createHmac } from 'node:crypto';
 import { NextResponse } from 'next/server';
-import { PYLON_IDENTITY_SECRET } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 
@@ -13,7 +12,7 @@ export async function GET(): Promise<NextResponse<IdentityResponse>> {
     return authFailedResponse;
   }
 
-  const identitySecret = await readServerSecret('PYLON_IDENTITY_SECRET', PYLON_IDENTITY_SECRET);
+  const identitySecret = await readServerSecret('PYLON_IDENTITY_SECRET');
   if (!identitySecret) {
     return NextResponse.json({ error: 'Pylon not configured' }, { status: 503 });
   }

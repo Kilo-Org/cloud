@@ -4,6 +4,7 @@ import * as z from 'zod';
 import { fetchWithBackoff } from '@kilocode/web-shared/lib/fetchWithBackoff';
 import { GITHUB_ADMIN_STATS_TOKEN } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 
 type OpenPullRequestCounts = {
   totalOpenPullRequests: number;
@@ -369,7 +370,7 @@ async function githubRequest(url: string, init?: RequestInit): Promise<Response>
       ...init,
       headers: {
         Accept: 'application/vnd.github+json',
-        Authorization: `Bearer ${token}`,
+        Authorization: providerApiKeyHeaderValue(token, 'bearer'),
         'X-GitHub-Api-Version': '2022-11-28',
         ...(init?.headers ?? {}),
       },
@@ -377,6 +378,7 @@ async function githubRequest(url: string, init?: RequestInit): Promise<Response>
     {
       retryResponse: r => r.status === 429 || r.status >= 500,
       maxDelayMs: 10_000,
+      requestErrorMessage: 'GitHub admin PR counts request failed',
     }
   );
 }

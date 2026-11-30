@@ -9,6 +9,7 @@ import { organizations, platform_integrations, type User } from '@kilocode/db/sc
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { createOAuthState } from '@/lib/integrations/oauth-state';
 import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants';
+import { TEST_SLACK_CREDENTIAL_KEYSET_JSON } from '@/lib/integrations/platforms/slack/credential-test-keyset';
 
 const mockInstallations = new Map<string, unknown>();
 const mockIdentityLinks = new Map<string, Set<string>>();
@@ -38,18 +39,11 @@ jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
 jest.mock('@/lib/slack-bot/model-allow-list', () => ({
   getDefaultAllowedModel: jest.fn(async () => 'test/default-model'),
 }));
-jest.mock('@kilocode/web-shared/lib/config.server', () => {
-  // Test-only envelope keyset; a jest factory cannot import the module above.
-  const slackTestKeyset = jest.requireActual(
-    '@/lib/integrations/platforms/slack/credential-test-keyset'
-  ) as { TEST_SLACK_CREDENTIAL_KEYSET_JSON: string };
-  return {
-    ...jest.requireActual('@kilocode/web-shared/lib/config.server'),
-    LINEAR_CLIENT_ID: 'test-linear-client-id',
-    SLACK_CLIENT_ID: 'test-slack-client-id',
-    SLACK_CREDENTIAL_KEYSET_JSON: slackTestKeyset.TEST_SLACK_CREDENTIAL_KEYSET_JSON,
-  };
-});
+jest.mock('@kilocode/web-shared/lib/config.server', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/config.server'),
+  LINEAR_CLIENT_ID: 'test-linear-client-id',
+  SLACK_CLIENT_ID: 'test-slack-client-id',
+}));
 jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
   captureMessage: jest.fn(),
@@ -184,6 +178,7 @@ beforeEach(() => {
     ...process.env,
     LINEAR_CLIENT_SECRET: 'fixture-linear-client-secret',
     SLACK_CLIENT_SECRET: 'fixture-slack-client-secret',
+    SLACK_CREDENTIAL_KEYSET_JSON: TEST_SLACK_CREDENTIAL_KEYSET_JSON,
   });
   mockInstallations.clear();
   mockIdentityLinks.clear();

@@ -1,3 +1,5 @@
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
+
 /**
  * Custom Milvus REST API client that uses native fetch.
  * This is a drop-in replacement for the @zilliz/milvus2-sdk-node MilvusClient
@@ -136,7 +138,7 @@ export class MilvusRestClient {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${this.token}`,
+          Authorization: providerApiKeyHeaderValue(this.token, 'bearer'),
           Accept: 'application/json',
         },
         body: JSON.stringify(body),

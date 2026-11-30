@@ -6,6 +6,7 @@ jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
 }));
 
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import {
   formatDiscordConversationContextForPrompt,
   getDiscordConversationContext,
@@ -76,6 +77,32 @@ describe('getDiscordConversationContext', () => {
       'https://discord.com/api/v10/channels/111111111111111111/messages?limit=1',
       { headers: { Authorization: 'Bot bot-token' } }
     );
+  });
+
+  it('returns fixed errors without dispatching on a malformed selected token', async () => {
+    const originalReader = globalThis.__kilocodeServerSecretRead;
+    const fetchSpy = jest.spyOn(globalThis, 'fetch');
+    installServerSecretRead(
+      Object.assign(async () => 'fixture-bot\r\ninvalid', {
+        fromSts: (name: string) => name === 'DISCORD_BOT_TOKEN',
+      })
+    );
+    try {
+      const result = await getDiscordConversationContext({
+        channelId: '111111111111111111',
+        guildId: '222222222222222222',
+        userId: '333333333333333333',
+        messageId: '444444444444444444',
+      });
+      expect(result.errors).toEqual([
+        'channel info: Discord API request failed',
+        'channel messages: Discord API request failed',
+      ]);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = originalReader;
+      fetchSpy.mockRestore();
+    }
   });
 });
 

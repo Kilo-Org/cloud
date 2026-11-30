@@ -7,6 +7,7 @@ import {
   GITHUB_ADMIN_STATS_TOKEN,
 } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import teamLoginsJson from '@/data/contributor-champion-kilo-team.json';
 import {
   contributor_champion_contributors,
@@ -343,13 +344,14 @@ async function githubRequest(url: string): Promise<Response> {
       method: 'GET',
       headers: {
         Accept: 'application/vnd.github+json',
-        Authorization: `Bearer ${token}`,
+        Authorization: providerApiKeyHeaderValue(token, 'bearer'),
         'X-GitHub-Api-Version': '2022-11-28',
       },
     },
     {
       retryResponse: response => response.status === 429 || response.status >= 500,
       maxDelayMs: 10_000,
+      requestErrorMessage: 'GitHub contributor champions request failed',
     }
   );
 }

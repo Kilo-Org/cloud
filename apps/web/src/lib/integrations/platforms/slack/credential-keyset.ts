@@ -3,7 +3,6 @@ import 'server-only';
 import { Buffer } from 'node:buffer';
 import { createPrivateKey, createPublicKey } from 'node:crypto';
 import { z } from 'zod';
-import { SLACK_CREDENTIAL_KEYSET_JSON } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { stsSecretReadFailureReason } from '@kilocode/web-shared/lib/sts-secret-read-failure';
 import type { ActiveEnvelopePublicKey, EnvelopePrivateKeySlots } from '@kilocode/encryption';
@@ -152,10 +151,7 @@ function buildKeyset(raw: string): SlackCredentialKeyset {
 let cached: { raw: string; keyset: SlackCredentialKeyset } | undefined;
 
 export async function requireSlackCredentialKeyset(): Promise<SlackCredentialKeyset> {
-  const raw = await readServerSecret(
-    'SLACK_CREDENTIAL_KEYSET_JSON',
-    SLACK_CREDENTIAL_KEYSET_JSON
-  ).catch((error: unknown) => {
+  const raw = await readServerSecret('SLACK_CREDENTIAL_KEYSET_JSON').catch((error: unknown) => {
     const reason = stsSecretReadFailureReason(error);
     if (reason === 'unavailable' || reason === 'transport') {
       throw new SlackCredentialKeysetReadError();

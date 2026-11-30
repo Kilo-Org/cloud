@@ -1,6 +1,7 @@
 import 'server-only';
 import { captureException } from '@sentry/nextjs';
 import { sanitizeForDelimiters } from '@/lib/bot/platforms/shared';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import { readDiscordBotToken } from './credentials';
 import { buildDiscordApiUrl, parseDiscordSnowflake } from './discord-id';
 
@@ -56,7 +57,7 @@ async function fetchDiscordApi<T>(
 
   try {
     const response = await fetch(buildDiscordApiUrl(pathSegments, query), {
-      headers: { Authorization: `Bot ${botToken}` },
+      headers: { Authorization: `Bot ${providerApiKeyHeaderValue(botToken, 'raw')}` },
     });
 
     if (!response.ok) {

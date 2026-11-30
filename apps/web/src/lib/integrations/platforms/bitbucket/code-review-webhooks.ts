@@ -5,6 +5,7 @@ import {
   BITBUCKET_CODE_REVIEW_WEBHOOK_BASE_URL,
   BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS,
 } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { ensureBotUserForOrg } from '@/lib/bot-users/bot-user-service';
 import {
@@ -68,9 +69,14 @@ export function buildBitbucketCodeReviewWebhookUrl(integrationId: string): strin
   return `${callbackOrigin()}/api/webhooks/bitbucket/${parsedIntegrationId.data}`;
 }
 
-function activeSigningKey(): Uint8Array {
+async function activeSigningKey(): Promise<Uint8Array> {
   try {
-    return parseBitbucketWebhookSigningKeyring(BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS).active;
+    return parseBitbucketWebhookSigningKeyring(
+      await readServerSecret(
+        'BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS',
+        BITBUCKET_CODE_REVIEW_WEBHOOK_SIGNING_KEYS
+      )
+    ).active;
   } catch {
     throw new BitbucketCodeReviewWebhookConfigurationError('signing_configuration_invalid');
   }
@@ -80,7 +86,7 @@ export async function ensureBitbucketCodeReviewWorkspaceWebhook(
   input: BitbucketCodeReviewWorkspaceWebhookInput
 ): Promise<BitbucketEnsureWebhookResult> {
   const callbackUrl = buildBitbucketCodeReviewWebhookUrl(input.workspace.integrationId);
-  const secret = deriveBitbucketWebhookSecret(activeSigningKey(), {
+  const secret = deriveBitbucketWebhookSecret(await activeSigningKey(), {
     integrationId: input.workspace.integrationId,
     workspaceUuid: input.workspace.workspaceUuid,
   });

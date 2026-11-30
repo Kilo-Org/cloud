@@ -1,6 +1,7 @@
 import jwt from 'jsonwebtoken';
 
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -49,17 +50,30 @@ const REQUIRED_ENV_KEYS = [
 ] as const;
 
 export function getMissingSnowflakeEnvKeys(): string[] {
-  return REQUIRED_ENV_KEYS.filter(k => !getEnvVariable(k));
+  return REQUIRED_ENV_KEYS.filter(
+    key =>
+      !(
+        key === 'SNOWFLAKE_PRIVATE_KEY_PEM' && serverSecretFromSts('WEB_SNOWFLAKE_PRIVATE_KEY_PEM')
+      ) && !getEnvVariable(key)
+  );
 }
 
 /**
- * Reads Snowflake config from environment variables.
+ * Reads Snowflake configuration and the workload signing key.
  * Returns `null` when any required variable is missing.
  */
-export function resolveSnowflakeConfig(): SnowflakeConfig | null {
+export async function resolveSnowflakeConfig(): Promise<SnowflakeConfig | null> {
   if (getMissingSnowflakeEnvKeys().length > 0) return null;
 
-  const privateKeyRaw = getEnvVariable('SNOWFLAKE_PRIVATE_KEY_PEM');
+  const selected = serverSecretFromSts('WEB_SNOWFLAKE_PRIVATE_KEY_PEM');
+  const privateKeyRaw = await readServerSecret(
+    'WEB_SNOWFLAKE_PRIVATE_KEY_PEM',
+    selected ? '' : getEnvVariable('SNOWFLAKE_PRIVATE_KEY_PEM')
+  );
+  if (!privateKeyRaw) {
+    if (selected) throw new Error('Snowflake signing key unavailable');
+    return null;
+  }
   const fingerprint = getEnvVariable('SNOWFLAKE_PUBLIC_KEY_FINGERPRINT');
   const accountHost = getEnvVariable('SNOWFLAKE_ACCOUNT_HOST');
 
@@ -88,7 +102,7 @@ const SNOWFLAKE_JWT_LIFETIME_SECONDS = 59 * 60;
 
 // Cached JWT shared across requests for the same config. Refreshed only when
 // within 60 seconds of expiry to avoid per-request RSA signing overhead.
-let cachedJwt: { token: string; expiresAtMs: number; fingerprint: string } | null = null;
+let cachedJwt: { token: string; expiresAtMs: number; config: SnowflakeConfig } | null = null;
 
 function getOrBuildJwt(config: SnowflakeConfig): string {
   const now = Date.now();
@@ -96,7 +110,10 @@ function getOrBuildJwt(config: SnowflakeConfig): string {
 
   if (
     cachedJwt &&
-    cachedJwt.fingerprint === config.publicKeyFingerprint &&
+    cachedJwt.config.publicKeyFingerprint === config.publicKeyFingerprint &&
+    cachedJwt.config.privateKeyPem === config.privateKeyPem &&
+    cachedJwt.config.jwtAccountIdentifier === config.jwtAccountIdentifier &&
+    cachedJwt.config.username === config.username &&
     cachedJwt.expiresAtMs > now + refreshWindowMs
   ) {
     return cachedJwt.token;
@@ -106,7 +123,7 @@ function getOrBuildJwt(config: SnowflakeConfig): string {
   cachedJwt = {
     token,
     expiresAtMs: now + SNOWFLAKE_JWT_LIFETIME_SECONDS * 1000,
-    fingerprint: config.publicKeyFingerprint,
+    config,
   };
   return token;
 }

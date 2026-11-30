@@ -1,5 +1,17 @@
 import type { Platform } from '@/lib/integrations/core/constants';
-import type { Message } from 'chat';
+import type { Logger, Message } from 'chat';
+
+// SDK log metadata can contain authenticated requests and provider response bodies.
+export function createProviderLogger(provider: 'Linear' | 'Slack'): Logger {
+  const logger: Logger = {
+    child: () => logger,
+    debug: () => {},
+    info: () => console.info(`[${provider} SDK] Event`),
+    warn: () => console.warn(`[${provider} SDK] Warning`),
+    error: () => console.error(`[${provider} SDK] Error`),
+  };
+  return logger;
+}
 
 export const MAX_MESSAGE_TEXT_LENGTH = 400;
 

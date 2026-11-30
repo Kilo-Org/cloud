@@ -76,8 +76,8 @@ jest.mock('@linear/sdk', () => ({
 jest.mock('@slack/web-api', () => ({
   WebClient: jest.fn(() => ({ oauth: { v2: { access: mockSlackAccess } } })),
 }));
-jest.mock('@/lib/bot', () => ({
-  bot: {
+jest.mock('@/lib/bot', () => {
+  const bot = {
     initialize: jest.fn(async () => undefined),
     getAdapter: jest.fn(() => ({
       getInstallation: (installationId: string) => mockGetInstallation(installationId),
@@ -86,8 +86,9 @@ jest.mock('@/lib/bot', () => ({
       deleteInstallation: (installationId: string) => mockDeleteInstallation(installationId),
     })),
     getState: jest.fn(() => ({ kind: 'state' })),
-  },
-}));
+  };
+  return { getBot: async () => bot };
+});
 jest.mock('@/lib/bot-identity', () => ({
   linkKiloUser: jest.fn(async () => undefined),
   unlinkTeamKiloUsers: (state: unknown, platform: string, teamId: string) =>
@@ -101,7 +102,7 @@ jest.mock('@/lib/bot/platform-helpers', () => ({
   canKiloUserAccessPlatformIntegration: jest.fn(),
 }));
 jest.mock('@/lib/bot/platforms', () => ({
-  botPlatforms: { require: jest.fn() },
+  getBotPlatforms: async () => ({ require: jest.fn() }),
 }));
 jest.mock('@/lib/integrations/provider-oauth-attempts', () => ({
   consumeProviderOAuthAttempt: (input: unknown) => mockConsumeProviderOAuthAttempt(input),

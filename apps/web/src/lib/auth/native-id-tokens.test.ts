@@ -2,6 +2,7 @@ import { verifyAppleJwtWithJwks, AppleJwtClientError } from '@/lib/auth/apple-jw
 import { OAuth2Client } from 'google-auth-library';
 import type jwt from 'jsonwebtoken';
 import { createHash } from 'node:crypto';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
 // The app-wide `jsonwebtoken` module augmentation (see types/next-auth.d.ts) adds
 // kiloUserId/version to JwtPayload for internal service tokens; irrelevant to Apple's
@@ -882,12 +883,12 @@ describe('exchangeNativeGoogleAuthCode', () => {
     );
   });
 
-  it('propagates network errors from getToken without wrapping (5xx path)', async () => {
-    const networkError = new Error('connect ECONNREFUSED');
-    // No response property → network/infra failure.
-    mockGetToken.mockRejectedValue(networkError);
+  it('keeps token-exchange network failures retryable without exposing request details', async () => {
+    mockGetToken.mockRejectedValue(new Error('network failed for web-client-secret'));
 
-    await expect(exchangeNativeGoogleAuthCode('auth-code')).rejects.toBe(networkError);
+    await expect(exchangeNativeGoogleAuthCode('auth-code')).rejects.toEqual(
+      new Error('Google authorization code exchange unavailable')
+    );
   });
 
   it('throws NativeIdTokenError when token response has no id_token', async () => {
@@ -955,12 +956,22 @@ describe('exchangeNativeGoogleAuthCode', () => {
     expect(mockGetToken).toHaveBeenCalledWith('auth-code');
   });
 
+  it('does not redeem the code when the selected Google credential is denied', async () => {
+    const prior = globalThis.__kilocodeServerSecretRead;
+    const denied = new Error('credential unavailable');
+    const read = jest.fn().mockRejectedValue(denied);
+    installServerSecretRead(read);
+    try {
+      await expect(exchangeNativeGoogleAuthCode('auth-code')).rejects.toBe(denied);
+      expect(read).toHaveBeenCalledWith('GOOGLE_CLIENT_SECRET', 'web-client-secret');
+      expect(mockGetToken).not.toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = prior;
+    }
+  });
+
   it('throws a plain Error when credentials are not configured', async () => {
     mockConfig.GOOGLE_CLIENT_SECRET = '';
-    // Reset the module-level mock to match (jest mocks persist across tests)
-    // Use a separate require approach — actually, the mockConfig is the source
-    // of truth for the getter.  The function reads GOOGLE_CLIENT_SECRET at
-    // call time, so this should work.
     await expect(exchangeNativeGoogleAuthCode('auth-code')).rejects.toThrow(
       'GOOGLE_CLIENT_ID or GOOGLE_CLIENT_SECRET is not configured'
     );

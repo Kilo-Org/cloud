@@ -1,7 +1,4 @@
-import { Chat, type Message, type Thread } from 'chat';
-import type { GitHubAdapter } from '@chat-adapter/github';
-import type { LinearAdapter } from '@chat-adapter/linear';
-import type { SlackAdapter } from '@chat-adapter/slack';
+import { Chat, type Message, type StateAdapter, type Thread } from 'chat';
 import { captureException } from '@sentry/nextjs';
 import { resolveKiloUserId, unlinkKiloUser } from '@/lib/bot-identity';
 import {
@@ -11,18 +8,18 @@ import {
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { processLinkedMessage } from '@/lib/bot/run';
 import { createChatState } from '@/lib/bot/state';
-import { githubAdapter } from '@/lib/bot/github-adapter';
-import { linearAdapter } from '@/lib/bot/linear-adapter';
-import { slackAdapter } from '@/lib/bot/slack-adapter';
-import { botPlatforms } from '@/lib/bot/platforms';
+import { getBotPlatformAdapters, type BotPlatformAdapters } from '@/lib/bot/platforms';
 import { createLinearWebhookHandler } from '@/lib/bot/platforms/linear-webhook';
 import { createSlackWebhookHandler } from '@/lib/bot/platforms/slack-webhook';
 
-function createKiloBot(
-  slackAdapter: SlackAdapter,
-  githubAdapter: GitHubAdapter,
-  linearAdapter: LinearAdapter
-) {
+let chatState: StateAdapter | undefined;
+
+function createKiloBot({
+  slackAdapter,
+  githubAdapter,
+  linearAdapter,
+  platforms: botPlatforms,
+}: BotPlatformAdapters) {
   const chatBot = new Chat({
     userName: process.env.NODE_ENV === 'production' ? 'Kilo' : 'Henk',
     adapters: {
@@ -30,7 +27,7 @@ function createKiloBot(
       slack: slackAdapter,
       linear: linearAdapter,
     },
-    state: createChatState(),
+    state: (chatState ??= createChatState()),
     logger: process.env.NODE_ENV === 'production' ? 'info' : 'debug',
   });
 
@@ -127,9 +124,20 @@ function createKiloBot(
   return chatBot;
 }
 
-export const bot = createKiloBot(slackAdapter, githubAdapter, linearAdapter);
+let cached:
+  | {
+      adapters: BotPlatformAdapters;
+      bot: ReturnType<typeof createKiloBot>;
+    }
+  | undefined;
 
-// registerSingleton is synchronous and idempotent and is required for
-// ThreadImpl.fromJSON deserialization. Doing it once at module load means
-// callers don't need to repeat it on every request.
-bot.registerSingleton();
+export async function getBot() {
+  const adapters = await getBotPlatformAdapters();
+  if (cached?.adapters === adapters) return cached.bot;
+
+  const bot = createKiloBot(adapters);
+  // Thread deserialization uses Chat's singleton.
+  bot.registerSingleton();
+  cached = { adapters, bot };
+  return bot;
+}

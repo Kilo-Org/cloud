@@ -34,9 +34,13 @@ const jwtSigningAlgorithm = 'HS256';
  */
 const ANONYMOUS_BEARER_SENTINEL = 'anonymous';
 
-export async function readKiloBearerSecret(bearer: string | null): Promise<string> {
-  if (bearer === null || bearer === ANONYMOUS_BEARER_SENTINEL) return NEXTAUTH_SECRET;
+export function readNextAuthSecret(): Promise<string> {
   return readServerSecret('NEXTAUTH_SECRET', NEXTAUTH_SECRET);
+}
+
+export async function readKiloBearerSecret(bearer: string | null): Promise<string> {
+  if (bearer === null || bearer === ANONYMOUS_BEARER_SENTINEL) return '';
+  return readNextAuthSecret();
 }
 
 /**

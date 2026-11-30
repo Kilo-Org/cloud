@@ -1385,7 +1385,7 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
         this.env.API_URL,
         this.state.reviewId,
         this.state.attemptId,
-        await readCodeReviewInfraSecret(this.env, 'CALLBACK_TOKEN_SECRET', this.ctx)
+        await readCodeReviewInfraSecret(this.env, 'CODE_REVIEW_CALLBACK_TOKEN_SECRET', this.ctx)
       );
 
       const sessionInput = this.state.sessionInput;
@@ -1638,7 +1638,7 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
         this.env.API_URL,
         this.state.reviewId,
         this.state.attemptId,
-        await readCodeReviewInfraSecret(this.env, 'CALLBACK_TOKEN_SECRET', this.ctx)
+        await readCodeReviewInfraSecret(this.env, 'CODE_REVIEW_CALLBACK_TOKEN_SECRET', this.ctx)
       );
 
       await client.updateSession(internalHeaders, {

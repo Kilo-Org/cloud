@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, test } from '@jest/globals';
 import { NextRequest } from 'next/server';
-import { bot } from '@/lib/bot';
+import type { getBot } from '@/lib/bot';
 import { consumeLinkAccountContext, verifyLinkToken, linkKiloUser } from '@/lib/bot-identity';
 import type { PlatformIdentity } from '@/lib/bot-identity';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
@@ -8,7 +8,7 @@ import {
   canKiloUserAccessPlatformIntegration,
   getPlatformIntegration,
 } from '@/lib/bot/platform-helpers';
-import { botPlatforms } from '@/lib/bot/platforms';
+import type { getBotPlatforms } from '@/lib/bot/platforms';
 import { processLinkedMessage } from '@/lib/bot/run';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { PLATFORM } from '@/lib/integrations/core/constants';
@@ -27,12 +27,13 @@ jest.mock('next/server', () => {
     after: (fn: () => Promise<void> | void) => mockedAfter(fn),
   };
 });
-jest.mock('@/lib/bot', () => ({
-  bot: {
+jest.mock('@/lib/bot', () => {
+  const bot = {
     initialize: jest.fn(async () => undefined),
     getState: jest.fn(() => ({ kind: 'state' })),
-  },
-}));
+  };
+  return { getBot: async () => bot, bot };
+});
 jest.mock('@/lib/bot-identity', () => ({
   verifyLinkToken: jest.fn(),
   linkKiloUser: jest.fn(async () => undefined),
@@ -40,14 +41,15 @@ jest.mock('@/lib/bot-identity', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@/lib/bot/platform-helpers');
-jest.mock('@/lib/bot/platforms', () => ({
-  botPlatforms: {
+jest.mock('@/lib/bot/platforms', () => {
+  const botPlatforms = {
     require: jest.fn(() => ({
       usesGenericLinkAccountRoute: true,
       withAuthContext: async ({ fn }: { fn: () => Promise<unknown> }) => await fn(),
     })),
-  },
-}));
+  };
+  return { getBotPlatforms: async () => botPlatforms, botPlatforms };
+});
 jest.mock('@kilocode/worker-utils/account-access', () => ({
   ...jest.requireActual('@kilocode/worker-utils/account-access'),
   isOrganizationMember: jest.fn(async () => true),
@@ -71,6 +73,7 @@ jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
 }));
 
+const bot = jest.requireMock<{ bot: Awaited<ReturnType<typeof getBot>> }>('@/lib/bot').bot;
 const mockedBot = jest.mocked(bot);
 const mockedVerifyLinkToken = jest.mocked(verifyLinkToken);
 const mockedLinkKiloUser = jest.mocked(linkKiloUser);
@@ -80,6 +83,9 @@ const mockedGetPlatformIntegration = jest.mocked(getPlatformIntegration);
 const mockedCanKiloUserAccessPlatformIntegration = jest.mocked(
   canKiloUserAccessPlatformIntegration
 );
+const botPlatforms = jest.requireMock<{
+  botPlatforms: Awaited<ReturnType<typeof getBotPlatforms>>;
+}>('@/lib/bot/platforms').botPlatforms;
 const mockedBotPlatforms = jest.mocked(botPlatforms);
 const mockedProcessLinkedMessage = jest.mocked(processLinkedMessage);
 

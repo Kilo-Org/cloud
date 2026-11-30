@@ -2,6 +2,7 @@ import 'server-only';
 
 import * as z from 'zod';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 
 export type RunAnalyticsEngineQuery = <Row>(
   sql: string,
@@ -16,7 +17,7 @@ export async function queryAnalyticsEngine<Row>(
   { timeoutMs }: { timeoutMs: number }
 ): Promise<Row[]> {
   const accountId = getEnvVariable('R2_ACCOUNT_ID');
-  const token = getEnvVariable('CF_ANALYTICS_ENGINE_TOKEN');
+  const token = await readServerSecret('CF_ANALYTICS_ENGINE_TOKEN');
   if (!accountId || !token) {
     throw new Error('Missing Cloudflare Analytics Engine configuration');
   }
@@ -29,10 +30,12 @@ export async function queryAnalyticsEngine<Row>(
       body: sql,
       signal: AbortSignal.timeout(timeoutMs),
     }
-  );
+  ).catch(() => {
+    throw new Error('Analytics Engine request failed');
+  });
 
   if (!response.ok) {
-    throw new Error(`Analytics Engine query failed (${response.status}): ${await response.text()}`);
+    throw new Error(`Analytics Engine query failed (${response.status})`);
   }
 
   const { data } = ResponseEnvelopeSchema.parse(await response.json());

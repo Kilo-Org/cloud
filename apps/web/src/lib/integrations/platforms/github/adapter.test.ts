@@ -155,17 +155,16 @@ describe('exchangeGitHubOAuthCode', () => {
     });
   });
 
-  it('surfaces the GitHub OAuth error body instead of a generic failure', async () => {
+  it('rejects GitHub OAuth error bodies without exposing provider text', async () => {
     jest.spyOn(global, 'fetch').mockResolvedValueOnce(
       Response.json({
         error: 'invalid_grant',
-        error_description:
-          'A code_verifier was not included, but the authorization request included a code_challenge.',
+        error_description: 'Rejected the supplied github-client-secret',
       })
     );
 
     await expect(exchangeGitHubOAuthCode('auth-code', 'standard', 'a-verifier')).rejects.toThrow(
-      /invalid_grant.*code_verifier was not included/
+      /^GitHub OAuth code exchange failed$/
     );
   });
 

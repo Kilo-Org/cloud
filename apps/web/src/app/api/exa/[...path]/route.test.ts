@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from '@jest/globals';
 import { version } from 'uuid';
 import { NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
 import type { User } from '@kilocode/db/schema';
 import {
@@ -288,12 +289,31 @@ describe('POST /api/exa/[...path]', () => {
         'https://api.exa.ai/search',
         expect.objectContaining({
           method: 'POST',
-          headers: {
+          headers: new Headers({
             'Content-Type': 'application/json',
             'x-api-key': 'test-exa-key',
-          },
+          }),
         })
       );
+    });
+
+    it('rejects a malformed selected key without exposing provider credentials', async () => {
+      setUserAuth();
+      const previous = globalThis.__kilocodeServerSecretRead;
+      installServerSecretRead(async (name, env) =>
+        name === 'EXA_API_KEY' ? 'malformed\r\nfixture-key' : env
+      );
+      try {
+        const { POST } = await import('./route');
+        const response = await POST(makeRequest('/search') as never);
+        expect(response.status).toBe(500);
+        expect(mockedFetch).not.toHaveBeenCalled();
+        expect(mockedCaptureException).toHaveBeenCalledWith(
+          new Error('Exa authorization header is invalid')
+        );
+      } finally {
+        globalThis.__kilocodeServerSecretRead = previous;
+      }
     });
 
     it('preserves upstream status code in response', async () => {

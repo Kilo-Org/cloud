@@ -333,7 +333,7 @@ describe('usage analytics date window', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    mockResolveSnowflakeConfig.mockReturnValue(SNOWFLAKE_CONFIG);
+    mockResolveSnowflakeConfig.mockResolvedValue(SNOWFLAKE_CONFIG);
     mockExecuteSnowflakeStatement.mockResolvedValue([]);
   });
 
@@ -395,7 +395,7 @@ describe('usage analytics date window', () => {
 describe('usage analytics procedures', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockResolveSnowflakeConfig.mockReturnValue(SNOWFLAKE_CONFIG);
+    mockResolveSnowflakeConfig.mockResolvedValue(SNOWFLAKE_CONFIG);
     mockExecuteSnowflakeStatement.mockResolvedValue([]);
   });
 
@@ -627,7 +627,7 @@ describe('usage analytics procedures', () => {
     () => caller().getBreakdown({ ...baseFilters, dimension: 'model', metric: 'cost' }),
     () => caller().getTable({ ...baseFilters, groupBy: [] }),
   ])('rejects missing usage-source configuration with the terminal message', async invoke => {
-    mockResolveSnowflakeConfig.mockReturnValue(null);
+    mockResolveSnowflakeConfig.mockResolvedValue(null);
 
     // "Not configured" is permanent and must be distinguishable on the wire
     // from a configured warehouse that failed, which is retryable.
@@ -644,7 +644,7 @@ describe('usage analytics procedures', () => {
     () => caller().getBreakdown({ ...baseFilters, dimension: 'model', metric: 'cost' }),
     () => caller().getTable({ ...baseFilters, groupBy: [] }),
   ])('rejects a configured but failing warehouse with the retryable message', async invoke => {
-    mockResolveSnowflakeConfig.mockReturnValue(SNOWFLAKE_CONFIG);
+    mockResolveSnowflakeConfig.mockResolvedValue(SNOWFLAKE_CONFIG);
     mockExecuteSnowflakeStatement.mockRejectedValue(new Error('upstream response body'));
     const errorLog = jest.spyOn(console, 'error').mockImplementation(() => {});
 
@@ -721,7 +721,7 @@ describe('usage analytics procedures', () => {
 describe('autoModel analytics', () => {
   beforeEach(() => {
     jest.resetAllMocks();
-    mockResolveSnowflakeConfig.mockReturnValue(SNOWFLAKE_CONFIG);
+    mockResolveSnowflakeConfig.mockResolvedValue(SNOWFLAKE_CONFIG);
     mockExecuteSnowflakeStatement.mockResolvedValue([]);
   });
 

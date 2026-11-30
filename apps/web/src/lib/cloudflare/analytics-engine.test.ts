@@ -47,11 +47,11 @@ describe('queryAnalyticsEngine', () => {
     ).rejects.toThrow();
   });
 
-  it('includes the status and body when the query fails', async () => {
-    jest.spyOn(global, 'fetch').mockResolvedValue(new Response('syntax error', { status: 422 }));
+  it('reports the failed status without echoing the upstream body', async () => {
+    jest.spyOn(global, 'fetch').mockResolvedValue(new Response('ae-token', { status: 422 }));
 
-    await expect(queryAnalyticsEngine('SELEC', RowSchema, { timeoutMs: 1000 })).rejects.toThrow(
-      'Analytics Engine query failed (422): syntax error'
+    await expect(queryAnalyticsEngine('SELEC', RowSchema, { timeoutMs: 1000 })).rejects.toEqual(
+      new Error('Analytics Engine query failed (422)')
     );
   });
 

@@ -27,7 +27,7 @@ describe('verifyAndDeleteGitHubOrganizationInstallation', () => {
           },
         }) as never
     );
-    jest.mocked(getGitHubAppCredentials).mockReturnValue({
+    jest.mocked(getGitHubAppCredentials).mockResolvedValue({
       appId: '42',
       privateKey: 'private-key',
     } as never);
@@ -81,7 +81,7 @@ describe('verifyAndDeleteGitHubOrganizationInstallation', () => {
   });
 
   test('rejects unavailable credentials and non-204 delete responses', async () => {
-    jest.mocked(getGitHubAppCredentials).mockReturnValue({ appId: '', privateKey: '' } as never);
+    jest.mocked(getGitHubAppCredentials).mockResolvedValue({ appId: '', privateKey: '' } as never);
     await expect(
       verifyAndDeleteGitHubOrganizationInstallation({
         installationId: '123',
@@ -90,7 +90,7 @@ describe('verifyAndDeleteGitHubOrganizationInstallation', () => {
       })
     ).rejects.toThrow('credentials unavailable');
     mockDeleteInstallation.mockResolvedValue({ status: 202 });
-    jest.mocked(getGitHubAppCredentials).mockReturnValue({
+    jest.mocked(getGitHubAppCredentials).mockResolvedValue({
       appId: '42',
       privateKey: 'private-key',
     } as never);

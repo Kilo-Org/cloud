@@ -98,11 +98,11 @@ describe('dolthub-service', () => {
       globalThis.fetch = jest.fn().mockResolvedValue({
         ok: false,
         status: 400,
-        statusText: 'Bad Request',
+        statusText: 'Provider text must not be exposed',
       });
 
       await expect(exchangeDoltHubOAuthCode('bad-code')).rejects.toThrow(
-        'DoltHub token exchange failed: 400 Bad Request'
+        /^DoltHub token exchange failed: 400$/
       );
     });
 

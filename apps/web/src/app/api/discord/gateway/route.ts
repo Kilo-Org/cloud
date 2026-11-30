@@ -2,12 +2,12 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { Client, Events, GatewayIntentBits } from 'discord.js';
-import { DISCORD_BOT_TOKEN } from '@kilocode/web-shared/lib/config.server';
 import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { db, sql } from '@kilocode/web-shared/lib/drizzle';
 import { discord_gateway_listener } from '@kilocode/db';
+import { readDiscordBotToken } from '@/lib/discord-bot/credentials';
 import {
   parseForwardedGatewayMessageEvent,
   type ForwardedGatewayEvent,
@@ -63,7 +63,11 @@ export async function GET(request: NextRequest) {
     return new NextResponse('Unauthorized', { status: 401 });
   }
 
-  if (!DISCORD_BOT_TOKEN) {
+  const botToken = await readDiscordBotToken().catch(() => null);
+  if (botToken === null) {
+    return NextResponse.json({ error: 'Discord Gateway credentials unavailable' }, { status: 503 });
+  }
+  if (!botToken) {
     return NextResponse.json({ error: 'DISCORD_BOT_TOKEN is not configured' }, { status: 500 });
   }
 
@@ -81,15 +85,21 @@ export async function GET(request: NextRequest) {
     // Run the Gateway listener. Leader takeover + heartbeat start only after
     // the Discord connection is healthy (ClientReady), so a failed login never
     // causes the previous listener to shut down prematurely.
-    await runGatewayListener(webhookUrl, GATEWAY_DURATION_MS, abortController, listenerId, hp => {
-      heartbeatPromise = hp;
-    });
+    await runGatewayListener(
+      botToken,
+      webhookUrl,
+      GATEWAY_DURATION_MS,
+      abortController,
+      listenerId,
+      hp => {
+        heartbeatPromise = hp;
+      }
+    );
 
     return NextResponse.json({ status: 'completed', listenerId });
-  } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
-    console.error('[DiscordGateway] Gateway listener error:', errorMessage);
-    return NextResponse.json({ error: errorMessage }, { status: 500 });
+  } catch {
+    console.error('[DiscordGateway] Gateway listener failed', { listenerId });
+    return NextResponse.json({ error: 'Discord Gateway listener failed' }, { status: 500 });
   } finally {
     // Always stop heartbeat polling, even if runGatewayListener rejects
     abortController?.abort();
@@ -182,6 +192,7 @@ async function runHeartbeat(listenerId: string, abortController: AbortController
  * Respects the abort signal for clean shutdown when superseded.
  */
 async function runGatewayListener(
+  botToken: string,
   webhookUrl: string,
   durationMs: number,
   abortController: AbortController,
@@ -228,7 +239,7 @@ async function runGatewayListener(
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            'x-discord-gateway-token': DISCORD_BOT_TOKEN,
+            'x-discord-gateway-token': botToken,
           },
           body,
           signal,
@@ -242,11 +253,8 @@ async function runGatewayListener(
         }
         console.error('[DiscordGateway] Failed to forward event:', response.status);
         return;
-      } catch (error) {
-        if (!abortSignal.aborted) {
-          const errorMessage = error instanceof Error ? error.message : String(error);
-          console.error('[DiscordGateway] Error forwarding event:', errorMessage);
-        }
+      } catch {
+        if (!abortSignal.aborted) console.error('[DiscordGateway] Error forwarding event');
         return;
       }
     }
@@ -299,8 +307,8 @@ async function runGatewayListener(
       });
   });
 
-  client.on(Events.Error, error => {
-    console.error('[DiscordGateway] Client error:', error.message);
+  client.on(Events.Error, () => {
+    console.error('[DiscordGateway] Client error', { listenerId });
   });
 
   client.on('raw', (packet: { t: string; d: unknown }) => {
@@ -328,6 +336,6 @@ async function runGatewayListener(
     void forward.finally(() => inFlight.delete(forward));
   });
 
-  client.login(DISCORD_BOT_TOKEN).catch(cleanup);
+  client.login(botToken).catch(cleanup);
   return promise;
 }

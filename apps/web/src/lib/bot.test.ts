@@ -129,13 +129,13 @@ jest.mock('@/lib/bot/platform-helpers', () => ({
   getPlatformIntegrationByBotUserId: jest.fn(),
 }));
 
-jest.mock('@/lib/bot/platforms', () => ({
-  botPlatforms: {
+jest.mock('@/lib/bot/platforms/registry', () => ({
+  createBotPlatformRegistry: () => ({
     get: jest.fn(() => mockSlackBotPlatform),
     getByAdapter: jest.fn(() => mockSlackBotPlatform),
     require: jest.fn(() => mockSlackBotPlatform),
     requireByAdapter: jest.fn(() => mockSlackBotPlatform),
-  },
+  }),
 }));
 
 jest.mock('@/lib/bot/platforms/slack-webhook', () => ({
@@ -172,13 +172,16 @@ jest.mock('@sentry/nextjs', () => ({
 }));
 
 import { resolveKiloUserId, unlinkKiloUser } from '@/lib/bot-identity';
+import { createSlackAdapter } from '@chat-adapter/slack';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import { createChatState } from '@/lib/bot/state';
 import {
   canKiloUserAccessPlatformIntegration,
   getPlatformIntegration,
 } from '@/lib/bot/platform-helpers';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { processLinkedMessage } from '@/lib/bot/run';
-import { bot } from './bot';
+import { getBot } from './bot';
 
 const mockedResolveKiloUserId = jest.mocked(resolveKiloUserId);
 const mockedUnlinkKiloUser = jest.mocked(unlinkKiloUser);
@@ -204,13 +207,60 @@ function getMentionHandler() {
   return handler;
 }
 
+describe('bot credential rotation', () => {
+  it('rebuilds the rotated adapter without creating a new chat state', async () => {
+    const envBot = await getBot();
+    jest.clearAllMocks();
+    const signingSecret = '  fixture-selected-signing-key\r\n';
+    const originalReader = globalThis.__kilocodeServerSecretRead;
+    installServerSecretRead(
+      Object.assign(
+        async (name: string, env: string) =>
+          name === 'SLACK_SIGNING_SECRET' ? signingSecret : env,
+        { fromSts: (name: string) => name === 'SLACK_SIGNING_SECRET' }
+      )
+    );
+
+    try {
+      const selectedBot = await getBot();
+      expect(selectedBot).not.toBe(envBot);
+      await expect(getBot()).resolves.toBe(selectedBot);
+      expect(createSlackAdapter).toHaveBeenCalledTimes(1);
+      expect(createSlackAdapter).toHaveBeenCalledWith(expect.objectContaining({ signingSecret }));
+      expect(createChatState).not.toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = originalReader;
+    }
+  });
+
+  it('does not use the env adapter when the selected Slack encryption key is empty', async () => {
+    await getBot();
+    jest.mocked(createSlackAdapter).mockClear();
+    const originalReader = globalThis.__kilocodeServerSecretRead;
+    installServerSecretRead(
+      Object.assign(
+        async (name: string, env: string) => (name === 'SLACK_ENCRYPTION_KEY' ? '' : env),
+        { fromSts: (name: string) => name === 'SLACK_ENCRYPTION_KEY' }
+      )
+    );
+
+    try {
+      await expect(getBot()).rejects.toThrow('Slack adapter credentials unavailable');
+      expect(createSlackAdapter).not.toHaveBeenCalled();
+    } finally {
+      globalThis.__kilocodeServerSecretRead = originalReader;
+    }
+  });
+});
+
 describe('bot mention authorization', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     jest.clearAllMocks();
     mockSlackBotPlatform.getIdentity.mockReset();
     mockSlackBotPlatform.isEnabledForBot.mockReturnValue(true);
     mockSlackBotPlatform.canHandleMessage.mockReturnValue(true);
     mockSlackBotPlatform.promptLinkAccount.mockResolvedValue(undefined as never);
+    await getBot();
   });
 
   it('unlinks and prompts again when the linked user no longer has integration access', async () => {
@@ -262,5 +312,3 @@ describe('bot mention authorization', () => {
     });
   });
 });
-
-void bot;

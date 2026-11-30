@@ -61,7 +61,7 @@ async function getAuthenticatedGitHubUser(accessToken: string) {
 }
 
 async function exchangeGitHubUserAuthorizationCode(code: string, codeVerifier: string) {
-  const credentials = getGitHubAppCredentials('standard');
+  const credentials = await getGitHubAppCredentials('standard');
   if (!credentials.clientId || !credentials.clientSecret) {
     logDevelopmentAuthorizationFailure('missing_app_credentials', {
       hasClientId: Boolean(credentials.clientId),
@@ -158,7 +158,7 @@ export async function exchangeAndStoreGitHubUserAuthorization(input: {
   if (result.status === 'disconnect_existing_identity_first') {
     // This rejected App grant belongs to a different GitHub account. Never
     // revoke a grant already owned by another Kilo user or a provided token.
-    const credentials = getGitHubAppCredentials('standard');
+    const credentials = await getGitHubAppCredentials('standard');
     if (credentials.clientId && credentials.clientSecret) {
       const response = await fetch(
         `https://api.github.com/applications/${credentials.clientId}/grant`,

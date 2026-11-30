@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { beforeEach, describe, expect, test } from '@jest/globals';
 import type { Chat, WebhookOptions } from 'chat';
 import type { SlackAdapter } from '@chat-adapter/slack';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   SLACK_SIGNING_SECRET: 'test-signing-secret',
@@ -73,6 +74,26 @@ describe('createSlackWebhookHandler', () => {
     chat = makeChatStub();
     slackAdapter = makeSlackAdapterStub();
     handler = createSlackWebhookHandler(chat, slackAdapter);
+  });
+
+  test('verifies a selected signing secret without trimming it', async () => {
+    const secret = '  fixture-selected-key\n';
+    const originalReader = globalThis.__kilocodeServerSecretRead;
+    installServerSecretRead(Object.assign(async () => secret, { fromSts: () => true }));
+    try {
+      const body = JSON.stringify({ type: 'event_callback', event: { type: 'message' } });
+      const headers = signedHeaders(body);
+      const base = `v0:${headers['x-slack-request-timestamp']}:${body}`;
+      const signature = crypto.createHmac('sha256', secret).update(base).digest('hex');
+      expect((await handler(makeRequest(body, headers))).status).toBe(401);
+      expect(
+        (await handler(makeRequest(body, { ...headers, 'x-slack-signature': `v0=${signature}` })))
+          .status
+      ).toBe(200);
+      expect(slackAdapter.handleWebhook).toHaveBeenCalledTimes(1);
+    } finally {
+      globalThis.__kilocodeServerSecretRead = originalReader;
+    }
   });
 
   test('forwards a valid signed body to the adapter', async () => {

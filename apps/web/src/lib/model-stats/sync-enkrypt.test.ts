@@ -19,13 +19,9 @@ import type * as EnkryptIdentity from './enkrypt-identity';
 import { getEnkryptSyncHealth } from './enkrypt-status';
 import { syncEnkryptBenchmarks } from './sync-enkrypt';
 
-let mockApiKey: string | undefined = 'test-key';
 let mockEnabled = true;
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  get ENKRYPT_API_KEY() {
-    return mockApiKey;
-  },
   get ENKRYPT_SYNC_ENABLED() {
     return mockEnabled;
   },
@@ -83,7 +79,8 @@ async function expectFailure(
   expect(result).not.toHaveProperty('cause');
   expect(result.stack).not.toContain('unsafe-marker');
   expect(JSON.stringify(result)).not.toContain('unsafe-marker');
-  if (mockApiKey?.trim()) expect(JSON.stringify(result)).not.toContain(mockApiKey);
+  const apiKey = process.env.ENKRYPT_API_KEY;
+  if (apiKey?.trim()) expect(JSON.stringify(result)).not.toContain(apiKey);
   return result;
 }
 
@@ -186,7 +183,7 @@ describe('syncEnkryptBenchmarks with PostgreSQL', () => {
 
   beforeEach(async () => {
     mockEnabled = true;
-    mockApiKey = 'test-key';
+    jest.replaceProperty(process, 'env', { ...process.env, ENKRYPT_API_KEY: 'test-key' });
     jest.mocked(invalidateModelStatsCache).mockReset();
     mockDelay.mockReset().mockResolvedValue(undefined);
     mockMatch
@@ -243,6 +240,8 @@ describe('syncEnkryptBenchmarks with PostgreSQL', () => {
   });
 
   it('merges only Enkrypt JSONB and atomically stores last success and safe counts', async () => {
+    const apiKey = '  synthetic+key%:/=  ';
+    process.env.ENKRYPT_API_KEY = apiKey;
     await seedSuccess();
     mockFetch.mockResolvedValueOnce(
       Response.json({
@@ -331,7 +330,7 @@ describe('syncEnkryptBenchmarks with PostgreSQL', () => {
     });
     expect(mockFetch).toHaveBeenCalledWith('https://api.enkryptai.com/leaderboard/v2/scores', {
       method: 'GET',
-      headers: { apikey: 'test-key', 'X-Enkrypt-Leaderboard-Mode': 'public' },
+      headers: { apikey: apiKey, 'X-Enkrypt-Leaderboard-Mode': 'public' },
       signal: expect.any(AbortSignal),
       redirect: 'error',
       cache: 'no-store',
@@ -738,7 +737,7 @@ describe('syncEnkryptBenchmarks with PostgreSQL', () => {
   it.each([undefined, '', '   '])(
     'rejects missing key %# without fetch or database access',
     async key => {
-      mockApiKey = key;
+      process.env.ENKRYPT_API_KEY = key;
       const calls = [
         jest.spyOn(db, 'insert'),
         jest.spyOn(db, 'select'),
@@ -753,7 +752,7 @@ describe('syncEnkryptBenchmarks with PostgreSQL', () => {
 
   it('is disabled without fetch, database access, or configuration validation', async () => {
     mockEnabled = false;
-    mockApiKey = undefined;
+    delete process.env.ENKRYPT_API_KEY;
     const calls = [
       jest.spyOn(db, 'insert'),
       jest.spyOn(db, 'select'),

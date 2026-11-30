@@ -1,4 +1,5 @@
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 
 export type ControllerTelemetryRow = {
   timestamp: string;
@@ -40,7 +41,7 @@ export async function queryDiskUsage(
   }
 
   const accountId = getEnvVariable('R2_ACCOUNT_ID');
-  const token = getEnvVariable('CF_ANALYTICS_ENGINE_TOKEN');
+  const token = await readServerSecret('CF_ANALYTICS_ENGINE_TOKEN');
 
   if (!accountId || !token) {
     throw new Error('Missing Cloudflare Analytics Engine configuration');

@@ -55,14 +55,15 @@ jest.mock('ai', () => ({
   isStepCount: jest.fn(),
   generateText: jest.fn(async () => ({ text: 'Audit dependencies' })),
 }));
-jest.mock('@/lib/bot/platforms', () => ({
-  botPlatforms: {
+jest.mock('@/lib/bot/platforms', () => {
+  const botPlatforms = {
     requireByAdapter: () => ({
       getConversationContext: async () => '',
       documentationUrl: 'https://example.test/docs',
     }),
-  },
-}));
+  };
+  return { getBotPlatforms: async () => botPlatforms };
+});
 jest.mock('@/lib/bot/organization-model', () => ({
   resolveOrganizationBotModel: jest.fn(
     async ({ storedModelSlug }: { storedModelSlug: string }) => storedModelSlug

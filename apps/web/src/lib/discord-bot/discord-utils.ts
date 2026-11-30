@@ -1,5 +1,5 @@
 import 'server-only';
-import { DISCORD_BOT_TOKEN } from '@kilocode/web-shared/lib/config.server';
+import { readDiscordBotToken } from './credentials';
 import { buildDiscordApiUrl, isDiscordSnowflake, parseDiscordSnowflake } from './discord-id';
 
 /**
@@ -20,7 +20,8 @@ export async function replaceDiscordUserMentionsWithNames(
   text: string,
   guildId: string
 ): Promise<string> {
-  if (!DISCORD_BOT_TOKEN) return text;
+  const botToken = await readDiscordBotToken();
+  if (!botToken) return text;
 
   let validatedGuildId: string;
   try {
@@ -44,7 +45,7 @@ export async function replaceDiscordUserMentionsWithNames(
         const response = await fetch(
           buildDiscordApiUrl(['guilds', validatedGuildId, 'members', userId]),
           {
-            headers: { Authorization: `Bot ${DISCORD_BOT_TOKEN}` },
+            headers: { Authorization: `Bot ${botToken}` },
           }
         );
         if (response.ok) {

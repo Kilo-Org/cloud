@@ -84,7 +84,7 @@ function poolId(scope: 'user' | 'org', slug: string, routerId = ROUTER_ID): stri
  * pool_rank.
  */
 function mockSnowflake(rows: SnowflakeRow[]) {
-  mockResolveSnowflakeConfig.mockReturnValue({
+  mockResolveSnowflakeConfig.mockResolvedValue({
     accountHost: 'account.snowflakecomputing.com',
     jwtAccountIdentifier: 'ACCOUNT',
     username: 'user',

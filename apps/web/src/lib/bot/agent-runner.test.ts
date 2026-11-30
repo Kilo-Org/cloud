@@ -66,15 +66,16 @@ jest.mock('ai', () => ({
 jest.mock('@ai-sdk/openai-compatible', () => ({
   createOpenAICompatible: () => ({ chatModel: jest.fn() }),
 }));
-jest.mock('@/lib/bot/platforms', () => ({
-  botPlatforms: {
+jest.mock('@/lib/bot/platforms', () => {
+  const botPlatforms = {
     requireByAdapter: () => ({
       documentationUrl: 'https://kilo.ai/docs',
       getConversationContext: () => mockGetConversationContext(),
       getRequesterInfo: async () => ({ displayName: 'Requester', platform: 'github' }),
     }),
-  },
-}));
+  };
+  return { getBotPlatforms: async () => botPlatforms };
+});
 jest.mock('@/lib/bot/organization-model', () => ({
   resolveOrganizationBotModel: jest.fn(
     async ({ storedModelSlug }: { storedModelSlug: string }) => storedModelSlug

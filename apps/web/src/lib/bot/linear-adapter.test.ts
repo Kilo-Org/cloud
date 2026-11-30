@@ -1,4 +1,5 @@
 import { describe, expect, test } from '@jest/globals';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
 // Stub the chat-adapter Linear package to avoid pulling in network/runtime
 // initialization. The real adapter just receives a config object.
@@ -28,8 +29,31 @@ describe('linear-adapter module', () => {
     await expect(import('./linear-adapter')).resolves.toBeDefined();
   });
 
-  test('exports a configured linearAdapter instance', async () => {
-    const { linearAdapter } = await import('./linear-adapter');
-    expect(linearAdapter).toBeDefined();
+  test('creates the configured Linear adapter on first use', async () => {
+    const { getLinearAdapter } = await import('./linear-adapter');
+    await expect(getLinearAdapter()).resolves.toBeDefined();
+  });
+
+  test('does not use the cached environment adapter if an enrolled read fails', async () => {
+    const originalReader = globalThis.__kilocodeServerSecretRead;
+    const { getLinearAdapter } = await import('./linear-adapter');
+    const envAdapter = await getLinearAdapter();
+    const error = new Error('credential unavailable');
+    installServerSecretRead(
+      Object.assign(
+        async (name: string, envValue: string) => {
+          if (name === 'LINEAR_CLIENT_SECRET') throw error;
+          return envValue;
+        },
+        { fromSts: (name: string) => name === 'LINEAR_CLIENT_SECRET' }
+      )
+    );
+
+    try {
+      await expect(getLinearAdapter()).rejects.toThrow('Linear adapter credentials unavailable');
+    } finally {
+      globalThis.__kilocodeServerSecretRead = originalReader;
+    }
+    await expect(getLinearAdapter()).resolves.toBe(envAdapter);
   });
 });

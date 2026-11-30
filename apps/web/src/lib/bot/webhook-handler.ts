@@ -1,14 +1,13 @@
 import 'server-only';
 import { after } from 'next/server';
-import { bot } from '@/lib/bot';
+import { getBot } from '@/lib/bot';
 
-type Platform = keyof typeof bot.webhooks;
-
-export function handleWebhook(platform: string, request: Request): Response | Promise<Response> {
-  const handler = bot.webhooks[platform as Platform];
-  if (!handler) {
+export async function handleWebhook(platform: string, request: Request): Promise<Response> {
+  if (platform !== 'slack' && platform !== 'linear' && platform !== 'github') {
     return new Response('Unknown platform', { status: 404 });
   }
+  const bot = await getBot();
+  const handler = bot.webhooks[platform];
 
   return handler(request, {
     waitUntil: task => after(() => task),

@@ -20,11 +20,12 @@ jest.mock('@/lib/bot/platform-helpers');
 jest.mock('@/lib/integrations/linear-service', () => ({
   getLinearUserOAuthUrl: jest.fn(),
 }));
-jest.mock('@/lib/bot/platforms', () => ({
-  botPlatforms: {
+jest.mock('@/lib/bot/platforms', () => {
+  const botPlatforms = {
     require: jest.fn(() => ({ isEnabledForBot: mockIsEnabledForBot })),
-  },
-}));
+  };
+  return { getBotPlatforms: async () => botPlatforms };
+});
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 const mockedCreateLinearBotLinkState = jest.mocked(createLinearBotLinkState);

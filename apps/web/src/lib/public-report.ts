@@ -5,7 +5,11 @@ import type { ZodType } from 'zod';
 import { createCachedFetch } from '@kilocode/web-shared/lib/cached-fetch';
 import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import type { RedisKey } from '@kilocode/web-shared/lib/redis-keys';
-import { executeSnowflakeStatement, resolveSnowflakeConfig } from '@/lib/snowflake';
+import {
+  executeSnowflakeStatement,
+  getMissingSnowflakeEnvKeys,
+  resolveSnowflakeConfig,
+} from '@/lib/snowflake';
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
@@ -146,9 +150,10 @@ export function createPublicSnowflakeReport<Usage>({
 }) {
   return createPublicReport({
     ...options,
-    unavailable: () => (resolveSnowflakeConfig() ? null : 'Snowflake is not configured'),
+    unavailable: () =>
+      getMissingSnowflakeEnvKeys().length > 0 ? 'Snowflake is not configured' : null,
     load: async () => {
-      const config = resolveSnowflakeConfig();
+      const config = await resolveSnowflakeConfig();
       if (!config) {
         throw new Error('Snowflake is not configured');
       }

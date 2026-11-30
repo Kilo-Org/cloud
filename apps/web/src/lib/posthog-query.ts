@@ -1,4 +1,4 @@
-import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { posthogQueryRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import * as z from 'zod';
@@ -13,8 +13,7 @@ export type PostHogQueryResponse =
       status: 'ok';
       body: { results?: unknown[][] };
     }
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  | { status: 'error'; statusCode: number; error: any };
+  | { status: 'error'; statusCode: number; error: { error: string } };
 
 /**
  * Execute a HogQL query against PostHog's query API
@@ -24,7 +23,7 @@ export type PostHogQueryResponse =
  * @returns Query response with results or error
  */
 export async function posthogQuery(name: string, query: string): Promise<PostHogQueryResponse> {
-  const apiKey = getEnvVariable('POSTHOG_QUERY_API_KEY');
+  const apiKey = await readServerSecret('POSTHOG_QUERY_API_KEY');
   if (!apiKey) {
     throw new Error('No PostHog Query API Key');
   }
@@ -43,13 +42,15 @@ export async function posthogQuery(name: string, query: string): Promise<PostHog
       name,
     }),
     cache: 'no-store',
+  }).catch(() => {
+    throw new Error('PostHog query request failed');
   });
 
   if (!response.ok) {
     return {
       status: 'error',
       statusCode: response.status,
-      error: await response.json().catch(() => ({ error: 'Unknown error' })),
+      error: { error: 'PostHog query rejected' },
     };
   }
 

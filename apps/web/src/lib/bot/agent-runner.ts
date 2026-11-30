@@ -1,6 +1,6 @@
 import { BOT_USER_AGENT, BOT_VERSION, MAX_ITERATIONS, SUMMARY_MODEL } from '@/lib/bot/constants';
 import { getGitHubRepositoryFullNameFromThread } from '@/lib/bot/github-thread';
-import { botPlatforms, type BotPlatform } from '@/lib/bot/platforms';
+import { getBotPlatforms, type BotPlatform } from '@/lib/bot/platforms';
 import { composeBotAttachmentPromptContext, composeBotSystemPrompt } from '@/lib/bot/prompt';
 import { getGitHubRepositoryReference } from '@/lib/bot/platforms/github';
 import { buildPrSignature } from '@/lib/bot/pr-signature';
@@ -216,7 +216,7 @@ export async function runBotAgent(params: RunBotAgentParams): Promise<BotAgentCo
   const modelSlug = await resolveBotRunModel(params.platformIntegration);
   const owner = ownerFromIntegration(params.platformIntegration);
   const chatPlatform = params.thread.adapter.name;
-  const botPlatform = botPlatforms.requireByAdapter(params.thread.adapter);
+  const botPlatform = (await getBotPlatforms()).requireByAdapter(params.thread.adapter);
 
   // Build PR signature from requester info (display name + message permalink)
   let prSignature: string | undefined;

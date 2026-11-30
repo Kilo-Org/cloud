@@ -9,6 +9,7 @@ import {
   QDRANT_API_KEY,
   QDRANT_CLUSTER_RAM_GB,
 } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { chunkCountToSizeKbSql } from '@/lib/code-indexing/util';
 import {
   CODE_INDEXING_GONE_MESSAGE,
@@ -300,7 +301,7 @@ export const codeIndexingAdminRouter = createTRPCRouter({
     const telemetryResponse = await fetch(telemetryUrl, {
       method: 'GET',
       headers: {
-        'api-key': QDRANT_API_KEY || '',
+        'api-key': await readServerSecret('QDRANT_API_KEY', QDRANT_API_KEY),
       },
     });
 

@@ -7,6 +7,12 @@ import {
   serverSecretReadInstalled,
 } from '@kilocode/web-shared/lib/server-secret';
 
+type RedisState = ReturnType<typeof createRedisState>;
+type RedisClient = ReturnType<RedisState['getClient']>;
+type ChatState = StateAdapter & {
+  getClient?: () => RedisClient | Promise<RedisClient | undefined>;
+};
+
 // The adapter can log a Redis protocol error before its connect promise settles.
 // Never pass on SDK messages or error fields, which can contain an echoed credential.
 const redisLogger: Logger = {
@@ -23,7 +29,7 @@ const redisLogger: Logger = {
   warn: () => console.warn('Bot Redis adapter warning'),
 };
 
-function createSafeRedisState(url?: string): StateAdapter {
+function createSafeRedisState(url?: string): RedisState {
   const unavailable = 'Bot Redis state is unavailable';
   try {
     const adapter = createRedisState({ url, logger: redisLogger });
@@ -42,7 +48,7 @@ function createSafeRedisState(url?: string): StateAdapter {
   }
 }
 
-export function createChatState(): StateAdapter {
+export function createChatState(): ChatState {
   const source = process.env.SECRETS_SOURCE;
   if (source === undefined || source === 'env') {
     return process.env.REDIS_URL ? createSafeRedisState() : createMemoryState();
@@ -50,8 +56,8 @@ export function createChatState(): StateAdapter {
 
   // Chat holds one state for its lifetime. Do not swap Redis connections between operations
   // such as acquiring and releasing the same lock.
-  let state: Promise<StateAdapter> | undefined;
-  async function createState(): Promise<StateAdapter> {
+  let state: Promise<ChatState> | undefined;
+  async function createState(): Promise<ChatState> {
     if (!serverSecretReadInstalled()) throw new Error('The server secret read is not installed');
     const url = await readServerSecret('REDIS_URL');
     if (url) return createSafeRedisState(url);
@@ -59,7 +65,7 @@ export function createChatState(): StateAdapter {
     return createMemoryState();
   }
 
-  function use<T>(operation: (adapter: StateAdapter) => Promise<T>): Promise<T> {
+  function use<T>(operation: (adapter: ChatState) => Promise<T>): Promise<T> {
     state ??= createState().catch((error: unknown) => {
       state = undefined;
       throw error;
@@ -78,6 +84,12 @@ export function createChatState(): StateAdapter {
     extendLock: (...args) => use(adapter => adapter.extendLock(...args)),
     forceReleaseLock: (...args) => use(adapter => adapter.forceReleaseLock(...args)),
     get: <T>(key: string) => use(adapter => adapter.get<T>(key)),
+    getClient: () =>
+      use(async adapter => {
+        if (!adapter.getClient) return undefined;
+        await adapter.connect();
+        return adapter.getClient();
+      }),
     getList: <T>(key: string) => use(adapter => adapter.getList<T>(key)),
     isSubscribed: (...args) => use(adapter => adapter.isSubscribed(...args)),
     queueDepth: (...args) => use(adapter => adapter.queueDepth(...args)),

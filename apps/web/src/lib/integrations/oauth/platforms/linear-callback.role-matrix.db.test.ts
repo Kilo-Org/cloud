@@ -23,7 +23,7 @@ import {
   getConflictingLinearInstallation,
   upsertLinearInstallation,
 } from '@/lib/integrations/linear-service';
-import { bot } from '@/lib/bot';
+import type { getBot } from '@/lib/bot';
 import { handleLinearOAuthCallback } from './linear-callback';
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
@@ -32,13 +32,14 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromAuth: jest.fn(),
 }));
-jest.mock('@/lib/bot', () => ({
-  bot: {
+jest.mock('@/lib/bot', () => {
+  const bot = {
     initialize: jest.fn(async () => undefined),
     getAdapter: jest.fn(),
     getState: jest.fn(() => ({ kind: 'state' })),
-  },
-}));
+  };
+  return { getBot: async () => bot, bot };
+});
 jest.mock('@/lib/bot-identity', () => ({
   linkKiloUser: jest.fn(async () => undefined),
   unlinkTeamKiloUsers: jest.fn(async () => 0),
@@ -47,7 +48,7 @@ jest.mock('@/lib/bot/linear-link-state', () => ({
   verifyLinearBotLinkState: jest.fn(async () => null),
 }));
 jest.mock('@/lib/bot/platforms', () => ({
-  botPlatforms: { require: jest.fn(() => ({ isEnabledForBot: jest.fn() })) },
+  getBotPlatforms: async () => ({ require: jest.fn(() => ({ isEnabledForBot: jest.fn() })) }),
 }));
 jest.mock('@/lib/slack-bot/model-allow-list', () => ({
   getDefaultAllowedModel: jest.fn(async () => 'test/default-model'),
@@ -70,6 +71,7 @@ const mockedExchangeLinearOAuthCode = jest.mocked(exchangeLinearOAuthCode);
 const mockedFetchLinearOAuthIdentity = jest.mocked(fetchLinearOAuthIdentity);
 const mockedGetConflictingLinearInstallation = jest.mocked(getConflictingLinearInstallation);
 const mockedUpsertLinearInstallation = jest.mocked(upsertLinearInstallation);
+const bot = jest.requireMock<{ bot: Awaited<ReturnType<typeof getBot>> }>('@/lib/bot').bot;
 const mockedBotGetAdapter = jest.mocked(bot.getAdapter);
 
 const WORKSPACE_ID = 'f1c9d0d8-2c3f-4b7e-9f61-0f5f0c2f7a10';

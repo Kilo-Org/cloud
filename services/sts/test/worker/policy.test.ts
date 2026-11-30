@@ -1345,6 +1345,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'uts:browser-sessions.end': 'UTS',
     'uts:api-credentials.revoke': 'UTS',
     'uts:token-exchange': 'UTS',
+    'uts:bot-token.mint': 'UTS',
     'ai-gateway-secure-proxy:request.forward': 'phase 4',
     'usage-ingest:usage.publish': 'phase 4',
     'web:usage.record': 'phase 4',
@@ -1450,6 +1451,31 @@ describe('phase 2 C1 grants of the shipped policies', () => {
         .filter(([, senders]) => senders.includes(workload))
         .map(([scope]) => scope);
       expect(policyFor('production', workload)?.scopes).toEqual(own);
+    }
+  });
+});
+
+describe('Bouncer Watch credentials', () => {
+  it('grants only the Watch Worker its production bot mint scope and replica URL, with no lease', () => {
+    const mintScope = 'uts:bot-token.mint';
+    expect(policyFor('production', 'bouncer-watch')).toMatchObject({
+      audiences: ['uts'],
+      scopes: [mintScope],
+      identity: { kind: 'worker-binding' },
+      secrets: [
+        'BOUNCER_WATCH_AXIOM_QUERY_TOKEN',
+        'BOUNCER_WATCH_REPLICA_URL',
+        'BOUNCER_WATCH_SLACK_BOT_TOKEN',
+        'BOUNCER_WATCH_SLACK_FISHY_WEBHOOK_URL',
+      ],
+      dynamic: [],
+    });
+    for (const environment of STS_ENVIRONMENTS) {
+      const holders = policyIndex
+        .forEnvironment(environment)
+        .filter(policy => policy.scopes.includes(mintScope))
+        .map(policy => policy.workload);
+      expect(holders).toEqual(environment === 'production' ? ['bouncer-watch'] : []);
     }
   });
 });

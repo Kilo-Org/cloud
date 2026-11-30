@@ -10,7 +10,7 @@ import {
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { createOAuthState } from '@/lib/integrations/oauth-state';
-import { bot } from '@/lib/bot';
+import type { getBot } from '@/lib/bot';
 import {
   exchangeSlackOAuthCode,
   getConflictingSlackInstallation,
@@ -22,13 +22,14 @@ const mockConsumeProviderOAuthAttempt = jest.fn(async (_input: unknown) => true)
 const mockCancelProviderOAuthAttempt = jest.fn(async (_input: unknown) => true);
 
 jest.mock('@kilocode/web-shared/lib/user/server');
-jest.mock('@/lib/bot', () => ({
-  bot: {
+jest.mock('@/lib/bot', () => {
+  const bot = {
     initialize: jest.fn(async () => undefined),
     getAdapter: jest.fn(),
     getState: jest.fn(() => ({ kind: 'state' })),
-  },
-}));
+  };
+  return { getBot: async () => bot, bot };
+});
 jest.mock('@/lib/integrations/slack-service', () => {
   const actual = jest.requireActual('@/lib/integrations/slack-service');
   return {
@@ -61,6 +62,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => {
 });
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
+const bot = jest.requireMock<{ bot: Awaited<ReturnType<typeof getBot>> }>('@/lib/bot').bot;
 const mockedBotGetAdapter = jest.mocked(bot.getAdapter);
 const mockedExchangeSlackOAuthCode = jest.mocked(exchangeSlackOAuthCode);
 const mockedGetConflictingSlackInstallation = jest.mocked(getConflictingSlackInstallation);

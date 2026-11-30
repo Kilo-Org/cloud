@@ -6,6 +6,7 @@ import {
   GOOGLE_WORKSPACE_OAUTH_CLIENT_ID,
   GOOGLE_WORKSPACE_OAUTH_REDIRECT_URI,
 } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import type { GoogleCapability } from '@/lib/integrations/google/capabilities';
 import {
@@ -54,8 +55,12 @@ export function resolveGoogleOAuthRedirectURI(): string {
   return GOOGLE_WORKSPACE_OAUTH_REDIRECT_URI;
 }
 
-function createGoogleOAuthClient(): OAuth2Client {
-  if (!GOOGLE_WORKSPACE_OAUTH_CLIENT_ID || !GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET) {
+async function createGoogleOAuthClient(): Promise<OAuth2Client> {
+  const clientSecret = await readServerSecret(
+    'GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET',
+    GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET
+  );
+  if (!GOOGLE_WORKSPACE_OAUTH_CLIENT_ID || !clientSecret) {
     throw new Error('Google Workspace OAuth credentials are not configured');
   }
 
@@ -63,16 +68,16 @@ function createGoogleOAuthClient(): OAuth2Client {
 
   return new OAuth2Client({
     clientId: GOOGLE_WORKSPACE_OAUTH_CLIENT_ID,
-    clientSecret: GOOGLE_WORKSPACE_OAUTH_CLIENT_SECRET,
+    clientSecret,
     redirectUri,
   });
 }
 
-export function buildGoogleOAuthUrl(
+export async function buildGoogleOAuthUrl(
   state: string,
   capabilities: readonly GoogleCapability[]
-): string {
-  const oauthClient = createGoogleOAuthClient();
+): Promise<string> {
+  const oauthClient = await createGoogleOAuthClient();
   const scopes = resolveGoogleScopesForCapabilities(capabilities);
 
   return oauthClient.generateAuthUrl({
@@ -92,8 +97,7 @@ async function fetchGoogleUserInfo(accessToken: string): Promise<GoogleUserInfoR
   });
 
   if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(`Google userinfo request failed: ${errorText}`);
+    throw new Error(`Google userinfo request failed (${response.status})`);
   }
 
   return (await response.json()) as GoogleUserInfoResponse;
@@ -103,8 +107,10 @@ export async function exchangeGoogleOAuthCode(
   code: string,
   requestedCapabilities: readonly GoogleCapability[]
 ): Promise<GoogleOAuthExchangeResult> {
-  const oauthClient = createGoogleOAuthClient();
-  const tokenResponse = await oauthClient.getToken({ code });
+  const oauthClient = await createGoogleOAuthClient();
+  const tokenResponse = await oauthClient.getToken({ code }).catch(() => {
+    throw new Error('Google Workspace OAuth token exchange failed');
+  });
   const tokens = tokenResponse.tokens;
 
   if (!tokens.access_token) {

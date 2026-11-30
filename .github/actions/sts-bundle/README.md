@@ -8,6 +8,7 @@ a port of Kilo-Org/kilocode's `.github/actions/kilo-credentials` with this repos
 | Workflow | Job | Workload | Keys |
 |---|---|---|---|
 | `.github/workflows/cloud-agent-e2e.yml` | `tests` | `ci-cloud-agent-e2e` | `E2E_ACCESS_CLIENT_ID`, `E2E_ACCESS_CLIENT_SECRET` |
+| `.github/workflows/decide-vercel-apps.yml` | `verify` | `ci-vercel-decision` | `VERCEL_TOKEN_APP`, `VERCEL_TOKEN_AI_GATEWAY` |
 | `.github/workflows/stage-vercel-deployment.yml` | `stage` | `ci-vercel-stage-<environment>-<project>`, one per caller's `target_environment` and `vercel_project`, in GitHub environment `<environment>-vercel-<project>` | that project's token only: `VERCEL_TOKEN_APP`, `VERCEL_TOKEN_AI_GATEWAY` or `VERCEL_TOKEN_AI_GATEWAY_SECURE_PROXY` |
 | `.github/workflows/promote-vercel-deployment.yml` | `promote` | `ci-vercel-promote` | `VERCEL_TOKEN`, `AXIOM_ANNOTATION_TOKEN` (best-effort) |
 | `.github/workflows/promote-vercel-deployment.yml` | `promote` (secure proxy) | `ci-vercel-promote-secure-proxy` | `VERCEL_TOKEN` only |
@@ -30,6 +31,10 @@ policies split the token readers by GitHub environment: `ci-kilo-app-release-pre
 `build-and-submit` job, so the App key in the `release` bundle never reaches preflight.
 Both accept `push`, `schedule` and `workflow_dispatch`. `EXPO_CI_SECRET_SOURCE=sts` selects STS for
 both jobs; unset or `secret` selects their original GitHub secrets.
+
+The `ci-vercel-decision` policy pins `decide-vercel-apps.yml` at `refs/heads/main`, the environment
+`production-vercel-decision` and the three events its callers run on. Both values resolve from the
+production manager's `/shared` folder; D115 forbids a duplicate `/ci` copy.
 
 **Opt-in, per target.** The Vercel stage and promote jobs read their bundle only when the repository
 variable `VERCEL_CI_SECRET_SOURCE` (production; staging uses `VERCEL_CI_SECRET_SOURCE_STAGING`) is
@@ -119,6 +124,15 @@ job therefore installs nothing: the `build` job installs with `--frozen-lockfile
 has no `id-token`, and hands the installed workspace over as an artifact. The `tests` job reads the
 bundle, downloads that workspace and runs the driver with the package's own `tsx`, without a
 package manager. The exposure left is the runtime code of packages pinned by the lockfile.
+
+**Exception, `decide-vercel-apps.yml` `verify` (M64).** The decision workflow is reusable because
+both deploy pipelines call it with their own guarded inputs, so its token carries its own
+`job_workflow_ref` whatever caller invoked it. The policy therefore pins the one file, one
+environment (`production-vercel-decision`, which admits `main` alone) and the three events both
+callers run on, and its bundle holds only the two project tokens the read needs. The read runs
+before any candidate checkout or package install, and the job that checks out and installs has no
+`id-token`. M64 authorizes this exact exception; it does not widen the D53/M112 carve-out to this
+file.
 
 **Exception, a tool that consumes the token.** Where the credential's only consumer is a
 third-party CLI, that CLI runs with the token; no split can avoid it. Each such job installs

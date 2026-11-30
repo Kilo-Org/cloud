@@ -717,6 +717,7 @@ no token, lease or deploy token; their bundles are `/ci/<workload>`, read with
 | `ci-vercel-stage-staging-app` | production | `staging-vercel-app` | `stage-vercel-deployment.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `VERCEL_TOKEN_APP` |
 | `ci-vercel-stage-staging-ai-gateway` | production | `staging-vercel-ai-gateway` | `stage-vercel-deployment.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `VERCEL_TOKEN_AI_GATEWAY` |
 | `ci-vercel-promote` | production | `production` | `promote-vercel-deployment.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `VERCEL_TOKEN`, `AXIOM_ANNOTATION_TOKEN` |
+| `ci-vercel-decision` | production | `production-vercel-decision` | `decide-vercel-apps.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `VERCEL_TOKEN_APP`, `VERCEL_TOKEN_AI_GATEWAY` |
 | `ci-cloud-agent-sentry` | production | `production` | `cloud-agent-sentry-sourcemaps.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `SENTRY_AUTH_TOKEN` |
 | `ci-cloud-agent-sentry-staging` | production | `staging` | `cloud-agent-sentry-sourcemaps.yml` | `workflow_run`, `schedule`, `workflow_dispatch` | `SENTRY_AUTH_TOKEN` |
 | `ci-kilo-app-release` | production | `release` | `kilo-app-release.yml` | `push`, `schedule`, `workflow_dispatch` | `EXPO_TOKEN`, `KILOCODE_MAINTAINER_APP_KEY` |
@@ -731,11 +732,12 @@ presents the same `job_workflow_ref`, so the `environment` claim is what keeps o
 job from opening another project's token. The promote policy holds the one team token
 (`VERCEL_TOKEN`), which a project token cannot replace: promotion with the project tokens failed
 and was reverted (#5513). The Vercel project tokens can deploy production, so the staging stage
-policies read them from the production manager too. The first eight are reusable workflows: a
+policies read them from the production manager too. The first nine are reusable workflows: a
 deploy workflow's own file belongs to its trigger-only policy (see "Trigger-only policies" below),
-so the reader jobs live in files of their own, and `scripts/sts-bundle-callers.test.mjs` pins every
-caller. Their callers run on `workflow_run`, `schedule` and `workflow_dispatch`, which those
-policies accept under the D53/M112 carve-out (manager ruling M112, extending D53):
+so the reader jobs live in files of their own, and `scripts/deployment-workflows.test.mjs` pins
+every caller of `decide-vercel-apps.yml` and the OIDC scope its jobs request. Their callers run on
+`workflow_run`, `schedule` and `workflow_dispatch`, which those policies accept under the D53/M112
+carve-out (manager ruling M112, extending D53):
 `D53_M112_CI_BUNDLE_CARVE_OUT` in `src/policy/schema.ts` lists exactly
 `stage-vercel-deployment.yml`, `promote-vercel-deployment.yml` and
 `cloud-agent-sentry-sourcemaps.yml`, and admits a policy only when it is a `Kilo-Org/cloud` policy
@@ -743,8 +745,19 @@ on `refs/heads/main`, binds a GitHub environment, names exactly one of those fil
 event beyond those three, holds at least one secret, and grants no token, dynamic grant or
 environment grant. These jobs already received the same values as GitHub secrets on the same
 triggers; the environments `production`, `staging` and `release` admit deployments from `main`
-only (read back 2026-11-27), and the five `*-vercel-*` environments must be created with the same
+only (read back 2026-11-27), and the six `*-vercel-*` environments must be created with the same
 `main`-only branch policy before the first run.
+
+`ci-vercel-decision` is the M64 exception (Igor, 2026-11-28), separate from D53/M112 so that other
+policies over `decide-vercel-apps.yml` inherit nothing: the Vercel decision job reads both projects'
+tokens to compare each serving deployment against the candidate, and it is reusable, so its token
+names its own `job_workflow_ref` whatever caller invoked it. `CI_VERCEL_DECISION_BUNDLE_EXCEPTION`
+in `src/policy/schema.ts` pins the workload, the environment `production-vercel-decision` (with a
+`main`-only branch policy), `refs/heads/main`, the one workflow file, the three events, the
+manager environment and exactly `VERCEL_TOKEN_APP` and `VERCEL_TOKEN_AI_GATEWAY` from the
+production `/shared` folder (D115: no duplicate local copy), with no token, dynamic or environment
+grant. The trusted read runs before any candidate checkout or package install; the job that runs
+candidate code has no `id-token`.
 
 Out-of-band alerting stays outside STS, like its bootstrap credentials:
 

@@ -224,9 +224,11 @@ A message that never ACKs exhausts the shared 20-retry budget and goes to the DL
 so the DLQ can hold all three kinds. A recognized admission 429 takes the admission
 retry schedule. Only the explicitly marked class-only rejection is exempt from invocation failure.
 The invocation launch budget is shared. Consumer settings are unchanged. On the
-writer, these queue writes take the `non_llm` admission class described under
-[writer admission protection](#writer-admission-protection); its ceiling rejection
-is a recognized `queue_limit` 429.
+writer, these queue writes take the independent tagged admission described under
+[writer admission protection](#writer-admission-protection), a dedicated two-write
+budget with its own two-connection pool that leaves the LLM eight-admission gate
+untouched; its ceiling rejection is a recognized `queue_limit` 429 carrying the
+`x-usage-class-limit: non_llm` header.
 
 "Consumer settings" above means the existing shared consumer, which keeps its settings and still
 drains tagged messages published to it. With the cutover switch on, new tagged traffic has its
@@ -604,9 +606,11 @@ verifies all eight LLM admissions and the tagged class-only rejection.
 
 `usage_writer_admission` diagnostics sample admitted decisions at 1% and warn on
 all rejected decisions. Fields contain only the bounded caller/outcome/reason,
-`writer_class` (`queue` or `non_llm`), active count/limit, `active_non_llm` and
-`non_llm_limit`, pool gauges/max, and sample rate; diagnostic failures cannot
-change admission or persistence results.
+`writer_class` (`queue` for LLM or `non_llm` for tagged), active count/limit,
+pool gauges/max, and sample rate. The tagged gate also reports `active_non_llm`
+and `non_llm_limit`, which equal its active count and limit because the whole
+tagged pool is the non-LLM class. Diagnostic failures cannot change admission or
+persistence results.
 
 The source policy remains finite: initial delivery plus up to **20 retries**
 under the native congestion schedule above. Sustained overload can exhaust that
@@ -1110,7 +1114,7 @@ Worker as `/usage`, and the ingress wraps it in the tagged queue envelope. See `
 
 The producer depends on the gateway accepting an optional `usageId` in Enkrypt handoff
 replies, the web app's Enkrypt usage route echoing `usageId` under queue writer admission,
-and the writer's small non-LLM admission class plus the consumer that routes tagged Enkrypt
+and the writer's dedicated non-LLM admission class plus the consumer that routes tagged Enkrypt
 messages and the `/enkrypt-usage` ingress. These shipped ahead of the producer; nothing posts
 to the ingress before the producer is deployed.
 
@@ -1158,8 +1162,9 @@ LLM messages, so a tagged writer 503 or unmarked 429 (the explicitly marked clas
 does not fail an invocation) fails only a tagged invocation and only affects Cloudflare's scaling
 of this consumer, and tagged backlog and retries do not delay the shared queue. Enkrypt and Exa
 fallback do share this queue with each other. It does **not** isolate the writer, its pool or
-the database: queue writes still take the writer's `non_llm` admission class (at most 2 of the 8
-admitted writes, pool 10, per writer runtime), and tagged writes still touch the same
+the database: queue writes still take the writer's independent tagged admission (a dedicated
+two-write budget on its own two-connection pool, leaving all eight LLM admissions and the
+ten-connection LLM pool available per writer runtime), and tagged writes still touch the same
 organization rows as other usage.
 
 Consumer settings: batch `1`, timeout `0`, cap `50` in production and `10` in staging, retries
@@ -1172,10 +1177,11 @@ These are configured ceilings, not measured database capacity:
   staging, across Enkrypt and Exa fallback together. It is not a fleet-wide tagged limit: while
   the switch is off, after a rollback, or while legacy tagged messages drain, the shared
   consumer (up to 450 writer calls, shared with LLM) can process tagged messages at the same
-  time. Writer admission is unchanged: a call beyond a writer runtime's `non_llm`
-  ceiling gets the marked class-only 429 and retries on the admission schedule without failing
-  the invocation. How many of those 50 calls the writer and database actually complete at once
-  depends on writer runtimes and database load, which this ceiling does not measure.
+  time. Writer admission still bounds tagged writes independently: a call beyond a writer
+  runtime's tagged (`non_llm`) ceiling gets the marked class-only 429 and retries on the
+  admission schedule without failing the invocation. How many of those 50 calls the writer and
+  database actually complete at once depends on writer runtimes and database load, which this
+  ceiling does not measure.
 - A renewed Enkrypt surge, or a burst of Exa fallback during a direct-write outage, beyond what
   that allows shows up as backlog in this queue rather than as concurrent writes on the shared
   consumer. The cost is accounting latency for both kinds under such a burst: the backlog is

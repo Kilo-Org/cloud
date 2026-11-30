@@ -14,11 +14,14 @@ export default defineConfig({
         // Route tests run production, which reads NEXTAUTH_SECRET only through the STS binding;
         // a route test defines its own binding. Pin WORKER_ENV, since a local .dev.vars
         // (`development`) would otherwise override the wrangler var and read the Secrets Store.
-        bindings: { WORKER_ENV: 'production' },
+        bindings: { WORKER_ENV: 'production', USER_BEARER_ACCEPT: 'legacy-only' },
         serviceBindings: {
           EVENT_SERVICE_SELF: kCurrentWorker,
           // The wrangler config binds the deployed `sts`; tests resolve that name to the stub.
           STS: 'sts-stub',
+          UTS_FEED: () => {
+            throw new Error('Tests requiring UTS must install their own feed');
+          },
         },
         // Worker unit tests resolve the STS binding to the stub below instead of the deployed
         // broker. The binding names the `SecretsBroker` entrypoint, so the stub exports it; it

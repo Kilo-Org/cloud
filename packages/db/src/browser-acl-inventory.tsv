@@ -3,11 +3,10 @@
 # Each row applies only to these exact source bytes. Review the complete source before changing a row.
 # For a symlink, the digest covers the link payload, a NUL separator, and the target bytes.
 # Percent-escape the first character of each marker within a path so it is not embedded in this file.
-.github/actions/sts-bundle/README.md	a8400e903ae3ad9332876b5245f2c97b2caa3447495c37388dcedbfc00da7fda	none
-.github/actions/sts-bundle/action.yml	628a9aa725089ebc8ed0e71d37c4462b1ff5dfbf1cac5c60f7fd47e976cfe1d4	none
+.github/actions/sts-bundle/README.md	20899f49736b1b241d611b351058bba0f4a390d45849700efa7745743bcc9444	none
+.github/actions/sts-bundle/action.yml	60a9202c31c31387eda06b2eaddc17e03af7761ec9970876795f277b6c66132e	none
 .github/workflows/deploy-production.yml	483f7a3c7952d35116cd616d6a80ea17339ddb54cf11a784e2a3ab30be74f82e	none
 .github/workflows/deploy-staging.yml	a48bffbf22e8d90cfe8b871dc83e96dabaf29ff0159b60a64740dfab49de40d5	none
-.github/workflows/kilo-app-changelog-history.yml	3036a034040f33f37028e633cd025c623301b8cafece408511375f2c1063f196	none
 .plans/contributor-champion-credits.md	755e95413d89df1ce7c56cc44f2736534f19ddad1cd74422ac0e5503752c58e1	none
 .plans/kilo-pass-welcome-promo-card-fingerprint-guard.md	6f3360e4967af6a8eb35259e5c99db05317d24b4b41dac88ea95f155457c286a	none
 .plans/kiloclaw-billing-credits.md	fa0de605a4bc0a7fb39f203102b78906df5b0bf6f8163a19344587b6dac92cce	none
@@ -1402,7 +1401,7 @@ services/sts/test/repo/secrets-copier.test.ts	246d00f4c803cdedd949962d323c6fd517
 services/sts/test/repo/worker-configs.ts	74078ec552876b3671f9902984dd3fb33141c2145bde757b44c5e311a831750a	none
 services/sts/test/worker/attest.test.ts	10c6d640fdb3a24280982167a7ae1ada86fe6ef86ef6996703c9ef21f400068e	none
 services/sts/test/worker/bundle-do.test.ts	7fb654147fffaeb8a0a494e21dd3e33f444857f4ddfc499bd042cdfcfdeb7ae8	none
-services/sts/test/worker/ci-cloud-policies.test.ts	84d243fa92799c28a6783d307a817a1ec3ab668934570da2be81ad8e40c962ff	none
+services/sts/test/worker/ci-cloud-policies.test.ts	506cd1078e010cdf751d79da1505bf8f6b4e4cb7cd1d3717c49cbb0819baf99b	none
 services/sts/test/worker/ci-kilocode-policies.test.ts	dd269450838e4aba0493e8618dbdf38ad5a7b491f3d85790c3f0c3ff3b80925e	none
 services/sts/test/worker/cloud-deploy-policy.test.ts	278762cafc553f02e782391f955f3a06b24b2fd00170cc465a24593caaf500db	none
 services/sts/test/worker/deploy-token.test.ts	17b890e78875027e40509d348ff4df7fa211658f0a4a015817cd7c0adf4f4f05	none

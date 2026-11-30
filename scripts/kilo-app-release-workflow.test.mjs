@@ -85,13 +85,13 @@ function validateEasCli(workflow, mobilePackage, easConfig, lockfile) {
   for (const line of lines) {
     assert.match(
       line,
-      /\bpnpm exec eas (?:env:|build|submit)\b/,
+      /\.\/node_modules\/\.bin\/eas (?:env:|build|submit)\b/,
       `the workflow must run the installed CLI: ${line.trim()}`
     );
     // A step may nest one call inside another, as the build does inside
     // env:exec, so every call on the line has to name the installed binary.
     assert.doesNotMatch(
-      line.replace(/\bpnpm exec eas (?=env:|build|submit)/g, ''),
+      line.replace(/\.\/node_modules\/\.bin\/eas (?=env:|build|submit)/g, ''),
       /\b(?:pnpx\s+)?eas(?:-cli)?\b/,
       `every EAS CLI call must run the installed binary: ${line.trim()}`
     );
@@ -402,7 +402,14 @@ function validate(workflow) {
 
   // The cost gate is the last thing before any build: every job that builds or
   // submits needs it, not only the build itself.
-  for (const jobName of ['validate', 'reuse', 'preflight', 'build-and-submit', 'bump-version']) {
+  for (const jobName of [
+    'validate',
+    'reuse',
+    'app-workspace',
+    'preflight',
+    'build-and-submit',
+    'bump-version',
+  ]) {
     assert.match(
       workflow.jobs[jobName].if ?? '',
       /needs\.check-changes\.outputs\.allowed == 'true'/,
@@ -413,6 +420,63 @@ function validate(workflow) {
     (workflow.jobs.validate.needs ?? []).includes('check-changes'),
     'validate must depend on check-changes'
   );
+
+  // The Expo family flag selects scoped bundles or the original GitHub secret.
+  // The install job cannot request OIDC, and STS failure never falls back.
+  const stsCondition = "vars.EXPO_CI_SECRET_SOURCE == 'sts' && github.ref == 'refs/heads/main'";
+  const selectedExpoToken =
+    "${{ steps.sts.outputs.EXPO_TOKEN || (vars.EXPO_CI_SECRET_SOURCE != 'sts' && secrets.EXPO_TOKEN) || '' }}";
+  // The preflight holds EXPO_TOKEN alone, so the build's release bundle can
+  // later carry the release App key without the preflight receiving it.
+  const tokenJobs = {
+    preflight: {
+      environment: 'release-expo-preflight',
+      workload: 'ci-kilo-app-release-preflight',
+    },
+    'build-and-submit': { environment: 'release', workload: 'ci-kilo-app-release' },
+  };
+  assert.equal(workflow.jobs['app-workspace'].permissions?.['id-token'], undefined);
+  assert.equal(workflow.jobs.preflight.environment?.name, 'release-expo-preflight');
+  assert.equal(workflow.jobs.preflight.environment?.deployment, false);
+  assert.equal(workflow.jobs['build-and-submit'].environment, 'release');
+  for (const [jobName, expected] of Object.entries(tokenJobs)) {
+    const job = workflow.jobs[jobName];
+    assert.equal(
+      job.environment?.name ?? job.environment,
+      expected.environment,
+      `${jobName}: the policy names this environment`
+    );
+    assert.equal(job.permissions?.['id-token'], 'write', `${jobName} must read the bundle`);
+    const read = job.steps.find(item => item.id === 'sts');
+    assert.ok(read, `${jobName}: the STS bundle read is missing`);
+    assert.equal(read.uses, './.github/actions/sts-bundle', `${jobName}: the read uses the action`);
+    assert.equal(read.with?.workload, expected.workload, `${jobName}: the workload is scoped`);
+    assert.deepEqual(
+      read.with?.secrets.trim().split('\n'),
+      jobName === 'preflight' ? ['EXPO_TOKEN'] : ['EXPO_TOKEN', 'KILOCODE_MAINTAINER_APP_KEY'],
+      `${jobName}: only required keys are requested`
+    );
+    assert.equal(read.if, stsCondition, `${jobName}: the read is behind the family switch`);
+    assert.equal(
+      read['continue-on-error'],
+      undefined,
+      `${jobName}: an STS failure must fail the job, never fall back`
+    );
+    const consumers = job.steps.filter(item => item.env?.EXPO_TOKEN);
+    assert.ok(consumers.length > 0, `${jobName}: no step consumes EXPO_TOKEN`);
+    for (const item of consumers) {
+      assert.equal(
+        item.env.EXPO_TOKEN,
+        selectedExpoToken,
+        `${jobName}: ${item.name} must use the selected token`
+      );
+    }
+  }
+  const appKey =
+    "${{ steps.sts.outputs.KILOCODE_MAINTAINER_APP_KEY || (vars.EXPO_CI_SECRET_SOURCE != 'sts' && secrets.KILO_MAINTAINER_APP_SECRET) || '' }}";
+  for (const id of ['marker-token', 'release-token']) {
+    assert.equal(step(workflow, 'build-and-submit', id).with['private-key'], appKey);
+  }
 
   // The store identity is read from the built IPA after the build and before the
   // upload, so a mismatched artifact fails before the stores.
@@ -445,8 +509,8 @@ function validate(workflow) {
   // would ignore a failed gate, so the condition carries both.
   assert.deepEqual(
     [...(buildJob.needs ?? [])].sort(),
-    ['check-changes', 'preflight', 'reuse', 'validate'],
-    'the build must need both suite gates, the change check and the preflight'
+    ['app-workspace', 'check-changes', 'preflight', 'reuse', 'validate'],
+    'the build must need both suite gates, the change check, the preflight and the installed closure'
   );
   assert.match(
     buildJob.if,
@@ -457,6 +521,11 @@ function validate(workflow) {
     buildJob.if,
     /needs\.preflight\.result == 'success'/,
     'a failed preflight must block the build'
+  );
+  assert.match(
+    buildJob.if,
+    /needs\.app-workspace\.result == 'success'/,
+    'a failed install must block the build'
   );
   assert.match(
     buildJob.if,
@@ -634,27 +703,44 @@ test('the release workflow gates the build on the upload cap and lands the chang
   validate(readWorkflow());
 });
 
-// The preflight reads the EAS CLI and the evaluated Expo config only. `eas-cli`
+// The release jobs read the EAS CLI and the evaluated Expo config only. `eas-cli`
 // is the app's development dependency, and `app.config.ts` with
 // scripts/assert-expo-config.mjs resolves app-local modules, so the app closure
-// carries every input of the job. The job runs on the default runner, and a
-// measured run of it puts the install saving above a tenth of its wall time.
-const preflightInstall =
+// carries every input of the jobs. One job installs it without id-token; the
+// two jobs that read EXPO_TOKEN install nothing and run no package manager
+// (.github/actions/sts-bundle/README.md).
+const appInstall =
   "pnpm install --frozen-lockfile --filter 'kilo-app...' --filter kilocode-monorepo";
 
-test('the release preflight installs the app closure', () => {
-  const job = readWorkflow().jobs.preflight;
-  const installs = job.steps.filter(item => /^pnpm\b.*\binstall\b/.test(item.run ?? ''));
+test('the release installs the app closure once, outside the jobs that hold EXPO_TOKEN', () => {
+  const workflow = readWorkflow();
+  const installs = workflow.jobs['app-workspace'].steps.filter(item =>
+    /^pnpm\b.*\binstall\b/.test(item.run ?? '')
+  );
   assert.deepEqual(
     installs.map(item => item.run),
-    [preflightInstall],
+    [appInstall],
     'one install links the app closure and the root project'
   );
-  const assertion = job.steps.find(item => item.name === 'Assert production config contract');
-  assert.match(
-    assertion.run,
-    /pnpm assert:config/,
-    'the config assertion the closure must carry still runs'
+  assert.equal(workflow.jobs['app-workspace'].permissions?.['id-token'], undefined);
+  for (const name of ['preflight', 'build-and-submit']) {
+    const job = workflow.jobs[name];
+    assert.equal(job.permissions?.['id-token'], 'write', `${name} reads the STS bundle`);
+    assert.ok(job.needs.includes('app-workspace'), `${name} needs the installed closure`);
+    for (const item of job.steps) {
+      assert.doesNotMatch(item.uses ?? '', /pnpm\/action-setup|setup-bun/, `${name}: ${item.name}`);
+      assert.doesNotMatch(item.run ?? '', /\b(?:pnpm|npm|npx|yarn|bun)\b/, `${name}: ${item.name}`);
+      assert.equal(item.with?.cache, undefined, `${name}: ${item.name} restores no package cache`);
+    }
+  }
+  const assertion = workflow.jobs.preflight.steps.find(
+    item => item.name === 'Assert production config contract'
+  );
+  assert.ok(
+    assertion.run.includes(
+      `SENTRY_AUTH_TOKEN=preflight-placeholder ${readJson(mobilePackagePath).scripts['assert:config']}'`
+    ),
+    'the config assertion runs the app assert:config script'
   );
 });
 
@@ -1585,6 +1671,17 @@ const mutations = {
     const job = workflow.jobs['build-and-submit'];
     job.needs = job.needs.filter(need => need !== 'reuse');
   },
+  'the release reads the secret under the STS switch': workflow => {
+    const consumer = workflow.jobs.preflight.steps.find(item => item.env?.EXPO_TOKEN);
+    consumer.env.EXPO_TOKEN = '${{ steps.sts.outputs.EXPO_TOKEN || secrets.EXPO_TOKEN }}';
+  },
+  'the release falls back when the STS read fails': workflow => {
+    const read = workflow.jobs['build-and-submit'].steps.find(item => item.id === 'sts');
+    read['continue-on-error'] = true;
+  },
+  'the install job may read the bundle': workflow => {
+    workflow.jobs['app-workspace'].permissions['id-token'] = 'write';
+  },
   'validate drops its dependency': workflow => {
     delete workflow.jobs.validate.needs;
   },
@@ -1773,14 +1870,14 @@ const toolchainMutations = {
     const build = workflow.jobs['build-and-submit'].steps.find(item =>
       /\beas build\b/.test(item.run ?? '')
     );
-    build.run = build.run.replace('pnpm exec eas build', 'eas build');
+    build.run = build.run.replace('./node_modules/.bin/eas build', 'eas build');
   },
   'a workflow step bypasses the installed CLI': ({ workflow, mobilePackage }) => {
     const build = workflow.jobs['build-and-submit'].steps.find(item =>
       /\beas build\b/.test(item.run ?? '')
     );
     build.run = build.run.replace(
-      'pnpm exec eas build',
+      './node_modules/.bin/eas build',
       `pnpx eas-cli@${mobilePackage.devDependencies['eas-cli']} build`
     );
   },

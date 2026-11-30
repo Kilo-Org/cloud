@@ -37,12 +37,32 @@ const blacksmithCheckout = 'useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd
 const blacksmithRunner =
   /^(?:blacksmith-[a-z0-9-]+|\$\{\{ vars\.RUNNER_(?:DEFAULT|MEDIUM|LARGE)_LABEL \|\| 'blacksmith-[a-z0-9-]+' \}\})$/;
 
-test('every workflow job runs on Blacksmith and avoids actions/checkout', () => {
-  const directory = new URL('../.github/workflows/', import.meta.url);
+test('workflows use Blacksmith and only reference valid local actions', () => {
+  const workflowDirectory = new URL('../.github/workflows/', import.meta.url);
+  const actionDirectory = new URL('../.github/actions/', import.meta.url);
+  const manifests = readdirSync(actionDirectory, { recursive: true })
+    .filter(file => /(?:^|\/)action\.ya?ml$/.test(file))
+    .toSorted();
+  const installedActions = new Set(manifests.map(file => `.github/actions/${file}`));
   const violations = [];
-  for (const file of readdirSync(directory).sort()) {
-    if (!/\.ya?ml$/.test(file)) continue;
-    const { jobs } = load(readFileSync(new URL(file, directory), 'utf8'));
+  const inspectSteps = (steps, location) => {
+    for (const { uses } of steps ?? []) {
+      if (/^actions\/checkout@/i.test(uses ?? '')) {
+        violations.push(`${location} uses ${uses}`);
+      }
+      if (/^(?:[.$]\/|\.github\/actions\/)/.test(uses ?? '')) {
+        const local = /^[.$]\/(\.github\/actions\/.+)$/.exec(uses)?.[1];
+        if (!local || !installedActions.has(`${local}/action.yml`)) {
+          violations.push(`${location} uses ${uses}, which does not resolve to a local action.yml`);
+        }
+      }
+    }
+  };
+  const workflows = readdirSync(workflowDirectory)
+    .filter(file => /\.ya?ml$/.test(file))
+    .toSorted();
+  for (const file of workflows) {
+    const { jobs } = load(readFileSync(new URL(file, workflowDirectory), 'utf8'));
     for (const [name, job] of Object.entries(jobs)) {
       const location = `${file}:${name}`;
       const runner = job['runs-on'];
@@ -50,11 +70,13 @@ test('every workflow job runs on Blacksmith and avoids actions/checkout', () => 
       if (!reuse && (typeof runner !== 'string' || !blacksmithRunner.test(runner))) {
         violations.push(`${location} runs-on: ${JSON.stringify(runner)}`);
       }
-      for (const step of job.steps ?? []) {
-        if (/^actions\/checkout@/i.test(step.uses ?? '')) {
-          violations.push(`${location} uses ${step.uses}`);
-        }
-      }
+      inspectSteps(job.steps, location);
+    }
+  }
+  for (const file of manifests) {
+    const { runs } = load(readFileSync(new URL(file, actionDirectory), 'utf8'));
+    if (runs.using === 'composite') {
+      inspectSteps(runs.steps, `.github/actions/${file}`);
     }
   }
   assert.deepEqual(violations, []);

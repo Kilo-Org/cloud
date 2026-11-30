@@ -151,15 +151,12 @@ jobs:
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
         continue-on-error: true
 
-      - name: Mount pnpm store
-        uses: $/.github/actions/pnpm-store
-        continue-on-error: true
-
       - name: Setup Node.js
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
         continue-on-error: true
         with:
           node-version-file: '.nvmrc'
+          cache: 'pnpm'
 
       - name: Install root dependencies
         continue-on-error: true

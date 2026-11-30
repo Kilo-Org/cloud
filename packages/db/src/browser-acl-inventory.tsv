@@ -5,8 +5,8 @@
 # Percent-escape the first character of each marker within a path so it is not embedded in this file.
 .github/actions/sts-bundle/README.md	a8400e903ae3ad9332876b5245f2c97b2caa3447495c37388dcedbfc00da7fda	none
 .github/actions/sts-bundle/action.yml	628a9aa725089ebc8ed0e71d37c4462b1ff5dfbf1cac5c60f7fd47e976cfe1d4	none
-.github/workflows/deploy-production.yml	48cebd44da7cab771e14c5cafd085b4afbc92f583f3e72fb37e8cee38cec0078	none
-.github/workflows/deploy-staging.yml	6bcc333b531746f6745443dddcd62d90204caf1458734abeeb85ed6e7b66f2f0	none
+.github/workflows/deploy-production.yml	51748165d088f6aaf3ae914499963169eb255ce46a47e479606a6eed97e803f5	none
+.github/workflows/deploy-staging.yml	491253d311dd752f9ba1958bb5215bf0b7dde0158307f2adf830d88eacec5da5	none
 .github/workflows/kilo-app-changelog-history.yml	a5b0eb8167b3a505b502cd6709ea4ce89517226db36d9904ad46bd9c56ba1b13	none
 .plans/contributor-champion-credits.md	755e95413d89df1ce7c56cc44f2736534f19ddad1cd74422ac0e5503752c58e1	none
 .plans/kilo-pass-welcome-promo-card-fingerprint-guard.md	6f3360e4967af6a8eb35259e5c99db05317d24b4b41dac88ea95f155457c286a	none
@@ -900,7 +900,7 @@ patches/expo-share-intent@9.0.0.patch	f538865672438dd17f5213a728ec53af4158fdf93d
 patches/expo-speech-recognition@58.0.1.patch	02130142acc13fd4dbef9c1936578f8aca97fa76e36d2a0cab7a0efb86f5b620	none
 pnpm-workspace.yaml	0c0b774260e4e32c9723b555ae78d58fd6a94ba50507dd2d8c3f9336235462e0	none
 scripts/ci/r2-temp-credentials.sh	c9af6966f7711c087dce4d84d97ec20786705301145d4d258c9c70c13c177924	none
-scripts/deployment-workflows.test.mjs	2d6a72775877eba4ddb5c4ea4c178cefcf4f24d3401c3c1f6a53d6aa9ffe64a2	none
+scripts/deployment-workflows.test.mjs	63c1f87bee8b2a88c436a20b76050aca9885387d328c7398d3f019b96fc1bfab	none
 scripts/kilo-app-release-notes.mjs	2852170aa8e363dc4fe7bb813504911451c0bae4b8c438a5a838aa55a842a1ef	none
 scripts/main-workflow-failure.test.mjs	6146d7b74797069695d56c8e9e2cd1c4f1f778887b71b3b93ef7b1e74ffd93a7	none
 scripts/secrets-migration/batch-copy/ci-copy-admission.mjs	226f385ba516679f72d6b02dcde38ab5297f01ae4bef5a920cb2d09f81610bfb	none

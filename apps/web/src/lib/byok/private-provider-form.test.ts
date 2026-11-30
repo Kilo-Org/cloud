@@ -3,10 +3,14 @@ import { BYOK_PRIVATE_PROVIDER_MAX_MODELS } from '@kilocode/db/schema-types';
 import {
   EMPTY_PRIVATE_PROVIDER_CREDENTIALS_FORM,
   addToImportSelection,
+  applyModelsDevProposal,
   buildPrivateProviderCredentials,
   buildPrivateProviderDefinition,
+  getCatalogModeModelIds,
   getImportCapacity,
+  isPrivateModelInCatalogMode,
   mergeImportedModels,
+  suggestCredentialsType,
   sendsPromptCacheKeyOver,
   setPrivateModelFlag,
   toPrivateProviderForm,
@@ -67,6 +71,13 @@ describe('buildPrivateProviderDefinition', () => {
           client_provider: 'openrouter' as const,
           send_prompt_cache_key: false,
         },
+        {
+          ...MODEL,
+          id: 'other-host',
+          base_url: 'https://other.example.com/anthropic/v1',
+          serve_catalog_models: false,
+        },
+        { ...MODEL, id: 'openai/gpt-5-nano', serve_catalog_models: true },
       ],
     };
 
@@ -97,6 +108,18 @@ describe('buildPrivateProviderDefinition', () => {
       ])
     );
   });
+});
+
+test('treats a row whose only change is a model base URL or catalog mode as touched', () => {
+  const imported = [{ ...MODEL, id: 'imported', internal_id: 'Imported' }];
+
+  expect(
+    mergeImportedModels([{ ...toPrivateModelRow(), base_url: 'https://x.example/v1' }], imported)
+  ).toHaveLength(2);
+  expect(
+    mergeImportedModels([{ ...toPrivateModelRow(), serve_catalog_models: true }], imported)
+  ).toHaveLength(2);
+  expect(mergeImportedModels([toPrivateModelRow()], imported)).toHaveLength(1);
 });
 
 describe('setPrivateModelFlag', () => {
@@ -252,5 +275,200 @@ describe('import capacity', () => {
 
   test('leaves a selection at capacity unchanged', () => {
     expect([...addToImportSelection(new Set(['a', 'b']), ['c'], 2)]).toEqual(['a', 'b']);
+  });
+});
+
+describe('catalog mode of a model', () => {
+  test('follows the key unless the model sets it', () => {
+    expect(isPrivateModelInCatalogMode({}, true)).toBe(true);
+    expect(isPrivateModelInCatalogMode({ serve_catalog_models: null }, false)).toBe(false);
+    expect(isPrivateModelInCatalogMode({ serve_catalog_models: true }, false)).toBe(true);
+    expect(isPrivateModelInCatalogMode({ serve_catalog_models: false }, true)).toBe(false);
+  });
+
+  test('lists the ids of the models in catalog mode', () => {
+    const models = [
+      { id: 'a' },
+      { id: 'b', serve_catalog_models: true },
+      { id: 'c', serve_catalog_models: false },
+    ];
+
+    expect(getCatalogModeModelIds(models, false)).toEqual(['b']);
+    expect(getCatalogModeModelIds(models, true)).toEqual(['a', 'b']);
+    expect(getCatalogModeModelIds([], true)).toEqual([]);
+  });
+});
+
+describe('applyModelsDevProposal', () => {
+  const proposal = {
+    name: 'Amazon Bedrock',
+    base_url: 'https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1',
+    api_kinds: ['chat_completions' as const, 'messages' as const],
+    client_provider: 'anthropic' as const,
+    reasoning_format: 'reasoning-content' as const,
+  };
+
+  test('sets the settings and adds the models, with their overrides', () => {
+    const form = toPrivateProviderForm(null);
+
+    const applied = applyModelsDevProposal(form, proposal, [
+      {
+        ...MODEL,
+        base_url: 'https://bedrock-mantle.us-east-1.api.aws/v1',
+        api_kinds: ['responses'],
+        client_provider: 'openai',
+      },
+    ]);
+
+    expect(applied).toMatchObject({
+      name: 'Amazon Bedrock',
+      base_url: proposal.base_url,
+      api_kinds: ['chat_completions', 'messages'],
+      client_provider: 'anthropic',
+      reasoning_format: 'reasoning-content',
+    });
+    expect(applied.models).toHaveLength(1);
+    expect(applied.models[0]).toMatchObject({
+      id: 'my-model',
+      base_url: 'https://bedrock-mantle.us-east-1.api.aws/v1',
+      api_kinds: ['responses'],
+      client_provider: 'openai',
+    });
+  });
+
+  test('keeps the name the user entered', () => {
+    const form = { ...toPrivateProviderForm(null), name: 'Our Bedrock' };
+
+    expect(applyModelsDevProposal(form, proposal, []).name).toBe('Our Bedrock');
+  });
+
+  test('keeps the base URL when the proposal has none', () => {
+    const form = { ...toPrivateProviderForm(null), base_url: 'https://gateway.example.com/v1' };
+
+    const applied = applyModelsDevProposal(form, { ...proposal, base_url: '' }, []);
+
+    expect(applied.base_url).toBe('https://gateway.example.com/v1');
+    expect(applied.client_provider).toBe('anthropic');
+  });
+
+  test('keeps the settings of the models already in the form as overrides', () => {
+    const stored = toPrivateProviderForm({
+      name: 'Gateway',
+      base_url: 'https://gateway.example.com/v1',
+      api_kinds: ['responses'],
+      client_provider: 'openai',
+      reasoning_format: 'reasoning',
+      models: [
+        { ...MODEL, id: 'plain', internal_id: 'plain' },
+        {
+          ...MODEL,
+          id: 'own',
+          internal_id: 'own',
+          base_url: 'https://other.example.com/v1',
+          api_kinds: ['messages'],
+          client_provider: 'anthropic',
+          reasoning_format: 'reasoning-details',
+        },
+      ],
+    });
+
+    const applied = applyModelsDevProposal(stored, proposal, [
+      { ...MODEL, id: 'new', internal_id: 'new' },
+    ]);
+
+    expect(applied.base_url).toBe(proposal.base_url);
+    const [plain, own, added] = applied.models;
+    expect(plain).toMatchObject({
+      base_url: 'https://gateway.example.com/v1',
+      api_kinds: ['responses'],
+      client_provider: 'openai',
+      reasoning_format: 'reasoning',
+    });
+    expect(own).toMatchObject({
+      base_url: 'https://other.example.com/v1',
+      api_kinds: ['messages'],
+      client_provider: 'anthropic',
+      reasoning_format: 'reasoning-details',
+    });
+    expect(added).toMatchObject({ id: 'new', base_url: '', api_kinds: null });
+  });
+
+  test('pins only the settings that change', () => {
+    const stored = toPrivateProviderForm({
+      name: 'Gateway',
+      base_url: proposal.base_url,
+      api_kinds: ['messages', 'chat_completions'],
+      client_provider: 'anthropic',
+      reasoning_format: 'reasoning',
+      models: [{ ...MODEL, id: 'plain', internal_id: 'plain' }],
+    });
+
+    const [plain] = applyModelsDevProposal(stored, proposal, []).models;
+
+    expect(plain).toMatchObject({
+      base_url: '',
+      api_kinds: null,
+      client_provider: null,
+      reasoning_format: 'reasoning',
+    });
+  });
+
+  test('keeps the base URL of an existing model when the proposal has none', () => {
+    const stored = {
+      ...toPrivateProviderForm(null),
+      base_url: 'https://gateway.example.com/v1',
+      models: [toPrivateModelRow(MODEL)],
+    };
+
+    const [row] = applyModelsDevProposal(stored, { ...proposal, base_url: '' }, []).models;
+
+    expect(row.base_url).toBe('');
+  });
+
+  test('does not make empty rows count as models', () => {
+    const form = { ...toPrivateProviderForm(null), base_url: 'https://gateway.example.com/v1' };
+
+    const applied = applyModelsDevProposal(form, proposal, []);
+
+    expect(applied.models).toEqual([]);
+  });
+
+  test('merges into existing models without duplicating upstream ids', () => {
+    const form = {
+      ...toPrivateProviderForm(null),
+      models: [toPrivateModelRow(MODEL), toPrivateModelRow()],
+    };
+
+    const applied = applyModelsDevProposal(form, proposal, [
+      { ...MODEL },
+      { ...MODEL, id: 'other', internal_id: 'Other' },
+    ]);
+
+    expect(applied.models.map(row => row.id)).toEqual(['my-model', 'other']);
+  });
+});
+
+describe('suggestCredentialsType', () => {
+  test('switches untouched credentials to the suggested type', () => {
+    expect(suggestCredentialsType(EMPTY_PRIVATE_PROVIDER_CREDENTIALS_FORM, 'aws_bedrock')).toEqual({
+      ...EMPTY_PRIVATE_PROVIDER_CREDENTIALS_FORM,
+      type: 'aws_bedrock',
+    });
+  });
+
+  test.each([
+    ['an API key', { api_key: 'sk-test' }],
+    ['an AWS region', { type: 'aws_bedrock' as const, region: 'us-east-1' }],
+    ['a service account key', { type: 'service_account' as const, service_account_json: '{}' }],
+  ])('keeps credentials with %s', (_label, input) => {
+    const credentials = { ...EMPTY_PRIVATE_PROVIDER_CREDENTIALS_FORM, ...input };
+
+    expect(suggestCredentialsType(credentials, 'x-api-key')).toBe(credentials);
+  });
+
+  test('ignores whitespace as input', () => {
+    const credentials = { ...EMPTY_PRIVATE_PROVIDER_CREDENTIALS_FORM, api_key: '  ' };
+
+    expect(suggestCredentialsType(credentials, 'service_account').type).toBe('service_account');
   });
 });

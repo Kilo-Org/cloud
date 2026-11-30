@@ -23,6 +23,7 @@ import {
   getDirectByokModel,
   getDirectByokModelChatApis,
   getDirectByokPolicyTarget,
+  servesModelInCatalogMode,
   type DirectByokPolicyTarget,
   type DirectByokCatalogModel,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
@@ -220,7 +221,7 @@ function decideDirectByokKey(
   apiKind: GatewayChatApiKind
 ): DirectByokPlanStep['decision'] {
   if (!key.isEnabled) return 'disabled';
-  if (!key.serveCatalogModels) return 'not-catalog-mode';
+  if (!servesModelInCatalogMode(key, provider, model)) return 'not-catalog-mode';
   return getDirectByokModelChatApis(provider, model).includes(apiKind)
     ? 'serves'
     : 'unsupported-api-kind';

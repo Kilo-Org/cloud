@@ -399,6 +399,89 @@ describe('getProvider for a private provider model id', () => {
   });
 });
 
+describe('getProvider for private provider models that set their own catalog mode', () => {
+  function mixedProvider() {
+    const base = privateProvider();
+    return privateProvider({
+      models: [
+        { ...base.models[0], base_url: 'https://other.acme.example/v2' },
+        { ...base.models[1], serve_catalog_models: true },
+      ],
+    });
+  }
+
+  test('serves a catalog-mode model under its catalog id only, and the others under their bespoke ids', async () => {
+    const user = await insertTestUser();
+    const organizationId = await organizationWithKeys(user, [
+      { providerId: PRIVATE_PROVIDER_ID, privateProvider: mixedProvider() },
+    ]);
+
+    const catalog = await route(user, organizationId, CATALOG_MODEL);
+    const catalogBespoke = await route(
+      user,
+      organizationId,
+      `${PRIVATE_PROVIDER_ID}/${CATALOG_MODEL}`
+    );
+    const bespoke = await route(user, organizationId, `${PRIVATE_PROVIDER_ID}/acme/coder`);
+
+    expect(await onlyRoute(catalog.result)).toMatchObject({
+      provider: { type: 'direct-byok', apiUrl: 'https://llm.acme.example/v1' },
+      bypassAccessCheck: false,
+    });
+    expect(catalogBespoke.result).toEqual({
+      kind: 'direct-byok-catalog-only',
+      keyLabel: 'Acme private provider',
+      catalogModelId: CATALOG_MODEL,
+    });
+    expect(await onlyRoute(bespoke.result)).toMatchObject({
+      provider: { type: 'direct-byok', apiUrl: 'https://other.acme.example/v2' },
+      bypassAccessCheck: true,
+    });
+  });
+
+  test('serves a model outside catalog mode under its bespoke id when the key is in catalog mode', async () => {
+    const user = await insertTestUser();
+    const base = privateProvider();
+    const organizationId = await organizationWithKeys(user, [
+      {
+        providerId: PRIVATE_PROVIDER_ID,
+        privateProvider: privateProvider({
+          models: [base.models[0], { ...base.models[1], serve_catalog_models: false }],
+        }),
+        catalogMode: true,
+      },
+    ]);
+
+    const catalog = await route(user, organizationId, CATALOG_MODEL);
+    const catalogBespoke = await route(
+      user,
+      organizationId,
+      `${PRIVATE_PROVIDER_ID}/${CATALOG_MODEL}`
+    );
+    const bespoke = await route(user, organizationId, `${PRIVATE_PROVIDER_ID}/acme/coder`);
+
+    expect(await onlyRoute(catalog.result)).not.toMatchObject({
+      provider: { type: 'direct-byok' },
+    });
+    expect(catalog.decision.byok_candidates).toEqual([
+      expect.objectContaining({
+        provider_id: PRIVATE_PROVIDER_ID,
+        outcome: 'skipped',
+        reason: 'not-catalog-mode',
+      }),
+    ]);
+    expect(await onlyRoute(catalogBespoke.result)).toMatchObject({
+      provider: { type: 'direct-byok' },
+      bypassAccessCheck: true,
+    });
+    expect(bespoke.result).toEqual({
+      kind: 'direct-byok-catalog-only',
+      keyLabel: 'Acme private provider',
+      catalogModelId: null,
+    });
+  });
+});
+
 describe('getProvider for a catalog id a private provider serves in catalog mode', () => {
   test('serves it with the private provider ahead of other keys by default, failing over to them', async () => {
     const user = await insertTestUser();

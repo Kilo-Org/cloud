@@ -32,6 +32,8 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/direct-byok', () => ({
   getByokPrivateProviders: (keys: { providerId: string; privateProvider?: unknown }[]) =>
     keys.flatMap(key => (key.privateProvider ? [{ id: key.providerId }] : [])),
   supportsCatalogMode: (...args: unknown[]) => mockSupportsCatalogMode(...args),
+  servesModelInCatalogMode: (key: { serveCatalogModels: boolean }, provider: unknown) =>
+    key.serveCatalogModels && mockSupportsCatalogMode(provider) === true,
   getDirectByokCatalogModelIds: (...args: unknown[]) => mockGetDirectByokCatalogModelIds(...args),
 }));
 

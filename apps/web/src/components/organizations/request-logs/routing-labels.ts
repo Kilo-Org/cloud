@@ -43,7 +43,7 @@ const BYOK_SKIP_REASON_LABELS: Record<string, string> = {
 
 const PRIVATE_PROVIDER_SKIP_REASON_LABELS: Record<string, string> = {
   disabled: 'Private provider disabled',
-  'not-catalog-mode': 'Private provider uses its own model IDs',
+  'not-catalog-mode': 'Private provider serves this model under its own model ID',
 };
 
 const BYOK_OUTCOME_LABELS: Record<string, string> = {

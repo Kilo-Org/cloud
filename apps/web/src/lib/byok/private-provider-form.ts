@@ -1,5 +1,6 @@
 import {
   BYOK_PRIVATE_PROVIDER_MAX_MODELS,
+  BYOK_PRIVATE_PROVIDER_REQUEST_FORMAT_API_KINDS,
   CustomLlmApiKindSchema,
   getCustomLlmClientApiKind,
   ByokPrivateProviderCredentialsSchema,
@@ -8,6 +9,7 @@ import {
   type ByokPrivateProviderDefinition,
   type ByokPrivateModel,
   type ByokPrivateProviderReasoningFormat,
+  type ByokPrivateProviderRequestFormat,
   type CustomLlmApiKind,
   type CustomLlmProvider,
   type DirectByokModelFlag,
@@ -39,6 +41,35 @@ export const PRIVATE_PROVIDER_REASONING_FORMAT_LABELS = {
   'gemini-thought': 'Gemini thought signatures',
 } as const satisfies Record<ByokPrivateProviderReasoningFormat, string>;
 
+export const PRIVATE_PROVIDER_REQUEST_FORMAT_LABELS = {
+  standard: 'Standard (base URL + API path)',
+  'vertex-anthropic': 'Vertex AI Claude (rawPredict)',
+  'vertex-mistral': 'Vertex AI Mistral (rawPredict)',
+} as const satisfies Record<ByokPrivateProviderRequestFormat, string>;
+
+/**
+ * The supported APIs and preferred client API a request format needs, so choosing it keeps the
+ * form valid. `standard` needs none in particular.
+ */
+export function settingsForRequestFormat(
+  format: ByokPrivateProviderRequestFormat
+): { api_kinds: CustomLlmApiKind[]; client_provider: CustomLlmProvider } | null {
+  switch (format) {
+    case 'standard':
+      return null;
+    case 'vertex-anthropic':
+      return {
+        api_kinds: [BYOK_PRIVATE_PROVIDER_REQUEST_FORMAT_API_KINDS[format]],
+        client_provider: 'anthropic',
+      };
+    case 'vertex-mistral':
+      return {
+        api_kinds: [BYOK_PRIVATE_PROVIDER_REQUEST_FORMAT_API_KINDS[format]],
+        client_provider: 'openrouter',
+      };
+  }
+}
+
 export const PRIVATE_PROVIDER_CREDENTIALS_TYPE_LABELS = {
   api_key: 'API key (Bearer)',
   'x-api-key': 'API key (x-api-key header)',
@@ -59,6 +90,7 @@ export type PrivateModelRow = {
   /** Empty uses the private provider base URL. */
   base_url: string;
   /** Null uses the private provider setting. */
+  request_format: ByokPrivateProviderRequestFormat | null;
   api_kinds: CustomLlmApiKind[] | null;
   client_provider: CustomLlmProvider | null;
   reasoning_format: ByokPrivateProviderReasoningFormat | null;
@@ -70,6 +102,7 @@ export type PrivateModelRow = {
 export type PrivateProviderForm = {
   name: string;
   base_url: string;
+  request_format: ByokPrivateProviderRequestFormat;
   api_kinds: CustomLlmApiKind[];
   client_provider: CustomLlmProvider;
   reasoning_format: ByokPrivateProviderReasoningFormat;
@@ -115,6 +148,7 @@ export function toPrivateModelRow(model?: ByokPrivateModel): PrivateModelRow {
     max_completion_tokens: model ? String(model.max_completion_tokens) : '',
     flags: [...(model?.flags ?? [])],
     base_url: model?.base_url ?? '',
+    request_format: model?.request_format ?? null,
     api_kinds: model?.api_kinds ?? null,
     client_provider: model?.client_provider ?? null,
     reasoning_format: model?.reasoning_format ?? null,
@@ -130,6 +164,7 @@ export function toPrivateProviderForm(
     return {
       name: '',
       base_url: '',
+      request_format: 'standard',
       api_kinds: ['chat_completions'],
       client_provider: 'openrouter',
       reasoning_format: 'reasoning-details',
@@ -140,6 +175,7 @@ export function toPrivateProviderForm(
   return {
     name: definition.name,
     base_url: definition.base_url,
+    request_format: definition.request_format ?? 'standard',
     api_kinds: definition.api_kinds,
     client_provider: definition.client_provider,
     reasoning_format: definition.reasoning_format,
@@ -171,6 +207,7 @@ function toPrivateModel(row: PrivateModelRow): Record<string, unknown> {
     ...(row.flags.length > 0 && { flags: row.flags }),
     ...(row.serve_catalog_models !== null && { serve_catalog_models: row.serve_catalog_models }),
     ...(row.base_url.trim() && { base_url: row.base_url.trim() }),
+    ...(row.request_format && { request_format: row.request_format }),
     ...(row.api_kinds && { api_kinds: row.api_kinds }),
     ...(row.client_provider && { client_provider: row.client_provider }),
     ...(row.reasoning_format && { reasoning_format: row.reasoning_format }),
@@ -181,6 +218,7 @@ function toPrivateModel(row: PrivateModelRow): Record<string, unknown> {
 const FIELD_LABELS: Record<string, string> = {
   name: 'Name',
   base_url: 'Base URL',
+  request_format: 'Request format',
   api_kinds: 'Supported APIs',
   client_provider: 'Preferred client API',
   reasoning_format: 'Reasoning format',
@@ -215,6 +253,7 @@ export function buildPrivateProviderDefinition(
   const result = ByokPrivateProviderDefinitionSchema.safeParse({
     name: form.name,
     base_url: form.base_url.trim(),
+    ...(form.request_format !== 'standard' && { request_format: form.request_format }),
     api_kinds: form.api_kinds,
     client_provider: form.client_provider,
     reasoning_format: form.reasoning_format,
@@ -289,6 +328,7 @@ function isUntouchedRow(row: PrivateModelRow): boolean {
       value => value.trim() === ''
     ) &&
     row.flags.length === 0 &&
+    row.request_format === null &&
     row.api_kinds === null &&
     row.client_provider === null &&
     row.base_url.trim() === '' &&
@@ -367,6 +407,8 @@ export function getCatalogModeModelIds(
 type ModelsDevProposalSettings = {
   name: string;
   base_url: string;
+  /** Absent is `standard`. */
+  request_format?: ByokPrivateProviderRequestFormat;
   api_kinds: CustomLlmApiKind[];
   client_provider: CustomLlmProvider;
   reasoning_format: ByokPrivateProviderReasoningFormat;
@@ -383,7 +425,10 @@ function sameApiKinds(a: readonly CustomLlmApiKind[], b: readonly CustomLlmApiKi
 function pinProviderSettings(
   row: PrivateModelRow,
   from: PrivateProviderForm,
-  to: Pick<PrivateProviderForm, 'base_url' | 'api_kinds' | 'client_provider' | 'reasoning_format'>
+  to: Pick<
+    PrivateProviderForm,
+    'base_url' | 'request_format' | 'api_kinds' | 'client_provider' | 'reasoning_format'
+  >
 ): PrivateModelRow {
   if (isUntouchedRow(row)) return row;
   const oldBaseUrl = from.base_url.trim();
@@ -393,6 +438,10 @@ function pinProviderSettings(
       row.base_url.trim() === '' && oldBaseUrl !== '' && oldBaseUrl !== to.base_url.trim()
         ? oldBaseUrl
         : row.base_url,
+    request_format:
+      row.request_format === null && from.request_format !== to.request_format
+        ? from.request_format
+        : row.request_format,
     api_kinds:
       row.api_kinds === null && !sameApiKinds(from.api_kinds, to.api_kinds)
         ? from.api_kinds
@@ -421,6 +470,7 @@ export function applyModelsDevProposal(
   const baseUrl = definition.base_url.trim();
   const settings = {
     base_url: baseUrl === '' ? form.base_url : baseUrl,
+    request_format: definition.request_format ?? 'standard',
     api_kinds: definition.api_kinds,
     client_provider: definition.client_provider,
     reasoning_format: definition.reasoning_format,

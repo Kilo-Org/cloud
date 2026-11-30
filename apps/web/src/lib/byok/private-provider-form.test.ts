@@ -10,6 +10,7 @@ import {
   getImportCapacity,
   isPrivateModelInCatalogMode,
   mergeImportedModels,
+  settingsForRequestFormat,
   suggestCredentialsType,
   sendsPromptCacheKeyOver,
   setPrivateModelFlag,
@@ -87,6 +88,96 @@ describe('buildPrivateProviderDefinition', () => {
     });
   });
 
+  test('leaves request_format out of a definition without one', () => {
+    const definition = {
+      name: 'Gateway',
+      base_url: 'https://api.example.com/v1',
+      api_kinds: ['chat_completions' as const],
+      client_provider: 'openrouter' as const,
+      reasoning_format: 'reasoning-details' as const,
+      models: [MODEL],
+    };
+
+    const form = toPrivateProviderForm(definition);
+    const result = buildPrivateProviderDefinition(form);
+
+    expect(form.request_format).toBe('standard');
+    expect(result).toEqual({ success: true, data: definition });
+    expect(result.success && Object.keys(result.data)).not.toContain('request_format');
+    expect(result.success && Object.keys(result.data.models[0])).not.toContain('request_format');
+  });
+
+  test('round-trips provider-level and per-model request formats', () => {
+    const definition = {
+      name: 'Vertex',
+      base_url: 'https://aiplatform.googleapis.com/v1/projects/p/locations/global',
+      request_format: 'vertex-anthropic' as const,
+      api_kinds: ['messages' as const],
+      client_provider: 'anthropic' as const,
+      reasoning_format: 'reasoning-details' as const,
+      models: [
+        { ...MODEL, id: 'claude', internal_id: 'claude-sonnet-4-5@20250929' },
+        {
+          ...MODEL,
+          id: 'mistral',
+          internal_id: 'mistral-medium-3',
+          base_url:
+            'https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1',
+          request_format: 'vertex-mistral' as const,
+          api_kinds: ['chat_completions' as const],
+          client_provider: 'openrouter' as const,
+        },
+      ],
+    };
+
+    const form = toPrivateProviderForm(definition);
+
+    expect(form.request_format).toBe('vertex-anthropic');
+    expect(form.models.map(row => row.request_format)).toEqual([null, 'vertex-mistral']);
+    expect(buildPrivateProviderDefinition(form)).toEqual({ success: true, data: definition });
+  });
+
+  test('describes a model whose APIs do not fit its request format', () => {
+    const form = {
+      ...toPrivateProviderForm(null),
+      name: 'Vertex',
+      base_url: 'https://aiplatform.googleapis.com/v1/projects/p/locations/global',
+      models: [
+        {
+          ...toPrivateModelRow({ ...MODEL, internal_id: 'claude-sonnet-4-5@20250929' }),
+          request_format: 'vertex-anthropic' as const,
+        },
+      ],
+    };
+
+    const result = buildPrivateProviderDefinition(form);
+
+    expect(result.success).toBe(false);
+    if (result.success) return;
+    expect(result.errors).toEqual([
+      'Model 1 (my-model): The vertex-anthropic request format supports messages only',
+    ]);
+  });
+
+  test('describes a provider whose APIs do not fit its request format', () => {
+    const form = {
+      ...toPrivateProviderForm(null),
+      name: 'Vertex',
+      base_url: 'https://aiplatform.googleapis.com/v1/projects/p/locations/global',
+      request_format: 'vertex-mistral' as const,
+      api_kinds: ['chat_completions' as const, 'messages' as const],
+      models: [toPrivateModelRow({ ...MODEL, internal_id: 'mistral-medium-3' })],
+    };
+
+    const result = buildPrivateProviderDefinition(form);
+
+    expect(result.success).toBe(false);
+    if (result.success) return;
+    expect(result.errors).toEqual([
+      'Supported APIs: The vertex-mistral request format supports chat_completions only',
+    ]);
+  });
+
   test('names the model and field of each problem', () => {
     const form = {
       ...toPrivateProviderForm(null),
@@ -110,6 +201,14 @@ describe('buildPrivateProviderDefinition', () => {
   });
 });
 
+test('treats a row whose only change is a request format as touched', () => {
+  const imported = [{ ...MODEL, id: 'imported', internal_id: 'Imported' }];
+
+  expect(
+    mergeImportedModels([{ ...toPrivateModelRow(), request_format: 'vertex-mistral' }], imported)
+  ).toHaveLength(2);
+});
+
 test('treats a row whose only change is a model base URL or catalog mode as touched', () => {
   const imported = [{ ...MODEL, id: 'imported', internal_id: 'Imported' }];
 
@@ -120,6 +219,34 @@ test('treats a row whose only change is a model base URL or catalog mode as touc
     mergeImportedModels([{ ...toPrivateModelRow(), serve_catalog_models: true }], imported)
   ).toHaveLength(2);
   expect(mergeImportedModels([toPrivateModelRow()], imported)).toHaveLength(1);
+});
+
+describe('settingsForRequestFormat', () => {
+  test('gives the APIs a Vertex AI format needs and nothing for standard', () => {
+    expect(settingsForRequestFormat('standard')).toBeNull();
+    expect(settingsForRequestFormat('vertex-anthropic')).toEqual({
+      api_kinds: ['messages'],
+      client_provider: 'anthropic',
+    });
+    expect(settingsForRequestFormat('vertex-mistral')).toEqual({
+      api_kinds: ['chat_completions'],
+      client_provider: 'openrouter',
+    });
+  });
+
+  test('keeps a form valid when its request format is chosen', () => {
+    const base = {
+      ...toPrivateProviderForm(null),
+      name: 'Vertex',
+      base_url: 'https://aiplatform.googleapis.com/v1/projects/p/locations/global',
+      models: [toPrivateModelRow({ ...MODEL, internal_id: 'claude-sonnet-4-5@20250929' })],
+    };
+
+    for (const format of ['vertex-anthropic', 'vertex-mistral'] as const) {
+      const form = { ...base, request_format: format, ...settingsForRequestFormat(format) };
+      expect(buildPrivateProviderDefinition(form).success).toBe(true);
+    }
+  });
 });
 
 describe('setPrivateModelFlag', () => {
@@ -334,6 +461,66 @@ describe('applyModelsDevProposal', () => {
       api_kinds: ['responses'],
       client_provider: 'openai',
     });
+  });
+
+  test('carries the request format of the proposal and its models', () => {
+    const applied = applyModelsDevProposal(
+      toPrivateProviderForm(null),
+      { ...proposal, request_format: 'vertex-anthropic', api_kinds: ['messages'] },
+      [
+        {
+          ...MODEL,
+          request_format: 'vertex-mistral',
+          api_kinds: ['chat_completions'],
+          client_provider: 'openrouter',
+        },
+      ]
+    );
+
+    expect(applied.request_format).toBe('vertex-anthropic');
+    expect(applied.models[0]).toMatchObject({ request_format: 'vertex-mistral' });
+    expect(applyModelsDevProposal(applied, proposal, []).request_format).toBe('standard');
+  });
+
+  test('pins the request format of the models that follow the provider', () => {
+    const stored = toPrivateProviderForm({
+      name: 'Vertex',
+      base_url: 'https://aiplatform.googleapis.com/v1/projects/p/locations/global',
+      request_format: 'vertex-anthropic',
+      api_kinds: ['messages'],
+      client_provider: 'anthropic',
+      reasoning_format: 'reasoning-details',
+      models: [
+        { ...MODEL, id: 'plain', internal_id: 'claude-sonnet-4-5@20250929' },
+        {
+          ...MODEL,
+          id: 'own',
+          internal_id: 'mistral-medium-3',
+          request_format: 'vertex-mistral',
+          api_kinds: ['chat_completions'],
+          client_provider: 'openrouter',
+        },
+      ],
+    });
+
+    const applied = applyModelsDevProposal(stored, proposal, []);
+
+    expect(applied.request_format).toBe('standard');
+    expect(applied.models[0]).toMatchObject({ request_format: 'vertex-anthropic' });
+    expect(applied.models[1]).toMatchObject({ request_format: 'vertex-mistral' });
+  });
+
+  test('does not pin a request format that does not change', () => {
+    const stored = toPrivateProviderForm({
+      name: 'Gateway',
+      base_url: proposal.base_url,
+      api_kinds: proposal.api_kinds,
+      client_provider: proposal.client_provider,
+      reasoning_format: proposal.reasoning_format,
+      models: [{ ...MODEL, id: 'plain', internal_id: 'plain' }],
+    });
+
+    expect(applyModelsDevProposal(stored, proposal, []).models[0].request_format).toBeNull();
   });
 
   test('keeps the name the user entered', () => {

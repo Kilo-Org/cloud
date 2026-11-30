@@ -143,6 +143,36 @@ export const UsageAnalyticsFiltersObjectSchema = z.object(FiltersShape);
 export const UsageAnalyticsFiltersSchema = refineUsageWindow(UsageAnalyticsFiltersObjectSchema);
 export type UsageAnalyticsFilters = z.infer<typeof UsageAnalyticsFiltersSchema>;
 
+/**
+ * One slice of the Auto/manual/unknown split the summary reports (T7).
+ *
+ * `auto` counts requests whose recorded router alias is the requested built-in
+ * Efficient or Frontier strategy. `manual` counts direct model requests that
+ * carry no router alias. `unknown` is every other eligible request — a custom
+ * pool, the organization alias, or another `kilo-auto/*` value the saved data
+ * cannot resolve to either selection. Classifier rows (`model =
+ * auto-routing/classifier`) are excluded from all three slices; the three
+ * buckets sum to the eligible answer requests, leaving classifier charges out
+ * of the comparison while the summary's top-level totals keep their existing
+ * (all-rows) semantics.
+ */
+export const UsageSelectionBucketSchema = z.object({
+  requestCount: z.number(),
+  costMicrodollars: z.number(),
+  errorCount: z.number(),
+  /** Billed cost per eligible request; zero when the bucket has no requests. */
+  costPerRequest: z.number(),
+  /** Requests that completed without a recorded error. */
+  requestsWithoutErrors: z.number(),
+});
+
+export const UsageSelectionBreakdownSchema = z.object({
+  auto: UsageSelectionBucketSchema,
+  manual: UsageSelectionBucketSchema,
+  unknown: UsageSelectionBucketSchema,
+});
+export type UsageSelectionBreakdown = z.infer<typeof UsageSelectionBreakdownSchema>;
+
 export const SummaryOutputSchema = z.object({
   costMicrodollars: z.number(),
   requestCount: z.number(),
@@ -168,6 +198,14 @@ export const SummaryOutputSchema = z.object({
   cacheHitRatio: z.number(),
   outputInputRatio: z.number(),
   effectiveGranularity: GranularitySchema,
+  /**
+   * The Auto/manual/unknown split of eligible answer requests (T7). Slices are
+   * always present (zero-filled when a selection has no rows), so callers never
+   * branch on an absent slice. Cost is reported in the summary's `costSource`
+   * denomination. `requestsWithoutErrors` is derived on the client from
+   * `requestCount - errorCount`.
+   */
+  usageSelection: UsageSelectionBreakdownSchema,
 });
 export type SummaryOutput = z.infer<typeof SummaryOutputSchema>;
 

@@ -22,7 +22,8 @@ export type TimeWindow = (typeof TIME_WINDOW_OPTIONS)[number];
 export const DEFAULT_TIME_WINDOW: TimeWindow = '7d';
 
 export type GroupedData = {
-  groupKey: string;
+  /** The group's value per requested dimension; null when the row has none. */
+  groups: Partial<Record<GroupByDimension, string | null>>;
   count: number;
   costDollars: number;
   inputTokens: number;

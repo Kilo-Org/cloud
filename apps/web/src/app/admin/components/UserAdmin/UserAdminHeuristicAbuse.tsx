@@ -267,26 +267,6 @@ export function UserAdminHeuristicAbuse({ id }: Pick<UserDetailProps, 'id'>) {
     date: (s: string | null) => (s ? new Date(s).toISOString() : 'N/A'),
   };
 
-  const parseGroupKey = (groupKey: string) => {
-    if (!groupKey || typeof groupKey !== 'string') {
-      return {};
-    }
-
-    const parts = groupKey.split('|');
-    const parsed: Record<string, string> = {};
-
-    parts.forEach(part => {
-      if (part && part.includes(':')) {
-        const [key, value] = part.split(':');
-        if (key && value !== undefined) {
-          parsed[key] = value;
-        }
-      }
-    });
-
-    return parsed;
-  };
-
   const setColumnVisibility = (columnKey: keyof UsageForTableDisplay, visible: boolean) => {
     setColumns(prevColumns =>
       prevColumns.map(col => (col.key === columnKey ? { ...col, visible } : col))
@@ -508,16 +488,16 @@ export function UserAdminHeuristicAbuse({ id }: Pick<UserDetailProps, 'id'>) {
               </thead>
               <tbody>
                 {(data.data as GroupedData[]).map(item => {
-                  const parsed = parseGroupKey(item.groupKey);
+                  const { groups } = item;
                   return (
-                    <tr key={item.groupKey} className="border-b">
-                      <td className="px-1">{parsed[timeGrouping] || 'N/A'}</td>
+                    <tr key={JSON.stringify(groups)} className="border-b">
+                      <td className="px-1">{groups[timeGrouping] || 'N/A'}</td>
                       {includeUserAgent && (
-                        <td className="max-w-xs truncate px-1" title={parsed.userAgent || 'N/A'}>
-                          {parsed.userAgent || 'N/A'}
+                        <td className="max-w-xs truncate px-1" title={groups.userAgent || 'N/A'}>
+                          {groups.userAgent || 'N/A'}
                         </td>
                       )}
-                      {includeModel && <td className="px-1">{parsed.model || 'N/A'}</td>}
+                      {includeModel && <td className="px-1">{groups.model || 'N/A'}</td>}
                       <td className="px-1 text-right">{fmt.number(item.count)}</td>
                       <td className="px-1 text-right">{fmt.currency(item.costDollars)}</td>
                       <td className="px-1 text-right">{fmt.number(item.inputTokens)}</td>

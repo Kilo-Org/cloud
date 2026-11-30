@@ -85,17 +85,17 @@ export async function GET(request: NextRequest): Promise<NextResponse<HeuristicA
     const groupedResults = await db.execute(query);
 
     const transformedData: GroupedData[] = groupedResults.rows.map(row => {
-      const rowData = row as Record<string, string | number | boolean | null>;
+      const rowData = row as Record<string, string | number | boolean | Date | null>;
 
-      const keyParts: string[] = [];
-      for (let i = 0; i < groupByDimensions.length; i++) {
-        const dimension = groupByDimensions[i];
+      const groups: GroupedData['groups'] = {};
+      groupByDimensions.forEach((dimension, i) => {
         const value = rowData[`group_${i}`];
-        keyParts.push(`${dimension}:${String(value ?? 'null')}`);
-      }
+        groups[dimension] =
+          value == null ? null : value instanceof Date ? value.toISOString() : String(value);
+      });
 
       return {
-        groupKey: keyParts.join('|'),
+        groups,
         count: Number(rowData.count),
         costDollars: Number(rowData.cost_dollars),
         inputTokens: Number(rowData.input_tokens),

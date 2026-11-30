@@ -18,6 +18,7 @@ const ETAG = '"0123456789abcdef"';
 const CONTAINERS_TOKEN = 'O11Y_CF_CONTAINERS_API_TOKEN';
 const SECRET_NAMES: readonly O11ySecretName[] = [
   'O11Y_KILO_GATEWAY_CLIENT_SECRET',
+  'CF_ANALYTICS_ENGINE_TOKEN',
   'O11Y_CF_AE_API_TOKEN',
   'O11Y_SLACK_WEBHOOK_PAGE',
   'O11Y_SLACK_WEBHOOK_TICKET',
@@ -86,12 +87,12 @@ describe('readO11ySecret', () => {
 
   it('reuses one bundle across reads and env objects in an isolate', async () => {
     const { binding, requests } = stsBinding(
-      bundle({ [CONTAINERS_TOKEN]: 'bundle-token', O11Y_CF_AE_API_TOKEN: 'bundle-ae' })
+      bundle({ [CONTAINERS_TOKEN]: 'bundle-token', CF_ANALYTICS_ENGINE_TOKEN: 'bundle-ae' })
     );
     const env = { STS: binding };
 
     expect(await readO11ySecret(env, CONTAINERS_TOKEN)).toBe('bundle-token');
-    expect(await readO11ySecret(env, 'O11Y_CF_AE_API_TOKEN')).toBe('bundle-ae');
+    expect(await readO11ySecret(env, 'CF_ANALYTICS_ENGINE_TOKEN')).toBe('bundle-ae');
     expect(requests).toHaveLength(1);
   });
 
@@ -205,15 +206,23 @@ describe('every o11y secret read site over the STS source', () => {
     await expect(readO11ySecret(env, name)).rejects.toThrow(`${name} secret is not configured`);
   });
 
-  it('queries Analytics Engine with the bundle token', async () => {
-    const { env, reads } = stsOnlyEnv();
-    const { requests, fetchFn } = capturingFetch();
-    vi.spyOn(globalThis, 'fetch').mockImplementation(fetchFn);
+  it.each(['CF_ANALYTICS_ENGINE_TOKEN', 'O11Y_CF_AE_API_TOKEN'] as const)(
+    'queries Analytics Engine with the %s bundle token',
+    async name => {
+      const { env, reads } = stsOnlyEnv();
+      const { requests, fetchFn } = capturingFetch();
+      vi.spyOn(globalThis, 'fetch').mockImplementation(fetchFn);
 
-    await expect(queryErrorRates(5, 1, env)).rejects.toBe(stop);
-    expect(requests[0]?.authorization).toBe(['Bearer', 'bundle-O11Y_CF_AE_API_TOKEN'].join(' '));
-    expect(reads).toEqual([]);
-  });
+      await expect(
+        queryErrorRates(5, 1, {
+          ...env,
+          ...(name === 'O11Y_CF_AE_API_TOKEN' && { O11Y_AE_SECRET_NAME: name }),
+        })
+      ).rejects.toBe(stop);
+      expect(requests[0]?.authorization).toBe(['Bearer', `bundle-${name}`].join(' '));
+      expect(reads).toEqual([]);
+    }
+  );
 
   const sloPageAlert: SloAlertPayload = {
     alertType: 'error_rate',

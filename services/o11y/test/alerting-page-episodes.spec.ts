@@ -87,7 +87,7 @@ function makeEnv(
     O11Y_ALERT_STATE: kv,
     O11Y_CF_ACCOUNT_ID: 'test-account',
     STS: stsBundle({
-      O11Y_CF_AE_API_TOKEN: 'ae-token',
+      CF_ANALYTICS_ENGINE_TOKEN: 'ae-token',
       O11Y_CF_CONTAINERS_API_TOKEN: 'read-token',
       O11Y_SLACK_WEBHOOK_PAGE: PAGE_WEBHOOK,
       O11Y_SLACK_WEBHOOK_TICKET: TICKET_WEBHOOK,

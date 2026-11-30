@@ -2766,6 +2766,13 @@
       "when": 1796042895127,
       "tag": "0394_drop_retired_usage_metadata_columns",
       "breakpoints": true
+    },
+    {
+      "idx": 395,
+      "version": "7",
+      "when": 1796056354966,
+      "tag": "0395_shallow_warbird",
+      "breakpoints": true
     }
   ]
 }

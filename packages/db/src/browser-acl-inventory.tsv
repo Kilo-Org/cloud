@@ -472,8 +472,8 @@ apps/web/src/lib/claude-billing/delete.test.ts	7d15fb8061e31214130a86bcdbf614c5e
 apps/web/src/lib/claude-billing/delete.ts	04d4063e4d6be9528f0cdb0fd0a50a1578a72006490952f145bf8d79272de54a	none
 apps/web/src/lib/claude-billing/profile.ts	db1dce0f6e431da4ee26af621f5b1ec0019858df368ca969c47978eacb8d6488	none
 apps/web/src/lib/claude-billing/protocol.ts	bb2b94db67c26d92a9a192d6037bab9c016ca28fa8719ac5a608b6a6f1f394b1	none
-apps/web/src/lib/cloud-agent-next/balance-check-eligibility.test.ts	65db0107e28a4640ec0d430c9bcee7d700cd8427515d55fe6b00d34c6f6ddb97	none
-apps/web/src/lib/cloud-agent-next/balance-check-eligibility.ts	f757eec9470bac8db223085e526fb0ea59b695782cd81910c7ed5f3ee29ffa2c	none
+apps/web/src/lib/cloud-agent-next/balance-check-eligibility.test.ts	2846e37615c993d66481e2be46cb3ecd840da12de790475cb2c64b8121ef7d37	none
+apps/web/src/lib/cloud-agent-next/balance-check-eligibility.ts	83dc75dc59b8b12909cb290239f04956bcaf2dc3fe4aa167942cf2da73521ac0	none
 apps/web/src/lib/cloud-agent-next/cloud-agent-internal-api.ts	47669acb3d0d11b9d72482d43bad8a3f175d16d2885daf70c691f5550aa3912e	none
 apps/web/src/lib/cloud-agent/github-integration-helpers.test.ts	ad9eda030cf13a5da75a83fa9ff1858feca6bc545544679656d5a3d79e51bfff	none
 apps/web/src/lib/cloud-agent/github-integration-helpers.ts	2cdf46db737ed814399b80c96560e7e138ce744aaee60300e1cd46ab11078783	none
@@ -622,7 +622,7 @@ apps/web/src/routers/admin/sales-demo-router.test.ts	945eabb4ec7b9c0d8b8d1248d42
 apps/web/src/routers/admin/support-access-router.test.ts	896c3a59e171e48614d75a8c091a45cc5892f5e3d9a84a8aa6141033036827b1	none
 apps/web/src/routers/admin/user-deletion-queue-router.test.ts	a0c0c4ecabb333300bfdeaabd9229eda4796afdefe77570c48c682810a27b34f	none
 apps/web/src/routers/agent-profiles-router.test.ts	c918b83c9d2eb13dbe0e4414650747a70008411b57353881ed4b403794ef9459	none
-apps/web/src/routers/byok-router.ts	e7bcccf952de5166abbc25f75adce3f1f1499feecfd575be5b5f853af08754a8	none
+apps/web/src/routers/byok-router.ts	32ed4dd5bad83156d35d153977dd21d275d3266d4ee7c0ae2f3b28ae438309ef	none
 apps/web/src/routers/claude-billing-router.test.ts	77f611a757d70509cba7fbca863f9cb81033b64c37046adfa7136b7df50ddf68	none
 apps/web/src/routers/claude-billing-router.ts	2157b24c9490fd97995fd4744aae6f4162f4fc27cd0b4bd35c35173442c5ef9f	none
 apps/web/src/routers/cli-sessions-router.test.ts	459435c3bad6edd5e39b93bd53e6676bc8f7af73e99c24e6550a209d27da1429	none
@@ -811,13 +811,13 @@ packages/web-shared/src/lib/ai-gateway/claude-billing/routing.test.ts	66c06cdf4d
 packages/web-shared/src/lib/ai-gateway/claude-billing/routing.ts	f5b84d036c58e70cad4259c77d9e3331c7836c0d44f2f933e514b7014aad5c91	none
 packages/web-shared/src/lib/ai-gateway/claude-billing/store.ts	5ea50378d55a8226a842a5e59a95e5703e8de9ac47dec0d18ee238ede9485d5a	none
 packages/web-shared/src/lib/ai-gateway/custom-llm/country-deny-list.test.ts	e9f2d9136211b055710e00ed60b7fbb37b7067a67e6248e77d2ba99ebb6a6be7	none
-packages/web-shared/src/lib/ai-gateway/custom-llm/listAvailableCustomLlms.ts	d498b97fe263aa728794f36624b8ab2f9b5af8346e334de89f85f5c6192acab7	none
+packages/web-shared/src/lib/ai-gateway/custom-llm/listAvailableCustomLlms.ts	bfe2e8aadf5d7cafc5e93bcb3ca84c4c2c9984940abcbebbb6df093e1f44f1c8	none
 packages/web-shared/src/lib/ai-gateway/enkrypt-guardrail/admission.test.ts	b6949d28a1271c4d641ab9f3e477d061b7ca8b2972555441e38b31f255d105c0	none
 packages/web-shared/src/lib/ai-gateway/enkrypt-guardrail/settings.test.ts	562220d94bb8d2a681c32383716b487e7d5b4ea4aa01d1d099d58be7fa492a4e	none
 packages/web-shared/src/lib/ai-gateway/enkrypt-guardrail/settings.ts	469daa63de5a3648acabced55850b10e6192939dbd1548a091f7c3719b31f774	none
 packages/web-shared/src/lib/ai-gateway/handlers/embedding-models.test.ts	935ee9ca532937c82bce15dcba0a14523d3e193ef549a3a3750517047e7da91d	none
 packages/web-shared/src/lib/ai-gateway/handlers/embeddings.test.ts	55616cc4101dfa325daff4ff67a6240dbd565db2878783c5984926650de30d2f	none
-packages/web-shared/src/lib/ai-gateway/handlers/fim-completions.ts	0ba315c48364ee0f99e863bedb031e61a1022a54e382c0741c7225bceff4e723	none
+packages/web-shared/src/lib/ai-gateway/handlers/fim-completions.ts	9d7608e59e02fbda75a522ab0749e83da1bd444a6784fbfc9b3e72b44fa0eab5	none
 packages/web-shared/src/lib/ai-gateway/handlers/llm-proxy.test.ts	a15110044476de2808811968f72057bb37d3ab35a64c7753ebdc5f5d98af12c8	none
 packages/web-shared/src/lib/ai-gateway/handlers/models-by-provider-catalog-cache.test.ts	c3c70aae5527526f80209b35f44733b50dcb35ae6edab9cc23d3e377f0bb6145	none
 packages/web-shared/src/lib/ai-gateway/handlers/models-by-provider.test.ts	c599af413a123b31b3bc4c7aca206e575784d660633a0098a1ef71a551c0965d	none
